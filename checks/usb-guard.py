@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check shared USB budget paths and environment compatibility without devices, and the A733 per-port parts (the kernel's
+"""Check shared USB state paths and environment compatibility without devices, and the A733 per-port parts (the kernel's
 count for an event, the loop guard, port health, the runner's classification of a failed FEL request) against fixture
 kernel logs and a fixture churn state."""
 import importlib.util
@@ -22,18 +22,13 @@ class CompatibilityTest(unittest.TestCase):
     self.assertEqual(usb_guard.STATE_LOCK, "/tmp/mimus-usb-churn.lock")
 
   def test_settings(self):
-    for suffix, value, replacement, index in (
-        ("SPACING_S", "21.5", "32.5", 0),
-        ("BOARD_CAP", "17", "23", 1),
-        ("BOARD_WINDOW_S", "450.5", "850.5", 2)):
-      old, new = "MIMUS_USB_" + suffix, "SUNSTONE_USB_" + suffix
-      for environment, expected in (({old: value}, value),
-                                    ({new: replacement}, replacement),
-                                    ({old: value, new: replacement}, replacement)):
-        with self.subTest(environment=environment), mock.patch.dict(os.environ, environment, clear=True):
-          self.assertEqual(usb_guard.settings()[index], float(expected))
-    with mock.patch.dict(os.environ, {}, clear=True):
-      self.assertEqual(usb_guard.settings(), (15.0, 12, 600.0))
+    old, new = "MIMUS_USB_BOARD_WINDOW_S", "SUNSTONE_USB_BOARD_WINDOW_S"
+    for environment, expected in (({old: "450.5"}, 450.5), ({new: "850.5"}, 850.5),
+                                  ({old: "450.5", new: "850.5"}, 850.5), ({}, 600.0)):
+      with self.subTest(environment=environment), mock.patch.dict(os.environ, environment, clear=True):
+        self.assertEqual(usb_guard.window_s(), expected)
+    for gone in ("SPACING_S", "BOARD_CAP", "A733_CAP", "budget_left", "settings"):
+      self.assertFalse(hasattr(usb_guard, gone), gone)
 
   def test_health_settings(self):
     failed = "xhci_hcd 0000:80:14.0: HC died"
@@ -79,22 +74,78 @@ class A733Test(unittest.TestCase):
     self.paths.stop()
     self.directory.cleanup()
 
-  def test_cap_and_exclusive(self):
-    board = usb_guard.a733_board("3-1")
-    events = [{"board": board, "what": "x", "count": 5, "start": T - 500 + 20 * i, "end": T - 499 + 20 * i, "pid": 1}
-              for i in range(4)]
-    wait, why = usb_guard.wait_needed(events, board, 1, T, cap=usb_guard.A733_CAP)
-    self.assertAlmostEqual(wait, 100)
-    self.assertIn("re-enumerated 20 times", why)
-    self.assertEqual(usb_guard.wait_needed(events, board, 1, T, cap=21)[0], 0)
-    launch = [{"board": usb_guard.a733_board("3-3"), "what": "launch", "count": 1, "start": T - 16, "end": None,
-               "pid": os.getpid() + 1, "exclusive": False}]
-    with mock.patch.object(usb_guard, "_alive", return_value=True):
-      self.assertEqual(usb_guard.wait_needed(launch, board, 1, T, pid=os.getpid())[0], 0)
-      launch[0].pop("exclusive")
-      self.assertGreater(usb_guard.wait_needed(launch, board, 1, T, pid=os.getpid())[0], 0)
+  def test_healthy_events_do_not_wait(self):
+    # Back-to-back planned events on two boards, and on one board, all ended cleanly a moment ago.
+    one, two = usb_guard.a733_board("3-1"), usb_guard.a733_board("3-3")
+    events = [{"board": one, "what": "reset", "count": 1, "start": T - 3, "end": T - 1, "pid": 1,
+               "controller": "0000:80:14.0"},
+              {"board": two, "what": "launch", "count": 1, "start": T - 2, "end": T - 0.5, "pid": 1,
+               "controller": "0000:80:14.0"}]
+    for board in (one, two):
+      self.assertEqual(usb_guard.wait_needed(events, board, "0000:80:14.0", T), (0.0, ""))
+    # Many planned events in the window do not limit a board either.
+    many = [{"board": one, "what": "x", "count": 4, "start": T - 500 + 5 * i, "end": T - 499 + 5 * i, "pid": 1,
+             "controller": "0000:80:14.0"} for i in range(60)]
+    self.assertEqual(usb_guard.wait_needed(many, one, "0000:80:14.0", T), (0.0, ""))
 
-  def test_kernel_count_and_budget(self):
+  def test_events_in_order_without_waiting(self):
+    sleeps = []
+    with mock.patch.object(usb_guard, "port_controller", return_value="0000:80:14.0"):
+      with usb_guard.a733_reenumeration("3-1", "reset", 1, read_log=lambda: None):
+        pass
+      with usb_guard.a733_reenumeration("3-3", "reset", 1, read_log=lambda: None):
+        pass
+      with usb_guard.reenumeration(usb_guard.a733_board("3-1"), "launch", 1, sleep=sleeps.append,
+                                   controller="0000:80:14.0"):
+        pass
+    self.assertEqual(sleeps, [])
+
+  def test_open_event_holds_only_its_board(self):
+    one, two = usb_guard.a733_board("3-1"), usb_guard.a733_board("3-3")
+    events = [{"board": one, "what": "reset", "count": 1, "start": T - 2, "end": None, "pid": os.getpid() + 1}]
+    with mock.patch.object(usb_guard, "_alive", return_value=True):
+      self.assertGreater(usb_guard.wait_needed(events, one, None, T, pid=os.getpid())[0], 0)
+      self.assertEqual(usb_guard.wait_needed(events, two, None, T, pid=os.getpid())[0], 0)
+      events[0]["exclusive"] = False          # a launch, which lasts until the image stops
+      self.assertEqual(usb_guard.wait_needed(events, one, None, T, pid=os.getpid())[0], 0)
+
+  def test_error_pauses_its_controller(self):
+    one, two = usb_guard.a733_board("3-1"), usb_guard.a733_board("3-3")
+    failed = [{"board": one, "what": "launch", "count": 1, "start": T - 20, "end": T - 2, "pid": 1,
+               "controller": "0000:80:14.0", "unclean": "unanswered transfer"}]
+    wait, why = usb_guard.wait_needed(failed, two, "0000:80:14.0", T)
+    self.assertAlmostEqual(wait, usb_guard.ERROR_PAUSE_S - 2)
+    self.assertIn("ended in an error", why)
+    self.assertEqual(usb_guard.wait_needed(failed, two, "0000:80:14.0", T + usb_guard.ERROR_PAUSE_S)[0], 0)
+    self.assertEqual(usb_guard.wait_needed(failed, two, "0000:00:14.0", T)[0], 0)      # another controller
+    self.assertGreater(usb_guard.wait_needed(failed, two, None, T)[0], 0)                # unknown: assume the same
+
+  def test_recorded_error(self):
+    # A block that raises, or reports "unclean", is recorded as an error and the next event on the controller waits.
+    clock = [T]
+    sleeps = []
+    def tick(seconds):
+      sleeps.append(seconds)
+      clock[0] += seconds
+    controller = "0000:80:14.0"
+    with self.assertRaises(RuntimeError):
+      with usb_guard.reenumeration("a", "reset", 1, controller=controller, clock=lambda: clock[0]):
+        clock[0] += 1
+        raise RuntimeError("no return")
+    with usb_guard._state() as state:
+      self.assertEqual(state["events"][0]["unclean"], "RuntimeError")
+    with usb_guard.reenumeration("b", "reset", 1, controller=controller, sleep=tick, clock=lambda: clock[0],
+                                 log=lambda line: None) as event:
+      event["unclean"] = "unanswered transfer"
+    self.assertGreaterEqual(sum(sleeps), usb_guard.ERROR_PAUSE_S - 1 - 1e-6)
+    with usb_guard._state() as state:
+      self.assertEqual(state["events"][1]["unclean"], "unanswered transfer")
+    sleeps.clear()
+    with usb_guard.reenumeration("c", "reset", 1, controller="0000:00:14.0", sleep=tick, clock=lambda: clock[0]):
+      pass
+    self.assertEqual(sleeps, [])
+
+  def test_kernel_count(self):
     log = "\n".join([connect(T + 2, "3-1", 9), connect(T + 3, "3-3", 4), connect(T + 9, "3-1", 10)])
     with mock.patch.object(usb_guard.time, "time", return_value=T + 6):
       with usb_guard.a733_reenumeration("3-1", "launch", 1, read_log=lambda: log) as event:
@@ -102,7 +153,6 @@ class A733Test(unittest.TestCase):
     self.assertEqual(event["count"], 2)       # the image's OS enumerated USB0 within MARGIN_S of the end
     with usb_guard._state() as state:
       self.assertEqual([e["count"] for e in state["events"]], [2])
-    self.assertEqual(usb_guard.budget_left("3-1", now=T + 10), usb_guard.A733_CAP - 2)
 
   def test_loop_guard(self):
     stray = "\n".join(connect(T + 100 + 103 * i, "3-1", 20 + i) for i in range(4))
@@ -151,6 +201,15 @@ class A733Test(unittest.TestCase):
     board.Live.mark_unresponsive(owner, "a later failure")
     self.assertEqual(owner.record, {"usb_unresponsive": "FEL request writel: usb_bulk_recv() ERROR -7"})
     self.assertIsNone(board.Live(types.SimpleNamespace(port="3-1"), Path(self.directory.name), {}).guard)
+    # A step during which the board stopped answering ends its event as an error; one that did not, does not.
+    for answered in (True, False):
+      live = board.Live(types.SimpleNamespace(port="3-1"), Path(self.directory.name), {}, guard=usb_guard)
+      with mock.patch.object(usb_guard, "counted", return_value=None), mock.patch.object(live, "journal"):
+        with live.churn("launch", 1):
+          if not answered:
+            live.record["usb_unresponsive"] = "FEL request writel: usb_bulk_recv() ERROR -7"
+      with usb_guard._state() as state:
+        self.assertEqual(bool(state["events"][-1].get("unclean")), not answered)
 
 
 if __name__ == '__main__':
