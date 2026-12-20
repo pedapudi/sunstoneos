@@ -271,7 +271,8 @@ static void boot_timeline_log(void)
     os_log_boot_ready();
 
     static const char *const net_events[] = {
-        "radio power on", "radio firmware ready", "Wi-Fi scan started", "Wi-Fi scan done", "Wi-Fi connecting",
+        "radio power on", "radio firmware ready", "Wi-Fi init started", "Wi-Fi firmware configured",
+        "Wi-Fi scan started", "Wi-Fi scan done", "Wi-Fi connecting",
         "Wi-Fi handshake started", "Wi-Fi early EAPOL replayed", "Wi-Fi associated", "DHCP request sent",
         "SSH listening", "address leased"
     };

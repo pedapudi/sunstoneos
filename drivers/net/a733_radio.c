@@ -6,6 +6,7 @@
 #ifndef SUNSTONE_AIC8800_RSN
 #error "The native radio requires the actual RSN integration"
 #endif
+extern void os_log_milestone(const char *) __attribute__((weak));
 enum { PLATFORM,ADOPT,SETUP,IDENTITY,FIRMWARE,START_RUNTIME,DISPATCH,WIFI,DATA,MANAGEMENT,NETWORK,BOOTSTRAP,ENUMERATED };
 static int platform_outside(struct a733_radio_platform *b,const void *p,size_t n)
 {
@@ -194,11 +195,17 @@ enum a733_radio_state a733_radio_poll(struct a733_radio *s)
         if(!aic8800_dispatch_init(&s->dispatcher,t))return leave(s,fail(s));
         s->stage=s->bootstrap_only?BOOTSTRAP:WIFI;break;
     case WIFI:
-        if(!t->wifi && aic8800_transport_start_wifi(t,&s->wifi,s->deadline))s->stage=DATA;
+        if(!t->wifi && aic8800_transport_start_wifi(t,&s->wifi,s->deadline)){
+            s->stage=DATA;
+            if(os_log_milestone)os_log_milestone("Wi-Fi init started");
+        }
         else aic8800_transport_poll_at(t,current);
         break;
     case DATA:
-        if(aic8800_transport_start_data(t,&s->data))s->stage=MANAGEMENT;
+        if(aic8800_transport_start_data(t,&s->data)){
+            s->stage=MANAGEMENT;
+            if(os_log_milestone)os_log_milestone("Wi-Fi firmware configured");
+        }
         else aic8800_transport_poll_at(t,current);
         break;
     case MANAGEMENT:case BOOTSTRAP:
