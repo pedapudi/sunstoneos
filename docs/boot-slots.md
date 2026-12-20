@@ -101,10 +101,11 @@ to this loader, and a header with a build ID reads as invalid to the earlier
 loader, which required these bytes to be zero.
 
 Extent 0 has kind 1 and holds the image's bytes below the application image
-area. At most one further extent has kind 3 and holds the
-[application image area](designs/application-memory-layout.md#application-image-area):
-the image's load segments from `0x80000000`, with zero gaps between them. The
-loader also accepts extents of kind 2, which it copies to their load addresses
+area. Further extents of kind 3 hold the
+[application image area](designs/application-memory-layout.md#application-image-area),
+each a run of the image's load segments from `0x80000000`. The loader accepts
+as many as the header has room for; `boot-slots.py plan --area` writes one,
+holding the segments with zero gaps between them. The loader also accepts extents of kind 2, which it copies to their load addresses
 and verifies; `boot-slots.py plan --asset` writes them, and the card bundle
 uses none. Unused extents are zero. Every used extent must start at or beyond
 sector 40960 and end within the card. The load range of a kind 1 or kind 2
@@ -138,7 +139,8 @@ clock changes and final controller stop use the same lifetime bound.
 2. Order valid headers by generation, newest first. Equal generations try A
    first.
 3. Read each extent in requests of at most 256 sectors (128 KiB), then hash
-   the destination bytes. Aligned full sectors go directly to the destination.
+   the destination bytes with the SHA-256 instructions, or with C code on a
+   core without them ([load time](#load-time)). Aligned full sectors go directly to the destination.
    Headers, unaligned destinations and the last partial sector use a private
    bounce buffer. Padding never overwrites bytes beyond an extent.
 4. A digest mismatch after clean read completion tries the other valid slot.
@@ -255,11 +257,37 @@ function call per submitted DMA command, with the same descriptor reads.
 
 A 15 MiB contiguous payload needs 120 maximum-size reads instead of 3,840
 4 KiB reads. At the configured 50 MHz four-bit rate, its data-only bus time
-has a 0.63-second lower bound. Command, card, polling and uncached SHA-256
-costs are additional and unmeasured. The 30-second limit bounds failure; it
-does not predict throughput. CPU caches remain disabled. A practical cold
-boot still requires resolved CPU/cache ownership, physical DMA qualification
-and measured end-to-end loading time.
+has a 0.63-second lower bound. The 30-second limit bounds failure; it does not
+predict throughput.
+
+### Load time
+
+Across about 100 card boots of one board, with a loader that hashed in C, the
+time from reset to the OS rose by 0.717 s for each MB of slot payload. The bus
+reads about 21.5 MB/s, or 0.05 s per MB, so nearly all of that time was the C
+code, about 2,240 instructions per 64-byte block, running with the instruction
+and data caches off.
+
+The loader hashes with the SHA-256 instructions when the core has them. While
+a slot loads, `a733_stage2_hashing` ([cpu.c](../boot/a733/stage2/cpu.c)) clears
+CPTR_EL3.TFP and turns on the instruction cache; afterwards it turns the
+instruction cache off, invalidates it and restores CPTR_EL3, before the
+entry-state check and the entry. The data cache stays off, because with the
+MMU off every data access is a Device access whatever SCTLR_EL3.C holds. The
+[stage-2 README](../boot/a733/stage2/README.md#hashing-with-the-sha-256-instructions)
+gives the reasons and the register sequence.
+
+The SHA-256 instruction loop ([storage_digest_ce.S](../drivers/storage/storage_digest_ce.S))
+runs about 100 instructions and makes eight 64-bit Device reads per 64-byte
+block. The FEL upload digest helper ([board-runner.md](board-runner.md)) makes
+80 32-bit Device reads from DRAM per block and hashed 6.2 to 6.8 MB/s, about
+9.8 µs per block, so one Device read costs about 100 ns. The C code took about
+43 µs per block for 290 loads and stores, which bounds a Device access at
+150 ns. A block should therefore take 0.6 to 1.0 µs, most of it the eight
+reads, and the hash should run at about 65 to 105 MB/s. For a 10.5 MB payload
+that is 0.1 to 0.16 s of hashing after 0.49 s of reading, a slot load of about
+0.6 to 0.65 s instead of about 7.5 s. These figures come from instruction and
+access counts; no board has measured them yet.
 
 ## Checks before card access and before entry
 
@@ -502,12 +530,23 @@ full backup is the only way to restore it.
   linked AArch64 loader after the pinned boot0 parser and cleanup model.
   Sparse card images come from the host slot producer. Remote-writer and
   CPU/cache ownership are model grants. The cases cover slot selection and
-  fallback, a header without a build ID, the extent rules, maximum-size direct
-  transfers, partial sectors, unaligned destinations, DMA errors, clock-parent
-  and interrupt refusal, card removal and counter failures.
+  fallback, a header without a build ID, the extent rules, several area
+  extents, maximum-size direct transfers, partial sectors, unaligned
+  destinations, DMA errors, clock-parent and interrupt refusal, card removal
+  and counter failures. The model holds SCTLR_EL3, CPTR_EL3 and
+  ID_AA64ISAR0_EL1. Every call of the SHA-256 instruction loop must find FP/SIMD
+  enabled, the instruction cache on and an 8-byte aligned block. Every return
+  to FEL, park and entry must find both registers as boot0 left them, with the
+  instruction cache invalidated since it was last on. A core without the instructions
+  hashes in C to the same decisions; an instruction cache that stays on is
+  refused before entry.
 - [stage2-entry.py](../checks/stage2-entry.py) runs the linked entry path for
   the three builds: every contract field, the single watchdog write, the
-  console close, the entry decision and the stop builds' resets.
+  console close, the entry decision and the stop builds' resets. The entry path
+  writes neither SCTLR_EL3 nor CPTR_EL3.
+- [storage-digest.py](../checks/storage-digest.py) compares the C code and the
+  SHA-256 instruction loop with `hashlib` on the same bytes, from empty input
+  to a 10.5 MB buffer read in 128 KiB pieces.
 - [standalone-boot-slots.py](../checks/standalone-boot-slots.py) covers
   allocation refusals, the install order with container extents, an
   interrupted and resumed update, refusal of a changed image before any write,

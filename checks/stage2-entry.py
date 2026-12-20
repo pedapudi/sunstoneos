@@ -32,6 +32,8 @@ CONTRACT_LAYOUT = struct.Struct('<6Q32s18Q')
 OS_CONTRACT_MAGIC, OS_RESULT_MAGIC = 0x415337334f534331, 0x415337334f535231
 # Image RAM that the entry has no reason to write: a range below the result record and one in the asset range.
 UNTOUCHED = ((0x41f00000, 4096), (0x43004000, 256))
+# MSR SCTLR_EL3, Xt and MSR CPTR_EL3, Xt without the register field.
+MSR_SCTLR_EL3, MSR_CPTR_EL3 = 0xd51e1000, 0xd51e1140
 
 
 def module(name, path):
@@ -66,6 +68,10 @@ def native_entry(image, initial=None, consumed=False, record=0, tick=24, restart
     the DMAC value the armed-stop build's card_stop() would have read. With `expiry` (counter ticks), an enabled WDT0
     resets the board, ending the run as 'watchdog-expiry', at the first counter read that far after its last restart.
     `flags` is the slot header's flags word (bit 0: the autonomous-boot flag).
+
+    The loader checked SCTLR_EL3 (caches and MMU off) and turned the instruction cache and FP/SIMD back off before it
+    called enter() (checks/standalone-boot-loader.py runs that); enter() itself must write neither SCTLR_EL3 nor
+    CPTR_EL3 on any path, so the state that check accepted is the state the OS image starts in.
     """
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(0x41000000, 0x7000000)
@@ -122,6 +128,7 @@ def native_entry(image, initial=None, consumed=False, record=0, tick=24, restart
 
     def special(uc, address, size, unused):
         word = int.from_bytes(uc.mem_read(address, 4), 'little')
+        assert word & ~31 not in (MSR_SCTLR_EL3, MSR_CPTR_EL3), ('enter() writes a mode register', hex(address))
         if word & ~31 == 0xd53be020:  # MRS CNTPCT_EL0
             ticks[0] += tick
             if expiry is not None and registers.get(0x02050014, 0) & 1 and last_restart[0] is not None and \

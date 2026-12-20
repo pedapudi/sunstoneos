@@ -3,7 +3,8 @@
 static uint32_t ror(uint32_t v,unsigned n){return (v>>n)|(v<<(32-n));}
 static uint32_t be32(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
-static const uint32_t k[64]={
+/* FIPS 180-4 round constants; storage_digest_ce.S loads the same table. */
+const uint32_t storage_sha256_k[64]={
 0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
 0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
 0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
@@ -28,7 +29,7 @@ static void compress(uint32_t h[8],const uint8_t p[64])
     /* Eight rounds per iteration rename the working variables instead of
      * shifting all eight through registers after every round. */
 #define ROUND(a,b,c,d,e,f,g,z,i) do{ \
-        uint32_t t=z+(ror(e,6)^ror(e,11)^ror(e,25))+((e&f)^((~e)&g))+k[i]+w[i]; \
+        uint32_t t=z+(ror(e,6)^ror(e,11)^ror(e,25))+((e&f)^((~e)&g))+storage_sha256_k[i]+w[i]; \
         d+=t;z=t+(ror(a,2)^ror(a,13)^ror(a,22))+((a&b)^(a&c)^(b&c));}while(0)
     for(unsigned i=0;i<64;i+=8){
         ROUND(a,b,c,d,e,f,g,z,i);ROUND(z,a,b,c,d,e,f,g,i+1);

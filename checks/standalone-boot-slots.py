@@ -360,8 +360,10 @@ def main():
     assert slots.check_header(slots.pack_header('A', 5, 0x41000000, overlap, BUILD_ID), 'A', CARD_SECTORS)[0] == 'fields'
     cases.append('header-rules-match-loader')
 
-    # The application image area: one extent of kind 3 after extent 0, loaded inside app_area; never a second one,
-    # never extent 0, never outside the area, never overlapping another extent in memory or on the card.
+    # The application image area: extents of kind 3 after extent 0, loaded inside app_area; never extent 0, never
+    # outside the area, never overlapping another extent in memory or on the card. Stage 2 admits as many as the header
+    # holds; the host tool admits AREA_EXTENTS of them (one until it rises to match), so a second one is refused only
+    # while the host constant says so.
     area_base, area_limit = slots.AREA_BASE, slots.AREA_LIMIT
     area = extents + [{'first_sector': 40968, 'bytes': 3 << 21, 'load': area_base, 'kind': slots.AREA, 'sha256': '00' * 32}]
     state, parsed = slots.check_header(slots.pack_header('A', 5, 0x41000000, area, BUILD_ID), 'A', CARD_SECTORS)
@@ -369,7 +371,9 @@ def main():
     tail = [{'first_sector': 40968, 'bytes': 4096, 'load': area_limit - 4096, 'kind': slots.AREA, 'sha256': '00' * 32}]
     assert slots.check_header(slots.pack_header('A', 5, 0x41000000, extents + tail, BUILD_ID), 'A', CARD_SECTORS)[0] == 'valid'
     second = area + [{'first_sector': 60000, 'bytes': 4096, 'load': area_base + (8 << 20), 'kind': slots.AREA, 'sha256': '00' * 32}]
-    for name, wrong in (('second-area', second),
+    second_state = 'valid' if getattr(slots, 'AREA_EXTENTS', 1) > 1 else 'fields'
+    assert slots.check_header(slots.pack_header('A', 5, 0x41000000, second, BUILD_ID), 'A', CARD_SECTORS)[0] == second_state
+    for name, wrong in (('second-area-overlap', area + [dict(second[-1], load=area_base + (4 << 20))]),
                         ('area-first', [dict(area[1], first_sector=40960), dict(extents[0], first_sector=60000)]),
                         ('below-area', extents + [dict(area[1], load=area_base - 4096)]),
                         ('above-area', extents + [dict(tail[0], load=area_limit - 4095)]),

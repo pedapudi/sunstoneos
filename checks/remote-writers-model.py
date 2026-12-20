@@ -243,7 +243,9 @@ def stage2_checks(build, output, ce_only=False):
     for label, change, expected in [('zero-frequency-metadata', {}, 1), ('24MHz-metadata', {'cntfrq_el0': 24000000}, 1),
         ('wrong-frequency', {'cntfrq_el0': 25000000}, 0), ('wrong-EL', {'currentel': 4}, 0),
         ('secondary-core', {'mpidr_el1': 0x81000100}, 0), ('wrong-CPU', {'midr_el1': 0x410fd0b0}, 0),
-        ('unmasked', {'daif': 0}, 0), ('data-cache', {'sctlr_el3': 0x30c50836}, 0)]:
+        ('unmasked', {'daif': 0}, 0), ('data-cache', {'sctlr_el3': 0x30c50836}, 0),
+        # The loader runs with the instruction cache on while it loads (a733_stage2_hashing); entry must find it off.
+        ('instruction-cache', {'sctlr_el3': 0x30c51832}, 0)]:
         case(label, 'a733_stage2_entry_state', expected, controls=change)
     case('normal-card-reset-policy', 'a733_stage2_reset_policy', 1, changes={0x03000024: 0x100})
     for address, value in ((0x02050014, 1), (0x02050010, 0x100), (0x070501c0, 1),

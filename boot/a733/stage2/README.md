@@ -18,9 +18,40 @@ One source builds three monitors (`cmake/a733-standalone-boot.cmake`):
 | `a733-stage2-expiry-stop` | Never enters the image. In a boot-once boot it stops restarting the watchdog and waits for the expiry |
 
 The monitor's code may occupy 32,768 bytes before the fixed cold report. The
-flat binaries of the three builds are 31,648, 31,520 and 31,528 bytes. The loader, admission and
+flat binaries of the three builds are 32,272, 32,056 and 32,072 bytes. The loader, admission and
 CPU control code build with `-Oz`, the SD driver with `-Os`, and the SHA-256
 code with `-O2`.
+
+## Hashing with the SHA-256 instructions
+
+While a slot loads, `a733_stage2_hashing` (`cpu.c`) clears CPTR_EL3.TFP so that
+FP/SIMD instructions do not trap, and turns on the instruction cache. When
+ID_AA64ISAR0_EL1.SHA2 reports the SHA-256 instructions, the loader hashes with
+them (`drivers/storage/storage_digest_ce.S`); otherwise it hashes with the C
+code, which gives the same digest. After the load the function turns the
+instruction cache off, invalidates it with `IC IALLU` and restores the saved
+CPTR_EL3, so the entry-state check (`admission.c`) and the OS image see the
+same SCTLR_EL3 and CPTR_EL3 that boot0 left.
+
+The data cache stays off. With the MMU off, every data access is
+Device-nGnRnE whatever SCTLR_EL3.C holds, and on the Cortex-A55 setting C
+without the MMU would only let instruction fetches allocate in L2 and L3. The
+instruction cache needs no translation, and `IC IALLU` removes every line it
+holds. An identity-mapped MMU would make the loaded bytes cacheable. It would
+also need translation tables, invalidation of each 128 KiB piece that DMA
+writes, a clean of the payload before entry, and a change to the DMA ownership
+rule that refuses caches on. The predicted hash time of the SHA-256 loop
+leaves it at most about 0.15 s to save on a 10.5 MB payload.
+
+The loop keeps the 64 round constants in vector registers and loads each
+64-byte block with 64-bit element loads, at most eight Device reads per block.
+Device memory faults on an unaligned element, so
+`storage_digest_add_extensions` passes the loop only blocks at an 8-byte
+aligned address and hashes any other block in C. Per 64-byte block the loop runs about 100 instructions
+(`checks/storage-digest.py` counts them under emulation), against about 2,240
+for the C code.
+[boot-slots.md](../../../docs/boot-slots.md#load-time) gives the predicted load
+time, which no board has measured yet.
 
 ## Entry from the card first stage
 

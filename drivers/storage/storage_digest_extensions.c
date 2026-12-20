@@ -1,8 +1,9 @@
-/* SHA-256 with the ARMv8 Cryptographic Extension, for hashing at EL1 or EL0 only.
+/* SHA-256 with the ARMv8 Cryptographic Extension, for callers that have enabled FP/SIMD at their exception level.
  *
  * storage_digest.c stays free of SIMD so that EL3 code, which runs with no FP/SIMD trap configuration and saves no vector
  * state, can hash through it (checks/elf-memory-hazards.py follows every direct call from the EL3 roots). This file holds
- * the only reference to storage_sha256_ce (storage_digest_ce.S); an image links both or neither. */
+ * the only reference to storage_sha256_ce (storage_digest_ce.S); an image links both or neither. The one EL3 caller is the
+ * stage-2 loader (boot/a733/stage2/loader.c), which clears CPTR_EL3.TFP around the load and restores it after. */
 #include "a733_storage_digest.h"
 #include <stdint.h>
 #include <string.h>
@@ -24,7 +25,9 @@ int storage_digest_add_extensions(struct storage_digest *d,const void *data,size
         if(!storage_digest_add(d,p,k))return 0;
         p+=k;n-=k;
     }
-    if(!d->used&&n>=64){
+    /* The instructions load 64-bit elements, which Device memory (any data access with the MMU off) requires to be
+     * aligned; other blocks take the C path. */
+    if(!d->used&&n>=64&&!((uintptr_t)p&7)){
         size_t b=n/64;
         d->bytes+=64*b;
         storage_sha256_ce(d->h,p,b);

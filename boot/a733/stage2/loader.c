@@ -1,7 +1,9 @@
 /* Stage-2 slot loader for the cold-entry monitor; docs/boot-slots.md.
  * It reads two fixed slot headers through the polled SD core, copies and
  * hashes the newest valid slot in place and publishes a report. It never
- * writes storage or enables caches. Entering the loaded image needs the
+ * writes storage or enables the data cache; the instruction cache and the
+ * SHA-256 instructions are on only while a slot loads (a733_stage2_hashing,
+ * cpu.c). Entering the loaded image needs the
  * entry prerequisites in admission.c: remote-writer and CPU/cache ownership
  * before card access, the normal-card reset policy and local entry state; with
  * them, the loader restarts the gate's watchdog, writes the OS image's
@@ -32,8 +34,8 @@
 #define SLOT_EXTENTS 6u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
-/* The application image area: the image's load segments from 0x80000000,
- * copied as one extent (app_area in tools/memory_layout.py). */
+/* The application image area (app_area in tools/memory_layout.py): one or
+ * more extents, each a run of the image's load segments from 0x80000000. */
 #define EXTENT_AREA 3u
 #define BOOT_AREA_SECTORS UINT64_C(40960) /* boot0 and the TOC1 container. */
 #define LOAD_BASE UINT64_C(0x41000000)
@@ -173,6 +175,7 @@ int a733_stage2_reset_policy(int consumed);
 int a733_stage2_watchdog_state(int consumed);
 int a733_stage2_gate_entry(uint32_t *record);
 int a733_stage2_entry_state(void);
+int a733_stage2_hashing(int on);
 
 static int admit(void *context, uintptr_t token, enum sunxi_mmc_kind kind, uint32_t module_hz)
 {
@@ -403,7 +406,7 @@ static int zero(const void *p, size_t n)
 static int disjoint(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
 { return a + an <= b || b + bn <= a; }
 /* Extent 0 is the image, below the monitor. Any later extent is an asset in
- * the same range, or the one extent of the application image area. */
+ * the same range or an extent of the application image area. */
 static int extent_valid(const struct slot_header *h, unsigned i)
 {
     const struct slot_extent *e = &h->extent[i];
@@ -422,7 +425,7 @@ static int extent_valid(const struct slot_header *h, unsigned i)
     for (unsigned j = 0; j < i; ++j) {
         const struct slot_extent *o = &h->extent[j];
         uint64_t other = (o->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
-        if ((area && o->kind == EXTENT_AREA) || !disjoint(e->load, e->bytes, o->load, o->bytes) ||
+        if (!disjoint(e->load, e->bytes, o->load, o->bytes) ||
             !disjoint(e->first_sector, sectors, o->first_sector, other)) return 0;
     }
     return 1;
@@ -475,7 +478,7 @@ static unsigned load(const struct slot_header *h, uint64_t *failed, uint64_t *ha
             if (!direct) memcpy(target+done,chunk,(size_t)n);
             __asm__ volatile("dsb sy" ::: "memory");
             uint64_t h0 = counter();
-            int hashed = a733_stage2_time_valid() && storage_digest_add(&d,target+done,(size_t)n);
+            int hashed = a733_stage2_time_valid() && storage_digest_add_extensions(&d,target+done,(size_t)n);
             hash_ticks += counter() - h0;
             if (!hashed) {
                 *failed=i;
@@ -784,7 +787,9 @@ _Noreturn void a733_stage2_main(void)
         if (!(valid & (1u << s))) continue;
         uint64_t extent = 0, hash_ticks = 0;
         mark(0x0800 | s);
+        a733_stage2_hashing(1);
         unsigned r = load(&headers[s], &extent, &hash_ticks);
+        a733_stage2_hashing(0);
         a733_stage2_report.slot[s].load = r;
         a733_stage2_report.slot[s].extent = extent;
         if (r==LOAD_READ) finish(LOAD_FAILED,a733_stage2_report.mmc_error);

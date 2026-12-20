@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the portable storage SHA-256 with hashlib on the host and AArch64.
+"""Compare the portable storage SHA-256 and its SHA-256 instruction path with hashlib on the host and AArch64.
 
 Usage: storage-digest.py --output DIR [--baseline OLD_storage_digest.c]
 
@@ -8,7 +8,16 @@ at random chunk boundaries and buffer offsets. The AArch64 build uses the
 cached-SMP C flags (strict alignment, general registers only, no builtins) and
 executes under Unicorn. Its instruction counts are an emulator sanity check,
 not cycle timing. With --baseline, the same counts are reported for an earlier
-source. No hardware access.
+source.
+
+The instruction path (storage_digest_add_extensions with storage_digest_ce.S,
+which stage 2 hashes with) runs under Unicorn, which executes the ARMv8
+SHA-256 instructions. On the same bytes it must give the C path's digest and
+hashlib's: 0, 1, 55, 56, 63, 64 and 65 bytes at several offsets, 128 KiB
+pieces as stage 2 reads them, and a 10,497,256-byte buffer (the card payload
+of the measured slot). Every call of storage_sha256_ce must start on an 8-byte
+boundary (Device memory), and every whole block of an aligned run must go
+through it. No hardware access.
 """
 import argparse
 import ctypes
@@ -18,7 +27,8 @@ import random
 import subprocess
 from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE
-from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_SP, UC_ARM64_REG_LR, UC_ARM64_REG_PC
+from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_SP, UC_ARM64_REG_LR, \
+    UC_ARM64_REG_PC
 
 ROOT = Path(__file__).resolve().parents[1]
 LLVM = Path('/usr/lib/llvm-21/bin')
@@ -122,6 +132,105 @@ def aarch64(source, out, tag):
             'unaligned_instructions_per_byte': round(unaligned[1] / len(message), 2)}
 
 
+DRIVER = r'''
+#include "a733_storage_digest.h"
+/* Hash n bytes at p in pieces of `piece` bytes through the instruction path (ce=1) or the C path (ce=0). */
+void digest_pieces(const void *p, size_t n, size_t piece, int ce, uint8_t out[32])
+{
+    struct storage_digest d;
+    const uint8_t *b = p;
+    storage_digest_init(&d);
+    storage_digest_use_extensions(ce);
+    while (n) {
+        size_t k = n < piece ? n : piece;
+        if (!storage_digest_add_extensions(&d, b, k)) for (;;) {}
+        b += k;
+        n -= k;
+    }
+    storage_digest_end(&d, out);
+}
+'''
+
+
+def extensions(out):
+    """The SHA-256 instruction path against the C path and hashlib on the same bytes."""
+    flags = ['--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-ffreestanding', '-fno-builtin',
+             '-fno-stack-protector', '-ffunction-sections', '-O2', '-I', ROOT / 'include', '-isystem', HEADERS]
+    (out / 'driver.c').write_text(DRIVER)
+    (out / 'runtime.c').write_text(RUNTIME)
+    objects = []
+    for source in (ROOT / 'drivers/storage/storage_digest.c', ROOT / 'drivers/storage/storage_digest_extensions.c',
+                   ROOT / 'drivers/storage/storage_digest_ce.S', out / 'driver.c', out / 'runtime.c'):
+        obj = out / ('ce-' + source.name + '.o')
+        general = [] if source.suffix == '.S' else ['-mgeneral-regs-only']
+        subprocess.check_call([LLVM / 'clang', *flags, *general, '-c', source, '-o', obj])
+        objects.append(obj)
+    elf, text = out / 'ce.elf', out / 'ce.bin'
+    subprocess.check_call([LLD, '-static', '-e', '0', f'--image-base={CODE:#x}', f'-Ttext={CODE:#x}', *objects, '-o', elf])
+    subprocess.check_call([LLVM / 'llvm-objcopy', '-O', 'binary', elf, text])
+    symbols = {}
+    for line in subprocess.check_output([LLVM / 'llvm-nm', elf], text=True).splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            symbols[parts[2]] = int(parts[0], 16)
+    image = text.read_bytes()
+    size = 0x01000000
+    u = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    u.mem_map(CODE, 0x00400000)
+    u.mem_map(DATA, size)
+    u.mem_write(CODE, image)
+    stop, digest, sp = CODE + 0x003ff000, DATA + size - 0x1000, DATA + size - 0x2000
+    calls = []
+
+    def entered(uc, address, length, context):
+        calls.append((uc.reg_read(UC_ARM64_REG_X1), uc.reg_read(UC_ARM64_REG_X2)))
+    u.hook_add(UC_HOOK_CODE, entered, begin=symbols['storage_sha256_ce'], end=symbols['storage_sha256_ce'])
+
+    def run(offset, length, piece, ce):
+        calls.clear()
+        u.reg_write(UC_ARM64_REG_SP, sp)
+        u.reg_write(UC_ARM64_REG_LR, stop)
+        for i, value in enumerate((DATA + offset, length, piece, ce, digest)):
+            u.reg_write(UC_ARM64_REG_X0 + i, value)
+        u.emu_start(symbols['digest_pieces'], stop)
+        assert u.reg_read(UC_ARM64_REG_PC) == stop and u.reg_read(UC_ARM64_REG_SP) == sp
+        return bytes(u.mem_read(digest, 32)), list(calls)
+
+    rng = random.Random(0x5a256)
+    cases = []
+    for length in (0, 1, 55, 56, 63, 64, 65, 127, 128, 129, 1000):
+        for offset in (0, 1, 4, 8):
+            message = rng.randbytes(length)
+            u.mem_write(DATA + offset, message)
+            expected = hashlib.sha256(message).digest()
+            plain, none = run(offset, length, max(length, 1), 0)
+            fast, calls = run(offset, length, max(length, 1), 1)
+            assert plain == fast == expected and not none, (length, offset)
+            # Whole blocks of an 8-byte aligned buffer use the instructions; any other offset takes the C path.
+            assert sum(b for _, b in calls) == (length // 64 if offset % 8 == 0 else 0), (length, offset, calls)
+            cases.append(length)
+    big = 10497256
+    message = rng.randbytes(big)
+    u.mem_write(DATA, message)
+    expected = hashlib.sha256(message).digest()
+    for length, piece in ((131072, 131072), (3 * 131072 + 17, 131072), (big, 131072), (big, 4097 * 8)):
+        fast, calls = run(0, length, piece, 1)
+        assert fast == hashlib.sha256(message[:length]).digest(), (length, piece)
+        assert all(not p % 8 for p, _ in calls), (length, piece)
+        if piece % 64 == 0:
+            assert sum(b for _, b in calls) == length // 64, (length, piece)
+        cases.append(length)
+    plain, _ = run(0, big, 131072, 0)
+    assert plain == expected
+    # Instructions per 64-byte block on the instruction path, for the stage-2 time estimate (emulator count).
+    count = [0]
+    counter = u.hook_add(UC_HOOK_CODE, lambda *a: count.__setitem__(0, count[0] + 1), begin=CODE, end=CODE + len(image))
+    u.ctl_flush_tb()  # blocks translated before the hook was added would not call it
+    run(0, 131072, 131072, 1)
+    u.hook_del(counter)
+    return {'cases': len(cases), 'large_bytes': big, 'instructions_per_block': round(count[0] / 2048, 1)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
@@ -129,11 +238,13 @@ def main():
     a = parser.parse_args()
     a.output.mkdir(parents=True, exist_ok=False)
     source = ROOT / 'drivers/storage/storage_digest.c'
-    result = {'host_cases': host(source, a.output), 'aarch64': aarch64(source, a.output, 'current')}
+    result = {'host_cases': host(source, a.output), 'aarch64': aarch64(source, a.output, 'current'),
+              'sha256_instructions': extensions(a.output)}
     if a.baseline:
         result['aarch64_baseline'] = aarch64(a.baseline.resolve(), a.output, 'baseline')
     (a.output / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
-    print('PASS storage SHA-256 against NIST examples and hashlib on host and AArch64 Unicorn:', json.dumps(result))
+    print('PASS storage SHA-256 and its SHA-256 instruction path against NIST examples and hashlib on host and AArch64 '
+          'Unicorn:', json.dumps(result))
 
 
 if __name__ == '__main__':
