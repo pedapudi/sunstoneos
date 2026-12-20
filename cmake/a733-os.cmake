@@ -199,6 +199,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c")
   add_sunstone_image(sunstone-a733-os-usb-webcam APPLICATION usb-webcam)
+elseif(SUNSTONE_APPLICATION STREQUAL "usb-keyboard-check")
+  add_sunstone_application(usb-keyboard-check
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-keyboard-check/main.c")
+  add_sunstone_image(sunstone-a733-os-usb-keyboard-check APPLICATION usb-keyboard-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam-hotplug")
   add_sunstone_application(usb-webcam-hotplug
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam-hotplug/main.c")
