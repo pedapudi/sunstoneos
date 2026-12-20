@@ -199,6 +199,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c")
   add_sunstone_image(sunstone-a733-os-usb-webcam APPLICATION usb-webcam)
+elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam-hotplug")
+  add_sunstone_application(usb-webcam-hotplug
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam-hotplug/main.c")
+  add_sunstone_image(sunstone-a733-os-usb-webcam-hotplug APPLICATION usb-webcam-hotplug)
 elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   add_sunstone_application(radio-scan
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/radio-scan/main.c")
