@@ -18,7 +18,7 @@ One source builds three monitors (`cmake/a733-standalone-boot.cmake`):
 | `a733-stage2-expiry-stop` | Never enters the image. In a boot-once boot it stops restarting the watchdog and waits for the expiry |
 
 The monitor's code may occupy 32,768 bytes before the fixed cold report. The
-flat binaries of the three builds are 32,304, 32,088 and 32,104 bytes. The loader, admission and
+flat binaries of the three builds are 32,272, 32,056 and 32,072 bytes. The loader, admission and
 CPU control code build with `-Oz`, the SD driver with `-Os`, and the SHA-256
 code with `-O2`.
 

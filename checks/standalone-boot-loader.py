@@ -798,19 +798,44 @@ def main():
         forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, bad, BUILD_ID)
         run('slot-b-load-window', forged, (1, 'A', True))
         # The application image area: slot B's area extent loads at the area's base (slot-b-newer above). An area extent
-        # that leaves the area, or a second one, makes the header 'fields' and the loader falls back to slot A.
+        # that leaves the area, or one that overlaps another extent, makes the header 'fields' and the loader falls back
+        # to slot A.
         area = [e for e in plan_data['extents'] if e['kind'] == slots.AREA]
         assert len(area) == 1 and area[0]['load'] == slots.AREA_BASE and area[0]['bytes'] == len(payloads['area2'])
+        # Two more area extents, each a run of the area's load segments, at free sectors of slot B's allocation: with the
+        # image, two assets and slot B's area extent they fill the header's six extents. The second loads 3
+        # bytes past an 8-byte boundary, so it goes through the bounce buffer and its blocks take the C path.
+        free = max(e['first_sector'] + (e['bytes'] + 511) // 512 for e in plan_data['extents'])
+        runs = []
+        for index, (size, offset) in enumerate(((131072 + 4097, 0), (777, 3))):
+            data = bytes((i * 29 + index * 7 + i // 509) & 255 for i in range(size))
+            runs.append(dict(name='area2-run%d' % index, first_sector=free + 8, bytes=size, kind=slots.AREA,
+                             load=slots.AREA_BASE + ((2 + index) << 20) + offset, sha256=hashlib.sha256(data).hexdigest(),
+                             data=data))
+            free += 8 + (size + 511) // 512
+        kept = [e for e in plan_data['extents'] if e['name'] not in ('asset2c', 'asset2d')]
+        assert sorted(e['kind'] for e in kept + runs) == [slots.IMAGE, slots.ASSET, slots.ASSET] + [slots.AREA] * 3
+        sparse = image(both)
+        for e in runs:
+            sparse[e['first_sector'] * 512:e['first_sector'] * 512 + e['bytes']] = e['data']
         for name, changed in (('slot-b-area-beyond', [dict(e, load=slots.AREA_LIMIT - 4096) if e['kind'] == slots.AREA else e
                                                       for e in plan_data['extents']]),
                               ('slot-b-area-below', [dict(e, load=slots.AREA_BASE - 4096) if e['kind'] == slots.AREA else e
                                                      for e in plan_data['extents']]),
-                              ('slot-b-second-area', [e for e in plan_data['extents'] if e['name'] != 'asset2d'] +
-                                                     [dict(area[0], load=slots.AREA_BASE + (2 << 20),
-                                                                                  first_sector=area[0]['first_sector'] + 1024)])):
-            forged = image(both)
+                              ('slot-b-area-runs-overlap', kept + [runs[0], dict(runs[1], load=runs[0]['load'] + 4096)])):
+            forged = bytearray(sparse)
             forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, changed, BUILD_ID)
-            run(name, forged, (1, 'A', True))
+            assert run(name, forged, (1, 'A', True), extra_extents=runs)['slots']['B']['header'] == 'fields'
+        # Three area extents load and verify. The host tool admits as many area extents as AREA_EXTENTS says (one
+        # until it rises with this loader), so it is compared only once it admits them too.
+        forged = bytearray(sparse)
+        forged[header_b * 512:header_b * 512 + 512] = slots.pack_header('B', 2, 0x41000000, kept + runs, BUILD_ID)
+        admitted = getattr(slots, 'AREA_EXTENTS', 1) >= 3
+        loaded = run('slot-b-area-runs', forged, (1, 'B', admitted), extra_extents=runs)
+        assert loaded['slots']['B']['header'] == 'valid' and loaded['sha256_instruction_blocks'][1] > 2048, loaded
+        forged[(runs[0]['first_sector'] + 100) * 512 + 5] ^= 0x40
+        failed = run('slot-b-area-runs-payload-digest', forged, (1, 'A', admitted), extra_extents=runs)
+        assert failed['slots']['B']['load'] == 'digest' and failed['slots']['B']['extent'] == len(kept), failed
         # Stage 4: the autonomous-boot flag (bit 0) leaves slot B valid; any other flag bit makes its header 'fields'.
         for name, flags, expected in (('slot-b-autonomous-flag', 1, 'B'), ('slot-b-unknown-flag', 2, 'A')):
             flagged = image(both)

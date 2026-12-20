@@ -34,8 +34,8 @@
 #define SLOT_EXTENTS 6u
 #define EXTENT_IMAGE 1u
 #define EXTENT_ASSET 2u
-/* The application image area: the image's load segments from 0x80000000,
- * copied as one extent (app_area in tools/memory_layout.py). */
+/* The application image area (app_area in tools/memory_layout.py): one or
+ * more extents, each a run of the image's load segments from 0x80000000. */
 #define EXTENT_AREA 3u
 #define BOOT_AREA_SECTORS UINT64_C(40960) /* boot0 and the TOC1 container. */
 #define LOAD_BASE UINT64_C(0x41000000)
@@ -403,7 +403,7 @@ static int zero(const void *p, size_t n)
 static int disjoint(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
 { return a + an <= b || b + bn <= a; }
 /* Extent 0 is the image, below the monitor. Any later extent is an asset in
- * the same range, or the one extent of the application image area. */
+ * the same range or an extent of the application image area. */
 static int extent_valid(const struct slot_header *h, unsigned i)
 {
     const struct slot_extent *e = &h->extent[i];
@@ -422,7 +422,7 @@ static int extent_valid(const struct slot_header *h, unsigned i)
     for (unsigned j = 0; j < i; ++j) {
         const struct slot_extent *o = &h->extent[j];
         uint64_t other = (o->bytes + SUNXI_MMC_BLOCK_BYTES - 1) / SUNXI_MMC_BLOCK_BYTES;
-        if ((area && o->kind == EXTENT_AREA) || !disjoint(e->load, e->bytes, o->load, o->bytes) ||
+        if (!disjoint(e->load, e->bytes, o->load, o->bytes) ||
             !disjoint(e->first_sector, sectors, o->first_sector, other)) return 0;
     }
     return 1;

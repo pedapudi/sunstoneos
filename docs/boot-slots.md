@@ -101,10 +101,11 @@ to this loader, and a header with a build ID reads as invalid to the earlier
 loader, which required these bytes to be zero.
 
 Extent 0 has kind 1 and holds the image's bytes below the application image
-area. At most one further extent has kind 3 and holds the
-[application image area](designs/application-memory-layout.md#application-image-area):
-the image's load segments from `0x80000000`, with zero gaps between them. The
-loader also accepts extents of kind 2, which it copies to their load addresses
+area. Further extents of kind 3 hold the
+[application image area](designs/application-memory-layout.md#application-image-area),
+each a run of the image's load segments from `0x80000000`. The loader accepts
+as many as the header has room for; `boot-slots.py plan --area` writes one,
+holding the segments with zero gaps between them. The loader also accepts extents of kind 2, which it copies to their load addresses
 and verifies; `boot-slots.py plan --asset` writes them, and the card bundle
 uses none. Unused extents are zero. Every used extent must start at or beyond
 sector 40960 and end within the card. The load range of a kind 1 or kind 2
@@ -529,9 +530,10 @@ full backup is the only way to restore it.
   linked AArch64 loader after the pinned boot0 parser and cleanup model.
   Sparse card images come from the host slot producer. Remote-writer and
   CPU/cache ownership are model grants. The cases cover slot selection and
-  fallback, a header without a build ID, the extent rules, maximum-size direct
-  transfers, partial sectors, unaligned destinations, DMA errors, clock-parent
-  and interrupt refusal, card removal and counter failures. The model holds SCTLR_EL3, CPTR_EL3 and
+  fallback, a header without a build ID, the extent rules, several area
+  extents, maximum-size direct transfers, partial sectors, unaligned
+  destinations, DMA errors, clock-parent and interrupt refusal, card removal
+  and counter failures. The model holds SCTLR_EL3, CPTR_EL3 and
   ID_AA64ISAR0_EL1. Every call of the SHA-256 instruction loop must find FP/SIMD
   enabled, the instruction cache on and an 8-byte aligned block. Every return
   to FEL, park and entry must find both registers as boot0 left them, with the
