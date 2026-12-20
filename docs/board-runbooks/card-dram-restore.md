@@ -114,8 +114,8 @@ $PY -B tools/configure.py . "$WORK/probe-build" -DSUNSTONE_A733_SD_BACKUP_PROBE=
     -DPython3_EXECUTABLE="$PY"
 PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH" \
     cmake --build "$WORK/probe-build" --target a733-sd-backup-probe -j4
-$BOARD submit --port 3-3 --kind probe \
-    --image "$WORK/probe-build/a733-sd-backup-probe.elf" \
+$BOARD submit --worker coordinator --port 3-3 --kind probe \
+    "$WORK/probe-build/a733-sd-backup-probe.elf" \
     --input "$WORK/backup-in.bin" \
     --reference "docs/board-runbooks/card-dram-restore.md#step-1-back-up-port-3-3-and-reconcile-against-card33modelimg-read-only" \
     --hypothesis "Read-only backup of port 3-3 boot area, slot headers, TOC1, and paired training-record extents (81920:128, 131072:128) before card DRAM restore." \
@@ -359,8 +359,8 @@ back, sector 16 written last and read back).
 
 ```sh
 for STEP in helper-a helper-b record-a-payload record-a-header first-stage; do
-    $BOARD submit --port 3-3 --kind cpu-return --lifetime returning \
-        --image "$WRITER" \
+    $BOARD submit --worker coordinator --port 3-3 --kind cpu-return --lifetime returning \
+        "$WRITER" \
         --descriptor "$WORK/write-${STEP}/image.board.json" \
         --input "$WORK/write-${STEP}/input-0.bin" \
         --input "$WORK/write-${STEP}/input-1.bin" \
@@ -387,13 +387,20 @@ card, and verify that `8192:1` and `16384:1` are byte-identical to Step 1.
 
 ## Step 4: Measuring boot (`--boot-once-measure stage2`)
 
+Before this step, confirm that RTC `FAULT` (`0x07090110`) reads 0 in the contact words of the Step 1 run.
+`card_stop` leaves a `FAULT` it did not write untouched, so that an OS fault record survives; and nothing
+clears `FAULT` before a run (stage 2 leaves `0x0c04xxxx` there when it fails). A stale value would hide this
+step's crumb, and a stale OS fault record would make `card_policy_gate` train fully instead of restoring.
+Also hold every other slot install on 3-3 from Step 1 until Step 7 has run: Step 7 writes back Step 1's
+TOC1 and first stage, which would undo a package installed in between.
+
 Run one boot-once card boot to stage 2's stop, using the same slot plan and
 runtime ELF as baseline run `1796767622451232592-ba45f3ca` (8.948 s full
 training):
 
 ```sh
-$BOARD submit --port 3-3 --kind cpu-return --lifetime resident \
-    --image "$BASE_ENTRY/image.elf" \
+$BOARD submit --worker coordinator --port 3-3 --kind cpu-return --lifetime resident \
+    "$BASE_ENTRY/image.elf" \
     --boot-once-slot "$BASE_ENTRY/boot_once_slot.json" \
     --boot-once-measure stage2 \
     --approved-by coordinator \
@@ -441,8 +448,8 @@ d = work / 'write-corrupt-hdr'; d.mkdir(exist_ok=True)
     },
 }, indent=2) + '\n')
 "
-$BOARD submit --port 3-3 --kind cpu-return --lifetime returning \
-    --image "$WRITER" \
+$BOARD submit --worker coordinator --port 3-3 --kind cpu-return --lifetime returning \
+    "$WRITER" \
     --descriptor "$WORK/write-corrupt-hdr/image.board.json" \
     --input "$WORK/write-corrupt-hdr/input-0.bin" \
     --input "$WORK/write-corrupt-hdr/input-1.bin" \
@@ -574,7 +581,7 @@ emit('first-stage', 16, (work / 'original-first-stage.fex').read_bytes())
 "
 ```
 
-3. Submit each restore write with `$BOARD submit --port 3-3 --storage-write --wait`
+3. Submit each restore write with `$BOARD submit --worker coordinator --port 3-3 --storage-write --wait`
    in order (`record-a`, `record-b`, `toc1` if swapped, then `first-stage` last).
 4. Run a read-only verification capture of `0:1 16:496 8192:1 16384:1 32800:96
    81920:128 131072:128` and confirm byte-for-byte equality with Step 1's
