@@ -18,9 +18,14 @@ typedef uint8_t u8;
 #define UCCLK ((volatile u16 *)0x0aa80100) /* UcclkHclkEnables, CSR 0xc0080 */
 #define LIMIT 0x6000u
 /* Codes are shared with the host through the build manifest. The card
- * path's own stop codes are 12-14 (boot/a733/card-ddr-entry.S). */
+ * path's own stop codes are 12-14 (boot/a733/card-ddr-entry.S); 16 is a
+ * pre-admission temperature refusal. */
 enum { GEOMETRY=1, HEADER_CRC, PAYLOAD_CRC, CHIP, BOOT0, STRAP,
-       READBACK, SIZE, MEMORY, HOOK, ENTRY, FINAL_READBACK=15 };
+       READBACK, SIZE, MEMORY, HOOK, ENTRY, FINAL_READBACK=15, TEMP=16 };
+#define TEMP_UNKNOWN_MC ((int32_t)0x80000000u)
+#define TEMP_MIN_MC (-40000)
+#define TEMP_MAX_MC 110000
+#define MAX_TEMP_BAND_MC 50000u
 
 static u32 word(const u8 *p) { return *(const u32 *)p; }
 static u32 crc(const u8 *p, u32 n)
@@ -36,7 +41,7 @@ static u32 crc(const u8 *p, u32 n)
 static void barrier(void) { __asm__ volatile("dsb sy" ::: "memory"); }
 
 #ifdef CARD_RESTORE
-u32 card_admit(const u8 *r, u32 apply)
+u32 card_admit(const u8 *r, u32 apply, u32 temp_valid, int32_t temp_mc, u32 allow_unknown, u32 max_band_mc)
 {
     const u8 *p = r + 128;
 #else
@@ -59,8 +64,25 @@ u32 restore_admit(void)
 #endif
     if (word(r+52) != 5 || word(r+56) != STRAP_CRC || crc((const u8 *)PARAM,128) != STRAP_CRC)
         return STRAP;
-    if (word(r+60) != 0x80000000 || word(r+64) || word(r+68) != 0x125f || word(r+72) != 12288)
+    if (word(r+68) != 0x125f || word(r+72) != 12288)
         return GEOMETRY;
+#ifdef CARD_RESTORE
+    int32_t rec_temp = (int32_t)word(r+60);
+    u32 rec_limit = word(r+64);
+    if (rec_temp == TEMP_UNKNOWN_MC && !rec_limit) {
+        if (!allow_unknown) return TEMP;
+    } else {
+        if (!temp_valid || !rec_limit || !max_band_mc || max_band_mc > MAX_TEMP_BAND_MC || rec_limit > max_band_mc)
+            return TEMP;
+        if (rec_temp < TEMP_MIN_MC || rec_temp > TEMP_MAX_MC || temp_mc < TEMP_MIN_MC || temp_mc > TEMP_MAX_MC)
+            return TEMP;
+        u32 diff = temp_mc >= rec_temp ? (u32)(temp_mc - rec_temp) : (u32)(rec_temp - temp_mc);
+        if (diff > rec_limit) return TEMP;
+    }
+#else
+    if (word(r+60) != 0x80000000 || word(r+64))
+        return GEOMETRY;
+#endif
     u32 runs = word(r+80), mo = word(r+84), mc = word(r+88), end = word(r+92);
     if (word(r+76) || word(r+96) || mc != PROFILE_COUNT || mo > length || end != length
             || mc*8 != length-mo || !runs || runs > mo/12) return GEOMETRY;

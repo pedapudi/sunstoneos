@@ -147,13 +147,32 @@ card_read_error:
     b.w card_stop
 .ltorg
 
+.thumb_func
+card_policy_gate:
+    ldr r2,=0x07090110
+    ldr r0,[r2]
+    lsrs r1,r0,#8
+    ldr r3,=0x000c0601
+    cmp r1,r3
+    bne 1f
+    add.w r0,r0,#0x100
+    str r0,[r2]
+    dsb sy
+    movs r0,#0
+    bx lr
+1:  ldr r2,=card_config
+    ldr r0,[r2,#8]
+    ldr r1,[r2,#32]
+    orrs r0,r0,r1
+    bx lr
+.ltorg
+
 slot 12
 .thumb_func
 card_preflight:
     push {r4,lr}
     movs r4,#0
-    ldr r0,=card_config
-    ldr r0,[r0,#8]
+    bl card_policy_gate
     cbz r0,1f
     bl vendor_selector
     cbnz r0,1f
@@ -233,10 +252,26 @@ slot 14
 card_stop:
     ldr r1,=0x8601c
     str r0,[r1]
-    cpsid if
+    uxtb r0,r0
+    ldr r2,=0x0c060000
+    orrs r2,r0
+    ldr r3,=0x07090108
+    ldr r1,[r3]
+    lsrs r1,r1,#8
+    ldr r0,=0x000c0280
+    cmp r1,r0
+    bne 1f
+    orr r2,r2,#0x100
+    str r2,[r3,#8]
     dsb sy
-1:  wfe
-    b 1b
+    ldr r1,=0x7e7a0c02
+    str r1,[r3]
+    b 2f
+1:  str r2,[r3,#8]
+2:  cpsid if
+    dsb sy
+3:  wfe
+    b 3b
 .ltorg
 
 slot 15
@@ -270,4 +305,4 @@ card_capacity:
 .org 80
 .global card_config
 card_config:
-    .word 0x44524343,1,EXPERIMENTAL,UNIT_A,UNIT_B,HELPER_BYTES,HELPER_CRC,240000000
+    .word 0x44524343,2,EXPERIMENTAL,UNIT_A,UNIT_B,HELPER_BYTES,HELPER_CRC,IO_BUDGET_TICKS,TEMP_BAND_MC

@@ -40,6 +40,25 @@
  * serving again; a boot that hangs before that leaves GP2 holding the gate's record or zero, and its reset enters FEL.
  * It never equals the vendor request, the boot-once value or a gate record. */
 #define A733_CARD_FEL_RUNNING 0x5e7e0c02
+/* One-shot DRAM retrain request in GP2: after a post-edit card DRAM restore
+ * failure on an autonomous cold boot (COLD set, ONCE clear), card_stop writes
+ * this value to GP2 and sets A733_CARD_DDR_STOP_RETRAIN in RTC FAULT
+ * (0x07090110). On the next reset the gate takes its cold path once (with no
+ * ONCE flag), replacing GP2 with the plain cold record so a second failure
+ * enters FEL instead of looping; card_preflight then clears the FAULT retrain
+ * bit (setting A733_CARD_DDR_STOP_CONSUMED) and falls back to full four-P-state
+ * training. On a bench boot-once run (ONCE set in GP2), card_stop writes only
+ * the FAULT crumb without setting this value, so WDT0 returns the board to FEL.
+ * Distinct from the vendor request, boot-once, running and every gate record. */
+#define A733_CARD_FEL_RETRAIN 0x7e7a0c02
+/* RTC FAULT (0x07090110) crumb written by card_stop (boot/a733/card-ddr-entry.S)
+ * so the stop code survives the WDT0 reset that clears SRAM 0x8601c:
+ * bits 31:16 hold A733_CARD_DDR_STOP_STAGE (0x0c06), bit 8 marks a pending
+ * one-shot retrain request, bit 9 marks that card_preflight consumed it, and
+ * bits 7:0 hold the stop code (1..16). */
+#define A733_CARD_DDR_STOP_STAGE 0x0c06
+#define A733_CARD_DDR_STOP_RETRAIN 0x0100
+#define A733_CARD_DDR_STOP_CONSUMED 0x0200
 /* The cold path arms WDT0 for 16 s before boot0, so a hang in boot0 resets
  * into the warm path and FEL. */
 #define A733_CARD_FEL_COLD_WATCHDOG 0xb1

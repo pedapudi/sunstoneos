@@ -34,6 +34,13 @@ a733_card_fel_gate:
     ldr r2,=A733_CARD_FEL_RUNNING
     cmp r1,r2
     beq running
+    /* One-shot DRAM retrain after a post-edit card restore failure on an
+     * autonomous cold boot: take the cold path once (with no ONCE flag) and
+     * replace GP2 with the plain cold record so a later failure enters FEL;
+     * card_preflight consumes the RTC FAULT retrain flag and trains fully. */
+    ldr r2,=A733_CARD_FEL_RETRAIN
+    cmp r1,r2
+    beq cold
     /* An earlier gate record keeps its cold-path flag for this power epoch. */
     lsr r2,r1,#16
     movw r3,#A733_CARD_FEL_STAGE
