@@ -11,11 +11,11 @@ establish component population. No present board observation identifies SPI
 storage, its supply, capacity or electrical compatibility.
 
 The SPI3 header route uses PE0–3: CS0, clock, MOSI and MISO.
-PE4 provides the alternate CS1 route. The platform's existing BLDO1 admission
-requires 1.8 V. UART6 shares PE0/PE1, and TWI2/TWI3 share PE1–4. Electrical
-testing needs the actual peer or passive loopback, a verified voltage domain,
-and the exclusive pin lease. A module intended for 3.3 V requires an appropriate
-electrical interface before connection.
+PE4 provides the alternate CS1 route. The PE bank is supplied at 3.3 V
+([header logic level](board-wiring.md#the-40-pin-header-uses-33-v-logic)), so a
+module with 3.3 V logic connects directly and 5 V logic needs a level
+translator. UART6 shares PE0/PE1, and TWI2/TWI3 share PE1–4. Electrical testing
+needs the actual peer or passive loopback and the exclusive pin lease.
 
 The board device tree gives SPI3 a 100 MHz controller ceiling and limits each
 generic child to 500 kHz. The effective vendor driver selects the peer or

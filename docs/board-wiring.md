@@ -185,10 +185,75 @@ population as their drivers are implemented. Shared pin functions require
 explicit ownership; a header label does not make every alternate function
 available simultaneously.
 
+## The 40-pin header uses 3.3 V logic
+
+Every signal pin of the 40-pin header is on a pad bank supplied at 3.3 V. A
+peripheral with 3.3 V logic connects directly; 5 V logic needs a level
+translator.
+
+**Wiring.** Schematic V1.2 sheet 18 (`18_EX_GPIO`) puts the header's 28
+signal pins on four pad banks: PB, PD, PE and PL. Sheet 6 connects VCC-IO
+(which supplies PB, per the A733 datasheet's pin table), VCC-PD, VCC-PE and
+VCC-PL, together with the 3.3 V USB supplies, to net SWOUT2. SWOUT2 is the
+PMIC's SW2 output (ball E13), the switched output of DCDC1. The PMIC reads back
+DCDC1 and DC1SW2 enabled at 3.3 V (`rails` on board 3-3).
+
+**Measurement.** The A733 detects the supply level of each pad bank and reports
+it in `GPIO_POW_VAL` at `0x02000048` (A733 User Manual V1.00, section
+18.14.6.2). The board runner reads that register before every launch
+(`tools/board_state.py`, `WORDS`). All 2,855 runs recorded on boards 3-1 and 3-3
+to 2026-12-20 read `0x020FF980`. Its fields decode as follows; the PC, PE and PK fields use the
+encoding 00 = 1.8 V, 01 = 3.3 V, and the others 10 = 3.3 V, 11 = 1.8 V.
+
+| Bank supply | Bits | Field | Level |
+| --- | --- | --- | --- |
+| VCC-IO (PB) | 25:24 | 10 | 3.3 V |
+| VCC-PK | 21:20 | 00 | 1.8 V |
+| VCC-PJ | 19:18 | 11 | 1.8 V |
+| VCC-PH | 15:14 | 11 | 1.8 V |
+| VCC-PG | 13:12 | 11 | 1.8 V |
+| VCC-PF (microSD) | 11:10 | 10 | 3.3 V |
+| VCC-PE | 9:8 | 01 | 3.3 V |
+| VCC-PD | 7:6 | 10 | 3.3 V |
+| VCC-PC | 5:4 | 00 | 1.8 V |
+
+The PL bank is in the always-on pin controller, whose detector is
+`SGPIO_POW_VAL` at `0x07025348` (manual section 18.14.7.21: PL in bits 1:0, PM
+in bits 3:2). The runner reads it before each launch together with
+`SGPIO_POW_MOD_SEL` at `0x07025340`; no recorded run has read it yet. VCC-PL is
+on the same SWOUT2 net as VCC-PD and VCC-PE, so the schematic gives 3.3 V.
+
+**Conclusion.** The PB, PD and PE header banks are measured at 3.3 V on both
+boards. The PL bank is 3.3 V by the schematic; its measurement is pending.
+
+The power-sequence summary on sheet 2 lists VCC-PD under BLDO2 and VCC-PE with
+VCC-PK under BLDO1 at 1.8 V. The detector reads PE at 3.3 V and PK at 1.8 V in
+the same field encoding, so those two banks are on different supplies; sheet 2
+does not describe these banks' wiring. The board manual V1.0 (section 3.16)
+also gives 3.3 V for the header GPIO.
+
+| Header pins | Pads | Bank | Level |
+| --- | --- | --- | --- |
+| 3, 5, 7, 11, 12, 13, 35, 38, 40 | PB3, PB2, PB4, PB0, PB5, PB1, PB6, PB8, PB7 | PB (VCC-IO) | 3.3 V, measured |
+| 8, 10 | PB9, PB10 (UART0, the console), each through 1 kΩ (R82, R83) | PB (VCC-IO) | 3.3 V, measured |
+| 22, 32, 33, 36, 37 | PD0, PD1, PD3, PD2, PD4 | PD | 3.3 V, measured |
+| 15, 19, 21, 23, 24, 26, 29, 31 | PE11, PE2, PE3, PE1, PE0, PE4, PE12, PE13 | PE | 3.3 V, measured |
+| 16, 18, 27, 28 | PL2, PL3, PL5, PL4 | PL | 3.3 V, schematic; measurement pending |
+
+At a 3.3 V bank supply the A733 datasheet's GPIO table (Table 5-3) gives an
+input high level of at least 2.31 V (0.7 × VCC), an input low level of at most
+0.99 V (0.3 × VCC), an input of at most 3.63 V (1.1 × VCC), an output high
+level of at least 3.0 V (VCC − 0.3 V) and an output low level of at most 0.2 V.
+
+Pins 1 and 17 carry VCC_3V3_EXT, a branch of DCDC1 (sheet 6) that sheet 18
+marks at 0.5 A at most. Pins 2 and 4 carry the board's 5 V input, marked 2 A
+in and 0.5 A at most out.
+
 ## PWM outputs and analog inputs have specific board uses
 
 The V1.2 schematic routes PWM0 channel 5 through PD5 to the Q2 fan switch.
-The fan connector receives 5 V through R88; the PD5 signal bank uses BLDO1.
+The fan connector receives 5 V through R88; PD5 is in the PD bank, supplied
+from SWOUT2 at 3.3 V ([header logic level](#the-40-pin-header-uses-33-v-logic)).
 The kernel fan node's `dc1sw2` supply annotation does not describe that fan
 power circuit. A connected fan has not been observed. Stopping PWM does not
 by itself establish that Q2 is off; the final pin state and electrical response

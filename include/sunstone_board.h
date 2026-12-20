@@ -17,7 +17,7 @@ struct sunstone_usb_port {
 };
 /* A two-wire controller routed to the 40-pin header. bus is an enum a733_i2c_bus_id
  * value (include/a733_i2c_bus.h). The header numbers are the physical positions in
- * the board manual V1.0 section 3.16.4 and the V1.2 schematic sheet 17. */
+ * the board manual V1.0 section 3.16.4 and the V1.2 schematic sheet 18. */
 struct sunstone_i2c_route {
     const char *name;
     uint8_t bus, bank, scl_pin, sda_pin, function, header_scl, header_sda;
@@ -40,7 +40,7 @@ struct sunstone_spi_route {
     uint8_t header_clock, header_mosi, header_miso, header_cs[2];
 };
 /* A pin of the 40-pin header that the GPIO and PWM classes offer (include/sunstone_gpio.h, include/sunstone_pwm.h): its physical
- * position in the board manual V1.0 section 3.16.4 and the V1.2 schematic sheet 17, its pad, and the PWM0 channel and pin function
+ * position in the board manual V1.0 section 3.16.4 and the V1.2 schematic sheet 18, its pad, and the PWM0 channel and pin function
  * that reach it (UINT8_MAX: none). The pad's only other functions are display data lines the board does not use. Position 0 is
  * the fan connector's switch, the one board pad the classes offer that is not on the header (SS_PWM_FAN). */
 struct sunstone_header_pin {

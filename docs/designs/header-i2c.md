@@ -28,7 +28,7 @@ The board description (`drivers/board/orangepi_zero3w.c`) routes each controller
 | TWI3 | PE3 (21) | PE4 (26) | 2 |
 | S_TWI2 | PL4 (28) | PL5 (27) | 3 |
 
-The function numbers are the manual's multiplexing tables for ports B, E and L. The header positions are from the board manual V1.0 section 3.16.4 and the V1.2 schematic sheet 17, which names the nets `EXT_TWI0_SCK`, `EXT_TWI0_SDA` and `S-TWI2`. The pinned device tree places S_TWI2 on PL10 and PL11; the schematic routes those pins to the Type-C sideband signals, and its header pins 27 and 28 use PL5 and PL4, so the board description follows the schematic. TWI2 and TWI3 share PE1 to PE4 with SPI3, and TWI1 shares PB7 and PB8 with I2S0; the pin manager refuses a second owner of a pin.
+The function numbers are the manual's multiplexing tables for ports B, E and L. The header positions are from the board manual V1.0 section 3.16.4 and the V1.2 schematic sheet 18, which names the nets `EXT_TWI0_SCK`, `EXT_TWI0_SDA` and `S-TWI2`. The pinned device tree places S_TWI2 on PL10 and PL11; the schematic routes those pins to the Type-C sideband signals, and its header pins 27 and 28 use PL5 and PL4, so the board description follows the schematic. TWI2 and TWI3 share PE1 to PE4 with SPI3, and TWI1 shares PB7 and PB8 with I2S0; the pin manager refuses a second owner of a pin.
 
 ## The class interface
 
@@ -61,7 +61,7 @@ Differences that matter for the board run:
 - The service runs the soft reset (`TWI_SRST`) after the gate is open and waits for it to clear; the manual's bring-up does not list it. The S_TWI1 diagnostic (`apps/usb-vbus`) does the same.
 - The service reads the lines (`TWI_LCR`, bits 4 and 5) after open and before close and requires both high. These are digital readings; they establish neither rise time nor the pull-up value.
 - STOP raises no interrupt, so the service reports a transfer when it requests STOP, and the next START is hardware-ordered after it. The service checks that the bus is idle (`TWI_STAT` is 0xf8, the STOP and START bits are clear and both lines are high) before each start and counts the starts that find it busy, and it requires idle before the gate closes.
-- The pin bank supply (VCC-PB, VCC-PE, VCC-PL) is inherited. The service does not read or change it.
+- The pin bank supplies (VCC-IO for PB, VCC-PE and VCC-PL) are 3.3 V ([header logic level](../board-wiring.md#the-40-pin-header-uses-33-v-logic)) and inherited. The service does not read or change them.
 
 ## Board scan with nothing attached
 

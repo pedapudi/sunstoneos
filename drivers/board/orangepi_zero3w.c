@@ -74,10 +74,10 @@ static const struct sunstone_serial_route serial[] = {
     {"s-uart0",7,0,0,0,0,0,0},
     {"s-uart1",8,0,0,0,0,0,0}
 };
-/* Header GPIO and PWM: the five PD pads the schematic (sheet 17) puts on header pins 22, 32, 36, 33 and 37, which carry PWM0
+/* Header GPIO and PWM: the five PD pads the schematic (sheet 18) puts on header pins 22, 32, 36, 33 and 37, which carry PWM0
  * channels 0 to 4 as function 7 (manual tables 18-26 and 18-27). The pads' other functions are LCD0, LVDS0, DSI0 and EINK data
- * lines, which the board does not use. PD0 to PD4 are in the PD bank, supplied from BLDO1 at 1.8 V (docs/board-wiring.md);
- * no device is attached. */
+ * lines, which the board does not use. PD0 to PD4 are in the PD bank, supplied from SWOUT2 (DC1SW2) at 3.3 V, the level the
+ * SoC's bank detector reports (docs/board-wiring.md, header logic level); no device is attached. */
 static const struct sunstone_header_pin header_pins[] = {
     {"PD0",22,A733_PIN_D,0,0,7},
     {"PD1",32,A733_PIN_D,1,1,7},

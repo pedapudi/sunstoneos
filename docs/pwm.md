@@ -20,14 +20,16 @@ sheets are preserved under
 
 ## Electrical observations have limited meaning
 
-The schematic's sheet 6 connects BLDO1 to VCC-PD, VCC-PL, VCC-IO and VCC-PE.
-PMIC U1B pin P6 and C19, 2.2 microfarads, identify that output branch.
+The schematic's sheet 6 connects SWOUT2, the PMIC's switched DCDC1 output, to
+VCC-PD, VCC-PL, VCC-IO and VCC-PE, and the SoC's bank detector reports the PD
+bank at 3.3 V ([header logic level](board-wiring.md#the-40-pin-header-uses-33-v-logic)).
 The fan's separate 5 V source reaches its connector through R88. Sheet 5
 places nominal R89 = 10 kilohms between PD5 and Q2's gate.
 
-At the 1.8 V pad supply, the input-low limit is 0.54 V; Q2's minimum
-threshold is 0.45 V at 250 microamps. An input pull-down and digital-low sample
-therefore cannot establish Q2 off. The GPIO output-low limit is 0.2 V. Using
+At the 3.3 V pad supply, the input-low limit is 0.99 V (0.3 × VCC, A733
+datasheet Table 5-3); Q2's minimum threshold is 0.45 V at 250 microamps. An
+input pull-down and digital-low sample therefore cannot establish Q2 off. The
+GPIO output-low limit is 0.2 V. Using
 nominal R89 and Q2's 5 microamp maximum gate leakage gives a 50 mV drop, or
 0.25 V including that output-low limit. This estimate excludes resistor
 tolerance and transient gate charge. Threshold voltage is not an off-current
