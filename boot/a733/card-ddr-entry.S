@@ -151,6 +151,9 @@ card_read_error:
 card_policy_gate:
     ldr r2,=0x07090110
     ldr r0,[r2]
+    lsrs r1,r0,#24
+    cmp r1,#0xfa
+    beq 2f
     lsrs r1,r0,#8
     ldr r3,=0x000c0601
     cmp r1,r3
@@ -158,7 +161,7 @@ card_policy_gate:
     add.w r0,r0,#0x100
     str r0,[r2]
     dsb sy
-    movs r0,#0
+2:  movs r0,#0
     bx lr
 1:  ldr r2,=card_config
     ldr r0,[r2,#8]
@@ -252,10 +255,20 @@ slot 14
 card_stop:
     ldr r1,=0x8601c
     str r0,[r1]
-    uxtb r0,r0
+    ldr r3,=0x07090108
+    ldr r1,[r3,#8]
+    cbz r1,0f
+    lsrs r2,r1,#16
+    movw r1,#0x0c06
+    cmp r2,r1
+    bne 2f
+0:  uxtb r0,r0
     ldr r2,=0x0c060000
     orrs r2,r0
-    ldr r3,=0x07090108
+    movs r1,#0
+    str r1,[r3,#12]
+    str r1,[r3,#16]
+    str r1,[r3,#20]
     ldr r1,[r3]
     lsrs r1,r1,#8
     ldr r0,=0x000c0280

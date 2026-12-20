@@ -617,13 +617,13 @@ def decode(words, epoch, elf=None):
         result['fault'] = {'core': (fault >> 20) & 15, 'level': level, 'vector_slot': (fault >> 8) & 255,
                            'x0': fault & 255, 'esr' if level == 3 or fault & 255 == 4 else 'detail': hex(words['esr']),
                            'elr': hex(words['elr']), 'far': hex(words['far'])}
-    if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == OS_STOP_RECORD_MAGIC:
+    if fault >> 24 != defines['FAULT_MAGIC'] and not card_ddr_stop(fault) and words['elr'] == OS_STOP_RECORD_MAGIC:
         # The OS's stop record beside its EL3 stop, where no failure or result holds the words (apps/os/boot.c).
         result['stop_record'] = {'faulted_owners': hex(words['esr']), 'radio_state': hex(words['far'])}
-    if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == defines['RESULT_MAGIC']:
+    if fault >> 24 != defines['FAULT_MAGIC'] and not card_ddr_stop(fault) and words['elr'] == defines['RESULT_MAGIC']:
         # A finished application's result beside the stop reason (sunstone_crumb_result).
         result['result'] = {'payload_bytes': words['esr'], 'first_word': hex(words['far'])}
-    if fault >> 24 != defines['FAULT_MAGIC'] and words['elr'] == defines['PROBE_POLICY_MAGIC']:
+    if fault >> 24 != defines['FAULT_MAGIC'] and not card_ddr_stop(fault) and words['elr'] == defines['PROBE_POLICY_MAGIC']:
         inherited, normalized = words['esr'], words['far']
         if not (inherited | normalized) & ~0xfe:
             result['probe_policy'] = {
@@ -707,5 +707,10 @@ def decode(words, epoch, elf=None):
             f"exit status {f['x0']}" if f['level'] == 1 else 'EL3 exception')
         parts.append(f"first {kind} on core {f['core']}: " +
                      ', '.join(f'{k} {f[k]}' for k in ('esr', 'detail', 'elr', 'far') if k in f))
+    if 'card_ddr_stop' in result:
+        s = result['card_ddr_stop']
+        extra = (', one-shot retrain pending' if s['retrain_pending']
+                 else ', one-shot retrain consumed' if s['retrain_consumed'] else '')
+        parts.append(f"card DRAM restore stopped with {s['name']} ({s['code']}){extra}")
     result['summary'] = '; '.join(parts)
     return result
