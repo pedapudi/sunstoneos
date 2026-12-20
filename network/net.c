@@ -307,6 +307,13 @@ void net_dhcp_start(struct net *n, uint64_t now)
     net_lwip_dhcp(n);
 }
 
+void net_dhcp_start_reboot(struct net *n, uint64_t now, uint32_t address)
+{
+    n->now = now;
+    if (address) net_lwip_dhcp_reboot(n, address);
+    else net_lwip_dhcp(n);
+}
+
 static void sock_publish(struct net_sock *s);
 
 void net_link_down(struct net *n, uint64_t now)

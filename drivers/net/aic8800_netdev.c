@@ -209,7 +209,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
         !t->wifi->association_generation||!aic8800_transport_attachment_ready(t)||!aic8800_transport_data_room(t))return 0;
     memset(n,0,sizeof(*n));
     n->transport=t;n->dispatcher=c->dispatcher;n->owner=owner;n->client=client;n->tx_timeout=c->tx_timeout;
-    n->dhcp=c->dhcp;memcpy(n->address,c->address,4);memcpy(n->netmask,c->netmask,4);memcpy(n->gateway,c->gateway,4);
+    n->dhcp=c->dhcp;n->lease_hint=c->lease_hint;memcpy(n->address,c->address,4);memcpy(n->netmask,c->netmask,4);memcpy(n->gateway,c->gateway,4);
     n->generation=t->wifi->association_generation;n->sent_base=t->data->frames_sent;n->now=sunstone_deadline_now_us();
     n->expired_base=t->data->frames_expired;
     struct net_env env={.alloc=zeroed,.release=release,.wake_app=wake_app,.wake_task=wake_task,.ctx=n};
@@ -233,7 +233,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
     n->net=net_create(&env,&n->dev,NULL);
     memset(env.secret,0,sizeof env.secret);
     if(!n->net)return 0;
-    if(c->dhcp)net_dhcp_start(n->net,n->now);
+    if(c->dhcp)net_dhcp_start_reboot(n->net,n->now,c->lease_hint);
     else{
         const uint8_t *a=c->address,*m=c->netmask,*g=c->gateway;
         net_set_address(n->net,(uint32_t)a[0]<<24|(uint32_t)a[1]<<16|(uint32_t)a[2]<<8|a[3],

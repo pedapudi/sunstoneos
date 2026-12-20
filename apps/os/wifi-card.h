@@ -58,6 +58,29 @@ int os_wifi_card_record(uint8_t out[OS_WIFI_CARD_BYTES], const char *ssid, const
 int32_t os_wifi_card_priority(const uint8_t record[OS_WIFI_CARD_BYTES]);
 /* Radio owner only. Returns -1 on failure, 0 for no link change, 1 to reconnect. */
 int os_wifi_card_update(const struct os_wifi_update *update);
+/* The configured network of that name (compared without case) and the name of one: the index, or -1; the name, or NULL.
+ * Radio owner only. */
+int os_wifi_card_index(const char *name);
+const char *os_wifi_card_name(int index);
+/* The installed network's index, -1 for none. */
+int os_wifi_card_selected(void);
+/* What the board remembers of its last join, so the next boot can look for that network where it was and ask for the
+ * address it held (docs/wifi-credentials.md). One file, /sunstone/lastjoin, of OS_LAST_JOIN_BYTES: the magic
+ * "SSLJOIN1", the channel's frequency in MHz (16 bits, little-endian) at 8, the leased IPv4 address (four bytes, network
+ * order) at 12 and the network's file name, NUL-terminated, at 16. It holds radio data and stays on the card; nothing
+ * logs it. The width and band of the channel follow from the frequency and the access point's beacon, and an INIT-REBOOT
+ * request carries no server identifier (RFC 2131 4.3.2), so neither the width nor the server is kept. */
+#define OS_LAST_JOIN_BYTES 64u
+#define OS_LAST_JOIN_PATH "/sunstone/lastjoin"
+#define OS_LAST_JOIN_TEMP "/sunstone/.lastjoin.tmp"
+struct os_last_join { char name[OS_WIFI_NAME_BYTES]; uint16_t frequency; uint32_t address; };
+/* The storage service's startup pass hands over the file's bytes; a file that does not parse is as if absent. */
+void os_last_join_load(const uint8_t file[OS_LAST_JOIN_BYTES], size_t bytes);
+/* 1 and the remembered join, or 0. */
+int os_last_join_get(struct os_last_join *out);
+/* Record a join: 1 with the file's bytes when it differs from what is remembered, so the caller writes it; 0 when
+ * nothing changed. */
+int os_last_join_update(const struct os_last_join *now, uint8_t file[OS_LAST_JOIN_BYTES]);
 int os_wifi_survey(struct os_wifi_scan *scan);
 int os_wifi_apply(const struct os_wifi_update *update);
 #endif

@@ -30,6 +30,7 @@ struct aic8800_network_config {
     void *entropy_context;
     uint64_t entropy_record; /* the entropy qualification record the station admitted */
     uint8_t dhcp;
+    uint32_t lease_hint; /* with dhcp: the address this station held on this network, to ask for again (INIT-REBOOT); 0 for none */
     TickType_t address_timeout; /* the bound on acquiring an address by DHCP */
     /* The time client's declared server (network/sntp.h), tried after DHCP option 42's; time_port 0 for none. */
     uint8_t time_server[4];
@@ -49,6 +50,7 @@ struct aic8800_netdev {
     uint8_t initialized,failed,parked,link_lost;
     /* Addressing configuration saved at activate so resume after reassociation restarts DHCP or static IPv4. */
     uint8_t dhcp,address[4],netmask[4],gateway[4];
+    uint32_t lease_hint;
     /* The last pass ran out of room for frames: its room was used up or a reserve was refused. A pass follows as soon
      * as the data worker has room again, since nothing else would send what the stack still holds. */
     uint8_t starved,refused;

@@ -69,6 +69,19 @@ marker file for the port, `~/.cache/sunstoneos/board-queue/credential-residue/PO
 removed only after a zero readback; it holds the port, the address and the size. The next run on the port zeroes the region
 before anything else, and a credential run is refused (`refused-before-launch`) until that zero write succeeds.
 
+## What the board remembers of its last join
+
+`/sunstone/lastjoin` is one 64-byte file the radio owner queues to the storage service (`os_storage_file_replace_detached`)
+when the lease is known and the join differs from what is held, so a stable network costs one write, not one per boot. It
+holds the configured network's file name, the channel's frequency and the leased address (`apps/os/wifi-card.h`). It is radio
+data: it stays on the card, and no log or commit carries its values.
+
+At the next boot the first scan covers that channel alone (`aic8800_transport_scan_channel`, about one dwell in place of
+thirty-six) and accepts only that network. If the network is not there, or is no longer configured, the full scan follows at
+once, as without the file. After the handshake the DHCP client asks for the remembered address (INIT-REBOOT, RFC 2131 3.2 and
+4.3.2; `net_dhcp_start_reboot`), which needs no server identifier and no discovery. A NAK, or two unanswered requests (1 s and
+2 s), sends it to discovery. The width and band follow from the frequency and the access point's beacon, so neither is kept.
+
 ## What is checked
 
 `checks/wifi-credential.py` uses a fake credential in a temporary directory, never `~/.config`. It checks the PMK

@@ -122,6 +122,16 @@ int os_wifi_card_load(const char *name, const uint8_t record[OS_WIFI_CARD_BYTES]
     return 1;
 }
 void os_wifi_card_loaded(void) { assert(wifi_state == 1); wifi_state = 2; }
+/* The last-join file the startup pass handed over, and how many times it did. */
+static unsigned join_loads;
+static size_t join_bytes;
+static uint8_t join_file[OS_LAST_JOIN_BYTES];
+void os_last_join_load(const uint8_t file[OS_LAST_JOIN_BYTES], size_t bytes)
+{
+    ++join_loads;
+    join_bytes = bytes;
+    memcpy(join_file, file, bytes < sizeof join_file ? bytes : sizeof join_file);
+}
 
 /* --- memory and tasks ------------------------------------------------------------------------------------------ */
 struct extent_header { _Alignas(64) size_t bytes; };
@@ -522,8 +532,15 @@ static void card_config(void *mode)
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
             assert(os_storage_file_replace("/sunstone/ssh", temp, "unused", 6) < 0);
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
+            assert(!join_loads);   /* no last-join file yet */
+            /* The radio owner's write is queued and not waited for; the next call on the queue follows it. */
+            uint8_t join[OS_LAST_JOIN_BYTES];
+            for (unsigned b = 0; b < sizeof join; ++b) join[b] = (uint8_t)(b ^ 0x5a);
+            assert(!os_storage_file_replace_detached(OS_LAST_JOIN_PATH, OS_LAST_JOIN_TEMP, join, sizeof join));
+            assert(os_storage_file_replace_detached(OS_LAST_JOIN_PATH, OS_LAST_JOIN_PATH, join, sizeof join) == -EINVAL);
             assert(!os_storage_settings_file_call(&(struct ssh_file_request){
                 .op=SSH_FILE_MKDIR, .path="/sunstone/wifi"}));
+            assert(f->stat(f->ctx, OS_LAST_JOIN_TEMP, &st) == -ENOENT);
             const char *path = "/sunstone/wifi/fixture";
             assert(!os_storage_file_replace(path, "/sunstone/wifi/.new", "fixture bytes", 13));
             assert(f->open(f->ctx, "/SUNSTONE/WIFI/FIXTURE", SSH_FS_READ) == -EACCES);
@@ -553,6 +570,9 @@ static void card_config(void *mode)
         const bool ordered = !strcmp(wifi_names[0], "first");
         assert(!strcmp(wifi_names[!ordered], "first") && !strcmp(wifi_names[ordered], "second"));
         assert(!strcmp(board_name, "setup-fixture"));
+        /* The startup pass handed over the last-join file as written, once. */
+        assert(join_loads == 1 && join_bytes == OS_LAST_JOIN_BYTES);
+        for (unsigned b = 0; b < OS_LAST_JOIN_BYTES; ++b) assert(join_file[b] == (uint8_t)(b ^ 0x5a));
         assert(os_storage_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", "unused", 6) == -EROFS);
         assert(f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_READ) == -EACCES);
         assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY.TMP", SSH_FS_READ) == -EACCES);

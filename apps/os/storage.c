@@ -521,6 +521,16 @@ static int mount_card(void)
     return 1;
 }
 
+/* What the board remembers of its last join, for the radio owner (apps/os/wifi-card.h os_last_join_load). */
+static void last_join(void)
+{
+    uint8_t file[OS_LAST_JOIN_BYTES];
+    size_t got = 0;
+    if (card.mounted && fwr_read(&card.volume, OS_LAST_JOIN_PATH, 0, file, sizeof file, &got) == FWR_OK)
+        os_last_join_load(file, got);
+    wipe(file, sizeof file);
+}
+
 /* The Wi-Fi networks under /sunstone/wifi, for the radio owner, which waits for this pass while it is loading
  * (apps/os/board-radio.c). A record holds a secret: it is read into this stack, and the volume's cluster buffer, through
  * which the read passed, is wiped. */
@@ -552,6 +562,7 @@ static void wifi_networks(void)
         const struct fwr_device *d = &card.config.device;
         (void)d->read(d->context, card.config.base, 1, sector);
     }
+    last_join();
     os_wifi_card_loaded();
     if (board.handles[5]) xTaskNotifyGive(board.handles[5]);   /* the radio owner, waiting for the networks */
 }
@@ -711,6 +722,29 @@ int os_storage_file_replace(const char *path, const char *temp, const void *data
     const struct replace_request replace = { path, temp, data, bytes };
     struct job j = { .replace = &replace, .settings = true };
     return call_borrowed(&j);
+}
+
+/* The same replacement without a wait: the job carries a copy of the bytes and ends itself (a canceled job is released
+ * once served, and nothing wakes). For a caller that must not stand while the card writes, such as the radio owner. */
+int os_storage_file_replace_detached(const char *path, const char *temp, const void *data, size_t bytes)
+{
+    if (!rooted(path) || !rooted(temp) || !strcmp(path, temp) || !data || !bytes) return -EINVAL;
+    if (atomic_load_explicit(&state, memory_order_acquire) != MOUNTED) return -ENODEV;
+    struct job *j = sunstone_net_memory(sizeof *j + sizeof(struct replace_request) + bytes);
+    if (!j) return -ENOMEM;
+    struct replace_request *r = (struct replace_request *)(j + 1);
+    void *copy = r + 1;
+    memcpy(copy, data, bytes);
+    *r = (struct replace_request){ path, temp, copy, bytes };
+    *j = (struct job){ .replace = r, .owns_extent = true, .settings = true, .canceled = true };
+    int rc = 0;
+    taskENTER_CRITICAL();
+    if (!admitting) rc = -ENODEV;
+    else enqueue(j);
+    taskEXIT_CRITICAL();
+    if (rc) { release_job(j); return rc; }
+    xTaskNotifyGive(worker);
+    return 0;
 }
 
 static long file_call(struct ssh_file_request *r, bool settings)

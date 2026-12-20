@@ -200,6 +200,58 @@ int os_wifi_card_update(const struct os_wifi_update *u)
     return reconnect;
 }
 
+int os_wifi_card_index(const char *name)
+{
+    if (!name) return -1;
+    for (int i = 0; i < count; ++i)
+        if (same_name(profiles[i].name, name)) return i;
+    return -1;
+}
+const char *os_wifi_card_name(int index) { return index >= 0 && index < count ? profiles[index].name : NULL; }
+int os_wifi_card_selected(void) { return selected; }
+
+static struct os_last_join remembered;
+static int remembered_valid;
+static const uint8_t last_join_magic[8] = {'S', 'S', 'L', 'J', 'O', 'I', 'N', '1'};
+static int last_join_sane(const struct os_last_join *j)
+{
+    return j->frequency >= 2412u && j->frequency <= 5895u && j->address && (j->address >> 28) < 14u &&
+        os_wifi_name_valid(j->name);
+}
+void os_last_join_load(const uint8_t file[OS_LAST_JOIN_BYTES], size_t bytes)
+{
+    struct os_last_join j = {0};
+    remembered_valid = 0;
+    if (bytes != OS_LAST_JOIN_BYTES || memcmp(file, last_join_magic, sizeof last_join_magic)) return;
+    j.frequency = (uint16_t)(file[8] | file[9] << 8);
+    j.address = (uint32_t)file[12] << 24 | (uint32_t)file[13] << 16 | (uint32_t)file[14] << 8 | file[15];
+    if (!memchr(file + 16, 0, OS_WIFI_NAME_BYTES)) return;
+    memcpy(j.name, file + 16, OS_WIFI_NAME_BYTES);
+    if (!last_join_sane(&j)) return;
+    remembered = j;
+    remembered_valid = 1;
+}
+int os_last_join_get(struct os_last_join *out)
+{
+    if (!remembered_valid) return 0;
+    *out = remembered;
+    return 1;
+}
+int os_last_join_update(const struct os_last_join *now, uint8_t file[OS_LAST_JOIN_BYTES])
+{
+    if (!last_join_sane(now) || (remembered_valid && remembered.frequency == now->frequency && remembered.address == now->address &&
+         !strcmp(remembered.name, now->name))) return 0;
+    remembered = *now;
+    remembered_valid = 1;
+    memset(file, 0, OS_LAST_JOIN_BYTES);
+    memcpy(file, last_join_magic, sizeof last_join_magic);
+    file[8] = (uint8_t)now->frequency; file[9] = (uint8_t)(now->frequency >> 8);
+    file[12] = (uint8_t)(now->address >> 24); file[13] = (uint8_t)(now->address >> 16);
+    file[14] = (uint8_t)(now->address >> 8); file[15] = (uint8_t)now->address;
+    memcpy(file + 16, now->name, strlen(now->name) + 1);
+    return 1;
+}
+
 void os_wifi_card_release(void)
 {
     if (atomic_load_explicit(&state, memory_order_acquire) == CLOSED) return;

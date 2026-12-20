@@ -134,6 +134,7 @@ struct aic8800_wifi {
      * Period element of its association response (IEEE 802.11-2020 9.4.2.78), 0 without one. */
     uint16_t ap_max_idle;
     uint8_t initialized, phase, mac[6], max_vifs, vif, scan_done;
+    uint16_t scan_channel; /* the one channel (index + 1) the scan in progress covers, 0 for every configured channel */
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };
 /* Zero storage, once only, no hardware access. All effects/resources remain
@@ -156,6 +157,10 @@ int aic8800_wifi_associated(const struct aic8800_wifi *);
  * for SCANU_START_CFM_ADDTIONAL only (rwnx_msg_tx.c rwnx_send_scanu_req), and key commands follow during the scan. */
 int aic8800_wifi_command_pending(const struct aic8800_wifi *);
 int aic8800_wifi_scan(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline);
+/* The same scan over one configured channel (index into config.channels): a station that knows where its network was
+ * need not dwell on the other channels. */
+int aic8800_wifi_scan_channel(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline,
+    unsigned channel_index);
 /* Only the serialized transport owner admits these operations. Association
  * never means network readiness; WPA2 remains SECURITY_PENDING. */
 int aic8800_wifi_connect(struct aic8800_wifi *, const void *, const struct aic8800_wifi_target *, uint64_t, uint64_t);

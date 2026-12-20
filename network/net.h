@@ -74,6 +74,10 @@ void net_destroy(struct net *n);
 /* Addressing: a fixed address, or DHCP. net_address is 0 until one is set or leased. */
 void net_set_address(struct net *n, uint32_t addr, uint32_t mask, uint32_t gateway);
 void net_dhcp_start(struct net *n, uint64_t now);
+/* DHCP's INIT-REBOOT (RFC 2131 3.2, 4.3.2): ask for the address the board held on this network, in place of a
+ * discovery. A server that does not know it answers NAK, and one that does not answer within lwIP's two reboot
+ * attempts (1 s and 2 s) leaves the client to discover. A zero address is net_dhcp_start. */
+void net_dhcp_start_reboot(struct net *n, uint64_t now, uint32_t address);
 /* Link loss and recovery: net_link_down tears down IPv4/DHCP/DNS/ARP/reassembly state and fails open TCP and UDP
  * sockets with STCP_ERR_LINK_LOST while leaving listeners bound; net_link_up brings the interface link back up so
  * DHCP or a fixed address can acquire a new address. */

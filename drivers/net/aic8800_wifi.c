@@ -75,13 +75,21 @@ int aic8800_wifi_command_pending(const struct aic8800_wifi *w)
 {
     return w->state==AIC8800_WIFI_PREPARING||w->state==AIC8800_WIFI_REQUEST||aic8800_wifi_waiting_for_confirmation(w);
 }
+int aic8800_wifi_scan_channel(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline,
+    unsigned channel_index)
+{
+    if(!w||!w->initialized||channel_index>=w->config.channel_count)return 0;
+    const int ok=aic8800_wifi_scan(w,owner,now,deadline);
+    if(ok)w->scan_channel=(uint16_t)(channel_index+1u);
+    return ok;
+}
 int aic8800_wifi_scan(struct aic8800_wifi *w,const void *owner,uint64_t now,uint64_t deadline)
 {
     if(!w||!w->initialized||w->owner!=owner||w->state!=AIC8800_WIFI_READY||
         (w->link!=AIC8800_WIFI_LINK_DOWN&&w->link!=AIC8800_WIFI_SECURED&&w->link!=AIC8800_WIFI_ASSOCIATED_OPEN)||
         now<w->last_now||deadline<=now)return 0;
     w->associated_scan=(uint8_t)station_up(w);
-    w->last_now=now;w->deadline=deadline;w->command_deadline=0;w->phase=SCAN;w->scan_done=0;
+    w->last_now=now;w->deadline=deadline;w->command_deadline=0;w->phase=SCAN;w->scan_done=0;w->scan_channel=0;
     w->summary=(struct aic8800_wifi_scan_summary){.vif=w->vif};w->state=AIC8800_WIFI_PREPARING;return 1;
 }
 int aic8800_wifi_connect(struct aic8800_wifi *w,const void *owner,const struct aic8800_wifi_target *target,
@@ -239,9 +247,10 @@ void aic8800_wifi_step(struct aic8800_wifi *w,const void *owner,uint64_t now)
     case COEX:p[0]=1;p[2]=1;break;
     case ADD_IF:for(unsigned i=0;i<6;++i)p[2+i]=w->mac[i];break;
     case SCAN:
-        for(unsigned i=0;i<w->config.channel_count;++i)channel(p+i*6,&w->config.channels[i]);
+        if(w->scan_channel){channel(p,&w->config.channels[w->scan_channel-1u]);p[367]=1;}
+        else{for(unsigned i=0;i<w->config.channel_count;++i)channel(p+i*6,&w->config.channels[i]);p[367]=(uint8_t)w->config.channel_count;}
         for(unsigned i=0;i<6;++i)p[352+i]=255;
-        p[366]=w->vif;p[367]=(uint8_t)w->config.channel_count;
+        p[366]=w->vif;
         /* NO_IR is mandatory on every channel. Zero SSIDs/IEs are additional
          * source passive-profile conditions, not a substitute for that flag. */
         break;

@@ -952,6 +952,81 @@ static void test_dns_config_and_expiry(void)
     nframes = 0;
 }
 
+/* The value of DHCP option code in the DHCP message of frame i; its length in *len, NULL when absent. */
+static const uint8_t *dhcp_option_of(unsigned i, uint8_t code, uint8_t *len)
+{
+    const uint8_t *o = frames[i] + 42 + 240;
+    while (o < frames[i] + frame_len[i] && *o != 255) {
+        if (*o == 0) { ++o; continue; }
+        if (*o == code) { *len = o[1]; return o + 2; }
+        o += 2 + o[1];
+    }
+    return NULL;
+}
+
+/* INIT-REBOOT (RFC 2131 4.3.2): the first message asks for the remembered address with a REQUEST that names no server
+ * and carries no client address; an ACK binds it; a NAK sends the client to discovery; and no answer repeats the REQUEST
+ * (1 s, then 2 s) before discovery. */
+static void test_dhcp_init_reboot(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory, .secret = {5}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    memcpy(dev.mac, mac, 6);
+    uint8_t len;
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_dhcp_start_reboot(net, 0, ADDR);
+    nframes = 0;
+    net_pass(net, 0);
+    CHECK(nframes == 1);
+    unsigned i = find_udp_frame(67);
+    const uint8_t *type = dhcp_option_of(i, 53, &len);
+    const uint8_t *want = dhcp_option_of(i, 50, &len);
+    CHECK(type && *type == 3 && want && len == 4 && rd32(want) == ADDR && !dhcp_option_of(i, 54, &len));
+    CHECK(rd32(frames[i] + 42 + 12) == 0); /* ciaddr stays zero in INIT-REBOOT */
+    dhcp_answer(5, NULL, 0, 20000);
+    net_pass(net, 20000);
+    CHECK(net_address(net) == ADDR);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_dhcp_start_reboot(net, 0, ADDR);
+    nframes = 0;
+    net_pass(net, 0);
+    dhcp_answer(6, NULL, 0, 10000); /* NAK: that address is not offered here */
+    net_pass(net, 10000);
+    CHECK(net_address(net) == 0);
+    for (uint64_t at = 10000; at < 3000000 && !nframes; at += 100000)
+        net_pass(net, at);
+    CHECK(nframes >= 1);
+    type = dhcp_option_of(find_udp_frame(67), 53, &len);
+    CHECK(type && *type == 1);
+    net_destroy(net);
+
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_dhcp_start_reboot(net, 0, ADDR);
+    nframes = 0;
+    net_pass(net, 0);
+    unsigned requests = 1, discovers = 0;
+    for (uint64_t at = 100000; at <= 8000000; at += 100000) {
+        nframes = 0;
+        net_pass(net, at);
+        for (unsigned f = 0; f < nframes; ++f) {
+            if (frames[f][23] != 17 || rd16(frames[f] + 36) != 67) continue;
+            type = dhcp_option_of(f, 53, &len);
+            if (type && *type == 3 && !discovers) ++requests;
+            else if (type && *type == 1) ++discovers;
+        }
+    }
+    CHECK(requests == 2 && discovers >= 1);
+    net_destroy(net);
+    nframes = 0;
+}
+
 static void test_first_dns_after_lease(void)
 {
     struct memory_budget memory = {.limit = SIZE_MAX};
@@ -1698,6 +1773,7 @@ int main(void)
     test_udp_fragments();
     test_udp_reassembly();
     test_dns_config_and_expiry();
+    test_dhcp_init_reboot();
     test_first_dns_after_lease();
     test_link_loss_and_recovery();
     test_link_loss_frees_connections();

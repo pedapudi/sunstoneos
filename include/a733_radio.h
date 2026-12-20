@@ -87,6 +87,8 @@ enum a733_radio_state a733_radio_fail(struct a733_radio *);
 /* Owner task only. Each operation's deadline bounds it; RF, association and open-port authority remain explicit
  * lower-layer inputs. */
 int a733_radio_scan(struct a733_radio *,uint64_t deadline);
+/* The scan over the one configured channel of that index in the Wi-Fi configuration. */
+int a733_radio_scan_channel(struct a733_radio *,unsigned channel_index,uint64_t deadline);
 int a733_radio_connect(struct a733_radio *,const struct aic8800_wifi_target *,uint64_t deadline);
 int a733_radio_disconnect(struct a733_radio *,uint16_t reason,uint64_t deadline);
 int a733_radio_authorize_open(struct a733_radio *,uint64_t record);

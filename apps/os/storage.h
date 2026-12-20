@@ -31,6 +31,9 @@ long os_storage_file_call(struct ssh_file_request *request);
 long os_storage_settings_file_call(struct ssh_file_request *request);
 /* Write and close the sibling temporary file before replacing path. The caller reserves the temp name. */
 int os_storage_file_replace(const char *path, const char *temp, const void *data, size_t bytes);
+/* The same, queued and not waited for: path and temp must stay valid (string constants), the bytes are copied. 0 when
+ * queued; the replacement's own result is not reported. */
+int os_storage_file_replace_detached(const char *path, const char *temp, const void *data, size_t bytes);
 /* How many file and directory handles are open (apps/os/pools.c). */
 unsigned os_storage_open_files(void);
 /* After the stop's storage step (apps/os/storage.c storage_quiesce_step): whether every close and the unmount

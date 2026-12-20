@@ -9,6 +9,7 @@
 #ifdef SUNSTONE_A733_OS
 #include "../os/wifi-card.h"
 #include "../os/wifi-status.h"
+#include "../os/storage.h"
 #endif
 #include "sunstone_net_memory.h"
 #include <string.h>
@@ -638,6 +639,50 @@ static void wipe_pmk(struct board_radio *r)
  * beacon or probe response (information elements from offset 36), copied, and kept for the strongest such result. The
  * result arrives as a dispatcher event, whose metadata keeps no frame pointer: the frame is the event's payload
  * (include/aic8800_dispatch.h). */
+#ifdef SUNSTONE_A733_OS
+/* The first scan of a boot: the channel of the last join, when that network is still configured and the channel is in
+ * the profile's catalogue (index of the channel, with the network's index in narrow_index), else ~0u for the full scan. */
+static unsigned last_join_channel(struct board_radio *r)
+{
+    struct os_last_join j;
+    if(!os_last_join_get(&j))return ~0u;
+    const int network=os_wifi_card_index(j.name);
+    if(network<0)return ~0u;
+    for(unsigned i=0;i<r->config.station.wifi.channel_count;++i)
+        if(r->config.station.wifi.channels[i].frequency==j.frequency){r->narrow_index=network;return i;}
+    return ~0u;
+}
+/* The address to ask the access point's server for again: the leased one of the last join, when the network now
+ * installed is that network. */
+static uint32_t last_join_hint(const struct board_radio *r)
+{
+    struct os_last_join j;
+    const char *name=os_wifi_card_name(os_wifi_card_selected());
+    if(!r->config.network.network.dhcp||!name||!os_last_join_get(&j)||os_wifi_card_index(j.name)!=os_wifi_card_selected())return 0;
+    return j.address;
+}
+/* Once per association, when the lease is known: write what the next boot needs, if it differs from what is held.
+ * The write is queued and not waited for. */
+static void last_join_save(struct board_radio *r)
+{
+    const uint32_t address=net_address(r->station.netdev.net);
+    const char *name=os_wifi_card_name(os_wifi_card_selected());
+    if(!address||!name||!r->cand_found)return;
+    r->join_saved=1;
+    struct os_last_join now={.frequency=r->cand_frequency,.address=address};
+    strncpy(now.name,name,sizeof now.name-1);
+    uint8_t file[OS_LAST_JOIN_BYTES];
+    if(os_last_join_update(&now,file))(void)os_storage_file_replace_detached(OS_LAST_JOIN_PATH,OS_LAST_JOIN_TEMP,file,sizeof file);
+}
+#endif
+static void last_join_hint_set(struct board_radio *r)
+{
+#ifdef SUNSTONE_A733_OS
+    r->config.network.network.lease_hint=last_join_hint(r);
+#else
+    (void)r;
+#endif
+}
 static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_event *e)
 {
     const struct aic8800_wifi_scan_result *sc=&e->metadata.scan;
@@ -647,7 +692,7 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
     int card_index=-1;
     if(os_wifi_card_active()){
         card_index=os_wifi_card_match(sc->ssid,sc->ssid_bytes,&preference);
-        if(card_index<0)return;
+        if(card_index<0||(r->narrow&&card_index!=r->narrow_index))return;
         r->assoc.flags|=32u;
     }else
 #endif
@@ -1864,6 +1909,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
             if(r->config.network.clients[0])xTaskNotifyGive(r->config.network.clients[0]);
         }
     }
+#ifdef SUNSTONE_A733_OS
+    if(r->stage==ONLINE&&!r->join_saved)last_join_save(r);
+#endif
     if(r->stage==ONLINE&&r->config.address)return address_poll(r,now);
     if(r->stage==ONLINE){
         return publish(r,result==A733_STATION_NETWORK&&net_address(r->station.netdev.net)?
@@ -1883,14 +1931,22 @@ static enum board_radio_result poll_once(struct board_radio *r)
         /* No configured network: no scan; recovery idles until one is joined. */
         if(r->config.associate&&!station_configured())return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.scan_timeout_us);
-        if(a733_radio_scan(&r->station,deadline)){
+        unsigned only=~0u;
+#ifdef SUNSTONE_A733_OS
+        if(!r->narrow_done&&r->config.associate)only=last_join_channel(r);
+#endif
+        if(only!=~0u?a733_radio_scan_channel(&r->station,only,deadline):a733_radio_scan(&r->station,deadline)){
+            r->narrow=only!=~0u;r->narrow_done=1;
             r->scan_started=1;r->wifi_changed=0;r->operation_deadline=deadline;r->stage=SCANNING;LOG_JOIN(0,"Wi-Fi scan started");
         }
     }else if(r->stage==SCANNING){
         if(now>=r->operation_deadline)return retain(r);
         struct aic8800_wifi_scan_summary summary;
         if(a733_radio_take_scan(&r->station,&summary)){
-            a733_radio_report_scan_done(&r->report,summary.reported_results);LOG_JOIN(1,"Wi-Fi scan done");
+            a733_radio_report_scan_done(&r->report,summary.reported_results);
+            /* The remembered network was not on its channel: scan every channel, as without a memory. */
+            if(r->narrow&&!r->cand_found){r->narrow=0;r->scan_started=0;r->stage=STARTING;return publish(r,BOARD_RADIO_PENDING);}
+            r->narrow=0;LOG_JOIN(1,"Wi-Fi scan done");
             r->scan_done=1;r->stage=r->config.scan_only&&!r->config.associate?SCANNED:STARTING;
             if(r->stage==SCANNED)return publish(r,BOARD_RADIO_SCANNED);
         }
@@ -1937,6 +1993,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
             if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
                 /* Authorized. The trace keeps the slowest confirmation. Without the address stage this is the end. */
                 if(r->assoc.stage<6){
+                    r->join_saved=0;
                     r->assoc.stage=6;r->assoc.ms_authorized=(uint32_t)(now/1000u)&0xffffu;
 #ifdef SUNSTONE_A733_OS
                     if(os_log_milestone)os_log_milestone("Wi-Fi associated");
@@ -1959,7 +2016,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 if(radio_bench_hold(r))return publish(r,BOARD_RADIO_PENDING);
                 if(atomic_load_explicit(&r->net_random_put,memory_order_relaxed)-
                    atomic_load_explicit(&r->net_random_take,memory_order_acquire)>=ADDRESS_START_WORDS&&
-                   a733_radio_start_network(&r->station,&r->config.network)){
+                   (last_join_hint_set(r),a733_radio_start_network(&r->station,&r->config.network))){
                     r->stage=ONLINE;r->online_since_us=sunstone_deadline_now_us();atomic_store_explicit(&r->network_started,1,memory_order_release);
                     radio_bench_network(r);
                     xTaskNotifyGive(r->config.network.clients[0]);

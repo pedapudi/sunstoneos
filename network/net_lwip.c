@@ -975,6 +975,31 @@ void net_lwip_dhcp(struct net *n)
     }
 }
 
+/* lwIP enters REBOOTING only from a lease it holds, on a link that comes back (dhcp_network_changed_link_up). The same
+ * entry serves a lease remembered across a restart: start the client with the link flag down, which allocates it and
+ * leaves it in INIT without a discovery, state the remembered address, then raise the link, which sends the request. */
+void net_lwip_dhcp_reboot(struct net *n, uint32_t address)
+{
+    catch_up(n->now);
+    timer_last[T_DHCP_FINE] = n->now;
+    timer_last[T_DHCP_COARSE] = n->now;
+    g_netif.flags &= (uint8_t)~NETIF_FLAG_LINK_UP;
+    const err_t started = dhcp_start(&g_netif);
+    g_netif.flags |= NETIF_FLAG_LINK_UP;
+    struct dhcp *d = netif_dhcp_data(&g_netif);
+    if (started != ERR_OK || !d) {
+        net_lwip_dhcp(n);
+        return;
+    }
+    ip4_addr_set_u32(&d->offered_ip_addr, lwip_htonl(address));
+    d->state = DHCP_STATE_REBOOTING;
+    dhcp_network_changed_link_up(&g_netif);
+    if (!g_dhcp_logged && os_log_milestone) {
+        g_dhcp_logged = true;
+        os_log_milestone("DHCP request sent");
+    }
+}
+
 void net_lwip_link_down(struct net *n)
 {
     (void)n;

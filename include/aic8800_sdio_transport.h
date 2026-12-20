@@ -249,6 +249,8 @@ int aic8800_transport_start_runtime(struct aic8800_sdio_transport *,
  */
 int aic8800_transport_start_wifi(struct aic8800_sdio_transport *, struct aic8800_wifi *, uint64_t deadline);
 int aic8800_transport_scan(struct aic8800_sdio_transport *, uint64_t deadline);
+/* The scan over the one configured channel of that index (aic8800_wifi_scan_channel). */
+int aic8800_transport_scan_channel(struct aic8800_sdio_transport *, unsigned channel_index, uint64_t deadline);
 /* Active association requires independent caller authority and observed-beacon
  * evidence in the copied target. No credentials or network-ready state exist.
  * Command acceptance, association and security completion are distinct. */

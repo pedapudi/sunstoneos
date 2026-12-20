@@ -13,7 +13,7 @@ static struct sunxi_sdio ready_host;
 static struct sdio_card ready_card;
 static struct model ready_model;
 static uint8_t transcript[14][512];
-static unsigned command_at, scan_count;
+static unsigned command_at, scan_count, one_channel; /* one_channel: the scan must cover only that channel (index + 1) */
 static int drop_scan, corrupt_result, fail_scan_tx, final_status;
 static int late_completion_clock(void *ctx,uint64_t *now)
 {
@@ -40,8 +40,13 @@ static int wifi_write(void *ctx,uint32_t off,uint32_t value)
     if(fail_scan_tx&&off==0x200&&m.write&&m.position==4){++m.accesses;return 0;}
     int result=write_cb(ctx,off,value);
     if(off!=0x200||!m.write||m.position!=m.bytes)return result;
-    assert(command_at<14&&m.bytes==512&&!memcmp(m.transmitted,transcript[command_at],512));++command_at;
     uint16_t id=(uint16_t)(m.transmitted[8]|(uint16_t)m.transmitted[9]<<8);
+    if(one_channel&&id==0x1000){
+        /* The scan request of one channel: that channel alone in the table, one channel counted, the rest as the full one. */
+        uint8_t want[512];memcpy(want,transcript[command_at],512);
+        memset(want+16,0,12);memcpy(want+16,transcript[command_at]+16+6*(one_channel-1),6);want[16+367]=1;
+        assert(command_at<14&&m.bytes==512&&!memcmp(m.transmitted,want,512));++command_at;
+    }else{assert(command_at<14&&m.bytes==512&&!memcmp(m.transmitted,transcript[command_at],512));++command_at;}
     memset(receive,0,sizeof(receive));uint8_t p[28]={0};unsigned n=0,at=0;uint16_t cfm=id+1;
     if(id==0x69){n=16;for(unsigned i=0;i<4;++i)put32(p+4*i,0x200000+i*0x1000);}
     else if(id==0x73){n=6;p[0]=2;for(unsigned i=1;i<6;++i)p[i]=(uint8_t)i;}
@@ -71,7 +76,7 @@ static void restore_ready(void)
     m=ready_model;host=ready_host;card=ready_card;transport=ready_transport;
     runtime=ready_runtime;firmware=ready_firmware;wifi=ready_wifi;
     memset(receive,0,sizeof(receive));command_at=13;scan_count=0;
-    drop_scan=corrupt_result=fail_scan_tx=final_status=0;
+    drop_scan=corrupt_result=fail_scan_tx=final_status=one_channel=0;
 }
 static void wifi_fault(void)
 {
@@ -401,6 +406,15 @@ int main(int argc,char **argv)
         assert(k->last_reason==skips[corrupt-1].reason&&k->last_frequency==skips[corrupt-1].frequency);
         assert(k->last_bytes==skips[corrupt-1].bytes&&k->last_band==skips[corrupt-1].band);
     }
+    /* A scan of one configured channel sends that channel only; the full scan after it sends them all again. */
+    for(unsigned c=0;c<2;++c){
+        restore_ready();one_channel=c+1;assert(aic8800_transport_scan_channel(&transport,c,m.now+2000));
+        assert(!aic8800_transport_scan_channel(&transport,2,m.now+2000)&&wifi.scan_channel==c+1u);run_scan();
+        assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error&&wifi.scan_done&&scan_count==1);
+        idle();assert(aic8800_transport_take_scan(&transport,&summary));
+    }
+    restore_ready();assert(aic8800_transport_scan(&transport,m.now+2000)&&!wifi.scan_channel);run_scan();
+    assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error);idle();assert(aic8800_transport_take_scan(&transport,&summary));
     /* A nonzero completion status ends the scan with its results and keeps the status, as the reference does. */
     restore_ready();final_status=7;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();
     assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&wifi.summary.status==7&&!wifi.error);
