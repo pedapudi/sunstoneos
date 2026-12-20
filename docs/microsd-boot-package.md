@@ -187,16 +187,10 @@ evidence.
 
 ## Optional card DRAM restore image
 
-`--restore-variant` accepts the manifest from `tools/prepare-card-ddr.py` while
-`--boot0` still supplies the pinned original. The packager verifies the derived
-image hash, eGON checksum, allowed branch destinations and unchanged bytes.
-It also binds the manifest's temperature policy, helper identity and unit
-locations to the configuration consumed by the bootstrap. The output manifest
-records the derivative separately from its original dependency. Without this
-option the package contains the original boot0.
-
-The [restore design](designs/dram-training-restore.md#card-boots-need-a-host-built-boot0-variant)
-defines the reserved helper extents and backup-first preparation. Packaging does
-not install those helpers, reserve physical card space or qualify the modified
-boot path. Current default variants perform full training because capture
-temperature limits remain unqualified.
+`tools/prepare-microsd-boot.py` packs only the pinned stock boot0 and refuses
+card DRAM restore manifests. The card DRAM restore variant halts in `card_stop`
+on post-edit failures and relies on the FEL recovery gate's armed 16 s WDT0 to
+return the board; packaging it without the gate would leave `card_stop` without
+a watchdog. Compose the restore variant with the FEL recovery gate using
+`tools/card-fel-image.py --restore-variant MANIFEST` instead
+([restore design](designs/dram-training-restore.md#card-boots-compose-the-fel-gate-with-the-restore-boot0-variant)).

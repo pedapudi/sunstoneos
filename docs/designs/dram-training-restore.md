@@ -84,14 +84,20 @@ assigns paired training-record copies A and B inside `[40960, 139264)`, clear
 of the boot area, slots A and B, and the FAT32 partition at sector 139,264.
 The default card slice (`CARD_ALLOCATION_DEFAULT` in
 `tools/card_ddr_layout.py`) divides those twelve 4 MiB SD allocation units into
-Slot A `40960:40960` (20 MiB), Slot B `81920:40960` (20 MiB), Training Record A
-`122880:8192` (4 MiB) and Training Record B `131072:8192` (4 MiB). The largest
-current OS image (`mimus`, 10.01 MiB flattened: 6.01 MiB runtime plus 4.00 MiB
-area) fits in each 20 MiB slot with 9.99 MiB of headroom, and MBR and FAT32
-remain untouched. Each paired copy needs at least 128 sectors (49 for the
-record, 64 for the helper from offset 64). A host backup precedes each write
-session. The writer commits the header after the payload, so a record with a
-mismatched CRC after an interruption causes boot0 to run full training.
+Slot A `40960:40960` (20 MiB, AUs 5–9), Training Record A `81920:8192` (4 MiB,
+AU 10), Slot B `90112:40960` (20 MiB, AUs 11–15) and Training Record B
+`131072:8192` (4 MiB, AU 16). Both existing slot start sectors (`40960` and
+`90112`), MBR and FAT32 remain untouched. Each 20 MiB slot holds current
+`mimus` payloads (10.01 MiB, 20,507 sectors, 9.99 MiB headroom) as well as the
+largest historical resident payload on port 3-3 (`1797223908942700433-93010a8e`,
+16.59 MiB, 33,984 sectors ending at 124,095, 3.41 MiB headroom). `boot-slots.py`
+and `training-record.py` inspect live slot headers in the supplied card image
+and refuse any allocation that overlaps a live slot extent or leaves a live
+slot extent outside its assigned slot region. Each paired copy needs at least
+128 sectors (49 for the record, 64 for the helper from offset 64). A host
+backup precedes each write session. The writer commits the header after the
+payload, so a record with a mismatched CRC after an interruption causes boot0
+to run full training.
 [Card layout](../boot-slots.md#card-layout) [Storage preservation](../goal.md)
 
 ## Card boots compose the FEL gate with the restore boot0 variant
@@ -146,11 +152,11 @@ The helper uses a private stack at `0x9b000..0x9f000`. Record A and B buffers oc
 
 The helper checks both copies without editing parameters, using the fixed address and mask profile, the actual SID, the original firmware identity, the selected parameter CRC, the live THS DDR temperature against the record's capture temperature and band, and the highest nonzero generation (A first on a tie), and applies only the selected record. The record names the original boot0 checksum; the derivative's and composed first stage's checksums differ. The host producer pins every unchanged byte and the allowed call and timer patches. A nine-word version-2 configuration block at `0x47ac8` supplies the unknown-temperature policy bit, unit sectors, helper length and CRC, I/O deadline ticks, and maximum temperature band in m°C; `validate_variant` checks those bytes against the manifest and the helper artifact.
 
-A missing, corrupt, stale, wrong-board, out-of-band-temperature or otherwise ineligible record calls the original `init_DRAM` once with the original parameters. After restore starts, a readback, size or sampled-memory failure stores its error in SRAM `0x8601c` and RTC `FAULT` (`0x07090110`) and stops (`card_stop`). The default derived image enforces the THS temperature band (`--temp-band-mc`, default 15,000 m°C, basis not yet measured) and rejects un-stamped records (`INT32_MIN`). `--experimental-unknown-temperature` admits un-stamped room-temperature records for supervised bench tests while keeping false physical and thermal qualification fields in its manifest.
+A missing, corrupt, stale, wrong-board, out-of-band-temperature or otherwise ineligible record calls the original `init_DRAM` once with the original parameters. If RTC `FAULT` (`0x07090110`) already holds an OS fault (`0xfa......`, left by a serving-OS hang), `card_policy_gate` falls back directly to full training without modifying `FAULT`, `ESR`, `ELR` or `FAR`. After restore starts, a readback, size or sampled-memory failure stores its error in SRAM `0x8601c` and enters `card_stop`: when `FAULT` is zero or holds an earlier `0x0c06xxxx` card-stop crumb, `card_stop` clears `ESR`/`ELR`/`FAR` (preventing mixed decodes), writes `0x0c060000 | code` (or `0x0c060100 | code` plus `GP2 = A733_CARD_FEL_RETRAIN` on an autonomous cold boot), and halts; if `FAULT` already holds a non-`0x0c06` fault, `card_stop` leaves `FAULT`/`ESR`/`ELR`/`FAR` and `GP2` intact so the watchdog returns to FEL with the OS fault preserved. The default derived image enforces the THS temperature band (`--temp-band-mc`, default 15,000 m°C, basis not yet measured) and rejects un-stamped records (`INT32_MIN`). `--experimental-unknown-temperature` admits un-stamped room-temperature records for supervised bench tests while keeping false physical and thermal qualification fields in its manifest.
 
-The host interface takes `--boot0`, `--restore-set`, `--allocation`, `--backup` and `--output`, plus optional `--io-budget-ticks`, `--temp-band-mc` and `--experimental-unknown-temperature`. The allocation must bind the ordinary backup's hash and capacity and contain two disjoint reserved record units. The output holds `boot0-card-restore.bin`, `card-ddr-helper.bin`, `manifest.json` and a `helper-plan/plan.json`. `tools/card-fel-image.py --restore-variant manifest.json` composes the derivative with the FEL recovery gate into `boot0-fel-first-stage.fex`; `tools/prepare-microsd-boot.py --restore-variant manifest.json` also selects the derivative while requiring the pinned `--boot0` input.
+The host interface takes `--boot0`, `--restore-set`, `--allocation`, `--backup` and `--output`, plus optional `--io-budget-ticks`, `--temp-band-mc` and `--experimental-unknown-temperature`. The allocation must bind the ordinary backup's hash and capacity, contain two disjoint reserved record units, and keep every live slot extent inside its slot region and clear of the record units. The output holds `boot0-card-restore.bin`, `card-ddr-helper.bin`, `manifest.json` and a `helper-plan/plan.json`. `tools/card-fel-image.py --restore-variant manifest.json` is the only packager that accepts the derivative, composing it with the FEL recovery gate into `boot0-fel-first-stage.fex`; `tools/prepare-microsd-boot.py` refuses restore variants so an ungated boot0 cannot leave `card_stop` without an armed watchdog.
 
-Read caps: the first valid helper uses 22 sectors (11,144 bytes) and the two records 48 sectors (35,840 bytes total). A bad first helper followed by a valid second uses 47,104 bytes; the format caps both helpers and both records at 226 sectors, 115,712 bytes, under one non-refreshable four-second budget. Restore performs 879 masked PHY writes and up to 89 rewrites of other wide-memory halfwords, a readback pass and a separate 879-read final pass; the quick check writes and reads 262,392 bytes each way. `checks/card-ddr.py` executes the exact composed first stage in Unicorn across 34 cases (warm/request gate paths, temperature-stamped and experimental restore, temperature refusals, corrupt-record fallbacks, bench `card_stop` returning to FEL with RTC `FAULT` preserved, autonomous one-shot retrain without looping, inactive timer equivalence, and host `validate_variant` refusals).
+Read caps: the first valid helper uses 22 sectors (11,144 bytes) and the two records 48 sectors (35,840 bytes total). A bad first helper followed by a valid second uses 47,104 bytes; the format caps both helpers and both records at 226 sectors, 115,712 bytes, under one non-refreshable four-second budget. Restore performs 879 masked PHY writes and up to 89 rewrites of other wide-memory halfwords, a readback pass and a separate 879-read final pass; the quick check writes and reads 262,392 bytes each way. `checks/card-ddr.py` executes the exact composed first stage in Unicorn across 44 cases (warm/request gate paths, temperature-stamped and experimental restore, THS calibration and GPADC24M clock-restore invariants, temperature refusals, corrupt-record fallbacks, bench `card_stop` returning to FEL with RTC `FAULT` preserved, autonomous one-shot retrain without looping, OS-fault preservation, ungated-packaging refusal, live-slot overlap refusal, inactive timer equivalence, and host `validate_variant` refusals).
 
 ## RAM-only implementation contract
 
@@ -254,7 +260,7 @@ requires reviewed ownership of the record extents.
 | Record CRC | Bounded by the 24 KiB record limit | Instruction-checked |
 | Quick check | 31 address-line words and sixteen 4 KiB windows below 4 GiB; 262,392 bytes each way | Measured on the board by mailbox words 25 and 26 |
 | FEL fallback | One WDT0 reset (about 6 s) and one four-P-state training (about 5.1 s) | Only after a failed or hung restore |
-| Hook code | 768 bytes in 1,024 bytes of slots 8–15; separate 11,144-byte helper; 872-byte gate | Eight zero presence words; reserved helper extents; fits in 482-sector first stage |
+| Hook code | 796 bytes in 1,024 bytes of slots 8–15; separate 11,144-byte helper; 872-byte gate | Eight zero presence words; reserved helper extents; fits in 482-sector first stage |
 | Pre-admission fallback on a card | One full training in the same boot, about 5.1 s plus any successful reads | Bounded within the gate's 16 s WDT0 by the 4 s I/O cap |
 
 ## Open work
