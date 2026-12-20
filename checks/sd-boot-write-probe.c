@@ -2,10 +2,9 @@
  *
  * Exercises every pre-write refusal (CID mismatch, non-sector card, backup hash
  * mismatch, backup read error, wrong length/header, bad bounds blob, extents
- * outside admit_boot_area classes, invalid MBR moves) verifying ZERO write
+ * outside the admitted classes, every sector-0 write) verifying ZERO write
  * commands and ZERO bounds bindings; verifies header-last write ordering for
- * multi-sector and single-sector boot-area writes and direct write for MBR
- * moves; verifies read-back mismatch leaves the first sector zero (both in
+ * multi-sector and single-sector boot-area writes; verifies read-back mismatch leaves the first sector zero (both in
  * VERIFY_REST and via re-zero in VERIFY_ALL); and writes sample binary reports
  * so checks/sd-boot-write-probe.py can validate apps/sd-boot-write-probe/input.py. */
 #include "write_extent.h"
@@ -376,7 +375,7 @@ int main(int argc, char **argv)
         assert(rep.failing_step == SBW_STEP_EXTENT_CLASS && g_fx.bind_calls == 0 && g_fx.write_calls == 0);
     }
 
-    /* 8b. Invalid MBR move (moves start earlier or alters boot code) -> refused before any write. */
+    /* 8b. Any sector-0 write (partition table) -> refused before any write, whatever it holds. */
     reset_fx();
     compute_backup_sha(&g_fx.card, bsha);
     uint8_t bad_mbr[512];
@@ -424,7 +423,7 @@ int main(int argc, char **argv)
     assert(g_fx.log[0].first == 81920 && g_fx.log[0].count == 1 && g_fx.log[0].all_zero == 1);
     assert(g_fx.log[1].first == 81920 && g_fx.log[1].count == 1 && g_fx.log[1].first_byte == cand8[0]);
 
-    /* 11. Nominal MBR move (0:1, FAT_START -> MOVED_START): written directly without zeroing sector 0. */
+    /* 11. Even a well-formed partition move (0:1, FAT_START -> MOVED_START) is refused before any write. */
     reset_fx();
     compute_backup_sha(&g_fx.card, bsha);
     uint8_t good_mbr[512];
@@ -432,9 +431,8 @@ int main(int argc, char **argv)
     put32(good_mbr + 446 + 8, MOVED_START); put32(good_mbr + 446 + 12, MOVED_COUNT);
     blen = build_bounds_blob(blob, 0, 1, bsha, CARD_CID);
     fill_input(&g_in, blob, blen, 0, good_mbr, 512);
-    assert(run_case(&good_card, &rep) == SBW_OK);
-    assert(g_fx.write_calls == 1 && g_fx.log[0].first == 0 && g_fx.log[0].count == 1 && g_fx.log[0].all_zero == 0);
-    assert(rep.sector0_expected == 1 && rep.fat_mount_status == 0);
+    assert(run_case(&good_card, &rep) == SBW_ERR_EXTENT_CLASS && rep.failing_step == SBW_STEP_EXTENT_CLASS);
+    assert(g_fx.bind_calls == 0 && g_fx.write_calls == 0);
 
     /* 12. Read-back mismatch during VERIFY_REST (sector 18): first sector 16 stays zero, never written with candidate. */
     reset_fx();
@@ -477,6 +475,6 @@ int main(int argc, char **argv)
     assert(rep.failing_step == SBW_STEP_VERIFY_ALL && rep.first_sector_rezeroed == 1u);
     assert(sector_is_zero(&g_fx.card, 81920));
 
-    puts("PASS: sd-boot-write-probe fixture: 14 cases (CID/backup/length/header/bounds/class/MBR refusals with 0 writes; header-last order; MBR move; VERIFY_REST and VERIFY_ALL mismatches leave first sector zero)");
+    puts("PASS: sd-boot-write-probe fixture: 14 cases (CID/backup/length/header/bounds/class/MBR refusals with 0 writes; header-last order; partition-table writes refused; VERIFY_REST and VERIFY_ALL mismatches leave first sector zero)");
     return 0;
 }

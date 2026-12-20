@@ -60,22 +60,6 @@ static int parse_mbr_fat32(const uint8_t mbr[512], uint64_t card_sectors,
     return 1;
 }
 
-/* tools/storage_bounds.py mbr_move: a sector-0 candidate may change only the
- * single FAT32 entry's start and size, moving start later (>= 512) while keeping
- * its end and all other bytes intact. */
-static int valid_mbr_move(const uint8_t current[512], const uint8_t candidate[512],
-                          unsigned fat_idx, uint64_t old_start, uint64_t old_count)
-{
-    if (candidate[510] != 0x55u || candidate[511] != 0xaau) return 0;
-    size_t at = 446u + 16u * (size_t)fat_idx;
-    if (memcmp(candidate, current, at + 8u) != 0) return 0;
-    if (memcmp(candidate + at + 16u, current + at + 16u, 512u - (at + 16u)) != 0) return 0;
-    uint64_t new_start = le32(candidate + at + 8u);
-    uint64_t new_count = le32(candidate + at + 12u);
-    return new_start > old_start && new_start >= 512u && new_count > 0 &&
-           new_start + new_count == old_start + old_count;
-}
-
 struct backup_ctx {
     const struct sbw_ops *ops;
     struct sbw_report *report;
@@ -210,10 +194,11 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
 
     /* 4. Check extent geometric class against tools/storage_bounds.py admit_boot_area. */
     report->last_step = SBW_STEP_EXTENT_CLASS;
-    int is_mbr = (write_first == 0u && write_count == 1u);
+    /* The partition table (sector 0) is never written: a moved partition start that holds no FAT32 volume could not be
+     * moved back by this probe, and nothing in the card DRAM restore needs it. */
     int is_first_stage = (write_first >= 16u && write_first + write_count <= 512u);
     int is_above_512 = (write_first >= 512u);
-    if (!is_mbr && !is_first_stage && !is_above_512)
+    if (!is_first_stage && !is_above_512)
         return fail_at(report, SBW_STEP_EXTENT_CLASS, SBW_ERR_EXTENT_CLASS, 1);
 
     /* 5. Check card addressing and CID before reading the 497 backup sectors or binding writes. */
@@ -226,7 +211,7 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
             return fail_at(report, SBW_STEP_CID, SBW_ERR_CID, 2u + i);
     }
 
-    /* 6. Read sector 0 (MBR) and check partition boundary / MBR-move rules (admit_boot_area). */
+    /* 6. Read sector 0 (MBR): the extent must end before the FAT32 partition (admit_boot_area). */
     report->last_step = SBW_STEP_MBR;
     uint8_t sector0_before[512];
     if (ops->read(ops->context, 0, 1, sector0_before) != 1)
@@ -237,12 +222,8 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
         return fail_at(report, SBW_STEP_MBR, SBW_ERR_MBR, 2);
 
     report->last_step = SBW_STEP_EXTENT_CLASS;
-    if (is_mbr) {
-        if (!valid_mbr_move(sector0_before, candidate, fat_idx, fat_start, fat_count))
-            return fail_at(report, SBW_STEP_EXTENT_CLASS, SBW_ERR_EXTENT_CLASS, 2);
-    } else if (write_first + write_count > fat_start) {
+    if (write_first + write_count > fat_start)
         return fail_at(report, SBW_STEP_EXTENT_CLASS, SBW_ERR_EXTENT_CLASS, 3);
-    }
 
     /* 7. Re-read backup ranges (0:1 16:496) from card and verify SHA-256 against blob. */
     report->last_step = SBW_STEP_BACKUP_VERIFY;
@@ -260,37 +241,33 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
         return fail_at(report, SBW_STEP_BIND, SBW_ERR_BIND, 1);
 
     /* 9. Header-last write sequence.
-     * For every non-MBR extent (write_first != 0), zero the first sector first
-     * and verify it reads back zero, write and read-back sectors 1..count-1,
-     * then write the first sector last and read back the whole extent. An MBR
-     * write (sector 0 alone) is written directly without zeroing sector 0. */
-    int staged = !is_mbr;
+     * Zero the first sector and verify it reads back zero, write and read back
+     * sectors 1..count-1, then write the first sector last and read back the
+     * whole extent. */
     uint64_t fail_sec = 0;
     uint64_t w0 = read_ticks(ops);
 
-    if (staged) {
-        report->last_step = SBW_STEP_ZERO_FIRST;
-        if (!write_range(ops, ws->scratch, report, NULL, write_first, 0, 1, &fail_sec))
-            return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_WRITE, fail_sec);
-        if (!read_compare(ops, ws->scratch, NULL, write_first, 0, 1, NULL,
+    report->last_step = SBW_STEP_ZERO_FIRST;
+    if (!write_range(ops, ws->scratch, report, NULL, write_first, 0, 1, &fail_sec))
+        return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_WRITE, fail_sec);
+    if (!read_compare(ops, ws->scratch, NULL, write_first, 0, 1, NULL,
+                      &report->mismatches, &report->first_mismatch, &fail_sec))
+        return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_READ, fail_sec);
+    if (report->mismatches)
+        return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_MISMATCH, write_first);
+
+    if (write_count > 1u) {
+        report->last_step = SBW_STEP_WRITE_REST;
+        if (!write_range(ops, ws->scratch, report, candidate, write_first, 1, write_count, &fail_sec))
+            return fail_at(report, SBW_STEP_WRITE_REST, SBW_ERR_WRITE, fail_sec);
+
+        report->last_step = SBW_STEP_VERIFY_REST;
+        if (!read_compare(ops, ws->scratch, candidate, write_first, 1, write_count, NULL,
                           &report->mismatches, &report->first_mismatch, &fail_sec))
-            return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_READ, fail_sec);
+            return fail_at(report, SBW_STEP_VERIFY_REST, SBW_ERR_READ, fail_sec);
         if (report->mismatches)
-            return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_MISMATCH, write_first);
-
-        if (write_count > 1u) {
-            report->last_step = SBW_STEP_WRITE_REST;
-            if (!write_range(ops, ws->scratch, report, candidate, write_first, 1, write_count, &fail_sec))
-                return fail_at(report, SBW_STEP_WRITE_REST, SBW_ERR_WRITE, fail_sec);
-
-            report->last_step = SBW_STEP_VERIFY_REST;
-            if (!read_compare(ops, ws->scratch, candidate, write_first, 1, write_count, NULL,
-                              &report->mismatches, &report->first_mismatch, &fail_sec))
-                return fail_at(report, SBW_STEP_VERIFY_REST, SBW_ERR_READ, fail_sec);
-            if (report->mismatches)
-                return fail_at(report, SBW_STEP_VERIFY_REST, SBW_ERR_MISMATCH,
-                               write_first + report->first_mismatch / 512u);
-        }
+            return fail_at(report, SBW_STEP_VERIFY_REST, SBW_ERR_MISMATCH,
+                           write_first + report->first_mismatch / 512u);
     }
 
     report->last_step = SBW_STEP_WRITE_FIRST;
@@ -310,23 +287,21 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
         return fail_at(report, SBW_STEP_VERIFY_ALL, SBW_ERR_READ, fail_sec);
 
     if (report->mismatches) {
-        if (staged) {
-            report->last_step = SBW_STEP_REZERO;
-            uint64_t rz_mis = 0, rz_at = 0, rz_fail = 0;
-            int z = write_range(ops, ws->scratch, report, NULL, write_first, 0, 1, &rz_fail);
-            if (z) z = read_compare(ops, ws->scratch, NULL, write_first, 0, 1, NULL, &rz_mis, &rz_at, &rz_fail);
-            report->first_sector_rezeroed = (z && !rz_mis) ? 1u : 2u;
-        }
+        report->last_step = SBW_STEP_REZERO;
+        uint64_t rz_mis = 0, rz_at = 0, rz_fail = 0;
+        int z = write_range(ops, ws->scratch, report, NULL, write_first, 0, 1, &rz_fail);
+        if (z) z = read_compare(ops, ws->scratch, NULL, write_first, 0, 1, NULL, &rz_mis, &rz_at, &rz_fail);
+        report->first_sector_rezeroed = (z && !rz_mis) ? 1u : 2u;
         return fail_at(report, SBW_STEP_VERIFY_ALL, SBW_ERR_MISMATCH,
                        write_first + report->first_mismatch / 512u);
     }
 
-    /* 10. Re-read sector 0: must be unchanged for non-MBR writes, or equal to candidate for an MBR write. */
+    /* 10. Re-read sector 0: it must be unchanged. */
     report->last_step = SBW_STEP_VERIFY_SECTOR0;
     uint8_t sector0_after[512];
     if (ops->read(ops->context, 0, 1, sector0_after) != 1)
         return fail_at(report, SBW_STEP_VERIFY_SECTOR0, SBW_ERR_READ, 0);
-    report->sector0_expected = memcmp(is_mbr ? candidate : sector0_before, sector0_after, 512u) == 0 ? 1u : 0u;
+    report->sector0_expected = memcmp(sector0_before, sector0_after, 512u) == 0 ? 1u : 0u;
     if (!report->sector0_expected)
         return fail_at(report, SBW_STEP_VERIFY_SECTOR0, SBW_ERR_SECTOR0, 0);
 

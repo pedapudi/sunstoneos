@@ -29,27 +29,26 @@ checks:
    `16:496`, within the card's sector count);
 3. the raw-extent header (mode 10, zero padding, matching first sector and
    sector count);
-4. the extent class admitted by `admit_boot_area` (sector 0 alone, sectors
-   `16..511`, or from sector 512 below the FAT32 partition);
+4. the extent class: sectors `16..511`, or from sector 512 below the FAT32
+   partition. The probe never writes sector 0 (the partition table), although
+   `admit_boot_area` admits a partition-start move there: a moved start that
+   holds no FAT32 volume could not be moved back by this probe;
 5. sector addressing (SDHC/SDXC) and exact CID match against the live card;
-6. the live MBR in sector 0 (one FAT32 entry, partition boundary, and for
-   sector 0 alone a valid partition-start move);
+6. the live MBR in sector 0 (one FAT32 entry; the extent ends before the
+   partition);
 7. re-reading all 497 backup sectors (`0:1` and `16:496`) in order and
    matching their SHA-256 against the blob.
 
 Only after every check passes does the probe call
 `a733_mmc_platform_native_bind_bounds` and begin writing:
 
-- For every non-MBR extent (`first != 0`): write the first sector as zeros and
+- Write the extent's first sector as zeros and
   verify it reads back zero; write sectors `1..count-1` and read them back;
   write the first sector last; read back the full extent and hash it. If the
   final read-back differs, re-zero the first sector and verify it reads back
   zero. While the first sector is zero, the ROM finds no boot0 header and
   enters FEL, and boot0 ignores a zeroed training-record header.
-- For an MBR move (`first == 0`, `count == 1`): write sector 0 directly and
-  read it back.
-- Re-read sector 0 (unchanged for non-MBR writes, equal to the candidate for an
-  MBR write) and mount the MBR's FAT32 partition read-only (`fat32_ro.c`).
+- Re-read sector 0 (it must be unchanged) and mount the MBR's FAT32 partition read-only (`fat32_ro.c`).
 
 On any controlled refusal or read-back mismatch with a healthy controller, the
 probe closes the card, restores the baseline registers and returns a 616-byte
