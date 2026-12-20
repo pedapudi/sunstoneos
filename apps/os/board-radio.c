@@ -1919,6 +1919,9 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 /* Authorized. The trace keeps the slowest confirmation. Without the address stage this is the end. */
                 if(r->assoc.stage<6){
                     r->assoc.stage=6;r->assoc.ms_authorized=(uint32_t)(now/1000u)&0xffffu;
+#ifdef SUNSTONE_A733_OS
+                    if(os_log_milestone)os_log_milestone("Wi-Fi associated");
+#endif
                     radio_bench_authorized(r);
                     if(r->config.report_memory.allocate){struct aic8800_transport_trace trace;capture_trace(r,&trace);
                         a733_radio_report_trace(&r->report,&trace);}

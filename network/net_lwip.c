@@ -96,7 +96,7 @@ static struct lwip_timeout {
     sys_timeout_handler handler;
     void *arg;
 } *g_timeouts;
-static bool g_timeout_failed;
+static bool g_timeout_failed, g_dhcp_logged;
 
 extern void os_log_ssh(void *, const char *) __attribute__((weak));
 /* Boot milestones in the OS log (include/sunstone_log_owner.h); absent outside the OS. */
@@ -869,6 +869,7 @@ void net_lwip_init(struct net *n)
     memset(g_arp_used, 0, sizeof g_arp_used);
     g_dns_pending = 0;
     g_closing = false;
+    g_dhcp_logged = false;
     memcpy(&g_rand, n->env.secret + 8, sizeof g_rand);
     g_rand |= 1;
     g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
@@ -968,7 +969,10 @@ void net_lwip_dhcp(struct net *n)
      * lwIP backoff (2.0 s) instead of firing early at an inherited 500 ms phase. */
     timer_last[T_DHCP_FINE] = n->now;
     timer_last[T_DHCP_COARSE] = n->now;
-    dhcp_start(&g_netif);
+    if (dhcp_start(&g_netif) == ERR_OK && !g_dhcp_logged && os_log_milestone) {
+        g_dhcp_logged = true;
+        os_log_milestone("DHCP request sent");
+    }
 }
 
 void net_lwip_link_down(struct net *n)

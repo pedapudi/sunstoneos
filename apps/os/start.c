@@ -21,6 +21,8 @@
 #include "sunstone_log_owner.h"
 #include "a733_card_ddr_decision.h"
 extern uint32_t board_dram_restore_decision(void) __attribute__((weak));
+extern void board_boot_timeline_ready(uint64_t ticks) __attribute__((weak));
+extern int board_boot_timeline(struct a733_boot_timeline *out) __attribute__((weak));
 static void log_dram_restore(void)
 {
     const uint32_t word = board_dram_restore_decision ? board_dram_restore_decision() : 0u;
@@ -49,6 +51,14 @@ static void log_dram_restore(void)
     #undef PUT_HEX
     #undef PUT
     line[n] = '\0';
+    os_log_boot_append(SS_LOG_INFO, line);
+}
+static void log_boot_timeline(void)
+{
+    struct a733_boot_timeline tl = {0};
+    if (board_boot_timeline) (void)board_boot_timeline(&tl);
+    char line[OS_LOG_TIMELINE_BYTES + 1u];
+    (void)a733_boot_timeline_format(line, sizeof(line), &tl, A733_SMP_COUNTER_HZ);
     os_log_boot_append(SS_LOG_INFO, line);
 }
 #endif
@@ -103,6 +113,9 @@ int board_application_start(void)
         board_fail_note(SUNSTONE_CRUMB_FAIL_SITE(BOARD),0xfffb,(const void *)ss_account_start);return 0;}
 #endif
 #ifdef SUNSTONE_SYSINFO_LOG
+    if (board_boot_timeline_ready)
+        board_boot_timeline_ready(os_log_ticks());
+    log_boot_timeline();
     os_log_boot_ready();
 #endif
     return 1;

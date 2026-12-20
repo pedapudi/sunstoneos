@@ -125,10 +125,12 @@ __attribute__((used,retain)) const struct os_application os_applications[] = {
 const unsigned os_application_count=sizeof(os_applications)/sizeof(os_applications[0]);
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
-/* The sealed prefix holds both startup markers, the stage-2 handoff milestone, the card DRAM restore line and the name of every linked start hook. */
+/* The sealed prefix holds both startup markers, the stage-2 handoff milestone, the card DRAM restore line,
+ * the boot timeline summary line, and the name of every linked start hook. */
 #define LOG_START_WORDS(NAME, name, prefix, start, with, owners, class) with(+ SS_LOG_RECORD_WORDS(sizeof(name)-1))
 uint64_t os_log_boot_words[SS_LOG_RECORD_WORDS(sizeof(OS_LOG_START)-1) + SS_LOG_RECORD_WORDS(sizeof(OS_LOG_READY)-1)
                            + 2u * SS_LOG_RECORD_WORDS(OS_LOG_MILESTONE_BYTES)
+                           + SS_LOG_RECORD_WORDS(OS_LOG_TIMELINE_BYTES)
                            OS_SERVICE_ROWS(LOG_START_WORDS)
 #ifdef SUNSTONE_APPLICATION_ENTRY
                            + SS_LOG_RECORD_WORDS(sizeof(SUNSTONE_APPLICATION_NAME)-1)

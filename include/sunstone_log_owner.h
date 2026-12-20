@@ -16,8 +16,10 @@ void os_log_radio(unsigned level, const char *event);
 
 #define OS_LOG_START "OS services starting"
 #define OS_LOG_READY "OS services ready"
-/* The longest milestone line, "EVENT ticks=N" (apps/os/obs-log.c); the boot prefix holds one, the stage-2 handoff. */
+/* The longest milestone line, "EVENT ticks=N" (apps/os/obs-log.c); the boot prefix holds the stage-2 handoff,
+ * the card DRAM restore line, and the single boot timeline summary line. */
 #define OS_LOG_MILESTONE_BYTES 63u
+#define OS_LOG_TIMELINE_BYTES  224u
 #define OS_LOG_SCANNED "scan completed"
 #define OS_LOG_DOWN "radio down"
 #define OS_LOG_FAILED "radio failure"

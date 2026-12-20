@@ -398,6 +398,58 @@ static int read_dram_restore(void *ctx, struct os_obs_output *out)
     return 0;
 }
 
+extern int board_boot_timeline(struct a733_boot_timeline *out) __attribute__((weak));
+static const char *const boot_timeline_sd_modes[] = { A733_BOOT_TL_SD_MODE_NAMES, "unknown" };
+static const struct ss_obs_field boot_timeline_fields[] = {
+    U("gate_ticks", "ticks", "CNTPCT at FEL recovery gate cold path"),
+    U("dram_enter_ticks", "ticks", "CNTPCT at boot0 init_DRAM hook entry"),
+    U("dram_ready_ticks", "ticks", "CNTPCT when DRAM was ready"),
+    U("stage2_start_ticks", "ticks", "CNTPCT at stage-2 loader start"),
+    U("stage2_header_ticks", "ticks", "CNTPCT after stage-2 slot header reads"),
+    U("stage2_read_ticks", "ticks", "CNTPCT after stage-2 payload reads"),
+    U("stage2_hash_ticks", "ticks", "CNTPCT after stage-2 payload hash check"),
+    U("stage2_handoff_ticks", "ticks", "CNTPCT at stage-2 handoff to OS"),
+    U("os_start_ticks", "ticks", "CNTPCT at OS EL3 entry"),
+    U("os_ready_ticks", "ticks", "CNTPCT when OS services were ready"),
+    U("stage2_read_bytes", "B", "Bytes read from SD by stage 2"),
+    E("sd_mode", boot_timeline_sd_modes, "SD bus speed mode used by stage 2"),
+    U("sd_clock_hz", "Hz", "SD bus clock rate used by stage 2")
+};
+static struct ss_obs_writer boot_timeline_row;
+
+static int read_boot_timeline(void *ctx, struct os_obs_output *out)
+{
+    (void)ctx;
+    struct a733_boot_timeline tl = {0};
+    if (board_boot_timeline) (void)board_boot_timeline(&tl);
+    const uint32_t v = tl.valid;
+    const int have_sd = (v & A733_BOOT_TL_STAGE2_SD) != 0;
+    const uint64_t sd_mode = tl.sd_timing < A733_BOOT_TL_SD_MODE_COUNT
+        ? tl.sd_timing : A733_BOOT_TL_SD_MODE_COUNT;
+    out->row->ticks = ss_counter_ticks();
+    out->row->frequency = a733_counter_time_frequency();
+    struct ss_obs_value values[] = {
+        MAYBE(v & A733_BOOT_TL_GATE, tl.gate_ticks),
+        MAYBE(v & A733_BOOT_TL_DRAM_ENTER, tl.dram_enter_ticks),
+        MAYBE(v & A733_BOOT_TL_DRAM_READY, tl.dram_ready_ticks),
+        MAYBE(v & A733_BOOT_TL_STAGE2_START, tl.stage2_start_ticks),
+        MAYBE(v & A733_BOOT_TL_STAGE2_HEADER, tl.stage2_header_ticks),
+        MAYBE(v & A733_BOOT_TL_STAGE2_READ, tl.stage2_read_ticks),
+        MAYBE(v & A733_BOOT_TL_STAGE2_HASH, tl.stage2_hash_ticks),
+        MAYBE(v & A733_BOOT_TL_STAGE2_HANDOFF, tl.stage2_handoff_ticks),
+        MAYBE(v & A733_BOOT_TL_OS_START, tl.os_start_ticks),
+        MAYBE(v & A733_BOOT_TL_OS_READY, tl.os_ready_ticks),
+        MAYBE(have_sd, tl.stage2_read_bytes),
+        MAYBE(have_sd && tl.sd_clock_hz, sd_mode),
+        MAYBE(have_sd && tl.sd_clock_hz, tl.sd_clock_hz)
+    };
+    for (size_t i = 0; i < COUNT(values); ++i) {
+        int r = os_obs_set(out, i, values[i]);
+        if (r) return r;
+    }
+    return 0;
+}
+
 static int rt_obs_start(void)
 {
     struct a733_rt_plan plan;
@@ -452,6 +504,9 @@ int os_obs_devices_start(void)
     def=(struct ss_obs_def){.path="diag/dram-restore", .schema={dram_restore_fields,COUNT(dram_restore_fields)},
         .read=read_dram_restore};
     if (os_obs_register(&def,&dram_restore_row)) return 0;
+    def=(struct ss_obs_def){.path="diag/boot-timeline", .schema={boot_timeline_fields,COUNT(boot_timeline_fields)},
+        .read=read_boot_timeline};
+    if (os_obs_register(&def,&boot_timeline_row)) return 0;
     if (!rt_obs_start()) return 0;
     return controllers();
 }
