@@ -1,7 +1,7 @@
 # Card DRAM Training Restore: Coordinator Runbook (Port 3-3)
 
 Status: **host-tested; not yet run on a board.** Every composed-binary path
-passes in Unicorn (`checks/card-ddr.py`, 44 cases; `checks/card-fel-recovery.py`,
+passes in Unicorn (`checks/card-ddr.py`, 50 cases; `checks/card-fel-recovery.py`,
 139 cases; `checks/ddr-restore.py`, 24 cases). Do not leave card restore
 enabled on a card until full-map 12 GiB March C- has passed on that board after
 a FEL restore ([memory qualification](../memory-qualification.md)).
@@ -414,6 +414,12 @@ Expected result:
   **13.355–13.386 s**, saving **~4.6–4.9 s**; inferred from 5.094 s full
   training replaced by 40 ms init-only, 34.1 ms quick check, ~10 ms THS and
   ~60–250 ms PIO reads).
+- Decision observability (when the resident slot holds an OS image built with
+  `apps/os/dram-restore.c`): `info diag/dram-restore` (also included in `info`)
+  reports `outcome=restored step=none detail=1 raw=16777217 reason=copy=A`, and
+  `dmesg` prints `dram-restore restored 0x01000001 copy=A`. Any pre-admission
+  decline reports `outcome=declined` with its exact step, detail, raw word and
+  human-readable reason instead of declining silently.
 - Contact words after `reboot usb`: `GP2 = 0x0c024800`, `marker = 0x16aa16aa`,
   `LAST = 0x01116003`, `FAULT = 0`, `expected_reset = true`.
 - Stop rule: any `FAULT != 0` (especially `0x0c0600XX`), a failed `usb0_run`
@@ -468,7 +474,10 @@ Run Step 4's resident boot-once card boot again:
   copy B (blank), leaves `dram_para` untouched, and runs full four-P-state
   training in the same boot. `boot_once.usb0_run.os_device_s` rises back to
   **~13.3–13.5 s** (stock baseline 13.355–13.386 s) with `GP2 = 0x0c024800`,
-  `LAST = 0x01116003`, `FAULT = 0`.
+  `LAST = 0x01116003`, `FAULT = 0`. With an OS image built with
+  `apps/os/dram-restore.c`, `info diag/dram-restore` reports
+  `outcome=declined step=record_select detail=4354 raw=33952002 reason=a=header_crc,b=blank`
+  and `dmesg` prints `dram-restore declined 0x02061102 a=header_crc,b=blank`.
 
 ## Step 6: Negative case 2 — forced check failure reaches `card_stop` and returns to FEL
 

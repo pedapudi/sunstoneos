@@ -13,6 +13,7 @@
 #include "umem.h"
 #include "os.h"
 #include "a733_rt_partition.h"
+#include "a733_card_ddr_decision.h"
 #include "application.h"
 #include <string.h>
 #include "FreeRTOS.h"
@@ -362,6 +363,47 @@ static const struct ss_obs_field rt_class_fields[] = {
 };
 static struct ss_obs_writer rt_classes[A733_RT_CLASS_COUNT];
 
+extern uint32_t board_dram_restore_decision(void) __attribute__((weak));
+static const char *const dram_restore_outcomes[] = {"absent", "restored", "declined", "unknown"};
+static const char *const dram_restore_steps[] = {
+    "none", "policy_gate", "selector", "sd0_state", "capacity", "helper_crc", "record_select", "unknown"
+};
+static const struct ss_obs_field dram_restore_fields[] = {
+    E("outcome", dram_restore_outcomes, "Card DRAM restore boot0 outcome"),
+    E("step", dram_restore_steps, "Step where pre-admission declined"),
+    U("detail", NULL, "Step-specific copy or decline detail"),
+    U("raw", NULL, "Raw 32-bit decision word from SRAM 0x86004"),
+    {.name="reason", .type=SS_OBS_STRING, .kind=SS_OBS_GAUGE, .meaning="Human-readable decision summary", .max_bytes=48}
+};
+static struct ss_obs_writer dram_restore_row;
+
+static int read_dram_restore(void *ctx, struct os_obs_output *out)
+{
+    (void)ctx;
+    const uint32_t word = board_dram_restore_decision ? board_dram_restore_decision() : 0u;
+    const uint32_t raw_outcome = a733_card_ddr_outcome(word);
+    const uint32_t raw_step = a733_card_ddr_step(word);
+    const uint32_t detail = a733_card_ddr_detail(word);
+    const uint64_t outcome = !word ? 0u
+        : raw_outcome == A733_CARD_DDR_OUTCOME_RESTORED ? 1u
+        : raw_outcome == A733_CARD_DDR_OUTCOME_DECLINED ? 2u : 3u;
+    const uint64_t step = !word || raw_outcome != A733_CARD_DDR_OUTCOME_DECLINED ? 0u
+        : raw_step <= A733_CARD_DDR_STEP_RECORD ? raw_step : 7u;
+    char reason[48];
+    a733_card_ddr_reason(word, reason, sizeof reason);
+    out->row->ticks = ss_counter_ticks();
+    out->row->frequency = a733_counter_time_frequency();
+    struct ss_obs_value values[] = {
+        VALUE(outcome), VALUE(step), MAYBE(word != 0u, detail), VALUE(word),
+        {.present=true, .as.string={reason, strlen(reason)}}
+    };
+    for (size_t i = 0; i < COUNT(values); ++i) {
+        int r = os_obs_set(out, i, values[i]);
+        if (r) return r;
+    }
+    return 0;
+}
+
 static int rt_obs_start(void)
 {
     struct a733_rt_plan plan;
@@ -413,6 +455,9 @@ int os_obs_devices_start(void)
         def=(struct ss_obs_def){.path=path, .schema={cpu_fields,COUNT(cpu_fields)}, .read=read_cpu, .ctx=(void *)(uintptr_t)i};
         if (os_obs_register(&def,&cpus[i])) return 0;
     }
+    def=(struct ss_obs_def){.path="diag/dram-restore", .schema={dram_restore_fields,COUNT(dram_restore_fields)},
+        .read=read_dram_restore};
+    if (os_obs_register(&def,&dram_restore_row)) return 0;
     if (!rt_obs_start()) return 0;
     return controllers();
 }

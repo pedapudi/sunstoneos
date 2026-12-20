@@ -28,7 +28,7 @@ set(SUNSTONE_STRICT_ALIGN
   "/arch/"
   "/os-image/(boot|continue|platform)\\.[cS]$"
   "/freertos-a733-smp-cached/continue-core\\.c$"
-  "/apps/os/(admission|boot|continue|dma-open|platform|cpu-return[^/]*|identity)\\.[cS]$"
+  "/apps/os/(admission|boot|continue|dma-open|dram-restore|platform|cpu-return[^/]*|identity)\\.[cS]$"
   # The digest runs at EL3 from the boot, before the MMU is on; checks/codegen-alignment.py finds such units by the calls
   # from the EL3 roots.
   "/drivers/storage/storage_digest[a-z_]*\\.[cS]$"

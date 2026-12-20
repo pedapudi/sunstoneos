@@ -192,7 +192,7 @@ set_source_files_properties("${os_root}/drivers/gpu/a733_gpu_resources_native.c"
   PROPERTIES COMPILE_OPTIONS "-iquote${os_root}/platform/a733")
 # Retained per-core fault records and their previous-boot report
 # (docs/fault-capture.md); SUNSTONE_A733_FAULT_PAGE enables them.
-set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c apps/os/device-memory.c
+set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/dram-restore.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c apps/os/device-memory.c
   runtime/obs.c runtime/obs-account.c runtime/obs-log.c apps/os/obs-registry.c apps/os/obs-devices.c
   apps/os/obs-accel.c apps/os/obs-owner-stats.c apps/os/obs-log.c apps/os/net-observe.c
   kernel/umem/umem_policy.c arch/aarch64/umem_cpu.c

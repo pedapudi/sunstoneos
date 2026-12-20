@@ -19,6 +19,41 @@
 #endif
 #ifdef SUNSTONE_SYSINFO_LOG
 #include "sunstone_log_owner.h"
+#include "a733_card_ddr_decision.h"
+extern uint32_t board_dram_restore_decision(void) __attribute__((weak));
+static void log_dram_restore(void)
+{
+    const uint32_t word = board_dram_restore_decision ? board_dram_restore_decision() : 0u;
+    char line[OS_LOG_MILESTONE_BYTES + 1u];
+    size_t n = 0;
+    #define PUT(s) do { for (const char *p_ = (s); *p_ && n < OS_LOG_MILESTONE_BYTES; ++p_) line[n++] = *p_; } while (0)
+    PUT("dram-restore ");
+    if (!word) {
+        PUT("absent");
+    } else {
+        const uint32_t outcome = a733_card_ddr_outcome(word);
+        const uint32_t step = a733_card_ddr_step(word);
+        PUT(outcome == A733_CARD_DDR_OUTCOME_RESTORED ? "restored 0x" :
+            outcome == A733_CARD_DDR_OUTCOME_DECLINED ? "declined 0x" : "unknown 0x");
+        static const char hex[] = "0123456789abcdef";
+        for (unsigned sh = 8; sh-- && n < OS_LOG_MILESTONE_BYTES; )
+            line[n++] = hex[(word >> (sh * 4u)) & 0xfu];
+        PUT(" ");
+        if (outcome == A733_CARD_DDR_OUTCOME_DECLINED && step != A733_CARD_DDR_STEP_RECORD) {
+            static const char *const steps[] = {
+                "none", "policy_gate", "selector", "sd0_state", "capacity", "helper_crc", "record_select"
+            };
+            PUT(step < sizeof(steps) / sizeof(steps[0]) ? steps[step] : "unknown");
+            PUT(":");
+        }
+        char reason[48];
+        a733_card_ddr_reason(word, reason, sizeof reason);
+        PUT(reason);
+    }
+    #undef PUT
+    line[n] = '\0';
+    os_log_boot_append(SS_LOG_INFO, line);
+}
 #endif
 #include <stdbool.h>
 #include <string.h>
@@ -38,6 +73,7 @@ int board_application_pins(struct a733_pin_handoff *pins)
 #ifdef SUNSTONE_SYSINFO_LOG
     os_log_boot_start();
     os_log_boot_milestone("stage-2 handoff",os_boot()->armed_at);
+    log_dram_restore();
 #endif
     for(unsigned i=0;i<os_application_count;++i)if(os_applications[i].pins(pins)!=1)return 0;
     return 1;

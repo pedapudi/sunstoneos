@@ -225,6 +225,8 @@ void a733_smp_boot(void)
     if(!os_boot_prepare(&admission))a733_smp_stop(3,0x30c);
     extern int board_identity_prepare(uint64_t);
     if(!board_identity_prepare(admission.startup_deadline))a733_smp_stop(3,0x30a);
+    extern int board_dram_restore_prepare(uint64_t,uint64_t);
+    if(!board_dram_restore_prepare(admission.boot_source,admission.startup_deadline))a733_smp_stop(3,0x30d);
     /* The runner wrote the bench volume over FEL: clean it to DRAM before any core maps it. */
     if(admission.volume_bytes&&
        a733_cpu_coherence_publish(admission.volume_base,admission.volume_bytes,admission.startup_deadline)!=1)
