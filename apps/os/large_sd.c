@@ -429,6 +429,11 @@ static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
     memcpy(out, dma, (size_t)count * 512u);
     return 1;
 }
+/* The open's milestones in the boot log (include/sunstone_log.h; docs/designs/card-boot.md, "The boot timeline records
+ * each handover"), between the OS's readiness and "volume mounted": the PMIC wait passed, a card found still at 1.8 V,
+ * and the card identified, tuned and ready for reads. Weak: the host checks of the binding link no log. */
+extern void os_log_milestone(const char *event) __attribute__((weak));
+static void open_milestone(const char *event){if(os_log_milestone)os_log_milestone(event);}
 /* Runs in the SD0 owner task, which becomes the platform's owner task. */
 const struct os_sd_device *os_sd_open_owner_device(void)
 {
@@ -439,6 +444,7 @@ const struct os_sd_device *os_sd_open_owner_device(void)
         sd_pause();
     }
     struct device_memory_extent extent;
+    open_milestone("card open started");
     size_t descriptor_bytes = DEVICE_MEMORY_PAGE;
     /* Preserve the staging span with one IDMAC completion per write block. */
     descriptor_bytes = (OS_SD_SECTORS + 1u) * SUNXI_SMHC_DMA_DESCRIPTOR_BYTES;
@@ -495,6 +501,7 @@ const struct os_sd_device *os_sd_open_owner_device(void)
         } while(r==A733_MMC_BUSY&&board_live(NULL));
         if (r != A733_MMC_READY || !card.sectors) { retain_platform(); return DIAGP(8, PLAT(r)); }
         if (start18 || !found_at_1v8()) break;
+        open_milestone("card reopening at 1.8 V");
         /* The card was identified at 3.3 V but already signals 1.8 V (the rule above): one read so that the platform may close, close it with the bank at 3.3 V,
          * and open it again with the bank moved to 1.8 V first and the card re-entered with no CMD11, the lifetime proven on 3-3. */
         static uint8_t scratch[512];
@@ -515,6 +522,7 @@ const struct os_sd_device *os_sd_open_owner_device(void)
     memcpy(reopened ? os_sd_bank_reopen : os_sd_bank_first, platform.bank_raw, sizeof os_sd_bank_first);
     os_sd_pf_open = platform.pf_found; os_sd_pf_closed = 0;
     record_mode();
+    open_milestone("card identified");
     device = (struct os_sd_device){
         .sync = {NULL, sd_read, card.sectors},
         .buffer_sectors = (uint32_t)(buffer_bytes / 512u),

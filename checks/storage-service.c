@@ -168,11 +168,13 @@ void sunstone_net_memory_release(void *memory)
     free(h);
 }
 
-/* The boot milestone of a mount (apps/os/storage.c): logged once the volume is mounted, never on a failed mount. */
-static unsigned card_mounted;
+/* The boot milestones of a mount (apps/os/storage.c): "volume probed" once the boot sector is read, then "volume
+ * mounted" once the volume is mounted, never on a failed mount. */
+static unsigned card_probed, card_mounted;
 void os_log_milestone(const char *event)
 {
-    assert(!strcmp(event, "volume mounted"));
+    if (!strcmp(event, "volume probed")) { assert(card_probed == card_mounted); ++card_probed; return; }
+    assert(!strcmp(event, "volume mounted") && card_probed == card_mounted + 1);
     ++card_mounted;
 }
 

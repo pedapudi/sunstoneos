@@ -517,9 +517,15 @@ The gate and the hook write the shared SRAM words at 0x86080..0x8609f (magic
 `BTL1`; layout in `include/a733_card_ddr_decision.h`). The OS reads them once
 at EL3 and clears the magic. `info diag/boot-timeline` gives the same values in
 ticks, with the bytes stage 2 read and the card's bus mode and clock. The
-network milestones that follow (`radio power on`, `radio firmware ready`,
-`Wi-Fi associated`, `DHCP request sent`, `SSH listening`, `address leased`)
-are separate lines of the same log, each with its counter value.
+milestones that follow are separate lines of the same log, each with its
+counter value. The card's open and mount log `card open started` (the SD0
+owner has the PMIC service), `card reopening at 1.8 V` (only when the card
+still signals 1.8 V from an earlier boot and is identified a second time),
+`card identified` (identified, switched and tuned), `volume probed` (the
+volume's boot sector is read) and `volume mounted` (`apps/os/large_sd.c`,
+`apps/os/storage.c`); a gap between the last two is the recovery of a dirty
+volume. The network's are `radio power on`, `radio firmware ready`,
+`Wi-Fi associated`, `DHCP request sent`, `SSH listening` and `address leased`.
 
 ## Coexistence with the scratch partition and backups
 

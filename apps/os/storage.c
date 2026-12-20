@@ -511,6 +511,8 @@ static int mount_card(void)
     if (writable) c->recovery_bitmap = zalloc(NULL, c->recovery_bitmap_bytes);
     if (!c->cluster_buffer || !c->fat_window || (writable && !c->recovery_bitmap))
         return mount_failed(1, 0);
+    /* The boot log dates the mount alone, which recovers a dirty volume (docs/designs/card-boot.md). */
+    os_log_milestone("volume probed");
     if ((rc = fwr_mount(&card.volume, c))) return mount_failed(5, rc);
     release_recovery_bitmap();
     card.mounted = true;
