@@ -129,12 +129,16 @@ def main():
         blob_file = _write(out / f'case-{counter[0]}.bin', blob_of(rs, bk, h))
         return {'storage_bounds': {'ranges': rs, 'backup_ranges': bk, 'backup_sha256': h, 'card_cid': cid}}, blob_file
 
-    def submit(image, descriptor=None, *, flag=True, port='3-1', inputs=None, directory=approvals, approved='coordinator'):
-        args = SimpleNamespace(approved_by=approved, storage_write=flag, port=port, image=image,
-                               input=list(inputs if inputs is not None else ()), host_tree=None)
+    def submit(image, descriptor=None, *, flag=True, port='3-1', inputs=None, directory=approvals, approved='coordinator',
+               kind='probe', native_probe=False, generic=False):
+        args = SimpleNamespace(approved_by=approved, storage_write=flag, port=port, image=image, kind=kind,
+                               input=list(inputs if inputs is not None else ()), host_tree=None, preserve_dram=False)
+        info = {'descriptor': descriptor or {}, 'symbols': {}, 'generic': generic}
+        if native_probe:
+            info['native_probe'] = True
         with patch.dict(os.environ, {'SUNSTONE_STORAGE_APPROVALS': str(directory), 'SUNSTONE_RESTORE_POINTS': str(registry),
                                      'SUNSTONE_SCRATCH_CARDS': str(out / 'scratch-cards.json')}):
-            images.policy({'descriptor': descriptor or {}, 'symbols': {}}, args)
+            images.policy(info, args)
         return args
 
     blob_path = _write(out / 'bounds.bin', blob_of(ranges, backup_ranges, digest))
@@ -326,11 +330,18 @@ def boot_area_cases(out, named, submit, no, approvals, registry, cid):
                                             'card_cid': card_id, 'candidate_sha256': cand or hashlib.sha256(data).hexdigest()}}
         return descriptor, blob_path, extent
 
-    def run(d, i, e, port='3-3'):
-        return submit(named, d, port=port, inputs=(i, e))
+    def run(d, i, e, port='3-3', **kw):
+        kw.setdefault('native_probe', True)
+        return submit(named, d, port=port, inputs=(i, e), **kw)
 
     # Admitted: a first stage before the MBR move, the move, then the TOC1, a slot header, a slot and the records.
     d, i, e = case(16, 481, h=old_sha, backup_path=old)
+    # OS images, non-probes, unapproved runs and missing --storage-write are refused for storage_boot_area.
+    no(lambda: submit(named, d, port='3-3', inputs=(i, e), generic=True), 'OS images cannot use storage_boot_area')
+    no(lambda: submit(named, d, port='3-3', inputs=(i, e), kind='cpu-return', native_probe=True), 'storage_boot_area requires a native probe')
+    no(lambda: submit(named, d, port='3-3', inputs=(i, e), native_probe=False), 'storage_boot_area requires a native probe')
+    no(lambda: submit(named, d, port='3-3', inputs=(i, e), native_probe=True, approved=None), 'storage_boot_area requires a native probe')
+    no(lambda: submit(named, d, port='3-3', inputs=(i, e), native_probe=True, flag=False), 'needs --storage-write')
     args = run(d, i, e)
     assert args.storage_candidate == d['storage_boot_area']['candidate_sha256']
     bounds.verify_delivered(args)
@@ -370,9 +381,9 @@ def boot_area_cases(out, named, submit, no, approvals, registry, cid):
     d, i, e = case(8192, 1)
     no(lambda: run(d, i, case(8193, 1)[2]), 'raw-extent mode for the extent')
     no(lambda: run(d, i, _write(out / 'short-extent.bin', bounds.write_extent_input(8192, b''))), 'whole number of sectors')
-    no(lambda: submit(named, d, port='3-3', inputs=(i,)), 'takes the bounds blob and the raw-extent mode input')
+    no(lambda: submit(named, d, port='3-3', inputs=(i,), native_probe=True), 'takes the bounds blob and the raw-extent mode input')
     for other in ({'storage_bounds': {}}, {'storage_scratch': {}}):
-        no(lambda: submit(named, dict(d, **other), port='3-3', inputs=(i, e)), 'one of storage_bounds, storage_scratch and storage_boot_area')
+        no(lambda: submit(named, dict(d, **other), port='3-3', inputs=(i, e), native_probe=True), 'one of storage_bounds, storage_scratch and storage_boot_area')
     extra = json.loads(json.dumps(d)); extra['storage_boot_area']['extra'] = 1
     no(lambda: run(extra, i, e), 'storage_boot_area needs')
     # The standing approval: the card's record must cover the boot area, on this port; the card must be a scratch card on
