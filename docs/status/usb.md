@@ -42,7 +42,7 @@ and MaxPorts because the controller was inactive.
 | UVC webcam enumeration and isochronous streaming (port 3-1, camera attached) | measured on the board for a returning lifetime | USB Video Class camera, 640 by 480 YUYV, 614,400-byte frames in 230 isochronous slices | `1797229900677073780-4aa1580e`, `1797230093063200088-b97a5522`, `1797263931740738906-f156f33a` |
 | UVC mode list and selection (port 3-1) | measured on the board for a returning lifetime | the camera lists 34 modes, MJPEG up to 1920 by 1080 at 30 frames/s and YUYV 1920 by 1080 at 5; the default selection streams MJPEG 1920 by 1080 (frames of 89,100 and 152,343 bytes) | `1797266169341284703-50787437`, `1797268058395008246-8dc6df9e` |
 | UVC continuous MJPEG 1920 by 1080 stream (port 3-1) | measured on the board for a returning lifetime | every frame at 30 frames/s assembled (sequences 1, 32, 63 and 94 copied, 133 to 159 KB, all decode); no Ring Overrun; 1 ms interrupt moderation while the ring is open | `1797271210922995182-7f1d1852`, `1797271593800000911-953551d7` |
-| UVC webcam unplug and replug while streaming (port 3-1) | measured on the board for a returning lifetime, one cycle | MJPEG 1920 by 1080 at 30 frames/s: 1,080 frames, then `ss_usb_camera_acquire` answered -1 (disconnected) for 5.8 s, which includes the time the camera was out; the camera was identified again and 60 frames followed, sequence numbers restarting at 1; no slice-size mismatch and no refused release (`apps/usb-webcam-hotplug`) | `1797789738527875870-cdafeb12` |
+| UVC webcam unplug and replug while streaming (port 3-1) | measured on the board for a returning lifetime, six runs of one cycle each (cable out 1 to 20 s) all resumed; the run cited here is the first | MJPEG 1920 by 1080 at 30 frames/s: 1,080 frames, then `ss_usb_camera_acquire` answered -1 (disconnected) for 5.8 s, which includes the time the camera was out; the camera was identified again and 60 frames followed, sequence numbers restarting at 1; no slice-size mismatch and no refused release (`apps/usb-webcam-hotplug`) | `1797789738527875870-cdafeb12` |
 | Physical HID, additional serial devices and higher modes | open | none | open work 1 to 6 |
 
 ## Open work
@@ -81,7 +81,7 @@ Designs: [USB0 takeover](../designs/usb-session-takeover.md) (deleted mode) (`do
 Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-50 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+55 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -135,4 +135,9 @@ Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evid
 | `1797271401636214428-f4ceccce` | 2026-12-14 | 3-1 | `d2559405c849` | watchdog-reset | failed | run_total 44.792 s |
 | `1797271593800000911-953551d7` | 2026-12-14 | 3-1 | `d91e11e3e792` | returned | passed | run_total 51.399 s, frames 4 |
 | `1797789738527875870-cdafeb12` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 1080, absent_span 5.833 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 78.555 s |
+| `1797790985772180228-bb001f17` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 1500, absent_span 4.286 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 90.953 s |
+| `1797791085085270603-a0df5066` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 1147, absent_span 5.452 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 84.888 s |
+| `1797791177406914720-56244360` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 1752, absent_span 26.158 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 126.651 s |
+| `1797791312486296719-2cec1120` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 766, absent_span 5.933 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 72.312 s |
+| `1797791393009154628-310f089d` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 1719, absent_span 3.967 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 102.442 s |
 <!-- evidence-table:end -->
