@@ -10,13 +10,16 @@ FreeRTOSConfig.h and portmacro.h win, then the kernel headers, then include/.
 import hashlib
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from harness import CLANG, SANITIZE, CACHE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = ROOT / 'checks/host'
 KERNEL = CACHE / 'sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2'
-OBJECTS = CACHE / 'build/host-shim-objects'
+SHIM_CACHE = CACHE / 'build/host-shim-ccache'
 KERNEL_SOURCES = ('tasks.c', 'queue.c', 'list.c', 'event_groups.c')
 FLAGS = ['-std=gnu11', '-g', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', '-Wno-unused-parameter',
          '-Wno-sign-compare', *SANITIZE]
@@ -27,6 +30,59 @@ def unit_object(output, source):
     path = Path(source)
     path = path if path.is_absolute() else ROOT / path
     return Path(output) / (hashlib.sha1(str(path).encode()).hexdigest()[:8] + '-' + path.name + '.o')
+
+
+def _compiler_libraries(command, env):
+    # The Clang driver and the libraries containing the compiler implementation
+    # can be upgraded independently. Use file identity and change time for the
+    # libraries to avoid rereading libclang and LLVM on each lookup.
+    try:
+        probe_env = dict(env, LC_ALL='C')
+        version = subprocess.check_output([*command, '--version'], env=probe_env, text=True,
+                                          stderr=subprocess.DEVNULL)
+        if 'Configuration file:' in version:
+            return None
+        libraries = subprocess.check_output(['ldd', str(CLANG)], env=probe_env, text=True,
+                                            stderr=subprocess.DEVNULL)
+        if 'not found' in libraries:
+            return None
+        paths = sorted(set(re.findall(r'^\s*(?:\S+ => )?(/.*?) \(', libraries, re.M)))
+        stamps = []
+        for path in paths:
+            info = Path(path).stat()
+            stamps.append((path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        return hashlib.sha256(repr(stamps).encode()).hexdigest() if stamps else None
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def _shim_compiler(command, scratch, env):
+    # Use the same expansion of clock macros when ccache preprocesses and then
+    # compiles on a miss. A caller can give the shim its own build epoch.
+    env = dict(env)
+    env.setdefault('SOURCE_DATE_EPOCH', '0')
+    # Compiler wrappers and driver option overrides can replace the compiler's
+    # inputs out of band.
+    ccache = shutil.which('ccache')
+    if not ccache or 'SUNSTONE_HOST_CLANG' in env or 'CCC_OVERRIDE_OPTIONS' in env:
+        return command, env
+    libraries = _compiler_libraries(command, env)
+    if libraries is None:
+        return command, env
+    # Preprocess on each lookup so a new higher-priority header invalidates the
+    # result. Use a project cache independent of the user's ccache settings.
+    cache_env = {key: value for key, value in env.items() if not key.startswith('CCACHE_')}
+    cache_env.update(
+        CCACHE_CONFIGPATH=os.devnull,
+        CCACHE_DIR=str(SHIM_CACHE.resolve()),
+        CCACHE_MAXSIZE='32MiB',
+        CCACHE_TEMPDIR=scratch,
+        CCACHE_NODIRECT='1',
+        CCACHE_COMPILERCHECK='content',
+        CCACHE_BASEDIR=str(ROOT),
+        CCACHE_NAMESPACE=libraries,
+    )
+    return [ccache, *command, f'-ffile-prefix-map={ROOT}=src', '-fdebug-compilation-dir=.'], cache_env
 
 
 def build(output, sources, name, defines=(), includes=(), flags=(), shim=True, link=(), deadline=None, objects=()):
@@ -44,35 +100,36 @@ def build(output, sources, name, defines=(), includes=(), flags=(), shim=True, l
     command = [str(CLANG), *FLAGS, *flags, '-I' + str(HOST), '-I' + str(KERNEL / 'include'),
                *('-I' + str(i) for i in includes), '-I' + str(ROOT / 'include'),
                *('-D' + d for d in defines)]
-    units = [str(KERNEL / k) for k in KERNEL_SOURCES] + [str(HOST / 'host_rtos.c')] if shim else []
+    units = [KERNEL / k for k in KERNEL_SOURCES] + [HOST / 'host_rtos.c'] if shim else []
     if deadline is None:
         deadline = any(str(x).endswith('runtime/deadline.c') for x in sources)
     if shim and deadline:
-        units.append(str(HOST / 'host_deadline.c'))
-    # The kernel is third-party code: its own warnings are not the fixture's.
-    prebuilt, objects = list(map(str, objects)), []
-    # The kernel and the shim are the same for every check that uses the same flags, so
-    # their objects are shared across runs and checks. The key covers the full command,
-    # the unit and every shim header; a write is atomic, so concurrent builds are safe.
-    shim_text = b''.join(p.read_bytes() for p in sorted(HOST.iterdir()) if p.suffix in ('.h', '.c'))
-    for unit in units:
-        quiet = ['-Wno-error', '-w'] if unit.startswith(str(KERNEL)) else []
-        key = hashlib.sha256(repr((command, quiet, unit)).encode() + Path(unit).read_bytes() + shim_text).hexdigest()[:24]
-        obj = OBJECTS / (Path(unit).name + '-' + key + '.o')
-        if not obj.exists():
-            OBJECTS.mkdir(parents=True, exist_ok=True)
-            partial = obj.with_name(obj.name + '.%d' % os.getpid())
-            subprocess.run([*command, *quiet, '-c', unit, '-o', str(partial)], check=True, env=environment())
-            os.replace(partial, obj)
-        objects.append(str(obj))
+        units.append(HOST / 'host_deadline.c')
+    env = environment()
+    fixture_objects = []
     for source in sources:
         path = Path(source)
         path = path if path.is_absolute() else ROOT / path
         obj = unit_object(output, path)
-        subprocess.run([*command, '-c', str(path), '-o', str(obj)], check=True, env=environment())
-        objects.append(str(obj))
-    objects += prebuilt
-    subprocess.run([str(CLANG), *SANITIZE, *link, *objects, '-o', str(target)], check=True, env=environment())
+        subprocess.run([*command, '-c', str(path), '-o', str(obj)], check=True, env=env)
+        fixture_objects.append(str(obj))
+    link_command = [str(CLANG), *SANITIZE, *link]
+    link_inputs = [*fixture_objects, *map(str, objects), '-o', str(target)]
+    if units:
+        # Keep link inputs private so cache eviction cannot remove them. The
+        # gate sets TMPDIR to the check step's scratch directory.
+        with TemporaryDirectory(prefix='host-shim-') as scratch:
+            compile_shim, shim_env = _shim_compiler(command, scratch, env)
+            shim_objects = []
+            for unit in units:
+                # Keep third-party warnings separate from fixture diagnostics.
+                quiet = ['-Wno-error', '-w'] if unit.parent == KERNEL else []
+                obj = str(Path(scratch) / f'{unit.name}.o')
+                subprocess.run([*compile_shim, *quiet, '-c', str(unit), '-o', obj], check=True, env=shim_env)
+                shim_objects.append(obj)
+            subprocess.run([*link_command, *shim_objects, *link_inputs], check=True, env=env)
+    else:
+        subprocess.run([*link_command, *link_inputs], check=True, env=env)
     return target
 
 
