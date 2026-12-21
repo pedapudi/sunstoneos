@@ -586,8 +586,9 @@ follow:
   source to resolve the current headers, including generated headers.
   Each link uses private temporary copies. Shim builds default
   `SOURCE_DATE_EPOCH` to zero so that both compiler passes expand date and
-  time macros consistently. An explicit compiler or driver configuration
-  uses direct compilation. ccache is optional host tooling licensed under
+  time macros consistently. The shim compiles directly with an explicit
+  compiler, a driver configuration or flags outside the supported compile
+  options. ccache is optional host tooling licensed under
   [GPL-3.0-or-later](https://ccache.dev/license.html). The checked version
   is 4.12.3.
 - **Reruns keep earlier attempts.** `Steps` records labelled commands in

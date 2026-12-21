@@ -23,6 +23,13 @@ SHIM_CACHE = CACHE / 'build/host-shim-ccache'
 KERNEL_SOURCES = ('tasks.c', 'queue.c', 'list.c', 'event_groups.c')
 FLAGS = ['-std=gnu11', '-g', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers', '-Wno-unused-parameter',
          '-Wno-sign-compare', *SANITIZE]
+# Fixture options whose effects ccache can identify from the compiler command
+# and preprocessed source. Options such as -fdebug-macro can add dependencies
+# outside that input, including unused macro definitions.
+SHIM_CACHE_FLAGS = frozenset({
+    '-w', '-Wno-error', '-Wno-unused-function',
+    '-pthread', '-fno-pie', '-ffunction-sections', '-fdata-sections', '-fsanitize-address-globals-dead-stripping',
+})
 
 
 def unit_object(output, source):
@@ -56,7 +63,18 @@ def _compiler_libraries(command, env):
         return None
 
 
-def _shim_compiler(command, scratch, env):
+def _cacheable_flags(flags):
+    options = iter(flags)
+    for flag in options:
+        if flag == '-include':
+            if next(options, None) is None:
+                return False
+        elif flag not in SHIM_CACHE_FLAGS:
+            return False
+    return True
+
+
+def _shim_compiler(command, scratch, env, flags):
     # Use the same expansion of clock macros when ccache preprocesses and then
     # compiles on a miss. A caller can give the shim its own build epoch.
     env = dict(env)
@@ -64,7 +82,8 @@ def _shim_compiler(command, scratch, env):
     # Compiler wrappers and driver option overrides can replace the compiler's
     # inputs out of band.
     ccache = shutil.which('ccache')
-    if not ccache or 'SUNSTONE_HOST_CLANG' in env or 'CCC_OVERRIDE_OPTIONS' in env:
+    if (not ccache or 'SUNSTONE_HOST_CLANG' in env or 'CCC_OVERRIDE_OPTIONS' in env
+            or not _cacheable_flags(flags)):
         return command, env
     libraries = _compiler_libraries(command, env)
     if libraries is None:
@@ -97,6 +116,7 @@ def build(output, sources, name, defines=(), includes=(), flags=(), shim=True, l
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     target = output / name
+    flags = tuple(flags)
     command = [str(CLANG), *FLAGS, *flags, '-I' + str(HOST), '-I' + str(KERNEL / 'include'),
                *('-I' + str(i) for i in includes), '-I' + str(ROOT / 'include'),
                *('-D' + d for d in defines)]
@@ -119,7 +139,7 @@ def build(output, sources, name, defines=(), includes=(), flags=(), shim=True, l
         # Keep link inputs private so cache eviction cannot remove them. The
         # gate sets TMPDIR to the check step's scratch directory.
         with TemporaryDirectory(prefix='host-shim-') as scratch:
-            compile_shim, shim_env = _shim_compiler(command, scratch, env)
+            compile_shim, shim_env = _shim_compiler(command, scratch, env, flags)
             shim_objects = []
             for unit in units:
                 # Keep third-party warnings separate from fixture diagnostics.
