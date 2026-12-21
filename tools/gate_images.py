@@ -8,6 +8,9 @@ OS variants (VARIANTS) are named directly and need no recipe.
 so the gate runs its idempotent build command before the checks that name it and a build that is current does nothing.
 """
 
+# The gate and the interrupt register audit must agree on the flags of each OS variant.
+VARIANTS = {'sup': ['-DSUNSTONE_IRQ_FP_UNSAVED=ON']}
+
 FIXTURES = {
     # the compiled test graphs and their input and simulator reference tensors (tools/npu-graph-build.py, tools/npu-fixtures.json)
     'npu-graphs': {'directory': 'build/npu-graph-variants', 'build': ['tools/npu-graph-build.py', '--output', '{directory}']},

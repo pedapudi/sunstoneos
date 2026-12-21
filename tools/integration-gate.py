@@ -53,12 +53,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-VARIANTS = {
-    # The one OS image variant; the OS has one lifetime and runs until it is stopped.
-    'sup': ['-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
-    # The NPU service and its EL0 ring, the CPU clock owner and the performance service are in every image
-    # (docs/designs/one-os-image.md).
-}
+VARIANTS = gate_images.VARIANTS
 # OS-core checks and the central target each needs. The core central build is
 # configured without external applications.
 DEPENDENCIES = {'kernel': 'kernel-check', 'soak8': 'smp8-soak-model'}

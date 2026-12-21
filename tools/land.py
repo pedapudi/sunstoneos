@@ -3,7 +3,7 @@
 
   land.py WORKTREE --reason TEXT [--approved-by coordinator] [--full-gate]
 
-A branch that changes only docs/ runs the evidence checks and the link check and no gate. Any other branch
+A documentation-only branch runs the evidence checks and the link check and no gate. Any other branch
 runs the gate in its affected mode, in a shared integration worktree. With --full-gate, a code landing
 starts the full suite on the main tip in the background (tools/full-gate.py). One lander runs at a time.
 The lock is held from the merge through the push. If main moves during a gate, the tool merges again and
@@ -34,7 +34,7 @@ BRANCH = 'main'
 MAIN_WORKTREE = Path.home() / 'git/sunstoneos-worktrees' / BRANCH
 PROTECTED_LIST = 'tools/land-protected.txt'
 ATTEMPTS = 3
-DOCS_ONLY = ['docs/**']
+DOCS_ONLY = ['docs/**', 'README.md', 'AGENTS.md', '.agents/skills/*/SKILL.md']
 
 
 class Refused(Exception):

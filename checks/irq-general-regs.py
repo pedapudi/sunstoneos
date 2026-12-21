@@ -6,8 +6,7 @@ IRQ entry saves the 32 Q registers, FPSR and FPCR unless the build sets SUNSTONE
 which makes configSS_IRQ_SAVES_FP 0 in platform/a733-smp-cached/FreeRTOSConfig.h; every A733 configuration includes
 that file, and the option is the only way to 0. An image may skip the save only when nothing an exception runs changes
 those registers (docs/driver-validation.md, rule 7), and this check proves that for every image the gate builds with 0.
-GATE_RUNS gives it, with --walk, the builds of the image recipes (tools/gate_images.py) and OS variants
-(tools/integration-gate.py) whose configuration sets the option, and the check refuses a GATE_RUNS whose --walk builds
+GATE_RUNS gives it, with --walk, the image recipes and OS variants from tools/gate_images.py whose configuration sets the option, and the check refuses a GATE_RUNS whose --walk builds
 are not exactly those. Every other build keeps the save and needs no entry, so a new image keeps it until it sets the
 option and is walked. Builds outside the gate keep it too: the QEMU OS images (platform/qemu-os/FreeRTOSConfig.h sets
 1) because checks/qemu-os-boot.py builds them inside its own run, where this check cannot read them, and the
@@ -61,7 +60,6 @@ reference. The gate reruns the suite when the checker or its disassembly or ELF
 parser changes. Each image still has to pass its unmodified walk.
 """
 import argparse
-import ast
 import bisect
 import collections
 import importlib.util
@@ -98,7 +96,7 @@ CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns
                 # the configuration chain that sets configSS_IRQ_SAVES_FP, and the builds the check discovers it in
                 'include/FreeRTOSConfig.h',
                 'apps/os/config/FreeRTOSConfig.h',
-                'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'tools/integration-gate.py', 'checks/fp-context.S',
+                'CMakeLists.txt', 'cmake', 'tools/gate_images.py', 'checks/fp-context.S',
                 # the application table whose init hook and main the walk excludes
                 'apps/os/application.h', 'apps/os/image-tables.c',
                 'checks/result_cache.py', 'cmake/source-revision-write.cmake')
@@ -697,12 +695,9 @@ def gate_builds():
     spec = importlib.util.spec_from_file_location('gate_images', ROOT / 'tools/gate_images.py')
     images = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(images)
-    tree = ast.parse((ROOT / 'tools/integration-gate.py').read_text())
-    variants = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
-                    and any(isinstance(t, ast.Name) and t.id == 'VARIANTS' for t in node.targets))
     sets = lambda flags: any(UNSAVED.match(flag) for flag in flags)  # noqa: E731
     return {**{name: sets(recipe['configure']) for name, recipe in images.IMAGES.items()},
-            **{name: sets(options) for name, options in variants.items()}}
+            **{name: sets(options) for name, options in images.VARIANTS.items()}}
 
 
 def cache_sets_unsaved(build):

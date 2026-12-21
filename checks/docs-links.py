@@ -70,6 +70,7 @@ def links(text):
 
 def main():
     documents = sorted((ROOT / 'docs').rglob('*.md'))
+    documents.extend(ROOT.glob('README.md'))
     documents.extend(ROOT.glob('AGENTS.md'))
     documents.extend(sorted((ROOT / '.agents/skills').rglob('SKILL.md')))
     heading_cache, broken, checked = {}, [], 0

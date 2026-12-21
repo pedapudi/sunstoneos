@@ -559,9 +559,12 @@ def stale_guard(fx):
 
 
 def docs_only(fx):
-    """A branch that changes only docs/ runs the evidence and link checks and no gate; anything else outside docs/ gates."""
+    """Only documentation and guidance use the evidence and link checks alone."""
     w = fx.worker('docs')
     commit(w, 'docs/note.md', 'note\n', 'a note')
+    commit(w, 'README.md', '# Overview\n', 'entry point')
+    commit(w, 'AGENTS.md', '# Rules\n', 'guidance')
+    commit(w, '.agents/skills/example/SKILL.md', '# Skill\n', 'skill')
     commit(w, 'docs/evidence/x.jsonl', '{}\n', 'a record')
     runs, steps = fx.gate_runs(), len(fx.steps())
     result = fx.land(w, '--full-gate', full_gate='%s %s' % (sys.executable, fx.root / 'full.py'))
@@ -570,8 +573,8 @@ def docs_only(fx):
     assert fx.steps()[steps:] == ['evidence validate', 'evidence sync', 'links'], fx.steps()
     assert fx.records()[-1]['gate'] == 'docs-only' and fx.origin_tip() == git(w, 'rev-parse', 'HEAD')
     assert not (fx.cache / 'full-started').exists(), 'a docs-only landing started the full suite'
-    # A Markdown file outside docs/ is not documentation for this purpose, and one code file brings the gate back.
-    for name, path in (('readme', 'README.md'), ('mixed', 'tools/helper.py')):
+    # Adjacent scripts and other Markdown files can be build inputs.
+    for name, path in (('recipe', 'apps/example/data.md'), ('mixed', '.agents/skills/example/helper.py')):
         w = fx.worker('docs-' + name)
         commit(w, 'docs/note-%s.md' % name, 'note\n', 'a note')
         commit(w, path, '# x\n', 'outside docs')

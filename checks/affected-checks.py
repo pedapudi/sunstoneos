@@ -22,13 +22,16 @@ def current_inputs():
     spec.loader.exec_module(indexer)
     expected = {
         'gpu-linked-lifecycle.py': ('drivers/gpu/gpu_queue.c',),
-        # It builds the OS image in the gate, so the configure step's CMake files are its inputs.
+        'irq-general-regs.py': ('tools/gate_images.py', 'cmake/source-revision-write.cmake',
+                                'apps/os/platform.c', 'kernel/scheduler', 'include/sunstone_storage.h'),
     }
     index = {}
     for name, paths in expected.items():
         inputs = indexer.covered('checks/' + name)
         assert set(paths) <= inputs, (name, sorted(set(paths) - inputs))
         index[name] = {'inputs': sorted(inputs), 'input_directories': []}
+    # A host console change cannot change exception instructions or the set of unsaved-FP images.
+    assert 'irq-general-regs.py' not in indexer.select(index, ['tools/usb0_console.py'])
     selections = {}
     for name, paths in expected.items():
         for path in paths:
@@ -197,6 +200,7 @@ def main():
     write('apps/linked.py', 'print("linked")\n')
     write('apps/other.py', 'print("other")\n')
     write('docs/note.md', '# Note\n\nSee [the tool](../apps/linked.py) and [another](../apps/other.py).\n')
+    write('README.md', '[Note](docs/note.md#note)\n')
     write('AGENTS.md', '[Note](docs/note.md#note)\n')
     write('.agents/skills/example/SKILL.md', '[Note](../../../docs/note.md#note)\n')
     links_base = commit('Documents and project instructions link to files and headings')
@@ -209,7 +213,7 @@ def main():
     assert 'docs-links.py' in {check['check'] for check in deleted['checks']}, deleted
     broken = subprocess.run([sys.executable, '-B', 'checks/docs-links.py'], cwd=source, env=env, capture_output=True, text=True)
     assert broken.returncode != 0 and 'linked.py' in broken.stdout + broken.stderr, broken.stdout + broken.stderr
-    for path in ('AGENTS.md', '.agents/skills/example/SKILL.md'):
+    for path in ('README.md', 'AGENTS.md', '.agents/skills/example/SKILL.md'):
         assert any(line.startswith(path + ':') and '#note: missing heading' in line
                    for line in broken.stdout.splitlines()), broken.stdout
     write('apps/new.py', 'print("new")\n')
