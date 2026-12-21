@@ -115,7 +115,8 @@ change in `/proc/self/io` counters through the last step, including child
 processes the gate waited for. Compare `write_bytes` and `cancelled_write_bytes`
 separately for comparable selections. A process can cancel another writer's
 dirty pages. Neither counter measures physical SSD wear. `disk-peak.json`
-reports allocated space, a separate question.
+reports allocated space. See the [development flow review](reviews/development-flow.md)
+for measured comparisons and the remaining costs.
 
 For a slow gate, start with `timing.txt` and trace the slowest check to the
 inputs that selected it. For example, the interrupt audit uses the same image
@@ -168,57 +169,51 @@ The gate and the landing run at nice +10 and the idle I/O class, and image-copyi
 ([board runner](board-runner.md#board-runs-keep-their-timing-while-the-gate-runs)). A check that copies a disk image calls
 `harness.copy_image`, not `shutil.copyfile`; `checks/host-priority.py` checks the priorities and the sparse copy.
 
-### A check's scratch stays in RAM; only its records reach the disk
+### Temporary files and retained evidence
 
-A check writes its evidence directory in RAM, and a passing step brings only its records to the disk. Step `image-NAME` writes
-`evidence/images/NAME`, `indexed-NAME` writes `evidence/indexed/NAME` and `check-NAME` writes `evidence/NAME`; the gate runs the
-check with those paths under `/dev/shm/sunstoneos-gate-LABEL-*/STEP/` instead (`scratch_evidence` in `tools/integration-gate.py`;
-`commands.txt` records the paths on disk). What a check builds or copies there (object files, linked executables and images,
-generated sources, firmware and tensor copies, CMake build trees, fixture Git repositories, disk images) is scratch that no later
-gate reuses. Written to disk and removed at the gate's end, it was half of a gate's disk writes: a gate of the 283 selection on an
-unchanged tree wrote 18.6 GB, and 9.3 GB of it was removed again by the end-of-gate slimming that this replaced. New checks wait
-while MemAvailable is below `--min-available-gb`, so RAM use stays bounded by the same floor as before.
+Each step uses its own directory below `/dev/shm/sunstoneos-gate-LABEL-*/`.
+The gate sets `TMPDIR`, `TMP` and `TEMP` for the step and removes those
+temporary files when it ends. Build slot products stay on disk for the
+next incremental build. The memory guard delays new work when available
+memory is low. The gate and its direct children hold locks on the slot and
+scratch directory. The next gate can reclaim abandoned scratch once its
+lock is free.
 
-Each step also gets its own temporary directory in RAM, `/dev/shm/sunstoneos-gate-LABEL-*/tmp-STEP/`, as `TMPDIR`, `TMP` and
-`TEMP`, removed when the step ends; the gate's own process keeps its temporary directory on the disk (`tools/host_space.py`).
-What a step puts there is transient: the assembly files a GCC compile writes before assembling them, and the tempfile
-fixtures of checks. In a gate of the 283 selection (514 steps) the checks' temporary files were 0.70 GB of 2.83 GB written,
-and the gate wrote 2.13 GB with them in RAM; RAM in use under `/dev/shm` peaked at 3.3 GB. Of the rest, 1.18 GB is the 52
-image configures and 0.78 GB the 53 image builds. A reconfigure of an unchanged build writes about 19 MB, of which about 14 MB
-are CMake's compare-then-replace temporaries that are deleted before they reach the disk (`cancelled_write_bytes`); the
-builds' objects and images stay in the slot's build directories for the next gate in the slot to build on. `host_space` refuses a memory-backed temporary directory for the gate, the landing and the runner because
-agents' leftovers filled `/tmp` twice; a step's directory cannot accumulate, because the gate removes it with the step and the
-next gate reclaims it after a killed gate.
+The gate maps each step's RAM evidence to its output directory on disk.
+The commands in `commands.txt` use the final evidence paths.
 
-When the step ends, the gate reduces each of its directories to its records (`slim_directory` in `tools/clean-generated.py`) and
-copies the result into the gate's `evidence/`. A record is a text file of a record suffix (`.json`, `.jsonl`, `.log`, `.txt`, `.md`,
-`.csv` and a few others, or no suffix) up to 8 MiB that is no ELF file or archive. The records at the top of the directory stay plain
-files, any over 1 MiB compressed (`NAME.gz`); the records of its subdirectories are packed into one `records.tar.gz`. `retention.json`
-records the count and bytes dropped and the size and SHA-256 of every linked ELF dropped, so a verdict still names the executables it
-covered. The gate also writes `images.json`: the path, size and SHA-256 of each image it built, because the slot's build directories
-that hold the images are rebuilt by the next gate in that slot. The gate and its direct children hold locks on the slot and RAM directory. A gate stopped
-by a signal leaves its directory behind (418 MB from one gate stopped mid-run, and an empty one from each landing check, which
-terminates a gate), and the next gate to start removes every such directory whose lock no living gate holds.
+| Step | Evidence directory |
+| --- | --- |
+| `image-NAME` | `evidence/images/NAME` |
+| `indexed-NAME` | `evidence/indexed/NAME` |
+| `check-NAME` | `evidence/NAME` |
 
-A failed step keeps its RAM evidence in full. If copying fails, look for
-the RAM recovery path in the summary and save it before rebooting. That includes the build products it ran on: the build directories belong to the gate's slot, not the gate, so the next
-gate in the slot rebuilds into the same `gate-img-*` directories (on 2026-11-14 a failing landing step's image was overwritten by the
-next landing before anyone re-ran it). At its end, while it still holds its slot, a gate copies every build directory that a failing step's command names into `evidence/kept-builds/` (for a bundle, only the
-`out-` directory of its tree state), and `kept-builds/kept.json` records each failing step's command as run and pointed at the copies.
-Over the 130 gates of the week to 2026-11-14, 27 had a failing step, and the directories those steps named came to 39 MiB per failed
-gate at the median, 286 MiB at most and 1.7 GB in all. The gate-root files stay as they are: `summary.txt`, `commands.txt`, `timing.txt`, `environment.txt`, `gate-record.json`,
-`disk-peak.json` and the step logs. These are the only files that anything reads from a gate directory after the gate: `tools/land.py`
-reads `summary.txt` and `gate-record.json`, `tools/host_space.py` reads `disk-peak.json`, the evidence records under `docs/evidence/` cite
-`summary.txt` and `commands.txt`, and the board runner copies each image into its own queue entry. `clean-generated.py slim-gates
-[--apply]` reduces the passing steps of gates written before this to their records, by the verdicts in `summary.txt`, and obeys the
-refusals of `check()`: no evidence records, sources or build directory that an evidence record or queue entry names. The slots' build directories (`gate-os-*`, `gate-img-*`,
-`gate-central-*`) are reusable. The age sweep `clean-generated.py stale-builds DAYS`
-skips `-slotN` and `-full` builds and gate directories with a `gate-record.json`.
-Timestamped child runs from repeated labels count for retention, timing and disk estimates.
-It still lists old unreferenced failures. Inspect the dry run before applying it.
-Use `build NAME` to retire an obsolete configuration explicitly after checking its references.
-`clean-generated.py` never deletes a build directory that a check or tool names as `build/NAME` in its source (for example
-`npu-graph-variants`); the set is derived from the sources.
+For a passing step, [the retention tool](../tools/clean-generated.py)
+keeps records such as JSON, text and logs up to 8 MiB. It compresses
+top-level records above 1 MiB and packs nested records into
+`records.tar.gz`. Excluded files include objects, archives and executable
+images. See `retention.json` for the number of files and bytes dropped and
+the size and SHA-256 of each discarded linked ELF. The gate's `images.json`
+records the path, size and hash of each image it built.
+
+A failed step keeps its evidence directory in full. Before releasing
+the slot, the gate copies the builds named in the failed command into
+`evidence/kept-builds/`. For a power bundle that includes the failed
+attempt's inputs and outputs. The file `kept.json` records both the
+original command and the command with paths to the saved builds.
+If copying fails, save the RAM recovery directory named in the summary
+before rebooting.
+
+`tools/clean-generated.py slim-gates` previews a reduction of older
+passing evidence under the same rules. The age sweep
+`tools/clean-generated.py stale-builds DAYS` skips `-slotN` and `-full`
+builds and directories with a `gate-record.json`. It still lists old
+unreferenced failures. Timestamped child runs from repeated labels count
+for retention, timing and disk estimates.
+
+Inspect the dry run before using `--apply`. Use `build NAME` to retire an
+obsolete configuration explicitly. Cleanup protects sources, evidence,
+queue references and builds named by a tool or check.
 
 ### The gate keeps its temporary files off /tmp
 

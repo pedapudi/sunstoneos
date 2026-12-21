@@ -99,5 +99,10 @@ passed all of them. Host models check software behavior. Only the
 loopback. [Tickless idle](https://github.com/pedapudi/sunstoneos/issues/16)
 needs qualification with one-shot timers enabled by default.
 [Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) remain
-a performance follow-up. Use the [landing workflow](landing.md) and reuse
-evidence when the relevant inputs have not changed.
+a performance follow-up.
+
+Follow the [landing workflow](landing.md) for integration. The
+[development flow review](reviews/development-flow.md) explains how to
+compare validation time, retained space and host writes. A reused image
+keeps the revision that produced its bytes. The gate records the commit
+it tested separately.
