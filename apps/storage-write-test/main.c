@@ -16,8 +16,9 @@
  *      written_bytes is the bytes zeroed; no file is created. With bytes 16..31 of the mode input zero
  *      the volume is the MBR partition and its boot sector and geometry are kept. With a nonzero (u64 first sector, u64 sector count) there instead, a new
  *      volume is created at exactly that range, which must lie wholly inside the MBR's FAT32 partition (status 14 and nothing written otherwise) and hold at
- *      least 65,525 clusters: the geometry of `mkfs.fat -F 32 -s 32 -R 32 -h first` (512-byte sectors, 32 sectors per cluster, 32 reserved sectors, two FATs
- *      sized by the Microsoft formula, root cluster 2, FSInfo at 1, backup boot sector at 6 and backup FSInfo at 7, label "NO NAME"). The FATs and the root
+ *      least 65,525 clusters: the geometry of `mkfs.fat -F 32 -s 32 -R 32 -h first` (512-byte sectors, 32 sectors per cluster, two FATs sized by the
+ *      Microsoft formula, root cluster 2, FSInfo at 1, backup boot sector at 6 and backup FSInfo at 7, label "NO NAME"), with 32 reserved sectors and
+ *      as many more as start the data area on a boundary of the card's allocation unit (fresh_boot_sector). The FATs and the root
  *      cluster are written first, the FSInfo sectors and the backup boot sector next and the boot sector last, so an interrupted run leaves no valid-looking volume.
  *      The new volume is then mounted and unmounted at `first`. The MBR is not changed; nothing in the OS writes it.
  * Writes below the partition (boot slots, the monitor package) are apps/card-install's. The result (512 bytes) carries the
@@ -286,17 +287,30 @@ static int zero_sectors(uint64_t first, uint64_t count)
 #define FRESH_BACKUP_BOOT 6u
 #define FRESH_FSINFO 1u
 #define FRESH_VOLUME_ID 0x57534f53u
-/* The boot sector of a new FAT32 volume of `count` sectors that starts at sector `first`: the geometry of mkfs.fat -F 32 -s 32 -R 32 -h first.
- * Returns 0, or 2 when the volume is too small to be FAT32 (fewer than 65,525 clusters) or too large for 32-bit fields. */
-static int fresh_boot_sector(uint8_t *boot, uint64_t first, uint64_t count)
+/* The card's allocation unit when ACMD13 gives none: 4 MiB, the largest unit an SDHC card may have (SD Physical Layer 9.10, Table 4-48), and
+ * the unit both boards' cards report. A boundary of a larger unit is also one of every smaller unit that divides it. */
+#define FRESH_AU_SECTORS 8192u
+/* The boot sector of a new FAT32 volume of `count` sectors that starts at sector `first`: the geometry of mkfs.fat -F 32 -s 32 -R 32 -h first,
+ * with the reserved area grown so that the data area starts on a boundary of the card's allocation unit `au` (sectors, 0 for none). The card
+ * manages its flash in whole units (SD Physical Layer 9.10, 4.13.1.1: "The host should manage data areas with the unit of AU"), and the writer
+ * starts a large file's runs on unit boundaries only when some cluster starts on one (fat32_rw.c align_ok). With the data area on a boundary,
+ * every unit in it starts with a cluster and no unit holds both FAT sectors and file data. A pad the reserved field cannot hold (a unit of 32 MiB or more,
+ * which SDXC cards may have) goes into the FATs, two sectors a step. Returns 0, or 2 when the volume is too small to be FAT32 (fewer than
+ * 65,525 clusters) or too large for 32-bit fields. */
+static int fresh_boot_sector(uint8_t *boot, uint64_t first, uint64_t count, uint32_t au)
 {
     if (first > 0xffffffffu || count > 0xffffffffu || count <= FRESH_RESERVED) return 2;
     uint64_t fatsz = (count - FRESH_RESERVED + (256u * FRESH_SPC + 2u) / 2u - 1u) / ((256u * FRESH_SPC + 2u) / 2u);   /* Microsoft's FAT32 formula for two FATs */
-    uint64_t data = FRESH_RESERVED + 2 * fatsz;
+    if (!au) au = FRESH_AU_SECTORS;
+    uint64_t pad = (au - (first + FRESH_RESERVED + 2 * fatsz) % au) % au;
+    uint64_t grow = pad > 0xffffu - FRESH_RESERVED ? (pad - (0xffffu - FRESH_RESERVED) + 1) / 2 : 0;
+    uint64_t reserved = FRESH_RESERVED + pad - 2 * grow;               /* a larger FAT or reserved area than the formula needs is valid FAT32 */
+    fatsz += grow;
+    uint64_t data = reserved + 2 * fatsz;
     if (count <= data || (count - data) / FRESH_SPC < 65525u) return 2;
     memset(boot, 0, 512);
     boot[0] = 0xeb; boot[1] = 0x58; boot[2] = 0x90; memcpy(boot + 3, "SUNSTONE", 8);
-    boot[11] = 0; boot[12] = 2; boot[13] = FRESH_SPC; boot[14] = FRESH_RESERVED; boot[16] = 2; boot[21] = 0xf8;
+    boot[11] = 0; boot[12] = 2; boot[13] = FRESH_SPC; boot[14] = (uint8_t)reserved; boot[15] = (uint8_t)(reserved >> 8); boot[16] = 2; boot[21] = 0xf8;
     boot[24] = 63; boot[26] = 64;                                     /* the nominal geometry mkfs.fat writes; the card is addressed by LBA */
     put32(boot + 28, (uint32_t)first); put32(boot + 32, (uint32_t)count); put32(boot + 36, (uint32_t)fatsz);
     put32(boot + 44, 2); boot[48] = FRESH_FSINFO; boot[50] = FRESH_BACKUP_BOOT;
@@ -311,7 +325,7 @@ static int fresh_boot_sector(uint8_t *boot, uint64_t first, uint64_t count)
 static int format_partition(uint64_t base, uint64_t sectors, int fresh)
 {
     static uint8_t boot[512] __attribute__((aligned(64)));
-    if (fresh) { int bad = fresh_boot_sector(boot, base, sectors); if (bad) { r.detail = (uint64_t)bad; return E_EXTENT; } }
+    if (fresh) { int bad = fresh_boot_sector(boot, base, sectors, device.au_sectors); if (bad) { r.detail = (uint64_t)bad; return E_EXTENT; } }
     else if (device.read(device.context, base, 1, boot) != 1 || boot[510] != 0x55 || boot[511] != 0xaa) return E_MOUNT;
     uint32_t bps = boot[11] | boot[12] << 8, spc = boot[13], reserved = boot[14] | boot[15] << 8, nfats = boot[16], fat16 = boot[22] | boot[23] << 8;
     uint32_t fatsz = le32(boot + 36), root = le32(boot + 44), fsinfo = boot[48] | boot[49] << 8;
