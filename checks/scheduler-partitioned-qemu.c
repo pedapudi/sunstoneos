@@ -1261,7 +1261,7 @@ static void control(void *unused)
      * at priority 5 (band 2), whose open mask holds band 1's SGI. A band-1 waiter (priority 2) with cores 1 to 3 in its
      * affinity, made ready while cores 2 and 3 idle, must run on one of them while the blocker still runs; a band-1 waiter
      * pinned to core 1 must still wait for the release (band masking is intact). */
-    unsigned band_pull_stranded = 0, band_pull_on_home = 0, band_pinned_early = 0;
+    unsigned band_pull_stranded = 0, band_pull_on_home = 0, band_pinned_early = 0, band_rounds = 0;
     unsigned long band_pull_wait = 0;
     vTaskPrioritySet(spread_waiters[0], 2);
     vTaskPrioritySet(spread_waiters[1], 2);
@@ -1288,11 +1288,15 @@ static void control(void *unused)
         __atomic_store_n(&blocker_release, 1, __ATOMIC_RELEASE);
         for (unsigned wait = 0; wait < 1000 && __atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) != 2; ++wait) vTaskDelay(limit(1));
         configASSERT(__atomic_load_n(&spread_done, __ATOMIC_ACQUIRE) == 2 && spread_core[1] == 1);
+        /* A failed round is conclusive once both waiters are accounted for.
+         * Keep the diagnostics below without repeating the same timeout. */
+        ++band_rounds;
+        if (band_pull_stranded || band_pull_on_home || band_pinned_early) break;
         vTaskCoreAffinitySet(spread_waiters[0], 2);
         vTaskDelay(limit(2));
         vTaskCoreAffinitySet(spread_waiters[0], 0xE);
     }
-    platform_puts("band-pull rounds="); platform_hex(SPREAD_ROUNDS);
+    platform_puts("band-pull rounds="); platform_hex(band_rounds);
     platform_puts(" stranded-rounds="); platform_hex(band_pull_stranded);
     platform_puts(" ran-on-home="); platform_hex(band_pull_on_home);
     platform_puts(" pinned-early="); platform_hex(band_pinned_early);

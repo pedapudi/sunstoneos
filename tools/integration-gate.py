@@ -1070,11 +1070,14 @@ def main(argv=None):
                     slots.release(cost)
             with ThreadPoolExecutor(workers) as pool:
                 for task in batch:
-                    # Only the dispatcher acquires permits. Parallel ELF walks spend the same
-                    # slots as ordinary checks, capped at the gate's concurrent image count.
+                    # Only the dispatcher acquires permits. Charge each nested pool
+                    # against the same worker budget as single-process checks.
                     cost = 1
                     if task['script'] == 'irq-general-regs.py':
                         cost = min(workers, image_builds)
+                        task['command'].extend(['--jobs', str(cost)])
+                    elif task['script'] == 'scheduler-control-linked.py' and '--perturb' in task['command']:
+                        cost = min(workers, 8)  # measured QEMU concurrency in gate-slots.json
                         task['command'].extend(['--jobs', str(cost)])
                     for _ in range(cost):
                         slots.acquire()

@@ -8,6 +8,7 @@ The unperturbed models and wake measurements run fresh because QEMU can
 vary its vCPU interleaving even with a fixed instruction-count clock.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import hashlib
 import json
@@ -108,8 +109,12 @@ def main():
     parser.add_argument('--admission', action='store_true', help='run the image-sized task admission model')
     parser.add_argument('--perturb', action='store_true',
                         help='run the linked models at every perturbation site and delay; each must pass')
-    parser.add_argument('--jobs', type=int, default=8, help='concurrent QEMU runs in the perturbation sweep')
+    parser.add_argument('--jobs', type=int, default=8, help='maximum concurrent model runs in each phase')
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
+    if args.case and len(set(args.case)) != len(args.case):
+        parser.error('each --case needs a distinct output directory, specify each name once')
     build, output = args.build_dir.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     env = dict(environment(), TMPDIR=str(output))
@@ -125,7 +130,6 @@ def main():
         return (shlex.split(' '.join(flags[k] for k in ('C_DEFINES', 'C_INCLUDES', 'C_FLAGS'))),
                 shlex.split(' '.join(flags[k] for k in ('ASM_DEFINES', 'ASM_INCLUDES', 'ASM_FLAGS'))),
                 shlex.split((target / 'link.txt').read_text()))
-    compile_flags, asm_flags, link = model_commands('scheduler-partitioned-qemu')
     adapter = (ROOT / 'kernel/scheduler/freertos.c').read_text()
     tasks = (build / 'freertos-smp/tasks.c').read_text()
     port = (build / 'freertos-smp/port.c').read_text()
@@ -135,6 +139,10 @@ def main():
     runtime = (ROOT / 'runtime/deadline.c').read_text()
 
     times, times_lock = {}, threading.Lock()      # host seconds of each QEMU run, written to qemu-times.json
+
+    def save_times():
+        (output / 'qemu-times.json').write_text(json.dumps(
+            {'jobs': args.jobs, 'seconds': times, 'slowest': max(times.values(), default=0)}, indent=1))
 
     def execute(image, directory, cores=8, perturb=None, plugin=None, passing=None):
         image_digest = elf_digest(image)
@@ -266,7 +274,6 @@ def main():
         return
 
     if args.positive:
-        from concurrent.futures import ThreadPoolExecutor
         plugin = build_plugin()
 
         # The models run side by side in the sweep's pool. Running alone never fixed their interleaving: a model's vCPU order
@@ -311,7 +318,6 @@ def main():
               f'instructions, {victim} of them on that core, above {CRITICAL_PATH_BOUND}', flush=True)
 
     if args.perturb:
-        from concurrent.futures import ThreadPoolExecutor
         points = [(model, site, turns) for model, (_, sites) in PERTURB_MODELS.items()
                   for site in sites for turns in PERTURB_TURNS]
 
@@ -340,7 +346,7 @@ def main():
         for (model, site, turns), failure in results:
             print(f'{"PASS" if failure is None else "FAIL"} perturbed linked model: {model} {site} {turns} turns'
                   + ('' if failure is None else f' ({failure})'), flush=True)
-        (output / 'qemu-times.json').write_text(json.dumps({'jobs': args.jobs, 'seconds': times, 'slowest': max(times.values(), default=0)}, indent=1))
+        save_times()
         assert all(failure is None for _, failure in results), 'perturbed linked models failed'
 
     def line(text, needle):
@@ -363,6 +369,13 @@ def main():
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
                 '        configASSERT(info.eCurrentState == (id == 3 ? eDeleted : id == 1 ? eSuspended : eReady));'))),
         # Reschedule bands (kernel/scheduler/bands.h): each old design fails the fixture's bands_verify.
+        # A band-1 task that an idle core may run waits for the busy core's band unless the held publication reaches that core
+        # through SGI 0, where idle pull moves it.
+        'held-publication-relay': ('adapter',
+            [('        ssKernelSGI(NULL, owner);\n}\n#endif\n/* Object publications retain',
+              '        (void)owner;\n}\n#endif\n/* Object publications retain')],
+            failure('checks/scheduler-partitioned-qemu.c', line(fixture,
+                '    configASSERT(band_pull_stranded == 0 && band_pull_on_home == 0 && band_pinned_early == 0);'))),
         'band-publication-sgi0': ('adapter',
             [('vInterruptCore(ss_band(priority), (uint8_t)cpu);', 'vInterruptCore(0, (uint8_t)cpu);')],
             failure('checks/scheduler-partitioned-qemu.c', line(fixture,
@@ -619,15 +632,9 @@ def main():
              ('        SS_SERVICE_TRACE_END(c, 4);\n    }\n',
               '        SS_SERVICE_TRACE_END(c, 4);\n        if (__builtin_expect(cpu->slice_active, 0))\n            ssKernelServiceSliceExpired(cpu);\n    }\n')],
             'FAIL slice: the waiter did not run after a release from the tick', 'scheduler-slice-qemu'),
-        # A band-1 task that an idle core may run waits for the busy core's band unless the held publication reaches that core
-        # through SGI 0, where idle pull moves it.
-        'held-publication-relay': ('adapter',
-            [('        ssKernelSGI(NULL, owner);\n}\n#endif\n/* Object publications retain',
-              '        (void)owner;\n}\n#endif\n/* Object publications retain')],
-            failure('checks/scheduler-partitioned-qemu.c', line(fixture,
-                '    configASSERT(band_pull_stranded == 0 && band_pull_on_home == 0 && band_pinned_early == 0);'))),
     })
-    for name in args.case or cases:
+
+    def negative(name):
         kind, changes, expected, *named = cases[name]
         model = named[0] if named else 'scheduler-partitioned-qemu'
         compile_flags, asm_flags, link = model_commands(model)
@@ -684,7 +691,14 @@ def main():
         status, log = execute(elf, directory, 2 if model in ('scheduler-idle-timer-qemu', 'scheduler-slice-qemu') else 8, passing=passing)
         seen = [site for site in expected if site in log]
         assert passing(status, log), (name, expected, directory / 'qemu.log')
-        print(f'PASS linked old-behavior negative: {name} ({seen[0]})', flush=True)
+        return f'PASS linked old-behavior negative: {name} ({seen[0]})'
+
+    # Each case compiles, links and runs in its own directory. Report in
+    # declaration order so the logs remain comparable across worker counts.
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        for verdict in pool.map(negative, args.case or cases):
+            print(verdict, flush=True)
+    save_times()
 
 
 if __name__ == '__main__':

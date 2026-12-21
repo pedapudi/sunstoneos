@@ -90,6 +90,12 @@ passed all of them. Host models check software behavior. Only the
 `gate-land-codex-flow-1221-1221-140620`. See the [development review](reviews/development-flow.md)
 for reuse, scratch space and validation costs.
 
+The device changes at `27e26d83d` passed all 408 selected steps in
+`gate-land-codex-flow-1221-1221-143119`. A separate build linked
+`usb-webcam` with cable setup. These results cover host and QEMU behavior.
+Use the same runner policy on the daemon and client before resuming board
+work. A successful `@leave` preserves earlier command failures.
+
 The next physical checks cover [GPU recovery](status/gpu.md), the
 [two-fetch ReLU pair](npu.md#prepare-the-two-fetch-relu-pair) and
 [thermal admission](designs/thermal-owner-events.md). Host models cover

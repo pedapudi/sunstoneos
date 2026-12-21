@@ -273,11 +273,19 @@ the 1-minute load average is below `--max-load` (default: the core count). Above
 vCPU threads and host-timed bounds stretch with the queue. Landing 244 (2026-12-13) failed latency-npu's warm bound at load averages
 of 44 and 60 on 24 cores, with a guest byte-identical to main's that passed at about 33-35. The core count is therefore a conservative
 choice, not a measured edge. A step that cannot start within the same `--memory-wait` fails as not started. `--check-timeout` bounds each check
-(default 3600 seconds). A check that runs QEMU or times a result runs alone,
-after the parallel group finishes: the kernel and soak checks, every external
-application check, the indexed checks named in `SERIAL_CHECKS` in
-[checks/check-index.py](../checks/check-index.py) and the wall-time checks of the timing lock (below). The index reports the
-choice as the `serial` field of each entry.
+(default 3600 seconds). The kernel and soak checks, external application
+checks, the indexed checks named in `SERIAL_CHECKS` in
+[checks/check-index.py](../checks/check-index.py) and the wall-time checks
+of the timing lock run alone after the parallel group.
+
+The linked scheduler check runs independent guests concurrently within
+each phase. The gate reserves one worker per guest up to the eight measured
+in [the slot configuration](../tools/gate-slots.json). Each injected fault
+has its own source, executable and output directory. The check preserves
+the declaration order of the verdicts and records uncached guest times in
+`qemu-times.json`. A healthy publication test exercises all 16 rounds.
+Once a round fails, the test waits for both tasks, reports the counters
+and stops at the same assertion.
 
 ### Scheduler QEMU models: wake latency is a critical path
 
