@@ -65,6 +65,7 @@ RETIRED_INDEX = 'checks/index.json'
 # fixtures or models; the value is the option that names its new output directory, or the
 # positional parameter's name (output_arguments() puts the directory alone on the command).
 HOST_ONLY = {
+    'integration-gate.py': '--output',   # scratch git repos and stub executables, including the simulated USB checks
     'board-runner.py': '--out',           # fake FEL and board under the output directory
     'clean-worktrees.py': '--output',     # fake Git trees, evidence and queues under the output directory
     'usb-disconnect.py': '--output',      # sysfs metadata fixtures; no device is opened

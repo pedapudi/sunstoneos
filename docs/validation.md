@@ -96,9 +96,17 @@ before queuing (exit 2). After it reads the commit the worker can move on.
 Each slot owns its build directories under `~/.cache/sunstoneos/build/`,
 independent of the worker checkout and `--build-root`. The directories
 include `gate-central-slotN`, `gate-APPLICATION-slotN`, `gate-os-VARIANT-slotN`,
-`gate-img-IMAGE-slotN` and `gate-bundle-NAME-slotN`. The full suite uses
-`gate-trees/full` and the `-full` directories. A shared build directory
-can still contain separate outputs for different revisions.
+and `gate-img-IMAGE-slotN`. The full suite uses `gate-trees/full` and the
+`-full` directories. Each configuration keeps its own incremental build.
+
+The CPU rail checks use two different power bundles. Each gate builds each
+requested variant once in its own RAM directory. The producer copies each
+provider input once and records the same hashes under both manifest fields.
+The gate checks the variant, source revision, provider snapshots, executable
+and binary before starting a consumer. It keeps `bundle-NAME-build.json` for
+each pass. The snapshot names in that receipt describe temporary files.
+A failure keeps the bundle with the failing step's other inputs. A new gate
+starts fresh even if a previous build stopped just after linking.
 
 The gate refuses a dirty slot checkout and reports the files for diagnosis.
 It also fails if a step changes the checkout. The summary identifies the
@@ -116,6 +124,13 @@ a proof. A revision stamp can be ignored only if it occupies complete data
 words that the audit cannot observe. The generated stamp alone is built
 without debug information because DWARF would also record a checksum of
 the source. The image retains the stamp and the debug data for code.
+
+One process establishes any missing mutation witnesses. The gate then
+spends up to three of its existing check workers on independent interrupt
+walks, bounded by `--jobs` and the image concurrency setting. The checker
+reports in recipe order and keeps a failing relocation image and map.
+A deadline stops the audit's process group. Single-worker and fail-fast
+runs stay sequential.
 
 The gate never retries automatically. Diagnose failures, including emulator
 timeouts, and choose follow-up runs based on the cause. The soak defaults
@@ -181,11 +196,12 @@ copies the result into the gate's `evidence/`. A record is a text file of a reco
 files, any over 1 MiB compressed (`NAME.gz`); the records of its subdirectories are packed into one `records.tar.gz`. `retention.json`
 records the count and bytes dropped and the size and SHA-256 of every linked ELF dropped, so a verdict still names the executables it
 covered. The gate also writes `images.json`: the path, size and SHA-256 of each image it built, because the slot's build directories
-that hold the images are rebuilt by the next gate in that slot. A gate holds a lock on its RAM directory for its life. A gate stopped
+that hold the images are rebuilt by the next gate in that slot. The gate and its direct children hold locks on the slot and RAM directory. A gate stopped
 by a signal leaves its directory behind (418 MB from one gate stopped mid-run, and an empty one from each landing check, which
 terminates a gate), and the next gate to start removes every such directory whose lock no living gate holds.
 
-A step that failed keeps everything: its RAM directories are copied whole, so a failure stays diagnosable. That includes the build products it ran on: the build directories belong to the gate's slot, not the gate, so the next
+A failed step keeps its RAM evidence in full. If copying fails, look for
+the RAM recovery path in the summary and save it before rebooting. That includes the build products it ran on: the build directories belong to the gate's slot, not the gate, so the next
 gate in the slot rebuilds into the same `gate-img-*` directories (on 2026-11-14 a failing landing step's image was overwritten by the
 next landing before anyone re-ran it). At its end, while it still holds its slot, a gate copies every build directory that a failing step's command names into `evidence/kept-builds/` (for a bundle, only the
 `out-` directory of its tree state), and `kept-builds/kept.json` records each failing step's command as run and pointed at the copies.
@@ -197,7 +213,8 @@ reads `summary.txt` and `gate-record.json`, `tools/host_space.py` reads `disk-pe
 [--apply]` reduces the passing steps of gates written before this to their records, by the verdicts in `summary.txt`, and obeys the
 refusals of `check()`: no evidence records, sources or build directory that an evidence record or queue entry names. The slots' build directories (`gate-os-*`, `gate-img-*`,
 `gate-central-*`) are reusable. The age sweep `clean-generated.py stale-builds DAYS`
-skips `-slotN` and `-full` builds and gate directories with a passing `gate-record.json`.
+skips `-slotN` and `-full` builds and gate directories with a `gate-record.json`.
+Timestamped child runs from repeated labels count for retention, timing and disk estimates.
 It still lists old unreferenced failures. Inspect the dry run before applying it.
 Use `build NAME` to retire an obsolete configuration explicitly after checking its references.
 `clean-generated.py` never deletes a build directory that a check or tool names as `build/NAME` in its source (for example
@@ -230,7 +247,8 @@ runs (below).
 
 Builds finish before any check starts. A keep-going gate builds its images three at a time, each with the slot's build cores
 divided by three and rounded up (`-j 3` in a slot of `-j 7`), and starts another build only while `MemAvailable` stays above
-`--min-available-gb` plus the measured peak of one build; `--fail-fast` builds them one at a time in a fixed order. The count and the
+`--min-available-gb` plus the measured peak of one build. At the memory deadline
+the gate reports the build as unstarted. `--fail-fast` builds images one at a time in a fixed order. The count and the
 peak are `image_builds` in [tools/gate-slots.json](../tools/gate-slots.json), measured on the 21 image builds of an affected gate:
 one at a time with `-j 7` they took 168 s, and three at a time with `-j 3` took 72 s; a rebuild after one kernel source changed took
 135 s and 48 s. Three builds peak at 1.0 GB in all, inside the measured peak of a gate, so the slot count does not change. A keep-going gate
@@ -342,38 +360,25 @@ gpu-application identity passes the text of its compile options, definitions and
 different depth and name, configures both, and requires the same `build-id.txt` files with the same ids. A copy with one source byte
 changed must change the OS image id.
 
-The board record's `git_revision` is the revision of the source the image was built from, read from the image. Every image carries the
-48-byte object `a733_source_revision`: `SRV1`, the 40 hex digits of HEAD, a flag that the revision was known and a flag for uncommitted
-changes to tracked files. `cmake/source-revision-write.cmake` writes it at every build (a custom target, not at configure, so a commit between
-configure and build cannot leave a stale one), `cmake/sunstone-source-revision.cmake` adds it to every executable that carries a build-id
-object (deferred until the tree is configured, and listed in `source-revision-targets.txt` of the build directory), and the revision is not
-part of the build id. The runner reads it with `board_images.embedded_source_revision`. A worker can commit after building or build from a
-dirty tree, so the record names the host tree's HEAD at run time separately, as `host_tree_git_revision`, and
-`git_revision_host_tree_mismatch` is true when it differs from the image's revision (null without a host tree or an embedded revision).
-`git_revision_source` is `image`, or `host-tree` / `daemon-checkout` for an image built before images carried the object or outside a git
-checkout, and `git_revision_dirty` is the image's flag. The daemon's own revision is `daemon_git_revision`. The stage-1 decoder record said
-`4f4d44e73`, the daemon's HEAD, for an image built from `6fef74d18`. `checks/image-source-revision.py` builds the object as the images do,
-commits to the tree afterwards and checks the record; `checks/board-runner.py` covers the fallback fields.
+The board record gets `git_revision` from the image that ran. Each image
+with a build ID carries a 48-byte `a733_source_revision` object. It contains
+`SRV1`, the 40 hex digits of HEAD, a revision-known flag, a tracked-changes
+flag and two zero bytes. [The link rule](../cmake/sunstone-source-revision.cmake)
+runs [the writer](../cmake/source-revision-write.cmake) just before linking.
+An unrelated commit leaves an up-to-date executable untouched. It keeps the
+producer's revision, including the dirty flag from that link. The gate records
+the candidate it checked separately. The IRQ relink uses the original object.
 
-The image's own hash now changes with every commit, even when its sources do not: the embedded revision is part of its bytes. The build
-id stays source-only. Anything that keys reuse on the image hash instead of the build id treats a rebuilt image as new, so the paths that
-name an image were checked for what they mean:
-
-- **Bytes, and right to be.** An admission and a queue job bind the exact bytes that run on the board:
-  `tools/board_images.py` (descriptor and DMA admissions: `image_sha256 == sha(image)`),
-  `tools/sunstone-image-link.py`, `tools/a733-crumbs.py` (`bundle_image`), the frozen and
-  submitted copies of `tools/board_image_store.py` and the job and result hashes of `tools/board.py`. After a rebuild at a new commit an
-  admission of the old image names the old bytes, so it is prepared again; the build id is unchanged.
-- **Build id, and right to be.** EL3 admission (`apps/os/admission.c`) accepts an image only when the contract's build ID equals the
-  image's `a733_smp_build_id`. The gate reuses a passing gate by the git tree and the inputs of the selected checks
-  (`tools/land.py`, `gate-record.json`), and builds images once per tree state (`tools/gate_images.py`): neither reads an image hash.
-- **Not affected.** `tools/check-smp.py` and `tools/check-kernel.py` skip a passed case by an identity that holds the image digest, for QEMU
-  models and the kernel check, which have no build-id object and so carry no revision. The pinned hashes (the rail helper probes in
-  `tools/board.py`, `BUNDLE2_ELF` in `checks/board-bundles-apps.py`, `PIN` in `tools/card-fel-image.py`) name frozen files that are not
-  rebuilt. `checks/harness.py` `Steps` skips a passed step by its command text.
-- **One wrong path, changed.** `checks/check-index.py` followed `include()` and `add_subdirectory()` only, so a change to
-  `cmake/source-revision-write.cmake`, which every build runs with `cmake -P`, selected four checks and not the checks that build the images
-  it writes into. It now follows `cmake -P` scripts (`CMAKE_SCRIPT`); `checks/image-source-revision.py` requires the selection.
+- The runner records the host checkout in `host_tree_git_revision` and its own
+  revision in `daemon_git_revision`. It reports a difference from the image
+  in `git_revision_host_tree_mismatch`, or null when either side is unknown.
+  `git_revision_source` identifies the image or the host-tree or daemon fallback.
+- Admission and queued jobs bind the exact image bytes. A new link can change
+  their hash. EL3 compares the source-based build ID in the contract with
+  `a733_smp_build_id`. The revision remains separate from this ID.
+- [The revision check](../checks/image-source-revision.py) exercises a no-op
+  rebuild across a commit, a changed program, dirty inputs, fallbacks and
+  selection of image checks when the writer changes.
 
 ### A run the host stops
 

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import time
 import importlib.util
 
 if not __debug__:
@@ -40,7 +41,7 @@ class GateTests(unittest.TestCase):
         self.sandbox = Path(tempfile.mkdtemp(prefix='gate-', dir=OUTPUT))
         self.calls = self.sandbox / 'calls.jsonl'
         self.env = dict(os.environ, GATE_TEST_CALLS=str(self.calls), GATE_TEST_TIMES=str(self.sandbox / 'times.jsonl'),
-                        PYTHONDONTWRITEBYTECODE='1', SUNSTONE_HOST_SPACE='off')   # a sandbox in a scratch directory (tools/host_space.py)
+                        PYTHONDONTWRITEBYTECODE='1', SUNSTONE_GATE_PRIORITY='worker', SUNSTONE_HOST_SPACE='off')   # a sandbox in a scratch directory (tools/host_space.py)
         self.env.pop('EXAMPLE_DIR', None)
         self.env.pop('SUNSTONE_EXTERNAL_APPLICATIONS', None)
         # These tools only record arguments. No build, emulator or device is used.
@@ -61,6 +62,28 @@ if os.environ.get('GATE_TEST_BUILD_SLEEP') and args[:1] == ['--build'] and 'help
         f.write(json.dumps([args[1], began, time.time()]) + '\\n')
 if '--target' in args and 'help' in args:
     print('... all\\n... clean\\n... kernel-check\\n... other-image\\n... ignored.o')
+if 'apps/board-bundles-power/build-opp.py' in args:
+    import hashlib, subprocess
+    out = pathlib.Path(args[args.index('--evidence') + 1])
+    (out / 'build').mkdir(parents=True, exist_ok=True)
+    (out / 'build/probe.elf').write_bytes(b'linked')
+    if os.environ.get('GATE_TEST_STOP_AFTER_LINK'):
+        sys.exit(1)
+    (out / 'probe.bin').write_bytes(b'binary')
+    record = {'repository_revision_at_build': subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),
+              'bundle': 33, 'execution_variant': 'legacy', 'physical_access': False,
+              'elf_sha256': hashlib.sha256(b'linked').hexdigest(), 'binary_sha256': hashlib.sha256(b'binary').hexdigest()}
+    provider = out / 'provider-inputs/0/input'
+    provider.parent.mkdir(parents=True)
+    provider.write_bytes(b'input')
+    record['provider_compiler_inputs'] = {'input': {'snapshot': 'provider-inputs/0/input',
+                                                   'sha256': hashlib.sha256(b'input').hexdigest()}}
+    if os.environ.get('GATE_TEST_WRONG_VARIANT'):
+        record['execution_variant'] = 'os-cpu-return-dcdc3-800-v1'
+    if os.environ.get('GATE_TEST_CORRUPT_PROVIDER'):
+        provider.write_bytes(b'wrong')
+    record['platform_build'] = {'provider_closure': record['provider_compiler_inputs']}
+    (out / 'input-identities.json').write_text(json.dumps(record))
 if os.environ.get('GATE_TEST_TOUCH'):
     pathlib.Path(os.environ['GATE_TEST_TOUCH']).write_text('written during a step\\n')
 if os.environ.get('GATE_TEST_EVIDENCE'):
@@ -196,6 +219,31 @@ def plan(value=None, changed=None, index=None):
         self.assertNotEqual(result.returncode, 0)
         failed = self.sandbox / 'build/gate-failing/evidence/shared-helpers'
         self.assertTrue((failed / 'image.elf').is_file() and (failed / 'build/CMakeCache.txt').is_file())
+
+    def test_audit_timeout_stops_workers(self):
+        # A descendant inherits a file lock. A dead leader alone cannot release it.
+        lock = self.sandbox / 'worker.lock'
+        worker = """import os, fcntl, sys, time
+with open(sys.argv[1], 'w') as handle:
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    if os.fork() == 0:
+        handle.write('started')
+        handle.flush()
+    time.sleep(20)
+"""
+        with self.assertRaises(subprocess.TimeoutExpired):
+            _gate.run_audit([sys.executable, '-c', worker, str(lock)], 1)
+        self.assertEqual(lock.read_text(), 'started')
+        with lock.open() as handle:
+            deadline = time.monotonic() + 2
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        self.fail('worker survived the audit timeout')
+                    time.sleep(0.01)
 
     def test_a_gate_reclaims_the_ram_directory_of_a_killed_gate(self):
         dead = Path(tempfile.mkdtemp(prefix='sunstoneos-gate-killed-', dir='/dev/shm'))
@@ -348,6 +396,7 @@ def plan(value=None, changed=None, index=None):
         self.assertIn('--output', runs[1])
         self.assertTrue((self.sandbox / 'build/gate-case/affected.json').is_file())
         record = json.loads((self.sandbox / 'build/gate-case/gate-record.json').read_text())    # tools/land.py reuses this pass
+        self.assertEqual(record['scope'], 'affected')
         self.assertEqual(record['base'], 'base')
         self.assertEqual(record['tree'], subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], cwd=self.source, text=True).strip())
         self.assertEqual(sorted(record['checks']), ['focused.py', 'shared-helpers.py'])
@@ -396,6 +445,7 @@ def plan(value=None, changed=None, index=None):
             self.assertEqual([call[1] for call in calls if call[0] == 'python'], expected)
             self.assertTrue(any(call[0] == 'cfg.sh' and '-DSUNSTONE_A733_OS=ON' in call for call in calls), calls)
             record = json.loads((self.sandbox / 'build' / ('gate-' + label) / 'gate-record.json').read_text())
+            self.assertEqual(record['scope'], 'selected')
             self.assertEqual(sorted(record['checks']), only)
         # A check that this tree removed has nothing to run (tools/land.py also selects through the recorded trees' inputs).
         self.calls.unlink(missing_ok=True)
@@ -464,6 +514,47 @@ def plan(value=None, changed=None, index=None):
         self.assertEqual(sum('checks/shared-helpers.py' in call for call in calls), 1)
         self.assertFalse(any('checks/board-mode.py' in call for call in calls))
         self.assertIn('BOARD checks/board-mode.py', result.stdout)
+
+    def test_bundle_requires_successful_build_and_intact_outputs(self):
+        self.env['GATE_TEST_DECLARED'] = json.dumps({'rails.py': {'pure_host': True, 'required_arguments': ['--out'],
+            'gate': {'runs': [['{bundle:opp33}', '--out', '{output}']]}}})
+        self.env['GATE_TEST_STOP_AFTER_LINK'] = '1'
+        failed = self.run_gate('--changed', 'declared', label='interrupted')
+        self.assertNotEqual(failed.returncode, 0, failed.stdout)
+        def kept(label):
+            root = self.sandbox / ('build/gate-' + label) / 'evidence/kept-builds'
+            bundle, = root.glob('gate-bundle-opp33-*/out-*')
+            return bundle
+
+        partial = kept('interrupted')
+        self.assertTrue((partial / 'build/probe.elf').is_file())
+        self.assertFalse((partial / 'probe.bin').exists())
+        self.assertFalse(any('checks/rails.py' in c for c in self.records()))
+        del self.env['GATE_TEST_STOP_AFTER_LINK']
+        for failure in ('GATE_TEST_WRONG_VARIANT', 'GATE_TEST_CORRUPT_PROVIDER'):
+            self.env[failure] = '1'
+            result = self.run_gate('--changed', 'declared', label=failure)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn('FAIL bundle-opp33-build', result.stdout)
+            self.assertNotIn('PASS bundle-opp33-build', result.stdout)
+            self.assertTrue((kept(failure) / 'input-identities.json').is_file())
+            del self.env[failure]
+        self.env['GATE_TEST_FAIL'] = 'checks/rails.py'
+        consumer = self.run_gate('--changed', 'declared', label='consumer')
+        self.assertIn('FAIL image-rails', consumer.stdout)
+        del self.env['GATE_TEST_FAIL']
+        recovered = self.run_gate('--changed', 'declared', label='recovered')
+        self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+        self.assertFalse(self.build('bundle-opp33').exists())
+        self.assertTrue((self.sandbox / 'build/gate-recovered/bundle-opp33-build.json').is_file())
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        paths = [Path(c[c.index('--evidence') + 1]) for c in calls if 'apps/board-bundles-power/build-opp.py' in c]
+        self.assertEqual(len(paths), 5)
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertTrue(all(not path.exists() for path in paths))
+        self.assertEqual((kept('consumer') / 'probe.bin').read_bytes(), b'binary')
+        self.assertEqual((kept('consumer') / 'build/probe.elf').read_bytes(), b'linked')
+        self.assertFalse((partial / 'probe.bin').exists())
 
     def test_declared_image_failure_blocks_its_pure_host_check(self):
         self.declared_modes()
@@ -949,6 +1040,7 @@ def plan(value=None, changed=None, index=None):
         self.assertIn('WAIT ', summary)
         self.assertIn('not started; MemAvailable stayed below 1e+06 GiB', summary)
         self.assertFalse(any(call[0] == 'python' for call in self.records()))
+        self.assertFalse(any('gate-os-' in arg or 'gate-img-' in arg for c in self.records() for arg in c))
 
     def test_load_guard_holds_only_wall_time_steps(self):
         self.full_catalogue()
@@ -999,7 +1091,7 @@ def plan(value=None, changed=None, index=None):
         indexer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(indexer)
         index = indexer.generate()
-        for name, option in (('board-runner.py', '--out'), ('usb-disconnect.py', '--output'),
+        for name, option in (('integration-gate.py', '--output'), ('board-runner.py', '--out'), ('usb-disconnect.py', '--output'),
                              ('usb-access-discover.py', '--output')):
             self.assertTrue(index[name]['pure_host'], name)
             self.assertFalse(index[name]['usb'], name)

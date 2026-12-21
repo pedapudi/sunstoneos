@@ -6,7 +6,7 @@ import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
-from returning_build import ROOT, PROVIDER_UNITS, ReturningPlatform, copy_closure
+from returning_build import ROOT, PROVIDER_UNITS, ReturningPlatform
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--bundle', type=int, choices=(20, 21, 22, 23, 24, 30, 31, 32, 33), default=33)
@@ -28,9 +28,7 @@ platform.reuse(list(PROVIDER_UNITS))
 platform.link()
 platform.binary()
 platform.run()
-provider_inputs = copy_closure(platform.evidence, sorted(platform.objects_dir.glob('provider-*.obj.d')),
-                              directory='provider-inputs')
-platform.record(__file__, {'bundle': a.bundle, 'provider_compiler_inputs': provider_inputs,
+platform.record(__file__, {'bundle': a.bundle,
                           'execution_variant': 'os-cpu-return-dcdc3-800-v1' if a.cpu_return_dcdc3_800 else 'legacy',
                           'physical_access': False})
 print(f'Built CPU bundle {a.bundle}; physical execution requires separate admission and review.')

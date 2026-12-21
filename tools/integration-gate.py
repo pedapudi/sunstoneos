@@ -36,7 +36,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
-from host_evidence import unique_directory
+from host_evidence import gate_records, unique_directory
 import host_priority
 import build_graph
 import gate_images
@@ -46,6 +46,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -246,13 +247,7 @@ TIMING_HISTORY = 20
 def earlier_timings(build_root, output):
     """{step: host seconds} from the timing.txt of the latest earlier gates under build_root (the latest TIMING_HISTORY by
     modification time), the most recent record of each step winning. Unreadable records are skipped."""
-    records = []
-    for path in Path(build_root).glob('gate-*/timing.txt'):
-        if path.parent != output:
-            try:
-                records.append((path.stat().st_mtime, path))
-            except OSError:
-                pass
+    records = [(stamp, path) for stamp, path in gate_records(build_root, 'timing.txt') if path.parent != output]
     known = {}
     for _, path in sorted(records)[-TIMING_HISTORY:]:          # oldest first, so a later record replaces an earlier one
         try:
@@ -279,6 +274,48 @@ def take_gate_lock(cache, name):
     handle.write('pid %d since %s\n' % (os.getpid(), time.strftime('%Y-%m-%dT%H:%M:%S')))
     handle.flush()
     return handle
+
+
+# The audit has its own process group so a timeout can stop all its workers.
+# Forward cancellation of the outer gate to this group too.
+active_audit = None
+
+
+def stop_audit():
+    if active_audit is not None and active_audit.poll() is None:
+        try:
+            os.killpg(active_audit.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def run_audit(command, timeout, **options):
+    global active_audit
+    with subprocess.Popen(command, process_group=0, **options) as child:
+        active_audit = child
+        try:
+            return child.wait(timeout)
+        finally:
+            stop_audit()
+            active_audit = None
+
+
+def bundle_complete(directory, revision, arguments):
+    """A link can succeed before binary conversion or recording. Verify both artifacts and their variant."""
+    try:
+        record = json.loads((directory / 'input-identities.json').read_text())
+        variant = 'os-cpu-return-dcdc3-800-v1' if '--cpu-return-dcdc3-800' in arguments else 'legacy'
+        return (record['repository_revision_at_build'] == revision
+                and record['bundle'] == int(arguments[arguments.index('--bundle') + 1])
+                and record['execution_variant'] == variant and record['physical_access'] is False
+                and bool(record['provider_compiler_inputs'])
+                and record['provider_compiler_inputs'] == record['platform_build']['provider_closure']
+                and all(item['sha256'] == hashlib.sha256((directory / item['snapshot']).read_bytes()).hexdigest()
+                        for item in record['provider_compiler_inputs'].values())
+                and all(record[field] == hashlib.sha256((directory / path).read_bytes()).hexdigest()
+                        for field, path in (('elf_sha256', 'build/probe.elf'), ('binary_sha256', 'probe.bin'))))
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return False
 
 
 def host_writes():
@@ -632,7 +669,7 @@ def main(argv=None):
         failed = set(re.findall(r'^(?:FAIL|ERROR): (\w+)', log, re.M))
         return bool(failed) and failed <= set(allowed)
 
-    def run(name, command, script=None, timeout=None):
+    def run(name, command, script=None, timeout=None, verify=None):
         """Run one step; the result is recorded as PASS, WARN or FAIL."""
         command = [str(value) for value in command]
         with guard:
@@ -649,9 +686,17 @@ def main(argv=None):
         started, detail, returncode = time.monotonic(), '', None
         with (output / (name + '.log')).open('w') as log:
             try:
-                result = subprocess.run(command, cwd=source, env=step_env, stdin=subprocess.DEVNULL, stdout=log,
-                                        stderr=subprocess.STDOUT, timeout=timeout)
-                ok, returncode = result.returncode == 0, result.returncode
+                # Keep both locks while a live child still uses this checkout, even if the gate dies.
+                slot = gate_lock if args.full else gate_lock.handle
+                options = dict(cwd=source, env=step_env, stdin=subprocess.DEVNULL, stdout=log,
+                               stderr=subprocess.STDOUT, pass_fds=(scratch_lock, slot.fileno()))
+                if script == 'irq-general-regs.py':
+                    returncode = run_audit(command, timeout, **options)
+                else:
+                    returncode = subprocess.run(command, timeout=timeout, **options).returncode
+                ok = returncode == 0
+                if ok and verify and not verify():
+                    ok, detail = False, ' (incomplete output or mismatched identities)'
             except subprocess.TimeoutExpired:
                 log.write('\nGate deadline of %d seconds expired.\n' % timeout)
                 ok, detail = False, ' (deadline of %d seconds expired)' % timeout
@@ -674,7 +719,11 @@ def main(argv=None):
             except OSError as error:
                 detail += ' (its evidence could not be kept: %s)' % error
                 verdict = 'FAIL' if verdict in ('PASS', 'WARN') else verdict
-            finally:
+                # Do not let the scratch reaper discard the only copy after a failed transfer.
+                recovery = scratch.with_name('sunstoneos-recovery-' + scratch.name + '-' + name)
+                ram.rename(recovery)
+                detail += ' (RAM evidence: %s)' % recovery
+            else:
                 shutil.rmtree(ram, ignore_errors=True)
         results[name] = verdict
         with guard:
@@ -781,7 +830,7 @@ def main(argv=None):
         return directory / ('sunstone-a733-os.elf' if image in VARIANTS else inputs['images'][image]['elf'])
 
     def bundle_file(name):
-        return builds / ('gate-bundle-' + name + '-' + tree) / ('out-' + tree_key) / 'build/probe.elf'
+        return scratch / ('gate-bundle-' + name + '-' + tree) / ('out-' + tree_key) / 'build/probe.elf'
 
     def fixture_directory(name):
         return cache / inputs['fixtures'][name]['directory']
@@ -875,10 +924,18 @@ def main(argv=None):
             deadline = time.monotonic() + args.memory_wait
             while True:
                 free = available_gib()
-                if free is None or free >= args.min_available_gb + image_peak_gb or time.monotonic() >= deadline:
-                    break
+                if free is None or free >= args.min_available_gb + image_peak_gb:
+                    return function(*arguments)
+                if time.monotonic() >= deadline:
+                    step = ('os-' if function is build_variant else 'img-') + arguments[0]
+                    results[step + '-configure'] = 'FAIL'
+                    note('FAIL %s-configure: not started; MemAvailable stayed below %g GiB for %d seconds'
+                         % (step, args.min_available_gb + image_peak_gb, args.memory_wait))
+                    skip(step + '-build', step + '-configure did not start')
+                    if fail_fast:
+                        raise Stop
+                    return
                 time.sleep(1)
-            function(*arguments)
         if image_builds == 1:
             for task in image_tasks:
                 start_image(task)
@@ -888,15 +945,15 @@ def main(argv=None):
                     future.result()
         for name, bundle_args in bundles.items():
             output_dir = bundle_file(name).parents[1]
-            if bundle_file(name).is_file():
-                results['bundle-' + name + '-build'] = 'PASS'
-                note('CACHED bundle-' + name + ': built for this tree state (' + tree_key + ')')
-            elif results.get('central-configure') != 'PASS':
-                skip('bundle-' + name + '-build', 'central-configure did not pass')
-            else:
-                # A bundle is a list of build-opp.py arguments; it writes build/probe.elf.
-                run('bundle-' + name + '-build', [python, 'apps/board-bundles-power/build-opp.py', *bundle_args,
-                                                   '--platform-build', build_dir, '--evidence', output_dir])
+            step = 'bundle-' + name + '-build'
+            if results.get('central-configure') != 'PASS':
+                skip(step, 'central-configure did not pass')
+            elif run(step, [python, 'apps/board-bundles-power/build-opp.py', *bundle_args,
+                            '--platform-build', build_dir, '--evidence', output_dir],
+                     verify=lambda: bundle_complete(output_dir, revision, bundle_args)):
+                # Only this gate consumes the ELF. Preserve the manifest for a pass and
+                # the complete directory for a failed producer or consumer (keep_failing_builds).
+                shutil.copyfile(output_dir / 'input-identities.json', output / (step + '.json'))
         for name, recipe in fixtures.items():
             # Idempotent: a fixture that is current is left alone, one that a cache cleanup deleted is rebuilt.
             run('fixture-' + name, [python, *[value.replace('{directory}', str(fixture_directory(name))) for value in recipe['build']]])
@@ -1002,21 +1059,28 @@ def main(argv=None):
         def run_group(batch, workers):
             slots = threading.BoundedSemaphore(workers)
 
-            def work(task):
+            def work(task, cost):
                 try:
                     start(task)
                 except Exception as error:
                     results[task['name']] = 'FAIL'
                     note('FAIL ' + task['name'] + ': ' + type(error).__name__ + ': ' + str(error))
                 finally:
-                    slots.release()
+                    slots.release(cost)
             with ThreadPoolExecutor(workers) as pool:
                 for task in batch:
-                    slots.acquire()
+                    # Only the dispatcher acquires permits. Parallel ELF walks spend the same
+                    # slots as ordinary checks, capped at the gate's concurrent image count.
+                    cost = 1
+                    if task['script'] == 'irq-general-regs.py':
+                        cost = min(workers, image_builds)
+                        task['command'].extend(['--jobs', str(cost)])
+                    for _ in range(cost):
+                        slots.acquire()
                     if wait_for_host(task['name']):
-                        pool.submit(work, task)
+                        pool.submit(work, task, cost)
                     else:
-                        slots.release()
+                        slots.release(cost)
                         results[task['name']] = 'FAIL'
                         note('FAIL %s: not started; MemAvailable stayed below %g GiB for %d seconds'
                              % (task['name'], args.min_available_gb, args.memory_wait))
@@ -1045,24 +1109,23 @@ def main(argv=None):
         step's command, as run and pointed at the copies."""
         kept_root, record = output / 'evidence' / 'kept-builds', {}
         for step in sorted(name for name, verdict in results.items() if verdict in ('FAIL', 'INCONCLUSIVE') and name in commands):
-            sources = []
+            sources = {}
             for token in commands[step]:
                 for part in token.split('='):
                     path = Path(part)
-                    if not path.is_absolute() or builds not in path.parents:
+                    root = scratch if scratch in path.parents else builds
+                    if root not in path.parents:
                         continue
-                    parts = path.relative_to(builds).parts
-                    top = builds / parts[0]
+                    parts = path.relative_to(root).parts
+                    top = root / parts[0]
                     # The gate's own output, or a label directory that holds it (a later gate of a label runs inside
                     # the first one's directory), is never copied: the copy would land inside what it copies.
                     if not parts[0].startswith('gate-') or top == output or top in output.parents or not top.is_dir():
                         continue
                     keep = top / parts[1] if len(parts) > 1 and parts[1].startswith('out-') and (top / parts[1]).is_dir() else top
-                    if keep not in sources:
-                        sources.append(keep)
+                    sources[keep] = kept_root / keep.relative_to(root)
             copies = {}
-            for source_dir in sources:
-                target = kept_root / source_dir.relative_to(builds)
+            for source_dir, target in sources.items():
                 if not target.exists():
                     shutil.copytree(source_dir, target, symlinks=True)
                 copies[str(source_dir)] = str(target)
@@ -1083,7 +1146,9 @@ def main(argv=None):
         try:
             keep_failing_builds()
         except OSError as error:
-            note('kept-builds: copying the build directories of the failing steps failed: %s' % error)
+            recovery = scratch.with_name('sunstoneos-recovery-' + scratch.name)
+            scratch.rename(recovery)
+            note('kept-builds: copy failed: %s (RAM evidence: %s)' % (error, recovery))
         built = {}
         for image in [*variants, *recipes]:
             step = ('os-' if image in VARIANTS else 'img-') + image + '-build'
@@ -1125,6 +1190,7 @@ def main(argv=None):
         # No step failed, but these said nothing about the code: the gate is not a pass until they run again.
         note('INCONCLUSIVE selected integration checks: ' + ', '.join(inconclusive) + '; run them again')
         return conclude(1)
+    conclude(0)
     revisions = (affected_plan or {}).get('revisions')
     # An --affected range speaks for this tree only when its end is the checked-out commit.
     record_base = args.record_base or (revisions[0] if revisions and revisions[1] == revision else None)
@@ -1135,7 +1201,7 @@ def main(argv=None):
         # CACHE/gate-records to find the result under any --build-root.
         tree_hash = subprocess.check_output(['git', 'rev-parse', revision + '^{tree}'], cwd=source, text=True).strip()
         selected = [c['check'] for c in affected_plan['checks']]
-        record = {'tree': tree_hash, 'base': record_base, 'checks': {
+        record = {'tree': tree_hash, 'base': record_base, 'scope': 'affected' if revisions else 'selected', 'checks': {
             name: index[name].get('inputs', []) for name in selected if name in index}}
         (output / 'gate-record.json').write_text(json.dumps(record, indent=1) + '\n')
         records = cache / 'gate-records'
@@ -1145,7 +1211,14 @@ def main(argv=None):
         (records / (name + '.tmp')).write_text(json.dumps(entry) + '\n')
         os.replace(records / (name + '.tmp'), records / name)
     note('PASS selected integration checks; unselected behavior is not revalidated')
-    return conclude(0)
+    return 0
 
 if __name__ == '__main__':
+    def cancel(number, frame):
+        stop_audit()
+        signal.signal(number, signal.SIG_DFL)
+        os.kill(os.getpid(), number)
+
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, cancel)
     sys.exit(main())

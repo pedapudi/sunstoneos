@@ -62,12 +62,14 @@ parser changes. Each image still has to pass its unmodified walk.
 import argparse
 import bisect
 import collections
+from concurrent.futures import ProcessPoolExecutor
 import importlib.util
 import io
 import json
 from pathlib import Path
 import re
 import shlex
+import shutil
 import struct
 import subprocess
 import sys
@@ -861,6 +863,45 @@ def image_proof(build, elf, map_path, audit, entries, identity, directory, refus
     return result, key, False
 
 
+def audit_build(build, output, identity, directory, refused):
+    """Each build owns its own compile database, link products and scratch."""
+    assert (build / 'compile_commands.json').is_file(), 'no compile_commands.json in %s' % build
+    assert cache_sets_unsaved(build), '%s does not set SUNSTONE_IRQ_FP_UNSAVED' % build
+    commands = json.loads((build / 'compile_commands.json').read_text())
+    entries = compile_entries(commands)
+    configured, results = set(), []
+    for target, elf, map_path, value in linked_images(build, commands):
+        if value != '0':
+            continue
+        configured.add(target)
+        if not elf.is_file():
+            continue
+        assert map_path and map_path.is_file(), 'no linker map for %s' % elf
+        # Leave the exact relocation image and map in the failed step's evidence on error.
+        scratch = Path(tempfile.mkdtemp(prefix=build.name + '-', dir=output)).resolve()
+        audit = relocation_image(build, target, elf, scratch)
+        result, key, reused = image_proof(build, elf, map_path, audit, entries, identity, directory, refused)
+        shutil.rmtree(scratch)
+        results.append(dict(result, image=str(elf), target=target, build=str(build), key=key, reused=reused))
+    return configured, results
+
+
+def audits(args, identity, refused):
+    # A single writer establishes the mutation witnesses. Once complete they are read-only,
+    # and the remaining builds can be walked independently. Report them in input order.
+    remaining = iter(args.walk)
+    inputs = args.output, identity, args.cache, refused
+    while args.jobs == 1 or not MUTATIONS <= refused.keys():
+        build = next(remaining, None)
+        if build is None:
+            return
+        yield audit_build(build, *inputs)
+    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+        pending = [pool.submit(audit_build, build, *inputs) for build in remaining]
+        for future in pending:
+            yield future.result()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--walk', action='append', type=Path, required=True,
@@ -868,7 +909,10 @@ def main():
                              'and built: every executable it links with configSS_IRQ_SAVES_FP 0 is walked')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--cache', type=Path, help='reuse passing walks and require all mutation witnesses for the gate')
+    parser.add_argument('--jobs', type=int, default=1, help='concurrent build walks within the gate worker budget')
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
     args.output.mkdir(parents=True, exist_ok=True)
     named = {m.group(1) for at, part in enumerate(GATE_RUNS[0][1:], 1) if GATE_RUNS[0][at - 1] == '--walk'
              for m in re.finditer(r'\{build:([A-Za-z0-9_-]+)\}', part)}
@@ -880,29 +924,17 @@ def main():
     refused = result_cache.read(args.cache, mutation_key) if args.cache else None
     refused = refused or {}
     reuse_mutations = MUTATIONS <= refused.keys()
-    results, configured, walked = [], {}, set()
-    for build in args.walk:
-        assert (build / 'compile_commands.json').is_file(), 'no compile_commands.json in %s' % build
-        assert cache_sets_unsaved(build), '%s does not set SUNSTONE_IRQ_FP_UNSAVED' % build
-        commands = json.loads((build / 'compile_commands.json').read_text())
-        entries = compile_entries(commands)
-        for target, elf, map_path, value in linked_images(build, commands):
-            if value != '0':
-                continue
-            configured.setdefault(target, set()).add(str(build))
-            if not elf.is_file():
-                continue
-            assert map_path and map_path.is_file(), 'no linker map for %s' % elf
-            with tempfile.TemporaryDirectory(dir=args.output) as scratch:
-                audit = relocation_image(build, target, elf, Path(scratch).resolve())
-                result, key, reused = image_proof(build, elf, map_path, audit, entries, identity, args.cache, refused)
-            results.append(dict(result, image=str(elf), target=target, build=str(build), key=key, reused=reused))
+    results, configured, walked = [], set(), set()
+    for targets, proofs in audits(args, identity, refused):
+        configured.update(targets)
+        for result in proofs:
+            results.append(result)
             print('%s: %d functions reachable from the EL1 vectors, %d units built with -mgeneral-regs-only, '
                   '%d guarded context transfer instructions%s' %
-                  (elf.name, result['functions'], result['units'], result['context_transfers'],
-                   ' (cached)' if reused else ''), flush=True)
-            walked.add(target)
-    unwalked = sorted(set(configured) - walked)
+                  (Path(result['image']).name, result['functions'], result['units'], result['context_transfers'],
+                   ' (cached)' if result['reused'] else ''), flush=True)
+            walked.add(result['target'])
+    unwalked = sorted(configured - walked)
     assert not unwalked, ('these executables link a port with configSS_IRQ_SAVES_FP 0, but no build given to the check '
                           'built them: %s' % ', '.join(unwalked))
     required = MUTATIONS if args.cache else BASIC_MUTATIONS

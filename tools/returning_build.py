@@ -400,6 +400,9 @@ class ReturningPlatform:
                                         'platform_objects': {str(x): digest(x) for x in self.platform_objects},
                                         'provider_closure': copy_closure(e, [Path(str(x) + '.d') for x in self.provider_objects],
                                                                          directory='provider-inputs')}
+            # Power bundles expose the same snapshot at both paths for existing readers.
+            if extra and 'bundle' in extra:
+                record['provider_compiler_inputs'] = record['platform_build']['provider_closure']
         record.update(elf_sha256=digest(e / 'build/probe.elf'), binary_sha256=digest(e / 'probe.bin'))
         record.update(extra or {})
         record['physical_access'] = False
