@@ -6,6 +6,7 @@ Optional --hello prepares a real OS ELF for the bench without a board (the offli
 """
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -29,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import board
 import board_images as images
+import usb0_console
 
 CHECK_INPUTS = ['tools/board_revisions.py', 'tools/board-policy-paths.txt']
 rows = []
@@ -1094,7 +1096,13 @@ def boot_once_cases(out):
             def run(node,line,seconds):
                 assert node==Path('/MODEL/003/%d'%boots[-1]) and running() and 0<seconds,(node,seconds)
                 calls.append(line)
-                if line==failing:raise OSError(19,'injected: the device left')
+                if line==failing:raise usb0_console.Gone('injected: the device left')
+                if line=='io-error':
+                    # Exercise the real transfer boundary. The device is still present when the write fails.
+                    core=types.SimpleNamespace(USBError=OSError,USBTimeoutError=TimeoutError)
+                    channel=types.SimpleNamespace(dead=None,identity=node,node_identity=lambda:node,usb=types.SimpleNamespace(core=core))
+                    def write():raise OSError(errno.EIO,'injected: device stopped answering')
+                    usb0_console.Channel.transfer(channel,write)
                 if line=='reboot':boots.append(boots[-1]+1)   # the card boots again: a new device node
                 if line=='reboot usb':
                     model.stop_target=3                         # the boot ends with the REBOOT_USB stop
@@ -1117,7 +1125,8 @@ def boot_once_cases(out):
                     model.pending,model.reset_at=True,model.clock+17+0.6+0.1+5.1+1+17
                     model.registers[board.crumbs.RESET_WORDS['flag']]=board.crumbs.BOOT_ONCE
                 return 1,b''
-            console=types.SimpleNamespace(run=run,refused=refused,request=request)
+            console=types.SimpleNamespace(run=run,refused=refused,request=request,Gone=usb0_console.Gone,
+                                          Unresponsive=usb0_console.Unresponsive)
             model.console=console
         def configure(args):
             args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands);args.run_seconds=1
@@ -1144,6 +1153,18 @@ def boot_once_cases(out):
     assert result['expected_reset'] and not board.result_passed(result) and not hooked['passed'],result
     assert result['first_failure']['site']=='usb0-run' and 'expected card boot reset' in board.result_summary(result)
     passed('boot-once-usb0-transport-failure-survives-expected-reset')
+    # sysfs still lists the OS after a failed transfer. Neither an immediate stop nor a deadline reclaim may use it.
+    for command in ('log','io-error'):
+        result,model,owner,calls=usb0('log' if command=='log' else None,commands=('info',command),serving='boot')
+        assert calls==['info',command] and model.serving and 'reclaimed' not in result,calls
+        assert result['outcome']=='no-return' and result['quarantined'] and model.quarantined,result
+        boot=result['boot_once']
+        assert not boot['usb0_run']['passed'] and 'error' in boot['usb0_run']['steps'][1],boot
+        if command=='log':
+            assert result['usb0_gone_epoch']==owner.epoch and 'usb_unresponsive' not in result,result
+        else:
+            assert result['usb_unresponsive'] and owner.now()<boot['deadline']['total_s'],result
+    passed('boot-once-does-not-reclaim-a-failed-usb0-instance')
     # The stop commands: after reboot the steps go on with the next boot's device; after reboot usb they end.
     result,model,owner,calls=usb0(commands=('info','reboot'))
     hooked=result['boot_once']['usb0_run']
@@ -2444,6 +2465,7 @@ def bench_board(model, output_address, ending, status=1, run_seconds=1):
             calls.append('no result')
             return None
         calls.append('result')
+        if ending=='unresponsive':raise usb0_console.Unresponsive('injected USB transfer error')
         return status
     def await_halt(channel,address,deadline):
         assert address==output_address and model.halted,'the OS halts only on the runner\'s halt'
@@ -2466,7 +2488,8 @@ def bench_board(model, output_address, ending, status=1, run_seconds=1):
         return 0,b''
     model.discover,model.process=discover,launch
     return types.SimpleNamespace(Channel=channel,result_status=result_status,await_halt=await_halt,read_memory=read_memory,
-                                 run=run,RESULT_FINISHED=1,RESULT_FAILED=2),calls
+                                 run=run,RESULT_FINISHED=1,RESULT_FAILED=2,Gone=usb0_console.Gone,
+                                 Unresponsive=usb0_console.Unresponsive),calls
 
 
 @contextlib.contextmanager
@@ -2624,6 +2647,15 @@ def report_cases(out,hello):
     assert result['outcome']=='watchdog-reset' and not board.result_passed(result) and not result.get('expected_reset'),result
     assert calls==[] and 'reclaimed' not in result and 'os_s' not in result['bench'],result
     passed('bench-no-os-device-then-wdt0-watchdog-reset')
+    result,model,calls=bench('bench-usb0-error','unresponsive')
+    assert calls==['open','result','close'] and model.serving and 'reclaimed' not in result,calls
+    assert result['outcome']=='no-return' and result['usb_unresponsive'] and result['quarantined'],result
+    passed('bench-usb0-transfer-failure-ends-the-run-without-reclaim')
+    with patch.object(images,'capture',side_effect=OSError(errno.EIO,'host capture write failed')):
+        result,model,calls=bench('bench-file-error','result')
+    assert calls[-1]=='reboot usb' and 'usb_unresponsive' not in result and 'usb0_gone_epoch' not in result,calls
+    assert result['reclaimed'][0]['fel_s'] is not None and not board.result_passed(result),result
+    passed('bench-host-io-error-still-reclaims-the-serving-os')
     if hello:
         try:images.inspect(hello,'npu')
         except ValueError as error:assert 'NPU kind requires an application that uses the NPU' in str(error),str(error)

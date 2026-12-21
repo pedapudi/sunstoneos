@@ -386,8 +386,22 @@ class Live:
                 self.journal_error = self.journal_error or error
         self.unsynced_readbacks = []
 
+    def usb0_error(self, console, error):
+        """A vanished OS may return in FEL. A silent device ends the run immediately."""
+        # The same try blocks also cover host file I/O. Only the channel can classify a transfer error.
+        if isinstance(error, console.Gone):
+            self.record['usb0_gone_epoch'] = self.epoch
+        elif isinstance(error, console.Unresponsive):
+            self.failed = True
+            self.record['no_return'] = True
+            detail = f'USB0 on port {self.args.port} stopped answering: {error}'
+            self.mark_unresponsive(detail)
+            raise NoReturn(detail) from None
+
     def os_node(self):
         """The accessible OS USB0 device (bcdDevice 0x0100) on this port, or None."""
+        if self.record.get('usb0_gone_epoch') == self.epoch:
+            return None  # sysfs can still show the failed instance. Only wait for a fresh FEL device.
         try:
             node = self.access.discover(self.args.port, revision=self.access.OS_REVISION)
         except (OSError, ValueError):
@@ -410,14 +424,9 @@ class Live:
             try:
                 entry['status'], output = console.run(node, 'reboot usb', STOP_REPLY_S + STOP_SHARED_S)
                 entry['output'] = output.decode(errors='replace')
-            except console.Unresponsive as error:
-                # The OS did not take the request: it answers nothing, so nothing waits for it to reach FEL.
-                entry['error'] = str(error)[:300]
-                self.record['no_return'] = True
-                self.mark_unresponsive(f'USB0 console on port {self.args.port}: {error}')
-                raise NoReturn(f'The OS on port {self.args.port} did not answer `reboot usb`: {error}') from None
-            except Exception as error:      # Recorded: the OS may have left or refused; FEL decides below.
+            except Exception as error:
                 entry['error'] = f'{type(error).__name__}: {error}'[:300]
+                self.usb0_error(console, error)
             self.journal()
             return self.await_fel(entry, started, bound)
 
@@ -1158,6 +1167,8 @@ class Live:
             except Exception as error:      # Recorded: the OS may have left, or failed.
                 step['error'] = f'{type(error).__name__}: {error}'[:300]
                 result['ended'] = 'step failed'
+                result['passed'] = False
+                self.usb0_error(console, error)
                 self.journal()
                 return
             step['seconds'] = round(self.now()-started-step['at_s'], 3)
@@ -1784,6 +1795,7 @@ class Live:
                         self.record['usb0_serving'] = False
             except Exception as error:   # Recorded; the reset below decides how the run ended.
                 bench['error'] = f'{type(error).__name__}: {error}'[:300]
+                self.usb0_error(console, error)
             finally:
                 if channel is not None:
                     try:
