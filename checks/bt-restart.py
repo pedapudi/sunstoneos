@@ -28,12 +28,13 @@ typedef struct { void *unused; } StaticSemaphore_t, StaticTask_t, StaticQueue_t;
 #define pdTRUE 1
 #define pdFALSE 0
 #define portYIELD_FROM_ISR(woken) ((void)(woken))
-#define vTaskNotifyGiveFromISR(task, woken) ((void)(task), (void)(woken))
+void radio_notify(TaskHandle_t);
+#define vTaskNotifyGiveFromISR(task, woken) (radio_notify(task), (void)(woken))
 #define taskENTER_CRITICAL() ((void)0)
 #define taskEXIT_CRITICAL() ((void)0)
 #define taskENTER_CRITICAL_FROM_ISR() ((UBaseType_t)0)
 #define taskEXIT_CRITICAL_FROM_ISR(saved) ((void)(saved))
-#define xTaskNotifyGive(task) ((void)(task))
+#define xTaskNotifyGive(task) radio_notify(task)
 TaskHandle_t xTaskGetCurrentTaskHandle(void);
 BaseType_t xTaskGetSchedulerState(void);
 '''

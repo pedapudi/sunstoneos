@@ -24,7 +24,8 @@ static void *copied(void *to,const void *from,size_t n)
 enum { LINKS=2 };
 SS_BLE_DECLARE(SS_BLE_CENTRAL|SS_BLE_PERIPHERAL,LINKS,16,0,65);
 static uint64_t now=1000;
-uint64_t sunstone_deadline_now_us(void){return now;}
+static unsigned timer_reads;
+uint64_t sunstone_deadline_now_us(void){++timer_reads;return now;}
 uint64_t a733_counter_time_us(uint64_t t){return t;}
 void os_application_wake_main(void){}
 void os_application_wake_task(TaskHandle_t t){(void)t;}
@@ -35,8 +36,109 @@ void os_service_ready(enum os_service s){(void)s;}
 static unsigned radio_absent,absent;
 void os_service_absent(enum os_service s){assert(radio_absent&&s==OS_SERVICE_BLUETOOTH);++absent;} /* one that served starts again */
 int os_service_failed(enum os_service s){assert(s==OS_SERVICE_RADIO);return (int)radio_absent;}
-struct board_radio *os_board_radio(void){return 0;}
+static struct board_radio *module;
+struct board_radio *os_board_radio(void){return module;}
 int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=now;return 1;}
+/* Exercise the radio owner's real wake, drain and rearm paths with an empty
+ * HCI queue. A UART interrupt can arrive during a software request. */
+struct board_application board;
+static unsigned masks,rearms,interrupt_during_step,can_rearm=1,notifications;
+void radio_notify(TaskHandle_t task){assert(task==&notifications);++notifications;}
+uint64_t bt_h4_deadline(const struct bt_h4 *t,uint64_t until){assert(t==&bt.hci.transport);return until;}
+int gicv3_spi_mask(const struct gicv3_spi *line)
+{
+    assert(line==&bt.gic&&masks==rearms);
+    ++masks;
+    return 1;
+}
+int gicv3_spi_rearm(const struct gicv3_spi *line)
+{
+    assert(line==&bt.gic&&masks==rearms+1);
+    ++rearms;
+    return 1;
+}
+int bt_hci_step(struct bt_hci *h,unsigned budget,uint64_t deadline)
+{
+    assert(h==&bt.hci&&budget&&deadline>now);
+    if(interrupt_during_step){interrupt_during_step=0;os_bluetooth_irq();}
+    return 1;
+}
+const struct bt_h4_record *bt_hci_next(const struct bt_hci *h){assert(h==&bt.hci);return NULL;}
+int bt_h4_irq_ready(const struct bt_h4 *t){assert(t==&bt.hci.transport);return can_rearm;}
+
+static void interrupt_waits(void)
+{
+    struct ss_bluetooth_irq_wait wait,expected={0};
+    board.handles[5]=&notifications;
+    bt.phase=OPEN;
+    os_classic_notify();
+    assert(notifications==1&&bluetooth_due());
+    os_bluetooth_poll();
+    assert(ss_bluetooth_irq_wait(&wait)&&!memcmp(&wait,&expected,sizeof wait));
+    os_bluetooth_irq();
+    os_classic_notify();
+    now+=9;
+    os_bluetooth_poll();
+    expected.max_us=9;
+    expected.bins[3]=1;
+    assert(rearms==1&&ss_bluetooth_irq_wait(&wait)&&!memcmp(&wait,&expected,sizeof wait));
+
+    now+=1000000;
+    os_classic_notify();
+    interrupt_during_step=1;
+    os_bluetooth_poll();
+    assert(notifications==5&&rearms==1&&bluetooth_due());
+    assert(ss_bluetooth_irq_wait(&wait)&&!memcmp(&wait,&expected,sizeof wait));
+    now+=3;
+    can_rearm=0;
+    os_bluetooth_poll();
+    expected.bins[1]=1;
+    assert(rearms==1);
+    can_rearm=1;
+    os_classic_notify();
+    os_bluetooth_poll();
+    assert(rearms==2&&ss_bluetooth_irq_wait(&wait)&&!memcmp(&wait,&expected,sizeof wait));
+
+    /* Enable the service deadline and keep the same IRQ timestamp
+     * through an H4 receive stall. */
+    static struct board_radio radio;
+    module=&radio;
+    radio.station.firmware.state=AIC8800_FW_START_CONFIRMED;
+    radio.station.firmware.bt_patch_applied=1;
+    bt.hci.transport.deferred_irq=1;
+    bt.hci.transport.binding.firmware_generation=1;
+    bt.hci.transport.binding.uart_generation=bt.clock.id=1;
+    bt.uart.plan.mcr=0x22;
+    atomic_store(&bt.live,1);
+    atomic_store(&bt.hfp_irq_bound,1000);
+    os_classic_notify();
+    timer_reads=0;
+    os_bluetooth_irq();
+    assert(timer_reads==1);
+    now+=20;
+    can_rearm=0;
+    os_bluetooth_poll();
+    expected.hfp_max_us=expected.max_us=20;
+    expected.hfp_bins[4]=expected.bins[4]=1;
+    assert(ss_bluetooth_irq_wait(&wait)&&!memcmp(&wait,&expected,sizeof wait));
+    assert(atomic_load(&bt.hfp_irq_at)==now-20+1);
+    can_rearm=1;
+    os_classic_notify();
+    os_bluetooth_poll();
+    assert(rearms==3&&!atomic_load(&bt.hfp_irq_at));
+    os_bluetooth_irq();
+    os_classic_notify();
+    module=NULL;
+    atomic_store(&bt.live,0);
+    forget_controller();
+    assert(bluetooth_due()&&!atomic_load(&bt.hfp_irq_at));
+    now+=1000;
+    os_bluetooth_poll();
+    assert(ss_bluetooth_irq_wait(&wait)&&!memcmp(&wait,&expected,sizeof wait));
+    board.handles[5]=NULL;
+    puts("UART waits exclude task posts and survive coalesced notifications and delayed rearm.");
+}
+
 static const uint8_t address[6]={1,2,3,4,5,6};
 /* The service as configure() and the first commands leave it. */
 static void serving(void)
@@ -128,6 +230,7 @@ static void no_radio(void)
 int main(void)
 {
     atomic_store(&wanted_flag,1);
+    interrupt_waits();
     serving();
     adv_disable_raced();
     connect_meets_restart();
