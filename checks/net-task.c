@@ -988,6 +988,27 @@ static void test_dhcp_init_reboot(void)
     dhcp_answer(5, NULL, 0, 20000);
     net_pass(net, 20000);
     CHECK(net_address(net) == ADDR);
+    /* No OFFER named the server of this lease; the ACK did (option 54, here GW). The renewal at T1 (60 s in the answer)
+     * is unicast to it, not to 0.0.0.0. */
+    bool renewed = false;
+    for (uint64_t at = 20000000; at <= 130000000 && !renewed; at += 1000000) {
+        nframes = 0;
+        net_pass(net, at);
+        bool arp = false;
+        for (unsigned f = 0; f < nframes; ++f) arp |= frames[f][12] == 0x08 && frames[f][13] == 0x06;
+        if (arp) { /* the gateway's address is asked for first */
+            nframes = 0;
+            arp_reply(at);
+            net_pass(net, at);
+        }
+        for (unsigned f = 0; f < nframes; ++f) {
+            if (frames[f][23] != 17 || rd16(frames[f] + 36) != 67) continue;
+            type = dhcp_option_of(f, 53, &len);
+            CHECK(type && *type == 3 && rd32(frames[f] + 30) == GW && rd32(frames[f] + 42 + 12) == ADDR);
+            renewed = true;
+        }
+    }
+    CHECK(renewed);
     net_destroy(net);
     CHECK(memory.bytes == 0);
 

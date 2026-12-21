@@ -80,7 +80,13 @@ At the next boot the first scan covers that channel alone (`aic8800_transport_sc
 thirty-six) and accepts only that network. If the network is not there, or is no longer configured, the full scan follows at
 once, as without the file. After the handshake the DHCP client asks for the remembered address (INIT-REBOOT, RFC 2131 3.2 and
 4.3.2; `net_dhcp_start_reboot`), which needs no server identifier and no discovery. A NAK, or two unanswered requests (1 s and
-2 s), sends it to discovery. The width and band follow from the frequency and the access point's beacon, so neither is kept.
+2 s), sends it to discovery.
+
+The narrow first scan accepts only the remembered network, so a configured network of higher priority that is present on
+another channel that boot is not chosen until a later full scan (a reconnection after a loss, or a boot where the remembered
+network is absent). Another access point of the same network on the remembered channel may answer and be chosen, by the
+usual rate and signal rule; the remembered address is then asked of its server, which answers NAK, or not at all, if it is
+on a different subnet, and the client discovers. The width and band follow from the frequency and the access point's beacon, so neither is kept.
 
 ## What is checked
 

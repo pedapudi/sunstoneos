@@ -50,7 +50,6 @@ struct aic8800_netdev {
     uint8_t initialized,failed,parked,link_lost;
     /* Addressing configuration saved at activate so resume after reassociation restarts DHCP or static IPv4. */
     uint8_t dhcp,address[4],netmask[4],gateway[4];
-    uint32_t lease_hint;
     /* The last pass ran out of room for frames: its room was used up or a reserve was refused. A pass follows as soon
      * as the data worker has room again, since nothing else would send what the stack still holds. */
     uint8_t starved,refused;

@@ -53,8 +53,9 @@ scan without any SSID to be passive). A wildcard probe draws an answer from ever
 configured network's name on the air; directed probes would serve only hidden networks, which are not supported.
 Which channels those are comes from the regulatory database, not from this tree: `tools/regdomain_table.py` derives
 `apps/os/regdomain-table.h` from wireless-regdb ([source record](regdomain-sources.json)). A channel is listed when its
-whole 20 MHz lies in rules that are not `NO_IR`, `DFS` or `NO_OUTDOOR`, allow 20 MHz or more, and allow at least the
-catalogue's power as EIRP. Radar channels are never listed and the worker refuses them. Without a country nothing
+whole 20 MHz lies in rules that are not `NO_IR`, `DFS`, `NO_OUTDOOR` or `NO_OFDM`, allow 20 MHz or more, and allow at
+least the catalogue's power as EIRP. That comparison assumes an antenna of 0 dBi (the catalogue's power is conducted, the
+limit is EIRP); the board's antenna gain is not known here, so this is an assumption and no margin is added. Radar channels are never listed and the worker refuses them. Without a country nothing
 changes. A wrong country makes the board send probe requests on channels its real country does not allow a device to
 initiate on; an unlisted code is refused by the command. Actual firmware suppression of probe transmissions requires physical
 qualification; host checks establish the requested flag and packet bytes.

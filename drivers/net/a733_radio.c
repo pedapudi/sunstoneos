@@ -197,14 +197,14 @@ enum a733_radio_state a733_radio_poll(struct a733_radio *s)
     case WIFI:
         if(!t->wifi && aic8800_transport_start_wifi(t,&s->wifi,s->deadline)){
             s->stage=DATA;
-            if(os_log_milestone)os_log_milestone("Wi-Fi init started");
+            {static uint8_t once;if(os_log_milestone&&!once){once=1;os_log_milestone("Wi-Fi init started");}}
         }
         else aic8800_transport_poll_at(t,current);
         break;
     case DATA:
         if(aic8800_transport_start_data(t,&s->data)){
             s->stage=MANAGEMENT;
-            if(os_log_milestone)os_log_milestone("Wi-Fi firmware configured");
+            {static uint8_t once;if(os_log_milestone&&!once){once=1;os_log_milestone("Wi-Fi firmware configured");}}
         }
         else aic8800_transport_poll_at(t,current);
         break;

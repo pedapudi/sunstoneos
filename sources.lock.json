@@ -3150,5 +3150,17 @@
         "sha256": "888b19055ad152c96b9c56a1621b0849e0538a38a3d8192bb92cb7e5e57eadd2"
       }
     }
+  },
+  "wireless-regdb": {
+    "version": "2026.05.30",
+    "url": "https://www.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.05.30.tar.xz",
+    "archive": "wireless-regdb-2026.05.30.tar.xz",
+    "directory": "wireless-regdb-2026.05.30",
+    "sha256": "8a27bfc081bafed8c24dd70fab0d96f098e5a0bfcd08d3da672595f225ab8993",
+    "license": "ISC",
+    "use": "The binary regulatory database regulatory.db, from which tools/regdomain_table.py derives apps/os/regdomain-table.h",
+    "files": {
+      "regulatory.db": "2fb33ca0074db573e05ef7dd50bb45b63c0ff98b7e852e1105ebad536fae8e6b"
+    }
   }
 }

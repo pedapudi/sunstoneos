@@ -209,7 +209,7 @@ int aic8800_netdev_activate(struct aic8800_netdev *n,const struct aic8800_networ
         !t->wifi->association_generation||!aic8800_transport_attachment_ready(t)||!aic8800_transport_data_room(t))return 0;
     memset(n,0,sizeof(*n));
     n->transport=t;n->dispatcher=c->dispatcher;n->owner=owner;n->client=client;n->tx_timeout=c->tx_timeout;
-    n->dhcp=c->dhcp;n->lease_hint=c->lease_hint;memcpy(n->address,c->address,4);memcpy(n->netmask,c->netmask,4);memcpy(n->gateway,c->gateway,4);
+    n->dhcp=c->dhcp;memcpy(n->address,c->address,4);memcpy(n->netmask,c->netmask,4);memcpy(n->gateway,c->gateway,4);
     n->generation=t->wifi->association_generation;n->sent_base=t->data->frames_sent;n->now=sunstone_deadline_now_us();
     n->expired_base=t->data->frames_expired;
     struct net_env env={.alloc=zeroed,.release=release,.wake_app=wake_app,.wake_task=wake_task,.ctx=n};

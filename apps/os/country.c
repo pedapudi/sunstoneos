@@ -54,6 +54,8 @@ static int directory(void)
 int os_country_set(const char *code)
 {
     if (!os_country_known(code)) return -EINVAL;
+    /* The card is written only when the country changes: a file holds it already, from the startup pass or an earlier set. */
+    if (atomic_load_explicit(&country_set, memory_order_acquire) && !memcmp(country, code, 2)) return 0;
     int rc = directory();
     if (!rc) {
         const char line[3] = {code[0], code[1], '\n'};

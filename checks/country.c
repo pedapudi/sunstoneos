@@ -79,6 +79,10 @@ int main(void)
     assert(os_country_set("DE") == -EIO && os_country_get(code) && !memcmp(code, "US", 2));
     fail_write = 0;
     assert(!os_country_set("DE") && !memcmp(written, "DE\n", 3) && os_country_get(code) && !memcmp(code, "DE", 2));
+    /* Setting what is already set writes nothing (SD card wear). */
+    written[0] = 0;
+    assert(!os_country_set("DE") && !written[0]);
+    written[0] = 'D';
     assert(!os_country_clear() && removed && !os_country_get(code));
     assert(!os_country_clear() && !os_country_get(code)); /* removing what is not there is not a fault */
     puts("PASS country: table, radar exclusion, file format, set and clear");

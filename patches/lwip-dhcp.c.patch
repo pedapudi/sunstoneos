@@ -40,17 +40,22 @@
        case (DHCP_OPTION_LEASE_TIME):
          LWIP_DHCP_INPUT_ERROR("len == 4", len == 4, return ERR_VAL;);
          decode_idx = DHCP_OPTION_IDX_LEASE_TIME;
-@@ -1832,6 +1828,9 @@
+@@ -1832,6 +1828,14 @@
      /* in requesting state or just reconnected to the network? */
      if ((dhcp->state == DHCP_STATE_REQUESTING) ||
          (dhcp->state == DHCP_STATE_REBOOTING)) {
 +      if (!sunstone_dhcp_dns_commit()) {
 +        goto free_pbuf_and_return;
 +      }
++      /* A lease verified by INIT-REBOOT never saw an OFFER, which is where the server is learned; its renewal is sent
++       * to the server that acknowledged it. */
++      if (dhcp->state == DHCP_STATE_REBOOTING && dhcp_option_given(dhcp, DHCP_OPTION_IDX_SERVER_ID)) {
++        ip_addr_set_ip4_u32(&dhcp->server_ip_addr, lwip_htonl(dhcp_get_option_value(dhcp, DHCP_OPTION_IDX_SERVER_ID)));
++      }
        dhcp_handle_ack(netif, msg_in);
  #if LWIP_DHCP_DOES_ACD_CHECK
        if ((netif->flags & NETIF_FLAG_ETHARP) != 0) {
-@@ -1847,6 +1846,9 @@
+@@ -1847,6 +1851,9 @@
      /* already bound to the given lease address and using it? */
      else if ((dhcp->state == DHCP_STATE_REBINDING) ||
               (dhcp->state == DHCP_STATE_RENEWING)) {
@@ -60,7 +65,7 @@
        dhcp_handle_ack(netif, msg_in);
  #if LWIP_DHCP_DOES_ACD_CHECK
        if (((netif->flags & NETIF_FLAG_ETHARP) != 0) &&
-@@ -1880,6 +1882,7 @@
+@@ -1880,6 +1887,7 @@
    }
  
  free_pbuf_and_return:

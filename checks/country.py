@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""The board's country and the regulatory table (apps/os/country.c, apps/os/regdomain-table.h), and, where the database it
-came from is on this host, that the table is the one the database gives (tools/regdomain_table.py)."""
+"""The board's country and the regulatory table (apps/os/country.c, apps/os/regdomain-table.h), and that the table is the one the pinned
+database gives (tools/regdomain_table.py)."""
 import argparse
+import hashlib
 from pathlib import Path
-import re
 import subprocess
 import sys
 from harness import CLANG, SANITIZE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/country.c', 'apps/os/country.h', 'apps/os/regdomain-table.h', 'apps/os/storage.h', 'checks/country.c',
+CHECK_INPUTS = ['apps/os/country.c', 'apps/os/country.h', 'apps/os/regdomain-table.h', 'apps/os/storage.h', 'checks/country.c', 'sources.lock.json',
                 'tools/regdomain_table.py', 'tools/radio_scan_prepare.py']
-DATABASE = Path('/lib/firmware/regulatory.db')
+# The pinned input (sources.lock.json, wireless-regdb): tools/fetch-sources.py wireless-regdb puts it here.
+DATABASE = Path.home() / '.cache/sunstoneos/sources/wireless-regdb-2026.05.30/regulatory.db'
+PINNED = '2fb33ca0074db573e05ef7dd50bb45b63c0ff98b7e852e1105ebad536fae8e6b'
+RELEASE = '2026.05.30'
 
 
 def main():
@@ -25,12 +28,13 @@ def main():
                     '-Iapps/os', 'checks/country.c', '-o', exe], cwd=ROOT, check=True, env=environment())
     subprocess.run([exe], check=True, env=environment())
     header = ROOT / 'apps/os/regdomain-table.h'
-    version = re.search(r'wireless-regdb (\S+),', header.read_text()).group(1)
-    if not DATABASE.exists():
-        print('SKIP regeneration of the table: %s is not on this host' % DATABASE)
-        return
-    subprocess.run([sys.executable, str(ROOT / 'tools/regdomain_table.py'), '--db', str(DATABASE), '--package-version',
-                    version, '--check', str(header)], check=True)
+    # The table is the one the pinned database gives; a missing or different database fails, it is not skipped.
+    if not DATABASE.is_file():
+        sys.exit('%s is missing: run tools/fetch-sources.py wireless-regdb' % DATABASE)
+    if hashlib.sha256(DATABASE.read_bytes()).hexdigest() != PINNED:
+        sys.exit('%s differs from the pin in sources.lock.json' % DATABASE)
+    subprocess.run([sys.executable, str(ROOT / 'tools/regdomain_table.py'), '--db', str(DATABASE), '--release', RELEASE,
+                    '--check', str(header)], check=True)
 
 
 if __name__ == '__main__':
