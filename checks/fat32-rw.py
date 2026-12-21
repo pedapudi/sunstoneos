@@ -39,6 +39,7 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
+from fat_fixture import fsck_partition
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE, PART_SECTORS, AU, MAXW = 32768, 73728, 128, 64
@@ -56,7 +57,6 @@ def run(command, **kwargs):
     if r.returncode:
         raise SystemExit(f'{command}: {r.stdout}{r.stderr}')
     return r.stdout
-FSCK = '/usr/sbin/fsck.fat'
 
 
 def u16(b, o): return struct.unpack_from('<H', b, o)[0]
@@ -158,12 +158,8 @@ def load_log(path):
     return out
 
 
-def fsck_clean(img, workdir):
-    part = workdir / 'part.img'
-    # 1 MiB blocks: the same bytes as bs=512 with a seventy-thousandth of the system calls; holes stay holes.
-    subprocess.run(['dd', f'if={img}', f'of={part}', 'bs=1M', 'iflag=skip_bytes,count_bytes', f'skip={BASE * 512}',
-                    f'count={PART_SECTORS * 512}', 'conv=sparse', 'status=none'], check=True)
-    r = subprocess.run([FSCK, '-n', str(part)], capture_output=True, text=True)
+def fsck_clean(img):
+    r = fsck_partition(img, BASE, PART_SECTORS)
     return r.returncode == 0, r.stdout + r.stderr
 
 
@@ -276,7 +272,7 @@ def cuts(binary, base, session_log, work):
                 assert hit is None, f'{where}: the file exists before its directory entry was written'
             else:
                 assert hit is not None and vol.file(NAME) == bytes(stream_bytes(SIZE)), f'{where}: the synced file is not whole'
-            ok, text = fsck_clean(img, work)
+            ok, text = fsck_clean(img)
             assert ok, f'{where}: fsck.fat -n failed:\n{text}'
             again = server.recover()
             assert 'sector_writes=0 ' in again, f'{where}: a second mount wrote: {again}'
@@ -313,7 +309,7 @@ def static_checks(binary, base, out):
                            text=True, env=harness.environment())
         assert r.returncode == 0, f'{name}: {r.stdout}{r.stderr}'
         if name != 'guard':
-            ok, text = fsck_clean(img, out)
+            ok, text = fsck_clean(img)
             assert ok, f'{name}: fsck.fat -n failed:\n{text}'
         results[name] = r.stdout
         print(r.stdout.strip())

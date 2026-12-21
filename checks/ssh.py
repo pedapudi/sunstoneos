@@ -38,6 +38,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
+from fat_fixture import fsck_partition
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--monocypher', '{cache}/sources/monocypher-4.0.2', '--output', '{output}']]
@@ -760,10 +761,7 @@ def main():
     check('card: the server unmounted the volume at its stop', 'card unmounted' in log, log[-400:])
     check('card: no sanitizer report', 'ERROR: AddressSanitizer' not in log and 'runtime error' not in log, log[-2000:])
     card_identity_tests(out, image, public_key, keys['owner'], keys['stranger'])
-    part = work / 'part.img'
-    subprocess.run(['dd', f'if={image}', f'of={part}', 'bs=1M', 'iflag=skip_bytes,count_bytes', f'skip={CARD_BASE * 512}',
-                    f'count={CARD_SECTORS * 512}', 'conv=sparse', 'status=none'], check=True)
-    r = subprocess.run(['/usr/sbin/fsck.fat', '-n', str(part)], capture_output=True, text=True)
+    r = fsck_partition(image, CARD_BASE, CARD_SECTORS)
     check('card: fsck.fat -n finds the volume clean', r.returncode == 0, r.stdout[-600:] + r.stderr[-300:])
 
     grace = Server(out, 'grace', authorized, '--grace-ms', '1000')

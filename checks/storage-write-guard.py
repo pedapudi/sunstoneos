@@ -25,7 +25,6 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -33,6 +32,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
+from fat_fixture import fsck_partition
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'apps/storage-write-test'))
@@ -68,24 +68,8 @@ def run(binary, image, mode, result, delay_us):
     return host.decode(Path(result).read_bytes())
 
 
-def fsck(image):
-    r = subprocess.run([fat.FSCK, '-n', '-v', f'--offset={BASE * 512}' if False else str(image)], capture_output=True, text=True)
-    return r
-
-
 def fsck_clean(image, base=BASE, sectors=PART):
-    # fsck.fat reads a whole-image volume, so cut the partition out into its own file.
-    part = Path(str(image) + '.part')
-    with open(image, 'rb') as s, open(part, 'wb') as d:
-        s.seek(base * 512)
-        for _ in range(0, sectors, 16384):
-            chunk = s.read(min(16384, sectors - _) * 512)
-            if chunk.count(0) == len(chunk):
-                d.seek(len(chunk), 1)                           # keep the copy sparse: a 4 GiB volume is mostly zeros
-            else:
-                d.write(chunk)
-        d.truncate()
-    r = subprocess.run([fat.FSCK, '-n', str(part)], capture_output=True, text=True)
+    r = fsck_partition(image, base, sectors)
     assert r.returncode == 0, f'fsck.fat -n on {image}: {r.stdout}{r.stderr}'
     return r.stdout
 
@@ -264,16 +248,12 @@ def differing_sectors(a, b):
             sector += step
 
 
-def copy_image(src, dst):
-    subprocess.run(['cp', '--sparse=always', str(src), str(dst)], check=True)
-
-
 def fresh_format_cases(binary, out):
     """Mode 9 with a new volume range."""
     work = out / 'fresh'; work.mkdir(exist_ok=True)
     pristine, image = work / 'pristine.img', work / 'fresh.img'
     make_image(pristine, OLD_BASE, OLD_PART)
-    copy_image(pristine, image)
+    harness.copy_image(pristine, image)
 
     # a target that is not wholly inside the MBR partition writes nothing and reports status 14
     for name, first, count in (('below', OLD_BASE - 1, COUNT), ('past-end', FIRST, COUNT + 1), ('no-count', FIRST, 0), ('huge', FIRST, 1 << 40), ('wrapped', (1 << 64) - 8, 16)):
@@ -318,7 +298,7 @@ def fresh_format_cases(binary, out):
     assert unsized(ref) == unsized(sector(0)), (ref[11:90].hex(), sector(0)[11:90].hex())
     # a card that reports no allocation unit gets the same volume: the 4 MiB fallback
     again = work / 'no-unit.img'
-    copy_image(pristine, again)
+    harness.copy_image(pristine, again)
     d, _, _ = run_model(binary, again, OLD_BASE, OLD_PART, 9, 'format-no-unit', work, host.format_input(FIRST, COUNT), env={'AU_SECTORS': '0'})
     assert d['status'] == 0, d
     with open(again, 'rb') as f:

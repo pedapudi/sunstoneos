@@ -23,6 +23,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
+from fat_fixture import fsck_partition
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / 'apps/storage-fs-test'
@@ -99,12 +100,7 @@ def main():
     assert m and int(m.group(1)) != 0 and m.group(2) == '0' and 'functional step=0' in text2, text2
     for line in re.findall(r'^(?:rate|paced) .*', text2, re.M):
         assert 'status=0 mismatches=0' in line, line
-    # whole-card test of the volume the functional pass left: the host's FAT32 checker
-    # (the image has the partition at BASE, so check a copy that starts there)
-    part = out / 'functional-part.img'
-    with open(out / 'functional.img', 'rb') as f, open(part, 'wb') as g:
-        f.seek(BASE * 512); g.write(f.read())
-    fsck = subprocess.run(['/usr/sbin/fsck.fat', '-n', str(part)], capture_output=True, text=True)
+    fsck = fsck_partition(out / 'functional.img', BASE, PART_SECTORS)
     assert fsck.returncode == 0, fsck.stdout + fsck.stderr
 
     cap, sync = 2 * MIB, 128 << 10
@@ -120,10 +116,7 @@ def main():
     for k in dumps:
         image = Path(str(base) + f'.{k}')
         if image.exists():
-            part = out / f'recovered-{k}.img'
-            with open(image, 'rb') as f, open(part, 'wb') as g:
-                f.seek(BASE * 512); g.write(f.read())
-            r = subprocess.run(['/usr/sbin/fsck.fat', '-n', str(part)], capture_output=True, text=True)
+            r = fsck_partition(image, BASE, PART_SECTORS)
             assert r.returncode == 0, f'cut {k}: {r.stdout}{r.stderr}'
 
     # the mutant: the marker is written without the data's durable point, so a cut can leave a marker beyond the file

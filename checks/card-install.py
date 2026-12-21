@@ -38,11 +38,12 @@ from types import SimpleNamespace
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
+from fat_fixture import fsck_partition
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--stage2', '{build:stage2}/a733-stage2.bin',
               '--boot0', '{cache}/sources/board-boot/boot0_sdcard_orangepizero3w.fex', '--output', '{output}']]
-FSCK, MKFS = '/usr/sbin/fsck.fat', '/usr/sbin/mkfs.fat'
+MKFS = '/usr/sbin/mkfs.fat'
 FLOOR, PARTITION = 139264, 200000
 CARD = FLOOR + PARTITION
 FIRST_STAGE = (16, 482)          # sectors 16..497 (docs/designs/card-boot.md)
@@ -176,11 +177,8 @@ class Model:
         return r.returncode, host.decode(result.read_bytes()) if r.returncode == 0 else None, writes[0] if writes else None
 
 
-def fsck(card, work):
-    part = work / 'fsck.img'
-    part.write_bytes(sectors(card, FLOOR, PARTITION))
-    r = subprocess.run([FSCK, '-n', str(part)], capture_output=True, text=True)
-    os.replace(part, work / 'trash-fsck.img')
+def fsck(card):
+    r = fsck_partition(card, FLOOR, PARTITION)
     assert r.returncode == 0 and len(r.stdout.strip().splitlines()) == 2 and not r.stderr, r.stdout + r.stderr
 
 
@@ -255,7 +253,7 @@ def main():
     assert mine[lo:hi] == original[lo:hi] != theirs[lo:hi], 'the install wrote the first stage'
     verified = slots.verify(SimpleNamespace(card_image=installed))
     assert verified['selected'] == planned['slot'] and verified['slots'][planned['slot']]['generation'] == planned['generation'], verified
-    fsck(installed, work)
+    fsck(installed)
     passed('install-%d-files-slot-%s-and-monitor-equal-to-apply-except-the-first-stage-%d-writes' % (len(wanted), planned['slot'], writes))
 
     final = boot_area(installed)
@@ -278,7 +276,7 @@ def main():
                                      'first_sector': None, 'sha256': None}, result['records'][-1]
     assert all(r['done'] == 'already on the card' for r in result['records'][:-1]), result['records']
     assert sectors(card, FLOOR, PARTITION).count(record) == 1      # read back by its path in the installer
-    fsck(card, work)
+    fsck(card)
     passed('a-run-with-a-wifi-network-installs-it-reports-no-digest-and-leaves-its-key-in-no-buffer')
 
     # A reset at each write command. The header sectors and what each may hold.
@@ -302,7 +300,7 @@ def main():
         code, result, _ = model.run(card, install)
         assert code == 0 and result['status'] == 'ok', (cut, result)
         assert boot_area(card)[:lo] == final[:lo] and boot_area(card)[hi:] == final[hi:], cut
-        fsck(card, work)
+        fsck(card)
         os.replace(card, work / 'trash-cut.img')
     passed('a-reset-at-each-of-%d-writes-leaves-old-zero-or-complete-headers-and-a-rerun-completes' % writes)
 

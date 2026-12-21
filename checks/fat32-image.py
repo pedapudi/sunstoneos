@@ -21,10 +21,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import harness
+from fat_fixture import fsck_partition
 import fat32_image
 
 ROOT = Path(__file__).resolve().parents[1]
-FSCK = '/usr/sbin/fsck.fat'
 
 
 def run(command, **kwargs):
@@ -34,10 +34,9 @@ def run(command, **kwargs):
     return r.stdout
 
 
-def fsck(disk, work):
-    part = work / 'part.img'
-    part.write_bytes(disk.read_bytes()[fat32_image.PARTITION_START * fat32_image.SECTOR:])
-    r = subprocess.run([FSCK, '-n', str(part)], capture_output=True, text=True)
+def fsck(disk, size):
+    first = fat32_image.PARTITION_START
+    r = fsck_partition(disk, first, size // fat32_image.SECTOR - first)
     # A clean volume prints the version and the summary line and nothing else; any finding adds lines.
     assert r.returncode == 0 and len(r.stdout.strip().splitlines()) == 2 and not r.stderr, r.stdout + r.stderr
 
@@ -75,7 +74,7 @@ def main():
         with disk.open('wb') as stream:
             stream.write(image)
             stream.truncate(volume.size)
-        fsck(disk, work)
+        fsck(disk, volume.size)
         reads = work / 'reads'
         reads.mkdir(exist_ok=True)
         log = run([binary, disk, reads, *[p for p, _ in files]], env=harness.environment())
@@ -86,7 +85,7 @@ def main():
         log += run([binary, disk, reads], env=harness.environment())
         written = (reads / 'result.bin').read_bytes()
         assert len(written) == 70000 and written == bytes((i * 131 + (i >> 9)) & 0xff for i in range(70000)), log
-        fsck(disk, work)
+        fsck(disk, volume.size)
         results.append({'size': size, 'geometry': g, 'upload_bytes': len(volume.image),
                         'image_sha256': hashlib.sha256(volume.image).hexdigest()})
         print('volume %d MiB: %d-byte clusters, %d clusters, FAT %d KiB, %d bytes to upload' % (
