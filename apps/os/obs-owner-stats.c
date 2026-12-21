@@ -7,6 +7,9 @@
 #include "a733_counter_time.h"
 
 extern int ss_storage_owner_stats(struct ss_storage_owner_stats *) __attribute__((weak));
+/* The sectors the card confirmed written since boot, counted by the SD owner's provider (apps/os/large_sd.c,
+ * platform/qemu-os/sd_hw.c); kept out of ss_storage_owner_stats, whose layout is part of apps/large-region-test's result. */
+extern uint64_t os_sd_write_sectors __attribute__((weak));
 extern int os_dma_stats_snapshot(struct ss_dma_owner_stats *) __attribute__((weak));
 
 #define FIELD(n,t,u,k,m) {.name=n,.type=t,.unit=u,.kind=k,.meaning=m}
@@ -22,7 +25,8 @@ static const struct ss_obs_field sd_fields[]={
     GAUGE("caller_cores","Mask of cores that posted requests"),
     COUNTER("irqs","interrupts","Total card interrupts across all cores"),
     COUNTER("stray","interrupts","Interrupts with no ready owner"),
-    COUNTER("rechecks","waits","Interrupt waits that ended on the recheck timer")
+    COUNTER("rechecks","waits","Interrupt waits that ended on the recheck timer"),
+    COUNTER("written_sectors","sectors","Sectors written to the card since boot")
 };
 static const struct ss_obs_field dma_fields[]={
     COUNTER("waits","waits","Worker waits"),
@@ -57,7 +61,8 @@ static int sd_stats(void *unused, struct os_obs_output *out)
     if(!ss_storage_owner_stats(&s))return 0;
     uint64_t irqs=0;
     for(size_t i=0;i<sizeof s.irq_entries/sizeof *s.irq_entries;++i)irqs+=s.irq_entries[i];
-    uint64_t v[]={s.elapsed_us,s.asleep_us,s.wakes,s.irq_cores,s.owner_cores,s.caller_cores,irqs,s.irq_stray,s.irq_recheck};
+    uint64_t v[]={s.elapsed_us,s.asleep_us,s.wakes,s.irq_cores,s.owner_cores,s.caller_cores,irqs,s.irq_stray,s.irq_recheck,
+                  &os_sd_write_sectors?__atomic_load_n(&os_sd_write_sectors,__ATOMIC_RELAXED):0};
     return values(out,v,sizeof v/sizeof *v);
 }
 static int dma_stats(void *unused, struct os_obs_output *out)
