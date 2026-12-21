@@ -96,6 +96,10 @@ static void grow_past_blocker(void)
     volatile uint64_t *next = _sbrk(2 * MIB);
     if (next == (void *)-1 || (uintptr_t)next < end + 2 * MIB)
         finish(TAG_BAD, (uintptr_t)hole, (uintptr_t)heap, (uintptr_t)blocker, (uintptr_t)next);
+    /* Both spans belong to Newlib, even after the break moved past an application buffer. */
+    if (ss_memory_release((void *)heap) != SS_MEMORY_NOT_OWNED ||
+        ss_memory_release((void *)next) != SS_MEMORY_NOT_OWNED ||
+        ss_memory_release(blocker) != SS_MEMORY_OK) ss_fail(0xe12);
     if (next[0] || next[2 * MIB / sizeof(*next) - 1] || heap[0] != UINT64_C(0x6f6c642068656170)) ss_fail(0xe11);
     finish(TAG_OK, (uintptr_t)hole, (uintptr_t)heap, (uintptr_t)blocker, (uintptr_t)next);
 }

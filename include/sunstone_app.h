@@ -105,8 +105,9 @@ void ss_large_attach(void *task);
  * image's linked heap and grows from the memory ledger on demand, in 4 KiB pages (by at least a quarter of its size, so a
  * growing heap makes few calls), so malloc needs no declaration; an
  * input too large to copy is read from its file into memory taken here. ss_memory_acquire takes bytes, rounded up
- * to whole 4 KiB pages (to whole 2 MiB blocks when a GPU bit is set: a GPU queue maps its memory in blocks), from the memory ledger, zeroes it and maps it in the application's tables with the CPU access
- * asked for: SS_MEMORY_READ, or SS_MEMORY_READ | SS_MEMORY_WRITE. *base receives its address, which is also its physical
+ * to whole 4 KiB pages (2 MiB blocks for GPU queues), from the memory ledger and zeroes it. Request SS_MEMORY_READ
+ * or SS_MEMORY_READ | SS_MEMORY_WRITE. Ordinary buffers share the kernel's writable EL1 mapping, so omitting WRITE
+ * declares intent without enforcing immutability. *base receives the address, which is also the physical
  * address. SS_MEMORY_UNCACHED maps it non-cacheable instead of write-back, so CPU stores reach memory without cache
  * maintenance. The GPU bits say that a GPU address space may map the memory: SS_MEMORY_GPU_READ for a buffer the GPU
  * reads, SS_MEMORY_GPU_WRITE for one it writes. With write-back memory, GPU_WRITE excludes SS_MEMORY_WRITE, because an
@@ -114,9 +115,9 @@ void ss_large_attach(void *task);
  * host-coherent memory does. A GPU queue lease (include/gpu_queue.h) maps the memory for as long as its context lives.
  * SS_MEMORY_CPU_ONLY declares that only CPUs use the extent. It cannot be combined with GPU access and can leave
  * the zeros in the coherent CPU caches. Other acquisitions keep the write-back clean during preparation.
- * ss_memory_release gives back memory that ss_memory_acquire returned, at that address, unless a GPU address space still
- * maps it; the address faults at EL0 afterwards. An OS service task does the work while the caller sleeps: setup and
- * teardown calls, which take about as long as zeroing the memory, not calls for a control loop. Both return
+ * Give ss_memory_release the exact base returned by ss_memory_acquire. Newlib owns its heap pages for the lifetime
+ * of the application. Use free for malloc allocations. A device mapping can keep a buffer busy until it retires.
+ * Both calls work on the caller's task. Allow for zeroing and mapping costs outside control loops. Both return
  * SS_MEMORY_OK or a negative status. */
 enum {
     SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2, SS_MEMORY_GPU_READ = 4, SS_MEMORY_GPU_WRITE = 8,
@@ -128,7 +129,7 @@ enum ss_memory_status {
     SS_MEMORY_NO_SPACE = -2,     /* no free extent of the size */
     SS_MEMORY_NOT_OWNED = -3,    /* release of an address that ss_memory_acquire did not return */
     SS_MEMORY_FAILED = -4,       /* no application space, a stop in progress, or a refused table change */
-    SS_MEMORY_BUSY = -5          /* release of memory that a GPU address space maps */
+    SS_MEMORY_BUSY = -5          /* a device still holds or maps the memory */
 };
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
 int ss_memory_release(void *base);

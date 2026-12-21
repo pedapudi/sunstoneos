@@ -786,11 +786,13 @@ static char kernel_space;
 /* An acquire takes pages, prepares them outside the ledger's lock, and then maps the extent. Memory that a GPU address space
  * may map takes whole 2 MiB blocks instead: a GPU queue's leases are mapped in blocks (platform/a733/gpu_queue.c), and write-back
  * memory the GPU writes is mapped read-only for the CPU, a permission that the kernel's table gives per block. */
-/* The extent's access record marks memory a device class holds (os_memory_held_acquire): the bit is above the SS_ACCESS_*
- * bits, which are the only ones a mapping reads. */
+/* Newlib keeps every growth extent, including earlier spans after a noncontiguous sbrk.
+ * Use the ledger's two private bits to distinguish it from a device hold and a releasable buffer. */
+#define HEAP_GROWTH 0x40u
 #define HELD 0x80u
-_Static_assert(!(HELD & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE | SS_ACCESS_UNCACHED)),
-               "the held mark is outside the access bits");
+#define PRIVATE_ACCESS (HEAP_GROWTH | HELD)
+_Static_assert(!(PRIVATE_ACCESS & (SS_ACCESS_READ | SS_ACCESS_WRITE | SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE |
+                                  SS_ACCESS_UNCACHED | SS_MEMORY_CPU_ONLY)), "private bits overlap public access");
 static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devices, uint64_t heap_end, uint64_t *base,
                    struct os_memory_prepare_times *times)
 {
@@ -806,7 +808,8 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devi
     struct umem_buf b;
     const uint64_t unit = gpu ? APP_REGION_BLOCK : UMEM_PAGE;
     struct umem_request r = {.bytes = (bytes + unit - 1) & ~(unit - 1), .align = unit,
-                             .owner = application_owner, .access = (uint8_t)((access & ~cpu_only) | (held ? HELD : 0)),
+                             .owner = application_owner,
+                             .access = (uint8_t)((access & ~cpu_only) | (heap_end ? HEAP_GROWTH : held ? HELD : 0)),
                              .base = heap_end, .phys_min = heap_end, .flags = cpu_only ? UMEM_CPU_ONLY : 0,
                              .policy = uncached ? UMEM_NC : UMEM_WB,
                              /* Held memory takes the ledger attributes of the devices that reach it (UMEM_DEV_*), and
@@ -861,6 +864,7 @@ int os_large_release(uint64_t base, unsigned held)
     struct umem_extent e;
     if (ledger_ready <= 0 || umem_lookup(&ledger, base, &b) || umem_describe(&ledger, &b, &e, 0) || e.owner != application_owner)
         return UMEM_NOT_OWNED;
+    if (e.access & HEAP_GROWTH) return UMEM_NOT_OWNED;
     if (!(e.access & HELD) != !held) return held ? UMEM_NOT_OWNED : UMEM_BUSY;
     return umem_free(&ledger, &b);
 }
@@ -889,7 +893,7 @@ int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, u
     if (umem_map(&ledger, &b, &queue_space_ops, (void *)context, 0, e.bytes,
                  UMEM_PROT_READ | (e.access & SS_ACCESS_GPU_WRITE ? UMEM_PROT_WRITE : 0), &gpu)) return 0;
     *bytes = e.bytes;
-    *access = e.access & ~HELD;
+    *access = e.access & ~PRIVATE_ACCESS;
     return 1;
 }
 
@@ -914,15 +918,15 @@ void ss_large_attach(void *task)
 }
 
 /* The application's extent that holds address, for a device class that is handed a buffer by address (a G2D surface, a
- * video frame): its base, size and SS_ACCESS_* bits. 0 when address is not in memory the application took with
- * ss_memory_acquire or a device class holds for it. */
+ * video frame): its base, size and SS_ACCESS_* bits. This includes application buffers, Newlib heap
+ * extensions and device-held buffers. The lookup alone gives no right to release the extent. */
 int os_large_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned *access)
 {
     struct umem_extent e;
     if (!admitted || !umem_extent_at(&ledger, address, &e) || e.owner != application_owner) return 0;
     if (base) *base = e.base;
     if (bytes) *bytes = e.bytes;
-    if (access) *access = e.access & ~HELD;
+    if (access) *access = e.access & ~PRIVATE_ACCESS;
     return 1;
 }
 

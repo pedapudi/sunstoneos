@@ -77,6 +77,9 @@ quarter of the current extent to limit growth calls. Newlib handles a
 noncontiguous result above its current heap. Constructors and the
 application's init hook run at EL1 after ledger setup and before the
 scheduler. Newlib's allocator lock serializes heap growth while tasks run.
+The ledger marks each extension as heap memory. Neither an application
+release nor a device close can return those pages, even after the break
+moves to another extent. Use `free` for blocks obtained from `malloc`.
 [Newlib heap](../../runtime/newlib.c) ·
 [Application startup](../../apps/os/application.c)
 
@@ -179,9 +182,7 @@ application and device owners, reads results over USB0, then sends
 Media paths that accept application addresses need a retained lease through
 completion and fault recovery. A bounds lookup alone leaves the extent
 eligible for release. Reuse the ledger's device-mapping lifecycle and test
-release during a queued job and after retirement. Give Newlib growth
-extents their own allocation class so public release cannot return heap
-pages, and align the SDK comments with the EL1 behavior. Qualify allocation
+release during a queued job and after retirement. Qualify allocation
 and cache-policy change under concurrent device traffic and a periodic
 control load. [Media extent lookup](../../apps/os/large.c) ·
 [Runtime heap growth](../../apps/os/memory.c)
