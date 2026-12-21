@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check range selection across deleted dependencies, renames, configure-step CMake files and required inputs."""
+"""Check affected selection across revisions and retention in focused runs."""
 import argparse
 import json
 import importlib.util
@@ -7,12 +7,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 
 sys.dont_write_bytecode = True
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ('checks/affected.py', 'checks/check-index.py', 'checks/harness.py', 'tools/build_graph.py', 'tools/gate_images.py')
+CHECK_INPUTS = ('checks/affected.py', 'checks/check-index.py', 'checks/harness.py', 'tools/build_graph.py',
+                'tools/gate_images.py', 'tools/clean-generated.py')
 
 
 def current_inputs():
@@ -43,6 +45,122 @@ def current_inputs():
     return selections
 
 
+def focused_runs(source, out, env):
+    """Exercise retention, child failures, timeout and transfer recovery through the manual CLI."""
+    path = source / 'checks/producer.py'
+    path.write_text('''import argparse
+import json
+import os
+from pathlib import Path
+import time
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--output", type=Path, required=True)
+output = parser.parse_args().output
+output.mkdir()
+temporary = Path(os.environ["TMPDIR"])
+assert temporary == Path(os.environ["TMP"]) == Path(os.environ["TEMP"])
+assert temporary.stat().st_mode & 0o077 == 0
+(temporary / "intermediate").write_text("child temp")
+(output / "build").mkdir()
+(output / "build/fixture.bin").write_bytes(b"\\0fixture")
+(output / "nested").mkdir()
+(output / "nested/check.log").write_text("nested record")
+(output / "report.json").write_text(json.dumps({
+    "temporary": str(temporary), "output": str(output), "device": output.stat().st_dev,
+}))
+print("producer diagnostic", flush=True)
+case = os.environ["PRODUCER_CASE"]
+if case == "timeout":
+    time.sleep(60)
+destination = Path(os.environ["PRODUCER_DESTINATION"])
+if case == "existing-file":
+    (destination / "producer").write_text("publication conflict")
+if case == "existing-directory":
+    (destination / "producer").mkdir()
+if case == "log-symlink":
+    target = destination / "untouched.txt"
+    target.write_text("unrelated log")
+    (destination / "producer.log").symlink_to(target)
+if case == "fail":
+    with (output / "build/sparse.img").open("wb") as sparse:
+        sparse.seek(32 << 20)
+        sparse.write(b"end")
+raise SystemExit(17 if case == "fail" else 0)
+''')
+    (source / 'checks/unselected.py').write_text('print("unselected")\n')
+    conflicts = ('existing-file', 'existing-directory', 'log-symlink')
+    cases = (('pass', 0, []), ('fail', 17, []), ('timeout', 124, ['--timeout', '2']),
+             ('full', 0, ['--keep-full-output']), *((case, 0, []) for case in conflicts))
+    retained = {}
+    for case, status, flags in cases:
+        destination = out / case
+        completed = subprocess.run([sys.executable, '-B', 'checks/check-index.py', '--check', path.name, '--run',
+                                    '--output', str(destination), *flags], cwd=source, capture_output=True, text=True,
+                                   env={**env, 'PRODUCER_CASE': case, 'PRODUCER_DESTINATION': str(destination)})
+        assert (completed.returncode != 0) == (status != 0 or case in conflicts), completed
+        results = json.loads((destination / 'results.json').read_text())
+        assert results['selected'] == list(results['ran']) == [path.name], results
+        result = results['ran'][path.name]
+        assert result['exit'] == status, result
+        recovery = Path(result['recovery']) if case in conflicts else None
+        log = ((recovery or destination) / 'producer.log').read_text()
+        assert 'producer diagnostic' in log, log
+        if case == 'timeout':
+            assert 'Declared check deadline expired.' in log, log
+        published = destination / path.stem
+        artifact = (recovery or destination) / path.stem
+        if recovery:
+            assert str(recovery) in completed.stderr and result['retention_error'], completed
+            assert result['output'] is None, result
+            if case == 'existing-file':
+                assert published.read_text() == 'publication conflict'
+            if case == 'existing-directory':
+                assert published.is_dir() and not list(published.iterdir())
+            if case == 'log-symlink':
+                assert (destination / 'producer.log').is_symlink()
+                assert (destination / 'untouched.txt').read_text() == 'unrelated log'
+        else:
+            assert result['output'] == str(published), result
+        report = json.loads((artifact / 'report.json').read_text())
+        temporary = Path(report['temporary'])
+        assert result['command'][-1] == report['output']
+        if case in ('pass', 'existing-file', 'existing-directory'):
+            assert (artifact / 'retention.json').is_file() and not (artifact / 'build').exists()
+            with tarfile.open(artifact / 'records.tar.gz') as records:
+                assert records.extractfile('nested/check.log').read() == b'nested record'
+        else:
+            assert (artifact / 'build/fixture.bin').read_bytes() == b'\0fixture'
+        if case == 'full':
+            assert Path(report['output']) == published, report
+        if recovery:
+            assert (temporary / 'intermediate').read_text() == 'child temp'
+            shutil.rmtree(recovery)
+        else:
+            assert not temporary.exists(), temporary
+        retained[case] = {'exit': status, 'device': report['device']}
+        if case == 'fail':
+            sparse = artifact / 'build/sparse.img'
+            with sparse.open('rb') as stream:
+                assert stream.read(3) == b'\0\0\0'
+                stream.seek(32 << 20)
+                assert stream.read() == b'end'
+            info = sparse.stat()
+            assert info.st_size == (32 << 20) + 3 and info.st_blocks * 512 < info.st_size // 4, info
+            retained[case]['sparse_allocated_bytes'] = info.st_blocks * 512
+    (source / 'checks/file-record.py').write_text(
+        'import argparse\nfrom pathlib import Path\nparser = argparse.ArgumentParser()\n'
+        'parser.add_argument("--output", required=True, type=Path)\n'
+        'parser.parse_args().output.write_text("single file report")\n')
+    destination = out / 'file-record'
+    subprocess.run([sys.executable, '-B', 'checks/check-index.py', '--check', 'file-record.py', '--run',
+                    '--output', str(destination)], cwd=source, env=env, check=True, capture_output=True)
+    result = json.loads((destination / 'results.json').read_text())['ran']['file-record.py']
+    assert result['exit'] == 0 and Path(result['output']).read_text() == 'single file report', result
+    retained['file-record'] = {'exit': result['exit']}
+    return retained
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
@@ -55,7 +173,8 @@ def main():
     for name in ('affected.py', 'check-index.py', 'harness.py'):
         shutil.copyfile(ROOT / 'checks' / name, source / 'checks' / name)
     (source / 'tools').mkdir()
-    for name in ('build_graph.py', 'gate_images.py'):          # the index reads the image recipes and the build graph (tools/build_graph.py)
+    for name in ('build_graph.py', 'gate_images.py', 'clean-generated.py', 'land.py',
+                 'host_evidence.py', 'host_space.py', 'host_priority.py'):
         shutil.copyfile(ROOT / 'tools' / name, source / 'tools' / name)
     env = {**harness.environment(), 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1'}
 
@@ -225,14 +344,15 @@ def main():
     write('apps/new.py', 'print("new")\n')
     added = commit('Add a file only')
     assert 'docs-links.py' not in {check['check'] for check in select(links_head + '..' + added)['checks']}
+    retention = focused_runs(source, out / 'focused-runs', env)
     (out / 'results.json').write_text(json.dumps({'current_inputs': current,
                                                 'cmake_paths': {k: sorted(v) for k, v in cmake_selected.items()},
                                                 'cmake_range': cmake_range, 'paths': selected, 'range': ranged, 'removed': result,
                                                 'conditional_inputs': conditional, 'hook_native': hook_native,
                                                 'hook_legacy_range': hook_range,
                                                 'hook_retired_input': retired,
-                                                'historical_consumer': consumer}, indent=2) + '\n')
-    print('PASS: declared inputs, include closure, configure-step CMake files, renamed/deleted dependencies and pending inputs')
+                                                'historical_consumer': consumer, 'focused_runs': retention}, indent=2) + '\n')
+    print('PASS: declared, inferred and historical inputs, pending inputs and focused check output retention')
 
 
 if __name__ == '__main__':

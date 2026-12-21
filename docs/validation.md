@@ -633,7 +633,7 @@ Each entry records:
   declarations, inferred source paths, included headers and transitive fixtures.
 
 A check is *pure-host* when it can run with no input other than a new output
-directory: no USB access, no cached evidence or build output, and no other
+path: no USB access, no cached evidence or build output, and no other
 required argument. Pinned sources and host toolchains under the cache are
 allowed. Most checks are not pure-host, because they need an image, a bundle or
 earlier evidence; the index names those inputs.
@@ -647,15 +647,27 @@ python3 checks/check-index.py --verify    # fail if a check cannot be classified
 python3 checks/check-index.py --changed drivers/rtc include/a733_rtc.h
 ~/.cache/sunstoneos/venv/bin/python checks/check-index.py --changed drivers/rtc \
   --run --output /absolute/new/directory
+~/.cache/sunstoneos/venv/bin/python checks/check-index.py --check rtc-alarm-ownership.py \
+  --run --output /absolute/new/directory
 ```
 
-`--changed` prints each selected check with the inputs it needs. Adding `--run`
-runs only the selected pure-host checks, each with its own log under the output
-directory, and writes `results.json`. The selection is textual. A check covers
-a path when the check, or a `checks/` file that it names, names that path or a
-directory above it, or reaches it through `#include`. A path assembled from
-separate string segments is not found. An empty selection therefore does not
-show that no check covers the change.
+`--changed` prints each selected check with the inputs it needs. A check
+covers a path when the check, or a `checks/` file that it names, names that
+path or a directory above it, or reaches it through `#include`. The index
+can miss paths assembled from separate string segments, so an empty
+selection does not show that no check covers the change.
+
+`--check NAME.py` selects a single check by filename. With either selection,
+`--run` runs the selected pure-host checks, saves each log and writes
+`results.json` with commands, exit codes and retained output paths.
+Each check creates its output and temporary files in a private directory on
+an executable memory-backed filesystem when available. The runner keeps
+records from passing checks and preserves failed checks' output
+in full. When a check's output moves, the command in `results.json` shows
+where it ran and the `output` field shows where its files are now.
+If retention fails, the runner reports the scratch path for recovery.
+Use `--keep-full-output` when you need a passing check's build products or
+fixture files. The check then writes directly to its final output path.
 
 `--verify`, which the integration gate runs as its `check-index` check, fails
 when a check does not parse, when `NOT_PURE`, `HOST_ONLY`, `PROSE_CHECKS` or
