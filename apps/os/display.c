@@ -74,7 +74,8 @@ static struct os_owner_domain vo1_domain;
 static struct {
     struct a733_clock_token vo1, de;
     unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c) */
-    unsigned up, supply, de_up, on, link_stopped, hdmi_port;
+    unsigned up, supply, de_up, on, hdmi_port, failed;
+    enum { LINK_ROUTED, LINK_UNROUTING, LINK_STOPPED } link;
     uint32_t dcxo_hz;
     uint8_t edid[EDID_MAX];
     struct ss_display_info info;
@@ -106,6 +107,7 @@ static int note(unsigned step,uint32_t detail)
 static int unsafe(unsigned step,uint32_t detail)
 {
     note(step,detail);
+    hd.failed=1;
     os_owner_fault(&owner,hd.info.fault,hd.info.fault_detail);
     return 0;
 }
@@ -503,27 +505,36 @@ static int tv_setup(void)
 }
 static int hdmi_stop(void)
 {
-    int ok=1;
-    static const struct step mute[]={{0x1018,3,2},{0x3000,0x10,0x10},{0x3000,8,0},{0x4001,0x7f,0x7f}};
-    if(!hfields(mute,4))ok=unsafe(F_STOP,0);
-    atomic_store_explicit(&hd.live,0,memory_order_release);
-    wr(TV+0x04,0x1f00);   /* interrupt disabled, field flag cleared (the W0C flags 12:8 written 1 stay) */
-    if(!os_owner_gic_disable(&line))ok=unsafe(F_STOP,1);
-    if(!field(TV+0x90,1u<<31,0)||!field(TOP+0x20,0x10100000,0)||!field(PHY+0x20,1u<<27,0))ok=unsafe(F_STOP,2);
+    if(hd.link==LINK_STOPPED)return 1;
+    if(hd.link==LINK_ROUTED){
+        static const struct step mute[]={{0x1018,3,2},{0x3000,0x10,0x10},{0x3000,8,0},{0x4001,0x7f,0x7f}};
+        const int muted=hfields(mute,4);
+        if(!muted)unsafe(F_STOP,0);
+        atomic_store_explicit(&hd.live,0,memory_order_release);
+        wr(TV+0x04,0x1f00);   /* interrupt disabled, field flag cleared (the W0C flags 12:8 written 1 stay) */
+        if(!os_owner_gic_disable(&line))return unsafe(F_STOP,1);
+        if(!muted)return 0;
+        if(!field(TV+0x90,1u<<31,0))return unsafe(F_STOP,2);
+        /* Even a failed TOP readback can mean the HDMI clock route is
+         * gone. Retrying controller accesses after this point can stall. */
+        hd.link=LINK_UNROUTING;
+    }
+    if(!field(TOP+0x20,0x10100000,0)||!field(PHY+0x20,1u<<27,0))return unsafe(F_STOP,2);
     /* The vendor's top_phy_power(OFF): PHY reset, PDDQ, TX power, SVSRET and HPD sense cleared. */
-    if(!field(PHY,0x1f,0))ok=unsafe(F_STOP,3);
-    return ok;
+    if(!field(PHY,0x1f,0))return unsafe(F_STOP,3);
+    hd.link=LINK_STOPPED;
+    return 1;
 }
 
 /* --- operations ------------------------------------------------------------------------------------------------------ */
 static int off_all(void)
 {
     if(hd.on){
-        if(!hd.link_stopped)hd.link_stopped=hdmi_stop();
+        const int stopped=hdmi_stop();
         if(!field(DE+0x8140,1,0))return unsafe(F_STOP,4);
         /* The DE ends its frame and its fetches within one frame of the stop. */
         os_owner_sleep_us(hd.frame_us);
-        if(!hd.link_stopped)return 0;
+        if(!stopped)return 0;
         hd.on=0;
     }
     /* A disabled layer can still have pending requests. Verify the local
@@ -600,7 +611,7 @@ static int set_mode_op(void *p)
     /* DE layer formats (vendor de_base.h): 4 XRGB8888, 0x0a RGB565. */
     if(!de_up()){off_all();return -1;}
     if(!de_setup(a->format==SS_DISPLAY_XRGB8888?4u:0x0au)){off_all();return note(F_DE_SETUP,0)-1;}
-    hd.link_stopped=0;
+    hd.link=LINK_ROUTED;
     hd.on=1;   /* from here a failure stops the DE too */
     if(!hdmi_video()){off_all();return note(F_HDMI_VIDEO,0)-1;}
     if(!hdmi_phy()){off_all();return -1;}
@@ -715,8 +726,9 @@ static int info_op(void *p)
 enum { CALL_OUTPUTS, CALL_MODES, CALL_SET_MODE, CALL_SHOW, CALL_OFF, CALL_INFO };
 static int dispatch(unsigned call,void *arg)
 {
-    /* Calls may already be queued when a disconnect fails to stop the hardware. */
-    if(call!=CALL_OFF&&call!=CALL_INFO&&os_quiesce_recorded(&owner.quiesce))return -1;
+    /* Reject queued calls even during OS shutdown, when os_owner_fault
+     * leaves fault reporting to the close instead of recording it here. */
+    if(hd.failed&&call!=CALL_OFF&&call!=CALL_INFO)return -1;
     switch(call){
     case CALL_OUTPUTS:return outputs_op(arg);
     case CALL_MODES:return modes_op(arg);

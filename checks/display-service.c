@@ -74,6 +74,8 @@ static uint64_t de_stop_us,detach_us;
 static uint32_t frame_period=16737;   /* 1650 x 750 / 73.9375 MHz */
 static uint64_t next_frame;
 static int rcq_pending,hold_rcq,fail_detach,fail_clean,hold_blank;
+static enum { STOP_OK, MUTE_STUCK, IRQ_STUCK, ROUTE_PARTIAL, PHY_STUCK } stop_fault;
+static unsigned stop_failures;
 static unsigned buffer_holds;
 static uint32_t command_page[1024] __attribute__((aligned(4096)));
 static uint8_t app_memory[8u<<20] __attribute__((aligned(1u<<21)));
@@ -135,6 +137,8 @@ uint32_t os_owner_rd(uintptr_t a)
 void os_owner_wr(uintptr_t a,uint32_t v)
 {
     uint32_t *r=reg(a);
+    if(a==TOP+0x20&&stop_fault==ROUTE_PARTIAL){++stop_failures;v|=1u<<20;}
+    if(a==PHY+0x20&&stop_fault==PHY_STUCK){++stop_failures;return;}
     if(a==TV+0x04){*r=(v&~UINT32_C(0x5f00))|(*r&v&UINT32_C(0x5f00));return;}   /* flags 14 and 12:8 W0C */
     if(a==DE+0x8144){*r&=~(v&0xdu);return;}                                       /* 0, 2, 3 W1C */
     if(a==DE+0x8150&&(v&1)){assert(os_owner_rd(DE+0x8144)&DE_BUSY);rcq_pending=1;}
@@ -171,7 +175,10 @@ void os_owner_wr8(uintptr_t a,uint8_t v)
         if(v==0x10)*p=(uint16_t)(hdmi_b[0x3022]<<8|hdmi_b[0x3023]);
         else{assert(v==1);hdmi_b[0x3024]=(uint8_t)(*p>>8);hdmi_b[0x3025]=(uint8_t)*p;}
         hdmi_b[0x108]|=2;return;}
-    case 0x1018:if((v&3)==1&&(hdmi_b[o]&3)!=1)unmute=++seq;break;
+    case 0x1018:
+        if(stop_fault==MUTE_STUCK){++stop_failures;return;}
+        if((v&3)==1&&(hdmi_b[o]&3)!=1)unmute=++seq;
+        break;
     }
     hdmi_b[o]=v;
 }
@@ -262,12 +269,17 @@ int os_owner_clock_release(struct a733_clock_token *t)
     assert(tokens[t->id-1]==t);tokens[t->id-1]=NULL;*t=(struct a733_clock_token){0};return 1;
 }
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==89);gic_enabled=1;return 1;}
-int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==89);gic_enabled=0;return 1;}
+int os_owner_gic_disable(const struct gicv3_spi *g)
+{
+    assert(g->intid==89);
+    if(stop_fault==IRQ_STUCK){++stop_failures;return 0;}
+    gic_enabled=0;
+    return 1;
+}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
 /* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
-int os_quiesce_recorded(const struct os_quiesce *q){assert(q==&owner.quiesce);return faults!=0;}
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_DISPLAY)>=0;}
 /* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
 static uint64_t last_extra;
@@ -606,7 +618,7 @@ int main(void)
     check_down();
     assert(ss_display_show(0,frames[0],5120)==-1&&ss_display_off(0)==1&&ss_display_off(2)==1&&ss_display_off(3)==-1);
 
-    faults=0; /* allow the fixture to model another open after recovery */
+    hd.failed=faults=0; /* allow the fixture to model another open after recovery */
     /* RGB565 sets the layer format 0x0a and a two-byte pitch check. */
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1&&ovl_w[0]==0xff000a02u);
     /* After verified detach, mapping slots can cover different allocations. The first
@@ -686,8 +698,29 @@ int main(void)
     fail_detach=0;
     assert(ss_display_off(0)==1&&!buffer_holds);
     check_down();
-    faults=0;
+    hd.failed=faults=0;
     hpd_level=1;
+
+    /* A partial TOP write already cuts the HDMI clock route. Neither an
+     * application retry nor OS close can access the controller after that. */
+    for(unsigned failure=MUTE_STUCK;failure<=PHY_STUCK;++failure){
+        assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+        assert(ss_display_show(0,frames[0],2560)==1);
+        hpd_level=0;
+        stop_fault=failure;
+        stop_failures=0;
+        assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_UNAVAILABLE);
+        assert(stop_failures==1&&faults&&fault_step==F_STOP&&buffer_holds==1);
+        assert(hdmi_answers()==(failure==MUTE_STUCK||failure==IRQ_STUCK));
+        /* During OS shutdown the owner defers fault reporting to close. */
+        if(failure==PHY_STUCK)faults=0;
+        assert(dispatch(CALL_OUTPUTS,out)==-1&&buffer_holds==1);
+        stop_fault=STOP_OK;
+        assert((failure==PHY_STUCK?end():ss_display_off(0))==1&&!buffer_holds);
+        check_down();
+        hd.failed=faults=0;
+        hpd_level=1;
+    }
 
     /* The G2D (or the DI) is a DE_SYS user too, played here through the same helper with its bring-up's reset
      * release: the display shares DE_SYS with it. The display's off leaves the shared reset released and the lease
