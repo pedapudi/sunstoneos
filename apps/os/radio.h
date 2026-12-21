@@ -6,6 +6,9 @@
 #include "a733_radio.h"
 #include "a733_radio_events.h"
 #include "identity.h"
+#ifdef SUNSTONE_A733_OS
+#include "wifi-status.h"
+#endif
 struct board_radio_config {
     struct a733_native_usb *shared;
     struct a733_radio_platform_config platform;
@@ -226,7 +229,9 @@ struct board_radio {
     uint8_t recover,recover_attempts,recover_rescan,retry_kind,conn_failures,auth_failures;
     uint8_t wifi_changed;   /* the configured networks changed since the last scan began */
     uint32_t recover_count;
-    uint64_t online_since_us; /* when the stage last became ONLINE (the shell's wifi status) */
+#ifdef SUNSTONE_A733_OS
+    struct os_wifi_status wifi_status; /* owner-only copy for detecting changes */
+#endif
     uint64_t recover_backoff_until,recover_step_deadline,recover_started_us,recover_restored_us;
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
     atomic_uint reassoc_trigger; /* 0 idle, 1 client requested disconnect, 2 owner triggered */

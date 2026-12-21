@@ -1,27 +1,24 @@
 #include "wifi-status.h"
-#include <stdatomic.h>
+#include "FreeRTOS.h"
+#include "task.h"
 
-/* One writer, many readers: the sequence is odd while the record is being written. */
-static _Atomic uint32_t sequence;
+/* One radio owner writes. The SMP critical section protects just the copy and prevents a reader
+ * from preempting the writer while it holds the lock. */
 static struct os_wifi_status record;
 
 void os_wifi_status_publish(const struct os_wifi_status *s)
 {
-    const uint32_t n = atomic_load_explicit(&sequence, memory_order_relaxed);
-    atomic_store_explicit(&sequence, n + 1, memory_order_relaxed);
-    atomic_thread_fence(memory_order_release);
+    if (memcmp(&record, s, sizeof record) == 0) return;
+    taskENTER_CRITICAL();
     memcpy(&record, s, sizeof record);
-    atomic_store_explicit(&sequence, n + 2, memory_order_release);
+    taskEXIT_CRITICAL();
 }
 
 void os_wifi_status_read(struct os_wifi_status *out)
 {
-    uint32_t before;
-    do {
-        while ((before = atomic_load_explicit(&sequence, memory_order_acquire)) & 1u) {}
-        memcpy(out, &record, sizeof *out);
-        atomic_thread_fence(memory_order_acquire);
-    } while (atomic_load_explicit(&sequence, memory_order_relaxed) != before);
+    taskENTER_CRITICAL();
+    memcpy(out, &record, sizeof *out);
+    taskEXIT_CRITICAL();
 }
 
 static void line(struct text *t, const char *label)
@@ -63,6 +60,7 @@ static const char *remedy(const struct os_wifi_status *s)
     case OS_WIFI_OUT_OF_RANGE: return "move closer, or check the name with: wifi scan, wifi list";
     case OS_WIFI_AUTH_FAILED: return "re-save the network with the right passphrase: wifi join NAME [SSID]";
     case OS_WIFI_REFUSED: return "the access point refused the board; it retries by itself";
+    case OS_WIFI_RADIO_FAILED: return "run dmesg over USB to check radio startup";
     default: return NULL;
     }
 }
@@ -91,7 +89,8 @@ void os_wifi_status_text(struct text *t, const struct os_wifi_status *s, uint64_
     static const char *const phases[] = {"not started", "starting", "searching for a saved network", "joining",
         "joined, waiting for an address", "online", "not connected, retrying", "stopped"};
     static const char *const causes[] = {"", "no saved network", "no saved network in range",
-        "the access point refused the board", "authentication failed (wrong passphrase?)", "the link was lost"};
+        "the access point refused the board", "authentication failed (wrong passphrase?)", "the link was lost",
+        "the radio service failed"};
     word(t, "wifi0  ");
     word(t, s->phase < sizeof phases / sizeof *phases ? phases[s->phase] : "unknown");
     word(t, "\n");

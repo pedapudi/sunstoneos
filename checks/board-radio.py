@@ -40,7 +40,7 @@ def main():
         dependencies = {Path(__file__).resolve(), ROOT / 'docs/board-radio.md'}
         dependencies.update(ROOT / path for path in [
             'apps/os/board-radio.c', 'apps/os/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/os/identity.h',
-            'checks/board-radio.c', 'checks/board-radio-security.c', 'network/sockring.c', 'network/sockring.h',
+            'checks/board-radio.c', 'checks/board-radio-security.c', 'checks/board-radio-status.c', 'network/sockring.c', 'network/sockring.h',
             'drivers/net/a733_radio.c', 'include/a733_radio.h',
             'drivers/net/aic8800_sdio_transport.c', 'include/aic8800_sdio_transport.h',
             'drivers/net/a733_radio_platform.c', 'include/a733_radio_platform.h',
@@ -105,7 +105,9 @@ def main():
             artifacts.append(obj)
             producers.append(str(obj))
         builds = {'board-radio': ('checks/board-radio.c', ['-DSUNSTONE_A733_RADIO_IRQ=1']),
-                  'board-radio-security': ('checks/board-radio-security.c', [])}
+                  'board-radio-security': ('checks/board-radio-security.c', []),
+                  'board-radio-status': ('checks/board-radio-status.c', ['-DSUNSTONE_A733_OS=1', '-Iapps/os', '-Inetwork/ssh',
+                      '-fsanitize-address-globals-dead-stripping'])}
         for name, (source, defines) in builds.items():
             artifact = out / name
             obj = out / (name + '.o')
@@ -113,8 +115,8 @@ def main():
                 '-fno-omit-frame-pointer', '-MMD', '-MF', str(out / (name + '.d')),
                 '-c', source, '-o', str(obj)])
             artifacts.append(obj)
-            run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections',
-                str(obj), str(digest_object), *(producers if name != 'board-radio-security' else []), '-o', str(artifact)])
+            run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections,-z,start-stop-gc',
+                str(obj), str(digest_object), *(producers if name == 'board-radio' else []), '-o', str(artifact)])
             artifacts.append(artifact)
         for index, source in enumerate(['apps/os/board-radio.c', 'apps/os/radio-bench.c', 'drivers/net/a733_radio.c',
                                         'drivers/net/aic8800_sdio_transport.c',
@@ -131,8 +133,8 @@ def main():
         (out / 'result.json').write_text(json.dumps({'passed': True,
             'scope': 'Actual coordinator/profile admission and station busy admission/retention with modeled lower protocol '
                      'observations; the build runs the address, HTTP and local '
-                     'exchanges against a network task faked at net.h over the real socket rings; seven actual native '
-                     'source compilations.',
+                     'exchanges against a network task faked at net.h over the real socket rings. The OS owner model '
+                     'checks lease and link loss publication, hot-path skips, clean stop and faults. Native source compilation.',
             'limits': 'No physical SID, CE quality, RF, firmware transfer, WPA2 or IPv4 hardware qualification.'}, indent=2) + '\n')
     finally:
         preserve()

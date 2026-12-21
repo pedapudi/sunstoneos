@@ -6,7 +6,60 @@
 #include "cpu-return.h"
 #include "console.h"
 #include "wifi-status.h"
+#include "ssh-status.h"
 #include <string.h>
+
+extern struct os_ssh_status os_ssh_status_read(void) __attribute__((weak));
+
+const char *os_ssh_status_reason(unsigned phase)
+{
+    switch (phase) {
+    case OS_SSH_OWNER_FAILED: return "could not start the SSH task";
+    case OS_SSH_BAD_CONFIG: return "the application supplied invalid SSH settings";
+    case OS_SSH_CONFIG_MEMORY: return "could not allocate the SSH configuration";
+    case OS_SSH_CARD_UNAVAILABLE: return "the card volume for the SSH host key is unavailable";
+    case OS_SSH_IDENTITY_FAILED: return "could not load or create /sunstone/ssh/host_key";
+    case OS_SSH_PYTHON_FAILED: return "could not configure the SSH Python worker";
+    case OS_SSH_ENTROPY_FAILED: return "could not initialize SSH entropy. Check the CE log in dmesg";
+    case OS_SSH_SERVER_FAILED: return "could not create the SSH server";
+    case OS_SSH_NETWORK_FAILED: return "the radio stopped before opening the TCP listener. Run wifi and dmesg";
+    case OS_SSH_LISTEN_FAILED: return "could not bind the TCP listener. Check the port and network memory";
+    default: return NULL;
+    }
+}
+
+static void ssh_status_text(struct text *t, const struct os_wifi_status *wifi)
+{
+    word(t, "ssh    ");
+    if (!os_ssh_status_read) { word(t, "unavailable in this image\n"); return; }
+    const struct os_ssh_status ssh = os_ssh_status_read();
+    const char *reason = os_ssh_status_reason(ssh.phase);
+    if (reason) {
+        word(t, "startup failed: "); word(t, reason);
+        if (ssh.port) { word(t, " (port "); number(t, ssh.port); word(t, ")"); }
+        if (ssh.detail < 0) { word(t, " (error -"); number(t, -(int64_t)ssh.detail); word(t, ")"); }
+    } else {
+        switch (ssh.phase) {
+        case OS_SSH_IDLE: word(t, "disabled until the application calls ss_ssh_serve"); break;
+        case OS_SSH_CONFIGURING: word(t, "checking the application configuration"); break;
+        case OS_SSH_STARTING_SERVER: word(t, "starting the server"); break;
+        case OS_SSH_OPENING_LISTENER:
+            word(t, wifi->address ? "opening TCP port " : "waiting for Wi-Fi to open TCP port ");
+            number(t, ssh.port);
+            break;
+        case OS_SSH_LISTENING:
+            if (wifi->phase == OS_WIFI_STOPPED) word(t, "unreachable while the radio is stopped");
+            else {
+                word(t, "listening on TCP port "); number(t, ssh.port);
+                if (!wifi->address) word(t, ", waiting for a Wi-Fi address");
+            }
+            break;
+        case OS_SSH_STOPPED: word(t, "the SSH service has stopped admitting sessions"); break;
+        default: word(t, "state unavailable"); break;
+        }
+    }
+    word(t, "\n");
+}
 
 struct info_run {
     struct os_obs_view *view;
@@ -271,11 +324,12 @@ static int step(struct ssh_cmd *cmd)
         return rc;
     }
     if (r->summary) {
-        /* The interface lines come first, from the record the owner publishes when asked. */
+        /* Read the interface and listener state before listing sockets. */
         if (status_wait(cmd, &r->status_call)) return SSH_CMD_MORE;
         struct os_wifi_status status;
         os_wifi_status_read(&status);
         os_net_status_text(&r->head, &status);
+        ssh_status_text(&r->head, &status);
         r->summary = false;
         if (r->head.error) message(r, 1, "out of memory\n");
         else { r->pending = r->head.s; r->bytes = r->head.len; }
@@ -418,7 +472,7 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("rt", "show real-time wake, jitter and deadline statistics", VIEW),
     CMD("irqs", "list interrupt counts and handler time by core", VIEW),
     CMD("accel", "sample accelerator utilisation", "[-i SECONDS] [-n SAMPLES] [OBJECT]"),
-    CMD("net", "show the Wi-Fi interface, its address and traffic, and a count of sockets by state; -a lists every socket", "[-a] [OBJECT]"),
+    CMD("net", "show Wi-Fi, SSH service status and socket counts; -a lists every socket", "[-a] [OBJECT]"),
     {.name="wifi", .help="show the Wi-Fi connection: network, signal, channel, address, time online; scan, list, join and forget are over SSH",
      .step=wifi_step, .stop=wifi_stop, .usage="[status]"},
     CMD("bt", "show Bluetooth controller state", VIEW),

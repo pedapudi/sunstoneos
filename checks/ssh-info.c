@@ -1,6 +1,7 @@
 /* Exercise the production registry, log batch and shell step against a client
  * window one byte wide. Time advances only when the fixture allows it. */
 #include "ssh-info.h"
+#include "ssh-status.h"
 #include "wifi-status.h"
 #include "cpu-return.h"
 #include "console.h"
@@ -8,6 +9,7 @@
 #include "sunstone_log_owner.h"
 #include <assert.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +19,12 @@
 void *__real_realloc(void *,size_t);
 static bool fail_realloc;
 static size_t realloc_calls, last_request;
+static pthread_mutex_t wifi_lock = PTHREAD_MUTEX_INITIALIZER;
+void deadline_host_enter(void) { assert(!pthread_mutex_lock(&wifi_lock)); }
+void deadline_host_exit(void) { assert(!pthread_mutex_unlock(&wifi_lock)); }
+
+static struct os_ssh_status ssh_status;
+struct os_ssh_status os_ssh_status_read(void) { return ssh_status; }
 void *__wrap_realloc(void *p, size_t n)
 {
     ++realloc_calls;
@@ -538,15 +546,58 @@ static void net(void)
     struct os_wifi_status s = {.phase = OS_WIFI_ONLINE, .address = 0xc0000214, .gateway = 0xc0000201, .dns = 0xc0000201,
         .received_bytes = 5, .sent_bytes = 7};
     os_wifi_status_publish(&s);
+    ssh_status = (struct os_ssh_status){OS_SSH_LISTENING, 22, 0};
     struct ssh_cmd cmd = COMMAND("net");
     run(&cmd, 0);
     assert(strstr(cmd.output, "wifi0  online\n") && strstr(cmd.output, "192.0.2.20, gateway 192.0.2.1, dns 192.0.2.1"));
     assert(strstr(cmd.output, "sockets    4: 1 listen, 2 time-wait, 1 udp\n") && strstr(cmd.output, "listening  tcp 22\n"));
     assert(!strstr(cmd.output, "socket/"));
+    assert(strstr(cmd.output, "ssh    listening on TCP port 22\n"));
     cmd = COMMAND("net", "-a");
     run(&cmd, 0);
     assert(strstr(cmd.output, "socket/2 protocol=tcp state=time-wait") && !strstr(cmd.output, "sockets    "));
+    os_wifi_status_publish(&(struct os_wifi_status){.phase = OS_WIFI_ADDRESSING});
+    cmd = COMMAND("net"); run(&cmd, 0);
+    assert(strstr(cmd.output, "listening on TCP port 22, waiting for a Wi-Fi address\n"));
+    os_wifi_status_publish(&(struct os_wifi_status){.phase = OS_WIFI_STOPPED, .cause = OS_WIFI_RADIO_FAILED});
+    cmd = COMMAND("net"); run(&cmd, 0);
+    assert(strstr(cmd.output, "unreachable while the radio is stopped\n"));
+    ssh_status = (struct os_ssh_status){OS_SSH_IDENTITY_FAILED, 2222, -1797};
+    cmd = COMMAND("net"); run(&cmd, 0);
+    assert(strstr(cmd.output, "startup failed: could not load or create /sunstone/ssh/host_key (port 2222) (error -1797)\n"));
+    ssh_status = (struct os_ssh_status){OS_SSH_STOPPED, 22, 0};
+    cmd = COMMAND("net"); run(&cmd, 0);
+    assert(strstr(cmd.output, "the SSH service has stopped admitting sessions\n"));
     for (size_t i = 0; i < COUNT(sockets); ++i) ss_obs_retire(&sockets[i]);
+}
+
+static void *publish_wifi(void *arg)
+{
+    const struct os_wifi_status *states = arg;
+    for (unsigned i = 0; i < 10000; ++i) os_wifi_status_publish(&states[i % 2]);
+    return NULL;
+}
+
+static void wifi_snapshot(void)
+{
+    struct os_wifi_status states[2];
+    memset(&states, 0, sizeof states);
+    states[0].phase = OS_WIFI_ONLINE;
+    states[0].address = 0xc0000214;
+    states[0].online_since_us = 1000000;
+    states[0].reconnects = 4;
+    states[1].phase = OS_WIFI_WAITING;
+    states[1].cause = OS_WIFI_LINK_LOST;
+    states[1].reconnects = 3;
+    os_wifi_status_publish(&states[0]);
+    pthread_t writer;
+    assert(!pthread_create(&writer, NULL, publish_wifi, states));
+    for (unsigned i = 0; i < 10000; ++i) {
+        struct os_wifi_status s;
+        os_wifi_status_read(&s);
+        assert(!memcmp(&s, &states[0], sizeof s) || !memcmp(&s, &states[1], sizeof s));
+    }
+    assert(!pthread_join(writer, NULL));
 }
 
 int main(void)
@@ -554,6 +605,7 @@ int main(void)
     net();
     usages();
     wifi();
+    wifi_snapshot();
     stops();
     status();
     rates();

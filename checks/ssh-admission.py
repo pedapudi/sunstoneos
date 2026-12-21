@@ -11,6 +11,7 @@ CHECK_INPUTS = ['apps/os/ssh.c', 'apps/os/ssh-settings.c', 'apps/os/ssh-settings
                 'apps/os/board-name.c', 'include/sunstone_board_name.h', 'drivers/storage/storage_digest.c',
                 'include/umem.h', 'include/sunstone_ssh.h', 'include/sunstone_fs.h',
                 'network/ssh', 'network/sockring.c', 'network/sockring.h',
+                'apps/os/ssh-status.h', 'apps/os/wifi-probe.c', 'apps/os/wifi-status.h',
                 'checks/ssh-admission.c', 'checks/host_rtos.py', 'checks/host']
 
 
@@ -21,7 +22,7 @@ def main():
     # The host runs the adapter and the pipe only. Discard the board's socket,
     # radio and startup sections, including their sanitizer metadata.
     exe = host_rtos.build(args.output,
-                          ['checks/ssh-admission.c', 'apps/os/board-name.c', 'drivers/storage/storage_digest.c',
+                          ['checks/ssh-admission.c', 'apps/os/board-name.c', 'apps/os/wifi-probe.c', 'drivers/storage/storage_digest.c',
                            'network/ssh/ssh_pipe.c', 'network/sockring.c'],
                           'ssh-admission', shim=False,
                           includes=[ROOT / 'network/ssh', ROOT / 'network', ROOT / 'apps/os',

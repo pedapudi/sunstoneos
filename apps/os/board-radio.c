@@ -8,7 +8,6 @@
 #include "sunstone_wifi.h"
 #ifdef SUNSTONE_A733_OS
 #include "../os/wifi-card.h"
-#include "../os/wifi-status.h"
 #include "../os/storage.h"
 #include "../os/os-locale.h"
 #endif
@@ -58,7 +57,8 @@ static int wifi_update(struct board_radio *, const struct os_wifi_update *);
 #endif
 static void owner_calls(struct board_radio *,int);
 #ifdef SUNSTONE_A733_OS
-static void publish_status(const struct board_radio *,int answered);
+enum wifi_status_update { WIFI_STATE, WIFI_SAMPLE, WIFI_MEASURED, WIFI_FAILED };
+static void publish_status(struct board_radio *,enum wifi_status_update);
 int os_wifi_station_built(void);
 #endif
 /* The OS services' calls: posted onto call_head from any task and taken by the radio owner (owner_calls). The queue
@@ -259,9 +259,24 @@ static int event_work(void *cookie)
     {const int c=certify(os_radio_owner_blocked_until,until);if(c){r->wake_cause=10;return c>0&&!stopping?1:-1;}}
     return 0;
 }
+static int owner_wait_failed(struct board_radio *r)
+{
+#ifdef SUNSTONE_A733_OS
+    /* The OS parks this owner after a failed wait. Retire pending calls before losing their only consumer. */
+    publish_status(r,WIFI_FAILED);
+    owner_calls(r,-1);
+#else
+    (void)r;
+#endif
+    return -1;
+}
 int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
 {
     if(!r||!r->constructed)return -1;
+#ifdef SUNSTONE_A733_OS
+    /* OS quiesce bypasses the ordinary owner passes once a733_radio_stop fences the data path. */
+    if(r->station.stop_requested&&r->wifi_status.phase!=OS_WIFI_STOPPED)publish_status(r,WIFI_STATE);
+#endif
     r->event_caller_limit=caller_limit;
     radio_bench_tcp_sample(r);
 #define NETWORK_LIVE (r->station.netdev.initialized&&!r->station.netdev.parked)
@@ -301,13 +316,13 @@ int board_radio_owner_wait(struct board_radio *r,uint64_t caller_limit)
             *(request?&r->waits.card:&r->waits.idle)+=irq-blocked;r->waits.sched+=running-irq;++r->waits.irq_wakes;
             radio_timeline_irq_run(r->timeline,(uint32_t)(running-irq));
         }else{r->waits.other+=running-blocked;++r->waits.other_wakes;}
-        return woke?1:-1;
+        return woke?1:owner_wait_failed(r);
     }
     int work=event_work(r);
-    if(work)return work;
+    if(work)return work<0?owner_wait_failed(r):work;
     const uint64_t blocked=sunstone_deadline_now_us();
     int result=sunstone_deadline_wait_until(r->event_until);
-    if(result==SUNSTONE_DEADLINE_ERROR)return -1;
+    if(result==SUNSTONE_DEADLINE_ERROR)return owner_wait_failed(r);
     const uint64_t running=sunstone_deadline_now_us(),irq=atomic_exchange_explicit(&r->events.irq_us,0,memory_order_relaxed);
     if(irq&&irq>=blocked&&irq<=running&&!r->platform.stop_requested&&!r->platform.aborting&&
        r->station.transport.initialized&&!r->station.transport.pending)
@@ -367,6 +382,9 @@ static void capture_trace(struct board_radio *r,struct aic8800_transport_trace *
 static void trail_owner(struct board_radio *);
 static enum board_radio_result retain(struct board_radio *r)
 {
+#ifdef SUNSTONE_A733_OS
+    publish_status(r,WIFI_FAILED);
+#endif
     owner_calls(r,-1);
     uint64_t now=0;
     int have=a733_counter_clock_now(&r->config.shared->counter,&now);
@@ -864,8 +882,18 @@ enum board_radio_result board_radio_stop_result(struct board_radio *r,enum a733_
         if(result==A733_STATION_DOWN)wipe_secrets(r);
         else wipe_owner_secrets(r);
     }
-    if(result==A733_STATION_DOWN){r->stage=DOWN;return BOARD_RADIO_DOWN;}
-    atomic_store_explicit(&r->failed,1,memory_order_release);return BOARD_RADIO_RETAINED;
+    if(result==A733_STATION_DOWN){
+        r->stage=DOWN;
+#ifdef SUNSTONE_A733_OS
+        publish_status(r,WIFI_STATE);
+#endif
+        return BOARD_RADIO_DOWN;
+    }
+    atomic_store_explicit(&r->failed,1,memory_order_release);
+#ifdef SUNSTONE_A733_OS
+    publish_status(r,WIFI_FAILED);
+#endif
+    return BOARD_RADIO_RETAINED;
 }
 static uint32_t bytes32(const uint8_t b[4]){return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
 /* The flow section (a733_radio_flow): the transport's flow-control counts, the adapter's queues and the owner's passes,
@@ -1166,19 +1194,18 @@ static void owner_calls(struct board_radio *r,int live)
                 }else done=1;
             }
         }else if(c->op==SUNSTONE_NET_CALL_WIFI_STATUS){
-            /* The record is built when a command asks, not on every pass. On accepting the call the owner publishes what
-             * the station knows; online, it also asks the firmware for the station's statistics and publishes again when
-             * the answer arrives, or leaves the first record at the call's deadline. handle: 0 new, 1 accepted, and 2 +
-             * the firmware's answer count when the ask was sent. */
+            /* Refresh traffic counters and ask the associated station for current signal and rate.
+             * handle holds 1 before sending the probe and 2 + the answer count when it was sent. */
             struct aic8800_wifi *w=&r->station.wifi;
             const uint64_t now=sunstone_deadline_now_us();
-            if(!c->handle){publish_status(r,0);c->handle=1;}
-            const int link=live>0&&r->stage==ONLINE&&!r->recover&&!live_survey;
-            if(!link)done=result=1;
+            const int online=network&&net_address(d->net)&&!live_survey;
+            if(!c->handle||!online)publish_status(r,WIFI_SAMPLE);
+            if(!c->handle)c->handle=1;
+            if(!online)done=result=1;
             else if(c->handle==1){
                 if(w->state==AIC8800_WIFI_READY&&!w->probing&&radio_bench_station_ask(r))c->handle=(int)(w->answers+2u);
             }else if(w->answers+2u!=(uint32_t)c->handle){
-                publish_status(r,1);
+                publish_status(r,WIFI_MEASURED);
                 done=result=1;
             }
             if(!done&&now>=c->deadline)done=1;
@@ -1235,6 +1262,7 @@ static void owner_calls(struct board_radio *r,int live)
                 result = 1;
                 break;
             case SUNSTONE_NET_CALL_LISTEN:
+                c->handle=1;
                 s=net_tcp_listen(d->net,c->port,&o,c->backlog);
                 if(s)net_sock_set_app(s,c->task);
                 break;
@@ -1282,6 +1310,9 @@ int sunstone_net_call_lend(void)
 void sunstone_net_call_lend_end(int lent){os_owner_lend_end(lent);}
 void board_radio_refuse_calls(void)
 {
+#ifdef SUNSTONE_A733_OS
+    os_wifi_status_publish(&(struct os_wifi_status){.phase=OS_WIFI_STOPPED,.cause=OS_WIFI_RADIO_FAILED});
+#endif
     struct sunstone_net_call *c=atomic_exchange_explicit(&call_head,&closed_calls,memory_order_acq_rel);
     while(c&&c!=&closed_calls){
         struct sunstone_net_call *next=c->next; /* the caller may reuse c once it is done */
@@ -1467,59 +1498,84 @@ static int station_configured(void)
 #endif
 }
 #ifdef SUNSTONE_A733_OS
-/* The shell's wifi command reads this record (apps/os/wifi-status.h); the owner refreshes it on every pass. */
-static void publish_status(const struct board_radio *r,int answered)
+/* Only an active link may expose an IPv4 address. The time online starts with acquisition of an address. */
+static void publish_status(struct board_radio *r,enum wifi_status_update update)
 {
     const struct aic8800_wifi *w=&r->station.wifi;
-    const struct net *net=r->station.netdev.initialized&&!r->station.netdev.failed?r->station.netdev.net:NULL;
-    const uint32_t address=net?net_address(net):0;
-    const uint64_t now=sunstone_deadline_now_us();
-    struct os_wifi_status s={.saved_networks=(uint8_t)(os_wifi_card_profiles()>255?255:os_wifi_card_profiles()),
-        .reconnects=r->recover_count,.refused=r->conn_failures,.auth_failed=r->auth_failures,
-        .disconnect_reason=w->disconnect_reason};
-    const int configured=station_configured();
-    switch(r->stage){
-    case STARTING:s.phase=OS_WIFI_STARTING;break;
-    case CONNECTING:s.phase=r->recover==RECOVER_BACKOFF?OS_WIFI_WAITING:OS_WIFI_JOINING;break;
-    case SECURING:s.phase=OS_WIFI_JOINING;break;
-    case ONLINE:s.phase=address?OS_WIFI_ONLINE:OS_WIFI_ADDRESSING;break;
-    case SCANNING:case SCANNED:s.phase=OS_WIFI_SEARCHING;break;
-    default:s.phase=OS_WIFI_STOPPED;
+    const struct aic8800_netdev *d=&r->station.netdev;
+    const int stopping=r->station.stop_requested||r->stage==SHUTTING_DOWN||r->stage==DOWN;
+    /* a733_radio_stop also sets netdev.failed to fence traffic on a clean stop. */
+    const int failed=update==WIFI_FAILED||atomic_load_explicit(&r->failed,memory_order_relaxed)||
+        r->station.fault||(d->failed&&!stopping);
+    const struct net *net=d->initialized&&!d->failed?d->net:NULL;
+    const int associated=r->stage==ONLINE&&!stopping&&!failed&&!r->recover&&net&&!d->parked&&!d->link_lost&&!r->address_offline;
+    const uint32_t address=associated?net_address(net):0;
+    const int saved=os_wifi_card_profiles();
+    const uint8_t saved_networks=(uint8_t)(saved>255?255:saved);
+    enum os_wifi_phase phase=OS_WIFI_STOPPED;
+    enum os_wifi_cause cause=OS_WIFI_NO_CAUSE;
+    if(failed)cause=OS_WIFI_RADIO_FAILED;
+    else if(stopping)phase=OS_WIFI_STOPPED;
+    else if(r->recover){
+        switch(r->recover){
+        case RECOVER_SCAN:phase=OS_WIFI_SEARCHING;break;
+        case RECOVER_CONNECT:case RECOVER_SECURITY:case RECOVER_RESUME:phase=OS_WIFI_JOINING;break;
+        default:phase=OS_WIFI_WAITING;
+        }
+    }else switch(r->stage){
+    case STARTING:phase=OS_WIFI_STARTING;break;
+    case CONNECTING:case SECURING:phase=OS_WIFI_JOINING;break;
+    case ONLINE:phase=address?OS_WIFI_ONLINE:associated?OS_WIFI_ADDRESSING:OS_WIFI_WAITING;break;
+    case SCANNING:phase=OS_WIFI_SEARCHING;break;
+    default:break;
     }
-    if(r->recover==RECOVER_SCAN)s.phase=OS_WIFI_SEARCHING;
-    if(!configured)s.phase=OS_WIFI_WAITING;
-    if(s.phase!=OS_WIFI_ONLINE){
-        /* The last attempt's outcome: retry_kind names it while the station waits to try again. */
-        const int failed=r->recover_attempts||r->conn_failures||r->auth_failures||r->recover==RECOVER_BACKOFF;
-        s.cause=!configured?OS_WIFI_NO_SAVED_NETWORK:!failed?OS_WIFI_NO_CAUSE:
-            r->retry_kind==RETRY_NETWORK?OS_WIFI_OUT_OF_RANGE:r->retry_kind==RETRY_CONNECT?OS_WIFI_REFUSED:
-            r->retry_kind==RETRY_AUTH?OS_WIFI_AUTH_FAILED:OS_WIFI_LINK_LOST;
+    const int joining=phase==OS_WIFI_JOINING||phase==OS_WIFI_ADDRESSING||phase==OS_WIFI_ONLINE;
+    if(phase==OS_WIFI_WAITING||phase==OS_WIFI_SEARCHING){
+        if(!saved&&os_wifi_card_idle()&&!os_wifi_card_loading()){
+            phase=OS_WIFI_WAITING;cause=OS_WIFI_NO_SAVED_NETWORK;
+        }else if(r->recover_attempts||r->recover||d->link_lost){
+            cause=r->retry_kind==RETRY_NETWORK?OS_WIFI_OUT_OF_RANGE:r->retry_kind==RETRY_CONNECT?OS_WIFI_REFUSED:
+                r->retry_kind==RETRY_AUTH?OS_WIFI_AUTH_FAILED:OS_WIFI_LINK_LOST;
+        }
     }
+    struct os_wifi_status *s=&r->wifi_status;
+    const int sample=update==WIFI_SAMPLE||update==WIFI_MEASURED;
+    if(!sample&&s->phase==phase&&s->cause==cause&&s->address==address&&s->saved_networks==saved_networks&&
+       s->reconnects==r->recover_count&&s->refused==r->conn_failures&&s->auth_failed==r->auth_failures&&
+       s->disconnect_reason==w->disconnect_reason)return;
+    const int has_candidate=r->cand_found&&joining;
     const uint8_t *ssid;size_t ssid_bytes;
-    if(ss_wifi_credential&&!ss_wifi_credential(&ssid,&ssid_bytes,&(const uint8_t *){0},&(const uint8_t *){0},&(size_t){0})&&
-       ssid_bytes<=sizeof s.ssid){
-        memcpy(s.ssid,ssid,ssid_bytes);s.ssid_bytes=(uint8_t)ssid_bytes;
+    memset(s->ssid,0,sizeof s->ssid);s->ssid_bytes=0;
+    if(joining&&ss_wifi_credential&&!ss_wifi_credential(&ssid,&ssid_bytes,&(const uint8_t *){0},&(const uint8_t *){0},&(size_t){0})&&
+       ssid_bytes<=sizeof s->ssid){
+        memcpy(s->ssid,ssid,ssid_bytes);s->ssid_bytes=(uint8_t)ssid_bytes;
     }
-    if(r->cand_found&&configured){
-        s.has_signal=s.has_rate=1;s.signal_dbm=r->cand_rssi;
-        s.frequency_mhz=r->cand_frequency;s.width_mhz=(uint8_t)(20u<<(r->cand_width<2?r->cand_width:2));
-        s.rate_kbit=r->cand_kbit;
+    s->frequency_mhz=has_candidate?r->cand_frequency:0;
+    s->width_mhz=has_candidate?(uint8_t)(20u<<(r->cand_width<2?r->cand_width:2)):0;
+    if(!address||!s->measured_us){
+        s->measured_us=0;s->rate_measured=0;
+        s->has_signal=s->has_rate=has_candidate;
+        s->signal_dbm=has_candidate?r->cand_rssi:0;
+        s->rate_kbit=has_candidate?r->cand_kbit:0;
     }
-    /* The firmware's answer to the ask this call sent: the newest one. */
-    if(answered&&address&&w->answers){
+    if(update==WIFI_MEASURED&&address&&w->answers){
         const unsigned at=(w->answers-1u)%AIC8800_WIFI_ANSWERS;
-        s.has_signal=1;s.signal_dbm=w->answer[at].rssi;s.measured_us=now;
+        s->has_signal=1;s->signal_dbm=w->answer[at].rssi;s->measured_us=sunstone_deadline_now_us();
         const uint32_t kbit=aic8800_wifi_rate_kbit(w->answer[at].rate);
-        if(kbit){s.has_rate=s.rate_measured=1;s.rate_kbit=kbit;}
+        s->rate_measured=kbit!=0;
+        s->has_rate=s->rate_measured||has_candidate;
+        s->rate_kbit=kbit?kbit:has_candidate?r->cand_kbit:0;
     }
-    if(net){
+    if(net&&!failed&&(sample||s->address!=address)){
         struct net_stats stats;
         net_stats(net,&stats);
-        s.received_bytes=stats.rx_bytes;s.sent_bytes=stats.tx_bytes;
-        s.address=address;s.gateway=address?net_gateway(net):0;s.dns=address?net_dns_server(net):0;
+        s->received_bytes=stats.rx_bytes;s->sent_bytes=stats.tx_bytes;
     }
-    s.online_since_us=r->online_since_us;
-    os_wifi_status_publish(&s);
+    if(s->address!=address)s->online_since_us=address?sunstone_deadline_now_us():0;
+    s->address=address;s->gateway=address?net_gateway(net):0;s->dns=address?net_dns_server(net):0;
+    s->phase=phase;s->cause=cause;s->saved_networks=saved_networks;s->disconnect_reason=w->disconnect_reason;
+    s->reconnects=r->recover_count;s->refused=r->conn_failures;s->auth_failed=r->auth_failures;
+    os_wifi_status_publish(s);
 }
 /* Whether the owner has built the radio, so that a status call has someone to answer it (and posting one starts nothing). */
 int os_wifi_station_built(void){return atomic_load_explicit(&call_radio,memory_order_acquire)!=NULL;}
@@ -1805,7 +1861,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         }
         r->recover=RECOVER_NONE;r->recover_attempts=0;r->recover_rescan=0;r->recover_step_deadline=0;
         if(r->recover_count<UINT32_MAX)++r->recover_count;
-        r->stage=ONLINE;r->online_since_us=sunstone_deadline_now_us();
+        r->stage=ONLINE;
         if(r->config.network.clients[0])xTaskNotifyGive(r->config.network.clients[0]);
         return publish(r,BOARD_RADIO_PENDING);
     default:
@@ -1830,10 +1886,13 @@ enum board_radio_result board_radio_poll(struct board_radio *r)
     const uint64_t began=sunstone_deadline_now_us();
     A733_PROFILE_BEGIN(pass);
     const enum board_radio_result result=poll_once(r);
+#ifdef SUNSTONE_A733_OS
+    if(result!=BOARD_RADIO_INVALID)publish_status(r,result==BOARD_RADIO_RETAINED?WIFI_FAILED:WIFI_STATE);
+#endif
     A733_PROFILE_END(A733_PROFILE_OWNER_PASS,pass);
     if(r&&r->self==r){++r->profile[0];r->profile[2]+=sunstone_deadline_now_us()-began;}
 #ifdef SUNSTONE_A733_OS
-    if(r&&r->self==r)log_bring_up(r);
+    if(result!=BOARD_RADIO_INVALID)log_bring_up(r);
 #endif
     return result;
 }
@@ -2089,7 +2148,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
                 if(atomic_load_explicit(&r->net_random_put,memory_order_relaxed)-
                    atomic_load_explicit(&r->net_random_take,memory_order_acquire)>=ADDRESS_START_WORDS&&
                    (last_join_hint_set(r),a733_radio_start_network(&r->station,&r->config.network))){
-                    r->stage=ONLINE;r->online_since_us=sunstone_deadline_now_us();atomic_store_explicit(&r->network_started,1,memory_order_release);
+                    r->stage=ONLINE;atomic_store_explicit(&r->network_started,1,memory_order_release);
                     radio_bench_network(r);
                     xTaskNotifyGive(r->config.network.clients[0]);
                 }
@@ -2097,7 +2156,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         }else if(r->station.wifi.link==AIC8800_WIFI_SECURED&&
             r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED&&
             a733_radio_start_network(&r->station,&r->config.network)){
-            r->stage=ONLINE;r->online_since_us=sunstone_deadline_now_us();atomic_store_explicit(&r->network_started,1,memory_order_release);
+            r->stage=ONLINE;atomic_store_explicit(&r->network_started,1,memory_order_release);
             if(r->config.network.clients[0])xTaskNotifyGive(r->config.network.clients[0]);
         }
     }

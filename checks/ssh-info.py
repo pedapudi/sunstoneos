@@ -7,7 +7,7 @@ from harness import CLANG, SANITIZE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/obs-view.c', 'apps/os/obs-view.h', 'apps/os/obs-text.h',
+CHECK_INPUTS = ['apps/os/obs-view.c', 'apps/os/obs-view.h', 'apps/os/obs-text.h', 'apps/os/ssh-status.h', 'checks/deadline-host',
                 'apps/os/ssh-info.c', 'apps/os/ssh-info.h', 'apps/os/wifi-status.c', 'apps/os/wifi-status.h', 'checks/ssh-info.c', 'checks/console-setup.c',
                 'apps/os/console-setup.c', 'apps/os/wifi-card-format.c', 'apps/os/wifi-card.h', 'runtime/obs.c', 'runtime/obs-log.c', 'include/sunstone_obs.h', 'include/sunstone_obs_owner.h',
                 'include/sunstone_log.h', 'include/sunstone_log_owner.h', 'network/ssh/ssh.h']
@@ -20,7 +20,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     exe = out / 'ssh-info'
     subprocess.run([CLANG, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *SANITIZE,
-                    '-Wl,--wrap=realloc,--wrap=os_obs_reader_path,--wrap=ss_obs_schema', '-Iinclude', '-Inetwork/ssh', '-Iapps/os', 'runtime/obs.c', 'runtime/obs-log.c',
+                    '-Wl,--wrap=realloc,--wrap=os_obs_reader_path,--wrap=ss_obs_schema', '-pthread', '-Ichecks/deadline-host',
+                    '-Iinclude', '-Inetwork/ssh', '-Iapps/os', 'runtime/obs.c', 'runtime/obs-log.c',
                     'apps/os/obs-view.c', 'apps/os/ssh-info.c', 'apps/os/wifi-status.c', 'checks/ssh-info.c', '-o', exe],
                    cwd=ROOT, check=True, env=environment())
     result = subprocess.run([exe], check=True, capture_output=True, text=True, env=environment())
