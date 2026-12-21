@@ -1,11 +1,11 @@
 /* The USB0 console (SS_HOST_CONSOLE_OP, include/sunstone_host.h): one shell command line at a time from the host,
  * run by the shell on a local channel (network/ssh/ssh.h ssh_local_*, network/ssh/ssh_session.c), with the output
  * passed to the USB0 owner through a ring. Every image links it and the shell; the SSH service, when linked, is the
- * shell's other transport and runs the same table.
+ * shell's other transport and shares the diagnostic commands.
  *
  * The commands run on this task, never on the USB0 owner's stack: the owner only copies the line in and the output
  * out. The task runs on a fixed 32 KiB guarded stack.
- * The table is the registry and log commands (apps/os/ssh-info.c), which read OS state, with setup, reboot and halt. A command
+ * The table is the registry and log commands (apps/os/ssh-info.c), which read OS state, with reboot, halt and optional setup. A command
  * that streams (top, watch, log -i) runs while its host keeps asking (CONSOLE_HOST_GONE_US); log -f, whose follower
  * belongs to the SSH service,
  * refuses on a local channel.
@@ -25,6 +25,7 @@
 #include "ssh.h"
 #include "ssh-info.h"
 #include "sunstone_host.h"
+#include "sunstone_task_capacity.h"
 #include "sunstone_net_memory.h"
 #include "sunstone_deadline.h"
 #include <stdatomic.h>
@@ -64,6 +65,7 @@ static struct {
 } console;
 static TaskHandle_t console_task;
 static StaticTask_t console_tcb;
+SS_LINKED_TASKS(console, console_tcb);
 
 static void *zalloc(void *ctx, size_t bytes)
 {
@@ -214,7 +216,7 @@ int os_console_start(void)
     /* The console's server binds none of the shell's other callbacks: no pipeline admission or binding, no shell wake
      * (it polls on its own task), and no application pipe ends with their own wake or release. Only the SSH service binds
      * them (apps/os/ssh.c). */
-    const struct ssh_config config = { .commands = os_ssh_info_commands, .command_count = os_ssh_info_command_count,
+    const struct ssh_config config = { .commands = os_ssh_info_commands, .command_count = os_console_command_count(),
         .out_bytes = CONSOLE_OUT, .refresh_us = 1000000u };
     console.server = ssh_server_create_local(&console_environment, &config);
     console.conn = console.server ? ssh_local_open(console.server) : NULL;

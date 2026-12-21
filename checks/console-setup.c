@@ -11,6 +11,7 @@
 #undef ulTaskNotifyTake
 #define ulTaskNotifyTake(clear, ticks) (abort(), 0u)
 #include "../apps/os/console-setup.c"
+#include "../apps/os/hostname.c"
 #include "../apps/os/wifi-card-format.c"
 #include <assert.h>
 #include <stdlib.h>
@@ -58,16 +59,28 @@ int os_storage_file_replace(const char *path, const char *temp, const void *data
     ++writes;
     return 0;
 }
+static int locked;
+void os_settings_lock(void) { assert(!locked); locked = 1; }
+void os_settings_unlock(void) { assert(locked); locked = 0; }
+long os_storage_file_call(struct ssh_file_request *r)
+{
+    assert(locked && r->op == SSH_FILE_STAT && !strcmp(r->path, "/sunstone"));
+    return 0;
+}
+int sunstone_net_call_lend(void) { return 0; }
+void sunstone_net_call_lend_end(int lent) { assert(!lent); }
 int sunstone_net_call_post(struct sunstone_net_call *c)
 {
-    assert(c->op == SUNSTONE_NET_CALL_WIFI_UPDATE && !strcmp(c->wifi_update->name, "home"));
+    if (c->op == SUNSTONE_NET_CALL_SSH_HOSTNAME) {
+        assert(locked && find(SS_BOARD_NAME_PATH) >= 0);
+        if (!joined) return 0;
+        strcpy(c->hostname, c->name);
+        strcpy(live_name, c->name);
+    } else assert(c->op == SUNSTONE_NET_CALL_WIFI_UPDATE && !strcmp(c->wifi_update->name, "home"));
     c->result = joined;
     atomic_store(&c->state, SUNSTONE_NET_CALL_DONE);
     return 1;
 }
-int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
-{ strcpy(live_name, requested); strcpy(name, requested); return 0; }
-
 static char live_locale[8];
 int os_locale_set(const char *code)
 {
@@ -118,6 +131,10 @@ int main(void)
     files[keys].bytes = KEYS_MAX;
     assert(run("key", KEY_TYPE, KEY_START "3333333333333333333333333333333333333333333", NULL, "could not be written"));
 
+    assert(!run("name", "lab", NULL, NULL, "when the network starts") && !*live_name && !locked);
+    const int name = find(SS_BOARD_NAME_PATH);
+    assert(files[name].bytes == 4 && !memcmp(files[name].data, "lab\n", 4));
+    joined = 1;
     assert(!run("name", "kitchen", NULL, NULL, "saved\n") && !strcmp(live_name, "kitchen"));
     /* The locale: a valid one is kept, a refused one gets the usage line, none removes it, and SSH is refused. */
     assert(!run("locale", "en_US", NULL, NULL, "its territory sets the Wi-Fi rules, so it must be where the board is") && !strcmp(live_locale, "en_US"));

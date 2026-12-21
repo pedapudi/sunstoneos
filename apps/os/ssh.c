@@ -23,7 +23,6 @@
 #include "ssh_drbg.h"
 #include "ssh-control.h"
 #include "ssh-settings.h"
-#include "settings-lock.h"
 /* Absent from a build without apps/os/ssh-settings.c, which has no board commands. */
 extern const struct ss_ssh_command os_ssh_board_commands[] __attribute__((weak));
 extern size_t os_ssh_board_command_count(void) __attribute__((weak));
@@ -842,47 +841,6 @@ static void discover_ssh(void)
     post(&ssh.discover, SUNSTONE_NET_CALL_DISCOVER_SSH);
 }
 
-static int hostname_locked(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
-{
-    _Static_assert(SS_BOARD_NAME_MAX == NET_SSH_NAME_MAX, "SSH discovery returns one DNS label");
-    if (!name) return -EINVAL;
-    char label[SS_BOARD_NAME_MAX + 1];
-    if (requested) {
-        size_t bytes = strlen(requested);
-        if (!bytes || bytes > SS_BOARD_NAME_MAX || requested[bytes - 1] == '\n' ||
-            !os_board_name_parse(label, (const uint8_t *)requested, bytes)) return -EINVAL;
-        struct ssh_file_request dir = { .op = SSH_FILE_STAT, .path = "/sunstone" };
-        int rc = (int)os_storage_file_call(&dir);
-        if (rc == -ENOENT) {
-            dir.op = SSH_FILE_MKDIR;
-            rc = (int)os_storage_file_call(&dir);
-            if (rc == -EEXIST) rc = 0;
-        }
-        if (rc < 0) return rc;
-        label[bytes] = '\n';
-        rc = os_storage_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", label, bytes + 1);
-        if (rc < 0) return rc;
-        label[bytes] = 0;
-    }
-    struct sunstone_net_call call = { .op = SUNSTONE_NET_CALL_SSH_HOSTNAME,
-        .task = xTaskGetCurrentTaskHandle(), .name = requested ? label : NULL, .hostname = name };
-    if (!sunstone_net_call_post(&call)) return -ENETDOWN;
-    const int lent = sunstone_net_call_lend();  /* on, when an application lent this task more than the radio owner's */
-    while (!done(&call)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    sunstone_net_call_lend_end(lent);
-    return call.result == 1 ? 0 : -ENETDOWN;
-}
-/* A change takes the settings lock from the write to the network owner's answer, so the name the network announces is the
- * one last written to the card (apps/os/settings-lock.h). */
-int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
-{
-    if (!requested) return hostname_locked(name, NULL);
-    os_settings_lock();
-    const int rc = hostname_locked(name, requested);
-    os_settings_unlock();
-    return rc;
-}
-
 /* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, closes the
  * listener, answers, and serves no more. The volume stays mounted: it belongs to the storage service. A socket whose close
  * the network does not perform (its serve stage has ended) keeps its connection's record. A listen still in the network's
@@ -958,10 +916,12 @@ static int start_generator(void)
     return seed_first();
 }
 
+static int board_start(void);
+
 static void task(void *unused)
 {
     (void)unused;
-    /* The application's call (ss_ssh_serve). */
+    /* A managed image submits this request before the scheduler starts. */
     while(atomic_load_explicit(&ssh.requested,memory_order_acquire)!=1)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
     const uint16_t port=ssh.request.port?ssh.request.port:22u;
     enum os_ssh_phase failure=OS_SSH_CONFIG_MEMORY;
@@ -996,7 +956,7 @@ static void task(void *unused)
     if(ssh.answer!=1)crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     publish_ssh_status(ssh.answer==1?OS_SSH_STARTING_SERVER:failure,port,ssh.answer==1?0:ssh.answer);
     atomic_store_explicit(&ssh.requested,2,memory_order_release);
-    os_application_wake_task(ssh.waiter);
+    if(ssh.waiter)os_application_wake_task(ssh.waiter);
     if(ssh.answer!=1){
         /* The answer's meaning: include/sunstone_ssh.h ss_ssh_serve. */
         char text[OS_LOG_MILESTONE_BYTES];
@@ -1009,6 +969,7 @@ static void task(void *unused)
     ssh.server=ssh_server_create(&os_ssh_environment,&config);
     crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
     if(!ssh.server)startup_failed(OS_SSH_SERVER_FAILED,port,0);
+    if(!ssh.waiter&&!board_start())startup_failed(OS_SSH_CONFIG_MEMORY,port,0);
     ssh.listen=(struct sunstone_net_call){.port=port,
         .backlog=ssh.request.pending_opens,.ring_bytes=ssh.request.tcp_buffer_bytes};
     publish_ssh_status(OS_SSH_OPENING_LISTENER,port,0);
@@ -1081,13 +1042,29 @@ static void task(void *unused)
     }
 }
 
+static int request_service(const struct ss_ssh *config,TaskHandle_t waiter);
+
+#ifdef SUNSTONE_SSH_AUTOSTART
+static int request_management(void)
+{
+    /* One pending login. Size the TCP window for 300 Mbit/s at the measured 5 ms Wi-Fi round trip. */
+    const struct ss_ssh config={.pending_opens=1,.tcp_buffer_bytes=300000000u/8u*5u/1000u,
+                                .files=1,.card_identity=1};
+    return request_service(&config,NULL);
+}
+#endif
+
 int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
     owner=os_guarded_task_create_affinity(task,"os-ssh",128u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,os_elastic_affinity());
     if(!owner)publish_ssh_status(OS_SSH_OWNER_FAILED,0,0);
     os_elastic_track(owner);
+#ifdef SUNSTONE_SSH_AUTOSTART
+    return owner&&request_management();
+#else
     return owner!=NULL;
+#endif
 }
 
 /* --- application call --------------------------------------------------------------------------------------------- */
@@ -1096,7 +1073,6 @@ static size_t board_count(void){return os_ssh_board_command_count?os_ssh_board_c
 /* The service's i-th command as the application declared it, then the board's. */
 static const struct ss_ssh_command *declared(const struct ss_ssh *config,size_t i)
 {return i<config->command_count?&config->commands[i]:&os_ssh_board_commands[i-config->command_count];}
-static void board_start(void);
 static int refuse_config(enum os_ssh_phase phase,uint16_t port)
 {
     publish_ssh_status(phase,port,0);
@@ -1104,7 +1080,7 @@ static int refuse_config(enum os_ssh_phase phase,uint16_t port)
     return 0;
 }
 
-int ss_ssh_serve(const struct ss_ssh *config)
+static int request_service(const struct ss_ssh *config,TaskHandle_t waiter)
 {
     unsigned idle=0;
     if(!owner||!atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
@@ -1160,16 +1136,22 @@ int ss_ssh_serve(const struct ss_ssh *config)
         }
         ssh.app=app;ssh.app_count=total;ssh.board_first=config->command_count;
     }
-    const int lent=os_owner_lend(owner,OS_PRIORITY_SSH);
-    ssh.request=*config;ssh.waiter=xTaskGetCurrentTaskHandle();
+    ssh.request=*config;ssh.waiter=waiter;
     atomic_store_explicit(&ssh.requested,1,memory_order_release);
+    return 1;
+}
+
+int ss_ssh_serve(const struct ss_ssh *config)
+{
+    if(!request_service(config,xTaskGetCurrentTaskHandle()))return 0;
+    const int lent=os_owner_lend(owner,OS_PRIORITY_SSH);
     xTaskNotifyGive(owner);
     while(!answered())
         if(os_application_wait_unless(now_us()+1000000u,answered)==SUNSTONE_DEADLINE_ERROR){
             os_owner_lend_end(lent);ss_fail(0x75a);
         }
     os_owner_lend_end(lent);
-    if(ssh.answer==1)board_start();
+    if(ssh.answer==1&&!board_start())ss_fail(0x761);
     return ssh.answer;
 }
 
@@ -1266,6 +1248,7 @@ struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t outp
 #define SETTINGS_STACK_WORDS (16u * 1024u / sizeof(StackType_t))
 static _Alignas(64) uint8_t board_memory[SS_SSH_RUN_BYTES(SETTINGS_RING_BYTES,SETTINGS_RING_BYTES)];
 static StaticTask_t board_tcb;
+SS_LINKED_TASKS(ssh_settings, board_tcb);
 /* Takes one run of a board command, runs it and ends it; false when none came before until_us or the service stops. */
 static bool board_once(uint64_t until_us)
 {
@@ -1296,14 +1279,15 @@ static void board_task(void *unused)
     while(board_once(UINT64_MAX)){}
     for(;;)vTaskSuspend(NULL);
 }
-static void board_start(void)
+static int board_start(void)
 {
-    if(!board_count())return;
+    if(!board_count())return 1;
     /* An elastic task like os-ssh: its affinity follows the pool when the NPU takes core 1 (apps/os/services.c). */
     TaskHandle_t t=os_guarded_task_create_affinity(board_task,"ssh-settings",SETTINGS_STACK_WORDS,NULL,SSH_PRIORITY,&board_tcb,
                                                    os_elastic_affinity());
-    if(!t)ss_fail(0x761);
+    if(!t)return 0;
     os_elastic_track(t);
+    return 1;
 }
 
 static bool gone(const struct ss_ssh_run *r)

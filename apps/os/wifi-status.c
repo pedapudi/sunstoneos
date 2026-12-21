@@ -53,12 +53,17 @@ static void duration(struct text *t, uint64_t us)
 }
 
 /* What the person can do about each reason the station is not online. */
-static const char *remedy(const struct os_wifi_status *s)
+static const char *remedy(const struct os_wifi_status *s, enum os_wifi_commands commands)
 {
     switch (s->cause) {
-    case OS_WIFI_NO_SAVED_NETWORK: return "save one: wifi join NAME [SSID] over SSH, or setup wifi over the USB cable";
-    case OS_WIFI_OUT_OF_RANGE: return "move closer, or check the name with: wifi scan, wifi list";
-    case OS_WIFI_AUTH_FAILED: return "re-save the network with the right passphrase: wifi join NAME [SSID]";
+    case OS_WIFI_NO_SAVED_NETWORK:
+    case OS_WIFI_AUTH_FAILED:
+        if (commands == OS_WIFI_SSH_SETTINGS) return "save the network with wifi join NAME [SSID]";
+        if (commands == OS_WIFI_USB_SETUP) return "run sunstone.py usb setup --ssid SSID on the host";
+        return "check the Wi-Fi profile on the card";
+    case OS_WIFI_OUT_OF_RANGE:
+        return commands == OS_WIFI_SSH_SETTINGS ? "check the name with wifi scan and wifi list" :
+            "move closer to the access point and check the network name";
     case OS_WIFI_REFUSED: return "the access point refused the board; it retries by itself";
     case OS_WIFI_RADIO_FAILED: return "run dmesg over USB to check radio startup";
     default: return NULL;
@@ -84,7 +89,7 @@ void os_net_status_text(struct text *t, const struct os_wifi_status *s)
     number(t, s->sent_bytes); word(t, " bytes sent\n");
 }
 
-void os_wifi_status_text(struct text *t, const struct os_wifi_status *s, uint64_t now_us)
+void os_wifi_status_text(struct text *t, const struct os_wifi_status *s, uint64_t now_us, enum os_wifi_commands commands)
 {
     static const char *const phases[] = {"not started", "starting", "searching for a saved network", "joining",
         "joined, waiting for an address", "online", "not connected, retrying", "stopped"};
@@ -146,7 +151,7 @@ void os_wifi_status_text(struct text *t, const struct os_wifi_status *s, uint64_
         line(t, "why");
         word(t, causes[s->cause < sizeof causes / sizeof *causes ? s->cause : 0]);
         word(t, "\n");
-        const char *fix = remedy(s);
+        const char *fix = remedy(s, commands);
         if (fix) { line(t, "to do"); word(t, fix); word(t, "\n"); }
     }
     if (s->disconnect_reason) {

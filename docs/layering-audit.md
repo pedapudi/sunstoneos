@@ -39,23 +39,14 @@ separate Classic event source. [GPU queue](designs/gpu-compute-queue.md),
 
 ### Management alongside a workload
 
-The built-in USB shell and SSH share the diagnostic command engine. The
-SSH object library is selected through application registration, the
-application starts the listener, and Wi-Fi and Bluetooth management
-commands are selected by the literal `ssh-shell` build name. The board
-setup command belongs to the SSH library even though its transport is USB.
-As a result, switching from the setup image to a workload changes the
-available commands and can remove the only way to repair network settings
-over the cable. [Console command table](../apps/os/ssh-info.c),
-[SSH build rules](../cmake/sunstone-os-core.cmake) and
-[shell application](../apps/ssh-shell/main.c)
+The OS can add cable setup or a card-backed SSH listener to a workload
+through [image configuration](designs/ssh.md#2-layers-and-placement).
+Applications that register their own commands retain control of SSH
+startup. The [USB console](../apps/os/ssh-info.c) offers setup when the
+image links the local handler.
 
-Give a managed image an explicit OS-side configuration for the SSH listener
-and the existing management commands. Keep application command registration
-available for workload-specific operations. Link cable provisioning with
-the local management commands so a lost Wi-Fi connection can be repaired
-over USB. Verify the same setup, diagnostics and file upload workflow with a
-workload running, including stop and reboot while the network is unavailable.
+Verify setup, diagnostics and file upload while a board runs a
+workload. Test cable recovery, halt and reboot with Wi-Fi unavailable.
 
 ### Application-neutral startup and build inputs
 

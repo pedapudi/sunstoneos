@@ -255,7 +255,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   endif()
   add_sunstone_application(ssh-shell
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
-    LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-storage)
+    LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-storage sunstone-a733-os-ssh-bluetooth)
   add_sunstone_image(sunstone-a733-os-ssh-shell APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")

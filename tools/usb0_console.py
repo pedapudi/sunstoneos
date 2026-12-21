@@ -143,6 +143,7 @@ class Channel:
         """Reset the channel, then read away anything an earlier client's transfer left on the IN endpoint."""
         self.transfer(self.device.ctrl_transfer, 0x40, RESET_REQUEST, 0, 0, None, TRANSFER_MS)
         self.drained = 0
+        self.late_poll = False
         for _ in range(64):
             data = self.transfer(self.device.read, IN_ENDPOINT, FRAME.size + REPLY_BYTES, DRAIN_MS, read=True)
             if data is None:
@@ -178,18 +179,37 @@ def run(node, line, seconds, output=None, usb=None):
     """Run LINE on the OS at NODE and return (exit status, output bytes). OUTPUT, if given, is called with each piece as
     it arrives. Raises Refused when the OS refuses the line, TimeoutError when SECONDS pass first; the command is then
     ended by a channel reset."""
+    data = command_bytes(line)
+    deadline = time.monotonic() + seconds
+    channel = Channel(node, usb)
+    try:
+        return run_command(channel, data, deadline, output)
+    finally:
+        channel.close()
+
+
+def command_bytes(line):
     data = line.encode() if isinstance(line, str) else bytes(line)
     if not 0 < len(data) <= LINE_MAX:
         raise ValueError('A command line has 1 to %d bytes.' % LINE_MAX)
-    deadline = time.monotonic() + seconds
-    channel = Channel(node, usb)
+    return data
+
+
+def run_command(channel, data, deadline, output=None):
+    """Run a validated command on an open channel. A DONE reply ends one command."""
+    def poll_again():
+        # If DONE crossed this poll, a refusal can follow it. Drain before the next command.
+        channel.late_poll = True
+        channel.send(CONSOLE_OP, 0, REPLY_BYTES)
+
+    if channel.late_poll:
+        channel.reset()
     finished = False
     try:
         channel.send(CONSOLE_OP, RUN, REPLY_BYTES, 0, len(data), data)
         received = bytearray()
         while True:
-            state, total, offset, payload = channel.receive(
-                CONSOLE_OP, deadline, lambda: channel.send(CONSOLE_OP, 0, REPLY_BYTES))
+            state, total, offset, payload = channel.receive(CONSOLE_OP, deadline, poll_again)
             if state == REFUSED:
                 finished = True
                 raise Refused(payload.decode(errors='replace'))
@@ -203,11 +223,8 @@ def run(node, line, seconds, output=None, usb=None):
                 return total, bytes(received)
             channel.send(CONSOLE_OP, 0, REPLY_BYTES)
     finally:
-        try:
-            if not finished and not channel.dead:
-                channel.reset()     # End the command; the next client would reset anyway. Never on an ended channel.
-        finally:
-            channel.close()
+        if not finished and not channel.dead:
+            channel.reset()     # End the command. Never reset an ended channel.
 
 
 def result_status(channel, deadline):

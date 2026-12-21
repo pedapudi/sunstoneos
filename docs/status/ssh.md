@@ -10,7 +10,8 @@ commands and settings are available. [Design](../designs/ssh.md)
 **Host-checked scope.** The engine has OpenSSH 10.2 interoperability checks
 for shell, exec, rekeying and SFTP, including an unfinished SFTP replacement.
 Separate host checks exercise application pipeline admission, USB console
-replies, discovery and the cable setup handler.
+replies, discovery, OS-managed SSH configuration, cable setup and
+partial saves under one port lock.
 [SSH](../../checks/ssh.py) · [Admission](../../checks/ssh-admission.py) ·
 [Console replies](../../checks/usb0-host-reply.py) ·
 [Discovery](../../checks/sunstone-discovery.py) ·
@@ -40,11 +41,8 @@ link. [SSH records](../evidence/ssh.jsonl)
    unavailable. Verify each setting's result, bring up Wi-Fi, log in with the
    installed key and confirm persistence after reboot. The board setup
    records cover card initialization and remote settings. They do not cover
-   this cable workflow. At present each setting has a separate result and
-   prior successful settings persist if a later command fails. Hold the
-   port lock across setup and report the completed settings if one fails.
-   Keep cable setup available on field images that link storage and radio
-   independently of whether they serve SSH. [Build](../../cmake/sunstone-os-core.cmake)
+   this cable workflow. Exercise both the USB-only and SSH management
+   settings alongside a workload. [Build](../designs/ssh.md#2-layers-and-placement)
 3. Run command and SFTP disconnect checks under concurrent device load on the
    current image. Reconnect after link loss and verify a subsequent command,
    output and exit status, and the original destination after interruption

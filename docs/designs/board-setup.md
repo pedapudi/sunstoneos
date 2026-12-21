@@ -76,15 +76,24 @@ network fence and 3 s for radio cleanup.
     tools/sunstone.py usb --port P setup --ssid "Home network" --key ~/.ssh/id_ed25519.pub --name kitchen
 
 Connect to the running OS on USB0. Omit `--port P` when exactly one OS
-device is attached. The tool takes the board lock for each command, so a queued run that
-holds the port takes precedence. Use any combination of `--name`,
+device is attached. The tool holds the selected port lock and keeps the same
+USB channel open for the entire sequence. A queued run that holds the port
+takes precedence. Use any combination of `--name`,
 `--locale`, `--key` and `--ssid`. The host prompts for the WPA2
 passphrase and sends the derived PMK over USB. The name, locale, key and
 network are separate commands in that order. Each successful change is
-saved independently. A later failure leaves earlier changes in place.
+saved independently. At the first failure the tool lists confirmed saves,
+the setting to check and the remaining settings it skipped. A lost reply
+leaves the last save uncertain. Follow the port recovery instructions
+before checking that setting.
 
-The board requires the setup handler linked with SSH and a writable FAT32
-storage mount. Only the local USB console accepts the settings command. A
+The board requires a writable FAT32 volume and the USB setup command.
+Check for it with `tools/sunstone.py usb --port P run 'help setup'`.
+Build the workload with `-DSUNSTONE_MANAGEMENT=usb` for cable provisioning
+or `-DSUNSTONE_MANAGEMENT=ssh` to enable network login as well.
+[Image selection](ssh.md#2-layers-and-placement)
+
+Only the local USB console accepts the settings command. A
 saved network is handed to the radio owner for a new association when
 needed. The command's success confirms the save. Use `wifi status` over
 USB to check association and address acquisition before trying SSH. The
