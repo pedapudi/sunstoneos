@@ -26,9 +26,9 @@ def main():
     serve = owner_check.function(owner, 'serve')
     assert serve.index('retirement_write(') < serve.index('hw->write_piece')
     assert 'retirement_written(ok)' in serve
-    device = owner_check.function(owner, 'writer_device')
-    assert '.transaction = writer_transaction' in device
-    assert '.write_classified = writer_classified' in device
+    header += '\nstatic atomic_int ready=1;\nstatic const uint32_t unit_sectors=8;\n'
+    header += '\n'.join(owner_check.function(owner, name) for name in
+                        ('os_sd_file_writable', 'writer_write', 'writer_device'))
     image = args.output/'card.img'
     if not image.exists():
         with image.open('wb') as stream: stream.truncate(73728*512)

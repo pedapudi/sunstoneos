@@ -4,6 +4,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+
+/* The card and owner requests are modeled below. The device that selects their callbacks is production code. */
+static int writer_read(void *, uint64_t, uint32_t, uint8_t *);
+static int writer_write_start(void *, uint64_t, uint32_t, const uint8_t *, uint32_t);
+static int writer_write_status(void *, int);
+static int writer_transaction(void *, unsigned, unsigned, uint32_t *);
+static int writer_classified(void *, uint64_t, uint32_t, const uint8_t *, unsigned, uint32_t);
 #include "storage-owner-model.h"
 
 static uint8_t *disk, *pristine, *marked;
@@ -18,11 +26,14 @@ static uint32_t get16(const uint8_t *p){return p[0]|(uint32_t)p[1]<<8;}
 static uint32_t get32(const uint8_t *p){return get16(p)|get16(p+2)<<16;}
 static uint32_t fat(uint32_t c){return get32(disk+(size_t)fat1*512+c*4)&0xfffffff;}
 static void point(void){if(tracking&&++point_count==inject)longjmp(stopped,1);}
-static int read_card(void *c,uint64_t s,uint32_t n,uint8_t *p)
+static int writer_read(void *c,uint64_t s,uint32_t n,uint8_t *p)
 {(void)c;assert(s+n<=disk_bytes/512);memcpy(p,disk+s*512,(size_t)n*512);return 1;}
+static int writer_write_start(void *c,uint64_t s,uint32_t n,const uint8_t *p,uint32_t token)
+{(void)c;(void)s;(void)n;(void)p;(void)token;abort();}
+static int writer_write_status(void *c,int wait){(void)c;(void)wait;abort();}
 static int raw_write(void *c,uint64_t s,uint32_t n,const uint8_t *p)
 {(void)c;assert(reference_mode);assert(s+n<=disk_bytes/512);memcpy(disk+s*512,p,(size_t)n*512);if(tracking)++writes;return 1;}
-static int event(void *c,unsigned e,unsigned op,uint32_t *token)
+static int writer_transaction(void *c,unsigned e,unsigned op,uint32_t *token)
 {
     (void)c;point();
     int ok=retirement_event(e,op,token);
@@ -31,7 +42,7 @@ static int event(void *c,unsigned e,unsigned op,uint32_t *token)
     if(tracking)++events;
     point();return ok;
 }
-static int write_card(void *c,uint64_t s,uint32_t n,const uint8_t *p,unsigned phase,uint32_t token)
+static int writer_classified(void *c,uint64_t s,uint32_t n,const uint8_t *p,unsigned phase,uint32_t token)
 {
     (void)c;assert(s+n<=disk_bytes/512);point();
     /* FAT, FSInfo and existing root entries are independently identifiable.
@@ -94,14 +105,42 @@ static void reset_owner(void)
     atomic_store(&storage_quiesce.result,OS_QUIESCE_PENDING);
     atomic_store(&storage_quiesce.requested,0);atomic_store(&storage_quiesce.fault_state,0);
     storage_quiesce.site=storage_quiesce.value=storage_quiesce.visited=0;requested=failing=0;
-    writes_enabled=1;storage_quiesce.registered=1;assert(retirement_enable());
+    write_admitted=writes_enabled=1;storage_quiesce.registered=1;assert(retirement_enable());
+}
+static void read_only_device(void)
+{
+    struct fwr_device d;
+    uint8_t sector[FWR_SECTOR];
+    assert(writer_device(&d) && !os_sd_file_writable());
+    assert(d.read(d.context,0,1,sector) && !memcmp(sector,pristine,sizeof sector));
+    assert(!d.write && !d.write_start && !d.write_status && !d.transaction && !d.write_classified);
+}
+static void device_cases(void)
+{
+    memcpy(disk,pristine,disk_bytes);
+    read_only_device();
+    reset_owner();
+    struct fwr_device d;
+    assert(writer_device(&d) && os_sd_file_writable());
+    assert(d.write && d.write_start && d.write_status && d.transaction && d.write_classified);
+    const uint64_t state=atomic_load(&retirement);
+    write_admitted=0;
+    read_only_device();
+    assert(atomic_load(&retirement)==state);
 }
 static void mounted(void)
 {
-    struct fwr_config c={.device={.read=read_card,.write=raw_write,.sectors=disk_bytes/512,
-        .au_sectors=8,.max_write_sectors=64,.transaction=event,.write_classified=write_card},
-        .base=0,.sectors=disk_bytes/512,.cluster_buffer=cluster_buffer,.cluster_buffer_bytes=sizeof cluster_buffer,.fat_window=window};
-    if(reference_mode)c.device.transaction=NULL,c.device.write_classified=NULL;
+    struct fwr_config c={.base=0,.sectors=disk_bytes/512,.cluster_buffer=cluster_buffer,
+                         .cluster_buffer_bytes=sizeof cluster_buffer,.fat_window=window};
+    assert(writer_device(&c.device));
+    /* This model observes synchronous retirement boundaries. The owner event check covers write-behind. */
+    c.device.write_start=NULL;
+    c.device.write_status=NULL;
+    if(reference_mode){
+        c.device.write=raw_write;
+        c.device.transaction=NULL;
+        c.device.write_classified=NULL;
+    }
     assert(!fwr_mount(&volume,&c));
 }
 static void prepare(int operation)
@@ -181,7 +220,9 @@ int main(int argc,char **argv)
     assert(fread(pristine,1,disk_bytes,f)==disk_bytes);fclose(f);
     spc=pristine[13];fats=pristine[16];fat1=get16(pristine+14);fat_sectors=get32(pristine+36);fat2=fat1+fat_sectors;
     data_start=fat1+fats*fat_sectors;root_cluster=get32(pristine+44);clusters=(get32(pristine+32)-data_start)/spc;
+    hardware.sectors=disk_bytes/512;
     marked=malloc(clusters+2);assert(marked);unsigned cases=0;assert(os_sd_quiesce_register());
+    device_cases();
     for(int op=0;op<10;++op){
         inject=0;prepare(op);operation_run(op);int points=point_count;
         assert(events==(reference_mode||op==7||op==8?0:2));

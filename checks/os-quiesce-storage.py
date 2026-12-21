@@ -47,6 +47,7 @@ static int fake_closed(void){return close_ok;}
 '''
 
 OWNER_SETUP = r'''
+#include "sd_hw.h"
 static void *owner=(void *)1;
 static atomic_uint storage_state, posting;
 static atomic_int closed;
@@ -55,8 +56,12 @@ struct request { atomic_int done; };
 static _Atomic(struct request *) writer_slot;
 static void finish(struct request *r,int ok){atomic_store(&r->done,ok?1:-1);}
 static uint32_t diag_word(void){return 0x123;}
-struct os_sd_hw {void (*close)(void);int (*closed)(void);};
-static const struct os_sd_hw hardware={fake_close,fake_closed},*hw=&hardware;
+static int write_admitted=1;
+static int fake_admitted(void){return write_admitted;}
+static const struct os_sd_device hardware_device={.buffer_sectors=64};
+static struct os_sd_hw hardware={.device=&hardware_device,.write_admitted=fake_admitted,
+                                 .close=fake_close,.closed=fake_closed};
+static const struct os_sd_hw *hw=&hardware;
 '''
 
 OWNER_TEST = r'''
