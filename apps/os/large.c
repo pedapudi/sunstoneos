@@ -916,7 +916,7 @@ int os_large_hold(uint64_t address, unsigned required, struct os_large_hold *hol
      * live. The callback records the address and does not program hardware. */
     if (umem_map(&ledger, &buffer, &hold_space_ops, hold, 0, extent.bytes,
                  UMEM_PROT_READ | (required & SS_ACCESS_WRITE ? UMEM_PROT_WRITE : 0), &mapped)) return 0;
-    *hold = (struct os_large_hold){.buffer = buffer, .access = extent.access & ~HELD};
+    *hold = (struct os_large_hold){.buffer = buffer, .access = extent.access & ~PRIVATE_ACCESS};
     return 1;
 }
 
