@@ -1,36 +1,49 @@
 # CPU recognizer qualification
 
-**Status: implemented.**
-
-**Board-qualified scope:** The CPU engine preserves all 32 original corpus
-references on bringup at vendor maximum CPU and DSU operating points.
-Aggregate real-time factor is 0.027510 and the maximum is 0.032972. The
-29.84-second clip takes 983.871 ms; the reference takes 109.551 ms. A default
-build confirms the application and engine pins with exact long-clip output in
-990.664 ms (0.033199x), complete thermal evidence and normal return. Physical
-long-duration worker stress is pending.
+**Status: implemented.** CPU recognition defaults to eight workers in the
+external Mimus application. The main task runs on the first Cortex-A76 and
+the other workers occupy the remaining cores. The runtime calibrates separate
+worker weights for integer kernels and log-mel frames.
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| Corpus parity at vendor maximum clocks | qualified on the board | 32 of 32 references; aggregate real-time factor 0.027510, maximum 0.032972 (earlier merged OS: 0.027888 and 0.032916) | `mimus-cpu-corpus-bringup-1103` and `mimus-cpu-corpus-summary` in [mimus-cpu.jsonl](../evidence/mimus-cpu.jsonl) |
-| Long clip (29.84 s) | qualified on the board | 983.871 ms against a 109.551 ms reference; default build 990.664 ms | `mimus-cpu-corpus-bringup-1103` |
-| Paced segmented output with version 2 thermal slots | qualified on the board | Maximum slot lateness 957 and 951 microseconds | `mimus-cpu-corpus-summary` |
-| Per-core diagnostic at vendor maximum clocks | qualified on the board | Exact output at unchanged maximum clocks | `mimus-cpu-corpus-summary` |
-| Long-duration worker stress | open | None | None |
+The recorded bringup image uses application `647aeb636` and engine
+`bcaf39ff5`, with eight workers at 1794 MHz on Cortex-A55, 2002 MHz on
+Cortex-A76 and 1274 MHz on the DSU. All 32 development recordings match the
+reference in transcript, feature and log-probability checksums and frame
+count. Each clip has one physical observation in that corpus run. Aggregate
+real-time factor is 0.027510× and the largest clip-level factor is 0.032972×.
+The 29.84 s clip takes 983.871 ms. These figures use the recognizer's compute
+interval. The separate 990.664 ms long-clip control covers the source pins of
+its own image. Both results predate the
+[current application and engine pins](../mimus.md#engine-and-model).
+See `mimus-cpu-corpus-bringup-1103` and `mimus-cpu-corpus-summary` in
+[mimus-cpu.jsonl](../evidence/mimus-cpu.jsonl).
+
+With a later application and engine, the 512-frame comparison on port 3-3
+shows the effect of measuring the log-mel stage separately. Each worker's
+range takes 4.06–4.10 ms with its stage-specific weight. The slowest range
+with integer-kernel weights takes 4.83 ms. The port 3-1 recorded control
+produces the same reference output, with a 5.55 ms front end and 595.937 ms
+compute for the recognition. See `1796900382122344860-b31aa1b4` and
+`1796900479423934850-1cde1487` in [mimus.jsonl](../evidence/mimus.jsonl).
+
+The corpus has host and QEMU checks, and a short eight-worker emulator race
+screen covers earlier CPU changes. Physical paced output and per-core timing
+controls support the tested configurations. Repeated physical worker stress
+and sustained thermal behavior for the current default image remain open.
 
 ## Open work
 
-1. Build a fresh native race image, run its short control, then four predeclared 50-second sessions through the queue on port 3-1. The session list is part of the image build and is declared before the first run. Stop at a failure or pause.
-2. Complete the application performance report from the final corpus, per-core timing and the stress receipts. The continuation record is `docs/status/sunstoneos-cpu.md` of the mimus repository, which is not yet on its main branch.
-3. Coordinate the shared thermal files (`apps/os/thermal.c`, `checks/os-thermal-cadence.*`, `checks/os-cpu-return-thermal.py`) and `apps/mimus/source.json` with their owners.
-
-Writable constructor and GOT metadata stay in image RAM; the storage linker patch is reviewed against that layout. No approval is pending for the existing RAM-only queue plan; storage writes and new operating points need coordinator approval.
+Run the current CPU-only build on the same development corpus at vendor
+operating points. Record full warm PCM-to-format latency alongside
+recognition compute and confirm reference parity. Reuse the bounded worker
+stress fixture for sustained physical sessions and collect per-core timing
+and thermal records under representative contention.
 
 ## Evidence
 
-Board results are records in [mimus-cpu.jsonl](../evidence/mimus-cpu.jsonl); add one with `tools/evidence.py add`.
+Board results are recorded in [mimus-cpu.jsonl](../evidence/mimus-cpu.jsonl).
 
 <!-- evidence-table:begin -->
 8 records in `docs/evidence/mimus-cpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.

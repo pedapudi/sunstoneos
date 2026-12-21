@@ -1,11 +1,10 @@
 # Scheduler priorities and timekeeping
 
-Status: **implemented** for the priority map, the single periodic tick and the
-sub-tick deadline wait; **open** for tickless idle. Every SMP image runs
-[the partitioned fork](scheduler-partitioned.md). The reader is assumed
-to know interrupt handling, task priorities and mutual exclusion. Qualification
-is in [scheduler status](../status/scheduler.md) and the measurement boundaries
-are in [latency status](../status/latency.md).
+The priority map, one-shot scheduler timers and sub-tick deadline waits
+are implemented in [the partitioned fork](scheduler-partitioned.md).
+Native OS builds use one-shot timers by default. Qualification of wake
+timing and idle residency is open. [Scheduler status](../status/scheduler.md) ·
+[Latency status](../status/latency.md)
 
 ## Priorities
 
@@ -36,7 +35,7 @@ not change the priority.
 The cost of a high level falls on the OS tasks that share the task's core. A task that computes without blocking at
 priority 4 or above delays every device owner placed on its core (USB, storage, the radio) until it blocks or a slice
 passes to an equal-priority owner; at 6 or 7 it competes with the supervisor and the stop path. Equal priorities share
-the core in 1 ms slices (`configUSE_TIME_SLICING`, 1 kHz tick). The default application affinity excludes core 0,
+the core in 1 ms slices (`configUSE_TIME_SLICING`, 1 kHz time base). The default application affinity excludes core 0,
 where the console (2), USB0 (4) and the supervisor (6) run; an application that places a task on core 0 and computes
 there at 3 or above delays the console, at 5 or above USB0, and at 7 the supervisor, whose missed watchdog kick resets
 the board. The application owns these trade-offs; the OS states them and does not cap them.
@@ -44,10 +43,10 @@ the board. The application owns these trade-offs; the OS states them and does no
 A stop still reaches an application task at any level. The stop's application step suspends the application's tasks
 through a kernel command (SGI 0, which no band mask holds), whatever their priority, before it wakes the stop terminals
 at 7. If an application task at 7 is still running on a core when that core's terminal wakes (the step ran out of time,
-or the task holds an OS lock and is not yet suspended), the two share the core in slices: the terminal runs within
-1 ms, plus 1 ms for every other ready level-7 task ahead of it. Cores 1 to 7 end a slice with their local timer
-([scheduler-slice-qemu](../../checks/scheduler-slice-qemu.c) covers core 0's periodic tick). An application that
-declares levels above 7 can run above the terminals, and its tasks are then stopped only by the suspension.
+or the task holds an OS lock and is not yet suspended), the two share 1 ms slices alongside other ready tasks at
+level 7. The slice length sets the scheduling interval. The elapsed time to dispatch also includes interrupt and
+scheduler delay. Each CPU in the native one-shot configuration ends a slice with its local timer. Application tasks
+above level 7 can preempt terminals and must be suspended by the stop command.
 
 ### An owner serves at its caller's priority
 
@@ -90,26 +89,29 @@ test.
 
 ## The global tick has one owner
 
-[The configuration](../../include/FreeRTOSConfig.h#L35) selects preemption, time
-slicing and a 1 kHz tick. The image sets its priority count from the
-standard priority range and the application's declaration. [CPU0 programs the physical generic
-timer](../../apps/os/platform.c#L149), and only [CPU0 private
-peripheral interrupt 30 (PPI30) advances global time](../../apps/os/platform.c#L180).
-Secondaries receive scheduler software-generated interrupts (SGIs) and [execute
-wait-for-interrupt (WFI) when idle](../../include/a733_cpu_power.h#L23). The
-idle-priority time-slice rule sends no SGI when only the eight kernel idle tasks
-are ready, so the system has one periodic scheduler timer.
+CPU0 publishes the counter epoch for the common 1 kHz time base.
+Each core derives the tick count from the architectural counter.
+The native OS normally programs PPI30 as a local one-shot compare
+for the earliest owned deadline or equal-priority slice boundary.
+Before idle, the kernel checks the hardware compare against the
+next deadline. A remote ready publication is delivered by SGI.
+[Platform timer selection](../../apps/os/platform.c) ·
+[Scheduler timer implementation](../../kernel/scheduler/freertos.c)
 
-The [late-tick path](../../apps/os/platform.c#L201) processes at
-most three periods per IRQ; further overdue periods keep the timer's level
-assertion, and each acknowledgment advances the original compare phase. A higher tick
-rate would add work and lock traffic, so the tick stays at 1 kHz and sub-tick
-deadlines use a separate interrupt-driven path (below).
+Control interrupt builds reserve PPI30 on secondary cores and keep
+CPU0 periodic. Without local timers, CPU0 advances time and scans
+secondary deadlines. Measurement builds can keep CPU0 periodic while
+using local timers on secondary cores. The periodic path services at
+most three overdue periods per IRQ, with further overdue periods left
+pending at the timer. [Build selection](../../cmake/sunstone-os-core.cmake) ·
+[Periodic handler](../../apps/os/platform.c)
 
 ## Real-time cores may need to exclude streaming work
 
-Status: **open decision** for the robotics target, which runs camera and lidar
-pipelines beside control loops.
+Applications can reserve cores through `ss_rt_cores`. The board
+comparison below isolates synthetic CPU streams. The robotics workload
+still needs to establish which placement satisfies its control deadlines
+while camera and lidar pipelines run.
 
 Streaming memory traffic evicts the scheduler's working set from the private
 caches and the shared L3 between ticks. In [the latency cause
@@ -553,8 +555,8 @@ Every run read back `CLUSTERPARTCR_EL1` 0x1E and scheme IDs 1, 1, 0, 0, 0, 0,
 - **The partition protects cores whose own L2 is churned.** Core 0 runs services
   between wakes and refills its wake path from L3; its largest wake per run is
   27.4 to 29.5 µs without the partition and 18.1 to 20.6 µs with it, and the
-  ranges do not overlap. A declared core that runs real work between wakes is in
-  the same position, which is why a declaration reserves a way group.
+  ranges do not overlap. A declared core can also churn its private cache while doing work between
+  wakes. The application must measure whether the partition helps that workload.
 - **Cost:** the bulk cores stream about 4 percent less (475 against 497 MiB on
   average).
 
@@ -572,49 +574,45 @@ with partitioning; two- and three-group splits remain unmeasured on the board.
 
 ## Tickless idle on core 0
 
-With local timers enabled, each core reads time from the architectural counter.
-A device IRQ can wake a secondary and its local timeout remains based on that
-counter. Core 0's periodic timer still serves time slicing, idle task reclamation
-and performance-mode timing. A one-shot timer must preserve those duties and the
-returning session's deadlines.
+The native one-shot configuration uses the counter as its time base
+while idle. CPU0 checks pending task retirement and ready work before
+sleeping. The kernel signals CPU0 when retirement work becomes pending.
+Due deadlines are serviced before sleep, and an IRQ can wake the core
+without restarting a periodic tick. The partitioned fork rejects generic
+FreeRTOS `configUSE_TICKLESS_IDLE`. [Idle code](../../kernel/scheduler/freertos.c) ·
+[QEMU idle case](../../checks/scheduler-idle-timer-qemu.c)
 
-Builds without local timers use the periodic tick as the shared time base.
-Suppressing that tick would require a secondary waking on an IRQ to reconcile
-its timeouts with the restarted time base. The partitioned scheduler refuses
-FreeRTOS's generic `configUSE_TICKLESS_IDLE` path, which assumes one idle task
-and keeps the task lock held across sleep.
+Selected measurement builds retain CPU0's periodic timer. The board
+comparison of periodic and one-shot modes reduced quiet timer interrupts
+from 100 to 10 per 100 ms, but missed the loaded wake allowance on CPU3
+and CPU4. Qualification of the current timer and idle code remains open.
+[Board measurements](../status/latency.md#cpu0-one-shot-timer-wakes)
 
 ## High-resolution deadlines use a separate compare consumer
 
-Status: implemented. The [generic counter clock](../../platform/a733/counter_clock.c)
-supplies sub-tick timestamps (24 MHz, nominal 41.667 ns period), and reading it does
-not create an asynchronous timeout. `sunstone_deadline_wait_until()`
-([header](../../include/sunstone_deadline.h), `runtime/deadline.c`,
-`runtime/deadline-a733.c`) lets a registered task wait until an absolute
-microsecond deadline or a notification on its index. A table sized for the
-image's declared owner tasks (16 slots by default for standalone profiles)
-holds one slot per owner. Once the counter epoch is published, a caller on CPUs 1-7
-waits in its own CPU's deadline heap with the deadline's counter value as the key
-(`ss_kernel_notify_take_until`), and its own timer ends the wait
-([one-shot local timers](scheduler-partitioned.md#one-shot-local-timers-replace-periodic-scheduler-ticks)).
-Other callers publish their slot in a bitmask and share CPU0's virtual-timer compare
-(`CNTV`) with the scheduler: CPU0 callers rearm the compare directly, and secondary
-callers before the epoch publish a rearm request and send CPU0 an SGI, because the
-compare register is private to each core. The ISR reads only published slots, retires one due slot per interrupt and notifies its task, so the added
-critical section stays bounded and further due slots keep the level-sensitive
-compare pending. Registration reserves notification storage once and preserves
-notification index zero. Registered tasks must not be deleted. The caller rechecks
-its device predicate after every result, including expiry. Overshoot distributions,
-burst expiry, cancellation and cross-core delivery are unmeasured, and the
-scheduler tick rate does not satisfy this requirement.
+The 24 MHz architectural counter supplies sub-tick time.
+A registered caller uses `sunstone_deadline_wait_until` to wait for
+a notification or an absolute deadline and publish a record for its
+supervisor. Once the counter epoch is live, any CPU using a local
+scheduler timer uses its own heap for this wait. Tick waits and
+absolute deadlines share the heap. If ownership changes, the deadline
+moves with the task. [Deadline API](../../include/sunstone_deadline.h) ·
+[Scheduler implementation](../../kernel/scheduler/freertos.c)
+
+A registered caller without a local timer publishes its slot for CPU0's
+separate virtual-timer compare (CNTV). An SGI requests reprogramming
+after publication. The ISR scans published slots and delivers one expired
+notification per invocation. More expired slots leave the compare
+pending. The caller rechecks its authoritative device predicate after
+every return because completion can race expiry. Registered owners keep
+their slot for the lifetime of the image. [Runtime implementation](../../runtime/deadline.c) ·
+[Virtual timer backend](../../runtime/deadline-a733.c)
 
 ### Application workers use the local deadline heap without a slot
 
-The application main task keeps a slot that the supervisor reads to verify a
-wait. A worker can wait without registering a slot. On CPUs 1–7 the worker
-uses the same kernel timer wait as the main task, with the application's
-deadline notification index. This path also serves the GPU peer and SSH stream
-waits. When the kernel declines the local wait on CPU0, the worker waits on
-that notification with a timeout rounded up past its deadline. A precise wait
-moves with the task if the scheduler migrates it. Application event waits
-publish the waiter before rechecking the event predicate.
+A worker can use `sunstone_deadline_task_wait_until` with its own
+notification index and no supervision record. It uses the same local
+timer path as a registered owner when available. Otherwise it waits on
+that index with a timeout rounded past the absolute deadline.
+Application event waits publish the waiter before rechecking the event
+predicate. [Deadline runtime](../../runtime/deadline.c)

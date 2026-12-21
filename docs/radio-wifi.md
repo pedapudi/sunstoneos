@@ -1,17 +1,24 @@
-# Native Wi-Fi management initialization and passive scan
+<a id="native-wi-fi-management-initialization-and-passive-scan"></a>
 
-SunstoneOS implements the normal AIC8800D80 management startup sequence and a
-bounded passive-scan operation through its existing SDIO transport. A host model
-passes initialization, command serialization, scan-result retention, and fault
-handling. Physical calibration, scanning, and radio behavior remain unqualified.
+# Native Wi-Fi management initialization and scan
 
-Management readiness means that the worker received the required initialization
-confirmations and a station-interface index. It does not establish association,
-authentication, encryption, network data delivery, or Bluetooth operation.
-[Station association and disconnection](radio-association.md) use a separately
-admitted target and preserve WPA2 security as pending.
-The [runtime receiver](radio-runtime.md) continues to preserve unrelated control
-and opaque data records throughout management work.
+The radio owner runs AIC8800D80 management over the same SDC1 transport that
+enumerates the module and uploads its firmware. Bootstrap uses four-bit
+25 MHz SDIO. Sustained data traffic has run at 200 MHz SDR104 after CMD19
+tuning. The firmware runs on the module and handles RF calibration, scan and
+802.11 transmission. The A733 worker serializes management requests, validates
+confirmations and publishes results to the station owner.
+[Platform and tuning](radio-platform.md) · [Firmware artifacts](radio-firmware.md) ·
+[Data transport](radio-data.md)
+
+Management readiness requires the initialization confirmations and a station
+interface index. The [station owner](board-radio.md) selects an access point
+from the scan and waits for a successful association indication. On the OS
+WPA2-PSK path it then completes the four-way handshake, installs the pairwise
+and group keys and opens the controlled port before starting the IPv4 network
+task. Socket and DNS calls reach that task through the application API.
+[Association](radio-association.md) · [Security](radio-security.md) ·
+[TCP API](../include/sunstone_tcp.h) · [UDP API](../include/sunstone_udp.h)
 
 ## RF profile and channel authority are explicit inputs
 
@@ -21,44 +28,41 @@ for both the module RF profile and channel policy. These records identify the
 caller's authorization; their numeric values do not establish regulatory
 permission or grant physical board access.
 
-RF profile 1 follows the pinned source's normal D80 defaults: the published
-version-3 transmit-power table, disabled power-adjustment/offset overrides,
-disabled crystal-capacitance overrides, and an actual firmware calibration
-exchange. The table is a source configuration, not measured calibration data or
-a country-specific power authorization. The caller must approve its use for the
-installed module and retain the same power/reset lifetime.
+RF profile 1 uses the pinned D80 transmit-power table and firmware calibration
+exchange, with the optional power-adjustment and crystal overrides disabled.
+The table sets transmit levels requested by the driver. The installed module
+and the country's transmit limits determine whether those levels are suitable.
 
-The caller supplies every permitted channel's frequency, band, maximum power,
-and flags. Initialization copies the list into owned storage; that copy remains
-immutable throughout the worker's lifetime. It rejects duplicate frequencies,
-invalid band/frequency encodings, oversized lists, and channels lacking `NO_IR`.
-A country set on the board (below) lifts `NO_IR` later, one channel at a time.
-The source ABI permits up to 14 channels in 2.4 GHz and 28 in 5 GHz. Optional
-radar-required flags are preserved. No country, default regulatory domain, or
-permitted channel list is inferred from chip identity or a MAC address.
+The worker copies the caller's catalogue of frequencies, bands, maximum powers
+and flags. It rejects duplicate frequencies, invalid band encodings and lists
+longer than the firmware's limit of 14 channels at 2.4 GHz and 28 at 5 GHz. All
+channels start with `NO_IR`, which instructs firmware to keep the scan
+listen-only on that channel. Frequency, band and power stay fixed for the
+worker's lifetime. A channel marked as requiring radar detection keeps
+`NO_IR`. Chip identity and MAC address supply no country setting.
 
-Passive behavior follows the source's explicit `CHAN_NO_IR` flag, which means
-that the channel cannot initiate radiation. The published scan sender applies
-that flag under `RADAR_OR_IR_DETECT`; its Makefile defaults that option off.
-The native profile follows the enabled flag-handling branch and sets `NO_IR`
-on every configured and scanned channel. It also sends zero SSIDs, no additional
-probe-request information elements, and the broadcast BSSID filter.
-Zero SSIDs alone would not establish passive behavior in the default source
-build.
+The board loads `/sunstone/country` from FAT32. Set it with `country XX` over
+SSH or `setup country XX` over USB. The same commands accept `none` to clear
+the setting. Unlisted codes are refused. Restart after a change to apply the
+new rules to the entire station lifetime. The owner applies a configured
+country once before an association scan. The worker can clear `NO_IR` on
+individual channels at that point and has no live operation that restores it.
 
-With a country set (`country XX` over SSH, `setup country XX` over the USB cable; the file `/sunstone/country`), the
-channels that country's rules let a device initiate on lose `NO_IR` once before the first scan
-(`aic8800_wifi_permit_initiation`), and the scan sends probe requests with the wildcard SSID, one zero-length name (`SCAN` count at 368; the firmware takes a
-scan without any SSID to be passive). A wildcard probe draws an answer from every access point on the channel and puts no
-configured network's name on the air; directed probes would serve only hidden networks, which are not supported.
-Which channels those are comes from the regulatory database, not from this tree: `tools/regdomain_table.py` derives
-`apps/os/regdomain-table.h` from wireless-regdb ([source record](regdomain-sources.json)). A channel is listed when its
-whole 20 MHz lies in rules that are not `NO_IR`, `DFS`, `NO_OUTDOOR` or `NO_OFDM`, allow 20 MHz or more, and allow at
-least the catalogue's power as EIRP. That comparison assumes an antenna of 0 dBi (the catalogue's power is conducted, the
-limit is EIRP); the board's antenna gain is not known here, so this is an assumption and no margin is added. Radar channels are never listed and the worker refuses them. Without a country nothing
-changes. A wrong country makes the board send probe requests on channels its real country does not allow a device to
-initiate on; an unlisted code is refused by the command. Actual firmware suppression of probe transmissions requires physical
-qualification; host checks establish the requested flag and packet bytes.
+The [country table](../apps/os/regdomain-table.h) comes from wireless-regdb.
+A frequency qualifies for active scanning if its full 20 MHz channel fits an
+applicable rule that permits at least 20 MHz and the catalogue's maximum
+transmit power. The generator excludes rules that restrict initiation, require
+radar detection, prohibit outdoor operation or prohibit OFDM. It compares the
+catalogue's conducted power to the radiated limit assuming 0 dBi antenna gain.
+The fitted antenna gain still needs verification.
+[Generator](../tools/regdomain_table.py) · [Database provenance](regdomain-sources.json)
+
+Without any eligible channel, the request has zero SSIDs and `NO_IR` on
+every channel. Once a channel is eligible, the request has one wildcard SSID
+and carries the updated per-channel flags. The probe leaves the SSID empty
+to keep the configured network name private. The host checks cover the flags and
+encoded request. An RF capture is still needed to confirm that firmware
+honors the listen-only flags in a mixed scan.
 
 ## Initialization preserves calibration, identity, and version evidence
 
@@ -74,7 +78,7 @@ The [D80 RF entry point][rf], [normal initialization caller][main], and
 | MAC read | `0x0073` / `0x0074` | Request the firmware MAC address; require six bytes and a nonzero unicast address |
 | Management reset | `0x0000` / `0x0001` | Perform the required initial management reset once |
 | Version | `0x0004` / `0x0005` | Preserve firmware, MAC/PHY versions, feature bits, station limit, and interface limit |
-| Management configuration | `0x1400` / `0x1401` | Claim the source's HT, VHT and HE capabilities with the admitted station power-save mode |
+| Management configuration | `0x1400` / `0x1401` | Send HT and VHT capabilities, the selected HE flag and the admitted station power-save mode |
 | Channels | `0x1402` / `0x1403` | Publish the admitted channel list with its power limits and `NO_IR` flags |
 | Management start | `0x0002` / `0x0003` | Send source PHY/start parameters |
 | Coexistence | `0x0065` / `0x0066` | Bluetooth on and null-CTS protection, as `ndo_open` sends for a station |
@@ -359,7 +363,8 @@ from this management implementation.
 ## Scan acceptance, results, and completion remain distinct
 
 `aic8800_transport_scan` admits one scan after management readiness. The request
-uses the initialized station index and the immutable admitted channel catalogue.
+uses the initialized station index and the admitted frequencies with their current
+scan flags.
 It has a command deadline and a separate overall scan deadline.
 
 | Event | ID | Meaning |
@@ -367,7 +372,17 @@ It has a command deadline and a separate overall scan deadline.
 | Scan request | `0x1000` | Submit the 376-byte source request structure |
 | Immediate confirmation | `0x1009` | Record command acceptance; the source defines no status layout for its ignored payload |
 | Scan result | `0x1004` | Validate and retain one result while its consumer owns it |
-| Final confirmation | `0x1001` | Record interface, status, and reported result count; require status zero |
+| Final confirmation | `0x1001` | Record interface, status and reported result count. A nonzero status is retained in the summary. |
+
+The OS can scan the full catalogue or a subset selected by a channel mask. At boot
+it uses the frequencies from the last full scan if the remembered network is
+still configured, no configured network outranks it, and all the frequencies
+remain in the catalogue. If it finds the network on only some remembered
+channels, it scans the missing channels once more. A remaining miss or a
+scan that never finds the network triggers a full scan. A full scan refreshes
+the saved channel set after a successful join. The saved IPv4 address can seed
+a DHCP request for the same network. The station queues the file update without
+waiting for the card. [Last-join file](wifi-credentials.md)
 
 The worker records immediate acceptance and final completion separately and
 requires both before reporting a completed scan. Results can arrive between
@@ -472,7 +487,7 @@ explicit model assumption; it does not execute firmware or replay its upload.
 
 The lifecycle passed calibration/MAC/version retention, late-binding serialization,
 foreign-interface result preservation, BSSID/SSID/RSSI decoding, backpressure,
-summary acknowledgment, skipped malformed and oversized frames, failed final status,
+summary acknowledgment, skipped malformed and oversized frames, nonzero final status,
 missing confirmation, and partial transmission. A focused follow-up passes final
 and intermediate confirmation deadlines that expire across a state transition.
 The already-passing lifecycle and source transcript were reused.
@@ -497,12 +512,43 @@ All source references use kernel revision
 header, helper, transcript, and executable hashes. The source files and reference
 helper remain outside Git, preserving the downloaded license/copyright notices.
 
-Physical execution still needs qualified recovery, platform bindings, approved
-module RF settings, current channel authority, and explicit admission of the
-board operation. Full authentication/security, network data paths,
-full capability configuration, UART/HCI, sleep/wake, and interrupt service remain
-required follow-on work. No physical RF transmission, board access, or performance
-measurement occurred during this implementation.
+The host cases in [the Wi-Fi model](../checks/aic8800-wifi.c) and
+[the card settings check](../checks/card-wifi.c) cover masked request encoding,
+wildcard probe flags and remembered-channel fallback. [The country check](../checks/country.c)
+covers country lookup and settings persistence.
+
+## Board results cover passive scan, WPA2 and IPv4
+
+Returning runs on port 3-1 demonstrated firmware start and binding, passive
+scan, a protected WPA2-PSK CCMP link, DHCP, the first lwIP DNS query, and
+TCP traffic. One deliberate-disconnect fixture reopened TCP after 2.506 s,
+received 90 MB with no board receive drops, and returned after a clean shutdown.
+These runs used the bring-up CE entropy source. Production entropy
+qualification remains open. [Board records](evidence/radio.jsonl)
+
+The owner responds to a lost link by withdrawing the IPv4 configuration and
+failing open sockets with a link-loss result. TCP listeners remain bound. An
+application must reopen a failed connection after the network has an address.
+Recovery retires security state, backs off and first attempts the last BSSID
+and channel. If the direct join fails, it scans for the configured network,
+then repeats authentication and acquires a fresh DHCP lease or restores the
+static address. External link-loss and scan fallback still need board trials.
+[Recovery design](designs/radio-service-stages.md#link-loss-and-reassociation)
+
+The OS stop closes admission and waits for the Bluetooth service to close
+before requesting station shutdown. The station drains the accepted SDIO
+transfer under an absolute deadline. The platform lowers PM1, stops the controller, masks
+its interrupt and gates its clocks. If the radio enabled BLDO5, the platform
+disables it and reads back the resulting state. CLDO1 and DCDC1 are shared and
+remain under their existing owners. Wi-Fi shutdown readbacks do not establish
+the state of the Bluetooth peer reset. [Power and stop sequence](radio-platform.md#shutdown-reads-back-every-step)
+
+The timed card boot on port 3-3 demonstrated a 115 ms remembered-channel scan
+and a reachable network 2.97 s after reset. It used a single remembered
+channel without country-enabled probing. Qualify the present multi-channel
+shortcut with access points sharing an SSID and one moving channels. Capture
+probe traffic both on channels enabled by the country and channels flagged
+listen-only. [Boot records](evidence/radio.jsonl)
 
 [rf]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/aicwf_8800d80.c
 [main]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/rwnx_main.c

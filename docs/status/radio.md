@@ -2,25 +2,42 @@
 
 **Status: implemented.**
 
-Native SDC1 CMD52/CMD53 transport, immutable firmware staging, AIC8800D80 bootstrap, Wi-Fi scan, association and WPA2, and the network task (IPv4, DHCP, DNS, UDP and TCP; [network-task.md](../network-task.md)) have software evidence. Wi-Fi and Bluetooth share the radio owner on core 5.
+The shared radio owner runs the AIC8800D80 over SDC1. It brings up the module,
+uploads firmware and runs the Wi-Fi station and Bluetooth controller. In the
+default build, the owner runs in the A55 pool for movable services and radio
+interrupts arrive on core 0. Interrupts, work publication and deadlines wake
+the owner. The OS links the optional radio service in every image. A network call, radio status call,
+or Bluetooth open can start it. Wi-Fi joins a configured network and serves
+the [network task](../network-task.md) through the
+[station stages](../designs/radio-service-stages.md).
 
-Every OS image links the radio station, an optional service that starts on the application's first network call (`apps/os/os-services.h`); the application declares nothing. The Bluetooth controller UART defaults to 3.125 Mbaud (600 MHz `PERI0_600M_BUS` divided by 12 and 16) in every OS image, with `SUNSTONE_A733_BLUETOOTH_UART_BAUD` available to override the rate for measurement. The Bluetooth headset is a Hands-Free peer of the bluetooth device ([design](../designs/one-os-image.md)).
+The Bluetooth controller uses UART1 at 3.125 Mbaud by default. Measurement
+builds can override `SUNSTONE_A733_BLUETOOTH_UART_BAUD`. For headset input,
+the OS acts as the HFP Audio Gateway and the headset as the Hands-Free unit.
+See the [Bluetooth interfaces](../bluetooth-native.md) and [audio results](audio.md).
 
-
-**Board-qualified scope:** On the Orange Pi Zero 3W's AIC8800D80 module, through the one OS radio image and its stage limit: the first-run guard (PG and PM read 1.8 V), the vendor-order power-on of BLDO5 and CLDO1 at 1.8 V with matched shutdown readbacks, SDIO enumeration (function 1 and 2 identities), the chip and subrevision words, four-bit SDIO, firmware upload to its start confirmation, tuned 200 MHz SDR104 for data, runtime start with the binding check, and a passive 2.4 GHz scan that lists the access points heard (none on 5 GHz) with a normal return. The crypto engine's TRNG delivers 32-byte blocks in the radio OS image, **unqualified and for bring-up only**: health tests at hardware defaults, no characterization, and `entropy_qualified()` still refuses, so no production key may come from it. Association with a WPA2-PSK access point (stage limit 5) is board-qualified: the four-way handshake, the pairwise and group key installs, the port open, the orderly shutdown and the return, using the unqualified CE entropy for bring-up only. DHCP, one DNS lookup and a 1 MiB HTTP fetch over TCP from a public host have passed on the board (open work 2).
+The board has completed radio power-up, SDIO enumeration, firmware start,
+binding, passive scan, WPA2-PSK with CCMP, IPv4 addressing and network traffic.
+The controlled port opens after the four-way handshake and key installations.
+The CE random-number generator supplies entropy for bring-up only.
+`entropy_qualified()` still refuses production use. The successful returning
+Wi-Fi runs include shutdown readbacks for the fitted module.
+[Owner placement](../designs/service-placement.md) · [Wi-Fi implementation](../radio-wifi.md) · [Board records](../evidence/radio.jsonl)
 
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence or design |
 | --- | --- | --- | --- |
-| Guard, power-on, SDIO enumeration, identity, firmware upload at four bits and 25 MHz, runtime start | board-qualified | 2,878 table pairs, with 2,763 words qualified for block writes | [radio.md](../radio.md), [records](../evidence/radio.jsonl) |
-| Passive Wi-Fi scan with shutdown and return | board-qualified | 22 access points, all on 2.4 GHz | [records](../evidence/radio.jsonl) |
+| Rail and pin guard, power-on, SDIO enumeration, chip identity, firmware upload and runtime start | board-demonstrated | Four-bit, 25 MHz bootstrap and both SDIO function identities | [radio.md](../radio.md), [records](../evidence/radio.jsonl) |
+| Passive Wi-Fi scan with shutdown and return | board-demonstrated | One scan listed 22 access points on 2.4 GHz | [records](../evidence/radio.jsonl) |
 | CE TRNG entropy for bring-up (unqualified) | board-tested, unqualified | 32 bytes in about 4 ms | [records](../evidence/radio.jsonl) |
-| Wi-Fi association with WPA2-PSK (CCMP), keys installed, port opened, orderly shutdown and return | board-qualified | link secured 0.42 s after connect | [design](../designs/radio-service-stages.md), [records](../evidence/radio.jsonl) |
-| Boot to a reachable network (Wi-Fi, DHCP, SSH) on port 3-3 | board-measured | 2.97 s after reset with the last join remembered; 16.87 s before the boot-time work. What remains is the radio firmware's 1.06 s RF calibration, the 0.1 s narrow scan, the firmware's 0.4 s connect and 0.15 s of DHCP | [design](../designs/card-boot.md#the-boot-timeline-records-each-handover), [records](../evidence/radio.jsonl) |
-| IPv4, DHCP and DNS (address stage, stage limit 6) | board-tested | query 17 ms after the ACK, answered in 31 ms | [radio-wifi.md](../radio-wifi.md), [design](../designs/radio-service-stages.md), open work 1 to 3 |
+| Wi-Fi association with WPA2-PSK (CCMP), keys installed, port opened, orderly shutdown and return | board-demonstrated | Protected link 0.424 s after the connect request | [design](../designs/radio-service-stages.md), [record 1794751437798567373-be2dcf1b](../evidence/radio.jsonl) |
+| Card boot to a reachable network on port 3-3 | board-measured | 2.97 s from reset with a remembered channel, including 115 ms for the scan and 151 ms from association to DHCP ACK | [Boot timeline](../designs/card-boot.md#the-boot-timeline-records-each-handover), [record 1797817209169266198-e3fe4edd](../evidence/radio.jsonl) |
+| IPv4, DHCP and first DNS lookup | board-demonstrated on lwIP | One query sent 5 ms after the lease and answered 30 ms later | [record 1797062329099425729-5f925144](../evidence/radio.jsonl) |
+| Reassociation after a deliberate disconnect | board-demonstrated with a stage-7 fixture | TCP connected again after 2.506 s and received 90 MB with zero board receive drops | [record 1797062392692812435-fb8305e1](../evidence/radio.jsonl) |
+| Driver-level UDP exchange | board-demonstrated | Confirming and nonconfirming cases both returned | [record 1796887249468929017-7b9c28ea](../evidence/radio.jsonl) |
 | Bluetooth controller over UART1 H4: HCI Reset and identification on the radio owner (optional service `OS_SERVICE_BLUETOOTH`) | board-qualified | 3.125 Mbaud default (`SUNSTONE_A733_BLUETOOTH_UART_BAUD`); Core 5.4 controller identified in 38 ms at 1.5 Mbaud and 60 ms at 3.125 Mbaud | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
-| Bluetooth discovery: BR/EDR inquiry and passive LE scan, reports to the application (the bring-up's calls; `ss_ble_scan` replaces them, LE only) | board-qualified | 16 LE advertisers in a 10.24 s scan | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
+| BR/EDR inquiry and passive LE scan in the discovery fixture. Applications use `ss_ble_scan` for LE and `ss_classic_connect_discovered` for Classic discovery and connection | board-qualified | 16 LE advertisers in a 10.24 s scan | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth LE link as central and ATT client: one connection, GATT read, disconnection (the bring-up's calls; `include/sunstone_ble.h` replaces them) | board-qualified | connected in 67 ms; 16-byte value read and matched in about two 50 ms intervals | [design](../designs/bluetooth-bringup.md), [records](../evidence/radio.jsonl) |
 | Bluetooth LE application interface, step 1: declared event ring, UUID-filtered unique scan, central link, GATT discovery, long read, write, notifications (`include/sunstone_ble.h`); no controller-to-host flow control (the controller refuses Host Buffer Size) | board-qualified | 300-byte read in 201 ms at a 50 ms interval; during a held ring 35 of 100 notifications dropped and counted, the link still served | [design](../designs/bluetooth-le-api.md), [records](../evidence/radio.jsonl) |
 | Bluetooth LE peripheral with legacy advertising and a declared GATT server | board-qualified | One BlueZ central discovered five characteristics, read 300 bytes, wrote stored and deferred values and received a notification and a confirmed indication | [design](../designs/bluetooth-le-api.md#peripheral), [records](../evidence/radio.jsonl) |
@@ -36,11 +53,21 @@ Every OS image links the radio station, an optional service that starts on the a
 | Bluetooth A2DP source | board-qualified with an emulated sink | The peer verified four 48 kHz joint stereo SBC frames totaling 332 compressed bytes over an encrypted stream. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
 | Bluetooth A2DP sink | board-qualified with an emulated source | After BlueZ pairing, the app verified four SBC frames totaling 332 compressed bytes over encrypted AVDTP. | [design](../designs/bluetooth-classic-api.md#audio-and-media-controls), [records](../evidence/radio.jsonl) |
 | Bluetooth HFP gateway with CVSD capture | board-qualified with an emulated Hands-Free unit | The peer completed four AT exchanges. The board received 512 contiguous 8 kHz samples of a 500 Hz tone with zero packet loss in the capture window. | [design](../designs/bluetooth-classic-api.md#hands-free-audio-capture-over-the-radio-owner), [records](../evidence/radio.jsonl) |
-| Bluetooth HFP audio gateway with voice-recognition activation | host-tested | `drivers/bluetooth/bt_hfp_ag.c` 11,572 B with call control off | [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-budgets` |
+| HFP voice-recognition activation and reconnection | Board with an emulated Hands-Free unit on 3-1 | Two 1,024-sample mSBC captures at 16 kHz, including one after activation with no loss. A separate CVSD run exercised reconnect. A physical headset remains untested. | [Design](../designs/bluetooth-voice-recognition.md) · [Records](../evidence/bluetooth-voice-recognition.jsonl) |
 | TCP receive from a public HTTP source (stage limit 7) | board-tested | 90 MB at 253.2 Mbit/s with zero board receive drops | [HTTP control](#the-local-download-measures-loss-on-the-hosts-uplink) |
 | TCP download from the local measurement host | board-tested, limited by loss on the host's uplink | 36.5 Mbit/s unpaced and about 16.4 Mbit/s during the socket pacing tests | [Local download](#the-local-download-measures-loss-on-the-hosts-uplink) |
 | SDIO at 200 MHz SDR104 | board-qualified | sustained traffic after CMD19 tuning | [Platform](../radio-platform.md), [Data](../radio-data.md) |
 | WPA3 SAE association and headset interoperability | open | | open work 5 and 6 |
+
+## Provisioning and status
+
+A provisioned card can join on boot for SSH. If the station has no saved
+network it waits for one. USB setup can save a WPA2 network and a login key
+while the board is offline. The SSH commands `wifi` and `net` report
+association and address state separately. `wifi` also reports retry and
+authentication counts, the last disconnect reason when available, and the
+channel and link rate with their measurement context.
+[Board setup](../designs/board-setup.md) · [Status formatter](../../apps/os/wifi-status.c)
 
 ## The local download measures loss on the host's uplink
 
@@ -84,19 +111,18 @@ With the Bluetooth controller started and idle, a 90 MB download occupied 39.5% 
 core-5 owner after the scheduling change. These measurements leave CPU time
 available at full download speed. [Radio evidence](../evidence/radio.jsonl)
 
-VHT is the default. An HE retest delivered a faster local download and slower uploads
-on both tested TCP flows. A higher PHY rate alone did not improve both directions.
-[Radio evidence](../evidence/radio.jsonl)
+VHT is the default, with station power save off. HE remains a selectable mode
+for measurements. Its throughput and stalls depend on the access point and
+firmware. [PHY measurements](../radio-wifi.md#the-station-associates-with-vht-not-he-by-default)
 
 ## Open work
 
-1. Qualify the wake from the card interrupt after an empty status read on the board. The SDIO transport acknowledges `RINT[16]` before reading function 1 register 4, re-reads immediately when a fresh latch arrives during an empty read, re-reads once after clearing a soft interrupt with count zero (`0x80`) so confirmations queued while `DAT1` stayed low are never missed, and updates `sdio_pending` on non-online owner wakes (`board_radio_owner_wait`). Host-tested (`checks/event-misc-sdio.py --transport-only`, including late-ack and stale-soft-interrupt mutations); physical qualification after an empty status read remains open.
-2. Qualify the lwIP first-DNS-lookup fix on the board. The network task enables `ARP_QUEUEING 1` (`ARP_QUEUE_LEN 8`) so lwIP's own UDP/raw clients (DNS, SNTP, ICMP echo) do not evict each other's packets while the gateway's ARP entry resolves, sizes `control_ring` for flushed ARP-queued frames, aligns the DNS retry timer to the lookup start when transitioning from idle, and wakes `etharp_tmr` while sockets or echoes await ARP. Host-tested (`checks/net-task.py`); board qualification on the lwIP network task remains open.
-3. Qualify link-loss recovery and reassociation on the board. Unsolicited `SM_DISCONNECT_IND` (`0x1805`), `MM_CONNECTION_LOSS_IND` (`0x0043`), `MM_PKTLOSS_IND` (`0x0060`) and post-probe TX data stalls where firmware answers `MM_GET_STA_INFO_REQ` tear down IPv4, DHCP, DNS, ARP, fragment reassembly and receive reordering, fail open TCP and UDP sockets with `STCP_ERR_LINK_LOST` / `SUNSTONE_NET_LINK_LOST` while keeping TCP listeners bound, retire group keys and zero supplicant state, and rejoin with exponential beacon-interval backoff (102.4 ms initial, direct reconnect first, passive scan fallback on refusal or timeout) within session deadlines ([design](../designs/radio-service-stages.md#link-loss-and-reassociation)). Host- and QEMU-tested; board qualification remains open.
+1. Qualify card-interrupt delivery after an empty SDIO status read on the board. The transport acknowledges the controller latch before reading the function status and rechecks a fresh latch or a soft interrupt with no reported data. The focused host check is `checks/event-misc-sdio.py --transport-only`.
+2. Qualify country-enabled wildcard probes with an RF capture. Check that the firmware keeps listen-only channels passive, and measure transmit power with the fitted antenna before relying on the country table for regulatory compliance. Qualify the current remembered-channel scan across several access points and a channel move. The 2.97 s boot record used the single-channel implementation.
+3. Exercise recovery after an external link loss and a channel move, including scan fallback, a fresh lease and socket recovery. The deliberate disconnect fixture exercised reassociation to the same network. [Recovery design](../designs/radio-service-stages.md#link-loss-and-reassociation)
 4. Qualify 1.8 V signalling on an SDIO card that requires CMD11. The board module reaches SDR104 at the approved signalling voltage. [Clock and tuning sequence](../radio-platform.md)
 5. Complete WPA3 SAE: the arithmetic exists, while external authentication, protected management frames and SAE association remain.
-6. Qualify physical entropy and key-state observations, RF traffic, coexistence, sustained receive deadlines, broader modes, fault recovery and headset interoperability.
-
+6. Qualify the physical entropy source, key-state observations, sustained receive deadlines, broader RF modes, coexistence, fault recovery and headset interoperability.
 7. Qualify physical LE keyboards and mice.
 8. Establish 7.5 ms LE operation. The AIC reported 13.75 ms for exact 7.5 ms requests in both roles. Both stream fixtures require the applied interval before measuring.
 

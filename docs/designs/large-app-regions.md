@@ -1,14 +1,23 @@
 # Design: large application regions in upper memory
 
-Status: **implemented** in the OS image and checked on the host and in QEMU: the region ledger, the application page-table builder, non-global kernel entries, the TTBR0 task-switch hook, the task-switch hook and `ss_large_attach`; the declared-region loader is in the standalone probe images only. **Qualified on the board** with a probe image (isolation, 1 GiB and 2 MiB block walks, address-test decode result, SD read rate), with an OS image at the CPU-return top points (512 MiB file load, task switch, read bandwidth) and with a 6 GiB region and its isolation faults. The device grant is an **interface only** and run-time requests are open ([application-memory-layout.md](application-memory-layout.md)). Readers are assumed to know AArch64 stage-1 translation (Arm ARM DDI 0487, D8), the FreeRTOS SMP port and [memory-architecture.md](memory-architecture.md).
+**Status** — The OS implements runtime allocation through the unified ledger.
+The current application uses the kernel's EL1 identity map. The EL0
+declared-region design applies to the table-builder checks and the named probe
+and earlier OS images in [Qualified figures](#qualified-figures). Runtime
+qualification and open work are in the [status page](../status/large-regions.md).
 
-An application needs memory for data sets that are far larger than the 48 MiB application window: a 730 MB speech model, hundreds of megabytes of weights streamed per chunk. The board has 12,288 MiB, and the DRAM above `0x8000_0000` (11 GiB) is reachable at EL0 only through a region. An application declares a region of up to several GiB in that memory. The OS reserves it, maps it at EL0 for that application only, and fills it from the microSD card. [The status page](../status/large-regions.md) lists open work; the board runs are evidence records in [the memory-dma](../evidence/memory-dma.jsonl) and [storage](../evidence/storage.jsonl) files, indexed under "Qualified figures".
+The installed map spans 12 GiB. The current ledger takes decoded ranges
+starting at `0x48000000` and ending below `0x340000000`, less reservations
+including the top 2 MiB. The 11 GiB figure describes the address interval at
+and above `0x80000000` used by the EL0 design below.
 
 ## Decisions
 
+The decisions in this table describe the EL0 declared-region design.
+
 | Question | Decision |
 | --- | --- |
-| Who owns upper memory | The unified memory ledger in `kernel/umem/umem.c` ([unified-memory.md](unified-memory.md)). The OS image admits every region, the NPU pool, the heap and the main stack through it. `kernel/appmem/app_region.c` keeps the space builder and the region records it reads, and its own ledger serves the host checks and the probe images. |
+| Who owns upper memory | The EL0 helper in `kernel/appmem/app_region.c` owns region records for the table builder and probe. The current OS uses the unified ledger in `kernel/umem/umem.c`. |
 | Isolation between applications | Each application has its own address space: a copy of the kernel's level-1 table plus the application's regions, selected by TTBR0 with the application's ASID. |
 | Isolation from DMA masters | A region is reachable by a master only through an explicit device grant (interface below). No master is granted any region at load or at start. |
 | Mapping | 1 GiB blocks for every 1 GiB slot that a region covers whole; 2 MiB blocks for the rest. Regions of 1 GiB or more are placed on a 1 GiB boundary. |
@@ -18,6 +27,8 @@ An application needs memory for data sets that are far larger than the 48 MiB ap
 
 
 ## What exists
+
+These are the inputs and mappings for the EL0 region experiments.
 
 - The boot tables map `0x8000_0000`–`0x3_4000_0000` with eleven 1 GiB blocks at EL1 only, when `a733_dram_decode_check()` passes ([memory-map-12g.md](memory-map-12g.md)). The OS image links the address-test definition (`drivers/dram/a733_dram_decode_probe.c`); the default definition returns 0 and maps nothing, so an image with it has no usable ledger ranges.
 - The boot tables are one set, built at EL3 with the MMU off and installed in TTBR0 on every core. Every EL0 task shares them, so an EL0 task can reach any address that has an EL0 mapping; the 48 MiB application window `0x4400_0000`–`0x4700_0000` is shared by all EL0 code ([memory-protection.md](../memory-protection.md)). Per-application root tables add the regions.
@@ -177,96 +188,35 @@ bandwidth (above 5 GB/s on one A55 core, measured in
 
 ## The application's memory in the OS image
 
-An OS application declares no regions. The OS builds the application's address
-space once, before the scheduler starts (`os_large_prepare` in
-`apps/os/large.c`), and the application then takes memory while it runs: its
-heap grows from the ledger, and `ss_memory_acquire` takes 2 MiB blocks with
-the CPU and GPU access it asks for ([application memory
-layout](application-memory-layout.md)). A data set too large to copy, such as
-a speech model, is a file under `/input/` that the application reads into
-acquired memory with `ss_file_read`
-([the application guide](../application-guide.md)). The standalone probe
-images keep the declared regions and the loader below.
-
-Every task that the application creates starts in the application's address
-space. A task that other code created, such as an OS task, joins it with:
-
-```c
-void ss_large_attach(void *task);
-```
-
+The OS derives ledger ranges from the boot tables and reserves the application
+image and bench volume before admitting owners. `ss_memory_acquire` takes
+whole 4 KiB pages, or 2 MiB blocks for GPU access, and zeroes them on the
+calling task. The C library heap grows from the same ledger. Applications
+load large inputs with `ss_file_read`. The OS keeps ordinary extents
+read-write in its identity map and protects write-back GPU output against
+CPU stores. Release rejects extents held by a device class or mapped by a
+GPU context. [OS ledger](../../apps/os/large.c) ·
+[OS memory API](../../apps/os/memory.c) · [Application guide](../application-guide.md)
 
 ## OS integration
 
-The pieces below are implemented in the OS image and checked on the host and in QEMU; [the status page](../status/large-regions.md) lists what is open.
+The `large-region-test` image acquires 1 GiB, reads `/input/read-test`
+into it and reports the fold and bandwidth of 40 MiB and 1 GiB passes. Its
+notification round trips measure task switching within the same kernel
+address space. The `memory-acquire` image measures allocation, zeroing and
+release on each cluster. [File test](../../apps/large-region-test/main.c) ·
+[Allocation test](../../apps/memory-acquire/main.c)
 
-- **Counts.** No tuning constant bounds a count. The usable upper memory is 11 level-1 slots, which bounds the
-  usable ranges and the pages of a space (`APP_SPACE_PAGES` = the root and one level-2 table per slot = 12). The
-  number of regions is bounded by the memory (each takes a 2 MiB block) and their total by 11 GiB. The ledger
-  takes caller storage for its regions. Waiters are a list with one entry for each waiting task.
-- **Space** (`os_large_prepare`, `apps/os/large.c`) is built in `os_application_prepare()`. The usable memory is read from the
-  installed kernel table, so an image whose decode check failed has none and the application does not start.
-- **Task switch.** `traceTASK_SWITCHED_IN()`, defined in the OS `FreeRTOSConfig.h` files only, calls
-  `os_space_switch_in()` (`include/os_space.h`). A task carries its space's TTBR0 value in its application tag
-  (the OS tags the main task; `ss_large_attach` tags a worker). The hook reads the core's TTBR0, compares it with
-  the task's and writes it when they differ. It issues no barrier and no TLB invalidate: the kernel's mappings
-  are the same in every space, every upper-memory entry carries an ASID, and the exception return that resumes
-  the task is a context synchronization event. Neither kernel needs a change: the default `tasks.c` and the
-  partitioned `freertos.c` both expand the macro with names they already have (`pxCurrentTCBs`,
-  `portGET_CORE_ID`, the task tag), and both build and boot in the QEMU check.
-- **Cost of the hook.** Compiled, the hook is 6 instructions while no space is installed, about 20 when a space is
-  installed and the table does not change, and one more (the `MSR`) when it changes. QEMU's instruction time
-  (`-icount shift=0`) for 20,000 notification round trips between two tasks of one core is 289.16 ticks per
-  round trip in one space and 289.34 with a TTBR0 write at each switch. The difference is 0.18 ticks (7.5 ns) per round trip, 3.8 ns per
-  switch, four instructions' time. This is not hardware time. The OS test application runs the same benchmark, so
-  the figure on the board is one run away.
-- **SDK.** `ss_large_attach`; memory taken while the application runs is `ss_memory_acquire`
-  ([application-memory-layout.md](application-memory-layout.md)).
-- **ASIDs.** An ASID comes from `app_asid_alloc()` (`kernel/appmem/app_region.c`), which gives each number out once and
-  never takes one back. The bound comes from the hardware: `app_asid_pool_init()` reads `ID_AA64MMFR0_EL1.ASIDBits`
-  (bits 7:4; 0 is 8 bits and 2 is 16 bits) and `TCR_EL1.AS` (bit 36). The pool hands out 1 to 65535 only when the
-  hardware has 16 bits and AS is set, and 1 to 255 otherwise. The reason is that with AS clear the hardware ignores the upper
-  byte of the TTBR0 ASID field and two spaces would share a number. The Cortex-A55 and A76 support 16 bits, but the
-  boot code installs TCR_EL1 with AS clear (`A733_CPU_COHERENCE_TCR_*`, pinned by the boot-chain checks), so the OS
-  hands out 1 to 255. Setting AS there is a change to those boot constants, and the pool then widens by itself.
-  The OS has one application and nothing tears a space down, so there is no reuse path; the pool refuses
-  (returns 0) when it is exhausted. A teardown that wanted to reuse an ASID would first clear the space's tables and
-  execute `DSB ISH; TLBI ASIDE1IS, (asid << 48); DSB ISH`; without that the old space's translations would stay
-  live in the TLBs under the number. `checks/app-region.py` covers both widths, the cases where the register and
-  TCR disagree, and exhaustion.
-- **Kernel mappings.** Every per-application root is a copy of the boot root: slot 0 (MMIO) is copied and slot 1
-  points to the same level-2 table. The code, data, stacks and devices that EL1 runs on between the `MSR` and the `ERET` are therefore the same global (nG = 0) entries in every table. The upper-memory slots carry nG = 1 and an ASID
-  and are touched by EL1 only in the loader and drivers, never in the scheduler.
-- **Reading the boot root.** Admission copies the boot root from the platform (`os_kernel_l1_head`, `include/os_space.h`)
-  and never loads from the table's pages. The A733 tables sit in the monitor's 2 MiB block at 0x42000000-0x421fffff,
-  which the EL1 table leaves unmapped (`platform/a733-smp-cached/memory.c`: "Secure monitor and tables remain
-  inaccessible at EL1"). The hardware walks them, but a load through `TTBR0_EL1` faults (level-2 translation fault,
-  ESR 0x96000006, seen on a board in the CPU-return profile at `os_large_prepare`). The A733 platform copies slots 0 to
-  15 into ordinary memory when the tables are complete and refuses to finish if any slot from 16 is nonzero. The
-  QEMU OS platform places its tables alone in an unmapped 2 MiB block at 0x41c00000 the same way, so every QEMU case
-  that admits a region fails with the same ESR if admission loads from the table.
-- **Loader** (`apps/os/large_load.c`): one EL1 task reads each region's FAT32 file (or raw extent) in 128 KiB
-  requests through two buffers, copies into the region through the kernel table, hashes, and sets READY only when
-  the digest matches. The application's waiters are woken by task notification. A missing file, a failing device
-  and a digest mismatch set FAILED with the loader's status, and the application returns normally.
-- **Device.** The board supplies `os_large_device()`, which runs in the loader task. On the A733 it is
-  `apps/os/large_sd.c`. That file holds the OS's shared providers (`providers.shared`: counter, locks, clock leases, pins, rails and
-  the PMIC that the board-pmic task serves), the read-only SD core (`SUNXI_MMC_READ_ONLY`, so no write or erase command
-  is reachable; `checks/sd-read-only.py --elf` passes on the image) and the descriptor DMA of `a733_mmc_platform`
-  with its 33 descriptors in a lease of the uncached pool. `os_large_sd_pins()` authorizes PF0 to PF6 at boot when the
-  image declares regions. The loader task owns the platform, identifies the card in profile 2, and
-  `os_large_device_close()` restores the clock, the pins and the rail lease after the last region. A failure at any step
-  retains the platform and returns no device. The QEMU board supplies a RAM disk and four device faults.
-- **Checks.** `checks/qemu-os-boot.py` cases: loaded (the region reads back at EL0 as the file), file absent
-  (reported, normal return), one flipped bit (digest mismatch, normal return), a task outside the space faults at the
-  region base with a level 1 permission fault, a device that is present and fails (metadata, request start, mid-stream,
-  absent), switch cost, and regions beyond the board's memory (no start).
-- **Test application** `apps/large-region-test` (`SUNSTONE_APPLICATION=large-region-test`): it now reads `/input/read-test` (`tools/region_test_file.py write`) with
-  `ss_file_read` into 1 GiB taken with `ss_memory_acquire`, then runs the switch benchmark and read passes with the
-  vector loads of `apps/dram-bandwidth/kernel.c` (a 40 MiB window ten times and the full gigabyte three times), timed with
-  the 24 MHz counter; its decoder compares the fold of the memory with the file's. Without the file it reports why and
-  returns.
-
+The camera class prepares a fixed frame ring at stream start and keeps a
+slot held until the capture token is released. Retaining that slot through a
+downstream fence also requires the consumer to hold the backing extent.
+The current G2D interface validates an allocation base, while the camera
+returns a frame's plane addresses within the ring. The current GPU queue
+admission requires GPU access bits, and the camera's held allocations lack
+those bits. A direct capture-to-accelerator path needs to bind the capture
+token and actual span to downstream completion and drain both devices
+before returning their pages. [CSI owner](../../apps/os/camera.c) ·
+[G2D owner](../../apps/os/g2d.c) · [GPU ledger leases](../../apps/os/large.c)
 
 ## Host checks
 
@@ -288,7 +238,7 @@ A mutation that gives read-only regions write permission fails the check.
 
 ## Qualified figures
 
-Each row points to an evidence record by id; the records hold the conditions and the full measurement sets.
+The rows report the conditions of the EL0 experiments and their reference memory and storage runs. Current runtime evidence is listed in [the status page](../status/large-regions.md).
 
 | Run | Figure | Record (file) |
 | --- | --- | --- |
@@ -305,12 +255,11 @@ The loader's load time is bounded by the card: 23.25 s of the 24.386 s is readin
 
 ## Open work
 
-1. Run the SD0 binding of an OS image through the standalone probe's scenarios on a board (`apps/os/large_sd.c`); the OS-image load run above covers the read path.
-2. Count TLB refills in the OS image: EL0 cannot read the PMU, so the figure needs a counter grant or an EL1 sampler.
-3. Run the partitioned scheduler's `freertos.c` with the hook on a board; it builds and boots in QEMU.
-4. Implement the device grant (`app_region_device_grant`, `app_region_device_revoke`) and a driver that uses it.
-5. Regions requested at run time, and tearing down a space with ASID reuse: [application-memory-layout.md](application-memory-layout.md).
-6. Set `TCR_EL1.AS` (bit 36 of both `A733_CPU_COHERENCE_TCR_*` constants) with the checks and `platform/a733/cpu_continue.c` that pin them, and run the CPU-return images on both clusters, when application teardown or more than 255 applications per boot is needed.
+Qualify the current EL1 file-read path and the lifetime of application
+buffers mapped by media owners. For latency-sensitive workloads, prepare
+rings, mappings and scratch memory at open, then measure capture-to-completion
+and control wake latency under concurrent load. EL0 isolation would require
+qualification of the scheduler hook, table teardown and ASID reuse.
 
 ## Sources
 
@@ -329,10 +278,6 @@ The loader's load time is bounded by the card: 23.25 s of the 24.386 s is readin
 
 ## Left out
 
-- Direct SD transfer into the region, until a transfer above 4 GiB passes on
-  the board.
-- A region larger than the usable upper memory (11 GiB), regions shared by
-  two applications, and demand paging.
-- The device grant implementation and any driver use of it.
-- Preserving a region across a returning run: the ROM return keeps DRAM, but
-  the runner's development mode makes no claim about it.
+The EL0 region design covers single-owner extents without demand paging,
+cross-application sharing or preservation across a returning development
+run. Its device-grant interface remains unimplemented.

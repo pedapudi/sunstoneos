@@ -3,14 +3,12 @@
 The native UART controller implements bounded configuration, FIFO receive and
 transmit, automatic RTS/CTS flow control, line-error reporting, interrupt
 service, a finite DMA lease on every port, and IrDA SIR, RS-485 9-bit and
-internal loopback line modes. Host checks and an AArch64 compile pass. Physical serial operation,
-Bluetooth HCI transport and platform resource binding remain unqualified on hardware.
-The OS serial service (`apps/os/serial.c`, [serial class](designs/serial-class.md))
-owns UART2 to UART6 and S_UART0 to S_UART1 with interrupt-driven transfers.
-Physical UART DMA remains unqualified. DMA release is terminal for the
-controller object: after release only drain and close are accepted, because
-interrupt enables stay cleared and the FIFO stays in DMA mode.
-This document is for driver and platform developers.
+internal loopback line modes. Host checks cover the driver and the public
+serial service. On the board, the public class demonstrated UART2 and S_UART0
+in internal loopback. The separate UART1 Bluetooth binding demonstrated
+H4 communication with the onboard module. Header serial operation and
+UART DMA still await electrical qualification.
+[Serial class](designs/serial-class.md), [radio status](status/radio.md)
 
 ## Controller profiles follow the manual
 
@@ -60,24 +58,12 @@ full (FCR 0x81, or 0x87 with both resets). The transmit trigger stays 0, because
 the vendor driver's transmit trigger acts only in programmable-THRE mode, which
 the board configuration leaves off. With automatic flow control, the controller
 deasserts RTS when the receive FIFO reaches the trigger level. A one-character
-trigger would therefore stop the Bluetooth module after almost every byte at
-1,500,000 baud. In interrupt mode a burst shorter than the trigger level ends
+trigger would therefore throttle the Bluetooth module as soon as the receive
+FIFO held one byte. In interrupt mode a burst shorter than the trigger level ends
 with a receive-timeout interrupt (IIR cause 12), which the driver services as
-received data. The native binding accepts only the values for the port's
-baud rate, plus the DMA-mode value 0x09. The trigger behavior of this
-controller instance has not been measured on the board.
-
-Bluetooth uses UART1 without DMA. Each H4 transport step reads at most 64
-bytes, and the Bluetooth task polls once per 1 ms tick. Identification,
-configuration and pairing step the transport once per poll, about 64 KB/s.
-Service discovery and hands-free control step it twice per poll, and
-synchronous audio three times, up to about 192 KB/s. The line rate at
-1,500,000 baud is 150 KB/s. Received audio needs about 16 KB/s for CVSD and
-8 KB/s for mSBC. UART1 RTS/CTS is wired to PG8/PG9, and the Bluetooth profile
-requires automatic flow control, so a slower drain throttles the module instead
-of overflowing the receive FIFO. The driver permits a DMA lease on UART1, but
-the Bluetooth application does not use it: its receive path has no current
-throughput requirement. Physical throughput has not been measured.
+received data. Board tests observed the half-full trigger and the short-burst
+receive timeout on UART2 and S_UART0 in internal loopback.
+[Loopback qualification](designs/serial-class.md#loopback-qualification-procedure)
 
 `exchange` services FIFO status directly. `interrupt` handles one interrupt
 cause: received data, receive timeout, line status, transmitter empty or modem
@@ -127,9 +113,10 @@ disabled and read back, interrupts disabled, handshake mode `0xe5`, FIFO
 control 0x09 (DMA mode with the one-character receive trigger) and HALT `0xc2`.
 With automatic flow control, the one-character trigger deasserts RTS while a
 received byte waits for DMA, so the peer pauses between bytes until the channel
-reads. No image integrates the UART DMA channels now (the UART2 DMA application
-was deleted on 2026-12-13); a port needs its own channel, memory and request
-admission.
+reads. The public serial and Bluetooth services use FIFO interrupts. A DMA
+client would need its own admitted channel and buffer memory. DMA release is
+terminal for the controller object. The FIFO stays in DMA mode with interrupts
+disabled, and the controller accepts only drain and close after release.
 
 ## Line modes change only on a quiet line
 
@@ -166,8 +153,7 @@ disables hardware RS-485 control and 9-bit mode; that driver would use a GPIO
 transceiver enable instead. The manual also marks RS-485 control bit 3 as
 reserved. Physical qualification must therefore establish the RS-485 mode,
 including whether parity errors accompany address bytes, before an application
-relies on it. IrDA and loopback have no such conflict but are also physically
-unqualified.
+relies on it. An attached IrDA transceiver is required to qualify its optical link.
 
 ## Platform ownership must precede register access
 
@@ -204,23 +190,25 @@ exclude the first 32 interrupt IDs.
 ## Bluetooth and header routes share controllers
 
 [Radio wiring](radio.md) assigns UART1 TX/RX to PG6/PG7 and RTS/CTS to PG8/PG9.
-The module firmware defaults to 1,500,000 baud with automatic flow control.
-The OS Bluetooth controller service (`apps/os/bluetooth.c`; earlier the
-standalone Bluetooth image) integrates SDIO
-firmware bootstrap, reset/wake signaling, this UART binding, H4 packet framing,
-HCI commands, pairing and headset audio. Its software evidence is separate from
-the UART controller checks. Physical Bluetooth operation remains unqualified.
+The Bluetooth service on the radio owner (`apps/os/bluetooth.c`) takes the pin
+and clock leases, configures 8N1 with automatic flow control and services H4
+from the UART interrupt. The OS default is 3.125 Mbaud, using the 50 MHz
+APB_UART clock. The onboard module has board evidence for HCI identification
+and sustained traffic. That binding qualifies the onboard radio route.
+[Bluetooth UART events](designs/bluetooth-uart-events.md), [radio evidence](status/radio.md)
 
-The board schematic, sheet 18, exposes an alternative UART1 route on PE12/PE13
-at header pins 29/31. This route shares the Bluetooth controller and cannot
-provide an independent simultaneous serial connection. UART2 PB0/PB1 reaches
-header pins 11/13. UART6 PE0/PE1 overlaps SPI3 chip-select/clock at pins 24/23.
-Pin ownership must account for those alternatives before changing multiplexers.
+The schematic exposes another UART1 route on PE12/PE13 at header pins 29/31.
+Both routes share one controller, which excludes simultaneous use. The OS
+reserves UART0 for the console on PB9/PB10 at pins 8/10 and UART1 for Bluetooth.
+The public serial service binds UART2 on PB0/PB1 at pins 11/13. The other
+public ports, UART3–UART6 and S_UART0–S_UART1, open in loopback only. The
+UART6 alternate on PE0/PE1 shares pins 24/23 with SPI3 chip select and
+clock. UART2's alternate RTS/CTS pads, PB2/PB3, carry the TWI0 header bus.
+The public serial format and UART2 board route cover TX and RX.
 
-The published board device tree leaves UART0 pin names empty. Its UART3 active
-route names PI1 while its sleep route names PI11. Those entries do not provide
-an accepted pin-programming plan. Console routing and additional exposed routes
-require reconciliation against the schematic and pin-function tables.
+UART3's published active route names PI1 and its sleep route names PI11.
+The pin manager requires an established signal map before admitting those
+muxes. [Board routes and exclusions](pins.md#board-routes-and-uart-controllers-have-explicit-exclusions)
 
 ## Validation covers software behavior
 
@@ -235,17 +223,18 @@ that FIFO empty alone does not complete drain while the shift register is busy.
 A line-mode model covers RS-485 with both parity selects, the ninth bit in
 both directions, the return to UART mode, loopback, IrDA at 115200 baud, every
 refusal and a busy line, and readback faults. The DMA lease model runs on UART1,
-UART2 and S_UART1. The controller compiles as freestanding AArch64 C. The
-linked native write policy, including the ninth-bit rule that follows the last
-modem control and line control writes, has no retained image check. 
-Evidence and exact inputs are under
-`~/.cache/sunstoneos/evidence/uart-20261016/`. Physical qualification requires
-independent recovery, authenticated platform admission, a reference serial peer,
-flow-control wiring and a coordinator-owned board test. DMA applications on
-ports other than UART2, physical RS-485 and IrDA transceivers, runtime format
-changes and suspend/resume remain required.
+UART2 and S_UART1. The controller compiles as freestanding AArch64 C.
+
+The serial service host checks exercise route admission, ownership, write
+timeouts, resource retention after failed close and receive ring wrap. The
+board loopback checks on UART2 and S_UART0 cover FIFO depth, overrun,
+receive-trigger and receive-timeout interrupts, transmit completion and
+byte-exact streams. A scope or logic analyzer on UART2 TX is needed to
+separate the bit period from the gap between frames. A 3.3 V serial peer can establish
+header transmit and receive behavior. The loopback leaves pin routing and
+electrical behavior unexercised, and UART DMA, IrDA and RS-485 require
+separate board fixtures.
+[Serial class and measurements](designs/serial-class.md#rate-throughput-and-wake-latency)
 
 [core]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng-core.c
 [header]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/uart/sunxi-uart-ng.h
-
-Applications reach the controllers through the [serial class](designs/serial-class.md), which carries the per-port table, the interrupt-driven stream engine and the loopback qualification run.

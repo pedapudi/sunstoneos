@@ -13,15 +13,17 @@ that acquire memory from the ledger
 
 ## In the OS image the application and the OS are one trust domain
 
-Every task of the OS image, the application's and the OS's, runs at EL1 in the
-kernel's one translation table (`apps/os/start.c`,
-`board_application_task_privileged`). There is no per-application table, no
-TTBR0 switch at a task switch and no ASID. An application task reads and writes
-OS data as OS code does, and calls FreeRTOS and the OS directly, with no
-supervisor call. A fault in an application task is a fault of the OS. A task
-tag (`include/os_space.h`) still marks the application's tasks, for placement
-only: the kernel runs a tagged task below the service tasks on a service core,
-and gives a task created without an affinity the application's cores.
+Application and OS tasks run at EL1 in the same translation table
+([`board_application_task_privileged`](../apps/os/start.c)). Task switches
+keep TTBR0 unchanged. The application can read and write kernel data and
+call FreeRTOS directly. A fault in either can stop the system. The
+[NPU queue](../apps/os/npu-queue.c) uses a supervisor call to start work
+from idle within this same trust domain.
+
+The [application tag](../include/os_space.h) identifies tasks for placement
+and shutdown. Unpinned application tasks default to the eligible A55 cores.
+An explicit priority or affinity can change how they compete with services.
+See [service placement](designs/service-placement.md).
 
 The map keeps the protections that catch bugs, and one that protects data
 from the hardware:

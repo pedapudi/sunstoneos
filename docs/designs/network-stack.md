@@ -1,26 +1,22 @@
 # A network stack built around batches, shared rings and one bus owner
 
-Status: **stage 3 is implemented and runs on the board.** Stage 0, a measurement of the Wi-Fi chip, is done
-(section 9). Stage 1, an interrupt-driven SDIO host, is in progress. Stage 3 has two parts: the TCP, tested against
-itself in a simulation of the chip and against Linux ([the SunstoneOS TCP](../network-tcp.md)), and the network task of
-sections 3.1 to 3.6 with lwIP, UDP and shared-ring sockets ([the network task](../network-task.md)). The OS image's
-Wi-Fi network has run on the network task since 2026-12-09, and FreeRTOS+TCP is removed. The owner has one decision open,
-listed in the last section.
+The OS image runs this stack over interrupt-driven SDIO with the AIC8800.
+The radio owner runs the network loop in the [elastic A55 pool](service-placement.md).
+The radio interrupt stays on core 0. Applications use SunstoneOS TCP and UDP calls backed by shared
+rings. The host checks cover the protocol code and interoperation with a
+Linux guest. Board results cover DHCP, TCP transfers, SSH and a forced
+disconnect followed by a new HTTP connection. Mixed-load latency and recovery
+qualification remain open. [Network task](../network-task.md)
+[TCP checks](../network-tcp.md)
 
-SunstoneOS is a general-purpose real-time operating system built on FreeRTOS SMP. It runs on the Allwinner A733 of the
-Orange Pi Zero 3W, which has six Cortex-A55 cores (numbered 0 to 5) and two Cortex-A76 cores (6 and 7). Its
-applications include robots that stream camera images and lidar scans over Wi-Fi while exchanging small control
-messages, so the network must give high throughput and low latency at the same time, without disturbing the timing of
-real-time tasks on the application cores.
+The stack supports robots that stream camera images and lidar scans while
+exchanging small control messages. Bulk transfers must leave time for
+application deadlines, including when inference runs on other cores.
 
-This document describes a network stack for that purpose. It assumes the reader knows programming, threads,
-interrupts, and the basics of TCP/IP. Terms beyond that are explained where they first appear. Paths are relative to
-the repository root unless they begin with `vendor:`, which stands for the chip vendor's Linux driver at
-`~/.cache/sunstoneos/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_fdrv/`, or `lwip:`, which stands for the
-`src/` directory of the lwIP source at
-`~/.cache/sunstoneos/sources/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/` (pinned in `sources.lock.json`), or `linux:`, which
-stands for the Linux source at `~/.cache/sunstoneos/sources/linux-net/linux/` (commit e844957). Linux is under the GPL,
-so this design takes behaviour from it and copies no code.
+Paths beginning with `vendor:` refer to the radio vendor's Linux driver under
+`~/.cache/sunstoneos/sources/radio/kernel/drivers/net/wireless/aic8800/aic8800_fdrv/`.
+Paths with `lwip:` refer to the pinned lwIP source in `sources.lock.json`.
+Paths with `linux:` refer to Linux commit e844957 in the development cache.
 
 ## 1. The hardware sets the costs that matter
 
@@ -47,7 +43,7 @@ device on this chip is marked coherent in the board's device tree (`sun60iw2p1.d
 | Chip buffers | 127, shared between frames waiting to be sent and received frames not yet read; the chip raises no interrupt when one frees | [radio service stages](radio-service-stages.md) |
 | Checksum offload | None: the host computes every TCP and UDP checksum | `vendor:rwnx_rx.c:1088` is the only use, in monitor mode |
 | Waking a task from an interrupt | 3.97 µs on the same core, 5.91 µs from another core | [service placement](service-placement.md) |
-| Air rate of the current link | 433 Mbit/s (802.11ac, 80 MHz channel, one spatial stream, MCS 9) | [radio service stages](radio-service-stages.md) |
+| Air rate of the measured bench link | 433 Mbit/s (802.11ac, 80 MHz channel, one spatial stream, MCS 9) | [radio service stages](radio-service-stages.md) |
 
 Three consequences follow.
 
@@ -59,37 +55,26 @@ Three consequences follow.
    it waits behind every frame queued ahead of it. Latency under load therefore depends on how many frames the host
    lets into the chip, and on which frame it hands over next.
 
-The firmware itself limits what the host can achieve. In the board records it frees buffers in bursts, with gaps of 12
-to 49 ms between some bursts, and the fastest recorded uploads ran at 72 to 74 Mbit/s
-([radio service stages](radio-service-stages.md)). Section 9 lists the chip properties that stage 0 measures.
+The firmware frees buffers in bursts, with measured gaps of 12 to 49 ms
+between some releases. Section 9 gives the conditions and the chip-level rates.
 
-## 2. The FreeRTOS+TCP stack spent its time on structure
+<a id="2-the-freertostcp-stack-spent-its-time-on-structure"></a>
 
-Before stage 3 the stack was FreeRTOS+TCP with a SunstoneOS driver. A board profile of an upload at 78 to 88 Mbit/s on 2026-12-09, whose
-records are not yet in the repository, measured:
+## 2. Shared buffers and one owner bound the host work
 
-- the radio driver's task (the *radio owner*) busy 55 to 93% of core 0, which is 80 to 140 µs of CPU time per frame;
-- 8,413 sleep-and-wake cycles of that task in 832 ms, about 1.4 per frame and 12 µs each;
-- 2,079 passes of that task that found nothing to do.
-
-The cost comes from four structural choices.
-
-| Choice | Where | Cost |
-| --- | --- | --- |
-| Six copies of each transmitted frame | Application to socket buffer and socket buffer to network buffer (in FreeRTOS+TCP); network buffer into a queue entry (`drivers/net/aic8800_network.c:247`); into and out of a FreeRTOS queue, which copies its 1,528-byte entries by value (`aic8800_network.c:251,453`); into the bus transfer (`drivers/net/aic8800_data.c:94`) | Memory traffic, and cache maintenance on every copy |
-| Four copies of each received frame | Bus buffer to frame (`aic8800_data.c:298`), frame to network buffer (`aic8800_network.c:429`), network buffer to socket buffer, socket buffer to application | The same |
-| One central protocol task | FreeRTOS+TCP runs all protocol work in one *IP task*. Every received frame and every socket call becomes a message on one queue of about 1,165 entries (`network/include/FreeRTOSIPConfig.h:26-27`) | Every frame and call costs a queue operation and a task switch, and a ping waits behind every message queued ahead of it |
-| A polled bus driver | `sunxi_sdio_poll` (`drivers/storage/sunxi_sdio.c:682`) advances each transfer one step per call, with time and ownership checks on register accesses | The radio owner wakes repeatedly to advance transfers that the controller would report by interrupt |
-
-FreeRTOS+TCP also has no TCP congestion control: its pinned version 4.4.2 has no congestion window, slow start or
-equivalent anywhere in its source.
+The OS image links the native network task and lwIP's IPv4 layer.
+The owner reads receive records from the SDIO buffer, writes payloads
+directly into socket rings, and builds transmit records in the transfer
+buffer. Applications exchange bytes and notifications with that owner
+through the socket rings. This avoids a separate IP task and per-frame
+messages across a FreeRTOS queue. [Network task](../network-task.md)
 
 ## 3. The design
 
 ### 3.1 One network task, shared rings above it, interrupts below it
 
 ```
- application core                 core 5 in radio builds                          Wi-Fi chip
+ application core                 movable radio owner                             Wi-Fi chip
  +---------------------+  socket   +------------------------------------------+   CMD53    +-----------+
  | send(): copy into   |  rings    | network task: sockets, TCP, UDP,          | =========> | up to Q   |
  |   the TX ring       | ========> | choice of the next frame, frames built in | <========= | host      |
@@ -101,18 +86,19 @@ equivalent anywhere in its source.
                                    supplicant task (lower priority): Wi-Fi key exchange
 ```
 
-- **The network task** is the only context that touches the bus, the chip's queue and the protocol state. It sleeps
-  until one of three things wakes it: the SDIO interrupt, an application's ring notification, or its earliest protocol
-  deadline. It then does one bounded *pass*: at most one receive transfer and one transmit transfer. Afterwards it
-  checks its inputs again, so other tasks on that core still run by priority.
-- **The interrupt handler** acknowledges the controller's interrupt and notifies the task. It issues no bus commands.
-  A CMD52 takes about 0.7 µs on the wire at 200 MHz, less than an interrupt costs, so the task issues it and waits for
-  its completion in place. The controller's own response timeout bounds that wait. A CMD53 ends with the controller's
-  data-complete interrupt.
-- **The supplicant**, the code that runs the Wi-Fi key exchange, has its own task at lower priority. Its
-  authentication arithmetic takes milliseconds to tens of milliseconds, which must not delay data frames. It exchanges
-  its frames with the network task through a ring like any socket.
-- **Placement.** Radio OS builds pin the network owner to core 5 and route INTID 194 to the same core.
+- **Network owner.** The radio owner serializes SDIO, IPv4 and socket state.
+  It runs a network pass when input arrives, an application publishes work, a
+  deadline expires or the transport can pack more data after running out of
+  room. It waits for work using interrupts, notifications and absolute
+  deadlines.
+- **Interrupt handler.** The handler masks INTID 194 and notifies the owner.
+  The owner checks and acknowledges controller status before rearming the
+  interrupt. Data transfers use the controller's DMA completion and error
+  reporting. [SDIO interrupt handling](network-owner-events.md)
+- **Supplicant.** Wi-Fi authentication runs in a separate task. The radio owner
+  dispatches its control exchanges through the radio transport.
+- **Placement.** The default pool uses cores 1–5 except declared real-time cores and, while reserved for the NPU, core 1.
+  The comparison with the pool disabled pinned the owner and INTID 194 to core 5.
   The board recorded 39.8% owner running time during a 241.4 Mbit/s download with no radio-owner time or
   INTID 194 deliveries on core 0. [Service placement evidence](../evidence/service-placement.jsonl)
 
@@ -124,9 +110,9 @@ socket has one ring for sending (*TX ring*) and one for receiving (*RX ring*), i
 the kernel can access. `send` copies bytes into the TX ring and `recv` copies bytes out of the RX ring. Neither enters
 the kernel unless it must wake the other side. This follows the project rule that hot paths pass through shared rings.
 
-- **Size.** A ring's size is fixed when the socket is created, from the POSIX options `SO_SNDBUF` and `SO_RCVBUF`. The
-  default is 1 MiB, the data a 300 Mbit/s flow sends in 27 ms, the longest median round trip recorded under load.
-  Memory is the only bound on the size an application may request.
+- **Size.** The application supplies the buffer size when it opens the
+  socket. The owner uses it for both rings. A listener specifies the size for
+  each accepted connection.
 - **Window scaling.** TCP's receive window field is 16 bits, so without the *window scale* option (RFC 7323) a
   connection can have at most 64 KiB in flight, which at a 20 ms round trip is 26 Mbit/s. The stack offers the option
   on every connection, with the shift that covers the RX ring.
@@ -141,10 +127,10 @@ the kernel unless it must wake the other side. This follows the project rule tha
      the write before the read on both sides, so a wake can never be lost. A side makes a kernel call to wake the other
      only when it finds the flag set.
   4. `send` and `recv` copy in at most two parts, at the point where the ring wraps.
-- **Ring calls.** For applications that produce large data, such as a video encoder, four calls give direct access to
-  the ring: `ss_sock_tx_reserve` and `ss_sock_tx_commit`, `ss_sock_rx_peek` and `ss_sock_rx_consume`. An encoder can
-  write its output straight into the TX ring and save a copy. The POSIX calls are these four plus a copy, so there is
-  one implementation.
+- **Ring calls.** The internal socket ring provides `ss_sock_tx_reserve`,
+  `ss_sock_tx_commit`, `ss_sock_rx_peek` and `ss_sock_rx_consume`.
+  The public application kit exposes copying calls through
+  [TCP](../../include/sunstone_tcp.h) and [UDP](../../include/sunstone_udp.h).
 - **Datagrams.** A UDP socket's ring holds records, each prefixed by its length.
 
 An application may overwrite bytes in the TX ring that TCP has sent but not yet seen acknowledged. Retransmission then
@@ -164,19 +150,10 @@ frames it carries. Linux batches in two ways.
   data is still in the device's queue, and sends the accumulated data when the device reports that data done. Its
   source describes the result as batching with "no need for a timer, and with no latency trade off".
 
-This stack does the same.
-
-- The first event after the link has been idle is served at once.
-- Work that arrives while a transfer is in flight is served by the next transfer, which starts when the controller
-  reports the current one done. A busy link therefore batches by itself: the longer a transfer, the more work it
-  collects for the next.
-- **The hold,** a setting per device like Linux's `gro_flush_timeout`. When a pass carried
-  fewer than `batch_min` frames and began less than `hold` after the previous pass, the task sleeps until `hold` after
-  the start of that pass before the next transfer. `batch_min` is the fixed cost of a pass divided by the cost of one
-  frame, about 4 with the estimates of section 7. A `hold` of 200 µs bounds the task to 5,000 passes a second. The hold
-  trades latency for CPU time. Section 7 shows that it decides core 0's load when frames arrive one or two per pass;
-  stage 1 measures how many arrive per pass, and the hold is used on a device only when that measurement makes core 0
-  the limit. A socket marked for low delay ends the hold when it sends.
+The AIC8800 path batches work that arrives while a transfer is in flight.
+It handles completed receive transfers before running the network pass and
+flushes packed output when it has room. Section 7 models an optional extra
+hold for short batches. The shipping path has no configurable batch hold.
 
 ### 3.4 Receiving
 
@@ -185,8 +162,9 @@ This stack does the same.
    completion. Keeping dirty cache lines out of the DMA interval matters because the host writes the Ethernet
    source and destination into the receive buffer when reconstructing headers for lwIP.
 2. The driver parses the frame records in place. The chip sometimes delivers an *A-MSDU*, several Ethernet payloads
-   packed into one 802.11 frame. The driver validates each part as it does today and passes it on starting at its IP
-   header, so no Ethernet header has to be rebuilt.
+   packed into one 802.11 frame. The driver validates each subframe and passes it to the network task as an
+   Ethernet frame. Receive reordering keeps the subframes together until it
+   releases their 802.11 frame.
 3. **Reordering.** 802.11 sends frames in *A-MPDUs*, bursts of up to 64 frames acknowledged together by a *block
    acknowledgement*. A frame lost on the air is resent after later frames of its burst have already arrived. Each
    priority class has its own sequence numbers, identified by a *traffic identifier* (TID). The driver keeps a store
@@ -197,15 +175,19 @@ This stack does the same.
    ([radio data](../radio-data.md)), so the host must. Without reordering, every resent frame makes the board send
    duplicate TCP acknowledgements, which the peer reads as packet loss, and a UDP application receives datagrams out
    of order. Copying the frame means no receive buffer stays in use after its pass. When a block acknowledgement is
-   lost, the access point resends frames the board already has; the store drops a copy of a frame it holds or has
-   delivered, as the standard requires, where the vendor's driver delivers it again (network/reorder.h).
+   lost, the access point can resend frames the board already has. The store
+   drops a duplicate of a frame it still holds. It passes a frame behind the
+   current window through to TCP.
+   [Reordering rules](../network-task.md#receive-reordering-per-tid)
 
    The store costs one sequence comparison per frame while frames arrive in order, and its memory is allocated only
    at the first gap. It is sized for the worst case, because the rate of resent frames depends on the link. On a bench
    link with no failed transmissions, 2 of 76,149 frames arrived out of order. A robot at the edge of coverage, moving,
-   or sharing the channel resends far more, and then every gap waits up to `reorder_hold`.
-4. A TCP or UDP packet for an open socket goes directly to the stack's own transport layer through a hash lookup on
-   its addresses and ports. Everything else goes to lwIP's `ip4_input`.
+   or sharing the channel can see more resends. A gap stays open until the
+   missing frame arrives or the hold expires.
+4. Unfragmented IPv4 unicast TCP and UDP packets for the local interface
+   can take the direct transport path. lwIP processes ARP, ICMP, broadcasts
+   and fragments. It passes reassembled TCP and UDP to the transports.
 5. TCP verifies the checksum and copies the payload into the RX ring at the position its sequence number gives. Data
    that arrives out of order is written at its place, so TCP needs no list of held segments.
 6. At the end of the pass the task sends one acknowledgement per connection and wakes each reader that sleeps. Linux
@@ -217,12 +199,10 @@ This stack does the same.
 
 ### 3.5 Sending
 
-1. The task lets at most `Q` frames from the host into the chip. While fewer are there, it chooses the next frame:
-   by socket priority first (`SO_PRIORITY`, which defaults from the creating thread's priority), then by *deficit
-   round robin* within a priority. In deficit round robin each flow receives a fixed allowance of bytes per round and
-   sends while its allowance lasts, so flows share the link fairly whatever their frame sizes. A flow that had nothing
-   to send in the previous round is served first. That one rule puts a ping reply, a DNS query, a TCP acknowledgement
-   and a 40-byte control message ahead of bulk data, without the stack testing which protocol a frame carries.
+1. The network task schedules the highest-priority flow first. Within a
+   priority, deficit round robin gives each flow a byte allowance and serves
+   newly active flows before busy flows. Public sockets share one priority.
+   Internal lwIP control traffic and TCP resets have the highest priority.
 2. Frames that lwIP itself makes (ARP, ICMP, DHCP and DNS) wait in a kernel ring that is served as one flow. If that
    ring is full, the frame is dropped and counted.
 3. TCP cuts a segment from the TX ring at the moment it is chosen, limited by the peer's advertised window and by
@@ -233,51 +213,35 @@ This stack does the same.
    receive status. That last read is needed because the controller misses a card interrupt raised during a write
    ([radio data](../radio-data.md)). When both directions have work, the task reads before it writes, because unread
    received frames occupy buffers that sending needs.
-5. The task learns that buffers have freed from the count it reads on every pass. If the chip's transmit
-   confirmations work at full rate (section 9), the last frame of each transfer can request one, and the confirmation
-   arrives as a received record. Otherwise a one-shot timer at the measured drain rate rereads the count.
+5. The transport checks the chip's free-buffer register before writing.
+   Ordinary traffic observes the 64-buffer cap and the firmware reserve of
+   two. Credit pressure schedules a deadline to check again. Production data
+   frames do not request transmit confirmations. The board's confirmation
+   experiment observed more air retries and a lower modulation rate.
+   [Radio data](../radio-data.md)
 
-Linux bounds the same queue in two places. *Byte queue limits* bound the bytes in a device's queue. *TCP small
-queues* (`linux:net/ipv4/tcp_output.c:2923-2966`) bound each socket's bytes below TCP to what its pacing rate sends in
-about a millisecond, at most 4 MiB (`tcp_ipv4.c:3500`). When a device reports a frame done, the socket is put on a
-per-core work list and sends more from there (`tcp_output.c:1327-1500`), so a throttled sender's output is clocked by
-the device. Here the pull order and `Q` do both jobs: no socket's data leaves its ring until the task chooses it.
-
-Data that cannot be sent yet stays in the socket's TX ring. Because the host holds no queue of finished frames, a
-newly chosen frame waits at most for `Q` frames already in the chip.
-
-| Copies per frame | Today | With POSIX calls | With ring calls |
-| --- | --- | --- | --- |
-| Sending | 6 | 2 (into the ring; into the DMA buffer) | 1 |
-| Receiving | 4 | 2 (into the ring; out of the ring) | 1 |
-
-These counts match Linux with the vendor's driver, which copies each frame once into its transfer buffer
-(`vendor:aicwf_sdio.c:1141-1171`).
+The transport can keep packed records in its current request while waiting
+for firmware credits. Newly active flows are expedited at the next scheduling
+decision. Their socket priority gives no bound on SDIO, firmware or access
+point wait. A normal unfragmented TCP or UDP payload crosses two copies with
+the application API, once between the application and its ring and once
+between the ring and the device buffer. Reordering and lwIP's receive path
+can add copies.
 
 ### 3.6 Devices, power and what is removed
 
-- **Device interface.** A network device provides five operations: `tx_room`, `tx_reserve`, `tx_commit`, `tx_flush`,
-  and an upcall `rx(frame, bytes)` ended by `rx_end`. A frame passed to `rx` is valid only during the call. A USB
-  network adapter and an Ethernet controller fit the same interface.
-- **Capacity.** Every device shares the one network task. At 5 to 7 µs per frame that task can carry 140,000 to 200,000
-  frames a second on core 0; gigabit Ethernet alone would use 40 to 57% of the core. The TCP keeps its state per
-  socket, with nothing global, so a later device can have its own task without a change to the interface.
-- **Idle.** The stack's own code sets no periodic timer. lwIP's periodic timers (`lwip:core/timeouts.c:81-113`) are
-  replaced, through its `LWIP_TIMERS_CUSTOM` option, by one-shot deadlines for the protocols in use. lwIP allocates
-  from the OS heap through `MEM_CUSTOM_ALLOCATOR`, so the stack has no fixed memory pools.
-- **Bus sleep.** After 30 ms with no traffic, the driver lets the chip's bus interface sleep, as the vendor does. Waking
-  it takes a handshake of up to 50 register reads 200 µs apart, up to 10 ms ([radio data](../radio-data.md)), done as
-  one-shot timer steps. An application that states low latency in its Wi-Fi setting (`ss_wifi`) keeps the interface
-  awake.
-- **Removed:**
-  - FreeRTOS+TCP's IP task, its event queue and its buffer pool;
-  - the polled bus driver, its per-access checks and the radio owner's passes;
-  - the driver's *urgent lane*, a separate queue for small frames;
-  - the queue of finished frames and its 2 s deadline;
-  - the fixed cap of 16 frames in the chip, which `Q` replaces;
-  - the vendor-style back-off sleeps when the chip is full.
-- **Kept:** aggregation of up to 64 frames per transfer, the reserve of two chip buffers that the firmware needs, A-MSDU
-  validation, the firmware loader and the power sequencing.
+- **Device interface.** A device implements `tx_room`, `tx_reserve`,
+  `tx_commit` and `tx_flush`. It calls `net_rx` for each frame and
+  `net_rx_end` after a receive transfer. Each frame is valid during its
+  receive call. The AIC8800 is the only device integrated in the OS image.
+  lwIP's global state limits the process to one network instance.
+- **Idle.** The stack replaces lwIP's cyclic timer with one-shot deadlines
+  through `LWIP_TIMERS_CUSTOM`. lwIP uses the OS heap through
+  `MEM_CUSTOM_ALLOCATOR` and `MEMP_MEM_MALLOC`.
+- **Bus sleep.** After 30 ms of eligible inactivity the transport lets the
+  bus interface sleep. A wake has a bounded register handshake. The public
+  socket and Wi-Fi settings do not expose a per-application override.
+  [AIC8800 transport](../../drivers/net/aic8800_sdio_transport.c)
 
 ## 4. The stack keeps lwIP's IP layer and has its own TCP
 
@@ -308,14 +272,14 @@ requirement above becomes the natural form of a TCP that indexes its rings by se
   without waiting for a full timeout;
 - out-of-order data is written straight to its place in the ring.
 
-A new TCP is the main risk of this design. It is tested on the development host before any board run: scripted
-exchanges of segments, replays of recorded board traffic with its reordering, gaps and loss, and transfers to a Linux
-peer through the QEMU boot of the OS image. FreeRTOS+TCP is not kept, because it has no congestion control and its
-central task is the structure this design removes.
+The host checks run scripted exchanges, simulations with modeled radio
+timing and interoperation between the host-compiled TCP and Linux in QEMU.
+Board qualification covers the measured workloads described with the
+[network task](../network-task.md#on-the-board).
 
 ## 5. Protocol work runs in the network task
 
-The Linux source settles where its protocol work runs.
+Linux splits protocol work between several contexts.
 
 - **Sending.** `send` runs TCP in the calling thread: `tcp_sendmsg_locked` copies the data and calls `tcp_push`, which
   transmits whatever the window allows (`linux:net/ipv4/tcp.c:1122,1417-1430`; `tcp_output.c:3301`).
@@ -334,50 +298,34 @@ The Linux source settles where its protocol work runs.
 
 | | Protocol work in the network task (chosen) | Send path in the calling thread, as in Linux |
 | --- | --- | --- |
-| Core 0 per frame | 4.2 µs plus a share of the pass | The same for a busy sender, whose output is driven by acknowledgements; about 2.1 µs for a sender that sends as it produces |
+| Owner core per frame | 4.2 µs plus a share of the pass | The same for a busy sender driven by acknowledgements. About 2.1 µs for a sender that sends as it produces. |
 | Application core per frame | 0.4 µs to copy; none with ring calls | The same for a busy sender; about 2.2 µs, plus about 0.3 µs to enter the kernel, for a sender that sends as it produces |
 | What a calling thread waits for | `send` copies and returns. It never takes a lock | `send` runs TCP output for every segment the window allows. It shares a socket lock with core 0 and can wait for core 0's processing of that socket |
 | A second device | One task carries all protocol work | Sending spreads over the application cores |
 | Simplicity | One context, no locks, deterministic tests | Socket ownership, a backlog for packets that arrive while the socket is locked, a kernel send path, and timers as a third context |
 
-The work the Linux arrangement would move is small. For a camera stream of 2,055 frames a second it is 0.3% of a
-core, and for a sender that keeps the link busy it is none, because acknowledgements drive its output either way. The
-costs that load core 0 (cache maintenance, bus transfers and wakes) belong to the bus owner in both arrangements. The
-network task already serves flows in socket-priority order, so a low-priority flow delays a higher one by at most one
-frame's work, about 4 µs.
-
-The choice can be revisited. Because the TCP keeps its state per socket, the calling thread can later run the same
-output function after taking ownership of the socket. Three results would justify that:
-
-- a second device pushing core 0 past the spare time that stage 1 measures;
-- a requirement that protocol time be charged to the thread that sends;
-- stage 4 showing core 0's load in the send latency of a control flow.
+The comparison above uses estimates for the protocol owner's CPU costs.
+Consider moving protocol work to another task only if a
+mixed-workload trace identifies owner CPU contention as a limit. Measure the
+owner's runnable delay, wait for SDIO or credits, and end-to-end application
+latency in the same workload.
 
 ## 6. Latency the host controls, and latency it does not
 
-The *host's share* of a frame's latency is the time from the frame being ready to the end of the CMD53 that carries
-it.
-
-- On an awake, idle link it is about 30 µs: a 5.9 µs wake, about 3 µs of protocol work, and two bus commands.
-- On a link whose bus interface is asleep it is up to `bus_wake`, at most 10 ms, unless the application keeps the
-  interface awake.
-- Under load it is at most one transfer on the bus (1 ms for 64 frames), plus `hold` where the hold is used.
-
-After the CMD53 the frame waits behind at most `Q` frames in the chip, plus the chip's gaps between buffer releases,
-plus the air and the access point's own queue. The host cannot shorten those. The ping round trip under upload has a
-99th percentile near 125 ms in every recorded run, and those parts dominate it. The event timeline in the radio record
-separates the host's share from the rest, so each stage measures the host's share directly.
-
-Marking a socket's traffic with `IP_TOS` or `SO_PRIORITY` also sets the frame's 802.11 *access category*, one of four
-priority classes (voice, video, best effort, background) that the chip and the access point serve in order of
-priority. Today every frame is sent as best effort (`drivers/net/aic8800_data.c:93`). Stage 0 measures whether the
-firmware queues the categories separately.
+Measure from application publication to the end of the frame's SDIO write,
+then from the write to arrival at the peer. The first interval includes task
+wake, protocol work, bus wake on idle links, and waits behind an active
+transfer or for firmware credits. The second includes firmware and access
+point queues and air retries. Chip-level tests found 12 to 49 ms gaps in
+buffer releases and little benefit from placing a voice frame behind queued
+best-effort traffic. Application socket priority currently defaults to
+best effort. [Radio data](../radio-data.md)
 
 ## 7. Expected cost
 
-The model charges each frame a fixed cost and each pass a fixed cost:
+The model charges each frame and each pass a fixed cost.
 
-    core 0 share = frame rate × (c_f + c_pass / n)
+    owner core share = frame rate × (c_f + c_pass / n)
 
 where `c_f` is the CPU time per frame, `c_pass` the CPU time per pass, and `n` the frames per pass.
 
@@ -389,32 +337,33 @@ interrupt entry and handler 1 µs; a CMD52 waited for in place 1.5 µs; setting 
 From these, `c_f` is 4.2 µs. A receive pass costs `c_pass` = 16 µs: two interrupts, two wakes, two CMD52 and one CMD53
 setup. A transmit pass costs 11 µs, or 16 µs when a sender's notification woke the task.
 
-| Traffic | Frames per pass | Core 0 | Application core |
+| Traffic | Frames per pass | Owner core | Application core |
 | --- | --- | --- | --- |
 | Busy, 25,000 frames/s, arriving evenly | 1.2 without the hold; 5 with it | 44% without the hold; 19% with it | 1% (copy) |
 | Busy, 25,000 frames/s, 16 frames per receive transfer | 16 | 13% | 1% |
-| Busy at today's 7,000 frames/s | 1.4 | 11% (55 to 93% today) | 0.3% |
+| Busy at 7,000 frames/s | 1.4 | 11% | 0.3% |
 | One 1,472-byte datagram every 50 µs | 1.3 without the hold; 4 with it | 40% without the hold; 16% with it | 0.8% to copy, 0.25% for 5,000 notifications/s |
 | Camera stream: 30 images/s of 100,000 bytes | about 8 | 1.2% | 0.08%; none with ring calls |
 
-The return direction of a TCP flow (its acknowledgements) adds an estimated 2 to 5%. Wakes per frame on core 0 are 2
-divided by the frames per pass.
+The return direction of a TCP flow adds an estimated 2 to 5% of a core for
+acknowledgements. The model divides two owner wakes per pass by the number
+of frames in the pass.
 
-Throughput is set by the chip's own ceilings, `R_tx` and `R_rx` (section 9). The host's bound is 140,000 frames a
-second or more and the bus's about 60,000, so the model predicts no throughput until stage 0 reports.
+The model gives a host capacity of at least 140,000 frames/s and an SDIO
+capacity of about 60,000 frames/s. The chip-level tests in section 9 measure
+a lower ceiling on the tested link. The model does not qualify end-to-end
+throughput or latency.
 
 ## 8. Stages
 
-Each stage lands separately and is confirmed by a board measurement.
-
-| Stage | Change | Measurement that confirms it |
+| Stage | Implemented scope | Qualification still open |
 | --- | --- | --- |
-| 0 (done) | Driver-level chip test, with no IP stack: prebuilt frames sent as fast as the chip accepts them, a received flood counted and discarded, transmit confirmations requested, and a second access category | The parameters of section 9. If the ceilings are near today's rates, stages 1 and 2 reduce core 0 load and latency only, and stage 3 is justified by TCP quality and the application interface |
-| 1 | SDIO host driven by interrupts; CMD52 waited for in place; the handler only notifies; read before write; receive status after every transfer | Two interrupts and two wakes per receive pass; every read starts within `hold` plus one transfer of its card interrupt; measured `c_pass` |
-| 2 | Still on FreeRTOS+TCP: frames queued by pointer (six transmit copies become four); socket requests batched; the next transfer started at the end of the current one; `Q` in place of the 16-frame cap and the back-off | Wakes per frame fall from about 1.4 to 2 divided by the frames per pass; core 0 time per frame against section 7; the host's share of latency from the timeline |
-| 3 | Host test harness for the new TCP and UDP; then the device interface, lwIP below the transport, kernel ring sockets and per-TID reordering; FreeRTOS+TCP removed | Throughput at least 90% of stage 0's ceilings in each direction; core 0 per frame within twice the model at the measured frames per pass; the camera stream's 99th-percentile latency with a forced loss of the last segment; almost no duplicate acknowledgements per frame resent on the air |
-| 4 (in part: TCP servers, [sunstone_tcp.h](../../include/sunstone_tcp.h)) | Application sockets over shared rings, with the POSIX and ring calls; the mimus application ported | Copies per frame on the application core from the CPU's performance counters; the worst wake latency on cores 1 to 7 at full network load within 1 µs of an idle network |
-| 5 | A second device, a USB network adapter | The adapter's line rate with no change above the device interface; core 0 load against section 3.6 |
+| 0 | Chip-level throughput, buffer releases and access-category measurements | Representative links with interference |
+| 1 | SDIO interrupts, DMA and event-driven waits | Wake and service margin under concurrent load |
+| 2 | Aggregation and firmware-credit admission in the native transport | Tail latency under sustained mixed traffic |
+| 3 | Native TCP and UDP over lwIP IPv4, shared socket rings and per-TID reordering | Throughput against the chip ceiling, owner CPU time against the model, and control latency during bulk transfer and loss |
+| 4 | Public TCP, UDP, DNS and mDNS calls | Application wake latency under network load against the [latency criteria](../status/latency.md) |
+| 5 | A device interface used by the SDIO radio | Integration of a second network device |
 
 ## 9. What stage 0 measured
 
@@ -425,7 +374,7 @@ operating conditions the design must handle.
 
 | Parameter | Meaning | Measured | What it decides |
 | --- | --- | --- | --- |
-| `R_tx` | Frames per second the chip sends | 27,900 (335 Mbit/s) with no cap; 21,900 at a cap of 64; 16,900 at 16 | The send ceiling, about four times today's best upload, so the host is the limit |
+| `R_tx` | Frames per second the chip sends | 27,900 (335 Mbit/s) with no cap, 21,900 at a cap of 64, and 16,900 at 16 | The send ceiling for each measured cap |
 | `R_rx` | Frames per second the chip receives | About 30,000 (360 Mbit/s), 8 frames per read at the median | The receive ceiling |
 | `burst`, `gap` | Frames freed per release, and time between releases | 16 to 32 frames, 0.54 ms apart at the median | How quickly the host learns of free buffers |
 | `Q` | Most frames from the host in the chip at once | A cap of 16 costs 40% of the send rate and a cap of 64 costs 22%. Latency from the end of a transfer to arrival at the peer, p99: 32 ms at 16, 22 ms at 64, 29 ms with none | The trade between throughput and latency under load; set per link from these measurements |
@@ -438,10 +387,13 @@ For about 5 s after each association the firmware sends single frames, about 420
 block-ack agreement. The host sends no command that controls this, and the vendor's driver sends none either. An
 application sees this once per association, and again after each roam to another access point.
 
-## 10. Decisions for the owner
+<a id="10-decisions-for-the-owner"></a>
 
-The owner chose the stack's own TCP and UDP sockets over lwIP's IP layer in place of FreeRTOS+TCP on 2026-12-09.
-One decision remains open:
+## 10. Qualify mixed application traffic
 
-1. Protocol work in the network task on core 0, with the three conditions of section 5 for moving the send path to
-   the calling thread.
+Use the existing LAN peer and radio timeline to measure a small control
+exchange and an SSH command during bulk transfer and concurrent inference
+on the application cores. Record tail latency, lost or late control messages,
+throughput and application wake latency. Test the same workload after link
+recovery. These measurements can identify whether the next change belongs
+in socket backpressure, owner scheduling, SDIO admission or the application.

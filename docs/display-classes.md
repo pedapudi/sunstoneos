@@ -35,27 +35,19 @@ bytes unchanged while the inventory is in use. Visit its timings with
 `sunstone_display_visit_modes` or select one with `sunstone_display_choose`.
 Inventories bind to the connector and its local generation. A sampled disconnect or provider event change
 invalidates an earlier inventory. Providers with interrupt hotplug events supply
-an event generation. The HDMI adapter samples HPD and reports no interrupt event
-source; pulses entirely between samples remain undetectable. Existing HDMI service
-still controls output stop and retained ownership after disconnect. A sampled
-disconnect permanently invalidates the owner's cached EDID. A new sink requires
-a new admitted owner; reconnect cannot publish an earlier sink's modes.
+an event generation. A polling provider can miss pulses entirely between
+samples. The OS display service uses its own hot-plug and EDID handling.
 
 An explicit mode request never selects a different timing as a fallback. Automatic
 selection checks preferred modes first, then the remaining discovered timings.
-Admission does not program a clock. The HDMI constructor accepts generic pixel
-timing and derives the exact hardware profile key.
-The TV timing controller consumes that pixel timing. HDMI admits its existing
-exact 720p60 and 1080p60 analog profiles; an already prepared owner admits only its authenticated
-profile. DisplayPort admits its existing 720p60 profile by visiting timings as it
-reads each advertised block. Its copied result retains up to two blocks for
-diagnostics.
+Admission does not program a clock. The DisplayPort component admits its
+720p60 profile by visiting timings as it reads each advertised block. Its
+copied result retains up to two blocks for diagnostics.
 
-The DE planner consumes generic pixel timing and either XRGB8888 or RGB565 geometry.
-The existing LCD and TV entry points delegate their surface geometry to that
-planner. DSI conversion takes explicit HS/LS rates and passes the resulting timing
-through the existing PLL, packet and TCON checks. Unsupported geometry, lanes,
-polarity, clock factors and transport features receive explicit refusal results.
+DSI conversion takes explicit high-speed and low-speed clock rates and passes
+the resulting timing through the PLL, packet and TCON checks. Unsupported
+geometry, lanes, polarity, clock factors and transport features receive
+explicit refusal results.
 No new clock or voltage operating point is selected.
 
 ## The selected panel remains separate from board wiring
@@ -68,11 +60,10 @@ absolute deadline, asynchronous command completion and minimum delays. The
 interface does not infer voltages or physical pins from a model name.
 
 The board description records the LCD connector as four-lane DSI1 with no fitted
-panel. The standalone DSI application that selected a panel, mode and
-preparation/enable steps on that route has been deleted; an OS display service
-comes in a separate stream. Native construction checks the panel identity and
-exact transport timing against this description. Low-level callers without a board description
-retain their existing external authorization requirement.
+panel. Native construction checks the panel identity and exact transport
+timing against this description. Low-level callers without a board description
+need external authorization. The OS display service reports LCD as unavailable
+and has no provider to run the panel sequence.
 
 Two public Linux descriptions exercise the panel interface: Innolux P079ZCA and
 LG LH500WX1-SD03. Neither is a default or physically qualified accessory. The
@@ -84,16 +75,26 @@ hardware limits and do not establish that either panel works on this board.
 
 The [EDID host check](../checks/display-edid.c) uses a synthetic 256-block
 EDID with 255 valid timings. Its final extension provides the only timing
-accepted by the HDMI and DisplayPort profiles. The check also validates
+accepted by the DisplayPort fixture. The check also validates
 connector-generation invalidation and refusal of a short record or damaged
 checksum. Downloaded reference files, revisions, hashes and licenses are listed
 in [the display source manifest](display-class-sources.json). Required legal
 notices are in [the notice file](display-panel-MIT.txt).
 
-The existing scanout and native ownership checks cover the composed retained DMA
-path. The DSI application fixture, which exercised 720p and 1080p modes through
-board-route selection, panel description, native provider, PLL, pins, PMIC,
-IOMMU and scanout code with modeled hardware, was written for the deleted DSI
-application. Host success does
-not establish electrical compatibility, visible pixels, interrupt hotplug delivery,
-backlight operation or fault recovery. No panel is attached for physical tests.
+The [TCON LCD host check](../checks/a733-tcon-lcd.py) exercises LCD timing and
+DSI video planning. The retired DSI image's fixture modeled the panel, PLL,
+pins, PMIC, IOMMU and scanout path together. No panel is attached for physical
+tests of the electrical interface, commands, backlight or visible pixels.
+
+## The HDMI service uses a separate admission path
+
+The application API in [sunstone_display_service.h](../include/sunstone_display_service.h)
+uses the owner in [display.c](../apps/os/display.c). The owner uses the common
+EDID block parser directly and reads at most the base block plus three
+extensions. It requires an HDMI vendor block and matches the sink's modes to
+exact 720p60 timing. On mode set it samples hot plug and reads EDID again.
+While on, listing outputs samples HPD and mode enumeration uses the owner's
+cached timings. A sampled disconnect updates connection status but neither
+stops scanout nor clears that cache. Reconnection can therefore expose the
+previous sink's modes until a fresh mode set. The service has no hot-plug
+interrupt. [Current output evidence](status/display-g2d.md#display-outputs)

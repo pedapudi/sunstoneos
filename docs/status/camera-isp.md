@@ -1,46 +1,60 @@
 # Camera, CSI and ISP
 
-**Status: implemented.**
+**CSI capture is implemented and host-checked. Physical capture remains
+unqualified. ISP0 processing is driver code only.**
 
-The OS camera service (`apps/os/camera.c`) with the OV5640 driver, both CSI connector bindings, the local PHY and parser, ISP1/VIPP0 pass-through and the DMA and IOMMU paths have software evidence (`checks/camera-service.py`). Default capture is nominal 640x480 at 30 frames per second. Sensors sit behind a class interface (`include/camera_sensor.h`).
-
-**Software evidence:** emulator, source.
-
-**Board-qualified scope:** The returning ISP0 idle control on port 3-3 checks
-and restores the video PLL and camera reset words at the configured 324 MHz
-point. Sensor capture, frame processing, interrupt delivery and pixel output
-remain unqualified. See [the ISP0 evidence](../evidence/camera-isp.jsonl).
+The [OS camera service](../../apps/os/camera.c) selects OV5640 or OV5647 by
+chip ID on either CSI connector and exposes the
+[shared camera API](../../include/sunstone_camera.h). Both sensors use
+two CSI-2 data lanes. OV5640 supplies YUV422 and the service returns NV16
+through ISP1 pass-through and VIPP0 at unity. OV5647 supplies RAW10 Bayer
+and the service returns SBGGR10 through ISP1 pass-through with VIPP0 disabled.
+Both routes use capture DMA0. See [camera integration](../camera.md).
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence or design |
-| --- | --- | --- | --- |
-| OV5640 sensor control on either connector | host-tested | none | [OS device services](../os-device-services.md#csi-camera), `checks/camera-service.py` |
-| Ten image sizes, 160 by 120 through 2592 by 1944 | host-tested | none | [OS device services](../os-device-services.md#csi-camera) |
-| Frame delivery into four slots with DMA0 wake | host-tested | none | [OS device services](../os-device-services.md#csi-camera) |
-| ISP1/VIPP0 pass-through, DMA and IOMMU paths | host-tested | none | [OS device services](../os-device-services.md#csi-camera) |
-| ISP0 idle clock/reset control | qualified on the board | 8.905 ms from probe setup through retirement at the configured 324 MHz point | [ISP0 evidence](../evidence/camera-isp.jsonl) |
-| Physical frames, receiver timing, deskew, drain | open | none | open work 1 and 2 |
+| Capability | Status | Evidence or design |
+| --- | --- | --- |
+| OV5640 sensor control and ten YUV422 sizes from 160 × 120 to 2592 × 1944 | Implemented. Host checks cover modeled VGA and 720p capture. | [Sensor mode reference](../evidence/camera.jsonl) and [service check](../../checks/camera-service.py) |
+| OV5647 640 × 480 RAW10 | Implemented. Host checks cover both module control polarities and one-plane delivery. | [Service check](../../checks/camera-service.py) |
+| Four-slot capture, IRQ wake, cache maintenance and guarded IOMMU mappings | Implemented and host-checked with modeled hardware. | [Service check](../../checks/camera-service.py) and [application](../../apps/camera-capture/main.c) |
+| ISP0 idle clock/reset control | A standalone probe on port 3-3 configured 324 MHz and restored the entry reset and PLL words. The measured control work took 8.905 ms. | [Board evidence](../evidence/camera-isp.jsonl) |
+| ISP0 processing from memory | Driver and host comparison retained. No OS image links the driver. A replay board run stopped before the frame trigger. | [ISP0 driver and qualification](../camera-isp0.md) |
+| CSI sensor-to-memory capture | Unqualified. Neither A733 board has a CSI module attached. | [Connector wiring and acceptance](../camera.md) |
+
+The ISP0 control processed zero frames and received zero device interrupts.
+A board run separately observed camera module clocks and a blocked analog PHY
+write before the service had opened its local clock gates. Physical PHY
+configuration, frame production and shutdown remain open.
+[OS device services](../os-device-services.md#csi-camera)
 
 ## Open work
 
-1. Add the ISP0 path to the OS camera service (the standalone `isp0` image was deleted on 2026-12-13; the ISP0 driver and its unit checks stay). On it, replay a recorded input through ISP0 that drains TOP, ISP/VIPP, output DMA and IOMMU, measure frame and IRQ timing, and compare output against the reference.
-2. Qualify the module wiring, electrical operation, sensor writes, deskew, address latching, DMA visibility, frame capture and drain.
-3. Establish whether the interpolation and color-conversion algorithm is equivalent to ISP600.
-4. Qualify repeated operation. Both IOMMU masters, allocations and provider leases stay owned until fresh status and fault checks pass.
+1. On an electrically verified OV5640 module, validate sensor identity and
+   configuration before capturing frames. Check PHY settle and deskew,
+   DMA address latching, IRQ delivery, pixel layout and coherence, then
+   qualify stop and restart on each connector.
+2. Integrate ISP0 replay with an OS owner that controls TOP, ISP0, VIPP0
+   and output DMA. Establish transaction retirement and fault handling
+   for both IOMMU masters before releasing any backing or provider lease.
+   Complete a fixed recorded frame by IRQ and compare the output against
+   the independent CPU reference.
+3. Live ISP0 processing also needs sensor-to-ISP0 routing, online
+   completion and drain, statistics, exposure and white-balance control,
+   and sensor-specific tuning.
 
-The A733 boards have no CSI module attached.
 The USB host's UVC camera path uses a separate controller and buffers.
 
 ## Evidence
 
-Board results are records in `docs/evidence/camera-isp.jsonl`; add one with `tools/evidence.py add`.
+Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp.jsonl`.
 
 <!-- evidence-table:begin -->
-2 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+3 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
 | `1793564777999778474-b729382b` | 2026-11-01 | 3-3 | `635ddbb6a9c1` | returned | passed | run_total 28.556 s, control_work 8905.12 µs, parent_phase 5611.54 µs, configured_isp_rate 324 MHz, frames 0, irq_deliveries 0 |
 | `1793564843562209133-fdcb38e3` | 2026-11-01 | 3-3 | `635ddbb6a9c1` | watchdog-reset | failed | run_total 42.484 s, frames 0 |
+| `1797258089982367490-ac76fdea` | 2026-12-14 | 3-3 | `b2440b33414c` | returned | passed | run_total 46.123 s, open_status -1, fault 11, frames 0 |
 <!-- evidence-table:end -->

@@ -1,111 +1,165 @@
 # Buses, pins, RTC and watchdog
 
-**Status: implemented.**
-
-Native internal buses, GPIO, UART, SPI, PWM, ADC and RTC paths have software evidence. The exposed I2C controllers (TWI0 to TWI3 and S_TWI2) have a native class service with clock, reset, pin, interrupt and deadline bindings and host evidence; the board scan of all five controllers with nothing attached passes.
-
-**Software evidence:** host (engine and clock words); linked OS image and host admission for the scan image.
-
-**Board-qualified scope:** An empty-bus scan of TWI0-3 and S_TWI2 at 96 to 100 kHz and 385 to 400 kHz (open, 128 address probes, close, lines high). Inherited PMIC reads, RTC RC-mode progression, crystal selection, calendar set, alarm and retention,
-watchdog reset, retained breadcrumbs and returning FEL execution have physical
-records. The Wi-Fi station synchronizes the POSIX wall clock with a declared
-LAN peer. The first correction steps UTC and subsequent corrections slew.
-These results do not qualify every exposed bus or reset scenario.
-
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| Shared PMIC provider, DCDC1 read | qualified on the board | register observation only | `buses-rtc-pmic-dcdc1-read` |
-| Exposed I2C controllers (TWI0-3, S_TWI2) | qualified on the board (empty bus) | 128 of 128 address NACKs on each of ten scans; 107 us per probe at 100 kHz | [design](../designs/header-i2c.md), [class interface](../../include/sunstone_i2c.h) |
-| GPIO, mux, pull, drive, interrupt, debounce | host-tested | bank-qualified ownership | [pins](../pins.md) |
-| UART (nine controllers) | host-tested | | [UART](../uart.md) |
-| Serial class, internal loopback (UART2, S_UART0) | qualified on the board | byte-exact to 1 MiB; 99.8 to 100% of the line rate to 750 kbaud; divisor 1 takes 7.375 us a frame, not 6.667 us; interrupt-to-reader wake 8.1 to 8.6 us idle, 9.3 us maximum with load on every core | [Serial class](../designs/serial-class.md#rate-throughput-and-wake-latency) |
-| Serial class, header pins (UART2 on PB0 and PB1) and the other ports | host-tested; no peer wired | | [Serial class](../designs/serial-class.md) |
-| SPI0-4 and S_SPI FIFO and DMA paths (driver; no image runs it) | host-tested | | [SPI](../spi.md) |
-| Header GPIO (PD0 to PD4, header 22, 32, 33, 36, 37): output, input, pull, edge interrupt | qualified on the board (nothing attached) | 1000 of 1000 pull-driven edges; handler stamp to application wake 7.92 µs p99 and 8.04 µs maximum under load | [design](../designs/header-gpio-pwm.md) |
-| Header PWM0 channels 0 to 4 on the same pads: output | qualified at register level; the pad's period and duty not independently measured | exact ticks for eight waveforms from 10 µs to 40 ms; the channel captured a 30.001875 ms low interval | [design](../designs/header-gpio-pwm.md) |
-| Fan PWM (PD5), status LED (PL7) and GPADC0-3 | drivers only; no image runs them | LRADC electrically blocked | [PWM](../pwm.md), GPADC driver (`drivers/adc/`) |
-| RTC RC-mode progression | qualified on the board | 1 s in about 1.1 s | `buses-rtc-rtc-rc-progression` |
-| RTC crystal selection at OS start, calendar set, alarm and retention | qualified on the board (read after the alarm unrun) | the OS selects the 32.768 kHz crystal when healthy (at OS start since the card gate's boot-loop bound, not yet run on the board at start); RTC second 0.99993 s of counter time (-72 ppm; RC was 1.19 s); alarm at target + 1 RTC s | [design](../designs/rtc-rc-alarm.md) |
-| POSIX wall clock synchronized over Wi-Fi | qualified with a declared peer | one UTC step and bounded slew | [Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl) |
-| Watchdog expiry, retained breadcrumbs, FEL recovery | qualified on the board | | `buses-rtc-watchdog-fel-return`; [watchdog](../watchdog.md) |
-| LEDs, buttons, infrared, Ethernet, debug | open | | [board wiring](../board-wiring.md) |
-
-## Open work
-
-1. Qualify the exposed I2C controllers electrically with an attached peripheral: rise time, bank voltage, clock stretching and the 400 kHz margin. The empty-bus scan (see the evidence table) establishes the binding only.
-2. Attribute the 72 ppm error of the RTC second on the crystal (crystal, load capacitors or the counter reference) with an independent timebase, and qualify calibration, wake and calendar retention across power removal. The OS selects the crystal at OS start when it is healthy and stays on the RC otherwise.
-3. Qualify UART, SPI and PWM electrically: wiring, timing, IRQs, DMA visibility and waveform.
-4. Qualify ADC values, accuracy, IRQs and recovery; resolve the LRADC electrical block.
-5. Audit the remaining board functions (LEDs, buttons, infrared, Ethernet and debug) against the wiring record.
-
-The sections below hold each area's scope.
+The OS exposes GPIO, I2C, serial, SPI, PWM, GPADC and RTC classes. The
+board evidence below covers the exercised routes and fixtures. Controller
+models cover additional modes and failure cases.
 
 ## Pins
 
+The [pin manager](../pins.md) arbitrates mux, pull, drive and interrupt
+ownership across banks B–M. The header GPIO class in [hio.c](../../apps/os/hio.c)
+serves PD0–PD4 at header positions 22, 32, 36, 33 and 37. The board description
+also names the off-header fan pad PD5 at position zero. GPIO and PWM exclude
+each other through the pin lease. GPIO interrupt leases share their bank's
+debounce setting.
 
-**Board-qualified scope:** None.
-
-Bank-qualified GPIO, mux, pull, drive, interrupt and debounce ownership is implemented. Header electrical behavior, IRQs and unresolved mappings are unqualified. See [pins](../pins.md).
+On port 3-1 the unloaded header fixture verified GPIO output latch readback,
+input pull levels and pull-driven edge interrupts. In each run, all 1,000
+edges arrived, including with CPU load on every core. In record
+`1796957113931353532-2e415d12`, the interrupt-handler stamp to application wake
+was 7.92 µs at p99 under load. An external signal is needed to qualify input
+thresholds, drive under load and edge timing with hardware debounce.
+[Header GPIO and PWM design](../designs/header-gpio-pwm.md)
 
 ## I2C
 
-**Board-qualified scope:** The shared PMIC provider initializes, reads DCDC1,
-reaps the request, releases the client lease and restores inherited bus and pins
-(record `buses-rtc-pmic-dcdc1-read` in [buses-rtc.jsonl](../evidence/buses-rtc.jsonl)).
-[pmic-supply-observation.jsonl](../evidence/pmic-supply-observation.jsonl) records second-board read-only selectors.
-These are register observations rather than analog voltage measurements.
+The [I2C class](../../include/sunstone_i2c.h) opens the five header routes,
+TWI0–TWI3 and S_TWI2. [The OS owner](../../apps/os/i2c.c) leases the
+controller, its parent clock and both pads, derives the rate from the live
+parent and advances transfers on controller interrupts. One request per
+controller can be in flight. The caller keeps its message buffers through
+result collection. On timeout the owner requests STOP, and close requires
+an idle bus before releasing resources. TWI1 shares PB7/PB8 with I2S0, and
+TWI2 and TWI3 share PE1–PE4 with SPI3.
+[Header I2C design](../designs/header-i2c.md)
 
-Header TWI0-3 and S_TWI2 are bound by `apps/os/i2c.c` and `drivers/i2c/a733_i2c_bus.c`: an application opens a controller with `ss_i2c_open`, and the OS holds an exclusive clock scope and the two pins of each open controller, programs the rate from the live parent clock, and completes each transfer from the controller interrupt. See [the design](../designs/header-i2c.md) for the vendor sequence, the routes and the board scan prediction, and [the controller inventory](../../drivers/i2c/README.md) for the wiring evidence.
+Empty-bus scans on port 3-3 demonstrated open, address NACK, interrupt
+progress and close on all five controllers at standard and fast settings.
+A 3.3 V peripheral and electrical capture are needed to verify addressed
+transfers, rise times, clock stretching and the fast-mode margin. [Board record `1794482394892578429-4199afcd`](../evidence/buses-rtc.jsonl)
+
+The shared PMIC provider separately demonstrated a DCDC1 register read,
+request collection and restoration of the inherited bus and pin state.
+The second board also has read-only selector observations.
+[PMIC read record](../evidence/buses-rtc.jsonl),
+[second-board observations](../evidence/pmic-supply-observation.jsonl)
 
 ## UART
 
+The [serial class](../designs/serial-class.md) exposes UART2–UART6 and
+S_UART0–S_UART1. Only UART2 opens in normal mode on this board, using PB0/PB1
+at header positions 11/13. The other six class ports have internal loopback
+only. UART0 is reserved for the console. UART1 is reserved for Bluetooth
+and shares its controller with the alternative PE12/PE13 header route.
+UART6 and SPI3 share PE0/PE1. [Controller and platform support](../uart.md)
 
-**Board-qualified scope:** The public serial service on UART2 and S_UART0 in the controller's internal loop: open and close, the rates the 24 MHz reference reaches, byte-exact transfers to 1 MiB, interrupt-driven refill and receive, and the interrupt-to-application wake latency. The pad, header wiring, flow control and DMA are not covered.
-
-Native FIFO, IRQ and platform support covers nine controllers; The OS serial service owns the header ports. Serial wiring, electrical timing and DMA visibility are unqualified. UART1 conflicts with Bluetooth. See [UART](../uart.md).
+Host checks cover serial ownership and request handling. Internal loopback
+on UART2 and S_UART0 demonstrated byte-exact streams, interrupt-driven FIFO
+service and reader wake under load. Loopback leaves the pad mux untouched.
+A 3.3 V serial peer and a scope or logic analyzer are needed to qualify
+header data and determine the divisor-one bit timing. External flow control and UART DMA
+remain open. The separate UART1 H4 binding uses the onboard radio module and
+has board evidence at the OS default of 3.125 Mbaud.
+[Serial measurements](../designs/serial-class.md#rate-throughput-and-wake-latency),
+[radio qualification](radio.md)
 
 ## PWM and ADC
 
+The [PWM class](../../include/sunstone_pwm.h) drives PWM0 channels 0–4 on
+PD0–PD4 and channel 5 on the PD5 fan switch. The header fixture checked
+PD3 waveform registers and captured the low interval through its channel
+input. The fan fixture demonstrated register programming and close on port
+3-3. Pad period and duty, fan switching and off-current need an electrical
+measurement with a suitable load. No thermal policy drives the fan. PL7 status LED and PJ25 display PWM have no OS PWM owner.
+[Header GPIO and PWM design](../designs/header-gpio-pwm.md),
+[fan record `1797255293010768161-13f43c27`](../evidence/buses-rtc.jsonl),
+[fan circuit and status LED](../pwm.md)
 
-**Board-qualified scope:** The header GPIO and PWM classes on PD0 to PD4 with nothing attached ([design](../designs/header-gpio-pwm.md)): output, input, pull, edge interrupt, and PWM0 channel registers at 8 waveforms. The fan, the status LED and the GPADC have no owner and are unqualified.
-
-Fan and LED PWM and GPADC0-3 divider observations are implemented in the drivers; the standalone images that ran them were deleted on 2026-12-13 without having run on the board. Physical waveform, fan-off current, LED output, ADC value and accuracy, and recovery are unqualified. LRADC is electrically blocked: V1.2 R23 pulls toward the nominal 1.8 V AVCC while the converter range is 0-1.35 V. No image samples the GPADC now: the standalone GPADC and thermal/GPADC monitor images were deleted on 2026-12-13 with the board session, and no OS service owns the GPADC. See [PWM](../pwm.md), [board wiring](../board-wiring.md) and [LRADC sources](../../drivers/adc/lradc-sources.json).
+The [GPADC class](../../include/sunstone_adc.h) opens channel masks on GPADC0
+and shares its 24 MHz clock with the thermal service. The first-conversion
+interrupt completes open once each selected channel has sampled. Subsequent
+reads copy the latest raw 12-bit codes while conversion runs continuously.
+The host model exercises startup, reads, close and failure paths. The
+`adc-read` fixture demonstrated initial conversion, raw reads and close
+for channels 0–4 on both boards. Channels 0–3 are the board selection inputs.
+Channel 4 reaches the display connector, and channels 5–6 have no board
+route. Accuracy, independent reference measurement and fault recovery
+remain open. If gate enable fails after reset deassertion, the current ADC
+cleanup can skip reasserting reset. The separate LRADC input awaits an
+overrange assessment. R23 pulls it toward nominal 1.8 V AVCC, above the
+manual's 1.35 V input range.
+[GPADC service](../os-device-services.md#gpadc0),
+[ADC records `1797456317623920466-26911734` and `1797456318355087858-8c8a1058`](../evidence/buses-rtc.jsonl),
+[analog wiring](../board-wiring.md#pwm-outputs-and-analog-inputs-have-specific-board-uses)
 
 ## SPI
 
+The [SPI driver](../../drivers/spi/a733_spi.c) implements master FIFO paths
+for SPI0–4 and S_SPI, with DMA for controllers with known request lines.
+The [OS SPI class](../../include/sunstone_spi.h) binds only SPI3, the header
+route on PE0–PE4. It uses the controller interrupt for FIFO progress and
+completion. The owner finishes chip-select hold and returns the result.
+Timeout attempts an interrupt mask and reset. If that cleanup fails, the
+current stop path can still release pin and clock leases, so recovery needs
+correction before fault qualification. SPI0 has potential storage and boot
+ownership. SPI4 lacks proven package pins and a documented DMA request.
 
-**Board-qualified scope:** None.
-
-SPI0-4 and S_SPI master FIFO paths and selected DMA are implemented in the driver; the OS service apps/os/spi.c serves SPI0 to SPI4, and the standalone SPI3 command-response image was deleted on 2026-12-13. The controllers have no internal loopback (manual 18.8.8: no MOSI-to-MISO bit; the FIFO test bits do not exercise the shifter), so a transfer cannot be qualified without wiring MOSI to MISO or attaching a peer. Peer wiring, IRQ, DMA and cache behavior, and recovery are unqualified. SPI4 activation refuses its unproven package mapping, and the manual supplies no SPI4 DMA request. See [SPI](../spi.md) and [platform](../spi.md).
+The SPI3 fixture demonstrated FIFO completion and close on port 3-3 with
+MISO unconnected. The controller has no internal loopback. A jumper between
+pins 19 and 21 can qualify byte-exact full-duplex transfer.
+A peer is needed for chip-select timing and command-response operation.
+The OS FIFO service leaves DMA integration and cache visibility open.
+[SPI controller and routes](../spi.md),
+[SPI3 record `1797254642717007998-087979c9`](../evidence/buses-rtc.jsonl)
 
 ## RTC and watchdog
 
-**Board-qualified scope:** Read-only inherited-RC observations show one second
-of RTC progression in about 1.1 seconds (record `buses-rtc-rtc-rc-progression` in
-[buses-rtc.jsonl](../evidence/buses-rtc.jsonl)). Watchdog expiry, retained
-fault breadcrumbs and FEL recovery have evidence in the record
-`buses-rtc-watchdog-fel-return` of the same file.
+The [RTC class](../../include/sunstone_rtc.h) owns the calendar and one
+active alarm at a time. OS startup attempts to select a healthy 32.768 kHz
+crystal and otherwise keeps the RC source. The owner masks and acknowledges
+the alarm, waits for the interrupt line to drop and restores the saved alarm
+registers before publishing completion. Calendar set, alarm delivery,
+post-alarm reads and retention across a supervised return to ROM have
+physical evidence. A crystal-mode alarm also passed on port 3-1 with the
+crystal already selected. The explicit RC-to-crystal switch kept the
+calendar continuous on port 3-3. An independent timebase is needed to
+attribute the measured RTC rate error.
+Cold-start crystal selection, backup-powered retention, wake and calibration
+remain open. [RTC design](../designs/rtc-rc-alarm.md),
+[crystal alarm record `1797468135672965182-d5485065`](../evidence/buses-rtc.jsonl)
 
-The OS RTC service (`apps/os/rtc.c`) owns the calendar and one alarm ([design](../designs/rtc-rc-alarm.md)). See [alarm ownership](../rtc-alarm-ownership.md) and [watchdog](../watchdog.md).
+The POSIX wall clock uses the system counter with a correction from the
+network task. A declared Wi-Fi LAN peer demonstrated the first UTC step,
+bounded slew and a reported uncertainty based on the measured round trip
+and the peer's distance from UTC. [Wall clock design](../designs/wall-clock.md),
+[board record `1796950023770873135-b66a9862`](../evidence/buses-rtc.jsonl)
 
-The POSIX wall clock uses system counter time and a UTC correction from the
-network task. A board run with a declared peer verified the initial UTC step,
-subsequent slew, and an uncertainty estimate derived from the measured
-round trip, clock precision and the peer's distance from UTC.
-[Wall clock design](../designs/wall-clock.md), [board evidence](../evidence/buses-rtc.jsonl)
+Host-armed WDT0 expiry, retained RTC breadcrumbs and return to FEL are
+demonstrated for the recorded reset path. The supervisor renews WDT0 and
+the always-on backstop. Reuse after watchdog reset requires DRAM restoration
+or training and independent rail readback. Unattended recovery from other
+peripheral stalls remains open.
+[Watchdog mechanism](../watchdog.md),
+[reset evidence](../evidence/buses-rtc.jsonl)
 
 ## Remaining functions
 
-**Board-qualified scope:** None.
-
-Audit fitted LEDs, buttons, infrared, Ethernet, debug and other blocks against [board wiring](../board-wiring.md). Distinguish usable routes from unconnected SoC interfaces and optional population before claiming support.
+The V1.2 schematic shows the power and run LEDs, the PWRON test point and
+reset net on sheet 5. BOOT is a dedicated ROM FEL input on a test pad.
+PL7 is a software-controllable status LED route with no current owner.
+The PF JTAG alternative shares pins with microSD, so any debug fixture
+must account for storage ownership. The board manual's wired Ethernet
+test uses a USB adapter. An onboard Ethernet or infrared route still needs
+a documented connector and population check before controller work can
+claim a usable board function. The LRADC input has no confirmed key
+ladder. [Board wiring](../board-wiring.md)
 
 ## Evidence
 
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-31 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+37 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -140,4 +194,10 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1796950023770873135-b66a9862` | 2026-12-11 | 3-1 | `cae05110f0fd` | returned | passed | run_total 44.415 s, peer_bind_before_runner_start 5.841 s, host_requests 8, accepted_samples 8, utc_steps 1, stratum 5, first_rtt 24.2663 ms, median_rtt 7.13836 ms, max_rtt 50.5758 ms, first_offset_uncertainty 12.1351 ms, first_utc_uncertainty 83.5768 ms, peer_root_distance 71.4416 ms, first_uncertainty_growth 5 ns, first_clock_read_from_peer_transmit 12.1589 ms, observed_slew 500 ppm |
 | `1796956658196005835-e137f2e7` | 2026-12-11 | 3-1 | `0b5d5fbb541b` | watchdog-reset | failed | run_total 22.308 s |
 | `1796957113931353532-2e415d12` | 2026-12-11 | 3-1 | `3cbaed2f99b1` | returned | passed | run_total 25.561 s, pwm_low_count 48003 ticks, pwm_low_time 30.0019 ms, edge_events_idle 1000, edge_events_loaded 1000, edges_lost 0, edge_handler_wake_p99_idle 7.08 µs, edge_handler_wake_p99_loaded 7.92 µs |
+| `1797254642717007998-087979c9` | 2026-12-14 | 3-3 | `74dbdd69aefc` | returned | passed | run_total 34.572 s, transfers 4, mismatch_16 15 bytes, mismatch_4096 4080 bytes |
+| `1797255293010768161-13f43c27` | 2026-12-14 | 3-3 | `3fcc53c929cc` | returned | failed | run_total 34.377 s, period 600 ticks, half_active 300 ticks, full_active 600 ticks, output_length 104 bytes |
+| `1797456317623920466-26911734` | 2026-12-16 | 3-1 | `663985acd642` | returned | passed | run_total 328.202 s, first_conversion 593 µs, channel_mask 31, reads 2 |
+| `1797456318355087858-8c8a1058` | 2026-12-16 | 3-3 | `663985acd642` | returned | passed | run_total 46.573 s, first_conversion 583 µs, channel_mask 31, reads 2 |
+| `1797468052492113956-bbecec81` | 2026-12-17 | 3-3 | `43f58bbfee91` | returned | passed | run_total 47.145 s, configurations 4 |
+| `1797468135672965182-d5485065` | 2026-12-17 | 3-1 | `76a42220b7de` | returned | failed | run_total 75.43 s, alarm_wait 3.0624 s, alarm_interrupts 1, service_fault 0 |
 <!-- evidence-table:end -->

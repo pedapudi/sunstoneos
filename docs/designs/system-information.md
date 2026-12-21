@@ -5,6 +5,48 @@ temperature, the SSH command `sensors` and a Python script all read the same sig
 Reading a rail neither acquires a lease nor starts a PMIC transaction. Operations such as sending a ping or opening
 a file go to the owner through its ordinary interface. The SSH service uses the same reader interface as applications. [Shell and command sources](ssh.md#the-shell-runs-stream-commands)
 
+## Diagnostics over USB
+
+The USB0 console runs one command line per request on a local shell
+channel. It starts in every OS image and works before Wi-Fi or SSH is
+available. The host tool prints command output and returns the command's
+exit status. Use the board's USB port identifier when more than one OS
+device is attached. A queue worker holding the port precludes host access
+through this command.
+
+```sh
+tools/sunstone.py usb --port P run help
+tools/sunstone.py usb --port P run 'help wifi'
+tools/sunstone.py usb --port P run 'wifi status'
+tools/sunstone.py usb --port P run 'info app'
+tools/sunstone.py usb --port P run dmesg
+```
+
+`help` lists the command table and `help COMMAND` shows usage.
+`wifi status` gives the latest radio state, including signal and channel
+when known, address, reconnects and failures. `net` also summarizes
+sockets. These commands can request a fresh publication from the radio
+owner, then format the latest record after the owner responds or the
+request deadline expires. Registry reads such as `info app`, `rt` and
+`sensors` read published snapshots. Applications can publish health
+records under their linked application namespace, so a robot controller
+can expose its control-cycle or sensor state before network login.
+
+`dmesg` and plain `log` dump the retained log. Use `top -n N` for a
+bounded series of samples. The host command defaults to a 10 s timeout,
+adjustable with `run COMMAND --timeout SECONDS`. The local command table
+has no application commands, card file commands or Python. `log -f`
+requires SSH. [Console task](../../apps/os/console.c) ·
+[Diagnostic commands](../../apps/os/ssh-info.c) · [Host console](../../tools/usb0_console.py)
+
+For a responsive board, `halt` stops application work while keeping a
+USB path for diagnostics, `reboot` requests the card boot, and
+`reboot usb` requests the USB loader. A bus failure ends host
+communication with that USB instance. A hung OS cannot execute a console
+command. Recovery then depends on the watchdog and card boot gate, with
+RTC breadcrumbs available for fault diagnosis.
+[Stop and recovery](../board-runner.md#an-os-bench-run-ends-over-usb0) · [Watchdog](../watchdog.md)
+
 ## Objects and fields
 
 An object has a class, an instance name and a boot-local, never-reused ID. For example, `thermal/cpub` names
@@ -310,6 +352,17 @@ scan a live stack or open a device.
 | `stcp_info`, `ss_heap_peak`, `struct umem` | Keep the TCP-owner query, C heap high-water call and allocator. Copy socket stats while the connection is live. Publish ledger totals at committed changes. The ledger is mutable allocator state. [TCP](../../network/tcp/tcp.c) · [Heap](../../runtime/newlib.c) · [Ledger](../../include/umem.h) |
 
 ## Qualification
+
+The local shell and setup host checks cover command dispatch and file
+updates with modeled owners. The board runner exercises the physical USB0
+path for halt, result collection and return to the loader. These checks
+qualify those operations within their recorded runs. Status reads over
+SSH and scheduler comparisons have separate evidence. The next local
+qualification should read boot and application health over USB before
+Wi-Fi is available, then verify that a timed-out status stream releases
+the console for the next command.
+[Host console check](../../checks/ssh-console.c) · [Host diagnostics check](../../checks/ssh-info.py) ·
+[Board runner stop and readback](../board-runner.md#an-os-bench-run-ends-over-usb0)
 
 The returning A733 SSH session at `68cb6a38d` exercises the registry, streams, card script and raw REPL. Its script performs
 6,207 garbage collections while the host verifies 196,608 echoed bytes over Wi-Fi in 500 ms. The session

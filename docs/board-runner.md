@@ -11,8 +11,9 @@ images without opening a USB device.
 `--state` always selects offline preparation; force and skip-normalization
 options cannot bypass admission. Offline application checks use `board.py check
 IMAGE --kind cpu-return --state CAPTURE --evidence OUTPUT`; native probes keep
-the default `probe` kind. `tools/board_readme.py --manifest BUILD_MANIFEST --image IMAGE_ELF` writes an image's
-README (path, SHA-256, queue command, first-failure decode) from its build manifest; it admits nothing. The
+the default `probe` kind. `tools/board_readme.py --manifest BUILD_MANIFEST
+--image IMAGE_ELF` writes the image path, hash, queue command and failure
+decoder into a README from the build manifest.
 
 Use `~/.cache/sunstoneos/venv/bin/python3 -B tools/board.py` in this checkout.
 The examples abbreviate that command as `$board`:
@@ -22,7 +23,8 @@ board="$HOME/.cache/sunstoneos/venv/bin/python3 -B tools/board.py"
 $board serve
 ```
 
-The daemon runs at most one entry per board. The two ports can run concurrently.
+The coordinator starts the daemon. It runs at most one entry per port and can
+run jobs on both ports concurrently.
 A second daemon refuses the daemon lock. Every device command uses the existing
 per-port lock and checks the selected instance; an outside runner holding that
 lock leaves queued work pending.
@@ -50,9 +52,10 @@ ownership: no DRAM was promised, so no run leaves it unresolved. A run still
 quarantines when native retirement is unproven, when a transfer fails, or when no
 instance returns.
 
-`--preserve-dram` selects the qualification mode, which saves and restores the
-DRAM as described below and records `dram_mode` as `preserved`. A run is a
-qualification run, and requires the flag, when any of these holds:
+Native OS bench runs end in a system reset and refuse `--preserve-dram`.
+For a standalone probe that returns through FEL, `--preserve-dram` saves
+and restores DRAM and records `dram_mode` as `preserved`. A returning probe
+requires the flag when any of these conditions holds:
 
 - Its claim includes that the run leaves DRAM as it found it, for example a
   qualification of a CPU or accelerator run.
@@ -79,7 +82,7 @@ readback, at about 0.55 MB/s in each direction. The remaining stages take about
 
 ```sh
 $board submit /absolute/image.elf --kind cpu-return --port any \
-  --worker cpu-integration \
+  --no-wait --worker cpu-integration \
   --hypothesis 'The corrected cache cleanup permits all cores to retire' \
   --reference docs/cpu-clock.md#operating-points-come-from-the-26-mhz-table-columns
 $board status
@@ -103,12 +106,13 @@ an image that only reports register values. It is accepted only with
 `--approved-by coordinator` and a nonempty `--reference-reason`; the reason is
 stored with the entry and the result.
 
-`submit` copies the image and inputs into
-`~/.cache/sunstoneos/board-queue/entries/`. It blocks until a result exists and
-prints its JSON path. `--no-wait` prints the future result path immediately.
-`--wait` also prints the outcome, the stage, the first failure and the decoded
-summary before the path, and exits 0 for a returned image whose decoder reports
-no failure or the exact expected resident stop described below.
+`submit` freezes the image and inputs under
+`~/.cache/sunstoneos/board-queue/`. By default it waits for `result.json` and
+prints its path. `--no-wait` prints the future path immediately. Use `--wait`
+to also print the outcome, stage, first failure and decoded summary, and to
+make the exit status reflect the run result. A normal return, an approved
+card boot left serving, or an exact expected reset can pass. Decoder errors
+or reported decoder failures make `--wait` fail.
 
 ### Time budget in the hypothesis
 
@@ -152,7 +156,10 @@ carries its code, the contract carries the run's identity and the volume, and th
 carry the data.
 `--decoder` copies the application's decoder, which the application's own tool writes (for the graph study,
 `apps/npu-graphs/host.py`).
-`watch ENTRY_ID` waits for that entry; `watch` prints status when it changes.
+`status` and `watch` read the host queue without opening USB. `watch ENTRY_ID`
+waits for the result file and prints its path for any outcome. Interrupting a
+wait leaves the entry queued or running. Use `status` to see a port's pause
+and the coordinator commands below to change queue state.
 `--port 3-1` or `--port 3-3` fixes the target. `any` selects the first eligible
 board, respecting submission order among entries eligible for that board.
 
@@ -176,23 +183,19 @@ its own binary pin, and DRAM initialization uses the runner's training records. 
 start, result, withdrawal, pause and resume. Entry files and earlier evidence are retained.
 `--queue DIR`, before the subcommand, selects an isolated queue.
 
-The queue keeps each image and input once and writes it once. It is stored as `images/SHA256` with the file's own suffix
-in the queue directory, read-only, and an entry holds it only as hard links to that file: the submitted file
-(`image.elf`, `input-I/NAME`) and the runner's frozen copy (`run/image.elf`, `run/input-I/NAME`). A submission writes
-the stored file only when no entry holds those bytes yet, and a run writes nothing (`place` in
-`tools/board_image_store.py`); before this, every run wrote the image twice, 38 MB for an all-services image. A present
-stored file is checked against its name and size before it is linked. Each path keeps its bytes, so nothing that the
-runner uploads or admits changes and no reader needs to resolve a hash. A queued image stays an input that cannot
-change: the stored file is read-only, the claim checks every queued file's SHA-256 again, and the run hashes the bytes
-it uploads. Where a path cannot be linked to the store (another file system), it gets a copy. Entries made before this
-hold copies in up to four places (`image.elf`, `run/image.elf`, `run/bundle/image.elf` and, from before the session was
-removed, `template/board/image.elf`); after a run has finished, the daemon replaces each copy with a hard link to the
-stored file and records an `images-folded` ledger event. A copy is replaced only after its SHA-256 and size match the
-stored file, whose own SHA-256 is checked against its name first, and the replacement is an atomic rename.
-`tools/board_image_store.py fold --apply` folds every entry whose `entry.json` says it is done (an entry refused at
-claim never reaches the daemon's fold), and `verify` checks every stored file against its name; a stored file with a
-link count of 1 belongs to no entry. On 2026-11-13 the fold held 2,711 copies (17.7 GB) as 678 stored images (4.2 GB).
-`checks/board-image-store.py` and the daemon cases of `checks/board-runner.py` check this.
+The queue stores images and input files by SHA-256 and suffix in
+`images/`. Entry paths and the runner's frozen paths are read-only hard links
+on the same filesystem. Cross-filesystem placement copies the bytes. The
+store verifies an existing object before linking, and claim rechecks the
+frozen inventory. Decoders, descriptors, journals and outputs retain their
+entry-specific paths.
+
+`tools/board_image_store.py verify` checks stored objects. The daemon folds
+matching image and input copies into links after a run, preserving evidence
+paths. For older completed entries, `tools/board_image_store.py fold` reports
+the savings and `fold --apply` replaces matching copies. Active entries are
+excluded. Keep the raw run directory local and record the prediction,
+measurements and conclusion with [the evidence tool](evidence.md#recording-a-result).
 
 ## Resident completion test
 
@@ -672,6 +675,7 @@ keep their FEL read-back.
 | Outcome | Meaning |
 | --- | --- |
 | `returned` | For an OS bench run: the result was read over USB0 after the halt and the board stopped with `reboot usb` (EL3 stop crumb on core 0, reset words of the stop); for a probe image: matching return breadcrumbs and a valid retirement report. In both, a success result record. The output is recorded, and `decoded` holds the application decoder's result. This does not qualify the device's complete functionality. |
+| `left-running` | The approved card boot reached its final `@leave` step. The OS continues to serve and the runner releases the port. Review each console command's recorded status separately. A later run reclaims the OS over USB0 before taking FEL ownership. |
 | `failure-return` | The run ended as `returned` but with a result record that is not a success record: a result with a nonzero status, a result of another run (another epoch) or a malformed report. The breadcrumbs and the result record describe the failure ([where failures end](designs/failure-return.md#where-failures-end)). The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
 | `watchdog-reset` | A new permitted FEL instance returned with WDT0 still enabled. Breadcrumbs identify the last stage and any first fault. DRAM is lost. The runner disarms WDT0 on the fresh instance and releases it: the result records `dram_released_by_reset`, the instance is not quarantined, and the port is not paused. |
 | `no-return` | No accessible new FEL instance appeared within the watchdog window and margin. Recovery is unresolved. |
@@ -703,17 +707,10 @@ refused when the domain is not coherently on. Unresolved DRAM ownership still
 quarantines a normal return on the same instance whose restoration or
 retirement failed, and every no-return, transport failure or unresolved return.
 
-The daemon pauses a port after:
-
-- A no-return or a quarantined result.
-- Two consecutive failed DRAM bring-ups.
-- A worker resubmits the same image hash with the same hypothesis.
-- Three failures at the same first-failure site under the same hypothesis.
-
-A duplicate entry receives a refusal result. An `any` duplicate pauses the
-previously assigned board; if neither entry has an assignment, it pauses both.
-A generous backstop refuses a worker's 41st submission within an hour.
-There is no smaller per-run count limit.
+The daemon pauses a port after a USB health refusal, no-return or quarantine,
+or two consecutive failed DRAM bring-ups. Delay a new submission until the
+failure has a concrete correction or a narrower diagnostic justified by new
+evidence. The queue accepts identical submissions.
 
 `paused-PORT.json` states the reason. After investigating it, the coordinator
 uses `$board resume 3-1`. Resume archives the pause file. It does not clear a
@@ -729,8 +726,9 @@ leaves their recorded identities for reconciliation.
 `$board stop PORT --reason TEXT` pauses the selected port and terminates its
 verified host runner and helpers. The coordinator alone uses it. Add
 `--entry ID` to require a particular running entry on that port. Queued entries
-remain queued, and the pause prevents their launch. A port with no running
-entry is paused without signalling a process.
+remain queued, and the pause prevents their launch. With no running entry,
+stop still pauses the port and checks for a serving OS once the port lock is
+free.
 
 The daemon starts each runner in an isolated process session and records its
 PID, start time, process group and session. Stop takes the queue lock before
@@ -1001,8 +999,9 @@ the OS device of the next boot (`recovered_s`) or end when FEL appears first.
 The step `@wifi` saves the `--wifi` network on the board with the console's
 `setup` command, and only its exit status is recorded.
 The last step `@leave` ends the run with the outcome `left-running` once the
-others have passed. The card's OS keeps serving, as after a power-up, and the
-port's next run reclaims it.
+console sequence completes. An ordinary nonzero command status is recorded and
+the sequence continues. Review `boot_once.usb0_run.steps` before accepting the
+test. The card's OS keeps serving, and the port's next run reclaims it.
 Outside a run, `tools/sunstone.py usb --port P run COMMAND` does the same
 under the port's board lock, so it refuses while a run holds the port.
 
@@ -1134,38 +1133,22 @@ linker bounds cover the exact range. Application result bounds remain unchanged.
 
 ## Qualify on port 3-1
 
-The host checks build a deliberate watchdog probe:
+[`checks/board-runner.py`](../checks/board-runner.py) exercises the fake board,
+queue and probe instruction cases. Supplying `--hello` with a returning control
+ELF also checks CPU and cached GPU preparation. These checks establish host
+behavior. The [board runner evidence](evidence/board-runner.jsonl) records a
+returning upload control on port `3-3` and a frozen worker revision that
+returned to FEL on port `3-1`. [Card restore
+records](evidence/dram-training-restore.jsonl) show two approved slot boots
+left serving SSH and HTTP on port `3-3`.
 
-```sh
-~/.cache/sunstoneos/venv/bin/python3 -B checks/board-runner.py \
-  --out /absolute/new/check-directory --hello /absolute/cpu-return-hello.elf
-```
-
-Without `--hello`, the check runs its fake board, queue and probe instruction
-cases. Supplying the control ELF also checks real CPU and cached GPU preparation.
-The following artifacts are already built in the local cache:
-
-```sh
-hello="$HOME/.cache/sunstoneos/build/board-runner-1031/merged-hello/sunstone-a733-os-hello.elf"
-checks="$HOME/.cache/sunstoneos/build/board-runner-1031/probe-final"
-gpu="$HOME/.cache/sunstoneos/build/gpu-bisect-1031/crumbs/ladder-wdt4/2-firmware/sunstone-a733-os.elf"
-$board run "$hello" --port 3-1 --kind cpu-return
-$board run "$gpu" --port 3-1 --kind gpu-return
-$board run "$checks/qualification/watchdog-probe.bin" --port 3-1 --kind probe
-```
-
-Run these in order, inspecting each result before proceeding. The first expected
-outcome is `returned`, with the exact hello-compute payload read over USB0
-after the halt. The GPU control also predicts `returned`, with a decoded GPU
-receipt. A native GPU failure instead produces its retained first
-failure; it is physical evidence requiring investigation.
-
-The final probe records `EL3_ENTRY` and parks without touching storage or
-processor operating points. Its expected outcome is `watchdog-reset`, with
-`breadcrumbs.this_run=true`, last stage `EL3_ENTRY`, `dram_lost=true` and
-`quarantined=false`. Its CLI exit code is 1 because a watchdog reset is a failed
-image run. It tests recovery without repeating a failed workload. Stop after
-any unexpected transport failure or no-return and preserve the result path.
+For a change to recovery, first verify a normal return using the affected
+launch route. Then use a deliberate watchdog probe that records its entry and
+parks without touching storage or operating points. Check that the result
+records the probe's breadcrumb, lost DRAM, fresh FEL and a disarmed watchdog.
+Establish this behavior on the target port before relying on it for a new
+fault test. Stop on unexpected transport failure or no-return and retain the
+result path.
 
 NPU image preparation requires the domain already ON. Under the port lock,
 after reset, DDR preparation and the pre-run rail helper, the runner reads the

@@ -1,7 +1,11 @@
 # The network task
 
-**Status: implemented, host-tested and run on the board: the OS image's Wi-Fi network.** This is stage 3 of the [network stack design](designs/network-stack.md#8-stages), sections
-3.1 to 3.6. [On the board](#on-the-board) describes the integration.
+The OS image runs IPv4 networking over Wi-Fi in the AIC8800 radio owner.
+Host checks exercise the network task with scripted frames and a simulated
+radio. Board runs demonstrate DHCP, LAN TCP transfers, HTTP downloads, SSH and
+recovery of a fresh HTTP connection after one forced disconnect.
+[Network stack design](designs/network-stack.md#8-stages)
+[Radio evidence](evidence/radio.jsonl) [SSH evidence](evidence/ssh.jsonl)
 
 The network task is one execution context that owns a network device and every socket on it. Its code is in
 `network/`:
@@ -59,17 +63,20 @@ calls `net_pass`, which:
 5. puts each socket it read to sleep unless its application published meanwhile;
 6. returns the next deadline, or the current time when work arrived during the pass.
 
-No code in the task sets a periodic timer. The driver sleeps until an interrupt, a notification or the returned
-deadline. A task with nothing due does not wake: in the simulation below, two idle seconds after the DHCP lease and a
-DNS lookup took no pass.
+The protocol layer schedules deadlines instead of polling a periodic tick.
+The radio owner also services SDIO credit and power deadlines and sends a
+keepalive when the access point advertises a maximum idle period. The host
+simulation counts zero protocol passes in two idle seconds after DHCP and DNS.
 
 ## A device has four operations and two upcalls
 
 `struct net_dev_ops` is design section 3.6's interface:
 
-- `tx_room` gives the frames the device accepts now. For the Wi-Fi chip it is the smallest of three bounds: the cap
-  `Q` less the chip's buffers in use, the free buffers less the firmware's reserve of 2, and the 64 frames of one
-  transfer.
+- `tx_room` reports packing space in the device's current request. The
+  AIC8800 transport checks firmware credits separately, before the SDIO write.
+  An ordinary transfer takes at most 64 frames and leaves two buffers free for
+  firmware. The default cap is 64 occupied buffers, including unread receive
+  frames. The benchmark's reference mode can bypass the cap.
 - `tx_reserve` gives space for one frame in the buffer the device transfers from, and gives the same space again until
   `tx_commit`. The task builds each frame there directly, copying a TCP or UDP payload from its socket ring while it
   sums the checksum, so a payload is copied once on the way out.
@@ -83,7 +90,9 @@ numbers.
 
 ## Output order: priority, then deficit round robin with idle flows first
 
-Each socket with something to send is a flow. Flows of a higher priority (`SO_PRIORITY`) always go first. Within a
+Each socket with something to send is a flow. The task serves higher socket priorities first. The
+public socket API currently creates every application flow at priority 0.
+Internally generated control frames have the highest priority. Within a
 priority, deficit round robin gives each flow 1,514 bytes per round, one full frame. As in RFC 8290 4.2, a flow that
 had nothing to send joins a list of new flows, served before the old flows, and moves to the old list when its
 allowance runs out or, once, when it empties. A DNS query, a ping reply or a small control message from an idle socket
@@ -106,8 +115,7 @@ frames:
   The reset ring holds `rx_burst` / 86 resets (666 for the AIC8800), one for each minimum-size TCP segment (54 bytes,
   plus 32) that one transfer can carry.
 
-Frames are dropped only when frames keep arriving while the device takes none, as in the chip's pauses of 12 to
-49 ms. A test fills one transfer with full-size echo requests while the device takes nothing, checks that every reply
+If more replies arrive while the device cannot take output, the control ring can fill and drop frames. A test fills one transfer with full-size echo requests while the device takes nothing, checks that every reply
 is kept, and checks that a second such transfer loses replies and counts them.
 
 A socket flow whose next hop has no ARP entry is parked: the task asks lwIP to send an ARP request and serves the flow
@@ -125,7 +133,11 @@ gateway, DNS servers, pending DNS lookups, pending ICMP echoes, ARP entries (inc
 reassembly and control-ring frames, aborts active TCP connections, and wakes TCP and UDP applications with
 `SS_ST_ERROR` carrying `STCP_ERR_LINK_LOST`. TCP listeners stay bound across recovery while unaccepted connections are
 closed. `reorder_reset` drops held receive-reordering MPDUs and frees their stores. `net_link_up` brings the interface
-back up so DHCP or a static address can be re-acquired.
+back up so DHCP can acquire an address again or the configured static address
+can be restored. Applications must close and reopen affected UDP sockets and
+open new TCP connections. TCP listeners do not need to bind again during clean
+reassociation. The radio owner resumes traffic only after the new association
+has advanced the generation and the transport can accept data.
 
 ## Receiving: a direct path for TCP and UDP, lwIP for the rest
 
@@ -208,6 +220,26 @@ sends from, and reads from the ring the TCP receives into. The kernel's TX index
 its RX index the bytes received in order. A UDP socket's rings hold records: an 8-byte header (length, port and IPv4
 address, little-endian) and the payload. A listener's RX index counts the connections waiting for `net_tcp_accept`,
 with no ring behind it.
+
+## Applications use asynchronous IPv4 sockets
+
+[The TCP API](../include/sunstone_tcp.h) supports listening, accepting,
+connecting, stream I/O and DNS lookup. [The UDP API](../include/sunstone_udp.h)
+supports bound or ephemeral ports, unicast and multicast sends, and unicast
+receive. One application task owns each socket. Its first network call can
+start Wi-Fi. The radio owner completes socket requests and signals application
+notification index 0. The caller moves stream bytes or datagrams through the
+shared rings without asking the radio owner to copy them.
+
+A successful open call can return a handle before the owner establishes the
+socket. The caller should retry when notified. A TCP listener can wait for the
+network, while a TCP connect attempt fails if the owner has no usable address.
+TCP accepts partial writes. UDP accepts a whole datagram or queues nothing.
+TCP and UDP receive can arm a notification on an empty ring. UDP send does not
+arm a notification on a full transmit ring, so a producer needs another retry
+event. TCP receive reports orderly end of stream and connection failure as
+the same result (`-1`). Close waits for the owner to reclaim the handle. DNS
+lookup waits with a caller-supplied expiry.
 
 ## lwIP's timers run as one-shot deadlines
 
@@ -334,9 +366,8 @@ The OS image (`cmake/sunstone-os-core.cmake`) runs the network task as the board
 owner's event loop, so it exists only in builds that define `SUNSTONE_A733_RADIO_IRQ`, which every OS image does; a
 radio built without that loop refuses to start a network.
 
-- `drivers/net/aic8800_netdev.c` is the device. The radio owner calls its poll at the station's network stage, on
-  the network core beside the radio's interrupt (core 5 in the OS image, `A733_SMP_NETWORK_CORE`;
-  [service placement](designs/service-placement.md#the-rule)). A poll steps the transport, and keeps stepping while it parses a received
+- `drivers/net/aic8800_netdev.c` is the device. The radio owner calls its poll at the station's network stage, in
+  the [elastic A55 pool](designs/service-placement.md). INTID 194 stays on core 0. A poll steps the transport, and keeps stepping while it parses a received
   transfer. It hands each data frame through reordering to `net_rx`, calls `net_rx_end` once the transfer's records
   are exhausted, and runs `net_pass` when a pass is due: a wake from `net_notify`, a received transfer, the pass's
   returned deadline, or room in the data worker after a pass that ran out of it.
@@ -366,45 +397,29 @@ The image records core 0's time per task and per interrupt for each phase (`incl
 interrupt (INTID 194) wherever it is routed. The network's time is the radio owner's, since the network task runs in
 it; with the owner on the network core, core 0's record holds the other services alone. The record also lists the
 owner's interrupt wakes by the time from the interrupt to the owner running, per phase, and `tools/radio_result.py`
-reads them with the interrupt's rate and handler time as `timeline.interrupt_cost`. A build with
-`SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` routes INTID 194 to core 0 and keeps the owner on core 5, to measure what that
-costs.
+reads them with the interrupt's rate and handler time as `timeline.interrupt_cost`. With the elastic pool disabled,
+`SUNSTONE_A733_RADIO_IRQ_ON_SERVICE_CORE` routes INTID 194 to core 0 and keeps the owner on core 5
+to measure the cost of splitting them.
 
-Six LAN runs on board 3-1 on 2026-12-18 compared the two placements, alternating, three each, from one tree. With the
-interrupt on core 5 (entries 1797663983244168294-dfedf32e, 1797664159889850176-e65d2191,
-1797664313061740763-b00abc21), the owner ran 3 to 4 us after the interrupt at the median, at most 6 us. With it on core 0
-(entries 1797664089833916233-7756f3fa, 1797664236459172800-0929b87b, 1797664389644629185-f4c7e64d), the median was 4 to 5
-us and the maximum 10 to 13 us: the cross-core wake adds about 1 us typically and 7 us at worst. The handler took 1.3 to
-1.6 us per interrupt on core 0 and 1.5 to 2.0 us on core 5. The download raised about 9,000 interrupts a second, which
-cost core 0 1.4% of its time. The rates overlapped: the reference upload ran at 223 to 281 Mbit/s with the interrupt on
-core 5 and 134, 223 and 230 with it on core 0; the current upload at 175 to 199 against 171 to 192; the download at 271
-to 287 against 289 to 292. Core 0 ran nothing else heavy in these runs, so they measure the wake and the handler alone,
-not core 0's other services under this load, and not its longest masked spans.
+The dedicated-core measurement placed the radio owner and its interrupt on core 5. The service-placement run records 39.8% owner utilization during a
+241.4 Mbit/s download. A returning port 3-1 run downloaded a 90 MB HTTP body
+at about 257 Mbit/s. The LAN run with BBR ACK aggregation and disabled data
+confirmations recorded a 201 Mbit/s upload. An induced disconnect run opened a fresh HTTP connection
+in 2.51 s and transferred 90 MB at 273.4 Mbit/s after reacquiring the address
+and resolving the name again. These runs have no concurrent inference or
+robotics workload. [Service placement](evidence/service-placement.jsonl)
+[Radio runs](evidence/radio.jsonl)
 
-The OS image replaced FreeRTOS+TCP with the network task after alternating runs of both on 2026-12-09, each with
-6-second phases against the local peer on the same access point. The network task's TCP used CUBIC in these runs:
+A port 3-3 card-boot run acquired its DHCP lease 151 ms after association.
+The first request went unanswered and the ACK followed the retransmission
+at 125 ms. This is one startup observation. It does not establish acquisition
+time for other access points or repeated spontaneous link loss.
+[Card-boot radio evidence](evidence/radio.jsonl)
 
-- Uploads: 98 to 272 Mbit/s with the network task, 34 to 197 Mbit/s with FreeRTOS+TCP, measured from the end of the
-  first second.
-- Download: 34.0 to 36.7 Mbit/s with the network task, 36.3 to 38.5 Mbit/s with FreeRTOS+TCP, a difference inside
-  the runs' spread.
-- Core 0 during the download: 1,075 to 1,222 ms with the network task, 1,288 to 1,963 ms for the radio owner and the
-  IP task together with FreeRTOS+TCP.
-- FreeRTOS+TCP failed to publish its record in three of four runs.
-
-BBR, the TCP's default since then, uploads slower on the board. In four LAN runs on 2026-12-09 (entries
-1796884579924709197-82e3e1c6, 1796886174998264973-9d1e3c4c, 1796886320432810919-0aa5e3b3 and
-1796886381818686069-d3ae29c9) the current-flow upload ran at 21 to 58 Mbit/s after its first second, with no loss,
-against 98 to 205 Mbit/s with CUBIC. The pacing gate blocked 640 to 700 output calls per second in that upload,
-including calls triggered by incoming ACKs. Core 0 spent 20 to 53 ms per uploaded megabyte, against 13 to 14 ms with CUBIC. The download, 30.4 to
-46.6 Mbit/s after its first second, overlapped the CUBIC runs.
-
-Two changes followed: BBR's ACK-aggregation allowance was restored, and data frames stopped asking for transmit
-confirmations ([radio data](radio-data.md)). One LAN run with both (entry 1796888342565645055-e2517f77) uploaded at
-192 Mbit/s in the current flow after its first second, with 2,170 pacing waits a second, and downloaded at
-214 Mbit/s. Core 0 spent 9.3 ms per uploaded megabyte. The run does not separate the two changes' shares. The
-internet HTTP download that followed (entry 1796888420742712023-77810dca) received 90,000,000 bytes at 257 Mbit/s,
-with no MPDU re-sent by the access point.
+The host checks cover UDP in both directions and IPv4 fragmentation. In the
+recorded board fragmentation check, the sender queued 2,048 bytes and the
+exchange validated zero reply bytes. A physical fragmented echo remains
+open. [Board UDP evidence](evidence/radio.jsonl)
 
 ## Running the checks
 
@@ -421,9 +436,15 @@ It takes about 15 s.
 
 ## Remaining
 
-- Robot-facing latency under load: the 99th-percentile round trip of the peer's pings during an upload was 46 to
-  546 ms on both stacks.
-- The OS side for applications: the application's mapping of the socket pages, the POSIX and ring calls of stage 4,
-  and `SO_PRIORITY` from the creating thread.
-- ICMP errors to the TCP (path MTU discovery, RFC 5927 checks).
-- An application that notifies the task without publishing costs a pass each time; nothing limits that rate yet.
+- Make UDP backpressure usable by a task that sleeps between sends. Check
+  payloads against the IPv4 limit before queuing, then arm a transmit wake
+  when the complete record cannot fit. The current wrapper returns 0 for a
+  payload above 65,507 bytes if the ring can hold it, even though the ring
+  layer will always refuse it. [UDP implementation](../apps/os/tcp.c)
+- Measure control datagram and SSH command latency during sustained bulk
+  transfer and concurrent inference. Record tail latency, loss, throughput
+  and application wake times. The host simulation cannot bound the radio or
+  access-point queue, and the historical ping tails under upload range from
+  46 to 546 ms. Repeat the mixed workload after a same-network reconnect.
+- Deliver ICMP errors to TCP for path MTU discovery and implement the checks
+  in RFC 5927.

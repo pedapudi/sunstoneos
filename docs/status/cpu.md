@@ -1,53 +1,84 @@
 # CPU, interrupts and scheduling
 
-**Status: implemented.**
+**Status.** All eight cores start in the native FreeRTOS image. Board evidence
+covers finite coherent workloads, interrupt delivery and task context on both
+core types. Startup repeatability, sustained execution and fault recovery
+remain open.
 
-Eight-core FreeRTOS startup, GIC-600 handling, cache publication, timer and inter-core interrupts, task context restoration, CPU clock ownership and bounded normal return have software evidence. Qualification is limited to the frozen workloads in the scope.
+## CPU startup, interrupt delivery and stop
 
-**Software evidence:** host, emulator, source.
-
-**Board-qualified scope:** The returning workload runs 32 floating-point rounds
-per core across six Cortex-A55 and two Cortex-A76 cores. It demonstrates
-background scheduling, inter-core interrupts, per-core timer delivery, seven
-independently observed secondary OFF states and restoration of saved RAM and
-control registers. One eight-worker CPU-only mimus input matches its 90-frame
-reference at the bin-4 top operating points. A corrected reliability workload
-completes 4096 rounds in 4096 ticks on all eight pinned CPUs with matching
-payload digests, seven secondaries off and WDT0 disarmed. Three returning
-controls on port 3-1 normalize all secondary policies to static OFF and return
-normally without a replug. With cacheable EL1 walks, checksum controls return
-on both clusters and one 512-frame recognition matches its reference in
-422.803 ms on port 3-3. The records list the queue entries.
+- **Admission and startup.** Cores 0–5 are Cortex-A55 and cores 6–7 are
+  Cortex-A76. The hardware core number is MPIDR Aff1, with Aff0 equal to zero.
+  Card stage 2 holds secondaries in static OFF before admitting cache ownership.
+  The OS monitor publishes the entry and mailbox before releasing that policy
+  and requesting power. Each secondary reports arrival and waits for release
+  until the primary has completed the power request and cleared its controls.
+  A failed check or startup deadline records a failure and stops or parks the
+  CPU. The watchdog owns recovery when boot cannot proceed.
+  [Stage-2 CPU owner](../../boot/a733/stage2/cpu.c) ·
+  [OS monitor](../../apps/os/boot.c) · [entry protocol](../cpu-entry.md)
+- **Coherence and IRQ admission.** The monitor verifies core and shared DSU
+  identity, publishes initial memory, and discovers GIC-600 redistributors by
+  affinity. It powers each redistributor separately from its CPU. All eight
+  cores rendezvous after local interrupt setup and again before entering
+  cached Nonsecure EL1. The IRQ port saves the integer and floating-point
+  context on the default build. Reschedule SGIs use the target's Aff1.
+  PPI 30 drives local one-shot scheduler deadlines in the default build.
+  Periodic control images use CPU0 for the global tick. CPU0 also handles
+  the shared virtual-timer deadline on PPI 27.
+  [Cached continuation](../../platform/a733-smp-cached/continue.c) ·
+  [IRQ dispatch](../../apps/os/platform.c) ·
+  [Timer selection](../../cmake/sunstone-os-core.cmake)
+- **Placement and clocks.** CPU0 hosts the supervisor. Default application
+  affinity uses the available A55 cores. Explicit application placement can
+  include both A76s, subject to the image's grants. The thermal owner runs
+  the CPU clock driver and requests the supported speed bin's top CPU-B,
+  CPU-L and DSU points. An application can query `ss_clock_ready()` for
+  completion of that boot sequence. Measured topology is an opt-in API.
+  [Placement](../../include/a733_smp_placement.h) ·
+  [Clock owner](../../apps/os/cpu.c) · [Topology](cpu-topology.md)
+- **Resident stop.** Application completion publishes a result while the
+  OS keeps running. A bench `halt` quiesces devices for USB0 readback while
+  secondary cores can still service interrupts. On `reboot usb`, the
+  supervisor finishes quiescing owners and requests that each secondary
+  stop its timers, mask interrupts and park in EL1. CPU0 proceeds to reset
+  after the parking deadline and records any missing acknowledgments. FEL
+  entry follows a system reset. Earlier returning images measured secondary
+  power-off and restored boot state and DRAM in place.
+  [Stop supervisor](../../apps/os/cpu-return.c) ·
+  [Bench stop](../designs/failure-return.md)
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence or design |
-| --- | --- | --- | --- |
-| Eight-core startup, GIC-600, timers, inter-core interrupts | qualified on the board | 32 rounds on each of 8 cores; 7 secondaries observed OFF | [records](../evidence/cpu.jsonl); [multicore skill](../../.agents/skills/sunstone-a733-multicore/SKILL.md) |
-| Bounded normal return and static-OFF normalization | qualified on the board | 3 returning controls on port 3-1, 10.5 to 11.0 s | [records](../evidence/cpu.jsonl) |
-| Reliability workload | qualified on the board (one run) | 4096 rounds in 4096 ticks, 69.2 s | `1793513595977482947-679bf1ea` in [records](../evidence/cpu.jsonl) |
-| CPU-B, CPU-L and DSU top operating points | qualified on the board (returning workload, port 3-3) | 2002, 1794, 1274 MHz; CPU-bound loop 3.85 times (A55) and 2.06 times (A76) | [top points](../designs/cpu-top-opp.md); [records](../evidence/cpu-top-opp.jsonl) |
-| A76 placement, CPU clock grants, in-line SGIs in the OS image | host-tested | Idle tick 554 instructions, 0 SGIs (base 1,345, 5) | [A76 design](../designs/cpu-a76-dvfs.md); [records](../evidence/cpu-a76-dvfs.jsonl) |
-| Integrated OS image at the top points (B1, TOP) | open | Predicted 2.10 s at boot rates, 1.20 s at the top points | [top points](../designs/cpu-top-opp.md) |
-| Cold secondary ownership through static OFF | host-tested | 23 owner cases, stage2 80 bytes below 32 KiB | [design](../designs/cold-cpu-static-off.md); [records](../evidence/cold-cpu-static-off.jsonl) |
-| Thermal capture after returning recognition | host-tested | 33,816 bytes in two ROM reads; longer-input run did not return | [design](../designs/cpu-return-thermal.md); [records](../evidence/cpu-return-thermal.jsonl) |
-| Cacheable EL1 table walks | default enabled; core-6 A/B, both cluster controls and 512-frame recognition pass | 68.458% fewer walk-loop cycles; recognition 422.803 ms versus 422.783 ms reference | [design](../designs/cpu-table-walks.md); [records](../evidence/cpu-table-walks.jsonl) |
-| Performance modes (high and low) | host-tested | 3 CPU requests and 2 PMIC writes per full switch | [design](../designs/performance-modes.md); [resident](../designs/resident-performance.md); [records](../evidence/performance-modes.jsonl) |
-| Sustained scheduling, WFI idle, retention, cluster power-down, PMU events | open | Instruction-model evidence only | Open work below |
+| Capability | Evidence | Scope |
+| --- | --- | --- |
+| Eight-core entry, cache coherence and context | Board-demonstrated in returning images | All eight reached first task and preserved task context across the tested interval. Separate coherent transfer and atomic tests passed on the secondaries. The 32-round workload verified cross-core interrupts and secondary timer delivery through the IRQ frame. [SMP records](../evidence/a733-smp-supervised.jsonl) · [Returning workload](../hardware-worklog-20261031.md) · [Operating-point records](../evidence/cpu-top-opp.jsonl) |
+| Pinned eight-core reliability workload | Board-demonstrated in one returning image on port 3-3 | All eight completed 4096 rounds in 4096 ticks with matching payload digests. Seven secondary OFF states, normal return and watchdog disarm were observed. [CPU records](../evidence/cpu.jsonl) |
+| Startup from static OFF | Host-checked for the cold stage-2 owner | Returning controls on port 3-1 demonstrated static-OFF normalization and reuse without a replug. The controls exercised a different ownership path from the card loader. [CPU records](../evidence/cpu.jsonl) · [Cold owner checks](../evidence/cold-cpu-static-off.jsonl) |
+| Normal and failure endings | Scoped board evidence for returning images. Resident stop implemented and host-checked | Selected GPU, NPU and storage application failures reached FEL with native retirement verified, seven secondaries OFF and no watchdog reset. Those records exercise the returning image's teardown. Resident reset coverage belongs to the [card boot and recovery records](../designs/card-boot.md). [Failure records](../evidence/failure-return.jsonl) |
+| CPU and DSU top operating points | Board-demonstrated in finite returning images | Bin 4 runs used CPU-L at 1794 MHz, CPU-B at 2002 MHz and DSU at 1274 MHz. Capacity and recognition checks apply to their measured inputs. [Operating-point records](../evidence/cpu-top-opp.jsonl) · [Capacity](cpu-topology.md) · [Recognition](mimus-cpu.md) |
+| Cacheable EL1 table walks | Default enabled. Board-demonstrated on both CPU types | The walk loop, both cluster controls and a 512-frame recognition check passed within their recorded scope. [Table-walk records](../evidence/cpu-table-walks.jsonl) |
+| Wait-for-interrupt idle and PMU events | Board-demonstrated on CPU0 in finite probes | A single-core image woke from WFI on all 1,000 ticks in one second. The A55 PMU probe checked six events. All-core interrupt wake and broader A76 PMU qualification remain open. [Power-state records](../evidence/cpu-power-states.jsonl) · [PMU records](../evidence/cpu-pmu.jsonl) |
+| Runtime performance modes and CPU fault capture | Host-checked | Physical mode changes, fault-record retention and recovery are open. [Performance modes](../evidence/performance-modes.jsonl) · [Fault capture](../evidence/cpu-fault-reset.jsonl) |
 
 ## Open work
 
-1. Repeat the corrected reliability workload from three cold starts; one run passes, so repeatability and full restoration are unqualified.
-2. Qualify sustained scheduling, broader coherence and per-core IRQ workloads, induced-fault recovery, and idle, wake and thermal transitions.
-3. Locate the fault of the longer-recognition nonreturn. Repeat it only with a concrete correction or a narrower hypothesis.
-4. Qualify WFI idle behavior (instruction-model evidence only), retention and cluster power-down.
-5. Broaden PMU event qualification beyond the forced-walk loop and main-core application windows in the [table-walk records](../evidence/cpu-table-walks.jsonl) and the single-core result in [cpu-pmu.jsonl](../evidence/cpu-pmu.jsonl).
-6. Release the held static-OFF policy through the reviewed path before later multicore consumers use it.
-7. Run the integrated OS image at the top points (B1, then TOP), the performance-mode board case and the longer-input thermal capture; see the design docs listed above.
+1. Run the eight-core workload on the resident image across cold boots. Check
+   identity, cache visibility, timer and SGI delivery, payload integrity, and
+   context on both A76s. For the ending, capture all seven park acknowledgments
+   and a successful reset to FEL.
+2. Qualify all-core WFI wake, sustained per-core interrupt and coherence
+   workloads, retention, cluster power-down and CPU fault recovery. Track
+   scheduler masking and wake timing in the [latency status](latency.md).
+3. Qualify runtime operating-point changes under load and follow
+   [power and thermal status](power-thermal.md) for thermal recovery.
+   Narrow the unresolved longer recognition nonreturn before rerunning it.
+   [Return and thermal capture records](../evidence/cpu-return-thermal.jsonl)
 
 ## Evidence
 
-Board results are records in `docs/evidence/cpu.jsonl`; add one with `tools/evidence.py add`. Design records: [A76 and operating points](../evidence/cpu-a76-dvfs.jsonl), [top points](../evidence/cpu-top-opp.jsonl), [static OFF](../evidence/cold-cpu-static-off.jsonl), [thermal capture](../evidence/cpu-return-thermal.jsonl), [performance modes](../evidence/performance-modes.jsonl), [resident performance](../evidence/resident-performance.jsonl).
+Board results are records in `docs/evidence/cpu.jsonl`. Add a record with
+`tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 4 records in `docs/evidence/cpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.

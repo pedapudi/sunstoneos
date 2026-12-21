@@ -1,14 +1,16 @@
 # Memory qualification image
 
-Status: **implemented** and host-modeled. One board run has passed the data-line,
-address-line, window-scan and page-signature tests over the whole tested map
-(record `1793600664425885881-a871e54d` in
-[the memory and DMA evidence](evidence/memory-dma.jsonl)); March C- has not run
-on a board. The image links the [native probe contract](board-probe-contract.md):
-it runs under `tools/board.py --kind probe` with its contract as `--input`,
-and the runner's WDT0 arming, the 0x734 renewals and the return to FEL are
-the probe library's. The DMA0 cache-maintenance and reachability cases are not
-built, and admission refuses their contract bits.
+**Status** — The probe is implemented and host-modeled. After a FEL training
+restore, both boards passed the window scan, page signature and March C-
+over 12,224 MiB with no mismatch. March C- took 61.339 s on port 3-1 and
+61.328 s on port 3-3. A separate port 3-1 run passed the data-line and
+address-line tests. [March records](evidence/memory-qualification.jsonl) ·
+[Address tests](evidence/memory-dma.jsonl)
+
+The image uses the [native probe contract](board-probe-contract.md). The
+runner uses `tools/board.py --kind probe` with the contract as `--input`.
+The probe library handles WDT0 arming, the 0x734 renewals and return to FEL.
+Admission refuses the unimplemented DMA0 cache and reachability test bits.
 
 The [design](designs/memory-qualification.md) gives the reasoning and the
 budgets; [the evidence records](evidence/memory-qualification.jsonl)
@@ -20,10 +22,9 @@ as built.
 The board has 12,288 MiB of LPDDR5 at physical `0x4000_0000`–`0x3_4000_0000`.
 The image runs one FreeRTOS task on the boot Cortex-A55, tests the DRAM outside
 the 64 MiB it occupies and returns to the ROM's FEL interface. The host then
-reads a checksummed record over USB0. A run lasts as long as its contract's budget allows; the
-March C- test over the whole map takes about 71 s (estimated), one run with
-the [full-map input](#full-map-run-on-a-board). An *offset* is a
-physical address minus `0x4000_0000`, and a *block* is 2 MiB.
+reads a checksummed record over USB0. Each recorded March C- pass used one
+[full-map input](#full-map-run-on-a-board). The contract bounds the run time.
+An *offset* is a physical address minus `0x4000_0000`, and a *block* is 2 MiB.
 
 Each run follows these steps:
 
@@ -433,11 +434,11 @@ $PY checks/memtest-emulate.py --elf BUILD/a733-memtest.elf --binary BUILD/a733-m
 
 ## Board evidence that would confirm the image
 
-Every record of a session carries the magic word, a valid checksum and the
-contract's sequence, and its remote-writer sample names only OR100, CE and
-USB0. DAIF shows SError unmasked. The scan passes, the address result covers
+The separate bandwidth and latency harness and chained resume across
+multiple inputs still need a board run. Every record of that session carries
+the magic word, a valid checksum and the contract's sequence. Its
+remote-writer sample names only OR100, CE and USB0. DAIF shows SError unmasked. The scan passes, the address result covers
 offset bits 6–33 with no failure, and no mismatch, unconfirmed hit or digest
 change appears. The first run of a session passes the signature with no abort
 and records the harness table and clock words. The resume addresses chain
-across the tested map, and the measured scan and march times replace the
-estimates.
+across the tested map.

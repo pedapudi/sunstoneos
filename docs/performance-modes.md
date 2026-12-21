@@ -6,9 +6,10 @@ default, selects the highest point for the chip's speed bin. **Low** selects the
 at the lowest vendor voltage. Thermal limits override either selection.
 GPU switching requires the GPU service and its exclusive rail authority.
 
-Status: implemented in supervised and resident recorded OS images. Native
-builds and focused software checks pass; physical live switching and recovery
-remain unqualified. The [CPU/NPU board runbook](board-runbooks/performance-modes.md)
+**Status:** The OS links the service in every image and enables it for bin 4.
+Focused software checks cover runtime switching. The high fixed points have
+board evidence. Live high/low/high switching and recovery still need physical
+qualification. The [CPU/NPU board runbook](board-runbooks/performance-modes.md)
 records the prerequisites for its initial physical case.
 
 ## The two modes
@@ -26,19 +27,21 @@ the two CPU clusters; you never select it.
 | GPU | 1008 MHz, 960 mV | 600 MHz, 800 mV |
 | NPU | 852 MHz, 800 mV | 492 MHz, 800 mV |
 
-A board of another speed bin has no table entry yet: the image reports the
-rates it reads and refuses every switch. [The design](designs/performance-modes.md)
+The performance table contains only bin 4. Other bins use the separate
+CPU clock startup path. It raises clusters where reviewed points exist and
+exposes no runtime mode switch. [The design](designs/performance-modes.md)
 gives the source of every point.
 
 ## Images that have the service
 
 Every OS image has the service. It starts on a chip whose speed bin has
-performance modes (`os_cpu_perf_modes` in `apps/os/cpu.c`), and its boot
-switch to the high mode is the raise of both clusters to the bin's top points
-([CPU clocks](cpu-clock.md#the-speed-bin-bounds-the-operating-points)). On a
-chip of another bin the service does not start. The points are the reviewed
-points of `tools/cpu-reviewed-points.json`. See
-[the OS service](os-image.md#performance-mode-service-usb0-operation-8).
+performance modes (`os_cpu_perf_modes` in `apps/os/cpu.c`). The CPU boot
+switch requests the top points after all five sensors have valid readings and
+the policy is NORMAL. If this admission stays blocked for 500 ms, the service
+enters runtime command handling without issuing the boot request. The GPU and
+NPU select their startup points when opened. The current image selects High
+at boot. Low is available through a runtime request. [CPU clocks](cpu-clock.md#the-speed-bin-bounds-the-operating-points),
+[OS service](os-image.md#performance-mode-service-usb0-operation-8)
 
 ## Switching from the host
 
@@ -77,12 +80,12 @@ state fails the OS and retains its resources.
   OS. See [the GPU design](designs/gpu-performance.md).
 - **NPU.** Retuning requires local stop. Its PLL and power ownership remain
   retained, and each command has a fixed deadline independent of the finite
-  application's deadline. Performance commands do not start another inference.
-  The finite NPU application runs at the boot mode's rate; explicit low boot
-  selects 492 MHz.
-- **Thermal limits.** Under THROTTLE the CPU clusters drop to 1014 MHz
-  when above that rate. At NORMAL the driver restores the points applied
-  before throttling; an interrupted mode switch is not resumed.
+  application's deadline. A performance command leaves the NPU stopped at its selected rate. Starting
+  another inference requires the NPU caller's own reopen path.
+- **Thermal limits.** Under THROTTLE the bin-4 CPU driver selects
+  intermediate points or the floor according to the cause and temperature.
+  NORMAL restores the points applied before throttling. A mode switch that
+  thermal policy interrupted must be requested again. [Thermal clock order](cpu-clock.md#the-thermal-policy-selects-operating-points)
 - **Runtime switching.** Runtime switching requires qualification beyond cold
   startup at a fixed point. Per-operation deadlines remain finite while the
   OS runs. Uncertain transitions stop watchdog renewal and retain

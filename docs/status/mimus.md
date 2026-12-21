@@ -1,39 +1,53 @@
 # Mimus application acceptance
 
-**Status: implemented.**
+**Status: implemented.** The [external application](../mimus.md) selects CPU
+recognition by default and can build with either NPU or GPU assistance.
+Host checks exercise recognition, pacing and device adapters. The physical
+results below cover earlier application and engine revisions. Qualification
+of the [current pins](../../apps/mimus/source.json) remains open.
 
-**Software evidence:** host.
+## Recorded speech on the board
 
-**Board-qualified scope:** One recorded 57,440-sample input on port 3-1 returns
-normally with seven secondary CPUs off and complete reference parity: 90 frames,
-transcript `There was silence.`, compute 135.673 ms against the 179.5 ms limit.
-A paced replay of the same input passes six fresh native sessions with full
-segmented parity, complete version 2 thermal reports and rail cleanup; median
-compute is 92.670 ms. A 20.46 s recording (512 encoder frames) on six Cortex-A55 cores and two Cortex-A76 cores returns normally with the host engine's transcript and checksums: compute 595.9 ms on the CPU engine with the front end's frames split between the eight workers by each worker's measured log-mel frame time (599.4 ms with the frames on two workers), 422.8 ms with the encoder's 16 layers on the NPU, 308.6 ms with the subsampling on the NPU as well, no conversion between NPU graphs that clips codes, and the entry and convolution jobs on alternating graph copies (317.7 ms without the copies; two earlier runs of the subsampling missed their timing predictions; [NPU status](npu.md)), 271.5 ms with the subsampling's mask applied inside its first convolution instead of by a shader multiplication, 255.3 ms with the attention's position biases and scale folded into its query projection, and 251.3 ms with the front end's frames on all eight workers and the CTC head run on each tile of the last layer while the NPU finishes. These runs do not qualify corpus latency, retained-state
-replay, sustained multi-utterance capture or thermal and fault recovery.
+| Path | Demonstrated scope | Evidence |
+| --- | --- | --- |
+| CPU, boot core only | The 3.59 s recording (90 frames) matches the reference and returns normally. WAV parsing through final formatting takes 135.715 ms (0.03780× audio duration), including 135.673 ms of recognition compute. Model loading and packing take 92.095 ms separately. | `1793516356151336408-cac6790a` in [mimus.jsonl](../evidence/mimus.jsonl) |
+| CPU, eight workers | The 20.46 s recording (512 frames) matches the CPU reference checksums and formatted text. WAV parsing through final formatting takes 596.074 ms (0.02913×), including 595.937 ms of compute. | `1796900479423934850-1cde1487` in [mimus.jsonl](../evidence/mimus.jsonl) and its decoded result |
+| CPU, development corpus | All 32 recordings match their references. Aggregate compute is 0.027510× audio duration and the largest clip-level factor is 0.032972×. | [CPU qualification](mimus-cpu.md) |
+| CPU, paced replay | Six fresh sessions replay the 3.59 s clip with exact segmented output and normal return. Compute ranges from 92.585 to 92.719 ms. | `mimus-acceptance-summary` in [mimus.jsonl](../evidence/mimus.jsonl) |
+| NPU subsampling and encoder, CPU front end and decoding | The same 512-frame clip takes 250.843 ms from WAV parsing through formatting (0.01226×), including 250.701 ms of compute. The 145-graph pack completes 772 jobs. Formatted text and feature checksum match the CPU reference, and the log-probability checksum matches the NPU simulator chain. Preparation takes 62.899 ms separately from recognition and model load. | `1796968885579385349-5949127f` in [npu.jsonl](../evidence/npu.jsonl) and its decoded result |
+| GPU linear layers | An earlier placement runs in 327.476 ms against 135.474 ms CPU-only. Two later paths verify every sum on the CPU. The rewritten driver took 1,235.034 ms and the cooperative producer took 802.015 ms for 189 jobs. Both preserved reference output. These verification timings include the CPU recomputation. | `gpu-recognition-vs-cpu-only` and `1796895985250656318-68eed584` in [gpu.jsonl](../evidence/gpu.jsonl) and [the cooperative run](../evidence/gpu-recognition.jsonl) |
 
-Mimus runs through the SunstoneOS application kit from its own repository ([apps/mimus/source.json](../../apps/mimus/source.json)).
+The [0.05× performance goal](../goal.md)
+covers complete warm recognition. The CPU and NPU single-clip WAV-to-format timings above
+fall within it, and the NPU timing is above the 0.01× stretch target. The
+32-recording figures cover compute. The paced replay range measures compute
+during segmented recognition. Model loading and live end-of-speech latency
+have separate timing boundaries. The bench's wall time also includes board
+preparation, upload and return.
 
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| Recorded input through the application kit, CPU engine | qualified on the board | 135.673 ms compute against the 179.5 ms limit; 90 frames; exact transcript | `mimus-acceptance-summary` in [mimus.jsonl](../evidence/mimus.jsonl) |
-| Paced replay, six fresh native sessions | qualified on the board | Median compute 92.670 ms; full segmented parity | [mimus.jsonl](../evidence/mimus.jsonl) |
-| Recorded 512-frame input, CPU engine on eight workers across the six A55 and two A76 cores | qualified on the board | 599.4 ms compute; text and checksums equal the host engine's | `1794107014170351336-e7854a09` |
-| Eight CPU workers | host-tested for the two-core SMP model and the OS build; run on the board only in the 512-frame record above | The record above | [mimus-eight-workers.md](../designs/mimus-eight-workers.md); [mimus-os-eight-workers.md](../designs/mimus-os-eight-workers.md) |
-| Accelerator-assisted recognition | NPU qualified on the board at 512 frames; GPU host-tested | NPU: compute 422.8 ms against 599.4 ms on the CPU, 308.6 ms with the subsampling on the NPU as well, no conversion between NPU graphs that clips codes, and the entry and convolution jobs on alternating graph copies, 271.5 ms with the subsampling's mask inside its first convolution (`1794512615335201916-41b66297`), 255.3 ms with the position biases and scale folded into the query projection (`1794522682691274524-5eac6fe7`), and 251.3 ms with the front end on all eight workers and the head per tile (`1794590078179771720-1d80956f`); GPU: see [GPU status](gpu.md) | [gpu-recognition.md](../designs/gpu-recognition.md) |
-| Sustained replay, multi-utterance capture, live input, retained-state replay, thermal and fault recovery | open | None | None |
+NPU host/simulator checks span 90, 300, 512 and 1024 encoder frames. On the
+12 held-out utterances used for the host comparison, CPU and NPU each
+produce eight word errors in 142 reference words. Physical NPU recognition
+evidence covers one 512-frame input. See [NPU status](npu.md) for its per-stage
+results and graph accuracy scope.
 
 ## Open work
 
-1. Qualify sustained replay and multi-utterance capture on the board.
-2. Qualify live input.
-3. Qualify GPU-assisted recognition on the board.
-4. Qualify retained-state replay and thermal and fault recovery.
-5. Fix the metadata watcher path issue so that reading each result directly from the result file, the current workaround, is no longer needed.
+1. Run recorded control and repeated warm corpus recognition with the
+   current pins. Compare output parity and `TIMING total_us` per clip, with
+   model loading and accelerator preparation reported separately.
+2. Extend physical NPU coverage to other recording lengths and repeated
+   utterances under concurrent CPU, radio and sensor workloads. Capture
+   thermal and fault recovery for sustained use.
+3. Qualify live I2S microphone and Bluetooth headset input through
+   formatted output. Exercise sustained capture, host-to-local inference
+   fallback and keyboard delivery, including speech that arrives while local
+   recognition is busy. Measure end-of-speech latency separately.
 
 ## Evidence
 
-Board results with a queue entry are records in [mimus.jsonl](../evidence/mimus.jsonl), added with `tools/evidence.py add`; the revisions and queue entries of the acceptance runs are in the record `mimus-acceptance-summary`.
+The table indexes retained board results. The acceptance summary reports
+92.670 ms as the upper median of six pacing runs.
 
 <!-- evidence-table:begin -->
 11 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.

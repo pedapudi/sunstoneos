@@ -1,95 +1,103 @@
-# SunstoneOS subsystem index
+# SunstoneOS handoff
 
-Device-owner notification changes have passing NPU recognition, thermal capture,
-GPU lifecycle, read-only SD and CPU/background records in
-[NPU](evidence/npu-owner-events.jsonl), [thermal](evidence/thermal-owner-events.jsonl),
-[GPU](evidence/gpu-owner-events.jsonl), [SD](evidence/sd-owner-events.jsonl) and
-[other-owner evidence](evidence/other-owner-events.jsonl). Physical DMA and I2S
-validation needs current nonsecure DMA access authority. Headset validation
-needs an accessory and admitted input. The radio uses four-bit 25 MHz for bootstrap
-and has run sustained traffic at tuned 200 MHz SDR104. [Radio data](radio-data.md)
+**21 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
+kernel with one trusted application. Work can now start from a card-booted
+system, a USB development image or a host model. The useful next step is to
+run the services together under load and prove that they stop safely.
+[Engineering review and priorities](reviews/robotics-and-inference.md) ·
+[Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
-[Remaining provider waits](designs/remaining-owner-waits.md)
-cover Type-C, GPIO power, PMIC and legacy diagnostics.
+For a first application, follow the [programming guide](application-guide.md)
+and [image build](os-image.md). For a deployed board, start with
+[setup and login](designs/board-setup.md). If discovery fails, use the
+[USB console](designs/system-information.md#diagnostics-over-usb) to distinguish
+a missing network lease from a shell that has not started.
 
-SunstoneOS runs FreeRTOS on the Orange Pi Zero 3W/A733. The
-[accepted objective](goal.md) requires complete usable hardware and native
-applications. No subsystem has complete physical qualification.
-[The hardware inventory](hardware.md) defines required functions independently
-of application use. Update current state in the subsystem files below. Each
-subsystem file is a short summary whose board results are machine-readable
-records in `docs/evidence/`; [the evidence rules](evidence.md) give the one-command
-workflow.
+## Board state and recovery
 
-<a id="board-state-and-recovery"></a>
 <a id="coordinator-launch-and-capture"></a>
 
-The coordinator establishes live identity, permissions, per-port lock and failed
-instance state before queue operations. Saved USB descriptors do not prove ROM
-execution. Preserve both microSD cards; neither board has eMMC or UFS populated.
-[The runner](board-runner.md) owns launch admission and bounded recovery.
+Ports `3-1` and `3-3` identify the host connections in the records. Recheck
+identity, permissions, per-port ownership and recovery state with the
+[runner](board-runner.md). Past results cannot tell you which image is running
+now. Bench OS runs end in reset. Standalone returning probes have a different
+DRAM contract. Preserve failed instances and their evidence for recovery.
+
+Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
+Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
+Port 3-3 proved autonomous power-on into a slot that stops on completion.
+Port 3-1 proved boot-once. Its independent power-on check remains open.
+No MIPI camera or panel is attached. The board has no built-in microphone.
 
 ## Subsystem status
 
-Implemented means code exists. Board-qualified scope applies only to its named
-inputs, operation and cleanup. Blocked functions state the missing prerequisite
-in their subsystem file; host evidence establishes no physical qualification.
+Read each linked file for image, fixture, evidence and remaining work.
+The rows combine observations from different revisions. No single image has
+passed all of them. Host models check software behavior. Only the
+[board records](evidence.md) establish physical results.
 
-- [CPU](status/cpu.md): implemented; bounded eight-core workloads pass. Boot task reporting and trace enumeration have focused host evidence. Scheduler masking and wake timing, sustained load and thermal/fault recovery remain open; use the current [latency status](status/latency.md).
-- [Memory/DMA](status/memory-dma.md): implemented; DRAM restoration passes on both boards, while full-map memory and device DMA qualification remain open.
-- [Power/thermal](status/power-thermal.md): implemented; finite observations and rail normalization pass, while transitions and protection remain unqualified.
-- [GPU](status/gpu.md): implemented; six finite queue workloads, restart, injected-timeout recovery and exact recognition pass on port 3-3. Recognition takes 327.476 ms against 135.474 ms CPU-only. Graphics and thermal recovery remain unqualified.
-- [NPU](status/npu.md): implemented; startup, inference, model switching, SDK access, a 200-job sustained run, local restart and the resident queue (10.25 µs p50 per job, 26,925 jobs/s) pass. Eight-core concurrency, idle gating and repeated lifecycle remain open.
-- [USB](status/usb.md) records returning USB0 exchange and empty TYPEC24 source-power controls on port 3-1. On port 3-3, the attached ESP32-S3 passes CDC-ACM SYNC traffic and returning host retirement. No physical HID, webcam or lidar timing is available.
-- [Storage](status/storage.md): implemented; scoped PIO/DMA reads pass, while SDR104, writes and autonomous card boot remain unqualified.
-- [Radio](status/radio.md): implemented; fitted wiring, top-rate SDIO, returning shutdown and physical interoperability remain blocked.
-- [Display/G2D](status/display-g2d.md) records returning G2D fill, copy, rotate and conversion. Display scanout and flip timing still need an admitted sink and the OS display service, which comes in a separate stream.
-- [Video](status/video.md) records a returning 64-frame JPEG decode stream, exact H.264 and HEVC decode pairs, exact DI301 VGA WEAVE, and measured JPEG and H.264 encoding.
-- [Audio](status/audio.md) records returning OS capture and DMA0 retirement with a biased I2S0 input and standalone loopback with cyclic cancellation, drain and raw-ring overrun on port 3-3. External microphone and headset operation remain unqualified.
-- [Camera/ISP](status/camera-isp.md): implemented; no camera is attached. The ISP control with the 324 MHz video PLL passes; IRQ replay and the pixel comparison remain open. Sensors sit behind a class interface (`include/camera_sensor.h`).
-- [Buses/RTC](status/buses-rtc.md): implemented; exposed I2C empty-bus scans, PMIC reads, RTC progression and watchdog records pass. The public serial service is board-qualified in internal loopback (UART2, S_UART0); external UART, I2C and other peripheral qualification remains open.
-- [Security](status/security.md): implemented; CE exclusion, private memory, entropy evidence and returning execution remain blocked.
-- [PCIe](status/pcie.md): implemented; no endpoint is available for physical qualification.
-- [Application](status/application.md): implemented; paced recognition with thermal capture passes six fresh sessions. All 32 corpus recordings run exactly on the CPU at 0.028× real time aggregate; the default source pins reproduce one recording at 0.0332× on the board. Accelerator and autonomous execution remain open. [The application guide](application-guide.md) explains how to write, build and run an application.
+| Subsystem | What the evidence supports | What remains |
+| --- | --- | --- |
+| [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Explicit affinities can use the two A76 cores. | Sustained mixed loads, fault containment and orderly retirement |
+| [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | Local precise waits and one-shot timers are integrated. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Recheck CPU0 idle timing and lock delays under load |
+| [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The OS accounts for RAM and device mappings. The GPU can retain allocations while it uses them. | Extend lifetime protection to media buffers and prove fault containment for each DMA master |
+| [Power and thermal](status/power-thermal.md) | The CPU reduced its frequency and recovered with a lowered thermal trip. | Production trips, live accelerator transitions, sustained load and management firmware handoff |
+| [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, bounded restart and recognition parity | Qualify longer graphics and compute workloads, contention, recovery and power transitions |
+| [NPU](status/npu.md) | Numerical inference, joined jobs, queue backpressure and idle clock gating | Check sequences that cross a command fetch, repeated use and concurrent load. Clock gating leaves the power domain on |
+| [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
+| [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
+| [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture | Concurrent camera and control timing, removal under load and additional devices |
+| [Storage](status/storage.md) | 200 MHz SDR104 reads on both ports, scoped writes, remount, recovery after two resets and card boot | Interrupted installation, updated filesystem behavior and longer service operation |
+| [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and voice with emulated peers | External access-point loss, profile coexistence, real headset capture and long sessions |
+| [SSH and console](status/ssh.md) | Shell, exec, SFTP, application commands and USB diagnostics | Expose startup failure and test recovery through link changes and resource pressure |
+| [Audio](status/audio.md) | Recorded PCM, earlier I2S fixtures and Bluetooth voice captures | Current shared DMA owner, external microphone, physical headset and routed playback |
+| [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
+| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection and several G2D pixel operations | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
+| [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
+| [PCIe and NVMe](status/pcie.md) | Earlier empty-port probe reached PHY lock and returned | Link training with an endpoint, NVMe transfers and containment on failure |
+| [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
+| [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | Exact CPU results on 32 recordings. An earlier NPU-assisted path took 250.843 ms on 20.46 s of speech. | Recheck current source pins and live end-of-speech latency. GPU verification adds substantial CPU work |
 
 ## Decisions for the owner
-
-Each item below waits for the owner of the boards and the project. Nothing in this list blocks the other work, except
-where an item says so. Recorded on 2026-11-15.
 
 1. **Old radio results that may hold the names of nearby networks.**
    - *Context.* Before commit `691e349e2` (2026-11-14), the radio image's scan record kept each access point's
      network name (SSID). The image now records only the access point's hardware address, frequency and signal
      strength. `tools/radio_result.py` refuses a record that carries any name bytes, and `tools/evidence.py` keeps
      addresses out of committed evidence. Nothing from those old results is in the repository.
-   - *What remains.* 28 radio runs from before that commit keep their results in the local board queue,
+   - *What remains.* The November review flagged 28 radio runs from before that commit in the local board queue,
      `~/.cache/sunstoneos/board-queue/entries/<run>/run/`: 27 runs from 2026-11-03, submitted by the radio staging
-     work, and one from 2026-11-14. No one has opened them to check which of them hold names.
+     work, and one from 2026-11-14. The prior review left their contents unexamined.
    - *Options.* Delete those runs' result files, or keep them as they are. An earlier report called them
      "the 11-06 results"; the queue holds no radio run from that date.
-2. **Whether CPU0 is held to the real-time bar.**
-   - *Current ruling (2026-11-14, reversible).* CPU0 is the service core. It runs the scheduler tick, the PMIC,
-     RTC and supervisor services, the expiry of precise deadlines, and the USB2 and radio owners when an image
-     builds them (`include/os_space.h` gives OS service tasks CPU0 by default). The latency bar applies to cores
-     1-7. It takes the worst busy wake over the whole busy phase, including the first wake after a load step, as
-     the maximum over three runs. A candidate passes when that maximum is at most the baseline's plus 1 µs. CPU0 is
-     still measured and reported.
-   - *Why.* The robots' load changes in steps, and with the services on one core the other seven can be judged on
-     worst-case wake latency. CPU0's own longest busy wake in the NPU load stage was 44.96 µs with the NPU running
-     and 50.79 µs without ([latency status](status/latency.md)).
-   - *If reversed.* The services would need to move to other cores or have bounded run times, and the bar would
-     include CPU0, which today misses it.
+
+2. **Which cores must meet the latency regression allowance?** The current
+   decision treats CPU0 as a service core and reports its results separately.
+   For each secondary core, compare the worst busy wake over three runs to
+   that core's baseline, including the first wake after a load change. The
+   allowance is 1 µs above baseline. The absolute task target is separate.
+   CPU0 handles PMIC and other services. Timers run locally by default, and
+   selected service tasks can move among eligible A55 cores. Including CPU0
+   would require bounding service delays there. [Timing policy](status/latency.md)
 
 <a id="open-branches"></a>
 
 ## Development follow-ups
 
-Three focused workstreams remain active:
+1. [Protect active buffers and stop writers](reviews/robotics-and-inference.md#protect-active-buffers-and-stop-writers).
+   These changes unblock trustworthy recovery and concurrent media use.
+2. [Measure a control loop](reviews/robotics-and-inference.md#measure-a-control-loop)
+   and [run a media pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
+   Both can use the existing USB camera path before MIPI accessories arrive.
+3. [Keep the system reachable](reviews/robotics-and-inference.md#keep-the-system-reachable)
+   during network loss. Make setup and application failures visible from USB.
 
-- [Scheduler waits and task reporting](https://github.com/pedapudi/sunstoneos/issues/13): the boot-reporting correction and interrupt-encoding guard are host-tested. Owner-local precise waits, keyed expiry completion and the saved race/latency diagnostics still need integration and qualification.
-- [Public UART service](https://github.com/pedapudi/sunstoneos/issues/14): the API, stream engine and owner lifecycle are host-tested and the native loopback image builds. Physical internal loopback, header I/O and electrical behavior remain unqualified.
-- [Joined NPU application submissions](https://github.com/pedapudi/sunstoneos/issues/15): every completion item has landed and is qualified on the board, including a joined job that starts from the gated idle state ([joined command sequences](designs/npu-resources.md#joined-command-sequences)); the issue can close.
-
-[Full tickless idle](https://github.com/pedapudi/sunstoneos/issues/16) and [larger read-only SD DMA transfers](https://github.com/pedapudi/sunstoneos/issues/17) are deferred behind correctness and required device functionality.
-
-Use the [landing workflow](landing.md) and its affected checks and evidence reuse. A full suite requires an explicit milestone or shared-dependency reason. Establish live admission and recovery state before each board run.
+[Precise waits](https://github.com/pedapudi/sunstoneos/issues/13) and
+[joined NPU jobs](https://github.com/pedapudi/sunstoneos/issues/15) are closed.
+[UART](https://github.com/pedapudi/sunstoneos/issues/14) still needs an external
+loopback. [Tickless idle](https://github.com/pedapudi/sunstoneos/issues/16)
+needs qualification with one-shot timers enabled by default.
+[Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) remain
+a performance follow-up. Use the [landing workflow](landing.md) and reuse
+evidence when the relevant inputs have not changed.
