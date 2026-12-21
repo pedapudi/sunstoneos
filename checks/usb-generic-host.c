@@ -666,6 +666,7 @@ int main(int argc,char **argv)
         if(!f||n.failed)fprintf(stderr,"camera failed class%u phase%u controls%u packets%u bytes%u time%llu\n",fixture_class,n.core.phase,control_count,packets,payload_bytes,(unsigned long long)m.now);
         unsigned total=fixture_class==5?4:614400;
         assert(!n.failed&&f&&f->bytes==total);unsigned count=0;
+        assert(f->completed_us&&f->completed_us<=m.now&&!f->no_slot_drops);
         for(unsigned i=0;i<f->slices;++i){assert(f->slice[i].data>=dma&&f->slice[i].data<dma+sizeof(dma));
             for(size_t k=0;k<f->slice[i].bytes;++k)assert(f->slice[i].data[k]==(uint8_t)(count++*17+3));}
         assert(count==total&&a733_usb2_camera_release(&n,f,f->generation,f->sequence)==1);

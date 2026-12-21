@@ -18,7 +18,6 @@ static unsigned acquired, held, jobs, opens, closes, releases;
 static uint8_t input[CONTROL_JPEG_BYTES], slices[CONTROL_JPEG_BYTES];
 static size_t length;
 static void *memory;
-static struct ss_video_decode_done done;
 
 uint64_t ss_counter_ticks(void) { return now += COUNTER_PER_US; }
 void ss_progress(void) {}
@@ -40,12 +39,25 @@ int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame)
     static struct ss_usb_frame_slice parts[2];
     parts[0] = (struct ss_usb_frame_slice){slices, 1};
     parts[1] = (struct ss_usb_frame_slice){slices + 1, length - 1};
-    *frame = (struct ss_usb_camera_frame){held, held, parts, 2, length, 1920, 1080, SS_USB_FRAME_MJPEG, CONTROL_JPEG_BYTES};
+    *frame = (struct ss_usb_camera_frame){
+        .token = held, .sequence = held, .slices = parts, .slice_count = 2, .bytes = length,
+        .width = 1920, .height = 1080, .format = SS_USB_FRAME_MJPEG, .max_bytes = CONTROL_JPEG_BYTES,
+        .completed_us = now / COUNTER_PER_US, .no_slot_drops = 3
+    };
     if (held == 3) {
         if (is("bad-slice")) ++parts[1].bytes;
         if (is("bad-shape")) frame->height = 720;
         if (is("oversize")) frame->bytes = CONTROL_JPEG_BYTES + 1;
         if (is("late")) now = end;
+        if (is("untimed")) frame->completed_us = 0;
+        if (is("future")) frame->completed_us += 100;
+        if (is("regression")) frame->completed_us = 1;
+        if (is("drop-reset")) frame->no_slot_drops = 0;
+        if (is("backlog")) {
+            now += 110000 * COUNTER_PER_US;
+            frame->completed_us = now / COUNTER_PER_US - 40000;
+            ++frame->no_slot_drops;
+        }
     }
     return 1;
 }
@@ -85,7 +97,8 @@ int ss_video_decode_open_until(uint64_t deadline)
     return is("open") ? -1 : 1;
 }
 
-int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job, uint64_t deadline)
+int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job, struct ss_video_decode_done *out,
+                                      uint64_t deadline)
 {
     assert(!held && opens == 1 && !closes && deadline > now / COUNTER_PER_US);
     assert(job->input_base == (uintptr_t)memory && job->output_base == job->input_base);
@@ -96,9 +109,15 @@ int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job, uint64_t 
     struct a733_video_jpeg_tables tables;
     assert(a733_video_jpeg_prepare(&picture, &tables));
     ++jobs;
-    memset((uint8_t *)memory + job->output_offset, jobs, job->output_bytes);
+    memset((uint8_t *)memory + job->output_offset, jobs == 1 ? 128 : 2, job->output_bytes);
     if (jobs == 2 && is("decode")) return -1;
-    done = (struct ss_video_decode_done){
+    if (jobs == 2) {
+        uint8_t *y = (uint8_t *)memory + job->output_offset;
+        for (unsigned row = 0; row < 1080; ++row)
+            for (unsigned col = 0; col < 1920; ++col)
+                *y++ = (uint8_t)((row / 8 + col / 8) % 234 + col % 8 + 2 * (row % 8));
+    }
+    struct ss_video_decode_done done = {
         .magic = SS_VIDEO_DECODE_DONE_MAGIC, .bytes = sizeof(done),
         .width = picture.width, .height = picture.height, .output_bytes = job->output_bytes,
         .trigger_ticks = now + 24, .irq_ticks = now + 72, .done_ticks = now + 120
@@ -106,10 +125,10 @@ int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job, uint64_t 
     now = done.done_ticks + 24 * 1000;
     if (jobs == 2 && is("wrong-size")) --done.output_bytes;
     if (jobs == 2 && is("stale")) done.trigger_ticks = 1;
+    *out = done;
     return 1;
 }
 
-int ss_video_decode_done(struct ss_video_decode_done *out) { *out = done; return 1; }
 int ss_video_decode_fault(uint32_t *step, uint32_t *value)
 {
     if (!is("decode")) return 0;
@@ -157,6 +176,7 @@ int main(int argc, char **argv)
     if (!is("camera")) {
         const struct decode_report *report = (const void *)(result + 1);
         bytes += sizeof(*report) + report->pixel_bytes;
+        if (report->pixel_bytes) bytes += CONTROL_LUMA_BYTES;
     }
     assert(fwrite(result, 1, bytes, stdout) == bytes);
     free(result);

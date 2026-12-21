@@ -35,7 +35,7 @@ struct sunstone_uvc_frame {
   struct sunstone_camera_span slice[SUNSTONE_UVC_SLICES];
   size_t bytes;
   unsigned slices;
-  uint64_t sequence, generation, ticket;
+  uint64_t sequence, generation, ticket, completed_us, no_slot_drops;
   uint8_t state;
 };
 /* All calls run on the USB owner task. Control returns actual length or <0.
@@ -43,12 +43,13 @@ struct sunstone_uvc_frame {
 struct sunstone_uvc_ops {
   void (*release)(void *, void *);
   void *context;
+  int (*now_us)(uint64_t *); /* Optional owner clock, sampled once per complete frame. */
 };
 struct sunstone_uvc {
   struct sunstone_uvc_ops ops;
   struct sunstone_uvc_frame *frame;
   unsigned frames;
-  uint64_t generation, sequence;
+  uint64_t generation, sequence, no_slot_drops;
   uint32_t max_frame, expected_frame;
   unsigned current;
   int fid;

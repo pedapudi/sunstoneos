@@ -421,9 +421,15 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   it must be enabled at 1.8 V. The datasheet leaves its minimum and maximum TBD, and CLDO2 steps by 100 mV, so 1.8 V is
   the only code within any tighter tolerance. The first bring-up then turns PCK domain 10 (VO1) on through the
   service's row on the power-domain owner, before any VO1 register; the domain stays on, as domain 1 does for G2D.
-- Listing the outputs or reading the modes brings the VO1 blocks up from reset. It then reads the hot-plug line, and for
-  the modes the sink's EDID over DDC, and puts the blocks back in reset. A DDC byte read sleeps for its transfer time
-  (about 38 bits at 51.5 kHz) before it checks the done bit.
+- With scanout off, listing outputs and reading modes bring the VO1 blocks up
+  from reset, sample the hot-plug line and return the blocks to reset. Reading
+  modes also reads the sink's EDID over DDC. Each byte takes about 38 bit times
+  at 51.5 kHz before the first completion check.
+- During scanout, listing outputs, reading modes and submitting frames sample
+  the hot-plug line. While it stays high, mode queries reuse the EDID from
+  mode setup. A low sample clears the saved modes and triggers shutdown.
+  After reconnecting, set a mode again to validate the new sink's EDID.
+  A disconnect between samples can go undetected.
 - The bring-up opens the VO1 top and TCON TV0 first. The top then routes TCON TV0's clock to the HDMI controller, and
   only after that does the bring-up release the controller's resets and open its clocks. This is the vendor's order
   (u-boot `__sunxi_hdmi_init_resource`). Without the routing, the controller's first register access stalls the bus
@@ -441,14 +447,14 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   attributes, pitch and address to a command page, cleans the frame from the CPU caches unless the memory is uncached,
   maps the frame's extent for the DE (IOMMU master 8), and submits the queue while the DE scans a frame. The DE loads
   the queue at the end of that frame. TCON TV0's field interrupt (GIC SPI 57) wakes the owner at each vertical blank,
-  where it checks the queue's finish bit; the show returns once it is set. Keep the displayed frame immutable until
-  a later flip succeeds or the output is off and drained. A flip timeout
-  leaves the command's completion unresolved.
-- Off mutes the controller, stops TV0 and the PHY, stops the DE, waits one frame for its fetches to end, detaches the
-  IOMMU master and holds every block in reset with its leases returned.
-  Domain 1 stays on, as it does for G2D. Check `ss_display_info` for faults
-  after off. The off call currently returns 1 for a valid output index even
-  if teardown records a failure.
+  where it checks the queue's finish bit. The show returns once that bit is set.
+  Keep every submitted frame immutable through successful shutdown. A flip
+  timeout leaves the command's completion unresolved.
+- Off mutes the controller, stops TV0 and the PHY, stops the DE and waits
+  one frame. The owner verifies the DE reset and detaches the IOMMU master
+  before releasing the mapped allocations. Domain 1 stays on, as it does for
+  G2D. If shutdown fails, `ss_display_off` returns -1. Check `ss_display_info`
+  for the first fault and retry off before reusing submitted frames.
 
 If CLDO2 is out of range or the domain-10 row is refused, the output reports UNAVAILABLE. The display shares DE_SYS
 with the G2D and the deinterlacer ([Sharing DE_SYS](#sharing-de_sys)). DSI (no panel is fitted) and DisplayPort (Type-C

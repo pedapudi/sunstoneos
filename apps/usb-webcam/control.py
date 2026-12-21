@@ -11,10 +11,13 @@ HEADER = struct.Struct('<2I5i3I')
 SAMPLE = struct.Struct('<3IH2B')
 FRAME = struct.Struct('<2Q2I')
 DECODER = struct.Struct('<4i4I')
-TIMING = struct.Struct('<6Q')
+RESULT_TIMING = struct.Struct('<10Q')
+TIMINGS = {0x32544355: struct.Struct('<6Q'), 0x33544355: RESULT_TIMING}
+LUMA_BYTES = 240 * 135
 PIXEL_BYTES = 1920 * 1080 * 3 // 2
 PERIODS = 2000
 TICKS_PER_US = 24
+FRAME_PERIOD = 1000000 * TICKS_PER_US // 30
 PERIOD = 1000 * TICKS_PER_US
 FRAME_LIMIT = 128
 JPEG_LIMIT = 1920 * 1080 * 2
@@ -56,7 +59,7 @@ def summarize(samples, first=0):
             'wake_max_us': wake[-1] / TICKS_PER_US if wake else None, 'worst_gpio_completion': worst}
 
 
-def decoder_report(raw, offset, frames, camera):
+def decoder_report(raw, offset, frames, camera, timing):
     allocated, opened, closed, freed, step, value, count, pixels = DECODER.unpack_from(raw, offset)
     offset += DECODER.size
     if (count > len(frames) or (camera == 1 and count != len(frames)) or
@@ -64,26 +67,55 @@ def decoder_report(raw, offset, frames, camera):
         raise ValueError('invalid decoded frame count or pixel extent')
     stages = ('gather', 'release', 'submit_to_trigger', 'trigger_to_irq', 'irq_to_publish', 'publish_to_return')
     times = {stage: [] for stage in (*stages, 'decode_call', 'acquire_to_return')}
+    results = []
+    last_assembly = 0
+    if timing is RESULT_TIMING:
+        times.update(assembly_to_acquire=[], reduce_luma=[], acquire_to_result=[], assembly_to_result=[])
     for i in range(count):
-        acquired, _, _, valid = frames[i]
-        stamps = (acquired, *TIMING.unpack_from(raw, offset + i * TIMING.size))
-        if (not valid or any(a > b for a, b in zip(stamps, stamps[1:])) or
-                (i + 1 < len(frames) and stamps[-1] > frames[i + 1][0])):
+        acquired, sequence, _, valid = frames[i]
+        record = timing.unpack_from(raw, offset + i * timing.size)
+        stamps = (acquired, *record[:6])
+        ready = stamps[-1]
+        if timing is RESULT_TIMING:
+            completed, drops, ready, change = record[6:]
+        if (not valid or any(a > b for a, b in zip(stamps, stamps[1:])) or stamps[-1] > ready or
+                (i + 1 < len(frames) and ready > frames[i + 1][0])):
             raise ValueError(f'invalid decoder timing at frame {i}')
         for stage, a, b in zip(stages, stamps, stamps[1:]):
             times[stage].append(b - a)
         times['decode_call'].append(stamps[-1] - stamps[2])
         times['acquire_to_return'].append(stamps[-1] - acquired)
+        if timing is RESULT_TIMING:
+            if ((completed and completed < last_assembly) or completed * TICKS_PER_US > acquired or
+                    change > 255 * LUMA_BYTES or
+                    (not i and change) or (i and drops < results[-1]['no_slot_drops'])):
+                raise ValueError(f'invalid luma result at frame {i}')
+            times['reduce_luma'].append(ready - stamps[-1])
+            times['acquire_to_result'].append(ready - acquired)
+            if completed:
+                last_assembly = completed
+                times['assembly_to_acquire'].append(acquired - completed * TICKS_PER_US)
+                times['assembly_to_result'].append(ready - completed * TICKS_PER_US)
+            results.append({'sequence': sequence, 'assembled_us': completed or None,
+                            'acquired_us': acquired / TICKS_PER_US, 'ready_us': ready / TICKS_PER_US,
+                            'no_slot_drops': drops, 'luma_sad': change if i else None})
     summary = {}
     for stage, values in times.items():
         if values:
             values.sort()
-            summary[stage] = {'p50': values[(count - 1) // 2] / TICKS_PER_US,
+            summary[stage] = {'p50': values[(len(values) - 1) // 2] / TICKS_PER_US,
                               'max': values[-1] / TICKS_PER_US}
-    return {'allocated': allocated, 'opened': opened, 'closed': closed, 'freed': freed,
-            'fault_step': step, 'fault_value': value, 'decoded': count, 'yu12_bytes': pixels,
-            'over_frame_period': sum(v > 1000000 * TICKS_PER_US // 30 for v in times['acquire_to_return']),
-            'timing_us': summary}
+    report = {'allocated': allocated, 'opened': opened, 'closed': closed, 'freed': freed,
+              'fault_step': step, 'fault_value': value, 'decoded': count, 'yu12_bytes': pixels,
+              'over_frame_period': sum(v > FRAME_PERIOD for v in times['acquire_to_return']),
+              'timing_us': summary}
+    if timing is RESULT_TIMING:
+        report.update(results=results, luma_bytes=LUMA_BYTES if pixels else 0,
+                      missing_assembly_times=count - len(times['assembly_to_result']),
+                      stale_results=sum(v > FRAME_PERIOD for v in times['assembly_to_result']),
+                      no_slot_drops_between_results=results[-1]['no_slot_drops'] - results[0]['no_slot_drops']
+                      if results else 0)
+    return report
 
 
 def unpack_result(raw):
@@ -91,8 +123,9 @@ def unpack_result(raw):
     if len(raw) < fixed:
         raise ValueError('control result is truncated')
     magic, requested, adc, gpio, adc_close, gpio_close, camera, count, extra, jpeg_bytes = HEADER.unpack_from(raw)
-    decoding = magic == 0x32544355
-    if (magic not in (0x31544355, 0x32544355) or requested not in (0, 1) or (decoding and not requested)
+    timing = TIMINGS.get(magic)
+    decoding = timing is not None
+    if ((magic != 0x31544355 and not decoding) or requested not in (0, 1) or (decoding and not requested)
             or count > FRAME_LIMIT or jpeg_bytes > JPEG_LIMIT):
         raise ValueError('invalid control result header')
     phases = []
@@ -122,13 +155,17 @@ def unpack_result(raw):
             raise ValueError(f'invalid camera record at frame {i}')
     valid_frames = [f for f in frames if f[3]]
     pixels = 0
+    luma = memoryview(raw)[:0]
     saved = valid_frames[0] if valid_frames else None
     if decoding:
         offset = fixed
-        fixed += DECODER.size + FRAME_LIMIT * TIMING.size
+        fixed += DECODER.size + FRAME_LIMIT * timing.size
         if len(raw) < fixed:
             raise ValueError('truncated decoder report')
-        report = decoder_report(raw, offset, frames, camera)
+        report = decoder_report(raw, offset, frames, camera, timing)
+        if report.get('luma_bytes'):
+            luma = memoryview(raw)[fixed:fixed + LUMA_BYTES]
+            fixed += LUMA_BYTES
         pixels = report['yu12_bytes']
         saved = frames[-1] if frames and frames[-1][3] else None
     if len(raw) != fixed + jpeg_bytes + pixels:
@@ -163,7 +200,7 @@ def unpack_result(raw):
     }
     if decoding:
         result['decoder'] = report
-    return result, jpeg, memoryview(raw)[fixed + jpeg_bytes:]
+    return result, jpeg, memoryview(raw)[fixed + jpeg_bytes:], luma
 
 
 def decode_record(raw):
@@ -213,14 +250,17 @@ def main():
     parser.add_argument('result', type=Path)
     parser.add_argument('--jpeg', type=Path, help='save the retained compressed frame')
     parser.add_argument('--yu12', type=Path, help='save its decoded 1920x1080 Y, Cb and Cr planes')
+    parser.add_argument('--luma', type=Path, help='save the reduced 240x135 unsigned 8-bit luma plane')
     args = parser.parse_args()
-    summary, jpeg, pixels = unpack_result(args.result.read_bytes())
+    summary, jpeg, pixels, luma = unpack_result(args.result.read_bytes())
     summary['device_failures'] = failures(summary)
     print(json.dumps(summary, indent=2))
     if args.jpeg and jpeg:
         args.jpeg.write_bytes(jpeg)
     if args.yu12 and pixels:
         args.yu12.write_bytes(pixels)
+    if args.luma and luma:
+        args.luma.write_bytes(luma)
 
 
 if __name__ == '__main__':

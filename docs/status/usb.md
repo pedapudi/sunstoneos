@@ -121,23 +121,44 @@ submitting the JPEG. It reuses one decoder open and a 3,110,400-byte output
 range for packed 1920 × 1080 YU12. The two ranges share one allocation.
 The decoder still copies compressed data in and active pixels out.
 
-The host report gives median and maximum times for successful frames.
-It separates gather, USB release, submission through hardware trigger,
-trigger to interrupt, interrupt through pixel publication and return to
-the application. The interrupt-to-publication interval includes drain and
-cache maintenance. `over_frame_period` counts acquisitions whose decode
-returned more than 1/30 second later. The 250 ms deadline on open and each
-decode bounds a stall within the one-second progress window.
+The camera task averages each 8 × 8 block of the Y plane and rounds ties
+up. It writes one 240 × 135 unsigned 8-bit image directly into the result
+buffer. Before replacing each value, the task accumulates the absolute
+difference from the preceding image. The report gives this sum as
+`luma_sad` for each frame after the first. Both scene changes and exposure
+changes can affect the sum. The task reuses the same 32,400 bytes throughout
+the run and submits no inference jobs.
 
-Use `--jpeg PATH` and `--yu12 PATH` together to compare the last gathered
-JPEG with its decoded planes. A failed gather, release or decode stops
-processing. The report retains the compressed frame if complete and omits
-pixels when their validity is uncertain. The host [camera check](../../checks/uvc-frames.py)
-exercises the application and JPEG parser with simulated USB and decoder
-owners. Board timing and decoded pixel accuracy remain open. The
-[G2D converter](../../include/sunstone_g2d.h) takes packed or semiplanar
-4:2:2 input. The decoder publishes planar 4:2:0, so this workload ends at
-pixel publication.
+The host report lists each result with its USB assembly, application
+acquisition and luma completion times on the system counter. Assembly time
+has microsecond resolution and includes USB interrupt and service delays.
+Sensor exposure time is unknown. The report separates three indicators
+of load.
+
+- `no_slot_drops_between_results` counts frame starts that found no free
+  assembly slot between assembly of the first and last processed frames.
+  Such frames receive no sequence number. The count does not measure
+  transport errors or losses at the camera.
+- `over_frame_period` counts decodes that returned more than one frame period
+  after acquisition. The nominal period is 33.33 ms. The 250 ms deadline
+  on open and each decode bounds a stall within the one-second progress
+  window.
+- `stale_results` counts luma results ready more than one frame period after
+  USB assembly. Frames without an assembly time appear separately under
+  `missing_assembly_times`.
+
+Median and maximum durations separate queue delay, gather, USB release,
+submission through hardware trigger, trigger to interrupt, interrupt
+through pixel publication, return to the application and luma processing.
+The interrupt-to-publication interval includes drain and cache maintenance.
+
+Use `--jpeg PATH`, `--yu12 PATH` and `--luma PATH` together to compare the
+last gathered JPEG with its decoded planes and reduced image. A failed
+gather, release or decode stops processing. The report retains the JPEG
+if complete and omits both pixel arrays on failure. The host
+[camera check](../../checks/uvc-frames.py) exercises the application and
+JPEG parser with simulated USB and decoder owners. Board timing and
+decoded pixel accuracy remain open.
 
 ## Open work
 

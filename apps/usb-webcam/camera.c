@@ -57,6 +57,7 @@ void usb_webcam_decoder_close(struct control_result *result, void *work)
     /* An open can fail after the first hardware write and still need close. */
     report->closed = ss_video_decode_close();
     uint8_t *jpeg = (void *)(report + 1);
+    if (report->pixel_bytes) jpeg += CONTROL_LUMA_BYTES;
     memcpy(jpeg, work, result->jpeg_bytes);
     memcpy(jpeg + result->jpeg_bytes, (uint8_t *)work + CONTROL_JPEG_BYTES, report->pixel_bytes);
     report->freed = ss_memory_release(work);
@@ -79,6 +80,27 @@ static int gather(const struct ss_usb_camera_frame *frame, uint8_t *destination)
     return total == frame->bytes && first[0] == 0xff && first[1] == 0xd8;
 }
 
+/* Average nonoverlapping 8 by 8 blocks of the packed 1920 by 1080 Y plane.
+ * Accumulate absolute changes before replacing the previous reduced plane.
+ * Even a black to white transition sums to only 32,400 * 255. */
+static unsigned reduce_luma(const uint8_t *y, uint8_t *plane, int previous)
+{
+    unsigned change = 0;
+    for (unsigned row = 0; row < 1080; row += 8) {
+        for (unsigned col = 0; col < 1920; col += 8) {
+            unsigned sum = 0;
+            for (unsigned i = 0; i < 8; ++i) {
+                const uint8_t *line = y + (row + i) * 1920 + col;
+                for (unsigned j = 0; j < 8; ++j) sum += line[j];
+            }
+            const unsigned value = (sum + 32) / 64;
+            if (previous) change += value > *plane ? value - *plane : *plane - value;
+            *plane++ = (uint8_t)value;
+        }
+    }
+    return change;
+}
+
 static int decode(struct control_result *result, void *work, struct decode_frame *frame)
 {
     const struct ss_video_decode_jpeg job = {
@@ -86,11 +108,12 @@ static int decode(struct control_result *result, void *work, struct decode_frame
         .input_bytes = result->jpeg_bytes, .output_offset = CONTROL_JPEG_BYTES,
         .output_bytes = CONTROL_PIXEL_BYTES,
     };
-    const int status = ss_video_decode_jpeg_until(&job, frame->released / COUNTER_PER_US + DECODE_WAIT_US);
+    struct ss_video_decode_done done;
+    const int status = ss_video_decode_jpeg_result_until(&job, &done,
+        frame->released / COUNTER_PER_US + DECODE_WAIT_US);
     frame->returned = ss_counter_ticks();
     if (status != 1) return CAMERA_DECODE_FAILED;
-    struct ss_video_decode_done done;
-    if (ss_video_decode_done(&done) != 1 || done.magic != SS_VIDEO_DECODE_DONE_MAGIC ||
+    if (done.magic != SS_VIDEO_DECODE_DONE_MAGIC ||
         done.bytes != sizeof(done) || done.width != 1920 || done.height != 1080 ||
         done.output_bytes != CONTROL_PIXEL_BYTES || done.trigger_ticks < frame->released ||
         done.irq_ticks < done.trigger_ticks || done.done_ticks < done.irq_ticks ||
@@ -100,6 +123,9 @@ static int decode(struct control_result *result, void *work, struct decode_frame
     frame->irq = done.irq_ticks;
     frame->published = done.done_ticks;
     struct decode_report *report = (void *)(result + 1);
+    frame->luma_sad = reduce_luma((uint8_t *)work + CONTROL_JPEG_BYTES, (void *)(report + 1),
+                                  report->decoded != 0);
+    frame->ready = ss_counter_ticks();
     report->pixel_bytes = done.output_bytes;
     ++report->decoded;
     return 1;
@@ -121,6 +147,8 @@ static struct decode_frame *record_frame(struct control_result *result, void *wo
     if (work) {
         struct decode_report *report = (void *)(result + 1);
         timing = &report->frame[index];
+        timing->completed_us = frame->completed_us;
+        timing->no_slot_drops = frame->no_slot_drops;
         /* A partial gather or a refused job invalidates the old pair. */
         result->jpeg_bytes = report->pixel_bytes = 0;
         destination = work;
