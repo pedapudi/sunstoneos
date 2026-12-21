@@ -8,8 +8,8 @@
 #include "fat32_ro.h"
 
 struct a733_storage_bounds;
-/* The card as the owner reads it: synchronous reads in absolute sectors, each of at most buffer_sectors, the capacity
- * of one DMA descriptor list. */
+/* The card as the owner reads it: synchronous reads in absolute sectors, up to OS_SD_READ_SECTORS.
+ * buffer_sectors limits write pieces. */
 struct os_sd_device {
     struct fat32_device sync;
     uint32_t buffer_sectors;
@@ -23,10 +23,18 @@ struct os_sd_device {
 #define OS_SD_PAUSE_US UINT64_C(1032)
 #define OS_SD_STEP_US UINT64_C(1000)
 #define OS_SD_SECTORS ((DEVICE_MEMORY_PAGE / SUNXI_SMHC_DMA_DESCRIPTOR_BYTES - 1u) * (SUNXI_MMC_DMA_SEGMENT / 512u))
+/* A write needs one descriptor per sector. Reads reuse the same list
+ * with 4 KiB segments and a final zero slot. Only the bounce buffer grows. */
+#ifndef OS_SD_READ_SECTORS
+#define OS_SD_READ_SECTORS OS_SD_SECTORS
+#endif
+_Static_assert(OS_SD_READ_SECTORS > 0 && OS_SD_READ_SECTORS <= 8192u, "SD reads must fit in 4 MiB");
+_Static_assert(SUNXI_MMC_DMA_SLOTS(OS_SD_READ_SECTORS * 512u) <= OS_SD_SECTORS + 1u, "SD read chain exceeds descriptor allocation");
+#define OS_SD_STAGING_BYTES ((OS_SD_READ_SECTORS > OS_SD_SECTORS ? OS_SD_READ_SECTORS : OS_SD_SECTORS) * 512u)
 #define OS_SD_SLOWEST_CLOCK_HZ (400000000u / 32u / 2u)
 #define OS_SD_DATA_BLOCK_CLOCKS (SUNXI_MMC_BLOCK_BYTES * 8u / 4u + SUNXI_SD_BLOCK_OVERHEAD_CLOCKS)
 #define OS_SD_WIRE_BLOCK_MAX_US ((UINT64_C(1000000) * OS_SD_DATA_BLOCK_CLOCKS + OS_SD_SLOWEST_CLOCK_HZ - 1u) / OS_SD_SLOWEST_CLOCK_HZ)
-#define OS_SD_READ_US (SUNXI_SD_READ_ACCESS_US + OS_SD_SECTORS * OS_SD_WIRE_BLOCK_MAX_US + OS_SD_PAUSE_US)
+#define OS_SD_READ_US(n) (SUNXI_SD_READ_ACCESS_US + (n) * OS_SD_WIRE_BLOCK_MAX_US + OS_SD_PAUSE_US)
 #define OS_SD_WRITE_BLOCK_US (SUNXI_SD_WRITE_BUSY_US + OS_SD_WIRE_BLOCK_MAX_US)
 #define OS_SD_WRITE_STOP_US (SUNXI_SD_WRITE_BUSY_US + OS_SD_PAUSE_US)
 #define OS_SD_WRITE_US (OS_SD_WRITE_STOP_US + OS_SD_SECTORS * OS_SD_WRITE_BLOCK_US)
@@ -66,10 +74,14 @@ struct os_sd_device {
 #define OS_SD_IDENTIFY_US (OS_SD_RECOVER_US + OS_SD_BANK_US + OS_SD_CLOCK_US)
 #define OS_SD_RECOVERY_US (OS_SD_GIC_TRIES * OS_SD_PAUSE_US + OS_SD_RECOVER_US + OS_SD_PAUSE_US + OS_SD_GIC_TRIES * OS_SD_PAUSE_US)
 #define OS_SD_REFUSED_US (OS_SD_GIC_TRIES * OS_SD_PAUSE_US)
-#define OS_SD_READ_WORST_US (OS_SD_RECOVERIES * (OS_SD_READ_US + OS_SD_PAUSE_US) + (OS_SD_RECOVERIES - 1) * OS_SD_RECOVERY_US + OS_SD_REFUSED_US)
+#define OS_SD_READ_WORST(n) (OS_SD_RECOVERIES * (OS_SD_READ_US(n) + OS_SD_PAUSE_US) + (OS_SD_RECOVERIES - 1) * OS_SD_RECOVERY_US + OS_SD_REFUSED_US)
+/* The open and fence read one sector. Keep their existing supervision
+ * allowance independent of the file transfer setting. */
+#define OS_SD_READ_WORST_US OS_SD_READ_WORST(OS_SD_SECTORS)
+#define OS_SD_BOUND_FILE_READ_US (OS_SD_STEP_US + OS_SD_READ_WORST(OS_SD_READ_SECTORS))
 #define OS_SD_WRITE_FIXED_US (OS_SD_RECOVERIES * (OS_SD_WRITE_STOP_US + OS_SD_PAUSE_US) + (OS_SD_RECOVERIES - 1) * OS_SD_RECOVERY_US + OS_SD_REFUSED_US)
 #define OS_SD_WRITE_WORST_US (OS_SD_WRITE_FIXED_US + OS_SD_RECOVERIES * OS_SD_SECTORS * OS_SD_WRITE_BLOCK_US)
-#define OS_SD_PROGRESS_READ_US (2u * (OS_SD_READ_US + OS_SD_PAUSE_US) + OS_SD_RECOVERY_US)
+#define OS_SD_PROGRESS_READ_US (2u * (OS_SD_READ_US(OS_SD_READ_SECTORS) + OS_SD_PAUSE_US) + OS_SD_RECOVERY_US)
 #define OS_SD_PROGRESS_WRITE_US (2u * (OS_SD_WRITE_US + OS_SD_PAUSE_US) + OS_SD_RECOVERY_US)
 #define OS_SD_CLOSE_WORST_US (OS_SD_CLOCK_US + OS_SD_BANK_US + 7u * OS_SD_PAUSE_US)
 

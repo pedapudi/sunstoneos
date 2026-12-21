@@ -205,7 +205,7 @@ static unsigned healthy_every(uint64_t first,uint64_t end)
 static uint64_t expected_bound(enum kind kind)
 {
     switch(kind){
-    case K_READ: return OS_SD_STEP_US+OS_SD_READ_WORST_US;
+    case K_READ: return OS_SD_STEP_US+OS_SD_READ_WORST(OS_SD_READ_SECTORS);
     case K_CLASSIFIED_WRITE: case K_WRITE_RANGE: case K_BOOT_WRITE:
         return OS_SD_STEP_US+SUNXI_SD_WRITE_BUSY_US+SUNXI_SD_WRITE_BUSY_US/2u+2u*(OS_SD_WIRE_BLOCK_MAX_US+OS_SD_PAUSE_US);
     /* A step, then the read of the partition table (the fence) with its recovery ladder, before the fence is bound. */

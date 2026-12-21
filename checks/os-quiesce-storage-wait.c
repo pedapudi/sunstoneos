@@ -11,6 +11,7 @@
 #include "storage_wait.h"
 #include "sd_note.h"
 #include "sd_hw.h"
+#include "fat32_rw.h"
 #include "os-boot.h"
 #define SUNSTONE_DEADLINE_NOTIFIED 1
 #define DIAGP(stage,detail) ((void)(stage),(void)(detail),(const void *)0)
@@ -33,8 +34,16 @@ static uint32_t last_count;
 static uint8_t *last_dma;
 static struct a733_storage_bounds bounds;
 static const size_t buffer_bytes = 131072;
-static uint8_t *buffers;
-enum { SD_BOUNCE_BUFFER = 2 };
+static uint8_t *buffers, *write_region;
+static size_t write_region_bytes;
+enum { AARCH64_CACHE_CLEAN, AARCH64_CACHE_INVALIDATE };
+static int aarch64_device_cache(int operation,uintptr_t address,size_t bytes)
+{
+    assert(operation==AARCH64_CACHE_CLEAN || operation==AARCH64_CACHE_INVALIDATE);
+    assert(address==(uintptr_t)buffers && bytes==OS_SD_READ_SECTORS*512u);
+    return 1;
+}
+enum { SD_BOUNCE_BUFFER = 0 };
 static uint64_t os_sd_write_pieces,os_sd_write_sectors,os_sd_mode[5],busy_total;
 static uint64_t first_fault_detail, saved_where;
 static unsigned first_fault_piece, first_fault_idst, saved_aux, restarts;
@@ -90,6 +99,10 @@ enum a733_mmc_platform_result a733_mmc_platform_read(struct a733_mmc_platform *p
 {
     assert(p==&platform && scenario>=14 && sector==last_sector && blocks==last_count &&
            buffer==last_dma && bytes==(size_t)blocks*512 && deadline>clock_us);
+    if(scenario>=18){
+        assert(deadline-clock_us<=OS_SD_READ_US(OS_SD_READ_SECTORS));
+        for(size_t i=0;i<bytes;++i)buffer[i]=(uint8_t)(sector+i/512u+i);
+    }
     ++starts;
     return A733_MMC_PENDING;
 }
@@ -105,6 +118,7 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
         p->core.result.submitted=SUNXI_MMC_BLOCK_BYTES;
         return A733_MMC_COMPLETE;
     }
+    if(scenario>=18)return A733_MMC_COMPLETE;
     if(scenario==14)return clock_us>=105000u?A733_MMC_COMPLETE:A733_MMC_PENDING;
     if(scenario==15){
         if(!recoveries)return clock_us>=90000u?A733_MMC_ERROR:A733_MMC_PENDING;
@@ -134,6 +148,11 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
 enum a733_mmc_platform_result a733_mmc_platform_take(struct a733_mmc_platform *p,struct sunxi_mmc_result *r,uint64_t d)
 {
     (void)p;before_hardware(d);++takes;
+    if(scenario==19){
+        assert(d<=OS_SD_READ_US(OS_SD_READ_SECTORS));
+        clock_us=d;
+        return A733_MMC_BUSY;
+    }
     if(scenario==5){requested=1;closing=1000;clock_us+=200;return A733_MMC_BUSY;}
     r->error=SUNXI_MMC_OK;r->confirmed_blocks=1;r->received=(size_t)last_count*512;
     return A733_MMC_READY;
@@ -165,13 +184,61 @@ static int sunstone_deadline_wait_until(uint64_t until)
     if((scenario==1||scenario==4||scenario==13)&&!requested){requested=1;closing=1000;clock_us=500;return SUNSTONE_DEADLINE_NOTIFIED;}
     assert(!closing||until<=closing);clock_us=until;return 0;
 }
+/* Dispatch the FAT32 device callback synchronously to the native read path. */
+enum { K_READ, FILE_SECTORS = 8193 };
+struct request { unsigned kind; uint64_t sector; uint32_t count; uint8_t *buffer; };
+static int writer_slot;
+static int post(int *,struct request *,int);
 #include "storage-native-wait-model.h"
+static int post(int *slot,struct request *r,int wait)
+{
+    assert(slot==&writer_slot && wait && r->kind==K_READ);
+    last_sector=8u+(uint64_t)starts*OS_SD_READ_SECTORS;
+    last_count=FILE_SECTORS-(uint32_t)starts*OS_SD_READ_SECTORS;
+    if(last_count>OS_SD_READ_SECTORS)last_count=OS_SD_READ_SECTORS;
+    last_dma=buffers;
+    return sd_read(NULL,r->sector,r->count,r->buffer);
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);scenario=atoi(argv[1]);
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
-    if(scenario>=14&&scenario<=16){
+    if(scenario>=18){
+        static _Alignas(64) uint8_t area[4096u+OS_SD_STAGING_BYTES];
+        static uint8_t out[FILE_SECTORS*512u+2u];
+        write_region=area;
+        write_region_bytes=4096;
+        buffers=area+write_region_bytes;
+        assert(dma_sync(NULL,buffers,OS_SD_READ_SECTORS*512u,SUNXI_MMC_DMA_BEFORE));
+        assert(dma_sync(NULL,buffers,OS_SD_READ_SECTORS*512u,SUNXI_MMC_DMA_AFTER));
+        assert(!dma_sync(NULL,buffers,OS_SD_READ_SECTORS*512u+512u,SUNXI_MMC_DMA_BEFORE));
+        assert(!dma_sync(NULL,write_region,512,SUNXI_MMC_DMA_BEFORE));
+        card.card_hz=OS_SD_SLOWEST_CLOCK_HZ;
+        assert(OS_SD_SECTORS==2040 && OS_SD_STAGING_BYTES>=2040u*512u);
+        assert(!sd_read(NULL,UINT64_MAX,2,out));
+        assert(!sd_read(NULL,8,OS_SD_READ_SECTORS+1u,out));
+        assert(!starts);
+        memset(out,0xa5,sizeof out);
+        /* A resolved file with 65 adjacent 64 KiB clusters in the cached FAT sector. */
+        uint8_t fat[512]={0};
+        for(unsigned c=2;c<66;++c)fat[c*4]=(uint8_t)(c+1);
+        struct fwr_volume volume={.cfg={.device={.read=writer_read},.fat_window=fat},
+            .data_start=8,.total_end=card.sectors,.spc=128,.csize=65536,.fat_sectors=1,.window_valid_sectors=1};
+        struct fwr_cursor cursor={.stamp=1,.first=2,.cluster=2,.size=sizeof out-2};
+        size_t got;
+        int rc=fwr_read_cursor(&volume,&cursor,"/data",0,out+1,sizeof out-2,&got);
+        if(scenario==19){
+            assert(rc==FWR_IO && !got && starts==1 && takes==1);
+            for(size_t i=0;i<sizeof out;++i)assert(out[i]==0xa5);
+        } else {
+            assert(rc==FWR_OK && got==sizeof out-2);
+            assert((unsigned)starts==(FILE_SECTORS+OS_SD_READ_SECTORS-1)/OS_SD_READ_SECTORS && takes==starts);
+            assert(out[0]==0xa5 && out[sizeof out-1]==0xa5);
+            for(size_t i=0;i<sizeof out-2;++i)assert(out[i+1]==(uint8_t)(8u+i/512u+i));
+        }
+        printf("read limit %u sectors, supervision %llu us\n",OS_SD_READ_SECTORS,(unsigned long long)OS_SD_BOUND_FILE_READ_US);
+    } else if(scenario>=14&&scenario<=16){
         /* The owner receives no interrupt. The timer recheck must collect a full-buffer read after a one-sector read's
          * budget and inside its own, including one actual restart; at the stop deadline the read ends untaken. */
         static uint8_t large[131072] __attribute__((aligned(64)));

@@ -50,11 +50,11 @@ int os_large_sd_pins(struct a733_pin_handoff *pins)
     return 1;
 }
 
-/* One read/write bounce buffer, the capacity of one DMA descriptor list: a read lands here and is copied to its caller,
+/* One shared bounce buffer: a read lands here and is copied to its caller,
  * and a write from outside the registered flush region is copied here first. */
-enum { SD_BUFFER_COUNT = 1, SD_BOUNCE_BUFFER = 0 };
+enum { SD_BOUNCE_BUFFER = 0 };
 static uint8_t *buffers;
-static size_t buffer_bytes, descriptor_slots;
+static size_t buffer_bytes, descriptor_slots; /* buffer_bytes is the write capacity. */
 static struct a733_mmc_platform_native native;
 static struct a733_mmc_platform_config config;
 static struct a733_mmc_platform platform;
@@ -165,7 +165,7 @@ static int mappings(void)
         0x020000f0, 0x02000344, 0x03400118, 0x03400218, 0x03400318};
     if (!memory_ok(0x04020000, 0x304, 0, 2)) return 0;
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i) if (!memory_ok(words[i], 1, 0, 2)) return 0;
-    return memory_ok((uintptr_t)buffers, SD_BUFFER_COUNT * buffer_bytes, 0xff, 3) &&
+    return memory_ok((uintptr_t)buffers, OS_SD_STAGING_BYTES, 0xff, 3) &&
         memory_ok((uintptr_t)descriptors, descriptor_slots * sizeof *descriptors, 0x44, 2);
 }
 static int admit(void *cookie, const struct a733_mmc_platform_config *c, const struct a733_clock_token *t)
@@ -176,8 +176,12 @@ static int admit(void *cookie, const struct a733_mmc_platform_config *c, const s
 static int dma_sync(void *cookie, uint8_t *b, size_t n, unsigned phase)
 {
     (void)cookie;
-    uintptr_t start = (uintptr_t)b, base = (uintptr_t)buffers, size = SD_BUFFER_COUNT * buffer_bytes;
-    if (write_region && start >= (uintptr_t)write_region && start <= (uintptr_t)write_region + write_region_bytes) {
+    uintptr_t start = (uintptr_t)b, base = (uintptr_t)buffers;
+    /* A read always lands in the bounce buffer, which can begin at the
+     * end of a registered write region. Only CMD25 can use that region. */
+    const int writing = platform.core.dma_write;
+    size_t size = writing ? buffer_bytes : OS_SD_READ_SECTORS * 512u;
+    if (writing && write_region && start >= (uintptr_t)write_region && start <= (uintptr_t)write_region + write_region_bytes) {
         base = (uintptr_t)write_region; size = write_region_bytes;
     }
     if ((phase != SUNXI_MMC_DMA_BEFORE && phase != SUNXI_MMC_DMA_AFTER) || start < base || start > base + size ||
@@ -445,8 +449,9 @@ static uint32_t recheck_for(uint32_t blocks, int write);
 static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
 {
     enum a733_mmc_platform_result r;
+    uint64_t deadline;
     for (unsigned attempt = 0;; ++attempt) {
-        uint64_t deadline=sd_attempt_deadline(read_attempt_us(count, SUNXI_MMC_BLOCK_BYTES));
+        deadline=sd_attempt_deadline(read_attempt_us(count, SUNXI_MMC_BLOCK_BYTES));
         do {
             if(!sd_admission()||!sd_time_left(deadline))return DIAG(30,PLATX(A733_MMC_ERROR));
             r=a733_mmc_platform_read(&platform,sector,count,dma,count*512u,sd_deadline(deadline));
@@ -458,8 +463,8 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
     }
     if (r != A733_MMC_COMPLETE) return DIAG(31, PLATX(r));
     do {
-        if(!sd_time_left(OS_NO_DEADLINE_US))return DIAG(32,PLATX(A733_MMC_ERROR));
-        r=a733_mmc_platform_take(&platform,&result,sd_deadline(OS_NO_DEADLINE_US));
+        if(!sd_time_left(deadline))return DIAG(32,PLATX(A733_MMC_ERROR));
+        r=a733_mmc_platform_take(&platform,&result,sd_deadline(deadline));
     } while(r==A733_MMC_BUSY);
     if (r == A733_MMC_READY && result.error == SUNXI_MMC_OK && result.received == count * 512u) return 1;
     return DIAG(32, PLATX(r));
@@ -467,7 +472,8 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
 static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)unused;
-    if (media_retired() || !count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
+    if (media_retired() || !out || !count || count > OS_SD_READ_SECTORS ||
+        sector >= card.sectors || count > card.sectors - sector) return 0;
     uint8_t *dma = buffers + SD_BOUNCE_BUFFER * buffer_bytes;
     if (!read_blocking(sector, count, dma)) return 0;
     memcpy(out, dma, (size_t)count * 512u);
@@ -490,9 +496,8 @@ const struct os_sd_device *os_sd_open_owner_device(void)
     }
     struct device_memory_extent extent;
     open_milestone("card open started");
-    size_t descriptor_bytes = DEVICE_MEMORY_PAGE;
     /* Preserve the staging span with one IDMAC completion per write block. */
-    descriptor_bytes = (OS_SD_SECTORS + 1u) * SUNXI_SMHC_DMA_DESCRIPTOR_BYTES;
+    const size_t descriptor_bytes = (OS_SD_SECTORS + 1u) * SUNXI_SMHC_DMA_DESCRIPTOR_BYTES;
     const size_t pool_bytes = (descriptor_bytes + DEVICE_MEMORY_PAGE - 1) & ~(size_t)(DEVICE_MEMORY_PAGE - 1);
     /* IDMAC encodes the descriptor table's address in 32 bits at four-byte granularity. */
     if ((!descriptor_pool.initialized &&
@@ -502,7 +507,7 @@ const struct os_sd_device *os_sd_open_owner_device(void)
     descriptors = (volatile struct sunxi_mmc_dma_descriptor *)extent.cpu;
     descriptor_slots = descriptor_bytes / sizeof *descriptors;
     buffer_bytes = (size_t)sunxi_mmc_dma_write_blocks(descriptor_slots, SUNXI_MMC_BLOCK_BYTES) * SUNXI_MMC_BLOCK_BYTES;
-    buffers = os_owner_memory_below(SD_BUFFER_COUNT * buffer_bytes, 64, OS_MEMORY_CACHED,
+    buffers = os_owner_memory_below(OS_SD_STAGING_BYTES, 64, OS_MEMORY_CACHED,
                                     UINT64_C(1) << 34);
     if (!buffers) {
         if (device_memory_release(&descriptor_pool, descriptor_lease) == 1) descriptor_lease = (struct device_memory_lease){0};
@@ -753,7 +758,7 @@ static int hw_set_write_region(uint8_t *base, size_t bytes)
      * manifest region in the window below it; memory_ok below requires the owner's own table to map every page of it writable and cacheable. The
      * controller's DMA address is 34 bits, which covers all installed memory. */
     if (write_region || !base || (a & 63u) || bytes < 4096 || (bytes & 511u) || e < a || a < UINT64_C(0x42200000) || e > APP_REGION_LIMIT) return 0;
-    uintptr_t own[2][2] = {{(uintptr_t)buffers, SD_BUFFER_COUNT * buffer_bytes},
+    uintptr_t own[2][2] = {{(uintptr_t)buffers, OS_SD_STAGING_BYTES},
                            {(uintptr_t)descriptors, descriptor_slots * sizeof *descriptors}};
     for (unsigned i = 0; i < 2; ++i) if (a < own[i][0] + own[i][1] && own[i][0] < e) return 0;
     if (!memory_ok(a, bytes, 0xff, 3)) return 0;
