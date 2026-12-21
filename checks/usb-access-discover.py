@@ -214,6 +214,23 @@ if True:
             Device.write = write
     node.parent.mkdir(parents=True, exist_ok=True)
     node.write_bytes(b'')
+    # A node that exists before libusb lists its device (udev's event not yet processed) is asked for again, not Gone;
+    # one that libusb never lists within FIND_S is Gone.
+    late = types.SimpleNamespace(core=types.SimpleNamespace(find=None, USBError=OSError, USBTimeoutError=Timeout),
+                                 util=usb.util)
+    asked = []
+    late.core.find = lambda **match: asked.append(1) or (fake if len(asked) > 2 else None)
+    assert console.run(node, 'info', 2, usb=late) == (3, b'first second') and len(asked) == 3, asked
+    late.core.find = lambda **match: None
+    console.FIND_S, saved = 0.25, console.FIND_S
+    try:
+        console.run(node, 'info', 2, usb=late)
+    except console.Gone:
+        pass
+    else:
+        raise AssertionError('a device libusb never listed was opened')
+    finally:
+        console.FIND_S = saved
     fake.events = []
     def replaced(self, endpoint, data, timeout):
         self.events.append('write')

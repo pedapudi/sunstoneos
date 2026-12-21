@@ -43,6 +43,11 @@ RESULT_OP, MEMORY_OP = header_constant('SS_HOST_RESULT_OP'), header_constant('SS
 RESULT_HEADER = struct.Struct('<7Q')
 RESULT_FINISHED, RESULT_FAILED = 1, 2
 POLL_S = 0.1
+# libusb learns of a new device from udev's event, on its own thread, after the kernel has created the device node: a
+# node found moments after enumeration may not be in libusb's list yet. While the node stays the same device, the client
+# asks libusb again; FIND_S bounds that (udev's rules take milliseconds; a second covers a loaded host). A faster boot
+# made the window visible: the OS device now enumerates about 1.2 s after the reset.
+FIND_S = 1.0
 LINE_MAX, REFUSED = header_constant('SS_HOST_CONSOLE_LINE_MAX'), header_constant('SS_HOST_REFUSED')
 RESET_REQUEST, FRAME_MAGIC = header_constant('SS_HOST_RESET_REQUEST'), header_constant('SS_FRAME_MAGIC')
 OUTPUT, DONE = 0, 1     # SS_HOST_CONSOLE_OUTPUT, SS_HOST_CONSOLE_DONE
@@ -87,7 +92,13 @@ class Channel:
         self.usb = usb
         self.node, self.dead = node, None
         self.identity = self.node_identity()
-        self.device = usb.core.find(idVendor=VENDOR, idProduct=PRODUCT, bus=int(node.parent.name), address=int(node.name))
+        end = time.monotonic() + FIND_S
+        while True:
+            self.device = usb.core.find(idVendor=VENDOR, idProduct=PRODUCT, bus=int(node.parent.name), address=int(node.name))
+            if (self.device is not None or self.identity is None or self.node_identity() != self.identity
+                    or time.monotonic() >= end):
+                break
+            time.sleep(POLL_S)
         if self.device is None:
             raise Gone('The OS USB device left before it was opened.')
         if '%04x' % self.device.bcdDevice != OS_REVISION:
