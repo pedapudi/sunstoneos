@@ -31,17 +31,18 @@ static int huffman_valid(const struct a733_video_huffman *h, unsigned ac)
 static int metadata_valid(const struct a733_video_jpeg *j)
 {
     if (!j->width || !j->height || j->width > 16384 || j->height > 16384 ||
+        (j->mcu_height != 16 && j->mcu_height != 8) ||
         !j->scan_bytes || j->file_bytes < 2 || j->scan_offset >= j->file_bytes ||
         j->scan_bytes != j->file_bytes - j->scan_offset) return 0;
+    for (unsigned q = 0; q < 2; ++q)
+        for (unsigned i = 0; i < 64; ++i) if (!j->quant[q][i]) return 0;
     for (unsigned c = 0; c < 3; ++c) {
-        unsigned q = j->quant_select[c], d = j->dc_select[c], a = j->ac_select[c];
-        if (q > 1 || d > 1 || a > 1 || !j->quant_present[q] ||
+        unsigned d = j->dc_select[c], a = j->ac_select[c];
+        if (d > 1 || a > 1 ||
             !huffman_valid(&j->huffman[0][d], 0) ||
             !huffman_valid(&j->huffman[1][a], 1)) return 0;
-        for (unsigned i = 0; i < 64; ++i) if (!j->quant[q][i]) return 0;
     }
-    return j->quant_select[1] == j->quant_select[2] &&
-           j->dc_select[1] == j->dc_select[2] &&
+    return j->dc_select[1] == j->dc_select[2] &&
            j->ac_select[1] == j->ac_select[2];
 }
 
@@ -50,7 +51,8 @@ int a733_video_jpeg_parse(const uint8_t *data, size_t bytes,
 {
     struct a733_video_jpeg j = {0};
     size_t pos = 2;
-    unsigned have_frame = 0;
+    const uint8_t *quant[4] = {0};
+    unsigned selector[3];
     if (!data || !out || bytes < 4 || bytes > UINT32_MAX / 8u ||
         data[0] != 0xff || data[1] != 0xd8) return 0;
     while (pos < bytes) {
@@ -67,12 +69,9 @@ int a733_video_jpeg_parse(const uint8_t *data, size_t bytes,
         if (marker == 0xdb) {
             while (n) {
                 unsigned id = *p++;
-                if (id > 1 || n < 65) return 0;
-                for (unsigned i = 0; i < 64; ++i) {
-                    if (!p[i]) return 0;
-                    j.quant[id][i] = p[i];
-                }
-                j.quant_present[id] = 1;
+                if (id > 3 || n < 65) return 0;
+                for (unsigned i = 0; i < 64; ++i) if (!p[i]) return 0;
+                quant[id] = p;
                 p += 64; n -= 65;
             }
         } else if (marker == 0xc4) {
@@ -90,25 +89,34 @@ int a733_video_jpeg_parse(const uint8_t *data, size_t bytes,
                 p += count; n -= count;
             }
         } else if (marker == 0xc0) {
-            if (have_frame || n != 15 || p[0] != 8 || p[5] != 3) return 0;
+            if (j.mcu_height || n != 15 || p[0] != 8 || p[5] != 3 ||
+                (p[7] != 0x22 && p[7] != 0x21) || p[10] != 0x11 || p[13] != 0x11)
+                return 0;
+            j.mcu_height = p[7] == 0x22 ? 16 : 8;
             j.height = (uint16_t)be16(p + 1); j.width = (uint16_t)be16(p + 3);
             for (unsigned c = 0; c < 3; ++c) {
-                if (p[6 + c * 3] != c + 1 ||
-                    p[7 + c * 3] != (c ? 0x11 : 0x22) || p[8 + c * 3] > 1)
-                    return 0;
-                j.quant_select[c] = p[8 + c * 3];
+                if (p[6 + c * 3] != c + 1 || p[8 + c * 3] > 3) return 0;
+                selector[c] = p[8 + c * 3];
             }
-            have_frame = 1;
         } else if (marker == 0xdd) {
             if (n != 2) return 0;
             j.restart_interval = (uint16_t)be16(p);
         } else if (marker == 0xda) {
-            if (!have_frame || n != 10 || p[0] != 3 || p[7] || p[8] != 63 || p[9])
+            if (!j.mcu_height || n != 10 || p[0] != 3 || p[7] || p[8] != 63 || p[9])
                 return 0;
             for (unsigned c = 0; c < 3; ++c) {
                 if (p[1 + c * 2] != c + 1 || (p[2 + c * 2] & ~0x11u)) return 0;
                 j.dc_select[c] = p[2 + c * 2] >> 4;
                 j.ac_select[c] = p[2 + c * 2] & 15;
+            }
+            /* Resolve the last definitions at SOS. VE0 has a single chroma
+             * table slot, so distinct Cb and Cr IDs must have equal values. */
+            const uint8_t *y = quant[selector[0]], *cb = quant[selector[1]], *cr = quant[selector[2]];
+            if (!y || !cb || !cr) return 0;
+            for (unsigned i = 0; i < 64; ++i) {
+                if (cb[i] != cr[i]) return 0;
+                j.quant[0][i] = y[i];
+                j.quant[1][i] = cb[i];
             }
             j.scan_offset = (uint32_t)pos;
             j.scan_bytes = (uint32_t)(bytes - pos); /* Includes EOI, like reference. */
@@ -129,7 +137,7 @@ int a733_video_jpeg_parse(const uint8_t *data, size_t bytes,
                         return 0;
                     ++restarts; entropy = 0;
                 } else if (m == 0xd9) {
-                    unsigned mcus = ((j.width + 15u) / 16u) * ((j.height + 15u) / 16u);
+                    unsigned mcus = ((j.width + 15u) / 16u) * ((j.height - 1u) / j.mcu_height + 1u);
                     unsigned expected = j.restart_interval ? (mcus - 1) / j.restart_interval : 0;
                     if (pos != bytes || !entropy || restarts != expected) return 0;
                     *out = j;
@@ -158,8 +166,8 @@ int a733_video_jpeg_prepare(const struct a733_video_jpeg *j,
     struct a733_video_jpeg_tables t = {0};
     if (!j || !out || !metadata_valid(j)) return 0;
     for (unsigned i = 0; i < 64; ++i) {
-        t.quant[i] = 0x4000u | (i << 8) | j->quant[j->quant_select[0]][i];
-        t.quant[64 + i] = (i << 8) | j->quant[j->quant_select[1]][i];
+        t.quant[i] = 0x4000u | (i << 8) | j->quant[0][i];
+        t.quant[64 + i] = (i << 8) | j->quant[1][i];
     }
     for (unsigned slot = 0; slot < 4; ++slot) {
         unsigned c = slot / 2, ac = slot % 2;
@@ -178,10 +186,10 @@ int a733_video_jpeg_prepare(const struct a733_video_jpeg *j,
         for (unsigned i = 0; i < h->count; ++i)
             put_byte(t.huffman, 1024 + slot * 256 + i, h->symbols[i]);
     }
-    t.size = (((j->height + 15u) / 16u - 1u) << 16) |
+    t.size = (((j->height - 1u) / j->mcu_height) << 16) |
              ((j->width + 15u) / 16u - 1u);
     t.restart = j->restart_interval;
-    t.format = 3;
+    t.format = j->mcu_height == 8 ? 0x13 : 3;
     *out = t;
     return 1;
 }

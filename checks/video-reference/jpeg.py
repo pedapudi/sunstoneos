@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Compare native JPEG preparation to pinned A733 AArch64 library instructions.
 
-Takes a compiled host shared library, original libawmjpeg.so, a baseline JPEG,
+Takes a compiled host shared library, libawmjpeg.so beside libvideoengine.so, a baseline JPEG,
 and a fresh evidence directory. Requires pyelftools and Unicorn. Runs no devices.
 """
 import argparse
@@ -20,8 +20,8 @@ class Huffman(C.Structure):
                 ('count', C.c_uint16), ('present', C.c_uint8)]
 class Jpeg(C.Structure):
     _fields_ = [('width', C.c_uint16), ('height', C.c_uint16), ('restart', C.c_uint16),
-                ('quant', (C.c_uint8 * 64) * 2), ('present', C.c_uint8 * 2),
-                ('huff', (Huffman * 2) * 2), ('q', C.c_uint8 * 3),
+                ('mcu_height', C.c_uint8), ('quant', (C.c_uint8 * 64) * 2),
+                ('huff', (Huffman * 2) * 2),
                 ('dc', C.c_uint8 * 3), ('ac', C.c_uint8 * 3),
                 ('offset', C.c_uint32), ('length', C.c_uint32), ('bytes', C.c_uint32)]
 class Tables(C.Structure):
@@ -33,6 +33,7 @@ p.add_argument('native', type=pathlib.Path)
 p.add_argument('reference', type=pathlib.Path)
 p.add_argument('fixture', type=pathlib.Path)
 p.add_argument('output', type=pathlib.Path)
+p.add_argument('--camera', action='store_true', help='Check malformed variants of the generated camera fixture.')
 p.add_argument('--executor-trace', type=pathlib.Path, help='Check only the new executor path; preparation supplies its reference state.')
 a = p.parse_args()
 a.output.mkdir(parents=True, exist_ok=False)
@@ -57,6 +58,17 @@ u.mem_map(0x100000, 0x40000)
 CTX, DEC, INPUT, SCRATCH, MMIO, STACK = 0x100000, 0x102000, 0x104000, 0x120000, 0x122000, 0x130000
 STOP, MEMSET, PHYS = 0x13f000, 0x13f010, 0x13f020
 GROUP, WAIT, ALIGN = 0x13f030, 0x13f040, 0x13f050
+VERSION, CREATE = 0x13f060, 0x13f070
+# Run the planar sizing path of libvideoengine alongside the JPEG library.
+# GetBufferSize makes no external calls for planar YU12.
+engine = a.reference.with_name('libvideoengine.so')
+assert hashlib.sha256(engine.read_bytes()).hexdigest() == 'abfea1fa75f6a3ca5413d16eb69fcb87692f3e3b6552d83a222a998e909cef82'
+with engine.open('rb') as f:
+    elf = ELFFile(f)
+    code = elf.get_section_by_name('.text')
+    u.mem_map(0x20000, 0x10000)
+    u.mem_write(0x20000 + code['sh_addr'], code.data())
+    sizing = 0x20000 + elf.get_section_by_name('.dynsym').get_symbol_by_name('GetBufferSize')[0]['st_value']
 symbols = {}
 with a.reference.open('rb') as f:
     elf = ELFFile(f)
@@ -70,6 +82,8 @@ with a.reference.open('rb') as f:
         for rel in section.iter_relocations():
             sym = table.get_symbol(rel['r_info_sym'])
             value = rel['r_addend'] if rel['r_info_type'] == 1027 else sym['st_value']
+            if sym.name == 'GetBufferSize': value = sizing
+            if sym.name == 'FbmCreate': value = CREATE
             if sym.name == 'memset': value = MEMSET
             if sym.name == 'FbmGetAlignValue': value = ALIGN
             u.mem_write(rel['r_offset'], struct.pack('<Q', value))
@@ -88,6 +102,9 @@ def hook(uc, address, size, _):
         dest, val, length = [uc.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)]
         assert length <= 0x10000
         uc.mem_write(dest, bytes([val & 255]) * length)
+        uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
+    elif address in (VERSION, CREATE):
+        uc.reg_write(UC_ARM64_REG_X0, 0x0003332100021321 if address == VERSION else DEC + 0x400)
         uc.reg_write(UC_ARM64_REG_PC, uc.reg_read(UC_ARM64_REG_X30))
     elif address in (GROUP, WAIT, ALIGN):
         val = MMIO + 0x100 * uc.reg_read(UC_ARM64_REG_X1) if address == GROUP else (32 if address == ALIGN else 1)
@@ -148,6 +165,23 @@ def compare(data, label):
 fixture = a.fixture.read_bytes()
 j = compare(fixture, 'baseline')
 if a.executor_trace:
+    if a.camera:
+        assert j.mcu_height == 8
+        # The 4:2:2 fixture has four MCU rows, with one restart interval per row.
+        dqt = fixture.index(b'\xff\xdb')
+        sof = fixture.index(b'\xff\xc0')
+        sos = fixture.index(b'\xff\xda')
+        for offset, value in [(dqt+4+3*65-1, 7), (sof+11, 0x12), (sof+18, 3)]:
+            bad = bytearray(fixture)
+            bad[offset] = value
+            assert not parse(bytes(bad))[0]
+        # Redefinition after SOF changes the active Cr table.
+        redefine = b'\xff\xdb\x00\x43\x02' + bytes([5])*64
+        assert not parse(fixture[:sos] + redefine + fixture[sos:])[0]
+        assert not parse(fixture.replace(b'\xff\xd2', b''))[0]
+        damaged = Jpeg.from_buffer_copy(j)
+        damaged.mcu_height = 0
+        assert not lib.a733_video_jpeg_prepare(C.byref(damaged), C.byref(Tables()))
     # Reference planar YU12, alignment 32, no scale or rotation. The library's
     # GetBufferSize and JpegMallocFrmBuffer paths define these context fields.
     stride = (j.width + 31) & ~31
@@ -155,11 +189,16 @@ if a.executor_trace:
     cb = stride * rows // 4
     put(0x18,65536)
     put(0x7e0,0x82000000); put(0x7e4,0x83000000)
-    put(0x7f0,0x0003332100021321,'Q')
-    put(0x800,cb); put(0x804,cb); put(0x808,stride); put(0x80c,stride//2)
-    put(0x834,2); put(0x838,1,'B')
     put(0x100,DEC+0x300,'Q',DEC); put(0x108,DEC,'Q',DEC)
     put(0x340,GROUP,'Q',DEC); put(0x328,WAIT,'Q',DEC)
+    put(0x338,VERSION,'Q',DEC)
+    put(0x98,1,base=DEC)  # YU12 request
+    put(0x1e8,DEC+0x500,'Q',DEC)
+    put(0x460,DEC+0x600,'Q',DEC)
+    put(0x624,stride,base=DEC); put(0x628,rows,base=DEC)
+    assert call('JpegMallocFrmBuffer',DEC,CTX) == 0
+    assert u.mem_read(CTX+0x7c0,1) == bytes([1])  # No software chroma conversion.
+    assert struct.unpack('<4I',u.mem_read(CTX+0x800,16)) == (cb,cb,stride,stride//2)
     u.mem_write(MMIO,bytes(0x1000))
     trace.clear()
     assert call('InitJpegHw') == 1
@@ -183,7 +222,10 @@ if a.executor_trace:
         return result
     assert image(rr)==image(nn), [(hex(i),x,y) for i,(x,y) in enumerate(zip(image(rr),image(nn))) if x!=y]
     assert [x for x in native if x[0]==0x118]==[(0x118,1,14)]
-    assert native[-2:]==[(0x114,4,0x180),(0x11c,4,1)]
+    # The sun60iw2 IRQ handler clears only the MPEG interrupt mask.
+    control = [v for off, size, v in rr if off == 0x114]
+    assert [v for off, size, v in nn if off == 0x114] == control
+    assert native[-2:]==[(0x114,4,control[-1] & ~0x7c),(0x11c,4,1)]
     (a.output/'executor-reference.json').write_text(json.dumps(reference))
     (a.output/'executor-native.json').write_text(json.dumps(native))
     print('PASS: complete native JPEG programming matches pinned A733 instruction output before trigger; strobe and conservative completion handling pass. No hardware execution.')
@@ -216,8 +258,8 @@ for offset, value in [(head.index(b'\xff\xc4')+5, 2), (head.index(b'\xff\xdb')+5
     bad = bytearray(synthetic); bad[offset] = value
     assert not parse(bytes(bad))[0]
 t = Tables(); C.memset(C.byref(t),0xa5,C.sizeof(t)); before=bytes(t)
-j.quant[j.q[0]][0] = 0
+j.quant[0][0] = 0
 assert not lib.a733_video_jpeg_prepare(C.byref(j),C.byref(t)) and bytes(t)==before
-manifest = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [a.native,a.reference,a.fixture,pathlib.Path(__file__)]}
+manifest = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [a.native,a.reference,engine,a.fixture,pathlib.Path(__file__)]}
 (a.output/'inputs.json').write_text(json.dumps(manifest,indent=2)+'\n')
 print('PASS: native JPEG tables/geometry match A733 package instructions; malformed-input refusal passes. No hardware execution.')

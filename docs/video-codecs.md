@@ -100,12 +100,14 @@ The routing check executes the binary dispatch with a decoder context and uses
 its returned addresses. The decoder0/encoder1 creator flags select encoder top at
 `0x800`, so that flag is part of the checked reference setup.
 
-## The first native profile accepts bounded baseline JPEG
+## The decoder accepts baseline JPEG with two sampling formats
 
 [The parser interface](../include/a733_video_jpeg.h) accepts baseline 8-bit
-YCbCr 4:2:0 with components 1, 2 and 3 in one interleaved scan. Quantization and
-Huffman tables must be explicit, use IDs zero or one, and agree between the
-chroma components. It validates segment lengths, canonical Huffman codes,
+YCbCr 4:2:0 or horizontal 4:2:2 with components 1, 2 and 3 in one interleaved
+scan. The file must supply explicit tables. Huffman IDs must be zero or one
+and agree between Cb and Cr. Quantization IDs can range from zero to three.
+Cb and Cr may use different IDs if all 64 values agree at the start of the scan.
+The parser validates segment lengths, canonical Huffman codes,
 symbol ranges, scan framing, restart-marker order/count and an exact terminal
 end-of-image marker. Unsupported or malformed input leaves output unchanged.
 
@@ -115,9 +117,10 @@ YCbCr. The parser does not decode entropy-coded coefficients, so accepted marker
 framing does not establish a valid coefficient stream or bounded device access.
 
 The table builder emits 128 quantization writes and 512 little-endian Huffman
-SRAM words. Its frame size counts 16-by-16 minimum coded units (MCUs), with each
-axis encoded as its count minus one. Preparation supports dimensions through
-16384 by 16384; the executor restricts its first profile to 1920 by 1080.
+SRAM words. Frame size and restart accounting use minimum coded units (MCUs)
+of 16 by 16 pixels for 4:2:0 and 16 by 8 pixels for horizontal 4:2:2.
+Preparation supports dimensions through 16384 by 16384. The executor limits
+frames to 1920 by 1080.
 
 [The executor interface](../include/a733_video_jpeg_run.h) requires fresh zeroed
 storage and a single privileged caller. It performs no allocation. The caller
@@ -126,7 +129,10 @@ Input addresses must be 16-byte aligned; output addresses must be 32-byte
 aligned. All spans must fit below 4 GiB, and the input capacity is at most
 16 MiB. The complete input file must fit that capacity.
 
-Output is planar YU12 with luma and separately addressed Cb and Cr planes. Luma stride and row allocation round the width and height up to 32.
+Both inputs produce planar YU12 with luma and separately addressed Cb and Cr
+planes. The [CedarC sampling and allocation paths](vendor-firmware/data/jpeg-decode.json)
+select hardware conversion for horizontal 4:2:2 on the admitted identities.
+Luma stride and row allocation round the width and height up to 32.
 Each chroma plane occupies one quarter of the padded luma allocation.
 The executor checks minimum span sizes. The provider is responsible for
 hardware burst extents and physical alias exclusion.
@@ -146,11 +152,11 @@ The controller advances through these operations:
 4. Check engine selection and absence of stale status. Program restart count,
    sampling, quantization, output addresses, MCU size, Huffman SRAM, input end,
    planar format, strides, scan bit offset and scan bit length.
-5. Enable codec completion/error interrupts with `0x1fc` at `0x114`. Encode the
-   input base at `0x128`; trigger with a byte write of `0x0e` at `0x118`.
+5. Enable codec completion/error interrupts with mask `0x7c` at `0x114`. Encode the
+   input base at `0x128` and trigger with a byte write of `0x0e` at `0x118`.
 6. Read status at `0x11c` after the OS owner receives INTID 81. Reject error bits
    before accepting completion bit zero.
-   Disable codec interrupt enables with `0x180` at `0x114` and acknowledge only
+   Clear the interrupt mask while preserving sampling mode. Acknowledge only
    observed low status bits. Require a separate completion callback to confirm
    stopped producers, completed external transactions, no IOMMU faults and
    invalidated output caches before reporting DONE.
@@ -189,7 +195,11 @@ be reconstructed because its script was not archived. Artifacts, hashes and
 that limitation are in [the evidence file](evidence/video-codecs.jsonl).
 
 `checks/video-decode-reference.py` repeats the comparison for the 48-by-32
-nonconstant fixture that the board decodes (`apps/vdec-check/fixture.py`). It reads
+nonconstant fixture that the board decodes (`apps/vdec-check/fixture.py`) and a
+synthetic horizontal 4:2:2 frame with separate, identical chroma tables and
+one restart interval per MCU row. It executes `JpegMallocFrmBuffer` and
+`GetBufferSize` to check the planar allocation for both inputs. The 4:2:2 path
+still needs board verification of the output pixels. The check reads
 the pinned libraries from
 `~/.cache/sunstoneos/sources/video-codecs/runtime/usr/lib/aarch64-linux-gnu`
 and checks their SHA-256 values against the table above. It compares the
@@ -209,7 +219,7 @@ SunstoneOS.
 | JPEG encode | Baseline, 64-megapixel snapshots, 4K at 15 fps; 4:2:0/4:2:2/4:4:4, grayscale | Public OS encoder for NV12, NV21, I420 and YV12. Board test grid spans 64 by 64 through 1920 by 1080, with quality settings from 10 to 99. |
 | H.264 encode | Baseline/Main/High, level 4.2, up to 4K at 30 fps | Public OS encoder for fixed-QP High-profile streams, demonstrated at VGA and 720p. Rate control and other profiles remain open. The manual’s level and resolution combination needs clarification. |
 | H.265 encode | Main, level 5 Main Tier, 4K at 30 fps | Encoder libraries present. Native unsupported. |
-| MJPEG decode | Up to 16384 by 16384; 1080p at 60 fps | Public OS baseline JPEG decoder accepts YCbCr 4:2:0 through 1920 by 1080. Board evidence covers 64 exact 48-by-32 frames under one open. |
+| MJPEG decode | Up to 16384 by 16384, 1080p at 60 fps | Public OS baseline JPEG decoder accepts YCbCr 4:2:0 and horizontal 4:2:2 through 1920 by 1080. Board evidence covers 64 exact 48-by-32 frames under one open. |
 | H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | OS diagnostic produced exact 640-by-480 Main 8-bit IDR/P output. Other geometries, Main 10 and other stream features need implementation and qualification. |
 | VP9 decode | Profiles 0/2, level 6.1, 8192 by 8192 at 24 fps | `libawvp9HwAL.so`. Native unsupported. |
 | AVS2 decode | 8192 by 4608 at 24 fps | `libawavs2.so`. Native unsupported. |

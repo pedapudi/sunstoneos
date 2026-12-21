@@ -19,7 +19,7 @@ int ss_video_decode_open_until(uint64_t deadline_us);
  * close runs the same steps once and returns -1 with the fault kept (ss_video_decode_fault); the decoder then stays closed
  * for the rest of the board's power lifetime, and the application can end normally. */
 int ss_video_decode_close(void);
-/* One baseline JPEG picture (8-bit YCbCr 4:2:0, one interleaved scan, at most 1920 by 1080), read from input_bytes
+/* One baseline JPEG picture (8-bit YCbCr 4:2:0 or horizontal 4:2:2, one interleaved scan, at most 1920 by 1080), read from input_bytes
  * bytes at input_offset of the application's memory at input_base, decoded into packed active YU12 (the width by
  * height Y plane, then the Cb plane and the Cr plane, each (width+1)/2 by (height+1)/2) written at output_offset of
  * the writable memory at output_base, which must hold output_bytes >= the active bytes. Each base is the address

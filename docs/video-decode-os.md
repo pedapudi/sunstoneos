@@ -52,8 +52,11 @@ that deadline so a later open can resume the row request.
 
 ## JPEG frames share one open and reuse DMA mappings
 
-Input is a baseline 8-bit YCbCr 4:2:0 JPEG with one interleaved scan, up to
-1920 by 1080 pixels. The application supplies source and destination ranges from live allocations
+Input is a baseline 8-bit YCbCr JPEG with one interleaved scan, up to
+1920 by 1080 pixels. VE0 produces planar 4:2:0 from either 4:2:0 or horizontal
+4:2:2 input. The [4:2:2 programming check](video-codecs.md#instruction-comparisons-verify-preparation-and-programming)
+covers register settings and allocation. Pixel verification on the board
+remains open for 4:2:2. The application supplies source and destination ranges from live allocations
 obtained through `ss_memory_acquire` and retains both until the request
 returns. The owner validates their extents, then snapshots and parses the
 input once in private cached memory. The decoder maps its private buffers
