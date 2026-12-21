@@ -296,7 +296,7 @@ if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   list(APPEND os_added apps/os/bluetooth-measure.c)
 endif()
 # The radio owner's progress observer and the Wi-Fi settings on the card.
-list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c apps/os/radio_scan.c apps/os/country.c)
+list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c apps/os/radio_scan.c apps/os/os-locale.c apps/os/settings-lock.c)
 # The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
 # It is in every image and starts on its first open.
 list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c

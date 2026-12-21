@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The board's country and the regulatory table (apps/os/country.c, apps/os/regdomain-table.h), and that the table is the one the pinned
+"""The board's locale and the regulatory table (apps/os/os-locale.c, apps/os/regdomain-table.h), and that the table is the one the pinned
 database gives (tools/regdomain_table.py)."""
 import argparse
 import hashlib
@@ -10,7 +10,7 @@ from harness import CLANG, SANITIZE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/country.c', 'apps/os/country.h', 'apps/os/regdomain-table.h', 'apps/os/storage.h', 'checks/country.c', 'sources.lock.json',
+CHECK_INPUTS = ['apps/os/os-locale.c', 'apps/os/os-locale.h', 'apps/os/regdomain-table.h', 'apps/os/storage.h', 'checks/os-locale.c', 'sources.lock.json',
                 'tools/regdomain_table.py', 'tools/radio_scan_prepare.py']
 # The pinned input (sources.lock.json, wireless-regdb): tools/fetch-sources.py wireless-regdb puts it here.
 DATABASE = Path.home() / '.cache/sunstoneos/sources/wireless-regdb-2026.05.30/regulatory.db'
@@ -23,9 +23,9 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     out = parser.parse_args().output.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    exe = out / 'country'
+    exe = out / 'os-locale'
     subprocess.run([CLANG, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *SANITIZE, '-Iinclude', '-Inetwork/ssh',
-                    '-Iapps/os', 'checks/country.c', '-o', exe], cwd=ROOT, check=True, env=environment())
+                    '-Iapps/os', 'checks/os-locale.c', '-o', exe], cwd=ROOT, check=True, env=environment())
     subprocess.run([exe], check=True, env=environment())
     header = ROOT / 'apps/os/regdomain-table.h'
     # The table is the one the pinned database gives; a missing or different database fails, it is not skipped.

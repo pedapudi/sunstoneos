@@ -84,7 +84,7 @@ signal), so with an unchanged channel plan its choice is the full scan's. This h
 for a network of several under one name (a mesh): a node that has moved to another channel since the last full scan is
 found there, and a closer node on a second channel is found because that channel is in the set. The cost is about 0.11 s
 for each remembered channel on a passive scan (one beacon interval), against about 4 s for all of them, and less with a
-country set, where the channels that may initiate are probed.
+locale territory set (`locale en_US`, which must be where the board is), where the channels that may initiate are probed.
 
 When the network is not seen on one of the remembered channels, the first scan looks once more at the missing channels
 alone (one more dwell on each, about 0.11 s per channel): one miss is ambiguous between a lost beacon and a node that moved,

@@ -314,9 +314,10 @@ int shell_wifi(struct ss_ssh_run *run,int argc,const char *const *argv,uint64_t 
 int shell_bluetooth(struct ss_ssh_run *run,int argc,const char *const *argv,uint64_t until){reached="bt";return 0;}
 int shell_write(struct ss_ssh_run *run,const char *s,uint64_t until){return 1;}
 int os_ssh_hostname(char *name,const char *requested){reached="hostname";strcpy(name,"board");return 0;}
-int os_country_get(char code[2]){reached="country";return 0;}
-int os_country_set(const char *code){reached="country";return 0;}
-int os_country_clear(void){reached="country";return 0;}
+int os_locale_get(char text[7]){reached="locale";return 0;}
+int os_locale_set(const char *text){reached="locale";return 0;}
+int os_locale_clear(void){reached="locale";return 0;}
+int os_locale_region_listed(const char *text){return 0;}
 /* The settings worker's task, which the board creates when the service starts serving. */
 static unsigned board_tasks;
 void *os_guarded_task_stack(uint32_t words){static StackType_t stack[1];return stack;}
@@ -364,7 +365,7 @@ static void test_board_settings(void)
     board_tasks=0;
     assert(ss_ssh_serve(&config)==1&&ssh.board_first==1&&ssh.app_count==1+os_ssh_board_command_count());
     assert(board_tasks==1);
-    static const char *const expected[]={"wifi","hostname","country","bt"};
+    static const char *const expected[]={"wifi","hostname","locale","bt"};
     assert(os_ssh_board_command_count()==sizeof expected/sizeof *expected);
     for(size_t i=0;i<os_ssh_board_command_count();++i){
         assert(!strcmp(ssh.app[ssh.board_first+i].name,expected[i])&&!strcmp(os_ssh_board_commands[i].name,expected[i]));

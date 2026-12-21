@@ -10,7 +10,7 @@
 #include "../os/wifi-card.h"
 #include "../os/wifi-status.h"
 #include "../os/storage.h"
-#include "../os/country.h"
+#include "../os/os-locale.h"
 #endif
 #include "sunstone_net_memory.h"
 #include <string.h>
@@ -661,18 +661,18 @@ static uint64_t last_join_channels(struct board_radio *r)
     r->narrow_index=network;
     return mask;
 }
-/* With a country set, the channels its rules let a device initiate on stop being listen-only (the worker refuses a channel
- * that requires radar detection whatever is asked), once, before the first scan of the boot. The scans then probe with the
- * wildcard SSID. Without a country nothing changes. */
-static void country_apply(struct board_radio *r)
+/* With a locale whose territory the regulatory table lists, the channels its rules let a device initiate on stop being
+ * listen-only (the worker refuses a channel that requires radar detection whatever is asked), once, before the first scan
+ * of the boot. The scans then probe with the wildcard SSID. Without one nothing changes. */
+static void region_apply(struct board_radio *r)
 {
     char code[2];
-    if(r->country_applied||!os_country_get(code))return;
+    if(r->region_applied||!os_locale_territory(code))return;
     int all=1;
     for(unsigned i=0;i<r->config.station.wifi.channel_count;++i)
         if(os_regdomain_initiating(code,r->config.station.wifi.channels[i].frequency))
             all&=a733_radio_permit_initiation(&r->station,i);
-    r->country_applied=(uint8_t)all;
+    r->region_applied=(uint8_t)all;
 }
 /* The address to ask the access point's server for again: the leased one of the last join, when the network now
  * installed is that network. */
@@ -1994,7 +1994,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
 #ifdef SUNSTONE_A733_OS
         if(r->retry_mask)only=r->retry_mask;
         else if(!r->narrow_done&&r->config.associate)only=last_join_channels(r);
-        if(r->config.associate)country_apply(r);
+        if(r->config.associate)region_apply(r);
 #endif
         if(only?a733_radio_scan_channels(&r->station,only,deadline):a733_radio_scan(&r->station,deadline)){
             const int look=r->retry_mask!=0; /* a second look at the channels that were missing keeps what was seen */

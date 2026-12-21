@@ -4,7 +4,7 @@
     "revision": "wireless-regdb 2026.05.30",
     "license": "ISC (Copyright 2008 Luis R. Rodriguez, Johannes Berg and Michael Green; notice kept in apps/os/regdomain-table.h)",
     "execution": "Build time only: tools/regdomain_table.py reads the binary database; the board holds the derived table (apps/os/regdomain-table.h)",
-    "use": "Which channels of the scan catalogue a country lets a device initiate radiation on"
+    "use": "Which channels of the scan catalogue a locale territory lets a device initiate radiation on"
   },
   "database": {
     "name": "regulatory.db",
@@ -13,7 +13,7 @@
     "sha256": "2fb33ca0074db573e05ef7dd50bb45b63c0ff98b7e852e1105ebad536fae8e6b",
     "format": "RGDB, version 20; read as net/wireless/reg.c reads it",
     "source_available": true,
-    "regeneration": "tools/fetch-sources.py wireless-regdb; tools/regdomain_table.py --db ~/.cache/sunstoneos/sources/wireless-regdb-2026.05.30/regulatory.db --release 2026.05.30 --output apps/os/regdomain-table.h; checks/country.py repeats it with --check and fails when the database is missing",
+    "regeneration": "tools/fetch-sources.py wireless-regdb; tools/regdomain_table.py --db ~/.cache/sunstoneos/sources/wireless-regdb-2026.05.30/regulatory.db --release 2026.05.30 --output apps/os/regdomain-table.h; checks/os-locale.py repeats it with --check and fails when the database is missing",
     "archive_sha256": "8a27bfc081bafed8c24dd70fab0d96f098e5a0bfcd08d3da672595f225ab8993",
     "pin": "../sources.lock.json#/wireless-regdb"
   }

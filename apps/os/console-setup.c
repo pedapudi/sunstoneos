@@ -13,7 +13,7 @@
 #include "sunstone_net.h"
 #include "sunstone_net_memory.h"
 #include "wifi-card.h"
-#include "country.h"
+#include "os-locale.h"
 #include <errno.h>
 #include <string.h>
 
@@ -82,7 +82,7 @@ static int login_key(const char *type, const char *key)
 int os_console_setup(struct ssh_cmd *cmd)
 {
     const int argc = ssh_cmd_argc(cmd);
-    const char *what = argc > 1 ? ssh_cmd_arg(cmd, 1) : "", *text;
+    const char *what = argc > 1 ? ssh_cmd_arg(cmd, 1) : "", *text, *saved = "saved\n";
     int rc = -EINVAL;
     if (!os_console_server(ssh_cmd_server(cmd))) rc = -EPERM;
     else if ((rc = directory("/sunstone"))) {}
@@ -91,12 +91,16 @@ int os_console_setup(struct ssh_cmd *cmd)
     else if (argc == 3 && !strcmp(what, "name")) {
         char name[SS_BOARD_NAME_MAX + 1];
         rc = os_ssh_hostname(name, ssh_cmd_arg(cmd, 2));
-    } else if (argc == 3 && !strcmp(what, "country")) {
-        rc = !strcmp(ssh_cmd_arg(cmd, 2), "none") ? os_country_clear() : os_country_set(ssh_cmd_arg(cmd, 2));
+    } else if (argc == 3 && !strcmp(what, "locale")) {
+        rc = !strcmp(ssh_cmd_arg(cmd, 2), "none") ? os_locale_clear() : os_locale_set(ssh_cmd_arg(cmd, 2));
         if (rc == -EINVAL) return ssh_cmd_usage(cmd);
+        /* As over SSH: the territory is the Wi-Fi region, which the radio rules follow. */
+        if (!rc) saved = strcmp(ssh_cmd_arg(cmd, 2), "none") && os_locale_region_listed(ssh_cmd_arg(cmd, 2)) ?
+            "saved; its territory sets the Wi-Fi rules, so it must be where the board is\n" :
+            "saved; it names no listed territory, so Wi-Fi stays listen-only\n";
     } else rc = -EINVAL;
     if (rc == -EINVAL) return ssh_cmd_usage(cmd);
-    text = !rc ? "saved\n" : rc == -ENETDOWN ? "saved; it applies when the network starts\n" :
+    text = !rc ? saved : rc == -ENETDOWN ? "saved; it applies when the network starts\n" :
         rc == -EPERM ? "only over the USB cable\n" : rc == -ENODEV ? "no card\n" :
         rc == -EROFS ? "the card is read-only\n" : "the card could not be written\n";
     const int failed = rc && rc != -ENETDOWN;

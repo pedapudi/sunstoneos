@@ -215,13 +215,13 @@ def usb_run(args):
 
 
 def usb_setup(args):
-    """Give a running board its network, login key, name and country over the cable (apps/os/console-setup.c)."""
+    """Give a running board its network, login key, name and locale over the cable (apps/os/console-setup.c)."""
     import sunstone_card
     lines = []
     if args.name:
         lines.append(['setup', 'name', args.name])
-    if args.country:
-        lines.append(['setup', 'country', args.country])
+    if args.locale:
+        lines.append(['setup', 'locale', args.locale])
     if args.key:
         lines.append(['setup', 'key', *sunstone_card.public_configuration(args.key)[sunstone_card.SSH_KEYS].decode().split()])
     if args.ssid:
@@ -233,7 +233,7 @@ def usb_setup(args):
             else 'net-' + hashlib.sha256(ssid.encode()).hexdigest()[:12]
         lines.append(['setup', 'wifi', name, ssid, wifi.pmk(passphrase, ssid).hex()])
     if not lines:
-        raise ValueError('Give at least one of --ssid, --key, --name and --country.')
+        raise ValueError('Give at least one of --ssid, --key, --name and --locale.')
     for words in lines:
         print(words[1] + ': ', end='', flush=True)
         args.command, args.timeout = shlex.join(words), 30
@@ -271,12 +271,13 @@ def main(argv=None):
     run.add_argument('--timeout', default=10, type=duration, metavar='SECONDS',
                      help='how long the command may run (default %(default)s)')
     run.set_defaults(action=usb_run)
-    setup = usb_actions.add_parser('setup', help='give the board its Wi-Fi network, login key and name')
+    setup = usb_actions.add_parser('setup', help='give the board its Wi-Fi network, login key, name and locale')
     setup.add_argument('--ssid', help='Wi-Fi network to join; asks for its passphrase')
     setup.add_argument('--key', type=Path, metavar='PUB', help='OpenSSH Ed25519 public key that may log in')
     setup.add_argument('--name', help='board name: it answers at NAME.local')
-    setup.add_argument('--country', metavar='XX', help='two-letter country code (00 for the world domain, none to remove it): '
-                        'channels it permits to initiate on are probed, not only listened to')
+    setup.add_argument('--locale', metavar='ll_CC', help='locale such as en_US, or en, or none to remove it; its territory selects '
+                        'the Wi-Fi rules, so it must be where the board is: channels it permits to initiate on are probed, '
+                        'not only listened to')
     setup.set_defaults(action=usb_setup)
     if find_spec('sunstone_card') is not None:
         import sunstone_card

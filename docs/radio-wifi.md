@@ -39,16 +39,18 @@ longer than the firmware's limit of 14 channels at 2.4 GHz and 28 at 5 GHz. All
 channels start with `NO_IR`, which instructs firmware to keep the scan
 listen-only on that channel. Frequency, band and power stay fixed for the
 worker's lifetime. A channel marked as requiring radar detection keeps
-`NO_IR`. Chip identity and MAC address supply no country setting.
+`NO_IR`. Chip identity and MAC address supply no locale.
 
-The board loads `/sunstone/country` from FAT32. Set it with `country XX` over
-SSH or `setup country XX` over USB. The same commands accept `none` to clear
-the setting. Unlisted codes are refused. Restart after a change to apply the
-new rules to the entire station lifetime. The owner applies a configured
-country once before an association scan. The worker can clear `NO_IR` on
-individual channels at that point and has no live operation that restores it.
+The board loads `/sunstone/locale` from FAT32. Set it with `locale en_US` over SSH or `setup locale en_US` over USB
+(`ll_CC`, or `ll` alone; `none` clears it). Restart after a change to apply the new rules to the entire station
+lifetime. The owner applies the locale's territory once before an association scan. The worker can clear `NO_IR` on
+individual channels at that point and has no live operation that restores it. The territory (`US` in `en_US`) names the
+country whose rows of the table below apply. Without a locale, with one that has no territory (`en`), or with a territory
+the table does not list, no channel is eligible and the station only listens. The territory selects the radio rules, so it
+must be where the board is, not only a language preference: a wrong one makes the board send probe requests on channels
+its real country does not allow a device to initiate on. The language is stored and shown, and nothing else reads it yet.
 
-The [country table](../apps/os/regdomain-table.h) comes from wireless-regdb.
+The [regulatory table](../apps/os/regdomain-table.h) comes from wireless-regdb.
 A frequency qualifies for active scanning if its full 20 MHz channel fits an
 applicable rule that permits at least 20 MHz and the catalogue's maximum
 transmit power. The generator excludes rules that restrict initiation, require
@@ -514,8 +516,8 @@ helper remain outside Git, preserving the downloaded license/copyright notices.
 
 The host cases in [the Wi-Fi model](../checks/aic8800-wifi.c) and
 [the card settings check](../checks/card-wifi.c) cover masked request encoding,
-wildcard probe flags and remembered-channel fallback. [The country check](../checks/country.c)
-covers country lookup and settings persistence.
+wildcard probe flags and remembered-channel fallback. [The locale check](../checks/os-locale.c)
+covers locale syntax, territory lookup and settings persistence.
 
 ## Board results cover passive scan, WPA2 and IPv4
 
@@ -545,9 +547,9 @@ the state of the Bluetooth peer reset. [Power and stop sequence](radio-platform.
 
 The timed card boot on port 3-3 demonstrated a 115 ms remembered-channel scan
 and a reachable network 2.97 s after reset. It used a single remembered
-channel without country-enabled probing. Qualify the present multi-channel
+channel without territory-enabled probing. Qualify the present multi-channel
 shortcut with access points sharing an SSID and one moving channels. Capture
-probe traffic both on channels enabled by the country and channels flagged
+probe traffic both on channels enabled by the locale's territory and channels flagged
 listen-only. [Boot records](evidence/radio.jsonl)
 
 [rf]: https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/net/wireless/aic8800/aic8800_fdrv/aicwf_8800d80.c
