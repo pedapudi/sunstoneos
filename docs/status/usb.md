@@ -71,6 +71,41 @@ different paths. The first two have board results. See the
 [USB stop owner](../../apps/os/client.c), [resident stop](../../apps/os/cpu-return.c)
 and [xHCI stop check](../../checks/a733-xhci-stop.py).
 
+## Measuring control during USB camera capture
+
+The `usb-webcam` image reserves CPU4 for a 1 kHz control task and keeps the
+normal local scheduler timers. Supply `--input control=PATH` with a file
+containing `camera` and a newline. The task first takes 2,000 periodic readings
+of an onboard boot-selection divider through GPADC. It drives header pin 36
+(PD2) according to each reading and checks the pin data register. Leave pin 36
+undriven. The requested output polarity alternates by period so that an
+unchanging divider voltage still produces an observable waveform. The
+application waits up to two seconds for the CPU clock owner to report readiness
+without thermal throttling before taking the first sample.
+
+The application repeats the control window while draining a USB webcam that
+offers 1920 × 1080 MJPEG at 30 frames/s on TYPEC24. The driver uses its normal
+isochronous interrupt batching. Without a camera, use `idle` and a newline to
+run only the control window. Without a control input, the image captures
+frames in the original format. CPU4 remains reserved in this image because
+the core declaration takes effect at boot.
+
+Use [the control decoder](../../apps/usb-webcam/control.py) with the runner's
+`--decoder` option or pass it the resulting `output.bin`. The decoder reports
+skipped releases, deadlines missed at GPIO write return, readback errors,
+camera sequence gaps and control releases between the first and last valid
+frame acquisitions. It separates wake delay, ADC call time and the remaining
+time through GPIO write return for the slowest completed output. The ADC
+call reads the latest conversion without a conversion timestamp. GPIO write
+return includes dispatch and service time. Use a scope on PD2 to measure the
+physical transition itself.
+
+Each camera record checks the negotiated frame shape, slice sizes and JPEG
+start marker. Use the decoder's `--jpeg PATH` option to save the first checked
+frame for independent decoding. Acquisition timestamps refer to the
+application's receipt of frames. Physical control timing and camera continuity
+under this workload remain unmeasured.
+
 ## Open work
 
 1. Exercise the current resident image with an admitted, measured TYPEC24
