@@ -11,7 +11,7 @@ has no I2S0 header playback, I2S1 Bluetooth PCM or I2S3 HDMI audio service.
 
 | Path | Evidence and limits |
 | --- | --- |
-| I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation, overrun and fault containment. The current owner still needs physical qualification. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
+| I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation and overrun. It verifies rollback after partial clock setup and failed DMA submission, including a cyclic failure after enable. A channel that ignores disable fails shutdown after a 10 ms drain timeout in the model. The current owner still needs physical qualification. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
 | I2S0 internal loopback on port 3-3 | A standalone board diagnostic copied 72 receive periods in three 16 kHz mono, 32-bit rounds and exercised cyclic cancellation, drain and raw-ring overrun. The controller routed its transmit pattern internally. [Audio evidence](../evidence/audio.jsonl) |
 | I2S0 biased header input on port 3-3 | A returning OS fixture captured 8,192 zero samples in four 4,096-byte periods at 16 kHz mono. Open took 738 µs and capture through stop took 514.143 ms for 512 ms of nominal audio. The fixture drained DMA0 and returned to ROM. The pull-down on the empty input supplied defined silence. [Audio evidence](../evidence/audio.jsonl) |
 | Application PCM replay | The generic capture API accepts recorded PCM from application memory and can pace delivery against cumulative sample duration. The OS can exercise the external speech recognizer with recorded 16 kHz mono input while microphone hardware is unavailable. [Replay check](../../checks/os-audio-replay.py) · [Application ABI](../../include/sunstone_app.h) |
@@ -23,8 +23,7 @@ has no I2S0 header playback, I2S1 Bluetooth PCM or I2S3 HDMI audio service.
 
 1. Qualify finite capture and shutdown through the current shared owner with
    known header input. Measure continuity across DMA periods and exercise error
-   return while channel 1 is active. Cover failed clock setup after a partial
-   register update and failed cyclic submit after channel enable. For cyclic receive, measure the margin
+   return while channel 1 is active. For cyclic receive, measure the margin
    between DMA completion visibility and buffer reuse before relaxing the guard.
 2. Select an I2S microphone compatible with the board's signal levels, two
    32-bit wire slots, clock outputs and slot selection. Confirm sample alignment

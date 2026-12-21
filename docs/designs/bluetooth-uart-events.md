@@ -9,41 +9,37 @@ application delivery. The standalone owner's headset path is host-tested at its
 1.5 Mbaud profile. Its SDIO bootstrap uses precise observation deadlines while
 it has no SDIO event provider.
 
-The transport opts in once with `bt_h4_irq_enable` immediately after HCI
-initialization and before any command or interrupt unmask. The Bluetooth
-application selects this path when its authenticated UART configuration has
-`deferred_irq=1`. The native OS binding additionally requires
-`SUNSTONE_A733_OS_HEADSET_IRQ=1`. Polling configurations retain their existing
-behavior. The Bluetooth service (`apps/os/bluetooth.c`) supplies ownership, mask
-propagation and handler synchronization.
+The [Bluetooth service](../../apps/os/bluetooth.c) enables deferred
+interrupts with `bt_h4_irq_enable` immediately after HCI initialization,
+before sending the first command or enabling UART1 interrupts at the GIC.
 
-## The native owner masks and synchronizes before UART service
+## The radio owner rearms UART1 after taking its interrupt
 
-UART1 uses GIC interrupt 35 and the PG6–PG9 Bluetooth route. Boot code installs
-the source's group, level, priority and route before provider startup. The
-platform starts with that source masked. The OS exception dispatcher calls
-`os_headset_uart_irq` and owns acknowledgment and deactivation.
+UART1 uses interrupt 35 and pins PG6–PG9. The
+[OS interrupt table](../../apps/os/image-tables.c) routes the interrupt to
+core 0 in the default build. The handler masks the line, records the time,
+marks the interrupt pending and notifies the radio owner. It performs no
+UART access.
 
-The handler masks interrupt 35, preserves the earliest pending timestamp and
-notifies the actual owner task. It performs no UART access. In the standalone
-Bluetooth image the Bluetooth task owns UART1 and the module. In the OS image,
-interrupt 35 notifies the radio owner, which runs the Bluetooth controller
-service ([service placement](service-placement.md)); it does not create another
-owner task.
+Application requests and UART interrupts set separate bits in the same
+pending word. The owner takes both at the start of a pass. Only the interrupt
+bit contributes to the wait histogram. If an interrupt arrives during a
+software request, the line stays masked until the next pass takes that
+interrupt. On restart the owner discards any unserved interrupt from the
+closed port and preserves pending software work. The application samples
+each histogram counter and maximum independently. An interrupt served
+during the read can contribute to only part of that sample.
 
-The task masks the source for software requests too. Before device service it
-proves disable propagation (`gic_masked` in `apps/os/bluetooth.c`) and handler
-completion. Pending synchronization and rearm use precise retry deadlines
-spaced by one eighth of the admitted post-interrupt receive budget. Their fixed
-operation deadline cannot move later on successive attempts. A successful
-rearm must also finish before that bound.
+The owner synchronizes with the handler at open and close. During service
+it serializes rearm with the handler and waits outside the critical section
+for distributor writes to propagate. The synchronous audio deadline runs
+from the interrupt through rearm.
 
 A bounded H4 pass classifies one IIR cause through
 `a733_uart_interrupt_rx_first`. Receive data, line status and receive-timeout
 causes preserve existing byte budgets and per-byte error flags. The owner
-rearms under the same critical section as interrupt publication, only with no
-pending publication and `bt_h4_irq_ready` true. A full record pool keeps the
-source masked until actual software progress or consumer release.
+rearms only when `bt_h4_irq_ready` is true. A full record pool keeps the
+source masked until the transport can accept another record.
 
 `bt_h4_irq_ready` describes receive capacity and staging only. Received bytes
 below the FIFO trigger do not prohibit rearm: the receive timeout must remain
@@ -536,6 +532,11 @@ feeds UART1 without half-duplex RX stalls.
 | LE 2M RX, 200 B ATT, continuous | 294,811 B/s | 164,474 B/s | LE 2M air |
 
 ## Host checks cover idle waits and retained failure
+
+The [controller check](../../checks/bt-restart.py) exercises task requests,
+interrupts in either order with a request, an interrupt during service,
+delayed rearm and a restart with an unserved interrupt. It verifies the
+wait bins and maxima for UART1 and the synchronous audio subset.
 
 The [transport check](../../checks/event-uart-h4.py) executes the actual
 UART/H4, FreeRTOS kernel and precise timer with modeled UART and interrupt

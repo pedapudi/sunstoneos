@@ -86,8 +86,9 @@ static struct os_audio_state {
     uint8_t *period_bufs;
     size_t period_stride;
     uint64_t descs_pa, bufs_pa;
-    uint32_t saved_pll, initial_module, initial_bus, saved_desc;
-    unsigned parent_touched, parent_up, parent_published, local_up, ch_claimed, running;
+    uint32_t saved_pll, initial_module, saved_desc;
+    unsigned parent_touched, parent_up, parent_published, ch_claimed, running;
+    enum { LOCAL_OFF, LOCAL_MODULE, LOCAL_BUS, LOCAL_READY } local;
     unsigned contained, stop_done;
 
     /* Active run tracking (owner task only). */
@@ -124,7 +125,7 @@ static struct os_quiesce audio_quiesce = {
 static enum os_quiesce_result audio_quiesce_step(struct os_quiesce *q)
 {
     if (os_quiesce_result(q) == OS_QUIESCE_DONE) return OS_QUIESCE_DONE;
-    if (!audio || (!os_service_started(OS_SERVICE_AUDIO) && !audio->parent_touched && !audio->local_up &&
+    if (!audio || (!os_service_started(OS_SERVICE_AUDIO) && !audio->parent_touched && !audio->local &&
                    !atomic_load_explicit(&audio->failed, memory_order_acquire))) {
         os_quiesce_complete(q);
         return OS_QUIESCE_DONE;
@@ -217,7 +218,7 @@ static int publish_or_reclaim(int publish)
 static int local_close(void)
 {
     int ok = 1;
-    if (audio->local_up) {
+    if (audio->local == LOCAL_READY) {
         if (!i2s_drq(0)) ok = 0;
         if (audio->running) {
             if (!i2s_ctl(8u)) ok = 0;
@@ -229,21 +230,17 @@ static int local_close(void)
             if (ok && !os_dma0_ch_release(DMA0_CH_AUDIO, audio->saved_desc)) ok = 0;
             audio->ch_claimed = 0;
         }
-        if (!os_owner_update(I2S0_CLK, BIT(31), 0) ||
-            !os_owner_update(I2S0_BGR, BIT(16), 0) ||
-            !os_owner_update(I2S0_BGR, BIT(0), 0) ||
-            !os_owner_update(I2S0_CLK, I2S_MODULE_MASK, audio->initial_module) ||
-            !os_owner_update(I2S0_BGR, I2S_BUS_MASK, audio->initial_bus))
-            ok = 0;
-        audio->local_up = 0;
-    } else if (audio->ch_claimed) {
-        if (audio->running) {
-            if (!os_dma0_ch_stop(DMA0_CH_AUDIO, audio->saved_desc)) ok = 0;
-            audio->running = 0;
-        }
-        if (ok && !os_dma0_ch_release(DMA0_CH_AUDIO, audio->saved_desc)) ok = 0;
-        audio->ch_claimed = 0;
     }
+    /* Readback can fail after a CCU write but before I2S registers are accessible.
+     * Admission requires both bus bits clear. Restore the divider only after gating. */
+    if (audio->local >= LOCAL_BUS &&
+        (!os_owner_update(I2S0_CLK, BIT(31), 0) ||
+         !os_owner_update(I2S0_BGR, BIT(16), 0) ||
+         !os_owner_update(I2S0_BGR, BIT(0), 0)))
+        ok = 0;
+    else if (audio->local >= LOCAL_MODULE && !os_owner_update(I2S0_CLK, I2S_MODULE_MASK, audio->initial_module))
+        ok = 0;
+    audio->local = LOCAL_OFF;
     if (audio->pins.id && !os_owner_pins_release(&audio->pins)) ok = 0;
     if (audio->local_token.id) {
         if (ok && os_owner_clock_release(&audio->local_token)) {
@@ -297,7 +294,8 @@ static int audio_fault(unsigned step, uint32_t detail)
 {
     if (!audio) return 0;
     if (!atomic_exchange_explicit(&audio->failed, 1, memory_order_acq_rel)) {
-        const int loc_ok = local_close();
+        /* A failed finish_run has already attempted local teardown. */
+        const int loc_ok = step != AUD_F_CLOSE && local_close();
         const int par_ok = parent_down();
         audio->contained = (unsigned)(loc_ok && par_ok);
         if (audio->contained) os_quiesce_contained(&audio_quiesce);
@@ -313,7 +311,7 @@ static int audio_fault(unsigned step, uint32_t detail)
 void os_audio_on_dma_fault(void)
 {
     if (!audio) return;
-    if (audio->local_up || audio->parent_up || audio->parent_touched ||
+    if (audio->local || audio->parent_up || audio->parent_touched ||
         atomic_load_explicit(&audio->capture.opened, memory_order_acquire) ||
         os_service_started(OS_SERVICE_AUDIO))
         (void)audio_fault(AUD_F_DMA, 0xffu);
@@ -413,8 +411,7 @@ static int local_open_and_start(void)
         return audio_fault(AUD_F_LOCAL_CLK, 1);
 
     audio->initial_module = os_owner_rd(I2S0_CLK);
-    audio->initial_bus = os_owner_rd(I2S0_BGR);
-    if ((audio->initial_module & BIT(31)) || (audio->initial_bus & I2S_BUS_MASK))
+    if ((audio->initial_module & BIT(31)) || (os_owner_rd(I2S0_BGR) & I2S_BUS_MASK))
         return audio_fault(AUD_F_LOCAL_HW, 1);
 
     /* PB5 BCLK, PB6 LRCK, PB8 DIN: function 3, no pull, drive 0. */
@@ -428,12 +425,15 @@ static int local_open_and_start(void)
         return audio_fault(AUD_F_PINS, (uint32_t)retained);
 
     os_owner_sleep_us(10);
-    if (!os_owner_update(I2S0_CLK, I2S_MODULE_MASK, I2S_MODULE_VALUE) ||
-        !os_owner_update(I2S0_BGR, BIT(16), BIT(16)) ||
+    audio->local = LOCAL_MODULE;
+    if (!os_owner_update(I2S0_CLK, I2S_MODULE_MASK, I2S_MODULE_VALUE))
+        return audio_fault(AUD_F_LOCAL_HW, 2);
+    audio->local = LOCAL_BUS;
+    if (!os_owner_update(I2S0_BGR, BIT(16), BIT(16)) ||
         !os_owner_update(I2S0_BGR, BIT(0), BIT(0)) ||
         !os_owner_update(I2S0_CLK, BIT(31), BIT(31)))
         return audio_fault(AUD_F_LOCAL_HW, 2);
-    audio->local_up = 1;
+    audio->local = LOCAL_READY;
 
     if (!os_dma0_ch_claim(DMA0_CH_AUDIO, &audio->saved_desc))
         return audio_fault(AUD_F_DMA_CH, 1);
@@ -481,6 +481,9 @@ static int local_open_and_start(void)
                 return audio_fault(AUD_F_DMA_CH, 3);
         if (!os_dma0_cache(AARCH64_CACHE_CLEAN, audio->descs, PERIODS * A733_DMA_DESCRIPTOR_BYTES))
             return audio_fault(AUD_F_DMA_CH, 4);
+        /* Submit can fail after programming the channel or enabling DMA.
+         * Both modes need the stop sequence from the first submit attempt. */
+        audio->running = 1;
         if (!os_dma0_ch_submit(DMA0_CH_AUDIO, audio->descs_pa, DMA0_IRQ_CYCLIC, 1))
             return audio_fault(AUD_F_DMA_CH, 5);
         const uint64_t now = os_owner_now_us();
@@ -499,13 +502,14 @@ static int local_open_and_start(void)
         };
         if (a733_dma_build(&audio->descs[0], 1, audio->descs_pa, &seg, 1) != A733_DMA_OK ||
             !os_dma0_cache(AARCH64_CACHE_CLEAN_INVALIDATE, audio->period_bufs, audio->client.period_bytes) ||
-            !os_dma0_cache(AARCH64_CACHE_CLEAN, &audio->descs[0], A733_DMA_DESCRIPTOR_BYTES) ||
-            !os_dma0_ch_submit(DMA0_CH_AUDIO, audio->descs_pa, DMA0_IRQ_FINITE, 0))
+            !os_dma0_cache(AARCH64_CACHE_CLEAN, &audio->descs[0], A733_DMA_DESCRIPTOR_BYTES))
+            return audio_fault(AUD_F_DMA_CH, 6);
+        audio->running = 1;
+        if (!os_dma0_ch_submit(DMA0_CH_AUDIO, audio->descs_pa, DMA0_IRQ_FINITE, 0))
             return audio_fault(AUD_F_DMA_CH, 6);
         audio->period_deadline_us = os_owner_now_us() + audio->period_budget_us;
     }
 
-    audio->running = 1;
     if (!i2s_drq(1) || !i2s_ctl(1u | 2u))
         return audio_fault(AUD_F_I2S_CFG, 4);
     return 1;
@@ -791,7 +795,7 @@ void os_audio_owner_stop(void)
     if (!audio || audio->stop_done) return;
     audio->stop_done = 1;
     if (os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE) return;
-    if (!os_service_started(OS_SERVICE_AUDIO) && !audio->parent_touched && !audio->local_up && !os_audio_failed()) {
+    if (!os_service_started(OS_SERVICE_AUDIO) && !audio->parent_touched && !audio->local && !os_audio_failed()) {
         os_quiesce_complete(&audio_quiesce);
         return;
     }

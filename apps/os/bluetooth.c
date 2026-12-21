@@ -100,6 +100,11 @@ enum phase { WAITING, WAKE_LOW, IDENTIFYING, CONFIGURING, OPEN, CLOSING, CLOSED,
 /* How far an open got, and so how far a close must go back. */
 enum stage { S_NONE, S_CLOCK, S_PINS, S_GATE, S_RESET, S_UART, S_IRQ };
 
+enum { TASK_PENDING=1u, IRQ_PENDING=2u };
+struct irq_wait_counts {
+    _Atomic uint32_t bins[SS_BLUETOOTH_IRQ_WAIT_BINS],max_us;
+};
+
 static struct {
     enum phase phase;
     enum stage stage;
@@ -127,11 +132,12 @@ static struct {
     uint64_t hfp_latency_us;       /* The receive latency bt_hci admits with. */
     uint64_t mask_tag;
     uint32_t inherited_parent, selected_parent;
-    atomic_uint pending, masked, live, closed, close_wanted;
+    unsigned rearm;               /* Owner only, set on open or when taking an interrupt. */
+    atomic_uint pending, live, closed, close_wanted;
     atomic_uint callers;           /* the application's LE calls under way: a restart ends the links once there are none */
     _Atomic uint32_t state;
     struct ss_bluetooth_status status;
-    struct ss_bluetooth_irq_wait irq_wait; /* written by the owner alone */
+    struct irq_wait_counts irq_wait,hfp_wait;
 } bt={.gic={GICD,35}};
 
 /* --- the application's declaration and the event queue (include/sunstone_ble.h) ------------------------------------ */
@@ -268,13 +274,17 @@ static const struct a733_uart_ops uart_ops={uart_read,uart_write,uart_now};
  * the controller starts on UART1 once that firmware runs. Until then nothing of UART1 or its pins is touched. */
 static atomic_uint wanted_flag;
 static int wanted(void){return (int)atomic_load_explicit(&wanted_flag,memory_order_acquire);}
+static void wake_owner(void)
+{
+    atomic_fetch_or_explicit(&bt.pending,TASK_PENDING,memory_order_release);
+    if(board.handles[5]){os_owner_priority_check(OS_PRIORITY_BOARD_RADIO);xTaskNotifyGive(board.handles[5]);}
+}
 static void bluetooth_open(void)
 {
     if(atomic_exchange_explicit(&wanted_flag,1,memory_order_acq_rel))return;
     (void)os_service_open(OS_SERVICE_BLUETOOTH);
     (void)os_service_open(OS_SERVICE_RADIO);
-    atomic_store_explicit(&bt.pending,1,memory_order_release);
-    if(board.handles[5]){os_owner_priority_check(OS_PRIORITY_BOARD_RADIO);xTaskNotifyGive(board.handles[5]);}
+    wake_owner();
 }
 /* Read during radio construction, before the firmware mode record is written. The record is written whether or not the
  * controller is wanted yet: the module's firmware takes its UART rate once, when it starts, and an application may
@@ -346,11 +356,8 @@ static int drained(void)
     const int s=a733_uart_poll(&bt.uart);
     return s==A733_UART_DRAINED||s==A733_UART_FAULT||s<0;
 }
-/* Masks INTID 35 and waits, bounded, until no handler is running for it: gicv3_spi_masked answers 1 only when the line is
- * disabled and not active. The handler runs on the line's core (A733_SMP_NETWORK_CORE), the radio owner's, so today
- * nothing runs concurrently with the close; the wait keeps os_bluetooth_irq's stores (masked, pending, hfp_irq_at)
- * ahead of the next open's reset of them if the owner and the line are ever placed on different cores. The wait is
- * delay_us, not os_owner_sleep_us, which would swallow a radio wake hint. */
+/* Wait for the handler on core 0 before tearing down UART1 or discarding
+ * its pending interrupt. delay_us preserves the radio task's wake hints. */
 static int gic_masked(void)
 {
     int r=gicv3_spi_mask(&bt.gic);
@@ -448,7 +455,7 @@ static void teardown(void)
     struct a733_uart *u=&bt.uart;
     atomic_store_explicit(&bt.live,0,memory_order_release);
     if(bt.stage>=S_IRQ&&!gic_masked()){note(F_CLOSE_GIC,0);bt.phase=RETAINED;return;}
-    atomic_store_explicit(&bt.masked,1,memory_order_release);
+    bt.rearm=0;
     if(bt.stage>=S_UART&&u->state==A733_UART_READY){
         int s;
         /* A controller left with open links after a stack fault keeps sending (an eSCO link every 7.5 ms), so the
@@ -592,7 +599,7 @@ static void open_port(void)
     unlock();
     if(!closed)ABANDON(F_GATE,bgr);
     if(!gic_masked())ABANDON(F_GIC,0);
-    atomic_store_explicit(&bt.masked,1,memory_order_release);
+    bt.rearm=1;
     /* PG6 TX, PG7 RX, PG8 RTS, PG9 CTS on function 2 (pinctrl-sun60iw2.c:1573-1604) with the board's drive level 0
      * (10 mA) and no pull (sun60i-a733-orangepi-zero3w.dts:549-553), PM3 output low, PM4 input. */
     for(unsigned i=0;i<4;++i)
@@ -1504,15 +1511,14 @@ void os_bluetooth_irq(void)
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     bt_measure_interrupt();
 #endif
-    /* Exclude serve()'s masked-state check and rearm across cores: INTID 35 runs on core 0 while the radio owner
-     * runs on the elastic A55 pool. pending is published before masked so serve() never rearms with an unseen IRQ. */
+    /* Serialize distributor access against rearm on the radio owner's core. */
     const UBaseType_t saved=taskENTER_CRITICAL_FROM_ISR();
     (void)gicv3_spi_mask(&bt.gic);
+    const uint64_t irq=now_us();
     if(atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed))
-        atomic_store_explicit(&bt.hfp_irq_at,now_us()+1,memory_order_release);
-    atomic_store_explicit(&bt.irq_us,now_us(),memory_order_relaxed);
-    atomic_store_explicit(&bt.pending,1,memory_order_release);
-    atomic_store_explicit(&bt.masked,1,memory_order_release);
+        atomic_store_explicit(&bt.hfp_irq_at,irq+1,memory_order_release);
+    atomic_store_explicit(&bt.irq_us,irq,memory_order_relaxed);
+    atomic_fetch_or_explicit(&bt.pending,IRQ_PENDING,memory_order_release);
     taskEXIT_CRITICAL_FROM_ISR(saved);
     BaseType_t woken=pdFALSE;
     if(board.handles[5])vTaskNotifyGiveFromISR(board.handles[5],&woken);
@@ -1553,27 +1559,33 @@ static void capture_identity(void)
     s->address_present=any!=0;
 }
 static int active(void){return bt.phase==IDENTIFYING||bt.phase==CONFIGURING||bt.phase==OPEN||bt.phase==CLOSING;}
+/* Only the radio owner writes these words. A concurrent reader can
+ * sample each counter without taking a lock on the UART path. */
+static void count_wait(struct irq_wait_counts *w,unsigned bin,uint32_t wait)
+{
+    uint32_t count=atomic_load_explicit(&w->bins[bin],memory_order_relaxed);
+    atomic_store_explicit(&w->bins[bin],count+1,memory_order_relaxed);
+    if(wait>atomic_load_explicit(&w->max_us,memory_order_relaxed))
+        atomic_store_explicit(&w->max_us,wait,memory_order_relaxed);
+}
 /* Step the worker until a step changes nothing. Every record is taken at once: the scan drops reports without a free
  * entry, and the links keep received data in their stores or drop what the store has no room for, so the UART never
  * waits for the application. When something waits for the reader, the reader's next take wakes the owner; the last look comes after
  * that request, so a take between the two is not missed. */
 static void serve(void)
 {
-    /* The wait of an interrupt for the owner: the line stays masked from the interrupt until this serve rearms it, so
-     * each interrupt is served once and a pass that finds pending clear (another wake) has no interrupt to count. The
-     * owner writes the counts, and ss_bluetooth_irq_wait's reader takes a copy. */
-    if(atomic_exchange_explicit(&bt.pending,0,memory_order_acquire)){
+    /* A task post can coincide with the IRQ. Only a pass that takes the
+     * IRQ may rearm its line. An interrupt during this pass therefore
+     * keeps its timestamp and wake for the next pass. */
+    if(atomic_exchange_explicit(&bt.pending,0,memory_order_acquire)&IRQ_PENDING){
+        bt.rearm=1;
         const uint64_t at=now_us(),irq=atomic_load_explicit(&bt.irq_us,memory_order_relaxed);
         const uint32_t wait=at>irq?(uint32_t)(at-irq<UINT32_MAX?at-irq:UINT32_MAX):0;
         unsigned bin=wait<2?0:31-(unsigned)__builtin_clz(wait);
         if(bin>SS_BLUETOOTH_IRQ_WAIT_BINS-1)bin=SS_BLUETOOTH_IRQ_WAIT_BINS-1;
-        struct ss_bluetooth_irq_wait *w=&bt.irq_wait;
-        ++w->bins[bin];
-        if(wait>w->max_us)w->max_us=wait;
-        if(atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed)){
-            ++w->hfp_bins[bin];
-            if(wait>w->hfp_max_us)w->hfp_max_us=wait;
-        }
+        count_wait(&bt.irq_wait,bin,wait);
+        if(atomic_load_explicit(&bt.hfp_irq_at,memory_order_relaxed))
+            count_wait(&bt.hfp_wait,bin,wait);
     }
     atomic_store_explicit(&ble.blocked,0,memory_order_relaxed);
     a733_mmio_dsb_sy();
@@ -1629,10 +1641,9 @@ static void serve(void)
     a733_mmio_dsb_sy();
     if(ble.declared)publish_counts();
     if(ble.pushed){ble.pushed=0;wake_reader();}
-    /* The interrupt masks itself; the line is rearmed once the transport can take bytes again. A level still asserted
-     * after the rearm interrupts again at once. The masked check and rearm take the kernel critical section to exclude
-     * os_bluetooth_irq() on core 0 across cores; the RWP retry delay stays outside the critical section. */
-    if(bt_h4_irq_ready(&bt.hci.transport)&&atomic_load_explicit(&bt.masked,memory_order_acquire)){
+    /* A level still asserted after rearm interrupts again at once.
+     * Keep the distributor propagation delay outside the critical section. */
+    if(bt.rearm&&bt_h4_irq_ready(&bt.hci.transport)){
         const uint64_t bound=atomic_load_explicit(&bt.hfp_irq_bound,memory_order_relaxed);
         uint64_t rearm_by=0;
         if(bound){
@@ -1645,12 +1656,8 @@ static void serve(void)
         for(unsigned tries=0;tries<100&&!r;++tries){
             if(rearm_by&&now_us()>=rearm_by)ABANDON(F_SETUP,5);
             taskENTER_CRITICAL();
-            if(!atomic_load_explicit(&bt.masked,memory_order_acquire)){
-                r=1;
-            }else{
-                r=gicv3_spi_rearm(&bt.gic);
-                if(r>0)atomic_store_explicit(&bt.masked,0,memory_order_release);
-            }
+            r=gicv3_spi_rearm(&bt.gic);
+            if(r>0)bt.rearm=0;
             taskEXIT_CRITICAL();
             if(!r)delay_us(10);
         }
@@ -1695,6 +1702,7 @@ static void forget_controller(void)
     bt.clock=(struct a733_clock_token){0};
     bt.pins=(struct a733_pin_lease_banked){0};
     bt.mask_step=bt.classic=bt.classic_closing=bt.hfp_irq_late=bt.noted=bt.ended=0;
+    atomic_fetch_and_explicit(&bt.pending,~IRQ_PENDING,memory_order_relaxed);
     atomic_store_explicit(&bt.hfp_irq_at,0,memory_order_relaxed);
     atomic_store_explicit(&bt.hfp_irq_bound,0,memory_order_relaxed);
 }
@@ -1895,7 +1903,12 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
 int ss_bluetooth_irq_wait(struct ss_bluetooth_irq_wait *wait)
 {
     if(!wait)return 0;
-    *wait=bt.irq_wait;
+    for(unsigned i=0;i<SS_BLUETOOTH_IRQ_WAIT_BINS;++i){
+        wait->bins[i]=atomic_load_explicit(&bt.irq_wait.bins[i],memory_order_relaxed);
+        wait->hfp_bins[i]=atomic_load_explicit(&bt.hfp_wait.bins[i],memory_order_relaxed);
+    }
+    wait->max_us=atomic_load_explicit(&bt.irq_wait.max_us,memory_order_relaxed);
+    wait->hfp_max_us=atomic_load_explicit(&bt.hfp_wait.max_us,memory_order_relaxed);
     return 1;
 }
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -1906,11 +1919,6 @@ int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result)
 #endif
 
 /* --- Bluetooth LE for the application (include/sunstone_ble.h) ----------------------------------------------------- */
-static void wake_owner(void)
-{
-    atomic_store_explicit(&bt.pending,1,memory_order_release);
-    if(board.handles[5]){os_owner_priority_check(OS_PRIORITY_BOARD_RADIO);xTaskNotifyGive(board.handles[5]);}
-}
 int ss_bluetooth_declare(const struct ss_ble *le, const struct ss_bluetooth_classic *classic)
 {
     if(xTaskGetCurrentTaskHandle()!=os_application_main_task()||
