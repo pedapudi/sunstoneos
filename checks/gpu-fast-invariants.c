@@ -87,6 +87,8 @@ int aarch64_device_translate_el0(uintptr_t address, int write, struct aarch64_tr
 int pvr_compute_queue_runtime_program(const struct gpu_queue_program *p) { (void)p; return 1; }
 int a733_gpu_queue_create(struct a733_gpu_queue *o, const struct gpu_queue_context_config *c, uint32_t bytes)
 { (void)o; (void)c; (void)bytes; return 0; }
+int a733_gpu_backend_stopped(const void *ctx, const struct pvr_gpu_service *s)
+{ (void)ctx; return s->stop.isolation_observed; }
 int a733_gpu_queue_reopen(struct a733_gpu_queue *o) { (void)o; return 0; }
 
 /* Ring and KCCB backing buffers. */
@@ -206,8 +208,72 @@ static struct gpu_queue_job make_job(uint32_t seq, uint32_t off)
     return j;
 }
 
+/* One timely result, a late batch and one job still executing at reset. */
+static void late_batch(int isolated)
+{
+    setup_queue(GPU_QUEUE_ABI_GRID, 7);
+    svc.config.job_irq_ack = mock_irq_ack;
+    struct gpu_queue_job first = make_job(10, 0), last = make_job(40, 192);
+    struct gpu_queue_job batch[] = {make_job(20, 64), make_job(30, 128)};
+    struct gpu_queue_fence fences[2];
+    uint32_t serial, accepted;
+    assert(pvr_compute_fast_submit(&q, 0, &first, &serial) == GPU_QUEUE_OK);
+    assert(pvr_compute_fast_submit_batch(&q, 0, batch, 2, fences, &accepted) == GPU_QUEUE_OK && accepted == 2);
+    assert(pvr_compute_fast_submit(&q, 0, &last, &serial) == GPU_QUEUE_OK && serial == 4);
+    mock_now = entries[0].deadline - 1;
+    timeline_word = 1;
+    pvr_compute_fast_snapshot(&q, NULL);
+    ++mock_now;
+    timeline_word = 3;
+    pvr_compute_fast_snapshot(&q, NULL);
+
+    struct gpu_queue_record rec = {.sequence = 99};
+    assert(pvr_compute_fast_collect(&q, 0, fences[1].serial, 30, &rec) == PVR_COMPUTE_FAST_PENDING);
+    assert(q.fast.irq_error == GPU_QUEUE_HANG && rec.sequence == 99 && q.fast.used == 4);
+    svc.phase = PVR_GPU_SERVICE_RECOVERING;
+    q.recovering = 1;
+    pvr_compute_fast_seal(&q);
+    svc.stop.isolation_observed = isolated;
+    assert(pvr_compute_queue_recovered(&q) == isolated);
+    if (!isolated) {
+        pvr_compute_queue_abort(&q);
+        assert(pvr_compute_fast_collect(&q, 0, 3, 30, &rec) == GPU_QUEUE_FAULT);
+        assert(rec.sequence == 99 && q.fast.used == 4 && q.clients[0].client_owed == 4);
+        assert(!q.clients[0].fault_through && !entries[2].fault);
+        return;
+    }
+
+    /* The worker can publish fault records as soon as isolation succeeds. */
+    assert(pvr_compute_fast_collect(&q, 0, 3, 30, &rec) == GPU_QUEUE_FAULT);
+    assert(rec.sequence == 30 && rec.detail == GPU_QUEUE_HANG);
+    assert(pvr_compute_fast_collect(&q, 0, 3, 30, &rec) == GPU_QUEUE_REFUSED);
+    assert(pvr_compute_fast_collect(&q, 0, 2, 30, &rec) == GPU_QUEUE_REFUSED);
+    timeline_word = q.timeline_serial;
+    pvr_compute_fast_ready(&q);
+    q.error = 0;
+    q.recovering = 0;
+    svc.phase = PVR_GPU_SERVICE_READY;
+    struct gpu_queue_job next = make_job(50, 64);
+    assert(pvr_compute_fast_submit(&q, 0, &next, &serial) == GPU_QUEUE_BUSY);
+    const unsigned before = cache_cleans;
+    assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);
+    assert(rec.sequence == 10 && rec.kick_to_done_us == q.job_us - 1 && cache_cleans == before + 1);
+    assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_FAULT);
+    assert(rec.sequence == 20 && rec.detail == GPU_QUEUE_HANG);
+    assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_FAULT);
+    assert(rec.sequence == 40 && rec.detail == GPU_QUEUE_RESET && cache_cleans == before + 1);
+    assert(!q.fast.irq_error && !q.fast.used && !q.clients[0].client_owed);
+    assert(pvr_compute_fast_submit(&q, 0, &next, &serial) == GPU_QUEUE_OK && serial == 5);
+    timeline_word = serial;
+    ++mock_now;
+    pvr_compute_fast_snapshot(&q, NULL);
+    assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK && rec.sequence == 50);
+}
+
 int main(void)
 {
+    late_batch(0);
+    late_batch(1);
     /* Compile-time check that include/pvr_winsys.h defines its complete surface. */
     struct pvr_winsys_ops winsys = {0};
     struct pvr_winsys_device_info dev = {.bvnc = PVR_FW_A733_BVNC};
@@ -774,7 +840,7 @@ int main(void)
     }
 
     printf("PASS fast-path host invariants: local_words, wake_coalesce, cdm_chain_64, ring_wrap_48, "
-           "quiesce_multi, submit_lock_wait, o1_poll, fw_apm, cccb_cache (reads=%u/38 jobs), "
+           "late_batch_recovery, quiesce_multi, submit_lock_wait, o1_poll, fw_apm, cccb_cache (reads=%u/38 jobs), "
            "dekker_model (%lu states, %lu terminal interleavings)\n",
         cccb_control_reads, dekker_states, dekker_terminals);
     assert(!locks_held); /* Every submit and collect above released what it counted. */
