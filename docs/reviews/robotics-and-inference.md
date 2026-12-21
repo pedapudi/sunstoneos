@@ -29,15 +29,15 @@ release during device access. Qualify the handoff with real devices.
   allocations mapped until reset and detach succeed. Keep submitted
   pixels immutable. The flip interrupt establishes register loading.
   Establish when old pixel reads end before allowing earlier reuse.
-- In [camera.c](../../apps/os/camera.c), retire the waiter on stop and carry
-  a stream generation in frame tokens. A delayed release from the previous
-  session must fail. [Encoder clients](../../include/sunstone_video_encode.h)
+- The [camera owner](../../apps/os/camera.c) retires the waiter on stop and
+  rejects a delayed release from an earlier stream. Verify the first real
+  frame after restart. [Encoder clients](../../include/sunstone_video_encode.h)
   keep queued allocations alive until close, including the interval before
   the owner prepares its first picture.
-- Apply the same ordering to [audio DMA startup](../../apps/os/audio.c)
-  after enable and to [NVMe stop](../../apps/os/nvme.c) after a failed port
-  close. Keep the buffers reserved if the driver cannot prove that the
-  device stopped. Inject the failure in the existing owner model first.
+- [Audio startup](../../apps/os/audio.c) drains DMA after a failed submission.
+  [NVMe](../../apps/os/nvme.c) retains both allocations and blocks queued
+  opens if port close fails. Host tests inject both faults. Check physical
+  DMA retirement before permitting earlier reuse.
 
 **Distinguish a halted console from a stable memory image.**
 [Stop supervision](../../apps/os/cpu-return.c) can publish `halted` after
@@ -83,10 +83,13 @@ earlier configuration. Leave the normal per-core timers enabled.
 
 ## Run a media pipeline
 
-Start with [USB MJPEG](../status/usb.md), which has streamed 1080p30 on the
-board. Gather a compressed frame for [JPEG decoding](../video-decode-os.md),
-convert and scale with [G2D](../status/display-g2d.md), submit a prepared
-[NPU graph](../status/npu.md) and publish a timestamped result. Pair frames
+The [webcam workload](../status/usb.md#measuring-control-during-usb-camera-capture)
+can gather a compressed frame, release the USB token and submit it for
+[JPEG decoding](../video-decode-os.md) during the 1 kHz control task.
+Verify the active YU12 planes against a reference for the same JPEG.
+The [G2D API](../status/display-g2d.md) needs a compatible input layout.
+Resolve that handoff before scaling and submitting a prepared
+[NPU graph](../status/npu.md). Publish a timestamped result. Pair frames
 with recorded PCM by timestamp until a microphone is available. This tests
 the consumers while [MIPI capture](../status/camera-isp.md) awaits a sensor.
 
@@ -116,10 +119,10 @@ within the frame deadline. [Empty GPU jobs](../status/gpu.md) cost 103.167 µs
 median for a serial round trip versus 15.009 µs per job in chains of eight
 and 3.714 µs in chains of 64. Waiting to fill a batch can erase that saving.
 
-For the NPU, align the [queue header](../../include/sunstone_npu_queue.h)
-with the [per-fetch bound](../designs/npu-resources.md#joined-command-sequences).
-The 524,280-byte limit applies to one fetch. Physical coverage of joined
-jobs stops short of a fetch transition. Inspect clocks, temperatures and
+The [NPU queue](../../include/sunstone_npu_queue.h) limits each fetch to
+524,280 bytes. The [two-fetch ReLU workload](../npu.md#prepare-the-two-fetch-relu-pair)
+submits 524,520 bytes under one fence. Verify both outputs after idle and
+reuse on the board. Inspect clocks, temperatures and
 throttling during useful work. [A lowered CPU trip](../status/power-thermal.md)
 proved a policy response. Live accelerator changes and sustained protection
 at the production thresholds still need evidence.
@@ -136,14 +139,13 @@ at the production thresholds still need evidence.
 - **Make status reliable.** Check the [Wi-Fi snapshot](../../apps/os/wifi-status.c)
   across a real lease change and loss of the access point. Serialize
   [locale](../../apps/os/os-locale.c) changes and report when a restart is needed.
-  In [Bluetooth](../../apps/os/bluetooth.c), distinguish task work from an IRQ
-  before consuming its timestamp. Otherwise a task wake can count an old IRQ.
+  [Bluetooth](../../apps/os/bluetooth.c) counts UART interrupts separately
+  from task notifications. Check the timing distribution with Wi-Fi active.
 - **Show why login failed.** Accepting `ss_ssh_serve` configures a service.
   USB `net` reports listener readiness and startup failures. Keep
-  network login opt-in. Share the existing setup handlers across images that
-  offer a local console, and list only linked commands in [help](../../apps/os/ssh-info.c).
-  In [USB setup](../../tools/sunstone.py), hold one port for the whole update
-  and identify which fields were saved if it stops halfway.
+  network login opt-in. Test the [management profiles](../designs/ssh.md)
+  with a workload running. [USB setup](../../tools/sunstone.py) holds one
+  port through the update and reports which fields were saved after a refusal.
 - **Make application contracts explicit.** Document which task consumes a
   completion, which call can wait and who joins workers before `ss_finish`.
   In the [single EL1 address space](../memory-protection.md), requesting
@@ -153,14 +155,12 @@ at the production thresholds still need evidence.
 
 ## Spend fewer board runs on development
 
-1. Remove the stale `queue-gemm` selection in [the build](../../cmake/a733-os.cmake)
-   if it has no registered application. Resolve external application checkouts
-   only when selected. A first [hello build](../os-image.md) should stand alone.
-2. In the [board runner](../../tools/board.py), distinguish transport return,
-   command status and the expected result. An intentional refusal needs its
-   own expectation. A successful leave must preserve earlier errors. In the
-   [evidence tool](../../tools/evidence.py), keep decoder failures separate
-   from performance predictions. Cover these cases with saved transcripts.
+1. Use a standalone [hello build](../os-image.md) to check the kit.
+   External applications can supply a checkout or a selected default.
+2. In the [board runner](../board-runner.md), use `@expect N COMMAND` for
+   intentional refusals. A successful `@leave` preserves earlier failures.
+   Check boot, command status and decoded output separately. A transport
+   failure ends communication with that USB instance.
 3. Use the [affected checks](../landing.md) once per integration. Compare the
    slowest steps and [host write counters](../validation.md#select-the-integration-gate-explicitly)
    on ordinary landings. Distinguish a changed image from a changed revision

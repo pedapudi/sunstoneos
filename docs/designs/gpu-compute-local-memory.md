@@ -117,68 +117,22 @@ only three system coefficients are used, some count slots overlap the local
 range. Programs must initialize all local values they read; those initializer
 writes establish no supported initial local value.
 
-## The generic tiled GEMM exercises cooperative reuse and tails
+## Scope of the tiled GEMM evidence
 
-`apps/queue-gemm/tiled_gemm.cl` computes row-major FP32 matrix multiplication
-`C[M,N] = A[M,K] * B[K,N]`. Each workgroup covers eight rows and four columns.
-A depth tile contains eight elements. The local arrays hold 64 values from A
-and 32 from B, requiring 96 words, or 384 bytes.
+The [GPU records](../evidence/gpu.jsonl) cover a 13 × 11 FP32 product with
+a depth of 19. Each workgroup covered eight rows and four columns in tiles
+of depth eight. All 32 work items participated in two barriers per tile.
+Out-of-range loads contributed zero. Four jobs with changing operands
+exercised partial tiles and checked every result and both guard regions.
+The local kernel used 384 bytes per workgroup. Its control loaded directly
+from global memory and used no local words or barriers.
 
-Each of the 32 work items loads two A values and one B value. Out-of-range
-loads contribute zero. A barrier precedes eight fused multiply-add operations
-per work item, and another barrier precedes tile reuse. The compiler emits
-2,800 USC code bytes, uses twenty temporaries, and allocates 99 coefficients.
-Its lowered instruction log contains indexed `cf3` accesses for local data.
-
-The returning test application selects M=13, N=11, and K=19. Six workgroups
-cover the matrix, and each group processes three depth tiles. Row, column,
-and depth tails all require padding. Four serial jobs vary signed integer-valued
-FP32 operands so that stale output fails per-element verification. The CPU
-reference accumulates integer products and encodes their exact FP32 bit patterns.
-All intermediate magnitudes remain below the FP32 exact integer limit.
-This check runs under the application's existing general-register CPU policy.
-The test compares each result and checks that two surrounding sixteen-word
-regions retain their values from before context creation.
-
-The result is 48 little-endian bytes. It reports completed jobs, M, N, K,
-last checksum, last sequence, local bytes, checked guard words, and four
-`kick_to_done_us` values. Those durations measure the GPU worker's kick-to-
-timeline interval. They exclude CPU verification and do not establish an
-application performance result.
-
-## Host checks and the returning image have different evidence scopes
-
-`checks/gpu-local/resources.c` checks the allocation count for each admitted
-size, the legacy command bytes, and that the encoder leaves the stream intact
-on refusal. With the pinned Mesa CDM generator, it compares every admitted
-allocation byte for byte. The local-memory evidence records the earlier
-compiler and descriptor validation. [gpu-compute-local-memory.jsonl](../evidence/gpu-compute-local-memory.jsonl)
-
-The same OpenCL source compiles for the host and runs on 32 threads sharing
-its actual local arrays. A pthread barrier synchronizes every work item.
-Cases cover full tiles, partial tiles, zero depth, negative operands, repeated
-local reuse, and changing input. The test requires every lane to reach the
-expected barrier count and every output location to receive one write.
-This executes the source algorithm; it does not emulate USC instructions or
-prove hardware task ordering.
-
-The application fixture checks its lease, argument, geometry, result and fault
-contracts. It injects an incorrect output, stale output on the fourth job, and
-a changed guard. The application also compiles for AArch64. The existing grid
-program checks preserve zero-local descriptor reproduction and code bounds.
-
-The direct control, `apps/queue-gemm/direct_gemm.cl`, uses the same grid,
-operands, four-job sequence, application API, CPU checks, and guards. Its
-profile-three descriptor declares zero local words and zero barriers. Each
-work item accumulates its output directly from global A and B values.
-`SUNSTONE_GPU_GEMM_CONTROL=ON` selects its descriptor at application build time;
-the default selects local memory. The result reports zero local bytes for the
-control and 384 for the local case.
-
-Physical acceptance requires four successful jobs, every output and guard
-check, a normal return and the device cleanup evidence. A timeout retains the
-service's resource and recovery obligations. The direct control passes before
-the local-memory image is run.
+The recorded test sources are available in Git at
+`7729a3cb99e8:apps/queue-gemm/`. The current build has no such application.
+[Resource checks](../../checks/gpu-local/resources.c) cover allocation
+counts, command bytes and refusal without modifying the command stream.
+See the [compiler and descriptor records](../evidence/gpu-compute-local-memory.jsonl)
+for the scope of the host checks.
 
 ## Source provenance and execution boundaries
 

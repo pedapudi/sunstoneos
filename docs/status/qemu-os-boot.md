@@ -35,7 +35,7 @@ slot count from each image's linked code.
 
 1. Model the CPU clock owner so the latency CPU control passes; it reaches its main entry and ends with failure `0xb03` because the clock owner's record lacks the top operating points.
 2. Model the DMA controller and the CPU return (`apps/os/cpu-return.c`), which latency-with-DMA, `cpu-npu-load` and `cpu-reliability` need.
-3. Model the GPU and NPU services for `queue-add`, `queue-gemm`, `gpu-fast` and `gpu-lifecycle`.
+3. Model the GPU and NPU services for `queue-add`, `gpu-fast` and `gpu-lifecycle`.
 4. Model the USB host, Type-C and class services for `usb-input`, `usb-serial` and `usb-camera`.
 5. Model the C++ runtime, speech services and CPU clock owner so the external mimus application runs.
 

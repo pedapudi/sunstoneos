@@ -85,15 +85,17 @@ passed all of them. Host models check software behavior. Only the
 
 ## Development follow-ups
 
-**Host validation on December 21.** The combined run at `66f50441b`
-passed 472 of 479 steps, including all 58 QEMU boot cases. Seven host
-fixtures had stale assumptions about boot headers, HDMI mappings or
-storage callbacks. The focused run at `6b20e4bbb` passed all 16 steps
-after the repairs. A separate HDMI check verified remapping a frame
-from a prior session. The six FAT fixtures and their builds passed all
-10 steps at `514db8e46`. These follow-ups changed checks and documentation
-only. The combined run still lacks a passing landing record. Neither
-board was used for these changes.
+**Host validation on December 21.** The landing at `99feb7484` passed all
+479 selected steps, including 58 modeled boot cases. Its gate record is
+`gate-land-codex-flow-1221-1221-140620`. See the [development review](reviews/development-flow.md)
+for reuse, scratch space and validation costs.
+
+The next physical checks cover [GPU recovery](status/gpu.md), the
+[two-fetch ReLU pair](npu.md#prepare-the-two-fetch-relu-pair) and
+[thermal admission](designs/thermal-owner-events.md). Host models cover
+mixed GPU deadlines, missing NPU interrupts, stale sensor readings and
+resumption of deferred work. They cannot establish device timing or
+thermal behavior under a sustained mixed workload.
 
 1. **Prepare the runner before any bench card write.** The daemon and client
    need the same [admission policy](board-runner.md). The host scratch
@@ -105,11 +107,15 @@ board was used for these changes.
    [Backup and approval rules](goal.md)
 2. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
    and an undriven header pin 36. Use the idle case without a camera.
-   Then add USB MJPEG and the [inference pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
+   With a webcam, run `camera` and then `decode`. Four saved 1080p JPEGs
+   passed 4:2:2 parsing and preparation. Check decoded pixels for the same
+   frame before extending the [inference pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
    Measure missed deadlines and physical GPIO timing. Keep submitted HDMI
    frames immutable through shutdown. Verify DMA retirement and the
    [halted readback rules](designs/failure-return.md) before trusting a snapshot.
-3. **Test network recovery.** Use USB `net` to distinguish address loss,
+3. **Test network recovery.** Set `SUNSTONE_MANAGEMENT=ssh` for a workload
+   with cable setup and card-backed login. Use `usb` for cable setup alone.
+   Both profiles are opt-in. Use USB `net` to distinguish address loss,
    a pending SSH listener and startup failure. Exercise AP loss and return.
    Named [headset discovery](designs/bluetooth-classic-api.md) works with
    the paired Mimus picker at `1d1b5624a` in host tests. Existing Mimus

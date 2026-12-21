@@ -45,9 +45,9 @@ CPU occupancy or idle current.
 3. Exercise UVC-to-VE0 decode on the board before changing buffer ownership.
    UVC publishes a token for the frame slices. The run-time decoder accepts a
    contiguous JPEG range, copies compressed input to its guarded buffer and
-   copies packed planes out after completion. The USB frame pin has a host
-   test and lacks a decoder caller. Start by gathering compressed data into a declared buffer with the existing
-   APIs. Measure gather time, decoder owner
+   copies packed planes out after completion. The [webcam application](usb.md#measuring-control-during-usb-camera-capture)
+   gathers a frame into a declared buffer and releases the token before
+   submitting the JPEG. Measure gather time, decoder owner
    time, pixel publication and frame release. If the gather is material,
    connect the pin to a single gather into the decoder's admitted input and
    release it after the last read. [UVC lease](../../apps/os/usb-service.c#L324) ·

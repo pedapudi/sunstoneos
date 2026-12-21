@@ -106,6 +106,25 @@ came from configuration and 0.78 GB from builds. CMake often writes a
 temporary file to compare it with an existing file, then removes the
 temporary. Check the cancellation counter alongside gross writes.
 
+### Model source discovery
+
+The [selector](../../checks/check-index.py) uses the recipe table of
+each revision, including targets removed from the current checkout. It
+extracts a historical tree on the first cache miss and removes it when
+the inventory closes. Recipes with the same project and configure command
+share a CMake reply. Each target retains its own list of dependencies.
+The checkout and one reply at a time use executable shared memory when
+space and inodes permit. The cache directory provides the fallback.
+
+A cold scan of all 17 non-OS recipes at `99feb7484` took 18.6 seconds with
+one checkout and 12 configurations. The warm scan took 0.087 seconds with
+no extraction or configuration. All 234 source entries matched the saved
+lists for that revision. The 17 JSON files totaled 7,799 bytes. The test
+placed those files in RAM too. Ordinary runs persist them in `index-graph`.
+These timings cover model discovery only. The
+[selection fixture](../../checks/affected-checks.py) checks target
+separation, removal of both recipes and reuse after checkout cleanup.
+
 ### Where the time went
 
 The slowest step in the passing gate spent 84.5 seconds checking GPU
@@ -155,13 +174,7 @@ whether a subsequent run still needs those exact bytes.
    linked-image check. Require matching image bytes, checker and helper
    code, arguments, fixtures and tool versions. Recheck on missing inputs
    or a previous timeout. Keep repeatability and timing studies explicit.
-2. **Share CMake configuration work.** The build graph currently configures
-   targets separately even when they share a project and flags. Group
-   targets by the complete configure command and source tree. Compare the
-   resulting source lists with CMake's file API, including deletion and
-   rename cases. Keep temporary graph builds in bounded scratch and cache
-   the lists. Check cold selection cost separately from build time.
-3. **Start checks as their inputs become ready.** The gate finishes all
+2. **Start checks as their inputs become ready.** The gate finishes all
    builds before it starts checks. A ready queue could overlap independent
    work with the last builds. Respect the worker limit, memory guard, board
    timing and exclusive timing checks. Keep the simpler schedule unless
