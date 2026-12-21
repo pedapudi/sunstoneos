@@ -265,13 +265,15 @@ def entry(path, documents):
             'prose': PROSE_CHECKS.get(path.name), 'serial': path.name in SERIAL_CHECKS}
 
 
-def generate():
-    """Map each check name to its entry; a check that cannot be parsed stops with its name."""
-    documents = mentions()
+def generate(*, dependencies=True):
+    """The registry check only needs declarations and classification, never the dependency graph."""
+    documents = mentions() if dependencies else lambda name: []
     index = {}
     for path in checks():
         try:
             index[path.name] = entry(path, documents)
+            if not dependencies:
+                continue
             inputs = covered('checks/' + path.name)
             index[path.name]['inputs'] = sorted(inputs)
             index[path.name]['input_directories'] = sorted(inputs & checkout().directories)
@@ -481,11 +483,12 @@ def configure_inputs(tree):
     return found | {name for name in tree.names if name.endswith(('.patch', '.ld')) and named.fullmatch(name)}
 
 
-def includes(name, tree, words):
+@functools.lru_cache(maxsize=None)
+def includes(name, tree):
     """The repository files an #include of a source names: beside it, from the root or in include/. Another quoted name
     is every file whose path ends with it, since a build's -I directories are not known here. Another <name> can be the
     C library's, so it goes to words and counts only in a directory that the check names."""
-    found = set()
+    found, words = set(), set()
     for quote, target in INCLUDE.findall(tree.text(name)):
         near = (os.path.normpath(os.path.join(base, target)) for base in (os.path.dirname(name), '', 'include'))
         exact = next((path for path in near if path in tree.names), None)
@@ -497,7 +500,7 @@ def includes(name, tree, words):
             words.add(target)
         if target == 'FreeRTOS.h':                         # the kernel's header, which includes the build's configuration
             words.add('FreeRTOSConfig.h')
-    return found
+    return frozenset(found), frozenset(words)
 
 
 def covered(name, tree=None):
@@ -532,7 +535,9 @@ def used(name, tree, words, places, inputs):
     if name not in tree.names:
         return ()
     if name.endswith(('.c', '.cc', '.h', '.S', '.inc', '.patch')):
-        return includes(name, tree, words)
+        paths, tokens = includes(name, tree)
+        words.update(tokens)
+        return paths
     folder, base = os.path.split(name)
     if not name.endswith('.py'):
         return ()

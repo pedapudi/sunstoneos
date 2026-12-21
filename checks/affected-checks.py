@@ -21,6 +21,7 @@ def current_inputs():
     indexer = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(indexer)
     expected = {
+        'vendor-firmware-sources.py': ('docs/vendor-firmware/README.md', 'docs/vendor-firmware/sources.json'),
         'gpu-linked-lifecycle.py': ('drivers/gpu/gpu_queue.c',),
         'irq-general-regs.py': ('tools/gate_images.py', 'cmake/source-revision-write.cmake',
                                 'apps/os/platform.c', 'kernel/scheduler', 'include/sunstone_storage.h'),
@@ -32,6 +33,7 @@ def current_inputs():
         index[name] = {'inputs': sorted(inputs), 'input_directories': []}
     # A host console change cannot change exception instructions or the set of unsaved-FP images.
     assert 'irq-general-regs.py' not in indexer.select(index, ['tools/usb0_console.py'])
+    assert 'vendor-firmware-sources.py' not in indexer.select(index, ['README.md'])
     selections = {}
     for name, paths in expected.items():
         for path in paths:
@@ -99,6 +101,10 @@ def main():
     ranged = select(base + '..' + head)
     assert [c['check'] for c in ranged['checks']] == ['device.py', 'image.py']
     assert {'drivers/device.c', 'drivers/renamed.c', 'include/device.h'} <= set(ranged['changed'])
+    comparisons = [[base, ['include/device.h']], [head, ['include/device.h']], [base, ['drivers/renamed.c']]]
+    batch = subprocess.run([sys.executable, '-B', 'checks/affected.py', '--comparisons'], cwd=source, env=env,
+                           input=json.dumps(comparisons), capture_output=True, text=True, check=True)
+    assert json.loads(batch.stdout) == [['device.py', 'image.py'], [], ['device.py', 'image.py']], batch.stdout
     # A removed check is required work, not a passing or silently omitted case.
     (source / 'checks/device.py').rename(out / 'removed-device.py')
     removed = commit('Remove a check')

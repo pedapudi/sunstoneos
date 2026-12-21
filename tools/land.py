@@ -179,6 +179,12 @@ def restored_versions(worktree, base, tip, names):
     return found
 
 
+def changed_paths(worktree, before, after):
+    # A rename into the documentation tree still deletes an input at its old path.
+    names = git(worktree, 'diff', '--name-only', '-z', '--no-renames', before, after).stdout
+    return names.rstrip('\0').split('\0') if names else []
+
+
 def docs_only(names):
     expressions = [glob_regex(p) for p in DOCS_ONLY]
     return all(any(e.match(n) for e in expressions) for n in names)
@@ -241,7 +247,7 @@ def prior_records(args, worktree, tip):
     """The recorded passing gates that can stand for the tip's checks: [(gate directory name, tree, differing paths)], closest first.
 
     tools/integration-gate.py writes gate-record.json for a passing gate on a clean tree that ran --affected, or --changed with
-    --record-base, and a copy with its output directory in CACHE/gate-records; records from before that copy are found in
+    --record-base, and an index entry with its output directory in CACHE/gate-records. Older records are found in
     CACHE/build/gate-*/. A record is usable when its base is a commit that a landing set main to: a record's claim rests on its
     base passing every check, and only a landing establishes that (a worker's range that starts at its own commit does not).
     A record whose differing paths include all of another's selects, by the tip's inputs, every check that one selects, so it is
@@ -251,6 +257,8 @@ def prior_records(args, worktree, tip):
     landed, rows, seen = landed_tips(args.cache), [], set()
     for record in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True):
         try:
+            if record.name == 'gate-record.json' and record.parent.resolve() in seen:
+                continue                    # already read its much smaller index entry
             data = json.loads(record.read_text())
             tree, gate_base = data['tree'], data['base']
             output = Path(data.get('output') or record.parent).resolve()
@@ -265,7 +273,7 @@ def prior_records(args, worktree, tip):
             continue
         if git(worktree, 'cat-file', '-e', tree + '^{tree}', check=False).returncode:
             continue
-        paths = out(worktree, 'diff', '--name-only', tree, tip + '^{tree}').splitlines()
+        paths = changed_paths(worktree, tree, tip + '^{tree}')
         rows.append((output.name, tree, paths))
     rows.sort(key=lambda row: len(row[2]))
     kept = []
@@ -276,16 +284,16 @@ def prior_records(args, worktree, tip):
 
 
 def affected_checks(args, tree, records):
-    """One set of check names per record: the checks whose inputs in TREE, or in the record's tree, include a path that differs.
-
-    One selection takes about 16 s (the index of the tree and the inventory of the record's tree), so they run side by side."""
-    processes = [subprocess.Popen(args.affected_command + ['--from', since, '--changed', *paths, '--json'], cwd=tree,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _, since, paths in records]
-    results = [process.communicate() + (process.returncode,) for process in processes]
-    for stdout, stderr, code in results:
-        if code:
-            raise Refused('the affected-check selection failed:\n%s' % (stderr or stdout).strip()[-1500:])
-    return [{check['check'] for check in json.loads(stdout)['checks']} for stdout, _, _ in results]
+    """Compare each record with the same tip index. Preserve a separate result for each tree."""
+    comparisons = [(since, paths) for _, since, paths in records]
+    done = subprocess.run(args.affected_command + ['--comparisons'], cwd=tree, input=json.dumps(comparisons),
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise Refused('the affected-check selection failed:\n%s' % (done.stderr or done.stdout).strip()[-1500:])
+    results = json.loads(done.stdout)
+    if len(results) != len(records):
+        raise Refused('the affected-check selection returned the wrong number of comparisons')
+    return [set(names) for names in results]
 
 
 def verify(args, worktree, base, tip, names, label):
@@ -300,10 +308,11 @@ def verify(args, worktree, base, tip, names, label):
     # Links span files, so a heading renamed in one changed file can break a link in an unchanged one. The check reads
     # every document in seconds, so every landing runs it on the merged tree (a DE352 rename broke three links, 2026-12-11).
     run_step('checks/docs-links.py', args.links_command, tree)
+    registry = args.registry_command + ['--output', str(args.cache / 'gate-registry'), '--result-name', label + '.json']
     # The landing reuses passing gates (docs/landing.md, "The gate runs once"). Each usable record stands for a pass of every check
     # on its tree, so a check passes on the tip if its inputs are the same as in any one record's tree: only the checks whose
     # inputs differ from every record's tree run, and the OS baseline builds unless a record's tree differs from the tip only in
-    # docs/. With no usable record, every check the branch affects runs.
+    # documentation. With no usable record, every check the branch affects runs.
     records = prior_records(args, worktree, tip)
     scope = ['--affected', '%s..%s' % (base, tip)]
     if records:
@@ -312,7 +321,7 @@ def verify(args, worktree, base, tip, names, label):
         checks = set.intersection(*affected_checks(args, tree, records)) if paths else set()
         baseline = not any(docs_only(paths) for _, _, paths in records)
         if not checks and not baseline:
-            run_step('checks/gate-inputs.py', args.registry_command + ['--output', str(args.cache / 'build' / ('registry-' + label + '.json'))], tree)
+            run_step('checks/gate-inputs.py', registry, tree)
             print('reusing gate %s: no check has inputs that differ from every one of %d recorded trees' % (name, len(records)))
             return 'reused-' + name
         # The pass becomes a record that later landings compare with: its evidence starts at the main commit merged here.
@@ -328,7 +337,7 @@ def verify(args, worktree, base, tip, names, label):
         gate = subprocess.Popen(command, cwd=tree, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
                                 env={**os.environ, 'SUNSTONE_GATE_PRIORITY': 'landing'})
     try:
-        run_step('checks/gate-inputs.py', args.registry_command + ['--output', str(args.cache / 'build' / ('registry-' + label + '.json'))], tree)
+        run_step('checks/gate-inputs.py', registry, tree)
         gate.wait()
         summary = args.cache / 'build' / ('gate-' + label) / 'summary.txt'
         if not gate_passes(summary) or gate.returncode:
@@ -372,7 +381,7 @@ def land(args):
                 raise Refused('the merge result does not descend from main %s' % base[:8])
             if tip == base:
                 raise Refused('the branch has nothing to land beyond main')
-            names = out(worktree, 'diff', '--name-only', base, tip).splitlines()
+            names = changed_paths(worktree, base, tip)
             listing = git(worktree, 'show', BRANCH + ':' + PROTECTED_LIST, check=False)
             patterns = protected_patterns(listing.stdout if listing.returncode == 0
                                           else (worktree / PROTECTED_LIST).read_text())

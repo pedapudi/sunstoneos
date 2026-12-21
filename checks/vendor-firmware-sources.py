@@ -27,7 +27,7 @@ import harness  # noqa: E402,F401  (assertion policy)
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = ROOT / 'docs/vendor-firmware'
 MANIFEST = DIRECTORY / 'sources.json'
-README = DIRECTORY / 'README.md'
+README = ROOT / 'docs/vendor-firmware/README.md'
 LOCK = ROOT / 'sources.lock.json'
 SCHEMA = 'sunstoneos-vendor-firmware-sources-v1'
 REQUIRED = {'name': str, 'group': str, 'role': str, 'acquisition': str, 'revision': str, 'sha256': str,
