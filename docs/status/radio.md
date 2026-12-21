@@ -65,14 +65,23 @@ A provisioned card can join on boot for SSH. If the station has no saved
 network it waits for one. USB setup can save a WPA2 network and a login key
 while the board is offline. The SSH commands `wifi` and `net` report
 association and address state separately. `wifi` also reports retry and
-authentication counts, the last disconnect reason when available, and the
-channel and link rate with their measurement context.
+authentication counts, the channel and the link rate with its measurement
+context. The last disconnect reason comes from the firmware indication.
+It remains visible across a new association. A beacon loss clears the
+reason because the firmware supplies no code.
 [Board setup](../designs/board-setup.md) · [Status formatter](../../apps/os/wifi-status.c)
 
 The owner publishes association and address changes together. USB `net`
 also reports whether SSH has a listener or encountered a startup error.
 A bound listener can outlive the current network lease. Check the address
 before trying to connect.
+
+If the link drops again after authorization but before the network resumes,
+the owner keeps the interface offline, retires the keys and scans again
+after the link retry delay. The [host model](../../checks/board-radio.c)
+covers this second loss and the next successful association. The
+[status check](../../checks/board-radio-status.c) covers a changed address
+after a new lease.
 
 [Classic discovery](../designs/bluetooth-classic-api.md) reports named
 peers and paging data. The existing automatic connection API remains

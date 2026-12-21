@@ -1724,6 +1724,23 @@ int main(void)
         uint8_t z32[32]={0};assert(!memcmp(app.config.security.pmk,z32,32));
         app.station.wifi.link=AIC8800_WIFI_SECURED;app.station.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
+        /* Lose the authorized link before the owner reattaches the network. The old interface stays parked
+         * until a fresh scan, association and handshake succeed. */
+        app.station.wifi.link=AIC8800_WIFI_LINK_DOWN;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RETIRE&&app.event_ready);
+        assert(!resume_net_calls&&!app.recover_count&&app.station.netdev.parked&&app.station.netdev.link_lost);
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&retire_sec_calls==2);
+        app.station.supplicant.state=AIC8800_SUPPLICANT_RETIRED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&finish_sec_calls==2&&app.recover==RECOVER_BACKOFF);
+        assert(app.retry_kind==RETRY_LINK&&!app.auth_failures&&app.recover_backoff_until==time_us+4*RECOVER_BEACON_US);
+        time_us=app.recover_backoff_until;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans0+2);
+        scan_events_left=3;scan_finished=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns0+3);
+        app.station.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY&&rearm_sec_calls==2);
+        app.station.wifi.link=AIC8800_WIFI_SECURED;app.station.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==ONLINE);
         assert(resume_net_calls==1&&app.recover_count==1&&!app.station.netdev.link_lost);
         {
