@@ -16,10 +16,18 @@ static struct bt_acl_link slot;
 static uint64_t next_generation = 1, attached, listened_until;
 static unsigned refusing; /* another device asked for a connection, and its refusal is not finished */
 static unsigned pages, listens, ends, recoveries, disconnects, listeners;
+static unsigned retire_during_close;
 
 void os_application_wake_main(void) {}
 void os_classic_notify(void) {}
-uint64_t sunstone_deadline_now_us(void) { return controller.transport.now; }
+uint64_t sunstone_deadline_now_us(void)
+{
+    if (retire_during_close) {
+        retire_during_close = 0;
+        assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL);
+    }
+    return controller.transport.now;
+}
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return NULL; }
 
 int bt_acl_connect(struct bt_acl *a, const struct bt_acl_peer *peer, uint64_t deadline, uint64_t *generation)
@@ -462,7 +470,7 @@ int main(void)
     classic.security.self = &classic.security;
     classic.security.configured = classic.security.bound = 1;
     classic.state = SECURE_SETUP;
-    atomic_store(&classic.request, CONNECT_TAKEN);
+    atomic_store(&classic.request, CONNECT_REQUEST);
 
     /* The first page fails: DISCONNECTED once, reconnecting, then the backoff. */
     settle();
@@ -683,6 +691,23 @@ int main(void)
     assert(classic.state == INITIAL && event->status == 0 && event->restored == 0);
     release(event);
 
+    /* An in-flight close may find its inquiry retired before posting its flag.
+     * The following inquiry must not inherit that close or its deadline. */
+    assert(ss_classic_discover(&disc, 60000000) == 1);
+    assert(advance() == 1 && classic.state == INQUIRING);
+    retire_during_close = 1;
+    assert(ss_classic_disconnect(1000000) == 0);
+    event = take(SS_CLASSIC_DISCOVERY_DONE);
+    assert(!event->status && !event->restored);
+    release(event);
+    assert(ss_classic_discover(&disc, 60000000) == 1);
+    assert(!requested_close_by());
+    assert(advance() == 1 && classic.state == INQUIRING);
+    assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL);
+    event = take(SS_CLASSIC_DISCOVERY_DONE);
+    assert(!event->status && !event->restored);
+    release(event);
+
     /* The OS's stop ends the service between connections. */
     assert(ss_classic_connect(&other, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
     settle();
@@ -690,7 +715,9 @@ int main(void)
     settle();
     page_fails();
     release(take(SS_CLASSIC_DISCONNECTED));
-    assert(os_classic_stop(controller.transport.now + 1000000) == 1);
+    assert(ss_classic_disconnect(500000) == 1);
+    const uint64_t stop_by = controller.transport.now + 1000000;
+    assert(os_classic_stop(stop_by) == 1 && requested_close_by() == stop_by);
     settle();
     assert(classic.state == TERMINAL && slot.state == BT_ACL_UNUSED && !attached);
     assert(ss_classic_event() == NULL); /* The application is not told of the OS's own stop. */
