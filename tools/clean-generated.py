@@ -575,7 +575,7 @@ def main():
         # Keep reusable configurations and gate records. slim-gates handles disposable evidence.
         targets = [p for p in BUILD.iterdir() if p.name not in references
                    and not re.fullmatch(r"gate-.+-(?:slot[0-9]+|full)", p.name)
-                   and not (p.name.startswith("gate-") and (p / "summary.txt").is_file())
+                   and not (p.name.startswith("gate-") and (p / "gate-record.json").is_file())
                    and newest(p) < cutoff]
     kept = []
     for target in targets:

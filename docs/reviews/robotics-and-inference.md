@@ -166,12 +166,10 @@ at the production thresholds still need evidence.
    own expectation. A successful leave must preserve earlier errors. In the
    [evidence tool](../../tools/evidence.py), keep decoder failures separate
    from performance predictions. Cover these cases with saved transcripts.
-3. Treat `README.md` like the other documentation for check selection.
-   Today its path requests a supervised OS build even for a prose edit.
-   Include its links in the documentation check before changing the rule.
-   Reuse a compatible checkout and build directory for incremental changes.
-4. Use the [affected checks](../landing.md) once per integration. Reuse the
-   same dependency index when comparing a tip with several prior results.
+3. Use the [affected checks](../landing.md) once per integration. Compare the
+   slowest steps and [host write counters](../validation.md#select-the-integration-gate-explicitly)
+   on ordinary landings. Distinguish a changed image from a changed revision
+   stamp before considering any further caching.
    Reserve a board for questions that depend on a physical signal, contention
    or timing. Retain the image identity, input and measured result so another
    reviewer can answer the next question without repeating the run.

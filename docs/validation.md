@@ -102,7 +102,18 @@ can still contain separate outputs for different revisions.
 
 The gate refuses a dirty slot checkout and reports the files for diagnosis.
 It also fails if a step changes the checkout. The summary identifies the
-source, slot checkout and revision.
+source, slot checkout and revision. On Linux, `summary.txt` also shows the
+change in `/proc/self/io` counters through the last step, including child
+processes the gate waited for. Compare `write_bytes` and `cancelled_write_bytes`
+separately for comparable selections. A process can cancel another writer's
+dirty pages. Neither counter measures physical SSD wear. `disk-peak.json`
+reports allocated space, a separate question.
+
+For a slow gate, start with `timing.txt` and trace the slowest check to the
+inputs that selected it. For example, the interrupt audit uses the same image
+recipes and OS variants as the gate. It verifies the relink before reusing
+a proof. A revision stamp can be ignored only if it occupies complete data
+words that the audit cannot observe. Keep the revision in the shipped image.
 
 The gate never retries automatically. Diagnose failures, including emulator
 timeouts, and choose follow-up runs based on the cause. The soak defaults
@@ -183,7 +194,10 @@ reads `summary.txt` and `gate-record.json`, `tools/host_space.py` reads `disk-pe
 `summary.txt` and `commands.txt`, and the board runner copies each image into its own queue entry. `clean-generated.py slim-gates
 [--apply]` reduces the passing steps of gates written before this to their records, by the verdicts in `summary.txt`, and obeys the
 refusals of `check()`: no evidence records, sources or build directory that an evidence record or queue entry names. The slots' build directories (`gate-os-*`, `gate-img-*`,
-`gate-central-*`) are the incremental build caches and stay; `clean-generated.py stale-builds DAYS` prunes them.
+`gate-central-*`) are reusable. The age sweep `clean-generated.py stale-builds DAYS`
+skips `-slotN` and `-full` builds and gate directories with a passing `gate-record.json`.
+It still lists old unreferenced failures. Inspect the dry run before applying it.
+Use `build NAME` to retire an obsolete configuration explicitly after checking its references.
 `clean-generated.py` never deletes a build directory that a check or tool names as `build/NAME` in its source (for example
 `npu-graph-variants`); the set is derived from the sources.
 
@@ -192,7 +206,7 @@ refusals of `check()`: no evidence records, sources or build directory that an e
 /tmp is a memory-backed volume with a per-user inode and size quota; scratch there stops builds with "Disk quota exceeded".
 [host_space.py](../tools/host_space.py) sets `TMPDIR`, `TMP` and `TEMP` to `tmp` under the build root (the landing: under the cache's
 `build` directory; the board runner: under the cache) at the start of `main()` in `tools/integration-gate.py`, `tools/land.py` and
-`tools/board.py`, so the compilers, CMake, the checks and the helpers all write on the main disk. A base under `/tmp`, `/var/tmp` or
+`tools/board.py`. Individual gate steps override those defaults with the RAM scratch directories described above. A base under `/tmp`, `/var/tmp` or
 `/dev/shm` is refused. The gate and the landing also refuse to start, naming the volume, when the build root has less than twice the largest
 disk use (bytes and inodes) that one of the last ten gates recorded in its `disk-peak.json`, or less than 5 GiB
 and 100,000 inodes when none is recorded, or `/tmp` has less than 2 GiB or 20,000 inodes free. Fixtures that run the gate or the landing against a scratch

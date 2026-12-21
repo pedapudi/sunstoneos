@@ -6,8 +6,8 @@ IRQ entry saves the 32 Q registers, FPSR and FPCR unless the build sets SUNSTONE
 which makes configSS_IRQ_SAVES_FP 0 in platform/a733-smp-cached/FreeRTOSConfig.h; every A733 configuration includes
 that file, and the option is the only way to 0. An image may skip the save only when nothing an exception runs changes
 those registers (docs/driver-validation.md, rule 7), and this check proves that for every image the gate builds with 0.
-GATE_RUNS gives it, with --walk, the image recipes and OS variants from tools/gate_images.py whose configuration sets the option, and the check refuses a GATE_RUNS whose --walk builds
-are not exactly those. Every other build keeps the save and needs no entry, so a new image keeps it until it sets the
+GATE_RUNS gives it, with --walk, the image recipes and OS variants from tools/gate_images.py whose configuration sets
+the option. The check requires the --walk builds to match that set. Every other build keeps the save and needs no entry, so a new image keeps it until it sets the
 option and is walked. Builds outside the gate keep it too: the QEMU OS images (platform/qemu-os/FreeRTOSConfig.h sets
 1) because checks/qemu-os-boot.py builds them inside its own run, where this check cannot read them, and the
 application variants that no gate build configures.
