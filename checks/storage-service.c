@@ -52,6 +52,37 @@ static int disk_read(void *ctx, uint64_t sector, uint32_t count, uint8_t *out)
  * to dirty and to clean. */
 static uint64_t flag_sector = UINT64_MAX;
 static unsigned to_dirty, to_clean;
+static int dirty_disk_read(void *ctx, uint64_t sector, uint32_t count, uint8_t *out)
+{
+    if (!disk_read(ctx, sector, count, out)) return 0;
+    if (flag_sector >= sector && flag_sector - sector < count)
+        out[(flag_sector - sector) * FWR_SECTOR + 7] &= (uint8_t)~0x08u;
+    return 1;
+}
+
+static void read_only_mount(void)
+{
+    struct fwr_volume volume;
+    struct fwr_config config = {.device = {.read = disk_read, .sectors = sectors}};
+    uint8_t sector[FWR_SECTOR], window[2 * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR];
+    assert(fwr_probe(&config.device, sector, &config.base, &config.sectors, &config.cluster_buffer_bytes,
+                     &config.recovery_bitmap_bytes) == FWR_OK);
+    config.cluster_buffer = malloc(config.cluster_buffer_bytes);
+    config.fat_window = window;
+    config.recovery_bitmap = malloc(config.recovery_bitmap_bytes);
+    assert(config.cluster_buffer && config.recovery_bitmap);
+    memset(config.recovery_bitmap, 0xa5, config.recovery_bitmap_bytes);
+    assert(fwr_mount(&volume, &config) == FWR_OK);
+    assert(fwr_mkdir(&volume, "/refused") == FWR_REFUSED);
+    assert(fwr_unmount(&volume) == FWR_OK);
+    config.device.read = dirty_disk_read;
+    assert(fwr_mount(&volume, &config) == FWR_NEEDS_RECOVERY);
+    assert(!volume.wear.recoveries && !writes);
+    for (size_t i = 0; i < config.recovery_bitmap_bytes; ++i) assert(config.recovery_bitmap[i] == 0xa5);
+    free(config.recovery_bitmap);
+    free(config.cluster_buffer);
+}
+
 static bool volume_clean(void)
 {
     uint8_t s[FWR_SECTOR];
@@ -107,7 +138,8 @@ int os_sd_card_open(void) { assert(!bench && !card_opens++); return 1; }
 int os_sd_file_device(struct fwr_device *d)
 {
     assert(!bench && card_opens == 1);
-    *d = (struct fwr_device){.read=disk_read, .write=disk_write, .write_start=disk_start, .write_status=disk_status,
+    *d = (struct fwr_device){.read=disk_read, .write=grant ? disk_write : NULL,
+                             .write_start=grant ? disk_start : NULL, .write_status=grant ? disk_status : NULL,
                              .sectors=sectors, .au_sectors=8, .max_write_sectors=8};
     return 1;
 }
@@ -714,6 +746,7 @@ int main(int argc, char **argv)
         assert(!fseek(disk, (long)(base * FWR_SECTOR), SEEK_SET) && fread(s, FWR_SECTOR, 1, disk) == 1);
         flag_sector = base + (s[14] | s[15] << 8);
     }
+    if (!strcmp(mode, "ro")) read_only_mount();
     uint8_t *original = NULL;
     if (bench) {
         ram_volume = malloc(sectors * FWR_SECTOR);

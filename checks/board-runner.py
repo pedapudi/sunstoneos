@@ -820,6 +820,12 @@ def bench_launcher_cases(out):
     struct.pack_into('<3Q',expected,120,0x41,1,2)
     assert launch.published==bytes(expected),(launch.published.hex(),bytes(expected).hex())
     passed('bench-launcher-publishes-the-contract-and-restarts-wdt0')
+    proof = (0x12345678, 0x90abcdef, 0x11223344, 0x55667788, 1 << 32)
+    page = images.contract_bytes(identity, 5, 7, 9, 0x44000000, 34 << 20, proof)
+    assert struct.unpack_from('<4IQ', page, 200) == proof
+    with_card = run('bench-card-approval', page)
+    assert with_card.published[200:224] == page[200:224]
+    passed('bench-launcher-preserves-the-approved-card-identity')
     refusals=[('wdt-'+hex(w[0])+'-'+hex(w[1])+'-'+hex(w[2]),contract,w,None) for w in ((0xb1,1,2),(0x41,0x101,2),(0x41,1,0),(0,0,0))]
     refusals+=[('flag-'+hex(f),contract,(0x41,1,2),{f:1}) for f in (sram_launcher.FLAG,0x070501c4,sram_launcher.ALT,0x07090108)]
     for name,offset,value in (('published',0,magic),('version',8,2),('bytes',16,232),('epoch',24,0),('generation',32,0),

@@ -1,5 +1,7 @@
 #ifndef SUNSTONE_OS_BOOT_H
 #define SUNSTONE_OS_BOOT_H
+#define OS_BOOT_RECORD_BYTES 88
+#ifndef __ASSEMBLER__
 /* The boot record: the words of the admitted contract that the OS reads after EL3 (apps/os/admission.c). EL3 writes it
  * once, into the image's read-only data block, and flushes it; EL1 can read it and cannot write it.
  * - boot_source: A733_BOOT_SOURCE_CARD (stage 2 started the image from the card) or A733_BOOT_SOURCE_BENCH (the runner
@@ -9,13 +11,16 @@
  * - armed_at, watchdog_mode: when WDT0 was last restarted before the OS, in counter ticks, and its mode word (0xb1, 16 s,
  *   from the card's gate; 0x41, 4 s, from the runner). The OS never re-arms WDT0 (docs/designs/card-boot.md, rule 2), so
  *   the supervisor's first renewal is due before armed_at plus that interval.
- * - volume_base, volume_bytes: the bench boot's FAT32 image in DRAM; zero from the card. */
+ * - volume_base, volume_bytes: the bench boot's FAT32 image in DRAM; zero from the card.
+ * - bench_sd_write: the runner's approved CID and capacity, or zero when no BENCH write was approved. */
 #include <stdint.h>
 #include "boot.h"
 struct os_boot {
     uint64_t boot_source, epoch, generation, armed_at, watchdog_mode, volume_base, volume_bytes;
     uint64_t ready;
+    struct a733_bench_sd_write bench_sd_write;
 };
+_Static_assert(sizeof(struct os_boot) == OS_BOOT_RECORD_BYTES, "boot record flush size");
 /* The record. EL3 admission writes every word before any EL1 code runs, so nothing here reads it earlier. The loaders write
  * only file bytes (a card boot copies the extents of docs/boot-slots.md), so its section holds whatever the DRAM held before. */
 const struct os_boot *os_boot(void);
@@ -24,4 +29,5 @@ static inline uint64_t os_boot_watchdog_ticks(uint64_t mode){return (mode==0xb1?
 /* The first WDT0 expiry after the handoff, in counter ticks. */
 static inline uint64_t os_boot_first_expiry(void)
 {const struct os_boot *b=os_boot();return b->armed_at+os_boot_watchdog_ticks(b->watchdog_mode);}
+#endif
 #endif

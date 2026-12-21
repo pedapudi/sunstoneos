@@ -274,6 +274,8 @@ def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned
 
 def policy(info, args):
     """Check board policy before any device access."""
+    info.pop('bench_sd_write', None)
+    bench_sd_write = None
     d = info['descriptor']
     approved = args.approved_by == 'coordinator'
     if info.get('generic'):
@@ -347,7 +349,8 @@ def policy(info, args):
         # (apps/os/sd_owner.c, include/a733_storage_fence.h); the admission names the card it may write.
         names = info.get('symbols') or {}
         if bounds.OS_CARD_OPEN in names:
-            bounds.admit_os(args, bounds.OS_CARD_BOOT in names)
+            bench_sd_write = bounds.admit_os(args, bounds.OS_CARD_BOOT in names,
+                                            bench=not getattr(args, 'boot_once_slot', None))
     elif storage or 'storage_boot_area' in d or bounds.classify(args.image) == 'write-capable':
         if 'storage_boot_area' in d:
             require(getattr(args, 'kind', None) == 'probe' and bool(info.get('native_probe')) and approved,
@@ -359,6 +362,8 @@ def policy(info, args):
         require(isinstance(point, dict) and set(point) == {'block', 'mhz', 'mv'}, 'Invalid operating point.')
         require(approved or reviewed.get(point['block']) == (point['mhz'], point['mv']),
                 'Operating point requires --approved-by coordinator.')
+    if bench_sd_write is not None:
+        info['bench_sd_write'] = bench_sd_write
 
 
 # The OS bench launcher (apps/os/bench-launch.c) runs in the FEL SRAM reservation 0x52000..0x52c00 with
@@ -366,7 +371,7 @@ def policy(info, args):
 LAUNCH_SOURCES = ('apps/os/bench-launch.c', 'platform/a733-smp-observe/launch.S', 'platform/a733-smp-observe/launch.ld')
 LAUNCH_REPORT = 0x52d00
 # The OS contract (platform/a733-smp-cached/boot.h struct a733_smp_contract): 224 bytes in the 4 KiB contract page.
-CONTRACT = struct.Struct('<6Q32s4Q4Q4Q6Q')
+CONTRACT = struct.Struct('<6Q32s4Q4Q4Q3Q4IQ')
 CONTRACT_PAGE = memory_layout.record()['monitor']['contract']
 BOOT_SOURCE_BENCH = 2
 
@@ -389,13 +394,14 @@ def launcher(out, tree=ROOT):
     return out/'launch.bin'
 
 
-def contract_bytes(identity, epoch, generation, lease, volume_base, volume_bytes):
+def contract_bytes(identity, epoch, generation, lease, volume_base, volume_bytes, bench_sd_write=None):
     """The bench contract page as the runner uploads it: version 3, boot source 2 (bench), the volume, the run's
     identities and the image's build ID. The launcher fills the timing and watchdog words and publishes the magic."""
     require(len(identity) == 32 and all(0 < x < 1 << 64 for x in (epoch, generation, lease)), 'Invalid contract identity.')
     words = CONTRACT.pack(0, 3, CONTRACT.size, epoch, generation, generation ^ (1 << 64) - 1, identity,
                           0, 0, 0, 0, lease, 0, 0, 0, 0, 0, 0, 0,
-                          BOOT_SOURCE_BENCH, volume_base, volume_bytes, 0, 0, 0)
+                          BOOT_SOURCE_BENCH, volume_base, volume_bytes,
+                          *(bench_sd_write if bench_sd_write is not None else (0, 0, 0, 0, 0)))
     return words.ljust(CONTRACT_PAGE[1] - CONTRACT_PAGE[0], b'\0')
 
 
@@ -485,7 +491,7 @@ def bench_plan(args, info, out, tree=ROOT):
     uploads += [(volume_base, write(out/'volume.bin', volume.image)),
                 (memory_layout.record()['monitor']['result'][0], write(out/'result-zero.bin', bytes(16384))),
                 (CONTRACT_PAGE[0], write(out/'contract.bin', contract_bytes(identity, epoch, generation, lease,
-                                                                           volume_base, size))),
+                                                                           volume_base, size, info.get('bench_sd_write')))),
                 (LAUNCH_REPORT, write(out/'report-zero.bin', bytes(8))),
                 (LAUNCHER_SRAM[0], launcher(out, tree))]
     returning = load('prepare_return_geometry', tree/'apps/os/cpu-return-host.py')

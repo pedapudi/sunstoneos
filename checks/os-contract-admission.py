@@ -17,7 +17,7 @@ registers, and requires for each image:
                version and size; build ID; epoch, generation and inverse generation; boot source; armed after now;
                startup deadline other than one second after arming, or passed; expiry other than the mode's interval; the other source's watchdog mode, the FEL flag and the redirect; a bench
                volume below the floor, unaligned, empty, of partial sectors, beyond 4 GiB or over the application image;
-               a card contract with a volume; the reserved words; and the diagnostic_deadline word, the old finish
+               a card contract with a volume or BENCH write proof; and the diagnostic_deadline word, the old finish
                time, is not read: a bench contract with any value there is admitted;
   record       os_boot_prepare refuses after a refused admission and on a second call;
   stop detail  a stop other than the admission's keeps its detail; after an admission, a staged contract that changed
@@ -92,13 +92,13 @@ class Admission:
                   'expires_at': ARMED + (16 if card else 4) * HZ, 'watchdog_mode': 0xb1 if card else 0x41,
                   'watchdog_configuration': 1, 'watchdog_output': 2,
                   'boot_source': 1 if card else 2, 'volume_base': 0 if card else VOLUME[0],
-                  'volume_bytes': 0 if card else VOLUME[1], 'reserved_os': 0}
+                  'volume_bytes': 0 if card else VOLUME[1], 'bench_sd_write': (0, 0, 0, 0, 0)}
         values.update(change)
-        tail = ('boot_source', 'volume_base', 'volume_bytes', 'reserved_os')
+        tail = ('boot_source', 'volume_base', 'volume_bytes')
         for name, value in values.items():
-            if name not in tail and name != 'build_id':
+            if name not in tail and name not in ('build_id', 'bench_sd_write'):
                 struct.pack_into('<Q', raw, c[name], value)
-        struct.pack_into('<4Q', raw, self.reserved, *(values[n] for n in tail))
+        struct.pack_into('<3Q4IQ', raw, self.reserved, *(values[n] for n in tail), *values['bench_sd_write'])
         raw[c['build_id']:c['build_id'] + 32] = change.get('build_id', self.identity)
         return bytes(raw)
 
@@ -119,7 +119,8 @@ class Admission:
         low, _ = self.image.record
         layout = self.image.layouts['os_boot']
         raw = bytes(self.m.uc.mem_read(low, self.image.sizes['os_boot']))
-        return {k: struct.unpack_from('<Q', raw, v)[0] for k, v in layout.items()}
+        return {k: struct.unpack_from('<4IQ', raw, v) if k == 'bench_sd_write' else struct.unpack_from('<Q', raw, v)[0]
+                for k, v in layout.items()}
 
 
 def one_image(path):
@@ -139,7 +140,8 @@ def one_image(path):
         expected = {'boot_source': 1 if source == 'card' else 2, 'epoch': 11, 'generation': 22, 'armed_at': ARMED,
                     'watchdog_mode': 0xb1 if source == 'card' else 0x41,
                     'volume_base': 0 if source == 'card' else VOLUME[0],
-                    'volume_bytes': 0 if source == 'card' else VOLUME[1], 'ready': 1}
+                    'volume_bytes': 0 if source == 'card' else VOLUME[1], 'ready': 1,
+                    'bench_sd_write': (0, 0, 0, 0, 0)}
         assert boot == expected, (source, boot)
         assert a.m.call('os_boot_prepare', CONTRACT) == 0, (source, 'a second prepare')
         cases[f'{source}-admitted-and-recorded'] = True
@@ -188,7 +190,7 @@ def one_image(path):
         ('volume-partial-sector', 'bench', {'volume_bytes': VOLUME[1] + 256}, NOW, field),
         ('volume-beyond-4-gib', 'bench', {'volume_base': 0xffe00000, 'volume_bytes': 4 << 20}, NOW, field),
         ('card-with-volume', 'card', {'volume_base': VOLUME[0], 'volume_bytes': VOLUME[1]}, NOW, field),
-        ('reserved-words', 'bench', {'reserved_os': 1}, NOW, field),
+        ('card-with-bench-write-proof', 'card', {'bench_sd_write': (0, 0, 0, 1, 9)}, NOW, field),
     ]
     # A volume over the application image area is refused when the image has one; an empty area overlaps nothing.
     over = {'volume_base': app_start - (2 << 20), 'volume_bytes': 4 << 20}
@@ -203,6 +205,20 @@ def one_image(path):
         a = Admission(image)
         assert a.admit(a.contract('bench', diagnostic_deadline=value), NOW) == 0, ('diagnostic deadline read', value)
     cases['ignores-diagnostic-deadline'] = True
+    cid = (0x12345678, 0x90abcdef, 0x11223344, 0x55667788)
+    # Include a capacity above UINT32_MAX to exercise all eight bytes of the transfer.
+    sectors = 0x100000200
+    for name, proof, expected in (
+            ('valid', (*cid, sectors), (*cid, sectors)),
+            ('missing-cid', (0, 0, 0, 0, sectors), (0, 0, 0, 0, 0)),
+            ('missing-capacity', (*cid, 0), (0, 0, 0, 0, 0)),
+            ('invalid-cid', (0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, sectors), (0, 0, 0, 0, 0))):
+        a = Admission(image)
+        assert a.admit(a.contract('bench', bench_sd_write=proof), NOW) == 0, name
+        assert a.m.call('os_boot_prepare', CONTRACT) == 1, name
+        a.m.uc.mem_write(CONTRACT, a.contract('bench'))
+        assert a.boot()['bench_sd_write'] == expected, name
+        cases[f'bench-write-proof-{name}'] = True
     for name, source, change, now, expected in refused:
         a = Admission(image)
         assert a.admit(a.contract(source, **change), now) == expected, (name, hex(a.admit(a.contract(source, **change), now)))

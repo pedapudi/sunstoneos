@@ -11,6 +11,7 @@
 #include "owner-memory.h"
 #include "board.h"
 #include "os.h"
+#include "os-boot.h"
 #include "a733_mmc_platform_native.h"
 #include "a733_mapping_check.h"
 #include "a733_el3_mbus.h"
@@ -67,6 +68,31 @@ static int opened;
 static atomic_uint close_proven;
 static struct a733_storage_bounds bounds;
 static uint8_t *write_region; static size_t write_region_bytes;
+
+enum { SD_WRITE_DENIED, SD_WRITE_BENCH, SD_WRITE_CARD };
+static atomic_uchar write_policy;
+
+static int bench_card_matches(const struct a733_bench_sd_write *proof)
+{
+    return proof->sectors && card.sector_addressed && proof->sectors == card.sectors &&
+           !memcmp(proof->cid, card.cid, sizeof proof->cid);
+}
+
+static int hw_write_admitted(void)
+{
+    return atomic_load_explicit(&write_policy, memory_order_acquire) != SD_WRITE_DENIED;
+}
+
+/* A CARD boot uses its own volume policy. A BENCH boot binds write access to the runner's proof. */
+static void open_write_policy(void)
+{
+    const struct os_boot *boot = os_boot();
+    unsigned char policy = SD_WRITE_DENIED;
+    if (boot->boot_source == A733_BOOT_SOURCE_CARD) policy = SD_WRITE_CARD;
+    if (boot->boot_source == A733_BOOT_SOURCE_BENCH && bench_card_matches(&boot->bench_sd_write))
+        policy = SD_WRITE_BENCH;
+    atomic_store_explicit(&write_policy, policy, memory_order_release);
+}
 
 static uint64_t now_us(void)
 {
@@ -391,6 +417,12 @@ static int recover_blocking(void)
         if(r==A733_MMC_BUSY)sd_pause();
     } while(r==A733_MMC_BUSY&&board_live(NULL));
     if (r != A733_MMC_READY) return recover_fail(39, r);
+    if (atomic_load_explicit(&write_policy, memory_order_relaxed) == SD_WRITE_BENCH &&
+        !bench_card_matches(&os_boot()->bench_sd_write)) {
+        /* The native adapter and an in-flight write both hold the bounds object. Close it in place. */
+        bounds.state = A733_BOUNDS_CLOSED;
+        atomic_store_explicit(&write_policy, SD_WRITE_DENIED, memory_order_release);
+    }
     record_mode();
     if (!irq_resume()) return recover_fail(40, r);
     return 1;
@@ -676,6 +708,8 @@ static int hw_allocation_unit(uint32_t *sectors)
  * name the refusal for the owner's note. */
 static int hw_fence(const uint8_t *blob, size_t bytes)
 {
+    /* Reading the MBR can reidentify the card and revoke the boot's proof. */
+    if (!hw_write_admitted()) return DIAG(25, 0);
     if (!blob || !bytes || bytes > sizeof fence_blob[0] || bounds.state != A733_BOUNDS_EMPTY || !card.sector_addressed)
         return DIAG(20, card.sector_addressed);
     memcpy(fence_blob[0], blob, bytes);
@@ -689,6 +723,7 @@ static int hw_fence(const uint8_t *blob, size_t bytes)
 }
 static int hw_fence_renew(const uint8_t *blob, size_t bytes)
 {
+    if (!hw_write_admitted()) return DIAG(25, 0);
     if (!blob || !bytes || bytes > sizeof fence_blob[0]) return DIAG(20, 0);
     const unsigned next = fence_current ^ 1u;
     memcpy(fence_blob[next], blob, bytes);
@@ -769,7 +804,7 @@ static int hw_write_piece(uint64_t sector, uint32_t count, const uint8_t *src)
         r = drive_platform(deadline, recheck_for(count, 1), count);
         if (r == A733_MMC_ERROR && attempt < A733_MMC_RECOVERIES) {
             os_sd_write_progress(OS_SD_RECOVERY_US);
-            if (recover_blocking()) continue;
+            if (recover_blocking() && hw_write_admitted()) continue;
         }
         break;
     }
@@ -807,9 +842,11 @@ const struct os_sd_hw *os_sd_open_owner(void)
         if (r) armed = 1; else sd_pause();
     }
     if (!armed) { irq_live = 0; (void)DIAG(9, 3); return 0; }
+    open_write_policy();
     hw = (struct os_sd_hw){
         .device = d, .sectors = card.sectors, .sector_addressed = card.sector_addressed, .cid = card.cid,
         .allocation_unit = hw_allocation_unit,
+        .write_admitted = hw_write_admitted,
         .fence = hw_fence,
         .fence_renew = hw_fence_renew,
         .write_piece = hw_write_piece,

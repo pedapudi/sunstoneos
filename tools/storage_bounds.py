@@ -54,6 +54,7 @@ RESTORE_POINTS = Path(os.environ.get('SUNSTONE_RESTORE_POINTS') or Path.home() /
 # Scratch cards: cards the coordinator lists as holding nothing of value ({cid: {"port", "partition": [first sector, sector count]}}). A write to one is admitted on the card's
 # CID and its FAT32 partition alone, by one approval record per card (storage-card-<cid>.json, {"card_cid", "port"}), with no backup, no restore point and no per-image record.
 # The image's enable checks the CID and that every write lies inside the partition. A scratch card is restored by formatting its test partition, not by writing sectors back.
+# For an OS bench write the entry also records "sectors", the exact card capacity in 512-byte sectors from independent identification.
 SCRATCH_CARDS = Path(os.environ.get('SUNSTONE_SCRATCH_CARDS') or Path.home() / '.cache/sunstoneos/coordinator-1031/scratch-cards.json')
 ANY_IMAGE = 'any-image-from-tree'
 BASE_SOURCE = ROOT / 'include/a733_mmc_platform.h'   # A733_MMC_BASE(slot): SMHC0 is slot 0
@@ -233,19 +234,22 @@ def admit_scratch(descriptor, args, approvals=None, scratch=None):
     return blob
 
 
-def admit_os(args, boot_area, approvals=None, scratch=None, points=None):
+def admit_os(args, boot_area, approvals=None, scratch=None, points=None, *, bench=True):
     """Admission of an OS image whose application opens the card (OS_CARD_OPEN). What it may write the image decides from
     the card itself: the write fence that the SD0 owner builds from the card's partition table admits the FAT32 partition,
     and below it only the window of one boot target (a slot, or the monitor package) that ss_card_boot_begin opens; never
     sector 0 or the first stage (include/a733_storage_fence.h). The runner decides which card: the run needs --storage-write,
     and the scratch card listed on this port with its coordinator record (storage-card-<cid>.json); an application that
     links the boot-update call (boot_area) also needs that record's boot_area and the card's restore point, as a
-    storage_boot_area write does. No bounds input is delivered: the fence is the card's own."""
+    storage_boot_area write does. For a bench launch, return the CID words and exact capacity for the boot contract.
+    The card's stage 2 has its own boot contract."""
     require(args.storage_write, 'The application opens the card (ss_card_open); the run needs --storage-write.')
     require(args.port in ('3-1', '3-3'), 'Storage write runs on a known port only.')
-    cards = [cid for cid, entry in scratch_cards(scratch).items() if entry.get('port') == args.port]
+    cards = [(cid, entry) for cid, entry in scratch_cards(scratch).items()
+             if isinstance(entry, dict) and entry.get('port') == args.port]
     require(len(cards) == 1, f'The card on port {args.port} is not listed as a scratch card.')
-    cid = cards[0]
+    cid, entry = cards[0]
+    require(re.fullmatch(r'[0-9a-f]{32}', cid) and cid not in ('0' * 32, 'f' * 32), 'Invalid scratch card CID.')
     record_path = card_approval_path(cid, approvals)
     require(record_path.is_file(), f'No coordinator approval record for the card ({record_path.name}).')
     record = json.loads(record_path.read_text())
@@ -254,7 +258,11 @@ def admit_os(args, boot_area, approvals=None, scratch=None, points=None):
         require(record.get('boot_area') is True, 'The application links the boot update (ss_card_boot_begin); the card\'s '
                 'record does not cover the boot area (boot_area).')
         restore_point(cid, args.port, points)
-    return cid
+    if bench:
+        sectors = entry.get('sectors')
+        require(type(sectors) is int and 0 < sectors < 1 << 64,
+                'The scratch card entry needs its exact capacity in 512-byte sectors (sectors).')
+        return (*struct.unpack('>4I', bytes.fromhex(cid)), sectors)
 
 
 # The boot area below the first partition (docs/designs/card-fel-recovery.md#installing-the-first-stage-on-the-port-3-3-card):

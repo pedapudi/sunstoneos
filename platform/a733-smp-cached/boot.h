@@ -13,6 +13,12 @@
 #define A733_SMP_COUNTER_HZ UINT64_C(24000000)
 #define A733_SMP_CONTRACT_ADDRESS UINT64_C(0x42004000)
 #define A733_SMP_RESULT_ADDRESS UINT64_C(0x42000000)
+/* MSW-first CID words in the same order as the SD response, then capacity in 512-byte sectors.
+ * All fields use the contract's little-endian representation. Zero means no BENCH write proof. */
+struct a733_bench_sd_write {
+    uint32_t cid[4];
+    uint64_t sectors;
+};
 /* Host publishes magic last, after the immutable contract and image. The image
  * copies this record before mutation; no field authorizes arbitrary MMIO/code.
  * Proof of watchdog/FEL qualification and exclusive ownership stays external.
@@ -23,11 +29,14 @@ struct a733_smp_contract {
     uint64_t armed_at, startup_deadline, diagnostic_deadline, expires_at;
     uint64_t lease, watchdog_mode, watchdog_configuration, watchdog_output;
     uint64_t fel_flag, redirect_flag, redirect_entry, alternate_flag;
-    /* The OS image names the first three words (apps/os/admission.c): boot_source is 1 from the card (stage 2 wrote the
+    /* The OS image names these words (apps/os/admission.c): boot_source is 1 from the card (stage 2 wrote the
      * contract) and 2 from the bench (the runner wrote it over FEL); volume_base and volume_bytes give the bench boot's
-     * FAT32 image in DRAM, both zero from the card, whose FAT32 partition is the volume. reserved_os[] is zero. */
+     * FAT32 image in DRAM. The card's stage 2 leaves these fields and the BENCH write proof zero. */
     union { uint64_t reserved[6];
-            struct { uint64_t boot_source, volume_base, volume_bytes, reserved_os[3]; }; };
+            struct {
+                uint64_t boot_source, volume_base, volume_bytes;
+                struct a733_bench_sd_write bench_sd_write;
+            }; };
 };
 #define A733_BOOT_SOURCE_CARD UINT64_C(1)
 #define A733_BOOT_SOURCE_BENCH UINT64_C(2)

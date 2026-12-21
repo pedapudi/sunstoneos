@@ -17,6 +17,8 @@
 int a733_cpu_coherence_flush(uint64_t,uint64_t,uint64_t);
 #endif
 #define OS_CONTRACT_VERSION 3u
+_Static_assert(offsetof(struct a733_smp_contract, bench_sd_write) == 200 &&
+               sizeof(struct a733_smp_contract) == 224, "bench contract layout");
 /* The OS contract's magic and version, for the tools that write it (the card's stage 2 and the runner's launcher). */
 __attribute__((used,retain)) const uint64_t os_contract_profile[2]={A733_OS_CONTRACT_MAGIC,OS_CONTRACT_VERSION};
 uint64_t a733_smp_result_magic(void){return A733_OS_RESULT_MAGIC;}
@@ -71,7 +73,7 @@ unsigned a733_smp_contract_refusal(const struct a733_smp_contract *c,uint64_t no
     /* The volume: the card's FAT32 partition from the card, and from the bench the image the runner placed in DRAM. */
     if(card?(c->volume_base||c->volume_bytes):!volume_placed(c->volume_base,c->volume_bytes))
         return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
-    if(c->reserved_os[0]||c->reserved_os[1]||c->reserved_os[2])return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
+    if(card&&(c->reserved[3]||c->reserved[4]||c->reserved[5]))return A733_REFUSAL(A733_REFUSAL_CONTRACT_FIELD,0);
     return 0;
 }
 /* What the last admission check decided, for the stop that follows it (a733_smp_refusal_detail). The monitor
@@ -116,6 +118,11 @@ int os_boot_prepare(const struct a733_smp_contract *c)
     r->ready=0;
     r->boot_source=c->boot_source;r->epoch=c->epoch;r->generation=c->generation;r->armed_at=c->armed_at;
     r->watchdog_mode=c->watchdog_mode;r->volume_base=c->volume_base;r->volume_bytes=c->volume_bytes;
+    const struct a733_bench_sd_write *proof=&c->bench_sd_write;
+    const uint32_t *id=proof->cid;
+    const int valid_proof=c->boot_source==A733_BOOT_SOURCE_BENCH&&proof->sectors&&
+        (id[0]|id[1]|id[2]|id[3])&&(id[0]&id[1]&id[2]&id[3])!=UINT32_MAX;
+    r->bench_sd_write=valid_proof?*proof:(struct a733_bench_sd_write){0};
 #ifdef __aarch64__
     __asm__ volatile("dsb sy":::"memory");
 #endif

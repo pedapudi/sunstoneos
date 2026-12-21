@@ -63,7 +63,10 @@ int main(void)
     CASE(m[n].watchdog_output = 1, now);
     CASE(m[n].boot_source = 3, now);
     CASE(m[n].volume_base = 0x46000000, now);
-    CASE(m[n].reserved_os[2] = 1, now);
+    CASE(m[n].boot_source = A733_BOOT_SOURCE_CARD;
+         m[n].volume_base = m[n].volume_bytes = 0;
+         m[n].watchdog_mode = 0xb1; m[n].expires_at = m[n].armed_at + 16 * hz;
+         m[n].bench_sd_write.sectors = 1, now);
     CASE(m[n].diagnostic_deadline = 1, now);
     CASE((void)0, now);
     printf("%d\n", n);
