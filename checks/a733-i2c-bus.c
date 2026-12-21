@@ -186,17 +186,46 @@ int main(void)
     setup(&e, &m);
     uint8_t pointer[1] = {0};
     struct a733_i2c_message pair[2] = {{0x50, 0, pointer, 1}, {0x50, A733_I2C_READ, buffer, 4}};
-    assert(a733_i2c_engine_begin(&e, pair, 2) && run(&e, &m) > 0);
+    const unsigned before_pair = m.writes;
+    assert(a733_i2c_engine_begin(&e, pair, 2) && run(&e, &m) == 9);
+    assert(m.writes - before_pair == 13); /* START, nine flag releases, two addresses and one register byte */
     assert(e.result == A733_I2C_OK && m.starts == 2 && m.stops == 1);
     assert(m.dev[0x50].written == 1 && m.dev[0x50].memory[0] == 0);   /* the register byte went to the device */
     for (unsigned i = 0; i < 4; ++i) assert(buffer[i] == (i ? 0xa0 + i : 0));
     assert(m.ack_count == 4 && m.ack_log == 0x7);                    /* ACK, ACK, ACK, NACK */
+
+    /* A second sample on the same controller uses the new data and starts at byte zero. */
+    m.dev[0x50].memory[3] = 0xde;
+    assert(a733_i2c_engine_begin(&e, pair, 2) && run(&e, &m) == 9);
+    assert(e.result == A733_I2C_OK && m.starts == 4 && m.stops == 2 && buffer[3] == 0xde);
+    assert(m.ack_count == 8 && m.ack_log == 0x77);
 
     /* A one-byte read is not acknowledged at all. */
     setup(&e, &m);
     struct a733_i2c_message one = {0x50, A733_I2C_READ, buffer, 1};
     assert(a733_i2c_engine_begin(&e, &one, 1) && run(&e, &m) > 0 && e.result == A733_I2C_OK);
     assert(m.ack_count == 1 && m.ack_log == 0 && buffer[0] == 0xa0);
+
+    /* A late final byte before START or before the read address ACK belongs to no current read. */
+    for (unsigned after_start = 0; after_start <= 1; ++after_start) {
+        setup(&e, &m);
+        buffer[0] = 0x5a;
+        assert(a733_i2c_engine_begin(&e, &one, 1));
+        if (after_start) assert(!a733_i2c_engine_irq(&e) && m.stat == 0x40);
+        m.data = 0x77;
+        m.stat = 0x58;
+        assert(run(&e, &m) == 1 && e.result == A733_I2C_UNEXPECTED && m.stops == 1);
+        assert(buffer[0] == 0x5a && e.last_status == 0x58);
+    }
+
+    /* A second repeated START cannot replace the read address ACK. */
+    setup(&e, &m);
+    assert(a733_i2c_engine_begin(&e, pair, 2));
+    for (unsigned i = 0; i < 3; ++i) assert(!a733_i2c_engine_irq(&e));
+    assert(m.stat == 0x10 && e.index == 1);
+    assert(!a733_i2c_engine_irq(&e) && m.stat == 0x40);
+    m.stat = 0x10; /* duplicate START instead of address ACK */
+    assert(run(&e, &m) == 1 && e.result == A733_I2C_UNEXPECTED && m.stops == 1);
 
     /* Data NACK after two bytes: STOP, NACK_DATA, only the accepted bytes written. */
     setup(&e, &m);
@@ -217,6 +246,13 @@ int main(void)
     m.arbitrate_at = 1;
     assert(a733_i2c_engine_begin(&e, &probe, 1) && run(&e, &m) > 0);
     assert(e.result == A733_I2C_ARBITRATION && m.stops == 0 && !m.flag && !e.active);
+
+    /* If the deadline wins the race with a pending arbitration IRQ, leave the winner's bus alone. */
+    setup(&e, &m);
+    m.arbitrate_at = 1;
+    assert(a733_i2c_engine_begin(&e, &probe, 1) && !a733_i2c_engine_irq(&e));
+    assert(m.stat == 0x38 && m.flag && a733_i2c_engine_abort(&e));
+    assert(e.result == A733_I2C_TIMEOUT && e.last_status == 0x38 && !m.stops && !m.flag);
 
     /* Bus error and an impossible status each end with a STOP. */
     setup(&e, &m);
@@ -262,6 +298,11 @@ int main(void)
     setup(&e, &m);
     m.flag = 1; m.stat = 0x08;
     assert(!a733_i2c_engine_irq(&e) && m.stops == 1 && !m.flag && e.spurious == 1);
+
+    /* A late arbitration loss still belongs to the winning master. */
+    setup(&e, &m);
+    m.flag = 1; m.stat = 0x38; m.phase = STUCK;
+    assert(!a733_i2c_engine_irq(&e) && !m.stops && !m.flag && e.spurious == 1);
 
     /* Invalid requests change nothing on the bus. */
     setup(&e, &m);

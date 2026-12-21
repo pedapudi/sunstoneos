@@ -1,6 +1,7 @@
 /* Run the I2C service and engine with modeled RTOS, owner, lease and MMIO providers. Check result ownership,
  * transfer deadlines, cancellation and closure during shutdown. */
 #include <assert.h>
+#include "register_latency.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,7 +108,13 @@ static uint32_t *reg(uintptr_t a)
 }
 static uint64_t clock_us;
 static unsigned masked, pin_releases, clock_releases;
-static uint32_t os_owner_rd(uintptr_t a) { return *reg(a); }
+static struct register_latency stop;
+static uintptr_t stop_control;
+static uint32_t os_owner_rd(uintptr_t a)
+{
+    if (a == stop_control) *reg(a) = reg_latency_apply(&stop, clock_us, *reg(a));
+    return *reg(a);
+}
 static void os_owner_wr(uintptr_t a, uint32_t v) { *reg(a) = v; }
 static uint64_t os_owner_now_us(void) { return clock_us; }
 static void os_owner_sleep_us(uint64_t d) { clock_us += d; }
@@ -165,7 +172,18 @@ static void submit_after_collection(void *context)
     const unsigned bus = *(const unsigned *)context;
     static const struct ss_i2c_message probe = {.address = 0x51};
     current_task = &clients[1];
+    /* The timeout result can be collected before STOP completes. No new START until both lines recover. */
+    const uintptr_t base = buses[bus].data->base;
+    stop_control = base + A733_I2C_CNTR;
+    assert(*reg(stop_control) & A733_I2C_CNTR_STOP);
+    *reg(stop_control) &= ~A733_I2C_CNTR_FLAG; /* write-one-to-clear */
+    reg_latency_schedule(&stop, clock_us, 1, A733_I2C_CNTR_STOP, 0);
+    assert(ss_i2c_submit(bus, &probe, 1, 1000) == -1 && (*reg(stop_control) & A733_I2C_CNTR_STOP));
     clock_us++;
+    *reg(base + A733_I2C_LCR) &= ~A733_I2C_LCR_SDA;
+    assert(ss_i2c_submit(bus, &probe, 1, 1000) == -1 && !stop.pending);
+    assert(next_deadline() == OS_NO_DEADLINE_US && !irq_wakes && task_wakes == 1);
+    *reg(base + A733_I2C_LCR) |= A733_I2C_LCR_SDA;
     assert(ss_i2c_submit(bus, &probe, 1, 1000) == 1);
     model_interrupt(bus, 0x08); /* START sent */
     /* The IRQ finishes after the deadline scan observes ACTIVE and before the abort takes the lock. */
