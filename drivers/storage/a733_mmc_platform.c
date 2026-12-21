@@ -615,8 +615,10 @@ static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
         ok=masked(p)==1&&update(p,p->bus,0x10001,1,0x10001);
         if(ok)p->stage=p->config.start_1v8?ENTER_1V8:OPEN;
     } else if(p->stage==ENTER_1V8) {
-        /* The card already signals 1.8 V: write the selector once with the card clock stopped, wait for the bank to report 1.8 V
-         * (as the core's own switch does, within 10 ms), then keep the clock stopped 10 ms before the core opens. */
+        /* The card already signals 1.8 V: write the selector once with the card clock stopped and wait for the bank to report 1.8 V
+         * (as the core's own switch does, within 10 ms); the core opens at once. No clock-stopped hold follows: the at least 5 ms of
+         * stopped clock in SD Physical Layer 4.2.4.2 (10 ms in the core, as Linux mmc_set_uhs_voltage) is part of the CMD11 sequence,
+         * in which the card switches its own signalling, and this reopen sends no CMD11; CMD0 leaves the card's level (4.2.1). */
         uint32_t ctrl,value;
         if(!p->signal) {
             unsigned profile=p->config.sd_profile==SUNXI_MMC_SD_UHS_SDR104,mode=p->voltage_mode==1,supply=p->snapshots[2].programmed_uv==1800000u;
@@ -626,9 +628,9 @@ static enum a733_mmc_platform_result registers(struct a733_mmc_platform *p)
             if(ok){p->signal=1;p->signal_since=p->last_now;p->enter_obs|=1u<<4;}
         } else if(p->signal==1) {
             ok=rd(p,PIO+0x48,&value);
-            if(ok&&((value>>10)&3)==3){p->signal=2;p->signal_since=p->last_now;p->enter_obs|=1u<<5;}
+            if(ok&&((value>>10)&3)==3){p->signal=2;p->signal_since=p->last_now;p->enter_obs|=1u<<5;p->stage=OPEN;}
             else if(ok&&p->last_now-p->signal_since>=10000){ok=0;p->enter_obs|=1u<<6;}
-        } else if(p->last_now-p->signal_since>=10000)p->stage=OPEN;
+        } else ok=0;
         if(ok&&!voltage(p,0)){ok=0;p->enter_obs|=1u<<7;}
     } else ok=0;
     return ok&&timely(p)?A733_MMC_PENDING:fail(p);

@@ -17,6 +17,7 @@ static unsigned pf_flip, cfg_nowindow, cfg_dma;
 static volatile struct sunxi_mmc_dma_descriptor *dma_area;
 static int uhs_dma_sync(void *v, uint8_t *b, size_t n, unsigned phase) { (void)v; (void)b; (void)n; (void)phase; return 1; }
 static unsigned pf_settle, pf_writes, module_writes, restore_settle, restore_writes, cfg_sdr25, cfg_start18, commands_at_mismatch;
+static uint64_t pf_written_at, opened_at;   /* the 1.8 V selector write, and the first poll that found the platform at OPEN or later */
 /* cfg_pf_fixed: the board description declares the PF bank fixed (pf_switchable 0); pf_mode_writes counts writes of the withstand field. */
 static unsigned cfg_pf_fixed, pf_mode_writes;
 static uint32_t last_module;
@@ -65,7 +66,7 @@ static int uhs_platform_write(void *v, uintptr_t a, uint32_t value)
     if (a == 0x02000070) {
         /* One write, 1.8 V, with the card clock stopped after CMD11 (or, for a re-entry, before the core opens). */
         assert(value == 0 && (u.phase == 2 || cfg_start18) && !pf_writes && !u.base.reg[4/4]);
-        ++pf_writes; u.bank = 1; *pmic_model_word(&s->power, a) = 0; return 1;
+        ++pf_writes; u.bank = 1; *pmic_model_word(&s->power, a) = 0; pf_written_at = s->power.now; return 1;
     }
     if (a == 0x02000040) {
         /* The PF withstand field, on a board declared switchable only: bits 11:10 alone, with the bank at 3.3 V (selector and status). */
@@ -116,6 +117,7 @@ static void begin(unsigned pf_mode, unsigned fast, unsigned caps)
     }
     memset(&m, 0, sizeof(m)); memset(&u, 0, sizeof(u));
     pf_flip = 0; pf_settle = 3; pf_writes = pf_mode_writes = module_writes = restore_writes = restore_settle = commands_at_mismatch = 0; last_module = 0;
+    pf_written_at = opened_at = 0;
     pmic_model_setup(&m.power); seed(&u.base, &m.platform.core, SUNXI_MMC_SD, 1);
     field(u.base.csd, 84, 12, 5 | (1u << 10)); field(u.base.csd, 96, 8, 0x32); u.scr[0] = 2; u.scr[1] = 5;
     u.caps = caps; u.s18a = 1; u.sdr104 = 1; u.tune_kinds = 8; u.fatal_delay = 99; u.window[0][0] = 20; u.window[0][1] = cfg_nowindow ? 0 : 24;
@@ -153,7 +155,9 @@ static enum a733_mmc_platform_result uhs_step(void)
 {
     m.power.now += 100; u.base.fifo_this_poll = 0;
     assert(pmic_model_step(&m.power) != A733_PMIC_RETAINED);
-    return a733_mmc_platform_poll(&m.platform);
+    enum a733_mmc_platform_result r = a733_mmc_platform_poll(&m.platform);
+    if (!opened_at && m.platform.stage >= 13) opened_at = m.power.now;   /* OPEN, after ENTER_1V8 (12) */
+    return r;
 }
 static enum a733_mmc_platform_result settle(void)
 {
@@ -401,6 +405,8 @@ int main(void)
     /* With power mode 1 the same reopen writes the selector once, sees the bank report 1.8 V and opens. */
     begin(1, 1, 3); assert(settle() == A733_MMC_READY);
     assert(m.platform.enter_obs == 0x3f && pf_writes == 1 && m.platform.core.card.reentered); cfg_start18 = 0;
+    /* No clock-stopped hold after the bank reports 1.8 V: that hold belongs to CMD11 (SD Physical Layer 4.2.4.2), which a re-entry does not send. */
+    assert(pf_written_at && opened_at > pf_written_at && opened_at - pf_written_at < 10000);
     assert(((*pmic_model_word(&m.power, 0x02000048) >> 10) & 3) == 3 && ((*pmic_model_word(&m.power, 0x02000040) >> 10) & 3) == 1);
     assert(m.platform.core.card.timing == 3 && m.platform.core.card.card_hz == 150000000 && u.s18r_seen);
     assert(last_module == 0x82000000u && m.platform.running_module == 0x82000000u && module_writes == 1);
