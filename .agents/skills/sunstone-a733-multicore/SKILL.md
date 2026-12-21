@@ -5,8 +5,8 @@ description: Diagnose or change A733 secondary CPU startup, GIC-600 initializati
 
 # Advance multicore startup from the last observed boundary
 
-Multicore diagnosis, implementation and review may be delegated; only the
-coordinator runs board tests, following the
+Workers can diagnose, implement, review and submit approved jobs through
+the queue. The coordinator controls physical runs. Follow the
 [board operations skill](../sunstone-a733-board/SKILL.md).
 Use [current CPU status](../../../docs/status/cpu.md) and its evidence to establish
 what has run; a successful instruction model is not a physical checkpoint.
@@ -23,7 +23,7 @@ Do not substitute the common Aff0 core-index convention or derive SGI routing
 from it. Use the [topology and power controller](../../../docs/cpu-start.md) and
 [entry protocol](../../../docs/cpu-entry.md).
 
-Read only the layer implicated by the observation:
+Trace the observed transition through the relevant layers.
 
 | Boundary | Code and contract |
 | --- | --- |
@@ -141,6 +141,10 @@ instructions, structure offsets and hash checks are one binary's ABI. A rebuilt
 native image requires fresh symbol/disassembly verification and affected fixture
 updates; never transplant old patch addresses into a new build.
 
+Tie each symbol map to the frozen ELF by hash. After a rebuild, verify the
+executable against the overlay before use. Follow the
+[host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
+
 When a fixture models a whole function, give that hook precedence over an
 instruction hook at the same address. A boundary function may begin with `MRS`.
 Inspect the executed interval for inlined `CNTPCT_EL0` reads: replacing only
@@ -179,7 +183,8 @@ acknowledgment and independently observed OFF before shared cleanup.
 A synchronous-exception handler cannot recover an MMIO load that never completes.
 If no report returns, mark the location unknown. Choose a narrower observation or
 a source-backed correction; do not declare a suspected instruction the cause.
-Keep proven entry/return evidence and test only the newly crossed boundary.
+Preserve entry and return evidence. Check whether the new transition can
+also affect earlier startup stages or cleanup.
 
 ## Keep the global scheduler tick separate from local timer delivery
 

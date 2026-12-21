@@ -197,15 +197,21 @@ def main():
     write('apps/linked.py', 'print("linked")\n')
     write('apps/other.py', 'print("other")\n')
     write('docs/note.md', '# Note\n\nSee [the tool](../apps/linked.py) and [another](../apps/other.py).\n')
-    links_base = commit('A document links two files')
+    write('AGENTS.md', '[Note](docs/note.md#note)\n')
+    write('.agents/skills/example/SKILL.md', '[Note](../../../docs/note.md#note)\n')
+    links_base = commit('Documents and project instructions link to files and headings')
     assert run(sys.executable, '-B', 'checks/docs-links.py').endswith('0 broken links')
     (source / 'apps/linked.py').unlink()
     (source / 'apps/other.py').rename(source / 'apps/renamed.py')
-    links_head = commit('Delete and rename linked files')
+    write('docs/note.md', (source / 'docs/note.md').read_text().replace('# Note', '# Renamed'))
+    links_head = commit('Delete and rename linked files and change a heading')
     deleted = select(links_base + '..' + links_head)
     assert 'docs-links.py' in {check['check'] for check in deleted['checks']}, deleted
     broken = subprocess.run([sys.executable, '-B', 'checks/docs-links.py'], cwd=source, env=env, capture_output=True, text=True)
     assert broken.returncode != 0 and 'linked.py' in broken.stdout + broken.stderr, broken.stdout + broken.stderr
+    for path in ('AGENTS.md', '.agents/skills/example/SKILL.md'):
+        assert any(line.startswith(path + ':') and '#note: missing heading' in line
+                   for line in broken.stdout.splitlines()), broken.stdout
     write('apps/new.py', 'print("new")\n')
     added = commit('Add a file only')
     assert 'docs-links.py' not in {check['check'] for check in select(links_head + '..' + added)['checks']}

@@ -1,32 +1,42 @@
-# Device services for the devices the standalone images drove
+# Device services and ownership in the OS image
 
-Some devices were driven only by standalone test images that ran under a board session. The OS now owns each of them
-from reset and runs a service for it. Applications call these services directly, as they call every other service
-([application guide](application-guide.md)). Each service is an optional row of `OS_SERVICE_ROWS`
-([apps/os/os-services.h](../apps/os/os-services.h)). It starts on the application's first call, and each device has one
-public header, `include/sunstone_<device>.h`.
+Applications use these native services through the public headers below. The
+OS creates the selected owner tasks at boot through
+`OS_SERVICE_ROWS`. The owners bring up their hardware on demand. The application guide also covers other
+services, including USB host, whose tasks use a separate composition.
+[Application guide](application-guide.md),
+[OS service rows](../apps/os/os-services.h),
+[USB service](status/usb.md).
 
 ## The owner pattern
 
-Applications run at EL0, where device registers are not mapped. Every device service therefore has one owner task. The
-owner runs at EL1 on the service core (core 0), where the services' interrupts are routed. The task is created at
-boot and touches no hardware until the first call.
+Application tasks and owners share [one EL1 address space](memory-protection.md).
+Some owners stay on core 0. G2D, video and other movable owners run in the
+[elastic A55 pool](designs/service-placement.md) with interrupts on core 0.
+An [owner](../apps/os/device-owner.c) serializes register operations in queue
+order. A waiting caller can lend the owner its priority. Earlier requests
+still go first.
 
-An application call does the following, implemented in
-[apps/os/device-owner.c](../apps/os/device-owner.c):
+A synchronous owner call places a request on the calling task's stack and
+queues its address with the owner. The caller sleeps until the owner
+publishes the result and wakes it. For services that declare an execution
+bound, the supervisor accounts for queued work when it checks the caller's
+wait. An overdue call remains outstanding until completion. Its supervision
+bound neither cancels the request nor releases its arguments.
 
-1. It puts an operation and its arguments on the owner's queue and notifies the owner.
-2. It sleeps in the OS wait until the operation has run.
-3. It returns the operation's result.
+A device transaction can have a separate deadline. An interrupt-driven
+transaction sleeps until its completion condition or that deadline.
+Controllers also have reset, ready and drain conditions that owners may
+check at timed intervals when hardware provides no completion interrupt.
+Other service APIs split submission and completion. For example, I2C
+returns once a transfer starts and the caller keeps the message buffers
+until it collects the result. [I2C interface](../include/sunstone_i2c.h).
 
-Several application tasks may call one device; their calls run one at a time, in arrival order. A call that waits for
-the hardware, such as a transfer or a first conversion, sleeps on the device's interrupt with a precise-timer bound.
-There is no polling and no tick wait.
-
-Each open brings the device up from whatever state it is in. It asserts the block's reset with the gate closed,
-releases the reset, opens the gate and then initialises the block. This follows the A733 manual's sequence for the
-block, or the vendor source's behaviour where the manual is silent. A close stops the device and holds it in reset,
-then returns its clock and pin leases.
+Open and close sequences follow each device's reset, power, clock and pin
+requirements. Some power domains stay on after close. A device whose drain
+or release is uncertain may retain leases or mappings. Consult each
+service's result and diagnostic interface before reusing its buffers.
+The caller must stay alive until the synchronous owner call returns.
 
 ## Services
 
@@ -40,7 +50,7 @@ then returns its clock and pin leases.
 | DI301 deinterlacer | [sunstone_deinterlace.h](../include/sunstone_deinterlace.h) | [apps/os/deinterlace.c](../apps/os/deinterlace.c) | `checks/deinterlace-service.py` | `apps/deinterlace-check` |
 | PCIe root port and the device behind it | [sunstone_pcie.h](../include/sunstone_pcie.h) | [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
 | NVMe drive behind the PCIe port | [sunstone_nvme.h](../include/sunstone_nvme.h) | [apps/os/nvme.c](../apps/os/nvme.c), on the owner of [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
-| CSI camera (OV5640 on a camera connector) | [sunstone_csi_camera.h](../include/sunstone_csi_camera.h), with [sunstone_camera.h](../include/sunstone_camera.h) | [apps/os/camera.c](../apps/os/camera.c), with [drivers/camera/ov5640.c](../drivers/camera/ov5640.c) | `checks/camera-service.py` | `apps/camera-capture` |
+| CSI camera (OV5640 or OV5647) | [sunstone_csi_camera.h](../include/sunstone_csi_camera.h), with [sunstone_camera.h](../include/sunstone_camera.h) | [apps/os/camera.c](../apps/os/camera.c), with [OV5640](../drivers/camera/ov5640.c) and [OV5647](../drivers/camera/ov5647.c) drivers | `checks/camera-service.py` | `apps/camera-capture` |
 | Display outputs (mini-HDMI) | [sunstone_display_service.h](../include/sunstone_display_service.h) | [apps/os/display.c](../apps/os/display.c), [apps/os/display-power.c](../apps/os/display-power.c) | `checks/display-service.py` | `apps/display-test` |
 
 ### GPADC0
@@ -299,18 +309,28 @@ the drive.
 
 ### CSI camera
 
-The board has two MIPI CSI-2 camera connectors. Connector 0 uses CSI port 0 and its sensor bus is TWI11. Connector 1
-uses port 1 and TWI9. Both are wired for an OV5640 module with two data lanes, a 24 MHz sensor clock and a power-down
-(PWDN) line; neither connector has a sensor reset line (`drivers/board/orangepi_zero3w.c`).
+The board has two MIPI CSI-2 camera connectors. Connector 0 uses CSI port 0
+and TWI11. Connector 1 uses port 1 and TWI9. Both provide two data lanes, a
+24 MHz sensor clock and a power-down (PWDN) line. The connectors have no
+sensor reset line. [Board description](../drivers/board/orangepi_zero3w.c).
 
-`ss_csi_camera_open` returns the shared camera contract of `include/sunstone_camera.h`, so an application drives a
-CSI camera with the same operations as a USB camera: enumerate, start, next, release and stop. One connector is open
-at a time.
+`ss_csi_camera_open` identifies the chip on the connector's sensor bus and
+returns the shared camera operations to enumerate, start, acquire, release and
+stop. One connector is open at a time. If no sensor answers, open can
+succeed with sensor ID zero and start reports a sensor bus fault. The native
+USB webcam uses its own `ss_usb_camera_*` entry points.
+[CSI interface](../include/sunstone_csi_camera.h),
+[USB application API](../include/sunstone_app.h).
 
-The frame path runs from the sensor through the port's PHY, packet port and parser, the ISP in bypass and the VIPP0
-scaler at unity to capture DMA0. Frames reach memory as NV16: a luminance plane and an interleaved Cb/Cr plane, each
-width × height bytes with a stride of width. The sensor sends YUV 4:2:2, so ISP0 processing is not on this path. Raw
-Bayer capture through ISP0 is a separate step that the service does not offer yet.
+Both CSI routes use the port's PHY, packet port, parser, ISP1 pass-through
+and capture DMA0. The OV5640 sends YUV422 through VIPP0 at unity and delivers
+NV16. The luminance and interleaved Cb/Cr planes each use one byte per
+pixel and a stride of one frame width. The OV5647 sends RAW10 and delivers
+640 × 480 BGGR Bayer frames with VIPP0 disabled. Each pixel occupies the low
+10 bits of a little-endian 16-bit word in one plane with a stride of twice
+the width in bytes. Live ISP0 demosaic and sensor tuning remain open.
+The host fixture exercises both sensors and formats.
+[Camera service check](../checks/camera-service.c).
 
 An open does the following:
 
@@ -344,26 +364,37 @@ these enables fails there as it did on the board.
 
 A start does the following:
 
-1. It takes four frame slots and a parameter page from the allocator, as memory the application can read, and maps
-   them for the camera's IOMMU master.
-2. It powers the sensor up, checks its identity and configures it for the mode through the OV5640 driver.
-3. It programs VIPP0 and DMA0, enables the DMA interrupt, then programs the receiver and enables its packet port last.
+1. It acquires four application-readable frame slots and maps them for the
+   camera's IOMMU master. The NV16 route also uses a parameter page.
+2. It powers the sensor, checks its identity and configures its mode.
+3. It programs the format-specific route and DMA0, enables the DMA interrupt,
+   then programs the receiver and enables its packet port last.
 4. It turns the sensor's stream on.
 
-From then on the DMA interrupt runs the frame ring, and nothing polls. Each frame start latches the slot address
+The DMA interrupt runs the frame ring. Each frame start latches the slot address
 programmed before it, and the handler programs a free slot for the following frame. At frame done the slot is ready
 for the application. When the application holds every other slot, the DMA rewrites the slot it has and that frame is
-counted as dropped; a held frame is never overwritten.
+counted as dropped. A held frame remains valid until release or stop. The CSI
+implementation has one waiting reader per stream. `next` can wait for a
+frame until its absolute timer deadline, in addition to waiting for its
+queued owner calls. Release and stop use service-internal bounds.
+Run capture and stop from the same application task. The interrupt currently
+remembers the last reader's task handle even after `next` returns.
+Release tokens belong to the active stream. Drop them on stop, since the
+driver restarts its sequence count on each start.
 
-A stop disables the DMA, VIPP0 and the receiver while the sensor still streams, so that VIPP0's capture-off reaches a
-frame boundary. It then stops the sensor, asserts PWDN, confirms the DMA is idle, and detaches the IOMMU master before
-the memory returns to the allocator.
+A stop disables DMA, the active path and the receiver while the sensor still
+streams. For NV16 this lets VIPP0's capture-off reach a frame boundary. The
+service then stops the sensor and asserts PWDN. It checks DMA idle and
+detaches the IOMMU master before permitting frame memory to return to the
+allocator. A failed idle check or detach retains the frame memory. Physical
+capture and independent drain on the board remain open.
 
 The receiver's settle count is derived from the D-PHY specification rather than measured. The PHY ignores the data
 lanes for a settle window that the specification bounds at 85 ns + 6 UI to 145 ns + 10 UI; the vendor driver counts that
 window in CSI top-clock cycles. The service takes the middle of the window, 115 ns + 8 UI, at the mode's link rate:
-43 cycles for 640 × 480. The deskew codes are the vendor source's defaults, 2 on port 0 and 7 on port 1. Both need a
-board run to confirm them.
+43 cycles for the 640 × 480 OV5640 mode. The deskew codes are the vendor
+source's defaults, 2 on port 0 and 7 on port 1. Both defaults need a board run.
 
 The 324 MHz comes from the board device tree, which gives the CSI top and ISP clocks 324000000 Hz and parents both on
 PLL_VIDEO0's 4X output. With the 24 MHz reference, the 4X output is 24 MHz × N ÷ P0, and the vendor clock driver keeps
@@ -409,10 +440,18 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   attributes, pitch and address to a command page, cleans the frame from the CPU caches unless the memory is uncached,
   maps the frame's extent for the DE (IOMMU master 8), and submits the queue while the DE scans a frame. The DE loads
   the queue at the end of that frame. TCON TV0's field interrupt (GIC SPI 57) wakes the owner at each vertical blank,
-  where it checks the queue's finish bit; the show returns once it is set.
+  where it checks the queue's finish bit; the show returns once it is set. Keep the displayed frame immutable until
+  a later flip succeeds or the output is off and drained. A flip timeout
+  leaves the command's completion unresolved.
 - Off mutes the controller, stops TV0 and the PHY, stops the DE, waits one frame for its fetches to end, detaches the
-  IOMMU master and holds every block in reset with its leases returned. Domain 1 stays on, as it does for G2D.
+  IOMMU master and holds every block in reset with its leases returned.
+  Domain 1 stays on, as it does for G2D. Check `ss_display_info` for faults
+  after off. The off call currently returns 1 for a valid output index even
+  if teardown records a failure.
 
 If CLDO2 is out of range or the domain-10 row is refused, the output reports UNAVAILABLE. The display shares DE_SYS
 with the G2D and the deinterlacer ([Sharing DE_SYS](#sharing-de_sys)). DSI (no panel is fitted) and DisplayPort (Type-C
-alternate mode) report UNAVAILABLE.
+alternate mode) report UNAVAILABLE. The host fixture covers the 720p60
+scanout sequence. The board run that reached the HDMI controller establishes
+register access. Visible sink output, flip timing and scanout retirement
+still need board evidence. [Display status](status/display-g2d.md#display-outputs).

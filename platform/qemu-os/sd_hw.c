@@ -24,9 +24,9 @@
 #define DISK_SECTORS 2048u
 #define CARD_SECTORS UINT64_C(0x7a00000)
 
-/* As in apps/os/large_sd.c: the bus speed mode (the RAM card has none), the stages of the open and the PF bank records
- * (the RAM card has no PF bank, so zero). */
-uint64_t os_sd_mode[5], os_sd_diag[4];
+/* As in apps/os/large_sd.c: the bus speed mode (the RAM card has none), the stages of the open, the sectors written and the
+ * PF bank records (the RAM card has no PF bank, so zero). */
+uint64_t os_sd_mode[5], os_sd_diag[4], os_sd_write_sectors;
 uint32_t os_sd_bank_first[3], os_sd_bank_reopen[3];
 uint8_t os_sd_pf_open, os_sd_pf_closed;
 #define DIAG(stage, detail) (os_sd_diag[0] = (stage), os_sd_diag[1] = (uint64_t)(detail), 0)
@@ -79,6 +79,7 @@ static int write_piece(uint64_t sector, uint32_t count, const uint8_t *src)
 {
     if (!count || sector + count > DISK_SECTORS || !a733_storage_bounds_allows(&bounds, sector, count)) return 0;
     memcpy(DISK + sector * 512u, src, (size_t)count * 512u);
+    os_sd_write_sectors += count;
     return 1;
 }
 static int live(void) { return 1; }

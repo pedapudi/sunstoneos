@@ -1,3 +1,56 @@
-# Retired: Recorded Bayer processing through ISP0
+# Recorded Bayer processing through ISP0
 
-This page described a standalone image or its board procedure, deleted on 2026-12-13; the drivers it used stay. The records in [camera-isp.jsonl](evidence/camera-isp.jsonl) cite it by this path. The page as it stood is `git show 856eb964c~1:docs/camera-isp0.md`.
+The [ISP0 driver](../drivers/camera/a733_isp0.c) implements configuration,
+one-shot triggering, completion checks and rearm for a retained input and
+output mapping. No current OS image links it. The CSI service uses ISP1
+pass-through for live capture. Neither sensor uses the ISP600 image
+processing path. [Camera integration](camera.md)
+
+## The fixed profile processes one frame from memory
+
+The A733 TOP DDR reader supplies a recorded 640 × 480 BGGR12 frame to ISP600
+channel 0. The Bayer samples use little-endian 16-bit containers with a
+1,280-byte stride. The input mapping includes 64 zero bytes for prefetch
+after the 614,400-byte payload. ISP600 uses the pinned default coefficient
+image and leaves optional image processing and automatic exposure, focus
+and white balance disabled. VIPP0 runs at unity. Capture DMA0 writes NV16
+with a 640-byte stride and 307,200 bytes in each plane.
+
+A caller must own TOP, ISP0, VIPP0 and DMA0, set up the VI and IOMMU clocks,
+and keep the input, parameters and output mapped. TOP and camera DMA use
+IOMMU master 1. ISP parameter traffic uses master 2. The driver checks fresh
+ISP save and load flags, the VIPP load flag and the TOP one-shot completion.
+The caller still needs output DMA completion, fault checks and proof that
+transactions have drained. Rearm checks and clears the prior completion and
+refreshes parameters with the same backing. It provides no retirement or
+release operation. [Driver interface](../include/a733_isp0.h) and
+[rearm contract](../drivers/camera/isp0-replay.h)
+
+The [parameter check](../checks/isp0-reference.py) compares the generated
+image with setters from the pinned source. The
+[CPU pixel checker](../tools/isp0-pixel-reference.py) uses FFmpeg for Bayer
+interpolation, color conversion and per-plane error reporting against an
+NV16 capture. Set the color range and allowable component error before a
+comparison. The available source leaves ISP600 interpolation and rounding
+unspecified, so the independent comparison cannot establish algorithmic
+equivalence by itself. [Initialization provenance](../drivers/camera/isp0-sources.json),
+[replay provenance](../drivers/camera/isp0-replay-sources.json) and
+[CPU reference provenance](../drivers/camera/isp0-reference-sources.json)
+
+## Physical processing requires an OS replay caller
+
+A standalone idle control on port 3-3 configured 324 MHz from PLL_VIDEO0
+and restored the entry PLL and reset words. It processed zero frames and
+received zero device interrupts. The replay run refused configuration
+before trigger and returned through the watchdog. Physical IRQ delivery,
+pixel output and repeated capture remain open.
+[Board evidence](evidence/camera-isp.jsonl)
+
+Integrate replay with a privileged OS owner and establish a finite stop
+and retirement condition for TOP reads, ISP/VIPP parameter traffic,
+output writes and IOMMU page walks. Use a fixed input to complete one
+frame by IRQ, check both masters and compare the returned pixels. Reuse
+the same mapping for repeated capture only after verifying fresh
+completion and ownership each time. This replay milestone needs no camera
+module. Live ISP0 processing also requires an online sensor route and
+sensor-specific image controls.

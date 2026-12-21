@@ -21,15 +21,17 @@ buffers or segment lists:
 - Data that arrives out of order is written straight to its place in the RX ring. A sorted table of the received
   ranges beyond the gap gives the SACK blocks and tells when the gap fills.
 - The receive window is the free space in the RX ring. The window scale is the smallest shift that covers the ring,
-  at most 14.
+  at most 14. A ring larger than the largest scaled window can hold more
+  data than the peer can send in one window.
 
-The send side keeps one 48-byte record per segment sent: its sequence number, length, flags (SACKed, lost,
-retransmitted), transmit time, and the connection's delivery counters at that time. RACK, the RFC 6675 scoreboard,
-the RTT samples and the delivery-rate samples all read this array. It starts
-with one record per 1,024 bytes of TX ring and doubles when a connection has more segments in flight, so small
-segments are limited by cwnd and the peer's window. The table of received ranges has one entry per 512 bytes of RX
-ring, enough for a hole between every two full-size segments. A segment that would need more is dropped, which RFC
-9293 allows for out-of-order data, so a peer cannot make the receiver allocate.
+The send side keeps one 48-byte record per segment sent. It records sequence,
+length, flags, transmit time and delivery counters. Loss recovery, RTT
+sampling and delivery-rate sampling use these records. The table starts
+with one record per 1,024 TX ring bytes plus 16 entries and doubles if
+in-flight traffic needs more entries. The receive range table has one entry
+per 512 RX ring bytes plus four entries. The receiver discards an
+out-of-order segment that needs a new entry when the table is full, as
+RFC 9293 allows.
 
 The public interface is `network/tcp/tcp.h`:
 
@@ -45,10 +47,11 @@ The public interface is `network/tcp/tcp.h`:
   holds back has a pacing deadline among them. `stcp_output` returns 0 for it, and `stcp_timers` reports it pending
   again when a quantum of data may depart, so a caller that sleeps until the time `stcp_timers` returns paces without
   any other call.
-- `stcp_rings` gives a connection's two rings, which the network task maps to the application, and `STCP_EV_FREE`
+- `stcp_rings` gives a connection's two rings to the network task, and `STCP_EV_FREE`
   reports a connection about to be freed.
-- `stcp_send`, `stcp_recv` and the reserve, commit, peek and consume calls give the application the rings, either
-  by copy or in place.
+- `stcp_send`, `stcp_recv` and the reserve, commit, peek and consume calls let a stack caller move
+  data by copy or in place. The public application API copies through the
+  network task's shared rings.
 
 A connection acknowledges once per batch of input. Input marks a connection as owing an ACK; the ACK goes out at the
 next `stcp_output`, which the network task calls after the whole batch, so a batch of 20 segments for one connection
@@ -335,8 +338,12 @@ The network task that carries this TCP, with lwIP, UDP, the shared-ring sockets 
 
 Open for BBR:
 
-- **The board.** BBR has run only in the host simulations and against Linux on a loopback. The 300 Mbit/s cases stand
-  for the site's path; no board run has measured BBR's rate, its pacing wakes or its cost on core 0.
+- **The board.** BBR is the production default. Board runs have measured its
+  pacing and throughput, including a 90 MB HTTP download at about 257 Mbit/s.
+  The LAN run with restored ACK aggregation and transmit confirmations
+  disabled measures the combined configuration. A controlled board
+  comparison of congestion control and application latency under a mixed
+  workload remains open. [Network task](network-task.md#on-the-board)
 - **A queue that pauses.** The access point's queue stops for 12 to 49 ms at a time. The ACKs after a pause read as
   aggregation, so BBR's allowance lets the window keep arriving through the next pause: in the two-endpoint
   simulation a BBR sender loses two to three times the segments NewReno does there, at the same throughput. Without

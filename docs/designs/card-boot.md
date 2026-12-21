@@ -1,30 +1,21 @@
-# Autonomous card boot that always returns the board to FEL
+<a id="autonomous-card-boot-that-always-returns-the-board-to-fel"></a>
 
-**Status: autonomous card boot is board-qualified on port 3-3 (stage 4
-passed on 2026-12-09).** Stages 0 to 3 ran on port 3-3 on 2026-12-08. Port
-3-1 holds the same layout and passed stage 4's boot-once run; its power
-cycle has not been run. It
-builds on the first-stage gate that the port 3-3 card has held since
-2026-11-12 ([card-fel-recovery.md](card-fel-recovery.md)), the WDT0 chain
-analysis in [card-boot-chain.md](card-boot-chain.md), the slot layout in
-[boot-slots.md](../boot-slots.md).
+# Autonomous microSD boot and recovery to FEL
 
-The qualified runs used slots that carried a session beside the image. Since
-2026-12-13 a slot holds only the image, the slot header names the image's
-build ID, and stage 2 writes version 3 of the OS contract with
-`boot_source` 1 ([boot-slots.md](../boot-slots.md#the-entry-path-writes-the-os-contract)).
-The image reads its configuration and firmware as files from the card's FAT32
-partition. Stage 2's watchdog behaviour, described by rule 2 below, is
-unchanged. This stage 2 passes its host checks and has not run on a board
-([open work](#open-work)).
+On port 3-3, an owner power cycle ran a finite application from microSD and
+returned its result to FEL, the ROM's USB loader. Both ports ran the same
+application in a runner-requested boot-once test. These runs used the earlier
+slot format. Port 3-3 also ran the image-only loader with a sparse slot and
+version 3 of the OS contract in runner-requested card boots.
+[Power-cycle and recovery records](../evidence/card-fel-recovery.jsonl) ·
+[Sparse-slot boot records](../evidence/radio.jsonl)
 
-The goal is a board that powers on and runs a SunstoneOS image from its
-microSD card with no host. The test runner (`tools/board.py`) needs the
-opposite: every board it serves must reach FEL, the boot ROM's USB loader,
-whenever it resets the board. Nobody can remove a card or replug a board, so
-a card boot that never gives control back would lock the runner out of that
-board. This design shows that a bootable card does receive control at every
-reset, and specifies how the card boot always hands control back.
+The recovery gate runs before boot0. It sends a requested recovery to FEL
+and arms the watchdog before a card boot. After a successful boot, the OS
+serves USB0 so the runner can reclaim the board with `reboot usb`. The gate
+also bounds the number of card reboots after a serving OS hangs.
+[First-stage gate](card-fel-recovery.md) · [Watchdog chain](card-boot-chain.md) ·
+[Slot layout and handoff](../boot-slots.md)
 
 Terms used throughout:
 
@@ -136,7 +127,7 @@ step 1; the rest are WDT0 expiries. Twenty of those returns followed images that
 had written the card (`storage_boot_area` or `storage_scratch`), so the ROM's
 card read works after SunstoneOS's SD driver has used the card.
 
-Every card boot that went past the gate is listed below:
+The early experiments below isolate the effect of re-arming WDT0 after boot0:
 
 | Card boot | Epoch started by | Last WDT0 mode write before the stop (inferred) | Returned |
 | --- | --- | --- | --- |
@@ -258,22 +249,18 @@ runs after it:
    Stage 2 and the OS write only the restart key; neither writes the mode,
    configuration or output register, and neither disarms outside the OS
    stop's own reset. Every stage ends either with that stop's system reset
-   (`apps/os/boot.patch` `resident_reset`) or by ceasing restarts, after
+   (`resident_reset` in `apps/os/boot.c`) or by ceasing restarts, after
    which the arming expires within 18.2 s and the reset enters the gate's
    warm path.
-3. **Every slot boots on a power-up; a serving OS that hangs boots again;
-   the host reclaims a serving OS over USB0.** A host power loss cold-boots
-   the card without warning, as on 2026-12-08, and nobody can replug the
-   bench. The bench stays reachable because the OS serves USB0 on every boot
-   and the runner can end it: it sends `reboot usb` (the OS stops, EL3 writes
-   the vendor request and the gate enters FEL), at the start of a run that
-   finds the OS device instead of FEL and at the end of a boot-once run's
-   wait (`--run-seconds`)
-   ([board runner](../board-runner.md), reclaiming a serving OS). So
-   `tools/boot-slots.py` sets the slot header's autonomous-boot flag on
-   every slot, and stage 2 enters the slot's image on any cold record
-   (`loader.c` still also requires ONCE or the flag; the check goes at its
-   next rewrite).
+3. **The gate permits autonomous card boot and the runner can reclaim a
+   serving OS over USB0.** The runner sends `reboot usb` when a run finds
+   the OS device or the boot-once wait ends. The OS stops, EL3 writes
+   the vendor request and the gate enters FEL.
+   [Runner recovery](../board-runner.md)
+
+   `tools/boot-slots.py` sets the autonomous-boot flag when it plans a
+   new slot. Stage 2 requires a cold record and either its boot-once bit
+   or the selected slot's autonomous-boot flag.
 
    Hang recovery uses one fact the OS can state and the gate can read: the
    OS was serving when the reset came. The OS writes the running value
@@ -386,7 +373,7 @@ Still open: the runner's refusal of redirect-writing images on a gated port
 | F6 | A healthy image restarts WDT0 indefinitely | The runner reclaims it with `reboot usb` over USB0. An image that does not serve USB0 would hold the board until power is removed, and every power-up would repeat the boot | Rule 3; the OS serves USB0 on every boot |
 | F7 | A first-stage write is interrupted | The header is absent (FEL) or the complete new image is present | Header-last order |
 | F8 | A header reads back wrong after its write | The writer writes the header sector as zeros again in the same write; if that also fails, the ROM's checksum refuses a damaged body and enters FEL | Step 6; bit 18 of `0x000f3504` and `0x03006210` read set on port 3-3 (stage 0) |
-| F9 | Power is lost during a card boot | The next power-up repeats the cold path; the boot path writes nothing to the card | Stage 2 and the OS card path issue no card write |
+| F9 | Power is lost during the loader's card reads | The next power-up repeats the cold path | Stage 2 has read-only access to the card. Once the OS mounts FAT32, volume writes have their own recovery policy. |
 | F10 | The ROM hangs, or a power-up hangs before the gate arms WDT0 | A replug | Nothing is armed yet |
 | F11 | boot0's DRAM initialization fails | boot0 branches to ROM `0x20` (FEL); no replug | boot0's failure path |
 
@@ -495,47 +482,58 @@ stage.
 
 ## The boot timeline records each handover
 
-Every card boot records the generic counter (24 MHz, counting from reset) at
-each handover, and the OS prints them as one line of its boot log:
+The gate, DRAM hook, loader and OS sample the board's 24 MHz generic counter.
+The log divides each timestamp by 24 MHz, using the counter's start as the
+origin. For the boot-once measurements below, that origin is the board's
+software system reset. The runner's host-side elapsed time has a separate
+origin and includes USB and command handling. A supervised FEL upload can
+start the OS with the counter already running. Use differences between its
+OS milestones to time that path.
 
-```
-boot timeline gate=0.066 dram_enter=0.148 dram_ready=0.406 stage2=0.418 header=0.440 hash=7.019 handoff=7.948 os=7.958 ready=7.998
-```
-
-Each value is seconds since reset, except `hash`, which is how long stage 2
-spent computing SHA-256 over the slot's extents. The card read time is
-`handoff - header - hash`. A value that no stage recorded prints as `absent`.
+`hash` is a duration. It includes only time spent hashing the successful
+slot's extents. The interval from `header` to `handoff`, less `hash`, includes
+card reads, any failed slot attempt, and entry preparation. A missing sample
+prints as `absent`.
 
 | Field | Recorded by | When |
 | --- | --- | --- |
 | `gate` | FEL recovery gate (`boot/a733/card-fel-gate.S`) | cold path, after WDT0 is armed |
 | `dram_enter`, `dram_ready` | card DRAM hook (`boot/a733/card-ddr-entry.S`) | at boot0's `init_DRAM` call and its return, restored or trained |
-| `stage2`, `header`, `hash`, `handoff` | stage 2 (`boot/a733/stage2/loader.c`, report words 8, 48, 49 and 9) | entry, after the slot headers, total hash time, branch to the OS |
-| `os`, `ready` | the OS at EL3 and after its services start | |
+| `stage2`, `header`, `hash`, `handoff` | stage 2 (`boot/a733/stage2/loader.c`, report words 8, 48, 49 and 9) | entry, after the slot headers, hash duration for the selected slot, report publication before the OS branch |
+| `os`, `ready` | the OS | EL3 startup and after the services start |
 
-The gate and the hook write the shared SRAM words at 0x86080..0x8609f (magic
-`BTL1`; layout in `include/a733_card_ddr_decision.h`). The OS reads them once
-at EL3 and clears the magic. `info diag/boot-timeline` gives the same values in
-ticks, with the bytes stage 2 read and the card's bus mode and clock. The
-milestones that follow are separate lines of the same log, each with its
-counter value. The card's open and mount log `card open started` (the SD0
-owner has the PMIC service), `card reopening at 1.8 V` (only when the card
-still signals 1.8 V from an earlier boot and is identified a second time),
-`card tuning started` (the first CMD19 of the SDR104 sweep), `card identified`
-(identified, switched and tuned), `volume probed` (the
-volume's boot sector is read) and `volume mounted` (`apps/os/large_sd.c`,
-`apps/os/storage.c`); a gap between the last two is the recovery of a dirty
-volume. The network's are `radio power on`, `radio firmware ready`,
-`Wi-Fi init started`, `Wi-Fi firmware configured` (the firmware's RF
-calibration is the 1.06 s between them), `Wi-Fi scan started`, `Wi-Fi scan done`,
-`Wi-Fi connecting`, `Wi-Fi handshake started`, `Wi-Fi associated`,
-`DHCP request sent`, `SSH listening` and `address leased`; while the station
-acquires its lease each DHCP message sent and each reply received adds
-`DHCP tx discover`, `DHCP tx request`, `DHCP rx offer`, `DHCP rx ack` or
-`DHCP rx nak` (at most 12 transmissions per acquisition). The measured
-timeline of the boot-time work, one record per run, is in
-[the radio records](../evidence/radio.jsonl); on port 3-3 the network is
-reachable 2.97 s after reset.
+The gate and the optional DRAM hook write the shared SRAM words at
+`0x86080..0x8609f` (magic `BTL1`, defined in
+`include/a733_card_ddr_decision.h`). On card entry the OS reads the words at
+EL3 if SRAM is accessible, then clears the magic. `info diag/boot-timeline`
+gives the same values in ticks, with the bytes stage 2 read and the card's
+bus mode and configured clock. The separate log milestone `stage-2 handoff`
+uses the boot contract's watchdog restart timestamp (`armed_at`), which
+precedes the loader's `handoff` report timestamp.
+
+The SD0 owner logs when card opening begins, when a card already at 1.8 V
+is reopened, when the SDR104 tuning sweep starts and when the card is ready.
+`volume probed` marks the FAT32 boot sector read. `volume mounted` follows
+volume recovery when the volume is dirty. The radio logs milestones for
+power, firmware setup, scan, association, DHCP and SSH. Each records its
+own generic-counter value.
+[SD0 open](../../apps/os/large_sd.c) · [Volume mount](../../apps/os/storage.c) ·
+[Radio milestones](../../apps/os/board-radio.c) · [DHCP milestones](../../network/net_lwip.c)
+
+On port 3-3 a boot-once run with the remembered Wi-Fi channel and 125 ms
+initial DHCP retry recorded stage-2 handoff at 0.681 s, FAT32 mount at
+0.905 s, Wi-Fi association at 2.817 s and a DHCP lease at 2.968 s. These are
+timestamps from the target counter after the requested reset. The
+power-cycle result has no wall-clock measurement.
+[Boot-once record and conditions](../evidence/radio.jsonl)
+(`1797817209169266198-e3fe4edd`).
+
+Separate boot-once records on port 3-3 report OS USB enumeration at 8.531 s
+and 8.532 s with a DRAM restore record admitted under the experimental
+unknown-temperature policy. The full-training run enumerated at 13.411 s.
+Those are runner observations for the DRAM experiments and use a different
+milestone from the target counter's stage-2 handoff.
+[DRAM restore records](../evidence/dram-training-restore.jsonl)
 
 ## Coexistence with the scratch partition and backups
 
@@ -1304,11 +1302,13 @@ slot.
 
 ## Open work
 
-1. The stage 2 that takes the build ID from the slot header has not run on a
-   board. It needs a boot-once run, with a known-good slot kept on the card,
-   before any slot depends on it.
-2. Stage 2's ONCE-or-flag check (rule 3) goes at its next rewrite; slots
-   written before 2026-12-13 without the flag still return a power-up to FEL.
-3. Measure redirect-word retention across a WDT0 reset on port 3-1 before
-   relaxing rule 5, and narrow the gate's refusal to the word that ROM `0x20`
-   reads (`0x070501d4`); that change needs a first-stage write.
+1. Boot the current sparse-slot loader after loss of RTC supply and capture
+   the OS boot source, DRAM admission decision and return or reclaim result.
+   Port 3-1 also needs an autonomous power-cycle result.
+2. Keep a known-good matching slot on the card while qualifying selection
+   after a clean digest failure and operator rollback after an OS start
+   failure. Stage 2 still requires the boot-once request or the selected
+   slot's autonomous flag.
+3. Measure ROM redirect-word retention across a WDT0 reset on port 3-1
+   before narrowing the gate's refusal to the word that ROM `0x20` reads
+   (`0x070501d4`). The change requires a first-stage write.

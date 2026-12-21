@@ -1,6 +1,9 @@
 # Header I2C: the controllers, the class and the board scan
 
-**Status: implemented and host-tested; board run pending.**
+The OS class is host-tested and all five header controllers completed
+empty-bus scans on the board. An attached peripheral is needed to qualify
+addressed transfers and electrical timing.
+[Board record `1794482394892578429-4199afcd`](../evidence/buses-rtc.jsonl)
 
 This document describes how an application reaches the five two-wire controllers that the 40-pin header exposes: TWI0, TWI1, TWI2, TWI3 and S_TWI2. It states the vendor sequence for bringing up one controller, the differences between that sequence and the OS service, and the board scan that qualifies the binding with nothing attached.
 
@@ -47,10 +50,10 @@ The manual, section 18.11.6.1, gives the bring-up of a controller, and sections 
 | Step | Manual | Service |
 | --- | --- | --- |
 | 1 | Select the pin function. | The pin manager acquires the two pins with the SoC pull-up and drive level 0 (the device tree's 10 mA), with the inherited configuration as the expected state. The pull-up is required: the board holds no external pull-up for these nets in the record. |
-| 2 | Clear the gate in the bus gating register. | The service requires gate and reset both clear before it starts. A controller that is already enabled is refused, not reset. |
+| 2 | Clear the gate in the bus gating register. | After taking the exclusive clock lease, the service closes the gate and asserts reset before leasing the pads. |
 | 3 | Clear the reset bit, then set it. | The reset bit is set once, from the cleared state, and the service waits 2 us. |
 | 4 | Set the gate. | Set after the reset bit, with readback. |
-| 5 | Program `TWI_CCR` from the APB1 input (`Fscl = Fin / (2^N * (M + 1) * 10)`). | The same formula, with the parent decoded from the live APB1 or APBS1 register (24 MHz oscillator, or PERI0 for APB1) and held by the clock lease. The service picks the highest rate not above the request and sets the 30% duty bit above 100 kHz. The manual's example for 400 kHz uses N = 1 and M = 2; the service takes the divisor with the smallest N, which gives the same rate. |
+| 5 | Program `TWI_CCR` from the APB1 input (`Fscl = Fin / (2^N * (M + 1) * 10)`). | The same formula, with the parent decoded from the live APB1 or APBS1 register (24 MHz oscillator, or PERI0 for APB1) and held by the clock lease. The service picks the highest rate not above the request and sets the 30% duty bit when the selected rate exceeds 100 kHz. The manual's example for 400 kHz uses N = 1 and M = 2; the service takes the divisor with the smallest N, which gives the same rate. |
 | 6 | Set `BUS_EN` and `A_ACK`; with interrupts set `INT_EN`. | The service sets `BUS_EN` and `INT_EN`, and sets `A_ACK` per byte as the manual's read sequence requires. |
 | write | START; the first interrupt; device ID; each interrupt, the next byte; STOP. | The same, one interrupt per step. A zero-length write sends the address only. |
 | read | START; device ID; repeated START; clear `A_ACK` at the byte before the last; STOP. | The same. |

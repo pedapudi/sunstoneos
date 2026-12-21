@@ -1,85 +1,105 @@
 # USB device, host and Type-C
 
-**Status: implemented.**
-
-Native USB0 device transport and bounded xHCI and TinyUSB host classes have host and instruction-model evidence. Device results do not qualify source power or host peripherals.
-
-The registered OS return path closes class admission, drains and halts xHCI,
-retires its interrupt and transport loans, restores the local host platform and
-waits for Type-C source stop. DONE requires all these proofs. Uncertain hardware
-or an active borrowed JPEG operation retains FAULT and prevents terminal release
-([owner audit](../designs/failure-return-audit.md)). This path is host-tested;
-physical failure-return qualification remains open.
-
-**Board-qualified scope:** High-speed inherited-clock USB0 PIO status, echo,
-logging and return pass: native takeover clears SoftConn, completes a 40-byte
-exchange, quiesces USB and returns responsively
-(record `usb-session-takeover-r9-v3`); that takeover mode was deleted on
-2026-12-14, and the USB0 start now resets the block from whatever state it
-finds ([USB platform](../usb-platform.md)). On port 3-1, with TYPEC24 physically
-empty, the source-disabled control, a one-second VBUS pulse and a ten-second
-VBUS hold return normally; VBUS rises within 6.8 ms and falls within 2.0 ms
-(records in the table below). Port 3-3 has passing full-speed ESP32-S3
-enumeration, CDC-ACM control and data transfer, and disconnect and
-re-enumeration after a peripheral watchdog reset. Paired returning runs
-measure application-observed completion latency for 32 writes and 256
-receive buffers on the same full-speed endpoint pair.
-
-The empty-port inventory on 3-1 found zero devices and left xHCI stopped
-(entry `1796938843694057933-114428e9`). That inventory lacks MaxSlots
-and MaxPorts because the controller was inactive.
+The A733 OS implements a USB0 device console and application channel on
+TYPEC16, and a USB 2.0 host on TYPEC24. The host has board results for one
+keyboard, one webcam and one serial device. The port labels `3-1` and `3-3`
+identify the bench host's USB connection to each board's TYPEC16. The
+peripherals in the host tests attach to the board's TYPEC24. See the
+[board wiring](../board-wiring.md) and [USB0 service](../usb.md).
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence or design |
-| --- | --- | --- | --- |
-| USB0 takeover from the ROM device session (port 3-3), deleted 2026-12-14 | qualified on the board before deletion | exchange of 40 bytes sent, 1 packet received | [design](../designs/usb-session-takeover.md), `usb-session-takeover-r9-v3` |
-| Type-C source-disabled control, one-second VBUS pulse, ten-second VBUS hold (port 3-1, TYPEC24 empty) | qualified on the board | VBUS rise at most 6.8 ms, fall at most 2.0 ms | [usb.jsonl](../evidence/usb.jsonl) |
-| Host classes: HID, BOT sector reads, serial bridges, UVC | host-tested | 640 by 480 YUYV at 30 frames/s needs 18.432 MB/s | [design](../designs/usb-host-classes.md) |
-| Full-speed CDC-ACM with attached ESP32-S3 (port 3-3) | qualified on the board for a returning lifetime | 8 SYNC replies before and after peripheral reset | `1796806484924109101-9476a4b9` |
-| Serial completion timing with 40 µs xHCI moderation (port 3-3) | measured on the attached ESP32-S3 | receive gap 473 µs p50 and 1943 µs p95. Write completion 564 µs p50 and 2037 µs p95 | [Serial timing method](../usb-serial.md#serial-completion-timing), [USB evidence](../evidence/usb.jsonl) |
-| Registered host and Type-C retirement | empty port and attached ESP32-S3 qualified on their respective boards | one shared three-second return deadline | [owner audit](../designs/failure-return-audit.md), [usb.jsonl](../evidence/usb.jsonl) |
-| UVC webcam enumeration and isochronous streaming (port 3-1, camera attached) | measured on the board for a returning lifetime | USB Video Class camera, 640 by 480 YUYV, 614,400-byte frames in 230 isochronous slices | `1797229900677073780-4aa1580e`, `1797230093063200088-b97a5522`, `1797263931740738906-f156f33a` |
-| UVC mode list and selection (port 3-1) | measured on the board for a returning lifetime | the camera lists 34 modes, MJPEG up to 1920 by 1080 at 30 frames/s and YUYV 1920 by 1080 at 5; the default selection streams MJPEG 1920 by 1080 (frames of 89,100 and 152,343 bytes) | `1797266169341284703-50787437`, `1797268058395008246-8dc6df9e` |
-| UVC continuous MJPEG 1920 by 1080 stream (port 3-1) | measured on the board for a returning lifetime | every frame at 30 frames/s assembled (sequences 1, 32, 63 and 94 copied, 133 to 159 KB, all decode); no Ring Overrun; 1 ms interrupt moderation while the ring is open | `1797271210922995182-7f1d1852`, `1797271593800000911-953551d7` |
-| UVC webcam unplug and replug while streaming (port 3-1) | measured on the board for a returning lifetime, six runs of one cycle each (cable out 1 to 20 s) all resumed; the run cited here is the first | MJPEG 1920 by 1080 at 30 frames/s: 1,080 frames, then `ss_usb_camera_acquire` answered -1 (disconnected) for 5.8 s, which includes the time the camera was out; the camera was identified again and 60 frames followed, sequence numbers restarting at 1; no slice-size mismatch and no refused release (`apps/usb-webcam-hotplug`) | `1797789738527875870-cdafeb12` |
-| USB keyboard key events (port 3-1, keyboard attached) | measured on the board for a returning lifetime | attached 0.58 s after the first input call; 17 press and release events in typing order, none dropped (`apps/usb-keyboard-check`) | `1797791610197313000-702ae108` |
-| Mouse, keyboard unplug and replug, additional serial devices and higher modes | open | none | open work 1 to 6 |
+| Operation | Board evidence and scope | Record |
+| --- | --- | --- |
+| TYPEC16 USB0 device | Port 3-3 completed a 40-byte exchange and returned to responsive FEL with the inherited-ROM takeover mode. The current OS uses the block-reset startup and interrupt-driven service. | [Takeover](../evidence/usb-session-takeover.jsonl) (`usb-session-takeover-r9-v3`), [USB0 platform](../usb-platform.md) |
+| TYPEC24 source switch and idle return | Port 3-1 with the connector empty passed a source-disabled control, a one-second pulse and a ten-second hold. VBUS rose within 6.8 ms and fell within 2.0 ms. In a separate one-second idle sample the Type-C task woke once, the power and host tasks did not wake, and the registered return completed with xHCI still stopped. | [USB evidence](../evidence/usb.jsonl) (`1793571557988499335-8426c3ed`, `1796755470812831084-aaa770a3`) |
+| Full-speed CDC-ACM and xHCI interrupt completion | Port 3-3 with an ESP32-S3 on TYPEC24 exchanged eight ROM SYNC replies before and after a peripheral watchdog reset, then returned. Paired timing runs measured 32 writes and 256 receive acquisitions. At 40 µs xHCI interrupt moderation, receive gaps were 473 µs median and 1,943 µs p95. Write completions were 564 µs median and 2,037 µs p95. | [USB evidence](../evidence/usb.jsonl) (`1796806484924109101-9476a4b9`, `1796969311680322318-d299754f`, `1796969423102935228-ba12d102`), [timing method](../usb-serial.md#serial-completion-timing) |
+| USB 2.0 UVC enumeration and streaming | Port 3-1 with a webcam on TYPEC24 captured 640 × 480 YUYV frames of 614,400 bytes in 230 isochronous slices. The camera listed 34 modes. Continuous MJPEG at 1920 × 1080 and 30 frames/s passed with 1 ms interrupt moderation. Sampled frames decoded. | [USB evidence](../evidence/usb.jsonl) (`1797263931740738906-f156f33a`, `1797266169341284703-50787437`, `1797271593800000911-953551d7`) |
+| UVC disconnect and reattachment | Six returning runs on 3-1 resumed 1920 × 1080 MJPEG after an unplug and replug during streaming. Each reported 60 frames after reattachment, with sequence numbers restarting at 1 and zero slice mismatches or refused releases. The absent interval includes the manual unplug time. | [USB evidence](../evidence/usb.jsonl) (`1797789738527875870-cdafeb12` and the other webcam hotplug entries) |
+| Boot keyboard events | Port 3-1 with the keyboard already attached to TYPEC24 delivered 17 press and release events in order, with zero dropped events, in a returning run. | [USB evidence](../evidence/usb.jsonl) (`1797791610197313000-702ae108`) |
+
+## Host and Type-C
+
+The first class call starts the Type-C, GPIO power and xHCI owners. The
+selected [OS configuration](../../apps/os/main.c) uses the independent USB2 PHY
+and INTID 187. The FUSB302 classifies the attachment and the GPIO owner
+controls the PL8/SY6280 VBUS switch under independent progress and
+attachment leases. The board configuration allows a 500 mA source budget.
+It admits an ordinary sink and the Rd/Rd attachment pattern exercised by
+the ESP32-S3. Source authority is withdrawn on disconnect or VBUS loss.
+VBUS comparator status alone cannot measure delivered current or establish
+overload behavior. See [Type-C power](../typec.md).
+
+The OS uses one TinyUSB host stack. Its APIs in
+[`sunstone_app.h`](../../include/sunstone_app.h) provide keyboard and mouse
+events, read-only Bulk-Only Transport (BOT) storage with 512-byte sectors,
+serial control and
+streams, and UVC mode selection and frame acquisition. Device discovery is
+independent of which class opens the host. A class call without its device
+returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A
+failed host reports `SS_USB_HOST_FAILED`. Applications recheck pending operations after
+`ss_usb_wait`. USB microphone capture has no active host class or application
+API. The camera API binds one camera at a time. The normal board
+configuration selects USB2 host mode and allows a directly attached
+self-powered hub. Gen1, extra hub modes and the PD DisplayPort source
+profile have separate driver options and model evidence. They require an
+explicit profile, admitted topology and, for SuperSpeed or DisplayPort,
+COMB0 ownership. See the [class design](../designs/usb-host-classes.md) and
+[host driver](../usb2-host.md).
+
+Serial receive data and UVC frame slices can stay in ledger-backed
+non-cacheable xHCI pages exposed through a read-only application mapping.
+The controller's transfer completion makes received bytes available. A
+release token returns the application's loan. A successful Disable Slot
+ends the controller's access on disconnect. Outstanding loans still hold
+their pages after detach and cannot be confused with a new attachment.
+The controller, interrupt, memory and class fixtures exercise these
+ownership rules. The webcam and ESP32-S3 runs demonstrate DMA and interrupt
+completion for their tested transfers. See [DMA ownership](../usb-host-dma.md)
+and the [xHCI DMA check](../../checks/a733-xhci-dma.py).
+
+The registered host stop closes class admission, drains and halts xHCI,
+retires its interrupt and outstanding class loans, restores the local host
+platform and waits for Type-C shutdown. If host retirement fails, the owner
+requests Type-C stop and attempts to finish or contain the FUSB302
+control transfer on S_TWI1 before reset.
+Uncertain state retains the affected resources and is recorded as a fault.
+For a requested resident stop, the supervisor records faults and overruns
+and can continue to reset at the stop bound. Empty-port retirement,
+attached-device retirement and a forced fault in active DMA exercise
+different paths. The first two have board results. See the
+[USB stop owner](../../apps/os/client.c), [resident stop](../../apps/os/cpu-return.c)
+and [xHCI stop check](../../checks/a733-xhci-stop.py).
 
 ## Open work
 
-1. Qualify HID, UVC and additional serial devices with their admitted
-   topology, interrupt timing and the registered return path. The
-   board's USB supply, pin and Type-C source facts are constants with
-   their sources in `include/a733_board.h`. The application's first class
-   call starts the USB host; nothing selects a device. The hardware supplies the FUSB302 Device ID and DWC_usb31
-   release at startup. Gen1 requires admitted source current, COMB0 and
-   topology authority.
-2. Qualify physical devices, DMA visibility, interrupt delivery, source current and cutoff, sustained traffic, capture contents and continuity, serial flow control and overruns, repeated attachment and recovery. An overloaded output may stay above the controller threshold, so VBUS loss does not always reveal an overload.
-3. Qualify physical cold start, fabric and security ownership, and wider USB1, USB2 and DWC3 operation.
-4. Close the real-time gaps in the [real-time audit](driver-realtime-audit.md): a bounded privileged serial submission interface, more than one outstanding TX per endpoint, a connected IRQ wake path for the JPEG variant, and physical timing and idle current.
-5. Shared application-kit lifecycle binding and verified stream stop. Mode selection is done
-   (`ss_usb_camera_modes`, `ss_usb_camera_select`, [design](../designs/usb-host-classes.md#choosing-the-camera-mode)).
-   The early stream stop is fixed (design: the ring arithmetic after the isochronous queue paragraph). The owner
-   returned TDs at half the controller's rate (`1797270054522822201-04e45722`), and UVC dropped the frame around each
-   empty interval. Open: at 1920 by 1080 MJPEG the USB2 owner still costs about 80 us per pass on core 0, which it
-   shares with the PMIC, Type-C and power owners. At 40 us moderation that starved the PMIC owner past its 1 s
-   window (`1797271401636214428-f4ceccce`). The core's load during a stream is not yet measured.
-## Host and Type-C
-
-**Board-qualified scope:** On port 3-1 with TYPEC24 empty, the Type-C, GPIO power and USB host owners
-wake on events and the run returns through the registered USB path
-(entry `1796755470812831084-aaa770a3`). On port 3-3, the attached serial
-device exercises xHCI startup and the class, controller and Type-C return
-path (entry `1796806484924109101-9476a4b9`).
-
-TYPEC24, the USB-C and DisplayPort connector, requires a USB-C adapter or hub. The native stack supplies Type-C ownership, USB2 and selected Gen1 profiles, bounded hubs, HID, BOT sector reads and recovery, serial bridges, UVC and UAC1 microphone capture. Hot-plug inside an admitted adapter or hub connection is implemented; removing TYPEC24 requires a new attachment. The runner accepts finite `usb-class` probes through the watchdog marker, quiescence hook and normal-return receipt. The OS has registered host drain and Type-C stop on the returning stop path; their physical qualification still depends on the admitted topology and source-power facts. Image hashes and superseded queue entries are in [the image guide](../usb-host-images.md). See [host USB](../usb2-host.md) and [Type-C](../typec.md).
+1. Exercise the current resident image with an admitted, measured TYPEC24
+   source under active traffic and a requested stop. Record final xHCI,
+   interrupt and VBUS state. Check controlled fault containment separately,
+   including a loss of attachment during stop and an application with
+   outstanding DMA loans.
+2. Qualify mouse input and keyboard reattachment, USB BOT media, additional
+   serial bridges and sustained serial traffic with a compatible fixture
+   such as a CP210x lidar adapter. Test camera continuity and CPU service
+   cost over sustained capture, with competing owners active. The 1080p
+   qualification uses 1 ms moderation. Measure the current SMP placement,
+   with the host owner on the A55 elastic pool and its interrupt on core 0.
+   The 40 µs moderation run that missed a PMIC deadline placed both owners
+   on core 0 (entry `1797271401636214428-f4ceccce`).
+3. Qualify loaded current and cutoff, wider hub topologies, Gen1 and the
+   USB2 companion root, then PD/DisplayPort negotiation with a suitable
+   sink. USB0 host requires a different electrical route from the fixed-sink
+   TYPEC16. The V1.2 schematic shows USB1 data pads unconnected. USB2
+   device/OTG and dynamic Type-C role changes remain open.
+4. Measure USB0 device throughput and interrupt wakes in the current image,
+   qualify full-speed operation and suspend/resume, and confirm physical
+   channel reset and USB0 behavior during resident fault recovery.
 
 ## Evidence
 
-Designs: [USB0 takeover](../designs/usb-session-takeover.md) (deleted mode) (`docs/evidence/usb-session-takeover.jsonl`) and [host classes](../designs/usb-host-classes.md).
-
-Board results are records in `docs/evidence/usb.jsonl`; add one with `tools/evidence.py add`.
+The table below indexes [board USB records](../evidence/usb.jsonl).
+[Type-C model records](../evidence/typec.jsonl) and
+[USB0 service models](../evidence/usb-service.jsonl) document software evidence.
 
 <!-- evidence-table:begin -->
 56 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.

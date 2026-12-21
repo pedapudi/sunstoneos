@@ -26,42 +26,30 @@ FreeRTOS form one ELF image.
   are ([memory protection](memory-protection.md)). Nothing protects the OS from
   the application: a stray write can reach any OS state, and a fault in an
   application task is a fault of the OS.
-- **Plain calls to the OS.** The application calls FreeRTOS and the `ss_*`
-  functions directly. Each `ss_*` call is an ordinary function call that loads or
-  stores shared memory with atomics and notifies the OS task that owns the
-  device, which does the register work. There is no system-call trap.
+- **Plain calls to the OS.** The application calls FreeRTOS and `ss_*` directly.
+  Device calls can submit work to an owner task or exchange data through a queue.
+  Consult the header for which calls wait and which return while work is pending.
 
 ## The application uses a service by calling it
 
-Every service that the image links is available to the application. Nothing is
-declared or granted: the application opens a device, or calls it, and the OS
-starts the device then. The services are the rows of `OS_SERVICE_ROWS` in
-[apps/os/os-services.h](../apps/os/os-services.h):
+The image links a fixed set of core and optional services. The core starts
+storage, thermal and board supervision during boot. The main task waits for the
+volume startup pass to settle. Check `ss_storage_mounted` before relying on files
+when the volume might be absent. USB0 serves the shell and host channel when the
+launch permits it. The optional services prepare their software state at boot
+and start device work on demand. The service rows and the board's USB host entry
+define this split. [Service rows](../apps/os/os-services.h)
 
-- **Core services start at boot**, before the application: the PMIC, thermal
-  supervision, the CPU clock owner, the memory ledger, the SD card owner and the
-  storage service (which mounts the volume), USB0 with its host channel and
-  shell, and the watchdog supervisor. A core service that cannot start fails the
-  boot.
-- **Optional services start on the application's first open or call**: the
-  NPU, I2S capture, RAM-copy DMA, the radio (Wi-Fi station and Bluetooth
-  controller), the USB host (Type-C, port power and USB2 classes), the GPU
-  queue, G2D, the video decoder and encoder, I2C, UART, header GPIO and PWM,
-  the RTC, the crypto engine and SSH. Their tasks exist from boot; their
-  hardware is touched only after the first open.
+An optional service can refuse an open because the device is absent, the owner
+failed or the requested configuration conflicts with an existing open. The USB
+host classes also distinguish an unattached device from a host failure. Apply
+the timeout and retry policy for the workload using the return values in the
+service's header.
 
-A device that is not present makes its open fail, or makes the call return its
-"no device" value at once (`SS_USB_NO_DEVICE` for the USB classes). The OS does
-not fail the boot for an absent device, and `<name>_main` never waits for one:
-the application decides how long to keep asking. A device that only one user
-can hold refuses a second, different open: a second `ss_npu_open` with another
-configuration, or a capture open in another format, returns -1.
-
-The video decoder, the video encoder and SSH have large dependencies and are
-linked only when the application lists them in `LIBRARIES` of
-`add_sunstone_application` (`sunstone-a733-os-video-decode`,
-`sunstone-a733-os-video-encode`, `sunstone-a733-os-ssh`). Every other service is
-in every image.
+The image links video decode, video encode and SSH when the application lists
+`sunstone-a733-os-video-decode`, `sunstone-a733-os-video-encode` or
+`sunstone-a733-os-ssh` in `LIBRARIES` of `add_sunstone_application`. A
+measurement build can select additional internal services.
 
 A few choices are stated by defining a constant that the image links:
 
@@ -82,10 +70,10 @@ A few choices are stated by defining a constant that the image links:
 
 [sunstone_tcp.h](../include/sunstone_tcp.h) serves TCP connections over Wi-Fi:
 listen, accept, receive, send and close. The first call starts the Wi-Fi
-station, which joins the network configured on the volume. One task, not the
-main task, owns the listener and its connections. A call that has nothing to
-give returns 0 and arranges a task notification, so the task sleeps between
-events and needs no polling interval. This task returns what it receives, one
+station, which joins the network configured on the volume. Give each listener
+and connection one owning task. A call that has nothing to give returns 0 and
+arranges a task notification on index 0. Use a worker for the blocking FreeRTOS
+wait in this example so the main task can continue to report progress. This task returns what it receives, one
 connection at a time:
 
 ```c
@@ -106,9 +94,15 @@ static void echo(void *unused)
         long r = sent < have ? ss_tcp_send(peer, data + sent, (size_t)(have - sent))
                              : ss_tcp_receive(peer, data, sizeof(data));
         if (!r) { (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY); continue; }
-        if (r < 0) { ss_tcp_close(peer); peer = NULL; }
-        else if (sent < have) sent += r;
-        else { have = r; sent = 0; }
+        if (r < 0) {
+            ss_tcp_close(peer);
+            peer = NULL;
+        } else if (sent < have) {
+            sent += r;
+        } else {
+            have = r;
+            sent = 0;
+        }
     }
 }
 ```
@@ -121,12 +115,13 @@ later. The caller limits how long it waits for a peer that does not answer.
 `ss_net_lookup(name, timeout_us)` returns the IPv4 address that the network's DNS
 server has for a name, or 0; unlike the other calls it waits for its answer.
 
-[sunstone_udp.h](../include/sunstone_udp.h) has a UDP socket with the same
-rules. It also sends to multicast groups, so an application can ask multicast DNS
-for a host or a service: a question from an ordinary port is answered to that port
-(RFC 6762 section 6.7). `ss_udp_open_on(port, bytes)` binds the local port the
-application names, so it can receive datagrams sent to a known port; a port that is
-taken makes the socket's first send or receive return -1.
+A UDP socket also belongs to one worker task. A receive that returns 0
+arranges a wake when a datagram arrives. A send can return 0 because the
+transmit buffer is full, and draining the buffer does not wake the worker.
+Use a bounded retry or drop policy for that case. UDP can send to multicast
+addresses and receive replies on its local port. `ss_udp_open_on(port, bytes)`
+binds a chosen port. If the port is already in use, the first send or receive
+returns -1. [UDP API](../include/sunstone_udp.h)
 
 [sunstone_mdns.h](../include/sunstone_mdns.h) advertises an application's service by
 multicast DNS and DNS-SD under the board's network name, whether or not SSH
@@ -165,21 +160,34 @@ void example_main(void)
     const int fd = ss_file_open("/input/data", SS_FILE_READ);
     if (fd < 0) ss_fail(2);
     uint64_t total = 0;
-    for (long got; (got = ss_file_read(fd, total, buffer, sizeof buffer)) > 0;) {
+    for (;;) {
+        const long got = ss_file_read(fd, total, buffer, sizeof buffer);
+        if (got < 0) ss_fail(3);
+        if (got == 0) break;
         total += (uint64_t)got;
         ss_progress();
     }
-    (void)ss_file_close(fd);
+    if (ss_file_close(fd) < 0) ss_fail(4);
     ss_finish(&total, sizeof total);
 }
 ```
 
-An input too large for static memory is read into memory taken from the ledger:
-`ss_file_stat` gives its size, `ss_memory_acquire` takes that many bytes, and
-`ss_file_read` fills them (`input_load` in
-[apps/all-services/main.c](../apps/all-services/main.c)). The C and C++ heap
-also grows from the ledger, so `malloc` and `new` fail only when memory is used
-up ([application memory layout](designs/application-memory-layout.md)).
+For a large model or another input that needs a contiguous buffer, obtain its
+size with `ss_file_stat`, acquire writable memory with `ss_memory_acquire`, and
+read into that memory in chunks. See `input_load` in the application that
+exercises several services together. The C and C++ heap also grows from the
+ledger in images with newlib. Available extents, mapping resources and device
+address limits can constrain allocation. [Multi-service example](../apps/all-services/main.c)
+
+Allocate working memory before starting a control loop or accepting frames.
+`ss_memory_acquire` zeroes and prepares the extent on the calling task's core.
+CPU buffers take whole 4 KiB pages. GPU buffers take whole 2 MiB blocks for the
+queue's mappings. Use `SS_MEMORY_CPU_ONLY` for buffers whose contents stay with
+the CPUs. For GPU output, a cached mapping is read-only to the CPU. Non-cacheable
+memory can be writable from both sides, with job completion still governing
+when the CPU may read the output. Close the GPU context before releasing its
+leased extents. After release the pointer is invalid to the application, even
+when the kernel identity mapping remains. [Memory implementation](../apps/os/large.c)
 
 The bench volume is writable. The card's volume is writable when its FAT32
 partition starts after the card's boot area, as on every card the tools
@@ -201,24 +209,19 @@ open at once.
   below, and starts it once the volume's mount has settled
   (`application_entry_ready` in [apps/os/application.c](../apps/os/application.c)).
 - **The init hook**, `<name>_init`, runs once before the scheduler starts. It
-  places the main task (`ss_main_task`) and sets the supervision window
-  (`ss_progress_window`); both calls are refused outside the hook. It may also
-  create tasks.
-- **Tasks the application creates**, from the init hook or from any running
-  application task, with FreeRTOS (`xTaskCreate`, `xTaskCreateAffinitySet`,
-  `xTaskCreateStatic`, `xTaskCreateStaticAffinitySet`) or with the kit's
-  `ss_task_create_static_affinity_set`
-  ([include/sunstone_app.h](../include/sunstone_app.h)), which also checks the
-  Cortex-A76 boot point for a task placed there after the scheduler starts.
-  Either way the new task carries the application's task tag
-  (`os_space_inherit` in [include/os_space.h](../include/os_space.h)): the
-  kernel runs it below the service tasks on a service core, and a task created
-  without an affinity gets the application's cores. A task from `xTaskCreate`
-  takes its TCB from the heap and its stack from the guarded stack allocator,
-  above an unmapped guard page; `vTaskDelete` returns both. Memory, not a
-  declared count, bounds the number of tasks. The caller's stack size, compiler
-  stack-clash probing (4 KiB probe interval) and the unmapped guard page protect
-  every task. The OS creates no worker task.
+  places the main task with `ss_main_task`, sets the supervision window with
+  `ss_progress_window` and can create tasks. Start file and device work in
+  a scheduled task. Workers created by the hook may run before the main task
+  enters `<name>_main`. Use an application notification, event or queue when
+  a worker needs state initialized by the main task.
+- **Tasks the application creates** use the FreeRTOS creation functions or
+  `ss_task_create_static_affinity_set`. The scheduler tags them as application
+  tasks when they start in the init hook or are created by an application task.
+  The tag sets default affinity and lets the OS stop the tasks together.
+  Dynamic task creation allocates the TCB and a stack above an unmapped guard
+  page. An application that supplies a static stack owns its backing and must
+  size it for its own frames and thread-local data. Application code creates
+  its ordinary workers. GPU peer declarations are an exception. [Task tagging](../include/os_space.h)
 
 **Every task has its own `thread_local` variables.** C11 `thread_local`
 (`_Thread_local`) works in every task. When the kernel
@@ -229,38 +232,37 @@ must therefore hold its own frames plus the image's thread-local size, rounded
 up to the larger of 16 and the template's alignment, plus 16. An image with no
 `thread_local` variable spends none.
 
-Several OS facilities belong to the main task alone:
-
-- **Supervision.** Only the main task's `ss_progress` calls count. The main
-  task must call `ss_progress` within the supervision window (1 s unless the
-  init hook calls `ss_progress_window`), even while workers do the computation.
-- **Deadline waits.** Every OS wait with a deadline uses a deadline-owner slot
-  ([runtime/deadline.c](../runtime/deadline.c)). The image has one slot for the
-  main task and one for each GPU peer (`OS_DEADLINE_OWNERS` in
-  [apps/os/os-services.h](../apps/os/os-services.h)), and
-  `checks/deadline-owners.py` proves from the linked image that no other
-  application task can register one. Other tasks therefore must not call
-  `ss_wait_until`, `ss_usb_wait`, `ss_serial_wait`, `ss_i2c_wait`,
-  `ss_pin_wait` or `ss_rtc_wait`; from another task these fail
-  with details `0x757` to `0x75a`. Worker tasks wait on FreeRTOS primitives
-  (task notifications, queues, event groups), and the main task relays device
-  events to them.
-- **Completions.** USB, storage, NPU, DMA and CPU-clock completions wake the main
-  task (`os_application_wake_main` in
-  [apps/os/application.c](../apps/os/application.c)).
-- **The end.** Only the main task may call `ss_finish` (detail `0x756`
-  otherwise). Any task may call `ss_fail`.
+- **Supervision.** The registered main task calls `ss_progress` within its
+  window, 1 s by default. OS waits that certify an expected completion or
+  deadline can cover a blocked main task. A FreeRTOS wait does not certify
+  progress. Keep the main task reporting while workers compute or block on
+  devices.
+- **Deadline waits.** `ss_wait_until` uses an absolute timestamp in microseconds
+  from `ss_counter_ticks()/24`. A worker on a core with a local deadline timer
+  can use it. A worker without a local timer or registered slot uses a timeout
+  rounded up past the deadline to a kernel tick. A device hint can return the
+  wait early. Use the clock or the device's readiness predicate to decide when
+  to continue.
+- **Device completions.** A caller-owned wait and a single-client mailbox can
+  have different recipients. USB host class and DMA application completions
+  wake the main task. TCP socket events and NPU queue events can wake their
+  owning worker. Check the header before moving a service call to a worker.
+  [Notification indices and recipients](notifications.md)
+- **The end.** Only the main task may call `ss_finish`. Any application task
+  may call `ss_fail`.
 
 ## Tasks run on the cores the application selects
 
 The A733 has eight cores. Cores 0 to 5 are Cortex-A55 and cores 6 and 7 are
 Cortex-A76 ([include/a733_smp_placement.h](../include/a733_smp_placement.h)).
 
-**Core 0 is the service core.** The PMIC task, every OS service task created
-without an explicit affinity and most shared peripheral interrupts run on core
-0, the GPU interrupt among them. The network runs inside the radio owner on core
-0 ([network-task.md](network-task.md)). The NPU interrupt is routed to core 1,
-which is also the core where the NPU queue's producer task must run.
+**Core 0 is the default service core.** It carries PMIC, USB0, the
+supervisor and most shared interrupt routes. The standard A733 build places
+movable owners including radio, USB host, video, SSH and MicroPython on the
+elastic Cortex-A55 pool. That pool excludes declared real-time cores and
+excludes core 1 while the NPU queue reserves it. The network client task runs
+on the effective A55 application mask. The NPU queue producer runs on the
+NPU interrupt's core 1. [Service placement](designs/service-placement.md)
 
 **The init hook places the main task.** `ss_main_task(priority, stack_bytes,
 affinity)` takes a core mask from `SS_CORE(n)`, `SS_CORES_A55` or `SS_CORES_A76`.
@@ -273,16 +275,17 @@ guarded stack and the A55 cores other than core 0 (`A733_SMP_APPLICATION_MASK`).
   (`os_worker_cores` in [apps/os/application.c](../apps/os/application.c)).
 - **Several cores** let the main task run on any of them. `ss_main_core()`
   returns `SS_MAIN_CORE_ANY` and `ss_worker_cores()` returns 0.
-- **The NPU queue** needs its producer on the core `ss_npu_core()` names. A main
-  task on the A55 cores runs there; one on an A76 core creates its producer task
-  on that core in its init hook.
-- **A76 cores.** A main task or an init-hook task on a Cortex-A76 core needs the
-  A76 boot operating point, which the thermal service checks before the
-  scheduler starts; a failed check refuses the application's start.
+- **The NPU queue** checks the producer's current core against `ss_npu_core()`.
+  Pin the main task to that core when it is the producer, or create a dedicated
+  producer pinned there. A main task with several cores in its affinity can
+  migrate between calls.
+- **A76 cores.** Place an A76 task in the init hook so the boot check can admit
+  the A76 operating point. Creating an A76 task after start depends on that
+  admission.
 
-A value the OS refuses in the hook returns -1 and refuses the application's
-start. `ss_main_task` refuses a priority of 0 or of `configMAX_PRIORITIES` (8)
-or more.
+A refused placement in the hook prevents application startup.
+`ss_main_task` takes priorities 1 through `configMAX_PRIORITIES - 1`, which is
+7 in the standard build.
 
 **Priorities.** Every task of the application runs at the priority it is given,
 from 0 to 7, at, between or above the OS's own levels: 2 for the network client
@@ -302,11 +305,11 @@ caller's priority. A call that posts and returns lends nothing, so polling one
 from a high priority keeps the owner off the core until the task blocks
 ([scheduler-realtime.md](designs/scheduler-realtime.md#priorities)).
 
-**Affinity of other tasks.** `ss_task_create_static_affinity_set` takes a
-FreeRTOS core mask and passes it through: the worker cores guide the
-application, and the OS does not enforce them. A task created without an
-affinity runs on the A55 cores other than core 0. Pinning a task keeps it on
-that core; it does not keep core 0's services off core 0.
+**Affinity of other tasks.** Tasks without explicit affinity use the effective
+application mask. `ss_task_create_static_affinity_set` rejects an empty or
+out-of-range mask and a mask spanning reserved real-time and bulk cores.
+`ss_worker_cores` is a placement hint for a pinned main task. Use
+`ss_bulk_core_mask()` when assigning work that streams memory.
 
 ### Separating real-time tasks from bulk memory work
 
@@ -341,10 +344,9 @@ When `ss_rt_cores` has a nonzero `mask`, the OS:
    cache-line footprint plus `working_set_bytes` (1 to 3 groups; `0x1E`, `0x3C`,
    or `0x78` in `CLUSTERPARTCR_EL1`). Images that do not define `ss_rt_cores`
    leave the DSU L3 unpartitioned.
-2. **Keeps bulk work, default tasks and background drivers off the declared
-   cores.** Applications query `ss_bulk_core_mask()` to pin bulk memory workers
-   onto the other cores, and pin each real-time task to a single declared core
-   with `ss_task_create_static_affinity_set`.
+2. **Excludes declared cores from default application placement and the elastic
+   device owner pool.** Use `ss_bulk_core_mask()` for bulk workers and pin each
+   real-time task explicitly. Fixed device routes still apply.
 3. **Publishes the partition and measured latency bounds** in the
    system-information registry (`rt/partition`,
    `rt/class/{quiet-a55,quiet-a76,streaming-a55,streaming-a76,service}`,
@@ -382,39 +384,33 @@ per core; reported at run time under `rt/class/*`,
 
 Without a declaration any core may share its time with bulk work; with streams
 on every core the A55 cores measured 30.0 / 37.0 µs and core 0 137 / 244.8 µs.
-The reserved L3 way group costs the bulk cores about 4 percent of stream
-throughput ([board measurement](designs/scheduler-realtime.md#board-measurement)).
+The reserved L3 way group cost the bulk cores about 4 percent of stream
+throughput in that test. Use these finite-run figures to choose an initial
+placement, then measure worst wakes and deadline misses with the application's
+actual sensor traffic, inference jobs and console load. [Board measurements](designs/scheduler-realtime.md#board-measurement)
 
 ## The application ends with ss_finish
 
-- **`ss_finish(result, bytes)`** waits for the GPU peers, retires the GPU, USB,
-  storage and NPU work the application started, unmounts the volume, copies the
-  result into the OS result record and suspends the main task. The record holds
-  48 bytes, or `ss_result_bytes` when the application defines it. The OS keeps
-  running and keeps the record readable over USB0 (operation `0x80`,
-  `read_result` in [apps/os/host.py](../apps/os/host.py)). The application
-  decodes its own result on the host with `apps/<name>/host.py`.
-- **`ss_fail(detail)`** and `ss_fail_value(detail, value)` record the first
-  failure, with the caller's address, in the result record and in the RTC
-  breadcrumbs ([watchdog record](watchdog.md)).
-- **A stop of the OS** (`reboot`, `reboot usb` or `halt` from the shell or the
-  host) suspends every application task wherever it stands, also inside an OS
-  call, as its first step; the OS's services then retire what the application
-  left open (the storage service closes its open files, flushing what their
-  buffers hold, and unmounts the volume clean). No call reports the stop to the
-  application, and it need not finish: the result is whatever `ss_finish`
-  published before, and an `ss_fail` after the stop began only suspends its
-  task.
-- **No run time.** Nothing in the image bounds how long the application runs:
-  it has no finish time, and a wait with no deadline of its own waits until it
-  completes or a stop suspends it. The host decides how long a run may take: the
-  board runner sends `reboot usb` to a run whose result is not ready when its
-  limit passes (`tools/board.py --run-seconds`, default 180 s,
-  [the runner](board-runner.md)).
-
-An application that runs until the board stops calls `ss_progress` within its
-window and needs no stop handling: the stop suspends it. One that has a
-result to keep publishes it with `ss_finish` before then.
+- **`ss_finish(result, bytes)`** waits for GPU peers and retires the GPU queue,
+  USB host work and NPU before publishing the result. It suspends the main
+  task. Join or suspend ordinary workers and close their files before calling
+  it when the result depends on their completion. The OS and volume keep
+  serving until the OS stops. The result record holds 48 payload bytes by
+  default, or the size given by `ss_result_bytes`, and is readable over the
+  USB0 host channel. [Finish implementation](../apps/os/application.c)
+- **`ss_fail(detail)` and `ss_fail_value(detail, value)`** record the first
+  application failure and its caller in retained RTC breadcrumbs. The current
+  A733 image stops renewing WDT0 on a board failure. The runner reads the record
+  after reset to FEL. [Failure return](designs/failure-return.md)
+- **OS stop** on `reboot`, `reboot usb` or `halt` starts by suspending the
+  application's tasks. Tasks holding an OS lock can run until they release it.
+  Service owners then drain or retire their work, including flushing pending
+  storage writes and unmounting the volume. A stop gives the application no
+  cleanup callback. Use service closes at normal application shutdown and
+  design hardware outputs to reach a safe state if the application stops.
+- **Run limit.** The image has no fixed application lifetime. The bench runner's
+  `--run-seconds` controls when it requests return to FEL for an unfinished run.
+  A continuously running application still has to meet its progress window.
 
 ## The kit is FreeRTOS plus the ss_* calls
 
@@ -445,7 +441,11 @@ The USB class calls return 1 for a result, 0 while pending, -1 on refusal or
 disconnect, `SS_USB_NO_DEVICE` while no device of the class is attached, and
 `SS_USB_HOST_FAILED` once the USB host has failed, when no device will attach; the
 other headers state their own return values. A class's wait call
-(`ss_usb_wait`, `ss_serial_wait` and so on) runs only in the main task. A device-owner call such as the G2D's, the deinterlacer's or the ADC's returns when it is done and may be made from any task.
+may wait for a condition or provide a wake hint. For example, use
+`ss_usb_wait` from the main task and recheck the class operation after waking.
+G2D, deinterlacing and ADC calls served synchronously by the shared device
+owner return when the request is complete. Check each API for ownership of
+buffers and completion events.
 
 ### Reading and publishing system information
 
@@ -460,6 +460,25 @@ writer. One task owns each writer and publishes all the fields together. For exa
 instance `motor` in an application registered as `rover` appears at `app/rover/motor`.
 The shell's `info` and Python's `sunstone.get` read that same object. Retire the writer
 when the instance ends. [Registry and sample layout](designs/system-information.md)
+
+### Robotics and inference workloads
+
+Give a periodic control task a fixed affinity and use absolute deadlines so
+that late steps do not shift later periods. Keep file I/O, socket waits and
+model loading in separate tasks. Allocate rings and working buffers before
+starting the loop. With a finite queue, count dropped inputs and choose whether
+to skip an old sample or halt the operation when the device falls behind. A
+USB HID queue reports overflow through `ss_input_dropped`, and capture buffers
+and GPU/NPU submissions have their own lifetime rules. [Scheduler measurements](status/scheduler.md)
+
+For inference, make the first run reproducible with files on the bench volume.
+`ss_capture_replay_open` can turn recorded PCM into paced capture. Compare model
+outputs with the CPU reference before using GPU or NPU queues, then time compute
+and end-to-end completion separately. For image and audio pipelines, keep
+buffers until the API's completion or release point and measure the combined
+load. Shared DDR traffic can reduce both accelerator rates.
+[Capture API](../include/sunstone_app.h) ·
+[Concurrent accelerator evidence](designs/concurrent-accel.md)
 
 ## Building and running an application
 
@@ -485,7 +504,7 @@ branch with the same two calls and its sources, then configure and build:
 
 ```sh
 build=~/.cache/sunstoneos/build/my-work/hello
-python3 tools/configure.py . "$build" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
 PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build "$build" --target sunstone-a733-os-hello -j8
 ```
 
@@ -501,15 +520,16 @@ run hello-compute's main task on a Cortex-A76 core, configure with
 An application in another repository supplies `sunstoneos/cmake/register.cmake`,
 which sets `SUNSTONE_APPLICATION_<name>_ROOT` to its port directory, and
 `<root>/cmake/application.cmake`, which calls `add_sunstone_application`. The
-OS then builds the target `sunstone-a733-os` with that application
-([external checkouts](designs/app-abi.md#external-checkouts-supply-their-build-hooks-and-checks)).
-Pass the checkout in `SUNSTONE_EXTERNAL_APPLICATIONS`, or through a selector
-such as `MIMUS_DIR`, which [apps/mimus/source.json](../apps/mimus/source.json)
-defines:
+OS builds target `sunstone-a733-os` with that application when its name is
+selected by `SUNSTONE_APPLICATION`. With an empty selection the target builds
+the OS without an application. Pass the checkout in
+`SUNSTONE_EXTERNAL_APPLICATIONS` or use its compatibility selector, such as
+`MIMUS_DIR`. [External checkouts](designs/app-abi.md#external-checkouts-supply-their-build-hooks-and-checks) ·
+[Mimus source pin](../apps/mimus/source.json)
 
 ```sh
 build=~/.cache/sunstoneos/build/my-work/mimus
-python3 tools/configure.py . "$build" -DSUNSTONE_A733_OS=ON \
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build" -DSUNSTONE_A733_OS=ON \
     -DMIMUS_DIR="$HOME/git/mimus-worktrees/<checkout>" -DSUNSTONE_APPLICATION=mimus
 PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build "$build" --target sunstone-a733-os -j8
 ```
@@ -534,9 +554,9 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
 
 - `--input NAME=PATH` puts the file at `/input/NAME`; `--input PATH` uses the
   file's own name. hello-compute reads `/input/data`.
-- `--run-seconds S` is how long the runner waits before it reclaims the board
-  with `reboot usb` (60 s by default). A hang is bounded by the four-second
-  WDT0 that the OS restarts while it runs.
+- `--run-seconds S` is how long the runner waits before requesting
+  `reboot usb` (180 s by default). WDT0 bounds a hang when supervision can no
+  longer renew it.
 - `--volume-mib N` sizes the volume when the application writes more than the
   32 MiB the runner leaves free for outputs.
 - `--wifi NAME` places a stored Wi-Fi credential at `/sunstone/wifi/network`
@@ -545,6 +565,23 @@ $board submit "$build/sunstone-a733-os-hello.elf" --kind cpu-return --port any -
   needs `--hypothesis` and `--reference`, and `--wait` prints the outcome, the
   first failure and the decoded result. The runner decodes the result with
   `apps/<name>/host.py`, or the module given with `--decoder`.
+
+### Inspecting a running image
+
+Run `tools/sunstone.py usb run "info thermal"` to read thermal state over
+USB0.
+This tool needs the board's port lock. Use the runner's own console path when a
+queued worker holds the lock. [Host tool](../tools/sunstone.py) ·
+[Board runner](board-runner.md)
+
+For SSH in an application image, link `sunstone-a733-os-ssh` and call
+`ss_ssh_serve` with the configuration and any commands the application serves.
+Use the checked-in `ssh-shell` application as a starting point. The SSH service
+waits for Wi-Fi and the IPv4 address; the shell and SFTP access the mounted
+volume. `tools/sunstone.py ssh` starts a queued returning login, and
+`tools/sunstone.py boards` lists advertised SSH services on the LAN.
+[SSH example](../apps/ssh-shell/main.c) · [SSH API](../include/sunstone_ssh.h) ·
+[Board-tested SSH scope](status/ssh.md)
 
 ### Running from the card
 
@@ -556,8 +593,8 @@ partition:
    plans the boot bundle for one card: the flat image, the stage-2 loader and a
    slot plan whose header names the image's build ID
    ([install, update and rollback](boot-slots.md#install-update-and-rollback)).
-   Writing it to a card in a board is a storage run through the board runner,
-   with a backup first and coordinator approval ([card boot](designs/card-boot.md)).
+   Check the supported install path and the current backup and write conditions
+   for the target card before writing boot areas. [Card boot status](status/storage.md)
 2. **The files.** `apps/os/card.py files TARGET --firmware-for ELF
    --radio-profile PROFILE --file input/NAME=FILE ...` writes the radio firmware
    and profile under `/sunstone/firmware/` and each input under `/input/`, into
@@ -565,7 +602,8 @@ partition:
    writes the Wi-Fi credentials, SSH keys and board name.
 3. **The boot.** On power-up stage 2 loads the slot and writes the contract with
    `boot_source` 1. The OS mounts the partition, starts the application, and
-   serves USB0, so the host reaches its shell and its result record.
+   serves USB0 when the boot admits it. Board evidence covers the flagged
+   slot and input in the recorded power-up test. [Autonomous power-up](designs/card-boot.md#stage-4-autonomous-power-on)
 
 ## Common failure details
 
@@ -577,8 +615,9 @@ partition:
 | `0x750` | The board failed before `<name>_main` started. |
 | `0x755` | `<name>_main` returned. |
 | `0x756` | `ss_finish` from a task other than the main task, a second time, or with more bytes than the result record holds. |
-| `0x757` | An OS wait failed: `ss_wait_until` or `ss_usb_wait` from a task without a deadline slot. |
-| `0x758` to `0x75a` | A class wait (`ss_i2c_wait`, `ss_serial_wait`, `ss_rtc_wait`, `ss_pin_wait`) from a task without a deadline slot. |
+| `0x757` | A deadline wait failed or finish could not retire the GPU. |
+| `0x758`, `0x759` | A device wait failed. The caller's address distinguishes I2C, serial, RTC, pins and the finish path. |
+| `0x75e`, `0x75f` | Finish could not quiesce the GPU queue or prove NPU retirement. |
 
 Device calls state their own failure values in their headers.
 
@@ -588,15 +627,13 @@ Device calls state their own failure values in their headers.
 - **Files are FAT32, append-only.** A file opened for writing accepts writes
   only at its end; `SS_FILE_TRUNCATE` replaces it
   ([sunstone_storage.h](../include/sunstone_storage.h), [sd-card.md](sd-card.md)).
-- **Outputs on the bench stay on the board.** The runner does not read files
-  under `/output/` back from the bench volume; a result reaches the host
-  through the result record.
+- **Bench results use the result record.** The runner reads that record back.
+  Use a card or a live file service to retrieve larger output files.
 - **No stable ABI version for the calls.** An application compiles with the OS
   image and must be rebuilt with each OS change.
 - **Applications are trusted.** The application and the OS are one trust
   domain ([memory protection](memory-protection.md)).
-- **One client per device.** The OS assumes one application. The services on the
-  shared device owner queue the calls of any task; DMA, the NPU mailbox and the
-  USB0 mailbox hold one request slot and wake only the main task. Several
-  applications at once would need owners that release one client's resources when
-  that client stops.
+- **Device access depends on the service.** The shared device owner queues
+  synchronous calls from application tasks. DMA, the NPU mailbox and the USB0
+  application mailbox have single-request contracts. The NPU and GPU queues
+  document their own producer, buffer and completion rules.

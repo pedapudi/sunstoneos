@@ -23,6 +23,7 @@ int ss_storage_owner_stats(struct ss_storage_owner_stats *s)
     *s=(struct ss_storage_owner_stats){.elapsed_us=51,.irq_entries={[3]=12,[4]=19}};
     return 1;
 }
+uint64_t os_sd_write_sectors=1531;
 int os_dma_stats_snapshot(struct ss_dma_owner_stats *s)
 {
     if(!available)return 0;
@@ -111,6 +112,6 @@ int main(void)
     now=160; os_accel_event(OS_ACCEL_DMA,OS_ACCEL_COMPLETE,0);
     now=210; equals(dma,"occupancy_ticks",20); equals(dma,"canceled",1);
     assert(!cell("diag/sd0","irqs").present && !cell("diag/dma0","waits").present);
-    available=1; equals("diag/sd0","irqs",31); equals("diag/dma0","waits",17);
+    available=1; equals("diag/sd0","irqs",31); equals("diag/sd0","written_sectors",1531); equals("diag/dma0","waits",17);
     return 0;
 }

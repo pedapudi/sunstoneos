@@ -76,24 +76,38 @@ defines the layers and lists the remaining defects.
 
 The review a change needs depends on what it touches:
 
-- **Probe or diagnostic:** its author checks it once and runs it.
+- **Probe or diagnostic:** its author reviews and runs it.
 - **Feature:** one reviewer and a host test.
 - **Voltage, power-domain or storage-write change:** before coding, a short
   design with measurable budgets goes to a design panel of three reviewers, for
   simplicity, hardware performance and correctness. The same three review the
   code. Measure before and after; an unexplained regression blocks the merge.
 
-Build and run the checks your change affects
-([docs/validation.md](docs/validation.md)). Test behaviour by running the code:
-extend the subsystem's existing test before writing a new one, and add no build
-option, image or check script for a single fix. A new check does not match C
-source with regular expressions or mutate it as text. Do not run the
-affected gate after each commit: the gate runs once, at landing, and the landing
-reuses a passing gate ([docs/landing.md](docs/landing.md#the-gate-runs-once)). You
-may run it once before you ask for a landing. A commit, rebase or handoff does not
-invalidate test evidence. A full suite requires an explicit milestone or
-shared-dependency reason; `tools/land.py --full-gate` opts in to it. Driver and fixture authors follow
-[completion and timing validation](docs/driver-validation.md).
+Choose [validation](docs/validation.md) that can establish the claim, including
+[completion and timing tests](docs/driver-validation.md) for drivers and
+fixtures. Exercise the code. Extend existing tests where they fit. Avoid a
+new image, build option or check script for a single fix. Do not test C
+behavior by matching or mutating source text.
+
+The coordinator owns [integration at landing](docs/landing.md#integration-evidence).
+Workers report what they tested and what remains uncertain. A commit or
+handoff alone requires no extra gate.
+
+## Host builds and SSD writes
+
+- Configure manual builds with `tools/configure.py SRC BUILD [cmake args]`
+  under `~/.cache/sunstoneos/build/`. For ordinary edits, use
+  `cmake --build BUILD --target TARGET` in the same compatible directory.
+  Isolate concurrent writers, incompatible configurations and clean builds.
+- The [gate](docs/validation.md#select-the-integration-gate-explicitly) owns
+  its build slots and temporary storage. Give each run a fresh evidence
+  label. Leave space checks and scratch allocation to the tools.
+- Extend the maintained build, packaging and submission tools when an option
+  is missing. Keep ad hoc scripts out of the build cache.
+- Trace unexpected rebuilds to their inputs. Fix generators that rewrite
+  identical files and dependency declarations that select unrelated work.
+  Preserve timestamps on unchanged outputs. Share required logs, captures
+  and backups by path and revision.
 
 ## Documents and evidence
 
@@ -114,45 +128,48 @@ in a design or status document.
 
 ## Parallel work and tool use
 
-- Run parallel streams, each in its own worktree with its own build and
-  evidence directories. Assign file ownership first; two streams never edit the
-  same file. Size the number of streams by independent file ownership and the
-  coordinator's integration capacity, not to raise the worker count.
-- Each assignment names a usable device outcome, the fixed baseline image and
-  input, the unresolved question, owned files and the complete deliverable.
-  Agree on shared interfaces before parallel implementation. Keep a candidate
-  fixed while diagnosing a physical failure; change one variable per run.
+- Isolate writers in separate worktrees with their own mutable outputs.
+  Assign each file to one writer per branch and coordinate shared interfaces.
+  Plan concurrent builds around measured host load and integration capacity.
+  For independent designs, agree on the question and how to compare results.
+- Give reviewers the revision and evidence. Use `git show` or `git diff`
+  when the review needs no checkout. Share immutable builds by path and hash
+  when useful. Independent verification can require fresh builds.
+- For device work, name the intended outcome, known baseline image and input,
+  files in scope and remaining uncertainty. See [hardware access](#hardware-access)
+  for physical experiments.
 - Before freezing a package, exercise its complete nominal host flow. Report
   implemented, software-tested and physically working scope explicitly; counts
   of checks, commits or staged images are not device capability milestones.
-- Give implementation to one agent and review to another, each with concise
-  task-specific context.
+- Assign implementation and independent review to different people or agents.
+  Give each participant the context needed for their assignment.
 - Before assigning a missing function, confirm in the current code that it is
   missing. The code decides when a document contradicts it.
 - Keep handoffs concise: changed behaviour, inputs, result and remaining gap.
 - Find guidance and cached sources through
   [the reference index](docs/reference-index.md), and search cached manual text
   before opening a PDF or browsing. Record the URL, revision, section and hash
-  of a newly cached reference. Read instructions once; later, read only the
-  relevant heading or symbol. After context recovery, read the objective and
-  recent Git changes. Never substitute a cached conclusion for live board state.
-- Discover paths with one scoped `git ls-files` search. Summarize large output,
-  and print named fields from large JSON files. After a failed command, find its
-  cause and resume only the failed steps.
+  of a newly cached reference. After context recovery, read the objective
+  and recent Git changes. Use the runner for live board state.
+- Scope searches to the question. Summarize large outputs and cite the
+  source. After a failure, diagnose the cause and check which results hold.
 - Invoke tools by their configured paths: `ld.lld` needs its name and Python its
   virtualenv path. Give CMake the compiler and every dependency path on the
   first configuration; changing the compiler in an existing cache can clear
-  them. After a failed configuration, keep its cache and use a fresh directory.
+  them. After a failed configuration, preserve the diagnostic, correct its
+  cause and reuse the directory if compatible. Start fresh when the cache
+  cannot be trusted or clean configuration is itself under test.
 
 ## Hardware access
 
 - Neither A733 board has populated eMMC or UFS; do not probe these devices.
   Keep the failed UFS probe disabled until its failure and recovery path are
   resolved. Do not make USB power automation a prerequisite for other work.
-- All board access goes through the queue: workers submit frozen images with
-  `tools/board.py` and never open a USB device. Identify the target before any
-  device command, and open no other board. The runner holds the per-port lock
-  (`tools/usb-access.py:board_lock`) during every device operation.
+- The coordinator controls physical runs. Workers may submit approved jobs
+  through `tools/board.py check` and `tools/board.py submit --wait`. The queue
+  freezes the image and inputs. Workers never open USB. Only the runner
+  operates the selected board, verifying its identity and holding the per-port
+  lock (`tools/usb-access.py:board_lock`) during every device operation.
 - Before a board run of a subsystem, derive its complete sequence from the
   vendor reference (vendor source and binaries, upstream Linux, TF-A, manuals)
   and diff SunstoneOS against it, including checks the reference lacks. A run
@@ -195,12 +212,6 @@ in a design or status document.
 - Do not send keyboard events into the user's desktop. Record missing
   peripherals as qualification blockers. Source inspection and emulation are
   not physical qualification.
-
-## Build and submit tools
-
-- Configure with `tools/configure.py` and submit with `tools/board.py submit --wait`. Do not write configure, packaging
-  or submit scripts under `~/.cache/sunstoneos/build/`; when a tool lacks an option
-  you need, add it to the tool.
 
 ## Git and files
 

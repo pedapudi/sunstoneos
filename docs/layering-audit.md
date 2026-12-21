@@ -1,324 +1,102 @@
-# SunstoneOS layering: application details below the application layer
+# SunstoneOS layering and remaining integration work
 
-SunstoneOS builds OS-only, hello-compute and external-application images.
-Mimus lives under `sunstoneos/` in its own repository, pinned by
-[the source record](../apps/mimus/source.json) to `port/sunstoneos-split`
-at `c2dcb5a9`. The [application interface](designs/app-abi.md) and
-[image guide](os-image.md) describe the merged composition.
+SunstoneOS links the board support, FreeRTOS and device services into one
+image. The build adds zero or one trusted application, with optional
+application tasks. [The image guide](os-image.md) covers the base image and
+application selection. [The application interface](designs/app-abi.md)
+defines the calls and linked declarations.
 
 ## Current merged boundary
 
-The OS owns device services, contract admission, supervision and generic
-application launch/result handling. The application owns recognition, its
-models, capture wrappers and recognition checks. The merged
-reference cleanup keeps the shared USB emulator in SunstoneOS and accepts
-explicit application inputs for preparation and validation.
+| Layer | Owns |
+| --- | --- |
+| Board and SoC support | Register programming, boot and EL3 monitor, physical interrupt routing, power and clock mechanisms |
+| OS kernel and services | Scheduling, resource ownership, device queues, memory, storage, shell and supervision |
+| Image and launch | Link composition, launch contract, host channel and generic result decoding |
+| Application | Models, program code, task placement, input formats, policies and result decoding |
 
-The legacy GPU recognition path still crosses this boundary through
-`drivers/gpu/pvr_mimus_service.c`, `platform/a733/gpu_mimus.c` and their
-interfaces. The generic GPU queue and its mimus port remain unmerged.
-Application separation and host checks establish no new physical qualification;
-[the handoff](handoff.md) records the latest board failures and open work.
+The base image builds from `sunstone-a733-os-core`. CMake registers an
+application checkout and composes its sources and library inputs separately.
+Mimus supplies its recognizer and GPU kernel from its own repository.
+[Image selection](../cmake/a733-os.cmake) and [the source record](../apps/mimus/source.json)
 
-## Scope of the original audit
+The boot contract supplies the source and the bench volume geometry. The
+storage worker publishes the mount result before application main. The
+application declares its placement and supervision window and calls the
+linked services it uses. USB0 dispatches OS and application operations and
+reads the generic result after halt. [Startup tables](../apps/os/image-tables.c),
+[application lifecycle](../apps/os/application.c) and
+[host interface](../include/sunstone_host.h)
 
-The findings below describe `bringup` at `222b070c`, before application
-separation. Their source paths and line numbers identify that baseline.
-They preserve the target layering and the reasons for the refactoring;
-they are not a claim that every original defect remains in the merged code.
-Inspect current source before assigning work from a historical finding.
+GPU compute takes a trusted program, memory leases and generic job
+descriptors. The NPU service owns model resources, execution and retirement.
+I2S delivers samples in an application-selected supported format, with
+headroom for the application's container header. Bluetooth headset PCM is a
+separate Classic event source. [GPU queue](designs/gpu-compute-queue.md),
+[NPU interface](../include/sunstone_npu_service.h) and [capture interface](../include/sunstone_app.h)
 
-## Target layering
+## Remaining integration work
 
-| Layer | Contents | Application-specific content |
-| --- | --- | --- |
-| L0, SoC and board support | Register-level drivers, clocks, rails, PMIC, the EL3 monitor, boot | No |
-| L1, OS kernel and services | Scheduling, memory and DMA, interrupt routing, power, clock and thermal policy, and device services with generic interfaces: GPU compute queue, NPU job submission, audio capture, USB transport, storage | No |
-| L2, application framework | Image composition, the application interface, the launch contract, the host launch and return protocol, the host channel, the test harness | Only through the application's input files |
-| L3, applications | mimus and other applications: their models, kernels, input sizes, output formats, deadlines and policies | Yes |
+### Management alongside a workload
 
-A **leak** is L0–L2 code that names, is sized for, or branches on one
-application, or an interface whose shape fits only one application. A
-**reverse leak** is OS mechanism that lives inside an application.
+The built-in USB shell and SSH share the diagnostic command engine. The
+SSH object library is selected through application registration, the
+application starts the listener, and Wi-Fi and Bluetooth management
+commands are selected by the literal `ssh-shell` build name. The board
+setup command belongs to the SSH library even though its transport is USB.
+As a result, switching from the setup image to a workload changes the
+available commands and can remove the only way to repair network settings
+over the cable. [Console command table](../apps/os/ssh-info.c),
+[SSH build rules](../cmake/sunstone-os-core.cmake) and
+[shell application](../apps/ssh-shell/main.c)
 
-Each finding below carries one of three severities:
+Give a managed image an explicit OS-side configuration for the SSH listener
+and the existing management commands. Keep application command registration
+available for workload-specific operations. Link cable provisioning with
+the local management commands so a lost Wi-Fi connection can be repaired
+over USB. Verify the same setup, diagnostics and file upload workflow with a
+workload running, including stop and reboot while the network is unavailable.
 
-- **Blocks a second application:** another application cannot use the
-  facility without editing L0–L2.
-- **Awkward:** usable, but the design is distorted.
-- **Cosmetic:** naming or file location only.
+### Application-neutral startup and build inputs
 
-## Layers that already follow the model
+`tools/configure.py` resolves the pinned mimus checkout whenever the source
+record is present and `MIMUS_DIR` is omitted. OS-only builds and unrelated
+applications therefore need an explicit empty override when that checkout
+is absent. Resolve the compatibility checkout only when mimus is selected
+or the caller explicitly requests it. [Configure tool](../tools/configure.py)
 
-- **GPU firmware and power:** the firmware transport and lifecycle code
-  (`pvr_ccb`, `pvr_cccb`, `pvr_mips`, `pvr_firmware`, `pvr_gpu_start` and
-  `pvr_gpu_stop`), the A733 GPU power and resource code, and the shared
-  compute-job encoders in `include/pvr_compute_job.h`.
-- **NPU core:** NBG decoding, the general assembler and relocation, the NPU
-  MMU, memory and controller code, `npu_service` (OPEN, SUBMIT, WAIT, LOAD
-  and CLOSE with up to eight clients), and `npu_runtime`,
-  which sizes every allocation from the model's own plan.
-- **Platform:** the GIC save and restore in `platform/a733/monitor.c`, the
-  declarative interrupt table in `platform/a733-smp-cached/irq_table.c`, the
-  I2S format and clock plan, the DMA job service, storage and FatFs (removed since), the
-  device-memory lease allocator, clock, rail and PMIC leases, and the thermal
-  driver.
-- **Host tools:** the board test queue, the one-attempt FEL transport in
-  `tools/a733-returning-host.py`, port selection and locking in
-  `tools/usb-access.py`, and the `--asset PATH@LOAD` option of
-  `tools/boot-slots.py`.
+The OS image selector contains individual branches for in-tree tests and
+some application-name conditions in the OS core build. Ordinary applications
+can register from their own checkout. Move probe-specific build choices into
+their own registration where they can be expressed as target inputs, and
+keep deliberate hardware test exceptions explicit.
+[Application selection](../cmake/a733-os.cmake) and
+[OS core composition](../cmake/sunstone-os-core.cmake)
 
-## Defects, most severe first
+The image already links SD and FAT32 for every application. Several
+registrations still list them explicitly, and the image function removes
+those entries before linking. Migrate any remaining callers that follow the
+older convention before removing that compatibility handling.
+[Image link function](../cmake/sunstone-image.cmake)
 
-### 1. The OS image is built from the mimus build target
+### Storage ownership and shell dependencies
 
-`cmake/a733-os.cmake:102-117` copies the source list, compile options and
-link options of `sunstone-a733-mimus-board`, then removes and patches files.
-The OS cannot be configured without a mimus checkout
-(`cmake/a733-mimus-board.cmake:2`). `apps/os/os.h:3` describes the image as
-"the mimus board composition plus" OS features.
-
-- **Correct structure:** an OS core target built from L0 and L1 sources, and
-  an `add_sunstone_application()` CMake function that links one or more
-  applications. mimus becomes one caller.
-- **Severity:** blocks a second application. **Effort:** large.
-
-### 2. No application interface exists; images are told apart by numbered workloads
-
-- **Fixed start list:** `apps/os/start.c:9` names `"mimus"`, and
-  `apps/os/services.c:22` gives it a fixed 3 s supervision window.
-  `apps/os/prepare.py:329` and `checks/os-image-link.py:290` refuse any
-  other application list.
-- **Numbered workloads:** one integer, `workload` (`apps/os/os.h:17-33`,
-  `include/a733_board_application.h:54-59`), combines the device set with
-  mimus interaction modes. The return path admits workload 2 only.
-- **Boot loader reads OS session layout** and **per-application session
-  overlays:** resolved on 2026-12-13. The OS has no session; the stage-2
-  loader no longer includes `apps/os/os.h`, and the storage session that mimus
-  overlaid is gone.
-- **Correct structure:** the application's code states its placement. Its
-  inputs and outputs are files on the volume, and every service that the
-  image links is available to it. The boot loader writes the launch
-  contract and reads no application layout.
-- **Severity:** blocks a second application. **Effort:** medium to large.
-
-### 3. OS features reach applications through source patches
-
-The build inserts OS behaviour into mimus source files with text patches:
-capture source selection, CPU clock waits, worker binding and the GPU
-queue (`apps/os/application.patch`, `apps/os/recognition*.patch`). The
-monitor is composed the same way, with more than 20 `apply_build_patch`
-calls against `platform/a733-smp-cached/boot.c`, `link.ld` and
-`continue.S`.
-
-- **Correct structure:** stable L1 calls that applications make
-  (`ss_clock_ready()`, `ss_capture()`, `ss_gpu_open()`), and explicit
-  monitor hook points for interrupt routing, return save and restore, and
-  the SVC table.
-- **Severity:** blocks a second application. **Effort:** medium to large.
-
-### 4. The launch and return protocol is shaped for recognition
-
-- **Transcript result buffer:** the return API is
-  `os_cpu_return_begin(text, bytes)` into a 16 KiB transcript buffer
-  (`apps/os/cpu-return.c:10-13,52-63`).
-- **Recognizer arena by address:** the EL3 terminal cleans the recognizer
-  arena at a fixed `0x46000000`–`0x47000000`
-  (`apps/os/cpu-return/terminal.patch:34`). The host runner backs up the
-  same range (`apps/os/cpu-return-host.py:58,259`).
-- **Hand-kept interrupt save list:** the list names the thermal and GPU
-  interrupts and the recognition core (`apps/os/cpu-return-spi.c:1-20`).
-  When the route count differs, the code skips the save without any report.
-- **Build and entry checks:** the build refuses any worker count other than
-  eight (`cmake/a733-os-cpu-return.cmake:2-7`). The entry guard that fixed
-  clock rates and a 70 °C trip has since been removed.
-- **Three fixed upload addresses:** the upload layout is three mimus files
-  (two models and a WAV) at fixed addresses with pinned hashes
-  (`apps/mimus-board/host.py:11-26`). The EL3 code publishes
-  `mimus_asset_address[3]` (`apps/os/identity.c:226`).
-- **Correct structure:** a generic `ss_finish(result, bytes)` that writes an
-  OS-owned result record. Inputs and outputs are files on the volume, which
-  the host builds and backs up whole. The interrupt save list is derived
-  from the interrupt table, and the host decodes results with the
-  application's decoder.
-- **Severity:** blocks a second application. **Effort:** medium.
-
-### 5. The host channel is the mimus USB protocol, and OS diagnostics travel inside it
-
-Operations 0–4 of the mimus frame (`0x424d494d`) carry status, transcript,
-storage sector, keyboard trigger and acknowledgement. The OS fault, NPU,
-thermal and performance-mode operations 5–8 are `#ifdef` branches in the
-mimus handler (`apps/mimus-board/usb0.c:13-35,75-110`).
-
-- **Correct structure:** an OS-owned host channel with reserved OS
-  operations and an operation range assigned to each application.
-- **Severity:** blocks a second application. **Effort:** medium.
-
-### 6. Applications use the generic GPU compute queue
-
-The production service accepts a trusted program, leases of GPU memory and
-160-byte jobs through `include/gpu_queue.h`. The OS owns the firmware,
-interrupt, device lifecycle and immutable GPU map. The external mimus
-application owns its linear kernel, tensor admission, placement and CPU
-fallback. `apps/queue-add` uses the queue without an application-specific
-change to the driver.
-
-Host queue, arithmetic and native instruction checks and independent source
-review pass. Physical queue execution remains unqualified. The small generic
-qualification service remains separate, as the
-[queue design](designs/gpu-compute-queue.md) specifies. The queue clears no output
-memory implicitly.
-
-### 7. The NPU has one built-in client
-
-- **One OS-created client:** the OS NPU service has one slot and one client
-  task that the OS creates. Its policy is fixed: a 1 s submit cap and a 60 s
-  work window (`apps/os/npu.c:185,248-250,291-297`).
-- **Recognizer build gate:** the NPU build option refuses audio, radio and
-  headset with the message "requires recorded recognition"
-  (`cmake/a733-os.cmake:69-79`).
-- **Correct structure:** runtime slots handed to registered application
-  tasks, and deadlines per request.
-- **Severity:** blocks a second application. **Effort:** medium.
-
-### 8. Audio capture is the recognizer's input path
-
-- **Recognizer limits in the OS:** the capture call returns one complete
-  16 kHz mono WAV of 1–5 s per "recognition generation"
-  (`apps/os/os.h:70-72,158-163`). Admission enforced the length limits
-  (`apps/os/admission.c:49`) until the session's removal on 2026-12-13.
-- **Fixed rate:** the I2S platform binding refuses every rate other than
-  16 kHz (`drivers/audio/a733_i2s_platform.c:272`), although the I2S core
-  supports 8–192 kHz.
-- **Fixed period size:** cyclic receive requires 4,096-byte periods
-  (`drivers/audio/a733_i2s_stream.c:93`, `drivers/dma/dma_service.c:514`).
-- **Correct structure:** a capture stream opened with a format descriptor,
-  delivering a ring of periods into a buffer that the client supplies. WAV
-  framing and length limits move to the application.
-- **Severity:** blocks a second application. **Effort:** medium.
-
-### 9. Fixed physical addresses stand in for a memory map
-
-The address `0x43000000` holds the mimus model or the radio profile
-depending on the build. The address `0x46000000` is the recognizer arena,
-and the EL3 terminal also hard-codes it (`apps/mimus/recorded.h:9`,
-`apps/os/os.h:181`).
-
-- **Correct structure:** a region table generated by the linker, used by
-  the monitor, the host tools and applications.
-- **Severity:** awkward. **Effort:** medium.
-
-### 10. Kernel placement publishes default application roles
-
-`A733_SMP_APPLICATION_CORE` and `A733_SMP_APPLICATION_WORKER_CORE` name
-the default application pair in `include/a733_smp_placement.h`. They select
-A55 cores 2 and 3 before A76 admission, and A76 cores 6 and 7 afterwards.
-The legacy application adapter and the GPU compatibility interrupt route use
-these defaults. Applications select their own main and worker cores in their
-init hook (`ss_main_task`).
-
-- **Remaining compatibility name:** `OS_RECOGNITION_CORE` still names the
-  GPU compatibility image's core selection.
-- **Target structure:** the kernel publishes cluster masks. Applications
-  request cores, and each interrupt route names its own target core.
-- **Severity:** awkward. **Effort:** small.
-
-### 11. OS mechanism lives in applications or in the mimus repository
-
-- **USB safety guard:** `usb_guard`, the host USB re-enumeration budget and
-  xHCI health check, is imported from `~/git/mimus/tools` by about 20 board
-  tools (`tools/a733-returning-host.py:30-32`). No board tool runs without
-  a mimus checkout. Severity: blocks a second application. Effort: small.
-- **C++ runtime sections:** a mimus patch adds the C++ constructor and heap
-  sections to the linker script (`apps/mimus/link.patch`).
-- **NPU interrupt binding:** the binding lives in a demonstration directory
-  (`apps/npu-interrupt/irq.c`), and the OS includes it from there.
-- **Watchdog code:** five launchers arm the watchdog with their own
-  literals, and the OS keeps a second renewal implementation
-  (`platform/a733/maintenance_watchdog.c`, `apps/os/watchdog.c`).
-- **Duplicate admission in mimus:** mimus keeps its own contract magic
-  numbers, its own admission and mapping checks
-  (`apps/mimus/admission.c:7-22`).
-
-### 12. Tooling has no generic launcher
-
-- **Copied tooling:** 69 application directories hold 224 Python files,
-  about 32,000 lines. One module-loading helper is defined in 116 files.
-- **Per-application runners:** each probe has its own prepare script, host
-  adapter and runner against fixed addresses.
-- **Gate assumes mimus:** the integration gate configures every OS variant
-  with the mimus application (`tools/integration-gate.py:225,232`).
-- **Correct structure:** one launcher driven by the contract, with prepare
-  and run steps, and one shared helper module. The gate builds the OS
-  without applications, then runs each application's own checks.
-- **Severity:** awkward. **Effort:** large.
-- **Status:** implemented for OS images. `tools/board.py` launches every OS
-  image from its load segments, the bench volume and one contract
-  ([board-runner.md](board-runner.md#launch-an-os-image-on-the-bench));
-  `tools/dev-run.py` passes its commands to it. GPU-return and NPU images
-  still have per-application runners.
-
-### 13. Application headers and tools sit in OS directories
-
-- **Demonstration headers:** thirteen `include/a733_*_application.h`
-  headers are per-demonstration wire formats. Some drivers take them as
-  arguments: `a733_g2d_commands` takes the G2D demonstration's operation, and
-  the DisplayPort driver includes the demonstration's 720p constants.
-- **mimus code:** the mimus float read-out (`include/pvr_compute_mimus_readout.h`)
-  and the mimus NPU tools (`tools/npu-mimus-*`) also sit outside mimus.
-- **Severity:** cosmetic to awkward. **Effort:** small to medium.
-
-## Refactoring order
-
-The order keeps each step small enough to review and lands the enabling
-interface before the services that use it.
-
-1. **Independent moves:**
-   - move `usb_guard` into `tools/`;
-   - add the C++ sections to the base linker script;
-   - move the NPU interrupt binding into `platform/a733/`;
-   - rename the placement roles to cluster masks;
-   - move the demonstration headers into their application directories;
-   - make the integration gate build the OS without an application.
-
-   Each move is small and touches files outside the work in progress on GPU
-   bisection, NPU inference and watchdog recovery.
-2. **Application interface and OS core target:** define the
-   L2 interface header, build the OS core without mimus, and add
-   `add_sunstone_application()`. In the same step:
-   - generate the start list from the applications' names;
-   - replace workload numbers with a device bitmap;
-   - make the boot loader read no application layout.
-
-   mimus becomes the first application, and a minimal second application
-   proves the interface.
-3. **Generic launch, return and host channel:**
-   - `ss_finish()` for results;
-   - inputs and outputs as files on the volume, which the host backs up;
-   - an interrupt save list derived from the interrupt table;
-   - an OS-owned host channel with operation ranges;
-   - one launcher driven by the contract.
-4. **Device services:**
-   - the GPU compute queue, replacing both current compute services;
-   - the NPU link-time model table and multi-client slots;
-   - the audio capture stream with a format descriptor.
-
-   These can proceed in parallel because each owns separate files.
-5. **Retirement:** remove the single-model NPU path, the per-probe runners
-   that the generic launcher replaces, and the remaining fixed addresses.
-
-Steps 2 and 3 edit `cmake/a733-os.cmake`, `apps/os/` and
-`apps/os/cpu-return-host.py`, which the current GPU, NPU and watchdog work
-also edits. Those branches should merge before step 2 starts.
+Storage owns the FAT32 mount and file descriptors. Its request dispatch and
+volume state still use types with SSH names, and the SSH file binding is built
+into every image through the storage object library. Put the shared request
+and file types with their storage owner and keep the SFTP adaptation in SSH.
+Preserve file policy, cancellation, write fencing and the single worker.
+[Storage owner](../apps/os/storage.c) and
+[storage object sources](../cmake/sunstone-os-core.cmake)
 
 ## Completion test
 
-A new application that is not mimus, for example an image classifier on the
-NPU with a GPU preprocessing kernel, must build, upload, launch and return
-its results with these properties:
-
-- it adds files only under its own `apps/<name>/` directory;
-- it edits nothing under `drivers/`, `platform/`, `boot/`, the OS core
-  build files or `tools/`;
-- mimus passes its existing recognition checks as an application of the
-  same OS core.
+Use a small external workload that adds no OS source changes. Build through
+its own registration and launch it with the standard runner. Verify that a
+workload combining camera input and inference can use the same diagnostic
+commands and file transfer workflow as a shell image. Exercise an absent
+optional device, confirm that application startup reports the available
+volume or its failure, and check that a stop retires device work before
+return. Keep recognition and accelerator qualification tied to their
+own artifacts. [Bench launch](board-runner.md#launch-an-os-image-on-the-bench),
+[SSH status](status/ssh.md) and [hardware inventory](hardware.md)

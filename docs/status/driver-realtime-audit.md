@@ -1,48 +1,74 @@
 # Driver completion, CPU cost and idle wakeups
 
-**Status: implemented.**
-
-This audit covers the I/O paths under `drivers/`, `platform/`, `runtime/` and `apps/os/`. Its findings identify loops, service hops, critical regions and copied buffers that need workload-specific review. Source occurrences establish neither execution frequency nor a worst-case bound.
-
-**Software evidence:** host.
-
-**Board-qualified scope:** Finite NPU recognition, thermal capture, GPU lifecycle,
-read-only SD and CPU timer/notification composition have passing owner records.
-Comparative driver latency, CPU cost and idle power remain unqualified.
-
-Physical driver timing and idle power are unmeasured. Host models cover the selected ready-step, notification and deadline changes.
+Native owners use interrupts and deadline waits for several device paths.
+Source inspection identifies where a request can wait, copy data or hold up
+other work. A source count or host model cannot establish physical latency,
+CPU occupancy or idle current.
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| JPEG ready programming in one advancing poll | host-tested | 659 writes in one call | `driver-realtime-audit-ranked-findings` in [driver-realtime-audit.jsonl](../evidence/driver-realtime-audit.jsonl) |
-| USB serial and UVC ready-step waits | host-tested | at most 32 ready passes before a precise wait | same record, `driver-realtime-audit-host-checks` |
-| Display validation once per prepare, request and replay | host-tested | walks per prepare, start and stop: 13 to 3 | same records |
-| Native NPU, thermal, GPU and read-only SD owner waits | finite board scope | zero idle timer wakes on observed NPU waits; zero wakes in the retired SD observation | [NPU](../evidence/npu-owner-events.jsonl), [thermal](../evidence/thermal-owner-events.jsonl), [GPU](../evidence/gpu-owner-events.jsonl), [SD](../evidence/sd-owner-events.jsonl) |
-| Remaining findings (USB0, DMA, audio, G2D, CE, other families) | open | counted costs, incomplete physical scope | `driver-realtime-audit-ranked-findings`, `driver-realtime-audit-other-families` |
-| Latency, CPU cost and idle current on admitted paths | open | none measured | `driver-realtime-audit-board-comparisons` (not run) |
+| Path | Implemented and host-checked scope | Board-demonstrated scope |
+| --- | --- | --- |
+| USB0 device transport | [The native owner](../../apps/os/usb0-wait.h) masks INTID 188 on entry, handles endpoint status in task context and waits for the interrupt, reply notification or deadline. | [USB status](usb.md) records a PIO exchange and clean return with the retired takeover path. Current interrupt delivery and reply timing need a targeted measurement. |
+| USB host | [The host owner](../../apps/os/client.c#L704) advances xHCI, dispatches class work and waits for interrupts, requests and deadlines. Host models exercise the ready-step and event waits. | One full-speed serial peripheral, keyboard events, 1080p30 MJPEG streaming and webcam reconnection passed in returning runs. Serial application-observed receive gaps were 473 µs p50 and 1,943 µs p95 with 40 µs xHCI moderation. [USB status](usb.md) |
+| JPEG decoder and G2D | Open or submit runs on the owner. The decoder waits on INTID 81 and publishes packed pixels after draining. G2D waits on INTID 83 and writes the application's mapped output. [Decoder](../video-decode-os.md) · [G2D](../g2d-os.md) | JPEG decoded 64 exact 48-by-32 frames on one open. Warm medians were 12.8 µs from trigger to interrupt and 343.8 µs from submission to pixel publication. G2D has finite fill, copy, rotate and format conversion records. [Video](video.md) · [G2D](display-g2d.md) |
+| NPU, GPU, thermal and SD | Owner notifications replace periodic idle rechecks in the audited compositions. SD0 uses INTID 193 after open. During card identification the owner yields while commands advance and sleeps for explicit timing holds. | Finite NPU recognition, GPU lifecycle, thermal capture and read-only SD load passed in the owner records. The staged port 3-3 boot identified its card 157 ms after open started. Separate SD records cover SDR104 reads and scratch-card writes. [NPU](../evidence/npu-owner-events.jsonl) · [GPU](../evidence/gpu-owner-events.jsonl) · [Thermal](../evidence/thermal-owner-events.jsonl) · [SD owner](../evidence/sd-owner-events.jsonl) · [Card boot timing](../evidence/radio.jsonl) (`1797811663189660166-e312c061`) · [Storage](storage.md) |
+| DMA0 and audio | The DMA0 ISR masks INTID 143 and notifies its owner. The owner verifies completion, drains and synchronizes memory before publishing success. Host checks exercise DMA and I2S waits. | Standalone I2S0 loopback and a finite OS capture from a biased input passed in their respective images. Current DMA0 RAM-copy authority, capture and completion timing need qualification. [DMA](memory-dma.md#dma) · [Audio](audio.md) |
+| HDMI and cryptographic engine | The native display owner waits for vertical blank to observe flip completion. The cryptographic engine owner waits on INTID 200 and limits cipher input and output cache maintenance to the spans used by each task. [Display](../../apps/os/display.c) · [Cryptographic engine](../../apps/os/ce.c) | Qualify sink output and flip timing, and engine completion and retirement within the admitted security profile. [Display](display-g2d.md) · [Security](security.md) |
 
 ## Open work
 
-1. Qualify USB0 INTID 188 delivery and application reply wakeups on the
-   board. The native OS implements the IRQ binding and precise deadline waits
-   for protocol and health timers.
-2. Add a bounded EL0 privileged serial submission path and more than one outstanding TX per endpoint.
-3. Qualify read-only SD completion timing and the separate writer path. The read-only binding routes INTID193 and has a verified file-load record; storage writes need separate coordinator review.
-4. Establish current nonsecure DMA authority, then qualify the implemented interrupt completion and precise-deadline path against the 25 microsecond masked-region and 250 microsecond delivery targets.
-5. Physically validate the [event-driven audio owner](../designs/dma-audio-owner-events.md) after DMA authority and input prerequisites are met.
-6. Replace the tick-paced display replay and per-MMIO validation checks.
-7. Notify G2D readout by task-end IRQ and batch its copy and guard scans; a 720p frame needs 113 copy wakes.
-8. Carry authenticated lengths into native CE cache synchronization and use the CE completion IRQ; a 16-byte AES task maintains 7,872 bytes of cache ranges.
-9. Qualify xHCI interrupt latency with HID and UVC peripherals. Connect and
-   validate JPEG decode completion wakeups with USB camera traffic.
-10. Bind the [remaining provider waits](../designs/remaining-owner-waits.md) and qualify physical [network](../designs/network-owner-events.md) and [headset](../designs/bluetooth-uart-events.md) events. USB decoder, SPI, PCIe/NVMe and camera paths retain separate open work. Measure long quiet-state owner rates and physical WFI residency; finite workloads and host wait cases do not establish them.
-11. Measure baseline and candidate latency, throughput, CPU cost and idle current on admitted device paths, which need the USB, video and display prerequisites in [USB status](usb.md), [video status](video.md) and [display status](display-g2d.md).
+1. Bound USB host work under camera load. The host owner now runs in the
+   [elastic A55 pool](../designs/service-placement.md) with its interrupt on CPU0.
+   At 40 µs interrupt
+   moderation, one 1080p30 camera run spent about 80 µs per owner pass on
+   125 µs completions. The higher-priority USB2 owner and the PMIC owner shared
+   CPU0. The supervisor reported 1,019 ms without PMIC progress. The 1 ms
+   camera moderation setting has passing stream records. Use it for the next
+   concurrent camera and periodic control workload. Measure USB owner CPU
+   time, its longest runnable interval, PMIC progress and sensor-to-control
+   completion tails before changing priority or moderation. Include a load
+   transition and report maxima alongside percentiles. Keep ring advancement
+   tied to actual event consumption. [USB records](../evidence/usb.jsonl) ·
+   [Event drain](../../drivers/usb/a733_xhci.c#L1942) ·
+   [Scheduler latency](latency.md)
+2. Shorten and bound USB serial transmit ownership for control traffic. The
+   application mailbox has one shared transmit slot and keeps it until the
+   caller reaps the result. The native driver also retains one transfer across
+   all ports. Use a privileged submission that validates and claims the caller
+   range before acceptance. Claim the request atomically before publishing
+   its sequence and payload if multiple tasks can submit. Where a stream needs concurrent writes, give the
+   endpoint a bounded queue and retain each loan through completion or verified
+   cancellation. Measure submission, completion and application notification
+   separately with a serial peripheral during the camera workload. [Mailbox](../../apps/os/usb-service.c#L344) ·
+   [Native transmit](../../drivers/usb/host/serial-native.c#L147)
+3. Exercise UVC-to-VE0 decode on the board before changing buffer ownership.
+   UVC publishes a token for the frame slices. The run-time decoder accepts a
+   contiguous JPEG range, copies compressed input to its guarded buffer and
+   copies packed planes out after completion. The USB frame pin has a host
+   test and lacks a decoder caller. Start by gathering compressed data into a declared buffer with the existing
+   APIs. Measure gather time, decoder owner
+   time, pixel publication and frame release. If the gather is material,
+   connect the pin to a single gather into the decoder's admitted input and
+   release it after the last read. [UVC lease](../../apps/os/usb-service.c#L324) ·
+   [Decoder copy](../../apps/os/video_decode.c#L478)
+4. Qualify the USB0 interrupt and application reply path, and the current DMA0
+   interrupt and deadline path once nonsecure DMA authority is established.
+   Check the 25 µs maximum masked-region and 250 µs delivery targets for DMA,
+   then exercise the current audio owner with an admitted source. Measure
+   idle wakes, residence in the CPU's wait-for-interrupt state and board current separately from finite transfers.
+   Use each subsystem's own evidence for [SD](storage.md), [network](../designs/network-owner-events.md),
+   [headset](../designs/bluetooth-uart-events.md), [SPI](buses-rtc.md#spi),
+   [PCIe](pcie.md) and [camera](camera-isp.md).
 
 ## Evidence
 
-Board results with a queue entry are records in `docs/evidence/driver-realtime-audit.jsonl`, added with `tools/evidence.py add`.
+The [audit records](../evidence/driver-realtime-audit.jsonl) preserve source
+counts and host checks for their recorded paths. The tick-paced G2D readout,
+display replay and whole-buffer cipher counts describe the audited
+implementations in those records. Use the linked current native paths and
+board records above for present behavior. The proposed comparative board run
+in this audit's evidence has no result.
 
 <!-- evidence-table:begin -->
 4 records in `docs/evidence/driver-realtime-audit.jsonl`; run `tools/evidence.py sync` to regenerate this table.

@@ -3,7 +3,8 @@
  * time per write call on a virtual clock) and a stub of the OS kit; ss_card_open returns that card. The model refuses writes
  * outside the FAT copies and data area, and ss_finish stores the 512-byte result in the file named by RESULT and exits. In mode
  * 9 with a new volume in the input, it admits only that volume's boot, FSInfo, backup boot and backup FSInfo sectors, both FATs
- * and the root cluster. Sector 0 reads as the image holds it when that is an MBR, else as a synthesized MBR of the arguments'
+ * and the root cluster, where the application's own fresh_boot_sector puts them (checks/storage-write-guard.py checks that geometry).
+ * AU_SECTORS sets the card's allocation unit (default 256). Sector 0 reads as the image holds it when that is an MBR, else as a synthesized MBR of the arguments'
  * partition. MODE_INPUT names a file that replaces /input/mode. Usage:
  *   storage-write-guard IMAGE BASE SECTORS MODE RESULT DELAY_US */
 #define _GNU_SOURCE
@@ -21,7 +22,8 @@ static uint64_t dev_sectors, part_base, part_sectors, delay_us;
 static const char *result_path;
 static unsigned format_certified, format_serial;
 static uint64_t region_fat1, region_fat2, region_data, region_end, region_fsinfo, region_boot = UINT64_MAX;   /* the boot sector is writable only in the format mode */
-static uint64_t new_first, new_count, new_fatsz;   /* mode 9 with a new volume: its range and FAT size (the Microsoft formula, 32 sectors per cluster, 32 reserved) */
+static uint64_t new_first, new_count, new_reserved, new_fatsz;   /* mode 9 with a new volume: its range, reserved sectors and FAT size */
+static uint32_t model_au(void) { return getenv("AU_SECTORS") ? (uint32_t)strtoul(getenv("AU_SECTORS"), 0, 0) : 256; }
 
 /* The model's clock is virtual: it advances only by the waits the application asks for (ss_usb_wait) and by the modeled card's
  * time per write call. Host load therefore never moves the guard relative to the writes. */
@@ -76,7 +78,7 @@ static int allowed(uint64_t s)
     uint64_t fsz = region_fat2 - region_fat1;
     if (r.mode == 9 && new_count) {
         uint64_t o = s - new_first;
-        return s >= new_first && (o <= 1 || o == 6 || o == 7 || (o >= 32 && o < 32 + 2 * new_fatsz + 32));
+        return s >= new_first && (o <= 1 || o == 6 || o == 7 || (o >= new_reserved && o < new_reserved + 2 * new_fatsz + 32));
     }
     return (s >= region_fat1 && s < region_fat2 + fsz) || s == region_fsinfo || s == region_boot || (s >= region_data && s < region_end);
 }
@@ -109,7 +111,7 @@ int ss_card_open(void *region, size_t bytes, struct fwr_device *d)
 {
     (void)region; (void)bytes;
     *d = (struct fwr_device){.context = NULL, .read = dev_read, .write = dev_write, .yield = NULL, .sectors = dev_sectors,
-                             .au_sectors = getenv("AU_SECTORS") ? (uint32_t)strtoul(getenv("AU_SECTORS"), 0, 0) : 256, .max_write_sectors = 256};
+                             .au_sectors = model_au(), .max_write_sectors = 256};
     if (r.mode == 9) { d->transaction = format_transaction; d->write_classified = format_write; }
     return 2;
 }
@@ -155,7 +157,8 @@ int main(int argc, char **argv)
     mode_bytes = load("MODE_INPUT", mode_blob, sizeof mode_blob, mode_bytes);
     if (mode_blob[0] == 9 && mode_bytes >= 32) {
         for (unsigned i = 0; i < 8; ++i) { new_first |= (uint64_t)mode_blob[16 + i] << (8 * i); new_count |= (uint64_t)mode_blob[24 + i] << (8 * i); }
-        if (new_count > 32) new_fatsz = (new_count - 32 + 4096) / 4097;
+        uint8_t boot[512];
+        if (!fresh_boot_sector(boot, new_first, new_count, model_au())) { new_reserved = boot[14] | boot[15] << 8; new_fatsz = le32(boot + 36); }
     }
     result_path = argv[5]; delay_us = strtoull(argv[6], 0, 0);
     uint8_t b[512];

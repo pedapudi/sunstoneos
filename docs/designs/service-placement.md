@@ -1,7 +1,7 @@
 # Declared core placement: service cores, elastic A55 pool and application cores
 
 Status: **elastic A55 pool implemented (`SUNSTONE_A733_ELASTIC_POOL=ON`, default in `SUNSTONE_A733_OS`).** Core 0 stays
-the service core for the tick, supervisor, core-0-bound owners and static SPI entry. Heavy movable OS owners (`board-radio`,
+the service core for the supervisor, core-0-bound owners and static SPI entry. Scheduler timers run locally by default. Heavy movable OS owners (`board-radio`,
 `board-usb2`, `os-video-decode`, `os-video-encode`, `os-g2d`, `os-deinterlace`, `os-ssh`, `ssh-settings`, `os-python`) share the elastic
 A55 pool (`cores 1..5`, minus declared real-time cores and minus core 1 while the NPU is open or statically declared),
 with their interrupts routed statically to core 0. Core 5 is no longer dedicated to the radio owner by default, so

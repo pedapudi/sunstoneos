@@ -1,8 +1,17 @@
 # RTC calendar and alarm while running from the internal RC oscillator
 
-**Status: the crystal is selected at OS start by default (the selection at start is not yet run on the board) and holds on the board (second within 72.4 ppm of the counter); implemented; the RC source, calendar set, alarm and retention hold on the board; the read after the alarm is corrected and not yet run on the board.**
+The board demonstrated the RC calendar, alarm, read after the alarm and
+retention across a supervised return to ROM. A separate board run selected
+the crystal with calendar continuity. The OS attempts that selection at startup
+when the crystal is healthy. Selection at cold startup still needs a board
+test that starts on RC.
+[RTC board records](../evidence/buses-rtc.jsonl)
 
-The board starts with the RTC selected to the internal RC oscillator (clock control 0x401c, source status 0, prescaler 0x0f, calibration clear, RC enabled in `+0x160`). The earlier read-only record measured one RTC second in about 1.1 s; two runs 70 s apart show 59 RTC seconds, so about 1.19 s. The rate is uncalibrated and not asserted. The external-source open of `drivers/rtc/a733_rtc.c` accepts only the external 32.768 kHz source, so it refuses this state. This design adds an RTC mode that writes the calendar and arms one alarm without writing any clock-source register.
+For an inherited RC source, the driver admits the normal RC register state
+and leaves the clock source intact while setting the calendar or arming an
+alarm. With the external oscillator selected, the driver uses the crystal
+mode. The source persists across watchdog resets, so the OS checks what
+the RTC actually holds before attempting selection.
 
 ## Vendor sequence and the diff of our code
 
@@ -32,7 +41,11 @@ Time budget: boot and admission about 1.2 s, wait for the CPU clock owner until 
 
 The V1.2 schematic, sheet 8 ("08_CORE1"), connects crystal Y2 (32.768 kHz, 12 pF load, 20 ppm) between the SoC pins X32KIN (W37) and X32KOUT (V37), with 12 pF C0G capacitors C151 and C158. The pinned device tree feeds the RTC and the other blocks from `rtc_ccu` `CLK_OSC32K` as the low-speed clock (`losc`). The board therefore fits the crystal, and the RC source it runs from is the boot default, not a board limitation. A crystal source would give 20 ppm instead of the measured error of about 16%.
 
-Proposed design (needs the coordinator's approval before any run, because it writes the clock-source selection): apply the manual's section 9.1.7 sequence (`a733_rtc_select_crystal`): select the external oscillator (control bit 0) with the gate (bit 4), poll the oscillator health (status bit 2 clear, four consecutive samples), then accept the external state `(control & 0x193) == 0x11, (status & 7) == 1`. After the switch the existing `a733_rtc_open` and `a733_rtc_set_time` paths apply unchanged. The run reads the calendar before and after, which the switch must preserve, then measures one RTC second against the system counter over ten seconds. The failure case (crystal not oscillating) leaves the RC selected and reports the health bits. The register writes are the control word at offset 0 only, with the key field.
+The driver follows the manual's section 9.1.7 sequence in
+`a733_rtc_select_crystal`. The owner calls it at OS startup if the source
+is RC, then closes the device. The card boot-loop gate counts RTC seconds,
+so using the crystal keeps its window close to the intended ten minutes.
+An unhealthy crystal leaves the RC selected.
 
 ## Crystal selection: vendor sequence and the diff of our code
 
@@ -61,6 +74,10 @@ The service writes only `+0x00` and `+0x04`, and only while the owner runs the s
 
 Time budget: boot and the wait for the CPU clock owner about 9 s, the RC measurement about 7 s (a 1.4 s edge search and five seconds), the selection under 10 ms, the crystal measurement about 11 s, the alarm about 4 s: about 31 s of application. The application reports progress every 0.5 s while it waits for any step, well inside the 2 s progress window.
 
+
 ### Result
 
-The board run selected the crystal at once (four of four healthy samples), the calendar did not jump, and the board now stays on the crystal across runs: the next open sees the external state and does not switch. Since the card gate's boot-loop bound, the RTC owner task (`apps/os/rtc.c`) opens and closes the device once when the OS starts, so the selection happens in every image that starts the RTC service, not only in one whose application opens the RTC. The gate's ten-minute window (`include/a733_card_fel_gate.h`) counts RTC seconds; on the RC they are about 1.19 s (0.73 of real time in the boot-loop proof on 3-1), so the window was about 13.7 minutes. The RTC domain keeps the selection across watchdog resets, so from the first boot of a power epoch the window is real time. Five RTC seconds on the RC took 1.1875 s each; ten RTC seconds on the crystal took 9.99928 s of counter time, -72.4 ppm, which is 22 ppm outside the prediction. The resolution (under 10 ppm) does not account for it, and the crystal, its load capacitors and the 24 MHz counter reference cannot be separated by this measurement.
+The measured rate differed from the system counter by more than the
+fixture's target. An independent timebase is needed to attribute the
+difference among the crystal, its load capacitance and the counter's
+reference. [Crystal switch record `1794487178456460888-f92f1914`](../evidence/buses-rtc.jsonl)

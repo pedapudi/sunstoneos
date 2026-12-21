@@ -1,49 +1,63 @@
 # Large application regions
 
-**Status: implemented.**
+**Status** — Runtime allocation, heap growth and device-specific buffer
+admission are implemented. The OS application runs at EL1 using the kernel's
+identity mappings. Separate EL0 address spaces and ASID switching were
+exercised in earlier images. [Application region design](../designs/large-app-regions.md)
 
-An application takes upper memory, up to the 11 GiB the board maps, from a ledger while it runs (`ss_memory_acquire`), in its own address space (ASID-tagged translation tables, switched at the task switch). An input too large for static memory is read from its file into that memory with `ss_file_read` ([application guide](../application-guide.md#inputs-and-outputs-are-files-on-the-volume)). The same ledger now serves the NPU, the kernel's metadata and the device range list, as one allocator over all DRAM above the OS image: [unified memory](../designs/unified-memory.md). Designs: [large application regions](../designs/large-app-regions.md), [application memory layout](../designs/application-memory-layout.md); creating the test file: [region test file](../designs/region-test-file-write.md).
+## Application allocation
 
-**Software evidence:** host, emulator.
+`ss_memory_acquire` zeroes an extent from the memory ledger on the calling
+task. The allocation rounds to 4 KiB pages, or to 2 MiB blocks for GPU
+access. The ledger takes its ranges from the boot map, starting at
+`0x48000000` and ending below `0x340000000`. The map contains 12 GiB of
+installed DRAM. The usable extent size depends on the boot decode check and
+the space left after reservations, including the application image, the bench
+volume and the probe's top 2 MiB. The ledger grows its metadata at runtime.
+[OS memory API](../../apps/os/memory.c) · [OS ledger](../../apps/os/large.c) ·
+[Allocator](../../kernel/umem/umem.c)
 
-**Board-qualified scope:** A read-only probe image (boot clocks, CPU 494 MHz) took a 1 GiB region, ran EL0 routines in three address spaces and showed the isolation and the 2 MiB and 1 GiB block walk counts. An OS image at the CPU-return top points loaded a 512 MiB file from the card into a region with a matching digest, switched address spaces at the task switch with no measurable cost, and read the region at the single-core rate. A 6 GiB region without a source was written, read, copied and verified word by word, and its three boundary faults were observed. The 80-graph encoder image then ran with its NPU reservation taken from the ledger at admission, and with placement requests at 6, 10 and 12 GiB: 768 exact jobs and a normal return at each, with the published ranges read back, a guard at the low 32-bit alias unchanged at 6 and 10 GiB, and the return cleaning the caches by set/way. Not covered: any run of the partitioned scheduler's hook, the TLB refill counts in the OS image, and the SD0 binding failures of the OS image (QEMU only).
+Applications can load inputs from the volume with `ss_file_read` and return
+an extent with `ss_memory_release`. A GPU queue holds its lease in the ledger
+until context teardown. Write-back GPU output is read-only in the CPU
+mapping so an evicted CPU line cannot overwrite device output. Ordinary
+application extents retain the kernel's read-write identity mapping after
+release. Device-owned application buffers are released by their class.
+[Application guide](../application-guide.md#inputs-and-outputs-are-files-on-the-volume) ·
+[OS memory API](../../apps/os/memory.c) · [OS ledger](../../apps/os/large.c)
 
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| Region ledger, per-application tables, non-global entries | qualified on the board | isolation faults as designed in a probe and on a 6 GiB region | `1793603354809199340-a4ed0f70`, `1793638861895715015-a7176fec`, `1793638933466934204-4dc4152d`, `1793638990638144080-9a9aad2d` |
-| Address-test decode result over the 12,224 MiB map | qualified on the board | no alias, no beacon | `1793600664425885881-a871e54d` |
-| Loader from a FAT32 file, SHA-256 check | qualified on the board | 512 MiB in 24.386 s, 22.0 MB/s, within 12 percent of the card's bus ceiling | `1793633314510847134-f446c660` |
-| TTBR0 write at the task switch | qualified on the board | 4.36 us against 4.40 us per round trip | `1793632829779717086-f7d0d1cf` |
-| Read, write and copy of a 6 GiB region | qualified on the board | read 12.66, write 12.16, copy 5.84 GB/s | `1793637177478128324-7b885910` |
-| NPU reservation from the ledger, with metadata from kernel chunks | qualified on the board | 80-graph encoder, 768 exact jobs, queue open 285 ms, 32 MiB kept after the trim | `1793752782443510918-71e48d74` |
-| Device range list read back after the return | qualified on the board | pages below 4 GiB, because FEL addresses are 32 bits; the runner refuses a head at or above 4 GiB | `1793753010853111400-91014eb3`, `1793758036160485351-c9fae9df` |
-| Cache clean at the CPU return | qualified on the board | by set/way: 0.13 ms on core 0, 0.02 ms on each A55 secondary, 2.49 ms on each A76, against 227 ms per 32 MiB range by line | `1793758036160485351-c9fae9df` |
-| Heap from the ledger | qualified on the board | see [application memory layout](../designs/application-memory-layout.md) | `application-memory-layout-heap-modes` |
-| NPU runtime and tasks from the ledger at the open, EL1 only | qualified on the board | 102,752 bytes in one extent; recognition at 512 frames 422.9 ms against 422.8 ms, same transcript and CRCs | `1794464613159170511-919b9552`, [unified memory](../designs/unified-memory.md) (Device owners) |
-| Partitioned scheduler's task-switch hook | host-tested | builds and boots in QEMU | `checks/qemu-os-boot.py` |
-| Device grant | open | interface only | [design](../designs/large-app-regions.md) |
-| Broadcast TLB invalidation cost (1,000 per second from an A55 core) | qualified on the board | page and ASID forms: control-path maximum 3.54 us against 3.33 us without; all-entries form not cleared (5.38 us jitter in one soak of six) | `application-memory-layout-tlbi-soaks` |
-| Regions requested at run time | open | needs a growing ledger and table pages at run time; the release protocol is in the design | [application memory layout](../designs/application-memory-layout.md) |
+<a id="unified-memory-what-the-board-runs-showed"></a>
+
+## Qualification
+
+| Capability | Evidence | Scope |
+| --- | --- | --- |
+| Runtime allocation and release | Board, port 3-3 | Four CPU-only acquisitions of 256 MiB and 1 GiB on A55 and A76 ran at 5.36–5.38 GB/s for zeroing after clock readiness. The A76 released 1 GiB in 33.5 µs (`1796770395348150736-41848b50`). [Application records](../evidence/application.jsonl) |
+| Application GPU lease | Board, port 3-3 | A queue job used input and output allocated at runtime, produced the expected result and returned (`1796770423023818110-f825f920`). [Application records](../evidence/application.jsonl) |
+| Ledger-backed owners and shared heap | Board, port 3-1 | Guarded stacks and the ledger backed GPU lifecycle tests, SSH, MicroPython and SysInfo. The VM allocation returned to the ledger. An NPU encoder workload also completed 768 exact jobs for placements at 6, 10 and 12 GiB, with list readback at 12 GiB using a list page below 4 GiB for FEL. [Memory layout records](../evidence/application-memory-layout.jsonl) · [Region records](../evidence/large-regions.jsonl) |
+| Runtime allocator failure and reuse | Host and emulator | QEMU exercises acquire and release, heap growth and the distinction between admitted blocks in the first DRAM slot and the upper map. [OS boot checks](../../checks/qemu-os-boot.py) |
+| File load and large-region bandwidth | Board, earlier OS image on port 3-1 | A 512 MiB FAT32 file loaded into a region in 24.386 s with a matching digest. A separate 6 GiB run measured 12.66 GB/s read, 12.16 GB/s write and 5.84 GB/s copy and checked 805,306,368 words with zero mismatches. [Memory and DMA records](../evidence/memory-dma.jsonl) |
+| EL0 isolation and address-space switching | Board, earlier images on port 3-1 | The 1 GiB probe exercised three EL0 spaces. The 6 GiB tests observed the expected access faults. A separate OS image measured 4.36 µs per round trip with a TTBR0 write and 4.40 µs in one space. These results describe the EL0 design. [Memory and DMA records](../evidence/memory-dma.jsonl) |
 
 ## Open work
 
-1. Run the SD0 binding in an OS image through the failure scenarios on a board. `apps/os/large_sd.c` (`os_large_device`, `os_large_device_close`, `os_large_sd_pins`) uses the OS's shared providers and the read-only SD core; QEMU has no SD controller, so its RAM disk covers the loader and four scenarios cover a device that is present and fails (metadata, request start, mid-stream, absent).
-2. Count TLB refills in the OS image: EL0 cannot read the PMU, so the figure needs a counter grant or an EL1 sampler.
-3. Run the partitioned scheduler's `kernel/scheduler/freertos.c` with the hook on a board.
-4. Regions requested at run time: a ledger whose storage grows while the system runs, an upper-memory allocator that serves the request, page-table pages taken at run time, and a break-before-make update of the application's root with `TLBI ASIDE1IS` on every core.
-5. Tearing down a space and reusing its ASID: the pool never takes an ASID back; reuse needs the table clear and the `TLBI ASIDE1IS` described in the design.
-6. Set `TCR_EL1.AS` (bit 36 of both `A733_CPU_COHERENCE_TCR_*` constants) together with the checks and `platform/a733/cpu_continue.c` that pin them, and run the CPU-return images on both clusters, when application teardown or more than 255 applications per boot is needed. The pool already widens to 65535 when AS is set and the hardware reports 16 bits.
-7. A faster card bus mode (SDR104) is the storage task that would shorten the load.
-
-## Unified memory: what the board runs showed
-
-Placements at 6 and 10 GiB passed with identical figures. The third run (12 GiB) was exact and returned normally, but its list page had been placed above 4 GiB and the runner read the 32-bit truncation of its address; the OS now takes list pages below 4 GiB. The return's cache clean had cost 434 ns per `DC CIVAC` on every core, 227 ms per 32 MiB range on cores 0 to 5 and 185 ms on cores 6 and 7, and each range was cleaned eight times. Each core now cleans its own L1 and L2 by set/way as it goes down, reading its cache geometry at run time (Cortex-A55 and Cortex-A76 differ), and core 0 cleans the shared L3 last. The rerun at 12 GiB read the list back with the 12 GiB range, and every core's walk-counter words, which are dirty lines no clean by address reaches, arrived in DRAM. The sweeps took between 0.02 and 2.49 ms. The Arm technical reference manuals for both cores also flush L1 and L2 in hardware once `CPUPWRCTLR.CORE_PWRDN_EN` is set and `WFI` runs; the software sweep on the secondaries is kept so that the result does not depend on that.
-
-The terminal's block-by-block range check (1.3 to 1.5 ms across the eight cores) remains. The rerun's total job time was 694 ms against 657 ms in the 6 and 10 GiB runs; the figure is taken before the return begins, and the difference has not been explained.
+1. Run the current `large-region-test` image on a board with a known input
+   and verify its fold and clean return. Exercise SD0 file-read refusals on
+   the current storage path. The deterministic failure cases use emulation.
+2. Verify that mapped application buffers remain owned until a device drains
+   or retires. The GPU records a ledger lease. Media paths that construct
+   IOMMU spans from application addresses need equivalent lifetime protection
+   through completion and fault recovery.
+3. Qualify permission and cache-attribute changes under representative
+   cross-core use. Separate EL0 spaces would also require a qualified
+   task-switch hook, table teardown and ASID reuse. Those mechanisms belong
+   to the EL0 design and are outside the current EL1 runtime path.
 
 ## Evidence
 
-Board results are records in [`docs/evidence/memory-dma.jsonl`](../evidence/memory-dma.jsonl) and [`docs/evidence/storage.jsonl`](../evidence/storage.jsonl); the host and defect records are in [`docs/evidence/large-regions.jsonl`](../evidence/large-regions.jsonl).
+[Memory and DMA](../evidence/memory-dma.jsonl) ·
+[Storage](../evidence/storage.jsonl) ·
+[Large regions](../evidence/large-regions.jsonl)
 
 <!-- evidence-table:begin -->
 6 records in `docs/evidence/large-regions.jsonl`; run `tools/evidence.py sync` to regenerate this table.

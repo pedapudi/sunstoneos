@@ -1,293 +1,187 @@
-# Design: application memory sized from the build and at run time
+# Application memory layout
 
-Board qualification covers the ledger heap and main stack, uploaded input and output regions, preserving runs, the NPU pool, run-time memory requests and the application image area. Host and emulator checks cover the layout record, scratch regions and preservation estimates. Host checks also cover guarded stack mappings. Complete task stack bounds and board measurements remain open as listed below.
-
-Readers are assumed to know AArch64 stage-1 translation (Arm ARM DDI 0487, D8), the FreeRTOS SMP port, [memory-architecture.md](memory-architecture.md) and [large-app-regions.md](large-app-regions.md).
-
-The build sizes the application image; the application takes the rest of its memory while it runs (heap growth, `ss_memory_acquire`, and the NPU and capture opens). Placement depends on installed memory and the address widths of the devices that can access it. [Memory layout evidence](../evidence/application-memory-layout.jsonl)
-
-## Limits
-
-| # | Limit | Where it is set | State |
-| --- | --- | --- | --- |
-| 1 | Code and read-only data: 2 MiB | `CODE ... LENGTH = 2M` in `apps/os/link.ld` and `apps/board-single-core/link.ld`; `IMAGE_RAM` in `apps/os/cpu-return-host.py` | Designed, not built: the application's code moves to its own image area, sized from the link ("Application image area" below). Today the OS and the application share the 2 MiB; an OS image has 0.75 MB of code and read-only data. |
-| 2 | Data, bss, static stacks and heap: about 10 MiB | `RAM ... LENGTH = 14M` and `ASSERT(__bss_end <= 0x42000000)` in `link.ld`; `__heap_end <= 0x41c00000` in `cpu-return-host.py` | The heap grows from the ledger beyond its linked 1 MiB. OS service stacks use ledger backing. The early boot and EL1 exception stack backing stays in the image. |
-| 3 | Input, work and output regions, GPU buffers, NPU pool: one 48 MiB window | `window` in `tools/memory_layout.py` | Lifted. Regions continue into the slot 1 area (`0x4800_0000..0x7900_0000`) and the upper memory (`0x8000_0000` to the installed memory). |
-| 4 | EL0 reaches only `0x4000_0000..0x4800_0000` through the shared table | `platform/a733/platform.c` maps 64 blocks for EL0 | Lifted for the application's memory: its own tables map it (see "What EL0 reaches"). |
-| 5 | Large regions exist only at build time | [status/large-regions.md](../status/large-regions.md) | Lifted by run-time requests (`ss_memory_acquire`). |
-
-Other constants: the board runner uploads and backs up the FEL reach, `0x4000_0000..0x1_0000_0000` (`tools/board_images.py`); the boot-slot planner loads below `0x4700_0000` (`tools/boot-slots.py`). The ledger takes its entry storage from the memory it manages (no fixed count). A space needs at most `APP_SPACE_PAGES` (13) table pages.
-
-## Decisions
-
-| Question | Decision |
-| --- | --- |
-| What sets an address | One record, `tools/memory_layout.py`, holds the addresses and bounds of the images. The CPU-return host, `tools/board_images.py` and `tools/boot-slots.py` import it; `checks/memory-layout.py` compares it with the linker scripts, `apps/os/identity.c`, `platform/a733/platform.c` and the importing tools, and with `--image` places a linked image against it. A planner that writes the linker script from the record is open. |
-| What stays fixed | The boot ROM, the monitor and the card format pin boot0 and the launcher, the entry at `0x41000000` and the monitor interval `0x42000000..0x42200000`. Standalone profiles also pin their device pools. |
-| Where the application lives | Regions, heap and stacks in the slot 1 area and the upper memory, by the ledger. The image area (text, read-only data, data) above the OS core is open. |
-| How the application is mapped | By its own page tables at EL0, as [large-app-regions.md](large-app-regions.md) designs for upper memory. |
-| How the image is loaded | The FEL upload and the stage-2 loader write each ELF load segment to the address where it links, anywhere below 4 GiB. A first-stage loader that places data above 4 GiB is not built until a consumer needs it; loading an application as a code region (card speed, relocation, instruction-cache maintenance) waits for a plug-in consumer. |
-| Heap, stacks and working memory | Obtained from the region ledger when the application is admitted. While it runs, the application takes more with `ss_memory_acquire`. |
-| Hardware bounds | Checked against `include/dma_address_width.h` for each device allocation, from the device that uses it. |
+The application links into the OS ELF and runs at EL1 in the kernel's
+translation table. Application tasks call the SDK directly and share the
+kernel's trust domain. The loader places the linked image. A common allocator,
+the memory ledger, records ownership of the remaining usable DRAM and supplies
+working memory, stacks, heap growth and device buffers. The identity map gives
+image and working memory the same virtual and physical address. Guarded stacks
+and the FreeRTOS heap use virtual aliases. [EL1 memory map](../memory-protection.md) ·
+[Ledger setup](../../apps/os/large.c)
 
 ## The memory map
 
-Physical DRAM is `0x4000_0000..0x3_4000_0000` (12 GiB). Application memory is identity mapped: a virtual address equals its physical address, so DMA addresses and cache maintenance need no translation table.
+The board's 12 GiB of DRAM runs from `0x4000_0000` to `0x3_4000_0000`,
+exclusive. The boot tables determine which spans the ledger may allocate.
 
-| Range | Contents | Sized by |
-| --- | --- | --- |
-| `0x4000_0000..0x4100_0000` | boot0 and launcher | fixed |
-| `0x4100_0000..0x4200_0000` | OS core, including entry and vectors, OS code and data, linked C heap, and the boot record (`os_boot()`) in the read-only block. Standalone profiles can reserve a linked device pool or uncached block. | the OS build and fixed addresses |
-| `0x4200_0000..0x4220_0000` | monitor, result, contract, boot tables | fixed |
-| `0x4220_0000..0x4800_0000` | USB arena, boot assets and the pinned-address window | existing images |
-| `0x4800_0000..0x7900_0000` | slot 1 area: the bench volume, NPU pool, stacks, heap | the ledger and the runner |
-| `0x8000_0000..0x3_4000_0000` | application image at the start of upper memory, then the bench volume, heap and run-time memory | the linker, ledger and runner |
+| Physical span | Use |
+| --- | --- |
+| `0x4000_0000` to `0x4100_0000` | Boot0 and launcher |
+| `0x4100_0000` to `0x4200_0000` | OS core image, linked C heap and fixed pools where present |
+| `0x4200_0000` to `0x4220_0000` | Secure monitor and boot tables |
+| `0x4220_0000` to `0x4800_0000` | Boot assets and fixed reservations |
+| `0x4800_0000` to `0x7900_0000` | Ledger-managed part of the first DRAM slot, subject to decode admission |
+| `0x8000_0000` to `0x3_4000_0000` | Application image and ledger memory, subject to decode admission |
 
-The application image area places text, read-only data, and data with BSS on 2 MiB boundaries. The ledger places the heap, stacks, working memory and device allocations in the remaining space. [Application image area](#application-image-area)
-
-On a bench boot the runner places the FAT32 volume that holds the inputs and outputs: first fit in the slot 1 area, then the upper memory below 4 GiB (`volume_place` in `tools/board_images.py`). EL3 admission checks that it lies at or above `0x4800_0000`, below 4 GiB and outside the image (`apps/os/admission.c`). The ledger takes the application image area and the volume first (`ledger_prepare` in `apps/os/large.c`), so the heap, the NPU pool, the stacks and run-time requests take what is left. On a card boot the volume is the card's FAT32 partition and takes no DRAM.
+The ledger reserves the linked application span, allocator metadata and any
+bench volume in admitted DRAM. The board runner places the bench FAT32 image
+outside the ELF load segments and below 4 GiB. With card boot, the FAT32
+volume resides on the card. The boot decode probe retains the top 2 MiB of
+DRAM. The decode check establishes address decode. The individual devices
+establish DMA reach and coherence through their own admission and tests.
+[Image layout record](../../tools/memory_layout.py) ·
+[Bench volume placement](../../tools/board_images.py)
 
 ### Hardware bounds
 
-Each bound comes from [dma-address-width.md](../dma-address-width.md) or a driver check. A device allocation is placed below the limit of the device that uses it.
-
-| Consumer | Bound on a buffer's physical address | Other bound |
-| --- | --- | --- |
-| CPU at EL0 and EL1 | the installed memory; the 39-bit input range of TCR_EL1 covers 512 GiB | none |
-| FEL upload and stage-2 loader | below 4 GiB. The FEL request record has a 32-bit address and a 32-bit length (`struct aw_fel_request` in `fel_lib.c` of the pinned sunxi-tools revision `b92f4ed3`), and `fel.c` takes `uint32_t` offsets. Upper memory is reachable only by code that runs on the board | none |
-| GPU | below 2^36 (`platform/a733/gpu_vm_memory.c:7`) | 40-bit GPU virtual addresses |
-| NPU | below 2^40 | device addresses are 32 bits, so the tensors of one graph lie in one 4 GiB device span |
-| IOMMU masters (display, G2D, codecs, camera) | below 2^34 | IOVA below 2^32 |
-| DMA0 | below 2^35 | descriptors below `0xfffff800` |
-| xHCI | below 2^34 with 64-bit addressing, else below 4 GiB | none |
-| PCIe endpoint DMA (NVMe) | below 4 GiB | none |
-| SD and MMC, USB0 | no DMA | none |
-
-The ledger checks each pool against its owner's physical aperture. Owners that can address only the first 4 GiB receive lower memory. [Device owners](unified-memory.md#device-owners)
-
-## Layout record and image loading
-
-The layout record is the single source of the constants in the table above. A host check links the current images with it and compares the section addresses with the build; the linked hello, hello (CPU return) and large-region images are byte-identical to the images built from the earlier constants, including the generated image tables.
-
-The application is linked into the OS image, which is one ELF with several load segments. The runner uploads each segment to its link address, and the stage-2 loader of the card boot copies each extent of a slot to its load address. The FEL upload runs at about 0.55 MB/s ([board-runner.md](../board-runner.md)), so 64 MiB of initialized image takes two minutes. Bss, heap, stacks and regions are not uploaded, and data of that size belongs in input files on the volume, which the application reads with `ss_file_read` into memory from `ss_memory_acquire`.
-
-For the open image area:
-
-- **Segment table.** The runner reads the load segments from the ELF and refuses any that lies outside the extents of the layout record or at or above 4 GiB. The stage-2 loader receives the same list in the slot header.
-- **Zeroing.** The OS zeroes bss, the heap, the stack pool and every region it hands out before the application runs, because DRAM keeps the previous contents after a reset.
-- **Branch range.** A `BL` reaches 128 MiB. `ld.lld` inserts range-extension thunks for AArch64; a host check links an image with a 200 MiB gap and runs it in QEMU.
-- **Data addressing.** `ADRP` reaches 4 GiB from the instruction, so data and bss stay below `0x1_0000_0000`. The heap and run-time memory are reached through pointers and can lie anywhere.
-
-## Heap, stacks and constructors
-
-The image links a 1 MiB heap (`heap_base` in the record). Beyond it the heap grows from the ledger while the application runs; no declaration sizes it:
-
-- When the C library's `sbrk` reaches the limit of its current extent, the memory service allocates zeroed read-write memory in pages, at least a quarter of the heap's size so that the number of extents grows with the logarithm of the heap. It first requests a contiguous extension at the current end. If that address is unavailable, it sets the current end as the lower bound of the ledger search. Newlib accepts a noncontiguous extent above its current heap as a foreign `sbrk` result.
-- The growth sleeps in the memory service, so it needs the scheduler: before the scheduler runs, the heap is the linked 1 MiB. The allocator's lock is a mutex in the OS image (`runtime/newlib_smp.c`), so sleeping inside `sbrk` is allowed.
-- The ledger covers the slot 1 area in every image and upper memory when the decode check passes, so the heap is bounded by the free memory of the image's map, not by a declaration.
-- The static constructors of the application and the C library run once, in `runtime_init`, which `os_application_prepare` calls after `os_large_prepare` has attached the heap; no boot code runs the `.init_array`. A constructor runs before the scheduler, so it takes memory from the linked heap.
-- The OS gives the main task its application address space at admission. A direct FreeRTOS call from a running task gives the child its creator's address-space tag. The OS calls `os_task_create_static_affinity_set` and `os_task_create_static` take an explicit tag. They carry it through task construction, even if the creator blocks or migrates. The scheduler installs the tag before publishing the task to its owner core. OS services pass a null tag for the kernel table. The SDK's `ss_task_create_static_affinity_set` supplies the application's tag. Application init hooks run before the scheduler, when there is no creator to inherit from. They use the SDK call. A direct FreeRTOS creation from an init hook fails the start with detail `0x7a1`. [OS creation interface](../../apps/os/os-task.h) · [Task admission](../../kernel/scheduler/freertos.c)
-- After the init hook, the OS takes the main and GPU peer stacks from the ledger, rounded to 4 KiB pages, using the size passed to `ss_main_task` (or the 64 KiB default) and each peer's declared `stack_bytes`. Their virtual addresses start above the installed DRAM identity map. An unmapped page below each stack catches accesses that cross the stack base. The kernel and application share the lower translation-table levels. The kernel root restricts access to EL1 so the scheduler can initialize and inspect the stacks. Admission fails if the stacks and their tables exceed the available ledger or virtual address space.
-
-### Shared OS heap
-
-The OS implements FreeRTOS `pvPortMalloc` and `vPortFree` over the unified ledger. System-information registration can allocate at EL1 before the scheduler starts. The same pointers reach OS services and application tasks after the scheduler starts. EL0 requests that need backing pages go through the memory service. Allocations that fit in a live span use the allocator's free blocks directly.
-
-Both TTBR0 roots map the heap at the same virtual addresses with write-back, read-write and execute-never permissions. The uppermost level-1 slots reserve enough virtual space for one alias per page in the physical ledger span. A page's physical offset in that span determines its virtual offset in the reservation. This leaves the application and service stack ranges in separate level-1 slots and needs no virtual free list. Boot copies the heap's root entries into the application root. A later allocation installs any missing entries in both roots and shares their lower tables.
-
-As the heap grows, the OS takes spans of 4 KiB pages from the ledger and zeroes them before mapping. Free blocks within a span coalesce. When the last allocation in a span is freed, the OS clears its mappings and invalidates every core's translations for both roots before returning the span to the ledger. Empty table pages return to the same ledger after invalidating cached walks. Available ledger memory sets the capacity. [Shared heap implementation](../../apps/os/shared-heap.c) · [Host check](../../checks/os-shared-heap.py)
-
-### OS stack bounds and guards
-
-OS service stacks and their translation tables take ledger memory. Their aliases descend from below the shared heap reservation, with a 4 KiB invalid page below each stack. The kernel root lets services use their assigned exception level. The application root lets only EL1 read or write the service stacks, so exception handling and context switches can reach them. The native EL1 continuation and exception stacks use a separate guarded aperture below the two application-image table aliases. Each stack's backing resides in protected monitor memory and is absent from the Non-secure identity map. The host walk checks each core's alias, permissions and guard. `SUNSTONE_A733_OS_STACK_WATERMARK` fills the eight mapped stacks and records each core's deepest changed word in the CPU-return report.
-
-In that diagnostic build, admission uses the hardware address-translation instruction to verify the mapped task stack and the guard below it. The translation check runs before the task starts and leaves its stack untouched.
-
-Every OS task allocates a fixed guarded stack rounded to a power-of-two size (16, 32, 64 or 128 KiB) above an unmapped 4 KiB guard page (`os_guarded_task_stack`). Primary and passive idle tasks use 16 KiB guarded stacks. An application that does not call `ss_main_task` gets a 64 KiB guarded main stack.
-
-Every C and C++ translation unit in the OS and its applications compiles with `-Xclang -fstack-clash-protection -mstack-probe-size=4096`. On AArch64, the compiler probes each 4 KiB step of any large stack frame or variable-length allocation in order, so an overflow faults on the guard page instead of stepping past it. OS core and service translation units also enforce `-Wframe-larger-than=8192 -Werror=frame-larger-than`, except `network/ssh/ssh_mlkem.c`, which allows up to 24 KiB for upstream ML-KEM-768 routines and relies on the 4 KiB stack-clash probes.
-
-The MicroPython service takes its guarded stack from the SSH configuration when the service starts. The interpreter checks its C stack against that span while evaluating scripts. The fixture grants 32 KiB plus one guard page. If task admission fails, the stack pages and empty translation tables return to the ledger. [Board evidence](../evidence/application-memory-layout.jsonl)
-
-A linked report marks any registration that still has an unresolved transfer. The guarded allocator uses the declaration supplied by that registration until the image has a complete proof. The gate rejects such a fallback in the compositions listed above.
-
-The EL1 continuation and exception stacks use 1,008 bytes for single-IRQ context saving with FP state and 480 bytes with FP saving disabled. The SVC dispatcher reserves 224 bytes before calling C. The shared self-delete SVC can yield with a live C frame on SP_EL1 (`kernel/scheduler/freertos.c:3567`). The GIC nesting limit therefore leaves that path unbounded. The eight guarded 32 KiB reservations have measured depths from the GPU and SSH board runs below. These depths describe the exercised workloads. [Board evidence](../evidence/application-memory-layout.jsonl)
-
-| Image | Core 0 | Core 1 | Core 2 | Core 3 | Core 4 | Core 5 | Core 6 | Core 7 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| GPU lifecycle | 10,520 B | 992 B | 1,472 B | 1,472 B | 992 B | 992 B | 992 B | 992 B |
-| SSH shell | 10,520 B | 2,656 B | 2,000 B | 2,000 B | 2,048 B | 2,048 B | 1,520 B | 1,520 B |
-| SSH with MicroPython | 10,520 B | 1,520 B | 1,472 B | 1,472 B | 1,520 B | 1,520 B | 992 B | 992 B |
-
-The primary and secondary EL3 entry stacks start before translation, where a guard PTE cannot protect the physical addresses. The primary reserves 16 KiB and each secondary reserves 4 KiB. Their linked startup and assembly transitions lack a complete static bound. The returning GPU and SSH diagnostics measured up to 2,960 bytes on the primary and 552 bytes on each secondary. The EL0 fault-return path uses a dedicated 2 KiB emergency stack per core. The normal-return watermark does not exercise it. [Board evidence](../evidence/application-memory-layout.jsonl)
-
-The optional background-load tasks, control measurement consumer and per-core control measurement tasks keep linked stacks. These tasks are created by the running application and inherit its address space. Their guard mapping and stack bounds remain open.
-
-## What EL0 reaches and what changes in the tables
-
-**Per-application tables.** `app_space_build()` copies the kernel's level-1 table and gives the application's regions EL0 access. Slots 2 and above map as 1 GiB blocks where a slot is one region's, or as 2 MiB blocks where a gigabyte is shared. Slot 1 (`0x4000_0000..0x8000_0000`) is built from `base_l2`, the kernel's 512 level-2 entries (`include/app_region.h`). Each application gets its own copy of slot 1's level-2 page (4 KiB) that keeps the kernel's 64 EL0 blocks below `0x4800_0000` unchanged and rewrites the blocks at and above from the application's extents, so the uncached block at `0x41c0_0000`, the device pools and the monitor interval keep their attributes; a host check compares them entry by entry.
-
-**Permissions.** Text is EL0 read-only and executable (UXN clear, PXN set), read-only data is read-only and non-executable, and data, heap, stacks and regions are read-write and non-executable. Every entry is non-global, as in [large-app-regions.md](large-app-regions.md). The context switch hook writes TTBR0 when the incoming task belongs to another application.
-
-**Boot tables.** `platform_init()` maps `0x4800_0000..` and above for EL1 only, from the `dram_map` list of `platform/a733-smp-cached/memory.c`, when the decode check passes: level-2 blocks below `0x8000_0000`, 1 GiB blocks from there. Application functions that run at EL1 (`dram_nsi_worker` and `dram_qos_worker` in `apps/os/application.c`) need the application text mapped read-only and executable at EL1 as well; that belongs to the open image area. The kernel's slot 1 level-2 page covers `0x4800_0000..0x8000_0000` and slots 2 to 12 are 1 GiB blocks, so the boot tables gain no page and stay within `0x421f_0000..0x4220_0000`.
-
-**EL3 tables for the normal-return terminal.** The EL3 level-2 table covers `0x4000_0000..0x8000_0000`. `platform/a733-smp-cached/memory.c` gives the EL3 level-1 table a 1 GiB block for each gigabyte that holds a work or output region, only where the boot's decode check passed. The terminal (`apps/os/return-terminal.patch`) reads that block for an address from `0x8000_0000` and applies the test it applies to a level-2 block (NS, write-back, inner-shareable, access flag), cleans the region and parks on a block the tables do not map that way. The EL3 publication of the identity step (`platform/a733/cpu_coherence.S`) accepts the installed memory.
-
-**DRAM decode check.** The check runs at EL3 with the MMU off over the ranges `platform.c` lists, so every address the application can use has passed. It never runs after boot, so a run-time request draws only from checked memory. If a range fails, the ledger omits it and an image that needs it fails at admission with a message that names the range.
-
-**CPU-return backup and restore.** Extents come from the layout record, and the runner's reach is the FEL reach of 4 GiB. The backup list holds the uploaded inputs and the image's USB pool (`backup_regions` in `apps/os/host.py`). An extent that reaches or passes 4 GiB is refused for a preserving run, with a message naming the extent and the reach. `tools/board_images.py` estimates the transfer of a preserving plan as two passes of the preserved bytes at the recorded FEL rate (550 kB/s); the runner prints the estimate before the backup, and `tools/board.py submit --preserve-budget-s N` refuses a plan whose estimate exceeds N seconds. A development run makes no preservation claim and transfers nothing. `checks/runner-preservation.py` covers the reach, the scratch attribute, the estimate and the budget; six mutations of the runner each fail it.
-
-The OS takes device pools from the ledger using declared lease capacity, cache policy and each master's aperture. A non-cacheable pool occupies whole 2 MiB chunks with a consistent mapping policy. Standalone board and device profiles bypass OS admission and use their linked reservations. [Device owners](unified-memory.md#device-owners)
-
-## NPU pool and GPU buffers
-
-| | Memory | Who maps it | What contains the device |
-| --- | --- | --- | --- |
-| NPU pool | The largest extent the NPU can address inside one 4 GiB physical window, reserved from the ledger by `ss_npu_open`, sized by the runtime's layout of the application's NPU configuration and refused above 4 GiB (`os_memory_held_acquire` in `apps/os/npu.c`, [unified-memory.md](unified-memory.md)). It belongs to the application. | The CPU: the application's own tables map it read-write at EL0. The NPU: the page tables the runtime builds over the placed regions. | The NPU MMU: only the regions mapped for the NPU's page tables are reachable by it. The OS publishes the range for the return (`apps/os/device-ranges.h`). |
-| GPU buffers | Application memory that the GPU accesses (`ss_memory_acquire` with a GPU access bit), 2 MiB aligned, in the slot 1 area or the upper memory | The CPU: a GPU-written region has no writable alias (EL1 read-only blocks) and an application sees it through its own space. The GPU: only through its own MMU, one mapping per lease (`platform/a733/gpu_queue.c`) | The GPU MMU maps the leases the application asked for, rounded to 2 MiB; the admission refuses a region that overlaps the image, the device pools or another lease and one that is not identity mapped write-back |
-
-The GPU admission accepts any 2 MiB aligned region below 2^36, so GPU buffers take their placement from the ledger.
-
-The NPU pool has no build parameter and no link-time symbol. The EL3 tables map every DRAM block that the decode check passed, and the return cleans the ranges that the OS published, so the pool can be anywhere the ledger has memory. `checks/npu-pool-isolation.py` builds the tables with the production memory layer at several pool placements, including one above 4 GiB, walks them with an independent walker over the whole 32-bit device space, and requires exact translations, permissions and unmapped guard pages.
-
-## Memory requests while the application runs
-
-```c
-enum { SS_MEMORY_READ = 1, SS_MEMORY_WRITE = 2 };
-int ss_memory_acquire(uint64_t bytes, unsigned access, void **base);
-int ss_memory_release(void *base);
-```
-
-`ss_memory_acquire` takes `bytes`, rounded up to whole 4 KiB pages, from the ledger; memory with a GPU access bit takes whole
-2 MiB blocks, because a GPU queue maps its leases in blocks and write-back memory the GPU writes is made read-only for the
-CPU, a permission that the kernel's table holds per block. It zeroes the memory and maps it
-in the application's tables with the access asked for, read or read-write. The address is also the physical address.
-`ss_memory_release` gives back memory that `ss_memory_acquire` returned. Both return `SS_MEMORY_OK` or a negative
-status (`include/sunstone_app.h`).
-
-The work needs EL1: the ledger's metadata, the zeroing through the kernel's mapping and the TLB invalidation. Like the
-other `ss_*` calls, these are plain calls at EL0. Each one puts its request on the caller's stack, links it into one
-list and wakes the EL1 memory service task (`apps/os/memory.c`). The caller then sleeps on its request notification
-index. The main task sleeps in its OS wait, which the supervisor counts as blocked: the work
-waits on no device and is bounded by the memory it zeroes. The service runs on the service cores at the lowest priority
-above idle, so zeroing delays no other service. These are setup and teardown calls, not calls for a control loop.
-
-**Ledger.** The unified ledger (`include/umem.h`) already takes its entry storage from the memory it manages, so a
-run-time request needs no storage sized at build time. A request fails with `SS_MEMORY_NO_SPACE` only when no free
-extent of the size exists. The extent is page aligned (2 MiB aligned with a GPU access bit); a request of 1 GiB or more is placed on a 1 GiB boundary when
-one is free, as the ledger places every such request (`alloc_locked` in `kernel/umem/umem.c`), which keeps large gaps
-whole. The kernel's table maps all of it read-write already, so a page extent changes no entry; only write-back memory the GPU writes does, and it is whole blocks. The board run's 1 GiB extents lay at `0x8000_0000`.
-
-**Table pages.** Admission builds the space with its own level-2 page for every gigabyte the kernel maps
-(`APP_SPACE_PRIVATE_TABLES` in `include/app_region.h`). The exception is a gigabyte that one of the application's
-regions covers whole, which stays one 1 GiB block. That is at most the 13 pages the space could need before. A request
-therefore never replaces a table descriptor, whose old value other cores' walks may have cached. It changes only
-block entries of pages the space owns. The pages are registered with the cache-policy tables as before, so a chunk
-conversion keeps them in step.
-
-**Mapping.** The application's space is a CPU space of the ledger (`umem_map`, `space_ops` in `apps/os/large.c`).
-`app_space_set_access` (`kernel/appmem/app_region.c`) gives EL0 access to the extent's blocks, or takes it away. Every
-block is checked before the first store: a grant needs the kernel's EL1-only block, a removal a block with EL0 access.
-
-**TLB invalidation.** A grant changes valid entries, not invalid ones, because every space maps all of DRAM at EL1. The
-block was the kernel's EL1-only block, and an EL1 access through the space (an interrupt handler on a core that runs
-the application, for example) can leave that entry in a TLB under the space's ASID. The architectural rule that a
-translation which faults is never cached does not cover this: the stale entry is valid and denies EL0 with a permission
-fault. `checks/app-region.py` shows the stale denial in its TLB model. Each grant and each removal therefore ends with
-one `TLBI ASIDE1IS` and `DSB ISH`. That form was measured in the soaks below and allowed up to 1,000 per second; it
-reaches every core, so no record of the application's cores is needed. A release removes the access, invalidates and
-only then returns the extent to the ledger (`umem_free`), so no other owner gets memory that a stale entry still maps.
-The requesting task executes an `ISB` before it returns from the call.
-
-**What a release accepts.** Only memory that `ss_memory_acquire` returned has the ledger's record of a mapping in the
-application's space. The heap and the stacks were placed at admission and have none, so their release is refused with
-`SS_MEMORY_NOT_OWNED`. Memory that a device class holds, such as the NPU pool (`os_memory_held_acquire`), is refused as
-well.
-
-**Zeroing.** The memory service prepares the extent in 2 MiB steps outside the ledger lock before installing the
-application mapping. It uses `DC ZVA` on Normal memory where the hardware supports the extent's alignment.
-`SS_MEMORY_CPU_ONLY` declares that the extent will stay with the CPUs. Coherent CPU caches make the zeros visible
-without a clean. GPU-accessible, service-held and undeclared write-back extents still get a clean. The ledger retains
-the dirty state of a CPU-only extent until a later clean or cache-policy conversion.
-
-On port 3-3, 1 GiB CPU-only acquisitions completed in 93.0 to 93.1 ms with zero clean time. The service task ran on a
-Cortex-A55 core for both caller affinities. The zeroing and clean control and the current result are in
-[the application evidence](../evidence/application.jsonl), entries `1796968758956013868-554ff81f` and
-`1796969176287688758-c0b8e15d`.
-
-### Real-time cost of the broadcast invalidation
-
-`TLBI ...IS` is broadcast to every core of the inner shareable domain, and the receiving cores stall their translations until it completes. The robots run control loops above 1 kHz with a highest-priority wake latency target of 10 µs or less and a control-path jitter target of 5% of the period, so the design limits when one can be issued:
-
-- **When one can happen.** Only inside `ss_memory_release()` and `ss_memory_acquire()` calls of the application itself, executed by the service task. No interrupt handler, context switch, driver, fault handler or timer issues one. A context switch writes TTBR0 and needs no invalidation because every entry is non-global and carries an ASID. The static path (the space built before the main task starts) issues none after boot.
-- **Never on a hot path.** An application's control loop acquires its memory before it enters the loop and releases it after it leaves.
-- **One per call.** Acquire and release each issue one `TLBI ASIDE1IS` (see "TLB invalidation" above). The earlier plan assumed acquire needs none because its entries would be invalid; they are valid EL1-only entries. It also preferred a deferred or local invalidation on release. The broadcast form needs neither a reserved extent nor a record of the application's cores, and the soaks below allow it.
-- **Measured.** Soaks of 25 s on port 3-1 run the mimus recognition on eight workers with the control path at 10 kHz on core 4 (250,000 periods per soak) and an OS task on core 5 that issues 1,000 invalidations per second (`SUNSTONE_TLBI_ISSUER`, `apps/os/tlbi-issuer.c`; forms 1 `TLBI VAE1IS`, 2 `TLBI ASIDE1IS`, 3 `TLBI VMALLE1IS`). The page and ASID forms raise the control path's maximum latency from 3.33 us (no task) to 3.54 us at most, and the 99.99th percentile stays within 0.5 us. The all-entries form gave one soak of six at 5.62 us with a jitter of 5.38 us against the 5 us bound, which the data neither tie to the invalidation nor exclude. The page and ASID forms are therefore allowed as the fallback of the release protocol up to 1,000 per second; the all-entries form is not used. The record is `application-memory-layout-tlbi-soaks`. The earlier latency-diagnostic runs (issuing core waits at most 9.8, 8.6 and 6.8 us) could not resolve a few microseconds. Unmeasured: 100 per second, invalidations of entries the receiving cores use, and receivers on the Cortex-A76 cores.
-
-**Fragmentation.** The mapping stays identity, because device DMA uses physical addresses. A request therefore needs contiguous physical memory. The ledger places a request of 1 GiB or more on a 1 GiB boundary when one is free, which keeps large gaps whole. A request that fails for fragmentation returns `SS_MEMORY_NO_SPACE` and does not report the largest free extent. If fragmentation shows in practice, the remedy is to separate virtual from physical addresses for CPU-only memory (discontiguous 2 MiB extents at consecutive virtual addresses). Memory that a master reads or writes stays identity mapped, or is reached through IOVA mappings by the masters behind the IOMMU (display, G2D, codecs, camera). Masters without an IOMMU (DMA0, xHCI, the PCIe endpoint, and the NPU aside from its own MMU) need physical contiguity or a per-transfer scatter list. This step is not scheduled.
-
-## Qualified runs
-
-| Run | Figure | Record |
-| --- | --- | --- |
-| Heap from the ledger, 1 GiB heap at `0x8000_0000`, modes 0 to 3 | mode 3 returns the expected 128-byte result | `application-memory-layout-heap-modes`, `1793650900758260472-be096b75` |
-| Preserving run, regions in the slot 1 area | 44,040,192 bytes backed up, estimate 160.1 s under a 240 s budget, scratch region left out | `1793652142808675717-ffd657dd` |
-| Preserving run, regions above 2 GiB | same plan at `0x88000000`, `dram_restored` true | `1793670225972455043-c4f45b62` |
-| NPU graphs with the pool at `0x78600000` | seven graphs `match` | `1793665683000181061-de31a526`, `1793668814201417903-92757416` |
-
-The records are in [the evidence file](../evidence/application-memory-layout.jsonl).
+Device allocations must fit the physical aperture of every master that uses
+them. The ledger applies those limits and alignment requirements when the
+owner declares the devices. A CPU address or a successful CPU access does
+not establish device access. The GPU and NPU program their own translation
+tables, and camera, display and codec paths use the system IOMMU where
+supported. Keep addresses and lifetimes with the owning driver.
+[DMA address widths](../dma-address-width.md) ·
+[Device owners](unified-memory.md#device-owners)
 
 ## Application image area
 
-Status: **implemented and checked on the board** for card boot and run-time memory acquisition. The application area lifts the core image's limit on application text, read-only data and writable allocations. The Mesa Vulkan driver is a consumer with about 12 MB of text ([gpu-vulkan-on-board.md](gpu-vulkan-on-board.md)). Running the static constructors and the init hook at EL0 before setting PXN on application text remains open.
-
-**Why the code cannot grow in place.** The OS core lies between addresses that the boot chain and the tools name: the entry at `0x4100_0000`, the uncached block at `0x41c0_0000` and the monitor at `0x4200_0000`. Code, read-only data, data, bss, heap and device pool share the 12 MiB below the uncached block. Code that is 12 MB long does not fit there with anything else, whatever the length of `CODE`.
-
-**Where it goes.** The application's text, read-only data, data and bss leave the core and form one area that starts at `0x8000_0000`, the first byte of the upper memory. Text comes first, then read-only data, then data and bss, each starting on a 2 MiB boundary, because the CPU tables give one access per 2 MiB block. The area ends at the end of the application's bss rounded up to 2 MiB; the link alone sets its size, and three partly used blocks waste less than 6 MiB. The OS, FreeRTOS and the C and C++ libraries stay in the core, which keeps its addresses. The base is fixed because the FEL upload and the card's stage-2 loader write the segments before any OS code runs, so the link must name the address. `0x8000_0000` lies above every fixed range of every image profile. It lies below 4 GiB, which the FEL request and the stage-2 loader require. It lies within the 4 GiB that `ADRP` reaches from the core. Calls from the area to the OS, about 1 GiB away, exceed the 128 MiB of `BL`, so `ld.lld` inserts a range-extension thunk on each such call; calls within the application stay direct. Application memory stays identity mapped: virtual address equals physical address.
-
-**How the link places it.** The image links the objects from the application's `SOURCES` as `libsunstone-app.a`. The core contains the OS services listed in `LIBRARIES` ([application ABI](app-abi.md)). The OS link script (`apps/os/link.patch`) places `.app_text`, `.app_rodata` and `.app_task_init_array` in `APP (rx)`, and `.app_data` with `.app_bss` in a separate `APP_RAM (rw)` region starting at `__app_data_start`, aligned to 2 MiB after `.app_task_init_array`. Keeping writable sections in their own region ensures an empty `.app_data` never merges into `.app_rodata`'s read-only load segment. The script defines `__app_image_start` and `__app_image_end` around the area, `__app_rodata_start` and `__app_data_start` at the starts of the second and third parts, and `__app_bss_start` and `__app_bss_end` around the bss. The program headers describe the executable, read-only and writable spans.
+The OS core starts at `0x4100_0000`. Application objects form a separate image
+area at `0x8000_0000`. The linker starts text, read-only data and writable
+data on 2 MiB boundaries and rounds up the end after BSS. EL1 maps text
+read-only and executable, read-only data read-only and execute-never, and
+writable data and BSS read-write and execute-never. The ledger keeps those
+descriptors when it adopts the kernel's tables. A call from the application
+area to the OS can exceed the 128 MiB reach of `BL`, so the linker emits a
+range-extension thunk when needed.
+[Linker layout](../../apps/os/link.patch) ·
+[Application permissions](../memory-protection.md#application-image-blocks)
 
 ### Application link limit
 
-The application starts at `0x8000_0000`. Its link region ends at 4 GiB, the address ceiling of FEL and the card loader. The linker places each permission class on the next 2 MiB boundary and rounds the area end to the same boundary. The segment sizes come from the application's objects. The lower image still has a bounded address range because the entry, the uncached pool and the monitor occupy fixed addresses.
+The area ends at or below 4 GiB to fit the FEL and card-loader address limits.
+The board runner reads the ELF's `PT_LOAD` program headers. It places the
+initialized bytes at their linked addresses and accounts for the full segment
+size when placing other data. The card-slot tool packages the application
+segments as extents for stage 2. Startup zeroes BSS. Large inputs such as model
+weights can stay in files on the volume and be loaded with `ss_file_read` into
+application-owned memory.
+[Card slots](../boot-slots.md#sparse-slots) ·
+[Application guide](../application-guide.md#inputs-and-outputs-are-files-on-the-volume)
 
-The host check links an application archive containing 12 MiB of text through the native OS linker script. It verifies the executable, read-only and writable spans from the program headers, places an allocation above them, and rejects a span that crosses 4 GiB. [Memory protection](../memory-protection.md#application-image-blocks)
+## Heap, stacks and constructors
 
-**How the loaders learn the size.** No tool holds a length. Each reads the image's `PT_LOAD` segments: it uploads or copies `p_filesz` bytes to `p_paddr`, and reserves `p_memsz` bytes there.
+Newlib starts with the linked heap and obtains more pages from the ledger in
+`_sbrk`. It first requests an extension at the current end, then looks for a
+free extent above it. Growth rounds to 4 KiB pages and requests at least one
+quarter of the current extent to limit growth calls. Newlib handles a
+noncontiguous result above its current heap. Constructors and the
+application's init hook run at EL1 after ledger setup and before the
+scheduler. Newlib's allocator lock serializes heap growth while tasks run.
+[Newlib heap](../../runtime/newlib.c) ·
+[Application startup](../../apps/os/application.c)
 
-- **Board runner.** `tools/board_images.py` accepts a segment in the record's extents or in `[0x8000_0000, 4 GiB)`. The backup of a preserving run (`apps/os/cpu-return-host.py`) covers the segments as well as `image_ram`.
-- **Card boot.** A slot carries, besides the image below `0x4700_0000` and its assets, the extents of kind 3 for the area, loaded inside `[0x8000_0000, 4 GiB)` ([boot-slots.md](../boot-slots.md)). Each holds a run of area segments' file bytes, and the gaps between extents are not written; the image's start-up zeroes the bss. `slot_extents` in `apps/os/card.py` builds them from the program headers (one extent until the stage-2 loader admits several: [sparse slots](../boot-slots.md#sparse-slots)), `tools/boot-slots.py plan --area` places them, the stage-2 loader copies them (`extent_valid` and `dma_range` in `boot/a733/stage2/loader.c`), and the runner's boot-once check (`boot_once_slot` in `tools/board_images.py`) requires the slot to name the submitted image's extents. This support lands as step 2b, before step 3, so that card boots keep working once images have the area.
-- **Bench volume.** The runner places the volume outside the image's load segments (`volume_place` in `tools/board_images.py`).
-- **OS.** It reads its own symbols, which are weak, so an image without the area has none. At boot, `ledger_prepare` (`apps/os/large.c`) takes the area from the ledger as one kernel extent with no access, before any other allocation, so no allocation can take it and no space maps it differently from the kernel. The boot code zeroes the bss with the image's own bss (`platform/a733-smp-cached/start.S`), and the startup publishes the area as it publishes image RAM (`platform/a733-smp-cached/continue.c`).
+### Shared OS heap
 
-**How the MMU maps it.** The table builder (`area_tables` in `platform/a733-smp-cached/memory.c`) maps each level-1 slot that the area occupies with a level-2 table of 2 MiB blocks from boot, and maps the area as it maps the image's own text, read-only data and RAM blocks today:
+FreeRTOS allocation through `pvPortMalloc` uses a separate heap. It takes
+zeroed spans backed by ledger pages and maps them at virtual addresses
+derived from their physical offsets. Adjacent free blocks within a span
+coalesce. Freeing the last block in a span removes its aliases and
+invalidates their translations before the backing pages and any empty page
+tables return to the ledger. [FreeRTOS heap](../../apps/os/shared-heap.c) ·
+[Alias mapping and teardown](../../apps/os/large.c)
 
-| Part | Kernel table, and every space |
-| --- | --- |
-| Text | read-only at EL1 and EL0, executable at both |
-| Read-only data | read-only at EL1 and EL0, execute-never |
-| Data and bss | read-write at EL1 and EL0, execute-never |
+### OS stack bounds and guards
 
-Kernel code runs in every task at EL0 and in that task's space. A service task that wakes an application task links that task's FreeRTOS list item in the application's BSS, so every space needs write access to the data. The latency diagnostic's scheduler hooks execute application code at EL1 from the first task creation. The static constructors and init hook also run at EL1 before the scheduler (`os_application_prepare` in `apps/os/application.c`).
+The OS maps the main and GPU peer stacks at admission. The main stack
+defaults to 64 KiB. Service, idle and dynamically allocated FreeRTOS task
+stacks use the guarded system stack allocator. Stack backing is rounded to
+4 KiB pages and mapped above an unmapped 4 KiB guard. A caller-supplied
+static stack depends on the caller's storage. The native EL1 continuation
+and exception stacks have a separate guarded mapping backed by protected
+monitor memory. Compiler stack probes touch intermediate pages of a large
+frame so that a growing stack faults on the guard. Watermarks describe the
+depth reached by an exercised workload. A general stack-depth bound still
+requires coverage of the other paths and configurations.
+[Stack allocators](../../apps/os/large.c) ·
+[EL1 stack mappings](../../platform/a733-smp-cached/memory.c) ·
+[Board stack records](../evidence/application-memory-layout.jsonl)
 
-The two area tables live with the kernel tables. EL1 accesses them through the last two pages of the alias block (`include/os_memory_tables.h`). Each core flushes them and includes them in its checksum (`platform/a733/cpu_coherence.S`). The ledger adopts the tables through `umem_policy_adopt`, and the space builder keeps their application image blocks through `app_region_image_block`.
+## Memory requests while the application runs
 
-`checks/kernel-xn.py` walks the area's permissions and `checks/qemu-os-boot.py` exercises it through startup and allocation. The slot checks verify that stage 2 can load an area extent and that the boot runner binds it to the submitted ELF. The board evidence covers a stop-on-finish card image on port 3-1 and the relocated `apps/memory-acquire` image on port 3-3. [Card boot evidence](../evidence/card-fel-recovery.jsonl) [Application evidence](../evidence/application.jsonl)
+`ss_memory_acquire` obtains a contiguous extent rounded to 4 KiB pages,
+or to 2 MiB blocks when a GPU access flag is set. A request can fail even
+when enough bytes are free in total if no extent meets the size, alignment
+and device constraints. Acquisition zeros the extent on the calling task,
+in steps outside the ledger lock. With `SS_MEMORY_CPU_ONLY`, coherent CPU
+caches can retain the zeros. Other write-back allocations clean the extent
+during preparation. Use device-specific buffers or explicitly admitted
+device-access memory for DMA.
+[Memory API](../../apps/os/memory.c) ·
+[Allocator](../../kernel/umem/umem.c)
 
-The cost is upload time: the FEL upload carries 0.55 MB/s, so 12 MB of application text adds about 22 s to every FEL run. A card boot reads it at card speed.
+Ordinary extents use the existing read-write identity map, including with
+only `SS_MEMORY_READ` requested. Write-back GPU output uses read-only CPU
+block descriptors to prevent dirty CPU lines from later overwriting the
+GPU's output. With non-cacheable GPU memory, both CPU and GPU writes are
+permitted when requested. Cache policy changes and GPU output permission
+changes update the kernel's block descriptors and invalidate affected
+translations. There is one EL1 table and no address-space switch in this
+path. [Cache policy and permissions](../../kernel/umem/umem_policy.c)
 
-## Limitations and open work
+Release takes the base address and checks ledger ownership. Device classes
+release their own allocations after close or retirement. A GPU queue
+records its leases in the ledger through context teardown, so release
+returns `SS_MEMORY_BUSY` while a lease is active. Normal release changes
+allocation ownership, and the identity mapping remains accessible. The
+caller must retire all CPU and device access before releasing an extent.
+An old pointer can access memory that has since been reused.
+[Release and GPU leases](../../apps/os/large.c)
 
-1. **Application image area** (text, read-only data, data above the OS core): renamed application sections, a `layout.ld` produced from the record by a two-link build, boot-table text mapping at EL1 and EL0, stage-2 loader extents and thunk checks for the real size. Board run: a returning image whose text is 40 MiB, run to a normal return, with an EL1 call into the text.
-2. **Run-time requests** (`ss_memory_acquire`, `ss_memory_release`): done. Checked on the host (`checks/app-region.py`), in QEMU (`checks/qemu-os-boot.py`, the `memory-` cases) and on port 3-3 by `apps/memory-acquire` (entry `1796764520102396469-ade1feb4`; see "Zeroing" in the section on memory requests).
-3. **Stack pool**: worker stacks from the ledger with a guard block below each.
-4. **Planned checks** for the open items: `checks/memory-layout.py` equality of the record with the constants for every image and equal section sizes between the two links. Then `qemu-os-boot.py` with a 100 MiB text; a 256 MiB input file in the bench volume whose EL0 checksum equals the host's; one NPU graph from a 96 MiB pool above `0x4800_0000` with output equal to the 48 MiB pool run.
-5. **Decode check coverage.** The check proves linear decode, not that the memory firewall passes Non-secure accesses or that no other master writes. A bus error resets the board through the watchdog.
-6. **FEL address width.** The protocol limit is verified from the pinned tool source; the runner refuses higher addresses.
-7. **Upload time.** An initialized image above tens of megabytes costs minutes per run at 0.55 MB/s.
-8. **Start-up order.** A static constructor that calls `malloc` before admission refuses the application at admission (QEMU case `heap-after-early-sbrk`); the constructors run after the heap is attached, so only another caller of `sbrk` before admission still refuses it.
-9. **Stale memory.** Every extent handed out must be zeroed, and boot-time zeroing of the heap and bss has to be measured against the supervision window.
-10. **EL1 execution of application text.** The kernel tables must map it, and the application's EL1 worker functions have to be listed in the layout record.
-11. **Fragmentation** of an identity-mapped space: a long-running application can fail a large request that enough free memory in total could serve.
-12. **ASIDs.** The pool hands out 255 and never returns one ([large-regions status](../status/large-regions.md), items 7 and 8); release of an application space is out of scope.
-13. **Real-time cost of invalidation:** measured at 1,000 per second from a Cortex-A55 core (above). Open: 100 per second, invalidations of entries that the receiving cores use, and receivers on the Cortex-A76 cores.
+### Allocation and translation costs in control loops
+
+Allocate and touch control-loop buffers and create workers during setup.
+Keep `malloc` growth, large runtime acquisitions, device opens that change
+cache policy, and buffer release out of the periodic loop. Those operations
+can take shared allocator locks, zero or clean memory proportional to the
+request, or broadcast translation invalidations. Bulk inference on another
+core can still affect the loop through DRAM traffic and shared translation
+maintenance. Measure worst-case control-loop latency with representative
+inference, capture and storage activity before choosing a deployment budget.
+[Performance architecture](../performance-architecture.md)
+
+## Recovery
+
+A guard fault or other synchronous exception in an application task is a
+board failure. The failure record survives in RTC breadcrumbs and the
+watchdog resets the board. In a normal bench finish, the runner halts the
+application and device owners, reads results over USB0, then sends
+`reboot usb`. The board resets into FEL. Bench runs reject DRAM preservation.
+[Bench ending and fault handling](failure-return.md)
+
+## Qualification and open work
+
+- **Host and emulator.** Host checks verify linked placement, EL1
+  permissions and native exception-stack mappings. QEMU exercises task
+  stack guard faults, heap growth, constructor allocation, runtime acquire
+  and release, and admitted lower and upper memory.
+  [Layout check](../../checks/memory-layout.py) ·
+  [Permission check](../../checks/kernel-xn.py) ·
+  [Table walks](../../checks/cpu-table-walks.py) ·
+  [QEMU boot checks](../../checks/qemu-os-boot.py)
+- **Board.** Port 3-3 demonstrated 256 MiB and 1 GiB allocations and release
+  on A55 and A76, and a GPU job using runtime allocations. Port 3-1
+  demonstrated ledger-backed stacks and heap under GPU, SSH and MicroPython
+  workloads, and card boot of an image with relocated application sections.
+  [Region qualification](../status/large-regions.md#qualification) ·
+  [Stack and heap records](../evidence/application-memory-layout.jsonl) ·
+  [Card boot records](../evidence/card-fel-recovery.jsonl)
+
+Media paths that accept application addresses need a retained lease through
+completion and fault recovery. A bounds lookup alone leaves the extent
+eligible for release. Reuse the ledger's device-mapping lifecycle and test
+release during a queued job and after retirement. Give Newlib growth
+extents their own allocation class so public release cannot return heap
+pages, and align the SDK comments with the EL1 behavior. Qualify allocation
+and cache-policy change under concurrent device traffic and a periodic
+control load. [Media extent lookup](../../apps/os/large.c) ·
+[Runtime heap growth](../../apps/os/memory.c)

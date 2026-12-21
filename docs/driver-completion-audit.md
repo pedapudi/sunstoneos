@@ -1,11 +1,13 @@
 # Driver writes require independent completion evidence
 
-The completion audit covers all 243 tracked files under `drivers/`, including
-213 C files. Each inventory names the register-writing functions, their manual
-or pinned vendor-source contract, and the implemented wait. The inventories
-also trace native callbacks to their MMIO barriers and vendor inter-write
-delays. Files that delegate completion or contain no register writes are
-listed explicitly.
+The linked inventories cover the driver tree at the audited revision
+`b35fe342e` (243 tracked files under `drivers/`, including 213 C files).
+They record the register-writing functions, their manual or pinned vendor
+contract, and the wait in that revision. They also trace native callbacks to
+their memory barriers and required inter-write delays. Files that delegate
+completion or contain no register writes are listed explicitly. The counts and
+coverage apply to that revision. Review the selected build and its owner
+binding for current paths.
 
 | Inventory | Files | C files | Driver directories |
 | --- | ---: | ---: | --- |
@@ -19,27 +21,32 @@ fixture requirements. Source inspection and host models establish software
 ordering and failure behavior. Physical timing, engine drain and repeated board
 operation require separate qualification.
 
-The CPU clock driver waits for UPDATE to clear before comparing N. Its native
-adapters complete writes with DSB, and its transition retains boot0's 20 µs
-interval between staging N and requesting UPDATE. The full CPU clock check
-passes against the current driver. The
-[stale-readback regression](../checks/register-latency.py) executes repeated
-raises and lowers at three modeled latencies. Temporary mutations reproduce
-premature verification and UPDATE capturing N before the vendor interval.
-The [native CPU adapter check](../checks/os-cpu-clock-native.py) executes both
-compiled write adapters with CPU-side posted stores. Reverting DSB leaves an
-accepted store outstanding when the callback returns.
+The [CPU clock driver](../drivers/clock/a733_cpu_clock.c) waits for UPDATE to
+clear before comparing N, then checks PLL lock independently. Its native
+adapters use a Data Synchronization Barrier (DSB) and observe boot0's minimum
+20 µs interval between staging N and requesting UPDATE. The recorded
+[stale-readback check](../checks/register-latency.py) exercises repeated raises
+and lowers at three modeled latencies. Its negative cases expose premature
+verification and early capture of N. The recorded
+[native adapter check](../checks/os-cpu-clock-native.py) executes compiled
+writes with posted stores. Removing the barrier leaves a store outstanding
+when the callback returns.
 
 The shared [C](../checks/register_latency.h) and
 [Python](../checks/register_latency.py) register effect preserves pending status
 and stale fields until explicit virtual time reaches completion. Register reads
 do not advance it. Separate effects represent independent acknowledgments,
 such as UPDATE completion followed by PLL lock. The Python helper also queues
-CPU-side posted writes until explicit transaction completion. This boundary is separate from peripheral application: early
-acknowledgment under Device-nGnRE can precede endpoint arrival. Existing models
-that separate requests from independent completion remain in use.
+CPU-side posted writes until explicit transaction completion.
+Device-nGnRE permits early write acknowledgment. The model can represent a
+store acknowledged at the CPU before it reaches the peripheral and a separate
+delay before the peripheral applies it. Test the completion evidence required
+by the dependent operation at each boundary.
 
-Three independent reviews cover hardware sequence, correctness and recovery for
-the protected driver changes. The component inventories identify the focused
-checks, mutation evidence and their limits. Raw commands, logs and measurements
-remain under `~/.cache/sunstoneos/build/model-fidelity-1031/`.
+The component inventories link the recorded software checks and their limits.
+The [driver timing audit](status/driver-realtime-audit.md) links current
+owner bindings, finite board demonstrations and remaining integration work.
+For each changed owner, follow the current build through completion or timeout
+to buffer publication and retirement. Use the existing fixtures to cover late
+or lost completion before adding a board case. A successful wake alone leaves
+engine drain and DMA visibility to be verified at the relevant boundary.

@@ -12,13 +12,12 @@ A slot holds only the image. The image reads its configuration, its firmware
 and its inputs as files from the card's FAT32 partition
 ([card files](#the-cards-files)).
 
-Status: the host tool [boot-slots.py](../tools/boot-slots.py), the loader in
-[boot/a733/stage2](../boot/a733/stage2) and the card tools in
-[apps/os/card.py](../apps/os/card.py) are implemented and pass host checks.
-Earlier builds of the loader have booted cards on ports 3-1 and 3-3
-([card-boot.md](designs/card-boot.md)). The loader described here, which takes
-the build ID from the header and writes version 3 of the contract, has not run
-on a board.
+The host planner, loader and card tools have [software checks](#checks).
+Earlier slot formats booted on both ports. Port 3-3 has booted the current
+image-only format under runner control, including a sparse six-extent slot
+and a version 3 OS contract. The recorded power cycle used an earlier format.
+See the [card boot evidence](designs/card-boot.md) for the remaining
+qualification of autonomous power-up, fallback and recovery.
 
 ## Card layout
 
@@ -186,7 +185,10 @@ clock changes and final controller stop use the same lifetime bound.
    Headers, unaligned destinations and the last partial sector use a private
    bounce buffer. Padding never overwrites bytes beyond an extent.
 4. A digest mismatch after clean read completion tries the other valid slot.
-   A transfer fault retains the descriptors and borrowed destination and parks.
+   A header or payload read error ends selection. If a fault leaves DMA
+   ownership or a buffer borrowed, the loader preserves the descriptors and
+   destination and parks. A clean shutdown can return to FEL without trying
+   the other slot.
 5. Before the [entry path](#the-entry-path-writes-the-os-contract) or
    ROM return, require the core to be READY without a borrowed buffer or DMA
    ownership. Verify controller and IDMAC idle, stop the card clock through
@@ -304,32 +306,21 @@ predict throughput.
 
 ### Load time
 
-Across about 100 card boots of one board, with a loader that hashed in C, the
-time from reset to the OS rose by 0.717 s for each MB of slot payload. The bus
-reads about 21.5 MB/s, or 0.05 s per MB, so nearly all of that time was the C
-code, about 2,240 instructions per 64-byte block, running with the instruction
-and data caches off.
+The loader uses the core's SHA-256 instructions when available and falls back
+to the C implementation otherwise. While a slot loads, `a733_stage2_hashing`
+([cpu.c](../boot/a733/stage2/cpu.c)) clears CPTR_EL3.TFP and enables the
+instruction cache. It then disables and invalidates the instruction cache
+and restores CPTR_EL3 before the entry-state check. Data accesses remain
+uncached with translation off.
 
-The loader hashes with the SHA-256 instructions when the core has them. While
-a slot loads, `a733_stage2_hashing` ([cpu.c](../boot/a733/stage2/cpu.c)) clears
-CPTR_EL3.TFP and turns on the instruction cache; afterwards it turns the
-instruction cache off, invalidates it and restores CPTR_EL3, before the
-entry-state check and the entry. The data cache stays off, because with the
-MMU off every data access is a Device access whatever SCTLR_EL3.C holds. The
-[stage-2 README](../boot/a733/stage2/README.md#hashing-with-the-sha-256-instructions)
-gives the reasons and the register sequence.
-
-The SHA-256 instruction loop ([storage_digest_ce.S](../drivers/storage/storage_digest_ce.S))
-runs about 100 instructions and makes eight 64-bit Device reads per 64-byte
-block. The FEL upload digest helper ([board-runner.md](board-runner.md)) makes
-80 32-bit Device reads from DRAM per block and hashed 6.2 to 6.8 MB/s, about
-9.8 µs per block, so one Device read costs about 100 ns. The C code took about
-43 µs per block for 290 loads and stores, which bounds a Device access at
-150 ns. A block should therefore take 0.6 to 1.0 µs, most of it the eight
-reads, and the hash should run at about 65 to 105 MB/s. For a 10.5 MB payload
-that is 0.1 to 0.16 s of hashing after 0.49 s of reading, a slot load of about
-0.6 to 0.65 s instead of about 7.5 s. These figures come from instruction and
-access counts; no board has measured them yet.
+On port 3-3, a runner-requested card boot handed off to the OS 0.680 s
+after reset using the instruction path and a 3.38 MB slot in six extents.
+The comparison run used software hashing and a flat 10.5 MB extent, with
+handoff at 7.948 s. The comparison measures their combined effect on
+reset-to-handoff time. The [boot timeline](designs/card-boot.md#the-boot-timeline-records-each-handover)
+defines the counter origin and the separate hash-duration field.
+[Boot-once records](evidence/radio.jsonl)
+(`1797806160212319069-16f1add0` and `1797804021558677094-7ecd18e2`).
 
 ## Checks before card access and before entry
 

@@ -1,80 +1,114 @@
 # NPU
 
-**Status: implemented.**
+SunstoneOS runs application-supplied graphs on the A733 NPU through a
+synchronous service or a resident queue. The native runtime owns model
+admission, memory mappings, clock and SRAM transitions, IRQ 97 and fault
+retirement. The [NPU implementation](../npu.md) describes both interfaces and
+the host compiler and simulator dependencies.
 
-The NPU path is implemented: native model decoding, mappings, shared-provider startup, interrupt 97 service, runtime clients, resident EL0 queue, loader admission, run-time graph registration, thermal policy, internal clock gating of the idle NPU behind the EL0 queue, and restart after CLOSE for the synchronous service. Hardware values these paths assert (GIC priority views, interrupt routes, CPU identity) are in [the A733 hardware facts](../hardware/a733-facts.md).
+**Implemented.** The synchronous API copies logical tensors and supports
+local restart after CLOSE. The resident queue uses shared tensor buffers,
+fences and FIFO backpressure. It supports run-time registration, tensor links,
+joined submissions and internal clock gating. The resident queue's CLOSE is final
+for the OS lifetime. Its idle clock gate and the synchronous service's local
+stop both leave the NPU power domain and the shared 800 mV supply on.
 
-**Software evidence:** `checks/npu-idle.py` and `checks/npu-idle-queue.py` exercise gating, resume and retained failures. `checks/npu-memory.py` and `checks/npu-mmu.py` check buffer and page-table admission. `checks/os-npu-service.py` covers queue open, graph loading, restart and thermal cancellation. `checks/npu-completion-idle.py` checks the event-to-idle sequence against a register model.
-
-**Board-qualified scope:** At 852 MHz and 800 mV on ports 3-1 and 3-3: finite startup (4.0 ms) and ShuffleNetV2 inference (2.91 ms doorbell to interrupt) with matching outputs, CLOSE, local stop and normal ROM return; the resident command queue (1,000 matched jobs at 10.25 µs p50); the combined image of four NPU jobs under eight CPU workers; the idle benchmark with baseline, control and clock-gating images (61,231 matching jobs each); 15 single-operation graphs, two layer-normalization graphs and shader graphs byte-equal to the SDK simulator; NPU MMU faults on unmapped descriptor and program addresses with recovery in about 32 ms; 31 resident slots at ring depth 64 with backpressure, run-time graph registration and a run-time tensor link; 18 compiled graphs resident from a runner input region; 31 graphs registered by the EL0 application at run time with no graph linked into the OS; the mimus encoder's 16 layers at 512 frames (768 jobs in 233.4 ms with exact outputs, two step jobs in flight, one tensor link per layer, 96 graphs registered from a runner input region); mimus recognition of 20.46 s of speech with the 16 layers on the NPU at 852 MHz and 800 mV (compute 250.7 ms against 599.4 ms on the CPU, text, formatted text and feature checksum equal to the CPU's, and log-probability checksum equal to the host simulator chain's); the failure return of an application that fails with its NPU queue open, with the NPU report published and stopped; 20 cycles of start, inference of ShuffleNetV2 and conv8, CLOSE and local stop in one lifetime with all eight cores loaded (40 runs byte-equal to the reference, restart about 3.1 ms, close and stop at most 102 µs). Repeated transitions of the EL0 queue are not qualified: its CLOSE is final.
+**Host-checked.** [Service checks](../../checks/os-npu-service.py) cover
+construction, declaration and graph admission, restart and thermal
+cancellation with modeled device effects. [Queue and sequence checks](../../checks/npu-queue.c)
+exercise joins across hardware fetch boundaries. [Memory checks](../../checks/npu-memory.py)
+and [MMU checks](../../checks/npu-mmu.py) exercise buffer and translation
+admission. [Idle checks](../../checks/npu-idle-queue.py) cover gating,
+resume and retention. [Owner-event evidence](../evidence/npu-owner-events.jsonl)
+covers notification waits and synchronous timeout at the configured deadline in the
+host model.
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| Startup and SRAM routing | qualified on the board | startup 4.0 ms | [sram route](../designs/npu-sram-route.md), [startup timing](../designs/npu-irq-completion.md) |
-| Interrupt 97 completion and job timing | qualified on the board | doorbell to interrupt 2.91 ms | [irq completion](../designs/npu-irq-completion.md) |
-| OS owner notifications and precise deadlines | one recognition run passes | 512 frames, exact output, zero outer-loop idle deadline wakes | [owner waits](../designs/npu-owner-events.md), [owner evidence](../evidence/npu-owner-events.jsonl) |
-| Per-job overhead removed, vendor operating point | host-tested; default point qualified | 852 MHz at 800 mV | [job overhead](../designs/npu-job-overhead.md) |
-| Loader admission and page-table containment | qualified on the board | MMU fault recovery about 32 ms | [loader admission](../designs/npu-loader-admission.md), `npu-status-admission-qualified` |
-| Graph kinds NN, SP, ACT, transpose, shader | qualified on the board | byte-equal to the simulator | `npu-status-board-scope` |
-| EL0 queue, 31 slots, depth 64, backpressure (the depth is the declared `in_flight` since the one-image NPU series) | qualified on the board | relu 5.45 µs per job, 183,400 jobs/s; add 10.4 µs | [resources](../designs/npu-resources.md), `npu-status-runs-and-queue` |
-| Joined command sequences on the EL0 ring (`npu.sequences`) | qualified on the board | two linked relu graphs as one job: 10.41 µs against 12.17 µs as two dependent jobs, outputs equal to the reference; from the gated idle state the joined job ungates and matches (23.38 µs) | [resources](../designs/npu-resources.md#joined-command-sequences), `1796748664211591031-22b42392`, `1796896511913674791-f6838835` |
-| NPU command and timeout declarations | qualified on the board for one-fetch jobs. Multi-fetch joining and thermal drain checked on the host | 520 KiB declared command budget, 1.5 s caller timeout, 40 exact outputs through 20 local stops | [resources](../designs/npu-resources.md), `1796954556489889631-9102f56e` |
-| Run-time graph registration and links | qualified on the board | 31 graphs registered by the application in 12.5 ms, none linked into the OS | `npu-status-runs-and-queue`, `1793935520100554658-94afd2bd` |
-| Resident graph loading and native preparation | qualified on the board | 96-graph open in 33.72 ms with 768 exact CRCs. Native setup of 145 graphs in 7.36 ms | [resources](../designs/npu-resources.md#what-registration-costs), `1796968809383531182-4974dfe6`, `1796968885579385349-5949127f` |
-| Externally supplied models | qualified on the board | 18 graphs, 22.75 ms per pass | `npu-resources-external-models` |
-| Long attention layers (184 to 276 frames in 92-row blocks) | qualified on the board | 4.83 ms and 8.00 ms per job | `npu-status-long-attention-layers` |
-| Cause of the long-attention failures | qualified on the board | a flat gather width of 65,536 or more, not the bytes or the index table | [long tensors](../hardware/npu-command-formats.md#shader-operations-kind-1) |
-| Attention step of the tiled encoder | qualified on the board | 458.8 µs as two jobs | [tiled execution](../designs/npu-tiled-execution.md) |
-| mimus encoder, 16 layers at 512 frames | qualified on the board | 233.4 ms per pass with exact outputs (768 jobs; 234.0 ms with the task blocked in a wait for 65 percent of it, wake cost 1.5 µs a job) | `1794109002293798247-5e0cadb9`, `1794109672057250443-e8703c20`, `1794110118028576471-71b20fd2` |
-| mimus recognition with the encoder on the NPU, 512 frames | qualified on the board | 422.8 ms against 599.4 ms on the CPU; the 16 layers take 240.3 ms against 418.2 ms; text, formatted text and feature checksum equal the CPU's | `1794132080083764983-dd19316f`, `1794136537959456752-4e4b7609`, `1794107014170351336-e7854a09` |
-| mimus recognition with the subsampling and the encoder on the NPU, 512 frames | run twice on the board; output exact both times, both timing predictions missed | 317.8 ms against 422.8 ms with the subsampling on the CPU, with the subsampling graph in its board form (conv0 over 2 x 2 blocks, the projection as a convolution); the four subsampling jobs take 58.6 ms, 14.7 ms a tile against 17.1 ms for the graph as the model writes it and 11.2 ms predicted from the compiler's cycles; text, formatted text, feature checksum and log-probability checksum equal the host simulator chain's; no code at the ends of its format among 17.7 million counted | `1794468055689078837-d0e79d05`, `1794477852737523960-414cf3cc` |
-| Attention step with the row factors spread by `Tile` (one operation over all heads) | run once on the board, dropped | about 304 µs a step job against 229.4 µs, compute 352.5 ms against 317.8 ms; the compiler estimated 41 percent fewer cycles but writes no estimate for its three shader `Tile` operations, about 170 µs together ([costs](../hardware/npu-op-placement.md#costs-measured-at-65536-elements)); output exact | `1794491788400711310-b14ea0fe` |
-| Conversions between the encoder's graphs with no left shift | qualified on the board at 512 frames; host-tested at 90, 300 and 1024 frames | the application shifts each graph's output codes into the next graph's input format, and a left shift clipped codes outside every saturation count (36 of 360,448 query codes at 512 frames before the repair); the 10 receiving inputs that had more fractional bits than their producers are set to the producer's format in 8 re-exported graphs, and the application refuses a region with any left shift; compute 317.7 ms against 317.8 ms, `lp_crc` equal to the host simulator chain's, no saturated code | `1794501877221324055-64875288` |
-| Entry, convolution and final jobs of the recognition on two graph copies each, alternating by tile | qualified on the board at 512 frames | the CPU fills one tile and reads the previous one while the NPU runs, where it had waited in between; compute 308.6 ms against 317.7 ms with the same outputs (`lp_crc` unchanged); 48 more resident graph entries (145): 11.2 MB more graph copies and 19.7 MB more NPU pool regions, preparation 116.4 ms against 71.6 ms at the boot clock | `1794503978134939430-c6c37888` |
-| Graph copies that share their original's kernel graph copy and coefficients (copy entries of the graph index, version 2) | qualified on the board at 512 frames | a copy's slot maps and loads no coefficients and reads the original's in the original's slot; the recognition's 48 copies: outputs and compute unchanged (308.4 ms, `lp_crc` unchanged), preparation 83.6 ms against 116.4 ms at the boot clock, graph region 16.0 MB against 27.4 MB, published NPU range 54 MiB against 64 MiB, runner launch 115.4 s against 155.0 s | `1794505489803680032-17215a28` |
-| Subsampling mask applied inside the recognition's first subsampling convolution (mimus `npu_subsample.py`, form fold) | qualified on the board at 512 frames | the mask enters as a fifth input channel of the convolution, whose ReLU zeroes the removed rows, in place of a multiplication the compiler places on the shader core (9.36 ms of a 14.6 ms tile); output byte-equal to before (`lp_crc` unchanged); subsampling jobs 21.5 ms against 58.7 ms, compute 271.5 ms against 308.4 ms | `1794512615335201916-41b66297` |
-| Attention position biases and scale folded into the query projection (mimus `npu_encoder_tiles.py`, `query_fold`) | qualified on the board at 512 frames; host-tested at 90, 300 and 1024 frames and on 12 held-out utterances | one 352-output projection with weights [wq; wq]/sqrt(44) and biases (bq + u)/sqrt(44) and (bq + v)/sqrt(44) replaces the entry graph's two shader additions (136 µs each), two scale multiplications and a concatenation; transcripts equal the CPU's, `lp_crc` equal to the host simulator chain's new value, held-out 5.63 percent as before, no saturated code; entry jobs about 0.27 ms shorter, compute 255.3 ms against 271.5 ms | `1794522682691274524-5eac6fe7` |
-| CPU stages around the NPU layers: the front end's frames on all eight workers, and the CTC head on each tile of the last layer (mimus `frontend.cc`, `LayersHook::run_rows`, `npu_layers_set_rows`) | qualified on the board at 512 frames; host-tested at 90, 300 and 1024 frames with 1, 2 and 8 workers | the frames split between the eight workers by each worker's measured log-mel frame time (mimus `mimus_frontend_calibrate`), and the main task runs the head on each tile of the last layer while the NPU finishes the others; features and log-probabilities bit-identical (`feat_crc` and `lp_crc` unchanged); front end 6.33 ms against 9.24, head entirely inside the layers hook; compute 251.3 ms against 255.3 ms (predicted 247.5 to 251: the frames took 4.87 ms against a predicted 2.7 to 4.0); arena peak 5.75 MB against 4.68 MB. With the frames split by the log-mel weights (A55 at 232/1024, against 314 from the integer kernel), the CPU recognition's ranges take 4.06 to 4.10 ms each, against 4.83 ms for the A55 ranges with the integer weights; `frontend_frames` 4.12 ms, output unchanged | `1794590078179771720-1d80956f`, `1796900382122344860-b31aa1b4`, `1796900479423934850-1cde1487` |
-| Accuracy of recognition with the encoder on the NPU | host-tested with the SDK simulator at 90, 300, 512 and 1024 frames; 512 frames on the board | transcripts equal the CPU's at every length; encoder output 1.7, 5.1, 2.9 and 2.8 percent rms from the CPU's; 12 held-out utterances 5.63 percent word errors (8 of 142), as on the CPU | [mimus status](mimus.md), `1794126613592469548-a5cce9e2` |
-| Failure return with the NPU queue open | qualified on the board | returns to the ROM within the 3 s limit; NPU report stopped, nothing retained | `1794129852115418766-3f09a1ed`, [failure return](../designs/failure-return.md) |
-| Idle clock gating | qualified on the board | resume at most 25 µs; no gating at 9 ms gaps | `npu-status-board-scope` |
-| Idle clock gating behind the EL0 queue ([design](../designs/npu-idle-power-owner.md)) | implemented; one board run, latency prediction missed | 34 gates and ungates, none in 5 ms gaps; ungate at most 7 µs; first job after a gated gap 9.75 µs slower (predicted 2 to 7 µs); die temperature does not resolve a saving; every 20 ms gap of the joined image gated (3 of 3) | `1796750409898487948-0df9bb0d`, `1796895505999593045-3607f364`, `1796896511913674791-f6838835` |
-| Combined CPU and NPU image | qualified on the board | four jobs, overlap mask 15 | `npu-status-board-scope`, `1793935467247712577-0bdb29cf` |
-| Restart after CLOSE in one lifetime, synchronous service ([design](../designs/npu-lifecycle.md)) | qualified on the board | 20 cycles under eight-core load: restart plus the kept conv8 job 3.39 ms, close and local stop 85 to 102 µs, 40 runs byte-equal | `1796894955577284642-ee215492` |
-| NPU in a card-booted OS | host-tested | no physical cold boot | [resident NPU](../designs/resident-npu.md) |
-| Rebinding calls for tile loops | open | not implemented | [tiled execution](../designs/npu-tiled-execution.md) |
+The following board results use finite returning images on ports 3-1 and 3-3.
+The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
+[board results](../evidence/npu.jsonl) below.
 
-Designs: [platform](../designs/npu-platform.md), [fast path](../designs/npu-fast-path.md), [full model](../designs/npu-full-model.md). Reference: [NPU MMU exceptions](../reference-backsolve-npu.md#npu-mmu-exceptions).
+| Capability | Board-demonstrated scope |
+| --- | --- |
+| Startup, IRQ completion and local stop | 4.0 ms startup. ShuffleNetV2 gives matching output with 2.91 ms from doorbell to IRQ. The image closes the service, stops locally and returns to ROM. [Startup and IRQ measurements](../designs/npu-irq-completion.md) |
+| Model and operator admission | Published ShuffleNetV2 and selected NN, SP, activation, transpose and shader graphs match reference outputs. Tests cover 15 single-operation graphs and two layer-normalization graphs. A separate test completes 200 jobs. The 184- and 276-frame attention layers execute in blocks of 92 rows at 4.83 and 8.00 ms per job. The tested flat gather width fails at 65,536 elements. [Command format and limits](../hardware/npu-command-formats.md#shader-operations-kind-1) |
+| Synchronous recovery and restart | Injected descriptor and command address MMU faults recover in about 32 ms. Under eight-core CPU load, 20 local stop and restart cycles produce 40 exact ShuffleNetV2 and conv8 outputs. The run with a declared 520 KiB command budget and 1.5 s caller timeout uses single-fetch jobs, with a slowest call of 6.615 ms and a maximum CLOSE plus local stop of 101.125 µs. [Lifecycle](../designs/npu-lifecycle.md) · `1796954556489889631-9102f56e` |
+| Resident queue | A ring with 31 resident slots and depth 64 shows backpressure. The ReLU sweep averages 5.45 µs per job (183,400 jobs/s), and the add sweep averages 10.4 µs per job. This depth belongs to the test configuration. The queue depth is bounded by the application's declared `in_flight` and available memory. [Resources](../designs/npu-resources.md) · `npu-status-runs-and-queue` |
+| Graph supply and tensor links | An application registers 31 graphs in 12.5 ms with no graphs linked into the OS. A separate image loads 18 graphs from a runner input region and runs them in 22.75 ms per pass. Compatible resident tensors are linked at queue open. `1793935520100554658-94afd2bd` · [Model-pack evidence](../evidence/npu-resources.jsonl) |
+| Joined submissions ([issue 15](https://github.com/pedapudi/sunstoneos/issues/15)) | Two linked ReLU graphs produce exact outputs through the public API with one fence per joined pair. A joined pair averages 10.365 µs, against 12.184 µs as two dependent jobs, and the first joined pair after gated idle takes 22.625 µs. This meets the public join milestone for one hardware fetch. The 524,280-byte limit is per fetch. The multi-fetch builder has host evidence and awaits a board run. [Joined sequences](../designs/npu-resources.md#joined-command-sequences) · `1796954447746298538-647795e8` |
+| Resident queue idle clocks | At the 10 ms gate threshold, the idle test reports 34 gates and resumes, with none in 5 ms gaps. The longest ungate is 7 µs. First-job median latency is 16.67 µs after 20 ms idle and 6.88 µs after 5 ms. The joined-job image gates and resumes in each of three 20 ms gaps, with exact outputs. Energy savings and break-even idle time are unmeasured. [Power owner](../designs/npu-idle-power-owner.md) · `1796895505999593045-3607f364` · `1796896511913674791-f6838835` |
+| Concurrent work and failure return | Four NPU jobs match with eight CPU workers active and overlap confirmed for every job. A separate application failure with an open queue returns to ROM within the 3 s limit and reports the NPU stopped with no retained resources. `1793592717914134756-b95efca0` · `1794129852115418766-3f09a1ed` · [Failure return](../designs/failure-return.md) |
+
+### Recognition
+
+On port 3-3, the NPU-assisted mimus image processes one 20.46 s recording with
+512 encoder frames. It runs subsampling and all 16 encoder layers on the
+NPU and keeps the front end and CTC head on the CPU. Compute takes 250.701 ms
+across 772 NPU jobs, compared with 599.4 ms in the recorded CPU baseline.
+This figure excludes model and graph preparation and runner transfer.
+Graph preparation for the 145-entry pack takes 62.899 ms, including 7.360 ms
+of native setup. The text, formatted text and feature checksum match the
+CPU reference. The log-probability checksum matches the quantized host
+simulator chain. `1796968885579385349-5949127f` ·
+[CPU baseline](mimus.md)
+
+The encoder-only image opens a 96-graph pack in 33.719 ms and runs 768 jobs
+in 233.524 ms with every output CRC matching the reference. The workload
+keeps up to two step jobs in flight, with one tensor link per layer.
+`1796968809383531182-4974dfe6` · [Tiled execution](../designs/npu-tiled-execution.md)
+
+Host simulator runs yield the CPU transcript at 90, 300, 512 and 1024 frames.
+On 12 held-out utterances the simulator chain and CPU both produce 5.63%
+word error rate (8 errors in 142 words). The board evidence covers the
+512-frame recording. [Recognition status](mimus.md)
 
 ## Open work
 
-The remaining NPU levers first, each with its saving and risk, then the qualification work. Per-operation times come from the measurement-only build option `SUNSTONE_NPU_OP_TIMING` (run `1794511367819209028-d215a2d7`), which a default build cannot select.
-
-1. **Lever: each layer norm's variance as E[x^2] - mean^2 in the entry graph.** Entry operations 1, 4, 20 and 23 are full-tile passes taking 97 µs of each entry job, 40 µs over the compiler's estimate; dropping one pass per norm saves about 3 ms a recognition (estimate). Risk: the subtraction cancels at 16-bit codes where the variance is small against the mean, so rounding changes and precision can be lost; it needs the full host gate (held-out accuracy, saturation, new checksums).
-2. **Lever: the CTC head on the NPU.** The head takes 9.73 ms on the CPU, now all inside the layers hook after the last layer's first tile; its projection as an NPU graph would save about 7 ms of it (estimate; the log-softmax, 1.5 ms, stays on the CPU). Risk: the logits become 16-bit codes, so the log-probabilities change; it needs the full host gate and new checksums.
-3. **Lever: the step graphs reading their inputs in place (option 2, aliasing).** The step copies of the query, keys and values take about 32 ms of CPU time on core 1 at 512 frames (their share by bytes of the 59 ms of step copies). It frees that CPU time for the robotics workloads and saves no recognition time, since the copies run while the NPU runs another step job. Risk: it needs an OS queue call that maps a handle's input to another buffer for one submission through the NPU MMU, page-aligned tile buffers, and a step graph that selects its block of rows itself.
-4. **Lever: NPU preparation after the clock raise.** The NPU prepares its graphs at the application's first `ss_npu_open`, after the scheduler starts (`apps/os/npu.c`), so an application that opens it once `ss_clock_ready()` returns 1 prepares them at the raised clock. The recognition's 83.6 ms of preparation was measured at the 494 MHz boot clock (`1794505489803680032-17215a28`). At 1794 MHz it would take an estimated 23 to 26 ms, if the CPU-bound parts scale with the clock and the graph copy is partly memory-bound: about 60 ms once per start, not recognition time. The gain needs a board measurement.
-5. Find the 3 µs that the first job after an ungate takes beyond the 7 µs ungate itself ([idle gating behind the EL0 queue](../designs/npu-idle-power-owner.md)). Qualify shared SRAM access while the clocks are gated and recovery from a fault while suspended.
-6. Measure energy and the break-even idle time. The PMIC provider exposes no DCDC2 current or power readback, so idle savings need an external meter.
-7. Qualify the active-cancellation image repeatedly. Restart the EL0 queue after CLOSE: its idle power owner, direct queue and ring state are claimed once per lifetime.
-8. Qualify the EL0 queue with the public-ring predicate in the power owner (it depends on item 5), and the saved returning diagnostic (`npu-el0-next-1101`). Repeat the add queue image with the clock record, so its figure is measured and not only granted.
-9. Qualify joins that cross a hardware fetch boundary on the board. The linked fetch and address tests run on the host.
-10. Qualify missing-interrupt expiry and no-work idle rates for the [precise service waits](../designs/npu-owner-events.md), and the direct queue's separate deadline path.
-11. Extend the board restart check to the IRQ and startup refusal cases modeled by `checks/os-npu-service.py`.
-12. Confirm on the board where the remaining layout time of the NPU's open goes. For the encoder's 96 graphs (14.5 MB) at 494 MHz on an A55, preparing the runtime takes 69.4 ms: copy 11.3 ms, decode 6.2 ms, layout 37.9 ms, native setup 13.3 ms. The container checksum runs with the Armv8 `CRC32` instructions, one aligned load for each eight bytes, and should take about 14 ms. A second timed pass over the same graphs on the board would confirm how the layout time divides between the operation inspection and the rest.
-13. Run recognition on the NPU on the board at 90 frames and above 512 frames (the simulator gives the CPU's transcript at 90, 300 and 1024 frames), and in runs that repeat recognition or use live capture, the radio or the headset. The encoder task closes its queue only in a run that ends after one recognition.
+1. Run a public joined sequence across the 524,280-byte fetch boundary.
+   Check both outputs and one completion fence, including when the first
+   doorbell resumes from gated idle.
+2. Qualify active-job timeout, missing IRQ, startup refusal and recovery
+   under concurrent load. The synchronous service has a precise deadline
+   wait. The resident queue has its own IRQ and busy-owner timeout checks.
+   Repeat the supported local restart. Reopening the resident queue would
+   require lifecycle changes.
+3. Measure shared SRAM access while the internal clocks are gated, fault
+   recovery from gated idle, and the energy and idle duration at which
+   gating pays back. The shared rail has no current readback through the
+   PMIC provider. Use an external meter. Physical NPU domain OFF is
+   unsupported because the ROM depends on shared SRAM. The physical-OFF
+   diagnostic provides no return or retained first failure. Its frozen
+   queue entry is `1793514996007883230-40e64d60`.
+4. Qualify thermal STOP and stale-reading behavior on the board under load,
+   then sustained operation and card-booted NPU use with an admitted graph
+   pack. [Resident NPU](../designs/resident-npu.md)
+5. Run recognition on the board below and above 512 frames, followed by
+   repeated and paced replay with the same model and reference checks.
+   Qualify live input and representative concurrent radio or headset use
+   when peripherals are available. The external compiler remains the graph
+   generation dependency. [Compiler record](../npu-compiler.md)
+6. Measure recognition latency with concurrent GPU and CPU memory traffic.
+   The existing combined benchmark loses 54% of its ReLU job rate with
+   five CPU workers streaming 6.5 GB/s. The tiled encoder copies inputs and
+   outputs at each step, and graph handles have no per-job tensor rebinding.
+   Step copies accounted for 59.2 ms of CPU time in the recorded 512-frame
+   profiling run and overlapped NPU work. Measure their contribution to
+   memory pressure before adding rebinding.
+   [Concurrent benchmark](application.md) ·
+   [Tile buffers](../designs/npu-tiled-execution.md) ·
+   `1794505489803680032-17215a28`
 
 ## Evidence
 
-Board results are records in `docs/evidence/npu.jsonl`; the `npu-status-*` records hold the results that earlier status prose described.
+Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl).
 
 <!-- evidence-table:begin -->
-119 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+120 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
+| `1793514996007883230-40e64d60` | 2026-11-01 | 3-3 | `5523f7c97f28` | no-return | failed | run_total 88.496 s |
 | `1793558381244643310-6a29a71d` | 2026-11-01 | 3-3 | `dd826f5ff757` | returned | passed | run_total 110.813 s, matching_jobs 2, matching_completions 4 |
 | `1793558909256910454-ab3a76b4` | 2026-11-01 | 3-3 | `8ede7a8341fa` | returned | passed | run_total 110.785 s, matching_jobs 3, matching_completions 4 |
 | `1793559233825594424-693cc430` | 2026-11-01 | 3-3 | `a0dd10679c00` | returned | passed | run_total 110.751 s, matching_jobs 2, matching_completions 3 |

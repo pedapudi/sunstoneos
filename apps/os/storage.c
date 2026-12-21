@@ -15,7 +15,8 @@
  * it. The worker's first work is the startup pass: open the device, mount the volume (a dirty volume is recovered here,
  * once, by this owner), read the board name and the Wi-Fi networks. The volume serves for as long as the OS runs: SSH
  * and the shell use it after an application has ended. Only the OS stop retires the service (storage_quiesce_step):
- * the queue drains, every descriptor closes and the volume is unmounted clean.
+ * the queue drains, every descriptor closes and the volume is unmounted clean. Between bursts of writes the worker also
+ * marks the volume clean when its queue drains (checkpoint_drained), since the board is normally switched off by removing power.
  *
  * Any open is served at once. A reader needs only its descriptor. A writer's flush buffer comes from the heap and grows
  * with what the file has buffered, up to SS_FILE_WRITE_BUFFER_BYTES (drivers/storage/sunstone_fs.c grow); it returns
@@ -622,6 +623,24 @@ static void publish(unsigned outcome)
 int os_storage_settled(void) { return atomic_load_explicit(&state, memory_order_acquire) != STARTING; }
 uint64_t os_storage_settled_us(void) { return atomic_load_explicit(&settled_us, memory_order_acquire); }
 
+/* The queue has drained. When the volume is mounted writable, its dirty flag is set and no file is open for writing
+ * (v->files lists writers only; readers hold no fwr_file), the volume is marked clean: fwr_checkpoint writes FSInfo when
+ * its counts changed and the clean flag in both FAT copies, at most 3 sectors, and leaves the volume dirty after a
+ * failed operation (fat32_rw.c checkpoint_transaction). With a writer open the checkpoint would cost writes on every
+ * drain of a stream: FSInfo and the FAT cache while the writer holds unsynced data, or the clean flag and then the dirty
+ * flag again, 4 sectors, once it has synced. A drain with the flag clear reads and writes nothing.
+ * Why: the board is often switched off by removing power, and a dirty volume is recovered at the next mount. Recovery
+ * reads both FAT copies whole (15 MB on port 3-3's 31 GB volume, 30 MB on port 3-1's 62 GB one; estimated from read
+ * speed at 0.22 to 0.45 s and 0.35 to 0.5 s, against about 5 ms for a clean mount), ahead of everything that waits for
+ * the startup pass, and writes the same 3 sectors. Each burst of writes now costs 5 sectors, the 3 here and the 2 of the
+ * dirty flag when the next burst begins, where before a session cost 5 in all (the dirty flag and the recovery). */
+static void checkpoint_drained(void)
+{
+    const struct fwr_volume *v = &card.volume;
+    if (!mount || !writable || !v->dirty_set || v->files) return;
+    (void)fwr_checkpoint(&card.volume);         /* a failure leaves the volume dirty, which the next mount recovers */
+}
+
 static void storage_worker(void *unused)
 {
     (void)unused;
@@ -655,7 +674,7 @@ static void storage_worker(void *unused)
             retiring = false;
             atomic_store_explicit(&state, RETIRED, memory_order_release);
             taskEXIT_CRITICAL();
-        }
+        } else checkpoint_drained();
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     }
 }

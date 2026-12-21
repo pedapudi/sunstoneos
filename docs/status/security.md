@@ -1,73 +1,71 @@
 # Security, entropy and identity
 
-**Status: implemented.**
-
-The CE owner (`apps/os/ce.c`) serves MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512 and SM3 digests, HMAC, AES ECB, CBC and CTR, and a bring-up TRNG reservoir. SID reads four ID words.
-
-**Board-qualified scope:** None.
-
-CE cryptographic and entropy operations have no physical qualification; read-only clock and identity observations do not qualify engine execution.
+The integrated OS implements the Crypto Engine (CE) owner, a bring-up entropy
+reservoir and a read-only chip identity. Application CE calls have host
+fixtures and a board test image. Physical known answers and entropy
+qualification remain open.
 
 ## A733 builds trust one application per image
 
-Each SunstoneOS image runs one application that the owner builds and trusts,
-including the code that runs at EL0. The operating system enforces
-architectural memory permissions through CPU page tables and device MMUs, and
-carries no Spectre or speculative-execution mitigations by design. If untrusted
-code ever shares a CPU with protected state, mitigations must be added as a
-deliberate design for that boundary.
+The owner builds and trusts the application. The integrated OS runs
+application and kernel tasks at EL1 in one address space. They share kernel
+data and can call the OS and FreeRTOS directly. CPU page tables enforce
+read-only text, execute-never read-only data and guard pages for OS-allocated
+stacks. Device address maps constrain the devices that use them. The application
+and kernel form one trust domain. Running untrusted code requires a separately
+designed isolation boundary. [EL1 memory protection](../memory-protection.md),
+[application task startup](../../apps/os/start.c)
 
-Cached eight-core A733 images clear inherited `CPUACTLR2_EL1` bit 16 on
-Cortex-A76 during CPU coherence setup so store-to-load forwarding stays
-enabled. Boot requires Arm's Speculative Store Bypass Safe (`FEAT_SSBS`)
-feature on every core because task frames can migrate across cores. EL1 entry
-sets `SCTLR_EL1.DSSBS` so exceptions enter EL1 with `SSBS=1`, and sets `SSBS`
-in the initial EL1 state and in task frames. Every core shares the single EL1
-vector table with no branch-history clearing loop. The A733 Cortex-A55 r2p0 and
-Cortex-A76 r4p1 cores report `FEAT_SSBS`.
-[CPU coherence setup](../../platform/a733/cpu_coherence.c),
-[A733 hardware facts](../hardware/a733-facts.json)
-
-Board measurements in the unpaced four-stream fixture at equal load showed no
-Cortex-A76 wake or throughput gain from the removed mitigations. Relative to
-the mitigated periodic-CPU0 build, unmitigated one-shot CPU6 and CPU7 maximum
-wakes moved from 12.833 and 12.333 µs to 13.000 and 13.708 µs, while stream
-rates stayed close (2.301 and 2.652 GB/s versus 2.320 and 2.600 GB/s). CPU4 and
-CPU5 maxima rose by 1.958 and 3.375 µs.
-[Scheduler board records](../evidence/scheduler.jsonl)
+The cached eight-core path requires Arm's Speculative Store Bypass Safe
+feature (FEAT_SSBS) on each core because task frames can migrate. It enables
+store-to-load forwarding on Cortex-A76 and sets SSBS in the initial EL1 state,
+exception entries and task frames. Cores share the EL1 vector table, which
+has no branch-history clearing loop. The image assumes trusted application
+code for speculative execution too.
+[EL1 entry](../../apps/os/continue.S),
+[CPU coherence setup](../../platform/a733/cpu_coherence.c)
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| CE digests, HMAC, AES ECB, CBC and CTR | implemented | no board known answer | [engine inventory](../security-engines.md), `ss_ce_hash` and `ss_ce_cipher` in [sunstone_ce.h](../../include/sunstone_ce.h) |
-| CE TRNG reservoir for the radio station and SSH | implemented | 256 bytes, bring-up only | [radio entropy](../radio-entropy.md) |
-| SID read | implemented | four ID words | [identity](../../apps/os/identity.c) |
-| Entropy assessment of the TRNG | open | no raw-source export known | [security engines](../security-engines.md) |
+| Capability | Implementation and evidence |
+| --- | --- |
+| CE digests, HMAC and AES ECB, CBC and CTR | The current owner and descriptor builders have checks with modeled MMIO and DMA. Application known answers on hardware remain open. [Engine inventory](../security-engines.md) |
+| CE TRNG reservoir | The 256-byte reservoir supplies bring-up entropy to Wi-Fi association, network setup and SSH. A returning radio run on port 3-1 recorded 13 refills and 13 INTID 200 interrupts using the earlier owner. Current-owner execution and entropy qualification remain open. [Radio run](../evidence/radio.jsonl), [entropy interface](../radio-entropy.md) |
+| Chip identity | The EL3 startup hook reads four SID words before CPU translation and data caching are enabled. It publishes the copy for radio address derivation and default host naming. An instruction-level host check exercises the hook with modeled SID reads. The chip ID is an identifier. [Identity hook](../../apps/os/identity.c), [host check](../../checks/os-image-identity.py) |
+| SSH identity and authorization | Card mode stores the Ed25519 host seed and authorized login keys on the confined FAT32 volume. Returning runs on port 3-1 demonstrated a provisioned host key surviving restart and a login-key replacement taking effect. This is file-based provisioning and the service still depends on bring-up entropy. [SSH design](../designs/ssh.md#5-randomness-and-the-host-key), [board evidence](../evidence/ssh.jsonl) |
+| eFuse provisioning and secure storage | The OS has no eFuse write, hardware key-ladder or mutable secure-storage service. [Engine inventory](../security-engines.md) |
 
 ## Open work
 
-1. Qualify the CE operations on the board: known answers, completion and prior-writer exclusion ([engine inventory](../security-engines.md)).
-2. Establish entropy: no A733 raw-source export or startup completion counter is known, and other `sunxi-trng` layouts do not establish the selected CE node. Entropy assessment, raw-source checks and current-enable startup tests are missing.
-3. Add native CE GCM and further AES modes, DES, 3DES, SM4, RC4, RSA, ECC, SM2, PRNG and DRBG, key-ladder operations, eFuse provisioning and mutable secure storage. Internal key erasure is unproven.
-4. Check the device page tables against the image's read-only blocks. The OS link script (`apps/os/link.patch`) places the text from 0x41000000 and then read-only data with the boot record (`os_boot`) in a read-only block of their own ([memory protection](../memory-protection.md)), and its page-table check covers only the EL1 regime. The GPU and NPU page tables are built at run time from the application's opens, the registered graphs and device-memory leases, so no host check walks the tables an image builds. Their inputs exclude CODE by construction:
-   - **NPU:** every buffer lies in the pool that `apps/os/npu.c` takes from the unified allocator, whose ranges start at `APP_REGION_FLOOR` (0x48000000, `include/app_region.h`). `a733_npu_memory_init` also requires a write translation at EL1 for every buffer the NPU writes.
-   - **GPU:** leased memory must be disjoint from 0x41000000 to `__device_pool_end` (`platform/a733/gpu_queue.c`). Firmware, payload and table pages are device-pool leases, and the link script places the device pool in the RAM region after `.bss`.
-
-   The missing check walks the GPU and NPU tables that the builders produce from an image's actual inputs and requires no entry to map a page of the text or read-only blocks. A mutation that adds such an entry must fail it. Device masters without an MMU (the DMA engine, USB and the SD controllers) take physical addresses from the same device-pool and allocator sources and are not covered either.
-5. Map `.rodata` read-only and execute-never in its own 2 MiB block after CODE (0x41200000 to 0x41400000, AP = 0b11, UXN and PXN), so no constant is executable at EL1. Image RAM moves up 2 MiB. In the measured images the device pool still ends below the uncached pool at 0x41c00000 (`ret-npu-load`: 0x41703000 becomes 0x41903000); every image's layout and `tools/memory_layout.py` must be rechecked first. Splitting the CODE block at 4 KiB instead would cost TLB reach on the text.
+1. Establish ownership from the boot chain through CE admission, including
+   predecessor DMA and private memory. Qualify application known answers,
+   interrupt completion and return to the runner with the existing vector
+   image. [Engine qualification](../security-engines.md#physical-qualification-is-open)
+2. Establish a supported path for raw entropy assessment and startup health
+   testing. Keep the Wi-Fi and SSH reservoir limited to bring-up until the
+   source is qualified. [Entropy reference gap](../security-engines.md#raw-entropy-access-remains-a-reference-gap)
+3. Walk the GPU and NPU page tables produced from actual image inputs to
+   check that device mappings exclude physical pages of text and read-only
+   data. The existing kernel check walks CPU tables. Device queues obtain
+   application buffers through the allocator and GPU leases, and the NPU
+   also checks CPU writability of its output buffers. For physical-address
+   DMA without an MMU, check the ranges accepted into descriptors.
+   [CPU table check](../../checks/kernel-xn.py),
+   [GPU queue](../../platform/a733/gpu_queue.c),
+   [NPU owner](../../apps/os/npu.c)
 
 ## CE board probe
 
-1. **State at entry (read-only), done.** At FEL entry the CE reads `CE_CLK_REG` `0x81000000` and `CE_BGR_REG` `0x00030003` (the live-state capture of a 2026-11-03 scan run): enabled, out of reset, so the boot ROM or an earlier stage left it running. The CE's own registers are not read in FEL, so DMA activity is not excluded; the reset-and-gate cycle at bring-up in `apps/os/ce.c` is the exclusion.
-2. **Secure bank, dropped.** The vendor's non-secure Linux driver gets TRNG bytes from the non-secure bank alone and programs no health register ([security engines](../security-engines.md)), so the OS neither maps nor reads the secure bank and no SPC layout is needed.
-3. **CE owner (`apps/os/ce.c`).** One straight-line device owner on core 0, with INTID 200 routed there, serves both the bring-up TRNG reservoir (for the radio station and SSH service) and the application crypto API (`ss_ce_hash`, `ss_ce_cipher`). On first use it verifies static MMIO and DMA-page mappings and the GIC route once, leases `A733_CLOCK_CE` and its parents through `os_owner_clock`, cycles reset and gates if boot left CE running, enables CE at 400 MHz (`PLL_PERI0_400M`), allocates one 4 KiB DMA page from `umem` (`UMEM_DEV_CRYPTO`), and drives tasks via INTID 200 without taking the global register lock on private CE registers. On fault it resets and gates the block, releases the clock lease, wipes DMA and reservoir memory, wakes waiters, and fails later calls while the board runs on. In its quiesce step it retires INTID 200, gates clocks, releases its lease and frees its DMA page. Health tests stay at hardware defaults; the reservoir is unqualified and for bring-up only ([entropy](../entropy.md)).
-
-See [engine inventory](../security-engines.md), [radio entropy](../radio-entropy.md), [identity](../../apps/os/identity.c) and [source provenance](../../drivers/crypto/security-sources.json).
+A read-only FEL snapshot observed CE clocks enabled and resets released.
+The snapshot did not cover CE task registers. The OS owner checks its
+mappings and IRQ route, leases the clock, cycles reset and gates, and
+allocates a private DMA page before submitting tasks. The reset sequence
+still needs proof of coverage of inherited DMA.
+[Engine qualification](../security-engines.md#physical-qualification-is-open)
 
 ## Evidence
 
-Board results are records in `docs/evidence/security.jsonl`; add one with `tools/evidence.py add`.
+Record security results in `docs/evidence/security.jsonl` with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
 1 records in `docs/evidence/security.jsonl`; run `tools/evidence.py sync` to regenerate this table.

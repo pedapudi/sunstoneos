@@ -1,84 +1,87 @@
-# How a bench run ends: halt, read over USB0, stop
+# Bench halt, USB0 readback and system reset
 
-Status: **implemented and host-tested; not yet run on a board.** This replaces
-the RMR warm return to the boot ROM (removed 2026-12-13; the earlier design is
-in this file's history). [The owner audit](failure-return-audit.md) still
-describes each owner's stop path, which the halt now runs.
-
-A bench run used to end by parking every core, cleaning device-written DRAM,
-restoring the interrupt and power state the ROM handed over and re-entering the
-ROM by RMR with DRAM kept, so that the runner could read the result over FEL.
-That needed a failure-return branch in every owner and a terminal per core. The
-host now reads the result over USB0 while the OS still runs, so DRAM need not
-survive the end of the run, and the run ends with the OS's one stop path
-(`reboot`, `reboot usb`, `halt`).
+A bench run reads its result from the running OS over USB0. It then resets
+the board into the boot ROM's USB loader (FEL). A resident card boot uses
+the same [stop supervisor](../../apps/os/cpu-return.c) for console commands
+and critical temperature. The [owner audit](failure-return-audit.md) covers
+device retirement and its limits.
 
 ## The ending
 
-1. **The application finishes.** `ss_finish` publishes the result (status
-   `SS_RESULT_FINISHED`). The OS keeps running: it has no stop at the
-   application's end and no finish time.
-2. **The runner halts the OS.** Over USB0 the runner polls the result
-   (`SS_HOST_RESULT_OP`, 0x80) until the OS reports it ready, then sends `halt`
-   on the USB0 console. The halt requests `OS_STOP_HALT`. The stop's classes
-   quiesce, in order, up to the CPU clock class (`OS_QUIESCE_CLOCK`), through
-   each owner's own stop path. USB0, the PMIC and thermal keep running. The OS
-   then reports itself halted (`os_stop_halted`) and keeps renewing its
-   watchdog while the services it keeps report. Nothing bounds how long it
-   stays halted: it serves until the runner sends `reboot usb`.
-3. **The host reads.** The runner reads the result and output regions and the
-   OS's records with `SS_HOST_MEMORY_OP` (0x82). The OS serves memory reads
-   only once it has halted, so a read cannot race the application's writes, and
-   only from memory it maps as Normal.
-4. **The host stops the board** with `reboot usb` on the USB0 console. The stop
-   takes its remaining classes (PMIC last), parks cores 1-7 and makes the EL3
-   stop call (status 6). EL3 `resident_reset` (`apps/os/boot.c`) writes GP2
-   = `0x5aa5a55a`, clears the ROM redirect words, disarms WDT0 and issues WDT0's
-   SRST. When that SRST does not reset the board it tries S_WDG's SRST, then the
-   PMIC's restart, then re-arms WDT0. The installed gate sees the FEL request
-   and enters FEL. The runner then reads the breadcrumbs and restores the rails
-   over FEL.
+1. The application calls `ss_finish`, which publishes its result after
+   retiring its GPU and NPU work. The OS continues serving. It has no
+   application-triggered stop or fixed run time.
+2. The runner polls `SS_HOST_RESULT_OP` (0x80) and sends `halt`. The
+   supervisor suspends application tasks, drains service queues, stops
+   devices and lowers the CPU clock, in that order. USB0, the PMIC service
+   and thermal monitoring remain available. In this state the supervisor
+   renews WDT0 while those services meet their liveness windows. A halt
+   can wait indefinitely for a reboot, a critical thermal reading or
+   removal of power.
+3. The runner reads the result, output regions and OS records with
+   `SS_HOST_MEMORY_OP` (0x82). [USB0](../../apps/os/usb0.c) accepts these
+   reads after the supervisor publishes `halted` and checks that the
+   requested pages map as Normal memory. An owner fault or overrun can
+   also lead to `halted`, so the read gate alone is insufficient proof
+   that all writers have stopped.
+4. The runner sends `reboot usb`. The stop continues through thermal
+   and PMIC, gives the console reply time to drain and gives cores 1–7
+   time to park. Core 0 enters EL3 with status 6 and the target and stop
+   flags. [EL3](../../apps/os/boot.c) attempts to disconnect USB0 before
+   resetting. It checks the USB0 clock gate and reset bits before
+   touching the controller and holds the pull-up off for 250 µs after
+   a successful clear. A hang that never reaches EL3 leaves
+   disconnection to the reset.
 
-If the application never finishes, the runner sends `reboot usb` at the end of
-its own wait (`--run-seconds`), which ends the same way. A board that hangs
-stops renewing WDT0, whose expiry resets it.
+For a reboot without a prior halt, the supervisor runs all six classes.
+`reboot` requests a card boot. `reboot usb` and a critical-temperature
+stop target FEL. EL3 writes the target in the GP2 scratch word, clears
+the ROM redirect words, disarms WDT0 and issues its software reset.
+If execution continues, EL3 tries the CPUS watchdog software reset and
+then the PMIC restart via S_TWI0 if the bus looks idle. If those calls
+return, EL3 restores the watchdog boot policy and rearms WDT0. The
+[card boot design](card-boot.md) describes how the gate consumes GP2.
 
 ## Where failures end
 
-An application failure is a board failure: `ss_fail` and `ss_fail_value`
-record the first failure in the RTC breadcrumb words and close the board
-(`board_fail_at`, which sets `board.fatal`). The supervisor then stops renewing
-WDT0 and stops at EL3 (`a733_smp_stop`), which shortens WDT0 to 0.5 s. The
-runner reads the record at FEL after the reset; no result is read over USB0.
-
 | Path | Ending |
 | --- | --- |
-| `ss_finish` | The OS keeps running; the runner sends `halt`, reads the result over USB0, then sends `reboot usb` |
-| `ss_fail`/`ss_fail_value`, before or after the scheduler started | Board failure: the record is in the breadcrumbs, and the board stops at EL3 with WDT0 shortened to 0.5 s |
-| `<name>_main` returns | `ss_fail(0x755)`, as above |
-| `platform_panic`, `configASSERT`, an unexpected interrupt, stack overflow | Board failure, as above |
-| A synchronous exception in an application task (tasks run at EL1) or in the OS, SError, EL3 exception | Board failure: the vector reports it and the board stops at the watchdog (`checks/qemu-os-boot.py` case 8) |
-| A device owner fault while the board is live | Board failure, as above |
-| An owner that does not finish the halt's classes | The stop class's bound (`OS_FAILURE_RETURN_US`, 3 s) ends at the watchdog |
+| `ss_fail`, `ss_fail_value`, or an application entry point that returns | Before a stop, the failure closes board admission and records the first fault. After a stop starts, a tagged application task calling either failure function suspends. |
+| `platform_panic`, an assertion, unexpected interrupt, stack corruption or unrecoverable exception | The fatal path records the failure and stops watchdog renewal. When EL3 is reached, it attempts USB0 disconnect and waits for expiry. |
+| A fault in an owner of a device service | A recoverable board-level outcome is service unavailability, with the fault retained for inspection. A fatal core-service failure, including USB0, closes board admission. |
+| A fault or overrun during a requested stop | The registry records the fault and allows later classes to run. The EL3 stop still proceeds after the reply and core-parking bounds, with flags for recorded owner faults, overruns and cores that did not park. |
+| The runner reaches `--run-seconds` before a result is ready | The runner requests `reboot usb` if the OS is still serving. This is an intentional reset without a completed result. |
 
-A board failure keeps its first record in the RTC breadcrumb words, which
-survive the reset; the runner reads them at FEL.
+The failure path leaves the armed WDT0 running at its existing interval.
+A bench reset takes the gate's FEL path. A serving card OS normally sets
+GP2 to request a card boot on watchdog expiry, subject to the gate's boot
+loop limit. Once the stop supervisor selects halt, critical temperature or
+`reboot usb`, it clears that running policy before stepping the owners.
 
 ## Runner
 
-`tools/board.py` `Live.bench` runs a bench run: FEL launch, wait for the OS
-device (bcdDevice `0x0100`), poll the result, send `halt` and wait for the
-halt, read over USB0 (`images.capture` with USB0 memory reads), `reboot usb`
-and wait for FEL, read the breadcrumbs, restore the rails. The outcome is
-`returned` when the result was read and the board stopped with `reboot usb`;
-otherwise `watchdog-reset`, with a failure's record from the breadcrumbs.
-`--preserve-dram` is refused for a bench run, which ends with a system reset.
-Standalone probe images keep their FEL read-back.
+[`Live.bench`](../../tools/board.py) identifies the native USB0 device by
+bcdDevice `0x0100`. It requires captured output, a new FEL instance and a
+same-epoch clean EL3 stop record for `returned`. The runner reads retained
+breadcrumbs, checks that WDT0 is disarmed and records that the reset
+lost DRAM. It uses `watchdog-reset` for other recovered bench
+endings even when the breadcrumbs show a requested stop. An intentional
+cutoff with a clean stop has `expected_reset` set. Missing FEL recovery
+can leave the run unresolved. The bench path loses DRAM, so it refuses
+`--preserve-dram`. Standalone probes have their own FEL readback contract.
+
+The runner budgets 23 s for six default three-second classes, up to two
+seconds for the console reply and three seconds for core parking. An owner
+can declare a longer bound. In particular, storage computes its bound
+after closing admission and counting the writes already accepted. A
+valid stop can therefore outlast the runner's fixed estimate.
 
 ## Checks
 
-`checks/qemu-os-boot.py` case 8 runs a data abort in an application task on the
-virtual board and requires the board failure, with no stop. The owner checks
-(`checks/os-quiesce-*.py`, `checks/os-gpu-untouched.py` and others) cover each
-owner's stop path. `checks/ssh-info.c` covers the USB0 console's stops in a
-bench run.
+[The stop supervisor check](../../checks/os-stop-supervise.py) exercises
+the production stop flow with modeled owners. [The USB0 detach
+check](../../checks/usb0-detach.py) exercises the guard, byte access and
+disconnect timing. [The QEMU boot check](../../checks/qemu-os-boot.py)
+covers a data abort in an application task. These checks model the
+hardware. The [board evidence](failure-return-audit.md#physical-qualification)
+covers successful bench endings and defines the remaining recovery work.

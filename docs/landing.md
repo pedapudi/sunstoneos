@@ -1,7 +1,6 @@
 # Landing a branch
 
-The coordinator uses `tools/land.py` to land a worker branch on `main`, the one integration branch. Before 2026-12-09 it was
-named `main`; older records and commit messages use that name.
+The coordinator uses `tools/land.py` to land a worker branch on `main`, the integration branch.
 Workers commit in their own worktrees and hand off the branch without pushing.
 The tool merges `main` into the branch, runs the checks that the change earns,
 fast-forwards `main` and pushes it. The checks scale with risk: a change to
@@ -16,7 +15,7 @@ tool against a temporary origin.
 tools/land.py WORKTREE --reason TEXT [--approved-by coordinator] [--restores PATH ...] [--full-gate]
 ```
 
-`WORKTREE` is the worker's own worktree, on its own `work/` branch, with every
+`WORKTREE` is the worker's own worktree, on a branch other than `main`, with every
 change committed. `--reason` is the text passed to the gate. `--approved-by
 coordinator` lifts the protected-path refusal and no other refusal. Only the
 coordinator passes it.
@@ -47,21 +46,55 @@ The tool compares the diff against `main` with the glob `docs/**`.
   the diff touches and reports every failure. If that check finds a check that
   declares no `GATE_RUNS`, `GATE_BOARD` or `GATE_WAIVED`, the tool stops the gate and refuses.
   The gate's output goes to `~/.cache/sunstoneos/build/land-LABEL-gate.log`. The gate passes when it exits 0 and
-  `~/.cache/sunstoneos/build/gate-LABEL/summary.txt` has a `PASS selected` line and no `FAIL` line; a refusal quotes the failing
+  `~/.cache/sunstoneos/build/gate-LABEL/summary.txt` has a `PASS selected` verdict and no `FAIL`, `SKIP`, `INCOMPLETE` or
+  `INCONCLUSIVE` verdict. The tool reads verdicts at the start of a line. A refusal quotes the failing
   lines and the last 30 lines of the log, which is all there is when the gate exits at argument validation and writes no summary.
 
-The landing runs its checks in the integration worktree `~/.cache/sunstoneos/land-integration`,
+For code landings, the tool runs its checks in the integration worktree `~/.cache/sunstoneos/land-integration`,
 which the tool detaches at the commit to land, so a worker cannot move the tree under the landing.
 The gate builds that commit in the checkout of its gate slot, usually slot 0
 ([validation](validation.md#select-the-integration-gate-explicitly)), so its build directories persist from one gate to
 the next and it rebuilds only what changed.
 
-## The gate runs once
+## Integration evidence
 
-A worker builds and runs the checks it changed while it works. It does not run
-the affected gate after each commit: the gate runs at landing. A worker that wants
-an early result runs `tools/integration-gate.py TREE LABEL --reason TEXT
---affected main..HEAD` once on a clean tree before requesting a landing.
+Workers choose experiments for the behavior under investigation. The coordinator
+uses `tools/land.py` to merge `main` and check the combined change at landing.
+Workers can hand off a committed branch without running an early gate or
+merging `main`. Changes confined to `docs/` take the [documentation path](#checks-by-risk).
+
+### Optional early gate
+
+When an early integration result would inform the work, choose a recent
+`tip` from `~/.cache/sunstoneos/landings.jsonl` that both `main` and the
+worker branch contain. Set `base` to its full commit ID. A local fast-forward
+can leave `main` ahead of the recorded landings. If no suitable record exists,
+leave integration to the coordinator.
+
+From the clean worker checkout, pin both revisions and inspect the range.
+Check for unrelated changes or an unexpectedly broad selection before building.
+
+```sh
+tip=$(git rev-parse HEAD)
+git merge-base --is-ancestor "$base" main &&
+  git merge-base --is-ancestor "$base" "$tip" &&
+  git diff --stat "$base" "$tip"
+```
+
+If both ancestry checks passed and the range is appropriate, use a fresh
+`label` and describe the risk in `reason`. Keep the checkout at `tip`
+until the gate has read it.
+
+```sh
+test "$(git rev-parse HEAD)" = "$tip" &&
+  ~/.cache/sunstoneos/venv/bin/python3 -B tools/integration-gate.py "$PWD" "$label" \
+    --affected "$base..$tip" --reason "$reason"
+```
+
+Give the coordinator the tested revision and gate record. The landing tool
+decides which results still apply after merging.
+
+### Eligibility and reuse
 
 A passing gate on a clean tree writes `gate-record.json` in its output: the git
 tree it ran on, a base commit, and the checks it selected with their inputs. It
@@ -69,7 +102,7 @@ also writes a copy with its output directory under
 `~/.cache/sunstoneos/gate-records/`, so the landing finds the record whatever
 `--build-root` the gate used. Two kinds of gate write one:
 
-- **A gate with `--affected BASE..HEAD`,** where `HEAD` is the commit checked
+- **A gate with `--affected BASE..TIP`,** where `TIP` is the commit checked
   out. The base is `BASE`. The checks it ran passed on the tree, and every other
   check has the same inputs as at `BASE`.
 - **A landing gate.** It runs `--changed PATH... --only CHECK...`, and
@@ -77,8 +110,9 @@ also writes a copy with its output directory under
   into the branch. The checks it ran passed on the tree, and every other check
   has the same inputs as in the tree of an earlier usable record.
 
-A record is usable when its base is a commit that a landing set `main` to
-(`~/.cache/sunstoneos/landings.jsonl`). A usable record stands for a pass, on its
+A record is usable when its base is a commit recorded in
+`~/.cache/sunstoneos/landings.jsonl` and is still an ancestor of `main`. The
+recorded tree must also exist in Git. A usable record stands for a pass, on its
 tree, of every check the gate can run and of the OS baseline build, given that
 every commit a landing set `main` to passed the same. A worker gate whose range
 starts at its own commit does not qualify: nothing showed that every check passed
@@ -95,7 +129,7 @@ drops a record whose paths include all of another's, because that record cannot
 narrow the result. For each remaining record it selects the affected checks with
 `checks/affected.py --from TREE --changed PATH...`. The selection reads the
 inputs in both the tip and the record's tree, as an `--affected` range reads both
-endpoints. The selections run side by side, about 19 s each. Then it applies one
+endpoints. The selections run side by side. Then it applies one
 rule: **a check runs again only when its inputs differ from every remaining
 record's tree.** A check whose inputs match one record's tree has that record's
 result. The OS baseline builds unless some record's tree differs from the tip only
@@ -111,16 +145,10 @@ in `docs/`.
 - With no usable record, the tool runs `--affected BASE..TIP`, every check the
   branch affects.
 
-A landing usually has two records: the worker's gate on its branch and the last
-landing's gate. Their paths are `main`'s files since the worker merged `main`,
-and the branch's own files. So the checks that rerun are those affected by both,
-the only places where the merge can change a result. A file edited on both sides
-differs from both trees, so its checks rerun.
-
-Because each landing gate records the tree it landed, the next landing compares
-its merged tip with that tree. The differing files are the branch's own, plus
-those of any landing since then that ran no gate: a `docs/` landing, or a landing
-whose files affected no check.
+For example, a worker and a concurrent landing may each have a passing
+record. Checks whose inputs differ from both recorded trees run again on
+the merged result. An edit on both branches can require a new check even
+when both branches passed independently.
 
 ## Sequence
 
@@ -144,9 +172,7 @@ whose files affected no check.
    over the diff's paths, and refuses when the merged blob equals an earlier
    one. Each refused path is named with the `main` commit whose version it
    restores. A deliberate revert names each path with `--restores PATH` (repeat
-   the option). A landing carried older copies of 167 files that
-   git merged without a conflict; this guard refuses 115 of them in 1.7 s on
-   this repository, and the rest are files with no earlier blob to match.
+   the option).
 7. It runs the checks of the diff's tier (above).
 8. It requires that the worktree is still clean and unchanged. If `main`
    moved during the checks, it merges again and checks again, up to three times.
@@ -193,11 +219,11 @@ repository.
 ## Evidence logs
 
 `.gitattributes` marks `docs/evidence/*.jsonl` with `merge=union`. Each log is
-append-only, so two branches that each add a record merge to a log with both, and
-`tools/evidence.py validate` accepts the result. The status tables that
-`tools/evidence.py sync` generates in `docs/status/*.md` are not covered: two
-branches that add records to one subsystem still conflict in that table, and the
-second worker regenerates it with `sync` after merging.
+append-only, so branches that add different records merge into a log containing
+both. The status files use the `evidence-status` merge driver when it is
+[configured in Git](validation.md#install-the-status-evidence-merge-driver). It merges the prose and regenerates the
+table from both sides' rows. After resolving a prose conflict, run
+`tools/evidence.py sync` and `tools/evidence.py validate` on the merged tree.
 
 ## The gate slots
 
@@ -259,34 +285,17 @@ coordinator.
 
 ## Open work: landing time
 
-Measured on 2026-11-15: five code landings took 911 to 1252 s of gate time each and ran 385 to 436 of the 486 steps
-that a full gate runs, though most of the branches changed fewer than 30 files. One landing that changed two lines of one check ran 386
-steps in 911 s. The items below are ordered by the time they would save.
-
-1. **A few shared files select most of the checks.** A change to a shared header or to `cmake/sunstone-os-core.cmake`
-   selects every check that inspects a linked OS image. Since 2026-12-16 a check that only mentions another check in a
-   comment, or uses a directory only as an include path, no longer inherits its files: a change to one file of the OS
-   selects 10 to 30 checks where it selected about 100. What remains is a check that could skip when the linked image
-   and every other input it declares are byte-identical to those of its last passing run.
-2. **A branch is often gated twice.** Workers run an `--affected` gate on their branch, and the landing gated it again.
-   Since 2026-12-13 the landing reruns only the checks whose inputs differ from both the worker's tree and the last
-   landed tree ("The gate runs once").
-3. **Explicit full suites share host resources with landing gates.** A requested `tools/full-gate.py` run holds
-   its own lock but shares the host's cores with landing gates. If this contention delays a landing, schedule
-   the required full suite after the affected landing checks.
-4. **A full-suite failure reaches no one until a person reads it.** The 24 full-suite runs between the passing runs on
-   commits e8bf93ea and 74901b408, about 12 hours apart, all failed in `checks/radio-result-channel.py`, whose test
-   records carried bytes that the decoder refuses. The failure was found only when a worker's full gate hit it. `tools/land.py` could print the last full-suite verdict from
-   `~/.cache/sunstoneos/full-gate.jsonl` and name the failing steps.
-5. **The coordinator's landing queue is a hand-written shell script per batch.** Two scripts failed on 2026-11-15: an
-   empty process ID made the wait `kill -0 0`, which tests the caller's own process group and never ends, and a guard
-   read another batch's log through a relative path after the script had changed into `main`. A queue tool in
-   `tools/` that takes a list of worktrees, reviewed commits and reasons, and lands them in order with the
-   clean-tree, already-landed and reviewed-commit checks, would replace these scripts.
-6. **Branches that edit the same files are found to conflict only at landing.** Two branches that both edited the
-   deadline runtime and the owner count conflicted with a third that landed first, and each then needed a merge, its
-   checks and another gate. The coordinator can run `git merge-tree` of each reviewed branch against the branches
-   already queued, and order or merge overlapping branches before any of them is gated.
+- A landing compares each usable gate tree with the merged tip. Each comparison
+  rebuilds the same tip's check index in a separate invocation of
+  `checks/affected.py`. Build the tip index once per landing and keep the
+  per-record input comparison in `tools/land.py`.
+- A shared build input can select checks that consume OS images even when the
+  linked bytes are unchanged. To skip such a check after building, require a
+  passing result for the same image bytes and the same other declared inputs.
+- A full suite has a separate lock and competes for host resources with an
+  affected gate. Schedule explicit full suites around landings when contention
+  matters. Surface the last full-suite commit and verdict in landing queue
+  status so the coordinator can act on a background failure.
 
 ## Check
 

@@ -10,9 +10,12 @@ virtual clock. Cases, each on a fresh mkfs.fat image:
   append     mode 5 on the slow image: the file reaches the full length, equals the stream, the volume is clean; on a whole file or an absent file nothing is written;
   read-back  mode 3 on the fast image: status 0 and no mismatches; on the slow image: status 12 (the file is short);
   fresh      (fresh_format_cases) mode 9 with a new volume range inside a 1.1 GiB image's partition: a target outside the partition, or under the FAT32 cluster minimum,
-             writes nothing; otherwise `fsck.fat -n` is clean at the volume's offset, the BPB equals `mkfs.fat -F 32 -s 32 -R 32 -a -h FIRST`, only the boot, FSInfo, backup
-             boot, backup FSInfo, both FATs and the root cluster are written (the boot sector last) and nothing outside the volume changes; mode 0 then creates the file once
-             sector 0 points at the volume;
+             writes nothing; otherwise, on a card with a 4 MiB allocation unit, `fsck.fat -n` is clean at the volume's offset, the data area starts on a unit boundary,
+             the reserved area is the 32 sectors of `mkfs.fat -F 32 -s 32 -R 32 -a -h FIRST` and the pad to that boundary, the FAT size is the Microsoft formula's,
+             the rest of the BPB equals mkfs.fat's with that reserved area, a card that reports no unit gets the same volume, only the boot, FSInfo, backup boot,
+             backup FSInfo, both FATs and the root cluster are written (the boot sector last) and nothing outside the volume changes; mode 0 then creates the file
+             once sector 0 points at the volume; with a 64 MiB unit on a 3.8 GiB volume the pad that the reserved field cannot hold goes into the FATs, and
+             the volume is fsck clean with its data area on a unit boundary;
   board      the build with no GUARD_US on the slow card: no guard fires, status 0 and the whole file;
   format     mode 9 on the whole-file image (a scratch card's restore): status 0, `fsck.fat -n` clean, the file and its directory gone, the whole partition outside the
              FATs, the boot sector's label and the FSInfo counts the only other writes, the geometry kept; the region file then created again by mode 0, whole and equal to the stream.
@@ -76,7 +79,12 @@ def fsck_clean(image, base=BASE, sectors=PART):
     with open(image, 'rb') as s, open(part, 'wb') as d:
         s.seek(base * 512)
         for _ in range(0, sectors, 16384):
-            d.write(s.read(min(16384, sectors - _) * 512))
+            chunk = s.read(min(16384, sectors - _) * 512)
+            if chunk.count(0) == len(chunk):
+                d.seek(len(chunk), 1)                           # keep the copy sparse: a 4 GiB volume is mostly zeros
+            else:
+                d.write(chunk)
+        d.truncate()
     r = subprocess.run([fat.FSCK, '-n', str(part)], capture_output=True, text=True)
     assert r.returncode == 0, f'fsck.fat -n on {image}: {r.stdout}{r.stderr}'
     return r.stdout
@@ -197,7 +205,18 @@ def main():
           f"stream prefix intact; fast run whole and clean; read-back status {d3['status']} and {d4['status']}")
 
 
-FIRST, COUNT = 139264, 2_200_000          # the new volume, 32 sectors per cluster: 68,7xx clusters, just above the FAT32 minimum
+FIRST, COUNT = 139264, 2_200_000          # the new volume, 32 sectors per cluster: 68,494 clusters with the 4 MiB pad, just above the FAT32 minimum
+AU = 8192                                 # the cards' allocation unit, 4 MiB
+LARGE_AU, LARGE_COUNT = 131072, 7_969_177  # a 64 MiB unit (SDXC allows it) on a 3.8 GiB volume: a pad the reserved field cannot hold
+
+
+def geometry(first, count, au):
+    """The reserved sectors and FAT size of a new volume: the Microsoft formula's FAT for 32 reserved sectors, then the pad to
+    the next unit boundary in the reserved area, and what the 16-bit field cannot hold in the FATs, two sectors a step."""
+    fatsz = -(-(count - 32) // 4097)
+    pad = (-(first + 32 + 2 * fatsz)) % au
+    grow = -(-(pad - (0xffff - 32)) // 2) if pad > 0xffff - 32 else 0
+    return 32 + pad - 2 * grow, fatsz + grow
 END = FIRST + COUNT
 OLD_BASE, OLD_PART = 2048, END - 2048     # the card's present partition, which ends where the new volume ends
 
@@ -264,11 +283,13 @@ def fresh_format_cases(binary, out):
     assert d['status'] == 14 and d['detail'] == 2 and not writes, d
     assert not differing_sectors(pristine, image), 'a refused format changed the card'
 
-    # the new volume: fsck clean at its offset, only the allowed sectors written, nothing outside it changed, the boot sector written last
-    d, writes, _ = run_model(binary, image, OLD_BASE, OLD_PART, 9, 'format', work, host.format_input(FIRST, COUNT))
+    # the new volume: fsck clean at its offset, only the allowed sectors written, nothing outside it changed, the boot sector written last;
+    # its data area on a boundary of the card's 4 MiB allocation unit (both boards' cards report that unit), the pad in the reserved area
+    reserved, fatsz = geometry(FIRST, COUNT, AU)
+    assert reserved > 32 and fatsz == -(-(COUNT - 32) // 4097), 'the case does not exercise the pad alone'
+    d, writes, _ = run_model(binary, image, OLD_BASE, OLD_PART, 9, 'format', work, host.format_input(FIRST, COUNT), env={'AU_SECTORS': str(AU)})
     assert d['status'] == 0 and d['written_bytes'] > 0 and not host.failures(d), d
-    fatsz = -(-(COUNT - 32) // 4097)
-    allowed = {FIRST, FIRST + 1, FIRST + 6, FIRST + 7} | set(range(FIRST + 32, FIRST + 32 + 2 * fatsz + 32))
+    allowed = {FIRST, FIRST + 1, FIRST + 6, FIRST + 7} | set(range(FIRST + reserved, FIRST + reserved + 2 * fatsz + 32))
     written = sectors_of(writes)
     assert written <= allowed and {FIRST, FIRST + 1, FIRST + 6, FIRST + 7} <= written, sorted(written - allowed)[:8]
     assert writes[-1] == (FIRST, 1) and all(w[0] != FIRST for w in writes[:-1]), 'the boot sector is not the last write'
@@ -281,15 +302,27 @@ def fresh_format_cases(binary, out):
     sector = lambda n: raw[(FIRST + n) * 512:(FIRST + n + 1) * 512]
     assert sector(6) == sector(0) and sector(7) == sector(1) and sector(0)[510:512] == b'\x55\xaa'
     assert struct.unpack_from('<I', sector(0), 28)[0] == FIRST and struct.unpack_from('<I', sector(0), 32)[0] == COUNT
-    # the boot sector's geometry is mkfs.fat -F 32 -s 32 -R 32 -h FIRST (BPB, extended fields and file system type; the jump, OEM name and boot code differ)
+    got_reserved, got_fatsz = struct.unpack_from('<H', sector(0), 14)[0], struct.unpack_from('<I', sector(0), 36)[0]
+    assert (got_reserved, got_fatsz) == (reserved, fatsz) and (FIRST + got_reserved + 2 * got_fatsz) % AU == 0, (got_reserved, got_fatsz)
+    assert got_fatsz * 128 >= (COUNT - reserved - 2 * fatsz) // 32 + 2, 'the FAT does not cover the clusters'
+    # the rest of the boot sector is mkfs.fat -F 32 -s 32 -R reserved -h FIRST (BPB, extended fields and file system type; the jump, OEM name and boot
+    # code differ, and mkfs.fat sizes the FAT for the larger reserved area, which can make it a sector smaller)
     reference = work / 'reference.img'
     with open(reference, 'wb') as f:
         f.truncate(COUNT * 512)
-    subprocess.run(['/usr/sbin/mkfs.fat', '-F', '32', '-s', '32', '-R', '32', '-a', '-h', str(FIRST), '-i', '57534f53', str(reference), str(COUNT // 2)],
+    subprocess.run(['/usr/sbin/mkfs.fat', '-F', '32', '-s', '32', '-R', str(reserved), '-a', '-h', str(FIRST), '-i', '57534f53', str(reference), str(COUNT // 2)],
                    check=True, capture_output=True)
     with open(reference, 'rb') as f:
         ref = f.read(512)
-    assert ref[11:90] == sector(0)[11:90], (ref[11:90].hex(), sector(0)[11:90].hex())
+    unsized = lambda b: b[11:36] + b[40:90]
+    assert unsized(ref) == unsized(sector(0)), (ref[11:90].hex(), sector(0)[11:90].hex())
+    # a card that reports no allocation unit gets the same volume: the 4 MiB fallback
+    again = work / 'no-unit.img'
+    copy_image(pristine, again)
+    d, _, _ = run_model(binary, again, OLD_BASE, OLD_PART, 9, 'format-no-unit', work, host.format_input(FIRST, COUNT), env={'AU_SECTORS': '0'})
+    assert d['status'] == 0, d
+    with open(again, 'rb') as f:
+        f.seek(FIRST * 512); assert f.read(512) == sector(0), 'the fallback unit gave another geometry'
 
     # mode 0 creates the region test file once sector 0 points at the new volume (the MBR write is simulated by patching sector 0)
     with open(image, 'r+b') as f:
@@ -299,6 +332,21 @@ def fresh_format_cases(binary, out):
     data = fat.Volume(image, FIRST).file(PATH)
     assert data == stream(FILE), 'the file on the new volume differs from the stream'
     fsck_clean(image, FIRST, COUNT)
+
+    # a 64 MiB unit: the pad exceeds what the reserved field holds, and the rest goes into the FATs; fsck clean, the data area
+    # on a unit boundary
+    large = work / 'large-unit.img'
+    make_image(large, OLD_BASE, FIRST + LARGE_COUNT - OLD_BASE)
+    reserved, fatsz = geometry(FIRST, LARGE_COUNT, LARGE_AU)
+    assert reserved > 0xffff - 32 and fatsz > -(-(LARGE_COUNT - 32) // 4097), 'the case does not exercise the FAT growth'
+    d, _, _ = run_model(binary, large, OLD_BASE, FIRST + LARGE_COUNT - OLD_BASE, 9, 'format-large-unit', work,
+                        host.format_input(FIRST, LARGE_COUNT), env={'AU_SECTORS': str(LARGE_AU)})
+    assert d['status'] == 0 and not host.failures(d), d
+    with open(large, 'rb') as f:
+        f.seek(FIRST * 512); boot = f.read(512)
+    got = struct.unpack_from('<H', boot, 14)[0], struct.unpack_from('<I', boot, 36)[0]
+    assert got == (reserved, fatsz) and (FIRST + got[0] + 2 * got[1]) % LARGE_AU == 0, got
+    fsck_clean(large, FIRST, LARGE_COUNT)
 
 if __name__ == '__main__':
     main()

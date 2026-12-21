@@ -1,57 +1,98 @@
 # Memory, DRAM restoration and DMA
 
-**Status: implemented.**
+**Status** — DRAM restoration, CPU mappings, DMA0 and shared IOMMU ownership
+are implemented. Both boards pass March C- over 12,224 MiB after a FEL training
+restore. Physical DMA evidence covers specific devices, workloads and ranges.
 
-Native mappings, privileged reservation pools, cache maintenance, DMA0 services and shared IOMMU tables have host and emulator evidence. Full-capacity memory passes March C- on both boards after a training restore; device (DMA) visibility of it is unqualified.
+## DRAM
 
-**Software evidence:** host, emulator.
+Boot0 performs full training or restores a board-specific PHY record. The FEL
+wrapper applies boot0's post-training interconnect settings and restores the
+CPU-L and DSU boot clock point. Native EL3 restores MBUS to 600 MHz. Each OS
+boot checks for address aliasing before mapping upper memory. The application
+ledger uses the mappings admitted by that check and reserves the top 2 MiB
+for the probe. [Training restore](../designs/dram-training-restore.md) ·
+[MBUS restore](../designs/mbus-restore.md) ·
+[OS map builder](../../platform/a733-smp-cached/memory.c)
 
-**Board-qualified scope:** Full training and explicit-record restores on both boards report 12,288 MiB and pass two 4 KiB page comparisons. SID-selected restoration on 3-1 passes twice with 879 PHY writes and quick checks of 34.116 and 34.117 ms. Card-boot restoration on port 3-3 boots slot A in 8.531 and 8.532 s against 13.355–13.411 s with full training, with 12,631,146,496 B usable memory and SSH/HTTP serving (`1797800432211343491-867e3526`, `1797800460486258996-f7cd29e1`); card-boot `card_stop`, full-map memory test after a card restore and temperature-stamped records remain open. CPU-L/DSU boot clocks restore. EL3 entry restores MBUS to 600 MHz on both boards while preserving the checked pattern. The runner's default DDR builds run boot0's post-DRAM interconnect step (nine NSI words, boot0 order), and the 12,224 MiB memory probe passes through them on 3-1. Sustained DRAM reads on 3-1 (development mode): one A76 core 14.8 GB/s, all eight cores 8.25 GB/s.
+The optional card restore checks record eligibility before changing the PHY.
+A declined record takes the full-training path. A failure after restore starts
+records the cause for watchdog recovery. The recovery gate supports one full
+retrain after an autonomous cold-boot failure. The OS reads the decision from
+SRAM into the boot log and `diag/dram-restore`. Host checks exercise these
+paths, including record selection and fault preservation.
+[Card restore runbook](../board-runbooks/card-dram-restore.md) ·
+[Card boot check](../../checks/card-ddr.py)
 
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| Full DRAM training, both boards | qualified on the board | 12,288 MiB, two 4 KiB page comparisons | [fast boot](../designs/dram-fast-boot.md), `dram-fast-boot-training-timing` |
-| Explicit-record training restore | qualified on the board | 879 PHY writes | [training restore](../designs/dram-training-restore.md), [records](../evidence/dram-training-restore.jsonl) |
-| SID-selected restore by default | qualified on the board | quick check 34.116 and 34.117 ms | `dram-training-restore-default-1031` |
-| Card-boot restore variant and paired records | measured on one board (port 3-3) | OS USB0 8.531 and 8.532 s vs 13.355–13.411 s full training, 12,631,146,496 B usable; 50 card cases, 32 selector cases | `1797800432211343491-867e3526`, `1797800460486258996-f7cd29e1`, `1797798570208900548-681eaed3`, `dram-training-restore-card-offline`, `dram-training-restore-host-selection` |
-| CPU-L and DSU boot-clock return | qualified on the board | ROM clock point (494 MHz) | [training restore](../designs/dram-training-restore.md#the-wrapper-returns-cpu-l-and-the-dsu-to-the-rom-clock-point) |
-| MBUS at 600 MHz at EL3 entry | qualified on the board | 600 MHz, pattern preserved | [MBUS restore](../designs/mbus-restore.md), [records](../evidence/mbus-restore.jsonl) |
-| Boot0 interconnect step in the DDR wrapper | qualified on the board | nine NSI words in boot0 order; 12,224 MiB probe passes | [bandwidth](../designs/dram-bandwidth.md), `1793603309777289754-ca40363d` |
-| Sustained DRAM read bandwidth | qualified on the board | one A76 core 14.8 GB/s, eight cores 8.25 GB/s of 16.32 GB/s | `1793600409082394041-436818e2` |
-| CPU memory latency, CPU-only load | qualified on the board | A76 chase 152 ns idle, 416 ns streaming; no deadline miss | `1793604009213366498-b525353f` |
-| CPU memory latency, NPU and DMA load | open | not run | `dram-bandwidth-qos-knobs` |
-| Memory-bus priority hook, latency window, DDR trip | host-tested | no image links the hook | [controller](../designs/dram-controller.md), [bus priority](../designs/dram-bus-priority.md) |
-| Native mappings, reservation pools, cache maintenance | host-tested | emulator | [memory map](../memory-protection.md) |
-| Full-capacity CPU memory test after a training restore | qualified on the board | March C-, scan and page signature over 12,224 MiB, no mismatch, march 61.3 s, both boards | `1797792994412880056-756723ab`, `1797793097229627417-209f018f` |
-| Device (DMA) visibility of full-capacity memory | open | | [memory qualification](../memory-qualification.md) |
-
-## Open work
-
-1. Measure CPU memory latency with the NPU job stream and DMA masters loading memory and the CPU port priorities raised ([DRAM bandwidth open work](../designs/dram-bandwidth.md#open-work)); the probes that did this (`apps/dram-qos`, removed from the tree; see its history) need an NPU application that registers its graphs and a DMA copy load; the OS RAM-copy service now runs on every boot (see [DMA](#dma)). CPU-only runs show no effect. Separate the A55 core 0 latency tail from the OS tick.
-2. Qualify device (DMA) visibility of full-capacity memory, and physical range ownership with external-pool mapping.
-3. Qualify card-boot `card_stop`, full-map memory test after a card restore, temperature-stamped records and multi-temperature band, lower DRAM points, and decoding of the boot0 memory configuration ([training restore open work](../designs/dram-training-restore.md#open-work)). Read the controller's row-hit and bank-conflict counters if documented.
-4. Establish physical static secondary-OFF ownership for the [native probe contract](../board-probe-contract.md).
-5. Qualify the OS RAM-copy DMA service on a board; a card boot of `dma-events` is the first physical copy. See [DMA](#dma).
+| Capability | Evidence | Scope |
+| --- | --- | --- |
+| Full training and explicit-record FEL restore | Board, both ports | 12,288 MiB reported and two 4 KiB pages compared. The SID-selected restore on port 3-1 passed twice, with 879 PHY writes and a 34.12 ms quick check. [Training records](../evidence/dram-training-restore.jsonl) |
+| Card restore | Board, port 3-3 | Slot A enumerated USB0 in 8.531 and 8.532 s, compared with 13.355–13.411 s for full training. The OS reported 12,631,146,496 usable bytes and served SSH and HTTP. The tested OS did not read the SRAM decision. [Card records](../evidence/dram-training-restore.jsonl) |
+| CPU scan, page signatures and March C- | Board, both ports | All 12,224 MiB from `0x44000000` up to `0x340000000` passed after a FEL restore. The probe excludes the 64 MiB boot and recovery window. March C- took about 61.3 s on each board. `1797792994412880056-756723ab`, `1797793097229627417-209f018f`. [Qualification records](../evidence/memory-qualification.jsonl) |
+| CPU read bandwidth and latency | Board, port 3-1 | In development mode, one A76 read at 14.8 GB/s and eight cores at 8.25 GB/s aggregate. A76 pointer-chase median latency was 152 ns idle and 416 ns under CPU streaming load. [Bandwidth](../designs/dram-bandwidth.md) · [Memory and DMA records](../evidence/memory-dma.jsonl) |
+| Memory-bus priority, latency window and DDR trip | Host | The controller hooks have focused checks. Physical latency under combined NPU and DMA load remains open. [Controller](../designs/dram-controller.md) · [Bus priority](../designs/dram-bus-priority.md) |
 
 ## DMA
 
-**Software evidence:** host, emulator.
+Secure EL3 resets and configures DMA0 before EL1 starts. It checks that E902
+is held, writes and verifies all channel security bits for Non-secure access,
+routes interrupts to the CPU and checks the controller is quiet. The core-0
+owner adopts that state on first use. Channel 0 serves I2S0 and channel 1
+serves the fixed 4 KiB `ss_dma_*` copy API. Data spans use up to 35 address
+bits. Linked descriptors must end at or below `0xfffff800`, the
+end-of-chain marker. [EL3 startup](../../apps/os/dma-open.c) ·
+[DMA0 owner](../../apps/os/dma.c) · [Address widths](../dma-address-width.md)
 
-**Board-qualified scope:** Cyclic DMA0 transfers for the internal I2S0 loopback pass three returning runs on port 3-3: continuous loopback with cancel, drain, close and reopen rounds, a held capture copy across a raw-ring overrun, and the return of both DMA0 channels (`1793561347028719264-5a2bab37`, `1793561377196205560-f9163edf`, `1793561406349236252-f1275fd8` in [audio.jsonl](../evidence/audio.jsonl); [audio status](audio.md)).
+The owner cleans input and descriptors before submission, invalidates output
+for CPU use after completion and verifies quiet channels at retirement.
+Prepared buffers remain under the owner when retirement cannot establish a
+drain. Current reboot uses the watchdog after shutdown. The EL3 restore
+helper is exercised by a host fixture, with no call from that reboot path.
+Host checks exercise the combined owner and EL3 startup against
+modeled registers. Earlier FreeRTOS emulator records cover waits and service
+retirement with modeled DMA completion.
+[DMA and audio owner check](../../checks/dma-audio-owner.py) ·
+[Startup check](../../checks/os-dma-open.py) ·
+[Owner evidence](../evidence/dma-owner-events.jsonl)
 
-The returning OS capture uses DMA0 channel 0 on the same port. Secure EL3
-grants the channel to the audio engine and restores the inherited controller
-state after the OS drains four 4,096-byte periods. [Audio evidence](../evidence/audio.jsonl)
+The OS IOMMU owner serializes attach, map and detach against a shared page
+directory. Device virtual addresses are below 4 GiB and backing physical
+addresses are below 16 GiB. A device service supplies spans and permissions,
+performs payload cache maintenance and drains its master before removal.
+USB stays in bypass. A mapping reserves an I/O address range. The backing
+allocation also needs a lifetime covering the operation and any retained
+hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 
-The returning media fixtures exercise IOMMU translation and retirement for VE0 masters 6 and 7 and DI301 master 9. See the [video](video.md) status. The DMA0 RAM-copy service and DMA1 remain unqualified. The DMA0 copy run `1793603527212274330-dcf070c1` was refused before launch. Host checks cover descriptor bounds, DMA0 admission, retained-allocation exclusion and IOMMU table construction. FreeRTOS emulator checks cover DMA service ownership and cyclic shutdown ordering. DMA0 supports bounded descriptor chains, 35-bit addressing, polled and interrupt completion, copied and cyclic receive services.
+| Capability | Evidence | Scope |
+| --- | --- | --- |
+| DMA0 I2S0 capture and retirement | Board, port 3-3 | Internal cyclic loopback covers cancel, drain, reopen and a held capture copy across overrun. A separate returning OS image captured 8,192 zero samples from biased I2S0 and restored pin, interrupt, clock and Secure DMA state. [Audio records](../evidence/audio.jsonl) |
+| High physical addresses | Board, port 3-1 | A ledger-backed workload completed 22,932 DMA0 copies with zero mismatches at data address `0x300600000`, with concurrent GPU and NPU work and normal return. G2D translation and SD read staging also passed at selected high addresses. This evidence applies to those images and placements. `1797229136034569685-8c043b82`. [Unified memory records](../evidence/unified-memory.jsonl) |
+| IOMMU remap and retirement | Board | G2D master 10 reused I/O addresses over alternating physical buffers with correct output and clean scans. Returning media fixtures cover VE0 masters 6 and 7 and DI301 master 9. [IOMMU records](../evidence/iommu.jsonl) · [Video](video.md) |
+| Current DMA0 copy and capture owner | Host | Physical transfer, IRQ completion and retirement under the current startup and combined owner remain open. |
+| DMA1 | Unimplemented | CPUS request routing, DRAM request encoding and controller ownership remain unresolved. [DMA1](../dma.md#dma1-request-routing-remains-unresolved) |
 
-The DMA0 RAM-copy service needs physical channel, controller and data-access authority and transfer tests. DMA1 is blocked by an unresolved CPUS request and DRAM encoding. Additional IOMMU masters, concurrent media traffic and DMA-engine load on the memory system need physical evidence. See [memory map](../memory-protection.md), [DMA](../dma.md), [IOMMU](../iommu.md) and [storage](storage.md) for the physical SD DMA reads.
+## Open work
 
-The OS owns DMA0 from startup (2026-12-13): its EL3 opens the controller, sets every channel Non-secure by a Secure write and read-back, and routes every channel to the CPU (`apps/os/dma-open.c`), so the RAM-copy service runs on every boot without runner authority. The RAM-copy client, catalogue and `dma-events` application have host and emulator evidence; a card boot of `dma-events` is the first physical copy (hypothesis in `apps/os/dma-open.c`).
+1. Run `dma-events` on a board with current EL3 startup. Verify copied bytes,
+   interrupt-driven completion, close, controller retirement and reboot
+   recovery. Then qualify I2S0 with the same owner and confirm the DMA address limits with placements
+   on both boards. The memory probe currently refuses its DMA test bits.
+2. Confirm the card restore decision in the boot log, exercise corrupt-record
+   fallback and forced `card_stop` recovery to FEL, and run March C- after
+   card restore. Temperature-stamped records across the operating range and
+   lower DRAM operating points still need board evidence.
+3. Qualify backing-page ownership through device completion and refusal,
+   external-pool mappings, additional IOMMU masters and faults under concurrent
+   traffic. Measure CPU latency under combined NPU and DMA load. Physical
+   static secondary-OFF ownership for the [probe contract](../board-probe-contract.md)
+   remains open.
 
 ## Evidence
 
-Board results are records in [memory-dma.jsonl](../evidence/memory-dma.jsonl); add one with `tools/evidence.py add`. Related records: [dram-bandwidth.jsonl](../evidence/dram-bandwidth.jsonl), [dram-training-restore.jsonl](../evidence/dram-training-restore.jsonl), [mbus-restore.jsonl](../evidence/mbus-restore.jsonl), [dram-fast-boot.jsonl](../evidence/dram-fast-boot.jsonl), [dram-controller.jsonl](../evidence/dram-controller.jsonl) and [dram-bus-priority.jsonl](../evidence/dram-bus-priority.jsonl).
+[Memory and DMA](../evidence/memory-dma.jsonl) ·
+[DRAM fast boot](../evidence/dram-fast-boot.jsonl) ·
+[DRAM controller](../evidence/dram-controller.jsonl) ·
+[DRAM bus priority](../evidence/dram-bus-priority.jsonl)
 
 <!-- evidence-table:begin -->
 28 records in `docs/evidence/memory-dma.jsonl`; run `tools/evidence.py sync` to regenerate this table.

@@ -1,50 +1,72 @@
 # SSH server
 
-**Status: implemented.**
+**Implemented.** The optional SSH service serves interactive shells, SSH exec
+and SFTP over the board's network. Applications register commands and take
+invocations in their own tasks through [the SSH API](../../include/sunstone_ssh.h).
+Every OS image links a USB0 diagnostic console. It runs one shell line per
+request without Wi-Fi or SSH authentication. The image determines which
+commands and settings are available. [Design](../designs/ssh.md)
 
-The SSH engine (`network/ssh`) gives a shell, exec of built-in and application commands, and SFTP, with the hybrid key
-exchange `mlkem768x25519-sha256` offered first ([design](../designs/ssh.md)). The OS's SSH service (`apps/os/ssh.c`)
-runs it on the service core over the radio owner's network calls. An application starts it with `ss_ssh_serve` and
-runs its own commands in its own tasks through two rings per run (`include/sunstone_ssh.h`).
-
-**Software evidence:** host, against OpenSSH 10.2 (`checks/ssh.py`).
-
-**Board-tested scope.** The `ssh-shell` image is board-tested on the Orange Pi Zero 3W over Wi-Fi, with the
-radio's serve stage (`--radio-stage-limit 8`) keeping the network up for 49 s of a 60 s run: OpenSSH logs in with
-`mlkem768x25519-sha256` and a per-run Ed25519 key; the shell, exec and its exit statuses, 1 MiB through `cat`, and the
-application's `relay` command all work. `relay` carries 8 MiB each way intact, returns the exit status its argument
-names, ends with 130 at Ctrl-C, and gives up the run when the connection drops mid-transfer. SFTP, scp and shell file
-commands work on the card's FAT32 data partition. With a provisioned identity, OpenSSH pins the card's Ed25519 host
-key. Replacing the card's authorization file changes which key can log in on the next connection. SSH unmounts the
-volume and the SD owner closes the card before a normal return. The ephemeral host key in the test profile uses the
-CE TRNG, whose qualification is still open ([radio status](radio.md)).
-
-The paired bench fixture confirms that two boards with the same configured
-label advertise distinct names and accept fingerprint-pinned logins. A
-terminal remained usable after one minute idle. Both boards returned after
-logout. [Board setup evidence](../evidence/board-setup.jsonl)
+**Host-checked scope.** The engine has OpenSSH 10.2 interoperability checks
+for shell, exec, rekeying and SFTP, including an unfinished SFTP replacement.
+Separate host checks exercise application pipeline admission, USB console
+replies, discovery and the cable setup handler.
+[SSH](../../checks/ssh.py) · [Admission](../../checks/ssh-admission.py) ·
+[Console replies](../../checks/usb0-host-reply.py) ·
+[Discovery](../../checks/sunstone-discovery.py) ·
+[Setup handler](../../checks/ssh-info.py)
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence or design |
-| --- | --- | --- | --- |
-| Transport, `curve25519-sha256`, `ssh-ed25519`, ChaCha20-Poly1305, public-key login, shell, exec of built-in commands (stage 2) | board-tested | slowest exec 0.285 s in the file-service image | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
-| `mlkem768x25519-sha256`, the OpenSSH default, offered first (stage 3) | board-tested | negotiated by OpenSSH's default client | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
-| Application commands over channel rings, exit status and interrupt (stage 4) | board-tested | 8 MiB each way intact through `relay` in 3.1 to 3.6 s | [design](../designs/ssh.md#application-commands-run-on-the-applications-cores), [records](../evidence/ssh.jsonl) |
-| Registry commands, shell pipelines and MicroPython | board-tested on Wi-Fi | A card script completed 6,207 garbage collections while the host verified 196,608 echoed bytes in 500 ms. With `top` on CPU0 and real-time applications waking on local timers, all seven real-time cores met the 1 µs allowance. | [SSH and card-script record](../evidence/system-information.jsonl), [scheduler limits](scheduler.md#known-limits) |
-| Transfer rate over the board's Wi-Fi | board-tested | about 15.6 Mbit/s each way, loss-limited (open work 1) | [records](../evidence/ssh.jsonl) |
-| SFTP, scp and shell file commands (stage 5) | board-tested | SFTP uploaded and downloaded 8 MiB intact. SCP replaced a 1 MiB file with 1000 bytes. Shell file operations passed and the card closed cleanly | [design](../designs/ssh.md#11-stages), [records](../evidence/ssh.jsonl) |
-| Provisioned host key and card-backed authorization (stage 5b) | board-tested | the downloaded public key matches the pinned host key. The host key and replacement authorization survive a reopen | [host key design](../designs/ssh.md#5-randomness-and-the-host-key), [records](../evidence/ssh.jsonl) |
-| AES-256-GCM, `direct-tcpip` | open | none | open work 2 and 3 |
+| Capability | Board-demonstrated scope | Evidence |
+| --- | --- | --- |
+| SSH shell and exec | A bounded Wi-Fi fixture negotiated `mlkem768x25519-sha256`, ran an interactive shell and returned exec statuses including 127 for an unknown command. A 1 MiB `cat` round trip returned intact. | [SSH records](../evidence/ssh.jsonl) |
+| Application commands | `relay` returned 8 MiB intact in 3.1–3.6 s and exited with the requested status. Ctrl-C returned 130. Killing the client mid-transfer released the run and the next invocation completed. | [SSH records](../evidence/ssh.jsonl) |
+| Registry, pipelines and MicroPython | A card script completed 6,207 garbage collections while the host verified 196,608 echoed bytes in 500 ms. The VM caught the interrupt, `mpremote` read the fixture over SSH, and the memory ledger returned to its initial value. A separate scheduler record covers the real-time wake bound with `top` active. | [System information](../evidence/system-information.jsonl) · [Scheduler limits](scheduler.md#known-limits) |
+| SFTP, SCP and shell files | SFTP uploaded and downloaded 8 MiB intact on the FAT32 data partition. SCP replaced a 1 MiB file with 1,000 bytes. Shell file operations passed and OS retirement closed the card. | [SSH records](../evidence/ssh.jsonl) |
+| Identity, discovery and login | A provisioned host key survived reopening the card. Replacing `authorized_keys` changed which keys could log in on the next connection. Two bench boards with the same configured name advertised distinct names and accepted pinned logins. One terminal remained usable after a minute idle. A bounded card-boot fixture also logged in by name and retained its host key across boots. | [SSH records](../evidence/ssh.jsonl) · [Board setup records](../evidence/board-setup.jsonl) |
+
+The standalone 8 MiB transfer measured about 15.6 Mbit/s in each direction on
+a path with access-point bridge loss. The SSH service spent 243 ms working
+in that run and otherwise waited for input. The result characterizes that
+link. [SSH records](../evidence/ssh.jsonl)
 
 ## Open work
 
-1. Measure the rate on a link without loss. Host to board, this host's link loses about 2.8% of TCP segments in the
-   access point's bridge from its 6 GHz side to its 5 GHz side, which bounds TCP near 16 Mbit/s at the 5 ms round
-   trip; the SSH service works about 5% of the transfer time and otherwise waits for input. The measured rates are
-   correct for this host and access point. Volume and rate checks wait for the network's receive-loss work.
-2. Stage 6 adds AES-256-GCM on the AES and PMULL instructions and measures real-time service during SFTP.
-3. Stage 7 adds `direct-tcpip` to the board's listening sockets after application sockets exist.
+1. Report listener readiness and startup errors in the OS status and USB log.
+   The SSH owner can accept its configuration before listening and park
+   silently after server creation or listen failure. Report the failing stage
+   and let the launcher exit or remain available for local diagnosis.
+   [Startup path](../../apps/os/ssh.c)
+2. Qualify `sunstone.py usb setup` on a running card image with Wi-Fi
+   unavailable. Verify each setting's result, bring up Wi-Fi, log in with the
+   installed key and confirm persistence after reboot. The board setup
+   records cover card initialization and remote settings. They do not cover
+   this cable workflow. At present each setting has a separate result and
+   prior successful settings persist if a later command fails. Hold the
+   port lock across setup and report the completed settings if one fails.
+   Keep cable setup available on field images that link storage and radio
+   independently of whether they serve SSH. [Build](../../cmake/sunstone-os-core.cmake)
+3. Run command and SFTP disconnect checks under concurrent device load on the
+   current image. Reconnect after link loss and verify a subsequent command,
+   output and exit status, and the original destination after interruption
+   of an SFTP replacement. Measure goodput, service CPU time per MiB and
+   real-time wake latency during a sustained upload and download. This
+   covers a robot's telemetry or a model transfer during inference. Measure
+   on a link with independently checked loss before changing buffer sizes
+   or prioritizing AES-256-GCM.
+4. Let the USB CLI stream diagnostic output without retaining the entire
+   capture. Its current callback writes each page to stdout while
+   `usb0_console.run` also accumulates the pages in memory. Keep collection
+   available for runner checks that consume the full result. Give the
+   MicroPython bridge an explicit SSH child exit result so the user can
+   distinguish a login failure from an interpreter timeout.
+   [USB client](../../tools/usb0_console.py) ·
+   [MicroPython bridge](../../tools/mpremote_ssh.py)
+5. Keep `direct-tcpip` pending a use that needs it and a public application
+   listen API. Generated host keys still depend on the board's unqualified
+   entropy source. [Network design](../designs/network-stack.md#8-stages) ·
+   [Radio status](radio.md)
 
 ## Evidence
 

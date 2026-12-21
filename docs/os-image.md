@@ -18,43 +18,51 @@ in-tree example: it returns the Adler-32 checksum of the file `/input/data`.
 Mimus owns its recognizer, WAV adapter, result protocol, tensor
 placement, GPU kernel, preparation tools and application checks under
 `sunstoneos/` in the mimus repository. Its `SUNSTONEOS_DIR` selects the kit.
-An OS build reads that application only when `MIMUS_DIR` is supplied.
-[The optional source record](../apps/mimus/source.json) records its revision
-and branch; it is metadata rather than an OS source dependency.
+CMake registers the checkout through `SUNSTONE_EXTERNAL_APPLICATIONS` or
+its compatibility alias `MIMUS_DIR`. [The source record](../apps/mimus/source.json)
+pins the revision and supplies the default checkout to `tools/configure.py`.
+Pass `-DMIMUS_DIR=` to configure without that checkout.
 
 ## Build an OS image
 
-The existing host configuration supplies Clang 21, cached lld, FreeRTOS,
-TinyUSB, the radio stacks and newlib. Build directories stay outside source.
-Run from the SunstoneOS repository root. The optional source record pins
-mimus `port/sunstoneos-split` at `c2dcb5a9` in the checkout below:
+Run from the repository root. The configure tool supplies the pinned
+compiler, linker and source dependency paths. Keep one build directory per
+image under the cache.
 
 ```sh
-os="$PWD"
-mimus="$HOME/git/mimus-worktrees/os-refs-1031"
-build="$HOME/.cache/sunstoneos/build/docs-current-1031"
-cfg=$HOME/.cache/sunstoneos/bin/cfg.sh
+build="$HOME/.cache/sunstoneos/build/os-examples"
+export PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH"
 
-"$cfg" "$os" "$build/os" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=
-cmake --build "$build/os" --target sunstone-a733-os -j12
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/core" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=
+cmake --build "$build/core" --target sunstone-a733-os
 
-"$cfg" "$os" "$build/hello" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
-cmake --build "$build/hello" --target sunstone-a733-os-hello -j12
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/hello" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
+cmake --build "$build/hello" --target sunstone-a733-os-hello
 
-"$cfg" "$os" "$build/mimus" -DMIMUS_DIR="$mimus" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=mimus
-cmake --build "$build/mimus" --target sunstone-a733-os -j12
-
-"$cfg" "$os" "$build/control-hello" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
-cmake --build "$build/control-hello" --target sunstone-a733-os-hello -j12
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/ssh" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=ssh-shell
+cmake --build "$build/ssh" --target sunstone-a733-os-ssh-shell
 ```
 
-`tools/board.py submit IMAGE --kind cpu-return --input data=FILE` runs an
-image on a bench board ([launch an OS image on the
-bench](board-runner.md#launch-an-os-image-on-the-bench)).
+For mimus, give `-DMIMUS_DIR=CHECKOUT -DSUNSTONE_APPLICATION=mimus` in
+a separate build directory and build `sunstone-a733-os`. The [source
+record](../apps/mimus/source.json) names the checkout and revision.
+[Board setup](designs/board-setup.md) covers the prerequisites and login
+for the SSH image.
+
+Queue hello-compute through the board runner, replacing the worker name,
+hypothesis and reference with those for the planned run.
+
+```sh
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/board.py submit \
+  "$build/hello/sunstone-a733-os-hello.elf" --kind cpu-return --port any \
+  --worker NAME --input data=input.bin --hypothesis TEXT --reference PATH#ANCHOR --wait
+```
+
+[Bench launch instructions](board-runner.md#launch-an-os-image-on-the-bench)
 
 `sunstone-a733-os-core` is an object library built from the board composition
-and OS sources. It does not copy the mimus board target. Application sources
-form a separate object target and inherit the OS compilation settings.
+and OS sources. Application sources form a separate object target and
+inherit the OS compilation settings.
 Image composition binds the application's source and library inputs,
 effective settings and OS inputs into the build identity.
 The link check verifies the start and supervision tables, interrupt
@@ -73,10 +81,11 @@ Faults retain resources unless their owning path proves retirement.
 
 The runner launches an image on the bench with `tools/board.py submit`. It
 builds the bench volume from the `--input` files, uploads the image and the
-volume, and decodes the result with the application's decoder module:
-`apps/<name>/host.py` for an application in this tree, or the module given
-with `--decoder`. For hello-compute, a run passes when the returned checksum
-equals the Adler-32 of the input.
+volume, and can decode the result with the application's decoder module using
+`--decode-application`, which locates `apps/<name>/host.py` for an in-tree
+application. Use `--decoder` to supply a module explicitly. The
+hello-compute decoder compares the returned checksum with the Adler-32 of
+the input.
 
 The thermal reading table is a ring in the image (`OS_THERMAL_ROWS` in
 `apps/os/thermal.c`) that the thermal owner fills at 8 rows a second. The runner
@@ -102,9 +111,12 @@ The application's code states what a run needs: the init hook places the main
 task and sets the supervision window, and the application opens the services
 and files it uses. Tables compiled from the application's name and the
 services the image links (`apps/os/image-tables.c`) supply startup,
-supervision and interrupt routing. The OS starts the core services, mounts the
-volume and then calls the application's main function. An image with no
-application creates no main task.
+supervision and interrupt routing. The OS creates the service tasks, then
+the storage worker attempts the FAT32 mount and loads the radio's startup
+settings. The application main task
+waits for storage to settle, then runs its supported constructors and main
+function. A failed mount leaves the volume absent and file operations report
+the failure. An OS-only image has no application main task.
 
 The boot record that the OS reads at start (`os_boot()`, `apps/os/os-boot.h`)
 comes from the contract (`struct a733_smp_contract` in
@@ -119,34 +131,29 @@ system's trust model.
 
 ## Services start at boot or at first use
 
-Every linked service is available to the application; nothing is declared or
-granted. `apps/os/os-services.h` marks each service as core or optional:
+Trusted application tasks can call every service linked into their image.
+The registration and start tables distinguish two lifecycles.
 
-- **Core services** start at boot, and one that fails to start fails the boot:
-  thermal, large memory, the SD owner and storage, the console and, where
-  linked, the TLB-invalidate issuer.
-- **Optional services** create their tasks at boot and touch their hardware
-  only at the application's first open or call (`os_service_open`, which is
-  idempotent): the crypto engine, the NPU, I2S capture, DMA0 RAM copy, the
-  radio (Wi-Fi station), Bluetooth, I2C, serial, HIO, RTC, G2D, the GPU queue,
-  the video decoder and encoder, and SSH. A service whose hardware is absent
-  fails its open, and the call answers "no device"; it never fails the boot.
+- Core startup establishes the board PMIC, watchdog and USB0 host channel,
+  and starts thermal, memory, SD, storage and console services, with the
+  TLB-invalidate issuer where selected. Failure to create a required service
+  fails startup. Storage publishes its mount result separately.
+- Optional services defer device activation to the first operation that needs
+  them. Their start entries establish tasks or state as required by the
+  device. For example, the first USB class operation opens the USB host, and
+  the first Bluetooth operation can open the shared radio. An absent device
+  is reported through its service API.
 
-The supervisor watches only services that have started. The OS owns DMA0 from
-startup: its EL3 opens the controller before EL1, sets every channel
-Non-secure and routes every channel to the CPU (`apps/os/dma-open.c`), and EL1
-derives the handoff (`os_dma0_handoff`). With the I2S stream, the stream takes
-channel 0 and the copy service channel 1 of the one owner. The CPU clock and
-the performance-mode service follow the chip's speed bin
-([CPU clocks](cpu-clock.md#the-speed-bin-bounds-the-operating-points)).
+The video decoder, video encoder and SSH are object libraries selected by
+the application's `LIBRARIES` declaration. The base image includes the SD
+and FAT32 service, the USB0 console, the NPU and GPU compute queue, and the
+radio and Bluetooth controller with its Classic profiles. GPU rendering
+uses a separate build option. [Image composition](../cmake/sunstone-image.cmake)
+and [service rows](../apps/os/os-services.h) define the link and start sets.
 
-The video decoder, the video encoder and SSH are object libraries that an
-image links when its application lists them in `LIBRARIES`. The Bluetooth
-controller service, with its Classic profiles (the HFP gateway and its mSBC
-decoder among them), and the GPU queue are in every image. A headset is a
-Hands-Free peer of the Bluetooth service ([HFP](bluetooth-hfp.md)).
-[Shared hardware](designs/one-os-image.md#shared-hardware) lists the
-combinations that share a block.
+The DMA0 handoff precedes scheduler startup. EL3 grants nonsecure access
+and routes its interrupts, and the shared EL1 owner uses channel 0 for I2S
+capture and channel 1 for RAM copy. [Shared hardware](designs/one-os-image.md#shared-hardware)
 
 ### Adding a service
 
@@ -186,12 +193,33 @@ A new service is therefore:
 4. its host check: an optional service that is never opened reaches none of
    its registers.
 
+## USB console and SSH
+
+Every OS image serves the USB0 diagnostic console through
+`SS_HOST_CONSOLE_OP`. The host submits a command line and reads the output
+and exit status. The console task runs commands such as `dmesg`, `lsdev`,
+`ps`, `free`, `rt`, `net`, `reboot` and `halt` without a network
+connection. Streaming commands are cancelled when the host stops asking
+for output. See [the console client](../tools/usb0_console.py) and
+[its command table](../apps/os/ssh-info.c).
+
+For SSH, the application calls `ss_ssh_serve`. The service starts its
+listener over Wi-Fi and uses the shared command engine. SSH adds interactive
+editing, command execution and file access, and can hand application commands
+to application tasks. The `ssh-shell` image adds Wi-Fi and Bluetooth
+management commands. When built with MicroPython it also includes the
+interpreter. USB provisioning through `setup` requires the SSH service to be
+linked, even though the USB command itself runs directly over the cable.
+[Board setup](designs/board-setup.md) describes card and USB provisioning.
+[SSH status](status/ssh.md) records OpenSSH host checks and the board-tested
+login, shell, application relay, SFTP and interpreter cases.
+
 ## Host messages and results
 
 The OS owns USB0 and the 64-byte frame header on every boot. Operations 5–8
-preserve fault, NPU, thermal and performance reports. Operation `0x80` reads
-the generic `ss_result_record`; its 56-byte header binds epoch, generation,
-status and payload length. Application payloads are opaque to the OS.
+carry fault, NPU, thermal and performance reports. Operation `0x80` reads
+the generic result record. Its 56-byte header includes the boot epoch,
+status and payload length. The OS treats the application payload as opaque.
 Operation `0x82` reads physical memory that the OS maps as Normal, one reply
 frame at a time, and only once the OS has halted (`include/sunstone_host.h`
 `SS_HOST_MEMORY_OP`): the runner reads the result and output regions with it
@@ -199,10 +227,11 @@ before it stops the board.
 
 Application requests use a declared operation range. The USB owner wakes the
 responder through a task notification. It admits the next request only after
-the previous reply completes on USB. Mimus owns operations 0–4 and transcript
-decoding. `ss_finish()` publishes the generic result, retires the application's
-GPU, USB, storage and NPU work, and suspends the main task; the OS keeps
-running.
+the previous reply completes on USB. Mimus uses application operations 0–4
+and decodes the transcript.
+`ss_finish()` waits for GPU, USB and NPU retirement before publishing
+the generic result and suspending the main task. The volume stays mounted
+for SSH and the shell until the OS stops.
 
 ## Capture services
 
@@ -210,8 +239,7 @@ The OS I2S service exposes PCM through `ss_capture()`, with 64
 writable bytes before the samples for an application container header.
 I2S capture uses the frame count that `ss_capture_open` sizes its buffer for. Mimus writes
 its WAV header in that headroom and processes the same sample buffer.
-Headset audio no longer goes through `ss_capture()`: the Bluetooth controller
-service delivers the HFP gateway's PCM as Classic events
+The Bluetooth controller service delivers the HFP gateway's PCM as Classic events
 (`include/sunstone_classic.h`), and the application cuts and frames its own
 segments.
 
@@ -224,10 +252,9 @@ device access in the application. Detailed thermal mechanisms are in the thermal
 
 ## One owner serves the AIC8800 module
 
-The radio owner is the module's one owner: it loads the firmware and serves the
-Wi-Fi station and the Bluetooth controller service, which start at the
-application's first radio or Bluetooth call. The OS owns UART, SDIO, Wi-Fi and Bluetooth
-device service state.
+The radio owner loads the module firmware and owns its UART, SDIO, Wi-Fi
+station and Bluetooth controller service state. Opening the radio or a service that uses it,
+such as TCP or Bluetooth, requests activation.
 
 ## Performance-mode service: USB0 operation 8
 
@@ -252,19 +279,21 @@ external application checks with `--application CHECKOUT` or the
 `SUNSTONE_EXTERNAL_APPLICATIONS` environment variable. The optional
 `MIMUS_DIR` compatibility selector names the mimus example checkout. `--build-root` keeps a task's new builds and logs together.
 
-## Not yet integrated
+## GPU compute and remaining integration
 
-The generic GPU compute queue remains a reviewed design with prototype
-headers. Mimus's GPU path requires both `SUNSTONE_A733_OS_GPU_LINEAR=ON` and
-`SUNSTONE_A733_OS_LEGACY_MIMUS_GPU=ON`. The compatibility implementation still
-includes `apps/os/gpu.c`, `drivers/gpu/pvr_mimus_service.c`,
-`drivers/gpu/pvr_compute_mimus.c`, `drivers/gpu/pvr_compute_mimus_usc.c`,
-`platform/a733/gpu_mimus.c` and their `include/*mimus*.h` interfaces.
-The generic GPU and NPU drivers stay in SunstoneOS. Replacing this path
-with [the compute queue](designs/gpu-compute-queue.md) remains separate work.
+<a id="not-yet-integrated"></a>
 
-No new board qualification is claimed. Board recovery, accessories and
-performance requirements remain in the hardware matrix and handoff.
+The GPU compute queue is part of the native image. Its [design and
+evidence](designs/gpu-compute-queue.md) describe board execution of queue
+workloads, including recorded recognition. For current accelerator coverage
+and remaining graphics and thermal qualification, see
+[GPU status](status/gpu.md).
+
+SSH login, SFTP, MicroPython and USB setup require a workload image with
+the corresponding service linked and configured. The board setup workflow uses
+`ssh-shell` for a managed shell. The [layering audit](layering-audit.md)
+identifies what must move into image or OS configuration to offer the same
+management workflow alongside a workload.
 
 ## Hardware facts
 

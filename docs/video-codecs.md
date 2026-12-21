@@ -1,17 +1,13 @@
 # A733 video and image codecs
 
-SunstoneOS has a baseline JPEG parser, hardware-table builder and checked
-register executor for the A733 video decoder. The executor compiles for native
-AArch64 and matches instruction traces from an A733/T736 runtime package.
-The native JPEG application integrates the executor with
-clock/reset providers, decoder IOMMU mappings, guarded buffers and copied USB
-output, and decodes sequences of up to eight images in one session. Its central
-image links and focused software checks pass. Physical
-decoding, memory confinement, completion and numerical conformance remain
-unqualified for that standalone decoder. The returning
-[OS encoder](designs/video-encode.md) serves JPEG from NV12 and produces
-H.264 streams. The [video status](status/video.md) lists board qualification
-by codec, image size and operation.
+SunstoneOS exposes baseline JPEG decode and JPEG and H.264 encode through
+public FreeRTOS application interfaces. The [decoder service](video-decode-os.md)
+uses the JPEG parser, hardware-table builder and register executor described
+here. It powers the decoder, owns the interrupt and IOMMU mappings, and copies
+decoded pixels to application memory after completion. H.264 and HEVC decode
+use the same OS owner in separate diagnostic builds. The
+[video status](status/video.md) gives the evidence and scope of each board
+result.
 
 This document is for engineers implementing FreeRTOS device drivers. A video
 engine (VE) contains several codec register groups. An IOMMU master identifies a
@@ -83,15 +79,15 @@ Extraction used `dpkg-deb -x`; package scripts were not executed.
 | `libVE.so` | `3af49a5eb24f6832518a858274fb206d60e490985bff02f5d5be36d053f65be4` | Compound identity, register routing, engine selection |
 | `libvideoengine.so` | `abfea1fa75f6a3ca5413d16eb69fcb87692f3e3b6552d83a222a998e909cef82` | Codec selection and frame allocation geometry |
 
-These are Linux host libraries, not native FreeRTOS drivers. The JPEG
-implementation uses the executable instructions as a register-format reference;
-it does not load those libraries on the board. Cached binaries retain their
-original contents and notices.
+These Linux libraries provide the JPEG register-format reference. The
+FreeRTOS implementation uses native code on the board. Cached binaries
+retain their original contents and notices.
 
 The package selects the legacy `mjpeg` decoder for compound identities
 `0x0003332100021321`, `0x0003331000021320` and `0x0003052000012011`.
-The native executor admits only these identities. None has been observed on the
-physical target. Identity admission requires top register `0xf0` to be zero or
+The native executor admits these identities. The opening diagnostic on port 3-1
+read `0x0003331000021320`. See the [video evidence](evidence/video.jsonl).
+Identity admission requires top register `0xf0` to be zero or
 `0x16670040`; the compound identity combines the low 20 bits of `0xe0` and `0xe4`
 as high and low 32-bit halves.
 
@@ -130,11 +126,10 @@ Input addresses must be 16-byte aligned; output addresses must be 32-byte
 aligned. All spans must fit below 4 GiB, and the input capacity is at most
 16 MiB. The complete input file must fit that capacity.
 
-Output is planar YU12: luma followed by separately addressed contiguous Cb and
-Cr planes. Luma stride and row allocation round the width and height up to 32.
+Output is planar YU12 with luma and separately addressed Cb and Cr planes. Luma stride and row allocation round the width and height up to 32.
 Each chroma plane occupies one quarter of the padded luma allocation.
-The executor checks minimum span sizes; these arithmetic checks do not establish
-hardware burst limits or physical alias exclusion.
+The executor checks minimum span sizes. The provider is responsible for
+hardware burst extents and physical alias exclusion.
 
 The controller advances through these operations:
 
@@ -153,7 +148,8 @@ The controller advances through these operations:
    planar format, strides, scan bit offset and scan bit length.
 5. Enable codec completion/error interrupts with `0x1fc` at `0x114`. Encode the
    input base at `0x128`; trigger with a byte write of `0x0e` at `0x118`.
-6. Poll status at `0x11c`. Reject error bits before accepting completion bit zero.
+6. Read status at `0x11c` after the OS owner receives INTID 81. Reject error bits
+   before accepting completion bit zero.
    Disable codec interrupt enables with `0x180` at `0x114` and acknowledge only
    observed low status bits. Require a separate completion callback to confirm
    stopped producers, completed external transactions, no IOMMU faults and
@@ -200,31 +196,29 @@ and checks their SHA-256 values against the table above. It compares the
 tables, geometry, restart settings, the complete register image before the
 trigger and the trigger byte with the native executor's trace of 661 writes.
 It also compares `VeReset` for the three admitted identities and the register
-routing; the comparison scripts are in `checks/video-reference/`. The trace
-is the programming reference for the board decode; the pixel reference is the
-fixture's decoded output. No board
-or device is accessed.
+routing; the comparison scripts are in `checks/video-reference/`. The trace supplies the programming reference for the board decode. The
+fixture’s independent decoded output supplies the pixel reference.
 
 ## Full codec support remains required
 
-The manual's advertised limits define the remaining hardware inventory. They
-are capability claims, not SunstoneOS qualification results.
+The manual's advertised limits define the remaining hardware inventory. The native status column describes the scope implemented and tested in
+SunstoneOS.
 
 | Direction and family | Advertised profile or limit | Runtime reference and native status |
 | --- | --- | --- |
-| JPEG encode | Baseline, 64-megapixel snapshots, 4K at 15 fps; 4:2:0/4:2:2/4:4:4, grayscale | Native one-job VGA NV12/quality75; modeled path tested, physical unqualified |
-| H.264 encode | Baseline/Main/High, level 4.2, up to 4K at 30 fps | Bounded native VGA Baseline sequence of up to 30 IDR/P pictures at fixed QP modeled; rate control, broader profiles/rates/resolutions remain required; manual's level/resolution combination needs clarification |
-| H.265 encode | Main, level 5 Main Tier, 4K at 30 fps | Encoder libraries present; native unsupported |
-| MJPEG decode | Up to 16384 by 16384; 1080p at 60 fps | Baseline YCbCr420 up to 640-by-480 planes, one image or a sequence of up to eight per session; modeled, physical execution unqualified |
-| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | Native 640-by-480 Main IDR and P build; modeled against the effective `libawh265.so` trace, preparation awaits physical allocation evidence, physical decoding unqualified; wider modes remain required |
-| VP9 decode | Profiles 0/2, level 6.1, 8192 by 8192 at 24 fps | `libawvp9HwAL.so`; native unsupported |
-| AVS2 decode | 8192 by 4608 at 24 fps | `libawavs2.so`; native unsupported |
-| H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | Native Baseline 48-by-32, VGA and full-HD streaming builds and a runtime build for Baseline, Main and High I/P/B streams with up to four short- or long-term references; implemented and modeled, physical decoding unqualified; long-term references in B pictures, fields, levels above 4.0 and wider formats remain required |
-| H.263, MPEG-4 SP/ASP level 5, XVID, Sorenson decode | 1080p at 60 fps | MPEG-4 family libraries present; per-format paths need derivation |
-| MPEG-1/2 decode | 1080p at 60 fps | `libawmpeg2.so`; native unsupported |
-| VP8 decode | 1080p at 60 fps | `libawvp8.so`; native unsupported |
-| AVS/AVS+ decode | 1080p at 60 fps | `libawavs.so`; native unsupported |
-| WMV9/VC-1 decode | Simple/Main/Advanced, 1080p at 30 fps | No dedicated VC-1 library found in this package; native unsupported |
+| JPEG encode | Baseline, 64-megapixel snapshots, 4K at 15 fps; 4:2:0/4:2:2/4:4:4, grayscale | Public OS encoder for NV12, NV21, I420 and YV12. Board test grid spans 64 by 64 through 1920 by 1080, with quality settings from 10 to 99. |
+| H.264 encode | Baseline/Main/High, level 4.2, up to 4K at 30 fps | Public OS encoder for fixed-QP High-profile streams, demonstrated at VGA and 720p. Rate control and other profiles remain open. The manual’s level and resolution combination needs clarification. |
+| H.265 encode | Main, level 5 Main Tier, 4K at 30 fps | Encoder libraries present. Native unsupported. |
+| MJPEG decode | Up to 16384 by 16384; 1080p at 60 fps | Public OS baseline JPEG decoder accepts YCbCr 4:2:0 through 1920 by 1080. Board evidence covers 64 exact 48-by-32 frames under one open. |
+| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | OS diagnostic produced exact 640-by-480 Main 8-bit IDR/P output. Other geometries, Main 10 and other stream features need implementation and qualification. |
+| VP9 decode | Profiles 0/2, level 6.1, 8192 by 8192 at 24 fps | `libawvp9HwAL.so`. Native unsupported. |
+| AVS2 decode | 8192 by 4608 at 24 fps | `libawavs2.so`. Native unsupported. |
+| H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | OS diagnostic produced exact 48-by-32 Baseline IDR/P output. The driver also contains wider profiles with host coverage. Full-HD High allocates up to three reference slots plus one destination. The diagnostic uses the bounded Baseline parser and fixed geometry. |
+| H.263, MPEG-4 SP/ASP level 5, XVID, Sorenson decode | 1080p at 60 fps | MPEG-4 family libraries present. Per-format paths need derivation. |
+| MPEG-1/2 decode | 1080p at 60 fps | `libawmpeg2.so`. Native unsupported. |
+| VP8 decode | 1080p at 60 fps | `libawvp8.so`. Native unsupported. |
+| AVS/AVS+ decode | 1080p at 60 fps | `libawavs.so`. Native unsupported. |
+| WMV9/VC-1 decode | Simple/Main/Advanced, 1080p at 30 fps | No dedicated VC-1 library in the inspected package. Native unsupported. |
 
 The manual does not advertise AV1. A generic header enumeration is insufficient
 evidence of A733 AV1 hardware support. The package also contains software codec
@@ -233,32 +227,22 @@ libraries; their presence does not establish hardware implementation.
 The manual describes codec framework software running on the ARM host. No
 external firmware file was found in the extracted package, and the inspected
 kernel VE path does not call `request_firmware`. The chosen JPEG register path
-does not load a firmware image. This evidence does not establish that every
-codec is firmware-free: `libvdecVcs.so` contains VCU scheduling functions whose
-native requirements still need derivation.
+does not load a firmware image. The VCU scheduling functions in `libvdecVcs.so` still need source analysis to
+determine their native requirements.
 
 ## Native binding and physical qualification are the next dependencies
 
-A native provider must resolve the following before the JPEG executor can run:
+The [native binding](video-platform.md) admits the cold hardware state,
+checks the compound identity, and coordinates shared clocks, reset and power.
+The [OS decoder](video-decode-os.md#jpeg-frames-share-one-open-and-reuse-dma-mappings)
+uses guarded apertures for both IOMMU masters, maintains caches and checks idle
+status and IOMMU faults before publishing pixels. The tested geometry and
+guard checks bound the observed board results. Hardware prefetch and bursts
+at larger sizes and under faults still need qualification.
 
-- Qualified independent watchdog/ROM recovery and a cold handoff that excludes
-  inherited decoder transactions. A timer timeout alone does not supply this.
-- Read-access power/clock prerequisites, then supported-identity admission before
-  codec reset or selection. The clock provider must preserve NPU/display users
-  and establish rates, reset timing, power isolation and interrupt ownership.
-- Mappings for masters 6 and 7 with physical ownership, alias exclusion,
-  input/output cache maintenance, fault attribution and bounded invalidations.
-  The existing camera IOMMU interface does not authorize codec mappings.
-- Actual input over-read and output burst extents, including prefetch at the
-  inclusive input end and padded planes. Neither a minimum allocation formula
-  nor the parser's marker checks proves these extents.
-- A source-derived producer-stop and accepted-transaction drain sequence.
-  Codec completion, interrupt acknowledgement and CPU barriers alone do not
-  establish final external writes or authorize reclamation.
-- Board-observed compound identity, followed by a bounded RAM-only decode with
-  independent software pixel comparison and guard/fault evidence. The root
-  coordinator owns that future physical test.
-
-The remaining families need native parser/control paths, codec-specific memory
-and firmware contracts, and physical qualification. Linux is a reference for
-those implementations; the runtime operating system remains FreeRTOS.
+Qualify a wider JPEG stream through the public interface with output
+comparison, guards and repeated opens. For H.264 and HEVC, connect the
+executors to a public stream API with reference-picture lifetime and abort
+handling, then test more than the IDR/P pair on the board. Other codec
+families need native parser and register control, memory and firmware
+contracts, and board qualification.

@@ -48,10 +48,24 @@ static int disk_read(void *ctx, uint64_t sector, uint32_t count, uint8_t *out)
     assert(!fseek(disk, (long)(sector * FWR_SECTOR), SEEK_SET));
     return fread(out, FWR_SECTOR, count, disk) == count;
 }
+/* FAT 1's first sector, which holds the volume's clean flag (FAT[1] bit 27, byte 7 bit 3), and the writes that turned it
+ * to dirty and to clean. */
+static uint64_t flag_sector = UINT64_MAX;
+static unsigned to_dirty, to_clean;
+static bool volume_clean(void)
+{
+    uint8_t s[FWR_SECTOR];
+    assert(!fseek(disk, (long)(flag_sector * FWR_SECTOR), SEEK_SET) && fread(s, FWR_SECTOR, 1, disk) == 1);
+    return s[7] & 0x08;
+}
 static int disk_write(void *ctx, uint64_t sector, uint32_t count, const uint8_t *in)
 {
     assert(!ctx && grant && sector <= sectors && count <= sectors - sector);
     ++writes;
+    if (flag_sector >= sector && flag_sector - sector < count) {
+        const bool was = volume_clean(), now = in[(flag_sector - sector) * FWR_SECTOR + 7] & 0x08;
+        to_dirty += was && !now; to_clean += !was && now;
+    }
     assert(!fseek(disk, (long)(sector * FWR_SECTOR), SEEK_SET));
     return fwrite(in, FWR_SECTOR, count, disk) == count;
 }
@@ -438,6 +452,31 @@ static void application_files(void)
     assert(ss_dir_open("/listed.d") == -ENOENT);
 }
 
+/* The worker marks the volume clean when its queue drains with no file open for writing (apps/os/storage.c
+ * checkpoint_drained), so a board whose power is removed at idle leaves a clean volume and the next mount reads no FAT.
+ * A write burst sets the dirty flag once and clears it once, not while a writer is open, and a drain with the volume
+ * clean reads and writes nothing. */
+static void clean_at_drain(void)
+{
+    assert(volume_clean() && !to_dirty && !to_clean);
+    int fd = ss_file_open("/drain.bin", SS_FILE_WRITE | SS_FILE_CREATE | SS_FILE_TRUNCATE);
+    assert(fd >= 0 && ss_file_write(fd, UINT64_MAX, "drained", 7) == 7 && !ss_file_sync(fd));
+    vTaskDelay(1);
+    assert(!volume_clean() && to_dirty == 1 && !to_clean);       /* synced, but a writer is open */
+    assert(!ss_file_close(fd));
+    vTaskDelay(1);
+    assert(volume_clean() && to_dirty == 1 && to_clean == 1);
+    assert(!ss_file_rename("/drain.bin", "/drained.bin") && !ss_file_remove("/drained.bin"));
+    vTaskDelay(1);
+    assert(volume_clean() && to_dirty == 3 && to_clean == 3);    /* each call drained the queue: a burst each */
+    /* A request that touches no sector (a sync of the closed descriptor) drains the queue with the volume clean: the
+     * drain reads and writes nothing. */
+    const unsigned read_before = reads, written_before = writes;
+    assert(ss_file_sync(fd) == -EBADF);
+    vTaskDelay(1);
+    assert(reads == read_before && writes == written_before);
+}
+
 static void run(void *unused)
 {
     assert(os_storage_start());
@@ -453,6 +492,7 @@ static void run(void *unused)
     const struct ssh_fs *f = os_storage_file_system();
     ops = os_storage_file_queue();
     assert(f && ops);
+    if (grant && !bench) clean_at_drain();
     application_files();
     const char *name = "/script.py";
     assert(f->open(f->ctx, "/a/../script.py", SSH_FS_READ) == -EINVAL);
@@ -667,6 +707,13 @@ int main(int argc, char **argv)
     disk = fopen(argv[1], grant && !bench ? "r+b" : "rb");
     assert(disk && !fseek(disk, 0, SEEK_END));
     sectors = (uint64_t)ftell(disk) / FWR_SECTOR;
+    if (!bench) {   /* the partition's first sector from the MBR, then its reserved sectors from the boot sector */
+        uint8_t s[FWR_SECTOR];
+        assert(!fseek(disk, 0, SEEK_SET) && fread(s, FWR_SECTOR, 1, disk) == 1);
+        const uint64_t base = s[454] | s[455] << 8 | s[456] << 16 | (uint64_t)s[457] << 24;
+        assert(!fseek(disk, (long)(base * FWR_SECTOR), SEEK_SET) && fread(s, FWR_SECTOR, 1, disk) == 1);
+        flag_sector = base + (s[14] | s[15] << 8);
+    }
     uint8_t *original = NULL;
     if (bench) {
         ram_volume = malloc(sectors * FWR_SECTOR);
@@ -679,6 +726,7 @@ int main(int argc, char **argv)
     host_rtos_run(files ? run : card_config, (void *)mode, OS_PRIORITY_STORAGE, 100000);
     /* The bench volume took the writes in memory; the card image is untouched. */
     if (bench) assert(memcmp(original, ram_volume, sectors * FWR_SECTOR) && !writes);
+    free(original);
     assert(!fclose(disk));
     return 0;
 }

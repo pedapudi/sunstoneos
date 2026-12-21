@@ -1,40 +1,68 @@
 # Power, clocks and thermal management
 
-**Status: implemented.**
-
-Shared clock and reset leases, the rail ledger, PMIC provider, power-domain owner and processor thermal policy have focused software evidence. Processor lifecycle and thermal protection need physical qualification.
-
-**Board-qualified scope:** Returning PMIC reads establish programmed selectors,
-including enabled DCDC1 at 3.3 V, DCDC2 at 800 mV and CLDO3 at 1.8 V.
-The domain owner verifies supplies and adopts domain 1 already ON. Finite
-thermal acquisition and normal return pass on both boards. Development runs
-normalize CPU rails to 800 mV at verified boot clocks before guarded launch and
-after validated normal return. Selector readback does not measure analog voltage.
+**Status: implemented and host-checked.** Board demonstrations cover specific
+PMIC selector reads and writes, PCK600 domain adoption, finite thermal
+acquisition and a CPU thermal step and recovery. Production protection and
+runtime performance-mode switching still need board qualification.
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence or design |
+| Capability | Status | Scope | Evidence or design |
 | --- | --- | --- | --- |
-| PMIC provider and rail ledger | qualified on the board (selector reads) | DCDC1 3.3 V, DCDC2 800 mV, CLDO3 1.8 V | [PMIC](../pmic-runtime.md) |
-| Power-domain owner | qualified on the board | Domain 1 adopted ON | [power domains](../power-domains.md) |
-| Finite thermal acquisition and normal return | qualified on the board | Both boards | [thermal](../thermal.md) |
-| Bin-4 thermal step and recovery | qualified on the board at a 44 °C CPU passive trip | Six compute workers heat the CPU. Clocks reach 1196/1404/910 MHz at 800 mV on both rails, 25.001 ms after the passive reading. Cooling restores the three top clocks 24.999 ms after the trip clears. | `1796970039116411798-79176c1b`, [thermal clock order](../cpu-clock.md#the-thermal-policy-selects-operating-points) |
-| Thermal floor and critical shutdown | host-tested | CPU floor 1014 MHz, DSU floor 598 MHz. The OS uses the vendor trips (CPU passive 90 °C, critical 110 °C); a 608 s six-core soak at the top points peaked at 65.2 °C with no trip. | [Thermal qualification](../designs/thermal-management-qualification.md), [capture](../designs/cpu-return-thermal.md) |
-| CPU rails at the top points | qualified on the board | DCDC3 1050 mV, DCDC5 1000 mV, lowered to 800 mV by the rail helper | [top points](../designs/cpu-top-opp.md); [records](../evidence/cpu-top-opp.jsonl) |
-| Performance modes | host-tested | 3 CPU requests and 2 PMIC writes per switch | [design](../designs/performance-modes.md); [records](../evidence/performance-modes.jsonl) |
-| Management processor (E902), suspend and resume | open | Blocked by firmware and shared-resource ownership | [qualification plan](../designs/thermal-management-qualification.md) |
+| PMIC provider and rail leases | Host-checked with returning board observations | The S_TWI0 owner serializes transactions and borrows rail leases until clients collect their results. Enabled DCDC1 at 3.3 V, DCDC2 at 800 mV and CLDO3 at 1.8 V have selector readbacks. | [PMIC](../pmic-runtime.md), [access records](../evidence/pmic-access.jsonl) |
+| Shared clocks, resets and power domains | Host-checked with board adoption | The PCK600 owner verifies and pins each supply before publishing ON. Board records cover supply snapshots and adoption of display domain 1 already ON. Adoption leaves policy untouched. A commanded OFF must reach status before the owner releases the pin. | [Power domains](../power-domains.md), [domain records](../evidence/power-domains.jsonl) |
+| Finite thermal acquisition and normal return | Board-demonstrated | Both boards return from finite acquisition. The thermal owner samples all five factory-calibrated channels every 25 ms and on alarm or critical IRQ notification. Data-ready IRQ remains disabled. | [Thermal monitoring](../thermal.md), [thermal owner records](../evidence/thermal-owner-events.jsonl) |
+| Bin-4 CPU thermal step and recovery | Board-demonstrated with a lowered trip | Six workers trigger the 44 °C test trip on port 3-3. CPU-L, CPU-B and DSU reach 1196, 1404 and 910 MHz with both rails at programmed 800 mV in 25.001 ms after the trip sample. Cooling restores the top clocks in 24.999 ms after the trip clears. | [Power and thermal records](../evidence/power-thermal.jsonl), [clock order](../cpu-clock.md#the-thermal-policy-selects-operating-points) |
+| Thermal floor and critical stop | Host-checked | The bin-4 floor is 1014 MHz per CPU cluster and 598 MHz for the DSU. The OS uses 90 °C CPU passive and 110 °C critical trips. The bare-board CPU soak on port 3-1 used the top points for 608 s, reached 65.2 °C and triggered no trip. | [Thermal qualification](../designs/thermal-management-qualification.md), [soak](../thermal.md) |
+| CPU top points and rail normalization | Board-demonstrated | DCDC5 reads 1000 mV at 1794 MHz for CPU-L and 1274 MHz for the DSU. DCDC3 reads 1050 mV at 2002 MHz for CPU-B. Guarded development runs normalize both selectors to 800 mV at verified boot clocks before launch and after validated normal return. | [Top points](../designs/cpu-top-opp.md), [top-point records](../evidence/cpu-top-opp.jsonl) |
+| Processor performance modes | Host-checked runtime switches, board-demonstrated fixed high points | On bin 4 the OS boots High. The GPU starts at 1008 MHz and 960 mV, and the NPU starts at 852 MHz and 800 mV. An admitted runtime request selects Low at 600 MHz and 800 mV on the GPU or 492 MHz and 800 mV on the NPU. | [Performance modes](../performance-modes.md), [GPU](gpu.md), [NPU](npu.md), [mode records](../evidence/performance-modes.jsonl) |
+
+The bin-4 boot switch requests the CPU top points once all five sensors have
+valid readings at NORMAL. The boot request expires after a 500 ms admission
+window. The GPU and NPU select their startup rates independently
+when their services open. USB0 operation 8 exposes runtime mode requests on
+supported bins. A live GPU transition requires firmware idle and exclusive
+DCDC4 authority. An NPU transition requires local stop while the NPU owner
+retains the PLL and power resources. A completed transition can leave a block
+at its new point if a later block fails. Thermal interruption ends the
+remaining sequence and invalidates the readback. [OS service](../os-image.md#performance-mode-service-usb0-operation-8)
+
+In production, CPU and GPU passive trips first select intermediate CPU points
+on managed bin-4 chips. At 100 °C on those channels, at 85 °C on the DDR
+channel, or with readings older than one second, the policy selects the floor.
+The floor stays active until all passive and stale conditions clear. A
+critical sample or loss of a channel for more than five seconds requests a
+stop to FEL. GPU queue admission is reduced during throttling. An open NPU
+can continue with fresh readings at THROTTLE. Its admission expires with
+the readings and a critical stop requests terminal local stop.
+[Thermal policy](../thermal.md), [OS owner](../../apps/os/thermal.c)
 
 ## Open work
 
-1. Measure thermal accuracy, IRQ delivery, the production passive and critical trips, floor transitions, and concurrent CPU, GPU and NPU heat.
-2. Observe the fitted PMIC identity, BLDO5, radio supply routing, and analog voltage and settling.
-3. Resolve DCDC8 and DCDC9 selectors 88-127, which stay raw because the pinned Linux and U-Boot sources disagree.
+1. Qualify sensor accuracy and IRQ71 delivery, then use a reviewed lower
+   critical trip to demonstrate bounded workload retirement and board return.
+   Floor transitions and concurrent CPU, GPU and NPU heat remain open.
+2. Qualify live high/low/high switches and recovery with fixed CPU, GPU and
+   NPU workloads. Record clock and selector readbacks, output parity and
+   device retirement. Physical rail voltage and settling need independent
+   measurements.
+3. Observe fitted PMIC identity and BLDO5, and verify radio supply routing.
+   Resolve DCDC8 and DCDC9 selectors 88–127, which stay raw because the
+   pinned Linux and U-Boot sources disagree.
 
 ## Management processor
 
-**Board-qualified scope:** None.
-
-E902 management-core control, mailbox services and sleep and wake are blocked by firmware and shared-resource ownership. Read-only remote-writer accounting is implemented; omitting SCP firmware does not prove shutdown or bus drain. The OR100 mask bit is reserved because that processor is absent on A733. See [PMIC](../pmic-runtime.md), [power domains](../power-domains.md), [thermal](../thermal.md), [performance modes](../performance-modes.md) and [remote writers](../remote-writers.md).
+E902 management firmware does not run in the native boot package. The
+read-only remote-writer check requires documented E902 gate state and checks
+the predecessor start indicator before granting admission. Physical E902 stop
+and write drain remain unqualified. The vendor firmware's APBS0, S_TWI0,
+PL0/PL1, RTC and SRAM accesses conflict with current OS owners. An owned
+interrupt-driven mailbox loopback with the remote core's writable memory
+excluded is the first management milestone. System suspend and resume require
+shared-resource handoff and qualified wake and recovery. The remote-writer
+mask reserves the former OR100 bit because the A733 has no OR100.
+[Qualification plan](../designs/thermal-management-qualification.md),
+[remote writers](../remote-writers.md)
 
 ## Evidence
 
