@@ -1247,23 +1247,36 @@ static void test_first_dns_after_lease(void)
     nframes = 0;
 }
 
-/* Answers the SYN in frames[at] with a SYN-ACK from the gateway. */
-static void syn_ack(unsigned at, uint64_t now)
+static void gateway_tcp(uint16_t src, uint16_t dst, uint32_t seq, uint32_t ack, uint8_t flags, uint64_t now)
 {
     uint8_t seg[20] = {0}, f[64];
     size_t len;
-    const uint8_t *syn = frames[at] + 34;
-    memcpy(seg, syn + 2, 2), memcpy(seg + 2, syn, 2);
-    wr16(seg + 4, 1), wr16(seg + 6, 0);
-    const uint32_t ack = ((uint32_t)rd16(syn + 4) << 16 | rd16(syn + 6)) + 1;
-    wr16(seg + 8, ack >> 16), wr16(seg + 10, ack & 0xffff);
-    seg[12] = 5 << 4, seg[13] = 0x12;
+    wr16(seg, src), wr16(seg + 2, dst);
+    wr32(seg + 4, seq), wr32(seg + 8, ack);
+    seg[12] = 5 << 4, seg[13] = flags;
     wr16(seg + 14, 65535);
     wr16(seg + 16, stcp_csum_fold(stcp_csum_add(0, seg, sizeof seg) + (GW >> 16) + (GW & 0xffff) + (ADDR >> 16) +
                                   (ADDR & 0xffff) + 6 + sizeof seg));
     ip_frame(f, &len, GW, ADDR, 6, 0, seg, sizeof seg);
     net_rx(net, f, len, now);
     net_rx_end(net, now);
+}
+
+/* Answers the SYN in frames[at] with a SYN-ACK from the gateway. */
+static void syn_ack(unsigned at, uint64_t now)
+{
+    const uint8_t *syn = frames[at] + 34;
+    gateway_tcp(rd16(syn + 2), rd16(syn), 65536, rd32(syn + 4) + 1, 0x12, now);
+}
+
+/* Leave the last ACK in TCP's accept queue until the owner takes its next pass. */
+static void incoming_handshake(uint64_t now)
+{
+    const unsigned at = nframes;
+    gateway_tcp(50000, 2222, 123, 0, 0x02, now);
+    net_pass(net, now);
+    CHECK(nframes == at + 1 && frames[at][23] == 6 && frames[at][47] == 0x12 && rd32(frames[at] + 42) == 124);
+    gateway_tcp(50000, 2222, 124, rd32(frames[at] + 38) + 1, 0x10, now + 1);
 }
 
 /* A lost link frees every connection once its owner has closed it, whether or not it was waiting to send. No reset can
@@ -1457,9 +1470,43 @@ static void test_link_loss_and_recovery(void)
     net_pass(net, 10990000);
     CHECK(nframes == 1 && frames[0][23] == 6 && (frames[0][47] & 0x02));
 
-    net_sock_close(tcp2);
-    net_sock_close(lis_s);
+    /* The AP stays up. A renewal of the same address preserves the connection, but a NAK withdraws
+     * its local endpoint. The listener is bound to a port and survives both changes. */
+    attach(&ct, tcp2);
+    struct ss_sock listener;
+    attach(&listener, lis_s);
+    syn_ack(0, 11000000);
     net_pass(net, 11000000);
+    CHECK(ss_sock_status(&ct) & SS_ST_CONNECTED);
+    nframes = 0;
+    net_pass(net, 70800300);
+    dhcp_answer(5, &dns_srv, 1, 70800301);
+    net_pass(net, 70800301);
+    CHECK(net_address(net) == ADDR && !(ss_sock_status(&ct) & SS_ST_ERROR));
+    CHECK(ss_sock_wait_prepare(&ct, SS_WAIT_RX));
+    wakes_before = wakes;
+    nframes = 0;
+    net_pass(net, 130800300);
+    incoming_handshake(130800301);
+    dhcp_answer(6, NULL, 0, 130800303);
+    net_pass(net, 130800303);
+    CHECK(!net_address(net));
+    CHECK(wakes > wakes_before && (ss_sock_status(&ct) & SS_ST_ERROR) &&
+          (ss_sock_status(&ct) >> SS_ST_ERROR_SHIFT) == STCP_ERR_LINK_LOST);
+    CHECK(!(ss_sock_status(&listener) & SS_ST_ERROR));
+    CHECK(!net_tcp_accept(lis_s));
+    net_sock_close(tcp2);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    arp_reply(130800304);
+    net_pass(net, 130800304);
+    nframes = 0;
+    incoming_handshake(130800305);
+    net_pass(net, 130800306);
+    struct net_sock *fresh = net_tcp_accept(lis_s);
+    CHECK(fresh != NULL);
+    if (fresh) net_sock_close(fresh);
+    net_sock_close(lis_s);
+    net_pass(net, 130800307);
     reorder_fini(&ro);
     net_destroy(net);
     CHECK(memory.bytes == 0);

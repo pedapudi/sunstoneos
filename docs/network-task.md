@@ -139,6 +139,12 @@ open new TCP connections. TCP listeners do not need to bind again during clean
 reassociation. The radio owner resumes traffic only after the new association
 has advanced the generation and the transport can accept data.
 
+If DHCP withdraws or replaces the IPv4 address while Wi-Fi stays connected,
+the owner closes TCP connections that used that address, including those
+waiting for acceptance. Readers and writers receive `STCP_ERR_LINK_LOST`.
+TCP listeners and UDP sockets remain bound to their ports. Renewing the
+same address preserves established connections.
+
 ## Receiving: a direct path for TCP and UDP, lwIP for the rest
 
 An IPv4 packet that is unfragmented, addressed to this host, with a valid header checksum, goes straight to the TCP or
