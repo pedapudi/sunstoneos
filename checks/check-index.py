@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Classify every check and run the pure-host checks that cover changed paths.
+"""Classify every check and run selected pure-host checks.
 
 The index is generated from the checkout on every call and is never stored in
 the repository. It is derived from each check's own text: the first docstring line, the
 component documents that name the check, required command-line arguments, the
 local cache areas it reads, and whether it can reach USB. A check is pure-host
 when it is a runnable script that needs no USB access, no cached evidence or
-build output, and no required argument other than a new output directory.
+build output, and no required argument other than a new output path.
 
   check-index.py --json                  print the index as JSON
   check-index.py --verify                fail when a check cannot be classified or the index is tracked
   check-index.py --changed PATH...       list checks whose text or fixtures name a changed path
   check-index.py --changed PATH... --run --output DIR
-                                         also run the selected pure-host checks, one new
-                                         output directory per check under DIR
+                                         also run the selected pure-host checks
+  check-index.py --check NAME.py --run --output DIR
+                                         run one named pure-host check
 
 A few checks match the device-access scan by text but open no device; HOST_ONLY lists
 them. PROSE_CHECKS marks checks whose failure may be documentation prose alone, and
@@ -41,13 +42,18 @@ the argument lists of the runs the gate makes ({output}, {cache}/..., {elf:IMAGE
 """
 import argparse
 import ast
+import errno
 import functools
+import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -582,17 +588,117 @@ def select(index, changed):
     return chosen
 
 
+def ram_directory():
+    """Find writable tmpfs that can execute check fixtures."""
+    for directory in dict.fromkeys((Path('/dev/shm'), Path(tempfile.gettempdir()))):
+        try:
+            kind = subprocess.check_output(
+                ['findmnt', '-n', '-o', 'FSTYPE', '-T', str(directory)], text=True, stderr=subprocess.DEVNULL)
+            flags = os.statvfs(directory).f_flag
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        if kind.strip() == 'tmpfs' and not flags & (os.ST_NOEXEC | os.ST_RDONLY) and os.access(
+                directory, os.W_OK | os.X_OK):
+            return directory
+    return None
+
+
+def publish_output(source, destination):
+    """Publish a complete output, copying only across filesystems."""
+    try:
+        source.rename(destination)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        with tempfile.TemporaryDirectory(prefix='.output-', dir=destination.parent, ignore_cleanup_errors=True) as staging:
+            copy = Path(staging) / destination.name
+            if source.is_dir() and not source.is_symlink():
+                shutil.copytree(source, copy, symlinks=True)
+            else:
+                shutil.copy2(source, copy, follow_symlinks=False)
+            copy.rename(destination)
+
+
+def execute_check(command, environment, timeout, log):
+    with subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
+                          start_new_session=True) as process:
+        try:
+            return process.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            if isinstance(error, KeyboardInterrupt):
+                raise
+            log.write(b'\nDeclared check deadline expired.\n')
+            return 124
+
+
+def run_check(name, option, out, timeout, full_output, ram, cleaner):
+    """Run one check with private scratch and retain its output and log."""
+    stem = Path(name).stem
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix=f'sunstoneos-check-{stem}-', dir=ram or out))
+    except OSError:
+        if ram is None:
+            raise
+        scratch = Path(tempfile.mkdtemp(prefix=f'sunstoneos-check-{stem}-', dir=out))
+    destination = out / stem
+    artifact = destination if full_output else scratch / stem
+    log_path = out / (stem + '.log')
+    temporary = scratch / 'tmp'
+    temporary.mkdir(mode=0o700)
+    environment = dict(run_environment(), TMPDIR=str(temporary), TMP=str(temporary), TEMP=str(temporary))
+    command = [sys.executable, str(ROOT / 'checks' / name)]
+    if option:
+        command += output_arguments(option, artifact)
+    scratch_log = scratch / log_path.name
+    result = {'command': command, 'output': None}
+    try:
+        with scratch_log.open('wb') as log:
+            try:
+                result['exit'] = execute_check(command, environment, timeout, log)
+            except OSError as error:
+                log.write((str(error) + '\n').encode())
+                result['exit'] = 1
+        shutil.copyfile(scratch_log, log_path)
+        if artifact.exists() or artifact.is_symlink():
+            if not full_output:
+                if result['exit'] == 0 and artifact.is_dir() and not artifact.is_symlink():
+                    cleaner.slim_directory(artifact)
+                publish_output(artifact, destination)
+            result['output'] = str(destination)
+        for path in scratch.iterdir():
+            cleaner.remove(path)
+        scratch.rmdir()
+    except OSError as error:
+        result.setdefault('exit', 1)
+        result['retention_error'] = str(error)
+        result['recovery'] = str(scratch)
+        if full_output and (destination.exists() or destination.is_symlink()):
+            result['output'] = str(destination)
+        print(f'Could not retain checks/{name} output ({error}). Recover it from {scratch}.', file=sys.stderr)
+    except KeyboardInterrupt:
+        print(f'Interrupted checks/{name}. Recover its scratch files from {scratch}.', file=sys.stderr)
+        raise
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument('--json', action='store_true')
     action.add_argument('--verify', action='store_true')
     action.add_argument('--changed', nargs='+', metavar='PATH')
+    action.add_argument('--check', metavar='NAME.py', help='select one check by filename')
     parser.add_argument('--run', action='store_true', help='run the selected pure-host checks')
     parser.add_argument('--output', type=Path, help='new directory for --run results')
+    parser.add_argument('--keep-full-output', action='store_true', help='retain all files created in each check output directory')
     parser.add_argument('--timeout', type=int, default=900, help='seconds per check')
     args = parser.parse_args()
-    index = generate()
+    index = generate(dependencies=args.check is None)
     if args.json:
         print(json.dumps(index, indent=1, sort_keys=True))
         return
@@ -611,7 +717,9 @@ def main():
             raise SystemExit('the check index failed verification')
         print(f'PASS: {len(index)} checks indexed, {sum(e["pure_host"] for e in index.values())} pure-host')
         return
-    chosen = select(index, args.changed)
+    if args.check is not None and args.check not in index:
+        parser.error(f'unknown check {args.check!r}')
+    chosen = [args.check] if args.check else select(index, args.changed)
     runnable = [name for name in chosen if index[name]['pure_host']]
     for name in chosen:
         e = index[name]
@@ -622,25 +730,23 @@ def main():
         print(f'checks/{name}: {needs}')
     if not args.run:
         return
+    if args.check and not runnable:
+        parser.error(f'checks/{args.check} requires inputs beyond a new output path')
     if args.output is None:
-        raise SystemExit('--run requires --output')
+        parser.error('--run requires --output')
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    ram = ram_directory()
+    spec = importlib.util.spec_from_file_location('clean_generated', ROOT / 'tools/clean-generated.py')
+    cleaner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cleaner)
     results = {}
     for name in runnable:
-        command = [sys.executable, str(ROOT / 'checks' / name)]
-        if index[name]['output_option']:
-            command += output_arguments(index[name]['output_option'], out / Path(name).stem)
-        try:
-            result = subprocess.run(command, cwd=ROOT, capture_output=True, env=run_environment(), timeout=args.timeout)
-            output, code = result.stdout + result.stderr, result.returncode
-        except subprocess.TimeoutExpired as error:
-            output, code = (error.stdout or b'') + (error.stderr or b'') + b'\nDeclared check deadline expired.\n', 124
-        (out / (Path(name).stem + '.log')).write_bytes(output)
-        results[name] = {'command': command, 'exit': code}
-        print(f'{"PASS" if code == 0 else "FAIL"} checks/{name}')
+        result = results[name] = run_check(name, index[name]['output_option'], out, args.timeout, args.keep_full_output,
+                                           ram, cleaner)
+        print(f'{"FAIL" if result["exit"] or "retention_error" in result else "PASS"} checks/{name}')
     harness.save(out / 'results.json', {'changed': args.changed, 'selected': chosen, 'ran': results})
-    if any(r['exit'] for r in results.values()):
+    if any(r['exit'] or 'retention_error' in r for r in results.values()):
         raise SystemExit('one or more selected checks failed; logs are under ' + str(out))
 
 
