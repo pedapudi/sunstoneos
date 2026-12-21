@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* First profile: baseline, single interleaved scan, 8-bit YCbCr 4:2:0.
+/* Baseline, single interleaved scan, 8-bit YCbCr 4:2:0 or horizontal 4:2:2.
  * Components 1/2/3 are Y/Cb/Cr. Both chroma components share tables.
  * Tables must be explicit; abbreviated MJPEG/default Huffman tables are refused.
  * No entropy decoding, allocation, MMIO, or ownership change occurs here.
@@ -16,9 +16,10 @@ struct a733_video_huffman {
 };
 struct a733_video_jpeg {
     uint16_t width, height, restart_interval;
-    uint8_t quant[2][64], quant_present[2]; /* JPEG zigzag order. */
+    uint8_t mcu_height; /* 16 for 4:2:0, 8 for horizontal 4:2:2. */
+    uint8_t quant[2][64]; /* Y and shared Cb/Cr in JPEG zigzag order. */
     struct a733_video_huffman huffman[2][2]; /* [DC/AC][table ID]. */
-    uint8_t quant_select[3], dc_select[3], ac_select[3];
+    uint8_t dc_select[3], ac_select[3];
     uint32_t scan_offset, scan_bytes, file_bytes;
 };
 struct a733_video_jpeg_tables {
@@ -26,7 +27,7 @@ struct a733_video_jpeg_tables {
     uint32_t huffman[512]; /* +0x1e0=0, then sequential +0x1e4 writes. */
     uint32_t size; /* Decoder +0x1b8: MCU rows/columns minus one. */
     uint32_t restart; /* Decoder +0x1c0. */
-    uint8_t format; /* Byte write to +0x11b; 4:2:0 JPEG = 3. */
+    uint8_t format; /* Byte write to +0x11b; 4:2:0 = 3, horizontal 4:2:2 = 0x13. */
 };
 /* Returns 1 on success, 0 for malformed/unsupported input. Output is unchanged
  * on refusal. Input/output storage must be valid and nonoverlapping. Input may

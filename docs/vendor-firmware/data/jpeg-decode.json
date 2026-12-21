@@ -1,0 +1,15 @@
+{
+  "package": "https://github.com/radxa/allwinner-debian/blob/7f592b79a85cb7b5ef86dabaf2016013b85a8d4d/packages/arm64/libcedarc/libcedarc-dev_2.0.0_arm64.deb",
+  "offsets": "ELF virtual addresses before relocation. Register offsets use the decoder top base.",
+  "libawmjpeg.so": {
+    "sha256": "c6c0fff04dcddc633544831430727b445a3f1fe4873c881a16aeaed958513e65",
+    "SetJpegFormat 0x3be0..0x3d1c": "Sampling 21/11/11 selects type 2. Sampling 22/11/11 selects type 0. The maximum horizontal and vertical sampling factors determine MCU dimensions.",
+    "InitJpegHw 0x4118..0x41e0": "The byte at 0x11b is 3 plus eight times the type. Only Y and Cb select quantization tables. The word at 0x1b8 gives MCU rows and columns minus one.",
+    "JpegMallocFrmBuffer 0x2384..0x23c4, 0x26ac..0x270c": "For admitted identities and YU12 request 1, the decoder selects planar output code 2 and calls GetBufferSize with format 1. It sets the flag at context offset 0x7c0 that bypasses software conversion at 0x1d28.",
+    "JpegHwDec 0x46b0..0x47bc, 0x47ec..0x4804, 0x4558..0x4578": "For identities above 0x1638 and types 2 or 3 the control at 0x114 is 0x40180. Type 0 uses 0x180. Both enable interrupts with mask 0x7c and use the requested planar format and allocation."
+  },
+  "libvideoengine.so": {
+    "sha256": "abfea1fa75f6a3ca5413d16eb69fcb87692f3e3b6552d83a222a998e909cef82",
+    "GetBufferSize 0x3684..0x371c, 0x37c8..0x37e8": "Format 1 aligns both dimensions to the supplied alignment. Each chroma plane takes one quarter of the padded luma bytes with half the luma stride."
+  }
+}

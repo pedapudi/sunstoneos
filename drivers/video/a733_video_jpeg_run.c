@@ -83,13 +83,21 @@ static int known_version(uint64_t v)
            v == UINT64_C(0x0003052000012011);
 }
 
+/* libawmjpeg JpegHwDec at 0x47ec selects bit 18 for horizontal 4:2:2
+ * input with planar 4:2:0 output on these identities. The sun60iw2 IRQ
+ * handler clears only bits 6:2, preserving that mode through completion. */
+static uint32_t jpeg_control(const struct a733_video_jpeg_run *r)
+{
+    return 0x180u | (r->picture.mcu_height == 8 ? 1u << 18 : 0u);
+}
+
 /* The word the executor writes at program index i: its offset, value and width. 0 for an index past the last. */
 static int program_word(const struct a733_video_jpeg_run *r, unsigned i, uint32_t *offset, uint32_t *value_out, unsigned *width_out)
 {
     uint32_t off, value, cb = r->stride * r->rows / 4u;
     unsigned width = 4;
     if (i == 0) { off=0x1c0; value=r->tables.restart; }
-    else if (i == 1) { off=0x11b; value=3; width=1; }
+    else if (i == 1) { off=0x11b; value=r->tables.format; width=1; }
     else if (i < 130) { off=0x180; value=r->tables.quant[i-2]; }
     else if (i == 130) { off=0x1cc; value=(uint32_t)r->job.luma_iova; }
     else if (i == 131) { off=0x1d0; value=(uint32_t)r->job.chroma_iova; }
@@ -99,13 +107,13 @@ static int program_word(const struct a733_video_jpeg_run *r, unsigned i, uint32_
     else if (i < 647) { off=0x1e4; value=r->tables.huffman[i-135]; }
     else switch (i) {
     case 647: off=0x134; value=(uint32_t)(r->job.input_iova+r->job.input_bytes-1); break;
-    case 648: off=0x114; value=0x180; break;
+    case 648: off=0x114; value=jpeg_control(r); break;
     case 649: off=0xc4; value=cb; break;
     case 650: off=0xc8; value=r->stride | ((r->stride/2u)<<16); break;
     case 651: off=0xec; value=(r->format_old & ~0x77u) | 0x22u; break;
     case 652: off=0xe8; value=0xa0000000u | cb; break;
     case 653: off=0xcc; value=r->stride | ((r->stride/2u)<<16); break;
-    case 654: off=0x114; value=0x1fc; break;
+    case 654: off=0x114; value=jpeg_control(r) | 0x7cu; break;
     case 655: off=0x12c; value=r->picture.scan_offset*8u; break;
     case 656: off=0x130; value=r->picture.scan_bytes*8u; break;
     case 657:
@@ -224,7 +232,7 @@ int a733_video_jpeg_poll(struct a733_video_jpeg_run *r)
         if (v & 1) r->state=A733_VIDEO_JPEG_DISABLE;
         break;
     case A733_VIDEO_JPEG_DISABLE:
-        result=r->ops.write(r->context,r->token,0x114,4,0x180,r->deadline);
+        result=r->ops.write(r->context,r->token,0x114,4,jpeg_control(r),r->deadline);
         if (result != 1) return fault(r);
         r->state=A733_VIDEO_JPEG_ACK;
         break;
