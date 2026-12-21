@@ -157,6 +157,15 @@ def main():
     assert all(p.exists() for p in (build / 'queue.sqlite3', build / 'a.token', link, elsewhere)), text
     assert 'queue database or token' in text and 'not inside an allowed root' in text, text
     passed.append('stale-builds refuses queue databases and tokens and a link out of the build directory')
+    # Both locations are allowed roots. A link between them still cannot
+    # authorize deletion of its target, even for an explicitly named file.
+    live = make(build / 'live-target')
+    alias = store / 'trash/old-alias'
+    alias.symlink_to(live)
+    for arguments in (('trash',), ('path', str(alias / 'file.bin'))):
+        code, text = run(home, *arguments, '--recent', '--apply')
+        assert code == 0 and 'Refused' in text and alias.is_symlink() and (live / 'file.bin').exists(), text
+    passed.append('trash and explicit paths preserve a build reached through a symlink')
     evidence(home, store, passed)
     slim(home, build, passed)
     # a build directory that a check names as a default input is protected, derived from the checks' sources

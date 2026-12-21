@@ -291,6 +291,10 @@ def check(path, references):
     real = path.resolve()
     if not any(real == root or real.is_relative_to(root) for root in ALLOWED) or real in ALLOWED:
         raise SystemExit(f"Refused: {path} is not inside an allowed root")
+    # A discarded link in trash may point to a live build. Never turn a
+    # cleanup request for the link (or a path through it) into one for its target.
+    if real != path.absolute():
+        raise SystemExit(f"Refused: {path} uses a symlink or parent traversal")
     if any(real == root or real.is_relative_to(root) for root in PROTECTED):
         raise SystemExit(f"Refused: {path} is protected")
     if real.suffix in (".sqlite3", ".token"):
@@ -304,6 +308,13 @@ def check(path, references):
     return real
 
 
+def remove_file(directory_fd, name):
+    """Remove one entry in an already opened directory. Never recurse into a replacement."""
+    if not name or name in ('.', '..') or os.path.basename(name) != name:
+        raise ValueError('Expected a single filename')
+    os.unlink(name, dir_fd=directory_fd)
+
+
 def remove(path):
     """Delete a file, link or directory tree. A read-only directory (a fixture copied with mode r-x), the one holding the path
     included, gets owner write permission first, so that its contents can go."""
@@ -315,7 +326,11 @@ def remove(path):
                     os.chmod(name, os.stat(name).st_mode | 0o700)
         shutil.rmtree(path)
     else:
-        path.unlink()
+        fd = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            remove_file(fd, path.name)
+        finally:
+            os.close(fd)
 
 
 def stat_or_none(path):
