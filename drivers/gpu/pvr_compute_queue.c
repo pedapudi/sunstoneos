@@ -303,13 +303,11 @@ int pvr_compute_fast_lock(struct pvr_compute_queue *q)
 }
 static void notify_waiters(struct pvr_compute_queue *q)
 {
-    uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
     for (unsigned i = 0; i < q->client_count; ++i) {
         if (atomic_exchange_explicit(&q->clients[i].lock_waiter, 0, memory_order_acq_rel))
             xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
         unsigned target = atomic_load_explicit(&q->clients[i].waiter, memory_order_acquire);
-        if (target && ((target <= completed && !atomic_load(&q->fast.irq_error)) ||
-                target <= atomic_load_explicit(&q->clients[i].fault_through, memory_order_acquire)) &&
+        if (target && pvr_compute_fence_ready(q, i, target) &&
             atomic_compare_exchange_strong(&q->clients[i].waiter, &target, 0))
             xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
     }
@@ -817,8 +815,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     unsigned wake_owner = 0;
 #endif
     if (!e) goto done;
-    if (!e->fault && (atomic_load(&q->fast.irq_error) || atomic_load(&q->recovering) ||
-            e->serial > atomic_load_explicit(&q->fast.completed, memory_order_acquire))) {
+    if (!e->fault && !pvr_compute_fence_ready(q, client, target)) {
         result = PVR_COMPUTE_FAST_PENDING; goto done;
     }
     uint32_t duration = 0;

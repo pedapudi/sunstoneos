@@ -145,6 +145,17 @@ struct pvr_compute_queue {
 #endif
 };
 
+/* Collection, waiter registration and unlock must agree during recovery.
+ * A completed serial alone cannot release an output until the worker has
+ * verified isolation. It publishes fault_through for all retained records
+ * before waking clients. Serials never wrap or restart in a context. */
+static inline int pvr_compute_fence_ready(const struct pvr_compute_queue *q, unsigned client, uint32_t target)
+{
+    if (atomic_load(&q->fast.irq_error)) return 0;
+    return (target <= atomic_load(&q->fast.completed) && !atomic_load(&q->recovering)) ||
+        target <= atomic_load(&q->clients[client].fault_through);
+}
+
 static inline struct pvr_compute_queue *pvr_compute_queue_transport(struct pvr_compute_queue *q)
 { return q->transport_owner ? q->transport_owner : q; }
 

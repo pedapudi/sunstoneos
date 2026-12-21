@@ -35,7 +35,9 @@ UPDATE has no interrupt-request field. The reference handler scans active timeli
 
 The service checks the oldest unfinished job against its deadline. A collector can also detect a timeout when the interrupt handler recorded completion at or after the deadline. The first timeout identifies the job that triggered recovery.
 
-After the service verifies isolation, a timely completion keeps its result even if the client has yet to collect it. Each late completion reports `GPU_QUEUE_HANG`, including every late fence in a batch that shared one timeline update. The job that triggered the timeout also reports `GPU_QUEUE_HANG` if it remains unfinished. Other unfinished jobs report `GPU_QUEUE_RESET`. The client can resubmit them after the context reopens. The driver never replays them.
+During recovery the caller waits for the service to verify isolation. The worker then publishes the last serial covered by that proof and wakes clients. A caller may collect a timely result while the GPU restarts, once it acquires the output cache lines. The proof covers no new submissions.
+
+Each late completion reports `GPU_QUEUE_HANG`, including every late fence in a batch that shared one timeline update. The job that triggered the timeout also reports `GPU_QUEUE_HANG` if it remains unfinished. Other unfinished jobs report `GPU_QUEUE_RESET`. The client can resubmit them after the context reopens. The driver never replays them.
 
 The rule follows the Linux scheduler and the PowerVR driver of the board kernel (`linux-orangepi` at `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`):
 

@@ -1,6 +1,7 @@
 /* Host ASan/UBSan invariant tests for the PowerVR compute fast path,
  * CCCB cursor caching, worker wake coalescing, and Mesa winsys header. */
 #include "pvr_compute_queue.h"
+#include "pvr_gpu_call.h"
 #include "pvr_compute_fast.h"
 #include "pvr_compute_job.h"
 #include "pvr_fw_state.h"
@@ -20,13 +21,14 @@ static unsigned client_wakes;
 static unsigned cccb_control_reads;
 static unsigned cache_cleans;
 static unsigned doorbells;
-static int fail_doorbell;
+static int fail_doorbell, fail_output;
 static uint64_t mock_now = 1000;
 /* The calling task's count of OS locks (include/os_space.h): a stop leaves a task with a count to run. */
 static int locks_held;
 void os_space_lock_count(int change) { locks_held += change; assert(locks_held >= 0); }
 
-BaseType_t xTaskGetSchedulerState(void) { return taskSCHEDULER_RUNNING; }
+static BaseType_t scheduler = taskSCHEDULER_RUNNING;
+BaseType_t xTaskGetSchedulerState(void) { return scheduler; }
 void vTaskEnterCritical(void) {}
 void vTaskExitCritical(void) {}
 UBaseType_t xPortSetInterruptMask(void) { return 0; }
@@ -77,7 +79,7 @@ void pvr_gpu_crumb_fail(unsigned unit, unsigned detail, unsigned line, uint64_t 
 { (void)unit; (void)detail; (void)line; (void)input; (void)here; }
 void sunstone_crumb(uint32_t step, uint32_t detail) { (void)step; (void)detail; }
 int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t addr, size_t bytes)
-{ (void)op; (void)addr; (void)bytes; ++cache_cleans; return 1; }
+{ (void)addr; (void)bytes; ++cache_cleans; return !(fail_output && op == AARCH64_CACHE_CLEAN_INVALIDATE); }
 int aarch64_device_translate_el0(uintptr_t address, int write, struct aarch64_translation *out)
 {
     (void)write;
@@ -143,7 +145,7 @@ static void setup_queue(uint32_t abi, uint32_t common_words)
     timeline_word = 0;
     worker_wakes = client_wakes = cccb_control_reads = cache_cleans = doorbells = 0;
     mock_now = 1000;
-    fail_doorbell = 0;
+    fail_doorbell = fail_output = 0;
 
     static struct pvr_gpu_service_client client;
     memset(&client, 0, sizeof(client));
@@ -206,6 +208,85 @@ static struct gpu_queue_job make_job(uint32_t seq, uint32_t off)
     j.bindings = 1;
     j.binding[0] = (struct gpu_queue_binding){0, 0, off, off, 64};
     return j;
+}
+
+/* The caller crosses the real dispatch and wait paths. Only the scheduler
+ * and the worker's stop proof are modeled here. */
+static unsigned dispatches, sleeps;
+int pvr_gpu_call(unsigned op, void *arg)
+{
+    assert(++dispatches <= 2);
+    return pvr_gpu_call_dispatch(op, arg);
+}
+uint64_t sunstone_deadline_now_us(void) { return mock_now; }
+uint32_t ulTaskGenericNotifyTake(UBaseType_t index, BaseType_t clear, TickType_t wait)
+{ (void)index; (void)clear; assert(!wait); return 0; }
+uint64_t pvr_gpu_service_event_sequence(struct pvr_gpu_service *s) { return s->event_sequence; }
+int pvr_gpu_service_wait_event(struct pvr_gpu_service *s, uint64_t seq, uint64_t until)
+{ (void)s; (void)seq; (void)until; assert(0); return 0; }
+int pvr_gpu_service_collect(struct pvr_gpu_service *s, uint64_t ticket, struct pvr_gpu_service_reply *reply, TickType_t wait)
+{ (void)s; (void)ticket; (void)reply; (void)wait; assert(0); return 0; }
+int sunstone_deadline_task_wait_until(uint64_t until, unsigned index)
+{
+    assert(index == PVR_COMPUTE_FAST_NOTIFY && until == OS_NO_DEADLINE_US);
+    if (fail_output) {
+        assert(q.fast.irq_error == GPU_QUEUE_MAINTENANCE && q.clients[0].waiter == 2);
+        pvr_compute_queue_abort(&q);
+        return SUNSTONE_DEADLINE_NOTIFIED;
+    }
+    assert(++sleeps == 1 && q.clients[0].waiter == 1 && !q.clients[0].fault_through);
+    unsigned wakes = client_wakes;
+    assert(pvr_compute_fast_lock(&q));
+    pvr_compute_fast_unlock(&q);
+    assert(client_wakes == wakes && q.clients[0].waiter == 1);
+    svc.stop.isolation_observed = 1;
+    assert(pvr_compute_queue_recovered(&q));
+    assert(client_wakes == wakes + 1 && !q.clients[0].waiter);
+    return SUNSTONE_DEADLINE_NOTIFIED;
+}
+
+static void wait_during_restart(void)
+{
+    setup_queue(GPU_QUEUE_ABI_GRID, 7);
+    svc.config.job_irq_ack = mock_irq_ack;
+    scheduler = taskSCHEDULER_NOT_STARTED;
+    assert(pvr_compute_queue_client_bind(&q, q.clients, 1));
+    scheduler = taskSCHEDULER_RUNNING;
+    current_task = q.clients[0].task;
+    q.create_done = 1;
+    q.generation = 7;
+    struct gpu_queue_context ctx = {q.generation, 0};
+    struct gpu_queue_record rec = {0};
+    for (unsigned i = 1; i <= 2; ++i) {
+        struct gpu_queue_job job = make_job(i, 0);
+        uint32_t serial;
+        assert(pvr_compute_fast_submit(&q, 0, &job, &serial) == GPU_QUEUE_OK && serial == i);
+        timeline_word = serial;
+        ++mock_now;
+        pvr_compute_fast_snapshot(&q, NULL);
+        svc.phase = PVR_GPU_SERVICE_RECOVERING;
+        svc.stop.isolation_observed = 0;
+        q.recovering = 1;
+        pvr_compute_fast_seal(&q);
+        dispatches = 0;
+        assert(gpu_queue_wait(ctx, &rec, 0) == GPU_QUEUE_TIMEOUT && rec.sequence == i - 1);
+        assert(q.clients[0].fault_through == i - 1 && q.fast.used == 1);
+        if (i == 2) break;
+        dispatches = 0;
+        assert(gpu_queue_wait(ctx, &rec, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK && rec.sequence == i);
+        assert(sleeps == 1 && dispatches == 2 && q.recovering && !q.fast.used);
+        pvr_compute_fast_ready(&q);
+        q.recovering = 0;
+        svc.phase = PVR_GPU_SERVICE_READY;
+    }
+    /* A new cache failure still blocks the old fence after isolation. */
+    svc.stop.isolation_observed = 1;
+    assert(pvr_compute_queue_recovered(&q));
+    fail_output = 1;
+    dispatches = 0;
+    unsigned wakes = worker_wakes;
+    assert(gpu_queue_wait(ctx, &rec, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_FAULT);
+    assert(dispatches == 1 && worker_wakes == wakes + 1 && rec.sequence == 1 && q.fast.used == 1);
 }
 
 /* One timely result, a late batch and one job still executing at reset. */
@@ -272,6 +353,7 @@ static void late_batch(int isolated)
 
 int main(void)
 {
+    wait_during_restart();
     late_batch(0);
     late_batch(1);
     /* Compile-time check that include/pvr_winsys.h defines its complete surface. */
@@ -840,7 +922,7 @@ int main(void)
     }
 
     printf("PASS fast-path host invariants: local_words, wake_coalesce, cdm_chain_64, ring_wrap_48, "
-           "late_batch_recovery, quiesce_multi, submit_lock_wait, o1_poll, fw_apm, cccb_cache (reads=%u/38 jobs), "
+           "late_batch_recovery, restart_wait, quiesce_multi, submit_lock_wait, o1_poll, fw_apm, cccb_cache (reads=%u/38 jobs), "
            "dekker_model (%lu states, %lu terminal interleavings)\n",
         cccb_control_reads, dekker_states, dekker_terminals);
     assert(!locks_held); /* Every submit and collect above released what it counted. */
