@@ -137,8 +137,8 @@ static struct {
     struct os_iommu_iova frame_range, parameter_range;
     unsigned attached;
     uint8_t state[SLOTS], ready[SLOTS], ready_head, ready_count, active, next;
-    uint64_t sequence[SLOTS];
-    TaskHandle_t waiter;
+    uint64_t sequence[SLOTS], token_base;
+    _Atomic(TaskHandle_t) waiter;
     uint64_t started_us;
     struct ss_csi_camera_info info;
     atomic_uint live, i2c_live, i2c_done, pending, stream_fault;
@@ -810,10 +810,11 @@ void os_camera_irq(void)
             if(k!=NONE){cam.next=(uint8_t)k;program_slot(k);}
         }
     }
-    if(wake&&cam.waiter){
+    TaskHandle_t waiter=wake?atomic_load_explicit(&cam.waiter,memory_order_relaxed):NULL;
+    if(waiter){
         BaseType_t woken=pdFALSE;
         _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
-        os_application_wake_task_from_isr(cam.waiter,(long *)&woken);
+        os_application_wake_task_from_isr(waiter,(long *)&woken);
         portYIELD_FROM_ISR(woken);
     }
 }
@@ -938,11 +939,27 @@ static int start_op(void *p)
     return 1;
 }
 
-struct take_args { struct sunstone_camera_frame *frame; };
+/* Frame numbers restart at one. Tokens count starts across all streams, including dropped frames. */
+static uint64_t frame_token(unsigned k){return (cam.token_base+cam.sequence[k])*SLOTS+k;}
+
+struct take_args {
+    struct sunstone_camera_frame *frame;
+    TaskHandle_t caller;
+    uint64_t deadline;
+    int waiting, failed;
+};
 static int take_op(void *p)
 {
     struct take_args *a=p;
-    if(cam.phase!=STREAMING)return -1;
+    /* Only this owner writes waiter. The DMA IRQ runs on the same CPU. A retry must still own
+     * its registration, so a stopped waiter cannot take a frame after restart. */
+    TaskHandle_t waiter=atomic_load_explicit(&cam.waiter,memory_order_relaxed);
+    if(cam.phase!=STREAMING||waiter!=(a->waiting?a->caller:NULL))return -1;
+    if(a->waiting){
+        atomic_store_explicit(&cam.waiter,NULL,memory_order_relaxed);
+        a->waiting=0;
+    }
+    if(a->failed)return -1;
     if(atomic_load_explicit(&cam.stream_fault,memory_order_acquire)){
         note(F_STREAM,atomic_load_explicit(&cam.stream_fault,memory_order_relaxed));return -1;}
     taskENTER_CRITICAL();
@@ -951,6 +968,9 @@ static int take_op(void *p)
         k=cam.ready[cam.ready_head];cam.ready_head=(uint8_t)((cam.ready_head+1u)%SLOTS);--cam.ready_count;
         cam.state[k]=HELD;
         atomic_fetch_sub_explicit(&cam.pending,1,memory_order_relaxed);
+    }else if(sunstone_deadline_now_us()<a->deadline){
+        atomic_store_explicit(&cam.waiter,a->caller,memory_order_relaxed);
+        a->waiting=1;
     }
     taskEXIT_CRITICAL();
     if(k==NONE)return 0;
@@ -959,10 +979,10 @@ static int take_op(void *p)
     if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)y,cam.slot_bytes)){note(F_MEMORY,4);return -1;}
     if(cam.uv_offset){
         *a->frame=(struct sunstone_camera_frame){.plane={y,y+cam.uv_offset},.bytes={cam.plane,cam.plane},
-            .stride={cam.stride,cam.stride},.sequence=cam.sequence[k],.token=cam.sequence[k]*SLOTS+k};
+            .stride={cam.stride,cam.stride},.sequence=cam.sequence[k],.token=frame_token(k)};
     }else{
         *a->frame=(struct sunstone_camera_frame){.plane={y,NULL},.bytes={cam.plane,0},
-            .stride={cam.stride,0},.sequence=cam.sequence[k],.token=cam.sequence[k]*SLOTS+k};
+            .stride={cam.stride,0},.sequence=cam.sequence[k],.token=frame_token(k)};
     }
     return 1;
 }
@@ -970,11 +990,12 @@ static int release_op(void *p)
 {
     const uint64_t token=*(const uint64_t *)p;
     const unsigned k=(unsigned)(token%SLOTS);
-    if(cam.phase!=STREAMING||cam.state[k]!=HELD||cam.sequence[k]*SLOTS+k!=token)return -1;
+    if(cam.phase!=STREAMING)return -1;
     taskENTER_CRITICAL();
-    cam.state[k]=FREE;
+    const int held=cam.state[k]==HELD&&frame_token(k)==token;
+    if(held)cam.state[k]=FREE;
     taskEXIT_CRITICAL();
-    return 1;
+    return held?1:-1;
 }
 /* Stop: the DMA interrupt off, the path disabled while the sensor still streams, then the sensor's stream off and
  * PWDN asserted, DMA idle confirmed, the IOMMU master scanned and detached. *release is set when the slots may go back
@@ -988,6 +1009,12 @@ static int stop_op(void *p)
     const uint64_t t0=os_owner_now_us();
     atomic_store_explicit(&cam.live,0,memory_order_release);
     wr(DMA_INT_EN,0);
+    TaskHandle_t waiter=atomic_load_explicit(&cam.waiter,memory_order_relaxed);
+    if(waiter){
+        atomic_store_explicit(&cam.waiter,NULL,memory_order_release);
+        os_application_wake_task(waiter);
+    }
+    cam.token_base+=cam.info.starts;
     int ok=os_owner_gic_disable(&cam.dma_line);
     const unsigned bad=path_disable();
     if(bad){note(F_STOP,bad);ok=0;}
@@ -1122,22 +1149,21 @@ static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t de
     if(r!=1&&!a.keep_memory)(void)os_memory_held_release(frames);
     return r==1?1:-1;
 }
-static int frame_waiting(void *unused)
+static int frame_waiting(void *context)
 {
-    (void)unused;
+    const struct take_args *a=context;
+    if(atomic_load_explicit(&cam.waiter,memory_order_acquire)!=a->caller)return 1;
     return atomic_load_explicit(&cam.pending,memory_order_acquire)||atomic_load_explicit(&cam.stream_fault,memory_order_acquire);
 }
 static int csi_next(void *c,struct sunstone_camera_frame *frame,uint64_t deadline)
 {
     (void)c;
     if(!frame)return -1;
-    cam.waiter=xTaskGetCurrentTaskHandle();
+    struct take_args a={.frame=frame,.caller=xTaskGetCurrentTaskHandle(),.deadline=deadline};
     for(;;){
-        struct take_args a={frame};
         const int r=os_owner_call(&owner,CALL_TAKE,&a);
-        if(r)return r;
-        if(sunstone_deadline_now_us()>=deadline)return 0;
-        (void)os_application_wait_ready(deadline,frame_waiting,NULL);
+        if(r||!a.waiting)return r;
+        a.failed=os_application_wait_ready(deadline,frame_waiting,&a)==SUNSTONE_DEADLINE_ERROR;
     }
 }
 static int csi_release(void *c,uint64_t token,uint64_t deadline)

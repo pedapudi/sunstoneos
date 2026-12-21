@@ -69,7 +69,7 @@ static struct {
     uint8_t *control, *data;
     struct queue q[2];
     uint16_t cid;
-    unsigned open, hung;
+    unsigned open, hung, retained;
 } drive;
 
 static void nvme_note(unsigned step,uint32_t detail){if(!drive.info.fault){drive.info.fault=step;drive.info.fault_detail=detail;}}
@@ -121,7 +121,8 @@ static int admin(uint8_t opcode,uint32_t nsid,const void *prp1,uint32_t cdw10,ui
  * memory back. 1 stopped. */
 int os_nvme_stop(void)
 {
-    if(!drive.bar&&!drive.control&&!drive.open)return 1;
+    if(drive.retained)return 0;
+    if(!drive.bar&&!drive.control&&!drive.data&&!drive.open)return 1;
     int ok=1;
     if(drive.open&&!drive.hung){
         /* Delete the I/O submission queue, then its completion queue (NVMe Base 3.5.3). */
@@ -132,8 +133,14 @@ int os_nvme_stop(void)
         if(!settled(CSTS,CSTS_SHST,CSTS_SHST_DONE,drive.shutdown_us)){nvme_note(N_SHUTDOWN,rd(CSTS));ok=0;}
     }
     if(os_pcie_port_up()){os_pcie_command(0);(void)os_pcie_intx(0);}
-    if(os_pcie_port_close()!=1)ok=0;
     drive.open=0;drive.hung=0;drive.bar=0;
+    /* A failed port close can give up the clock lease before proving reset. A later
+     * close with no lease skips hold_reset, so it cannot authorize reuse either. */
+    if(os_pcie_port_close()!=1){
+        drive.retained=1;
+        nvme_note(N_PORT,1);
+        return 0;
+    }
     /* The drive is in reset: it can no longer write this memory. */
     if(drive.data){if(os_owner_private_memory_release(drive.data))drive.data=NULL;else{nvme_note(N_RELEASE,1);ok=0;}}
     if(drive.control){if(os_owner_private_memory_release(drive.control))drive.control=NULL;else{nvme_note(N_RELEASE,0);ok=0;}}
@@ -141,7 +148,7 @@ int os_nvme_stop(void)
 }
 int os_nvme_running(void){return drive.open;}
 
-/* A refused open leaves the port closed as well: the drive is in reset and the memory returned. */
+/* Class or BAR refusal can precede acquisition of any NVMe resources. Close the port in that case too. */
 static int fail(unsigned step,uint32_t detail){nvme_note(step,detail);(void)os_nvme_stop();(void)os_pcie_port_close();return -1;}
 static int start(uint32_t nsid)
 {

@@ -300,7 +300,8 @@ The close follows NVMe Base 3.5.3:
    when the drive reports 0 (NVMe Base 2.0e section 3.6).
 3. It turns bus mastering off and stops the interrupt.
 4. It asserts PERST# and turns slot power off.
-5. It returns the memory. Only now can the drive no longer write to it.
+5. It returns the DMA buffers only if the port closes successfully. A failed
+   port close leaves them reserved for the rest of the boot.
 
 A namespace whose format carries metadata is refused.
 
@@ -378,10 +379,10 @@ counted as dropped. A held frame remains valid until release or stop. The CSI
 implementation has one waiting reader per stream. `next` can wait for a
 frame until its absolute timer deadline, in addition to waiting for its
 queued owner calls. Release and stop use service-internal bounds.
-Run capture and stop from the same application task. The interrupt currently
-remembers the last reader's task handle even after `next` returns.
-Release tokens belong to the active stream. Drop them on stop, since the
-driver restarts its sequence count on each start.
+A second `next` fails while a reader waits. Stop wakes the reader and its
+pending `next` fails even if another task has already restarted capture.
+Finish reading held frames before stop. Frame numbers restart at one,
+and the driver rejects release tokens from earlier streams.
 
 A stop disables DMA, the active path and the receiver while the sensor still
 streams. For NV16 this lets VIPP0's capture-off reach a frame boundary. The
