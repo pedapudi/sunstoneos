@@ -143,6 +143,8 @@ static unsigned cache_cleans, cache_invalidates, owner_notifies, main_wakes, tas
 static unsigned pin_lease_count, active_pin_leases;
 static int inject_pin_fail, inject_pll_no_lock, inject_gate_timeout, inject_i2s_overrun;
 static int inject_copy_stall, inject_cyclic_postcheck_fail, inject_deadline_error;
+static unsigned fail_local_update, local_updates;
+static int inject_irq_readback, inject_initial_package, reject_disable;
 static int sim_wait_result;
 static uint64_t last_wait_until;
 
@@ -435,7 +437,10 @@ uint32_t os_owner_rd(uintptr_t a)
     if (a == DMA0_XO) return reg_xo;
     if (a >= DMA0_CCU && a < DMA0_CCU + 0x2000u) return reg_ccu[(a - DMA0_CCU) / 4u];
     if (a >= DMA0_GIC && a < DMA0_GIC + 0x1000u) return reg_gic[(a - DMA0_GIC) / 4u];
-    if (a >= I2S0_BASE && a < I2S0_BASE + 0x100u) return reg_i2s[(a - I2S0_BASE) / 4u];
+    if (a >= I2S0_BASE && a < I2S0_BASE + 0x100u) {
+        assert(!fail_local_update && (reg_ccu[0x1200u / 4u] & BIT(31)));
+        return reg_i2s[(a - I2S0_BASE) / 4u];
+    }
     if (a >= DMA0_BASE && a < DMA0_BASE + 0x500u) {
         const unsigned off = (unsigned)(a - DMA0_BASE);
         if (off == A733_DMA_REG_AUTO_GATE) return hw_dma.auto_gate;
@@ -459,7 +464,9 @@ uint32_t os_owner_rd(uintptr_t a)
             case A733_DMA_REG_REMAINING:       return hw_dma.ch[ch].rem;
             case A733_DMA_REG_MODE:            return hw_dma.ch[ch].mode;
             case A733_DMA_REG_PACKAGES:        return hw_dma.ch[ch].packages;
-            case A733_DMA_REG_IRQ_ENABLE:      return hw_dma.ch[ch].irq_en;
+            case A733_DMA_REG_IRQ_ENABLE:
+                if (!ch && inject_irq_readback && hw_dma.ch[ch].irq_en) return 0;
+                return hw_dma.ch[ch].irq_en;
             case A733_DMA_REG_PENDING:         return hw_dma.ch[ch].pending;
             case A733_DMA_REG_DESCRIPTOR_HIGH: return hw_dma.ch[ch].desc_hi;
             default:                           return 0;
@@ -479,6 +486,7 @@ void os_owner_wr(uintptr_t a, uint32_t v)
         return;
     }
     if (a >= I2S0_BASE && a < I2S0_BASE + 0x100u) {
+        assert(!fail_local_update && (reg_ccu[0x1200u / 4u] & BIT(31)));
         const unsigned off = (unsigned)(a - I2S0_BASE);
         if (off == I2S_ISTA) {
             reg_i2s[off / 4u] &= ~v; /* W1C */
@@ -500,9 +508,10 @@ void os_owner_wr(uintptr_t a, uint32_t v)
         assert(ch < 16u);
         switch (ro) {
         case A733_DMA_REG_ENABLE:
+            if (!ch && !v && reject_disable) return;
             hw_dma.ch[ch].enable = v & 1u;
             if (v & 1u) {
-                hw_dma.ch[ch].packages = 0;
+                hw_dma.ch[ch].packages = !ch && inject_initial_package;
                 hw_dma.ch[ch].active_desc = hw_dma.ch[ch].desc;
                 if (ch == 1u) hw_ch1_run_copy();
             }
@@ -539,6 +548,8 @@ int os_owner_update(uintptr_t a, uint32_t mask, uint32_t val)
             reg_ccu[gs] &= ~AUDIO_GATE_ENABLE;
     }
     reg_ccu[idx] = next;
+    /* A failed readback can follow a successful write. */
+    if ((a == I2S0_CLK || a == I2S0_BGR) && ++local_updates == fail_local_update) return 0;
     return 1;
 }
 
@@ -618,6 +629,8 @@ static void reset_all(void)
     inject_pin_fail = inject_pll_no_lock = inject_gate_timeout = inject_i2s_overrun = 0;
     inject_copy_stall = inject_cyclic_postcheck_fail = inject_deadline_error = 0;
     sim_wait_result = 0;
+    fail_local_update = local_updates = 0;
+    inject_irq_readback = inject_initial_package = reject_disable = 0;
     last_wait_until = 0;
 
     memset(svc_opened, 0, sizeof(svc_opened));
@@ -1076,6 +1089,36 @@ static void verify_copy_still_works(void)
     assert(ss_dma_close() == 0); pump_owner(4); assert(ss_dma_close() == 1);
 }
 
+static void check_partial_start(unsigned clock_step, unsigned cyclic)
+{
+    reset_all();
+    assert(os_dma_memory() == 1 && os_dma_start() == 1);
+    const uint32_t module = BIT(20) | 7u, bus = BIT(4);
+    reg_ccu[0x1200u / 4u] = module;
+    reg_ccu[0x120cu / 4u] = bus;
+    hw_dma.ch[0].desc = DMA_LINK_END;
+    fail_local_update = clock_step;
+    inject_irq_readback = !clock_step && !cyclic;
+    inject_initial_package = !clock_step && cyclic;
+    const struct os_audio_stream_config cfg = {
+        .format = {16000u, 1u, 16u, {0}}, .period_bytes = 4096u, .periods = 4u,
+        .buffer = arena_alloc(5u * 4096u, 4096u), .buffer_bytes = 5u * 4096u, .cyclic = cyclic,
+    };
+    assert(os_audio_stream_open(&cfg) == 1);
+    assert(os_audio_stream_start() == 1);
+    pump_owner(4);
+    assert(os_audio_failed() && !os_dma0_is_failed());
+    assert(audio_quiesce.value >> 24 == (clock_step ? AUD_F_LOCAL_HW : AUD_F_DMA_CH));
+    assert((hw_dma.ch[0].active_desc != 0) == (!clock_step && cyclic));
+    assert(!hw_dma.ch[0].enable && !hw_dma.ch[0].irq_en && hw_dma.ch[0].desc == DMA_LINK_END);
+    assert(reg_ccu[0x1200u / 4u] == module && reg_ccu[0x120cu / 4u] == bus);
+    assert(!active_pin_leases && !audio->local_token.id && atomic_load(&audio_quiesce.contained));
+    verify_copy_still_works();
+    trigger_os_stop();
+    assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE);
+    assert(os_quiesce_result(&os_dma_owner.quiesce) == OS_QUIESCE_DONE);
+}
+
 static void test_audio_fault_containment(void)
 {
     /* 7a: PLL_AUDIO1 lock timeout -> audio faults, ch1 RAM copy still succeeds. */
@@ -1110,7 +1153,25 @@ static void test_audio_fault_containment(void)
     pump_owner(4);
     assert(os_audio_failed() && active_pin_leases == 0 && hw_dma.ch[0].enable == 0 && !os_dma0_is_failed());
     verify_copy_still_works();
-    puts("PASS test 7: audio fault containment (PLL timeout, pin failure, I2S FIFO overrun) leaves ch1 copy working");
+    check_partial_start(0, 1);
+    check_partial_start(0, 0);
+    for (unsigned step = 1; step <= 4; ++step) check_partial_start(step, 0);
+    /* Stop times out if channel 0 ignores disable. A second close of the
+     * cleared software state must never count as successful containment. */
+    reset_all();
+    boot_services(1);
+    assert(ss_capture_open(&fmt) == 1);
+    assert(ss_capture(1, &pcm, &bytes) == 0);
+    pump_owner(4);
+    assert(hw_dma.ch[0].enable && os_audio_stream_stop() == 0);
+    reject_disable = 1;
+    const uint64_t before = sim_now_us;
+    pump_owner(4);
+    assert(sim_now_us - before == DMA0_STOP_TIMEOUT_US);
+    assert(os_audio_failed() && hw_dma.ch[0].enable && !atomic_load(&audio_quiesce.contained));
+    trigger_os_stop();
+    assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_FAULT);
+    puts("PASS test 7: partial clock and DMA starts leave ch1 working, stuck ch0 fails shutdown");
 }
 
 /* --- Test 8: DMA0 adoption refusal (unadmitted stats == 0) & ch1 timeout (admitted stats == 1) ---------------------- */
