@@ -21,17 +21,38 @@ profiles serve one peer until the radio restarts. The separate audio-headset ser
 
 ## Connecting and reading input
 
-Call `ss_classic_connect` from the application task with the selected peer,
-security level, profile and time budget. Call `ss_classic_connect_discovered`
-to select a responder whose Extended Inquiry Response lists a service
-UUID. When several do, the owner takes the one with the strongest signal, which is
-the device nearest the board. The call takes the 128-bit form and also matches the 16- and 32-bit
-entries that stand for it, such as a headset's Hands-Free 0x111E. The owner discards the other inquiry responses and keeps the selected
-identity in memory. Pass existing link keys to restore
-encryption. With `restore_only`, the SDK publishes profile events only after
-the controller authenticated and encrypted the link using a restored key.
-The encryption event carries the key provenance. Fresh pairing publishes a
-bond event with the link key for the application to save through
+Call `ss_classic_discover` from the application task to run a General Inquiry.
+The request specifies a duration in 1.28 s periods and can filter by service
+UUID, Class of Device or both. With both filters present, either match
+suffices unless the application sets `SS_CLASSIC_FILTER_ALL`.
+
+Each `SS_CLASSIC_DISCOVERED` event carries a `ss_classic_discovered` header
+followed by the UTF-8 name when available. The header identifies the peer by
+address and includes its paging parameters, Class of Device and any signal
+measurement. If a later report supplies a name, a UUID match or a stronger
+signal, the owner publishes an updated report for that address. Applications
+can use `SS_CLASSIC_DISCOVERED_BYTES` to reserve room for the longest
+Bluetooth name.
+
+With `SS_CLASSIC_DISCOVER_RESOLVE_NAMES`, the radio owner queries peers
+without complete names after `Inquiry Complete`. It queries UUID matches
+first and uses the signal strength to order candidates in each group. If a
+name query fails or the remaining time is too short for another query, the
+application keeps the names already reported. The search ends with
+`SS_CLASSIC_DISCOVERY_DONE`. To select a device while a search is running,
+call `ss_classic_disconnect`, wait for that event and use
+`ss_classic_connect` with the chosen peer's paging parameters.
+
+`ss_classic_connect_discovered` searches for the requested UUID and
+automatically connects the strongest matching peer within one time budget.
+Its inquiry reports stay inside the owner. Inquiry with no match ends with
+`SS_CLASSIC_DISCONNECTED` and status `SS_CLASSIC_INQUIRY_UNMATCHED`.
+
+Pass existing link keys to restore encryption. With
+`restore_only`, the SDK publishes profile events only after the controller
+authenticated and encrypted the link using a restored key. The encryption event
+carries the key provenance. Fresh pairing publishes a bond event with the link
+key for the application to save through
 [the bond file API](../../include/sunstone_bonds.h).
 
 If the controller reports a pairing or authentication failure, the owner
@@ -41,8 +62,6 @@ close. After an ACL attempt the event carries the observed pairing stages,
 the local and remote I/O and authentication requirements, and the controller's
 pairing and authentication statuses. The payload uses
 `ss_classic_pairing_trace` and contains no address, passkey or key material.
-An unmatched inquiry carries the number of extended reports and the number
-listing any service UUID. The application may then start another inquiry.
 If the time budget expires after the controller accepts Authentication
 Requested, the owner disconnects the live ACL handle and reports
 `SS_CLASSIC_OPERATION_TIMEOUT`. A pairing event that arrives during this
@@ -150,11 +169,14 @@ describe the protocol workers.
 
 The Classic HID and SPP case of `bluetooth-check` uses the radio and Classic
 profile services. Its input carries the service UUID,
-profile and inquiry duration. HID fixture profile `0x81` selects
+profile and inquiry duration. The application connects the strongest
+matching responder with `ss_classic_connect_discovered`. HID fixture profile `0x81` selects
 device-initiated channels. Its result counts encryption, pairing,
 reports, serial bytes and disconnect events. The source-level host check
 exercises SDP record validation, HID channel and report handling, transmission
-and close, and selection of an RFCOMM server channel.
+and close, selection of an RFCOMM server channel, and Classic inquiry
+filtering, EIR name parsing, Remote Name Request resolution, deduplication and
+early cancellation.
 
 The SPP fixture can measure an ordered receive stream from BlueZ (a 4-byte
 second input holding the receive byte count) or an ordered transmit stream to

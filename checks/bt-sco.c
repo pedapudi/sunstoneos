@@ -63,7 +63,7 @@ static void outgoing_audio_configuration(void)
         const uint8_t expected[]={1,op,op>>8,n,1};
         assert(f.tn==before+4+n && !memcmp(f.tx+before,expected,n==1?5:4));
         if(i==0){
-            const uint8_t mask[]={0xbd,0x84,0xe1,0,0,0xd8,0x2f,0x04};
+            const uint8_t mask[]={0xff,0x84,0xe1,0,0x02,0xd8,0x2f,0x04};
             assert(!memcmp(f.tx+before+4,mask,sizeof(mask)));
         }
         uint8_t reply[]={1,op,op>>8,0,1,0};

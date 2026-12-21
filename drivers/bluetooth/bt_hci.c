@@ -171,9 +171,10 @@ static int request(struct bt_hci *h,uint16_t opcode,const uint8_t *p,size_t n,ui
     --h->credits;return 1;
 }
 /* Discovery commands that the controller acknowledges with Command Complete: Set Event Mask, Write Inquiry Mode,
- * Inquiry Cancel, LE Set Scan Parameters and LE Set Scan Enable. Inquiry itself is acknowledged with Command Status. */
+ * Inquiry Cancel, Remote Name Request Cancel, LE Set Scan Parameters and LE Set Scan Enable. Inquiry and Remote Name
+ * Request are acknowledged with Command Status. */
 static int discovery_complete(uint16_t op,size_t n)
-{return (op==0x0c01 && n==8) || (op==0x0c45 && n==1) || (op==0x0402 && !n) || (op==0x200b && n==7) || (op==0x200c && n==2);}
+{return (op==0x0c01 && n==8) || (op==0x0c45 && n==1) || (op==0x0402 && !n) || (op==0x041a && n==6) || (op==0x200b && n==7) || (op==0x200c && n==2);}
 /* Legacy advertising on the primary channels (Core 5.4 Vol 4 Part E 7.8.5–7.8.9). */
 static int advertising_complete(uint16_t op,size_t n)
 {return (op==0x2006 && n==15) || ((op==0x2008 || op==0x2009) && n==32) || (op==0x200a && n==1);}
@@ -209,7 +210,7 @@ int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64
 #endif
         ;
     if((op!=0x0405 || n!=13) && (op!=0x0406 || n!=3) && (op!=0x0409 || n!=7) && (op!=0x040a || n!=7) &&
-       (op!=0x0401 || n!=5) && (op!=0x200d || n!=25) && (op!=0x2013 || n!=14) &&
+       (op!=0x0401 || n!=5) && (op!=0x0419 || n!=10) && (op!=0x200d || n!=25) && (op!=0x2013 || n!=14) &&
        (op!=0x2016 || n!=2) && (op!=0x2032 || n!=7) &&
        (op!=0x2019 || n!=28) && (op!=0x2025 || n) && (op!=0x2026 || n!=64) &&
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -432,7 +433,7 @@ int bt_hci_step(struct bt_hci *h, unsigned budget, uint64_t deadline)
         unsigned op=config_opcode(h,stage);
         if(op==0x0c01) {
             copy(params,config_mask,8);n=8;
-            if(h->outgoing_audio){params[0]|=1u;params[5]|=0x40u;}
+            if(h->outgoing_audio){params[0]|=0x43u;params[4]|=0x02u;params[5]|=0x40u;}
             if(c->low_energy)params[7]|=0x20u;
         }
         else if(op==0x0c05) n=1;
