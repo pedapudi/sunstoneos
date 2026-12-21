@@ -23,8 +23,7 @@ def main():
                    'SERVICES_SOURCE="%s"' % (ROOT / 'apps/os/services.c')]
     binary = host_rtos.build(args.out, ['checks/resident-completion.c', 'runtime/deadline.c'], 'production',
                              defines=definitions,
-                             includes=[ROOT / 'checks/usb-diagnostic-protocol/include',
-                                       ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/os/config'])
+                             includes=[ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/os/config'])
     for mode, name in enumerate(('liveness-bypass', 'silent-services', 'failed-result',
                                  'fault-before-stop', 'stale-service', 'successful-completion', 'open-while-supervised',
                                  'radio-after-volume')):

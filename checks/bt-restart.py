@@ -52,7 +52,7 @@ def main():
                     '-fsanitize=address,undefined', '-fno-pie', '-no-pie', '-ffunction-sections', '-fdata-sections',
                     # The port is closed: a call of a hardware driver is a fault, as its address is zero.
                     '-Wl,--gc-sections,--unresolved-symbols=ignore-all', '-I', kernel, '-I', ROOT / 'include', '-I', ROOT / 'apps/os',
-                    '-I', ROOT / 'platform/a733', ROOT / 'checks/bt-restart.c',
+                    '-I', ROOT / 'platform/a733-smp-cached', ROOT / 'checks/bt-restart.c',
                     *(ROOT / name for name in CHECK_INPUTS if name.startswith('drivers/')), '-o', model], check=True)
     subprocess.run([model], check=True, timeout=60)
 

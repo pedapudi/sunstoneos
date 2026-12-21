@@ -31,7 +31,7 @@ MUTANTS = [
 
 def build(output, quiesce):
     return host_rtos.build(output, ['checks/os-device-unavailable.c', quiesce, 'apps/os/services.c', 'runtime/deadline.c'],
-                           'os-device-unavailable', includes=[ROOT / 'apps/os', ROOT / 'platform/a733'])
+                           'os-device-unavailable', includes=[ROOT / 'apps/os', ROOT / 'platform/a733-smp-cached'])
 
 
 def run(exe):

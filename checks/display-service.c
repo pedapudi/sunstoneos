@@ -418,7 +418,8 @@ int os_large_drop(struct os_large_hold *hold)
 }
 int aarch64_device_cache_rect(enum aarch64_cache_op op,uintptr_t first,size_t row_bytes,size_t stride,size_t rows)
 {
-    assert(op==AARCH64_CACHE_CLEAN&&row_bytes==1280u*4u&&stride==1280u*4u&&rows==720u&&first);
+    const size_t pitch=hd.info.format==SS_DISPLAY_RGB565?2560u:5120u;
+    assert(op==AARCH64_CACHE_CLEAN&&row_bytes==pitch&&stride==pitch&&rows==720u&&first);
     if(fail_clean)return 0;
     ++cleans;return 1;
 }
@@ -598,6 +599,11 @@ int main(void)
     faults=0; /* allow the fixture to model another open after recovery */
     /* RGB565 sets the layer format 0x0a and a two-byte pitch check. */
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1&&ovl_w[0]==0xff000a02u);
+    /* After verified detach, mapping slots can cover different allocations. The first
+     * slot previously covered the larger app_memory extent. */
+    const int previous_maps=maps;
+    assert(ss_display_show(0,more_memory[3],2560)==1&&maps==previous_maps+1);
+    assert(mapped_bases[0]==(uintptr_t)more_memory[3]&&ranges[0]->bytes==sizeof more_memory[3]);
     /* A stop of the OS does the same as off. */
     assert(end()==1&&!hd.on);
     check_down();
