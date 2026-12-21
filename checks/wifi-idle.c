@@ -46,6 +46,7 @@ struct net *net_create(const struct net_env *env, struct net_dev *d, const struc
 { (void)env; (void)p; task_dev = d; return (struct net *)&passes; }
 void net_set_address(struct net *n, uint32_t a, uint32_t m, uint32_t g) { (void)n; (void)a; (void)m; (void)g; }
 void net_dhcp_start(struct net *n, uint64_t at) { (void)n; (void)at; }
+void net_dhcp_start_reboot(struct net *n, uint64_t at, uint32_t address) { (void)n; (void)at; (void)address; }
 void net_link_down(struct net *n, uint64_t at) { (void)n; (void)at; }
 void net_link_up(struct net *n, uint64_t at) { (void)n; (void)at; }
 void net_time_server(struct net *n, uint32_t a, uint16_t p) { (void)n; (void)a; (void)p; }

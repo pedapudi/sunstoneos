@@ -224,7 +224,10 @@ void os_last_join_load(const uint8_t file[OS_LAST_JOIN_BYTES], size_t bytes)
     if (bytes != OS_LAST_JOIN_BYTES || memcmp(file, last_join_magic, sizeof last_join_magic)) return;
     j.frequency = (uint16_t)(file[8] | file[9] << 8);
     j.address = (uint32_t)file[12] << 24 | (uint32_t)file[13] << 16 | (uint32_t)file[14] << 8 | file[15];
-    if (!memchr(file + 16, 0, OS_WIFI_NAME_BYTES)) return;
+    /* A plain loop: the startup pass runs where FP and SIMD registers are off limits, and memchr uses them. */
+    unsigned end = 0;
+    while (end < OS_WIFI_NAME_BYTES && file[16 + end]) ++end;
+    if (end == OS_WIFI_NAME_BYTES) return;
     memcpy(j.name, file + 16, OS_WIFI_NAME_BYTES);
     if (!last_join_sane(&j)) return;
     remembered = j;
