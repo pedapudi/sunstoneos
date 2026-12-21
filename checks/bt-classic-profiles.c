@@ -295,36 +295,66 @@ static void inquiry_checks(void)
            !(dev->flags & BT_CLASSIC_INQUIRY_NAME));
     assert(bt_classic_inquiry_ack(&headset, dev) == 1);
 
-    /* 3. Two responders in one Inquiry Result with RSSI (0x22, no EIR):
-     *    first is Audio/Video headphones (0x240404 -> matches by class, weak -65 dBm),
-     *    second is Computer (0x00010c -> filtered out). */
-    const uint8_t rssi_pkt[3 + 14 * 2] = {
-        0x22, 1 + 28, 2,
-        /* BD_ADDR[0..1] */ 2, 0, 0, 0, 0, 2,  8, 0, 0, 0, 0, 2,
-        /* PSRM[0..1] */    1, 1,
-        /* Reserved[0..1] */ 0, 0,
-        /* CoD[0..1] */     0x04, 0x04, 0x24,  0x0c, 0x01, 0x00,
-        /* Clock[0..1] */   0x56, 0x12,  0x00, 0x00,
-        /* RSSI[0..1] */    (uint8_t)-65, (uint8_t)-40,
+    /* Standard RSSI results follow Core 5.4 Vol 4 Part E 5.2 and 7.7.33.
+     * The second device is a computer, so only the first matches the audio filter. */
+    const uint8_t rssi_pkt[] = {
+        0x22, 29, 2,
+        2, 0, 0, 0, 0, 2, 1, 0, 0x04, 0x04, 0x24, 0x56, 0x12, (uint8_t)-65,
+        8, 0, 0, 0, 0, 2, 2, 0, 0x0c, 0x01, 0x00, 0x14, 0x23, (uint8_t)-40,
     };
     assert(inquiry_record(&headset, rssi_pkt, sizeof(rssi_pkt)) == 1 && headset.count == 2);
     dev = bt_classic_inquiry_next(&headset);
-    assert(dev && dev->peer.address[0] == 2 && !(dev->flags & BT_CLASSIC_INQUIRY_UUID) &&
-           (dev->flags & BT_CLASSIC_INQUIRY_RSSI) && dev->rssi == -65 && !(dev->flags & BT_CLASSIC_INQUIRY_NAME));
+    assert(dev && !memcmp(dev->peer.address, "\x02\x00\x00\x00\x00\x02", 6));
+    assert(dev->peer.page_scan_mode == 1 && dev->peer.clock_offset == 0x9256);
+    assert(dev->flags == BT_CLASSIC_INQUIRY_RSSI && dev->rssi == -65);
     assert(bt_classic_inquiry_ack(&headset, dev) == 1);
 
-    /* 4. Legacy Inquiry Result (0x02, no EIR, no RSSI): Audio/Video headphones (matches by class). */
-    const uint8_t basic_pkt[3 + 14] = {
-        0x02, 15, 1,
-        3, 0, 0, 0, 0, 2, /* BD_ADDR */
-        1, 0, 0,          /* PSRM, reserved, reserved */
-        0x18, 0x04, 0x20, /* CoD: Audio/Video Headphones */
-        0x78, 0x12,       /* Clock offset */
+    /* Each basic result has two reserved bytes and no RSSI (7.7.2). */
+    const uint8_t basic_pkt[] = {
+        0x02, 29, 2,
+        3, 0, 0, 0, 0, 2, 1, 0, 0, 0x18, 0x04, 0x20, 0x78, 0x12,
+        9, 0, 0, 0, 0, 2, 2, 0, 0, 0x0c, 0x01, 0x00, 0x57, 0x34,
     };
     assert(inquiry_record(&headset, basic_pkt, sizeof(basic_pkt)) == 1 && headset.count == 3);
     dev = bt_classic_inquiry_next(&headset);
-    assert(dev && dev->peer.address[0] == 3 && !(dev->flags & BT_CLASSIC_INQUIRY_RSSI));
+    assert(dev && !memcmp(dev->peer.address, "\x03\x00\x00\x00\x00\x02", 6));
+    assert(dev->peer.page_scan_mode == 1 && dev->peer.clock_offset == 0x9278 && !dev->flags);
     assert(bt_classic_inquiry_ack(&headset, dev) == 1);
+
+    /* Decode every response in both standard formats and the RSSI format with
+     * an extra legacy page scan mode (Linux inquiry_info_rssi_pscan). */
+    const uint8_t legacy_rssi_pkt[] = {
+        0x22, 31, 2,
+        4, 0, 0, 0, 0, 2, 0, 0, 1, 0x08, 0x04, 0x22, 0x9a, 0x01, (uint8_t)-20,
+        5, 0, 0, 0, 0, 2, 2, 0, 1, 0x28, 0x04, 0x20, 0xbc, 0x02, (uint8_t)-30,
+    };
+    inquiry_start(&max_eir, &all_cfg);
+    assert(inquiry_record(&max_eir, rssi_pkt, sizeof(rssi_pkt)) == 1 && max_eir.count == 2);
+    assert(inquiry_record(&max_eir, basic_pkt, sizeof(basic_pkt)) == 1 && max_eir.count == 4);
+    assert(inquiry_record(&max_eir, legacy_rssi_pkt, sizeof(legacy_rssi_pkt)) == 1 && max_eir.count == 6);
+    const struct {
+        uint8_t address_first, repetitions, class_of_device[3], flags;
+        uint16_t clock;
+        int8_t rssi;
+    } peers[] = {
+        {2, 1, {0x04, 0x04, 0x24}, BT_CLASSIC_INQUIRY_RSSI, 0x9256, -65},
+        {8, 2, {0x0c, 0x01, 0x00}, BT_CLASSIC_INQUIRY_RSSI, 0xa314, -40},
+        {3, 1, {0x18, 0x04, 0x20}, 0, 0x9278, 0},
+        {9, 2, {0x0c, 0x01, 0x00}, 0, 0xb457, 0},
+        {4, 0, {0x08, 0x04, 0x22}, BT_CLASSIC_INQUIRY_RSSI, 0x819a, -20},
+        {5, 2, {0x28, 0x04, 0x20}, BT_CLASSIC_INQUIRY_RSSI, 0x82bc, -30},
+    };
+    for (unsigned i = 0; i < sizeof(peers) / sizeof(*peers); ++i) {
+        dev = bt_classic_inquiry_next(&max_eir);
+        const uint8_t address[] = {peers[i].address_first, 0, 0, 0, 0, 2};
+        assert(dev && !memcmp(dev->peer.address, address, sizeof(address)));
+        assert(dev->peer.page_scan_mode == peers[i].repetitions && dev->peer.clock_offset == peers[i].clock);
+        assert(!memcmp(dev->class_of_device, peers[i].class_of_device, sizeof(dev->class_of_device)));
+        assert(dev->flags == peers[i].flags && dev->rssi == peers[i].rssi);
+        assert(bt_classic_inquiry_ack(&max_eir, dev) == 1);
+    }
+    assert(!bt_classic_inquiry_next(&max_eir));
+    assert(inquiry_record(&max_eir, legacy_rssi_pkt, sizeof(legacy_rssi_pkt) - 1) == -1);
 
     /* Inquiry Complete enters RNR_START: UUID match (addr 1) is queried first! */
     assert(inquiry_record(&headset, (const uint8_t[]){0x01, 1, 0}, 3) == 1);

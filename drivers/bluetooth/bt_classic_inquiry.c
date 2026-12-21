@@ -321,17 +321,20 @@ int bt_classic_inquiry_record(struct bt_classic_inquiry *q, const struct bt_h4_r
         (q->state == BT_CLASSIC_INQUIRY_ACTIVE || q->state == BT_CLASSIC_INQUIRY_CANCEL)) {
         if (r->length < 3) return fault(q);
         const unsigned n = p[2];
-        if (r->length != 3u + 14u * n || p[1] != 1u + 14u * n) return fault(q);
+        const int has_rssi = p[0] == RSSI_RESULT;
+        /* Each responder contributes a complete record. Some older RSSI controllers
+         * retain the extra page scan mode byte of the basic result (as in Linux's
+         * inquiry_info_rssi_pscan). The total payload length identifies that form. */
+        const size_t stride = has_rssi && p[1] == 1u + 15u * n ? 15u : 14u;
+        if (r->length != 3 + stride * n || p[1] != 1 + stride * n) return fault(q);
         if (q->state == BT_CLASSIC_INQUIRY_ACTIVE) {
-            const int has_rssi = p[0] == RSSI_RESULT;
+            const size_t cod_offset = has_rssi && stride == 14u ? 8u : 9u;
             for (unsigned i = 0; i < n; ++i) {
-                const uint8_t *addr = p + 3 + 6u * i;
-                const uint8_t psrm = p[3 + 6u * n + i];
-                const uint8_t *cod = p + 3 + (has_rssi ? 8u : 9u) * n + 3u * i;
-                const uint8_t *clk = p + 3 + (has_rssi ? 11u : 12u) * n + 2u * i;
-                const uint16_t clock_offset = (uint16_t)(clk[0] | (unsigned)clk[1] << 8) | 0x8000u;
-                const int8_t rssi = has_rssi ? (int8_t)p[3 + 13u * n + i] : 0;
-                record_device(q, addr, psrm, cod, clock_offset, has_rssi, rssi, 0, NULL, 0, 0);
+                const uint8_t *response = p + 3 + stride * i;
+                const uint8_t *cod = response + cod_offset;
+                const uint16_t clock_offset = (uint16_t)(cod[3] | (unsigned)cod[4] << 8) | 0x8000u;
+                const int8_t rssi = has_rssi ? (int8_t)cod[5] : 0;
+                record_device(q, response, response[6], cod, clock_offset, has_rssi, rssi, 0, NULL, 0, 0);
             }
         }
         return 1;
