@@ -40,12 +40,16 @@ int bt_classic_inquiry_init(struct bt_classic_inquiry *q, struct bt_hci *hci,
     if ((cfg->filter & BT_CLASSIC_INQUIRY_FILTER_ALL) &&
         !(cfg->filter & (BT_CLASSIC_INQUIRY_FILTER_UUID | BT_CLASSIC_INQUIRY_FILTER_CLASS)))
         return -1;
-    *q = (struct bt_classic_inquiry){
-        .hci = hci, .has_uuid = any_uuid != 0, .filter = cfg->filter,
-        .resolve_names = cfg->resolve_names, .periods = (uint8_t)cfg->periods,
-        .class_mask = cfg->class_mask, .class_value = cfg->class_value,
-        .state = BT_CLASSIC_INQUIRY_MODE, .deadline = deadline,
-    };
+    memset(q, 0, sizeof(*q));
+    q->hci = hci;
+    q->has_uuid = any_uuid != 0;
+    q->filter = cfg->filter;
+    q->resolve_names = cfg->resolve_names;
+    q->periods = (uint8_t)cfg->periods;
+    q->class_mask = cfg->class_mask;
+    q->class_value = cfg->class_value;
+    q->state = BT_CLASSIC_INQUIRY_MODE;
+    q->deadline = deadline;
     memcpy(q->uuid, cfg->uuid, sizeof(q->uuid));
     return 1;
 }
@@ -62,7 +66,19 @@ static void expand(uint8_t out[UUID_BYTES], const uint8_t *p, size_t width)
 static size_t name_bytes(const uint8_t *p, size_t limit)
 {
     size_t n = 0;
-    while (n < limit && p[n] != 0) ++n;
+    while (n < limit && p[n]) {
+        const uint8_t lead = p[n++];
+        if (lead < 0x80) continue;
+        if (lead < 0xc2 || lead > 0xf4) return 0;
+        const size_t rest = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+        if (rest > limit - n) return 0;
+        const uint8_t first = p[n];
+        if ((lead == 0xe0 && first < 0xa0) || (lead == 0xed && first > 0x9f) ||
+            (lead == 0xf0 && first < 0x90) || (lead == 0xf4 && first > 0x8f))
+            return 0;
+        for (size_t i = 0; i < rest; ++i)
+            if ((p[n++] & 0xc0u) != 0x80u) return 0;
+    }
     return n;
 }
 
@@ -238,19 +254,17 @@ int bt_classic_inquiry_record(struct bt_classic_inquiry *q, const struct bt_h4_r
                             q->state == BT_CLASSIC_INQUIRY_RNR_START ? RNR : RNR_CANCEL;
         const int status = p[0] == STATUS;
         if (op == RNR_CANCEL) {
-            if (status || r->length != 12 || p[1] != 10 || (p[3] | (unsigned)p[4] << 8) != RNR_CANCEL)
+            if (status || r->length != 12 || p[1] != 10 || (p[3] | (unsigned)p[4] << 8) != RNR_CANCEL ||
+                memcmp(p + 6, q->devices[q->rnr_index].peer.address, 6))
                 return fault(q);
             const unsigned result = p[5];
+            if (result && result != 0x02 && result != 0x0c && result != 0x12)
+                return fault(q);
             q->tag = 0;
-            if (!result) {
-                if (q->rnr_completed) q->state = BT_CLASSIC_INQUIRY_DONE;
-                return 1;
-            }
-            if (result == 0x02 || result == 0x0c) {
-                q->state = BT_CLASSIC_INQUIRY_DONE;
-                return 1;
-            }
-            return fault(q);
+            /* Cancellation acknowledgment leaves the name request's terminal
+             * event outstanding. A natural completion can race the cancel. */
+            if (q->rnr_completed) q->state = BT_CLASSIC_INQUIRY_DONE;
+            return 1;
         }
         if (r->length != 6 || (p[status ? 4 : 3] | (unsigned)p[status ? 5 : 4] << 8) != op)
             return fault(q);
@@ -311,7 +325,6 @@ int bt_classic_inquiry_record(struct bt_classic_inquiry *q, const struct bt_h4_r
         if (q->state == BT_CLASSIC_INQUIRY_ACTIVE) {
             const int has_rssi = p[0] == RSSI_RESULT;
             for (unsigned i = 0; i < n; ++i) {
-                if (q->reports < UINT16_MAX) ++q->reports;
                 const uint8_t *addr = p + 3 + 6u * i;
                 const uint8_t psrm = p[3 + 6u * n + i];
                 const uint8_t *cod = p + 3 + (has_rssi ? 8u : 9u) * n + 3u * i;
@@ -373,7 +386,7 @@ int bt_classic_inquiry_pump(struct bt_classic_inquiry *q)
     if (q->state == BT_CLASSIC_INQUIRY_RNR_START) {
         const unsigned next = next_rnr_candidate(q);
         if (next == BT_CLASSIC_INQUIRY_DEVICES ||
-            (q->rnr_tried > 0 && q->deadline - q->hci->transport.now <= RNR_HEADROOM_US)) {
+            q->deadline - q->hci->transport.now <= RNR_HEADROOM_US) {
             q->state = BT_CLASSIC_INQUIRY_DONE;
             return 1;
         }

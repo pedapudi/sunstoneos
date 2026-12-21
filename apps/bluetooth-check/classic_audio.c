@@ -135,13 +135,10 @@ void bt_check_classic_audio_run(const struct bt_check_input *in)
     struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2};
     if (out.profile == SS_CLASSIC_A2DP_SOURCE)
         memcpy(peer.source_sbc_endpoint, fixture, sizeof(peer.source_sbc_endpoint));
-    struct ss_classic_discovery disc = {.periods = input->inquiry_periods, .filter = SS_CLASSIC_FILTER_UUID};
-    memcpy(disc.uuid, input->uuid, sizeof(disc.uuid));
     /* The run has no deadline of its own beyond each operation's: it ends when it completes, or the OS's stop parks
      * it. Once complete, the link has CLOSE_US to close. */
     uint64_t close_by = UINT64_MAX;
-    int requested = 0, discovered = 0, found = 0, closing = 0;
-    int8_t best_rssi = INT8_MIN;
+    int requested = 0, closing = 0;
     unsigned submitted = 0;
     while (!out.status && !out.disconnected) {
         uint64_t at = now();
@@ -153,9 +150,8 @@ void bt_check_classic_audio_run(const struct bt_check_input *in)
             break;
         }
         if (!requested) {
-            requested = discovered ?
-                ss_classic_connect(&peer, (enum ss_classic_profile)out.profile, NULL, 0, 0, UINT64_MAX) :
-                ss_classic_discover(&disc, UINT64_MAX);
+            requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods, &peer,
+                (enum ss_classic_profile)out.profile, NULL, 0, 0, UINT64_MAX);
             if (requested < 0) {
                 out.status = 14;
                 break;
@@ -163,24 +159,7 @@ void bt_check_classic_audio_run(const struct bt_check_input *in)
         }
         const struct ss_classic_event *event;
         while (requested && (event = ss_classic_event()) != NULL) {
-            if (event->type == SS_CLASSIC_DISCOVERED) {
-                if (event->length >= sizeof(struct ss_classic_discovered)) {
-                    struct ss_classic_discovered d = {0};
-                    memcpy(&d, event->data, sizeof(d));
-                    if (!found || ((d.flags & SS_CLASSIC_FOUND_RSSI) && d.rssi > best_rssi)) {
-                        memcpy(peer.address, d.address, sizeof(peer.address));
-                        peer.page_scan_mode = d.page_scan_mode;
-                        peer.clock_offset = d.clock_offset;
-                        best_rssi = d.rssi;
-                        found = 1;
-                    }
-                }
-            } else if (event->type == SS_CLASSIC_DISCOVERY_DONE) {
-                if (event->status || !found) out.status = 11;
-                else { discovered = 1; requested = 0; }
-            } else {
-                out.status = event_status(&out, event, fixture, fixture_bytes, started);
-            }
+            out.status = event_status(&out, event, fixture, fixture_bytes, started);
             if (ss_classic_event_release(event) != 1) out.status = 15;
             if (out.status) break;
         }

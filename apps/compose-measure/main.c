@@ -226,9 +226,7 @@ static void npu_poll(struct npu *n, int start)
 /* --- the HFP gateway: segments of voice-activated audio ---------------------------------------------------------- */
 struct tone { int32_t in_phase, quadrature; uint32_t absolute, samples; uint8_t low, partial, done; };
 struct hfp {
-    int requested, discovered, found, closing, segment, ending, lossy;
-    int8_t best_rssi;
-    struct ss_classic_peer peer;
+    int requested, closing, segment, ending, lossy;
     uint64_t segment_at, activated_at, last_frame_at;
     struct tone tone;
 };
@@ -267,23 +265,6 @@ static void hfp_event(struct hfp *h, const struct ss_classic_event *event, unsig
 {
     struct row *r = row_at(at);
     switch (event->type) {
-    case SS_CLASSIC_DISCOVERED:
-        if (event->length >= sizeof(struct ss_classic_discovered)) {
-            struct ss_classic_discovered d = {0};
-            memcpy(&d, event->data, sizeof(d));
-            if (!h->found || ((d.flags & SS_CLASSIC_FOUND_RSSI) && d.rssi > h->best_rssi)) {
-                memcpy(h->peer.address, d.address, sizeof(h->peer.address));
-                h->peer.page_scan_mode = d.page_scan_mode;
-                h->peer.clock_offset = d.clock_offset;
-                h->best_rssi = d.rssi;
-                h->found = 1;
-            }
-        }
-        break;
-    case SS_CLASSIC_DISCOVERY_DONE:
-        if (event->status || !h->found) stop(8, event->status ? event->status : 0x102u);
-        else { h->discovered = 1; h->requested = 0; }
-        break;
     /* The gateway serves for the whole run (sunstone_classic.h): a connection that ends gives DISCONNECTED with
      * restored SS_CLASSIC_RECONNECTING, then ENCRYPTED with the bond's key (restored 1) and CONNECTED again. */
     case SS_CLASSIC_ENCRYPTED:
@@ -452,18 +433,8 @@ void compose_measure_main(void)
                 stop(2, controller.fault << 24 | (controller.fault_detail & 0xffffffu));
             else out.events_max = controller.events_max;
             if (!h.requested && !out.status) {
-                if (!h.discovered) {
-                    struct ss_classic_discovery disc = {.periods = peer->inquiry_periods, .filter = SS_CLASSIC_FILTER_UUID};
-                    memcpy(disc.uuid, peer->uuid, sizeof(disc.uuid));
-                    h.best_rssi = INT8_MIN;
-                    h.requested = ss_classic_discover(&disc, 60000000u);
-                } else {
-                    struct ss_classic_peer target = policy;
-                    memcpy(target.address, h.peer.address, sizeof(target.address));
-                    target.page_scan_mode = h.peer.page_scan_mode;
-                    target.clock_offset = h.peer.clock_offset;
-                    h.requested = ss_classic_connect(&target, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000u);
-                }
+                h.requested = ss_classic_connect_discovered(peer->uuid, peer->inquiry_periods, &policy, SS_CLASSIC_HFP_AG,
+                                                            NULL, 0, 0, 60000000u);
                 if (h.requested < 0) stop(3, (uint32_t)h.requested);
             }
             const struct ss_classic_event *event;

@@ -302,8 +302,8 @@ void *os_classic_memory(enum os_classic_memory slot, size_t bytes)
     return classic.memory[slot] = os_owner_memory(bytes, 0, 0);
 }
 
-/* The controller has gone. The application's request ends with DISCONNECTED; then the host is as before its first start:
- * 1 ready for os_classic_init, 0 while the event queue is full. */
+/* End the pending request when the controller goes away. Return 1 when the
+ * owner can initialize again, or 0 while callers or a full event queue block reset. */
 int os_classic_ended(void)
 {
     atomic_store_explicit(&classic.ready, 0, memory_order_seq_cst);
@@ -322,6 +322,8 @@ int os_classic_ended(void)
     os_classic_audio_ended();
     memset((char *)&classic + offsetof(__typeof__(classic), fault), 0, sizeof(classic) - offsetof(__typeof__(classic), fault));
     memset(&request, 0, sizeof(request));
+    memset(os_classic_declaration->bond_storage, 0,
+           os_classic_declaration->pairings * sizeof(*os_classic_declaration->bond_storage));
     atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
     atomic_store_explicit(&classic.closing_by, 0, memory_order_release);
     atomic_store_explicit(&classic.request, NO_REQUEST, memory_order_release);
@@ -1170,8 +1172,8 @@ static void restart(void)
 {
     classic.state = INITIAL;
     classic.discovering = 0;
-    atomic_store_explicit(&classic.request, NO_REQUEST, memory_order_release);
     if (!classic.closing) atomic_store_explicit(&classic.closing_by, 0, memory_order_release);
+    atomic_store_explicit(&classic.request, NO_REQUEST, memory_order_release);
 }
 
 /* The service stops between connections. */
@@ -1270,25 +1272,21 @@ static int advance(void)
         /* begin_security and inquiry need the command slot free of the LE host's commands. */
         if (hci->command == BT_HCI_IDLE) {
             const unsigned req = atomic_load_explicit(&classic.request, memory_order_acquire);
-            if (req == DISCOVER_REQUEST) {
+            if (req == CONNECT_REQUEST || req == DISCOVER_REQUEST) {
                 const struct bt_classic_inquiry_config cfg = request.discovery;
-                classic.operation_by = request.deadline;
-                classic.discovering = 1;
-                memset(&request, 0, sizeof(request));
-                atomic_store_explicit(&classic.request, CONNECT_TAKEN, memory_order_release);
-                classic.state = INQUIRING;
-                return bt_classic_inquiry_init(&classic.inquiry, hci, &cfg, classic.operation_by);
-            }
-            if (req == CONNECT_REQUEST) {
+                classic.discovering = req == DISCOVER_REQUEST;
                 classic.peer = request.peer;
                 classic.profile = request.profile;
                 classic.restore_only = request.restore_only;
                 classic.bonds = request.bonds;
                 classic.operation_by = request.deadline;
                 classic.attempt_us = request.timeout;
-                classic.discovering = 0;
                 memset(&request, 0, sizeof(request));
                 atomic_store_explicit(&classic.request, CONNECT_TAKEN, memory_order_release);
+                if (cfg.periods) {
+                    classic.state = INQUIRING;
+                    return bt_classic_inquiry_init(&classic.inquiry, hci, &cfg, classic.operation_by);
+                }
                 return begin_security();
             }
         }
@@ -1457,7 +1455,7 @@ static int publish_discovered(const struct bt_classic_inquiry_device *dev)
         .page_scan_mode = dev->peer.page_scan_mode,
         .rssi = dev->rssi,
         .clock_offset = dev->peer.clock_offset,
-        .flags = dev->flags,
+        .flags = name_len ? dev->flags : dev->flags & ~(SS_CLASSIC_FOUND_NAME | SS_CLASSIC_FOUND_SHORT_NAME),
         .name_length = (uint8_t)name_len,
     };
     memcpy(header.address, dev->peer.address, sizeof(header.address));
@@ -1468,7 +1466,7 @@ static int publish_discovered(const struct bt_classic_inquiry_device *dev)
     return enqueue(SS_CLASSIC_DISCOVERED, 0, 0, payload, sizeof(header) + name_len);
 }
 
-static int inquiry_step(unsigned budget)
+static int inquiry_step(unsigned budget, uint64_t deadline)
 {
     struct bt_classic_inquiry *q = &classic.inquiry;
     struct bt_hci *hci = classic.acl.hci;
@@ -1477,7 +1475,9 @@ static int inquiry_step(unsigned budget)
         bt_classic_inquiry_stop(q);
         q->deadline = earlier(q->deadline, by);
     }
-    if (bt_hci_step(hci, budget, q->deadline) != 1)
+    const int inquiry_idle = q->state == BT_CLASSIC_INQUIRY_DONE ||
+        (q->state == BT_CLASSIC_INQUIRY_RNR_START && !q->tag);
+    if (bt_hci_step(hci, budget, inquiry_idle ? deadline : earlier(deadline, q->deadline)) != 1)
         return failed_event(INQUIRY_HCI, hci->fault_record);
     bt_acl_le_prepare(&classic.acl);
     for (const struct bt_h4_record *r; (r = bt_hci_next(hci));) {
@@ -1486,11 +1486,13 @@ static int inquiry_step(unsigned budget)
             return failed_event(INQUIRY_RECORD, r->serial);
     }
     if (bt_classic_inquiry_pump(q) < 0) return failed(INQUIRY_SEND);
-    for (const struct bt_classic_inquiry_device *dev; (dev = bt_classic_inquiry_next(q));) {
-        const int queued = publish_discovered(dev);
-        if (queued < 0) return failed(OWNER_STEP);
-        if (!queued) return 1;
-        if (bt_classic_inquiry_ack(q, dev) != 1) return failed(OWNER_STEP);
+    if (classic.discovering && !final_close()) {
+        for (const struct bt_classic_inquiry_device *dev; (dev = bt_classic_inquiry_next(q));) {
+            const int queued = publish_discovered(dev);
+            if (queued < 0) return failed(OWNER_STEP);
+            if (!queued) return 1;
+            if (bt_classic_inquiry_ack(q, dev) != 1) return failed(OWNER_STEP);
+        }
     }
     if (q->state != BT_CLASSIC_INQUIRY_DONE) return 1;
     if (final_close()) {
@@ -1498,7 +1500,29 @@ static int inquiry_step(unsigned budget)
         return 1;
     }
     const struct ss_classic_inquiry_trace trace = {q->reports, q->uuid_reports};
-    if (enqueue(SS_CLASSIC_DISCOVERY_DONE, 0, by ? 1u : 0u, &trace, sizeof(trace)) != 1) return 1;
+    if (classic.discovering) {
+        if (enqueue(SS_CLASSIC_DISCOVERY_DONE, 0, released() ? 1u : 0u, &trace, sizeof(trace)) != 1)
+            return 1;
+    } else {
+        const struct bt_classic_inquiry_device *best = NULL;
+        for (unsigned i = 0; i < q->count; ++i) {
+            const struct bt_classic_inquiry_device *dev = &q->devices[i];
+            if (!best || dev->rssi > best->rssi) best = dev;
+        }
+        const int expired = hci->transport.now >= classic.operation_by;
+        if (best && !released() && !expired) {
+            if (hci->command != BT_HCI_IDLE) return 1;
+            memcpy(classic.peer.address, best->peer.address, sizeof(classic.peer.address));
+            classic.peer.page_scan_mode = best->peer.page_scan_mode;
+            classic.peer.clock_offset = best->peer.clock_offset;
+            memset(q, 0, sizeof(*q));
+            return begin_security() == 1 ? 1 : failed(SECURITY_STEP);
+        }
+        const unsigned status = expired ? SS_CLASSIC_OPERATION_TIMEOUT : SS_CLASSIC_INQUIRY_UNMATCHED;
+        if (enqueue(SS_CLASSIC_DISCONNECTED, status, 0, &trace, sizeof(trace)) != 1) return 1;
+        memset(os_classic_declaration->bond_storage, 0,
+               classic.bonds * sizeof(*os_classic_declaration->bond_storage));
+    }
     memset(&classic.inquiry, 0, sizeof(classic.inquiry));
     restart();
     return 1;
@@ -1507,7 +1531,7 @@ static int inquiry_step(unsigned budget)
 int os_classic_step(unsigned budget, uint64_t deadline)
 {
     classic.acl.hci->transport.wake = 0;
-    if (classic.state == INQUIRING) return inquiry_step(budget);
+    if (classic.state == INQUIRING) return inquiry_step(budget, deadline);
     if (classic.closing && bt_hci_stopped(classic.acl.hci) == 1) return 1;
     if (bt_l2cap_step(&classic.l2cap, budget, deadline) != 1) {
         uint64_t serial = classic.acl.hci->fault_record;
@@ -1592,8 +1616,13 @@ uint64_t os_classic_progress(void)
 uint64_t os_classic_deadline(uint64_t until)
 {
     if (!classic.acl.hci) return until;
-    if (classic.state != INITIAL && classic.state < ACTIVE) until = earlier(until, classic.operation_by);
-    if (classic.state == INQUIRING || classic.state == CLOSING || classic.state == DISCONNECTING) {
+    /* Once discovery is retired at the controller, only event queue space is needed. */
+    const int inquiry_done = classic.state == INQUIRING &&
+        classic.inquiry.state == BT_CLASSIC_INQUIRY_DONE &&
+        (classic.discovering || classic.acl.hci->transport.now >= classic.operation_by);
+    if (classic.state != INITIAL && classic.state < ACTIVE && !inquiry_done)
+        until = earlier(until, classic.operation_by);
+    if ((classic.state == INQUIRING && !inquiry_done) || classic.state == CLOSING || classic.state == DISCONNECTING) {
         const uint64_t by = close_by();
         if (by) until = earlier(until, by);
     }
@@ -1629,9 +1658,9 @@ static void leave(const int *entered)
 }
 #define CLASSIC_CALL(state) const int entered __attribute__((cleanup(leave))) = enter(&classic.state)
 
-int ss_classic_connect(const struct ss_classic_peer *peer, enum ss_classic_profile profile,
-                       const struct ss_classic_bond *bonds, size_t count,
-                       int restore_only, uint64_t timeout)
+static int connect_request(const struct ss_classic_peer *peer, enum ss_classic_profile profile,
+                           const struct ss_classic_bond *bonds, size_t count, int restore_only,
+                           uint64_t timeout, const uint8_t *uuid, unsigned periods)
 {
     CLASSIC_CALL(ready);
     if (!entered) return 0;
@@ -1652,18 +1681,43 @@ int ss_classic_connect(const struct ss_classic_peer *peer, enum ss_classic_profi
     if (atomic_load_explicit(&classic.request, memory_order_acquire) != NO_REQUEST) return 0;
     unsigned any = 0;
     for (unsigned i = 0; i < sizeof(peer->address); ++i) any |= peer->address[i];
-    if (!any || (profile == SS_CLASSIC_SPP && d->payload_bytes < 23))
+    if ((!any && !uuid) || (profile == SS_CLASSIC_SPP && d->payload_bytes < 23) ||
+        (uuid && (!periods || periods > 0x30 || timeout <= (uint64_t)periods * 1280000u)))
         return -1;
     request.peer = *peer;
     request.profile = profile;
     request.restore_only = (unsigned)restore_only;
     request.bonds = count;
+    if (uuid) {
+        request.discovery.periods = periods;
+        request.discovery.filter = BT_CLASSIC_INQUIRY_FILTER_UUID;
+        memcpy(request.discovery.uuid, uuid, sizeof(request.discovery.uuid));
+    }
     request.deadline = limit(sunstone_deadline_now_us(), timeout);
     request.timeout = timeout;
     if (count) memmove(d->bond_storage, bonds, count * sizeof(*bonds));
     atomic_store_explicit(&classic.request, CONNECT_REQUEST, memory_order_release);
     os_classic_notify();
     return 1;
+}
+
+int ss_classic_connect(const struct ss_classic_peer *peer, enum ss_classic_profile profile,
+                       const struct ss_classic_bond *bonds, size_t count,
+                       int restore_only, uint64_t timeout)
+{
+    return connect_request(peer, profile, bonds, count, restore_only, timeout, NULL, 0);
+}
+
+int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
+                                  const struct ss_classic_peer *policy, enum ss_classic_profile profile,
+                                  const struct ss_classic_bond *bonds, size_t count,
+                                  int restore_only, uint64_t timeout)
+{
+    unsigned any_uuid = 0;
+    if (!uuid) return -1;
+    for (unsigned i = 0; i < 16; ++i) any_uuid |= uuid[i];
+    if (!any_uuid) return -1;
+    return connect_request(policy, profile, bonds, count, restore_only, timeout, uuid, periods);
 }
 
 int ss_classic_discover(const struct ss_classic_discovery *disc, uint64_t timeout)

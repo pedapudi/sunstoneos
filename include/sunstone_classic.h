@@ -64,6 +64,7 @@ struct ss_classic_pairing_trace {
 /* Host expiry is outside the controller's one-byte HCI status range. */
 #define SS_CLASSIC_OPERATION_TIMEOUT 0x100u
 #define SS_CLASSIC_PROFILE_REFUSED 0x101u
+#define SS_CLASSIC_INQUIRY_UNMATCHED 0x102u
 /* The HFP Hands-Free unit released the service level connection. */
 #define SS_CLASSIC_PROFILE_CLOSED 0x103u
 /* The controller failed and the OS restarts it. The request has ended; ss_classic_connect returns 0 until it is ready. */
@@ -118,6 +119,8 @@ struct ss_classic_discovery {
     uint32_t class_value; /* expected (cod & class_mask) value */
 };
 
+/* Counts Extended Inquiry Result events, including duplicates, and how many
+ * of those events included at least one service UUID. */
 struct ss_classic_inquiry_trace {
     uint16_t extended_reports, reports_with_services;
 };
@@ -243,6 +246,15 @@ struct ss_classic_peer {
 int ss_classic_connect(const struct ss_classic_peer *, enum ss_classic_profile,
                        const struct ss_classic_bond *, size_t bonds,
                        int restore_only, uint64_t timeout_us);
+
+/* Connect the strongest responder advertising a service UUID in Bluetooth
+ * advertising byte order. The timeout covers inquiry and connection. When
+ * inquiry finds no match or the application cancels it, DISCONNECTED carries
+ * SS_CLASSIC_INQUIRY_UNMATCHED and ss_classic_inquiry_trace. */
+int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
+                                  const struct ss_classic_peer *policy, enum ss_classic_profile,
+                                  const struct ss_classic_bond *, size_t bonds,
+                                  int restore_only, uint64_t timeout_us);
 
 /* Start a General Inquiry and report each matching responder as an
  * SS_CLASSIC_DISCOVERED event without connecting. Duplicate reports of one

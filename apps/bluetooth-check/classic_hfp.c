@@ -3,8 +3,6 @@
 #include "sunstone_app.h"
 #include "sunstone_classic.h"
 
-#include <string.h>
-
 /* One encryption event, bond and profile open, then a stream of audio
  * events: an mSBC frame (240 bytes) every 7.5 ms, a CVSD packet every 3.75 ms.
  * The queue holds 24 of them, 90 ms of wideband audio, so the task's wakeups
@@ -113,11 +111,9 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
     if (!input->rfcomm_channel || reconnects > OUTAGES ||
         (input->reconnects && (input->features & VOICE)) ||
         (input->features & ~(SS_CLASSIC_HFP_WIDEBAND | SS_CLASSIC_HFP_VOICE_RECOGNITION))) ss_fail(1);
-    struct ss_classic_peer policy = {.allow_just_works = 1, .minimum_security = 2,
-                                     .hfp_rfcomm_channel = input->rfcomm_channel,
-                                     .hfp_features = input->features};
-    struct ss_classic_discovery disc = {.periods = input->inquiry_periods, .filter = SS_CLASSIC_FILTER_UUID};
-    memcpy(disc.uuid, input->uuid, sizeof(disc.uuid));
+    const struct ss_classic_peer policy = {.allow_just_works = 1, .minimum_security = 2,
+                                           .hfp_rfcomm_channel = input->rfcomm_channel,
+                                           .hfp_features = input->features};
     /* Without voice recognition one capture per connection ends the run; with
      * it, two activations: the application ends the first (+BVRA: 0) and the
      * peer starts the second, which reopens the audio connection. */
@@ -127,8 +123,7 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
     uint64_t close_by = UINT64_MAX;
     struct fixture_result out = {.features = input->features, .reconnects = input->reconnects};
     struct tone tone = {0};
-    int requested = 0, discovered = 0, found = 0, closing = 0, capturing = 0, ending = 0, linked = 0, captured = 0, timing = 0;
-    int8_t best_rssi = INT8_MIN;
+    int requested = 0, closing = 0, capturing = 0, ending = 0, linked = 0, captured = 0, timing = 0;
     uint64_t outage_at = 0;
     while (!out.status && out.disconnected < rounds) {
         const uint64_t at = now();
@@ -141,9 +136,8 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
             break;
         }
         if (!requested) {
-            requested = discovered ?
-                ss_classic_connect(&policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, UINT64_MAX) :
-                ss_classic_discover(&disc, UINT64_MAX);
+            requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods,
+                &policy, SS_CLASSIC_HFP_AG, NULL, 0, 0, UINT64_MAX);
             if (requested < 0) {
                 out.status = 3;
                 break;
@@ -152,33 +146,6 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
         const struct ss_classic_event *event;
         while (requested && (event = ss_classic_event()) != NULL) {
             switch (event->type) {
-            case SS_CLASSIC_DISCOVERED:
-                if (event->length >= sizeof(struct ss_classic_discovered)) {
-                    struct ss_classic_discovered d = {0};
-                    memcpy(&d, event->data, sizeof(d));
-                    if (!found || ((d.flags & SS_CLASSIC_FOUND_RSSI) && d.rssi > best_rssi)) {
-                        memcpy(policy.address, d.address, sizeof(policy.address));
-                        policy.page_scan_mode = d.page_scan_mode;
-                        policy.clock_offset = d.clock_offset;
-                        best_rssi = d.rssi;
-                        found = 1;
-                    }
-                }
-                break;
-            case SS_CLASSIC_DISCOVERY_DONE:
-                if (event->status) {
-                    out.status = 8;
-                    out.failure_detail = event->status;
-                } else if (!found && out.disconnected) {
-                    requested = 0; /* The peer is still removing its key. */
-                } else if (!found) {
-                    out.status = 8;
-                    out.failure_detail = 0x102u;
-                } else {
-                    discovered = 1;
-                    requested = 0;
-                }
-                break;
             case SS_CLASSIC_ENCRYPTED:
                 /* A headset's first encryption bonds; its later ones reuse that key. */
                 if (event->status || linked || event->restored > 1 ||
@@ -255,13 +222,14 @@ void bt_check_classic_hfp_run(const struct bt_check_input *in)
                     ++out.extra_outages;
                     if (captured) --out.captures;
                     linked = capturing = captured = timing = 0;
+                } else if (event->status == SS_CLASSIC_INQUIRY_UNMATCHED && out.disconnected) {
+                    requested = 0; /* The peer is still removing its key. */
                 } else if (event->status || event->restored) {
                     out.status = 8;
                     out.failure_detail = event->status;
                 } else {
                     ++out.disconnected;
-                    requested = discovered = found = closing = linked = captured = 0;
-                    best_rssi = INT8_MIN;
+                    requested = closing = linked = captured = 0;
                 }
                 break;
             default:

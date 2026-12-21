@@ -21,26 +21,34 @@ profiles serve one peer until the radio restarts. The separate audio-headset ser
 
 ## Connecting and reading input
 
-Call `ss_classic_discover` from the application task to run a General Inquiry
-and receive matching responders without connecting. The request specifies the
-inquiry duration in 1.28 s periods, a filter on service UUID (16-, 32- or
-128-bit Extended Inquiry Response entries) and/or Class of Device (either
-criterion by default, or both with `SS_CLASSIC_FILTER_ALL`; zero reports every
-responder), and whether to resolve missing or shortened names with HCI Remote
-Name Request (`0x0419`) after inquiry ends. Each matching device arrives as an
-`SS_CLASSIC_DISCOVERED` event carrying `ss_classic_discovered` (address, paging
-parameters, Class of Device, RSSI when present, flags and name length) followed
-immediately by the UTF-8 name bytes. Duplicates of one address in one search
-are suppressed unless a report carries a new name, a service UUID match or a
-stronger signal. When name resolution is enabled, the owner queries responders
-without a complete EIR name sequentially after `Inquiry Complete`, strongest
-and UUID-matched devices first, and emits an updated `SS_CLASSIC_DISCOVERED`
-event when a name arrives; an individual name-request failure skips that device
-without ending the search. `SS_CLASSIC_DISCOVERY_DONE` ends the search with the
-report counts in `ss_classic_inquiry_trace`. Call `ss_classic_disconnect` to
-stop a search early (sending `Inquiry Cancel` or `Remote Name Request Cancel`),
-then call `ss_classic_connect` with the chosen address, security level, profile
-and time budget. Pass existing link keys to restore encryption. With
+Call `ss_classic_discover` from the application task to run a General Inquiry.
+The request specifies a duration in 1.28 s periods and can filter by service
+UUID, Class of Device or both. With both filters present, either match
+suffices unless the application sets `SS_CLASSIC_FILTER_ALL`.
+
+Each `SS_CLASSIC_DISCOVERED` event carries a `ss_classic_discovered` header
+followed by the UTF-8 name when available. The header identifies the peer by
+address and includes its paging parameters, Class of Device and any signal
+measurement. If a later report supplies a name, a UUID match or a stronger
+signal, the owner publishes an updated report for that address. Applications
+can use `SS_CLASSIC_DISCOVERED_BYTES` to reserve room for the longest
+Bluetooth name.
+
+With `SS_CLASSIC_DISCOVER_RESOLVE_NAMES`, the radio owner queries peers
+without complete names after `Inquiry Complete`. It queries UUID matches
+first and uses the signal strength to order candidates in each group. If a
+name query fails or the remaining time is too short for another query, the
+application keeps the names already reported. The search ends with
+`SS_CLASSIC_DISCOVERY_DONE`. To select a device while a search is running,
+call `ss_classic_disconnect`, wait for that event and use
+`ss_classic_connect` with the chosen peer's paging parameters.
+
+`ss_classic_connect_discovered` searches for the requested UUID and
+automatically connects the strongest matching peer within one time budget.
+Its inquiry reports stay inside the owner. Inquiry with no match ends with
+`SS_CLASSIC_DISCONNECTED` and status `SS_CLASSIC_INQUIRY_UNMATCHED`.
+
+Pass existing link keys to restore encryption. With
 `restore_only`, the SDK publishes profile events only after the controller
 authenticated and encrypted the link using a restored key. The encryption event
 carries the key provenance. Fresh pairing publishes a bond event with the link
@@ -161,9 +169,8 @@ describe the protocol workers.
 
 The Classic HID and SPP case of `bluetooth-check` uses the radio and Classic
 profile services. Its input carries the service UUID,
-profile and inquiry duration; the application discovers matching responders
-with `ss_classic_discover` and connects the strongest match with
-`ss_classic_connect`. HID fixture profile `0x81` selects
+profile and inquiry duration. The application connects the strongest
+matching responder with `ss_classic_connect_discovered`. HID fixture profile `0x81` selects
 device-initiated channels. Its result counts encryption, pairing,
 reports, serial bytes and disconnect events. The source-level host check
 exercises SDP record validation, HID channel and report handling, transmission

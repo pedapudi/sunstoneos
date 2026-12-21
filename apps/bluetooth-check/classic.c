@@ -117,12 +117,9 @@ void bt_check_classic_run(const struct bt_check_input *in)
     }
 #endif
 
-    struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2,
+    const struct ss_classic_peer peer = {.allow_just_works = 1, .minimum_security = 2,
         .accept_hid_channels = (input->profile & DEVICE_INITIATES_HID) != 0};
-    struct ss_classic_discovery disc = {.periods = input->inquiry_periods, .filter = SS_CLASSIC_FILTER_UUID};
-    memcpy(disc.uuid, input->uuid, sizeof(disc.uuid));
-    int requested = 0, discovered = 0, found = 0, closing = 0;
-    int8_t best_rssi = INT8_MIN;
+    int requested = 0, closing = 0;
     while (!result.status && !result.disconnected && (!closing || now() < close_by)) {
         struct ss_bluetooth_status controller = {0};
         if (ss_bluetooth_status(&controller) != 1 || controller.state == SS_BLUETOOTH_FAILED) {
@@ -131,9 +128,8 @@ void bt_check_classic_run(const struct bt_check_input *in)
             break;
         }
         if (!requested) {
-            requested = discovered ?
-                ss_classic_connect(&peer, (enum ss_classic_profile)result.profile, NULL, 0, 0, deadline) :
-                ss_classic_discover(&disc, deadline);
+            requested = ss_classic_connect_discovered(input->uuid, input->inquiry_periods,
+                &peer, (enum ss_classic_profile)result.profile, NULL, 0, 0, deadline);
             if (requested < 0) { result.status = 4; break; }
         }
         while (requested == 1) {
@@ -145,32 +141,6 @@ void bt_check_classic_run(const struct bt_check_input *in)
                 result.failure_detail = event->status;
             }
             switch (event->type) {
-            case SS_CLASSIC_DISCOVERED:
-                if (event->length >= sizeof(struct ss_classic_discovered)) {
-                    struct ss_classic_discovered d = {0};
-                    memcpy(&d, event->data, sizeof(d));
-                    if (!found || ((d.flags & SS_CLASSIC_FOUND_RSSI) && d.rssi > best_rssi)) {
-                        memcpy(peer.address, d.address, sizeof(peer.address));
-                        peer.page_scan_mode = d.page_scan_mode;
-                        peer.clock_offset = d.clock_offset;
-                        best_rssi = d.rssi;
-                        found = 1;
-                    }
-                }
-                break;
-            case SS_CLASSIC_DISCOVERY_DONE:
-                if (event->length == sizeof(result.inquiry))
-                    memcpy(&result.inquiry, event->data, sizeof(result.inquiry));
-                if (!found) {
-                    result.status = 5;
-                    result.failure_event = SS_CLASSIC_DISCOVERY_DONE;
-                    result.failure_detail = 0x102u;
-                    ++result.disconnected;
-                } else {
-                    discovered = 1;
-                    requested = 0;
-                }
-                break;
             case SS_CLASSIC_ENCRYPTED:
                 ++result.encrypted;
                 result.restored += event->restored;
@@ -269,6 +239,8 @@ void bt_check_classic_run(const struct bt_check_input *in)
 #endif
                 if (event->length == sizeof(result.pairing))
                     memcpy(&result.pairing, event->data, sizeof(result.pairing));
+                else if (event->status == SS_CLASSIC_INQUIRY_UNMATCHED && event->length == sizeof(result.inquiry))
+                    memcpy(&result.inquiry, event->data, sizeof(result.inquiry));
                 else if (event->length)
                     result.status = 16;
                 break;

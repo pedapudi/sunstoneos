@@ -222,11 +222,18 @@ static void inquiry_checks(void)
     extended[16] = (uint8_t)-75;
     assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && !bt_classic_inquiry_next(&inquiry));
 
+    /* Invalid UTF-8 cannot replace a device's display name. */
+    extended[36] = 0x09;
+    extended[37] = 0xc0;
+    extended[38] = 0xaf;
+    assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1 && !bt_classic_inquiry_next(&inquiry));
+
     /* Stronger RSSI updates and republishes the same device without duplicating it. */
     extended[16] = (uint8_t)-50;
     assert(inquiry_record(&inquiry, extended, sizeof(extended)) == 1);
     dev = bt_classic_inquiry_next(&inquiry);
     assert(dev && inquiry.count == 1 && dev->rssi == -50);
+    assert(dev->name_length == 7 && !memcmp(dev->name, "Example", 7));
     assert(bt_classic_inquiry_ack(&inquiry, dev) == 1 && !bt_classic_inquiry_next(&inquiry));
 
     /* Complete Local Name (0x09) replaces Shortened Local Name (0x08) and clears SHORT_NAME. */
@@ -367,20 +374,39 @@ static void inquiry_checks(void)
 
     /* Early cancel during RNR_WAIT sends Remote Name Request Cancel (0x041a) and waits for 0x07. */
     struct bt_classic_inquiry cancel_rnr = {0};
-    inquiry_start(&cancel_rnr, &hp_cfg);
-    assert(inquiry_record(&cancel_rnr, hp1, sizeof(hp1)) == 1);
-    assert(bt_classic_inquiry_ack(&cancel_rnr, bt_classic_inquiry_next(&cancel_rnr)) == 1);
-    assert(inquiry_record(&cancel_rnr, (const uint8_t[]){0x01, 1, 0}, 3) == 1);
-    assert(bt_classic_inquiry_pump(&cancel_rnr) == 1 && command == 0x0419);
-    assert(inquiry_record(&cancel_rnr, (const uint8_t[]){0x0f, 4, 0, 1, 0x19, 0x04}, 6) == 1);
-    bt_classic_inquiry_stop(&cancel_rnr);
-    assert(bt_classic_inquiry_pump(&cancel_rnr) == 1 && command == 0x041a && command_params[0] == 1);
-    assert(cancel_rnr.state == BT_CLASSIC_INQUIRY_RNR_CANCEL);
-    assert(inquiry_record(&cancel_rnr, (const uint8_t[]){0x0e, 10, 1, 0x1a, 0x04, 0, 1, 0, 0, 0, 0, 2}, 12) == 1);
-    assert(cancel_rnr.state == BT_CLASSIC_INQUIRY_RNR_CANCEL);
-    uint8_t rnr_cancelled[257] = {0x07, 255, 0x44, 1, 0, 0, 0, 0, 2};
-    assert(inquiry_record(&cancel_rnr, rnr_cancelled, sizeof(rnr_cancelled)) == 1);
-    assert(cancel_rnr.state == BT_CLASSIC_INQUIRY_DONE);
+    for (unsigned race = 0; race < 2; ++race) {
+        inquiry_start(&cancel_rnr, &hp_cfg);
+        assert(inquiry_record(&cancel_rnr, hp1, sizeof(hp1)) == 1);
+        assert(bt_classic_inquiry_ack(&cancel_rnr, bt_classic_inquiry_next(&cancel_rnr)) == 1);
+        assert(inquiry_record(&cancel_rnr, (const uint8_t[]){0x01, 1, 0}, 3) == 1);
+        assert(bt_classic_inquiry_pump(&cancel_rnr) == 1 && command == 0x0419);
+        assert(inquiry_record(&cancel_rnr, (const uint8_t[]){0x0f, 4, 0, 1, 0x19, 0x04}, 6) == 1);
+        bt_classic_inquiry_stop(&cancel_rnr);
+        assert(bt_classic_inquiry_pump(&cancel_rnr) == 1 && command == 0x041a && command_params[0] == 1);
+        assert(cancel_rnr.state == BT_CLASSIC_INQUIRY_RNR_CANCEL);
+        const uint8_t cancel_ack[] = {0x0e, 10, 1, 0x1a, 0x04, race ? 0x12 : 0, 1, 0, 0, 0, 0, 2};
+        const uint8_t rnr_done[257] = {0x07, 255, race ? 0 : 0x02, 1, 0, 0, 0, 0, 2};
+        if (!race) {
+            assert(inquiry_record(&cancel_rnr, cancel_ack, sizeof(cancel_ack)) == 1);
+            assert(cancel_rnr.state == BT_CLASSIC_INQUIRY_RNR_CANCEL);
+            assert(inquiry_record(&cancel_rnr, rnr_done, sizeof(rnr_done)) == 1);
+        } else {
+            assert(inquiry_record(&cancel_rnr, rnr_done, sizeof(rnr_done)) == 1);
+            assert(cancel_rnr.state == BT_CLASSIC_INQUIRY_RNR_CANCEL);
+            assert(inquiry_record(&cancel_rnr, cancel_ack, sizeof(cancel_ack)) == 1);
+        }
+        assert(cancel_rnr.state == BT_CLASSIC_INQUIRY_DONE);
+    }
+
+    /* Inquiry can use enough of the request budget to skip even the first name request. */
+    struct bt_classic_inquiry short_budget = {0};
+    inquiry_start(&short_budget, &hp_cfg);
+    assert(inquiry_record(&short_budget, hp1, sizeof(hp1)) == 1);
+    assert(inquiry_record(&short_budget, (const uint8_t[]){0x01, 1, 0}, 3) == 1);
+    hci.transport.now = expected_deadline - 1000000;
+    assert(bt_classic_inquiry_pump(&short_budget) == 1 && short_budget.state == BT_CLASSIC_INQUIRY_DONE);
+    assert(command == 0x0401);
+    hci.transport.now = 0;
 
     /* FILTER_ALL requires both UUID and Class of Device. */
     struct bt_classic_inquiry both = {0};

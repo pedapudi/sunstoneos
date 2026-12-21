@@ -411,7 +411,7 @@ int main(void)
         assert(ss_classic_discover(&disc, 60000000) == 0);
         assert(advance() == 1 && classic.state == INQUIRING && inquiries == i);
         assert(ss_classic_discover(&disc, 60000000) == 0);
-        assert(inquiry_step(1) == 1 && classic.state == INITIAL);
+        assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL);
         if (i == 3) {
             const struct ss_classic_event *found = take(SS_CLASSIC_DISCOVERED);
             assert(!found->status && found->length == sizeof(struct ss_classic_discovered) + 47);
@@ -429,6 +429,30 @@ int main(void)
         controller.transport.now += 20000000;
     }
     inquiry_emit_device = 0;
+
+    const struct ss_classic_peer policy = {.minimum_security = 2};
+    assert(ss_classic_connect_discovered(disc.uuid, disc.periods, &policy,
+                                        SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    assert(advance() == 1 && classic.state == INQUIRING);
+    assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL);
+    const struct ss_classic_event *unmatched = take(SS_CLASSIC_DISCONNECTED);
+    assert(unmatched->status == SS_CLASSIC_INQUIRY_UNMATCHED && !unmatched->restored);
+    assert(unmatched->length == sizeof(struct ss_classic_inquiry_trace));
+    release(unmatched);
+
+    /* A full app queue can delay publication after the radio operation has ended. */
+    for (unsigned i = 0; i < ss_bluetooth_classic.events; ++i)
+        assert(enqueue(SS_CLASSIC_DISCOVERED, 0, 0, NULL, 0) == 1);
+    assert(ss_classic_discover(&disc, 60000000) == 1);
+    assert(advance() == 1 && classic.state == INQUIRING);
+    assert(inquiry_step(1, classic.deadline) == 1 && classic.inquiry.state == BT_CLASSIC_INQUIRY_DONE);
+    controller.transport.now = classic.operation_by + 1;
+    assert(os_classic_deadline(UINT64_MAX) == UINT64_MAX);
+    for (unsigned i = 0; i < ss_bluetooth_classic.events; ++i) release(take(SS_CLASSIC_DISCOVERED));
+    assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL);
+    const struct ss_classic_event *done = take(SS_CLASSIC_DISCOVERY_DONE);
+    assert(!done->status);
+    release(done);
 
     classic.profile = SS_CLASSIC_HFP_AG;
     classic.peer = (struct ss_classic_peer){.address = {2, 0, 0, 0, 0, 1}, .minimum_security = 2,
@@ -583,7 +607,7 @@ int main(void)
     assert(ss_classic_discover(&disc, 60000000) == 1);
     assert(advance() == 1 && classic.state == INQUIRING);
     assert(ss_classic_disconnect(1000000) == 1);
-    assert(inquiry_step(1) == 1 && classic.state == INITIAL && !classic.closing_by && unbinds == 1);
+    assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL && !classic.closing_by && unbinds == 1);
     event = take(SS_CLASSIC_DISCOVERY_DONE);
     assert(!event->status && event->restored == 1);
     release(event);
@@ -596,11 +620,14 @@ int main(void)
     assert(classic.state == INITIAL && !classic.closing_by && !event->status && event->restored == 1);
     release(event);
 
-    /* Another headset: a new policy on the same security module, and the incoming service is not set up twice. */
-    assert(ss_classic_connect(&(struct ss_classic_peer){.address = {2, 0, 0, 0, 0, 2}, .minimum_security = 2},
-                              SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
-    settle();
-    assert(binds == 1 && classic.state == SECURE_SETUP);
+    /* Automatic selection binds the discovered headset to the existing security module. */
+    inquiry_emit_device = 1;
+    assert(ss_classic_connect_discovered(disc.uuid, disc.periods, &policy,
+                                        SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    assert(advance() == 1 && classic.state == INQUIRING);
+    assert(inquiry_step(1, classic.deadline) == 1 && classic.state == SECURE_SETUP);
+    assert(binds == 1 && !ss_classic_event());
+    inquiry_emit_device = 0;
     const unsigned first_page = pages;
     classic.security.configured = 1;
     settle();
