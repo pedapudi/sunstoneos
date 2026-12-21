@@ -1143,7 +1143,11 @@ class Live:
                     step['reason'] = console.refused(node, seconds=seconds)
                 elif line == STALL_STEP:
                     state, _ = console.request(node, USB0_HOLD_STALL, min(seconds, STOP_REPLY_S))
-                    step['status'] = 0 if state == 1 else state
+                    # ss_host_reply.state (include/sunstone_app.h) is pending, ready or failed.
+                    step['state'] = state
+                    if state != 1:
+                        raise ValueError(f'USB0 stall returned state {state}, expected ready (1).')
+                    step['status'] = 0
                 elif line == WIFI_STEP:     # the --wifi network, as `sunstone.py usb setup` sends it; only the step's name is recorded
                     entry = load_wifi(self.args.wifi, getattr(self.args, 'wifi_fingerprint', None))
                     step['status'], _ = console.run(node, shlex.join(

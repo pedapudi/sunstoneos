@@ -1067,7 +1067,7 @@ def boot_once_cases(out):
     # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
     # 1 s limit that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
     # its deadline and the reset checks are those of the same boot without the option.
-    def usb0(failing=None,commands=('info','log'),record=slot,serving=None,statuses=None):
+    def usb0(failing=None,commands=('info','log'),record=slot,serving=None,statuses=None,stall_state=1):
         calls=[];boots=[200]
         def setup(model):
             fel=model.discover
@@ -1109,7 +1109,9 @@ def boot_once_cases(out):
                 # usb0-hold's stall: the image replies, stops reporting, and WDT0 resets the board 17 s later; the gate
                 # boots the card again (GP2's running value) and the next boot's OS serves after the slot load.
                 assert op==board.USB0_HOLD_STALL and running(),op
-                calls.append('stall');boots.append(boots[-1]+1)
+                calls.append('stall')
+                if stall_state!=1:return stall_state,b''
+                boots.append(boots[-1]+1)
                 if serving:
                     model.serving,model.serve_next=False,True
                     model.pending,model.reset_at=True,model.clock+17+0.6+0.1+5.1+1+17
@@ -1122,6 +1124,7 @@ def boot_once_cases(out):
         real_load=images.load
         name='card-once-usb0'+('-'+failing if failing else '')+('-'+'-'.join(commands).replace(' ','_') if commands!=('info','log') else '')
         name+=('-serving-'+serving if serving else '')
+        if stall_state!=1:name+='-stall-state-'+str(stall_state)
         with patch.object(images,'boot_once_slot',return_value=record),\
              patch.object(images,'load',lambda n,path:console_of[0] if n=='board_usb0_console' else real_load(n,path)):
             console_of=[None]
@@ -1162,7 +1165,16 @@ def boot_once_cases(out):
     assert calls[:4]==['info','stall','info','refused'] and calls[-1]=='reboot usb' and len(hooked['recovered_s'])==1,(calls,hooked)
     assert [e['phase'] for e in result['reclaimed']]==['deadline'] and result['reclaimed'][0]['fel_s'] is not None,result['reclaimed']
     assert boot['passed'] and boot['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,boot
+    assert hooked['steps'][1]['state']==1 and hooked['passed'] and board.result_passed(result),hooked
     passed('boot-once-unbounded-run-stalls-recovers-and-is-reclaimed-at-the-deadline')
+    for state in (0,2):
+        result,model,owner,calls=usb0(commands=('info','@stall','info'),stall_state=state)
+        hooked=result['boot_once']['usb0_run']
+        assert calls==['info','stall'] and 'recovered_s' not in hooked and hooked['ended']=='step failed',hooked
+        step=hooked['steps'][1]
+        assert step['state']==state and 'error' in step and 'status' not in step,step
+        assert result['expected_reset'] and not hooked['passed'] and not board.result_passed(result),result
+    passed('boot-once-stall-requires-ready-before-waiting-for-recovery')
     # @leave ends the run with the OS serving: nothing is sent to stop it, and no FEL contact follows.
     result,model,owner,calls=usb0(commands=('info','@leave'),serving='boot')
     assert calls==['info','refused','info'] and model.serving and 'reclaimed' not in result,(calls,result.get('reclaimed'))

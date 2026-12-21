@@ -1006,9 +1006,9 @@ sequence and fails the test.
 The separate refusal probe must receive a refusal. A successful `reboot usb`
 ends the sequence immediately and fails the test if requested steps remain.
 
-The step `@stall` sends
-usb0-hold's stall request (`apps/usb0-hold/main.c`, operation `0x10`): the image
-replies and stops reporting, WDT0 resets the board, and the steps go on with
+The step `@stall` sends usb0-hold's stall request (`apps/usb0-hold/main.c`,
+operation `0x10`). Only a ready reply (state 1) confirms the request.
+The image stops reporting, WDT0 resets the board, and the steps continue with
 the OS device of the next boot (`recovered_s`) or end when FEL appears first.
 The step `@wifi` saves the `--wifi` network on the board with the console's
 `setup` command, and only its exit status is recorded.
