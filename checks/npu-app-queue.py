@@ -43,6 +43,7 @@ def main():
                         ('undeclared-alias', ['4']), ('bad-edge-index', ['5']),
                         ('duplicate-edge', ['6']), ('partial-alias', ['7'])]:
         run(label, [exe, *args])
+    run('sparse', [exe, '11'])
     for case in ('joined', 'single', 'backpressure', 'timeout', 'cancel', 'close'):
         run('sequence-' + case, [exe, '10', case])
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()

@@ -43,8 +43,6 @@ struct ss_npu_queue_handle {
 /* A group is the set of handles that share tensors; its members are a bitmap with one bit for each handle. */
 struct ss_npu_queue_group { uint32_t *members; unsigned device_owned; uint64_t last_use; };
 static inline unsigned ss_npu_queue_member_words(unsigned handles) { return (handles + 31u) / 32u; }
-static inline int ss_npu_queue_member(const struct ss_npu_queue *q, const struct ss_npu_queue_group *g, unsigned handle)
-{ (void)q; return g->members[handle / 32u] >> (handle % 32u) & 1u; }
 struct ss_npu_queue_entry { unsigned handle; uint64_t after, timeout; };
 struct ss_npu_queue {
     struct ss_npu_queue_backend backend;

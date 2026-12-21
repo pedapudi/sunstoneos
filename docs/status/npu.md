@@ -16,7 +16,10 @@ stop both leave the NPU power domain and the shared 800 mV supply on.
 **Host-checked.** [Service checks](../../checks/os-npu-service.py) cover
 construction, declaration and graph admission, restart and thermal
 cancellation with modeled device effects. [Queue and sequence checks](../../checks/npu-queue.c)
-exercise joins across hardware fetch boundaries. The [two-fetch ReLU
+exercise joins across hardware fetch boundaries. The [application queue
+fixture](../../checks/npu-app-queue.c) checks that submissions wait for the
+producer to collect a joined handle. It also checks cache addresses and fence
+ownership over 1,024 jobs sharing three of 145 handles. The [two-fetch ReLU
 pair](../npu.md#prepare-the-two-fetch-relu-pair) uses the public ring and
 one fence per submission. Host checks model its interrupts and outputs. [Memory checks](../../checks/npu-memory.py)
 and [MMU checks](../../checks/npu-mmu.py) exercise buffer and translation
