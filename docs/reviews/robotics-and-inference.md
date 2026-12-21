@@ -140,7 +140,7 @@ at the production thresholds still need evidence.
   before queueing, and arm and recheck whole-packet capacity for lossless users.
 - **Make status reliable.** Publish a consistent [Wi-Fi snapshot](../../apps/os/wifi-status.c)
   instead of racing ordinary fields behind a sequence counter. Serialize
-  [country](../../apps/os/country.c) changes and report when a restart is needed.
+  [locale](../../apps/os/os-locale.c) changes and report when a restart is needed.
   In [Bluetooth](../../apps/os/bluetooth.c), distinguish task work from an IRQ
   before consuming its timestamp. Otherwise a task wake can count an old IRQ.
 - **Show why login failed.** Accepting `ss_ssh_serve` configures a service.

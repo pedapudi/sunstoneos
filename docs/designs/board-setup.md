@@ -16,7 +16,7 @@ the writable FAT32 storage service, Wi-Fi, discovery and SSH.
    [USB setup](#set-up-over-usb).
 3. Once Wi-Fi has an address, use `tools/sunstone.py boards` to find the
    advertised name, then connect with `ssh NAME.local`.
-4. Use `wifi`, `bt`, `hostname` or `country` in the SSH shell to inspect
+4. Use `wifi`, `bt`, `hostname` or `locale` in the SSH shell to inspect
    and change settings. Use the [USB console](system-information.md#diagnostics-over-usb)
    when the board is running without a network.
 
@@ -78,8 +78,8 @@ network fence and 3 s for radio cleanup.
 Connect to the running OS on USB0. Omit `--port P` when exactly one OS
 device is attached. The tool takes the board lock for each command, so a queued run that
 holds the port takes precedence. Use any combination of `--name`,
-`--country`, `--key` and `--ssid`. The host prompts for the WPA2
-passphrase and sends the derived PMK over USB. The name, country, key and
+`--locale`, `--key` and `--ssid`. The host prompts for the WPA2
+passphrase and sends the derived PMK over USB. The name, locale, key and
 network are separate commands in that order. Each successful change is
 saved independently. A later failure leaves earlier changes in place.
 
@@ -91,12 +91,13 @@ USB to check association and address acquisition before trying SSH. The
 name is saved for the next announcement and can also be applied to a live
 announcement. An SSH service using card identity reads the card's login keys at authentication.
 
-`--country XX` saves a country code from the radio's regulatory table.
-`00` selects the world domain and `none` removes the saved code. The radio
+`--locale ll_CC` (or `ll`) saves the locale and `none` removes it. Its
+territory selects the Wi-Fi rules from the radio's regulatory table, so it
+must be where the board is, not only a language preference. The radio
 consults it before its first association scan. Reboot after changing or
-clearing it on a running station that has already applied a country.
+clearing it on a running station that has already applied a territory.
 [Host setup](../../tools/sunstone.py) · [Setup handler](../../apps/os/console-setup.c) ·
-[Country selection](../../apps/os/board-radio.c)
+[Region selection](../../apps/os/board-radio.c)
 
 ## If the board does not appear
 
@@ -111,7 +112,7 @@ tools/sunstone.py usb --port P run dmesg
 tools/sunstone.py boards
 ```
 
-If association failed, inspect the saved profile and the country setting.
+If association failed, inspect the saved profile and the locale setting.
 If associated without an address, check DHCP. If the board has an address
 but discovery is empty, check multicast reachability and try the address
 directly with the expected host key. If SSH refuses the connection, check
@@ -138,8 +139,9 @@ different step. Check that the intended public key is installed.
   saved bonds, and `bt forget NUMBER` removes the selected bond.
 - `hostname` shows the current name. `hostname NAME` saves the label and
   starts a new mDNS probe on the current link.
-- `country` shows the saved regulatory setting. `country XX` changes it
-  and `country none` clears it, with the same restart requirement as USB setup.
+- `locale` shows the saved locale. `locale ll_CC` (or `locale ll`) changes it
+  and `locale none` clears it, with the same restart requirement as USB setup.
+  Its territory selects the Wi-Fi rules, so it must be where the board is.
 
 The saved Bluetooth bonds are installed by the first `bt` command once
 Bluetooth is ready, so neither the application's start nor the shell waits
@@ -160,7 +162,7 @@ The FAT32 data partition holds one directory, `/sunstone/`:
 | File | Contents | Written by |
 |---|---|---|
 | `name` | The board's name on one line. An absent file selects the default. | host, SSH shell, USB setup |
-| `country` | Two-character regulatory code and newline | SSH shell, USB setup |
+| `locale` | `ll_CC` or `ll` and newline | SSH shell, USB setup |
 | `wifi/NAME` | SSID, WPA2 credential and priority | host, SSH shell, USB setup |
 | `ssh/authorized_keys` | OpenSSH lines, Ed25519 only | host, USB setup, SFTP |
 | `ssh/host_key` | The board's Ed25519 host key | board, at first boot |
@@ -205,11 +207,11 @@ An absent bond file represents an empty pairing list.
   name and accepted a new SSH key supplied over USB, within 26 s of start
   and without reboot. This demonstration is reported in the change record
   at `0932612f3`. The host setup check models file updates, refusal on
-  SSH, duplicate keys and country set/clear. It uses an immediate radio
+  SSH, duplicate keys and locale set/clear. It uses an immediate radio
   response. [Host setup check](../../checks/console-setup.c)
 - The next operator check is a cold boot of the supported card image
   with no Wi-Fi profile or login key. Over USB, inspect the disconnected
-  state, save a country and credentials, check status through DHCP,
+  state, save a locale and credentials, check status through DHCP,
   log in with the new key, and verify persistence after a power cycle.
   Include a rejected write and confirm that USB diagnostics remain
   available after a failed association.

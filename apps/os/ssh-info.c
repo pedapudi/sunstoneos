@@ -424,8 +424,8 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("bt", "show Bluetooth controller state", VIEW),
     CMD("dmesg", "show retained boot and runtime messages", ""),
     CMD("log", "read the log; -f follows new messages", "[-f [-i SECONDS]]"),
-    {.name="setup", .help="over USB only: save a network, a login key, the board name or the country", .step=setup_step,
-     .usage="wifi NAME SSID PMK-HEX | key ssh-ed25519 BASE64 | name NAME"},
+    {.name="setup", .help="over USB only: save a network, a login key, the board name or the locale", .step=setup_step,
+     .usage="wifi NAME SSID PMK-HEX | key ssh-ed25519 BASE64 | name NAME | locale ll_CC|ll|none"},
     {.name="reboot", .help="stop the board and boot the card again; reboot usb returns to the USB loader", .step=stop_step, .usage="[usb]"},
     {.name="halt", .help="stop the board's work and wait, the LED flashing slowly", .step=stop_step, .ctx=(void *)1, .usage=""},
 };

@@ -23,6 +23,7 @@
 #include "ssh_drbg.h"
 #include "ssh-control.h"
 #include "ssh-settings.h"
+#include "settings-lock.h"
 /* Absent from a build without apps/os/ssh-settings.c, which has no board commands. */
 extern const struct ss_ssh_command os_ssh_board_commands[] __attribute__((weak));
 extern size_t os_ssh_board_command_count(void) __attribute__((weak));
@@ -818,7 +819,7 @@ static void discover_ssh(void)
     post(&ssh.discover, SUNSTONE_NET_CALL_DISCOVER_SSH);
 }
 
-int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
+static int hostname_locked(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
 {
     _Static_assert(SS_BOARD_NAME_MAX == NET_SSH_NAME_MAX, "SSH discovery returns one DNS label");
     if (!name) return -EINVAL;
@@ -847,6 +848,16 @@ int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
     while (!done(&call)) (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     sunstone_net_call_lend_end(lent);
     return call.result == 1 ? 0 : -ENETDOWN;
+}
+/* A change takes the settings lock from the write to the network owner's answer, so the name the network announces is the
+ * one last written to the card (apps/os/settings-lock.h). */
+int os_ssh_hostname(char name[SS_BOARD_NAME_MAX + 1], const char *requested)
+{
+    if (!requested) return hostname_locked(name, NULL);
+    os_settings_lock();
+    const int rc = hostname_locked(name, requested);
+    os_settings_unlock();
+    return rc;
 }
 
 /* ss_ssh_stop: ends every connection, whose channels close their files and remove unfinished replacements, closes the
