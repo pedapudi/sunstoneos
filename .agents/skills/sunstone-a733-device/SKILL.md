@@ -259,8 +259,11 @@ Prevent recurring fixture failures at setup:
   submission count and matching native terminal classification. Retained buffers
   alone cannot distinguish a fault from successful retained operation.
 - Use the configured tool paths and Python environment from accepted evidence.
-  Configure with `tools/configure.py`, which supplies pinned dependency paths,
-  and select the real OS or external-application target and feature flags.
+  Follow the [host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
+  Configure the real OS or external application with `tools/configure.py`
+  and its pinned dependencies. Rebuild the affected target in place as the
+  driver changes and run its focused fixture. When diagnostic flags differ
+  from production flags, reuse a separate build for those probes.
   Preserve the accepted generator, compiler and linker invocations. Use
   `tools/board.py` for checking and submission. Retired application selectors and cached configure scripts are
   not the current build interface.

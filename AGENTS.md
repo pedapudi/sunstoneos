@@ -88,12 +88,30 @@ Build and run the checks your change affects
 extend the subsystem's existing test before writing a new one, and add no build
 option, image or check script for a single fix. A new check does not match C
 source with regular expressions or mutate it as text. Do not run the
-affected gate after each commit: the gate runs once, at landing, and the landing
-reuses a passing gate ([docs/landing.md](docs/landing.md#the-gate-runs-once)). You
-may run it once before you ask for a landing. A commit, rebase or handoff does not
-invalidate test evidence. A full suite requires an explicit milestone or
-shared-dependency reason; `tools/land.py --full-gate` opts in to it. Driver and fixture authors follow
+affected gate after each commit. Assign one owner to validate the combined
+change at landing. If the worker needs an early pass, run the affected gate
+once on the clean tip and hand off the revision and record. The
+[landing tool](docs/landing.md#the-gate-runs-once) determines which results
+still apply from the inputs of each check. A full suite requires an explicit
+milestone or shared-dependency reason. Use `tools/land.py --full-gate` to
+request it. Driver and fixture authors follow
 [completion and timing validation](docs/driver-validation.md).
+
+## Host builds and SSD writes
+
+- Reuse the task's worktree and one build directory per compatible image
+  configuration under `~/.cache/sunstoneos/build/`. Configure with
+  `tools/configure.py` and iterate with `cmake --build BUILD --target TARGET`.
+  Keep separate directories for incompatible toolchains or concurrent writers.
+- Let the [gate](docs/validation.md#select-the-integration-gate-explicitly)
+  own its persistent checkouts and incremental builds. Each run needs a fresh
+  evidence label. Keep worker builds out of the gate's slots. Let the gate
+  manage temporary files in RAM and respect the host tools' space checks.
+- When changing a generator or build recipe, check what an unchanged input
+  would rebuild. Preserve timestamps on identical outputs. If a small change
+  triggers a broad rebuild, trace the dependency or rewrite before repeating
+  it across images. Deleting generated files after each run wastes the next
+  run's incremental build.
 
 ## Documents and evidence
 
@@ -114,10 +132,11 @@ in a design or status document.
 
 ## Parallel work and tool use
 
-- Run parallel streams, each in its own worktree with its own build and
-  evidence directories. Assign file ownership first; two streams never edit the
-  same file. Size the number of streams by independent file ownership and the
-  coordinator's integration capacity, not to raise the worker count.
+- Give independent writers separate worktrees, builds and evidence paths.
+  Assign each file to one writer. Size parallel work by the coordinator's
+  integration capacity and the host's measured build load. For a read-only
+  review, supply the revision, diff and existing evidence. Give shared builds
+  one producer and pass immutable artifacts to consumers by path and hash.
 - Each assignment names a usable device outcome, the fixed baseline image and
   input, the unresolved question, owned files and the complete deliverable.
   Agree on shared interfaces before parallel implementation. Keep a candidate
@@ -142,7 +161,9 @@ in a design or status document.
 - Invoke tools by their configured paths: `ld.lld` needs its name and Python its
   virtualenv path. Give CMake the compiler and every dependency path on the
   first configuration; changing the compiler in an existing cache can clear
-  them. After a failed configuration, keep its cache and use a fresh directory.
+  them. After a failed configuration, preserve the diagnostic, correct its
+  cause and reuse the directory if compatible. Start fresh when the cache
+  cannot be trusted or clean configuration is itself under test.
 
 ## Hardware access
 
@@ -198,7 +219,8 @@ in a design or status document.
 
 ## Build and submit tools
 
-- Configure with `tools/configure.py` and submit with `tools/board.py submit --wait`. Do not write configure, packaging
+- Follow [the host build rules](#host-builds-and-ssd-writes) and submit with
+  `tools/board.py submit --wait`. Do not write configure, packaging
   or submit scripts under `~/.cache/sunstoneos/build/`; when a tool lacks an option
   you need, add it to the tool.
 

@@ -16,7 +16,12 @@ capacity and attached peripherals require evidence for the selected board.
 Use `tools/configure.py`, the configured build target and
 `tools/board.py submit --wait`. The runner builds the bench volume from the
 `--input NAME=PATH` files; the queue freezes the image and its inputs and runs
-preflight before admission.
+preflight before admission. Follow the
+[host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
+If only the input changes, verify the image hash and submit the same image.
+Use the queue's frozen copies and cite its run ID and capture paths. Avoid
+copying the entire run into each worker's directory. Keep required backups,
+raw evidence and failure records intact.
 Add a missing option to these tools rather than creating another configure,
 packaging or submission script. Use the configured host virtualenv.
 
