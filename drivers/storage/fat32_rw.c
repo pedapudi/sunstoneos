@@ -69,7 +69,7 @@ static void account(struct fwr_volume *v, uint64_t sector, uint32_t n, int is_da
 static int dev_write(struct fwr_volume *v, uint64_t sector, uint32_t count, const uint8_t *data, int is_data)
 {
     const struct fwr_device *d = &v->cfg.device;
-    if (!guard(v, sector, count)) return FWR_REFUSED;
+    if (!d->write || !guard(v, sector, count)) return FWR_REFUSED;
     int settled = settle(v);
     if (settled) return settled;
     while (count) {
@@ -217,7 +217,7 @@ static int recover(struct fwr_volume *v);
 
 static int mount_transaction(struct fwr_volume *v, const struct fwr_config *cfg)
 {
-    if (!v || !cfg || !cfg->device.read || !cfg->device.write || !cfg->cluster_buffer || !cfg->fat_window) return FWR_INVALID;
+    if (!v || !cfg || !cfg->device.read || !cfg->cluster_buffer || !cfg->fat_window) return FWR_INVALID;
     v->window_first = UINT32_MAX; v->dir_cached = UINT64_MAX;
     v->free_clusters = v->next_hint = UINT32_MAX;
     v->au = cfg->device.au_sectors ? cfg->device.au_sectors : FWR_DEFAULT_AU_SECTORS;
@@ -266,7 +266,7 @@ static int mount_transaction(struct fwr_volume *v, const struct fwr_config *cfg)
     if ((f0 & 0xff) != b[21] || (f1 & MASK) < (EOC_MIN & ~CLEAN_BIT)) return FWR_BAD_VOLUME;
     if (!(f1 & CLEAN_BIT)) {
         v->dirty_set = 1;
-        if (!cfg->recovery_bitmap) return FWR_NEEDS_RECOVERY;
+        if (!cfg->device.write || !cfg->recovery_bitmap) return FWR_NEEDS_RECOVERY;
         r = recover(v);
         if (r) return r;
     }
@@ -1054,6 +1054,7 @@ int fwr_open(struct fwr_volume *v, struct fwr_file *f, const char *path, unsigne
              uint64_t prealloc_bytes, uint8_t *buffer, size_t capacity)
 {
     if (!v || !f || !buffer || capacity < S || capacity % S) return FWR_INVALID;
+    if (!v->cfg.device.write) return FWR_REFUSED;
     unsigned kind = mode & (FWR_O_APPEND | FWR_O_REPLACE);
     if (kind == (FWR_O_APPEND | FWR_O_REPLACE) || (!(mode & (FWR_O_CREATE | FWR_O_APPEND | FWR_O_REPLACE)))) return FWR_INVALID;
     memset(f, 0, sizeof *f);
@@ -1849,6 +1850,7 @@ static int recover(struct fwr_volume *v)
  * Only completed owner events change the independent retirement proof. */
 static int transaction_enter(struct fwr_volume *v, unsigned operation)
 {
+    if (!v->cfg.device.write && operation != FWR_OP_MOUNT) return FWR_REFUSED;
     if (v->transaction_depth) { ++v->transaction_depth; return FWR_OK; }
     int settled = settle(v);                  /* the owner's transaction begins only when no write-behind run is in its way */
     if (settled) return settled;
@@ -1902,7 +1904,8 @@ int fwr_probe(const struct fwr_device *d, uint8_t b[FWR_SECTOR], uint64_t *base,
 
 int fwr_mount(struct fwr_volume *v, const struct fwr_config *cfg)
 {
-    if (!v || !cfg || !cfg->device.read || !cfg->device.write || !cfg->cluster_buffer || !cfg->fat_window ||
+    if (!v || !cfg || !cfg->device.read || !cfg->cluster_buffer || !cfg->fat_window ||
+        (!cfg->device.write && (cfg->device.transaction || cfg->device.write_start)) ||
         (!!cfg->device.transaction != !!cfg->device.write_classified) || (!!cfg->device.write_start != !!cfg->device.write_status)) return FWR_INVALID;
     struct fwr_config copy = *cfg;
     memset(v, 0, sizeof *v); v->cfg = copy;
@@ -1912,6 +1915,7 @@ int fwr_mount(struct fwr_volume *v, const struct fwr_config *cfg)
 int fwr_checkpoint(struct fwr_volume *v)
 {
     if (!v) return FWR_INVALID;
+    if (!v->cfg.device.write) return FWR_OK;
     int r = transaction_enter(v, FWR_OP_CHECKPOINT);
     return r ? r : transaction_leave(v, checkpoint_transaction(v));
 }

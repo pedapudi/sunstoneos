@@ -149,6 +149,16 @@ def scratch_cases(module, out, approvals, made):
     module.card_approval_path(CID33, approvals).write_text(json.dumps({'card_cid': CID33, 'port': '3-3'}))
     assert go() == blob                                                       # the card, its port and its partition: admitted with no backup and no restore point
     assert go() == blob                                                       # and again, with the same record: a record is per card
+    args = SimpleNamespace(storage_write=True, port='3-3')
+    for bad in ({}, {'sectors': True}, {'sectors': -1}, {'sectors': '61067264'}, {'sectors': 1 << 64}):
+        registry.write_text(json.dumps({CID33: {'port': '3-3', 'partition': part, **bad}}))
+        refused(lambda: module.admit_os(args, False, approvals), 'exact capacity')
+    assert module.admit_os(args, False, approvals, bench=False) is None
+    sectors = 61_071_360
+    registry.write_text(json.dumps({CID33: {'port': '3-3', 'partition': part, 'sectors': sectors}}))
+    proof = module.admit_os(args, False, approvals)
+    assert proof == (0x27504853, 0x44333247, 0x12000002, 0x9d014c47, sectors)
+    refused(lambda: module.admit_os(args, True, approvals), 'record does not cover the boot area')
     refused(lambda: go('3-1'), 'not on port 3-1')
     refused(lambda: go(desc={'storage_scratch': {'card_cid': CID31, 'partition': part}}), 'not listed as a scratch card')
     refused(lambda: go(desc={'storage_scratch': {'card_cid': CID33, 'partition': [2048, 61065217]}}), 'differs from the scratch card')

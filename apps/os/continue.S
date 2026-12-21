@@ -1,5 +1,6 @@
 #include "a733_cpu_continue.h"
 #include "a733_cpu_coherence.h"
+#include "os-boot.h"
 .section .text.a733_cpu_continue,"ax"
 .balign 4
 .global a733_cpu_secondary_continue
@@ -183,7 +184,7 @@ a733_cached_enter_el1:
     // flush is stackless and keeps x20 to x25.
     adrp x0, os_boot_record
     add x0, x0, :lo12:os_boot_record
-    mov x1, #64
+    mov x1, #OS_BOOT_RECORD_BYTES
     mov x2, x22
     bl a733_cpu_coherence_flush
     cmp w0, #1

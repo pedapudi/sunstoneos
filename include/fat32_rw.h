@@ -51,6 +51,7 @@ struct fwr_device {
     void *context;
     /* Both return 1 on success. A write of count sectors persists in ascending sector order. */
     int (*read)(void *, uint64_t sector, uint32_t count, uint8_t *buffer);
+    /* NULL for a read-only device, with all write hooks omitted. */
     int (*write)(void *, uint64_t sector, uint32_t count, const uint8_t *buffer);
     /* Optional: called before each write piece so a pending read can run first. */
     void (*yield)(void *);
@@ -182,7 +183,7 @@ struct fwr_file {
  * FWR_NOT_FOUND when the MBR does not hold exactly one FAT32 partition; or the status fwr_mount would give for the boot sector. */
 int fwr_probe(const struct fwr_device *, uint8_t sector[FWR_SECTOR], uint64_t *base, uint64_t *sectors, size_t *cluster_bytes,
               size_t *recovery_bitmap_bytes);
-/* Mount. A volume whose FAT[1] dirty flag is set is recovered first (needs recovery_bitmap). */
+/* Mount. A volume whose FAT[1] dirty flag is set needs a writable device and recovery_bitmap. */
 int fwr_mount(struct fwr_volume *, const struct fwr_config *);
 /* Writes the FSInfo hint, then clears the dirty flag. FWR_BUSY while files are open. */
 int fwr_unmount(struct fwr_volume *);

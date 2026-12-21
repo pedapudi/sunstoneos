@@ -275,8 +275,10 @@ The contract is `struct a733_smp_contract` (`platform/a733-smp-cached/boot.h`, 2
 magic 0, version 3, size 224, a random odd 62-bit epoch, generation and lease (the epoch names the run: its low 16 bits tag the RTC
 breadcrumbs, and a result record or USB0 result frame is this run's when it carries the epoch; the result's generation word
 is reserved and not read), `inverse_generation`, the image's build ID, and three words that the OS names through a union over
-`reserved[0..2]`: `boot_source` 2 (bench; 1 is a card boot), `volume_base` and `volume_bytes`. The timing and watchdog
-words and the FEL and redirect words are zero.
+`reserved[0..2]`: `boot_source` 2 (bench), `volume_base` and `volume_bytes`. The remaining 24 bytes carry the
+admitted microSD CID as four little-endian 32-bit words, most significant first, followed by a little-endian 64-bit
+capacity in 512-byte sectors. The runner writes zeros there when the launch has no microSD write approval. The timing,
+watchdog, FEL and redirect words are zero before the launcher runs.
 
 The runner then arms WDT0 over FEL in mode `0x41` (a four-second reset, configuration 1, output 2; `Live.arm`) and
 executes `exe 0x52000`. The launcher, in AArch32 on CPU0:
@@ -302,11 +304,11 @@ The run is bounded by the runner's limit (`--run-seconds`, below), after which a
 `reboot usb`, and by WDT0, which the OS restarts while it runs. An OS image whose application links a USB host class entry point (`USB_HOST_ENTRY_POINTS` in
 `tools/board_images.py`) is a USB class launch and needs `--approved-by coordinator`.
 
-What the runner does not check, and why: the OS owns every device, so there is no host admission of devices, card
-writes or CPU operating points, and no run length in the image. The OS starts its optional services
-when the application opens them, bounds each wait by the operation's own timeout, and opens the SD card for writing only
-when asked (`--storage-write`, still classified and approved by `tools/storage_bounds.py`). The pinned rail helper
-restores the CPU rails before every OS launch, so whatever an earlier run left, this one starts at 800 mV.
+The OS starts optional services when the application opens them and bounds each wait by the operation's own timeout.
+A bench image that links `ss_card_open` requires `--storage-write`, the scratch card's coordinator approval and the
+card's exact capacity in the scratch registry. The OS compares the approved CID and capacity with the identified card
+before allowing writes through the card's fence. The pinned rail helper restores the CPU rails to 800 mV before every
+OS launch.
 
 ## The bench volume
 

@@ -11,6 +11,7 @@
 #include "owner-memory.h"
 #include "board.h"
 #include "os.h"
+#include "os-boot.h"
 #include "a733_mmc_platform_native.h"
 #include "a733_mapping_check.h"
 #include "a733_el3_mbus.h"
@@ -67,6 +68,35 @@ static int opened;
 static atomic_uint close_proven;
 static struct a733_storage_bounds bounds;
 static uint8_t *write_region; static size_t write_region_bytes;
+
+enum { SD_WRITE_DENIED, SD_WRITE_BENCH, SD_WRITE_CARD, SD_MEDIA_RETIRED };
+static atomic_uchar write_policy;
+
+static int bench_card_matches(const struct os_boot *boot)
+{
+    return os_boot_bench_sd_matches(boot, card.cid, card.sectors, card.sector_addressed);
+}
+
+static int hw_write_admitted(void)
+{
+    unsigned char policy = atomic_load_explicit(&write_policy, memory_order_acquire);
+    return policy == SD_WRITE_BENCH || policy == SD_WRITE_CARD;
+}
+
+static int media_retired(void)
+{
+    return atomic_load_explicit(&write_policy, memory_order_relaxed) == SD_MEDIA_RETIRED;
+}
+
+/* A CARD boot uses its own volume policy. A BENCH boot binds write access to the runner's proof. */
+static void open_write_policy(void)
+{
+    const struct os_boot *boot = os_boot();
+    unsigned char policy = SD_WRITE_DENIED;
+    if (boot->boot_source == A733_BOOT_SOURCE_CARD) policy = SD_WRITE_CARD;
+    else if (bench_card_matches(boot)) policy = SD_WRITE_BENCH;
+    atomic_store_explicit(&write_policy, policy, memory_order_release);
+}
 
 static uint64_t now_us(void)
 {
@@ -327,10 +357,11 @@ static int sd_irq_mask_settled(void)
 static uint32_t irq_taken(void *unused) { (void)unused; return atomic_exchange_explicit(&irq_bits, 0, memory_order_acquire); }
 static int irq_owner_on;       /* the owner has switched on completion by interrupt (os_sd_open_owner) */
 /* A restart needs the interrupt masked and the platform out of irq mode; both are put back after it. */
-static void irq_suspend(void)
+static int irq_suspend(void)
 {
-    if (!irq_owner_on) return;
-    irq_live = 0; (void)sd_irq_mask_settled(); (void)a733_mmc_platform_irq(&platform, 0);
+    if (!irq_owner_on) return 1;
+    irq_live = 0;
+    return sd_irq_mask_settled() && a733_mmc_platform_irq(&platform, 0);
 }
 static int irq_resume(void)
 {
@@ -352,6 +383,9 @@ static int irq_resume(void)
  * request, and os_sd_diag[2] the platform's result in 2:0, its fault flag and the rest as sd_note.h os_sd_recover_aux lays them out, for the record's aux field. */
 static int recover_fail(unsigned stage, enum a733_mmc_platform_result r)
 {
+    /* A failed restart leaves the media identity or controller state uncertain. Retire the existing device. */
+    bounds.state = A733_BOUNDS_CLOSED;
+    atomic_store_explicit(&write_policy, SD_MEDIA_RETIRED, memory_order_release);
     int rc = DIAG(stage, first_fault_detail);
     os_sd_diag[2] = os_sd_recover_aux((unsigned)r, platform.fault ? 1u : 0u, (board_live_refusal() >> 28) & 7u, now_us() >= OS_NO_DEADLINE_US ? 1u : 0u,
                                       first_fault_piece, first_fault_idst, r != A733_MMC_PENDING && r != A733_MMC_BUSY);
@@ -360,11 +394,17 @@ static int recover_fail(unsigned stage, enum a733_mmc_platform_result r)
 /* A failed read the platform can recover (A733_MMC_ERROR): identify again, which tunes again, or step the mode down (a733_mmc_platform_recover). Blocking, in the owner. */
 static int recover_blocking(void)
 {
-    if(!sd_admission())return 0;
+    const unsigned char previous = atomic_load_explicit(&write_policy, memory_order_relaxed);
+    if(!sd_admission()||previous==SD_MEDIA_RETIRED)return 0;
+    /* The owner suspends writes until recovery confirms this session's card and rearms interrupts. */
+    atomic_store_explicit(&write_policy, SD_WRITE_DENIED, memory_order_release);
+    const struct a733_bench_sd_write expected = previous == SD_WRITE_BENCH ? os_boot()->bench_sd_write :
+        (struct a733_bench_sd_write){.cid = {card.cid[0], card.cid[1], card.cid[2], card.cid[3]}, .sectors = card.sectors};
+    const unsigned sector_addressed = card.sector_addressed;
     enum a733_mmc_platform_result r;
     if (!first_fault_detail) { first_fault_detail = os_sd_first_fault(&platform.core); first_fault_piece = sunxi_mmc_piece_class(platform.core.write_request.blocks); first_fault_idst = sunxi_mmc_idst4(platform.core.result.dma_status); }
     saved_where = os_sd_where_detail(&platform.core, platform.core.card.timing); saved_aux = (unsigned)os_sd_where_aux(&platform.core);
-    irq_suspend();
+    if (!irq_suspend()) return recover_fail(37, A733_MMC_ERROR);
     uint64_t deadline = sd_attempt_deadline(OS_SD_RECOVER_US);
     do {
         if(!sd_admission()||!sd_time_left(deadline))return recover_fail(37,A733_MMC_ERROR);
@@ -391,8 +431,11 @@ static int recover_blocking(void)
         if(r==A733_MMC_BUSY)sd_pause();
     } while(r==A733_MMC_BUSY&&board_live(NULL));
     if (r != A733_MMC_READY) return recover_fail(39, r);
+    if (!card.sectors || card.sectors != expected.sectors || card.sector_addressed != sector_addressed ||
+        memcmp(expected.cid, card.cid, sizeof expected.cid)) return recover_fail(39, A733_MMC_INVALID);
     record_mode();
     if (!irq_resume()) return recover_fail(40, r);
+    atomic_store_explicit(&write_policy, previous, memory_order_release);
     return 1;
 }
 /* One request at a time into dma, to completion or failure. */
@@ -424,7 +467,7 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
 static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)unused;
-    if (!count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
+    if (media_retired() || !count || count > buffer_bytes / 512u || sector + count > card.sectors) return 0;
     uint8_t *dma = buffers + SD_BOUNCE_BUFFER * buffer_bytes;
     if (!read_blocking(sector, count, dma)) return 0;
     memcpy(out, dma, (size_t)count * 512u);
@@ -646,7 +689,7 @@ static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t 
     if(storage_wait_run(&ops,sd_deadline(deadline))<0)d.r=A733_MMC_ERROR;
     return d.r;
 }
-static int hw_live(void) { return board_live(NULL); }
+static int hw_live(void) { return !media_retired() && board_live(NULL); }
 /* ACMD13 in the owner task, as a read: complete with poll and take like any other request. The unit is read from AU_SIZE
  * when the card is on the 3.3 V bus modes (this image runs profile 2: high speed, 3.3 V, so no UHS-I mode), and from
  * UHS_AU_SIZE when it signals at 1.8 V, which is the condition for a UHS-I bus speed mode (SD Physical Layer 9.10,
@@ -654,6 +697,7 @@ static int hw_live(void) { return board_live(NULL); }
 static int hw_allocation_unit(uint32_t *sectors)
 {
     static uint8_t status[SUNXI_MMC_SD_STATUS_BYTES] __attribute__((aligned(64)));
+    if (media_retired()) return 0;
     enum a733_mmc_platform_result r;
     uint64_t deadline=sd_attempt_deadline(read_attempt_us(1, SUNXI_MMC_SD_STATUS_BYTES));
     do {
@@ -676,6 +720,8 @@ static int hw_allocation_unit(uint32_t *sectors)
  * name the refusal for the owner's note. */
 static int hw_fence(const uint8_t *blob, size_t bytes)
 {
+    /* Reading the MBR can reidentify the card and revoke the boot's proof. */
+    if (!hw_write_admitted()) return DIAG(25, 0);
     if (!blob || !bytes || bytes > sizeof fence_blob[0] || bounds.state != A733_BOUNDS_EMPTY || !card.sector_addressed)
         return DIAG(20, card.sector_addressed);
     memcpy(fence_blob[0], blob, bytes);
@@ -689,6 +735,7 @@ static int hw_fence(const uint8_t *blob, size_t bytes)
 }
 static int hw_fence_renew(const uint8_t *blob, size_t bytes)
 {
+    if (!hw_write_admitted()) return DIAG(25, 0);
     if (!blob || !bytes || bytes > sizeof fence_blob[0]) return DIAG(20, 0);
     const unsigned next = fence_current ^ 1u;
     memcpy(fence_blob[next], blob, bytes);
@@ -807,9 +854,11 @@ const struct os_sd_hw *os_sd_open_owner(void)
         if (r) armed = 1; else sd_pause();
     }
     if (!armed) { irq_live = 0; (void)DIAG(9, 3); return 0; }
+    open_write_policy();
     hw = (struct os_sd_hw){
         .device = d, .sectors = card.sectors, .sector_addressed = card.sector_addressed, .cid = card.cid,
         .allocation_unit = hw_allocation_unit,
+        .write_admitted = hw_write_admitted,
         .fence = hw_fence,
         .fence_renew = hw_fence_renew,
         .write_piece = hw_write_piece,

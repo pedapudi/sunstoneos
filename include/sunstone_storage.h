@@ -72,7 +72,8 @@ int ss_dir_close(int dir);
  *
  * ss_card_open opens the card and fills *device for fwr_mount or raw sector reads and writes. region, when not NULL, is a
  * flush buffer (64-byte aligned, at least 4 KiB, a multiple of 512, from ss_memory_acquire) that the controller then
- * writes from without a copy. 2 with the partition writable, 1 read-only (the card's table gives no fence), -ENODEV when
+ * writes from without a copy. 2 when the card matches the bench approval and its write fence is bound, 1 for a read-only
+ * device with no write callbacks, -ENODEV when
  * the card did not open, -EBUSY on a card boot or a second open, -EINVAL. One open per run; the OS closes the card when
  * it stops, after the application has unmounted what it mounted. */
 struct fwr_device;

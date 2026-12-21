@@ -724,9 +724,10 @@ static _Noreturn void enter(const struct slot_header *h)
     c->watchdog_configuration = 1;
     c->watchdog_output = 2;
     c->fel_flag = c->redirect_flag = c->redirect_entry = c->alternate_flag = 0;
-    c->boot_source = 1;
+    c->boot_source = A733_BOOT_SOURCE_CARD;
     c->volume_base = c->volume_bytes = 0;
-    c->reserved_os[0] = c->reserved_os[1] = c->reserved_os[2] = 0;
+    /* The last three words carry a write approval only on a bench launch. */
+    c->reserved[3] = c->reserved[4] = c->reserved[5] = 0;
     __asm__ volatile("dsb sy" ::: "memory");
     c->magic = A733_OS_CONTRACT_MAGIC;
     a733_stage2_report.reserved0[0] = armed;

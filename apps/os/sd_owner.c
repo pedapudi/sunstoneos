@@ -240,7 +240,13 @@ static void serve(struct request *r)
 {
     const struct os_sd_device *d = hw->device;
     int ok = 0;
-    if (is_write(r->kind)) {
+    const int writing = is_write(r->kind);
+    const int needs_fence = writing || r->kind == K_TRANSACTION || r->kind == K_BOOT_OPEN || r->kind == K_BOOT_CLOSE;
+    if ((r->kind == K_FENCE || needs_fence) && (!hw->write_admitted() || (needs_fence && !writes_enabled))) {
+        finish(r, 0);
+        return;
+    }
+    if (writing) {
         active_write = r;
         os_sd_write_progress(OS_SD_BOUND_WRITE_US);
     }
@@ -644,20 +650,22 @@ static int writer_device(struct fwr_device *d)
 {
     if (!hw || atomic_load(&ready) != 1) return 0;
     *d = (struct fwr_device){
-        .context = NULL, .read = writer_read,
-        .write = writer_write, .yield = NULL,
-        .write_start = writer_write_start,
-        .write_status = writer_write_status, .sectors = hw->sectors,
+        .context = NULL, .read = writer_read, .sectors = hw->sectors,
         .au_sectors = unit_sectors, .max_write_sectors = hw->device->buffer_sectors,
-        .transaction = writer_transaction,
-        .write_classified = writer_classified,
     };
+    if (os_sd_file_writable()) {
+        d->write = writer_write;
+        d->write_start = writer_write_start;
+        d->write_status = writer_write_status;
+        d->transaction = writer_transaction;
+        d->write_classified = writer_classified;
+    }
     return 1;
 }
 
 int os_sd_file_writable(void)
 {
-    return !!(atomic_load_explicit(&retirement, memory_order_acquire) >> 32);
+    return (atomic_load_explicit(&retirement, memory_order_acquire) >> 32) && hw->write_admitted();
 }
 int os_sd_release_file_region(void *base, size_t bytes)
 {
