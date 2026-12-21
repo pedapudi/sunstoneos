@@ -12,6 +12,7 @@ Called at the start of main() in tools/integration-gate.py, tools/land.py and to
 import os
 from pathlib import Path
 import tempfile
+from host_evidence import gate_records
 
 GIB = 1 << 30
 # What a gate needs on the main disk: twice the largest peak that one of the last ten gates recorded (gate_peak), or this small
@@ -84,9 +85,9 @@ def write_peak(gate_directory, paths):
 def gate_peak(build_root):
     """(largest recorded bytes, largest recorded inodes, number of records) over the last ten gates that recorded a peak."""
     import json
-    records = sorted(Path(build_root).glob('gate-*/' + PEAK_FILE), key=lambda p: p.stat().st_mtime, reverse=True)[:PEAK_WINDOW]
+    records = sorted(gate_records(build_root, PEAK_FILE), reverse=True)[:PEAK_WINDOW]
     peaks = []
-    for record in records:
+    for _, record in records:
         try:
             peaks.append(json.loads(record.read_text()))
         except (OSError, ValueError):

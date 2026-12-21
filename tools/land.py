@@ -24,6 +24,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_evidence import gate_records
 import host_priority
 import host_space
 
@@ -118,8 +119,8 @@ class Lock:
 
 
 def gate_passes(summary):
-    lines = summary.read_text(errors='replace').splitlines() if summary.is_file() else []
-    return any(l.startswith('PASS selected') for l in lines) and not gate_failures(summary)
+    passed, failures = gate_verdicts(summary)
+    return passed and not failures
 
 
 def start_step(name, command, cwd):
@@ -221,59 +222,105 @@ def integration_tree(args, ref):
     return tree
 
 
+def gate_verdicts(summary):
+    """Verdicts start a line. The reason and the command can contain the same words."""
+    try:
+        lines = summary.read_text(errors='replace').splitlines()
+    except OSError:
+        return False, []
+    failures = [line for line in lines if re.match(r'(FAIL|SKIP|INCOMPLETE|INCONCLUSIVE)\b', line)]
+    return any(line.startswith('PASS selected') for line in lines), failures
+
+
 def gate_failures(summary):
-    """The gate writes each verdict at the start of a line (tools/integration-gate.py); its header lines quote the reason and the
-    command, which may contain any word, so only a verdict at the start of a line counts."""
-    lines = summary.read_text(errors='replace').splitlines() if summary.is_file() else []
-    return [l for l in lines if re.match(r'(FAIL|SKIP|INCOMPLETE|INCONCLUSIVE)\b', l)]
+    return gate_verdicts(summary)[1]
 
 
-def landed_tips(cache):
-    """The commits tools/land.py has set main to (CACHE/landings.jsonl)."""
+def landing_history(cache):
+    """Landed base commits and the gate labels that actually landed them."""
     try:
         lines = (cache / 'landings.jsonl').read_text().splitlines()
     except OSError:
-        return set()
-    tips = set()
+        return set(), {}
+    tips, labels = set(), {}
     for line in lines:
         try:
-            tips.add(json.loads(line)['tip'])
+            entry = json.loads(line)
+            tips.add(entry['tip'])
+            if entry.get('gate'):
+                labels['gate-' + entry['gate']] = entry['tip']
         except (ValueError, KeyError, TypeError):
             continue
-    return tips
+    return tips, labels
 
 
 def prior_records(args, worktree, tip):
-    """The recorded passing gates that can stand for the tip's checks: [(gate directory name, tree, differing paths)], closest first.
+    """Find passing gate outputs with a recorded, still reachable landing as their base.
 
-    tools/integration-gate.py writes gate-record.json for a passing gate on a clean tree that ran --affected, or --changed with
-    --record-base, and an index entry with its output directory in CACHE/gate-records. Older records are found in
-    CACHE/build/gate-*/. A record is usable when its base is a commit that a landing set main to: a record's claim rests on its
-    base passing every check, and only a landing establishes that (a worker's range that starts at its own commit does not).
-    A record whose differing paths include all of another's selects, by the tip's inputs, every check that one selects, so it is
-    dropped; it costs a selection of about 16 s and rarely narrows the intersection (verify). Reading one record takes three git
-    calls; the newest 50 bound the scan to about two seconds. Dropping a record can only add checks to the intersection."""
-    found = [*(args.cache / 'gate-records').glob('*.json'), *(args.cache / 'build').glob('gate-*/gate-record.json')]
-    landed, rows, seen = landed_tips(args.cache), [], set()
-    for record in sorted(found, key=lambda p: p.stat().st_mtime, reverse=True):
+    The index locates outputs on alternate build roots. A reusable output has a full record and a
+    final passing summary. The newest 50 output directories bound the scan.
+    """
+    indexed = (args.cache / 'gate-records').glob('*.json')
+    found = [(mtime, path, False) for mtime, path in gate_records(args.cache / 'build', 'gate-record.json')]
+    for path in indexed:
         try:
-            if record.name == 'gate-record.json' and record.parent.resolve() in seen:
-                continue                    # already read its much smaller index entry
-            data = json.loads(record.read_text())
-            tree, gate_base = data['tree'], data['base']
-            output = Path(data.get('output') or record.parent).resolve()
+            found.append((path.stat().st_mtime, path, True))
+        except OSError:
+            continue
+    landed, labels = landing_history(args.cache)
+    rows, seen, verified, ancestry, compared, records = [], set(), set(), {}, set(), {}
+
+    def full_record(path):
+        if path not in records:
+            try:
+                data = json.loads(path.read_text())
+                identity = data['tree'], data['base']
+                # A hand-picked --changed or --only subset cannot speak for the whole tree.
+                # A landing computes what was already covered and logs the exact tip and label.
+                complete = data.get('scope') == 'affected'
+                if not complete and path.parent.name in labels and path.parent.parent == args.cache / 'build':
+                    tip_tree = git(worktree, 'rev-parse', '--verify', labels[path.parent.name] + '^{tree}', check=False)
+                    complete = not tip_tree.returncode and tip_tree.stdout.strip() == data['tree']
+                records[path] = identity if complete and isinstance(data['checks'], dict) else None
+            except (OSError, ValueError, KeyError, TypeError):
+                records[path] = None
+        return records[path]
+
+    for _, path, locator in sorted(found, reverse=True):
+        try:
+            if locator:
+                data = json.loads(path.read_text())
+                output = Path(data['output']).resolve()
+                indexed_identity = data['tree'], data['base']
+            else:
+                output = path.parent.resolve()
         except (OSError, ValueError, KeyError, TypeError):
             continue
-        if output in seen:
-            continue                        # the same gate through both locations
-        if len(seen) == 50:
-            break
-        seen.add(output)
-        if gate_base not in landed or not is_ancestor(worktree, gate_base, BRANCH):
+        if output in verified:
             continue
-        if git(worktree, 'cat-file', '-e', tree + '^{tree}', check=False).returncode:
+        if output not in seen:
+            if len(seen) == 50:
+                break
+            seen.add(output)
+        identity = full_record(output / 'gate-record.json')
+        if identity is None or (locator and identity != indexed_identity):
             continue
-        paths = changed_paths(worktree, tree, tip + '^{tree}')
+        verified.add(output)
+        tree, gate_base = identity
+        if (not isinstance(tree, str) or not re.fullmatch('[0-9a-f]{40}', tree) or not isinstance(gate_base, str)
+                or gate_base not in landed or tree in compared):
+            continue
+        if gate_base not in ancestry:
+            ancestry[gate_base] = is_ancestor(worktree, gate_base, BRANCH)
+        if not ancestry[gate_base] or not gate_passes(output / 'summary.txt'):
+            continue
+        compared.add(tree)
+        try:
+            paths = changed_paths(worktree, tree, tip + '^{tree}')
+        except Refused:
+            continue                    # a pruned tree or an unreadable comparison cannot supply evidence
+        if not paths:
+            return [(output.name, tree, paths)]
         rows.append((output.name, tree, paths))
     rows.sort(key=lambda row: len(row[2]))
     kept = []

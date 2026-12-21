@@ -50,7 +50,8 @@ if (cache / "record-on").exists() and ("--affected" in sys.argv or "--record-bas
     git = lambda *a: subprocess.run(["git", "-C", worktree, *a], capture_output=True, text=True).stdout.strip()
     base = git("rev-parse", sys.argv[sys.argv.index("--record-base") + 1] if "--record-base" in sys.argv
                else sys.argv[sys.argv.index("--affected") + 1].split("..")[0])
-    record = {"tree": git("rev-parse", "HEAD^{tree}"), "base": base, "checks": {}}
+    record = {"tree": git("rev-parse", "HEAD^{tree}"), "base": base, "checks": {},
+              "scope": "affected" if "--affected" in sys.argv else "selected"}
     (output / "gate-record.json").write_text(json.dumps(record))
     if "--build-root" in sys.argv:
         (cache / "gate-records").mkdir(exist_ok=True)
@@ -300,6 +301,7 @@ def run(root):
     union_merge(root / 'union')
     gate_lock(root / 'gatelock')
     reuse_gate(fx)
+    verify_reuse_records(fx)
     intersect_gate(fx)
     stale_guard(fx)
     default_gate(root / 'defaultgate')
@@ -450,6 +452,49 @@ def reuse_gate(fx):
     assert selected == ['input-second.py'], selected
     print('measured: the second of two landings selected %d check' % len(selected))
     passed('a landing gate records the landed tree: the next landing reruns only the checks its own files affect')
+
+
+def verify_reuse_records(fx):
+    """An index entry can locate a gate but cannot replace its full record or final verdict."""
+    import importlib.util
+    from types import SimpleNamespace
+
+    spec = importlib.util.spec_from_file_location('land_reuse_records', LAND)
+    land = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(land)
+    cache = fx.root / 'reuse-records'
+    index = cache / 'gate-records'
+    index.mkdir(parents=True)
+    ticket = index / 'alternate.json'
+    output = fx.root / 'alternate-root/gate-test'
+    output.mkdir(parents=True)
+    tip = git(fx.main, 'rev-parse', 'main')
+    tree = git(fx.main, 'rev-parse', 'main^{tree}')
+    record = {'tree': tree, 'base': tip, 'checks': {}, 'scope': 'affected'}
+    (cache / 'landings.jsonl').write_text(json.dumps({'tip': tip}) + '\n')
+    ticket.write_text(json.dumps({'tree': tree, 'base': tip, 'output': str(output)}))
+    full, summary = output / 'gate-record.json', output / 'summary.txt'
+
+    def reusable():
+        return land.prior_records(SimpleNamespace(cache=cache), fx.main, tip)
+
+    summary.write_text('PASS selected integration checks\n')
+    assert not reusable(), 'an index with no full record was accepted'
+    full.write_text(json.dumps({**record, 'scope': 'selected'}))
+    assert not reusable(), 'an arbitrary subset passed as an affected range'
+    full.write_text(json.dumps({**record, 'tree': git(fx.main, 'rev-parse', 'main^1^{tree}')}))
+    assert not reusable(), 'a mismatched tree was accepted'
+    full.write_text(json.dumps({**record, 'base': git(fx.main, 'rev-parse', 'main^1')}))
+    assert not reusable(), 'a mismatched base was accepted'
+    full.write_text(json.dumps(record))
+    for verdict in ('PASS kernel', 'FAIL kernel', 'PASS selected\nINCOMPLETE kernel'):
+        summary.write_text(verdict + '\n')
+        assert not reusable(), verdict
+    summary.unlink()
+    assert not reusable(), 'a missing summary was accepted'
+    summary.write_text('PASS selected integration checks\n')
+    assert reusable() == [(output.name, tree, [])]
+    passed('reuse requires matching full evidence and a passing summary at the indexed output')
 
 
 def intersect_gate(fx):

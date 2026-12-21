@@ -35,6 +35,7 @@ CACHE = Path.home() / ".cache/sunstoneos"
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import land
+from host_evidence import gate_runs
 BUILD, TRASH, EVIDENCE = CACHE / "build", CACHE / "trash", CACHE / "evidence"
 # Agent session scratch directories: claude-UID under the system temporary directory.
 ALLOWED = [BUILD, TRASH, Path(tempfile.gettempdir()) / ("claude-%d" % os.getuid())]
@@ -537,15 +538,18 @@ def main():
     parser.add_argument("--report", type=Path, help="write the worktree cleanup inventory as JSON")
     args = parser.parse_args()
     global RECENT_OK
-    RECENT_OK = args.recent
     if args.mode == 'worktrees':
+        if args.recent:
+            parser.error('--recent is not supported for worktrees')
         clean_worktrees(names=args.items, apply=args.apply, report=args.report)
         return
     if args.report:
         parser.error('--report is only supported for worktrees')
+    RECENT_OK = args.recent
     references = referenced_builds()
     if args.mode == "slim-gates":
-        gates = [g for g in sorted(BUILD.glob("gate-*")) if g.is_dir() and (g / "summary.txt").is_file()]
+        gates = [run for directory in sorted(BUILD.glob("gate-*"))
+                 for run in gate_runs(directory, "summary.txt")]
         total = sum(slim_gate(g, references, args.apply) for g in gates)
         print(f"{'Freed' if args.apply else 'Would free'} {total / 2**30:.1f} GiB in the passing steps of {len(gates)} gate directories"
               f"{'' if args.apply else ' (dry run; add --apply)'}")
@@ -575,7 +579,7 @@ def main():
         # Keep reusable configurations and gate records. slim-gates handles disposable evidence.
         targets = [p for p in BUILD.iterdir() if p.name not in references
                    and not re.fullmatch(r"gate-.+-(?:slot[0-9]+|full)", p.name)
-                   and not (p.name.startswith("gate-") and (p / "gate-record.json").is_file())
+                   and next(gate_runs(p.resolve() if p.is_symlink() else p, "gate-record.json"), None) is None
                    and newest(p) < cutoff]
     kept = []
     for target in targets:

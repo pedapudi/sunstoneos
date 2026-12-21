@@ -97,11 +97,18 @@ decides which results still apply after merging.
 
 ### Eligibility and reuse
 
-A passing gate on a clean tree writes `gate-record.json` in its output: the git
-tree it ran on, a base commit, and the checks it selected with their inputs. It
-indexes only the tree, base and output path under
-`~/.cache/sunstoneos/gate-records/`, so the landing finds the record whatever
-`--build-root` the gate used. Two kinds of gate write one:
+A passing gate on a clean tree writes `gate-record.json` in its output with
+the Git tree, a base commit and the selected checks' inputs. An entry under
+`~/.cache/sunstoneos/gate-records/` locates the output when the gate uses an
+alternate `--build-root`. For reuse, the output must contain the full record
+and a final passing verdict in `summary.txt`. The tree and base in the full
+record must match the index entry. A worker record must identify a complete
+affected range ending at the tested commit. A selected subset or an older
+record without a scope qualifies only when the landing log names that gate
+under the default build root and its landed commit has the recorded tree.
+Giving a manual subset a `--record-base` alone cannot qualify it.
+
+Two kinds of gate write a record.
 
 - **A gate with `--affected BASE..TIP`,** where `TIP` is the commit checked
   out. The base is `BASE`. The checks it ran passed on the tree, and every other
@@ -124,10 +131,11 @@ path outside the [documentation set](#checks-by-risk). Checks that inspect an OS
 among their inputs; the baseline build is what covers a change to those sources
 (`checks/check-index.py`).
 
-At landing, the tool reads the newest 50 records and keeps the usable ones. For
-each, it lists the paths where the record's tree differs from the merged tip. It
-drops a record whose paths include all of another's, because that record cannot
-narrow the result. The landing sends the remaining trees and changed paths to
+At landing, the tool considers the newest 50 gate outputs and keeps the usable
+records. It compares each distinct tree with the merged tip once. An exact
+match supplies all the checks and the baseline. Otherwise, the tool drops
+a record whose changed paths include all of another's. That record cannot
+narrow the set of checks to run. The landing sends the remaining trees and changed paths to
 `checks/affected.py --comparisons` in one request. The selector builds the tip
 index once and compares each record with both sets of dependencies. Reading the
 older inputs catches deletions and renames.

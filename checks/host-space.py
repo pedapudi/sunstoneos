@@ -75,6 +75,9 @@ def main():
     for number, (peak, inodes) in enumerate([(900 * space.GIB, 5)] + [(3 * space.GIB, 1000 + n) for n in range(10)]):
         (root / ('gate-%d' % number)).mkdir(parents=True)                  # gate-0 is the oldest, so it falls outside the last ten
         record = root / ('gate-%d' % number) / space.PEAK_FILE
+        if number == 10:
+            record = root / 'gate-9' / '20261221T000000.000000Z-abcdefgh' / space.PEAK_FILE
+            record.parent.mkdir()
         record.write_text(json.dumps({'bytes': peak, 'inodes': inodes}))
         os.utime(record, (time.time() - 100 + number, time.time() - 100 + number))
     assert space.gate_peak(root) == (3 * space.GIB, 1009, 10), space.gate_peak(root)

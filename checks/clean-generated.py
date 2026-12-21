@@ -86,6 +86,9 @@ def main():
     code, text = run(home, 'build', 'fresh', '--apply', '--recent')
     assert not (build / 'fresh').exists(), text
     passed.append('a recent path is refused unless --recent')
+    code, text = run(home, 'worktrees', '--recent')
+    assert code == 2 and '--recent is not supported for worktrees' in text, text
+    passed.append('worktree cleanup always enforces the recent-work safeguard')
     # stale-builds holds the same rule: days small enough to reach a build in use select it, and the 6 hours still protect it
     make(build / 'fresh-stale', old=False)
     code, text = run(home, 'stale-builds', '0', '--apply')
@@ -102,6 +105,11 @@ def main():
         saved = make(build / name)
         (saved / 'file.bin').rename(saved / receipt)
         os.utime(saved, (OLD, OLD))
+    repeated = build / 'gate-repeated'
+    child = make(repeated / '20261221T000000.000000Z-abcdefgh')
+    (child / 'file.bin').rename(child / 'gate-record.json')
+    for directory in (child, repeated):
+        os.utime(directory, (OLD, OLD))
     for pinned in ('sunxi-a733', 'a733-ddr', 'qemu-virt'):
         make(build / pinned)
     (store / 'evidence/run1').mkdir(parents=True)
@@ -117,6 +125,7 @@ def main():
     code, text = run(home, 'stale-builds', '7', '--apply')
     assert all((build / n).exists() for n in ('cited', 'queued', 'sunxi-a733', 'a733-ddr', 'qemu-virt')), text
     assert all((build / n).exists() for n in ('gate-os-sup-slot0', 'gate-img-a-full', 'gate-passed')), text
+    assert (child / 'gate-record.json').is_file(), text
     assert not (build / 'gate-failed').exists(), text
     passed.append('stale-builds keeps reusable builds and passing records and expires unreferenced failures')
     passed.append('builds that evidence or a queue database names, and the pinned builds, are refused')
@@ -239,8 +248,16 @@ def slim(home, build, passed):
 
     steps = 'PASS img-a-build\nPASS image-a\nFAIL image-b\nWARN indexed-c (documentation prose)\n'
     current = gate('gate-land-demo-1103-1103-100000', steps + 'FAIL selected integration checks: image-b\n')
+    repeat = current / '20261221T000000.000000Z-abcdefgh'
+    repeat.mkdir()
+    (repeat / 'summary.txt').write_text('PASS image-a\nFAIL image-b\n')
+    for step in ('a', 'b'):
+        make(repeat / 'evidence/images' / step)
     code, text = run(home, 'slim-gates', '--apply')
     assert code == 0 and 'Freed' in text, text
+    assert (repeat / 'evidence/images/a/retention.json').is_file(), text
+    assert not (repeat / 'evidence/images/a/file.bin').exists(), text
+    assert (repeat / 'evidence/images/b/file.bin').is_file(), text
     for step in ('images/a', 'indexed/c'):
         kept = current / 'evidence' / step
         assert (kept / 'result.json').read_bytes() == b'{"passed": true}\n', step
