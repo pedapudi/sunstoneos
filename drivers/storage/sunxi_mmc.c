@@ -34,7 +34,7 @@
 /* Board kernel sunxi-mmc.c: each sample delay passes only after 20 matching
  * CMD19 blocks (MMC_TUNING_RETRY_TIMES), and a window narrower than 12 delays
  * is unusable (sample_win_th). The sweep's phases are at tune_advance. */
-#define TUNE_WINDOW 12u
+#define TUNE_WINDOW SUNXI_MMC_TUNING_WINDOW
 enum { TUNE_SINGLE, TUNE_CONFIRM, TUNE_FULL };
 /* A CMD19 that does not complete within this time fails its delay (the vendor's wait for the request has its own timeout), counted against the cap below. */
 #define TUNE_HUNG_CAP 12u

@@ -46,15 +46,22 @@ struct os_sd_device {
 
 /* An identification can try SDR104 and SDR50. The 200 MHz qualification
  * allows a third sweep and one more stopped-clock change to retune SDR104
- * at 150 MHz. Each delay can take twenty
- * CMD19 attempts, then a reset and clock update per recovery attempt. The
- * software checks their timeouts on the next owner wake. The controller
- * budget uses the vendor's 250 ms controller clock limit for two waits
- * in restart (reset and clock stop), three in cold setup (reset and
- * two clock updates), and two waits for each of four possible changes
- * through SDR104, SDR25, SDR50 and back to SDR25. */
+ * at 150 MHz. A sweep's longest path (sunxi_mmc.c:tune_advance) is one
+ * CMD19 at each delay, then twenty at each delay of the chosen 12-delay
+ * run, which its first failure ends, then twenty at each delay again. A
+ * failed attempt ends its delay with one recovery: up to RESET_TRIES
+ * tries of two waits each (reset, then clock update). A hung attempt
+ * takes one attempt's time. The software checks their timeouts on the
+ * next owner wake. The controller budget uses the vendor's 250 ms
+ * controller clock limit for two waits in restart (reset and clock
+ * stop), three in cold setup (reset and two clock updates), and two waits
+ * for each of four possible changes through SDR104, SDR25, SDR50 and
+ * back to SDR25. */
 #define OS_SD_TUNE_COMMAND_US (SUNXI_MMC_TUNING_COMMAND_US + OS_SD_PAUSE_US)
-#define OS_SD_SWEEP_US (SUNXI_MMC_TUNING_DELAYS * (SUNXI_MMC_TUNING_REPEATS + 2u * SUNXI_MMC_TUNING_RESET_TRIES) * OS_SD_TUNE_COMMAND_US)
+#define OS_SD_TUNE_RECOVERY (2u * SUNXI_MMC_TUNING_RESET_TRIES)
+#define OS_SD_SWEEP_US ((SUNXI_MMC_TUNING_DELAYS * (1u + OS_SD_TUNE_RECOVERY) + \
+                         SUNXI_MMC_TUNING_WINDOW * SUNXI_MMC_TUNING_REPEATS + OS_SD_TUNE_RECOVERY + \
+                         SUNXI_MMC_TUNING_DELAYS * (SUNXI_MMC_TUNING_REPEATS + OS_SD_TUNE_RECOVERY)) * OS_SD_TUNE_COMMAND_US)
 #define OS_SD_RECOVER_US (SUNXI_SD_INIT_US + SUNXI_SD_INIT_POLL_US + (2u + OS_SD_SDR104_200) * OS_SD_SWEEP_US + (2u + 3u + 2u * (4u + OS_SD_SDR104_200)) * OS_SD_CLOCK_US)
 #define OS_SD_IDENTIFY_US (OS_SD_RECOVER_US + OS_SD_BANK_US + OS_SD_CLOCK_US)
 #define OS_SD_RECOVERY_US (OS_SD_GIC_TRIES * OS_SD_PAUSE_US + OS_SD_RECOVER_US + OS_SD_PAUSE_US + OS_SD_GIC_TRIES * OS_SD_PAUSE_US)

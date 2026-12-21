@@ -84,6 +84,7 @@ struct sunxi_mmc_mode_event { uint8_t from, to, reason, signal_1v8, error, proto
 /* sd_module divisor 0x200 (UHS-I profile): the identification clock again, the 24 MHz oscillator divided by 30, for a restart. */
 #define SUNXI_MMC_MODULE_IDENT 0x200u
 #define SUNXI_MMC_TUNING_REPEATS 20u
+#define SUNXI_MMC_TUNING_WINDOW 12u /* The narrowest usable run of passing delays (board kernel sample_win_th). */
 #define SUNXI_MMC_TUNING_COMMAND_US 10000u
 #define SUNXI_MMC_TUNING_RESET_TRIES 13u /* Initial reset and twelve retries. */
 #define SUNXI_MMC_TUNING_DELAYS 64u /* SAMP_DL_SW steps, manual 11.3.8.37. */
