@@ -9,6 +9,7 @@ frame of the wrong size, must be refused. The modes and the chosen one must be p
 """
 import argparse
 from pathlib import Path
+import runpy
 import struct
 import subprocess
 import sys
@@ -67,6 +68,49 @@ def convert(blob, out):
                           capture_output=True, text=True)
 
 
+def check_control_overlap():
+    host = runpy.run_path(str(ROOT / 'apps/usb-webcam/control.py'))
+    header, sample, frame = (host[name] for name in ('HEADER', 'SAMPLE', 'FRAME'))
+    period = host['PERIOD']
+    phase_size = 8 + sample.size * host['PERIODS']
+    frame_at = header.size + 2 * phase_size
+    jpeg = b'\xff\xd8\xff\xd9'
+    data = bytearray(frame_at + host['FRAME_LIMIT'] * frame.size)
+    data.extend(jpeg)
+    header.pack_into(data, 0, 0x31544355, 1, 1, 1, 1, 1, 1, 2, 0, len(jpeg))
+    baseline = 2 * period
+    loaded = baseline + (host['PERIODS'] + 1) * period
+    struct.pack_into('<Q', data, header.size, baseline)
+    struct.pack_into('<Q', data, header.size + phase_size, loaded)
+    frame.pack_into(data, frame_at, loaded + period - 100, 1, len(jpeg), 1)
+    frame.pack_into(data, frame_at + frame.size, loaded + period + 100, 3, len(jpeg), 1)
+
+    baseline_sample = header.size + 8
+    loaded_sample = baseline_sample + phase_size
+    decoded = host['decode'](data)
+    assert decoded['camera']['published_sequence_gaps'] == 1
+    assert host['failures'](decoded) == [
+        'no verified GPIO output in the control-only window',
+        'no verified GPIO write completed between valid camera acquisitions',
+    ]
+    sample.pack_into(data, baseline_sample, 1, 2, 3, 0, 0, 5)
+
+    # Release 1 is inside the bracket, but its write finishes after it.
+    sample.pack_into(data, loaded_sample + sample.size, period + 1, period + 2, period + 101, 0, 1, 5)
+    decoded = host['decode'](data)
+    overlap = decoded['camera']['control_between_valid_acquisitions']
+    assert overlap['periods'] == 1 and overlap['successful_gpio_completions'] == 0
+    assert host['failures'](decoded) == ['no verified GPIO write completed between valid camera acquisitions']
+
+    # Release 0 is before the first acquisition, but its late write finishes inside.
+    sample.pack_into(data, loaded_sample, 1, 2, period, 0, 0, 5)
+    decoded = host['decode'](data)
+    assert decoded['camera']['control_between_valid_acquisitions']['successful_gpio_completions'] == 1
+    assert decoded['with_camera']['missed_deadlines'] == host['PERIODS'] - 1
+    assert not host['failures'](decoded)
+    print('PASS webcam control: both windows require verified output and camera overlap uses write completion')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--output', type=Path, required=True)
@@ -95,6 +139,7 @@ def main():
         assert run.returncode != 0 and 'Error' in run.stderr, (label, run.returncode, run.stderr)
     print('PASS uvc-frames: two YUYV frames convert to their BT.601 colours within one step; a short result and a '
           'wrong-size frame are refused')
+    check_control_overlap()
     return 0
 
 

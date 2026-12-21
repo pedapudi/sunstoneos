@@ -22,6 +22,7 @@
  * Failures: 2 the camera disconnected, 3 a frame's slices disagree with its size, 4 a
  * release refused, 5 the negotiated frame is larger than the result, 6 the selection was refused, 7 no heap. */
 #include "sunstone_app.h"
+#include "control.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +42,7 @@ enum { HEADER = (6 + 4 * FRAMES) * sizeof(uint64_t), LIST = MODES * sizeof(struc
  * commonly report as their 1080p modes' dwMaxVideoFrameSize. A larger negotiated frame gets fewer copies; one larger
  * than all of it fails 5. */
 enum { FRAME_ROOM = 4 * 1920 * 1080 * 2 };
+_Static_assert(HEADER + LIST + FRAME_ROOM >= USB_WEBCAM_CONTROL_BYTES, "shared result capacity");
 const uint32_t ss_result_bytes = HEADER + LIST + FRAME_ROOM;
 
 void usb_webcam_init(void)
@@ -107,6 +109,7 @@ static int next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us)
 
 void usb_webcam_main(void)
 {
+    usb_webcam_control_if_requested();
     const struct ss_usb_camera_mode want = wanted();
     struct ss_usb_camera_mode chosen;
     if (ss_usb_camera_select(&want, &chosen) != 1) fail(6);
