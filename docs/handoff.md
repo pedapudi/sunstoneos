@@ -95,6 +95,8 @@ The device changes at `27e26d83d` passed all 408 selected steps in
 `usb-webcam` with cable setup. These results cover host and QEMU behavior.
 Use the same runner policy on the daemon and client before resuming board
 work. A successful `@leave` preserves earlier command failures.
+The [scheduler check](reviews/development-flow.md#linked-scheduler-checks)
+at `3e806dd55` retained all 90 cases. Its landing passed 33 selected steps.
 
 The next physical checks cover [GPU recovery](status/gpu.md), the
 [two-fetch ReLU pair](npu.md#prepare-the-two-fetch-relu-pair) and

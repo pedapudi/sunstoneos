@@ -125,7 +125,25 @@ These timings cover model discovery only. The
 [selection fixture](../../checks/affected-checks.py) checks target
 separation, removal of both recipes and reuse after checkout cleanup.
 
-### Where the time went
+### Linked scheduler checks
+
+The same 90 guest cases ran at `27e26d83d` and `3e806dd55` with zero
+reused results. The linked scheduler step took **762.7 s and 258.7 s**
+respectively. Both runs passed the ten unmodified models, the wake
+regression, 27 delay cases and 52 injected faults. The second run used
+seven workers from the gate budget. Independent faults ran concurrently.
+The healthy publication model completed all 16 rounds. With the relay
+removed, the first stranded task established failure, and the fixture
+printed the counters after both waiters finished.
+
+Compare `timing.txt` and `evidence/images/scheduler-control-linked-0/`
+under `gate-land-codex-flow-1221-1221-143119` and
+`gate-land-codex-flow-1221-1221-144906` in the build cache. The gates
+had different selections and competing work. The 66% reduction applies
+to the observed scheduler step. Total gate durations cannot establish
+the same saving for a full landing.
+
+### Where the time went in the 240-step comparison
 
 The slowest step in the passing gate spent 84.5 seconds checking GPU
 compiler output. The only changed input it listed was
