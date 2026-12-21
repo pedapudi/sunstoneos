@@ -289,6 +289,7 @@ struct net *net_create(const struct net_env *env, struct net_dev *dev, const str
 void net_destroy(struct net *n)
 {
     stcp_stack_destroy(n->tcp); /* Frees the listeners, and reports each connection freed to tcp_event. */
+    n->tcp = NULL; /* Releasing DHCP in net_lwip_fini can still report an address change. */
     while (n->all)
         sock_free(n->all);
     net_lwip_fini(n);
@@ -316,14 +317,19 @@ void net_dhcp_start_reboot(struct net *n, uint64_t now, uint32_t address)
 
 static void sock_publish(struct net_sock *s);
 
-void net_link_down(struct net *n, uint64_t now)
+/* TCP connections use a fixed local address. Listeners and UDP sockets bind only a port.
+ * A completed handshake can still be in TCP's queue until the next network pass. */
+static void drop_connections(struct net *n, bool link_down)
 {
-    n->now = now;
-    n->control_head = n->control_tail = 0;
-    flow_remove(&n->control);
-    for (struct net_sock *l = n->listeners; l; l = l->udp_next)
+    for (struct net_sock *l = n->listeners; l; l = l->udp_next) {
+        for (struct stcp_conn *c; (c = stcp_accept(l->l));) {
+            stcp_drop(c, STCP_ERR_LINK_LOST);
+            stcp_release(c);
+        }
         for (struct net_sock *a; (a = net_tcp_accept(l));)
             net_sock_close(a);
+    }
+    n->accept_waiting = false;
     for (struct net_sock *s = n->all, *next; s; s = next) {
         next = s->all_next;
         if (s->kind == SK_TCP) {
@@ -333,7 +339,7 @@ void net_link_down(struct net *n, uint64_t now)
             if (s->c)
                 stcp_drop(s->c, STCP_ERR_LINK_LOST);
             mark_dirty(s);
-        } else if (s->kind == SK_UDP) {
+        } else if (link_down && s->kind == SK_UDP) {
             s->udp_tx.offset = 0;
             flow_remove(s);
             if (!(s->k.status & SS_ST_ERROR))
@@ -345,6 +351,15 @@ void net_link_down(struct net *n, uint64_t now)
     uint32_t src, dst;
     while (stcp_output_reset(n->tcp, discard, sizeof discard, &src, &dst))
         ;
+}
+
+void net_link_down(struct net *n, uint64_t now)
+{
+    n->now = now;
+    n->control_head = n->control_tail = 0;
+    flow_remove(&n->control);
+    drop_connections(n, true);
+    n->addr = 0;
     net_lwip_link_down(n);
     /* Discard any frames lwIP queued during teardown (such as DHCPRELEASE on a dead link). */
     n->control_head = n->control_tail = 0;
@@ -376,6 +391,8 @@ uint32_t net_address(const struct net *n) { return n->addr; }
 
 void net_address_changed(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
 {
+    if (n->addr && n->addr != addr && n->tcp)
+        drop_connections(n, false);
     n->addr = addr;
     n->mask = mask;
     n->gw = gw;
