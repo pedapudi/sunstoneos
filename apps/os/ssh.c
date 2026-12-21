@@ -1197,7 +1197,11 @@ struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t outp
 /* The board's settings worker: one run at a time, in a task of the OS, whatever the application is. Its rings are small:
  * the commands write lines and read a line or a secret. */
 #define SETTINGS_RING_BYTES 4096u
-#define SETTINGS_STACK_WORDS 4096u
+/* The deepest chain, board_task to the Bluetooth pairing command to snprintf's _svfprintf_r, takes about 3.5 to 5 KiB by
+ * the frames clang -fstack-usage reports; a preemption saves about 800 bytes of registers on the task's stack. 16 KiB is
+ * the stack these commands ran on in the ssh-shell application's relay task, and leaves the C library's and FreeRTOS's
+ * frames that the measurement does not count, and a compiler's different inlining. */
+#define SETTINGS_STACK_WORDS (16u * 1024u / sizeof(StackType_t))
 static _Alignas(64) uint8_t board_memory[SS_SSH_RUN_BYTES(SETTINGS_RING_BYTES,SETTINGS_RING_BYTES)];
 static StaticTask_t board_tcb;
 /* Takes one run of a board command, runs it and ends it; false when none came before until_us or the service stops. */
@@ -1233,8 +1237,11 @@ static void board_task(void *unused)
 static void board_start(void)
 {
     if(!board_count())return;
-    if(!os_guarded_task_create_affinity(board_task,"ssh-settings",SETTINGS_STACK_WORDS,NULL,SSH_PRIORITY,&board_tcb,
-                                        os_elastic_affinity()))ss_fail(0x761);
+    /* An elastic task like os-ssh: its affinity follows the pool when the NPU takes core 1 (apps/os/services.c). */
+    TaskHandle_t t=os_guarded_task_create_affinity(board_task,"ssh-settings",SETTINGS_STACK_WORDS,NULL,SSH_PRIORITY,&board_tcb,
+                                                   os_elastic_affinity());
+    if(!t)ss_fail(0x761);
+    os_elastic_track(t);
 }
 
 static bool gone(const struct ss_ssh_run *r)
