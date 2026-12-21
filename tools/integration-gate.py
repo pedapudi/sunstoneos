@@ -1157,8 +1157,8 @@ def main(argv=None):
                     partial.replace(archive)
                 except OSError as error:
                     note(f'kept-builds: archive failed ({error}), saving unpacked directories')
-                    (kept_root / 'kept.json').write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
                     for directory in sorted(slot_roots):
+                        (kept_root / directory).parent.mkdir(parents=True, exist_ok=True)
                         copy_evidence(builds / directory, kept_root / directory, pass_fds=(slot_handle.fileno(),))
                 else:
                     archived = {str(builds / directory) for directory in slot_roots}
