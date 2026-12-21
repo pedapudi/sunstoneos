@@ -18,6 +18,7 @@
 #include "os-task.h"
 #include "app_region.h"
 #include "app_large.h"
+#include "large-dma.h"
 #include "umem.h"
 #include "a733_device_memory_layout.h"
 #include "umem_cpu.h"
@@ -875,13 +876,13 @@ int os_large_release(uint64_t base, unsigned held)
  * The queue builds its GPU tables once, from its leases, and keeps them. A lease is therefore recorded in the ledger
  * as a mapping in that context's device space. The record makes os_large_release refuse the memory while the context
  * holds it. Each context removes its own record. */
-static int queue_map(void *space, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
+static int hold_map(void *space, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
 {
     (void)space; (void)bytes; (void)prot;
     *address = b->base + offset;
     return UMEM_OK;
 }
-static const struct umem_space_ops queue_space_ops = {UMEM_SPACE_DEVICE, queue_map, 0, 0, 0};
+static const struct umem_space_ops hold_space_ops = {UMEM_SPACE_DEVICE, hold_map, 0, 0, 0};
 int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, unsigned *access)
 {
     if (!context || !bytes || !access) return 0;
@@ -890,7 +891,7 @@ int os_large_gpu_lease(const void *context, uint64_t address, uint64_t *bytes, u
     if (!admitted || umem_lookup(&ledger, address, &b) || umem_describe(&ledger, &b, &e, 0) ||
         e.owner != application_owner || !(e.access & (SS_ACCESS_GPU_READ | SS_ACCESS_GPU_WRITE))) return 0;
     uint64_t gpu;
-    if (umem_map(&ledger, &b, &queue_space_ops, (void *)context, 0, e.bytes,
+    if (umem_map(&ledger, &b, &hold_space_ops, (void *)context, 0, e.bytes,
                  UMEM_PROT_READ | (e.access & SS_ACCESS_GPU_WRITE ? UMEM_PROT_WRITE : 0), &gpu)) return 0;
     *bytes = e.bytes;
     *access = e.access & ~PRIVATE_ACCESS;
@@ -901,7 +902,30 @@ int os_large_gpu_lease_drop(const void *context, uint64_t address)
 {
     struct umem_buf b;
     return context && umem_lookup(&ledger, address, &b) == UMEM_OK &&
-        umem_unmap(&ledger, &b, &queue_space_ops, (void *)context, address) == UMEM_OK;
+        umem_unmap(&ledger, &b, &hold_space_ops, (void *)context, address) == UMEM_OK;
+}
+
+int os_large_hold(uint64_t address, unsigned required, struct os_large_hold *hold)
+{
+    struct umem_extent extent;
+    struct umem_buf buffer;
+    if (!admitted || hold->buffer.cell || !umem_extent_lookup(&ledger, address, &extent, &buffer) ||
+        extent.owner != application_owner || (extent.access & required) != required) return 0;
+    uint64_t mapped;
+    /* The map publishes the hold only if the lookup's generation is still
+     * live. The callback records the address and does not program hardware. */
+    if (umem_map(&ledger, &buffer, &hold_space_ops, hold, 0, extent.bytes,
+                 UMEM_PROT_READ | (required & SS_ACCESS_WRITE ? UMEM_PROT_WRITE : 0), &mapped)) return 0;
+    *hold = (struct os_large_hold){.buffer = buffer, .access = extent.access & ~HELD};
+    return 1;
+}
+
+int os_large_drop(struct os_large_hold *hold)
+{
+    if (!hold->buffer.cell) return 1;
+    if (umem_unmap(&ledger, &hold->buffer, &hold_space_ops, hold, hold->buffer.base)) return 0;
+    *hold = (struct os_large_hold){0};
+    return 1;
 }
 
 volatile uint8_t os_space_app_init_active;

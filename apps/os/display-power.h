@@ -21,13 +21,13 @@ int os_display_cldo2(struct a733_pmic_snapshot *snapshot, uint32_t *detail);
 int os_display_domain(uint32_t *detail);
 /* The RCQ command page (4 KiB, non-cacheable, EL1 address = physical), allocated at the first call; null if none. */
 uint32_t *os_display_command(void);
-/* Map the application's extent [base, base + bytes) read-only for the DE; the first map attaches master 8 with the
- * command page. *iova receives the extent's device address, *command_iova the command page's. 1 mapped; 0 refused. */
+/* Bound the number of allocations retained through display shutdown. */
+enum { OS_DISPLAY_MAPPINGS = 4 };
+/* Map a held extent read-only for the DE. The first map also installs the
+ * command page. Reuse an existing mapping or add one in a vacant slot. */
 int os_display_map(uint64_t base, uint64_t bytes, uint32_t *iova, uint32_t *command_iova);
 /* Detach master 8 (the DE has stopped) and forget every mapping. 1 done. */
 int os_display_detach(void);
-/* The application's extent that holds address (apps/os/large.c). */
-int os_display_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned *access);
 /* Clean rows of a frame to the point of coherency for the DE. 1 done. */
 int os_display_clean(uintptr_t first, size_t row_bytes, size_t stride, size_t rows);
 #endif

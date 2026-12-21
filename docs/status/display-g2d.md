@@ -12,29 +12,28 @@ Their board connectors are listed as unavailable by the OS display service.
 | LCD (DSI1) | The board routes four lanes. PHY, commands, video timing and the panel contracts are implemented as components. The [TCON LCD host check](../../checks/a733-tcon-lcd.py) exercises timing, route setup and controller start and stop. The composed standalone image and its fixture are retired. [DSI video](../dsi-video.md), [panel contracts](../display-classes.md#the-selected-panel-remains-separate-from-board-wiring) | No panel is selected or attached. Panel commands, signaling, backlight and returning scanout remain open. |
 | TYPEC24 (DisplayPort) | Retained component source programs a four-lane 5.4 Gb/s 720p60 link, reads sink capabilities over AUX and trains the link before starting an armed pixel source. Archived host models cover both orientations and retained fault handling. The Type-C negotiation component is opt-in and has no binding to the display service. The standalone image is retired. [Top-rate design](../designs/displayport-top-rate.md), [model evidence](../evidence/displayport-top-rate.jsonl) | Actual board revision, Type-C negotiation, orientation, HPD, AUX and COMB0/SERDES ownership, link training, scanout and return remain open. A suitable Type-C sink is required. |
 
-The HDMI owner cleans the frame unless uncached and maps its extent read-only
-for IOMMU master 8. TCON TV0 field interrupts (INTID 89) wake the owner to check
-that the display engine finished the flip. Keep the active frame allocated and
-unwritten until the next successful flip or verified shutdown. Extent lookup
-does not pin the allocation against another task's release.
+The HDMI owner holds up to four distinct allocations for IOMMU master 8 and
+cleans each frame unless it is uncached. Multiple frames within one allocation
+share its mapping. TCON TV0 field interrupts (INTID 89) wake the owner to check
+register command queue completion. That signal establishes that the display
+engine latched the flip. The completion evidence for earlier pixel reads is
+still missing, so applications keep submitted frames immutable through
+shutdown. A submitted flip that times out blocks further submissions and
+retains its command page and every mapped allocation.
 
-On the normal shutdown path the owner mutes HDMI, retires the field interrupt,
-stops the DE, waits one frame, detaches the IOMMU and resets the blocks. Power
-domains 1 and 10 stay on. Source review found gaps on failure. A submitted
-flip that times out can still be pending when the next show rewrites the
-command page. The mapping cache records attempted shows, so repeated failed
-flips can also let it evict a frame still on screen. Shutdown continues through detach even if the DE stop write
-fails readback, and through reset even if interrupt retirement fails. The
-public off call returns success after recording a shutdown fault. A sampled
-disconnect also leaves active scanout and cached modes in place.
+Shutdown mutes HDMI, retires the field interrupt, stops the display engine,
+waits one frame and verifies the engine's local reset. The owner then detaches
+the IOMMU master and releases the allocations. A failed reset or detach
+retains the allocations and returns a shutdown failure. Power domains 1 and 10
+stay on. A sampled disconnect leaves scanout and cached modes in place.
 [HDMI owner](../../apps/os/display.c), [mapping provider](../../apps/os/display-power.c)
 
-Before connected-sink qualification, prove that failed flips and shutdown keep
-frame and command ownership until DMA and the interrupt are retired, and make
-off report a failed teardown. Then run `display-test` with an admitted monitor
-advertising 720p60 and verify the bars, flips and active-output return. DSI and
-DisplayPort separately need OS owners that compose the panel or Type-C provider,
-scanout and shutdown. HDMI audio has no application path in this display owner.
+The host model covers repeated flips, allocation capacity, a pending command
+queue and failed reset and detach. Physical pixels and buffer retirement
+remain unqualified. A connected-sink run needs a monitor advertising 720p60
+to verify the bars, flips and active-output shutdown. DSI and DisplayPort
+need OS owners that compose their panel or Type-C provider with scanout and
+shutdown. HDMI audio has no application path in this display owner.
 
 ## G2D
 

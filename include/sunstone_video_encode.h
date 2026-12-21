@@ -51,8 +51,8 @@ int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *conf
 /* Default configuration used by ss_video_encode_open. */
 #define SS_VIDEO_ENCODE_QUEUE 4u
 int ss_video_encode_open(void);
-/* Reap every submitted picture before close to collect all answers. An early close may abandon work that has yet to
- * start. Published answers remain available through reap. */
+/* Close stops the encoder. A successful early close marks queued pictures that have yet to start as failed.
+ * Published answers remain available through reap. */
 int ss_video_encode_close(void);
 /* Input and output use distinct memories and page-aligned offsets. input_bytes describes the active layout and
  * must be at least stride * height * 3 / 2 rounded up. The backing input within its memory also covers the complete
@@ -105,7 +105,10 @@ int ss_video_encode_picture_until(const struct ss_video_encode_job *job, uint64_
  * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
  * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps.
  * All pictures use the same two memories, one for input and one for output. Keep each submitted input immutable and
- * give each outstanding picture a disjoint output span until it is reaped. */
+ * give each outstanding picture a disjoint output span until it is reaped. Keep both allocations alive from
+ * submission until close. The OS holds the pair from first preparation through shutdown.
+ * After a device fault, failed pictures become available to reap once the OS stops DMA and returns the output to
+ * the CPU. If shutdown fails, the allocations stay reserved and ss_video_encode_fault reports the fault. */
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
 /* Absolute counter microseconds for the queued picture, hardware completion and result.
  * When the interrupt arrives in time and the owner observes it late, the owner retires the picture and reap reports

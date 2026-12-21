@@ -4,7 +4,6 @@
 #include "os.h"
 #include "application.h"
 #include "board.h"
-#include "app_large.h"
 #include "iommu.h"
 #include "owner-memory.h"
 #include "a733_power_domains.h"
@@ -17,19 +16,14 @@
 #define OWNER UINT64_C(0x5344495300000001) /* "DIS", lease owner of the rails and the domain row */
 #define MASTER 8u                          /* the DE's IOMMU master (sun60iw2p1.dtsi de@5000000: iommus <&mmu_aw 8 1>) */
 #define COMMAND_BYTES 4096u
-/* Extents an output can show from at once: a frame, the one it replaces and one being filled, with one spare. A choice,
- * not a hardware limit: the IOMMU has room for many more. */
-#define MAPS 4u
-
 static void *const *owner_task;
 static struct a733_power_domain_row row;
 static struct a733_rail_token rail;
 static uint32_t *command;
 static struct os_iommu_iova command_range;
 static uint32_t command_iova;
-static struct {uint64_t base,bytes;struct os_iommu_iova range;uint32_t iova,used;} maps[MAPS];
+static struct {uint64_t base,bytes;struct os_iommu_iova range;uint32_t iova;} maps[OS_DISPLAY_MAPPINGS];
 static unsigned attached,requested;
-static uint32_t uses;
 
 static void wake_owner(void *unused){(void)unused;if(*owner_task)xTaskNotifyGive((TaskHandle_t)*owner_task);}
 int os_display_power_start(void *const *task)
@@ -117,17 +111,15 @@ uint32_t *os_display_command(void)
 }
 int os_display_map(uint64_t base,uint64_t bytes,uint32_t *iova,uint32_t *iova_command)
 {
-    /* The application may release an extent and acquire another at the same address, so the size is part of the key. */
-    unsigned free=0;
-    for(unsigned i=0;i<MAPS;++i){
-        if(maps[i].base==base&&maps[i].bytes==bytes){maps[i].used=++uses;*iova=maps[i].iova;*iova_command=command_iova;return 1;}
-        if(maps[i].used<maps[free].used)free=i;
+    unsigned free=OS_DISPLAY_MAPPINGS;
+    for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i){
+        if(maps[i].base==base&&maps[i].bytes==bytes){
+            *iova=maps[i].iova;*iova_command=command_iova;return 1;
+        }
+        if(free==OS_DISPLAY_MAPPINGS&&!maps[i].range.masters)free=i;
     }
-    /* With no entry unused, the one shown longest ago goes: each show waits for its flip, so only the last is on screen. */
-    if(maps[free].base){
-        if(os_iommu_release(&maps[free].range)!=1)return 0;
-        memset(&maps[free],0,sizeof maps[free]);
-    }
+    /* RCQ completion does not prove older pixel fetches have drained. */
+    if(free==OS_DISPLAY_MAPPINGS)return 0;
     if(!os_display_command())return 0;
     /* 2 MiB alignment keeps an extent's blocks on the IOMMU's second-level boundaries, as G2D maps them. */
     struct a733_iommu_span span[2]={{0,base,bytes,A733_IOMMU_READ}};
@@ -148,21 +140,24 @@ int os_display_map(uint64_t base,uint64_t bytes,uint32_t *iova,uint32_t *iova_co
     }else if(os_iommu_map(span,1,1u<<MASTER)!=1){
         (void)os_iommu_release(&maps[free].range);return 0;
     }
-    maps[free].base=base;maps[free].bytes=bytes;maps[free].used=++uses;maps[free].iova=(uint32_t)span[0].iova;
+    maps[free].base=base;maps[free].bytes=bytes;maps[free].iova=(uint32_t)span[0].iova;
     *iova=maps[free].iova;*iova_command=command_iova;
     return 1;
 }
 int os_display_detach(void)
 {
-    if(attached||(os_iommu_owner()->attached>>MASTER&1u)){
+    unsigned reserved=command_range.masters;
+    for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i)reserved|=maps[i].range.masters;
+    if(attached||reserved||(os_iommu_owner()->attached>>MASTER&1u)){
         if(os_iommu_detach(1u<<MASTER)!=1)return 0;
+        /* A faulted IOMMU can retain its ranges for the rest of the boot. */
+        if(command_range.masters)return 0;
+        for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i)
+            if(maps[i].range.masters)return 0;
     }
     attached=0;command_iova=0;
     memset(maps,0,sizeof maps);
-    memset(&command_range,0,sizeof command_range);
     return 1;
 }
-int os_display_extent(uint64_t address,uint64_t *base,uint64_t *bytes,unsigned *access)
-{return os_large_extent(address,base,bytes,access);}
 int os_display_clean(uintptr_t first,size_t row_bytes,size_t stride,size_t rows)
 {return aarch64_device_cache_rect(AARCH64_CACHE_CLEAN,first,row_bytes,stride,rows);}

@@ -31,7 +31,7 @@ static struct ss_obs_writer observed_clock;
 #include "a733_g2d_convert.h"
 #include "a733_g2d_irq.h"
 #include "a733_g2d_rotate.h"
-#include "app_large.h"
+#include "large-dma.h"
 #include "iommu.h"
 #include "media-deadline.h"
 #include "owner-memory.h"
@@ -68,10 +68,9 @@ enum {
     G2D_STEP_PERI0, G2D_STEP_MODULE, G2D_STEP_ENGINE, G2D_STEP_INTID, G2D_STEP_WRITES=16, G2D_STEP_ROW, G2D_STEP_ROW_TIMEOUT, G2D_STEP_LOCK,
     G2D_STEP_G2D_RESET, G2D_STEP_DE_SYS_RESET, G2D_STEP_MUX, G2D_STEP_BUS_GATE, G2D_STEP_MODULE_GATE,
     G2D_STEP_TOP, G2D_STEP_LOCAL, G2D_STEP_MODULE_WORD, G2D_STEP_GIC, G2D_STEP_CLOSE=32,
-    /* An operation. Refusals below G2D_STEP_RUN_WRITES change nothing. A failure that leaves the engine idle and the
-     * IOMMU consistent (the command build and the CPU cache maintenance) is also a refusal: the service stays open
-     * and its close detaches master 10. A failure that may leave the engine running or the IOMMU or an engine
-     * register in an unknown state is a fault, which retains its gates, leases and mapping until a close succeeds. */
+    /* The engine stays open on admission failures. A failure after launch
+     * retains the mappings and buffers until close stops DMA and completes
+     * cache maintenance. */
     G2D_STEP_RUN=48, G2D_STEP_RUN_SURFACE, G2D_STEP_RUN_GEOMETRY, G2D_STEP_RUN_MEMORY, G2D_STEP_RUN_IOVA,
     G2D_STEP_RUN_WRITES=56, G2D_STEP_RUN_ATTACH, G2D_STEP_RUN_MAP, G2D_STEP_RUN_CACHE, G2D_STEP_RUN_BUSY,
     G2D_STEP_RUN_LAUNCH, G2D_STEP_RUN_TIMEOUT, G2D_STEP_RUN_IRQ, G2D_STEP_RUN_FINISH, G2D_STEP_RUN_IOMMU_FAULT,
@@ -86,6 +85,11 @@ static struct os_owner owner={.bound_us=G2D_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(g2d, owner_tcb);
 static const struct gicv3_spi gic={GICD,G2D_INTID};
+struct cache_rect {
+    uintptr_t first;
+    uint32_t width, stride, rows;
+};
+
 static struct {
     struct os_owner_domain domain;
     struct a733_clock_token clock;
@@ -108,6 +112,8 @@ static struct {
      * unused entry and RESERVED while a map is in progress. */
     struct {uint64_t region;struct a733_iommu_span span;struct os_iommu_iova range;} maps[2];
     unsigned attached;
+    struct os_large_hold buffers[2];
+    struct cache_rect written;
     /* Written by the interrupt handler, read by the owner after the wake. armed is the kind of the operation in
      * flight (A733_G2D_IRQ_MIXER or A733_G2D_IRQ_ROTATE), 0 for none. stray_finishes counts finishes of the other
      * block during it, and stray_word keeps the first one's status word. */
@@ -308,6 +314,12 @@ static int do_open(unsigned pck_client)
  * The close runs from whatever state the open or an operation left: for the engine after a fault the open may have
  * stopped before the engine's bus clock and reset opened, so its registers are touched only while both read open. */
 static unsigned disarm(void);
+static int cache_rect(enum aarch64_cache_op op,const struct cache_rect *r);
+static int drop_buffers(void)
+{
+    const int output=os_large_drop(&g2d.buffers[0]);
+    return os_large_drop(&g2d.buffers[1])&&output;
+}
 static int do_close(void)
 {
     const unsigned faulted=g2d.faulted;
@@ -346,6 +358,10 @@ static int do_close(void)
     }
     if(ccu(G2D_STEP_CLOSE+1,CCU+0xa40,0x80000000,0)<0||ccu(G2D_STEP_CLOSE+2,CCU+0xa44,1u,0)<0||
        ccu(G2D_STEP_CLOSE+3,CCU+0xa44,1u<<16,0)<0)return -1;
+    if(g2d.written.rows&&!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,&g2d.written))
+        return fail(G2D_STEP_RUN_CACHE,1);
+    g2d.written.rows=0;
+    if(!drop_buffers())return fail(G2D_STEP_RUN_SURFACE,0);
     const uint32_t de_clk=os_owner_rd(CCU+0xa00),de_bgr=os_owner_rd(CCU+0xa04),di_clk=os_owner_rd(CCU+0xa20),
         di_bgr=os_owner_rd(CCU+0xa24);
     g2d.closed.de_di_open=(de_clk>>31)|(de_bgr&1u)<<1|(di_clk>>31)<<2|(di_bgr&1u)<<3;
@@ -363,24 +379,25 @@ static int do_close(void)
 }
 /* --- operations ----------------------------------------------------------------------------------------------- */
 /* The application's memory that holds a surface: an extent it took with ss_memory_acquire, named by its base address. */
-struct large_slot {uint64_t base,bytes;unsigned access;};
+
 #define RESERVED UINT64_MAX
 static int zero(const void *p,size_t n){const uint8_t *b=p;for(size_t i=0;i<n;++i)if(b[i])return 0;return 1;}
 /* Whether bytes at offset lie inside a region. */
-static int inside_region(const struct large_slot *l,uint64_t offset,uint64_t bytes)
+static int inside_region(const struct os_large_hold *l,uint64_t offset,uint64_t bytes)
 {
-    return offset<=l->bytes&&bytes<=l->bytes-offset;
+    return offset<=l->buffer.bytes&&bytes<=l->buffer.bytes-offset;
 }
 /* Whether a format is one of the four packed 4:2:2 orders. */
 static int packed_format(uint32_t f){return f-SS_G2D_FORMAT_YUYV<=SS_G2D_FORMAT_VYUY-SS_G2D_FORMAT_YUYV;}
 /* The large region holding a surface, or null: ready, writable for an output, and the surface's rows inside it. An
  * output is one of the RGB orders; an NV16 surface's chroma plane must lie in the region too, and an RGB or packed
  * surface names no chroma plane. */
-static const struct large_slot *surface_slot(const struct ss_g2d_surface *f,int write,struct large_slot *l)
+static const struct os_large_hold *surface_slot(const struct ss_g2d_surface *f,int write,struct os_large_hold *l)
 {
-    const int found=f->base&&os_large_extent(f->base,&l->base,&l->bytes,&l->access)&&l->base==f->base;
+    const int found=f->base&&os_large_hold(f->base,SS_ACCESS_READ|(write?SS_ACCESS_WRITE:0),l)&&
+        l->buffer.base==f->base;
     const int yuv=f->format==SS_G2D_FORMAT_NV16&&!write,packed=packed_format(f->format)&&!write;
-    if(!found||!(l->access&SS_ACCESS_READ)||(write&&!(l->access&SS_ACCESS_WRITE))||
+    if(!found||
        (f->format>7&&!yuv&&!packed)||f->reserved||f->reserved1||!f->width||!f->height||
        f->stride<(uint64_t)f->width*(yuv?1u:packed?2u:4u)||(f->stride&3)||(f->offset&3))return NULL;
     if(!yuv?f->chroma_offset||f->chroma_stride:
@@ -390,7 +407,7 @@ static const struct large_slot *surface_slot(const struct ss_g2d_surface *f,int 
 }
 /* A region an operation uses, and the access its role needs: the output read-write, a source read-only, a region that
  * is both read-write. */
-struct need {const struct large_slot *slot;uint64_t region;uint32_t access;};
+struct need {const struct os_large_hold *slot;uint64_t region;uint32_t access;};
 static uint64_t mapped_iova(uint64_t region)
 {
     for(unsigned i=0;i<2;++i)if(g2d.maps[i].region==region)return g2d.maps[i].span.iova;
@@ -422,7 +439,7 @@ static int map_regions(const struct need *need,unsigned count)
             unsigned keep=0;
             for(unsigned k=0;k<count;++k)
                 if(g2d.maps[i].region==need[k].region&&g2d.maps[i].span.access==need[k].access&&
-                   g2d.maps[i].span.bytes==need[k].slot->bytes){keep=1;present|=1u<<k;}
+                   g2d.maps[i].span.bytes==need[k].slot->buffer.bytes){keep=1;present|=1u<<k;}
             if(keep)continue;
             if(os_iommu_release(&g2d.maps[i].range)!=1){
                 record_owner(d);
@@ -436,12 +453,12 @@ static int map_regions(const struct need *need,unsigned count)
     uint32_t refused_region;
     for(unsigned k=0;k<count;++k){
         if(present>>k&1)continue;
-        const struct large_slot *l=need[k].slot;
+        const struct os_large_hold *l=need[k].slot;
         unsigned i=0;
         while(i<2&&g2d.maps[i].region)++i;
         if(i==2){refused_region=0xfffe;goto refuse_iova;}
-        fresh[n]=(struct a733_iommu_span){0,l->base,l->bytes,need[k].access};
-        if(os_iommu_iova(l->bytes,UINT64_C(0x200000),&fresh[n].iova,&g2d.maps[i].range,1u<<G2D_MASTER,0)!=1){
+        fresh[n]=(struct a733_iommu_span){0,l->buffer.base,l->buffer.bytes,need[k].access};
+        if(os_iommu_iova(l->buffer.bytes,UINT64_C(0x200000),&fresh[n].iova,&g2d.maps[i].range,1u<<G2D_MASTER,0)!=1){
             refused_region=(uint32_t)(need[k].region>>21);goto refuse_iova;
         }
         /* Reserved for this region now, so the next missing region takes the other entry; published on success. */
@@ -452,7 +469,7 @@ static int map_regions(const struct need *need,unsigned count)
             refused_region=0xffff;goto refuse_iova;
         }
         fresh[n]=(struct a733_iommu_span){g2d.rcq_iova,(uint64_t)(uintptr_t)g2d.rcq,G2D_RCQ_BYTES,A733_IOMMU_READ};
-        d->surface_physical=need[0].slot->base;
+        d->surface_physical=need[0].slot->buffer.base;
         const uint64_t t0=os_owner_now_us();
         const int r=os_iommu_attach(1u<<G2D_MASTER,fresh,n+1);
         const struct a733_iommu_owner *o=os_iommu_owner();
@@ -492,18 +509,13 @@ refuse_iova:
     if(!unreserve(slots,n))return fail(G2D_STEP_RUN_IOVA,refused_region);
     return refuse(G2D_STEP_RUN_IOVA,refused_region);
 }
-struct cache_rect {
-    uintptr_t first;
-    uint32_t width, stride, rows;
-};
-
-static struct cache_rect rect(const struct large_slot *slot,uint64_t offset,uint32_t stride,
+static struct cache_rect rect(const struct os_large_hold *slot,uint64_t offset,uint32_t stride,
                               uint32_t x_bytes,uint32_t y,uint32_t width_bytes,uint32_t rows)
 {
-    return (struct cache_rect){(uintptr_t)slot->base+offset+(size_t)y*stride+x_bytes,width_bytes,stride,rows};
+    return (struct cache_rect){(uintptr_t)slot->buffer.base+offset+(size_t)y*stride+x_bytes,width_bytes,stride,rows};
 }
 
-static struct cache_rect rgb_rect(const struct large_slot *slot,const struct ss_g2d_surface *surface,
+static struct cache_rect rgb_rect(const struct os_large_hold *slot,const struct ss_g2d_surface *surface,
                                   uint32_t x,uint32_t y,uint32_t width,uint32_t height)
 {
     return rect(slot,surface->offset,surface->stride,x*4,y,width*4,height);
@@ -569,7 +581,8 @@ static int finish(struct ss_g2d_done *d,const struct cache_rect *output)
     d->iommu_fault_step=os_iommu_owner()->fault_step;d->iommu_fault_word=os_iommu_owner()->fault_word;
     if(d->iommu_scan!=1)return fail(d->iommu_scan==0?G2D_STEP_RUN_IOMMU_FAULT:G2D_STEP_RUN_IOMMU,f.micro_status);
     /* Lines the CPU may have fetched during the operation are dropped before the application reads the output. */
-    if(!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,output))return refuse(G2D_STEP_RUN_CACHE,1);
+    if(!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,output))return fail(G2D_STEP_RUN_CACHE,1);
+    g2d.written.rows=0;
     d->done_ticks=ss_counter_ticks();
     return os_owner_now_us()<g2d.limit?1:refuse(G2D_STEP_RUN_TIMEOUT,0);
 }
@@ -577,8 +590,8 @@ static int finish(struct ss_g2d_done *d,const struct cache_rect *output)
  * cleaned and invalidated, the finish status cleared with the interrupt off, the job's words written in the vendor's
  * order, the control word read back, then the finish-interrupt enable and the start bit; the handler completes it.
  * The vendor never reads the start bit back and sets it again for each job, so it is recorded, not required clear. */
-static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const struct large_slot *l,
-                     const struct large_slot *src)
+static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const struct os_large_hold *l,
+                     const struct os_large_hold *src)
 {
     const int swap=j->degrees==90||j->degrees==270;
     const uint32_t ow=swap?j->h:j->w,oh=swap?j->w:j->h;
@@ -611,6 +624,7 @@ static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const stru
     if(arm(A733_G2D_IRQ_ROTATE)!=1)return -1;
     g2d_wr(words[A733_G2D_ROT_WORDS-2].offset,words[A733_G2D_ROT_WORDS-2].value);
     if(!timely()){(void)disarm();return fail(G2D_STEP_RUN_TIMEOUT,0);}
+    g2d.written=output;
     d->launch_ticks=ss_counter_ticks();
     g2d_wr(words[A733_G2D_ROT_WORDS-1].offset,words[A733_G2D_ROT_WORDS-1].value);
     const int seen=await_finish(d,rot_int);
@@ -643,6 +657,7 @@ static int mixer_run(struct ss_g2d_done *d,const struct cache_rect *output)
     if(arm(A733_G2D_IRQ_MIXER)!=1)return -1;
     g2d_wr(0x20,0x10);
     if(!timely()){(void)disarm();return fail(G2D_STEP_RUN_TIMEOUT,0);}
+    g2d.written=*output;
     d->launch_ticks=ss_counter_ticks();
     g2d_wr(0x28,1);
     const int seen=await_finish(d,0x24);
@@ -662,8 +677,8 @@ _Static_assert(SS_G2D_CSC_BT601_LIMITED==A733_G2D_CSC_BT601_LIMITED&&SS_G2D_CSC_
     SS_G2D_CSC_BT709_LIMITED==A733_G2D_CSC_BT709_LIMITED&&SS_G2D_CSC_BT709_FULL==A733_G2D_CSC_BT709_FULL&&
     SS_G2D_FORMAT_NV16==A733_G2D_YUV422_SP_A&&SS_G2D_FORMAT_YUYV==A733_G2D_YUV422_PACKED_FIRST&&
     SS_G2D_FORMAT_VYUY==A733_G2D_YUV422_PACKED_LAST,"the job's codes are the builder's");
-static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const struct large_slot *l,
-                      const struct large_slot *src)
+static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const struct os_large_hold *l,
+                      const struct os_large_hold *src)
 {
     if(!a733_g2d_inside(j->sx,j->sy,j->w,j->h,j->source.width,j->source.height)||
        !a733_g2d_inside(j->dx,j->dy,j->ow,j->oh,j->output.width,j->output.height))
@@ -735,10 +750,9 @@ static int do_run(const struct ss_g2d_job *j)
                  (j->degrees!=0&&j->degrees!=90&&j->degrees!=180&&j->degrees!=270))))
         return refuse(G2D_STEP_RUN,j->op);
     /* The refusal's value is the memory's 2 MiB block number, with bit 31 set for the source. */
-    struct large_slot output_memory,source_memory;
-    const struct large_slot *l=surface_slot(&j->output,1,&output_memory);
+    const struct os_large_hold *l=surface_slot(&j->output,1,&g2d.buffers[0]);
     if(!l)return refuse(G2D_STEP_RUN_SURFACE,(uint32_t)(j->output.base>>21));
-    const struct large_slot *src=reads?surface_slot(&j->source,0,&source_memory):NULL;
+    const struct os_large_hold *src=reads?surface_slot(&j->source,0,&g2d.buffers[1]):NULL;
     if(reads&&!src)return refuse(G2D_STEP_RUN_SURFACE,(uint32_t)(j->source.base>>21)|0x80000000u);
     if(rotate)return do_rotate(j,d,l,src);
     if(convert)return do_convert(j,d,l,src);
@@ -807,7 +821,9 @@ static int run_op(const struct run_args *a)
      * record must not change after it is reported. */
     if(!g2d.open||g2d.faulted)return -1;
     g2d.limit=a->deadline;
-    const int r=contain(do_run(a->job));
+    int r=do_run(a->job);
+    if(!g2d.faulted&&!drop_buffers())r=fail(G2D_STEP_RUN_SURFACE,0);
+    r=contain(r);
     if(a->done)*a->done=g2d.done;
     return r;
 }

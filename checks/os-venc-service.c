@@ -1,3 +1,4 @@
+#include "large-dma.h"
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The OS video encoder service (apps/os/video_encode.c) as shipped behaviour, on the host runtime (checks/host/host_rtos.h): the real
  * service owner task, the real encode binding (drivers/video/a733_video_encode_platform.c) and both executors (JPEG and H.264) run
@@ -51,7 +52,7 @@ static struct a733_gpu_resource_client encode_client={.id=16};
 struct board_provider providers={
     .shared.gpu={.clients=&encode_client,.client_count=1,.initialized=1},
 };
-static int live=1,detached,model_closes,model_close_faulted,model_opens,iommu_scan_result=1;
+static int live=1,detached,model_closes,model_close_faulted,model_opens,iommu_scan_result=1,fail_close;
 unsigned os_pck_media_client(enum os_pck_media_client role){assert(role==OS_PCK_VIDEO_ENCODE);return encode_client.id;}
 const struct a733_gpu_resource_lease *a733_gpu_resources_client(
     const struct a733_gpu_resource_manager *m,unsigned id)
@@ -79,13 +80,12 @@ void os_quiesce_complete(struct os_quiesce *q){unsigned none=OS_QUIESCE_PENDING;
 int os_quiesce_fault(struct os_quiesce *q,uint32_t site,uint32_t value,const void *caller)
 {(void)caller;printf("quiesce fault site %#x value %#x\n",site,value);atomic_store(&q->result,OS_QUIESCE_FAULT);return 1;}
 int os_service_started(enum os_service s){return s==OS_SERVICE_VIDEO_ENCODE;}
-/* The model's faults are the stop's to report (the stop's close): no record or containment outside one (os_quiesce_fault_at). */
-int os_quiesce_stopping(const struct os_quiesce *q){(void)q;return 1;}
+int os_quiesce_stopping(const struct os_quiesce *q){return os_quiesce_requested(q);}
 int os_quiesce_recorded(const struct os_quiesce *q){(void)q;return 0;}
 void os_quiesce_contained(struct os_quiesce *q){(void)q;}
 int sunstone_deadline_register(void);
 int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
-{(void)order;return os_quiesce_fault(q,site,value,caller);}
+{(void)order;return os_quiesce_requested(q)?os_quiesce_fault(q,site,value,caller):1;}
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
@@ -145,6 +145,7 @@ int model_encoder_close(struct a733_video_encoder *p,uint64_t d,unsigned faulted
     model_close_limit=d;
     ++model_closes;
     model_close_faulted=(int)faulted;
+    if(fail_close)return -1;
     p->quiesced=1;
     p->checked=p->prepared=0;
     return 1;
@@ -198,11 +199,27 @@ int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 int os_memory_held_release(void *base){free(base);return SS_MEMORY_OK;}
 /* The application's two memories, as ss_memory_acquire returned them: the pictures it reads and the files it writes. */
 static struct {uintptr_t base;uint64_t bytes;} slots[2];
-int os_large_extent(uint64_t address,uint64_t *base,uint64_t *bytes,unsigned *access)
+static unsigned buffer_holds;
+int os_large_hold(uint64_t address,unsigned required,struct os_large_hold *hold)
 {
-    for(unsigned i=0;i<2;++i)if(slots[i].base&&address>=slots[i].base&&address-slots[i].base<slots[i].bytes){
-        *base=slots[i].base;*bytes=slots[i].bytes;*access=SS_ACCESS_READ|SS_ACCESS_WRITE;return 1;}
+    const unsigned access=SS_ACCESS_READ|SS_ACCESS_WRITE;
+    for(unsigned i=0;i<2;++i)if(slots[i].base&&address>=slots[i].base&&address-slots[i].base<slots[i].bytes&&
+                               (access&required)==required){
+        assert(!hold->buffer.cell);
+        *hold=(struct os_large_hold){.buffer={slots[i].base,slots[i].bytes,1,(void *)&slots[i]},.access=access};
+        ++buffer_holds;
+        return 1;
+    }
     return 0;
+}
+int os_large_drop(struct os_large_hold *hold)
+{
+    if(hold->buffer.cell){
+        assert(buffer_holds&&(!span_count||detached));
+        --buffer_holds;
+        *hold=(struct os_large_hold){0};
+    }
+    return 1;
 }
 #define SLOT_IN 0x200000u
 #define SLOT_OUT 0x100000u
@@ -266,6 +283,12 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 
 /* --- the application's side -------------------------------------------------------------------------------------------------- */
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);abort();}}while(0)
+static void resume_for_close(void *unused)
+{
+    (void)unused;
+    CHECK(owner.head&&os_owner_call_op(owner.head)==CALL_CLOSE);
+    vTaskResume(owner.task);
+}
 static int app_call(int (*f)(void)){for(unsigned i=0;i<2000;++i){const int r=f();if(r)return r;ss_video_encode_wait(10000);}CHECK(!"call did not finish");return 0;}
 static struct ss_video_encode_job job(unsigned k,unsigned w,unsigned h,unsigned codec,unsigned flags){
     struct ss_video_encode_job j={.input_base=slots[0].base,.output_base=slots[1].base,.input_offset=(uint64_t)(k%4)*SLOT_IN,.output_offset=(uint64_t)(k%4)*SLOT_OUT,
@@ -457,7 +480,20 @@ static void test(void *arg){
         do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
         uint32_t step=0;
         CHECK(q==-1&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_IOMMU_FAULT);
-        CHECK(app_call(ss_video_encode_close)==-1&&model_close_faulted);
+        CHECK(model_closes==1&&model_close_faulted&&!buffer_holds);
+    }else if(!strcmp(name,"close-queued")){
+        /* Queue and close before the owner can take its first picture. */
+        vTaskSuspend(owner.task);
+        for(unsigned n=0;n<2;++n){
+            struct ss_video_encode_job j=job(n,640,480,SS_VIDEO_CODEC_JPEG,0);
+            CHECK(ss_video_encode_submit(&j)==1);
+        }
+        CHECK(!triggers&&atomic_load(&ve.finished)==0);
+        host_run_at(host_time_us()+1,resume_for_close,NULL);
+        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1&&!triggers);
+        struct ss_video_encode_done d;
+        for(unsigned n=0;n<2;++n)CHECK(ss_video_encode_reap(&d)==-1&&d.sequence==n);
+        CHECK(ss_video_encode_reap(&d)==0);
     }else if(!strcmp(name,"open-close")){
         mask_busy=2;
         CHECK(app_call(ss_video_encode_close)==1);
@@ -604,6 +640,15 @@ static void test(void *arg){
         CHECK(q==-1&&d.sequence==1&&triggers==1);
         CHECK(ss_video_encode_submit_until(&expires,t+50000u)==-1);
         CHECK(app_call(ss_video_encode_close)==1);
+    }else if(!strcmp(name,"hang-retained")){
+        withhold_from=1;fail_close=1;
+        fill(0,640,480,10);
+        struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
+        CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us()+10000u)==1);
+        while(!model_closes)vTaskDelay(1);
+        struct ss_video_encode_done d;
+        CHECK(model_close_faulted&&phase()==VU_FAULT&&!detached&&buffer_holds==2);
+        CHECK(ss_video_encode_reap(&d)==0);
     }else if(!strcmp(name,"hang")){
         withhold_from=2;
         for(unsigned k=0;k<4;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us()+10000u)==1);}
@@ -611,11 +656,9 @@ static void test(void *arg){
         for(unsigned k=0;k<4;++k){do{q[k]=ss_video_encode_reap(&d);if(!q[k])ss_video_encode_wait(10000);}while(!q[k]);}
         CHECK(q[0]==1&&q[1]==-1&&q[2]==-1&&q[3]==-1);
         uint32_t step,value;CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_TIMEOUT);
-        CHECK(atomic_load(&ve.u.phase)==VU_FAULT);
+        CHECK(atomic_load(&ve.u.phase)==VU_CLOSED);
         struct ss_video_encode_job j=job(4,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
-        CHECK(model_closes==0);
-        CHECK(app_call(ss_video_encode_close)==-1);
-        CHECK(model_closes==1&&model_close_faulted==1&&detached);
+        CHECK(model_closes==1&&model_close_faulted==1&&detached&&!buffer_holds);
         CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_TIMEOUT); /* the first fault is kept */
     }else if(!strcmp(name,"quiesce")){
         stream(3,640,480,SS_VIDEO_CODEC_H264,~0u,a,r);
@@ -643,7 +686,7 @@ static void test(void *arg){
         withhold_from=2;
         for(unsigned k=0;k<2;++k){fill(k,640,480,(uint8_t)(10+k));struct ss_video_encode_job j=job(k,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit_until(&j,sunstone_deadline_now_us()+10000u)==1);}
         struct ss_video_encode_done d;int q;for(unsigned k=0;k<2;++k){do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);}
-        CHECK(atomic_load(&ve.u.phase)==VU_FAULT);
+        CHECK(atomic_load(&ve.u.phase)==VU_CLOSED&&!buffer_holds);
         unsigned passes=0;enum os_quiesce_result s;
         while((s=quiesce_step())==OS_QUIESCE_PENDING){CHECK(++passes<200);vTaskDelay(1);}
         CHECK(model_closes==1&&model_close_faulted==1);

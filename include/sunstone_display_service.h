@@ -3,8 +3,8 @@
 /* The display outputs (docs/os-device-services.md#display): the board's display connectors, driven by the display
  * engine (DE) through a timing controller. An application lists the outputs, reads the modes a connected output can
  * show, sets one with a pixel format, and then shows frames it fills in memory it took with ss_memory_acquire: each
- * show is a page flip that takes effect at a vertical blank, and returns once the display reads the new frame, so the
- * frame shown before it may be written again. Turning the output off stops it and returns its clocks and power.
+ * show is a page flip that takes effect at a vertical blank and returns when the display latches the new frame.
+ * Turning the output off stops scanout and returns its clock and power leases.
  *
  * Every call blocks its task until the OS has done the register work and returns 1 done (or a count) or -1 refused.
  * The mode and EDID types are in sunstone_display.h. */
@@ -35,8 +35,9 @@ int ss_display_modes(unsigned output, struct sunstone_display_mode *modes, unsig
 /* Set one of those modes with a pixel format and start the output, showing black until the first frame. */
 int ss_display_set_mode(unsigned output, const struct sunstone_display_mode *mode, uint32_t format);
 /* Show the frame at pixels (in memory from ss_memory_acquire, readable; rows of stride bytes, a multiple of 4) from
- * the next vertical blank. Returns once the display has latched it. Keep the memory until another frame is shown or
- * the output is off. */
+ * the next vertical blank. The service can show frames from up to four distinct allocations per mode set. Repeated
+ * flips within those allocations use the existing mappings. Keep each submitted frame immutable through successful
+ * shutdown. The OS holds every mapped allocation until the display engine resets and detaches from the IOMMU. */
 int ss_display_show(unsigned output, const void *pixels, uint32_t stride);
 /* Stop the output, return its clocks and leases, and hold its blocks in reset. */
 int ss_display_off(unsigned output);

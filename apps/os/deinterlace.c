@@ -31,7 +31,7 @@
 #include "sunstone_deinterlace.h"
 #include "a733_clock_reference.h"
 #include "aarch64_device_memory.h"
-#include "app_large.h"
+#include "large-dma.h"
 #include "iommu.h"
 #include "owner-memory.h"
 #include <stdatomic.h>
@@ -83,7 +83,12 @@ static struct os_owner owner={.bound_us=DEINTERLACE_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(deinterlace, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
-struct region { uint64_t base, first, end; unsigned access; uint64_t iova; struct os_iommu_iova range; };
+struct region {
+    struct os_large_hold hold;
+    uint64_t first, end, iova;
+    unsigned access;
+    struct os_iommu_iova range;
+};
 static struct {
     struct os_owner_domain domain;
     struct a733_clock_token clock;
@@ -97,6 +102,7 @@ static struct {
     uint32_t history_w, history_h;
     struct region regions[PLANES];
     unsigned nregions;
+    struct ss_deinterlace_job written;
     atomic_uint armed, seen, stray;
     uint32_t irq_status;
     uint64_t irq_us;
@@ -171,24 +177,35 @@ static int open_op(void *unused)
     di.open=1;
     return 1;
 }
+static int output_cache(enum aarch64_cache_op op,const struct ss_deinterlace_job *j);
+static int handback(void)
+{
+    if(di.written.width&&!output_cache(AARCH64_CACHE_CLEAN_INVALIDATE,&di.written)){
+        note(F_MEMORY,0x11);return 0;
+    }
+    di.written.width=0;
+    return 1;
+}
+static int unmap(void);
+
 static int release(void)
 {
     int ok=1;
-    if(di.clocked)os_owner_wr(DI_INT,0);
+    const int accessible=di.clocked&&(os_owner_rd(DI_CLK)&CLK_GATE)&&
+        (os_owner_rd(DI_BGR)&(BUS_GATE|RESET))==(BUS_GATE|RESET);
+    if(accessible)os_owner_wr(DI_INT,0);
     /* Disable the core-0 interrupt line and wait for any active handler to finish before resetting or gating DI
      * clocks, because the owner runs on the elastic A55 pool and its handler accesses DI_STATUS. */
-    if(!os_owner_gic_disable(&line)){note(F_GIC,2);ok=0;}
-    if(di.clocked){
-        /* An engine still busy (a run that never finished) goes into reset before its master returns to bypass, so that
-         * it cannot reach memory at its device addresses. */
-        if(os_owner_rd(DI_STATUS)&BUSY)ok&=hold_reset();
-    }
-    /* The vendor detaches with the engine clocked (the DI probe and the G2D service did the same); the detach forgets
-     * every range of the master, the flag buffers' included. */
+    if(!os_owner_gic_disable(&line)){note(F_GIC,2);return -1;}
+    /* A pending START can reach the bus even before BUSY is visible. Hold
+     * the block in reset before detaching if a run might still be active. */
+    if(di.clocked&&(!accessible||di.faulted||(os_owner_rd(DI_STATUS)&BUSY)||os_owner_rd(DI_START))&&!hold_reset())
+        return -1;
     if(di.attached){
         if(os_iommu_detach(1u<<MASTER)!=1){note(F_CLOSE,os_iommu_owner()->fault_step);return -1;}
-        di.attached=0;di.flags_mapped=0;di.nregions=0;
+        di.attached=0;di.flags_mapped=0;
     }
+    if(!handback()||!unmap())return -1;
     for(unsigned i=0;i<2;++i){
         if(di.flag_range[i].masters&&os_iommu_release(&di.flag_range[i])!=1){note(F_CLOSE,10+i);return -1;}
         if(di.flags[i]&&!os_owner_private_memory_release(di.flags[i])){note(F_CLOSE,20+i);return -1;}
@@ -215,17 +232,21 @@ static int close_op(void *unused)
  * engine needs is added to the region's. 0 when the plane is not inside one region the application holds. */
 static struct region *plane(uint64_t address,uint32_t row_bytes,uint32_t pitch,uint32_t rows,unsigned write)
 {
-    uint64_t base,bytes;unsigned access;
-    if(!os_large_extent(address,&base,&bytes,&access)||!(access&SS_ACCESS_READ)||(write&&!(access&SS_ACCESS_WRITE)))
-        return NULL;
+    const unsigned required=SS_ACCESS_READ|(write?SS_ACCESS_WRITE:0);
     const uint64_t end=address+(uint64_t)(rows-1u)*pitch+row_bytes;
-    if(end<address||end>base+bytes)return NULL;
+    if(end<address)return NULL;
     struct region *r=di.regions;
-    while(r<di.regions+di.nregions&&r->base!=base)++r;
-    if(r==di.regions+di.nregions){
-        if(di.nregions==PLANES)return NULL;
-        ++di.nregions;*r=(struct region){.base=base,.first=address,.end=end};
+    while(r<di.regions+di.nregions){
+        const struct umem_buf *b=&r->hold.buffer;
+        if(address>=b->base&&address-b->base<b->bytes)break;
+        ++r;
     }
+    if(r==di.regions+di.nregions){
+        if(di.nregions==PLANES||!os_large_hold(address,required,&r->hold))return NULL;
+        ++di.nregions;
+        r->first=address;r->end=end;r->access=0;
+    }
+    if((r->hold.access&required)!=required||end-r->hold.buffer.base>r->hold.buffer.bytes)return NULL;
     if(address<r->first)r->first=address;
     if(end>r->end)r->end=end;
     r->access|=A733_IOMMU_READ|(write?A733_IOMMU_WRITE:0);
@@ -233,10 +254,8 @@ static struct region *plane(uint64_t address,uint32_t row_bytes,uint32_t pitch,u
 }
 static uint32_t iova(uint64_t address)
 {
-    uint64_t base,bytes;unsigned access;
-    (void)os_large_extent(address,&base,&bytes,&access);
     for(const struct region *r=di.regions;r<di.regions+di.nregions;++r)
-        if(r->base==base)return (uint32_t)(r->iova+(address-(r->first&~(PAGE-1))));
+        if(address>=r->first&&address<r->end)return (uint32_t)(r->iova+(address-(r->first&~(PAGE-1))));
     return 0;
 }
 static int picture_planes(const struct ss_deinterlace_picture *p,uint32_t w,uint32_t h)
@@ -271,9 +290,12 @@ static int map(unsigned motion)
 static int unmap(void)
 {
     int ok=1;
-    for(struct region *r=di.regions;r<di.regions+di.nregions;++r)
+    for(struct region *r=di.regions;r<di.regions+di.nregions;++r){
         if(r->range.masters&&os_iommu_release(&r->range)!=1)ok=0;
+        else if(!os_large_drop(&r->hold))ok=0;
+    }
     if(ok)di.nregions=0;
+    else note(F_UNMAP,0);
     return ok;
 }
 static int cache(enum aarch64_cache_op op,uint64_t address,uint32_t row_bytes,uint32_t pitch,uint32_t rows)
@@ -392,14 +414,13 @@ static int run_op(void *p)
        (j.flags&~(uint32_t)(SS_DEINTERLACE_BOTTOM_FIRST|SS_DEINTERLACE_RESTART))||
        w<MIN_SIZE||w>MAX_WIDTH||h<MIN_SIZE||h>MAX_HEIGHT||(w|h)%4u||
        j.out_stride<w||j.out_stride>=65536u||j.out_chroma_stride<w||j.out_chroma_stride>=65536u)return -1;
-    di.nregions=0;
     if(!picture_planes(&j.picture,w,h)||(motion&&!picture_planes(&j.next,w,h))||
-       !plane(j.out_y,w,j.out_stride,h,1)||!plane(j.out_uv,w,j.out_chroma_stride,h/2u,1)){di.nregions=0;return -1;}
+       !plane(j.out_y,w,j.out_stride,h,1)||!plane(j.out_uv,w,j.out_chroma_stride,h/2u,1)){if(!unmap())faulted();return -1;}
     for(unsigned i=0;motion&&i<2;++i){
         if(!di.flags[i]&&!(di.flags[i]=os_owner_memory(FLAG_BYTES,PAGE,OS_MEMORY_DEVICE))){
-            note(F_MEMORY,i);di.nregions=0;return -1;}
+            note(F_MEMORY,i);if(!unmap())faulted();return -1;}
         if(!di.flag_range[i].masters&&os_iommu_iova(FLAG_BYTES,PAGE,&di.flag_iova[i],&di.flag_range[i],1u<<MASTER,0)!=1){
-            note(F_MAP,0xf0u+i);di.nregions=0;return -1;}
+            note(F_MAP,0xf0u+i);if(!unmap())faulted();return -1;}
     }
     /* The history restarts from zeros: the flags are non-cacheable, so the stores reach memory before the barrier
      * that orders them before START. */
@@ -429,6 +450,7 @@ static int run_op(void *p)
     atomic_store_explicit(&di.armed,1,memory_order_release);
     const uint64_t started=os_owner_now_us();
     done.prepare_us=(uint32_t)(started-called);
+    di.written=j;
     os_owner_wr(DI_START,1);
     if(!os_owner_wait(finished,NULL,started+run_bound_us(&j))&&
        atomic_exchange_explicit(&di.armed,0,memory_order_acq_rel)){
@@ -440,7 +462,7 @@ static int run_op(void *p)
         done.engine_us=(uint32_t)(os_owner_now_us()-started);
         done.status=os_owner_rd(DI_STATUS);
         if(a->done)*a->done=done;
-        if((done.status&BUSY)||os_owner_rd(DI_START)||!unmap())faulted();
+        if((done.status&BUSY)||os_owner_rd(DI_START)||!handback()||!unmap())faulted();
         return -1;
     }
     done.status=di.irq_status;
@@ -452,7 +474,7 @@ static int run_op(void *p)
     struct a733_iommu_owner_fault fault;
     if(ok&&os_iommu_scan(MASTER,&fault)!=1){note(F_IOMMU,fault.micro_status);faulted();ok=0;}
     /* Lines the CPU may have fetched during the run are dropped before the application reads the output. */
-    if(ok&&!output_cache(AARCH64_CACHE_CLEAN_INVALIDATE,&j)){note(F_MEMORY,0x11);ok=0;}
+    if(ok&&!handback()){faulted();ok=0;}
     if(!di.faulted&&!unmap()){note(F_UNMAP,0);faulted();ok=0;}
     if(ok&&motion)di.dir^=1u;
     done.finish_us=(uint32_t)(os_owner_now_us()-started)-done.engine_us;
