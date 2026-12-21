@@ -87,16 +87,21 @@ The application repeats the control window while draining a USB webcam that
 offers 1920 × 1080 MJPEG at 30 frames/s on TYPEC24. The driver uses its normal
 isochronous interrupt batching. Without a camera, use `idle` and a newline to
 run only the control window. Without a control input, the image captures
-frames in the original format. CPU4 remains reserved in this image because
-the core declaration takes effect at boot.
+frames in the original format. The core declaration applies at boot in
+all modes. It keeps movable services off CPU4 and reserves four of the
+sixteen shared L3 cache ways for CPU0 and CPU4.
 
 Use [the control decoder](../../apps/usb-webcam/control.py) with the runner's
 `--decoder` option or pass it the resulting `output.bin`. The decoder reports
 skipped releases, deadlines missed at GPIO write return, readback errors,
-camera sequence gaps and control releases between the first and last valid
-frame acquisitions. It separates wake delay, ADC call time and the remaining
-time through GPIO write return for the slowest completed output. The ADC
-call reads the latest conversion without a conversion timestamp. GPIO write
+gaps in the sequence of published camera frames and control releases between
+the first and last valid frame acquisitions. UVC assembly drops occur before
+sequence assignment and are outside this count. The diagnostic requires a
+GPIO write with verified readback in the control-only window and a verified
+write completion between valid camera acquisitions when a camera is requested.
+For the slowest completed output, the decoder separates wake delay, ADC call
+time and the remaining time through GPIO write return. The ADC call reads the
+latest conversion without a conversion timestamp. GPIO write
 return includes dispatch and service time. Use a scope on PD2 to measure the
 physical transition itself.
 

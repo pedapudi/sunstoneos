@@ -16,6 +16,7 @@ PERIOD = 1000 * TICKS_PER_US
 FRAME_LIMIT = 128
 JPEG_LIMIT = 1920 * 1080 * 2
 STATUSES = ('skipped', 'adc_failed', 'late_sample', 'write_failed', 'readback_failed', 'ok')
+CONTROL_OK = 5
 
 
 def summarize(samples, first=0):
@@ -93,18 +94,24 @@ def decode_record(raw):
 
     stats = [summarize(samples) for _, samples in phases]
     overlap = None
-    if len(valid_frames) > 1:
+    if len(valid_frames) > 1 and valid_frames[0][0] < valid_frames[-1][0]:
         began, samples = phases[1]
-        a = (valid_frames[0][0] - began + PERIOD - 1) // PERIOD
-        b = (valid_frames[-1][0] - began) // PERIOD
+        first_acquired = valid_frames[0][0] - began
+        last_acquired = valid_frames[-1][0] - began
+        a = (first_acquired + PERIOD - 1) // PERIOD
+        b = last_acquired // PERIOD
         overlap = summarize(samples[a:b + 1], a)
+        overlap['successful_gpio_completions'] = sum(
+            status == CONTROL_OK and first_acquired <= written <= last_acquired
+            for _, _, written, _, _, status in samples)
     gaps = sum(b[1] - a[1] - 1 for a, b in zip(frames, frames[1:]))
     return {
         'device_status': {'adc_open': adc, 'gpio_open': gpio, 'adc_close': adc_close, 'gpio_close': gpio_close},
         'control_only': stats[0] if stats else None,
         'with_camera': stats[1] if len(stats) == 2 else None,
         'camera': {'requested': bool(requested), 'status': camera, 'frames': count, 'valid': len(valid_frames),
-                   'extra_frames': extra, 'sequence_gaps': gaps, 'compressed_bytes': sum(f[2] for f in frames),
+                   'extra_frames': extra, 'published_sequence_gaps': gaps,
+                   'compressed_bytes': sum(f[2] for f in frames),
                    'acquire_span_us': (frames[-1][0] - frames[0][0]) / TICKS_PER_US if frames else 0,
                    'control_between_valid_acquisitions': overlap},
     }, jpeg
@@ -116,6 +123,9 @@ def decode(raw):
 
 def failures(decoded):
     failed = [f'{name} returned {status}' for name, status in decoded['device_status'].items() if status != 1]
+    baseline = decoded['control_only']
+    if not baseline or not baseline['counts'].get('ok'):
+        failed.append('no verified GPIO output in the control-only window')
     for window in ('control_only', 'with_camera'):
         phase = decoded[window]
         if phase:
@@ -128,8 +138,8 @@ def failures(decoded):
         if camera['status'] != 1:
             failed.append(f'camera status {camera["status"]}')
         overlap = camera['control_between_valid_acquisitions']
-        if not overlap or not overlap['periods']:
-            failed.append('no control release between valid camera acquisitions')
+        if not overlap or not overlap['successful_gpio_completions']:
+            failed.append('no verified GPIO write completed between valid camera acquisitions')
         if camera['extra_frames'] or camera['frames'] != camera['valid']:
             failed.append('camera record includes invalid or unrecorded frames')
     return failed
