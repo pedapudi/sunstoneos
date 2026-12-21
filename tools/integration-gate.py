@@ -1104,13 +1104,14 @@ def main(argv=None):
                      % (jobs, args.min_available_gb)) + ('' if args.full else ', slot %d of %d, %s, -j %d' % (
                          gate_lock.index, slots, args.priority, build_jobs)) + (', strict documentation checks' if args.strict_docs else ''))
     def keep_failing_builds():
-        """Copy the build directories that a failing step names into this gate's evidence/kept-builds/ while the gate still holds its
-        slot. The build directories belong to the slot, not the gate, so the next gate in the slot rebuilds into them and would
-        overwrite what the step ran on. A bundle keeps only the out- directory of its tree state. kept.json records each failing
-        step's command, as run and pointed at the copies."""
-        kept_root, record = output / 'evidence' / 'kept-builds', {}
+        """Freeze the failed steps' inputs before the next gate overwrites this slot.
+
+        A single missing include can fail dozens of builds. Stream their distinct roots directly
+        into one archive. Keep each small, RAM-only power bundle accessible to its diagnostic tools.
+        """
+        kept_root, record, slot_roots = output / 'evidence' / 'kept-builds', {}, set()
         for step in sorted(name for name, verdict in results.items() if verdict in ('FAIL', 'INCONCLUSIVE') and name in commands):
-            sources = {}
+            copies = {}
             for token in commands[step]:
                 for part in token.split('='):
                     path = Path(part)
@@ -1124,18 +1125,46 @@ def main(argv=None):
                     if not parts[0].startswith('gate-') or top == output or top in output.parents or not top.is_dir():
                         continue
                     keep = top / parts[1] if len(parts) > 1 and parts[1].startswith('out-') and (top / parts[1]).is_dir() else top
-                    sources[keep] = kept_root / keep.relative_to(root)
-            copies = {}
-            for source_dir, target in sources.items():
-                if not target.exists():
-                    shutil.copytree(source_dir, target, symlinks=True)
-                copies[str(source_dir)] = str(target)
+                    target = kept_root / keep.relative_to(root)
+                    if root == builds and not keep.is_symlink():
+                        slot_roots.add(keep.relative_to(root))
+                    elif not target.exists():
+                        shutil.copytree(keep, target, symlinks=True)
+                    copies[str(keep)] = str(target)
             if copies:
                 rerun = list(commands[step])
                 for original, copy in sorted(copies.items(), key=lambda item: -len(item[0])):
                     rerun = [value.replace(original, copy) for value in rerun]
                 record[step] = {'command': commands[step], 'kept': copies, 'rerun': rerun}
         if record:
+            kept_root.mkdir(parents=True, exist_ok=True)
+            if slot_roots:
+                # Keep sparse images sparse and preserve symlinks. Never hard-link a mutable slot
+                # into evidence. A partial archive must not look like a completed snapshot.
+                zstd = shutil.which('zstd')
+                archive = kept_root / ('builds.tar.zst' if zstd else 'builds.tar.gz')
+                partial = archive.with_suffix(archive.suffix + '.partial')
+                compression = ['-I', 'zstd -1 -T1'] if zstd else ['-z']
+                slot = gate_lock if args.full else gate_lock.handle
+                archive_env = os.environ.copy()
+                archive_env.pop('TAR_OPTIONS', None)  # --exclude can silently remove required inputs
+                try:
+                    saved = subprocess.run(['tar', '--sparse', *compression, '-cf', partial, '--', *sorted(slot_roots)],
+                                           cwd=builds, env=archive_env, pass_fds=(slot.fileno(),),
+                                           capture_output=True, text=True, errors='replace')
+                    if saved.returncode:
+                        raise OSError(saved.stderr.strip() or f'tar exited with status {saved.returncode}')
+                    partial.replace(archive)
+                except OSError as error:
+                    note(f'kept-builds: archive failed ({error}), saving unpacked directories')
+                    (kept_root / 'kept.json').write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
+                    for directory in sorted(slot_roots):
+                        shutil.copytree(builds / directory, kept_root / directory, symlinks=True)
+                else:
+                    archived = {str(builds / directory) for directory in slot_roots}
+                    for step in record.values():
+                        if archived.intersection(step['kept']):
+                            step['archive'] = archive.name
             (kept_root / 'kept.json').write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
             size = sum(f.stat().st_size for f in kept_root.rglob('*') if f.is_file() and not f.is_symlink())
             note('kept the build directories of %d failing steps: %.1f MiB in %s' % (len(record), size / 2**20, kept_root))
@@ -1149,7 +1178,8 @@ def main(argv=None):
         except OSError as error:
             recovery = scratch.with_name('sunstoneos-recovery-' + scratch.name)
             scratch.rename(recovery)
-            note('kept-builds: copy failed: %s (RAM evidence: %s)' % (error, recovery))
+            note('kept-builds: copy failed: %s (RAM evidence: %s). Preserve the live builds in %s named by '
+                 'commands.txt before slot %s is reused.' % (error, recovery, builds, tree))
         built = {}
         for image in [*variants, *recipes]:
             step = ('os-' if image in VARIANTS else 'img-') + image + '-build'

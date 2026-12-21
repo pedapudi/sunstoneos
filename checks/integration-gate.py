@@ -949,13 +949,20 @@ with open(sys.argv[1], 'w') as handle:
         central = self.build('central')
         central.mkdir(parents=True)
         (central / 'product.elf').write_text('first gate\n')
+        (central / 'alias').symlink_to('product.elf')
+        with (central / 'sparse.img').open('wb') as image:
+            image.seek((8 << 20) - 1)
+            image.write(b'x')
+        self.env['TAR_OPTIONS'] = '--exclude=product.elf'
         self.env['GATE_TEST_FAIL'] = 'kernel-check'
         result = self.run_gate('--reason', 'Central build fails', '--target', 'kernel-check', '--check', 'kernel')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         kept_root = self.sandbox / 'build/gate-case/evidence/kept-builds'
         kept = kept_root / central.name
-        self.assertEqual((kept / 'product.elf').read_text(), 'first gate\n')
         record = json.loads((kept_root / 'kept.json').read_text())
+        archive = kept_root / record['central-build']['archive']
+        self.assertFalse(kept.exists())
+        self.assertLess(archive.stat().st_size, 1 << 20)
         self.assertEqual(record['central-build']['kept'], {str(central): str(kept)})
         self.assertIn(str(kept), record['central-build']['rerun'])
         self.assertNotIn(str(central), record['central-build']['rerun'])
@@ -964,8 +971,31 @@ with open(sys.argv[1], 'w') as handle:
         self.env.pop('GATE_TEST_FAIL')
         result = self.run_gate('--reason', 'Central build passes', '--target', 'kernel-check', '--check', 'kernel', label='second')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        subprocess.run(['tar', '-xf', archive], cwd=kept_root, check=True)
+        self.assertTrue((kept / 'alias').is_symlink())
+        self.assertEqual((kept / 'alias').read_text(), 'first gate\n')
+        self.assertEqual((kept / 'sparse.img').stat().st_size, 8 << 20)
+        self.assertLess((kept / 'sparse.img').stat().st_blocks * 512, 1 << 20)
+        with (kept / 'sparse.img').open('rb') as image:
+            image.seek(-1, os.SEEK_END)
+            self.assertEqual(image.read(), b'x')
         self.assertEqual((kept / 'product.elf').read_text(), 'first gate\n')
         self.assertFalse((self.sandbox / 'build/gate-second/evidence/kept-builds').exists())
+
+    def test_archive_failure_preserves_inputs_unpacked(self):
+        central = self.build('central')
+        central.mkdir(parents=True)
+        (central / 'product.elf').write_bytes(b'failed build')
+        broken = self.sandbox / 'tar'
+        broken.write_text('#!/bin/sh\nexit 1\n')
+        broken.chmod(0o755)
+        self.env.update(PATH=str(self.sandbox) + os.pathsep + self.env['PATH'], GATE_TEST_FAIL='kernel-check')
+        result = self.run_gate('--target', 'kernel-check')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        root = self.sandbox / 'build/gate-case/evidence/kept-builds'
+        self.assertFalse(list(root.glob('builds.tar.*')))
+        self.assertNotIn('archive', json.loads((root / 'kept.json').read_text())['central-build'])
+        self.assertEqual((root / central.name / 'product.elf').read_bytes(), b'failed build')
 
     def test_failing_gate_nested_in_its_label_directory_keeps_nothing_of_itself(self):
         # A second gate of a label runs in a directory inside the first gate's. A failing step's output path lies under the

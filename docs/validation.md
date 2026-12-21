@@ -197,12 +197,21 @@ the size and SHA-256 of each discarded linked ELF. The gate's `images.json`
 records the path, size and hash of each image it built.
 
 A failed step keeps its evidence directory in full. Before releasing
-the slot, the gate copies the builds named in the failed command into
-`evidence/kept-builds/`. For a power bundle that includes the failed
-attempt's inputs and outputs. The file `kept.json` records both the
-original command and the command with paths to the saved builds.
-If copying fails, save the RAM recovery directory named in the summary
-before rebooting.
+the slot, the gate streams the named build directories into one sparse
+archive in `evidence/kept-builds/`. The gate keeps failed power bundles
+there as ordinary directories. Each entry in `kept.json` lists the original
+command, the saved paths and the archive name if extraction is necessary.
+In that directory, run `tar -xf builds.tar.zst` once for a local archive
+(`builds.tar.gz` on hosts without zstd). Ignore unfinished `.partial` files.
+If archiving fails, the gate saves the directories unpacked. If that copy
+also fails, preserve the slot builds listed in `commands.txt` before slot
+reuse and the RAM recovery directory in the summary before rebooting.
+
+The `rerun` field substitutes the saved paths in the command line only.
+Use a fresh output directory and the recorded source revision. CMake and
+compiler databases may still name the live slot. Inspect them offline and
+reconfigure in an isolated build directory before rebuilding. Running
+commands against a live slot can overwrite another gate's work.
 
 `tools/clean-generated.py slim-gates` previews a reduction of older
 passing evidence under the same rules. The age sweep
