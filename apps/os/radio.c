@@ -196,8 +196,9 @@ static uint64_t time_bytes;
  * wait for one of the application's reads, and the last would end only with the application's load. One request waits
  * for at most the read in progress. Each firmware image goes into memory of its own from the ledger, which only EL1
  * maps; the radio keeps it for its lifetime. The time server file is last because it is optional: the list stops at
- * the first file it cannot read. The supervisor counts the radio's two tasks from the open on: the owner reports for
- * itself and for the network client, which waits for this bring-up. */
+ * the first file it cannot read. The supervisor counts the radio's two tasks from the volume's settlement on, or from
+ * the open if later (apps/os/os-services.h OS_TASKS_AFTER_VOLUME): the owner reports for itself and for the network
+ * client, which waits for this bring-up. */
 static int card(void)
 {
     struct os_storage_file_read files[6]={{RADIO_PROFILE_FILE,&raw_profile,sizeof(raw_profile),0}};

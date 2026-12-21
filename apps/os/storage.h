@@ -17,6 +17,9 @@ int os_storage_start(void);
 int os_storage_mounted(void);
 /* 1 once the startup mount has settled, with or without a volume; never blocks (also declared in application.h). */
 int os_storage_settled(void);
+/* When it settled, in the deadline clock's microseconds (sunstone_deadline_now_us); 0 before. The supervisor starts the
+ * windows of the tasks that wait for it from here (apps/os/os-services.h OS_TASKS_AFTER_VOLUME). */
+uint64_t os_storage_settled_us(void);
 /* The bench boot's FAT32 image (os_boot()->volume_base, volume_bytes), which the memory ledger holds for the kernel and
  * maps for EL1 (apps/os/large.c): its base and size, or NULL on a card boot or when the ledger refused the range. */
 void *os_volume_memory(uint64_t *bytes);

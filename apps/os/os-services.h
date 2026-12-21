@@ -109,6 +109,12 @@ enum os_service { OS_SERVICE_ROWS(OS_SERVICE_ID_) OS_SERVICE_USB_HOST, OS_SERVIC
  * application, then the rows. */
 #define OS_TASK_ID_(NAME, name, window_us, service, with) with(OS_TASK_##NAME,)
 enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
+/* The supervised tasks whose first work waits for the storage service's startup pass: the radio's bring-up reads the
+ * module's profile and firmware from the volume (apps/os/radio.c), and the network client waits for that bring-up. Their
+ * windows start when the pass settles (os_storage_settled_us), or at their service's open if that is later. Bluetooth
+ * opens the radio before the scheduler starts, so a window from the open alone would count the card's open and mount
+ * (a full tuning sweep among them) against the radio, which can do nothing until they end. */
+#define OS_TASKS_AFTER_VOLUME ((1u << OS_TASK_RADIO) | (1u << OS_TASK_NETWORK))
 /* The deadline owners of the image, one slot each (runtime/deadline.c): every task that can register one. The image's
  * own tables size the slots from this sum (apps/os/image-tables.c), since only they see the services that the image
  * links per application (the video decoder and encoder). The terms:

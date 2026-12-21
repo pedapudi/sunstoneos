@@ -608,8 +608,10 @@ static void wifi_networks(void)
     if (board.handles[5]) xTaskNotifyGive(board.handles[5]);   /* the radio owner, waiting for the networks */
 }
 
+static _Atomic uint64_t settled_us;
 static void publish(unsigned outcome)
 {
+    atomic_store_explicit(&settled_us, sunstone_deadline_now_us() | 1u, memory_order_release);
     atomic_store_explicit(&state, outcome, memory_order_release);
     (void)xEventGroupSetBits(ready_group, READY_BIT);
     TaskHandle_t m = atomic_load(&main_waiting);
@@ -618,6 +620,7 @@ static void publish(unsigned outcome)
     os_application_wake_main();
 }
 int os_storage_settled(void) { return atomic_load_explicit(&state, memory_order_acquire) != STARTING; }
+uint64_t os_storage_settled_us(void) { return atomic_load_explicit(&settled_us, memory_order_acquire); }
 
 static void storage_worker(void *unused)
 {

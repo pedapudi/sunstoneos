@@ -161,6 +161,8 @@ void *sunstone_net_memory(size_t bytes)
     }
     return h + 1;
 }
+/* The deadline clock, which dates the startup pass's settlement (os_storage_settled_us). */
+uint64_t sunstone_deadline_now_us(void) { return host_time_us(); }
 /* The ledger memory os_storage_read_files places a file in when its caller gives no destination. */
 void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes)
 {
@@ -531,7 +533,7 @@ static void card_config(void *mode)
     const char *phase = mode;
     const bool prepare = !strcmp(phase, "prepare");
     const bool damage = !strcmp(phase, "damage");
-    assert(os_storage_start() && os_storage_mounted() == (grant ? 2 : 1));
+    assert(os_storage_start() && os_storage_mounted() == (grant ? 2 : 1) && os_storage_settled_us());
     const struct ssh_fs *f = os_storage_file_system();
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     char board_name[SS_BOARD_NAME_MAX + 1] = {0};

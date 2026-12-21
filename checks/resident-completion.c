@@ -38,6 +38,10 @@ static uint64_t open_counter(void)
 #define a733_smp_counter open_counter
 #include SERVICES_SOURCE
 #undef a733_smp_counter
+/* The storage service's startup pass, which services.c declares weak: when it settled, in the supervisor's
+ * microseconds; 0 before (mode 7). */
+static uint64_t volume_settled_us=1;
+uint64_t os_storage_settled_us(void){return volume_settled_us;}
 static void task(void *argument)
 {
     unsigned mode=*(unsigned *)argument;
@@ -60,6 +64,30 @@ static void task(void *argument)
         /* A fault reported while the owner brings the service up is final. */
         os_service_absent(OS_SERVICE_RADIO);os_service_ready(OS_SERVICE_RADIO);
         assert(os_service_failed(OS_SERVICE_RADIO)&&os_service_open(OS_SERVICE_RADIO)==-1);
+        return;
+    }
+    if(mode==7){ /* The radio's tasks wait for the volume: a mount slower than their window does not stop the renewal. */
+        static const uint8_t follows[OS_TASKS]=OS_TASK_SERVICES;
+        volume_settled_us=0;
+        for(unsigned i=0;i<OS_TASKS;++i)if(follows[i]>=OS_SERVICE_COUNT||service_class[follows[i]]==OS_CORE)board_service_progress(i);
+        assert(board_resident_renew(&ticks,0)==1);
+        assert(os_service_open(OS_SERVICE_RADIO)==0);
+        const unsigned before=reloads;
+        /* 2.4 s of card open and mount, twice the radio's window, with every other task reporting. */
+        for(unsigned step=0;step<4;++step){
+            host_advance_us(600000);ticks=host_counter();
+            for(unsigned i=0;i<OS_TASKS;++i)if(i!=OS_TASK_RADIO&&i!=OS_TASK_NETWORK)board_service_progress(i);
+            assert(board_resident_renew(&ticks,0)==1);
+        }
+        assert(reloads>=before+2);   /* renewed once per OS_RENEW_US */
+        /* The windows start at the settlement: 0.6 s after it the radio's silence is inside them, 1.2 s after it not. */
+        volume_settled_us=host_counter()/24;
+        for(unsigned step=0;step<2;++step){
+            host_advance_us(600000);ticks=host_counter();
+            for(unsigned i=0;i<OS_TASKS;++i)if(i!=OS_TASK_RADIO&&i!=OS_TASK_NETWORK)board_service_progress(i);
+            assert(board_resident_renew(&ticks,0)==!step);
+        }
+        assert(board_resident_stop_detail()==OS_TASK_RADIO+1u);
         return;
     }
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);

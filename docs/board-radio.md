@@ -30,8 +30,13 @@ request to the storage worker (`os_storage_read_files`), because the worker
 serves its queue in order and a request of its own would wait behind each of
 the application's reads. The request is a list of paths and destinations that
 the storage service reads with its own code, so no radio code runs on the
-storage worker and a fault in it stays on the radio's task. The existing
-firmware engine verifies the pinned artifact lengths and hashes.
+storage worker and a fault in it stays on the radio's task. The radio can do
+nothing before the volume settles, so the supervisor starts the windows of the
+radio owner and the network client when the storage service's startup pass
+settles, or at the radio's open if that is later (`OS_TASKS_AFTER_VOLUME`,
+`apps/os/os-services.h`); a card open that falls back to the full tuning sweep
+does not count against them. The existing firmware engine verifies the pinned
+artifact lengths and hashes.
 
 The startup profile occupies 1,872 bytes. The scanning station uses runtime
 version 7; the file holds the upload form, version 8, which the OS converts to

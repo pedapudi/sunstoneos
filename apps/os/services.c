@@ -17,6 +17,8 @@
 #define OS_NPU_CORE 1u
 #endif
 extern const struct ss_npu_queue_edges ss_npu_queue_edges __attribute__((weak));
+/* The storage service's settlement (apps/os/storage.h); every OS image links it, a host check of this file may not. */
+uint64_t os_storage_settled_us(void) __attribute__((weak));
 uint64_t a733_smp_counter(void);
 
 /* Elastic A55 pool for heavy movable OS owners (docs/designs/service-placement.md): cores 1..5 minus declared
@@ -178,8 +180,12 @@ static int services_watched(uint64_t now,unsigned *first,unsigned watched)
     unsigned required=0;
     for(unsigned i=0;i<OS_TASKS;++i)
         if(service_watched(follows[i]))required|=1u<<i;
+    /* The tasks that wait for the volume are watched from its settlement (OS_TASKS_AFTER_VOLUME). */
+    const uint64_t settled=os_storage_settled_us?os_storage_settled_us():1u;
     for(unsigned i=0;i<OS_TASKS;++i){
         if(!(required&watched&(1u<<i)))continue;
+        const unsigned after_volume=OS_TASKS_AFTER_VOLUME&(1u<<i);
+        if(after_volume&&!settled)continue;
         if(i==OS_TASK_APPLICATION&&(!ss_application.main||os_application_stopped()))continue;
         const uint64_t window=i==OS_TASK_APPLICATION?os_application_window_us:os_task_rows[i].window_us;
         /* The finite caller publishes only after actual local stop. Its
@@ -219,6 +225,7 @@ static int services_watched(uint64_t now,unsigned *first,unsigned watched)
         }
         uint64_t t=atomic_load_explicit(&seen[i],memory_order_acquire);
         if(!t){if(!pending){*first=i;stale_reason=3;stale_age_us=0;}pending=1;continue;}
+        if(after_volume&&t<settled)t=settled;
         /* A record newer than now comes from another core's later read. */
         if(t<now&&now-t>window){*first=i;stale_reason=4;stale_age_us=now-t;return 0;}
     }
