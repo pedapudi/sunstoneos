@@ -5,10 +5,10 @@ import subprocess
 import tempfile
 
 
-def copy_evidence(source, destination):
+def copy_evidence(source, destination, *, pass_fds=()):
     """Copy sparse files, links and metadata, merging into an existing directory."""
     result = subprocess.run(['cp', '-a', '--sparse=always', '-T', '--', source, destination],
-                            capture_output=True, text=True, errors='replace')
+                            capture_output=True, text=True, errors='replace', pass_fds=pass_fds)
     if result.returncode:
         raise OSError(result.stderr.strip() or f'cp exited with status {result.returncode}: {source} -> {destination}')
 

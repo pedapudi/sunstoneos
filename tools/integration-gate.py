@@ -36,7 +36,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
-from host_evidence import gate_records, unique_directory
+from host_evidence import copy_evidence, gate_records, unique_directory
 import host_priority
 import build_graph
 import gate_images
@@ -443,6 +443,7 @@ def main(argv=None):
     # The slot's own checkout and build directories (CACHE/gate-trees/TREE, CACHE/build/gate-*-TREE): the slot lock, or the full
     # suite's lock, is the only lock they need.
     tree = 'full' if args.full else 'slot%d' % gate_lock.index
+    slot_handle = gate_lock if args.full else gate_lock.handle
     source = cache / 'gate-trees' / tree
     refused = slot_checkout(source, requested, revision)
     if refused:
@@ -630,7 +631,7 @@ def main(argv=None):
                                   if top.name in ('images', 'indexed') and top.is_dir() else [top]):
                     if directory.is_dir() and not directory.is_symlink():
                         cleaner.slim_directory(directory)
-        shutil.copytree(root, evidence, symlinks=True, dirs_exist_ok=True)
+        copy_evidence(root, evidence, pass_fds=(scratch_lock,))
 
     def record_peak():
         """Record what this gate's directories occupy: its output and the build directories of its slot.
@@ -688,9 +689,8 @@ def main(argv=None):
         with (output / (name + '.log')).open('w') as log:
             try:
                 # Keep both locks while a live child still uses this checkout, even if the gate dies.
-                slot = gate_lock if args.full else gate_lock.handle
                 options = dict(cwd=source, env=step_env, stdin=subprocess.DEVNULL, stdout=log,
-                               stderr=subprocess.STDOUT, pass_fds=(scratch_lock, slot.fileno()))
+                               stderr=subprocess.STDOUT, pass_fds=(scratch_lock, slot_handle.fileno()))
                 if script == 'irq-general-regs.py':
                     returncode = run_audit(command, timeout, **options)
                 else:
@@ -1129,7 +1129,8 @@ def main(argv=None):
                     if root == builds and not keep.is_symlink():
                         slot_roots.add(keep.relative_to(root))
                     elif not target.exists():
-                        shutil.copytree(keep, target, symlinks=True)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        copy_evidence(keep.resolve(), target, pass_fds=(scratch_lock, slot_handle.fileno()))
                     copies[str(keep)] = str(target)
             if copies:
                 rerun = list(commands[step])
@@ -1145,12 +1146,11 @@ def main(argv=None):
                 archive = kept_root / ('builds.tar.zst' if zstd else 'builds.tar.gz')
                 partial = archive.with_suffix(archive.suffix + '.partial')
                 compression = ['-I', 'zstd -1 -T1'] if zstd else ['-z']
-                slot = gate_lock if args.full else gate_lock.handle
                 archive_env = os.environ.copy()
                 archive_env.pop('TAR_OPTIONS', None)  # --exclude can silently remove required inputs
                 try:
                     saved = subprocess.run(['tar', '--sparse', *compression, '-cf', partial, '--', *sorted(slot_roots)],
-                                           cwd=builds, env=archive_env, pass_fds=(slot.fileno(),),
+                                           cwd=builds, env=archive_env, pass_fds=(slot_handle.fileno(),),
                                            capture_output=True, text=True, errors='replace')
                     if saved.returncode:
                         raise OSError(saved.stderr.strip() or f'tar exited with status {saved.returncode}')
@@ -1159,7 +1159,7 @@ def main(argv=None):
                     note(f'kept-builds: archive failed ({error}), saving unpacked directories')
                     (kept_root / 'kept.json').write_text(json.dumps(record, indent=1, sort_keys=True) + '\n')
                     for directory in sorted(slot_roots):
-                        shutil.copytree(builds / directory, kept_root / directory, symlinks=True)
+                        copy_evidence(builds / directory, kept_root / directory, pass_fds=(slot_handle.fileno(),))
                 else:
                     archived = {str(builds / directory) for directory in slot_roots}
                     for step in record.values():
