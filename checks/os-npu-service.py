@@ -173,6 +173,7 @@ if not args.artifacts:
     long_graph = out / 'long-relu.nb'
     long_graph.write_bytes(nbg_fixture.long_relu(Path(artifacts['graph-relu']['model']).read_bytes()))
     for case, extra, expected in (('long', {}, 'PASS a joined sequence'),
+                                  ('stale', {'STALE_QUEUE': '1'}, 'PASS stale queue'),
                                   ('lost-irq', {'LOST_IRQ': '1'}, 'PASS timeout retains')):
         done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=60,
                               env={**environment(), 'REGISTER_LATER': '2', 'LONG_RELU': str(long_graph),

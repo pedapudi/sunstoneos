@@ -27,6 +27,13 @@ thermal owner runs, it clears admission only for that same publication.
 A concurrent refresh lets the task retry. A later refresh wakes both NPU
 tasks. A terminal stop prevents further admission.
 
+An open [NPU queue](npu-fast-path.md) holds the device through close.
+The owner checks freshness at open and again before each hardware submission.
+A stale reading leaves the next descriptor pending with its buffers reserved.
+An active job can finish and signal its fence. On recovery, the queue owner
+retries the pending descriptor on the interrupt core. A stop can close the
+queue without waiting for a job that never started.
+
 THS interrupt 71 masks its source and gives the owner's notification. The owner
 collects sensor and alarm status, acknowledges observed bits and rearms the
 source after consuming the publication. A notification between the owner's

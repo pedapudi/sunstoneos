@@ -2,9 +2,12 @@
 #define SUNSTONE_APP_NPU_QUEUE_SERVICE_H
 #include "sunstone_npu_queue.h"
 #include <stdatomic.h>
+/* start returns this only before issuing work. The active ring keeps the
+ * descriptor and its buffer leases until the owner retries progress. */
+enum { SS_NPU_QUEUE_DEFER = 2 };
 /* Fixed trusted backend; descriptors contain handle IDs, never callbacks or
  * addresses. open/close run in the privileged owner task. start/finish run
- * masked on the route core, in either the doorbell or its bounded IRQ hook. */
+ * masked on the route core in the doorbell, completion IRQ or owner retry. */
 struct ss_npu_queue_backend {
     uintptr_t (*identity)(void *);
     int (*on_core)(void *);

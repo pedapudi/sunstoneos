@@ -278,7 +278,9 @@ int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
             struct ss_npu_queue_entry e=q->entry[done%q->depth];
             if(!e.handle||e.handle>q->handles||e.after>done||!e.timeout||e.timeout>1000000)goto fail;
             q->consuming=done+1;
-            if(q->backend.start(q->context,e.handle,q->consuming,e.after,e.timeout)!=1)goto fail;
+            int result=q->backend.start(q->context,e.handle,q->consuming,e.after,e.timeout);
+            if(result==SS_NPU_QUEUE_DEFER)q->consuming=0;
+            else if(result!=1)goto fail;
         }
     }
     /* The waiter stores its fence and then reads completed; this side stores completed and then reads the waiter. Sequential

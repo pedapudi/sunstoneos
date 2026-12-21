@@ -590,6 +590,8 @@ static int fake_validate(void *context, const struct a733_npu_command *c)
     return npu_runtime_command_admitted(((struct npu_runtime_queue *)context)->runtime, c);
 }
 static unsigned queue_stop, queue_jobs;       /* QUEUE_STOP: the stop of an open queue that has a job in the NPU */
+uint64_t npu_runtime_queue_lock(void) { taskENTER_CRITICAL(); return 0; }
+void npu_runtime_queue_unlock(uint64_t saved) { assert(!saved); taskEXIT_CRITICAL(); }
 static struct npu_runtime_queue *joined_queue;
 static struct npu_runtime_model long_graph;
 static int fake_start(void *context, const struct a733_npu_command *c, uint64_t t)
@@ -646,6 +648,53 @@ int npu_application_irq_quiet(void *cookie) { (void)cookie; return 1; }
  * the service refuses a SUBMIT of a command beyond the declared slots and one of another slot's command. */
 static unsigned queue_handles, queue_wide_inputs, queue_denied, queue_invalid, queue_closed, queue_sequences;
 static int walk_tables(uint32_t device, int write);
+/* The queue shares the interrupt core with its owner. Complete one job
+ * under the same masking as the device interrupt. */
+static void complete_joined(void)
+{
+    BaseType_t woken = pdFALSE;
+    taskENTER_CRITICAL();
+    npu_queue_irq(&joined_queue->queue);
+    joined_queue->progress_from_isr(joined_queue->progress_cookie, &woken);
+    taskEXIT_CRITICAL();
+}
+static void check_stale_queue(struct ss_npu_queue *q, ss_npu_handle handle)
+{
+    struct ss_npu_fence first, second;
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    /* Expiry before the sampling task clears ALLOW. The doorbell cannot
+     * start work, and no hardware timeout is armed while the ring waits. */
+    os_npu_thermal(1, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+    assert(ss_npu_queue_submit(q, handle, (struct ss_npu_fence){0}, 95000, &first) == 1);
+    assert(ss_npu_queue_submit(q, handle, first, 95000, &second) == 1);
+    assert(!q->consuming && !queue_jobs && !ss_npu_queue_acquire_handle(q, 1));
+    assert(os_npu_queue_sdk_step() == 0 && !queue_jobs && !ulTaskNotifyTake(pdTRUE, 0));
+    os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+    assert(ulTaskNotifyTake(pdTRUE, 0) && os_npu_queue_sdk_step() == 0);
+    assert(queue_jobs == 1 && q->consuming == first.value && ulTaskNotifyTake(pdTRUE, 0) == 1);
+    /* The first completion still wakes its waiter when the next descriptor
+     * must wait for fresh data. */
+    atomic_store(&q->waiter, first.value);
+    unsigned wakes = os_isr_wakes;
+    os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+    complete_joined();
+    assert(os_isr_wakes == wakes + 1 && ss_npu_queue_status(q, first) == 1);
+    assert(!q->consuming && queue_jobs == 1 && !ss_npu_queue_status(q, second));
+    assert(!ss_npu_queue_acquire_handle(q, 2) && ss_npu_queue_release(q, first));
+    os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+    assert(os_npu_queue_sdk_step() == 0 && q->consuming == second.value && queue_jobs == 2);
+    complete_joined();
+    assert(ss_npu_queue_release(q, second) && ss_npu_queue_acquire_handle(q, 2) == 1);
+    /* No completion can arrive for a deferred descriptor at STOP. */
+    os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+    assert(ss_npu_queue_submit(q, handle, (struct ss_npu_fence){0}, 95000, &first) == 1);
+    os_npu_thermal(0, 1, 0, host_time_us(), OS_NPU_STOP_THERMAL_CRITICAL);
+    assert(!q->consuming && os_npu_queue_sdk_end() == 1 && os_npu_queue_sdk_closed());
+    assert(queue_jobs == 2 && !board_failures && !first_site);
+    puts("PASS stale queue open, doorbell, IRQ successor, recovery and stop");
+    fflush(stdout);
+    _exit(0);
+}
 /* NPU_SEQUENCES (case 33): the ring joins handles 1 and 2 into one sequence through the public call
  * (ss_npu_queue_register_sequence), and the joined stream, its mapping and the parts' streams are checked. */
 static void check_sequence(struct ss_npu_queue *q)
@@ -701,6 +750,7 @@ static void check_sequence(struct ss_npu_queue *q)
     assert(npu_runtime_command_admitted(rt, command));
     /* The declared sequences are all registered: another is refused at the call. */
     assert(ss_npu_queue_register_sequence(q, parts, 2, &handle) == -1);
+    if (getenv("STALE_QUEUE")) check_stale_queue(q, handle);
     /* The first doorbell must wake the owner before any completion. The
      * second job stays warm. Neither part is available until the one IRQ. */
     (void)ulTaskNotifyTake(pdTRUE, 0);
@@ -718,11 +768,7 @@ static void check_sequence(struct ss_npu_queue *q)
             fflush(stdout);
             _exit(0);
         }
-        BaseType_t woken = pdFALSE;
-        taskENTER_CRITICAL();
-        npu_queue_irq(&joined_queue->queue);
-        joined_queue->progress_from_isr(joined_queue->progress_cookie, &woken);
-        taskEXIT_CRITICAL();
+        complete_joined();
         assert(ss_npu_queue_status(q, fence) == 1 && ss_npu_queue_release(q, fence));
         assert(ss_npu_queue_acquire_handle(q, 2) == 1);
     }
@@ -859,6 +905,11 @@ static void queue_client(void *unused)
         const int r = ss_npu_queue_open_linked(os_npu_in_flight(), os_npu_sequences(), &edge, long_graph.data != NULL, &q);
         if (r == 1) break;
         assert(r == 0 && spin < 100000);
+        if (!spin && getenv("STALE_QUEUE")) {
+            os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+            assert(os_npu_queue_sdk_step() == 0 && !first_site);
+            os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+        }
         assert(os_npu_queue_sdk_step() >= 0);
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
     }

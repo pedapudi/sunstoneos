@@ -66,6 +66,19 @@ static void check_expiry(void)
         assert(atomic_load(&npu.gate)==(stop?((UINT64_C(6000000)<<3)|STOP):((UINT64_C(2000000)<<3)|ALLOW)));
     }
     assert(client_events==3&&bootstrap_events==3);
+    /* Dispatch holds the queue claim through expiry, recovery and STOP. */
+    atomic_store(&npu.gate,expiry|ALLOW|ACCEPTED);
+    assert(!os_npu_queue_dispatch()&&atomic_load(&npu.gate)==(expiry|ACCEPTED));
+    os_npu_thermal(1,0,2000000,host_now,OS_NPU_STOP_THERMAL_LEVEL);
+    assert(client_events==4&&bootstrap_events==4&&os_npu_queue_dispatch()==1);
+    for(unsigned stop=0;stop<=1;++stop){
+        atomic_store(&npu.gate,expiry|ALLOW|ACCEPTED);
+        publish_at=1;stop_on_expiry=stop;
+        assert(os_npu_queue_dispatch()==!stop);
+        assert((atomic_load(&npu.gate)&7)==(ACCEPTED|(stop?STOP:ALLOW)));
+    }
+    complete();
+    assert((atomic_load(&npu.gate)&7)==STOP);
     client_events=bootstrap_events=0;
     host_now=0;
 }

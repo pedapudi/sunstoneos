@@ -325,15 +325,19 @@ void os_npu_thermal(int allow,int stop,uint64_t until,uint64_t now,enum os_npu_s
  * generation timestamp, STOP survives completion and a preempted claim must
  * recheck time before issuing work. */
 static void complete(void){atomic_fetch_and_explicit(&npu.gate,~ACCEPTED,memory_order_release);}
-static int claim(void)
+/* An open direct queue already holds ACCEPTED across its lifetime. Its
+ * dispatches check the same deadline without taking a second claim. */
+static int admit(int held)
 {
     uint64_t word=atomic_load_explicit(&npu.gate,memory_order_acquire),now;
     for(unsigned i=0;i<8;++i) {
-        if((word&7)!=ALLOW||!clock_now(&now))return 0;
+        if(!(word&ALLOW))return 0;
+        if((word&7)!=(held?ALLOW|ACCEPTED:ALLOW)||!clock_now(&now))return -1;
         if(now<word>>3){
+            if(held)return 1;
             if(!atomic_compare_exchange_weak_explicit(&npu.gate,&word,word|ACCEPTED,
                 memory_order_acq_rel,memory_order_acquire))continue;
-            if(!clock_now(&now)){complete();return 0;}
+            if(!clock_now(&now)){complete();return -1;}
             if(now<word>>3)return 1;
             complete();
         }
@@ -342,8 +346,9 @@ static int claim(void)
         if(atomic_compare_exchange_strong_explicit(&npu.gate,&word,word&~ALLOW,
             memory_order_acq_rel,memory_order_acquire))return 0;
     }
-    return 0;
+    return -1;
 }
+static int claim(void){return admit(0)==1;}
 /* The refusal at the STOP's cutoff: its value names the STOP's issuer, its cutoff and the refusal in ms after the
  * STOP (SUNSTONE_CRUMB_NPU_STOP_CUTOFF). */
 static uint32_t stop_cutoff_value(uint64_t now,uint64_t cutoff)
@@ -683,7 +688,9 @@ int os_npu_tensor(enum nbg_section_id section,unsigned index,struct npu_runtime_
 struct npu_runtime *os_npu_queue_runtime(void)
 {return caller()&&npu.opened&&os_npu_queued()?&RT:NULL;}
 int os_npu_queue_begin(void)
-{return caller()&&npu.opened&&os_npu_queued()&&claim();}
+{return caller()&&npu.opened&&os_npu_queued()?admit(0):-1;}
+int os_npu_queue_dispatch(void)
+{return live()?admit(1):-1;}
 int os_npu_queue_load_wait(void)
 {
     uint64_t now;
