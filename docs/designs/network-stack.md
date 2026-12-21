@@ -131,7 +131,11 @@ the kernel unless it must wake the other side. This follows the project rule tha
   `ss_sock_tx_commit`, `ss_sock_rx_peek` and `ss_sock_rx_consume`.
   The public application kit exposes copying calls through
   [TCP](../../include/sunstone_tcp.h) and [UDP](../../include/sunstone_udp.h).
-- **Datagrams.** A UDP socket's ring holds records, each prefixed by its length.
+- **Datagrams.** A UDP socket's ring holds records with an eight-byte header.
+  When a send runs out of room, the application publishes the required record
+  size with its wait flags and rechecks space. The network task wakes a
+  transmit waiter when the whole record fits or the socket fails. A receive
+  wait can stay armed at the same time.
 
 An application may overwrite bytes in the TX ring that TCP has sent but not yet seen acknowledged. Retransmission then
 sends the new bytes, which is harmless: TCP computes the checksum while it copies the bytes into the frame, so every

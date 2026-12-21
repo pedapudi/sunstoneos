@@ -12,6 +12,8 @@ extern "C" {
  * receives what is sent to its own port, not what is sent to a multicast group. */
 struct ss_udp;
 
+#define SS_UDP_MAX_PAYLOAD_BYTES 65507u /* IPv4's 65,535 bytes less its 20-byte base header and the 8-byte UDP header. */
+
 /* A socket on a port that the OS chooses, with a buffer of buffer_bytes each way; a datagram takes 8 bytes more than its
  * data. The first use of the network starts Wi-Fi, and the socket opens once the board has joined a network, however long
  * that takes. NULL: buffer_bytes is 0, no memory, or the radio has failed. */
@@ -20,9 +22,11 @@ struct ss_udp *ss_udp_open(uint32_t buffer_bytes);
  * is taken, by another socket or by the OS's own use of it, fails the open once the network has it: the first send or
  * receive returns -1. */
 struct ss_udp *ss_udp_open_on(uint16_t port, uint32_t buffer_bytes);
-/* Queue one datagram: 1, or 0 when it was not sent because the buffer has no room or the socket is not open yet, or -1 when
- * the network has ended, the datagram is empty or it can never fit. The task is notified when the socket opens, but not
- * when the buffer has room again. */
+/* Queue one datagram. Returns 1 when queued, 0 while the socket is opening or the transmit ring lacks room for the
+ * whole record, and -1 on socket failure or when the payload is empty, exceeds SS_UDP_MAX_PAYLOAD_BYTES or can never
+ * fit in the ring. A return of 0 arms the task's notification (index 0) for open completion, enough room for that record
+ * or socket failure. Retry the send after waking. A blocked send replaces the previous transmit wait. A successful
+ * send clears that wait. */
 int ss_udp_send(struct ss_udp *socket, uint32_t address, uint16_t port, const void *data, size_t bytes);
 /* The next datagram, of which data takes at most bytes: its whole length, 0 none yet, -1 the network has ended. A
  * return of 0 has arranged for this task's notification (index 0) when one arrives. An empty datagram is skipped. address and port say who sent it, and may be NULL. */

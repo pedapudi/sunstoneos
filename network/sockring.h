@@ -47,7 +47,7 @@
 struct ss_shared {
     _Alignas(64) _Atomic uint64_t tx_prod;  /* Application: bytes written to the TX ring. */
     _Atomic uint64_t rx_cons;               /* Application: bytes read from the RX ring. */
-    _Atomic uint32_t app_wait;              /* Application: SS_WAIT_* while it sleeps. */
+    _Atomic uint32_t app_wait;              /* Application: wait flags and, for UDP, the needed TX record size. */
     _Atomic uint32_t app_request;           /* Application: SS_REQ_*. */
     _Alignas(64) _Atomic uint64_t tx_cons;  /* Kernel: TX ring bytes it has taken (freed, for a stream socket). */
     _Atomic uint64_t rx_prod;               /* Kernel: bytes written to the RX ring. */
@@ -85,6 +85,9 @@ uint32_t ss_sock_status(const struct ss_sock *s);
 /* Before sleeping: sets the flags of what, then checks again. True when the caller should sleep until woken; false
  * when what it waits for is already there (the flags are then clear). */
 bool ss_sock_wait_prepare(struct ss_sock *s, unsigned what);
+/* Sets both datagram wait interests and rechecks them after a barrier. tx_bytes includes the record header and is 0
+ * when TX is not armed. Returns the ready SS_WAIT_* directions, keeping both interests armed until the next update. */
+unsigned ss_sock_wait_datagram(struct ss_sock *s, bool rx, uint16_t tx_bytes);
 void ss_sock_wait_done(struct ss_sock *s);
 
 /* The kernel's side. */
