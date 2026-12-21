@@ -26,6 +26,7 @@ static atomic_uint closing,pmic_done;
 /* The stop: its target (os_stop_request), the deadline of the class being stepped (0 in a halt's quiet state), the
  * secondary cores parked (1 << core) and the halt's quiet state. */
 static atomic_uint target,parked,halted;
+static atomic_uint overran;
 static atomic_uint_fast64_t stop_deadline;
 static StaticTask_t terminal_state[8];
 SS_LINKED_TASKS(terminal, terminal_state);
@@ -60,6 +61,14 @@ int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
 }
 int os_stop_resident(void){return atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
 int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
+int os_stop_snapshot_ready(void)
+{
+    /* A bounded halt permits console and reset even after an overrun. An expired owner can still write.
+     * Observe the sealed registry after the halt's publication, including faults reported after it. */
+    return os_stop_halted()&&!atomic_load_explicit(&overran,memory_order_acquire)&&
+        os_quiesce_drained_before(OS_QUIESCE_THERMAL)&&
+        !atomic_load_explicit(&board.fatal,memory_order_acquire)&&os_stop_target()==OS_STOP_HALT;
+}
 /* Whether os_stop_request would take T now: no stop yet, or a halt that a reboot or a CRITICAL reading follows. */
 int os_stop_acceptable(enum os_stop_target t)
 {
@@ -153,7 +162,7 @@ struct board_radio;
 extern struct board_radio *os_board_radio(void) __attribute__((weak));
 extern uint32_t board_radio_state(const struct board_radio *) __attribute__((weak));
 static uint64_t class_since,class_bound,renewed,park_since;
-static unsigned class_at,overran,parking;   /* class_since 0: class_at not entered yet */
+static unsigned class_at,parking;   /* class_since 0: class_at not entered yet */
 static uint64_t drain_since;
 /* USB0 (apps/os/usb0.c) and its console (apps/os/console.c). */
 extern int os_usb0_sending(void);
@@ -263,7 +272,8 @@ int os_stop_supervise(void *supervisor)
             /* An owner still stopping past its own bound records where it stood and the stop goes on (D9). */
             if(os_quiesce_overrun((enum os_quiesce_order)class_at,now-class_since,OS_FAILURE_RETURN_US,
                    SUNSTONE_CRUMB_FAIL_RETURN|SUNSTONE_CRUMB_FAIL_CPU_RETURN<<12|0x745)){
-                os_quiesce_note_faults(board_fail_note);overran=1;
+                atomic_store_explicit(&overran,1,memory_order_release);
+                os_quiesce_note_faults(board_fail_note);
             }
             return stop_renew(supervisor,now);
         }
@@ -288,7 +298,8 @@ int os_stop_supervise(void *supervisor)
      * core unparked in the record, and the reset goes ahead. */
     if(!secondaries_parked()&&now-park_since<OS_FAILURE_RETURN_US)return stop_renew(supervisor,now);
     const uint32_t faulted=os_quiesce_faulted();
-    const unsigned detail=(unsigned)t|(overran?OS_STOP_DETAIL_OVERRUN:0)|(faulted?OS_STOP_DETAIL_FAULT:0)|
+    const unsigned detail=(unsigned)t|(atomic_load_explicit(&overran,memory_order_relaxed)?OS_STOP_DETAIL_OVERRUN:0)|
+        (faulted?OS_STOP_DETAIL_FAULT:0)|
         (secondaries_parked()?0:OS_STOP_DETAIL_UNPARKED);
     if(portGET_CORE_ID()!=0)fail(0x73f);
     stop_record();

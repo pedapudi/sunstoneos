@@ -227,8 +227,8 @@ def result_status(channel, deadline):
 
 
 def read_memory(channel, address, size, deadline):
-    """SIZE bytes at physical ADDRESS from a halted OS (SS_HOST_MEMORY_OP), one reply page at a time. Raises Refused when
-    the OS refuses (not halted, or memory it does not map as Normal)."""
+    """SIZE bytes at physical ADDRESS from a quiescent halt (SS_HOST_MEMORY_OP), one reply page at a time.
+    Raises Refused if the halt cannot serve memory or the OS does not map the range as Normal memory."""
     data = bytearray()
     while len(data) < size:
         count = min(REPLY_BYTES, size - len(data))
@@ -243,7 +243,8 @@ def read_memory(channel, address, size, deadline):
 
 
 def await_halt(channel, address, deadline):
-    """Wait until the OS has halted: it serves memory reads only then. ADDRESS is any word it maps (the result record)."""
+    """Wait while the halt is in progress. ADDRESS is a mapped word, usually in the result record.
+    Propagate a refusal once the OS has finished the halt without establishing retirement."""
     while True:
         try:
             read_memory(channel, address, 8, deadline)

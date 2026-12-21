@@ -17,8 +17,8 @@ void os_radio_scan_step(struct board_radio *,int result);
  * REBOOT, REBOOT_USB  the `reboot` and `reboot usb` commands: a system reset with GP2 asking the card gate for one card
  *         boot or for FEL (power-plan D3);
  * THERMAL  a CRITICAL temperature: the CPU close, then reset to FEL as REBOOT_USB;
- * HALT    the `halt` command: owners stop except USB0, the PMIC and thermal; secondary cores park; the board waits for
- *         its power to be removed, or for `reboot` or `reboot usb`.
+ * HALT    the `halt` command: owners stop except USB0, the PMIC and thermal. The board waits with the scheduler running
+ *         for removal of power, `reboot` or `reboot usb`.
  * The values are the stop record's target field (bits 2:0 of LAST's detail); 1 was the removed ROM return and 4 the
  * removed finish-time stop. */
 enum os_stop_target {
@@ -38,8 +38,10 @@ enum os_stop_target {
  * THERMAL). Any task or EL1 context; it notifies the supervisor. */
 int os_stop_request(enum os_stop_target);
 enum os_stop_target os_stop_target(void);
-/* 1 once a halt has reached its quiet state. */
+/* 1 once the halt has finished stepping its stop classes, even if a class faulted. */
 int os_stop_halted(void);
+/* 1 during a halt whose required owners have established retirement within the stop bounds. */
+int os_stop_snapshot_ready(void);
 /* Supervisor pass while a stop runs: steps the stop and renews WDT0 while the current class is inside its bound.
  * Returns 0 when renewal is refused, for the caller's failure exit; the reset ending does not return. */
 int os_stop_supervise(void *supervisor);

@@ -20,10 +20,11 @@ device retirement and its limits.
    removal of power.
 3. The runner reads the result, output regions and OS records with
    `SS_HOST_MEMORY_OP` (0x82). [USB0](../../apps/os/usb0.c) accepts these
-   reads after the supervisor publishes `halted` and checks that the
-   requested pages map as Normal memory. An owner fault or overrun can
-   also lead to `halted`, so the read gate alone is insufficient proof
-   that all writers have stopped.
+   reads during a completed halt with no owner overruns. Each owner in the
+   halt's stop classes must report completion or prove containment of its
+   device. USB0 checks this condition before reading and again before
+   returning each page. Requested pages must map as Normal memory. A
+   memory refusal leaves the console available for a reset.
 4. The runner sends `reboot usb`. The stop continues through thermal
    and PMIC, gives the console reply time to drain and gives cores 1–7
    time to park. Core 0 enters EL3 with status 6 and the target and stop

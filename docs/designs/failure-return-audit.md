@@ -35,6 +35,10 @@ USB0 serves the console and carries the final reply throughout the stop.
 The supervisor excludes it from device retirement. EL3 attempts the
 electrical disconnect at the end of the boot.
 
+A halt still serves the console after an owner overruns or a fault leaves
+retirement unproved. USB0 refuses memory readback in either case. The
+runner records the refusal and requests a reset.
+
 ## A faulted device service closes before it reports
 
 An operation fault is recorded in the device service's own diagnostics.
@@ -69,10 +73,9 @@ fallback.
 Unattended operation needs physical fault and recovery coverage beyond
 normal bench completion. A useful next run would isolate an owner overrun
 and verify its recorded verdict, reset cause and next boot before
-repeating with a retained PMIC request or a failed software reset. A halt
-that reports an overrun must first distinguish a readable snapshot from
-a stop with live application or DMA writers. Before qualifying the PMIC
-restart fallback, EL3 needs an explicit ownership transfer from the OS and
+repeating with a retained PMIC request or a failed software reset. The
+same run can verify that USB0 refuses memory readback after an overrun.
+Before qualifying the PMIC restart fallback, EL3 needs an explicit ownership transfer from the OS and
 a check that other cores cannot access S_TWI0. The current fallback tests
 the controller's idle register state only.
 
