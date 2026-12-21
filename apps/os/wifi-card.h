@@ -65,21 +65,48 @@ const char *os_wifi_card_name(int index);
 /* The installed network's index, -1 for none. */
 int os_wifi_card_selected(void);
 /* What the board remembers of its last join, so the next boot can look for that network where it was and ask for the
- * address it held (docs/wifi-credentials.md). One file, /sunstone/lastjoin, of OS_LAST_JOIN_BYTES: the magic
- * "SSLJOIN1", the channel's frequency in MHz (16 bits, little-endian) at 8, the leased IPv4 address (four bytes, network
- * order) at 12 and the network's file name, NUL-terminated, at 16. It holds radio data and stays on the card; nothing
- * logs it. The width and band of the channel follow from the frequency and the access point's beacon, and an INIT-REBOOT
- * request carries no server identifier (RFC 2131 4.3.2), so neither the width nor the server is kept. */
-#define OS_LAST_JOIN_BYTES 64u
+ * address it held (docs/wifi-credentials.md). One file, /sunstone/lastjoin, of OS_LAST_JOIN_BYTES (little-endian where
+ * not stated): the magic "SSLJOIN3", the leased IPv4 address (four bytes, network order) at 8, the number of channels at
+ * 12 (16 bits), the network's file name, NUL-terminated, at 14 (OS_WIFI_NAME_BYTES), and from 56 the frequencies in MHz
+ * (16 bits each, ascending) of the channels on which the last full scan saw that network with a usable RSN element.
+ * Frequencies, not positions in the profile's channel catalogue, so that a catalogue that changes is noticed, a
+ * frequency the catalogue lacks makes the set unusable and the next boot scans every channel; the file has room for
+ * every catalogue channel (OS_LAST_JOIN_CHANNELS, which board-radio.c checks against the catalogue), so no set is cut.
+ * Files of the earlier versions ("SSLJOIN1", "SSLJOIN2") are ignored. It holds radio data and stays on the card; nothing
+ * logs it, and it holds no access point's address. The width and band of a channel follow from the frequency and the
+ * beacon, and an INIT-REBOOT request carries no server identifier (RFC 2131 4.3.2), so neither is kept. */
+#define OS_LAST_JOIN_CHANNELS 42u
+#define OS_LAST_JOIN_BYTES (56u + 2u * OS_LAST_JOIN_CHANNELS)
 #define OS_LAST_JOIN_PATH "/sunstone/lastjoin"
 #define OS_LAST_JOIN_TEMP "/sunstone/.lastjoin.tmp"
-struct os_last_join { char name[OS_WIFI_NAME_BYTES]; uint16_t frequency; uint32_t address; };
+struct os_last_join { char name[OS_WIFI_NAME_BYTES]; uint32_t address; unsigned count; uint16_t frequency[OS_LAST_JOIN_CHANNELS]; };
 /* The storage service's startup pass hands over the file's bytes; a file that does not parse is as if absent. */
 void os_last_join_load(const uint8_t file[OS_LAST_JOIN_BYTES], size_t bytes);
 /* 1 and the remembered join, or 0. */
 int os_last_join_get(struct os_last_join *out);
-/* Record a join: 1 with the file's bytes when it differs from what is remembered, so the caller writes it; 0 when
- * nothing changed. */
+/* The first scan's channels: the bit i of the result is set for each remembered frequency that is catalogue[i] (the
+ * profile's channels, n of them, at most 64), or 0, the full scan, when no join is remembered or any remembered frequency
+ * is not in the catalogue (the channel plan changed). */
+uint64_t os_last_join_mask(const uint16_t *catalogue, unsigned n);
+/* Whether a first scan over the channels of narrow found enough to join without a full scan: the network was found
+ * (found) and seen on every one of them (seen, in the same bits). One channel without it is ambiguous between a lost
+ * beacon and a moved node: os_last_join_missing names those channels, for one more look at them alone before the plan is
+ * judged to have changed. */
+int os_last_join_complete(uint64_t narrow, uint64_t seen, int found);
+uint64_t os_last_join_missing(uint64_t narrow, uint64_t seen);
+/* The channels of the network a scan will choose. Each result of a configured network with a usable RSN element is noted
+ * with its network's index, its priority against the best network so far (preference, as os_wifi_card_match gives it) and
+ * its channel's catalogue index: the first network starts the set, a network of higher priority starts it again, one of
+ * lower priority is not the choice and adds nothing. *card starts at -1 with each scan. */
+void os_join_seen_note(int *card, uint64_t *mask, int card_index, int preference, unsigned channel);
+/* The file's set from the catalogue (n frequencies) and the mask of its channels, ascending; the count of channels. */
+unsigned os_last_join_set(struct os_last_join *join, const uint16_t *catalogue, unsigned n, uint64_t mask);
+/* 1 when a configured network other than that of the index outranks it: a newly added or higher-priority profile that the
+ * remembered one must not shortcut. */
+int os_wifi_card_outranked(int index);
+/* Record a join: 1 with the file's bytes when it differs from what is remembered (the name, the address or the set of
+ * frequencies, which must be ascending, and at least one), so the caller writes it; 0 when nothing changed or the join
+ * is not valid. */
 int os_last_join_update(const struct os_last_join *now, uint8_t file[OS_LAST_JOIN_BYTES]);
 int os_wifi_survey(struct os_wifi_scan *scan);
 int os_wifi_apply(const struct os_wifi_update *update);

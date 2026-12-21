@@ -251,8 +251,8 @@ int aic8800_transport_start_wifi(struct aic8800_sdio_transport *, struct aic8800
 int aic8800_transport_scan(struct aic8800_sdio_transport *, uint64_t deadline);
 /* The lifting of NO_IR on a channel (aic8800_wifi.h); the transport must be idle. */
 int aic8800_transport_permit_initiation(struct aic8800_sdio_transport *, unsigned channel_index);
-/* The scan over the one configured channel of that index (aic8800_wifi_scan_channel). */
-int aic8800_transport_scan_channel(struct aic8800_sdio_transport *, unsigned channel_index, uint64_t deadline);
+/* The scan over the configured channels of the mask's bits, in one request (aic8800_wifi_scan_channels). */
+int aic8800_transport_scan_channels(struct aic8800_sdio_transport *, uint64_t mask, uint64_t deadline);
 /* Active association requires independent caller authority and observed-beacon
  * evidence in the copied target. No credentials or network-ready state exist.
  * Command acceptance, association and security completion are distinct. */

@@ -90,8 +90,8 @@ int a733_radio_scan(struct a733_radio *,uint64_t deadline);
 /* Owner task, management stage. The lifting of NO_IR on the channel of that index (never one that requires radar
  * detection); scans then probe with the wildcard SSID. */
 int a733_radio_permit_initiation(struct a733_radio *,unsigned channel_index);
-/* The scan over the one configured channel of that index in the Wi-Fi configuration. */
-int a733_radio_scan_channel(struct a733_radio *,unsigned channel_index,uint64_t deadline);
+/* The scan over the configured channels of the mask (bit i: channel i of the Wi-Fi configuration), in one request. */
+int a733_radio_scan_channels(struct a733_radio *,uint64_t mask,uint64_t deadline);
 int a733_radio_connect(struct a733_radio *,const struct aic8800_wifi_target *,uint64_t deadline);
 int a733_radio_disconnect(struct a733_radio *,uint16_t reason,uint64_t deadline);
 int a733_radio_authorize_open(struct a733_radio *,uint64_t record);

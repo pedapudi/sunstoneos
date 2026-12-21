@@ -345,11 +345,11 @@ int aic8800_transport_start_wifi(struct aic8800_sdio_transport *t, struct aic880
     if (ok) { t->wifi = w; t->phase = RUNTIME_STEP; t->wait_until = 0; }
     t->entered = 0; return ok;
 }
-static int scan_begin(struct aic8800_sdio_transport *t, uint64_t deadline, int one, unsigned channel_index)
+static int scan_begin(struct aic8800_sdio_transport *t, uint64_t deadline, uint64_t mask)
 {
     if (!runtime_idle(t) || !t->wifi || t->wifi->state != AIC8800_WIFI_READY || deadline > t->deadline) return 0;
     uint64_t now; t->entered = 1; int ok = observe(t, &now);
-    if (ok) ok = one ? aic8800_wifi_scan_channel(t->wifi, t, now, deadline, channel_index) : aic8800_wifi_scan(t->wifi, t, now, deadline);
+    if (ok) ok = mask ? aic8800_wifi_scan_channels(t->wifi, t, now, deadline, mask) : aic8800_wifi_scan(t->wifi, t, now, deadline);
     if (ok) { t->phase = RUNTIME_STEP; t->wait_until = 0; }
     t->entered = 0; return ok;
 }
@@ -358,9 +358,9 @@ int aic8800_transport_permit_initiation(struct aic8800_sdio_transport *t, unsign
     if (!runtime_idle(t) || !t->wifi) return 0;
     return aic8800_wifi_permit_initiation(t->wifi, t, channel_index);
 }
-int aic8800_transport_scan(struct aic8800_sdio_transport *t, uint64_t deadline) { return scan_begin(t, deadline, 0, 0); }
-int aic8800_transport_scan_channel(struct aic8800_sdio_transport *t, unsigned channel_index, uint64_t deadline)
-{ return scan_begin(t, deadline, 1, channel_index); }
+int aic8800_transport_scan(struct aic8800_sdio_transport *t, uint64_t deadline) { return scan_begin(t, deadline, 0); }
+int aic8800_transport_scan_channels(struct aic8800_sdio_transport *t, uint64_t mask, uint64_t deadline)
+{ return mask && scan_begin(t, deadline, mask); }
 int aic8800_transport_connect(struct aic8800_sdio_transport *t,const struct aic8800_wifi_target *target,uint64_t deadline)
 {
     if(!runtime_idle(t)||!t->wifi||(data_busy(t)||t->security)||!independent(t,target,sizeof(*target))||deadline>t->deadline)return 0;

@@ -71,22 +71,39 @@ before anything else, and a credential run is refused (`refused-before-launch`) 
 
 ## What the board remembers of its last join
 
-`/sunstone/lastjoin` is one 64-byte file the radio owner queues to the storage service (`os_storage_file_replace_detached`)
+`/sunstone/lastjoin` is one 140-byte file the radio owner queues to the storage service (`os_storage_file_replace_detached`)
 when the lease is known and the join differs from what is held, so a stable network costs one write, not one per boot. It
-holds the configured network's file name, the channel's frequency and the leased address (`apps/os/wifi-card.h`). It is radio
-data: it stays on the card, and no log or commit carries its values.
+holds the configured network's file name, the leased address and the set of channels (their frequencies) on which the last
+full scan saw that network with a usable RSN element (`apps/os/wifi-card.h`). The file has room for every channel of the
+profile's catalogue, so the set is never cut. It is radio data: it stays on the card, it holds no access point's address,
+and no log or commit carries its values. A file of an earlier version is ignored, and that boot scans every channel.
 
-At the next boot the first scan covers that channel alone (`aic8800_transport_scan_channel`, about one dwell in place of
-thirty-six) and accepts only that network. If the network is not there, or is no longer configured, the full scan follows at
-once, as without the file. After the handshake the DHCP client asks for the remembered address (INIT-REBOOT, RFC 2131 3.2 and
-4.3.2; `net_dhcp_start_reboot`), which needs no server identifier and no discovery. A NAK, or two unanswered requests (1 s and
-2 s), sends it to discovery.
+**The first scan of a boot covers those channels and no others**, in one scan request (`aic8800_transport_scan_channels`).
+It chooses with the full scan's rule (the network of highest priority, then the highest expected rate, then the stronger
+signal), so with an unchanged channel plan its choice is the full scan's. This holds for a network of one access point and
+for a network of several under one name (a mesh): a node that has moved to another channel since the last full scan is
+found there, and a closer node on a second channel is found because that channel is in the set. The cost is about 0.11 s
+for each remembered channel on a passive scan (one beacon interval), against about 4 s for all of them, and less with a
+country set, where the channels that may initiate are probed.
 
-The narrow first scan accepts only the remembered network, so a configured network of higher priority that is present on
-another channel that boot is not chosen until a later full scan (a reconnection after a loss, or a boot where the remembered
-network is absent). Another access point of the same network on the remembered channel may answer and be chosen, by the
-usual rate and signal rule; the remembered address is then asked of its server, which answers NAK, or not at all, if it is
-on a different subnet, and the client discovers. The width and band follow from the frequency and the access point's beacon, so neither is kept.
+When the network is not seen on one of the remembered channels, the first scan looks once more at the missing channels
+alone (one more dwell on each, about 0.11 s per channel): one miss is ambiguous between a lost beacon and a node that moved,
+and a second dwell tells them apart for a fraction of a full scan's cost. The full scan follows at once, and refreshes the
+set, when the network is still missing on a channel after that (a missing network on a channel is evidence that the channel
+plan changed), when it was seen on none, when it is no longer configured, or when a remembered frequency is not in the
+profile's catalogue. A narrow scan never changes the set. The known limit: a node added on a channel that is not in the set is
+seen only at the next full scan, such as the recovery after a loss of the link or a boot where the network was missing on a
+channel. After the handshake the DHCP client asks for the remembered address (INIT-REBOOT, RFC 2131 3.2 and 4.3.2;
+`net_dhcp_start_reboot`), which needs no server identifier and no discovery. The address is kept per network, since a mesh
+has one DHCP server; a different subnet is answered by a NAK and discovery. A NAK, or no answer on the retransmission
+schedule, sends it to discovery.
+
+The shortcut covers the remembered network only, so it is used only while no other configured network outranks it: a
+profile added since, or of higher priority that was out of range last time, sends the boot to the full scan, which can
+choose it. The choice of the full scan is the choice of the narrow one otherwise. The set is refreshed by every full scan,
+including the one after a loss of the link.
+
+The width and band follow from the frequency and the access point's beacon, so neither is kept.
 
 ## What is checked
 
