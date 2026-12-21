@@ -60,10 +60,35 @@ static const struct ss_obs_field sensor_fields[] = {
     B("stale","Reading expired at the policy update")
 };
 
+static struct ss_obs_writer thermal_policy;
+static const char *const cooling_stages[] = {"none","step","floor"};
+static const struct ss_obs_field policy_fields[] = {
+    E("level",policies,"Thermal policy across all channels"),
+    E("cooling",cooling_stages,"Requested CPU cooling stage"),
+    U("seen",NULL,"Channels with a valid reading since boot"),
+    U("passive",NULL,"Channels holding a passive trip"),
+    U("stale",NULL,"Channels expired at the policy update"),
+    U("update_us","us","Time of the last policy evaluation"),
+    U("fresh_until_us","us","Inclusive deadline of the oldest reading once all channels have reported"),
+    {.name="step_us", .type=SS_OBS_U64, .unit="us", .kind=SS_OBS_COUNTER, .meaning="Time requesting intermediate CPU clocks since boot"},
+    {.name="floor_us", .type=SS_OBS_U64, .unit="us", .kind=SS_OBS_COUNTER, .meaning="Time requesting minimum CPU clocks since boot"}
+};
+
 void os_obs_thermal(const struct a733_thermal_policy *p, unsigned level)
 {
+    /* Only the thermal task publishes. Charge the interval to the preceding
+     * request, even when a single interrupt starts or ends a short trip. */
+    static enum a733_thermal_cooling previous;
+    static uint64_t last_us, step_us, floor_us;
+    if (previous == A733_THERMAL_COOL_STEP) step_us += p->last_us - last_us;
+    if (previous == A733_THERMAL_COOL_FLOOR) floor_us += p->last_us - last_us;
+    last_us = p->last_us;
+    previous = level == A733_THERMAL_CRITICAL ? A733_THERMAL_COOL_NONE : p->cooling;
+
+    uint64_t oldest = UINT64_MAX;
     for (unsigned i=0; i<COUNT(sensors); ++i) {
         unsigned seen = p->seen & (1u << i);
+        if (p->seen_us[i] < oldest) oldest = p->seen_us[i];
         struct ss_obs_value values[] = {
             {.present=!!seen, .as.i64=p->millicelsius[i]}, VALUE(level),
             MAYBE(seen,p->seen_us[i]), MAYBE(seen,p->seen_us[i]+A733_THERMAL_STALE_US),
@@ -71,6 +96,12 @@ void os_obs_thermal(const struct a733_thermal_policy *p, unsigned level)
         };
         publish(&sensors[i], values, COUNT(values));
     }
+    struct ss_obs_value policy[] = {
+        VALUE(level), VALUE(previous), VALUE(p->seen), VALUE(p->passive), VALUE(p->stale), VALUE(last_us),
+        MAYBE(p->seen == (1u << COUNT(sensors)) - 1, oldest + A733_THERMAL_STALE_US),
+        VALUE(step_us), VALUE(floor_us)
+    };
+    publish(&thermal_policy, policy, COUNT(policy));
 }
 
 static const char *const clock_names[A733_CPU_DOMAINS] = {
@@ -484,6 +515,7 @@ int os_obs_devices_start(void)
 {
     for (size_t i=0;i<COUNT(sensors);++i)
         if (!create(sensor_names[i],sensor_fields,COUNT(sensor_fields),&sensors[i])) return 0;
+    if (!create("thermal/policy",policy_fields,COUNT(policy_fields),&thermal_policy)) return 0;
     for (size_t i=0;i<COUNT(clocks);++i)
         if (!os_obs_clock_register(&clocks[i],clock_names[i])) return 0;
     os_cpu_obs_publish();

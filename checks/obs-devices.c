@@ -1,6 +1,7 @@
 /* Native producer schemas, missing samples and attachment reuse. The fixture
  * supplies owner state and reads it through the public registry interface. */
 #include "os_obs_devices.h"
+#include "obs-view.h"
 #include "sunstone_obs_owner.h"
 #include "ss_account.h"
 #include "sunstone_cpu_observation.h"
@@ -138,6 +139,64 @@ static void ledger_readers(void)
     ss_obs_close(&reader);
 }
 
+static int notify(void *cookie, enum a733_thermal_level level) { return 1; }
+
+static void thermal_sample(struct a733_thermal_policy *p, uint64_t us, uint8_t valid, int32_t gpu)
+{
+    struct a733_thermal_sample s={.observed_us=us,.sequence=p->sequence+1,.valid=valid,
+        .millicelsius={-4250,40000,40000,40000,gpu}};
+    os_obs_thermal(p,a733_thermal_policy_update(p,us,A733_THERMAL_SAMPLE,&s));
+}
+
+static void thermal_observations(void)
+{
+    struct a733_thermal_policy p={0};
+    const char *path="thermal/policy";
+    assert(!field("thermal/cpub","temperature").present && !field(path,"cooling").present);
+    assert(a733_thermal_policy_init(&p,0,notify,NULL));
+    thermal_sample(&p,12,1,0);
+    assert((int64_t)field("thermal/cpub","temperature").value==-4250);
+    assert(field("thermal/cpub","fresh_until_us").value==12+A733_THERMAL_STALE_US);
+    assert(!field("thermal/ddr","temperature").present && !field(path,"fresh_until_us").present);
+    assert(field(path,"seen").value==1);
+
+    /* Both stages fit between consecutive 125 ms report rows. */
+    thermal_sample(&p,1000,31,90000);
+    thermal_sample(&p,13000,31,100000);
+    thermal_sample(&p,25000,31,88000);
+    assert(field(path,"passive").value==16 && field(path,"cooling").value==A733_THERMAL_COOL_FLOOR);
+    assert(field(path,"step_us").value==12000 && field(path,"floor_us").value==12000);
+    thermal_sample(&p,50000,31,40000);
+    assert(field(path,"cooling").value==A733_THERMAL_COOL_NONE && field(path,"floor_us").value==37000);
+
+    thermal_sample(&p,1050001,15,0);
+    assert(field(path,"fresh_until_us").value==1050000 && field(path,"stale").value==16);
+    assert(field("thermal/gpu","stale").value && field(path,"passive").value==0);
+    struct os_obs_view *v=os_obs_view_open("sensors",path);
+    assert(v);
+    os_obs_view_begin(v);
+    os_obs_view_now(v,1050001);
+    const char *line;
+    size_t bytes;
+    int rc, found=0;
+    while ((rc=os_obs_view_next(v,&line,&bytes))==1) if (bytes) {
+        assert(strstr(line,"thermal/policy level=throttle cooling=floor") && strstr(line,"expired=true"));
+        ++found;
+    }
+    assert(rc==0 && found==1);
+    os_obs_view_close(v);
+    thermal_sample(&p,1075000,16,40000);
+    assert(field(path,"level").value==A733_THERMAL_NORMAL && !field(path,"stale").value);
+    assert(field(path,"update_us").value==1075000 && field(path,"fresh_until_us").value==2050001);
+    assert(field(path,"step_us").value==12000 && field(path,"floor_us").value==61999);
+
+    /* Owner failure can override the last cooling request without a new sample. */
+    thermal_sample(&p,1100000,31,90000);
+    os_obs_thermal(&p,A733_THERMAL_CRITICAL);
+    assert(field(path,"level").value==A733_THERMAL_CRITICAL && !field(path,"cooling").value);
+    assert(field(path,"step_us").value==12000);
+}
+
 int main(void)
 {
     assert(os_obs_devices_start());
@@ -148,12 +207,7 @@ int main(void)
     os_obs_port_state(&bus,0);
     assert(field("device/fixture-bus","state").value==0 && field("device/fixture-bus","fault").value==15);
     assert(field("device/fixture-bus","detail").value==27);
-    assert(!field("thermal/cpub","temperature").present);
-    struct a733_thermal_policy p={.seen=1,.millicelsius={-4250},.seen_us={12},.stale=1};
-    os_obs_thermal(&p,A733_THERMAL_THROTTLE);
-    assert((int64_t)field("thermal/cpub","temperature").value==-4250 && field("thermal/cpub","stale").value);
-    assert(field("thermal/cpub","fresh_until_us").value==12+A733_THERMAL_STALE_US);
-    assert(!field("thermal/ddr","temperature").present);
+    thermal_observations();
     assert(!field("mem/ledger","free_bytes").present);
     os_obs_ledger(&memory);
     assert(field("mem/ledger","free_bytes").value==memory.free_bytes);
