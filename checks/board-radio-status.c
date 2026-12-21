@@ -52,10 +52,32 @@ int main(void)
     publish_status(&radio,WIFI_STATE);
     assert(rate_reads==1&&snapshot.rate_kbit==150000&&snapshot.measured_us==550&&snapshot.signal_dbm==-61);
 
+    radio.station.wifi.disconnect_reason=3; /* Local request, not the firmware indication. */
+    radio.station.wifi.station_event.kind=AIC8800_WIFI_DISCONNECTION;
+    radio.station.wifi.station_event.status=4;
     radio.station.netdev.link_lost=1;
     publish_status(&radio,WIFI_STATE);
     assert(snapshot.phase==OS_WIFI_WAITING&&snapshot.cause==OS_WIFI_LINK_LOST);
     assert(!snapshot.address&&!snapshot.online_since_us&&!snapshot.measured_us);
+
+    assert(snapshot.disconnect_reason==4&&!snapshot.dns&&!snapshot.gateway);
+
+    radio.station.wifi.station_event.kind=AIC8800_WIFI_ASSOCIATION;
+    radio.station.wifi.station_event.status=0;
+    radio.station.netdev.link_lost=0;
+    lease=0;
+    publish_status(&radio,WIFI_STATE);
+    assert(snapshot.phase==OS_WIFI_ADDRESSING&&snapshot.disconnect_reason==4);
+    lease=0xc0000220;clock_us=900;
+    publish_status(&radio,WIFI_STATE);
+    assert(snapshot.phase==OS_WIFI_ONLINE&&snapshot.address==lease&&snapshot.online_since_us==900);
+    assert(snapshot.disconnect_reason==4);
+
+    /* A beacon loss carries no reason code. */
+    radio.station.wifi.station_event.kind=AIC8800_WIFI_DISCONNECTION;
+    radio.station.netdev.link_lost=1;
+    publish_status(&radio,WIFI_STATE);
+    assert(!snapshot.disconnect_reason&&!snapshot.address);
 
     radio.recover=RECOVER_PARK;
     radio.station.stop_requested=1;

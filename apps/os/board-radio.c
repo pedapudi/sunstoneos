@@ -1539,10 +1539,12 @@ static void publish_status(struct board_radio *r,enum wifi_status_update update)
         }
     }
     struct os_wifi_status *s=&r->wifi_status;
+    /* disconnect_reason in the driver is the outbound command argument. Keep the last indication across joins. */
+    const uint16_t reason=w->station_event.kind==AIC8800_WIFI_DISCONNECTION?w->station_event.status:s->disconnect_reason;
     const int sample=update==WIFI_SAMPLE||update==WIFI_MEASURED;
     if(!sample&&s->phase==phase&&s->cause==cause&&s->address==address&&s->saved_networks==saved_networks&&
        s->reconnects==r->recover_count&&s->refused==r->conn_failures&&s->auth_failed==r->auth_failures&&
-       s->disconnect_reason==w->disconnect_reason)return;
+       s->disconnect_reason==reason)return;
     const int has_candidate=r->cand_found&&joining;
     const uint8_t *ssid;size_t ssid_bytes;
     memset(s->ssid,0,sizeof s->ssid);s->ssid_bytes=0;
@@ -1573,7 +1575,7 @@ static void publish_status(struct board_radio *r,enum wifi_status_update update)
     }
     if(s->address!=address)s->online_since_us=address?sunstone_deadline_now_us():0;
     s->address=address;s->gateway=address?net_gateway(net):0;s->dns=address?net_dns_server(net):0;
-    s->phase=phase;s->cause=cause;s->saved_networks=saved_networks;s->disconnect_reason=w->disconnect_reason;
+    s->phase=phase;s->cause=cause;s->saved_networks=saved_networks;s->disconnect_reason=reason;
     s->reconnects=r->recover_count;s->refused=r->conn_failures;s->auth_failed=r->auth_failures;
     os_wifi_status_publish(s);
 }
@@ -1824,28 +1826,31 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         }
         return publish(r,BOARD_RADIO_PENDING);
     case RECOVER_SECURITY:
+    case RECOVER_RESUME:
         if(r->station.supplicant.state==AIC8800_SUPPLICANT_FAULT)return retain(r);
         if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
         if(r->station.wifi.link==AIC8800_WIFI_LINK_UNRESOLVED)return retain(r);
         if(r->station.wifi.link==AIC8800_WIFI_LINK_DOWN){
-            recover_failed(r,RETRY_AUTH);
+            /* Firmware can report another loss between authorization and network attachment. A completed
+             * handshake rules out an authentication failure for this loss. */
+            recover_failed(r,r->recover==RECOVER_RESUME?RETRY_LINK:RETRY_AUTH);
             r->recover_step_deadline=0;
             r->recover=RECOVER_RETIRE;
             r->event_ready=1;
             return publish(r,BOARD_RADIO_PENDING);
         }
-        if(now>=r->recover_step_deadline||r->serve_ended||r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED){
-            if(!r->serve_ended)recover_failed(r,RETRY_AUTH);
-            return recover_disconnect(r,now);
+        if(r->recover==RECOVER_SECURITY){
+            if(now>=r->recover_step_deadline||r->serve_ended||r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED){
+                if(!r->serve_ended)recover_failed(r,RETRY_AUTH);
+                return recover_disconnect(r,now);
+            }
+            if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
+                r->conn_failures=0;r->auth_failures=0;
+                r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
+                r->event_ready=1;
+            }
+            return publish(r,BOARD_RADIO_PENDING);
         }
-        if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
-            r->conn_failures=0;r->auth_failures=0;
-            r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
-            r->event_ready=1;
-        }
-        return publish(r,BOARD_RADIO_PENDING);
-    case RECOVER_RESUME:
-        if(result!=A733_STATION_MANAGEMENT)return publish(r,BOARD_RADIO_PENDING);
         if(!r->station.netdev.initialized){
             /* The network has never started: the initial path's authorized branch starts it and takes the address
              * stage's bound from there. */
