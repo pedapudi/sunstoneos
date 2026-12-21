@@ -21,17 +21,21 @@ def main():
     source = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(source)
     stop, application = ((ROOT / 'apps/os' / name).read_text() for name in ('cpu-return.c', 'application.c'))
-    state = ''.join(re.findall(r'^static (?:uint64_t class_since|unsigned class_at|uint64_t drain_since)[^\n]*\n', stop, re.M))
+    state = ''.join(re.findall(
+        r'^static (?:atomic_uint overran|uint64_t class_since|unsigned class_at|uint64_t drain_since)[^\n]*\n', stop, re.M))
     (out / 'stop.inc').write_text(
         state + 'static void park_secondaries(uint64_t now){parking=1;park_since=now;}\n'
         'int os_application_stopped(void)' + source.function(application, 'os_application_stopped') +
         '\nstatic enum os_quiesce_result application_quiesce_step(struct os_quiesce *q)' +
         source.function(application, 'application_quiesce_step') +
+        '\nint os_stop_halted(void)' + source.function(stop, 'os_stop_halted') +
+        '\nint os_stop_snapshot_ready(void)' + source.function(stop, 'os_stop_snapshot_ready') +
         '\nint os_stop_supervise(void *supervisor)' + source.function(stop, 'os_stop_supervise') + '\n')
     subprocess.run(['clang-21', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'), '-I' + str(out),
                     str(ROOT / 'checks/os-stop-supervise.c'), str(ROOT / 'apps/os/quiesce.c'), '-o', str(out / 'stop')], check=True)
-    subprocess.run([str(out / 'stop')], check=True)
+    for case in ('healthy', 'overrun', 'contained', 'uncontained', 'late-fault'):
+        subprocess.run([str(out / 'stop'), case], check=True)
 
 
 if __name__ == '__main__':

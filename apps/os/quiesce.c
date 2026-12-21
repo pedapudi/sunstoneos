@@ -113,8 +113,7 @@ static int owner_finished(const struct os_quiesce *p)
 }
 int os_quiesce_drained_before(enum os_quiesce_order order)
 {
-    /* Supervisor only, after registration is sealed. */
-    for(struct os_quiesce *p=owners;p;p=p->next)
+    for(struct os_quiesce *p=__atomic_load_n(&owners,__ATOMIC_ACQUIRE);p;p=p->next)
         if(p->order<order&&!skipped(p)&&!owner_finished(p))return 0;
     return 1;
 }

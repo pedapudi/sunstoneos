@@ -110,7 +110,8 @@ int os_quiesce_recorded(const struct os_quiesce *);
 void os_quiesce_note_recorded(void (*note)(uint32_t,uint32_t,const void *),int all);
 /* An owner's fault left its device contained (the field above). Call before the fault is recorded. */
 void os_quiesce_contained(struct os_quiesce *);
-/* 1 when every owner of an earlier class has finished: DONE, or FAULT with its device contained. Supervisor only. */
+/* 1 when every owner of an earlier class has finished: DONE, or FAULT with its device contained.
+ * The caller must run on the supervisor after registration is sealed or observe the published halt first. */
 int os_quiesce_drained_before(enum os_quiesce_order);
 void os_quiesce_note_faults(void (*note)(uint32_t,uint32_t,const void *));
 /* Supervisor only, at the return's bound, before the faults are noted: each owner still PENDING records its progress. */

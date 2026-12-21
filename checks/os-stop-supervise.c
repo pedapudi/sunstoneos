@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include "quiesce.h"
 #include "cpu-return.h"
 #define STOP_REPLY_US 1000u
@@ -37,6 +38,7 @@ static int os_application_finished(void){return 1;}     /* ss_finish has returne
 static unsigned os_space_stop_application(void){const unsigned left=workers;if(workers)--workers;return left;}
 #include "stop.inc"
 static uint64_t left[OS_QUIESCE_PMIC+1];        /* the deadline less the time, when the class is first asked */
+static int queue_stuck,device_fault;
 static enum os_quiesce_result asked(struct os_quiesce *q)
 {
     if(!left[q->order]){
@@ -44,7 +46,12 @@ static enum os_quiesce_result asked(struct os_quiesce *q)
         left[q->order]=os_stop_deadline_us()-now_us;
         assert(!workers);
     }
-    return q->order==OS_QUIESCE_QUEUES?OS_QUIESCE_PENDING:OS_QUIESCE_DONE;    /* the queue owner never stops */
+    if(q->order==OS_QUIESCE_DEVICES&&device_fault){
+        if(device_fault==1)os_quiesce_contained(q);
+        assert(os_quiesce_fault(q,1,0,NULL));
+        return OS_QUIESCE_FAULT;
+    }
+    return q->order==OS_QUIESCE_QUEUES&&queue_stuck?OS_QUIESCE_PENDING:OS_QUIESCE_DONE;
 }
 /* An owner that counts its work only once asked (apps/os/storage.c storage_quiesce_step): the bound it states in its
  * first step is longer than the shared one, and the class's deadline follows it. */
@@ -64,22 +71,35 @@ static struct os_quiesce application={.owner=OS_QUIESCE_APPLICATION,.order=OS_QU
     thermal={.owner=OS_QUIESCE_THERMAL_OWNER,.order=OS_QUIESCE_THERMAL,.step=asked,.bound_us=9000},
     clock={.owner=OS_QUIESCE_CPU_CLOCK,.order=OS_QUIESCE_CLOCK,.step=counts};
 static void passes(unsigned n){while(n--){assert(os_stop_supervise(&board)==1);now_us+=1000;}}
-int main(void)
+int main(int argc,char **argv)
 {
+    assert(argc==2);
+    queue_stuck=!strcmp(argv[1],"overrun");
+    device_fault=!strcmp(argv[1],"contained")?1:!strcmp(argv[1],"uncontained")?2:0;
+    const int late_fault=!strcmp(argv[1],"late-fault");
     workers=2;
     assert(os_quiesce_register(&application)&&os_quiesce_register(&queue)&&os_quiesce_register(&device)&&os_quiesce_register(&thermal)&&
         os_quiesce_register(&clock));
     target=OS_STOP_HALT;
+    passes(1);
+    assert(!os_stop_halted()&&!os_stop_snapshot_ready());
     passes(40+OS_FAILURE_RETURN_US*3/2/1000);
     assert(!workers&&left[OS_QUIESCE_QUEUES]==5000&&left[OS_QUIESCE_DEVICES]==7000);
-    assert(os_quiesce_result(&queue)==OS_QUIESCE_FAULT&&os_quiesce_result(&device)==OS_QUIESCE_DONE&&
+    assert(os_quiesce_result(&queue)==(queue_stuck?OS_QUIESCE_FAULT:OS_QUIESCE_DONE)&&
+        os_quiesce_result(&device)==(device_fault?OS_QUIESCE_FAULT:OS_QUIESCE_DONE)&&
         os_quiesce_result(&clock)==OS_QUIESCE_DONE);
-    assert(atomic_load(&halted)&&!os_stop_deadline_us()&&!left[OS_QUIESCE_THERMAL]);
+    assert(os_stop_halted()&&!os_stop_deadline_us()&&!left[OS_QUIESCE_THERMAL]);
+    assert(os_stop_snapshot_ready()==(!queue_stuck&&device_fault!=2));
+    if(late_fault){
+        assert(os_quiesce_fault(&device,1,0,NULL));
+        assert(os_stop_halted()&&!os_stop_snapshot_ready());
+    }
     /* A reboot after a halt goes on with the classes the halt kept. */
     target=OS_STOP_REBOOT;
+    assert(!os_stop_snapshot_ready());
     if(!setjmp(ended)){passes(5);assert(!"no reset");}
     assert(left[OS_QUIESCE_THERMAL]==9000);
-    assert(ending==(OS_STOP_REBOOT|OS_STOP_DETAIL_OVERRUN|OS_STOP_DETAIL_FAULT));
-    puts("PASS stop: every class is asked under its own deadline, grown to a bound an owner states once asked; a finished "
-        "application's tasks stop first");
+    assert(ending==(OS_STOP_REBOOT|(queue_stuck?OS_STOP_DETAIL_OVERRUN:0)|
+        ((queue_stuck||device_fault||late_fault)?OS_STOP_DETAIL_FAULT:0)));
+    printf("PASS halt memory admission and bounded reset for %s\n",argv[1]);
 }

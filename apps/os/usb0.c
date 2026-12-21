@@ -180,14 +180,17 @@ static void memory_request(void)
 {
     static const struct a733_mapping_rule normal={A733_MAPPING_READ,2,
         {{A733_MAIR_NORMAL_WB,A733_SH_ANY},{A733_MAIR_NORMAL_NC,A733_SH_ANY}},0,1};
+    const char *unavailable="memory readback requires a quiescent halt";
     if(request.flags||request.offset||!request.count){refuse(request.op,"malformed memory request");return;}
     if(!os_stop_halted()){refuse(request.op,"memory is read only once the board has halted");return;}
+    if(!os_stop_snapshot_ready()){refuse(request.op,unavailable);return;}
     size_t n=request.count<os_host_frame_bytes()?request.count:os_host_frame_bytes();
     const uintptr_t address=(uintptr_t)request.argument;
     if(address!=request.argument||!a733_mapping_check_pages(aarch64_device_translate,address,address,n,&normal)){
         refuse(request.op,"the OS does not map that memory as Normal");return;}
     struct ss_host_frame *h=os_host_frame();
     memcpy(h+1,(const void *)address,n);
+    if(!os_stop_snapshot_ready()){refuse(request.op,unavailable);return;}
     os_reply(1,n,(uint32_t)n,0,request.op);
     queue(h,sizeof(*h)+n);
 }

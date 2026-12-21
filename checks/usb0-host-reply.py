@@ -82,11 +82,17 @@ static void os_usb0_notify(void){++notifications;}
 /* SS_HOST_MEMORY_OP: the OS serves memory once halted, and only what its tables map as Normal. The model maps the
  * process's memory as Normal write-back, except the page of `unmapped`. */
 #include "a733_mapping_check.h"
-static int halted;
+static int halted,snapshot_ready,revoke_snapshot,translation_calls;
 static int os_stop_halted(void){return halted;}
+static int os_stop_snapshot_ready(void){return snapshot_ready;}
 static _Alignas(4096) uint8_t unmapped[4096];
 int aarch64_device_translate(uintptr_t a,int write,struct aarch64_translation *t)
-{(void)write;if(a>>12==(uintptr_t)unmapped>>12)return 0;t->physical=a;t->attributes=0xff;t->shareability=3;return 1;}
+{
+    (void)write;++translation_calls;
+    if(revoke_snapshot)snapshot_ready=0;
+    if(a>>12==(uintptr_t)unmapped>>12)return 0;
+    t->physical=a;t->attributes=0xff;t->shareability=3;return 1;
+}
 static _Noreturn void stop(unsigned site,int result_code){(void)result_code;reason=site;longjmp(stopped,1);}
 
 static unsigned tud_vendor_available(void){return (unsigned)(rx_len-rx_cursor);}
@@ -200,21 +206,29 @@ static void channel_cases(void)
         .argument=SS_HOST_CONSOLE_LINE_MAX+1},"a command line has 1 to 256 bytes");
     refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.flags=SS_HOST_CONSOLE_RUN},"malformed console request");
     refused_with((struct ss_host_request){.op=SS_HOST_CONSOLE_OP,.flags=7,.count=8},"malformed console request");
-    /* Memory: malformed, before the halt, unmapped, then a read once halted. */
+    /* Memory: malformed, before the halt, unsafe halt, unmapped, revoked or successful. */
     static uint8_t memory[100];
     for(unsigned i=0;i<sizeof memory;++i)memory[i]=(uint8_t)(i*7+3);
     refused_with((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.argument=(uintptr_t)memory},"malformed memory request");
     refused_with((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.count=100,.argument=(uintptr_t)memory},
         "memory is read only once the board has halted");
     halted=1;
+    refused_with((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.count=100,.argument=(uintptr_t)memory},
+        "memory readback requires a quiescent halt");
+    assert(!translation_calls);
+    snapshot_ready=1;
     refused_with((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.count=8,.argument=(uintptr_t)unmapped},
         "the OS does not map that memory as Normal");
+    revoke_snapshot=1;
+    refused_with((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.count=100,.argument=(uintptr_t)memory},
+        "memory readback requires a quiescent halt");
+    revoke_snapshot=0;snapshot_ready=1;
     feed((struct ss_host_request){.op=SS_HOST_MEMORY_OP,.count=100,.argument=(uintptr_t)memory});
     {struct ss_host_frame m=os_frame_sent();
      assert(m.op==SS_HOST_MEMORY_OP&&m.state==1&&m.bytes==100&&m.total==100&&!memcmp(wire+sizeof(m),memory,100));}
-    halted=0;
     /* A console command: the line follows its request, possibly in pieces; output pages of count bytes, then the end
-     * with the exit status. */
+     * with the exit status. The console still runs when a halted snapshot is refused. */
+    snapshot_ready=0;
     static const char text[]="log -i usb";
     struct {struct ss_host_request r;char line[sizeof text-1];} __attribute__((packed)) run=
         {{.op=SS_HOST_CONSOLE_OP,.flags=SS_HOST_CONSOLE_RUN,.count=4,.argument=sizeof text-1},{0}};
