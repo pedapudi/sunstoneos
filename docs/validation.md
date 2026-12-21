@@ -165,9 +165,17 @@ that the images' atomics need. Declare the answer in the same file that adds an 
 
 ### The gate yields the disk to board runs
 
-The gate and the landing run at nice +10 and the idle I/O class, and image-copying checks copy sparsely
-([board runner](board-runner.md#board-runs-keep-their-timing-while-the-gate-runs)). A check that copies a disk image calls
-`harness.copy_image`, not `shutil.copyfile`; `checks/host-priority.py` checks the priorities and the sparse copy.
+The gate and landing run at nice +10 in the idle I/O class so the
+[board runner](board-runner.md#board-runs-keep-their-timing-while-the-gate-runs)
+can collect timing data. Use `harness.copy_image` for a sparse disk copy.
+`checks/host-priority.py` checks the priorities and the sparse copy.
+
+To run `fsck.fat -n` on a partition of a host image, use
+[`fsck_partition(image, first, sectors)`](../checks/fat_fixture.py).
+Both numbers count 512-byte sectors. Check the returned process status
+and diagnostics. The helper rejects short input and releases the sparse
+copy in memory when the last file descriptor closes. It reads the entire
+partition, so allow for its full size in memory if the input is dense.
 
 ### Temporary files and retained evidence
 

@@ -85,6 +85,16 @@ passed all of them. Host models check software behavior. Only the
 
 ## Development follow-ups
 
+**Host validation on December 21.** The combined run at `66f50441b`
+passed 472 of 479 steps, including all 58 QEMU boot cases. Seven host
+fixtures had stale assumptions about boot headers, HDMI mappings or
+storage callbacks. The focused run at `6b20e4bbb` passed all 16 steps
+after the repairs. A separate HDMI check verified remapping a frame
+from a prior session. The six FAT fixtures and their builds passed all
+10 steps at `514db8e46`. These follow-ups changed checks and documentation
+only. The combined run still lacks a passing landing record. Neither
+board was used for these changes.
+
 1. **Prepare the runner before any bench card write.** The daemon and client
    need the same [admission policy](board-runner.md). The host scratch
    registry needs the exact capacity in 512-byte sectors. Two independent
