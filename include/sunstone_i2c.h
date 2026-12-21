@@ -26,9 +26,10 @@
  * SS_I2C_TIMEOUT.
  *
  * The caller keeps the message list and its buffers unchanged and valid from
- * ss_i2c_submit until ss_i2c_result returns 1. One transfer per bus is in
- * flight. A bus whose state is uncertain (a transfer the OS could not end, or
- * a release it could not prove) is retained: every later call returns -1. */
+ * ss_i2c_submit until that task collects the result or close succeeds. Each
+ * bus accepts one transfer at a time, including any uncollected result. If
+ * the OS cannot prove that a bus was released, it retains the bus and refuses
+ * further open, submit and close calls. */
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
@@ -82,20 +83,22 @@ struct ss_i2c_info {
  * state the OS expects. Repeating it on an open bus returns 1
  * and does nothing. */
 int ss_i2c_open(unsigned bus, uint32_t rate_hz);
-/* Start a transfer: 1 started, 0 the bus still has a transfer or an uncollected result (repeat it after
- * ss_i2c_wait), -1 refused (invalid list, the bus is not open, or the service is stopping). */
+/* Start a transfer: 1 started, 0 the bus still has a transfer or an uncollected
+ * result, -1 refused (invalid list, the bus is not open, or the service is stopping). */
 int ss_i2c_submit(unsigned bus, const struct ss_i2c_message *messages, uint32_t count, uint32_t timeout_us);
-/* 1 finished (result is filled and the bus is free for the next submit), 0 still
- * running, -1 no transfer in flight. */
+/* Collect the calling task's result once. Returns 1 with the result and frees
+ * the slot, 0 while the task's transfer is active, or -1 if it owns no transfer. */
 int ss_i2c_result(unsigned bus, struct ss_i2c_result *result);
-/* Sleep until a transfer on any bus finishes or wait_us passes. Call the class
- * operation again after waking; wake-ups may coalesce. */
+/* Wait at most wait_us for a transfer submitted by this task to finish on any
+ * bus. Returns immediately if the task has a result or no pending transfer.
+ * Call the class operation again after waking. Wake-ups may coalesce. */
 void ss_i2c_wait(uint32_t wait_us);
 /* Counters and observations of the bus: valid at any time for a header bus, and the way to read why an open failed
  * (fault, fault_detail) and the line samples taken at open and at close. 1 filled, -1 not a header bus. */
 int ss_i2c_info(unsigned bus, struct ss_i2c_info *info);
 /* Release the controller: interrupt masked, bus idle, gate and reset closed, pins
- * and clock lease returned; a transfer still running ends as a timeout. 1 closed, -1 failed (the bus is retained).
+ * and clock lease returned. Close aborts an active transfer with a timeout and
+ * discards any uncollected result on success. 1 closed, -1 failed (the bus is retained).
  * The OS closes every open bus before it returns to the host; closing first is
  * how an application proves the release itself. */
 int ss_i2c_close(unsigned bus);

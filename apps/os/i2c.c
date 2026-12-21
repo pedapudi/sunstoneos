@@ -26,7 +26,6 @@
 #include "sunstone_i2c.h"
 #include "sunstone_crumb.h"
 #include <stdatomic.h>
-#include <string.h>
 
 _Static_assert(sizeof(struct ss_i2c_message)==sizeof(struct a733_i2c_message)&&
     offsetof(struct ss_i2c_message,address)==offsetof(struct a733_i2c_message,address)&&
@@ -69,14 +68,13 @@ struct bus {
     struct a733_clock_token clock;
     struct a733_pin_lease_banked pins;
     struct a733_pin_request_banked requests[2];
-    /* The owner writes phase; live, transfer and the result are shared with the controller's interrupt. */
+    /* The owner writes phase. DONE publishes the result to the submitting task. The task critical section
+     * keeps a collection, a close and the next submit from clearing or replacing the same slot. */
     unsigned phase;
     atomic_uint transfer,live;
     uint32_t want_rate,rate,input_hz,word,fault,fault_detail;
     uint32_t inherited_bgr,inherited_parent,lines_open,lines_close,idle_starts,busy_starts;
-    const struct ss_i2c_message *messages;
-    uint32_t count,timeout_us;
-    uint64_t deadline_us,started,finished;
+    uint64_t deadline_us,started;
     struct ss_i2c_result result;
     TaskHandle_t waiter;
     atomic_uint strays;
@@ -152,6 +150,19 @@ static int fail(struct bus *b,unsigned step,uint32_t detail)
 }
 
 /* --- interrupt ------------------------------------------------------------------------------------------------------ */
+static TaskHandle_t publish_result(struct bus *b,struct ss_i2c_result result)
+{
+    /* Capture the recipient before DONE lets its task collect and clear the slot. */
+    TaskHandle_t waiter=b->waiter;
+    b->result=result;
+    atomic_store_explicit(&b->transfer,DONE,memory_order_release);
+    return waiter;
+}
+static TaskHandle_t publish_engine_result(struct bus *b)
+{
+    return publish_result(b,(struct ss_i2c_result){(int32_t)b->engine.result,b->engine.last_status,b->engine.index,0,
+        b->started,ss_counter_ticks()});
+}
 static void irq(unsigned n)
 {
     struct bus *b=&buses[n];
@@ -162,12 +173,10 @@ static void irq(unsigned n)
         return;
     }
     if(!a733_i2c_engine_irq(&b->engine))return;
-    b->finished=ss_counter_ticks();
-    b->result=(struct ss_i2c_result){(int32_t)b->engine.result,b->engine.last_status,b->engine.index,0,b->started,b->finished};
-    atomic_store_explicit(&b->transfer,DONE,memory_order_release);
+    TaskHandle_t waiter=publish_engine_result(b);
     BaseType_t woken=pdFALSE;
     _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
-    os_application_wake_task_from_isr(b->waiter,(long *)&woken);
+    os_application_wake_task_from_isr(waiter,(long *)&woken);
     portYIELD_FROM_ISR(woken);
 }
 void os_i2c_irq_twi0(void){irq(A733_I2C_TWI0);}
@@ -213,14 +222,21 @@ static int controller_quiet(struct bus *b)
 /* How far an open got, and so how far a teardown must go back. */
 enum stage { S_NONE, S_CLOCK, S_PINS, S_RESET, S_GATE, S_IRQ };
 #define BOUND_US 50000u
+static void clear_transfer(struct bus *b)
+{
+    b->waiter=NULL;
+    atomic_store_explicit(&b->transfer,FREE,memory_order_release);
+}
 /* Undo an open, or close a bus, back to the leases: the interrupt masked, the controller disabled and its gate and
  * reset closed, the pins and the clock returned. A step that fails leaves the bus retained (FAULT) with its resources;
  * 1 when the bus is CLOSED. */
 static int teardown(struct bus *b,enum stage stage,int check_idle)
 {
     if(stage>=S_IRQ){
+        taskENTER_CRITICAL();
         os_owner_wr(b->data->base+A733_I2C_CNTR,A733_I2C_CNTR_BUS_EN);
         atomic_store_explicit(&b->live,0,memory_order_release);
+        taskEXIT_CRITICAL();
         if(!os_owner_gic_disable(&b->gic))return fail(b,F_CLOSE_GIC,0);
     }
     if(stage>=S_GATE){
@@ -235,7 +251,9 @@ static int teardown(struct bus *b,enum stage stage,int check_idle)
     if(stage>=S_PINS&&!os_owner_pins_release(&b->pins))return fail(b,F_CLOSE_PINS,0);
     if(stage>=S_CLOCK&&!os_owner_clock_release(&b->clock))return fail(b,F_CLOSE_CLOCK,0);
     atomic_store_explicit(&b->live,0,memory_order_release);
-    atomic_store_explicit(&b->transfer,FREE,memory_order_release);
+    taskENTER_CRITICAL();
+    clear_transfer(b);
+    taskEXIT_CRITICAL();
     b->phase=CLOSED;
     return 1;
 }
@@ -310,15 +328,12 @@ static int open_bus(struct bus *b,unsigned n)
 /* Abort an active transfer: inside the critical section no interrupt can end it at the same moment. */
 static void finish_aborted(struct bus *b)
 {
+    TaskHandle_t waiter=NULL;
     taskENTER_CRITICAL();
-    if(atomic_load_explicit(&b->transfer,memory_order_relaxed)==ACTIVE&&a733_i2c_engine_abort(&b->engine)){
-        b->finished=ss_counter_ticks();
-        b->result=(struct ss_i2c_result){(int32_t)b->engine.result,b->engine.last_status,b->engine.index,0,b->started,b->finished};
-        atomic_store_explicit(&b->transfer,DONE,memory_order_release);
-    }else if(atomic_load_explicit(&b->transfer,memory_order_relaxed)==ACTIVE)
-        atomic_store_explicit(&b->transfer,DONE,memory_order_release);  /* the engine had ended it; the result is in place */
+    if(atomic_load_explicit(&b->transfer,memory_order_relaxed)==ACTIVE&&a733_i2c_engine_abort(&b->engine))
+        waiter=publish_engine_result(b);
     taskEXIT_CRITICAL();
-    os_application_wake_task(b->waiter);
+    if(waiter)os_application_wake_task(waiter);
 }
 static int close_bus(struct bus *b)
 {
@@ -332,20 +347,19 @@ static int submit_op(const struct call_args *a)
     struct bus *b=&buses[a->bus];
     if(b->phase!=OPEN)return -1;
     if(atomic_load_explicit(&b->transfer,memory_order_acquire)!=FREE)return 0;
-    b->messages=a->messages;b->count=a->count;b->timeout_us=a->timeout_us;b->waiter=a->waiter;
     /* The previous STOP has long completed if the bus reads idle; a start before that is hardware-ordered, and counted. */
     if(a733_i2c_engine_idle(&b->engine))++b->idle_starts;else ++b->busy_starts;
-    b->deadline_us=os_owner_now_us()+b->timeout_us;
-    b->started=ss_counter_ticks();
-    atomic_store_explicit(&b->transfer,ACTIVE,memory_order_release);
+    TaskHandle_t waiter=NULL;
     taskENTER_CRITICAL();
-    int started=a733_i2c_engine_begin(&b->engine,(const struct a733_i2c_message *)b->messages,b->count);
+    b->waiter=a->waiter;
+    b->deadline_us=os_owner_now_us()+a->timeout_us;
+    b->started=ss_counter_ticks();
+    if(a733_i2c_engine_begin(&b->engine,(const struct a733_i2c_message *)a->messages,a->count))
+        atomic_store_explicit(&b->transfer,ACTIVE,memory_order_release);
+    else
+        waiter=publish_result(b,(struct ss_i2c_result){(int32_t)SS_I2C_UNEXPECTED,0,0,0,b->started,b->started});
     taskEXIT_CRITICAL();
-    if(!started){
-        b->result=(struct ss_i2c_result){(int32_t)SS_I2C_UNEXPECTED,0,0,0,b->started,b->started};
-        atomic_store_explicit(&b->transfer,DONE,memory_order_release);
-        os_application_wake_task(b->waiter);
-    }
+    if(waiter)os_application_wake_task(waiter);
     return 1;
 }
 /* The owner's own work: a transfer that outlived its bound ends with the engine's abort. */
@@ -454,24 +468,48 @@ int ss_i2c_result(unsigned n,struct ss_i2c_result *out)
 {
     struct bus *b=routed(n);
     if(!b||!out)return -1;
+    const TaskHandle_t caller=xTaskGetCurrentTaskHandle();
+    struct ss_i2c_result result;
+    int status=-1;
+    taskENTER_CRITICAL();
     const unsigned t=atomic_load_explicit(&b->transfer,memory_order_acquire);
-    if(t==DONE){
-        *out=b->result;
-        atomic_store_explicit(&b->transfer,FREE,memory_order_release);
-        return 1;
+    if(t!=FREE&&b->waiter==caller){
+        status=0;
+        if(t==DONE){
+            result=b->result;
+            clear_transfer(b);
+            status=1;
+        }
     }
-    return t==FREE?-1:0;
+    taskEXIT_CRITICAL();
+    if(status==1)*out=result;
+    return status;
 }
-static int any_done(void)
+static int caller_can_return(void)
 {
-    for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n)
-        if((routed_mask&(1u<<n))&&atomic_load_explicit(&buses[n].transfer,memory_order_acquire)==DONE)return 1;
-    return 0;
+    const TaskHandle_t caller=xTaskGetCurrentTaskHandle();
+    int ready=1;
+    taskENTER_CRITICAL();
+    for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
+        const struct bus *b=&buses[n];
+        if(!(routed_mask&(1u<<n)))continue;
+        const unsigned t=atomic_load_explicit(&b->transfer,memory_order_acquire);
+        if(t==FREE||b->waiter!=caller)continue;
+        if(t==DONE){
+            ready=1;
+            break;
+        }
+        ready=0;
+    }
+    taskEXIT_CRITICAL();
+    return ready;
 }
 void ss_i2c_wait(uint32_t wait_us)
 {
     const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);
-    if(os_application_wait_unless(until,any_done)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
+    /* The wait registers before the predicate runs. A close that already discarded the caller's slot leaves
+     * no transfer to wait for. A close that ends an active transfer after registration wakes its submitter. */
+    if(os_application_wait_unless(until,caller_can_return)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
 }
 int ss_i2c_info(unsigned n,struct ss_i2c_info *info)
 {

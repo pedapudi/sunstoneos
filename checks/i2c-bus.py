@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the interrupt-driven header I2C engine against a modeled controller and bus, and the stop of its service."""
+"""Check the interrupt-driven I2C engine and service against a modeled controller and RTOS."""
 import argparse
 import hashlib
 import json
@@ -41,7 +41,7 @@ def main():
     run([*common, '--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin', '-c',
          'drivers/i2c/a733_i2c_bus.c', '-o', output / 'a733_i2c_bus.o'])
     inputs = ['checks/i2c-bus.py', 'checks/a733-i2c-bus.c', 'checks/i2c-service.c', 'checks/harness.py', 'apps/os/i2c.c',
-              'drivers/i2c/a733_i2c_bus.c', 'include/a733_i2c_bus.h']
+              'drivers/i2c/a733_i2c_bus.c', 'include/a733_i2c_bus.h', 'include/sunstone_i2c.h']
     hashes = {}
     for name in inputs:
         destination = output / 'inputs' / name
@@ -50,7 +50,8 @@ def main():
         hashes[name] = hashlib.sha256(destination.read_bytes()).hexdigest()
     (output / 'result.json').write_text(json.dumps({
         'passed': True, 'physical_access': False, 'inputs': hashes,
-        'scope': 'Actual engine with a modeled controller (manual 18.11.6, 18.11.9); no physical bus.',
+        'scope': ('I2C engine and service on a modeled controller and RTOS. Checks interrupt handling, '
+                  'result ownership, deadlines, cancellation and shutdown.'),
     }, indent=2) + '\n')
     print(''.join(logs), end='')
 
