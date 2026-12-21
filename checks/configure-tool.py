@@ -1,15 +1,6 @@
 #!/usr/bin/env python3
-"""Check tools/configure.py and the dependency table of checks/image_dependencies.py against a fake cache.
+"""Check the OS dependency paths and application selection in a scratch CMake project.
 
-The cmake command of `configure.py SRC BUILD` carries every pinned dependency path, derived from sources.lock.json and nothing written twice. In
-a scratch cache whose directories are named after the lock file's pins, the check requires:
-  paths       each dependency option names the directory the lock pins (FreeRTOS, TinyUSB and wpa_supplicant by revision,
-              the toolchain headers and root, the GPU firmware), the newest SMP runtime and the host linker; the toolchain file is the
-              source tree's, MIMUS_DIR is the local_worktree of apps/mimus/source.json, and the caller's options come last;
-  override    a -D of the caller's replaces the pinned option, and that dependency may then be absent;
-  refusal     a missing dependency is refused naming it with the command that provides it (tools/fetch-sources.py NAME), every missing
-              one at once, and a missing mimus checkout names the clone command;
-  cli         `configure.py --dry-run SRC BUILD -DX=1` prints the command and exits 0, and a directory without CMakeLists.txt exits 2.
 Usage: configure-tool.py --output DIR
 """
 import argparse
@@ -26,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['tools/configure.py', 'checks/image_dependencies.py', 'sources.lock.json', 'tools/fetch-sources.py']
+CHECK_INPUTS = ['tools/configure.py', 'cmake/external-applications.cmake', 'checks/image_dependencies.py',
+                'sources.lock.json', 'tools/fetch-sources.py']
 sys.path.insert(0, str(ROOT / 'checks'))
 sys.path.insert(0, str(ROOT / 'tools'))
 
@@ -36,6 +28,64 @@ def load(name, path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def check_registration(configure, cache, source, build):
+    # Use the actual CMake cache and registration code, without a cross compiler.
+    source.mkdir()
+    (source / 'CMakeLists.txt').write_text(f"""
+cmake_minimum_required(VERSION 3.24)
+project(registration NONE)
+set(SUNSTONE_SOURCE_ROOT "${{CMAKE_CURRENT_SOURCE_DIR}}")
+include("{ROOT}/cmake/external-applications.cmake")
+message(STATUS "registered=[${{registered}}]")
+""")
+    pinned = source / 'pinned'
+    override = source / 'explicit'
+    record = source / 'apps/mimus/source.json'
+    record.parent.mkdir(parents=True)
+    record.write_text(json.dumps(dict(local_worktree=str(pinned), repository='https://example.invalid/mimus.git',
+                                      revision='0123abc', application_directory='sunstoneos')))
+
+    def register(checkout):
+        port = checkout / 'sunstoneos/cmake'
+        port.mkdir(parents=True)
+        (port / 'register.cmake').write_text('list(APPEND registered "${checkout}")\n')
+
+    def check(expected, *args):
+        command = configure.command(source, build, ['-DCMAKE_TOOLCHAIN_FILE=', *args], cache)
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if expected is None:
+            diagnostic = ' '.join(done.stdout.split())
+            assert done.returncode and 'git clone https://example.invalid/mimus.git' in diagnostic, done.stdout
+            assert 'checkout 0123abc' in diagnostic, done.stdout
+        else:
+            assert done.returncode == 0 and f'registered=[{expected}]' in done.stdout, done.stdout
+
+    select = '-DSUNSTONE_APPLICATION=mimus'
+    hello = '-DSUNSTONE_APPLICATION=hello-compute'
+    check('')
+    check('', hello)
+    check(None, select)
+    register(override)
+    check(override, f'-DSUNSTONE_EXTERNAL_APPLICATIONS={override}')
+    check(override)
+    check(override, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', f'-DMIMUS_DIR:PATH={override}')
+    check(override)
+    check(override, f'-DSUNSTONE_EXTERNAL_APPLICATIONS={override}')
+    check(override, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DSUNSTONE_APPLICATION=')
+    check('', select, '-DMIMUS_DIR=')
+    register(pinned)
+    check(pinned, '-UMIMUS_DIR')
+    check(pinned)
+    # A second alias can supply auxiliary targets alongside the selected application.
+    auxiliary = source / 'apps/aux-tools/source.json'
+    auxiliary.parent.mkdir()
+    auxiliary.write_text(json.dumps(dict(application_directory='sunstoneos')))
+    check(f'{override};{pinned}', f'-DAUX_TOOLS_DIR={override}')
+    check('', hello, '-UAUX_TOOLS_DIR')
+    check('', select, hello)
+    check('', '-DSUNSTONE_APPLICATION=')
 
 
 def main():
@@ -60,14 +110,9 @@ def main():
     for path in (cache / dependencies.LLVM_BIN / 'ld.lld', sources / lock['gpu-firmware']['archive']):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b'x')
-    mimus = out / 'mimus'
-    mimus.mkdir()
-    (source / 'apps/mimus').mkdir(parents=True)
-    (source / 'cmake').mkdir()
-    (source / 'CMakeLists.txt').write_text('project(x)\n')
-    (source / 'apps/mimus/source.json').write_text(json.dumps({'local_worktree': str(mimus), 'repository': 'https://example.invalid/mimus.git',
-                                                              'revision': '0123abc'}))
     passed = []
+    check_registration(configure, cache, source, out / 'registration')
+    passed.append('CMake resolves only selected or explicit checkouts across cached configurations')
     # paths
     command = configure.command(source, out / 'build', ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], cache)
     assert command[:5] == ['cmake', '-S', str(source), '-B', str(out / 'build')] and command[-3:] == ['-DSUNSTONE_A733_OS=ON', '-G', 'Ninja'], command
@@ -75,11 +120,11 @@ def main():
               'SUNSTONE_RSN_DIR': layout['rsn'], 'SUNSTONE_NETWORK_C_HEADERS': layout['headers'], 'NEWLIB_ROOT': layout['newlib'],
               'NEWLIB_SMP_ROOT': host / 'newlib-smp-bbbb', 'SUNSTONE_LLD': cache / dependencies.LLVM_BIN / 'ld.lld',
               'SUNSTONE_GPU_FIRMWARE': sources / lock['gpu-firmware']['archive'], 'SUNSTONE_BT_SECURITY_DIR': layout['bt_security'],
-              'SUNSTONE_BT_SBC_DIR': layout['bt_sbc'], 'MIMUS_DIR': mimus, 'CMAKE_TOOLCHAIN_FILE': source / 'cmake/aarch64-clang.cmake'}
+              'SUNSTONE_BT_SBC_DIR': layout['bt_sbc'], 'CMAKE_TOOLCHAIN_FILE': source / 'cmake/aarch64-clang.cmake'}
     for option, path in expect.items():
         assert '-D%s=%s' % (option, path) in command, (option, path)
     assert '-DSUNSTONE_BOARD_SUPERVISED=ON' in command
-    passed.append('every dependency option names its pinned path; the caller\'s options come last')
+    passed.append('pinned dependency options precede the caller\'s options')
     # override
     shutil.rmtree(layout['freertos'])
     command = configure.command(source, out / 'build', ['-DFREERTOS_DIR=/elsewhere'], cache)
@@ -95,13 +140,7 @@ def main():
         assert 'freertos' in text and 'python3 tools/fetch-sources.py freertos' in text, text
         assert 'rsn' in text and 'python3 tools/fetch-sources.py wpa-supplicant' in text, text
         assert str(layout['freertos']) in text and str(layout['rsn']) in text, text
-    shutil.rmtree(mimus)
-    try:
-        configure.command(source, out / 'build', ['-DFREERTOS_DIR=/e', '-DSUNSTONE_RSN_DIR=/e'], cache)
-        raise AssertionError('a missing mimus checkout was accepted')
-    except dependencies.MissingDependency as error:
-        assert 'git clone https://example.invalid/mimus.git' in str(error) and 'checkout 0123abc' in str(error), str(error)
-    passed.append('every missing dependency is refused with the command that provides it, a missing mimus checkout with the clone command')
+    passed.append('each missing OS dependency reports the command that supplies it')
     # cli
     done = subprocess.run([sys.executable, '-B', str(ROOT / 'tools/configure.py'), '--dry-run', str(ROOT), str(out / 'cli-build'), '-DX=1'],
                           capture_output=True, text=True, env=dict(os.environ, HOME=str(out / 'nohome')))
