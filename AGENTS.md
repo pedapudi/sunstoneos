@@ -88,9 +88,17 @@ Build and run the checks your change affects
 extend the subsystem's existing test before writing a new one, and add no build
 option, image or check script for a single fix. A new check does not match C
 source with regular expressions or mutate it as text. Do not run the
-affected gate after each commit. Assign one owner to validate the combined
-change at landing. If the worker needs an early pass, run the affected gate
-once on the clean tip and hand off the revision and record. The
+affected gate after each commit. Keep dependent fixes together until the
+capability is ready to validate. Split a landing when part is useful on its
+own or later work depends on its result. Assign one owner to validate the
+combined change at landing.
+
+If the worker needs an early pass, pin the `main` revision integrated into the
+branch as `base`. Inspect `git diff --stat "$base" HEAD` before running
+`checks/affected.py "$base..HEAD"`. If a narrow change selects many images,
+trace the shared input or an overly broad dependency declaration. Keep all
+required checks. Run the affected gate once on the clean tip with the same
+range and hand off the revision and record. The
 [landing tool](docs/landing.md#the-gate-runs-once) determines which results
 still apply from the inputs of each check. A full suite requires an explicit
 milestone or shared-dependency reason. Use `tools/land.py --full-gate` to
@@ -107,6 +115,9 @@ request it. Driver and fixture authors follow
   own its persistent checkouts and incremental builds. Each run needs a fresh
   evidence label. Keep worker builds out of the gate's slots. Let the gate
   manage temporary files in RAM and respect the host tools' space checks.
+- When a check fails, isolate its failing case with the recorded inputs.
+  Run that case as you fix it. Check existing verdicts before launching
+  another batch so a known failure does not recur across branches.
 - When changing a generator or build recipe, check what an unchanged input
   would rebuild. Preserve timestamps on identical outputs. If a small change
   triggers a broad rebuild, trace the dependency or rewrite before repeating
@@ -133,9 +144,12 @@ in a design or status document.
 ## Parallel work and tool use
 
 - Give independent writers separate worktrees, builds and evidence paths.
-  Assign each file to one writer. Size parallel work by the coordinator's
-  integration capacity and the host's measured build load. For a read-only
-  review, supply the revision, diff and existing evidence. Give shared builds
+  Assign each file to one writer. Check for overlap in shared headers,
+  build recipes and the images that workers would validate. Coordinate
+  shared changes before launching dependent builds. Size parallel work by
+  the coordinator's integration capacity and the host's measured build load.
+- For a read-only review, supply the revision, diff and existing evidence.
+  Use `git show` for a comparison that needs no checkout. Give shared builds
   one producer and pass immutable artifacts to consumers by path and hash.
 - Each assignment names a usable device outcome, the fixed baseline image and
   input, the unresolved question, owned files and the complete deliverable.
