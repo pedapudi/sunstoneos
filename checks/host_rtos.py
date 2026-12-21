@@ -39,15 +39,16 @@ def unit_object(output, source):
     return Path(output) / (hashlib.sha1(str(path).encode()).hexdigest()[:8] + '-' + path.name + '.o')
 
 
-def _compiler_libraries(command, env):
+def _compiler_inputs(command, env):
     # The Clang driver and the libraries containing the compiler implementation
     # can be upgraded independently. Use file identity and change time for the
     # libraries to avoid rereading libclang and LLVM on each lookup.
     try:
         probe_env = dict(env, LC_ALL='C')
-        version = subprocess.check_output([*command, '--version'], env=probe_env, text=True,
-                                          stderr=subprocess.DEVNULL)
-        if 'Configuration file:' in version:
+        driver = subprocess.run([*command, '-v', '-print-resource-dir'], env=probe_env, text=True,
+                                capture_output=True, check=True)
+        resource_dir = Path(driver.stdout.strip())
+        if 'Configuration file:' in driver.stderr or not resource_dir.is_absolute():
             return None
         libraries = subprocess.check_output(['ldd', str(CLANG)], env=probe_env, text=True,
                                             stderr=subprocess.DEVNULL)
@@ -58,7 +59,16 @@ def _compiler_libraries(command, env):
         for path in paths:
             info = Path(path).stat()
             stamps.append((path, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
-        return hashlib.sha256(repr(stamps).encode()).hexdigest() if stamps else None
+        # The default ASan and UBSan ignorelists affect instrumentation without
+        # appearing in preprocessed C. A missing list selects compiler defaults.
+        ignorelists = []
+        for name in ('asan_ignorelist.txt', 'ubsan_ignorelist.txt'):
+            try:
+                contents = (resource_dir / 'share' / name).read_bytes()
+            except FileNotFoundError:
+                continue
+            ignorelists.append((name, contents))
+        return hashlib.sha256(repr((stamps, ignorelists)).encode()).hexdigest() if stamps else None
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -85,8 +95,8 @@ def _shim_compiler(command, scratch, env, flags):
     if (not ccache or 'SUNSTONE_HOST_CLANG' in env or 'CCC_OVERRIDE_OPTIONS' in env
             or not _cacheable_flags(flags)):
         return command, env
-    libraries = _compiler_libraries(command, env)
-    if libraries is None:
+    compiler_inputs = _compiler_inputs(command, env)
+    if compiler_inputs is None:
         return command, env
     # Preprocess on each lookup so a new higher-priority header invalidates the
     # result. Use a project cache independent of the user's ccache settings.
@@ -99,7 +109,7 @@ def _shim_compiler(command, scratch, env, flags):
         CCACHE_NODIRECT='1',
         CCACHE_COMPILERCHECK='content',
         CCACHE_BASEDIR=str(ROOT),
-        CCACHE_NAMESPACE=libraries,
+        CCACHE_NAMESPACE=compiler_inputs,
     )
     return [ccache, *command, f'-ffile-prefix-map={ROOT}=src', '-fdebug-compilation-dir=.'], cache_env
 

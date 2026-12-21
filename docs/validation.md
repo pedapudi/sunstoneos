@@ -584,6 +584,7 @@ follow:
   Sunstone cache. ccache trims stored results around 32 MiB to keep a
   working set across checks and checkouts. Each lookup preprocesses the
   source to resolve the current headers, including generated headers.
+  The cache also tracks Clang's installed sanitizer ignorelists.
   Each link uses private temporary copies. Shim builds default
   `SOURCE_DATE_EPOCH` to zero so that both compiler passes expand date and
   time macros consistently. The shim compiles directly with an explicit
