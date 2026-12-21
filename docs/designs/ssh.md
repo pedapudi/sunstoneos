@@ -82,10 +82,12 @@ and priority 2. [Task priorities](../../apps/os/os-services.h) ·
 `ss_ssh_serve` submits the application's port, buffer sizes, command
 descriptions and login policy. It returns 1 when the owner accepts the
 configuration. The owner subsequently creates the server and posts the
-listen request. `SSH listening` records a successful listen. Server
-creation and listen failures after acceptance currently park the owner
-without a corresponding milestone. In the shell image this can leave the
-main task waiting for shutdown while the host waits for discovery.
+listen request. `net` on the USB console reports the startup stage, the TCP
+port and any failure. `SSH listening` records a successful bind, and `net`
+also reports whether Wi-Fi has an address. TCP keeps the listening socket
+through reassociation. Clients must reopen connections that ended during the
+drop. The SSH log records when the service runs out of memory admitting a
+connection.
 [Service declaration](../../include/sunstone_ssh.h) ·
 [Startup path](../../apps/os/ssh.c)
 

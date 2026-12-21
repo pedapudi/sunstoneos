@@ -30,7 +30,8 @@ struct sunstone_net_reply {
  * network task, so it performs the call in its own context (apps/os/board-radio.c owner_calls), once the network has
  * started; the service moves bytes on the socket's rings from its own task, as the radio's client does.
  *  - LISTEN: a TCP listener on port with backlog, whose connections get rings of ring_bytes each way; the listener's
- *    RX index counts the connections queued. sock, shared, tx and rx return it.
+ *    RX index counts the connections queued. sock, shared, tx and rx return it. The owner sets handle to 1
+ *    once it tries to open the listener, including if the port cannot be bound.
  *  - ACCEPT: a queued connection of the listener sock, or result 0 when none is queued; sock, shared, tx and rx
  *    return it.
  *  - CONNECT: a connection to address (host order) and port with rings of ring_bytes each way; sock, shared, tx and rx
@@ -51,7 +52,7 @@ struct sunstone_net_reply {
  *  - MDNS_UNPUBLISH: withdraw the service handle.
  *  - DISCOVER_SSH: publish name, port and fingerprint using DNS-SD and the boot's epoch. Zero serve_until keeps the
  *    ordinary serve bound; no OS caller sets another.
- *  - WIFI_STATUS: publish the station's state in the shell's status record (apps/os/wifi-status.h); online, first ask the
+ *  - WIFI_STATUS: refresh the shell's status record (apps/os/wifi-status.h); online, ask the
  *    firmware once for the station's signal and rate (radio-bench.c radio_bench_station_ask) and publish again with the
  *    answer. result 1 when done, 0 when the answer did not come by deadline (the deadline clock, microseconds; the first
  *    record stands). handle is the call's own state.

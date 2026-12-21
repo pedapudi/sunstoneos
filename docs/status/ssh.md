@@ -33,11 +33,9 @@ link. [SSH records](../evidence/ssh.jsonl)
 
 ## Open work
 
-1. Report listener readiness and startup errors in the OS status and USB log.
-   The SSH owner can accept its configuration before listening and park
-   silently after server creation or listen failure. Report the failing stage
-   and let the launcher exit or remain available for local diagnosis.
-   [Startup path](../../apps/os/ssh.c)
+1. Verify `net` over USB when SSH is disabled, when startup fails, and during
+   reassociation. The command reports startup and listener state alongside
+   the Wi-Fi address. [Startup path](../../apps/os/ssh.c)
 2. Qualify `sunstone.py usb setup` on a running card image with Wi-Fi
    unavailable. Verify each setting's result, bring up Wi-Fi, log in with the
    installed key and confirm persistence after reboot. The board setup

@@ -53,7 +53,8 @@ struct ss_ssh {
 };
 
 /* 1 when the service has taken the configuration; it listens once the radio's network is up and serves until
- * ss_ssh_stop or the OS stops. 0 when the image lacks the service, the call repeats, or the arguments are refused.
+ * ss_ssh_stop or the OS stops. `net` on the USB console reports listener and startup status. 0 when the image lacks
+ * the service, the call repeats, or the arguments are refused.
  * Negative when the card's files could not be served: bits 15:8 name the step and bits 7:0 hold the FAT32 status
  * (include/fat32_rw.h FWR_) or errno. Step 7 is the provisioned host key; with card_identity and no volume, the storage service's own mount step (include/sunstone_storage.h
  * ss_storage_mounted). The service then serves nothing. */

@@ -4,6 +4,7 @@
 #include "os.h"
 #include "application.h"
 #include "ssh_internal.h"
+#include "wifi-status.h"
 #include <assert.h>
 /* os_memory_held_acquire serves whole 4 KiB pages (apps/os/memory.c). */
 #define HELD_BLOCK UINT64_C(0x1000)
@@ -345,7 +346,10 @@ static void test_file_declaration(void)
 {
     struct ss_ssh config={.tcp_buffer_bytes=4096,.pending_opens=1,.files=1};
     owner=(TaskHandle_t)(uintptr_t)READER;
+    assert(ss_ssh_serve(NULL)==0&&os_ssh_status_read().phase==OS_SSH_BAD_CONFIG);
     assert(ss_ssh_serve(&config)==1&&ssh.request.files==1);
+    assert(os_ssh_status_read().phase==OS_SSH_CONFIGURING&&os_ssh_status_read().port==22);
+    assert(ss_ssh_serve(NULL)==0&&os_ssh_status_read().phase==OS_SSH_CONFIGURING);
     free_declared();
     atomic_store(&ssh.requested,0u);
     owner=NULL;
@@ -484,13 +488,45 @@ static void test_ring_memory(void)
 
 /* ss_ssh_stop closes the listening socket, at once when the network has answered the listen, or when it answers. */
 static struct sunstone_net_call *posted;
+static bool wifi_built;
+int os_wifi_station_built(void){return wifi_built;}
+uint32_t ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t ticks)
+{
+    assert(index==0&&clear&&ticks==pdMS_TO_TICKS(10));
+    clock_us+=10000;
+    return 0;
+}
 int sunstone_net_call_lend(void){return 0;}
 void sunstone_net_call_lend_end(int lent){assert(!lent);}
 int sunstone_net_call_post(struct sunstone_net_call *c)
 {
+    if(c->op==SUNSTONE_NET_CALL_WIFI_STATUS)assert(os_wifi_status_probe_start(1000)==0);
     posted=c;
     atomic_store(&c->state,SUNSTONE_NET_CALL_POSTED);
     return 1;
+}
+
+static void test_wifi_probe(void)
+{
+    posted=NULL;
+    assert(os_wifi_status_probe_start(1000)==0&&!posted);
+    wifi_built=true;
+    current_task=READER;
+    assert(os_wifi_status_probe_start(1000)==clock_us+1000);
+    assert(posted&&posted->task==(TaskHandle_t)(uintptr_t)READER&&!os_wifi_status_probe_done());
+    current_task=WRITER;
+    assert(os_wifi_status_probe_start(2000)==0&&posted->task==(TaskHandle_t)(uintptr_t)READER);
+    atomic_store(&posted->state,SUNSTONE_NET_CALL_DONE);
+    assert(os_wifi_status_probe_done());
+    const uint64_t began=clock_us;
+    os_wifi_status_probe(5000);
+    assert(clock_us==began+10000&&!os_wifi_status_probe_done());
+    assert(posted->task==(TaskHandle_t)(uintptr_t)WRITER&&posted->deadline==began+5000);
+    atomic_store(&posted->state,SUNSTONE_NET_CALL_DONE);
+    assert(os_wifi_status_probe_done());
+    posted=NULL;
+    wifi_built=false;
+    current_task=0;
 }
 static void test_listener_close(void)
 {
@@ -545,6 +581,7 @@ int main(void)
     test_restart();
     test_board_name();
     test_listener_close();
+    test_wifi_probe();
     test_ring_memory();
     ssh.app_count=ssh.board_first=1;ssh.answer=1;ssh.requested=2;
     first.def=second.def=&os_python_command;

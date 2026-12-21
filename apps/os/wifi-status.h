@@ -1,7 +1,7 @@
 #ifndef SUNSTONE_OS_WIFI_STATUS_H
 #define SUNSTONE_OS_WIFI_STATUS_H
-/* What the Wi-Fi station knows about its link, for the shell's wifi command. The radio owner publishes one record per
- * pass (apps/os/board-radio.c owner_calls) and any task may read it without a call to the owner, so the USB0 console
+/* The Wi-Fi station's link state for the shell's wifi and net commands. The radio owner publishes changes
+ * after each pass (apps/os/board-radio.c) and any task may read them without a call to the owner, so the USB0 console
  * and an SSH session see the same state. Times are microseconds on the deadline clock (sunstone_deadline_now_us). */
 #include "obs-text.h"
 
@@ -24,6 +24,7 @@ enum os_wifi_cause {
     OS_WIFI_REFUSED,            /* the access point refused the association */
     OS_WIFI_AUTH_FAILED,        /* the key handshake failed: usually a wrong passphrase */
     OS_WIFI_LINK_LOST,          /* the link dropped */
+    OS_WIFI_RADIO_FAILED,       /* the radio owner cannot serve the station */
 };
 struct os_wifi_status {
     uint8_t phase, cause;
@@ -46,11 +47,9 @@ struct os_wifi_status {
     uint64_t received_bytes, sent_bytes;
 };
 
-/* Asks the radio owner to publish the record (apps/os/wifi-probe.c), measuring the signal and rate first when it is online.
- * Nothing publishes it otherwise. start posts the call and returns its deadline on the deadline clock, or 0 when there is
- * nothing to ask (the radio is not built, or another command's call is still out): the record then stays as it was. done
- * is 1 once the owner has completed the call, by that deadline at the latest. probe is start and a wait for done, for a task
- * that may block (the application's). */
+/* Requests a signal and rate measurement when online. start returns the call's deadline, or 0 if the
+ * radio is not built or another command has started a measurement. Read the latest snapshot
+ * when done is 1 or the deadline expires. probe waits up to the deadline for a task that may block. */
 int os_wifi_station_built(void);
 uint64_t os_wifi_status_probe_start(uint64_t timeout_us);
 int os_wifi_status_probe_done(void);

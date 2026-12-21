@@ -226,7 +226,11 @@ struct board_radio {
     uint8_t recover,recover_attempts,recover_rescan,retry_kind,conn_failures,auth_failures;
     uint8_t wifi_changed;   /* the configured networks changed since the last scan began */
     uint32_t recover_count;
-    uint64_t online_since_us; /* when the stage last became ONLINE (the shell's wifi status) */
+#ifdef SUNSTONE_A733_OS
+    uint64_t online_since_us, status_measured_us; /* current IPv4 address and signal sample timestamps */
+    uint64_t status_received_bytes, status_sent_bytes; /* sampled on request and address changes */
+    uint32_t status_address, status_answer;
+#endif
     uint64_t recover_backoff_until,recover_step_deadline,recover_started_us,recover_restored_us;
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
     atomic_uint reassoc_trigger; /* 0 idle, 1 client requested disconnect, 2 owner triggered */

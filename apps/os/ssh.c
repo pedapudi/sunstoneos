@@ -30,6 +30,7 @@ extern size_t os_ssh_board_command_count(void) __attribute__((weak));
 extern int ss_ssh_board_setting(struct ss_ssh_run *run,int argc,const char *const *argv,uint64_t until_us)
     __attribute__((weak));
 #include "ssh-info.h"
+#include "ssh-status.h"
 #include "console.h"
 #include "sunstone_log_owner.h"
 #include "sunstone_board_name.h"
@@ -107,7 +108,7 @@ static struct {
     uint8_t host_seed[32];
     struct sunstone_net_call listen, unlisten, accept, refuse, discover, withdraw;
     bool listen_posted, listener_closed;
-    bool reseed_wanted, accept_busy;
+    bool reseed_wanted, accept_busy, admission_full, no_login_keys;
     uint64_t seeds; /* TRNG seeds taken, for the nonce */
     struct ss_sock listener;
     struct ssh_server *server;
@@ -127,6 +128,17 @@ static struct {
 static TaskHandle_t owner;
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(ssh, owner_tcb);
+static _Atomic(struct os_ssh_status) service_status;
+
+struct os_ssh_status os_ssh_status_read(void)
+{
+    return atomic_load_explicit(&service_status, memory_order_relaxed);
+}
+
+static void publish_ssh_status(enum os_ssh_phase phase, uint16_t port, int detail)
+{
+    atomic_store_explicit(&service_status, ((struct os_ssh_status){phase, port, detail}), memory_order_relaxed);
+}
 
 /* A run and its words live in the EL0-readable C heap. For an outer SSH
  * channel the acceptor supplies the shared page and rings; EL1 validates their
@@ -212,9 +224,17 @@ static int identity_run(struct ssh_files *f,void *context)
 static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
 {
     (void)ctx;
-    if(ssh.request.card_identity)return login_keys(data,bytes);
-    *data=ssh.keys;*bytes=ssh.keys_bytes;
-    return 1;
+    int loaded=1;
+    if(ssh.request.card_identity)loaded=login_keys(data,bytes);
+    else {*data=ssh.keys;*bytes=ssh.keys_bytes;}
+    const bool unavailable=!loaded||!*data||!*bytes;
+    if(unavailable&&!ssh.no_login_keys){
+        os_log_ssh(NULL,ssh.request.card_identity?
+            "SSH login keys unavailable. Check /sunstone/ssh/authorized_keys or install a key over USB":
+            "The application configured SSH without login keys");
+    }
+    ssh.no_login_keys=unavailable;
+    return loaded;
 }
 
 static const struct ssh_env os_ssh_environment = {
@@ -699,12 +719,15 @@ static void accept_one(void)
     struct conn *k=zalloc(NULL,sizeof *k);
     struct ssh_conn *c=k?ssh_conn_open(ssh.server,now_us()):NULL;
     if(!c){
+        if(!ssh.admission_full)os_log_ssh(NULL,"SSH connection refused: insufficient network memory");
+        ssh.admission_full=true;
         if(k)release(NULL,k,sizeof *k);
         /* Keep the socket's close request until the network task takes it. */
         ssh.refuse=(struct sunstone_net_call){.sock=s};
         post(&ssh.refuse,SUNSTONE_NET_CALL_CLOSE);
         return;
     }
+    ssh.admission_full=false;
     k->ssh=c;k->sock=s;
     ss_sock_attach(&k->ring,ssh.accept.shared,ssh.accept.tx,ssh.accept.rx,kernel_call,s);
     k->next=ssh.conns;ssh.conns=k;
@@ -875,6 +898,7 @@ static void close_listener(void)
 }
 static void stop_service(void)
 {
+    publish_ssh_status(OS_SSH_STOPPED,ssh.listen.port,0);
     /* The radio owns the listener until it fences the network. */
     post(&ssh.withdraw, SUNSTONE_NET_CALL_UNDISCOVER_SSH);
     for(struct conn *k=ssh.conns;k;k=k->next){
@@ -914,7 +938,14 @@ static void sleep_or_stop(void)
     if(atomic_load_explicit(&ssh.stop,memory_order_acquire)==1)stop_service();
     (void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
 }
-static void park(void){for(;;)sleep_or_stop();}
+static _Noreturn void park(void){for(;;)sleep_or_stop();}
+
+static _Noreturn void startup_failed(enum os_ssh_phase phase,uint16_t port,int detail)
+{
+    publish_ssh_status(phase,port,detail);
+    os_log_ssh(NULL,os_ssh_status_reason(phase));
+    park();
+}
 
 static int start_generator(void)
 {
@@ -931,6 +962,8 @@ static void task(void *unused)
     (void)unused;
     /* The application's call (ss_ssh_serve). */
     while(atomic_load_explicit(&ssh.requested,memory_order_acquire)!=1)(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
+    const uint16_t port=ssh.request.port?ssh.request.port:22u;
+    enum os_ssh_phase failure=OS_SSH_CONFIG_MEMORY;
     ssh.keys_bytes=ssh.request.authorized_keys_bytes;
     ssh.keys=ssh.keys_bytes?zalloc(NULL,ssh.keys_bytes):NULL;
     ssh.answer=ssh.keys||!ssh.keys_bytes;
@@ -940,44 +973,50 @@ static void task(void *unused)
     const int storage=ssh.answer&&ssh.request.files?os_storage_mounted():0;
     if(storage<=0)ssh.request.files=0;
     if(ssh.answer==1&&ssh.request.card_identity){
-        if(storage<=0)ssh.answer=storage<0?storage:-ENODEV;
-        else if(!start_generator())ssh.answer=0;
+        if(storage<=0){failure=OS_SSH_CARD_UNAVAILABLE;ssh.answer=storage<0?storage:-ENODEV;}
+        else if(!start_generator()){failure=OS_SSH_ENTROPY_FAILED;ssh.answer=0;}
         else{
             /* A card without a seed takes a fresh one from the seeded generator. */
             ssh_drbg_generate(&ssh.drbg,ssh.host_seed,sizeof ssh.host_seed,NULL,0);
             struct identity_request identity={ssh.host_seed,storage==2};
             const int rc=os_storage_exclusive(identity_run,&identity);
-            if(rc<0)ssh.answer=-(int)(7u<<8|((unsigned)-rc&255u));
+            if(rc<0){failure=OS_SSH_IDENTITY_FAILED;ssh.answer=-(int)(7u<<8|((unsigned)-rc&255u));}
         }
     }
     struct ssh_config config;
     if(ssh.answer==1)ssh.answer=configure_commands(&config);
 #ifdef SUNSTONE_MICROPYTHON
-    if(ssh.answer==1&&ssh.request.python_heap_bytes)
+    if(ssh.answer==1&&ssh.request.python_heap_bytes){
         ssh.answer=os_python_configure(ssh.request.python_heap_bytes,ssh.request.python_stack_bytes,
                                      ssh.request.python_ring_bytes,ssh.request.files?os_storage_file_system():NULL,python_wake_ssh);
+        if(ssh.answer!=1)failure=OS_SSH_PYTHON_FAILED;
+    }
 #endif
     if(ssh.answer!=1)crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
+    publish_ssh_status(ssh.answer==1?OS_SSH_STARTING_SERVER:failure,port,ssh.answer==1?0:ssh.answer);
     atomic_store_explicit(&ssh.requested,2,memory_order_release);
     os_application_wake_task(ssh.waiter);
     if(ssh.answer!=1){
         /* The answer's meaning: include/sunstone_ssh.h ss_ssh_serve. */
         char text[OS_LOG_MILESTONE_BYTES];
         (void)snprintf(text,sizeof text,"SSH refused %d",ssh.answer);
-        os_log_milestone(text);park();
+        os_log_milestone(text);
+        startup_failed(failure,port,ssh.answer);
     }
 
-    if(!ssh.request.card_identity&&!start_generator())park();
+    if(!ssh.request.card_identity&&!start_generator())startup_failed(OS_SSH_ENTROPY_FAILED,port,0);
     ssh.server=ssh_server_create(&os_ssh_environment,&config);
     crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
-    ssh.listen=(struct sunstone_net_call){.port=ssh.request.port?ssh.request.port:22u,
+    if(!ssh.server)startup_failed(OS_SSH_SERVER_FAILED,port,0);
+    ssh.listen=(struct sunstone_net_call){.port=port,
         .backlog=ssh.request.pending_opens,.ring_bytes=ssh.request.tcp_buffer_bytes};
-    if(ssh.server){post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);ssh.listen_posted=true;}
-    if(!ssh.server)park();
+    publish_ssh_status(OS_SSH_OPENING_LISTENER,port,0);
+    post(&ssh.listen,SUNSTONE_NET_CALL_LISTEN);ssh.listen_posted=true;
     while(!done(&ssh.listen))sleep_or_stop();
-    if(ssh.listen.result!=1)park();
-    os_log_milestone("SSH listening");
+    if(ssh.listen.result!=1)startup_failed(ssh.listen.handle?OS_SSH_LISTEN_FAILED:OS_SSH_NETWORK_FAILED,port,0);
     ss_sock_attach(&ssh.listener,ssh.listen.shared,ssh.listen.tx,ssh.listen.rx,kernel_call,ssh.listen.sock);
+    publish_ssh_status(OS_SSH_LISTENING,port,0);
+    os_log_milestone("SSH listening");
     discover_ssh();
 
     for(;;){
@@ -1045,6 +1084,7 @@ int os_ssh_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_ssh_start(void)
 {
     owner=os_guarded_task_create_affinity(task,"os-ssh",128u * 1024u / sizeof(StackType_t),NULL,SSH_PRIORITY, &owner_tcb,os_elastic_affinity());
+    if(!owner)publish_ssh_status(OS_SSH_OWNER_FAILED,0,0);
     os_elastic_track(owner);
     return owner!=NULL;
 }
@@ -1056,10 +1096,19 @@ static size_t board_count(void){return os_ssh_board_command_count?os_ssh_board_c
 static const struct ss_ssh_command *declared(const struct ss_ssh *config,size_t i)
 {return i<config->command_count?&config->commands[i]:&os_ssh_board_commands[i-config->command_count];}
 static void board_start(void);
+static int refuse_config(enum os_ssh_phase phase,uint16_t port)
+{
+    publish_ssh_status(phase,port,0);
+    atomic_store_explicit(&ssh.requested,0,memory_order_release);
+    return 0;
+}
+
 int ss_ssh_serve(const struct ss_ssh *config)
 {
     unsigned idle=0;
-    if(!owner||!config||!config->pending_opens||!config->tcp_buffer_bytes||
+    if(!owner||!atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
+    const uint16_t port=config&&config->port?config->port:22u;
+    if(!config||!config->pending_opens||!config->tcp_buffer_bytes||
        (config->packet_bytes&&config->packet_bytes<SSH_MIN_PACKET_BYTES)||
        (config->card_identity&&(!config->files||config->authorized_keys_bytes))||
        (config->authorized_keys_bytes&&!config->authorized_keys)||
@@ -1068,25 +1117,26 @@ int ss_ssh_serve(const struct ss_ssh *config)
        config->python_heap_bytes||
 #endif
        (!!config->python_heap_bytes!=!!config->python_stack_bytes)||
-       (!!config->python_heap_bytes!=!!config->python_ring_bytes)||
-       !atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
+       (!!config->python_heap_bytes!=!!config->python_ring_bytes))return refuse_config(OS_SSH_BAD_CONFIG,port);
+    publish_ssh_status(OS_SSH_CONFIGURING,port,0);
     /* The application's commands, copied here, where its memory is mapped: the service's task does not see it. */
-    const size_t total=config->command_count+board_count();
-    size_t bytes=total*sizeof(struct app_command);
+    size_t total,bytes;
+    if(__builtin_add_overflow(config->command_count,board_count(),&total)||
+       __builtin_mul_overflow(total,sizeof(struct app_command),&bytes))return refuse_config(OS_SSH_BAD_CONFIG,port);
     for(size_t i=0;i<total;++i){
         const struct ss_ssh_command *c=declared(config,i);
-        if(!c->name||!*c->name){atomic_store(&ssh.requested,0u);return 0;}
+        if(!c->name||!*c->name)return refuse_config(OS_SSH_BAD_CONFIG,port);
         if(__builtin_add_overflow(bytes,strlen(c->name)+1u,&bytes)||
            __builtin_add_overflow(bytes,(c->help?strlen(c->help):0u)+1u,&bytes)||
            (c->private_input_subcommand&&
             __builtin_add_overflow(bytes,strlen(c->private_input_subcommand)+1u,&bytes))||
            (c->usage&&__builtin_add_overflow(bytes,strlen(c->usage)+1u,&bytes))){
-            atomic_store(&ssh.requested,0u);return 0;
+            return refuse_config(OS_SSH_BAD_CONFIG,port);
         }
     }
     if(total){
         struct app_command *app=pvPortMalloc(bytes);
-        if(!app){atomic_store(&ssh.requested,0u);return 0;}
+        if(!app)return refuse_config(OS_SSH_CONFIG_MEMORY,port);
         char *w=(char *)(app+total);
         for(size_t i=0;i<total;++i){
             const struct ss_ssh_command *c=declared(config,i);
