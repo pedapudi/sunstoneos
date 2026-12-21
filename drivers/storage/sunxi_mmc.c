@@ -33,8 +33,9 @@
 #define S18R (1u << 24) /* ACMD41 S18R argument and S18A response bit. */
 /* Board kernel sunxi-mmc.c: each sample delay passes only after 20 matching
  * CMD19 blocks (MMC_TUNING_RETRY_TIMES), and a window narrower than 12 delays
- * is unusable (sample_win_th). */
+ * is unusable (sample_win_th). The sweep's phases are at tune_advance. */
 #define TUNE_WINDOW 12u
+enum { TUNE_SINGLE, TUNE_CONFIRM, TUNE_FULL };
 /* A CMD19 that does not complete within this time fails its delay (the vendor's wait for the request has its own timeout), counted against the cap below. */
 #define TUNE_HUNG_CAP 12u
 #define TUNE_TIMEOUT 0x040000ffu /* About 1.7 ms of data timeout at 150 MHz. */
@@ -925,17 +926,35 @@ static int set_delay(struct sunxi_mmc *h,unsigned d)
     if((v&0xbfu)!=(0x80u|d)){fault(h,SUNXI_MMC_CONTROLLER);return 0;}
     return 1;
 }
-/* After every delay, choose the first longest run of passing delays and its
- * midpoint, as the board kernel's get_best_sdly does. A run shorter than the
- * vendor threshold returns the card to SDR25 at 50 MHz without a power cycle. */
+static void tune_from(struct sunxi_mmc *h,unsigned phase,unsigned delay)
+{h->tune_phase=(uint8_t)phase;h->tune_delay=delay;if(set_delay(h,delay))tune_next(h);}
+/* The rule is the board kernel's (get_best_sdly): the first longest run of passing delays, and its midpoint start + width / 2,
+ * when the run is at least TUNE_WINDOW long. Its twenty blocks per delay exist because a delay at the edge of the eye can match
+ * one block by chance; the robustness is needed where the decision rests. So the sweep finds the runs with one CMD19 per delay
+ * (TUNE_SINGLE) and applies the rule to that map; then the TUNE_WINDOW delays of which the chosen delay is the midpoint, the
+ * run the rule's threshold asks for, must each match twenty blocks (TUNE_CONFIRM). The chosen delay then meets the rule on
+ * the vendor's evidence. A failure there runs the vendor's sweep, twenty at every delay (TUNE_FULL), whose result stands. A
+ * single-pass map without a run of TUNE_WINDOW is final: a delay matches twenty blocks no more often than one, so the full
+ * sweep would find a run no more often. A run shorter than the threshold returns the card to SDR25 at 50 MHz without a power
+ * cycle. */
 static void tune_advance(struct sunxi_mmc *h,unsigned passed)
 {
-    if(passed)h->card.tuning_map|=UINT64_C(1)<<h->tune_delay;
+    unsigned best=h->card.tuning_width,start=h->card.tuning_start;
     h->tune_repeat=0;
-    if(++h->tune_delay<SUNXI_MMC_TUNING_DELAYS){if(set_delay(h,h->tune_delay))tune_next(h);return;}
-    unsigned best=0,start=0,run=0;
-    for(unsigned d=0;d<SUNXI_MMC_TUNING_DELAYS;++d){
-        if((h->card.tuning_map>>d)&1u){if(++run>best){best=run;start=d+1-run;}}else run=0;
+    if(h->tune_phase==TUNE_CONFIRM){
+        if(!passed){h->card.tuning_map=0;tune_from(h,TUNE_FULL,0);return;}
+        if(h->tune_delay<start+best/2u+TUNE_WINDOW-1u-TUNE_WINDOW/2u){tune_from(h,TUNE_CONFIRM,h->tune_delay+1u);return;}
+    } else {
+        if(passed)h->card.tuning_map|=UINT64_C(1)<<h->tune_delay;
+        if(++h->tune_delay<SUNXI_MMC_TUNING_DELAYS){if(set_delay(h,h->tune_delay))tune_next(h);return;}
+        unsigned run=0;best=0;start=0;
+        for(unsigned d=0;d<SUNXI_MMC_TUNING_DELAYS;++d){
+            if((h->card.tuning_map>>d)&1u){if(++run>best){best=run;start=d+1-run;}}else run=0;
+        }
+        if(h->tune_phase==TUNE_SINGLE&&best>=TUNE_WINDOW){
+            h->card.tuning_start=(uint8_t)start;h->card.tuning_width=(uint8_t)best;
+            tune_from(h,TUNE_CONFIRM,start+best/2u-TUNE_WINDOW/2u);return;
+        }
     }
     h->tuning=0;h->card.tuning_start=(uint8_t)start;h->card.tuning_width=(uint8_t)best;
     if (h->card.module_divisor == SUNXI_MMC_DIVISOR_SDR104_200) {
@@ -1016,7 +1035,7 @@ static void sd_clock(struct sunxi_mmc *h)
             unsigned divisor=UHS_ON?h->card.module_divisor&0xffu:h->card.module_divisor;
             h->card.module_hz=parent/divisor;h->card.card_hz=parent/(2*divisor);
         }
-        if(uhs){h->tune_delay=0;h->tune_repeat=0;h->card.tuning_map=0;tune_next(h);return;}
+        if(uhs){h->tune_phase=TUNE_SINGLE;h->tune_delay=0;h->tune_repeat=0;h->card.tuning_map=0;tune_next(h);return;}
         if(UHS_ON&&h->config.sd_profile==UHS){
             if(!rd(h,0x100,&v))return;
             if(v&0x1fff0001u){fault(h,SUNXI_MMC_CONTROLLER);return;}
@@ -1327,7 +1346,7 @@ static void protocol(struct sunxi_mmc *h)
          * stopped on that at delay 16 or 17, which the first trial had passed. */
         h->tune_attempt=0;h->tune_hung=0;
         for(unsigned i=0;i<64;++i)if(h->tuning_block[i]!=tuning_pattern[i]){h->tune_failed=1;return;}
-        if(++h->tune_repeat<SUNXI_MMC_TUNING_REPEATS){tune_next(h);return;}
+        if(++h->tune_repeat<(h->tune_phase==TUNE_SINGLE?1u:SUNXI_MMC_TUNING_REPEATS)){tune_next(h);return;}
         tune_advance(h,1);return;
     case P_SD_MODE_STATUS:
         if(ready(h)){h->card.ceiling=(uint8_t)ceiling_of(h);h->state=SUNXI_MMC_READY;}return;

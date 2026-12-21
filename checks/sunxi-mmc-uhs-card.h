@@ -29,6 +29,8 @@ struct uhs {
      * the bit mask inj_bits. Write-side kinds (interrupt bits, R1 bits, no completion, stuck command) apply to the next CMD19; read-side kinds
      * (one read of the controller control register; the status register until the controller is reset). */
     unsigned inj_on, inj_mode, inj_bits, inj_delay, inj_nth, inj_fired, inj_armed, sweep_ready;
+    /* A marginal delay (when marginal is set): inside its window, but only the first CMD19 ever sent at marginal_delay matches. */
+    unsigned marginal, marginal_delay, marginal_seen;
     uint64_t answered, gated, restarted, clock_started, done_delay;
 };
 static unsigned passes(struct uhs *u, unsigned d)
@@ -164,7 +166,7 @@ static int uhs_write(void *v, uint32_t off, uint32_t value)
             assert(m->reg[8/4] == 0x040000ffu);
             ++u->cmd19; m->data_command = value; m->fifo_total = 64; memcpy(u->data, pattern, 64);
             if (d == u->fatal_delay) m->reg[0x38/4] |= 1u << 18;   /* terminal in a sweep, unlike a sampling error (the vendor driver does not look at it either) */
-            else if (!passes(u, d)) {
+            else if (!passes(u, d) || (u->marginal && d == u->marginal_delay && u->marginal_seen++)) {
                 /* What a wrong sample point does on the board (the vendor kernel counts every one of these as a failed delay): a data CRC error,
                  * a wrong pattern with a clean CRC, no data, a FIFO run error (bit 11), start and end bit errors (bits 13 and 15). The kinds
                  * 3 and 4 were absent from the first model, and the core treated the FIFO run error as terminal. */

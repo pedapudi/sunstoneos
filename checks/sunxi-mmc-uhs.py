@@ -212,6 +212,9 @@ mutations = [
     ('ceiling-ignored', 'return h->ceil1 ? (unsigned)h->ceil1 - 1u : 3u;', 'return 3u;'),
     ('sdr50-never-selected', 'if(ceiling_of(h)>=2&&(h->card.switch_status[13]&4)&&!(h->card.switch_status[29]&4)){\n            h->uhs_func=2;', 'if(0){\n            h->uhs_func=2;'),
     ('no-default-speed', '(!hs_ok||ceiling_of(h)==0)){', '0){'),
+    # The sweep decides on single blocks without the twenty-block confirmation, or keeps a delay whose confirmation failed.
+    ('tuning-unconfirmed', 'if(h->tune_phase==TUNE_SINGLE&&best>=TUNE_WINDOW){', 'if(0){'),
+    ('tuning-confirm-failure-kept', 'if(!passed){h->card.tuning_map=0;tune_from(h,TUNE_FULL,0);return;}', 'if(0){return;}'),
 ]
 source = (ROOT / 'drivers/storage/sunxi_mmc.c').read_text()
 killed = []

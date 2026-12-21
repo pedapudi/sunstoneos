@@ -184,7 +184,7 @@ struct sunxi_mmc_card {
      * 3 SDR104); mode_steps counts all, the first SUNXI_MMC_MODE_LOG are kept. The ceiling in force is the highest timing still allowed. */
     uint8_t mode_steps, ceiling, group1_support;   /* ceiling: the highest timing still allowed, copied from the core at READY */
     struct sunxi_mmc_mode_event mode_log[SUNXI_MMC_MODE_LOG];
-    uint64_t tuning_map; /* Bit d set: every CMD19 at sample delay d matched. */
+    uint64_t tuning_map; /* Bit d set: every CMD19 at sample delay d matched (one in the single-pass sweep, twenty in the full one). */
 };
 /* One symbol per data line per clock in this SD SDR path. Each block
  * includes a start bit, 16 CRC bits and an end bit on every line (SD 9.10,
@@ -254,7 +254,7 @@ struct sunxi_mmc {
     /* UHS-I switch and tuning progress. */
     uint64_t signal_us, attempt_us;
     unsigned sd_sig, tune_delay, tune_repeat, tune_recover, tune_forced, tune_hung;
-    uint8_t write_delay_set, s18r, signal_window, tuning, tune_failed, tune_attempt, after_clock, observe_s18, reenter, sdr25_only, uhs_func, ceil1, restart, restarted;
+    uint8_t write_delay_set, s18r, signal_window, tuning, tune_phase, tune_failed, tune_attempt, after_clock, observe_s18, reenter, sdr25_only, uhs_func, ceil1, restart, restarted;
     uint8_t tuning_block[64];
 };
 /* Zero storage before its first use. Single task owner; no concurrent ISR or

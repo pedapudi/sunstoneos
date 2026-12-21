@@ -82,8 +82,9 @@ static void fuzz_one(struct uhs *u, struct sunxi_mmc *h, unsigned mode, unsigned
 }
 static void fuzz(struct uhs *u, struct sunxi_mmc *h)
 {
-    /* Every interrupt bit (mode 0), every R1 status bit (1), every control (4) and status (5) register bit, at every delay; the same at the
-     * last repeat of four delays. Removal bits (18, 31) must fault; no other bit may. */
+    /* Every interrupt bit (mode 0), every R1 status bit (1), every control (4) and status (5) register bit, at every delay of the single-pass
+     * sweep; the same at the last repeat of four delays that the confirmation sends twenty blocks to (26 to 37 for the window 20 to 43).
+     * Removal bits (18, 31) must fault; no other bit may. */
     for (unsigned mode = 0; mode <= 5; ++mode) {
         if (mode == 2 || mode == 3) continue;
         for (unsigned bit = 0; bit < 32; ++bit) {
@@ -91,14 +92,14 @@ static void fuzz(struct uhs *u, struct sunxi_mmc *h)
             if (mode == 4 && bit < 3) continue;
             unsigned must = mode == 0 && (bit == 18 || bit == 31);
             for (unsigned d = 0; d < 64; ++d) fuzz_one(u, h, mode, 1u << bit, d, 0, must);
-            for (unsigned k = 0; k < 4; ++k) fuzz_one(u, h, mode, 1u << bit, 20 + k * 8 - (k == 3 ? 1 : 0), 19, must);
+            for (unsigned k = 0; k < 4; ++k) fuzz_one(u, h, mode, 1u << bit, 26 + k * 4 - (k == 3 ? 1 : 0), 19, must);
         }
     }
     /* Every bit at once. */
     for (unsigned d = 0; d < 64; ++d) { fuzz_one(u, h, 0, 0x7ffbffffu, d, 0, 0); fuzz_one(u, h, 1, 0xffffffffu, d, 0, 0); fuzz_one(u, h, 5, 0xffffffffu, d, 0, 0); }
-    /* A command that never completes, with START clear (2) and set (3), at every delay and at the last repeat. */
+    /* A command that never completes, with START clear (2) and set (3), at every delay and at the last repeat of every confirmed delay. */
     for (unsigned mode = 2; mode <= 3; ++mode)
-        for (unsigned d = 0; d < 64; ++d) { fuzz_one(u, h, mode, 0, d, 0, 0); if (d >= 20 && d < 44) fuzz_one(u, h, mode, 0, d, 19, 0); }
+        for (unsigned d = 0; d < 64; ++d) { fuzz_one(u, h, mode, 0, d, 0, 0); if (d >= 26 && d < 38) fuzz_one(u, h, mode, 0, d, 19, 0); }
     printf("fuzz: %u runs, %u failures (interrupt bits %u, R1 bits %u, hang %u, stuck %u, control register %u, status register %u)\n", fuzz_runs, fuzz_failures,
            fuzz_by_mode[0], fuzz_by_mode[1], fuzz_by_mode[2], fuzz_by_mode[3], fuzz_by_mode[4], fuzz_by_mode[5]);
     fflush(stdout); assert(!fuzz_failures);
@@ -208,7 +209,8 @@ int main(void)
     assert(h.card.signal_1v8 && h.card.uhs_outcome == SUNXI_MMC_UHS_SDR104 && h.card.timing == 3);
     assert(u->divisor == (SUNXI_MMC_MODULE_300M | 1u) && h.card.module_hz == 300000000 && h.card.card_hz == 150000000);
     assert(h.card.tuning_start == 20 && h.card.tuning_width == 24 && h.card.sample_delay == 32);
-    assert(h.card.tuning_map == (((UINT64_C(1) << 24) - 1) << 20) && u->cmd19 == 24 * 20 + 40);
+    /* One CMD19 at each of the 64 delays, then twenty at each of the 12 delays (26 to 37) that 32 is the midpoint of. */
+    assert(h.card.tuning_map == (((UINT64_C(1) << 24) - 1) << 20) && u->cmd19 == 64 + 12 * 20);
     assert(u->base.reg[0x144/4] == (0x80u | 32) && !(u->base.reg[0x5c/4] & 0x80000331u));
     assert(((u->base.reg[0x140/4] >> 16) & 3) == 3 && (u->base.reg[0x100/4] & 0x1fff0001u) == ((64u << 16) | 1u));
     read_back(u, &h); unsigned first = u->cmd19;
@@ -335,6 +337,18 @@ int main(void)
     drive(u, &h); assert(h.state == SUNXI_MMC_READY && h.card.tuning_start == 2 && h.card.sample_delay == 9);
     begin(u, &h, 3); u->window[0][0] = 50; u->window[0][1] = 14;
     drive(u, &h); assert(h.state == SUNXI_MMC_READY && h.card.tuning_start == 50 && h.card.sample_delay == 57);
+    /* A delay that matches its first block and no later one. Inside the confirmed span (30), it fails the confirmation, and the full sweep
+     * decides as the board kernel would: runs 20 to 29 and 31 to 43, the second chosen, delay 37. The commands: 64 single, 4 x 20 + 1 in the
+     * confirmation, then 20 x 20 + 10 x 20 + 1 + 13 x 20 + 20 in the full sweep (failing delays fail their first block). */
+    begin(u, &h, 3); u->marginal = 1; u->marginal_delay = 30; drive(u, &h);
+    assert(h.state == SUNXI_MMC_READY && h.card.uhs_outcome == SUNXI_MMC_UHS_SDR104 && h.card.tuning_start == 31 && h.card.tuning_width == 13);
+    assert(h.card.sample_delay == 37 && u->base.reg[0x144/4] == (0x80u | 37) && u->cmd19 == 64 + 81 + 501);
+    assert(h.card.tuning_map == ((((UINT64_C(1) << 10) - 1) << 20) | (((UINT64_C(1) << 13) - 1) << 31)));
+    read_back(u, &h);
+    /* At an edge (21), outside the span, it widens the single-pass run by one: the chosen delay is 32 (the full sweep would choose 33), and
+     * the 12 delays it is the midpoint of all match twenty blocks. */
+    begin(u, &h, 3); u->marginal = 1; u->marginal_delay = 21; drive(u, &h);
+    assert(h.state == SUNXI_MMC_READY && h.card.tuning_start == 20 && h.card.tuning_width == 24 && h.card.sample_delay == 32 && u->cmd19 == 64 + 12 * 20);
     /* A FIFO overrun during tuning is not a sampling error. */
     begin(u, &h, 3); u->fatal_delay = 5; faulted(u, &h, SUNXI_MMC_CONTROLLER);
     ladder(u, &h);
