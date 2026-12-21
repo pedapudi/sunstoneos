@@ -37,10 +37,13 @@ static const size_t buffer_bytes = 131072;
 static uint8_t *buffers, *write_region;
 static size_t write_region_bytes;
 enum { AARCH64_CACHE_CLEAN, AARCH64_CACHE_INVALIDATE };
+static struct { int operation; uintptr_t address; size_t bytes; unsigned calls; } cache;
 static int aarch64_device_cache(int operation,uintptr_t address,size_t bytes)
 {
-    assert(operation==AARCH64_CACHE_CLEAN || operation==AARCH64_CACHE_INVALIDATE);
-    assert(address==(uintptr_t)buffers && bytes==OS_SD_READ_SECTORS*512u);
+    cache.operation=operation;
+    cache.address=address;
+    cache.bytes=bytes;
+    ++cache.calls;
     return 1;
 }
 enum { SD_BOUNCE_BUFFER = 0 };
@@ -199,6 +202,22 @@ static int post(int *slot,struct request *r,int wait)
     last_dma=buffers;
     return sd_read(NULL,r->sector,r->count,r->buffer);
 }
+static void check_sync(uint8_t *start,size_t bytes,int allowed)
+{
+    const unsigned phases[]={SUNXI_MMC_DMA_BEFORE,SUNXI_MMC_DMA_AFTER};
+    for(unsigned i=0;i<2;++i){
+        cache.calls=0;
+        int ok=dma_sync(NULL,start,bytes,phases[i]);
+        if(ok!=allowed || cache.calls!=(unsigned)allowed)
+            fprintf(stderr,"dma_sync write=%u offset from bounce=%td bytes=%zu phase=%u expected=%d result=%d calls=%u\n",
+                    platform.core.dma_write,start-buffers,bytes,phases[i],allowed,ok,cache.calls);
+        assert(ok==allowed && cache.calls==(unsigned)allowed);
+        if(allowed){
+            assert(cache.operation==(i?AARCH64_CACHE_INVALIDATE:AARCH64_CACHE_CLEAN));
+            assert(cache.address==(uintptr_t)start && cache.bytes==bytes);
+        }
+    }
+}
 int main(int argc,char **argv)
 {
     assert(argc==2);scenario=atoi(argv[1]);
@@ -210,10 +229,17 @@ int main(int argc,char **argv)
         write_region=area;
         write_region_bytes=4096;
         buffers=area+write_region_bytes;
-        assert(dma_sync(NULL,buffers,OS_SD_READ_SECTORS*512u,SUNXI_MMC_DMA_BEFORE));
-        assert(dma_sync(NULL,buffers,OS_SD_READ_SECTORS*512u,SUNXI_MMC_DMA_AFTER));
-        assert(!dma_sync(NULL,buffers,OS_SD_READ_SECTORS*512u+512u,SUNXI_MMC_DMA_BEFORE));
-        assert(!dma_sync(NULL,write_region,512,SUNXI_MMC_DMA_BEFORE));
+        if(scenario==18){
+            platform.core.dma_write=1;
+            check_sync(write_region,write_region_bytes,1);
+            check_sync(buffers-512,1024,0); /* straddles two adjacent allocations */
+            check_sync(buffers+512,buffer_bytes,0);
+            check_sync(buffers,buffer_bytes,1);
+            platform.core.dma_write=0;
+        }
+        check_sync(buffers,OS_SD_READ_SECTORS*512u,1);
+        check_sync(buffers,OS_SD_READ_SECTORS*512u+512u,0);
+        check_sync(write_region,512,0);
         card.card_hz=OS_SD_SLOWEST_CLOCK_HZ;
         assert(OS_SD_SECTORS==2040 && OS_SD_STAGING_BYTES>=2040u*512u);
         assert(!sd_read(NULL,UINT64_MAX,2,out));

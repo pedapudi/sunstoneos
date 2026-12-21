@@ -181,7 +181,7 @@ static int dma_sync(void *cookie, uint8_t *b, size_t n, unsigned phase)
      * end of a registered write region. Only CMD25 can use that region. */
     const int writing = platform.core.dma_write;
     size_t size = writing ? buffer_bytes : OS_SD_READ_SECTORS * 512u;
-    if (writing && write_region && start >= (uintptr_t)write_region && start <= (uintptr_t)write_region + write_region_bytes) {
+    if (writing && write_region && start >= (uintptr_t)write_region && start < (uintptr_t)write_region + write_region_bytes) {
         base = (uintptr_t)write_region; size = write_region_bytes;
     }
     if ((phase != SUNXI_MMC_DMA_BEFORE && phase != SUNXI_MMC_DMA_AFTER) || start < base || start > base + size ||
