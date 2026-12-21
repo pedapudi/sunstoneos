@@ -721,6 +721,8 @@ int main(void)
     assert(ss_pcie_close()==-1&&faults==1&&fault_step==F_CLOSE);
     assert(ss_nvme_close()==-1&&drive.info.fault==N_PORT&&live_allocations==2);
     rail_release_fails=0;
+    /* An open queued before the owner reported the fault must still leave the port closed. */
+    assert(dispatch(CALL_OPEN,NULL)==-1&&!port.open&&rail_held&&!clock_held);
     assert(ss_pcie_open()==-1&&ss_nvme_open(1)==-1);
     assert(!drive.open&&live_allocations==2&&drive.control==control&&drive.data==data);
     /* A later port close can release the remaining lease without ever running hold_reset again. */

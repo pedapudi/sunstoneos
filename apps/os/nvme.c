@@ -146,7 +146,8 @@ int os_nvme_stop(void)
     if(drive.control){if(os_owner_private_memory_release(drive.control))drive.control=NULL;else{nvme_note(N_RELEASE,0);ok=0;}}
     return ok;
 }
-int os_nvme_running(void){return drive.open;}
+/* PCIe opens already queued at fault time still run this check on the owner. */
+int os_nvme_running(void){return drive.open||drive.retained;}
 
 /* Class or BAR refusal can precede acquisition of any NVMe resources. Close the port in that case too. */
 static int fail(unsigned step,uint32_t detail){nvme_note(step,detail);(void)os_nvme_stop();(void)os_pcie_port_close();return -1;}
