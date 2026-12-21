@@ -19,9 +19,11 @@ prewait is off by default. [Port implementation](../../patches/freertos-smp-c.pa
 
 ## Open work
 
-1. Measure elapsed time from ticket reservation through acquisition under
-   contention on the current scheduler. Separate time spent waiting
-   from the recorder's call overhead.
+1. Measure ticket acquisition under contention on the board. The
+   [recorder model](../../checks/latency-recorder.c) checks that the aggregate
+   wait and global task-lock FIFO trace use the same interval. The
+   [recorder scope](../designs/scheduler-latency-measurement.md) distinguishes
+   this interval from the full wrapper and masking costs.
 2. Measure complete masked spans through scheduler startup, owner
    maintenance, context restoration and the final mask-open boundary.
    Use the [latency status](latency.md) for workload and budget details.

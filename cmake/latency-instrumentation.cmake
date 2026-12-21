@@ -112,10 +112,8 @@ set_property(SOURCE "${SUNSTONE_SOURCE_ROOT}/runtime/control_irq.c" APPEND PROPE
 set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/runtime/control_irq.c"
   PROPERTIES COMPILE_OPTIONS -mgeneral-regs-only)
 
-function(sunstone_enable_scheduler_latency_trace target)
-  if(NOT SUNSTONE_SCHED_LATENCY_TRACE)
-    return()
-  endif()
+# The recorder fixture uses the trace without the workload's PMU and SGI probes.
+function(sunstone_enable_scheduler_trace_core target)
   target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/kernel/scheduler/latency_trace.c")
   target_include_directories(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/kernel/scheduler")
   # Diagnostic storage declarations. Overflow is reported; maxima are retained
@@ -125,6 +123,13 @@ function(sunstone_enable_scheduler_latency_trace target)
     INCLUDE_eTaskGetState=1)
   set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/kernel/scheduler/latency_trace.c"
     PROPERTIES COMPILE_OPTIONS -mgeneral-regs-only)
+endfunction()
+
+function(sunstone_enable_scheduler_latency_trace target)
+  if(NOT SUNSTONE_SCHED_LATENCY_TRACE)
+    return()
+  endif()
+  sunstone_enable_scheduler_trace_core(${target})
   if(SUNSTONE_SCHED_PMU)
     target_sources(${target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/kernel/scheduler/latency_pmu.c")
     target_compile_definitions(${target} PRIVATE SUNSTONE_SCHED_PMU=1)

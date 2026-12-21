@@ -1383,11 +1383,11 @@ static void ssKernelDefer(struct ss_kernel_pin pin)
 #ifdef SUNSTONE_LATENCY
 #include "sunstone_latency.h"
 /* The recorder pairs an acquisition with a release per lock; lock 0 is the interrupt lock, lock 1 the task lock. */
-#define SS_LAT_START(lock) const uint64_t lat_start_##lock = ss_latency_now()
-#define SS_LAT_ACQUIRED(c, lock, site) ss_latency_lock_acquired(c, lock, lat_start_##lock, site)
+#define SS_LAT_TIME(name) const uint64_t name = ss_latency_now()
+#define SS_LAT_ACQUIRED(c, lock, site) ss_latency_lock_acquired(c, lock, lat_start, lat_taken, site)
 #define SS_LAT_RELEASING(c, lock, site) ss_latency_lock_releasing(c, lock, site)
 #else
-#define SS_LAT_START(lock) ((void)0)
+#define SS_LAT_TIME(name) ((void)0)
 #define SS_LAT_ACQUIRED(c, lock, site) ((void)0)
 #define SS_LAT_RELEASING(c, lock, site) ((void)0)
 #endif
@@ -1538,11 +1538,12 @@ static inline void ssObjectTaskAcquire(struct ssKernelCPU *cpu, unsigned c, unsi
     if (!cpu->o_depth) {
         ++cpu->preempt;
         cpu->t_slot = slot;
-        SS_LAT_START(1);
         SS_LTRACE_BEGIN(slot + 1, site,
             atomic_load_explicit(&ssObjectLocks[slot].task.serving, memory_order_relaxed),
             atomic_load_explicit(&ssObjectLocks[slot].task.next, memory_order_relaxed), 1);
+        SS_LAT_TIME(lat_start);
         ssTicketAcquire(&ssObjectLocks[slot].task);
+        SS_LAT_TIME(lat_taken);
         SS_LTRACE_ACQUIRED(c, slot + 1);
         SS_LAT_ACQUIRED(c, 1, site);
     } else configASSERT(cpu->t_slot == slot);
@@ -1563,8 +1564,9 @@ static inline void ssObjectIAcquire(struct ssKernelCPU *cpu, unsigned c, unsigne
     (void)c; (void)site;
     if (!(cpu->o_critical + cpu->o_isr)) {
         cpu->i_slot = slot;
-        SS_LAT_START(0);
+        SS_LAT_TIME(lat_start);
         ssTicketAcquire(&ssObjectLocks[slot].isr);
+        SS_LAT_TIME(lat_taken);
         SS_LAT_ACQUIRED(c, 0, site);
     } else configASSERT(cpu->i_slot == slot);
 }
@@ -1572,8 +1574,9 @@ static bool ssObjectITryAcquire(struct ssKernelCPU *cpu, unsigned c, unsigned sl
 {
     (void)c;
     configASSERT(!(cpu->o_critical + cpu->o_isr));
-    SS_LAT_START(0);
+    SS_LAT_TIME(lat_start);
     if (!ssTicketTryAcquire(&ssObjectLocks[slot].isr)) return false;
+    SS_LAT_TIME(lat_taken);
     cpu->i_slot = slot;
     SS_LAT_ACQUIRED(c, 0, 0);
     return true;

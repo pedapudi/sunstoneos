@@ -4,6 +4,7 @@
 #include "task.h"
 #include "platform.h"
 #include "sunstone_latency.h"
+#include "latency_trace.h"
 extern _Noreturn void platform_exit_privileged(unsigned status);
 static struct ss_latency_core copy[8];
 static struct ss_latency_phase_core phases[SS_LAT_PHASES][8];
@@ -37,13 +38,18 @@ void kernel_main(void)
     ss_latency_mask_close(0, 321);
     m = &ss_latency_results[0].metric[SS_LAT_MASKED];
     configASSERT(m->count == 1 && m->site == 123);
-    ss_latency_lock_acquired(0, 0, ss_latency_now(), 789);
-    ss_latency_lock_acquired(0, 0, ss_latency_now(), 999);
+    /* Recorder entry can lag the actual acquisition. Hold time begins at
+     * ownership and a recursive call contributes no second wait. */
+    ss_latency_lock_acquired(0, 0, 100, 130, 789);
+    ss_latency_lock_acquired(0, 0, 150, 150, 999);
     ss_latency_lock_releasing(0, 0, 987);
     configASSERT(ss_latency_results[0].metric[SS_LAT_LOCK_HOLD0].count == 0);
     ss_latency_lock_releasing(0, 0, 987);
     configASSERT(ss_latency_results[0].metric[SS_LAT_LOCK_HOLD0].count == 1);
-    configASSERT(ss_latency_results[0].metric[SS_LAT_LOCK_WAIT0].count == 1);
+    m = &ss_latency_results[0].metric[SS_LAT_LOCK_WAIT0];
+    configASSERT(m->count == 1 && m->start == 100 && m->maximum == 30);
+    configASSERT(m->first_over_ticks == 30 && m->first_over_site == 789);
+    configASSERT(ss_latency_results[0].metric[SS_LAT_LOCK_HOLD0].start == 130);
     configASSERT(ss_latency_results[0].metric[SS_LAT_LOCK_HOLD0].site == 789);
     ss_latency_event_begin(SS_LAT_DMA);
     uint64_t first = ss_latency_event_take(SS_LAT_DMA);
@@ -53,6 +59,33 @@ void kernel_main(void)
     uint64_t counts[2];
     ss_latency_lock_counts(0, counts);
     configASSERT(counts[0] == 2 && counts[1] == 0);
+#ifdef SUNSTONE_SCHED_LATENCY_TRACE
+    static struct ss_sched_trace_lock lock;
+    struct ss_sched_trace_wait wait = ss_sched_trace_lock_begin(&lock, 0, 0, 0, 0, 0);
+#endif
+    portGET_TASK_LOCK(0);
+#ifdef SUNSTONE_SCHED_LATENCY_TRACE
+    ss_sched_trace_lock_acquired(&lock, 0, &wait);
+#if SUNSTONE_LOCK_TAS_CONTROL
+    configASSERT(!(wait.flags & SS_SCHED_WAIT_ACTUAL_FIFO));
+#else
+    configASSERT(wait.flags & SS_SCHED_WAIT_ACTUAL_FIFO);
+    m = &ss_latency_results[0].metric[SS_LAT_LOCK_WAIT1];
+    configASSERT(m->maximum == wait.fifo_end - wait.fifo_start);
+    configASSERT(!m->maximum || m->start == wait.fifo_start);
+#endif
+#endif
+    portGET_TASK_LOCK(0);
+    portRELEASE_TASK_LOCK(0);
+    configASSERT(ss_latency_results[0].metric[SS_LAT_LOCK_HOLD1].count == 0);
+#ifdef SUNSTONE_SCHED_LATENCY_TRACE
+    ss_sched_trace_lock_release(&lock);
+#endif
+    portRELEASE_TASK_LOCK(0);
+    ss_latency_lock_counts(0, counts);
+    configASSERT(counts[1] == 2);
+    configASSERT(ss_latency_results[0].metric[SS_LAT_LOCK_WAIT1].count == 1);
+    configASSERT(ss_latency_results[0].metric[SS_LAT_LOCK_HOLD1].count == 1);
     ss_latency_phase_set(SS_LAT_IDLE);
     uint64_t windows[SS_LAT_PHASES][2];
     ss_latency_phase_bounds(windows);
@@ -81,8 +114,9 @@ void kernel_main(void)
         ss_latency_mask_open(4, ss_latency_now(), 0x900); /* Preserve outer origin. */
         ss_latency_mask_close(4, 0x200 + i);
     }
-    ss_latency_lock_acquired(4, 1, ss_latency_now(), 0x300);
-    ss_latency_lock_acquired(4, 1, ss_latency_now(), 0x999);
+    const uint64_t taken = ss_latency_now();
+    ss_latency_lock_acquired(4, 1, taken, taken, 0x300);
+    ss_latency_lock_acquired(4, 1, taken, taken, 0x999);
     ss_latency_lock_releasing(4, 1, 0x998);
     configASSERT(ss_latency_results[4].metric[SS_LAT_LOCK_HOLD1].count == 0);
     ss_latency_lock_releasing(4, 1, 0x400);
