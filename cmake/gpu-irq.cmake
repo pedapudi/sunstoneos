@@ -3,10 +3,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/kernel-flags.cmake")
 if(SUNSTONE_GPU_FIRMWARE)
   file(READ "${CMAKE_CURRENT_SOURCE_DIR}/platform/qemu-smp/platform.c" gpu_irq_platform)
   string(REPLACE "vApplicationIRQHandler" "gpu_irq_base_handler" gpu_irq_platform "${gpu_irq_platform}")
-  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/gpu-irq-platform.c.tmp" "${gpu_irq_platform}")
-  configure_file("${CMAKE_CURRENT_BINARY_DIR}/gpu-irq-platform.c.tmp"
-    "${CMAKE_CURRENT_BINARY_DIR}/gpu-irq-platform.c" COPYONLY)
-  file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/gpu-irq-platform.c.tmp")
+  sunstone_write_if_changed("${CMAKE_CURRENT_BINARY_DIR}/gpu-irq-platform.c" "${gpu_irq_platform}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS platform/qemu-smp/platform.c)
   add_executable(gpu-irq-model EXCLUDE_FROM_ALL ${gpu_compute_sources}
     "${CMAKE_CURRENT_BINARY_DIR}/npu-service-start.S" "${CMAKE_CURRENT_BINARY_DIR}/gpu-irq-platform.c"

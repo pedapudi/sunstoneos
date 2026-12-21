@@ -43,7 +43,7 @@ build_root = Path(sys.argv[sys.argv.index("--build-root") + 1]) if "--build-root
 output = build_root / ("gate-" + label)
 output.mkdir(parents=True)
 # The record of a passing gate on a clean tree: the real gate writes one for --affected, and for --changed with --record-base,
-# and a copy with its output directory in CACHE/gate-records. The stub writes the copy only for a gate with --build-root, so that
+# and an index in CACHE/gate-records. The stub emulates the old full copy for a gate with --build-root, so that
 # the glob of CACHE/build/gate-*/, which finds records written before the copy existed, stays covered.
 if (cache / "record-on").exists() and ("--affected" in sys.argv or "--record-base" in sys.argv):
     import json, subprocess
@@ -70,14 +70,14 @@ sys.exit(1 if failed else 0)
 '''
 
 
-# Stub of checks/affected.py --from TREE --changed PATH... --json: each path under tools/input selects one check of its own name,
-# and every path under tools/pair/ selects pair.py, a check with more than one input.
+# Each path under tools/input selects its own check. Two inputs under tools/pair/ can select the same check.
 AFFECTED = '''import json, sys
 from pathlib import Path
-paths = sys.argv[sys.argv.index("--changed") + 1:-1]
-checks = {Path(p).stem + ".py" for p in paths if p.startswith("tools/input")} | {"pair.py" for p in paths if p.startswith("tools/pair/")}
-print(json.dumps({"checks": [{"check": c} for c in sorted(checks)]}))
+assert sys.argv[1:] == ["--comparisons"]
+print(json.dumps([sorted({Path(p).stem + ".py" for p in paths if p.startswith("tools/input")} |
+                         {"pair.py" for p in paths if p.startswith("tools/pair/")}) for tree, paths in json.load(sys.stdin)]))
 '''
+
 
 STEP = '''import os, sys
 from pathlib import Path
@@ -446,9 +446,8 @@ def reuse_gate(fx):
     args = fx.gate_args()[-1].split()
     changed = args[args.index('--changed') + 1:args.index('--record-base')]
     assert fx.gate_runs() == runs + 1 and changed == ['tools/input-second.py'], args
-    selected = json.loads(subprocess.run([sys.executable, str(fx.root / 'affected.py'), '--changed', *changed, '--json'],
-                                         capture_output=True, text=True, check=True).stdout)['checks']
-    assert [c['check'] for c in selected] == ['input-second.py'], selected
+    selected = args[args.index('--only') + 1:]
+    assert selected == ['input-second.py'], selected
     print('measured: the second of two landings selected %d check' % len(selected))
     passed('a landing gate records the landed tree: the next landing reruns only the checks its own files affect')
 
@@ -559,9 +558,12 @@ def stale_guard(fx):
 
 
 def docs_only(fx):
-    """A branch that changes only docs/ runs the evidence and link checks and no gate; anything else outside docs/ gates."""
+    """Only documentation and guidance use the evidence and link checks alone."""
     w = fx.worker('docs')
     commit(w, 'docs/note.md', 'note\n', 'a note')
+    commit(w, 'README.md', '# Overview\n', 'entry point')
+    commit(w, 'AGENTS.md', '# Rules\n', 'guidance')
+    commit(w, '.agents/skills/example/SKILL.md', '# Skill\n', 'skill')
     commit(w, 'docs/evidence/x.jsonl', '{}\n', 'a record')
     runs, steps = fx.gate_runs(), len(fx.steps())
     result = fx.land(w, '--full-gate', full_gate='%s %s' % (sys.executable, fx.root / 'full.py'))
@@ -570,8 +572,8 @@ def docs_only(fx):
     assert fx.steps()[steps:] == ['evidence validate', 'evidence sync', 'links'], fx.steps()
     assert fx.records()[-1]['gate'] == 'docs-only' and fx.origin_tip() == git(w, 'rev-parse', 'HEAD')
     assert not (fx.cache / 'full-started').exists(), 'a docs-only landing started the full suite'
-    # A Markdown file outside docs/ is not documentation for this purpose, and one code file brings the gate back.
-    for name, path in (('readme', 'README.md'), ('mixed', 'tools/helper.py')):
+    # Adjacent scripts and other Markdown files can be build inputs.
+    for name, path in (('recipe', 'apps/example/data.md'), ('mixed', '.agents/skills/example/helper.py')):
         w = fx.worker('docs-' + name)
         commit(w, 'docs/note-%s.md' % name, 'note\n', 'a note')
         commit(w, path, '# x\n', 'outside docs')
@@ -579,6 +581,12 @@ def docs_only(fx):
         assert result.returncode == 0, result.stderr
         runs += 1
         assert fx.gate_runs() == runs
+    # A move into docs also removes a code input at the source path.
+    w = fx.worker('docs-move')
+    git(w, 'mv', '.agents/skills/example/helper.py', 'docs/moved.md')
+    git(w, 'commit', '-qm', 'move code into docs')
+    result = fx.land(w)
+    assert result.returncode == 0 and fx.gate_runs() == runs + 1, result.stderr
     passed('docs-only landing runs the evidence and link checks and no gate')
 
 

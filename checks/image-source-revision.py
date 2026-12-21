@@ -19,6 +19,7 @@ Cases, on a scratch git repository and the object compiled and linked as the ima
 Usage: image-source-revision.py --output DIR
 """
 import argparse
+from elftools.elf.elffile import ELFFile
 from pathlib import Path
 import subprocess
 import sys
@@ -49,6 +50,12 @@ def build(tree, out, name):
     obj, elf = out / (name + '.o'), out / (name + '.elf')
     subprocess.run([str(harness.CLANG), '--target=aarch64-none-elf', '-ffreestanding', '-c', str(source), '-o', str(obj)], check=True)
     subprocess.run([str(harness.LLD), '-e', '0', '--undefined=a733_source_revision', str(obj), '-o', str(elf)], check=True)
+    # An ELF linked at a naturally aligned address could hide a byte-aligned input section.
+    with obj.open('rb') as stream:
+        compiled = ELFFile(stream)
+        stamp, = compiled.get_section_by_name('.symtab').get_symbol_by_name('a733_source_revision')
+        section = compiled.get_section(stamp['st_shndx'])
+        assert section['sh_addralign'] >= 8 and stamp['st_value'] % 8 == 0
     return source, elf
 
 

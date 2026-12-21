@@ -3,9 +3,8 @@
 The coordinator uses `tools/land.py` to land a worker branch on `main`, the integration branch.
 Workers commit in their own worktrees and hand off the branch without pushing.
 The tool merges `main` into the branch, runs the checks that the change earns,
-fast-forwards `main` and pushes it. The checks scale with risk: a change to
-`docs/` runs three quick checks and no gate, and any other change runs the gate at landing, reusing
-a passing gate when one exists (below). Add `--full-gate` to request the full
+fast-forwards `main` and pushes it. [Documentation changes](#checks-by-risk)
+run three quick checks. For code, the landing reuses passing gates where it can. Add `--full-gate` to request the full
 suite on the `main` tip after a code landing. `checks/land.py` checks the
 tool against a temporary origin.
 
@@ -31,12 +30,14 @@ can replace the gate; a real landing uses the defaults.
 
 ## Checks by risk
 
-The tool compares the diff against `main` with the glob `docs/**`.
+The tool compares paths against `main`. A move counts at both paths so moving
+a source into the documentation tree still checks the deleted source.
 
-- **Only `docs/`, evidence records included.** The tool runs `tools/evidence.py
-  validate`, `tools/evidence.py sync --check` and `checks/docs-links.py` in the
-  worker's worktree, and no gate. The landing record names the gate `docs-only`.
-  A Markdown file outside `docs/` is code for this purpose.
+- **Documentation only.** This covers `docs/**` including evidence records,
+  the root `README.md` and `AGENTS.md`, and `.agents/skills/*/SKILL.md`.
+  The tool runs `tools/evidence.py validate`, `tools/evidence.py sync --check`
+  and `checks/docs-links.py` in the worker checkout. It records `docs-only`.
+  Other Markdown files can be build inputs and take the code path.
 - **Anything else.** The tool first runs `checks/docs-links.py` on the merged tree.
   Links cross files, so a heading renamed in a changed file can break a link in an
   unchanged one, and path-based check selection does not see that. It then starts the gate, `tools/integration-gate.py TREE LABEL
@@ -61,7 +62,7 @@ the next and it rebuilds only what changed.
 Workers choose experiments for the behavior under investigation. The coordinator
 uses `tools/land.py` to merge `main` and check the combined change at landing.
 Workers can hand off a committed branch without running an early gate or
-merging `main`. Changes confined to `docs/` take the [documentation path](#checks-by-risk).
+merging `main`. Project guidance and documentation take the [documentation path](#checks-by-risk).
 
 ### Optional early gate
 
@@ -98,7 +99,7 @@ decides which results still apply after merging.
 
 A passing gate on a clean tree writes `gate-record.json` in its output: the git
 tree it ran on, a base commit, and the checks it selected with their inputs. It
-also writes a copy with its output directory under
+indexes only the tree, base and output path under
 `~/.cache/sunstoneos/gate-records/`, so the landing finds the record whatever
 `--build-root` the gate used. Two kinds of gate write one:
 
@@ -119,21 +120,23 @@ starts at its own commit does not qualify: nothing showed that every check passe
 at that commit.
 
 The OS baseline (`sup`) is not an indexed check. Its inputs are taken to be every
-path outside `docs/`. Checks that inspect an OS image do not list the OS sources
+path outside the [documentation set](#checks-by-risk). Checks that inspect an OS image do not list the OS sources
 among their inputs; the baseline build is what covers a change to those sources
 (`checks/check-index.py`).
 
 At landing, the tool reads the newest 50 records and keeps the usable ones. For
 each, it lists the paths where the record's tree differs from the merged tip. It
 drops a record whose paths include all of another's, because that record cannot
-narrow the result. For each remaining record it selects the affected checks with
-`checks/affected.py --from TREE --changed PATH...`. The selection reads the
-inputs in both the tip and the record's tree, as an `--affected` range reads both
-endpoints. The selections run side by side. Then it applies one
-rule: **a check runs again only when its inputs differ from every remaining
-record's tree.** A check whose inputs match one record's tree has that record's
-result. The OS baseline builds unless some record's tree differs from the tip only
-in `docs/`.
+narrow the result. The landing sends the remaining trees and changed paths to
+`checks/affected.py --comparisons` in one request. The selector builds the tip
+index once and compares each record with both sets of dependencies. Reading the
+older inputs catches deletions and renames.
+
+**A check runs again only when its inputs differ from every remaining
+record's tree.** The OS baseline builds unless a record matches the tip
+outside the documentation set. The independent registry check reads check
+declarations and classifications. Its small results share the
+`~/.cache/sunstoneos/gate-registry/` directory.
 
 - If no check is selected and the baseline is covered, the closest record is the
   landing's evidence and nothing reruns. The landing record names the gate
@@ -285,10 +288,6 @@ coordinator.
 
 ## Open work: landing time
 
-- A landing compares each usable gate tree with the merged tip. Each comparison
-  rebuilds the same tip's check index in a separate invocation of
-  `checks/affected.py`. Build the tip index once per landing and keep the
-  per-record input comparison in `tools/land.py`.
 - A shared build input can select checks that consume OS images even when the
   linked bytes are unchanged. To skip such a check after building, require a
   passing result for the same image bytes and the same other declared inputs.
@@ -306,7 +305,7 @@ It covers a code landing in affected mode, the three cases of the rule above
 landings in a row in which the second reruns only the checks its own files affect,
 a worker record under a `--build-root`, two records with disjoint changes (only
 the check common to both reruns; with none in common, only the baseline builds;
-with a `docs/`-only side, nothing runs), a file changed on both sides, the `docs/`-only landing that runs the
+with a `docs/`-only side, nothing runs), a file changed on both sides, a documentation landing that runs the
 evidence and link checks and no gate, a default code landing that starts no full
 suite, explicit full-suite opt-in after a code landing, a landing when `main`
 moves during the gate, the refusals for unmerged

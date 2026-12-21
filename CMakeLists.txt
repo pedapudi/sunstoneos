@@ -6,6 +6,20 @@ project(sunstoneos LANGUAGES C ASM)
 foreach(language C CXX ASM)
   set(CMAKE_${language}_USE_RESPONSE_FILE_FOR_OBJECTS OFF)
 endforeach()
+# Configure runs for many images. Preserve the timestamps that drive incremental
+# builds and avoid writing even a temporary copy when the generated text matches.
+function(sunstone_write_if_changed path content)
+  # Make a normal build reconfigure if a generated file goes missing.
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+  if(EXISTS "${path}")
+    file(READ "${path}" existing)
+    if("${existing}" STREQUAL "${content}")
+      return()
+    endif()
+  endif()
+  file(WRITE "${path}" "${content}")
+endfunction()
+
 set(SUNSTONE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 include(cmake/irq-fp.cmake)
 include(cmake/service-mask.cmake)

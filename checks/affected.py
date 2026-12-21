@@ -46,6 +46,12 @@ def inventory(revision):
             continue
         inputs = indexer.covered(name, tree)
         result[base] = {'inputs': sorted(inputs), 'input_directories': sorted(inputs & tree.directories)}
+    # Release the batch reader and source texts before reading another historical tree.
+    if tree.reader:
+        tree.reader.stdin.close()
+        tree.reader.wait()
+        tree.reader.stdout.close()
+    tree.texts.clear()
     return result
 
 
@@ -94,6 +100,8 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument('range', nargs='?')
     selection.add_argument('--changed', nargs='+', metavar='PATH')
+    selection.add_argument('--comparisons', action='store_true',
+                           help='read JSON [tree, paths] pairs from stdin and return selected names per pair')
     parser.add_argument('--from', dest='since', metavar='TREE',
                         help='with --changed: also select by the inputs the checks had in TREE, a commit or tree')
     parser.add_argument('--json', action='store_true')
@@ -101,6 +109,12 @@ def main(argv=None):
     if args.since and not args.changed:
         parser.error('--from applies only to --changed')
     try:
+        if args.comparisons:
+            index = indexer.generate()
+            comparisons = json.load(sys.stdin)
+            print(json.dumps([[item['check'] for item in plan(changed=paths, index=index, since=tree)['checks']]
+                              for tree, paths in comparisons]))
+            return
         result = plan(args.range, args.changed, since=args.since)
     except (ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))

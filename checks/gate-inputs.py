@@ -46,11 +46,15 @@ def load(name, path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
-    out = parser.parse_args().output
-    out.mkdir(parents=True, exist_ok=True)
+    parser.add_argument('--result-name', default='result.json', help='use a distinct file for each landing in a shared directory')
+    args = parser.parse_args()
+    if Path(args.result_name).name != args.result_name or not args.result_name.endswith('.json'):
+        parser.error('--result-name must name a JSON file in the output directory')
+    args.output.mkdir(parents=True, exist_ok=True)
+    result_file = args.output / args.result_name
     gate = load('gate_inputs_gate', ROOT / 'tools/integration-gate.py')
     affected = load('gate_inputs_affected', ROOT / 'checks/affected.py')
-    index = affected.indexer.generate()
+    index = affected.indexer.generate(dependencies=False)
     inputs = gate.load_gate_inputs(index)
     for name, recipe in inputs['images'].items():
         assert isinstance(recipe['configure'], list) and recipe['target'] and recipe['elf'].endswith('.elf') and name not in gate.VARIANTS, name
@@ -94,7 +98,7 @@ def main():
     by_reason = {}
     for reason in inputs['waived'].values():
         by_reason[reason.split(' | ')[0]] = by_reason.get(reason.split(' | ')[0], 0) + 1
-    (out / 'result.json').write_text(json.dumps({'status': 'PASS', 'images': len(inputs['images']), 'registered': len(inputs['checks']),
+    result_file.write_text(json.dumps({'status': 'PASS', 'images': len(inputs['images']), 'registered': len(inputs['checks']),
                                                  'waived': len(inputs['waived']), 'waived_by_reason': by_reason}, indent=1) + '\n')
     for reason, count in sorted(by_reason.items(), key=lambda item: -item[1]):
         print(f'  waived {count:4d}  {reason}')

@@ -53,12 +53,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-VARIANTS = {
-    # The one OS image variant; the OS has one lifetime and runs until it is stopped.
-    'sup': ['-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
-    # The NPU service and its EL0 ring, the CPU clock owner and the performance service are in every image
-    # (docs/designs/one-os-image.md).
-}
+VARIANTS = gate_images.VARIANTS
 # OS-core checks and the central target each needs. The core central build is
 # configured without external applications.
 DEPENDENCIES = {'kernel': 'kernel-check', 'soak8': 'smp8-soak-model'}
@@ -286,8 +281,18 @@ def take_gate_lock(cache, name):
     return handle
 
 
+def host_writes():
+    """Linux process I/O accounting includes children the gate has waited for."""
+    try:
+        fields = dict(line.split(': ') for line in Path('/proc/self/io').read_text().splitlines())
+        return int(fields['write_bytes']), int(fields['cancelled_write_bytes'])
+    except (OSError, KeyError, ValueError):
+        return None
+
+
 def main(argv=None):
     host_priority.lower()             # nice 10 and the idle I/O class for the gate and everything it starts (tools/host_priority.py)
+    initial_writes = host_writes()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('label', help='evidence label; existing directories receive a unique child')
@@ -1091,6 +1096,10 @@ def main(argv=None):
                 built[image] = {'elf': str(path), 'bytes': path.stat().st_size, 'sha256': digest.hexdigest()}
         if built:
             (output / 'images.json').write_text(json.dumps(built, indent=1, sort_keys=True) + '\n')
+        writes = host_writes()
+        if initial_writes and writes:
+            note('host I/O write_bytes=%d cancelled_write_bytes=%d' %
+                 (writes[0] - initial_writes[0], writes[1] - initial_writes[1]))
         return code
 
     try:
@@ -1122,8 +1131,8 @@ def main(argv=None):
     if affected_plan and record_base:
         # tools/land.py reuses this pass for a landing: the tree it ran on, the commit on main that the pass's evidence starts
         # from, and the checks it selected with their inputs. A landing gate (--changed with --record-base) writes one too, so the
-        # next landing compares its tree with the tree that landed last (docs/landing.md, "The gate runs once"). A copy goes to
-        # CACHE/gate-records with the output directory, so that the landing finds the record whatever --build-root was.
+        # next landing compares its tree with the tree that landed last. Only the tree, base and path are needed in
+        # CACHE/gate-records to find the result under any --build-root.
         tree_hash = subprocess.check_output(['git', 'rev-parse', revision + '^{tree}'], cwd=source, text=True).strip()
         selected = [c['check'] for c in affected_plan['checks']]
         record = {'tree': tree_hash, 'base': record_base, 'checks': {
@@ -1132,7 +1141,8 @@ def main(argv=None):
         records = cache / 'gate-records'
         records.mkdir(parents=True, exist_ok=True)
         name = '%s-%s.json' % (output.name, hashlib.sha256(str(output).encode()).hexdigest()[:12])
-        (records / (name + '.tmp')).write_text(json.dumps({**record, 'output': str(output)}, indent=1) + '\n')
+        entry = {'tree': tree_hash, 'base': record_base, 'output': str(output)}
+        (records / (name + '.tmp')).write_text(json.dumps(entry) + '\n')
         os.replace(records / (name + '.tmp'), records / name)
     note('PASS selected integration checks; unselected behavior is not revalidated')
     return conclude(0)

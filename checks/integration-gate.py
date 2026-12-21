@@ -370,14 +370,16 @@ def plan(value=None, changed=None, index=None):
             self.assertIn('--record-base', result.stderr)
 
     def test_records_are_indexed_in_the_cache_and_need_the_range_to_end_at_head(self):
-        # A record under any --build-root has a copy, with its output directory, in CACHE/gate-records (tools/land.py reads it).
+        # A record under any --build-root has a small index entry in CACHE/gate-records (tools/land.py reads it).
         builds = self.sandbox / 'worker-builds'
         result = self.run_gate('--affected', 'base..HEAD', '--build-root', str(builds), label='rooted')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         record = json.loads((builds / 'gate-rooted/gate-record.json').read_text())
         copies = list((self.sandbox / 'gate-records').glob('gate-rooted-*.json'))
         self.assertEqual(len(copies), 1, copies)
-        self.assertEqual(json.loads(copies[0].read_text()), {**record, 'output': str(builds / 'gate-rooted')})
+        self.assertIn('focused.py', record['checks'])
+        self.assertEqual(json.loads(copies[0].read_text()), {'tree': record['tree'], 'base': record['base'],
+                                                          'output': str(builds / 'gate-rooted')})
         # A range that ends at another commit says nothing about the checked-out tree.
         result = self.run_gate('--affected', 'base..other', label='elsewhere')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

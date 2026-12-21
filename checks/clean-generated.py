@@ -96,6 +96,12 @@ def main():
     # referenced by evidence, by a queue database, and pinned
     make(build / 'cited')
     make(build / 'queued')
+    for name in ('gate-os-sup-slot0', 'gate-img-a-full'):
+        make(build / name)
+    for name, receipt in (('gate-passed', 'gate-record.json'), ('gate-failed', 'summary.txt')):
+        saved = make(build / name)
+        (saved / 'file.bin').rename(saved / receipt)
+        os.utime(saved, (OLD, OLD))
     for pinned in ('sunxi-a733', 'a733-ddr', 'qemu-virt'):
         make(build / pinned)
     (store / 'evidence/run1').mkdir(parents=True)
@@ -110,6 +116,9 @@ def main():
         assert (build / name).exists() and 'is referenced' in text, (name, text)
     code, text = run(home, 'stale-builds', '7', '--apply')
     assert all((build / n).exists() for n in ('cited', 'queued', 'sunxi-a733', 'a733-ddr', 'qemu-virt')), text
+    assert all((build / n).exists() for n in ('gate-os-sup-slot0', 'gate-img-a-full', 'gate-passed')), text
+    assert not (build / 'gate-failed').exists(), text
+    passed.append('stale-builds keeps reusable builds and passing records and expires unreferenced failures')
     passed.append('builds that evidence or a queue database names, and the pinned builds, are refused')
     # protected areas
     for area in ('evidence', 'sources', 'host', 'checkpoints', 'inputs', 'venv', 'bin'):

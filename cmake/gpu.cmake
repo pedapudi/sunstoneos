@@ -8,9 +8,7 @@ if(SUNSTONE_GPU_FIRMWARE)
   endif()
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SUNSTONE_GPU_FIRMWARE}")
   set(gpu_image "${CMAKE_CURRENT_BINARY_DIR}/gpu-service-firmware.S")
-  file(WRITE "${gpu_image}.tmp" ".section .rodata.gpu_firmware,\"a\"\n.balign 16\n.global gpu_firmware\ngpu_firmware:\n.incbin \"${SUNSTONE_GPU_FIRMWARE}\"\n.global gpu_firmware_end\ngpu_firmware_end:\n")
-  configure_file("${gpu_image}.tmp" "${gpu_image}" COPYONLY)
-  file(REMOVE "${gpu_image}.tmp")
+  sunstone_write_if_changed("${gpu_image}" ".section .rodata.gpu_firmware,\"a\"\n.balign 16\n.global gpu_firmware\ngpu_firmware:\n.incbin \"${SUNSTONE_GPU_FIRMWARE}\"\n.global gpu_firmware_end\ngpu_firmware_end:\n")
   set_source_files_properties("${gpu_image}" PROPERTIES OBJECT_DEPENDS "${SUNSTONE_GPU_FIRMWARE}")
   apply_build_patch("${CMAKE_CURRENT_BINARY_DIR}/gpu-service-port.c" "${smp_build}/port.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-privileged.patch")
@@ -36,9 +34,7 @@ if(SUNSTONE_GPU_FIRMWARE)
   string(REPLACE "    /DISCARD/" "    __heap_end = .;\n${gpu_pool_sections}    /DISCARD/"
     gpu_linker_text "${gpu_linker_text}")
   set(gpu_service_linker "${CMAKE_CURRENT_BINARY_DIR}/gpu-service-link.ld")
-  file(WRITE "${gpu_service_linker}.tmp" "${gpu_linker_text}")
-  configure_file("${gpu_service_linker}.tmp" "${gpu_service_linker}" COPYONLY)
-  file(REMOVE "${gpu_service_linker}.tmp")
+  sunstone_write_if_changed("${gpu_service_linker}" "${gpu_linker_text}")
   set(gpu_compute_sources
     drivers/gpu/pvr_compute_mode.c
     drivers/gpu/pvr_compute_job.c
