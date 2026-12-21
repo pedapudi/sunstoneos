@@ -1,7 +1,7 @@
 /* The NPU loader's, builder's, service's and queue's tables have no fixed count: memory is the only bound.
  *
  * Runs on the host (no device): the page-table builder with thousands of regions, the relocation writer with thousands of
- * patches, the layout of a graph with 12 inputs and 10 outputs (argv[1] names it: checks/nbg_wide.py), the service's tables
+ * patches, the layout of a graph with 12 inputs and 10 outputs (argv[1] names it: tools/nbg_fixture.py), the service's tables
  * for 400 clients and 401 commands with each client's permission one bit of a bitmap, and the queue with 400 handles of 12
  * inputs and 10 outputs each. Each limit that remains is shown too: the 4 GiB range of the NPU's page tables, a table the pool
  * cannot hold, a command beyond the declared count, a tensor outside its handle's mapping, and a buffer that another handle's

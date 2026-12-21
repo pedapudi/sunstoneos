@@ -2,7 +2,7 @@
 """The OS NPU runtime and service with a declaration of 400 graphs, some of 22 tensors, and the queue's open path, on the host.
 
 Builds checks/os-npu-service.c with a catalogue of 400 entries that cycle through five graphs (add, chain A, relu, matrix
-multiply and a graph of 12 inputs and 10 outputs made from add by checks/nbg_wide.py) and runs
+multiply and a graph of 12 inputs and 10 outputs made from add by tools/nbg_fixture.py) and runs
   case 30: one slot for each graph (400 slots): the runtime prepares, every slot's regions are in the NPU page tables, the page
            after every region is not, and the tables of the declaration lie inside the reservation;
   case 33: the same with the queue's tables: the open path of apps/os/npu-queue.c loads all 400 graphs, links nothing, builds
@@ -23,8 +23,8 @@ GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CACHE = Path.home() / '.cache/sunstoneos'
 CHECK_INPUTS = ('tools/npu-fixtures.json', 'checks/os-npu-unopened-traps.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-graph-index.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/npu-queue.c', 'tools/npu-test-models.py', 'drivers/npu/a733_npu_runtime.c',
                 'drivers/npu/npu_service.c', 'drivers/npu/nbg_assembly.c', 'runtime/npu_app_queue.c', 'drivers/npu/npu_runtime_sequence.c',
-                'checks/os-npu-service.c', 'checks/os-npu-service.py', 'checks/nbg_wide.py', 'include/npu_runtime.h')
-sys.path.insert(0, str(ROOT / 'checks'))
+                'checks/os-npu-service.c', 'checks/os-npu-service.py', 'tools/nbg_fixture.py', 'include/npu_runtime.h')
+sys.path.insert(0, str(ROOT / "tools"))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--graphs', type=Path, default=CACHE / 'build/npu-graph-variants')
@@ -33,14 +33,14 @@ parser.add_argument('--artifacts', type=Path, help="run an image's own catalogue
 parser.add_argument('--models', type=Path)
 args = parser.parse_args()
 out = args.output.resolve(); out.mkdir(parents=True, exist_ok=False)
-import nbg_wide
+import nbg_fixture
 artifacts = json.loads((args.graphs / 'artifacts.json').read_text())
 database = json.loads((ROOT / 'tools/npu-fixtures.json').read_text())
 by_name = {m['name']: m for m in database['models']}
 # The wide graph: the add graph with 12 inputs and 10 outputs; each tensor of the catalogue entry is the add graph's own.
 add = artifacts['graph-add']
 wide_file = out / 'wide.nb'
-wide_file.write_bytes(nbg_wide.widen(Path(add['model']).read_bytes(), 12, 10))
+wide_file.write_bytes(nbg_fixture.widen(Path(add['model']).read_bytes(), 12, 10))
 import hashlib
 base = by_name['graph-add']
 wide = json.loads(json.dumps(base))
@@ -160,9 +160,7 @@ if not args.artifacts:
     assert line.startswith('queue: 31 handles, 31 registered'), line
     print('registered:', line)
 
-# Case 33 with a joined sequence (npu.sequences 1): six slots each registered with graph-relu (six, so that the refusal of
-# slot 5's command to a client not given it still runs); the application joins handles 1 and 2 through ss_npu_queue_register_sequence, and the sequence's command
-# allocation, its mapping, the joined stream and the unchanged parts are checked (check_sequence in checks/os-npu-service.c).
+# Join handles 1 and 2 through the public ring. Check one fetch, a linked pair across two fetches and a lost IRQ.
 if not args.artifacts:
     done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=3000,
                           env={**environment(), 'REGISTER_LATER': '6', 'REGISTER_MODEL': str(relu), 'NPU_BOUNDS': '6,262144,262144,532480',
@@ -171,6 +169,17 @@ if not args.artifacts:
     assert done.returncode == 0, ('case 33 with a joined sequence', done.stdout[-800:], done.stderr[-2500:])
     assert 'PASS a joined sequence' in done.stdout, done.stdout[-800:]
     print('sequence:', done.stdout.strip().splitlines()[-1])
+
+    long_graph = out / 'long-relu.nb'
+    long_graph.write_bytes(nbg_fixture.long_relu(Path(artifacts['graph-relu']['model']).read_bytes()))
+    for case, extra, expected in (('long', {}, 'PASS a joined sequence'),
+                                  ('lost-irq', {'LOST_IRQ': '1'}, 'PASS timeout retains')):
+        done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=60,
+                              env={**environment(), 'REGISTER_LATER': '2', 'LONG_RELU': str(long_graph),
+                                   'NPU_BOUNDS': f'2,{long_graph.stat().st_size},8192', 'NPU_SEQUENCES': '1', **extra})
+        (out / f'case33-{case}.log').write_text(done.stdout + done.stderr)
+        assert done.returncode == 0 and expected in done.stdout, (case, done.stdout[-800:], done.stderr[-2500:])
+        print(case, done.stdout.strip().splitlines()[-1])
 
 # Case 33 with a stop while the application's queue is open and has a job in the NPU: the queue gives the device back to the
 # parked service worker, which then closes it.
