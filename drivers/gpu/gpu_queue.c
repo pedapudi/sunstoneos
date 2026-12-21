@@ -342,10 +342,7 @@ static int collect_attached(struct pvr_compute_queue *q, unsigned client, struct
     } else if (result == PVR_COMPUTE_FAST_PENDING) {
         const uint32_t target = call->fence ? call->fence : atomic_load_explicit(&c->pending, memory_order_acquire);
         atomic_store_explicit(&c->waiter, target, memory_order_seq_cst);
-        if ((!atomic_load_explicit(&q->fast.irq_error, memory_order_seq_cst) &&
-                target <= atomic_load_explicit(&q->fast.completed, memory_order_seq_cst)) ||
-            target <= atomic_load_explicit(&c->fault_through, memory_order_seq_cst))
-            return PVR_COMPUTE_RECHECK;
+        if (pvr_compute_fence_ready(q, client, target)) return PVR_COMPUTE_RECHECK;
     }
     return result;
 }
@@ -567,9 +564,7 @@ static int direct_wait_core(struct pvr_compute_queue *q, struct gpu_queue_contex
         if (qwait_expired(w)) return GPU_QUEUE_TIMEOUT;
         atomic_store_explicit(&q->clients[c.client].waiter, target, memory_order_seq_cst);
         if (atomic_load(&q->lost)) { direct_wait_clear(&q->clients[c.client].waiter); return GPU_QUEUE_FAULT; }
-        if (((!atomic_load_explicit(&q->fast.irq_error, memory_order_seq_cst) &&
-              target <= atomic_load_explicit(&q->fast.completed, memory_order_seq_cst)) ||
-             target <= atomic_load_explicit(&q->clients[c.client].fault_through, memory_order_seq_cst)) &&
+        if (pvr_compute_fence_ready(q, c.client, target) &&
             !atomic_load_explicit(&q->fast.locked, memory_order_seq_cst)) {
             direct_wait_clear(&q->clients[c.client].waiter); continue;
         }

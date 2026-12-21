@@ -22,6 +22,7 @@ def run_host_invariants(output):
     sources = [
         ROOT / 'checks/gpu-fast-invariants.c',
         ROOT / 'apps/os/obs-accel.c',
+        ROOT / 'drivers/gpu/gpu_queue.c',
         ROOT / 'drivers/gpu/pvr_compute_queue.c',
         ROOT / 'drivers/gpu/pvr_compute_job.c',
         ROOT / 'drivers/gpu/pvr_cccb.c',

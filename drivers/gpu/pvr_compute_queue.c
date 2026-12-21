@@ -169,10 +169,14 @@ static int maintain(const struct pvr_compute_queue *q, const struct gpu_queue_bi
         if (!cache_range(&q->lease[binding[i].lease], binding[i].sync_offset, binding[i].sync_bytes, output)) return 0;
     return 1;
 }
+static int timely(uint64_t kicked, uint64_t completed, uint64_t deadline)
+{
+    return completed >= kicked && completed < deadline;
+}
 static int finish_job_output(struct pvr_compute_queue *q, const struct gpu_queue_binding *binding, unsigned count,
     uint64_t kicked, uint64_t completed, uint64_t deadline, uint32_t *duration_out)
 {
-    if (completed < kicked || completed >= deadline) return GPU_QUEUE_HANG;
+    if (!timely(kicked, completed, deadline)) return GPU_QUEUE_HANG;
     if (!maintain(q, binding, count, 1)) return GPU_QUEUE_MAINTENANCE;
     ++q->completed_jobs;
     if (q->transport_owner) ++q->transport_owner->completed_jobs;
@@ -299,13 +303,11 @@ int pvr_compute_fast_lock(struct pvr_compute_queue *q)
 }
 static void notify_waiters(struct pvr_compute_queue *q)
 {
-    uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
     for (unsigned i = 0; i < q->client_count; ++i) {
         if (atomic_exchange_explicit(&q->clients[i].lock_waiter, 0, memory_order_acq_rel))
             xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
         unsigned target = atomic_load_explicit(&q->clients[i].waiter, memory_order_acquire);
-        if (target && ((target <= completed && !atomic_load(&q->fast.irq_error)) ||
-                target <= atomic_load_explicit(&q->clients[i].fault_through, memory_order_acquire)) &&
+        if (target && pvr_compute_fence_ready(q, i, target) &&
             atomic_compare_exchange_strong(&q->clients[i].waiter, &target, 0))
             xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
     }
@@ -787,6 +789,14 @@ int pvr_compute_fast_submit_probe(struct pvr_compute_queue *q, unsigned client,
     return submit_batch(q, client, job, 1, NULL, &accepted, fence, probe);
 }
 #endif
+/* Name the job whose deadline expired, as drm_sched_stop() does
+ * (drivers/gpu/drm/scheduler/sched_main.c:438). The recovery breadcrumb
+ * carries its serial whether the worker or the collector saw it first. */
+static void missed_deadline(struct pvr_compute_queue *q, uint32_t serial, unsigned line)
+{
+    if (latch_fault(q, GPU_QUEUE_HANG, serial, line)) q->fast.guilty = serial;
+    q->error = GPU_QUEUE_HANG;
+}
 int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint32_t serial,
     uint32_t sequence, struct gpu_queue_record *out)
 {
@@ -805,8 +815,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     unsigned wake_owner = 0;
 #endif
     if (!e) goto done;
-    if (!e->fault && (atomic_load(&q->fast.irq_error) || atomic_load(&q->recovering) ||
-            e->serial > atomic_load_explicit(&q->fast.completed, memory_order_acquire))) {
+    if (!e->fault && !pvr_compute_fence_ready(q, client, target)) {
         result = PVR_COMPUTE_FAST_PENDING; goto done;
     }
     uint32_t duration = 0;
@@ -815,7 +824,12 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
         int ferr = finish_job_output(q, e->binding, e->bindings, e->kicked, completed, e->deadline, &duration);
         if (ferr) {
             if (q->retired) e->fault = (unsigned)ferr;
-            else { FAST_FAIL(q, (unsigned)ferr, e->serial); result = PVR_COMPUTE_FAST_PENDING; goto done; }
+            else {
+                if (ferr == GPU_QUEUE_HANG) missed_deadline(q, e->serial, __LINE__);
+                else FAST_FAIL(q, (unsigned)ferr, e->serial);
+                result = PVR_COMPUTE_FAST_PENDING;
+                goto done;
+            }
         }
     }
     result = e->fault ? GPU_QUEUE_FAULT : GPU_QUEUE_OK;
@@ -892,12 +906,7 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
     if (!first) { q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0; return 0; }
     q->phase = PVR_COMPUTE_QUEUE_IN_FLIGHT; q->deadline = first->deadline; q->kicked = first->kicked; q->owed = 1;
     if (now >= first->deadline) {
-        /* The job whose deadline expired is the guilty one, as drm_sched_stop()
-         * names the timed-out job (drivers/gpu/drm/scheduler/sched_main.c:438).
-         * Recovery handles it, so it is not a board failure record; the
-         * recovery breadcrumbs carry the guilty serial. */
-        if (latch_fault(q, GPU_QUEUE_HANG, first->serial, __LINE__)) q->fast.guilty = first->serial;
-        q->error = GPU_QUEUE_HANG;
+        missed_deadline(q, first->serial, __LINE__);
         return -1;
     }
     return 0;
@@ -1357,7 +1366,15 @@ int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
         const uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
         for (unsigned i = 0; i < q->fast.capacity; ++i) {
             struct pvr_compute_fast_entry *e = &q->fast.entry[i];
-            if (!e->serial || e->serial <= completed) continue;   /* a completed job keeps its result */
+            if (!e->serial || e->fault) continue;
+            if (e->serial <= completed) {
+                /* A single timeline update can cover a late batch. Preserve
+                 * timely outputs and resolve every missed deadline here so
+                 * collecting another fence cannot reset the device again. */
+                uint64_t done = atomic_load_explicit(&e->done_us, memory_order_relaxed);
+                if (!timely(e->kicked, done, e->deadline)) e->fault = GPU_QUEUE_HANG;
+                continue;
+            }
             e->fault = guilty && e->serial != guilty ? GPU_QUEUE_RESET : q->error ? q->error : GPU_QUEUE_RESET;
         }
         q->fast.guilty = 0;
