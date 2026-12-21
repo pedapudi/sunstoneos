@@ -345,6 +345,27 @@ def main():
     added = commit('Add a file only')
     assert 'docs-links.py' not in {check['check'] for check in select(links_head + '..' + added)['checks']}
     retention = focused_runs(source, out / 'focused-runs', env)
+    # Retire two recipes, then ask which checks used their old sources. Both
+    # targets share a configure but have different dependencies. A second
+    # comparison must use the cached lists after the checkout is gone.
+    env['SUNSTONE_CACHE'] = str(out.resolve() / 'model-cache')
+    calls = out.resolve() / 'configures'
+    write('models/CMakeLists.txt', 'cmake_minimum_required(VERSION 3.18)\nproject(models NONE)\n'
+          f'file(APPEND [=[{calls}]=] "${{CMAKE_CURRENT_SOURCE_DIR}}\\n")\n'
+          'add_custom_target(left SOURCES left.c)\nadd_custom_target(right SOURCES right.c)\n')
+    models = {}
+    for side in ('left', 'right'):
+        models[side] = {'project': 'models', 'configure': [], 'target': side}
+        write(f'models/{side}.c', f'int {side};\n')
+        write(f'checks/model-{side}.py', f'GATE_RUNS = [["{{build:{side}}}"]]\n')
+    write('tools/gate_images.py', f'IMAGES = {models!r}\n')
+    previous = commit('Two models in one configuration')
+    write('tools/gate_images.py', 'IMAGES = {}\ndef project_flags(cache): return []\n')
+    for side in models:
+        result_set = select('--changed', f'models/{side}.c', '--from', previous)
+        assert [check['check'] for check in result_set['checks']] == [f'model-{side}.py'], result_set
+    checkout, = calls.read_text().splitlines()
+    assert not Path(checkout).exists(), checkout
     (out / 'results.json').write_text(json.dumps({'current_inputs': current,
                                                 'cmake_paths': {k: sorted(v) for k, v in cmake_selected.items()},
                                                 'cmake_range': cmake_range, 'paths': selected, 'range': ranged, 'removed': result,

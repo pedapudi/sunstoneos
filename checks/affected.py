@@ -40,19 +40,16 @@ def endpoints(value):
 def inventory(revision):
     tree = indexer.Tree(revision)
     result = {}
-    for name in sorted(tree.names):
-        folder, base = name.rpartition('/')[::2]
-        if folder != 'checks' or not base.endswith('.py') or base in ('harness.py', 'check-index.py', 'affected.py'):
-            continue
-        inputs = indexer.covered(name, tree)
-        result[base] = {'inputs': sorted(inputs), 'input_directories': sorted(inputs & tree.directories)}
-    # Release the batch reader and source texts before reading another historical tree.
-    if tree.reader:
-        tree.reader.stdin.close()
-        tree.reader.wait()
-        tree.reader.stdout.close()
-    tree.texts.clear()
-    return result
+    try:
+        for name in sorted(tree.names):
+            folder, base = name.rpartition('/')[::2]
+            if folder != 'checks' or not base.endswith('.py') or base in ('harness.py', 'check-index.py', 'affected.py'):
+                continue
+            inputs = indexer.covered(name, tree)
+            result[base] = {'inputs': sorted(inputs), 'input_directories': sorted(inputs & tree.directories)}
+        return result
+    finally:
+        tree.close()
 
 
 def needs(entry):

@@ -61,6 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import build_graph
 import gate_images
 import harness
+import host_space
 from host_evidence import copy_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -305,6 +306,27 @@ class Tree:
                 for at in range(1, len(parts)):
                     self.suffixes.setdefault('/'.join(parts[at:]), []).append(name)
         self.texts, self.reader = {}, None
+        self.archive = None
+
+    def graph_source(self):
+        """Share one lazy checkout across all cold configurations of a historical tree."""
+        if not self.revision:
+            return ROOT
+        if self.archive is None:
+            self.archive = tempfile.TemporaryDirectory(dir=graph_scratch(), prefix='sunstoneos-index-')
+            archive = subprocess.run(['git', 'archive', '--format=tar', self.revision], cwd=ROOT, check=True,
+                                     capture_output=True)
+            subprocess.run(['tar', '-x', '-C', self.archive.name], input=archive.stdout, check=True)
+        return Path(self.archive.name)
+
+    def close(self):
+        if self.archive:
+            self.archive.cleanup()
+        if self.reader:
+            self.reader.stdin.close()
+            self.reader.wait()
+            self.reader.stdout.close()
+        self.texts.clear()
 
     def read(self, name):
         if not self.revision:
@@ -402,7 +424,7 @@ def gate_runs(name, tree):
 def run_images(name, tree):
     """The gate_images recipes that the check's GATE_RUNS name."""
     names = {image for run in gate_runs(name, tree) for argument in run for image in IMAGE_NAME.findall(argument)}
-    return sorted(image for image in names if image in gate_images.IMAGES)
+    return sorted(names.intersection(tree_recipes(tree)))
 
 
 def recipe_roots(recipe):
@@ -430,15 +452,9 @@ def image_sources(image, tree):
     if recipe is None:
         return frozenset()          # the tree has no such image, so it builds none of its sources
     texts = {name: tree.read(name) for name in cmake_files(tree, recipe_roots(recipe))}
-    extract = None
-    if tree.revision:
-        def extract(directory):
-            directory.mkdir(parents=True)
-            archive = subprocess.run(['git', 'archive', '--format=tar', tree.revision], cwd=ROOT, check=True, capture_output=True)
-            subprocess.run(['tar', '-x', '-C', str(directory)], input=archive.stdout, check=True)
-            return directory
     try:
-        return frozenset(build_graph.image_sources(ROOT, recipe, texts, extract) or ())
+        return frozenset(build_graph.image_sources(recipe, texts, tree.graph_source,
+                                                   tree_recipes(tree).values(), graph_scratch) or ())
     except (OSError, ValueError, subprocess.CalledProcessError, KeyError, StopIteration) as error:
         raise SystemExit('cannot read the build graph of image %s: %s' % (image, getattr(error, 'stderr', None) or error))
 
@@ -589,6 +605,7 @@ def select(index, changed):
     return chosen
 
 
+@functools.lru_cache(maxsize=1)
 def ram_directory():
     """Find writable tmpfs that can execute check fixtures."""
     for directory in dict.fromkeys((Path('/dev/shm'), Path(tempfile.gettempdir()))):
@@ -602,6 +619,17 @@ def ram_directory():
                 directory, os.W_OK | os.X_OK):
             return directory
     return None
+
+
+def graph_scratch():
+    """Keep a cold checkout and one CMake reply in the step's scratch, preserving the host's free-space reserve."""
+    ram = ram_directory()
+    if ram == Path('/dev/shm'):
+        available = host_space.volume(ram)
+        if all(free >= floor for free, floor in zip(available, host_space.TMP_MINIMUM)):
+            temporary = Path(tempfile.gettempdir())
+            return temporary if temporary.is_relative_to(ram) else ram
+    return build_graph.GRAPHS
 
 
 def publish_output(source, destination):
