@@ -193,7 +193,11 @@ def plan(value=None, changed=None, index=None):
         """The recorded calls, with a step's RAM evidence directory (/dev/shm/sunstoneos-gate-LABEL-XXXXXXXX/STEP/) written as
         the gate's evidence directory on disk that it stands for."""
         def disk(value):
-            return re.sub(r'^/dev/shm/sunstoneos-gate-(.+)-[A-Za-z0-9_]{8}/[^/]+/',
+            # When this check runs inside a gate, the whole fake cache already lives
+            # under the outer gate's scratch. Only translate the inner gate's paths.
+            if value.startswith(str(self.sandbox) + os.sep):
+                return value
+            return re.sub(r'^/dev/shm/sunstoneos-gate-([^/]+)-[A-Za-z0-9_]{8}/[^/]+/',
                           lambda m: str(self.sandbox / 'build' / ('gate-' + m.group(1)) / 'evidence') + '/', value)
         return ([[disk(value) for value in json.loads(line)] for line in self.calls.read_text().splitlines()]
                 if self.calls.exists() else [])
@@ -220,30 +224,38 @@ def plan(value=None, changed=None, index=None):
         failed = self.sandbox / 'build/gate-failing/evidence/shared-helpers'
         self.assertTrue((failed / 'image.elf').is_file() and (failed / 'build/CMakeCache.txt').is_file())
 
-    def test_audit_timeout_stops_workers(self):
-        # A descendant inherits a file lock. A dead leader alone cannot release it.
-        lock = self.sandbox / 'worker.lock'
+    def test_audit_stops_workers_on_timeout_or_failed_leader(self):
+        # The worker inherits a lock and tells the leader when it is ready.
         worker = """import os, fcntl, sys, time
 with open(sys.argv[1], 'w') as handle:
     fcntl.flock(handle, fcntl.LOCK_EX)
+    read, write = os.pipe()
     if os.fork() == 0:
-        handle.write('started')
-        handle.flush()
+        os.write(write, b'x')
+    else:
+        os.read(read, 1)
+        if sys.argv[2] == 'failure':
+            sys.exit(1)
     time.sleep(20)
 """
-        with self.assertRaises(subprocess.TimeoutExpired):
-            _gate.run_audit([sys.executable, '-c', worker, str(lock)], 1)
-        self.assertEqual(lock.read_text(), 'started')
-        with lock.open() as handle:
-            deadline = time.monotonic() + 2
-            while True:
-                try:
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() > deadline:
-                        self.fail('worker survived the audit timeout')
-                    time.sleep(0.01)
+        for mode in ('timeout', 'failure'):
+            lock = self.sandbox / mode
+            command = [sys.executable, '-c', worker, str(lock), mode]
+            if mode == 'timeout':
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    _gate.run_audit(command, 1)
+            else:
+                self.assertEqual(_gate.run_audit(command, 5), 1)
+            with lock.open() as handle:
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() > deadline:
+                            self.fail('worker survived the audit ' + mode)
+                        time.sleep(0.01)
 
     def test_a_gate_reclaims_the_ram_directory_of_a_killed_gate(self):
         dead = Path(tempfile.mkdtemp(prefix='sunstoneos-gate-killed-', dir='/dev/shm'))
@@ -471,7 +483,8 @@ with open(sys.argv[1], 'w') as handle:
             runs = [call[1] for call in self.records() if call[0] == 'python']
             self.assertEqual(runs, expected, durations)
             for gate in (self.sandbox / 'build').glob('gate-order-*'):
-                (gate / 'timing.txt').write_text('')     # this gate's own record must not decide the next case
+                for timing in gate.rglob('timing.txt'):
+                    timing.write_text('')     # include repeated labels so no earlier case decides the next one
 
     def test_pending_affected_checks_are_reported_and_incomplete(self):
         result = self.run_gate('--changed', 'pending')

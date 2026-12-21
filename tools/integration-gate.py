@@ -282,7 +282,8 @@ active_audit = None
 
 
 def stop_audit():
-    if active_audit is not None and active_audit.poll() is None:
+    # A worker may outlive a crashed group leader.
+    if active_audit is not None and active_audit.returncode != 0:
         try:
             os.killpg(active_audit.pid, signal.SIGKILL)
         except ProcessLookupError:
