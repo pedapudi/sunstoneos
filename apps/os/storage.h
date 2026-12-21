@@ -22,6 +22,15 @@ int os_storage_settled(void);
 void *os_volume_memory(uint64_t *bytes);
 /* Run run(files, context) on the worker, between requests, with the private directories open to it. */
 int os_storage_exclusive(int (*run)(struct ssh_files *, void *), void *context);
+/* One file of os_storage_read_files: its path, and where its bytes go. With data NULL the service places the file in
+ * memory of its own from the ledger (os_owner_memory, cached), which the caller keeps, and sets data. The file must
+ * hold at most capacity bytes. bytes is its size once every byte is read. */
+struct os_storage_file_read { const char *path; void *data; uint64_t capacity, bytes; };
+/* Read each file whole, in order, in one request to the worker with the private directories open, so that the list
+ * waits for at most the request in progress, and the worker runs only its own code. Stops at the first file that is
+ * absent, empty, a directory, larger than its capacity, without memory or not read whole. The number of files read,
+ * or a negative errno without a volume. */
+int os_storage_read_files(struct os_storage_file_read *files, unsigned count);
 /* The board name file's bytes as they are now (0 without one). */
 size_t os_storage_board_name(uint8_t line[SS_BOARD_NAME_READ_BYTES]);
 const struct ssh_file_ops *os_storage_file_queue(void);

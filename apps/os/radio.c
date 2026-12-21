@@ -13,7 +13,6 @@
 #include "a733_storage_digest.h"
 #include "sunstone_crumb.h"
 #include "storage.h"
-#include "ssh_files.h"
 #include "wifi-card.h"
 #include "owner-memory.h"
 #include <string.h>
@@ -190,54 +189,25 @@ static uint64_t firmware_bytes[4];
 #define TIME_SERVER_FILE "/sunstone/time"
 static char time_line[32];
 static uint64_t time_bytes;
-/* The size of a file of the OS's own on the volume; 0 when it is absent or empty. */
-static uint64_t file_size(const struct ssh_fs *fs,const char *path)
-{
-    struct ssh_fs_stat st;
-    return !fs->stat(fs->ctx,path,&st)&&!st.directory?st.size:0;
-}
-/* Read exactly bytes of the file into out. 1 when every byte was read. */
-static int file_read(const struct ssh_fs *fs,const char *path,void *out,uint64_t bytes)
-{
-    const int fd=fs->open(fs->ctx,path,SSH_FS_READ);
-    if(fd<0)return 0;
-    uint64_t done=0;
-    while(done<bytes){
-        const long n=fs->read(fs->ctx,fd,done,(uint8_t *)out+done,(size_t)(bytes-done));
-        if(n<=0)break;
-        done+=(uint64_t)n;
-    }
-    (void)fs->close(fs->ctx,fd);
-    return done==bytes;
-}
-/* Every file of the bring-up, in one turn of the storage worker. The worker serves its queue in order, and the
- * application reads its own files from the same queue at the same time (mimus loads two models, a megabyte a request),
- * so each request of the bring-up would wait for one of the application's reads, and its twenty or so requests (a stat,
- * an open, a read and a close for each file) would end only with the application's load. One turn waits for at most the
- * read in progress. */
-static int read_files(struct ssh_files *files,void *unused)
-{
-    (void)unused;
-    const struct ssh_fs *fs=&files->fs;
-    int ok=file_size(fs,RADIO_PROFILE_FILE)==sizeof(raw_profile)&&file_read(fs,RADIO_PROFILE_FILE,&raw_profile,sizeof(raw_profile));
-    for(unsigned i=0;ok&&i<4;++i){
-        /* Each image in memory of its own from the ledger, which only EL1 maps; the radio keeps it for its lifetime. */
-        firmware_bytes[i]=file_size(fs,firmware_file[i]);
-        firmware[i]=firmware_bytes[i]?os_owner_memory(firmware_bytes[i],0,OS_MEMORY_CACHED):NULL;
-        ok=firmware[i]&&file_read(fs,firmware_file[i],firmware[i],firmware_bytes[i]);
-    }
-    time_bytes=file_size(fs,TIME_SERVER_FILE);
-    if(time_bytes>=sizeof(time_line)||!file_read(fs,TIME_SERVER_FILE,time_line,time_bytes))time_bytes=0;
-    return ok;
-}
-/* The bring-up's one request to the card. It waits for the startup mount and the card's other work, and the supervisor
- * counts the radio's two tasks from the open on: the owner reports for itself and for the network client, which waits
- * for this bring-up. */
+/* Every file of the bring-up, in one request to the storage worker, which the storage service serves with its own code
+ * (os_storage_read_files): a fault in the radio's code stays on the radio's task. The worker serves its queue in order,
+ * and the application reads its own files from the same queue at the same time (mimus loads two models, a megabyte a
+ * request), so each of twenty or so requests of the bring-up (a stat, an open, a read and a close for each file) would
+ * wait for one of the application's reads, and the last would end only with the application's load. One request waits
+ * for at most the read in progress. Each firmware image goes into memory of its own from the ledger, which only EL1
+ * maps; the radio keeps it for its lifetime. The time server file is last because it is optional: the list stops at
+ * the first file it cannot read. The supervisor counts the radio's two tasks from the open on: the owner reports for
+ * itself and for the network client, which waits for this bring-up. */
 static int card(void)
 {
-    const int result=os_storage_exclusive(read_files,NULL);
+    struct os_storage_file_read files[6]={{RADIO_PROFILE_FILE,&raw_profile,sizeof(raw_profile),0}};
+    for(unsigned i=0;i<4;++i)files[1+i]=(struct os_storage_file_read){firmware_file[i],NULL,UINT64_MAX,0};
+    files[5]=(struct os_storage_file_read){TIME_SERVER_FILE,time_line,sizeof(time_line)-1u,0};
+    const int read=os_storage_read_files(files,6);
     BOARD_PROGRESS(OS_TASK_RADIO);BOARD_PROGRESS(OS_TASK_NETWORK);
-    return result==1;
+    for(unsigned i=0;i<4;++i){firmware[i]=files[1+i].data;firmware_bytes[i]=files[1+i].bytes;}   /* firmware_release returns any placed */
+    time_bytes=read==6?files[5].bytes:0;
+    return read>=5&&files[0].bytes==sizeof(raw_profile);
 }
 /* The firmware images lie where this unit read them (board_radio_startup asks through this). */
 int board_radio_firmware_placed(uint64_t address,uint64_t bytes)
@@ -253,7 +223,7 @@ int os_radio_profile_runtime(struct board_radio_profile *,const struct board_rad
 /* The time client's declared server, tried after the servers DHCP option 42 lists (network/sntp.h): the optional file
  * /sunstone/time on the volume, one line "a.b.c.d port" (the port may also follow a colon; without one it is 123, the
  * NTP port). 1 with the address, most significant byte first, and the port; 0 without a well-formed file. The radio
- * owner reads it with the radio's files (read_files) and asks for it while it builds the radio. */
+ * owner reads it with the radio's files (card) and asks for it while it builds the radio. */
 int os_time_server(uint8_t address[4],uint16_t *port)
 {
     char line[sizeof(time_line)+1]={0};

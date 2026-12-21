@@ -26,10 +26,12 @@ and writes what names this board and this boot over the file's copies
 (`apps/os/radio_profile.c`). Each firmware image is a file of the volume, named
 by its size, read into memory of its own. The owner reads the profile, the
 four images and the optional time server file (`/sunstone/time`) in one
-request to the storage worker (`os_storage_exclusive`), because the worker
+request to the storage worker (`os_storage_read_files`), because the worker
 serves its queue in order and a request of its own would wait behind each of
-the application's reads. The existing firmware engine verifies the pinned
-artifact lengths and hashes.
+the application's reads. The request is a list of paths and destinations that
+the storage service reads with its own code, so no radio code runs on the
+storage worker and a fault in it stays on the radio's task. The existing
+firmware engine verifies the pinned artifact lengths and hashes.
 
 The startup profile occupies 1,872 bytes. The scanning station uses runtime
 version 7; the file holds the upload form, version 8, which the OS converts to

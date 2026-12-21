@@ -50,6 +50,7 @@
 #include "wifi-card.h"
 #include "board.h"
 #include "os-boot.h"
+#include "owner-memory.h"
 
 void *sunstone_net_memory(size_t bytes);
 void sunstone_net_memory_release(void *memory);
@@ -60,11 +61,13 @@ _Static_assert(SS_FILE_READ == SSH_FS_READ && SS_FILE_WRITE == SSH_FS_WRITE && S
 
 struct replace_request { const char *path, *temp; const void *data; size_t bytes; };
 struct exclusive_request { int (*run)(struct ssh_files *, void *); void *context; };
+struct read_request { struct os_storage_file_read *files; unsigned count; };
 
 struct job {
     struct job *next;
     const struct exclusive_request *exclusive;
     const struct replace_request *replace;
+    const struct read_request *read;
     struct ssh_file_request request;
     struct job *handle;          /* reserved close for a successful open */
     TaskHandle_t waiter;
@@ -204,6 +207,30 @@ static int replace_file(const struct replace_request *r)
     if (rc < 0)
         (void)fs->remove(fs->ctx, r->temp);
     return rc;
+}
+
+/* os_storage_read_files on the worker. */
+static int read_files(const struct read_request *r)
+{
+    const struct ssh_fs *fs = &mount->fs;
+    unsigned n = 0;
+    for (struct os_storage_file_read *f = r->files; n < r->count; ++f, ++n) {
+        struct ssh_fs_stat st;
+        if (fs->stat(fs->ctx, f->path, &st) || st.directory || !st.size || st.size > f->capacity) break;
+        if (!f->data) f->data = os_owner_memory(st.size, 0, OS_MEMORY_CACHED);
+        const int fd = f->data ? fs->open(fs->ctx, f->path, SSH_FS_READ) : -1;
+        if (fd < 0) break;
+        uint64_t done = 0;
+        while (done < st.size) {
+            const long got = fs->read(fs->ctx, fd, done, (uint8_t *)f->data + done, (size_t)(st.size - done));
+            if (got <= 0) break;
+            done += (uint64_t)got;
+        }
+        if (fs->close(fs->ctx, fd) < 0) clean = false;
+        if (done != st.size) break;
+        f->bytes = st.size;
+    }
+    return (int)n;
 }
 
 /* The FAT buffers live for the mount. */
@@ -380,6 +407,7 @@ static void serve(struct job *j)
     if (j->exclusive)
         result = j->exclusive->run(mount, j->exclusive->context);
     else if (j->replace) result = replace_file(j->replace);
+    else if (j->read) result = read_files(j->read);
     else result = skip ? -ECANCELED : execute(&j->request);
     const bool unclosed = closes(j->request.op) && result < 0;
     if (j->request.op == SSH_FILE_CLOSE && j->request.path) result = settle_replacement(j, result);
@@ -727,6 +755,13 @@ size_t os_storage_board_name(uint8_t line[SS_BOARD_NAME_READ_BYTES])
         .data = line, .bytes = SS_BOARD_NAME_READ_BYTES});
     (void)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
     return got < 0 ? 0 : (size_t)got;
+}
+
+int os_storage_read_files(struct os_storage_file_read *files, unsigned count)
+{
+    const struct read_request read = { files, count };
+    struct job j = { .read = &read, .settings = true };
+    return call_borrowed(&j);
 }
 
 int os_storage_file_replace(const char *path, const char *temp, const void *data, size_t bytes)

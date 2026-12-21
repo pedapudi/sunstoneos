@@ -14,6 +14,7 @@
 #include "os-boot.h"
 #include "wifi-card.h"
 #include "country.h"
+#include "owner-memory.h"
 #include "quiesce.h"
 #include "sd_hw.h"
 #include "../apps/os/board.h"
@@ -159,6 +160,12 @@ void *sunstone_net_memory(size_t bytes)
         host_run_now(cancel_open, ticket);
     }
     return h + 1;
+}
+/* The ledger memory os_storage_read_files places a file in when its caller gives no destination. */
+void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes)
+{
+    assert(bytes && !align && attributes == OS_MEMORY_CACHED);
+    return calloc(1, (size_t)bytes);
 }
 void sunstone_net_memory_release(void *memory)
 {
@@ -601,6 +608,19 @@ static void card_config(void *mode)
             .fd=(int)fd, .data=profile, .bytes=sizeof profile}) == sizeof profile);
         assert(!memcmp(profile, "fixture bytes", sizeof profile));
         assert(!os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSE, .fd=(int)fd}));
+        /* A list of files in one request, served by the storage code (the radio's bring-up): private files too, each
+         * whole, into the caller's buffer or memory of its own; the first absent or oversized file ends the list. */
+        static const char label[] = "setup-fixture\n";
+        char fixture[sizeof profile];
+        struct os_storage_file_read list[4] = {{path, fixture, sizeof fixture, 0}, {SS_BOARD_NAME_PATH, NULL, UINT64_MAX, 0},
+                                               {"/sunstone/absent", NULL, UINT64_MAX, 0}, {path, fixture, sizeof fixture, 0}};
+        assert(os_storage_read_files(list, 4) == 2 && list[0].bytes == sizeof fixture && !memcmp(fixture, "fixture bytes", sizeof fixture));
+        assert(list[1].data && list[1].bytes == sizeof label - 1 && !memcmp(list[1].data, label, sizeof label - 1));
+        assert(!list[2].data && !list[2].bytes && !list[3].bytes);
+        free(list[1].data);
+        list[0] = (struct os_storage_file_read){path, fixture, sizeof fixture - 1, 0};
+        assert(os_storage_read_files(list, 1) == 0 && !list[0].bytes);
+        assert(os_storage_open_files() == 0);
     } else {
         /* SSH fills the candidate seed from its generator; a card that has a seed keeps it. */
         uint8_t seed[32];
