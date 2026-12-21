@@ -25,11 +25,17 @@ Shutdown mutes HDMI, retires the field interrupt, stops the display engine,
 waits one frame and verifies the engine's local reset. The owner then detaches
 the IOMMU master and releases the allocations. A failed reset or detach
 retains the allocations and returns a shutdown failure. Power domains 1 and 10
-stay on. A sampled disconnect leaves scanout and cached modes in place.
+stay on.
+
+The owner samples the hot-plug signal when listing outputs, reading modes
+and admitting a frame. A low signal clears the saved modes and triggers
+shutdown if scanout is active. After reconnection the application must set
+a mode again. A disconnect between samples can go undetected.
 [HDMI owner](../../apps/os/display.c), [mapping provider](../../apps/os/display-power.c)
 
 The host model covers repeated flips, allocation capacity, a pending command
-queue and failed reset and detach. Physical pixels and buffer retirement
+queue, disconnect and reconnect, and failed reset and detach. Hot plug
+during scanout, physical pixels and buffer retirement
 remain unqualified. A connected-sink run needs a monitor advertising 720p60
 to verify the bars, flips and active-output shutdown. DSI and DisplayPort
 need OS owners that compose their panel or Type-C provider with scanout and

@@ -64,7 +64,7 @@ static int hpd_level=1,domain1_on,domain10_on,domain10_requests,domain10_refuse,
 static unsigned de_sys_asserts,de_sys_seq;
 static int busy_misses;   /* submissions that found the DE between frames */
 static const uint8_t *sink;static unsigned sink_bytes;
-static unsigned ddc_reads;
+static unsigned ddc_reads,hpd_reads,disconnect_after;
 static struct a733_clock_token *tokens[4];
 /* The DE_SYS users' lease, which apps/os/de-sys.c copies between its own variables, is kept by value. */
 static int de_sys_leased;
@@ -147,7 +147,10 @@ uint8_t os_owner_rd8(uintptr_t a)
 {
     assert(a>=HDMI&&a<HDMI+0x8000&&hdmi_answers());
     const unsigned o=(unsigned)(a-HDMI);
-    if(o==0x3004)return (uint8_t)((hpd_level?2:0)|(phy_locked()?1:0));
+    if(o==0x3004){
+        ++hpd_reads;
+        return (uint8_t)((hpd_level?2:0)|(phy_locked()?1:0));
+    }
     return hdmi_b[o];
 }
 void os_owner_wr8(uintptr_t a,uint8_t v)
@@ -161,6 +164,7 @@ void os_owner_wr8(uintptr_t a,uint8_t v)
         assert(hdmi_b[0x7e00]==0x50&&hdmi_b[0x7e08]==0x30&&hdmi_b[0x7e0c]==221&&hdmi_b[0x7e0e]==245);
         if(hpd_level&&sink&&at<sink_bytes){hdmi_b[0x7e03]=sink[at];hdmi_b[0x105]|=2;++ddc_reads;}
         else hdmi_b[0x105]|=1;
+        if(ddc_reads==disconnect_after&&disconnect_after)hpd_level=0;
         return;}
     case 0x3026:{
         uint16_t *p=&phy_internal[hdmi_b[0x3021]&31];
@@ -263,6 +267,7 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o-
 /* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
+int os_quiesce_recorded(const struct os_quiesce *q){assert(q==&owner.quiesce);return faults!=0;}
 int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_DISPLAY)>=0;}
 /* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
 static uint64_t last_extra;
@@ -526,6 +531,8 @@ int main(void)
 
     /* Flips: the queue loads the layer's address, pitch and enable at a frame end; the show returns after it. */
     uint8_t *frames[2]={app_memory,app_memory+1280u*720u*4u};
+    const unsigned hpd_before=hpd_reads,ddc_before=ddc_reads;
+    const uint64_t flips_start=now_us;
     unsigned before=atomic_load(&hd.vblanks);
     for(unsigned i=0;i<6;++i){
         const uint64_t t=now_us;
@@ -533,6 +540,9 @@ int main(void)
         assert(ovl_w[0]==0xff000403u&&ovl_w[3]==5120u&&ovl_w[4]==APP_IOVA+(uint32_t)(frames[i&1]-app_memory));
         assert(now_us-t<=3u*frame_period&&!(de_top[0x144/4]&DE_FINISH));
     }
+    printf("Six flips took %llu modeled us, %u PHY status reads, %u DDC reads\n",
+        (unsigned long long)(now_us-flips_start),hpd_reads-hpd_before,ddc_reads-ddc_before);
+    assert(hpd_reads-hpd_before==6&&ddc_reads==ddc_before);
     assert(maps==1&&cleans==6&&atomic_load(&hd.vblanks)>before);
     assert(ss_display_info(0,&info)==1&&info.flips==6&&info.flip_us&&info.flip_us<=3u*frame_period&&!info.underflows);
     /* Between frames the DE is idle: the submission waits for the blank to pass (two reads find it idle: the status
@@ -619,6 +629,65 @@ int main(void)
     assert(ss_display_info(0,&info)==1&&info.fault==F_DE_CLOCK&&!users&&!hd.de_sys);
     check_down();
     foreign_de_sys=0;
+
+    /* Direct mode set needs no earlier connector listing. Active mode queries
+     * check HPD and reuse the admitted EDID only while the display stays on. */
+    hpd_level=0;
+    assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_DISCONNECTED);
+    assert(ss_display_info(0,&info)==1&&!info.edid_bytes&&!info.edid_modes&&!info.edid_hdmi);
+    hpd_level=1;
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+    const unsigned admitted=ddc_reads;
+    assert(ss_display_modes(0,modes,4)==1&&ddc_reads==admitted);
+    hpd_level=0;
+    assert(ss_display_modes(0,modes,4)==-1&&ddc_reads==admitted);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_DISCONNECTED&&!info.edid_bytes);
+    check_down();
+
+    /* The next sink has no HDMI vendor block. Replug alone cannot resume a
+     * flip, and its mode list must reflect the new EDID. */
+    hpd_level=1;
+    make_edid(0);
+    assert(ss_display_show(0,frames[0],2560)==-1);
+    assert(ss_display_modes(0,modes,4)==0&&ddc_reads==admitted+sink_bytes);
+    make_edid(1);
+    disconnect_after=ddc_reads+sink_bytes;
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==-1&&ddc_reads==disconnect_after&&!hpd_level);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_DISCONNECTED&&!info.edid_bytes);
+    check_down();
+    disconnect_after=0;
+    hpd_level=1;
+
+    /* A show detects unplug before touching the incoming allocation. */
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+    assert(ss_display_show(0,frames[0],2560)==1&&buffer_holds==1);
+    const int active_maps=maps,active_cleans=cleans;
+    hpd_level=0;
+    assert(ss_display_show(0,more_memory[1],2560)==-1&&maps==active_maps&&cleans==active_cleans);
+    assert(!buffer_holds&&de_stop<detach_seq&&detach_us-de_stop_us>=frame_period);
+    check_down();
+    hpd_level=1;
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+    hpd_level=0;
+    assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_DISCONNECTED&&!out[0].on);
+    check_down();
+
+    /* If unplug teardown fails, even a queued probe cannot touch the
+     * hardware or discard a mapped allocation before a successful off. */
+    hpd_level=1;
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+    assert(ss_display_show(0,frames[0],2560)==1);
+    hpd_level=0;
+    fail_detach=1;
+    assert(ss_display_outputs(out)==3&&out[0].state==SS_DISPLAY_UNAVAILABLE);
+    assert(buffer_holds==1&&faults&&fault_step==F_DETACH);
+    assert(dispatch(CALL_OUTPUTS,out)==-1&&buffer_holds==1);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_DETACH&&!info.edid_bytes);
+    fail_detach=0;
+    assert(ss_display_off(0)==1&&!buffer_holds);
+    check_down();
+    faults=0;
+    hpd_level=1;
 
     /* The G2D (or the DI) is a DE_SYS user too, played here through the same helper with its bring-up's reset
      * release: the display shares DE_SYS with it. The display's off leaves the shared reset released and the lease

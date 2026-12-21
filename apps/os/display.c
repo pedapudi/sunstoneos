@@ -75,7 +75,7 @@ static struct {
     struct a733_clock_token vo1, de;
     unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c) */
     unsigned up, supply, de_up, on, link_stopped, hdmi_port;
-    uint32_t dcxo_hz, state;
+    uint32_t dcxo_hz;
     uint8_t edid[EDID_MAX];
     struct ss_display_info info;
     struct sunstone_display_mode modes[MODES];
@@ -243,7 +243,17 @@ static int hdmi_up(void)
         hdmi_down();return note(F_PREFLIGHT,0);}
     return 1;
 }
-static int hpd(void){return (os_owner_rd8(HDMI+0x3004)&2)!=0;}
+static void forget_sink(void)
+{
+    hd.mode_count=0;
+    hd.info.edid_bytes=hd.info.edid_modes=hd.info.edid_hdmi=0;
+}
+static int connected(void)
+{
+    if(os_owner_rd8(HDMI+0x3004)&2)return 1;
+    forget_sink();
+    return 0;
+}
 
 /* One EDID byte over DDC (the DesignWare I2C master: segment, offset, read command, done or error in IH_I2CM_STAT0).
  * A byte read is about 38 bit times (start, address, offset, restart, address, data, stop): the wait sleeps that long,
@@ -282,7 +292,7 @@ static void visit(void *context,const struct sunstone_display_mode *m)
  * not accept. */
 static int read_edid(void)
 {
-    hd.mode_count=0;hd.info.edid_bytes=hd.info.edid_modes=hd.info.edid_hdmi=0;
+    forget_sink();
     os_owner_wr8(HDMI+0x7e09,0);   /* DDC master software reset (self-clearing) */
     if(!hfields(ddc_setup,sizeof ddc_setup/sizeof *ddc_setup))return note(F_DDC,0);
     unsigned blocks=1;
@@ -294,6 +304,7 @@ static int read_edid(void)
             if(blocks>EDID_MAX/SUNSTONE_EDID_BLOCK_BYTES)blocks=EDID_MAX/SUNSTONE_EDID_BLOCK_BYTES;
         }
     }
+    if(!connected())return note(F_DISCONNECTED,0);
     struct sunstone_edid_info info={0};
     for(unsigned b=0;b<blocks;++b){
         const int r=sunstone_display_edid_block(hd.edid+b*SUNSTONE_EDID_BLOCK_BYTES,b,&info,
@@ -304,17 +315,6 @@ static int read_edid(void)
     hd.info.edid_modes=(uint32_t)info.mode_count;hd.info.edid_hdmi=info.hdmi;
     if(!info.hdmi||(info.max_tmds_hz&&info.max_tmds_hz<p720.pixel_hz))hd.mode_count=0;
     return 1;
-}
-/* Bring VO1 up and read the connection (and the EDID when edid is set); the blocks stay up only while a mode is set. */
-static int probe(int edid)
-{
-    if(hd.on){hd.state=hpd()?SS_DISPLAY_CONNECTED:SS_DISPLAY_DISCONNECTED;return 1;}
-    hd.info.fault=hd.info.fault_detail=0;
-    if(!hdmi_up()){hd.state=SS_DISPLAY_UNAVAILABLE;return 0;}
-    hd.state=hpd()?SS_DISPLAY_CONNECTED:SS_DISPLAY_DISCONNECTED;
-    const int r=hd.state==SS_DISPLAY_CONNECTED&&(!edid||read_edid());
-    hdmi_down();
-    return r;
 }
 
 /* --- the display engine ---------------------------------------------------------------------------------------------- */
@@ -536,6 +536,22 @@ static int off_all(void)
     const int de=de_down_all();
     return hdmi_down()&&de;
 }
+/* A low hot-plug signal invalidates the running mode. Only the normal
+ * shutdown can release its frames. A reconnect needs a fresh mode set. */
+static enum ss_display_state probe(int edid)
+{
+    if(hd.on){
+        if(connected())return SS_DISPLAY_CONNECTED;
+        if(!off_all())return SS_DISPLAY_UNAVAILABLE;
+        note(F_DISCONNECTED,0);
+        return SS_DISPLAY_DISCONNECTED;
+    }
+    hd.info.fault=hd.info.fault_detail=0;
+    if(!hdmi_up())return SS_DISPLAY_UNAVAILABLE;
+    enum ss_display_state state=connected()?SS_DISPLAY_CONNECTED:SS_DISPLAY_DISCONNECTED;
+    if(state==SS_DISPLAY_CONNECTED&&edid&&!read_edid())state=SS_DISPLAY_UNAVAILABLE;
+    return hdmi_down()?state:SS_DISPLAY_UNAVAILABLE;
+}
 struct port_args { unsigned output; struct sunstone_display_mode *modes; unsigned capacity; uint32_t format;
     const struct sunstone_display_mode *mode; uintptr_t pixels; uint32_t stride; struct ss_display_info *info; };
 static const struct sunstone_display_port *port(unsigned i)
@@ -553,8 +569,7 @@ static int outputs_op(void *a)
         out[i]=(struct ss_display_output){.connector=p->connector,.state=SS_DISPLAY_UNAVAILABLE};
         strncpy(out[i].name,p->name,sizeof out[i].name-1u);
         if(i!=hd.hdmi_port)continue;
-        (void)probe(0);
-        out[i].state=hd.state;out[i].on=hd.on;
+        out[i].state=probe(0);out[i].on=hd.on;
     }
     return count;
 }
@@ -562,8 +577,7 @@ static int modes_op(void *p)
 {
     const struct port_args *a=p;
     if(!is_hdmi(a->output))return -1;
-    if(!hd.on&&!probe(1))return -1;
-    if(hd.state!=SS_DISPLAY_CONNECTED)return -1;
+    if(probe(1)!=SS_DISPLAY_CONNECTED)return -1;
     for(unsigned i=0;i<hd.mode_count&&i<a->capacity;++i)a->modes[i]=hd.modes[i];
     return (int)hd.mode_count;
 }
@@ -575,7 +589,7 @@ static int set_mode_op(void *p)
     if(hd.on&&!off_all())return -1;
     hd.info.fault=hd.info.fault_detail=0;
     if(!hdmi_up())return -1;
-    if(!hpd()){hdmi_down();return note(F_DISCONNECTED,0)-1;}
+    if(!connected()){hdmi_down();return note(F_DISCONNECTED,0)-1;}
     if(!read_edid()){hdmi_down();return -1;}
     unsigned found=0;
     for(unsigned i=0;i<hd.mode_count;++i)found|=sunstone_display_mode_equal(&hd.modes[i],a->mode);
@@ -599,6 +613,7 @@ static int set_mode_op(void *p)
     /* The vendor's source-start delay before it checks the link: 50 ms. */
     os_owner_sleep_us(50000);
     const uint32_t lock=rd(PHY+0x40),phy=os_owner_rd8(HDMI+0x3004),tv=rd(TV+0xfc);
+    if(!(phy&2))forget_sink();
     if(!(lock&1)||(phy&3)!=3||(tv&0x60000000)){off_all();return note(F_START,(lock&1)|(phy&3)<<1|(tv>>29&3)<<3)-1;}
     if(!hfield(0x1018,3,1)){off_all();return note(F_START,0x20)-1;}   /* clear AV mute */
     return 1;
@@ -607,7 +622,7 @@ static int finished(void *unused){(void)unused;return (rd(DE+0x8144)&DE_FINISH)!
 static int show_op(void *p)
 {
     const struct port_args *a=p;
-    if(!is_hdmi(a->output)||!hd.on)return -1;
+    if(!is_hdmi(a->output)||!hd.on||probe(0)!=SS_DISPLAY_CONNECTED)return -1;
     const struct sunstone_display_mode *m=&p720;
     const uint64_t row=(uint64_t)m->width*hd.bytes_per_pixel,bytes=(uint64_t)a->stride*(m->height-1u)+row;
     if(hd.flip_pending)return -1;
@@ -700,6 +715,8 @@ static int info_op(void *p)
 enum { CALL_OUTPUTS, CALL_MODES, CALL_SET_MODE, CALL_SHOW, CALL_OFF, CALL_INFO };
 static int dispatch(unsigned call,void *arg)
 {
+    /* Calls may already be queued when a disconnect fails to stop the hardware. */
+    if(call!=CALL_OFF&&call!=CALL_INFO&&os_quiesce_recorded(&owner.quiesce))return -1;
     switch(call){
     case CALL_OUTPUTS:return outputs_op(arg);
     case CALL_MODES:return modes_op(arg);

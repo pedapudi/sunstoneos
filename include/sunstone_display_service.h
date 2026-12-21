@@ -4,7 +4,9 @@
  * engine (DE) through a timing controller. An application lists the outputs, reads the modes a connected output can
  * show, sets one with a pixel format, and then shows frames it fills in memory it took with ss_memory_acquire: each
  * show is a page flip that takes effect at a vertical blank and returns when the display latches the new frame.
- * Turning the output off stops scanout and returns its clock and power leases.
+ * Listing outputs, reading modes and submitting frames sample HDMI hot plug. A detected disconnect invalidates
+ * the mode and triggers shutdown. After reconnecting, set a mode again. A disconnect between samples can be missed.
+ * Call ss_display_off and check for success before reusing submitted frames, even after a disconnect.
  *
  * Every call blocks its task until the OS has done the register work and returns 1 done (or a count) or -1 refused.
  * The mode and EDID types are in sunstone_display.h. */
