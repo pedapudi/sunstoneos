@@ -685,7 +685,7 @@ intermediate commits, so reverting a hook change does not skip fixture coverage.
 
 [checks/pre-push-hook.py](../checks/pre-push-hook.py) pushes each blocked
 class and each passing case from retained fixture clones and asserts the result.
-Run it explicitly only when its inputs change:
+To investigate the hook directly, run the fixture in a fresh output directory.
 
 ```sh
 ~/.cache/sunstoneos/venv/bin/python3 -B checks/pre-push-hook.py \
@@ -718,7 +718,9 @@ validator checks the rendered table against its JSON Lines log.
 
 ## Reuse valid evidence
 
-A successful result remains valid when its relevant inputs are unchanged:
+Check what the result establishes. A single observation cannot show timing
+variance or count as an independent replication of itself. Before citing
+a result, compare the relevant inputs.
 
 - Source and dependency contents used by the test.
 - Toolchain, build configuration, and generated image.
@@ -769,9 +771,9 @@ is copied as before. Linked files share their bytes, so never edit a snapshot
 file in place. `checks/audit-build-harness-snapshot.py --output <new dir>`
 checks this behavior on a temporary repository.
 
-Build once per changed target. Flash only when the required running image differs.
-Run hardware cases in one controlled session when practical. Do not rebuild or
-reflash between cases that use the same artifact.
+When cases require the same image, identify it by hash. Keep the existing
+installation if the required state permits. Test installation, recovery and
+cold starts under the [board access rules](../AGENTS.md#hardware-access).
 
 ## Integration and repeatability
 

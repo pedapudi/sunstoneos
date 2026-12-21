@@ -149,9 +149,8 @@ in a design or status document.
 - Find guidance and cached sources through
   [the reference index](docs/reference-index.md), and search cached manual text
   before opening a PDF or browsing. Record the URL, revision, section and hash
-  of a newly cached reference. Read instructions once; later, read only the
-  relevant heading or symbol. After context recovery, read the objective and
-  recent Git changes. Never substitute a cached conclusion for live board state.
+  of a newly cached reference. After context recovery, read the objective
+  and recent Git changes. Use the runner for live board state.
 - Scope searches to the question. Summarize large outputs and cite the
   source. After a failure, diagnose the cause and check which results hold.
 - Invoke tools by their configured paths: `ld.lld` needs its name and Python its

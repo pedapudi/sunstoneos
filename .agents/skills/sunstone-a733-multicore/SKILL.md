@@ -23,7 +23,7 @@ Do not substitute the common Aff0 core-index convention or derive SGI routing
 from it. Use the [topology and power controller](../../../docs/cpu-start.md) and
 [entry protocol](../../../docs/cpu-entry.md).
 
-Read only the layer implicated by the observation:
+Trace the observed transition through the relevant layers.
 
 | Boundary | Code and contract |
 | --- | --- |
@@ -183,7 +183,8 @@ acknowledgment and independently observed OFF before shared cleanup.
 A synchronous-exception handler cannot recover an MMIO load that never completes.
 If no report returns, mark the location unknown. Choose a narrower observation or
 a source-backed correction; do not declare a suspected instruction the cause.
-Keep proven entry/return evidence and test only the newly crossed boundary.
+Preserve entry and return evidence. Check whether the new transition can
+also affect earlier startup stages or cleanup.
 
 ## Keep the global scheduler tick separate from local timer delivery
 

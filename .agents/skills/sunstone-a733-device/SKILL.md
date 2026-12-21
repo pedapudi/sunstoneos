@@ -226,8 +226,8 @@ Prevent recurring fixture failures at setup:
   bounded work spread over scheduler ticks before adding a completion phase.
   GPU shutdown, for example, performs one register operation per tick; a shorter
   fixture CLOSE deadline can expire after valid cleanup. Do not relax production
-  deadlines to repair a model budget. Preserve the failed case and rerun only
-  affected or previously unexecuted cases after correcting setup.
+  deadlines to repair a model budget. Preserve the failed case and verify
+  that the corrected fixture observes cleanup through completion.
 - Place emulator stack, scratch and return-trampoline memory outside the entire
   admitted device pools. An address outside the currently allocated pages may
   still violate the allocator's exclusion of its own pool from output arguments.
