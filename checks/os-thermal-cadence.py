@@ -49,6 +49,8 @@ class Model:
     def decode(self):
         n=self.last[6];data=bytes.fromhex(self.ask('report')[0]) if n else b''
         return report.decode(data,11,12)
+    # Cause bits, stale mask, passive mask, cooling stage, NPU allow, stop, changes and deadline.
+    def status(self):return tuple(map(int,self.ask('status')))
     def read_times(self):return [int(v) for v in self.ask('times')]
     def close(self):
         self.proc.stdin.close();assert self.proc.wait()==0
@@ -210,6 +212,50 @@ cases.append('hardware-fault-in-read-reports-its-site')
 m.call(0,1000000);step(m,1000000);m.call(17,1025000,SITE)
 assert step(m,1025000)==0xffffffff and m.state()[4]==0 and m.call(16,1025000)==SITE,hex(m.call(16,1025000))
 cases.append('lost-owner-after-hardware-fault-reports-its-site')
+# Keep only the NPU sensor silent. The two CPU sensors can already be at
+# their passive trip when that reading expires. Observe the application
+# status, cooling stage and NPU admission changes through recovery.
+for passive in (0,9):
+    m.call(0,1000000)
+    if passive:assert m.call(18,1000000,35000)
+    step(m,1000000);m.call(9,1000000,31^4)
+    for t in range(1025000,2000001,25000):step(m,t)
+    level=int(bool(passive))
+    assert m.status()==(level,0,passive,level,1,0,1,2000001)
+    assert m.call(12,2000000)==2000001
+    reads=m.state()[2]
+    # The public clock check reports expiry even before the owner runs.
+    m.call(13,2000001,1)
+    assert m.status()[0]==(level|2) and m.state()[8]==1
+    assert m.call(12,2000001)==2000001
+    m.call(13,2000001,0)
+    step(m,2000001)
+    assert m.state()[2]==reads and m.call(12,2000001)==2025000
+    assert m.status()==(3,4,passive,2,0,0,2,2000001),m.status()
+    step(m,2025000)
+    assert m.status()==(3,4,passive,2,0,0,2,2000001)
+    m.call(9,2050000,31);step(m,2050000)
+    assert m.status()==(level,0,passive,2*level,1,0,3,3050001)
+    m.call(5,2075000,30000);step(m,2075000)
+    assert m.status()==(0,0,0,0,1,0,3,3075001)
+    cases.append('expire-and-restore-admission-'+('passive' if passive else 'normal'))
+# A read that recovers a channel just after expiry still latches the floor
+# while the CPU passive trip remains active.
+m.call(0,1000000);assert m.call(18,1000000,35000)
+step(m,1000000);m.call(9,1000000,31^4)
+step(m,1975000);m.call(9,2000000,31);step(m,2000000,2)
+assert m.status()==(1,0,9,2,1,0,1,3000003)
+cases.append('read-straddles-expiry-and-restores-admission')
+# A delayed task must not overwrite the last observation before checking loss.
+for at,label in ((6000001,'at-deadline'),(6025000,'before-late-recovery')):
+    m.call(0,1000000);step(m,1000000);m.call(9,1000000,31^4)
+    step(m,2025000)
+    assert m.status()==(3,4,0,2,0,0,2,2000001)
+    assert step(m,6000000)==1 and m.call(12,6000000)==6000001
+    m.call(9,at,31)
+    assert step(m,at)==0xffffffff and m.status()[5]==1
+    assert m.call(16,at)>>24==0xc2
+    cases.append('lost-sensor-stop-'+label)
 controls={}
 if not a.no_control:
     # Negative control: a read that restarts the 25 ms sensor period from its own completion

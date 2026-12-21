@@ -13,10 +13,26 @@ The steady path has these deadlines:
 - Sensor reads retain their 25 ms phase and skip slots crossed during a read.
 - Cached reports retain their separate 125 ms phase. An interrupt can establish
   a report phase between sensor deadlines, so a report can require its own wake.
-- Published temperature freshness expires one microsecond after its inclusive
-  one-second limit.
+- The owner schedules a wake when the oldest channel's reading exceeds one
+  second by one microsecond. Even during passive throttling, stale readings
+  select the CPU floor and suspend new NPU work. A channel without a valid
+  reading for more than five seconds triggers a stop. The owner checks
+  overdue deadlines before replacing the reading.
 - Once the OS stops, the stop's bound ends a read sooner (`deadline()` in
   `apps/os/thermal.c`).
+
+Fresh readings on all five channels restore NPU admission, including during
+passive throttling. If an NPU task encounters an expired deadline before the
+thermal owner runs, it clears admission only for that same publication.
+A concurrent refresh lets the task retry. A later refresh wakes both NPU
+tasks. A terminal stop prevents further admission.
+
+An open [NPU queue](npu-fast-path.md) holds the device through close.
+The owner checks freshness at open and again before each hardware submission.
+A stale reading leaves the next descriptor pending with its buffers reserved.
+An active job can finish and signal its fence. On recovery, the queue owner
+retries the pending descriptor on the interrupt core. A stop can close the
+queue without waiting for a job that never started.
 
 THS interrupt 71 masks its source and gives the owner's notification. The owner
 collects sensor and alarm status, acknowledges observed bits and rearms the

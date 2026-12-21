@@ -40,6 +40,7 @@ int a733_thermal_temperature(uint16_t code,int32_t *millicelsius);
  * result, a replayed sample or backward time is critical. CRITICAL is terminal
  * until power removal. The policy changes no clock, voltage, power or THS state. */
 #define A733_THERMAL_STALE_US UINT64_C(1000000) /* The thermal zones' polling delay. */
+#define A733_THERMAL_LOST_US UINT64_C(5000000) /* Stop after five seconds without a reading. */
 enum a733_thermal_level { A733_THERMAL_NORMAL, A733_THERMAL_THROTTLE, A733_THERMAL_CRITICAL };
 enum a733_thermal_cooling { A733_THERMAL_COOL_NONE, A733_THERMAL_COOL_STEP, A733_THERMAL_COOL_FLOOR };
 struct a733_thermal_policy {

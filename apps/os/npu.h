@@ -92,7 +92,10 @@ int os_npu_client_await(void);
 /* The open's declaration selects the EL0 ring (ss_npu_config_queued); 0 before the open. */
 int os_npu_queued(void);
 struct npu_runtime *os_npu_queue_runtime(void);
+/* 1 admitted, 0 wait for the thermal owner or stop, -1 invalid. The
+ * queue holds its claim from begin to end and checks it before each job. */
 int os_npu_queue_begin(void);
+int os_npu_queue_dispatch(void);
 int os_npu_queue_load_wait(void);
 void os_npu_queue_end(void);
 int os_npu_queue_sdk_bind(void);

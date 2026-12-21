@@ -89,7 +89,7 @@ static struct npu_queue_fence hardware_fence;
 static unsigned opened,closed,cache_stride;
 static uint64_t original_sctlr;
 static BaseType_t *irq_woken;
-static unsigned in_svc;
+static unsigned masked_dispatch;
 static uintptr_t identity(void *unused)
 {(void)unused;return (uintptr_t)xTaskGetCurrentTaskHandle();}
 static int on_core(void *unused)
@@ -160,13 +160,13 @@ static void pll_completion(void)
 static atomic_uint signals,taken;
 static void notify(void *unused,uintptr_t producer,int isr)
 {
-    (void)unused;if(!producer||in_svc)return;
+    (void)unused;if(!producer||masked_dispatch)return;
 #ifdef SUNSTONE_NPU_WAKE_TIMING
     if(isr)ring.wake.irq=npu_irq_entry_counter;
 #endif
     atomic_fetch_add_explicit(&signals,1,memory_order_release);
-    /* The SVC's producer is already running and observes failure on return.
-     * No task-level notification/critical section may unmask this exception. */
+    /* The SVC producer observes failure on return. The owner retry
+     * delivers failure after unlocking. Neither may unmask IRQs here. */
     if(isr)os_application_wake_task_from_isr((TaskHandle_t)producer,(long *)irq_woken);
     else os_application_wake_task((TaskHandle_t)producer);
 }
@@ -224,7 +224,11 @@ static int open_queue(void *unused,unsigned depth)
      * not fit them and are refused, never silently shortened. */
     if(depth>os_npu_in_flight())return QFAIL(0x701);
     if(ring.sequences>os_npu_sequences())return QFAIL(0x70f);
-    if(opened||os_npu_stopping()||!os_npu_queue_begin())return QFAIL(0x702);
+    if(opened)return QFAIL(0x702);
+    if(os_npu_stopping())return 0;
+    const int admitted=os_npu_queue_begin();
+    if(admitted<0)return QFAIL(0x702);
+    if(!admitted)return 0;
     struct npu_runtime *rt=os_npu_queue_runtime();
     /* Slot i holds graph i of the image catalogue: load them now (the first open), then make the image's own links. */
     if(rt&&edges_ready&&!edges_prepared){
@@ -308,10 +312,18 @@ static int register_sequence(void *unused,const ss_npu_handle *parts,size_t coun
         return -1;
     ++sequences_built;return 1;
 }
+/* SVC, IRQ and owner retry run on the same core with local IRQs masked. */
+static atomic_uint deferred;
 static int start(void *unused,unsigned handle,uint64_t sequence,uint64_t after,uint64_t timeout)
 {
     (void)unused;(void)sequence;
-    if(!opened||closed||os_npu_stopping()||handle>ring.handles||!handle||handle>direct.runtime->slots+sequences_built)return -1;
+    if(!opened||closed||handle>ring.handles||!handle||handle>direct.runtime->slots+sequences_built)return -1;
+    const int admitted=os_npu_queue_dispatch();
+    if(admitted<0)return -1;
+    if(!admitted){
+        atomic_store_explicit(&deferred,1,memory_order_relaxed);
+        return SS_NPU_QUEUE_DEFER;
+    }
     struct npu_queue_fence dependency={0};
     if(after)dependency=(struct npu_queue_fence){&direct.queue,after};
     /* The handle lease keeps every DMA buffer pinned across record release. */
@@ -337,18 +349,22 @@ static void cache(void *unused,uintptr_t address,size_t bytes)
  * after ERET. Waiting for the first completion would leave a stalled job
  * without a deadline because the gated owner has no alarm. */
 enum { REARM_AFTER_RESUME = 2 };
-int ss_npu_queue_svc(void)
+static int dispatch_masked(void)
 {
-    /* Entered with local IRQs masked by the real FreeRTOS SVC handler. */
-    if(!opened||closed||!on_core(NULL)||identity(NULL)!=ring.producer)return -1;
-    in_svc=1;
+    masked_dispatch=1;
     int result=ss_npu_queue_service_progress(&ring,0,0);
-    in_svc=0;
+    masked_dispatch=0;
     if(result==1&&direct.power_rearm){
         direct.power_rearm=0;
         return REARM_AFTER_RESUME;
     }
     return result;
+}
+int ss_npu_queue_svc(void)
+{
+    /* Entered with local IRQs masked by the real FreeRTOS SVC handler. */
+    if(!opened||closed||!on_core(NULL)||identity(NULL)!=ring.producer)return -1;
+    return dispatch_masked();
 }
 static int doorbell(void *unused)
 {
@@ -411,6 +427,16 @@ int os_npu_queue_sdk_step(void)
     /* A timeout wakes this task without an IRQ to retire the public fence. */
     if(opened&&!closed&&atomic_load_explicit(&direct.queue.failed,memory_order_acquire))
         ss_npu_queue_service_fail(&ring,0);
+    else if(atomic_load_explicit(&deferred,memory_order_relaxed)&&!os_npu_stopping()){
+        /* The ALLOW notification wakes this owner. A stale retry leaves
+         * the head pending until the next admission change. */
+        const uint64_t saved=npu_runtime_queue_lock();
+        atomic_store_explicit(&deferred,0,memory_order_relaxed);
+        const int result=dispatch_masked();
+        npu_runtime_queue_unlock(saved);
+        if(result==REARM_AFTER_RESUME)xTaskNotifyGive(direct.power_task);
+        if(result<0)notify(NULL,ring.producer,0);
+    }
     return ss_npu_queue_service_step(&ring);
 }
 int os_npu_queue_sdk_closed(void){return closed;}
