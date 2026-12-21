@@ -469,6 +469,34 @@ static void case_map_races(void)
     CHECK(umem_free(&ledger, &reused) == 0 && umem_check(&ledger) == 0, "check", 0, 0);
 }
 
+static void case_extent_holds(void)
+{
+    model_reset(UMEM_MIN_CELLS);
+    const struct umem_request r = req(4 * MIB, 1);
+    struct umem_buf first, current, hold;
+    struct umem_extent extent;
+    struct fake_space scanout = {.next = 0x4000}, pending = {.next = 0x8000};
+    uint64_t active_address, pending_address;
+    CHECK(alloc_ready(r, &first) == 0, "allocate surface", 0, 0);
+    CHECK(umem_extent_lookup(&ledger, first.base + UMEM_PAGE, &extent, &hold) &&
+          hold.generation == first.generation && extent.base == first.base && extent.bytes == first.bytes,
+          "interior lookup returns the extent and the same generation", 0, 0);
+    CHECK(umem_free(&ledger, &first) == 0 && alloc_ready(r, &current) == 0 && current.base == first.base,
+          "reuse the address before publishing a mapping", 0, 0);
+    CHECK(umem_map(&ledger, &hold, &dev_ops, &scanout, 0, hold.bytes, UMEM_PROT_READ, &active_address) == UMEM_INVALID,
+          "an old lookup cannot protect a replacement generation", 0, 0);
+    CHECK(umem_map(&ledger, &current, &dev_ops, &scanout, 0, current.bytes, UMEM_PROT_READ, &active_address) == 0 &&
+          umem_map(&ledger, &current, &dev_ops, &pending, 0, current.bytes, UMEM_PROT_READ, &pending_address) == 0,
+          "two uses of the same allocation hold it independently", 0, 0);
+    CHECK(umem_unmap(&ledger, &hold, &dev_ops, &scanout, active_address) != 0 &&
+          umem_device_maps(&ledger, &current) == 2, "an old drop preserves the new mappings", 0, 0);
+    CHECK(umem_free(&ledger, &current) == UMEM_BUSY &&
+          umem_unmap(&ledger, &current, &dev_ops, &scanout, active_address) == 0 &&
+          umem_free(&ledger, &current) == UMEM_BUSY &&
+          umem_unmap(&ledger, &current, &dev_ops, &pending, pending_address) == 0 &&
+          umem_free(&ledger, &current) == 0, "free waits for both holds to retire", 0, 0);
+}
+
 static void case_cpu_only(void)
 {
     model_reset(UMEM_MIN_CELLS);
@@ -799,7 +827,7 @@ int main(void)
 {
     static const struct { const char *name; void (*run)(void); } cases[] = {
         {"basic", case_basic}, {"lower-bound", case_lower_bound}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
-        {"maps", case_maps}, {"map-races", case_map_races}, {"cpu-only", case_cpu_only}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
+        {"maps", case_maps}, {"map-races", case_map_races}, {"extent-holds", case_extent_holds}, {"cpu-only", case_cpu_only}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
         {"growth-refused", case_growth_refused}, {"random", case_random}, {"scale", case_scale},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {

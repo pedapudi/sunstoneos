@@ -628,12 +628,19 @@ int umem_handoff(struct umem *u, const struct umem_buf *b, enum umem_state from,
 int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_ops *ops, void *space,
              uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
 {
-    if (!u || !live(b) || !ops || !ops->map || !address || !bytes || (prot & ~(unsigned)(UMEM_PROT_READ | UMEM_PROT_WRITE)) ||
-        !(prot & UMEM_PROT_READ) || (ops->kind != UMEM_SPACE_CPU && ops->kind != UMEM_SPACE_DEVICE) ||
-        offset > b->cell->e.bytes || bytes > b->cell->e.bytes - offset) return UMEM_INVALID;
-    if (!(b->cell->e.flags & E_READY)) return UMEM_BUSY;
-    if ((b->cell->e.flags & E_CPU_ONLY) && ops->kind == UMEM_SPACE_DEVICE) return UMEM_INVALID;
+    if (!u || !b || !b->cell || !ops || !ops->map || !address || !bytes ||
+        (prot & ~(unsigned)(UMEM_PROT_READ | UMEM_PROT_WRITE)) || !(prot & UMEM_PROT_READ) ||
+        (ops->kind != UMEM_SPACE_CPU && ops->kind != UMEM_SPACE_DEVICE)) return UMEM_INVALID;
     lock(u);
+    const C *c = b->cell;
+    int status = UMEM_OK;
+    if (!live(b) || offset > c->e.bytes || bytes > c->e.bytes - offset ||
+        ((c->e.flags & E_CPU_ONLY) && ops->kind == UMEM_SPACE_DEVICE)) status = UMEM_INVALID;
+    else if (!(c->e.flags & E_READY)) status = UMEM_BUSY;
+    if (status) {
+        unlock(u);
+        return status;
+    }
     uint64_t previous_meta = u->meta_bytes;
     int r = ensure(u, 4);
     C *m = r ? 0 : cell_get(u);
@@ -756,14 +763,22 @@ uint16_t umem_owner_of(struct umem *u, uint64_t pa)
 }
 
 /* The allocated extent that holds pa: one descent of the tree, under one lock. 0 when pa is free or outside the ledger. */
-int umem_extent_at(struct umem *u, uint64_t pa, struct umem_extent *out)
+int umem_extent_lookup(struct umem *u, uint64_t pa, struct umem_extent *out, struct umem_buf *buf)
 {
     lock(u);
-    const C *c = tree_floor(u, pa);
+    C *c = tree_floor(u, pa);
     int found = c && pa - c->e.base < c->e.bytes && !(c->e.flags & E_FREE);
-    if (found) *out = (struct umem_extent){c->e.base, c->e.bytes, c->e.owner, c->e.policy, c->e.access};
+    if (found) {
+        *out = (struct umem_extent){c->e.base, c->e.bytes, c->e.owner, c->e.policy, c->e.access};
+        if (buf) *buf = (struct umem_buf){c->e.base, c->e.bytes, c->e.generation, c};
+    }
     unlock(u);
     return found;
+}
+
+int umem_extent_at(struct umem *u, uint64_t pa, struct umem_extent *out)
+{
+    return umem_extent_lookup(u, pa, out, 0);
 }
 
 static const C *tree_first(const C *t)

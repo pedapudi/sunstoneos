@@ -20,6 +20,7 @@
 #include "os.h"
 #include "device-owner.h"
 #include "display-power.h"
+#include "large-dma.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_deadline.h"
@@ -73,14 +74,17 @@ static struct os_owner_domain vo1_domain;
 static struct {
     struct a733_clock_token vo1, de;
     unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c) */
-    unsigned up, supply, de_up, on, hdmi_port;
+    unsigned up, supply, de_up, on, link_stopped, hdmi_port;
     uint32_t dcxo_hz, state;
     uint8_t edid[EDID_MAX];
     struct ss_display_info info;
     struct sunstone_display_mode modes[MODES];
     unsigned mode_count;
     uint32_t bytes_per_pixel, frame_us, blank_us;
-    uint32_t *command, command_iova;
+    /* RCQ can still be fetching after a timed-out show. Its command page
+     * stays reserved and both surface holds stay live until shutdown. */
+    struct os_large_hold surfaces[2];
+    unsigned active;
     atomic_uint vblanks, live;
 } hd;
 
@@ -182,11 +186,12 @@ static void vo1_release(void)
     if(!hd.de_up&&hd.supply){os_display_supply_release();hd.supply=0;}
 }
 /* Hold VO1 in reset with its gates closed and return its lease. */
-static void hdmi_down(void)
+static int hdmi_down(void)
 {
-    if(hd.up&&!ccu(vo1_down,sizeof vo1_down/sizeof *vo1_down))(void)unsafe(F_VO1_RESET,1);
+    if(hd.up&&!ccu(vo1_down,sizeof vo1_down/sizeof *vo1_down))return unsafe(F_VO1_RESET,1);
     hd.up=0;
     vo1_release();
+    return 1;
 }
 /* VCC18-HDMI, the HDMI PHY's 1.8 V IO supply, is CLDO2 (schematic v1.2 power tree). Its range: the datasheet gives
  * 1.8 V typical with the minimum and maximum TBD (Table 5-2) and a 2.1 V absolute maximum (Table 5-1), and CLDO2 steps
@@ -330,12 +335,12 @@ static const struct step de_down[]={{0xa00,1u<<31,0},{0xa04,1,0},{0xa04,1u<<16,0
 static const struct step de_up_steps[]={
     {0xa74,1u<<16,1u<<16},{0xa04,1u<<16,1u<<16},{0xa00,0x0700001f,0},{0xa04,1,1},{0xa00,1u<<31,1u<<31}
 };
-static void de_down_all(void)
+static int de_down_all(void)
 {
-    if(hd.de_up&&!ccu(de_down,3))(void)unsafe(F_DE_RESET,1);
-    else if(!os_de_sys_put(&hd.de_sys))(void)unsafe(F_DE_RESET,3);
+    if(hd.de_up&&!ccu(de_down,3))return unsafe(F_DE_RESET,1);
+    if(!os_de_sys_put(&hd.de_sys))return unsafe(F_DE_RESET,3);
     hd.de_up=0;
-    (void)os_owner_clock_release(&hd.de);
+    return os_owner_clock_release(&hd.de)||unsafe(F_DE_RESET,4);
 }
 static int de_up(void)
 {
@@ -492,31 +497,39 @@ static int tv_setup(void)
     };
     return fields(TV,tv,sizeof tv/sizeof *tv);
 }
-static void hdmi_stop(void)
+static int hdmi_stop(void)
 {
+    int ok=1;
     static const struct step mute[]={{0x1018,3,2},{0x3000,0x10,0x10},{0x3000,8,0},{0x4001,0x7f,0x7f}};
-    if(!hfields(mute,4))(void)unsafe(F_STOP,0);
+    if(!hfields(mute,4))ok=unsafe(F_STOP,0);
     atomic_store_explicit(&hd.live,0,memory_order_release);
     wr(TV+0x04,0x1f00);   /* interrupt disabled, field flag cleared (the W0C flags 12:8 written 1 stay) */
-    if(!os_owner_gic_disable(&line))(void)unsafe(F_STOP,1);
-    if(!field(TV+0x90,1u<<31,0)||!field(TOP+0x20,0x10100000,0)||!field(PHY+0x20,1u<<27,0))(void)unsafe(F_STOP,2);
+    if(!os_owner_gic_disable(&line))ok=unsafe(F_STOP,1);
+    if(!field(TV+0x90,1u<<31,0)||!field(TOP+0x20,0x10100000,0)||!field(PHY+0x20,1u<<27,0))ok=unsafe(F_STOP,2);
     /* The vendor's top_phy_power(OFF): PHY reset, PDDQ, TX power, SVSRET and HPD sense cleared. */
-    if(!field(PHY,0x1f,0))(void)unsafe(F_STOP,3);
+    if(!field(PHY,0x1f,0))ok=unsafe(F_STOP,3);
+    return ok;
 }
 
 /* --- operations ------------------------------------------------------------------------------------------------------ */
-static void off_all(void)
+static int off_all(void)
 {
     if(hd.on){
-        hdmi_stop();
-        if(!field(DE+0x8140,1,0))(void)unsafe(F_STOP,4);
+        if(!hd.link_stopped)hd.link_stopped=hdmi_stop();
+        if(!field(DE+0x8140,1,0))return unsafe(F_STOP,4);
         /* The DE ends its frame and its fetches within one frame of the stop. */
         os_owner_sleep_us(hd.frame_us);
+        if(!hd.link_stopped)return 0;
+        hd.on=0;
     }
-    hd.on=0;
-    if(!os_display_detach())(void)unsafe(F_DETACH,0);
-    de_down_all();
-    hdmi_down();
+    /* A timed-out RCQ may still have a command to fetch. Put the DE in
+     * reset before returning its master to bypass in that case. */
+    if(hd.surfaces[hd.active^1u].buffer.cell&&!de_down_all())return 0;
+    if(!os_display_detach())return unsafe(F_DETACH,0);
+    const int active=os_large_drop(&hd.surfaces[hd.active]);
+    if(!os_large_drop(&hd.surfaces[hd.active^1u])||!active)return unsafe(F_MEMORY,2);
+    const int de=de_down_all();
+    return hdmi_down()&&de;
 }
 struct port_args { unsigned output; struct sunstone_display_mode *modes; unsigned capacity; uint32_t format;
     const struct sunstone_display_mode *mode; uintptr_t pixels; uint32_t stride; struct ss_display_info *info; };
@@ -554,7 +567,7 @@ static int set_mode_op(void *p)
     const struct port_args *a=p;
     if(!is_hdmi(a->output))return -1;
     if(a->format!=SS_DISPLAY_XRGB8888&&a->format!=SS_DISPLAY_RGB565)return -1;
-    if(hd.on)off_all();
+    if(hd.on&&!off_all())return -1;
     hd.info.fault=hd.info.fault_detail=0;
     if(!hdmi_up())return -1;
     if(!hpd()){hdmi_down();return note(F_DISCONNECTED,0)-1;}
@@ -568,6 +581,7 @@ static int set_mode_op(void *p)
     /* DE layer formats (vendor de_base.h): 4 XRGB8888, 0x0a RGB565. */
     if(!de_up()){off_all();return -1;}
     if(!de_setup(a->format==SS_DISPLAY_XRGB8888?4u:0x0au)){off_all();return note(F_DE_SETUP,0)-1;}
+    hd.link_stopped=0;
     hd.on=1;   /* from here a failure stops the DE too */
     if(!hdmi_video()){off_all();return note(F_HDMI_VIDEO,0)-1;}
     if(!hdmi_phy()){off_all();return -1;}
@@ -591,23 +605,33 @@ static int show_op(void *p)
     if(!is_hdmi(a->output)||!hd.on)return -1;
     const struct sunstone_display_mode *m=&p720;
     const uint64_t row=(uint64_t)m->width*hd.bytes_per_pixel,bytes=(uint64_t)a->stride*(m->height-1u)+row;
-    uint64_t base,extent;unsigned access;
-    if((a->pixels&3)||(a->stride&3)||a->stride<row||!os_display_extent(a->pixels,&base,&extent,&access)||
-       !(access&SS_ACCESS_READ)||a->pixels-base>extent||bytes>extent-(a->pixels-base))return note(F_MEMORY,0)-1;
-    uint32_t iova;
-    if(!os_display_map(base,extent,&iova,&hd.command_iova)||!(hd.command=os_display_command()))return note(F_MAP,0)-1;
-    if(!(access&SS_ACCESS_UNCACHED)&&!os_display_clean(a->pixels,(size_t)row,a->stride,m->height))
-        return note(F_MEMORY,1)-1;
+    const unsigned next=hd.active^1u;
+    struct os_large_hold *const pending=&hd.surfaces[next];
+    if(pending->buffer.cell)return -1;
+    if((a->pixels&3)||(a->stride&3)||a->stride<row||!os_large_hold(a->pixels,SS_ACCESS_READ,pending))
+        return note(F_MEMORY,0)-1;
+    const uint64_t base=pending->buffer.base,extent=pending->buffer.bytes;
+    if(bytes>extent-(a->pixels-base)){
+        note(F_MEMORY,0);goto unsubmitted;
+    }
+    uint32_t iova,command_iova;
+    if(!os_display_map(base,extent,&iova,&command_iova)){
+        note(F_MAP,0);goto unsubmitted;
+    }
+    uint32_t *c=os_display_command();
+    if(!c){note(F_MAP,0);goto unsubmitted;}
+    if(!(pending->access&SS_ACCESS_UNCACHED)&&!os_display_clean(a->pixels,(size_t)row,a->stride,m->height)){
+        note(F_MEMORY,1);goto unsubmitted;
+    }
     /* The command page: one block header (data address, length in bytes with the address's high byte, dirty,
      * register offset), a zero header that ends the list, and layer 0's attributes (enabled, global alpha), size,
      * position, pitch and address (vendor de_base.h struct de_rcq_head; de_ovl_type.h struct ovl_u_lay_reg). */
-    uint32_t *c=hd.command;
     const uint32_t format=hd.bytes_per_pixel==4u?4u:0x0au;
     c[8]=0xff000003u|format<<8;c[9]=(uint32_t)(m->width-1u)|(uint32_t)(m->height-1u)<<16;c[10]=0;c[11]=a->stride;
     c[12]=iova+(uint32_t)(a->pixels-base);
-    c[0]=hd.command_iova+32u;c[1]=20;c[2]=1;c[3]=OVL;c[4]=c[5]=c[6]=c[7]=0;
+    c[0]=command_iova+32u;c[1]=20;c[2]=1;c[3]=OVL;c[4]=c[5]=c[6]=c[7]=0;
     wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|DE_FINISH);
-    wr(DE+0x8154,hd.command_iova);wr(DE+0x8158,0);wr(DE+0x815c,32);
+    wr(DE+0x8154,command_iova);wr(DE+0x8158,0);wr(DE+0x815c,32);
     /* Submit while the DE scans a frame (vendor de_top_set_rcq_update): read busy and set the update bit with nothing
      * between. Outside a frame the DE is idle for the vertical blank, so the owner sleeps that long and tries again;
      * busy must come within one frame. */
@@ -618,30 +642,33 @@ static int show_op(void *p)
         if(busy)wr(DE+0x8150,rd(DE+0x8150)|1u);
         taskEXIT_CRITICAL();
         if(busy)break;
-        if(os_owner_now_us()>=submit_until)return note(F_SUBMIT,rd(DE+0x8144))-1;
+        if(os_owner_now_us()>=submit_until){note(F_SUBMIT,rd(DE+0x8144));goto unsubmitted;}
         os_owner_sleep_us(hd.blank_us);
     }
     /* The DE loads the queue at the end of the frame it scans, which is at most two field interrupts away; one frame
      * more is margin for the order of the DE's frame end and the TCON's field interrupt (a choice, sure it is enough). */
     if(!os_owner_wait(finished,NULL,started+3u*hd.frame_us))
-        return note(F_FLIP,rd(DE+0x8144))-1;
+        return unsafe(F_FLIP,rd(DE+0x8144))-1;
     wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|DE_FINISH);
+    if(!os_large_drop(&hd.surfaces[hd.active]))return unsafe(F_MEMORY,2)-1;
+    hd.active=next;
     hd.info.flip_us=(uint32_t)(os_owner_now_us()-started);++hd.info.flips;
     if(rd(TV+0xfc)&0x60000000)++hd.info.underflows;
     return 1;
+unsubmitted:
+    if(!os_large_drop(pending))(void)unsafe(F_MEMORY,2);
+    return -1;
 }
 static int off_op(void *p)
 {
     const struct port_args *a=p;
     if(!port(a->output))return -1;
-    if(is_hdmi(a->output))off_all();
-    return 1;
+    return !is_hdmi(a->output)||off_all()?1:-1;
 }
 static int end(void)
 {
     hd.info.fault=hd.info.fault_detail=0;
-    off_all();
-    return hd.info.fault?-1:1;
+    return off_all()?1:-1;
 }
 static int info_op(void *p)
 {

@@ -105,7 +105,9 @@ int ss_video_encode_picture_until(const struct ss_video_encode_job *job, uint64_
  * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
  * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps.
  * All pictures use the same two memories, one for input and one for output. Keep each submitted input immutable and
- * give each outstanding picture a disjoint output span until it is reaped. */
+ * give each outstanding picture a disjoint output span until it is reaped. Keep both allocations until close.
+ * After a device fault, failed pictures become available to reap once the OS stops DMA and returns the output to
+ * the CPU. If shutdown fails, the allocations stay reserved and ss_video_encode_fault reports the fault. */
 int ss_video_encode_submit(const struct ss_video_encode_job *job);
 /* Absolute counter microseconds for the queued picture, hardware completion and result.
  * When the interrupt arrives in time and the owner observes it late, the owner retires the picture and reap reports

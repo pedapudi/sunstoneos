@@ -4,7 +4,6 @@
 #include "os.h"
 #include "application.h"
 #include "board.h"
-#include "app_large.h"
 #include "iommu.h"
 #include "owner-memory.h"
 #include "a733_power_domains.h"
@@ -162,7 +161,5 @@ int os_display_detach(void)
     memset(&command_range,0,sizeof command_range);
     return 1;
 }
-int os_display_extent(uint64_t address,uint64_t *base,uint64_t *bytes,unsigned *access)
-{return os_large_extent(address,base,bytes,access);}
 int os_display_clean(uintptr_t first,size_t row_bytes,size_t stride,size_t rows)
 {return aarch64_device_cache_rect(AARCH64_CACHE_CLEAN,first,row_bytes,stride,rows);}

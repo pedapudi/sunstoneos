@@ -4,7 +4,7 @@
 The owner task's serve and do_run code runs as linked in the image, with the RCQ command builder
 (a733_g2d_commands_at) and the CPU cache maintenance (aarch64_device_cache_rect, whose argument checks run as on the board; its CurrentEL, SCTLR_EL1 and CTR_EL0 reads return
 the board's values).
-The application's two memory extents, as os_large_extent reports them (region 0, the output's, at SURFACE and region 1,
+The application's two memory extents, as os_large_hold reports them (region 0, the output's, at SURFACE and region 1,
 the source's, at SOURCE, each 2 MiB, readable and writable), the IOMMU owner calls, the clocks, the G2D registers and
 the engine are modeled. A surface names its extent by base address; the plans below name it by region. A launch
 (0x28 = 1) sets task end and cfg_finish in 0x24, and the owner's wait runs the image's own interrupt handler,
@@ -486,15 +486,30 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         state['time'] = max(state['time'], target)
         ret(m, 1)
 
-    def extent(m):
-        # os_large_extent: the extent at a region's base address, readable and writable (SS_ACCESS_READ | WRITE).
-        address = m.reg_read(UC_ARM64_REG_X0)
-        if address not in REGIONS:
+    hold_layout = image.layouts['os_large_hold']
+    buf_layout = image.layouts['umem_buf']
+    held = {}
+
+    def hold(m):
+        address, required, token = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
+        if address not in REGIONS or required & ~3:
             return ret(m, 0)
-        for register, value, n in ((UC_ARM64_REG_X1, address, 8), (UC_ARM64_REG_X2, REGION_BYTES * (2 if state.get('grown') else 1), 8),
-                                   (arm64_const.UC_ARM64_REG_X3, 3, 4)):
-            if m.reg_read(register):
-                put(m.reg_read(register), value, n)
+        assert token not in held
+        held[token] = address
+        buf = token + hold_layout['buffer']
+        put(buf + buf_layout['base'], address, 8)
+        put(buf + buf_layout['bytes'], REGION_BYTES * (2 if state.get('grown') else 1), 8)
+        put(buf + buf_layout['generation'], 1)
+        put(buf + buf_layout['cell'], token, 8)
+        put(token + hold_layout['access'], 3)
+        ret(m, 1)
+
+    def drop(m):
+        token = m.reg_read(UC_ARM64_REG_X0)
+        if token in held:
+            assert not engine.running, 'memory released while the device can still access it'
+            del held[token]
+            uc.mem_write(token, bytes(image.sizes['os_large_hold']))
         ret(m, 1)
 
     def translate(m):
@@ -592,7 +607,8 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'sunstone_deadline_wait_until': wait,
         'a733_counter_clock_now': counter_now,
         'ss_counter_ticks': ticks,
-        'os_large_extent': extent,
+        'os_large_hold': hold,
+        'os_large_drop': drop,
         'os_owner_memory': lambda m: ret(m, RCQ),
         'os_iommu_iova': iova,
         'os_iommu_attach': attach,
@@ -775,6 +791,8 @@ def run_case(image, fields, name, width, height, stride, offset, refuse_cache=Fa
         'ccu': {hex(k): hex(v) for k, v in sorted(ccu.words.items())},
         'ops': ops,
     }
+    if phase() != FAULT:
+        assert not held, (name, 'a retired operation still holds application memory')
     if blits:
         record['built'] = [built(uc, image, op, width, height, stride, offset, o) for op, o in zip(blits, ops)]
     return record, state, engine
@@ -1050,7 +1068,7 @@ def main():
     a.output.mkdir(parents=True, exist_ok=False)
     image = Image(a.image, {'ss_g2d_job', 'ss_g2d_surface',
                             'ss_g2d_done', 'a733_iommu_owner', 'a733_iommu_span', 'a733_g2d_operation',
-                            'a733_clock_token'})
+                            'a733_clock_token', 'os_large_hold', 'umem_buf'})
     with a.image.open('rb') as stream:
         elf = ELFFile(stream)
         fields = {}

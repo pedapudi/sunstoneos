@@ -63,6 +63,7 @@ static uint32_t regs[0x2100/4];
  * foreign: a registry client that is not a DE_SYS user holds DE_SYS. */
 static int parents_held,de_sys_leased,foreign,domain_on,gic_enabled,engine_hangs,reset_clears_busy=1,soft_resets;
 static unsigned engine_runs;
+static int fail_hard_reset;
 static uint32_t trace[32];static unsigned traced;
 static void record(uint32_t step){assert(traced<32);trace[traced++]=step;}
 static int di_alive(void){return (di_bgr&(RESET|BUS_GATE))==(RESET|BUS_GATE)&&(di_clk&CLK_GATE);}
@@ -116,6 +117,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
         if((next&CLK_GATE)&&!(*r&CLK_GATE)){assert((di_bgr&(RESET|BUS_GATE))==(RESET|BUS_GATE));record(7);}
     }
     if(a==DI_BGR){
+        if(fail_hard_reset&&!(next&RESET))return 0;
         if(!(next&RESET)&&(*r&RESET)){assert(!(di_clk&CLK_GATE)&&!(next&BUS_GATE));record(2);engine_reset();}
         if((next&RESET)&&!(*r&RESET)){assert(de_sys&RESET);record(4);}
         if((next&BUS_GATE)&&!(*r&BUS_GATE)){assert(next&RESET);record(6);}
@@ -142,13 +144,28 @@ static uint8_t *take(uint64_t bytes,unsigned access)
     uint8_t *p=aligned_alloc(4096,(size_t)bytes);assert(p);memset(p,0x5a,(size_t)bytes);
     extents[nextents++]=(struct extent){p,bytes,access};return p;
 }
-int os_large_extent(uint64_t address,uint64_t *base,uint64_t *bytes,unsigned *access)
+static unsigned buffer_holds;
+int os_large_hold(uint64_t address,unsigned required,struct os_large_hold *hold)
 {
     for(unsigned i=0;i<nextents;++i){
         const uint64_t b=(uintptr_t)extents[i].base;
-        if(address>=b&&address-b<extents[i].bytes){*base=b;*bytes=extents[i].bytes;*access=extents[i].access;return 1;}
+        if(address>=b&&address-b<extents[i].bytes&&(extents[i].access&required)==required){
+            assert(!hold->buffer.cell);
+            *hold=(struct os_large_hold){.buffer={b,extents[i].bytes,1,(void *)&extents[i]},.access=extents[i].access};
+            ++buffer_holds;
+            return 1;
+        }
     }
     return 0;
+}
+int os_large_drop(struct os_large_hold *hold)
+{
+    if(hold->buffer.cell){
+        assert(buffer_holds&&(!(regs[(DI_STATUS-DI)/4]&BUSY)||!di_alive()));
+        --buffer_holds;
+        *hold=(struct os_large_hold){0};
+    }
+    return 1;
 }
 
 /* The IOMMU: reserved ranges and the spans mapped for master 9. */
@@ -436,7 +453,7 @@ int main(void)
     assert(d.status==FINISH&&d.engine_us==1710&&nspans==0);
     /* A lost finish: the engine reset recovers the block and the planes are unmapped. */
     engine_hangs=1;now_us=0;
-    assert(ss_deinterlace_run(&j,&d)==-1&&soft_resets==1&&!di.faulted&&nspans==0&&di.fault==F_TIMEOUT);
+    assert(ss_deinterlace_run(&j,&d)==-1&&soft_resets==1&&!di.faulted&&nspans==0&&!buffer_holds&&di.fault==F_TIMEOUT);
     engine_hangs=0;di.fault=0;
     /* The bound of that lost finish: 640*480*4.02/300 us, ten times, plus 1 ms. */
     assert(d.engine_us==run_bound_us(&j)&&d.engine_us==(uint32_t)(640u*480u*402u/30000u*10u+1000u));
@@ -544,11 +561,14 @@ int main(void)
      * close resets the block before it detaches the master. */
     engine_hangs=1;reset_clears_busy=0;
     j=job(SS_DEINTERLACE_WEAVE,640,480,frame1,NULL,out);
-    assert(ss_deinterlace_run(&j,&d)==-1&&di.faulted&&nspans>2&&faults==1);
+    assert(ss_deinterlace_run(&j,&d)==-1&&di.faulted&&nspans>2&&buffer_holds>0&&faults==1);
     engine_hangs=0;
     assert(ss_deinterlace_run(&j,&d)==-1);
     traced=0;
-    assert(ss_deinterlace_close()==1);
+    fail_hard_reset=1;
+    assert(ss_deinterlace_close()==-1&&attached_model&&buffer_holds>0&&nspans>2);
+    fail_hard_reset=0;
+    assert(ss_deinterlace_close()==1&&!buffer_holds);
     /* Reset with the gates closed (1, 2), then the detach (9), then the shared DE_SYS reset (8). */
     static const uint32_t fault_close[]={1,2,9,8};
     assert(traced==sizeof fault_close/sizeof *fault_close&&!memcmp(trace,fault_close,sizeof fault_close));

@@ -26,8 +26,6 @@ uint32_t *os_display_command(void);
 int os_display_map(uint64_t base, uint64_t bytes, uint32_t *iova, uint32_t *command_iova);
 /* Detach master 8 (the DE has stopped) and forget every mapping. 1 done. */
 int os_display_detach(void);
-/* The application's extent that holds address (apps/os/large.c). */
-int os_display_extent(uint64_t address, uint64_t *base, uint64_t *bytes, unsigned *access);
 /* Clean rows of a frame to the point of coherency for the DE. 1 done. */
 int os_display_clean(uintptr_t first, size_t row_bytes, size_t stride, size_t rows);
 #endif

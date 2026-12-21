@@ -70,7 +70,8 @@ static unsigned domain10_seq,de_opened,vo1_asserts,seq,vo1_assert,vo1_release_se
 static uint64_t de_stop_us,detach_us;
 static uint32_t frame_period=16737;   /* 1650 x 750 / 73.9375 MHz */
 static uint64_t next_frame;
-static int rcq_pending;
+static int rcq_pending,hold_rcq,fail_detach;
+static unsigned buffer_holds;
 static uint32_t command_page[1024] __attribute__((aligned(4096)));
 static uint8_t app_memory[8u<<20] __attribute__((aligned(1u<<21)));
 static unsigned app_access=SS_ACCESS_READ|SS_ACCESS_WRITE;
@@ -204,7 +205,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 /* Time: frame ends while the output runs apply a submitted queue and raise TCON's field interrupt. */
 static void frame_end(void)
 {
-    if(rcq_pending){
+    if(rcq_pending&&!hold_rcq){
         const uint32_t *h=command_page;
         const uint32_t header=de_top[0x154/4];
         assert(header==CMD_IOVA&&de_top[0x158/4]==0&&de_top[0x15c/4]==32);
@@ -322,12 +323,26 @@ int os_display_map(uint64_t base,uint64_t bytes,uint32_t *iova,uint32_t *command
 int os_display_detach(void)
 {
     if(attached){assert(!(de_top[0x140/4]&1)&&now_us-de_stop_us>=frame_period);detach_seq=++seq;detach_us=now_us;}
-    attached=0;return 1;
+    if(fail_detach)return 0;
+    rcq_pending=0;attached=0;return 1;
 }
-int os_display_extent(uint64_t address,uint64_t *base,uint64_t *bytes,unsigned *access)
+int os_large_hold(uint64_t address,unsigned required,struct os_large_hold *hold)
 {
-    if(address<(uintptr_t)app_memory||address>=(uintptr_t)app_memory+sizeof app_memory)return 0;
-    *base=(uintptr_t)app_memory;*bytes=sizeof app_memory;*access=app_access;return 1;
+    if(address<(uintptr_t)app_memory||address>=(uintptr_t)app_memory+sizeof app_memory||
+       (app_access&required)!=required)return 0;
+    assert(!hold->buffer.cell);
+    *hold=(struct os_large_hold){.buffer={(uintptr_t)app_memory,sizeof app_memory,1,(void *)app_memory},.access=app_access};
+    ++buffer_holds;
+    return 1;
+}
+int os_large_drop(struct os_large_hold *hold)
+{
+    if(hold->buffer.cell){
+        assert(buffer_holds&&!rcq_pending);
+        --buffer_holds;
+        *hold=(struct os_large_hold){0};
+    }
+    return 1;
 }
 int os_display_clean(uintptr_t first,size_t row_bytes,size_t stride,size_t rows)
 {assert(row_bytes==1280u*4u&&stride==1280u*4u&&rows==720u&&first>=(uintptr_t)app_memory);++cleans;return 1;}
@@ -437,7 +452,7 @@ int main(void)
     unsigned before=atomic_load(&hd.vblanks);
     for(unsigned i=0;i<6;++i){
         const uint64_t t=now_us;
-        assert(ss_display_show(0,frames[i&1],1280u*4u)==1);
+        assert(ss_display_show(0,frames[i&1],1280u*4u)==1&&buffer_holds==1);
         assert(ovl_w[0]==0xff000403u&&ovl_w[3]==5120u&&ovl_w[4]==APP_IOVA+(uint32_t)(frames[i&1]-app_memory));
         assert(now_us-t<=3u*frame_period&&!(de_top[0x144/4]&DE_FINISH));
     }
@@ -468,13 +483,26 @@ int main(void)
     assert(ss_display_outputs(out)==3&&out[0].on&&out[0].state==SS_DISPLAY_CONNECTED&&vo1_asserts==asserted);
     assert(ss_display_modes(0,modes,4)==1);
 
+    /* A timed-out queue still owns its command words and both surfaces. */
+    hold_rcq=1;
+    assert(ss_display_show(0,frames[0],5120)==-1&&rcq_pending&&buffer_holds==2);
+    uint32_t pending_words[13];
+    memcpy(pending_words,command_page,sizeof pending_words);
+    assert(ss_display_show(0,frames[1],5120)==-1&&buffer_holds==2);
+    assert(!memcmp(pending_words,command_page,sizeof pending_words));
+    fail_detach=1;
+    assert(ss_display_off(0)==-1&&buffer_holds==2&&rcq_pending);
+    fail_detach=0;
+    hold_rcq=0;
+
     /* Off: muted, TV stopped, DE stopped and drained a frame before the IOMMU detach, every block in reset. */
-    assert(ss_display_off(0)==1);
+    assert(ss_display_off(0)==1&&!buffer_holds&&!rcq_pending);
     assert(de_stop&&de_stop<detach_seq&&detach_us-de_stop_us>=frame_period&&(hdmi_b[0x1018]&3)==0);
     assert(!(tv_w[0x90/4]>>31)&&!(ccu_w[0xa74/4]&0x10000));
     check_down();
     assert(ss_display_show(0,frames[0],5120)==-1&&ss_display_off(0)==1&&ss_display_off(2)==1&&ss_display_off(3)==-1);
 
+    faults=0; /* allow the fixture to model another open after recovery */
     /* RGB565 sets the layer format 0x0a and a two-byte pitch check. */
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1&&ovl_w[0]==0xff000a02u);
     /* A stop of the OS does the same as off. */
@@ -561,7 +589,7 @@ int main(void)
     /* VO1 that cannot be put back in reset is this device's fault: reported once, and the service then offers no output. */
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==1&&readied);
     ccu_stuck=1;
-    assert(ss_display_off(0)==1&&faults==1&&fault_step==F_VO1_RESET);
+    assert(ss_display_off(0)==-1&&faults==1&&fault_step==F_VO1_RESET);
     ccu_stuck=0;
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1&&ss_display_outputs(out)==-1);
     /* The application's off still runs, and puts the blocks back. */

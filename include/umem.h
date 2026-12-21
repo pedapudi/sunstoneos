@@ -159,6 +159,8 @@ int umem_largest(struct umem *, const struct umem_request *constraints, uint64_t
 uint16_t umem_owner_of(struct umem *, uint64_t pa);
 /* The allocated extent that holds pa, in one tree descent: 1 and *out filled, or 0 when pa is free or outside the ledger. */
 int umem_extent_at(struct umem *, uint64_t pa, struct umem_extent *out);
+/* Take the extent snapshot and its generation-bearing handle under the same lock. */
+int umem_extent_lookup(struct umem *, uint64_t pa, struct umem_extent *, struct umem_buf *);
 /* The extents of one owner in address order; returns the count, calls out for the first `capacity`. */
 unsigned umem_extents_of(struct umem *, uint16_t owner, struct umem_extent *out, unsigned capacity);
 /* Call fn for each extent of the owner in address order; fn returns nonzero to stop. Returns the number visited. */

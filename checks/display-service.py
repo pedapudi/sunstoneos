@@ -7,7 +7,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/display.c', 'apps/os/display-power.h', 'apps/os/device-owner.h', 'apps/os/de-sys.c',
+CHECK_INPUTS = ['apps/os/display.c', 'apps/os/display-power.h', 'apps/os/device-owner.h', 'apps/os/large-dma.h', 'apps/os/de-sys.c',
                 'checks/usb-diagnostic-protocol/include/semphr.h',
                 'include/sunstone_display_service.h', 'include/sunstone_display.h', 'drivers/display/sunstone_edid.c',
                 'include/a733_pmic.h', 'include/a733_power_domain_row.h']
