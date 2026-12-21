@@ -898,6 +898,7 @@ static void close_listener(void)
 }
 static void stop_service(void)
 {
+    /* No more SSH sessions are admitted. The radio may still own the TCP listener. */
     publish_ssh_status(OS_SSH_STOPPED,ssh.listen.port,0);
     /* The radio owns the listener until it fences the network. */
     post(&ssh.withdraw, SUNSTONE_NET_CALL_UNDISCOVER_SSH);

@@ -565,6 +565,9 @@ static void net(void)
     ssh_status = (struct os_ssh_status){OS_SSH_IDENTITY_FAILED, 2222, -1797};
     cmd = COMMAND("net"); run(&cmd, 0);
     assert(strstr(cmd.output, "startup failed: could not load or create /sunstone/ssh/host_key (port 2222) (error -1797)\n"));
+    ssh_status = (struct os_ssh_status){OS_SSH_STOPPED, 22, 0};
+    cmd = COMMAND("net"); run(&cmd, 0);
+    assert(strstr(cmd.output, "the SSH service has stopped admitting sessions\n"));
     for (size_t i = 0; i < COUNT(sockets); ++i) ss_obs_retire(&sockets[i]);
 }
 

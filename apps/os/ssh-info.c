@@ -54,7 +54,7 @@ static void ssh_status_text(struct text *t, const struct os_wifi_status *wifi)
                 if (!wifi->address) word(t, ", waiting for a Wi-Fi address");
             }
             break;
-        case OS_SSH_STOPPED: word(t, "stopped"); break;
+        case OS_SSH_STOPPED: word(t, "the SSH service has stopped admitting sessions"); break;
         default: word(t, "state unavailable"); break;
         }
     }

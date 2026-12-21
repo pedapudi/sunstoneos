@@ -6,6 +6,9 @@
 #include "a733_radio.h"
 #include "a733_radio_events.h"
 #include "identity.h"
+#ifdef SUNSTONE_A733_OS
+#include "wifi-status.h"
+#endif
 struct board_radio_config {
     struct a733_native_usb *shared;
     struct a733_radio_platform_config platform;
@@ -227,9 +230,7 @@ struct board_radio {
     uint8_t wifi_changed;   /* the configured networks changed since the last scan began */
     uint32_t recover_count;
 #ifdef SUNSTONE_A733_OS
-    uint64_t online_since_us, status_measured_us; /* current IPv4 address and signal sample timestamps */
-    uint64_t status_received_bytes, status_sent_bytes; /* sampled on request and address changes */
-    uint32_t status_address, status_answer;
+    struct os_wifi_status wifi_status; /* owner-only copy for detecting changes */
 #endif
     uint64_t recover_backoff_until,recover_step_deadline,recover_started_us,recover_restored_us;
 #ifdef SUNSTONE_RADIO_TEST_REASSOCIATE
