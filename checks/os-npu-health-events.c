@@ -37,7 +37,38 @@ static int run(unsigned model,const void *in,size_t ni,void *out,size_t no,uint6
 static int close_backend(void){return 1;}
 /* The refusal at a terminal STOP's cutoff runs watch(), on this clock. */
 static uint64_t host_now;
-int a733_counter_clock_now(void *clock,uint64_t *now){(void)clock;*now=host_now;return 1;}
+/* Deliver a publication at either counter read inside claim(). */
+static unsigned publish_at,stop_on_expiry;
+int a733_counter_clock_now(void *clock,uint64_t *now)
+{
+    (void)clock;
+    if(publish_at&&!--publish_at){
+        host_now=1000000;
+        os_npu_thermal(!stop_on_expiry,stop_on_expiry,2000000,host_now,OS_NPU_STOP_THERMAL_LEVEL);
+    }
+    *now=host_now;return 1;
+}
+static void check_expiry(void)
+{
+    const uint64_t expiry=UINT64_C(1000000)<<3;
+    atomic_store(&npu.gate,expiry|ALLOW);
+    host_now=999999;
+    assert(claim());complete();
+    host_now=1000000;
+    assert(!claim()&&atomic_load(&npu.gate)==expiry);
+    os_npu_thermal(1,0,2000000,host_now,OS_NPU_STOP_THERMAL_LEVEL);
+    assert(client_events==1&&bootstrap_events==1&&claim());complete();
+    for(unsigned stop=0;stop<=1;++stop)for(unsigned read=1;read<=2;++read){
+        atomic_store(&npu.gate,expiry|ALLOW);
+        host_now=999999;publish_at=read;stop_on_expiry=stop;
+        assert(claim()==!stop);
+        if(!stop)complete();
+        assert(atomic_load(&npu.gate)==(stop?((UINT64_C(6000000)<<3)|STOP):((UINT64_C(2000000)<<3)|ALLOW)));
+    }
+    assert(client_events==3&&bootstrap_events==3);
+    client_events=bootstrap_events=0;
+    host_now=0;
+}
 int board_live(void *unused){(void)unused;return 1;}
 static struct npu_runtime_slot slot_zero; /* the runtime's slot table is carved at prepare; no runtime is prepared here */
 static struct os_npu_device device; /* what the open takes from the ledger (apps/os/npu.c device_take) */
@@ -46,6 +77,7 @@ int main(void)
     npu.device=&device;device.runtime.service.signals=&npu.signals;npu.device->runtime.slot=&slot_zero;
     npu.started=1;npu.end=OS_NO_DEADLINE_US-10000; /* as the open sets it (apps/os/npu.c) */
     npu.client=(TaskHandle_t)&npu.client;npu.bootstrap=(TaskHandle_t)&npu.bootstrap;
+    check_expiry();
     atomic_store(&npu.gate,(UINT64_C(1000000)<<3)|ALLOW);
     os_npu_thermal(1,0,1025000,25000,OS_NPU_STOP_UNKNOWN);
     assert(!client_events&&!bootstrap_events);

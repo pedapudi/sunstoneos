@@ -55,8 +55,17 @@ int os_cpu_clock_step(const struct a733_thermal_policy *p)
 }
 int os_cpu_clock_busy(void)
 { return clock_busy || (closing && atomic_load_explicit(&providers.shared.clocks.no_temperature, memory_order_acquire)); }
+static unsigned npu_allow, npu_stop, npu_changes;
+static uint64_t npu_until;
 void os_npu_thermal(int allow, int stop, uint64_t until, uint64_t now, enum os_npu_stop_issuer issuer)
-{ (void)allow; (void)stop; (void)until; (void)now; (void)issuer; }
+{
+    (void)now; (void)issuer;
+    if (npu_stop) return;
+    if (stop || npu_allow != (unsigned)allow) ++npu_changes;
+    npu_allow = allow;
+    npu_stop = stop;
+    npu_until = until;
+}
 static uint32_t last_fail_value;
 void board_fail_at(uint32_t site, uint32_t value, const void *caller)
 { (void)site; (void)caller; last_fail_value = value; ++failures; }
@@ -135,6 +144,8 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
         memset(cadence_report, 0, sizeof(cadence_report));
         thermal_record_origin_us = 0;
         stop_masked = 0;
+        npu_allow = npu_stop = npu_changes = 0;
+        npu_until = 0;
         atomic_store_explicit(&thermal_quiesce.fault_state, 0, memory_order_relaxed);
         thermal_quiesce.visited = 0;
         clock_busy = 0; reads = clocks = failures = read_fault = hw_stops = 0;
@@ -180,6 +191,7 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
         thermal.fault_site = (uint32_t)value;
         atomic_store_explicit(&providers.shared.clocks.failed, 1, memory_order_release);
     }
+    else if (op == 18) result = a733_thermal_policy_cpu_passive(&thermal.policy, (uint32_t)value);
     /* The failure value: the thermal service's own record where the registry holds one, else the board's. */
     else if (op == 16) result = (int)(os_quiesce_recorded(&thermal_quiesce) ? thermal_quiesce.value : last_fail_value);
     cadence_state[0] = atomic_load_explicit(&readings.count, memory_order_acquire);
@@ -205,6 +217,12 @@ static void commands(void *unused)
             printf("%u", (unsigned)r);
             for (unsigned i = 0; i < 12; ++i) printf(" %llu", (unsigned long long)cadence_state[i]);
             puts("");
+        } else if (!strncmp(line, "status", 6)) {
+            struct ss_thermal_status s;
+            ss_thermal_status(&s);
+            printf("%u %u %u %u %u %u %u %llu\n", s.cause, s.stale, s.passive,
+                a733_thermal_policy_cooling(&thermal.policy), npu_allow, npu_stop, npu_changes,
+                (unsigned long long)npu_until);
         } else if (!strncmp(line, "report", 6)) {
             for (uint64_t i = 0; i < cadence_state[6]; ++i) printf("%02x", cadence_report[i]);
             puts("");

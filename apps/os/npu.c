@@ -329,11 +329,18 @@ static int claim(void)
 {
     uint64_t word=atomic_load_explicit(&npu.gate,memory_order_acquire),now;
     for(unsigned i=0;i<8;++i) {
-        if((word&7)!=ALLOW||!clock_now(&now)||now>=word>>3)return 0;
-        if(atomic_compare_exchange_weak_explicit(&npu.gate,&word,word|ACCEPTED,memory_order_acq_rel,memory_order_acquire)) {
-            if(clock_now(&now)&&now<word>>3)return 1;
-            complete();return 0;
+        if((word&7)!=ALLOW||!clock_now(&now))return 0;
+        if(now<word>>3){
+            if(!atomic_compare_exchange_weak_explicit(&npu.gate,&word,word|ACCEPTED,
+                memory_order_acq_rel,memory_order_acquire))continue;
+            if(!clock_now(&now)){complete();return 0;}
+            if(now<word>>3)return 1;
+            complete();
         }
+        /* Retire only the expired publication. A subsequent ALLOW wakes
+         * both waiters. A concurrent refresh or STOP wins and is rechecked. */
+        if(atomic_compare_exchange_strong_explicit(&npu.gate,&word,word&~ALLOW,
+            memory_order_acq_rel,memory_order_acquire))return 0;
     }
     return 0;
 }

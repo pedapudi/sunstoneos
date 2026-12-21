@@ -44,7 +44,6 @@ int a733_thermal_calibrate(const uint32_t words[3],struct a733_thermal_calibrati
  * codes at 59 mC each, covering the 3286 mC reversal in the board captures. */
 static const struct { int32_t passive,hysteresis,critical; } trips[A733_THERMAL_SENSORS]={
     {90000,2000,110000},{85000,2000,110000},{0,0,110000},{90000,2000,110000},{90000,56*59,110000}};
-#define LOST_US UINT64_C(5000000)
 int a733_thermal_policy_init(struct a733_thermal_policy *p,uint64_t now,
     int (*notify)(void *,enum a733_thermal_level),void *cookie)
 {
@@ -107,7 +106,7 @@ enum a733_thermal_level a733_thermal_policy_update(struct a733_thermal_policy *p
                 p->stale=(uint8_t)(age>A733_THERMAL_STALE_US ? p->stale|bit : p->stale&~bit);
                 const int cpu=i==0 || i==3;
                 int32_t critical=cpu ? (int32_t)p->cpu_critical_millicelsius : trips[i].critical;
-                if (age>LOST_US || ((p->seen&bit) && t>=critical)) p->critical|=bit;
+                if (age>A733_THERMAL_LOST_US || ((p->seen&bit) && t>=critical)) p->critical|=bit;
                 if (!trips[i].passive || !(p->seen&bit)) continue;
                 int32_t passive=cpu && p->cpu_passive_millicelsius ?
                     (int32_t)p->cpu_passive_millicelsius : trips[i].passive;

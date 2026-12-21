@@ -569,6 +569,19 @@ static int critical_from(uint32_t site, const void *here)
 }
 #define critical() critical_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL), SUNSTONE_CRUMB_HERE())
 
+/* The oldest channel determines both deadlines. Once stale, wait for loss
+ * instead of repeatedly waking at an expired admission deadline. */
+static uint64_t admission_end(void)
+{
+    if (!thermal.policy.updated) return thermal.policy.start_us + A733_THERMAL_STALE_US + 1;
+    return (atomic_load_explicit(&load_state, memory_order_relaxed) >> 2) + 1;
+}
+
+static uint64_t policy_deadline(void)
+{
+    return admission_end() + (thermal.policy.stale ? A733_THERMAL_LOST_US - A733_THERMAL_STALE_US : 0);
+}
+
 /* Owner task only. 1 after a completed bounded step, -1 once failed. */
 static int step(void)
 {
@@ -599,34 +612,39 @@ static int step(void)
     }
     unsigned notified = atomic_exchange_explicit(&thermal.pending, 0, memory_order_acq_rel);
     uint64_t n = a733_smp_counter() / 24;
-    if (notified || n >= thermal.next_read) {
-        if (!thermal.next_read) thermal.next_read = n;
+    int read = notified || n >= thermal.next_read;
+    if (read || n >= policy_deadline()) {
         struct a733_thermal_sample sample;
-        enum a733_thermal_result r = ths_read(&sample);
-        uint64_t t;
-        if (!a733_counter_clock_now(&providers.shared.counter, &t)) return fault();
+        enum a733_thermal_result r = A733_THERMAL_AGAIN;
+        uint64_t t = n;
+        if (read) {
+            if (!thermal.next_read) thermal.next_read = n;
+            r = ths_read(&sample);
+            if (!a733_counter_clock_now(&providers.shared.counter, &t)) return fault();
+            /* Keep the 25 ms phase even after an early IRQ. */
+            if (t >= thermal.next_read)
+                thermal.next_read+=(1+(t-thermal.next_read)/25000)*25000;
+        }
+        /* A delayed read can replace the oldest channel on the expiry pass.
+         * Apply the overdue policy before accepting the replacement. */
+        if (r == A733_THERMAL_SAMPLE && sample.observed_us >= policy_deadline()) {
+            enum a733_thermal_level overdue = a733_thermal_policy_update(&thermal.policy,
+                sample.observed_us, A733_THERMAL_AGAIN, NULL);
+            if (overdue == A733_THERMAL_CRITICAL) {
+                record_reading(t, overdue);
+                return critical();
+            }
+        }
         enum a733_thermal_level level = a733_thermal_policy_update(&thermal.policy, t,
             thermal.hw_fault ? A733_THERMAL_INVALID : r, &sample);
         record_reading(t, level);
         if (thermal.hw_fault) { thermal.critical_word = 0; return fault(); }
         if (level == A733_THERMAL_CRITICAL) return critical();
         publish_load(level);
-        /* Fresh readings of every channel admit NPU work at NORMAL and THROTTLE (a load hint);
-         * CRITICAL stops the board above. Admission uses an exclusive deadline (+1 us past age == 1 s). */
-        os_npu_thermal(a733_thermal_policy_seen(&thermal.policy) == 31, 0, fresh_until() + 1, t, OS_NPU_STOP_THERMAL_LEVEL);
-        /* Keep the 25 ms phase; an early IRQ read leaves the next periodic deadline intact. */
-        if (t >= thermal.next_read)
-            thermal.next_read+=(1+(t-thermal.next_read)/25000)*25000;
-    } else {
-        /* Expire clock and NPU admission between reads without extra THS accesses. */
-        uint64_t state = atomic_load_explicit(&load_state, memory_order_relaxed);
-        if ((state & 3) == A733_THERMAL_NORMAL && n > (state >> 2)) {
-            enum a733_thermal_level level = a733_thermal_policy_update(&thermal.policy, n, A733_THERMAL_AGAIN, NULL);
-            record_reading(n, level);
-            if (level == A733_THERMAL_CRITICAL) return critical();
-            publish_load(level);
-            os_npu_thermal(0, 1, 0, n, OS_NPU_STOP_THERMAL_EXPIRED);
-        }
+        /* Passive throttling admits work. Staleness suspends admission until
+         * all channels recover, keeping the original deadline for the NPU watchdog. */
+        os_npu_thermal(thermal.policy.seen == THS_MASK && !thermal.policy.stale, 0,
+            admission_end(), t, OS_NPU_STOP_THERMAL_LEVEL);
     }
     if (!rearm()) return fault();
     /* Snapshot the cached policy at its own 125 ms deadline, including passes with no THS read. */
@@ -639,15 +657,14 @@ static int step(void)
 static uint64_t idle_deadline(void)
 {
     uint64_t now = a733_smp_counter() / 24, until = thermal.next_read;
-    if (!thermal.active || thermal.retaining || thermal.masked || !live() || os_cpu_clock_busy() ||
-        atomic_load_explicit(&thermal_stop_authorized, memory_order_acquire)) {
+    if (!thermal.active || thermal.retaining || thermal.critical_close || !live() ||
+        atomic_load_explicit(&thermal_stop_authorized, memory_order_acquire)) return now + 1000;
+    if (thermal.masked || os_cpu_clock_busy()) {
         until = now + 1000;
         if (thermal.rearm_deadline && thermal.rearm_deadline < until) until = thermal.rearm_deadline;
-        return until;
-    }
-    uint64_t state = atomic_load_explicit(&load_state, memory_order_relaxed);
-    if ((state & 3) == A733_THERMAL_NORMAL && (state >> 2) + 1 < until) until = (state >> 2) + 1;
-    if (readings.next && readings.next < until) until = readings.next;
+    } else if (readings.next && readings.next < until) until = readings.next;
+    uint64_t expiry = policy_deadline();
+    if (expiry < until) until = expiry;
     return until;
 }
 
