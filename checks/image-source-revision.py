@@ -19,6 +19,8 @@ Cases, on a scratch git repository and the object compiled and linked as the ima
 Usage: image-source-revision.py --output DIR
 """
 import argparse
+import json
+import shlex
 from elftools.elf.elffile import ELFFile
 from pathlib import Path
 import subprocess
@@ -127,7 +129,8 @@ def main():
 
     configured = out / 'configured'
     done = subprocess.run([str(harness.CACHE / 'bin/cfg.sh'), str(ROOT), str(configured), '-DPython3_EXECUTABLE=' + sys.executable,
-                           '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON'],
+                           '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON',
+                           '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],
                           capture_output=True, text=True)
     assert done.returncode == 0, done.stdout[-600:] + done.stderr[-600:]
     listed = (configured / 'source-revision-targets.txt').read_text().split()
@@ -136,6 +139,18 @@ def main():
     assert 'os-image' in images, sorted(images)
     assert len(listed) >= len(images), (len(listed), sorted(images))
     print('PASS a configure lists %d images for the revision object (%d build ids)' % (len(listed), len(images)))
+
+    # The fixture compiler above omits the production debug flags. Compile the real stamp with the configured command.
+    commands = json.loads((configured / 'compile_commands.json').read_text())
+    stamp = next(c for c in commands if Path(c['file']) == configured / 'source-revision/source-revision.c')
+    obj = out / 'configured-stamp.o'
+    subprocess.run([*shlex.split(stamp['command']), '-o', str(obj)], cwd=stamp['directory'], check=True)
+    with obj.open('rb') as stream:
+        compiled = ELFFile(stream)
+        assert compiled.get_section_by_name('.symtab').get_symbol_by_name('a733_source_revision')
+        assert not any(section.name.startswith(('.debug_', '.zdebug_')) for section in compiled.iter_sections()), (
+            'a source checksum can invalidate the interrupt audit')
+    print('PASS the configured revision object carries the stamp without debug metadata')
 
     selected = subprocess.run([sys.executable, str(ROOT / 'checks/check-index.py'), '--changed', 'cmake/source-revision-write.cmake'],
                               capture_output=True, text=True, cwd=ROOT)

@@ -113,7 +113,9 @@ For a slow gate, start with `timing.txt` and trace the slowest check to the
 inputs that selected it. For example, the interrupt audit uses the same image
 recipes and OS variants as the gate. It verifies the relink before reusing
 a proof. A revision stamp can be ignored only if it occupies complete data
-words that the audit cannot observe. Keep the revision in the shipped image.
+words that the audit cannot observe. The generated stamp alone is built
+without debug information because DWARF would also record a checksum of
+the source. The image retains the stamp and the debug data for code.
 
 The gate never retries automatically. Diagnose failures, including emulator
 timeouts, and choose follow-up runs based on the cause. The soak defaults

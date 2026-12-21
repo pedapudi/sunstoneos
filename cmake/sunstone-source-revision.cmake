@@ -43,7 +43,10 @@ function(sunstone_embed_source_revisions)
     COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}" "-DOUTPUT=${output}"
       -P "${CMAKE_SOURCE_DIR}/cmake/source-revision-write.cmake"
     BYPRODUCTS "${output}" COMMENT "Recording the source revision" VERBATIM)
-  set_source_files_properties("${output}" PROPERTIES GENERATED TRUE)
+  # This translation unit contains only the stamp. DWARF would include a checksum
+  # of its source, changing the interrupt audit identity on every commit even
+  # when the data record is safely excluded. Keep the symbol and all code debug info.
+  set_source_files_properties("${output}" TARGET_DIRECTORY ${images} PROPERTIES GENERATED TRUE COMPILE_OPTIONS -g0)
   foreach(image IN LISTS images)
     add_dependencies(${image} sunstone-source-revision)
     target_sources(${image} PRIVATE "${output}")
