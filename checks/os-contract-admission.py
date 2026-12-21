@@ -24,7 +24,8 @@ registers, and requires for each image:
                names the stale source, and one that did not names the stale result;
   result       the result magic is the OS result magic, and the power policy word 0x07052000 + core * 0x1000 of cores 1
                to 7 is writable (the start releases each core from static OFF) and that of core 0 is not.
-Usage: os-contract-admission.py --image ELF [--image ELF ...] --output DIR
+  SD recovery  a failed write retries after matching identification. A change or unavailable requery retires the session.
+Usage: os-contract-admission.py [--image ELF ...] [--sd-recovery-image ELF] --output DIR
 """
 import argparse
 import importlib.util
@@ -39,9 +40,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402,F401  Refuses to run with assertions disabled.
 
-GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:os-usb-ledger}', '--output', '{output}']]
+GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:os-usb-ledger}',
+              '--sd-recovery-image', '{elf:os-deadline-owners}', '--output', '{output}']]
 CHECK_INPUTS = ['checks/os-boot-record.py', 'apps/os/admission.c', 'include/a733_admission_refusal.h',
-                'include/a733_board_application.h', 'platform/a733-smp-cached/boot.h']
+                'include/a733_board_application.h', 'platform/a733-smp-cached/boot.h', 'apps/os/large_sd.c',
+                'apps/os/os-boot.h', 'apps/os/sd_hw.h', 'apps/os/board.h', 'include/a733_native_usb.h',
+                'include/device_memory_pool.h', 'include/sunxi_mmc.h', 'include/a733_mmc_platform.h',
+                'drivers/storage/a733_storage_bounds.c', 'drivers/storage/a733_storage_fence.c']
 spec = importlib.util.spec_from_file_location('os_contract_boot_record', ROOT / 'checks/os-boot-record.py')
 record = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(record)
@@ -227,11 +232,154 @@ def one_image(path):
     return cases
 
 
+def sd_recovery(path):
+    """Execute the native SD binding with modeled allocator, RTOS and controller boundaries."""
+    image = record.Image(path, extra_layouts={'board_provider', 'a733_native_usb', 'device_memory_extent',
+                                              'sunxi_mmc_card', 'sunxi_mmc_result', 'os_sd_hw'})
+    cid = (0x12345678, 0x90abcdef, 0x11223344, 0x55667788)
+    sectors, first = 2_097_152, 139264
+    arena = record.SCRATCH
+    mbr, fence, payload, bounce = (arena + n for n in (0x1000, 0x2000, 0x3000, 0x100000))
+    cases = {}
+
+    for name, live_cid, live_sectors in (
+            ('same-card', cid, sectors), ('changed-cid', (*cid[:3], cid[-1] ^ 1), sectors),
+            ('changed-capacity', cid, sectors + 1024), ('unavailable-requery', None, sectors)):
+        admission = Admission(image)
+        assert admission.admit(admission.contract('bench', bench_sd_write=(*cid, sectors))) == 0
+        m = admission.m
+        assert m.call('os_boot_prepare', CONTRACT) == 1
+        m.at_el1()
+        m.model['tpidrro_el0'] = arena
+        # The native SD mask path reads INTID 193's distributor words. The modeled interrupt is inactive.
+        m.uc.mem_map(0x03400000, 0x1000)
+        layout = image.layouts
+        now, restarts, reads, rearms = 1_000, 0, 0, 0
+        writes = []
+
+        def addr(name):
+            return image.address(name, unit='large_sd.c')
+
+        def put(address, structure, field, fmt, *values):
+            m.uc.mem_write(address + layout[structure][field], struct.pack(fmt, *values))
+
+        def mmc(result):
+            return image.enums['A733_MMC_' + result]
+
+        def hook(symbol, callback):
+            def handler(uc, address, size, _):
+                args = [uc.reg_read(reg) for reg in record.GPR[:7]]
+                uc.reg_write(record.GPR[0], callback(*args))
+                uc.reg_write(record.UC_ARM64_REG_PC, uc.reg_read(record.GPR[-1]))
+            harness.hook_addresses(m.uc, [image.address(symbol)], handler)
+
+        def identify(address, identity, capacity):
+            put(address, 'sunxi_mmc_card', 'cid', '<4I', *identity)
+            put(address, 'sunxi_mmc_card', 'sectors', '<Q', capacity)
+            put(address, 'sunxi_mmc_card', 'sector_addressed', '<B', 1)
+            put(address, 'sunxi_mmc_card', 'card_hz', '<I', 200_000_000)
+            put(address, 'sunxi_mmc_card', 'bus_width', '<I', 4)
+
+        def clock(counter, out, *_):
+            nonlocal now
+            m.uc.mem_write(out, struct.pack('<Q', now))
+            now += 1
+            return 1
+
+        def allocate(pool, owner, size, lease, extent, *_):
+            put(extent, 'device_memory_extent', 'cpu', '<Q', arena)
+            return 1
+
+        def query(platform, card, deadline, *_):
+            nonlocal now
+            if live_cid is None:
+                now = deadline
+                return mmc('BUSY')
+            identify(card, live_cid, live_sectors)
+            return mmc('READY')
+
+        def restart(*_):
+            nonlocal restarts
+            restarts += 1
+            return mmc('PENDING')
+
+        def rearm(*_):
+            nonlocal rearms
+            rearms += 1
+            return 1
+
+        def submit(platform, authority, token, sector, count, data, deadline):
+            writes.append((m.read(authority), token, sector, count, data))
+            return mmc('PENDING')
+
+        def read(*_):
+            nonlocal reads
+            reads += 1
+            return mmc('INVALID')
+
+        def take(platform, out, *_):
+            put(out, 'sunxi_mmc_result', 'confirmed_blocks', '<I', 1)
+            return mmc('READY')
+
+        # Let the real open size and save its staging buffers before substituting identification.
+        for symbol, value in {'os_log_milestone': 0, 'os_device_pool_init': 1, 'os_owner_memory_below': bounce,
+                              'xTaskGetCurrentTaskHandle': arena, 'sunstone_deadline_register': 1, 'os_sd_closing': 0,
+                              'os_stop_deadline_us': 0, 'board_live': 1, 'sunxi_mmc_set_irq': 1,
+                              'a733_mmc_platform_irq': 1, 'gicv3_spi_masked': 1, 'sunstone_deadline_wait_until': 0,
+                              'a733_mmc_platform_native_bind_bounds': 1}.items():
+            m.stub(symbol, value)
+        pmic = image.address('providers') + layout['board_provider']['shared']
+        put(pmic, 'a733_native_usb', 'pmic_ready', '<I', 1)
+        hook('device_memory_acquire', allocate)
+        hook('a733_counter_clock_now', clock)
+        m.call('os_sd_open_owner_device', until=image.address('gicv3_spi_mask'))
+        m.stub('gicv3_spi_mask', 1)
+        m.stub('os_sd_open_owner_device', arena)
+        identify(addr('card'), cid, sectors)
+        hook('gicv3_spi_rearm', rearm)
+        hw = m.call('os_sd_open_owner')
+        assert hw
+
+        def invoke(name, *args):
+            return m.call(name, *args, start=m.read(hw + layout['os_sd_hw'][name]))
+
+        table = bytearray(512)
+        table[450] = 0x0c
+        struct.pack_into('<II', table, 454, first, sectors - first)
+        table[510:512] = b'\x55\xaa'
+        m.uc.mem_write(mbr, bytes(table))
+        size = m.call('a733_storage_fence_build', mbr, sectors, addr('card') + layout['sunxi_mmc_card']['cid'], 0, fence)
+        assert size and invoke('write_admitted') and invoke('fence', fence, size)
+        bounds = addr('bounds')
+        assert m.call('a733_storage_bounds_allows', bounds, first, 1)
+        hook('a733_mmc_platform_write_dma', submit)
+        hook('a733_mmc_platform_recover', restart)
+        hook('a733_mmc_platform_poll',
+             lambda *_: mmc('COMPLETE' if len(writes) == 2 else 'READY' if restarts else 'ERROR'))
+        hook('a733_mmc_platform_card', query)
+        hook('a733_mmc_platform_read', read)
+        hook('a733_mmc_platform_take', take)
+        matched = name == 'same-card'
+        assert invoke('write_piece', first, 1, payload) == matched, name
+        assert restarts == 1 and rearms == len(writes) == 1 + matched, name
+        assert writes[0][0] == bounds and all(w == writes[0] for w in writes), name
+        assert invoke('write_admitted') == m.call('a733_storage_bounds_allows', bounds, first, 1) == matched, name
+        if not matched:
+            assert not invoke('fence_renew', fence, size), name
+            assert not m.call('sd_read', 0, first, 1, payload, start=addr('sd_read')) and not reads, name
+            assert restarts == 1, name
+        cases[name] = {'write_submissions': len(writes), 'followup_reads': reads, 'recoveries': restarts}
+    return cases
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--image', type=Path, action='append', required=True)
+    parser.add_argument('--image', type=Path, action='append', default=[])
+    parser.add_argument('--sd-recovery-image', type=Path)
     parser.add_argument('--output', type=Path, required=True)
     a = parser.parse_args()
+    if not a.image and not a.sd_recovery_image:
+        parser.error('give --image or --sd-recovery-image')
     a.output.mkdir(parents=True, exist_ok=True)
     report, total = {}, 0
     for path in a.image:
@@ -239,10 +387,14 @@ def main():
         report[str(path)] = {'cases': cases}
         total += len(cases)
         print(f'{path}: {len(cases)} cases')
+    if a.image:
+        print(f'PASS os contract admission: {total} cases over {len(a.image)} images; card and bench contracts admitted and '
+              'recorded, every named term refused with its detail and no boot record, the stale-contract details after an '
+              'admission, the result magic and the power policy')
+    if a.sd_recovery_image:
+        report.setdefault(str(a.sd_recovery_image), {})['sd_recovery'] = sd_recovery(a.sd_recovery_image.resolve())
+        print('PASS SD recovery: the same card retries, and a changed or unavailable identity retires the session')
     (a.output / 'results.json').write_text(json.dumps(report, indent=2) + '\n')
-    print(f'PASS os contract admission: {total} cases over {len(a.image)} images; card and bench contracts admitted and '
-          'recorded, every named term refused with its detail and no boot record, the stale-contract details after an '
-          'admission, the result magic and the power policy')
 
 
 if __name__ == '__main__':

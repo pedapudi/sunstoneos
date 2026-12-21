@@ -10,6 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('owner_check',ROOT/'checks/os-quiesce-storage.py')
 owner_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(owner_check)
 CHECK_INPUTS=['apps/os/large_sd.c','apps/os/cpu-return.h','apps/os/sd_hw.h','drivers/storage/storage_wait.c',
+              'apps/os/os-boot.h','platform/a733-smp-cached/boot.h',
               'drivers/storage/sunxi_mmc.c','include/storage_wait.h','include/sunxi_mmc.h',
               'checks/os-quiesce-storage-wait.c','checks/os-quiesce-storage-lock.c',
               'drivers/storage/a733_mmc_platform_native.c','platform/a733/shared_locks.c','checks/platform-lock-step.py']
@@ -18,7 +19,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     source=(ROOT/'apps/os/large_sd.c').read_text()
-    helpers='\n'.join(owner_check.function(source,n) for n in ['sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_sleep','sd_pause','recover_blocking'])
+    helpers='\n'.join(owner_check.function(source,n) for n in ['media_retired','sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_sleep','sd_pause','recover_blocking'])
     helpers+='\n'+owner_check.function((ROOT/'drivers/storage/sunxi_mmc.c').read_text(),'sunxi_mmc_au_sectors')
     drive=source.index('struct drive {')
     helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
@@ -43,7 +44,7 @@ def main():
         out=args.output/name;out.mkdir(exist_ok=True);(out/'storage-native-wait-model.h').write_text(text)
         command=['clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
                  '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(out),'-I'+str(ROOT/'include'),
-                 '-I'+str(ROOT/'apps/os'),str(ROOT/'checks/os-quiesce-storage-wait.c'),
+                 '-I'+str(ROOT/'apps/os'),'-I'+str(ROOT/'platform/a733-smp-cached'),str(ROOT/'checks/os-quiesce-storage-wait.c'),
                  str(ROOT/'drivers/storage/storage_wait.c'),'-o',str(out/'check')]
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr

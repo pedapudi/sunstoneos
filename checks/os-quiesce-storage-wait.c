@@ -11,6 +11,7 @@
 #include "storage_wait.h"
 #include "sd_note.h"
 #include "sd_hw.h"
+#include "os-boot.h"
 #define SUNSTONE_DEADLINE_NOTIFIED 1
 #define DIAGP(stage,detail) ((void)(stage),(void)(detail),(const void *)0)
 #define PLAT(r) (r)
@@ -22,7 +23,11 @@ static struct a733_mmc_platform platform;
 #define OS_NO_DEADLINE_US (UINT64_MAX/24u)
 static struct a733_mmc_platform_config config={.deadline_us=5000000};
 static struct sunxi_mmc_result result;
-static struct sunxi_mmc_card card={.card_hz=25000000,.bus_width=4};
+static struct sunxi_mmc_card card={.card_hz=25000000,.bus_width=4,.sectors=32768};
+enum { SD_WRITE_DENIED, SD_WRITE_BENCH, SD_WRITE_CARD, SD_MEDIA_RETIRED };
+static atomic_uchar write_policy;
+static const struct os_boot test_boot;
+const struct os_boot *os_boot(void){return &test_boot;}
 static uint64_t last_sector;
 static uint32_t last_count;
 static uint8_t *last_dma;
@@ -66,7 +71,7 @@ void os_sd_write_progress(uint64_t allowance_us)
     write_allowances[write_progress_calls++]=allowance_us;
 }
 static void record_mode(void){}
-static void irq_suspend(void){}
+static int irq_suspend(void){return 1;}
 static int irq_resume(void){return 1;}
 void a733_storage_bounds_authority(const struct a733_storage_bounds *b,struct sunxi_mmc_write_authority *a)
 {(void)b;memset(a,0,sizeof *a);}
