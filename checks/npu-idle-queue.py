@@ -6,14 +6,14 @@ replaced (REPLACE; the barrier forms of a733_mmio.h exist only for Arm), and che
 power_idle() and npu_runtime_queue_ungate() with drivers/npu/npu_idle.c and drivers/npu/npu_queue.c. The NPU registers
 are plain memory: the check proves ordering and state, not timing or power (docs/designs/npu-idle-power-owner.md).
 
-  doorbell-ungate    the first job after a gated gap ungates at its start, completes, and wakes the owner once;
+  doorbell-ungate    resume requests a wake at submission and an IRQ-chained short timeout wakes the owner again;
                      mutant: start refuses a gated device, as before the in-place ungate
   in-flight          no gate while a job (a joined sequence is one job) is in flight; mutant: the idle test ignores the queue
   fence-while-gated  an interrupt while gated is retained and completes no fence; mutant: irq() drops the gated test
   stop-ungates       the stop path's ungate runs the clocks; mutant: the ungate returns 1 without ungating
   resume-irq         an interrupt pending after the ungate retains before the doorbell; mutant: the quiet result is ignored
   resume-busy        a unit still busy after ungate retains the job without a doorbell; mutant: the idle result is ignored
-  hung-job           a job without an interrupt fails once its time is over; mutant: the owner does not look at the time
+  hung-job           the first job after resume fails at its 95 ms deadline without an IRQ; mutant: the owner does not look at the time
 """
 import argparse
 import hashlib

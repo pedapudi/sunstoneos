@@ -42,17 +42,18 @@ is recorded. The event word `+0x010` clears on read and belongs to the completio
 ## When the NPU gates and ungates
 
 - **Gate.** The power owner, a static EL1 task on the NPU interrupt core, gates after 10 ms of continuous idle. It
-  waits on the shared deadline facility and is woken by no submission and no completion; under load its alarm fires
-  once per 10 ms and rearms. It gates only under the queue lock and only when the direct queue holds no job,
+  waits on the shared deadline facility. Under load it checks the queue every 10 ms or at the current job's
+  expiry, whichever comes first. It gates only under the queue lock and only when the direct queue holds no job,
   completions equal submissions, the last completion left every unit idle, the lifetime window is open and the
   interrupt controller reports the NPU interrupt neither pending nor active. While gated it arms no alarm.
 - **Ungate, in place.** The device is needed only when a job starts. `start()` in `drivers/npu/npu_runtime_queue.c`,
   which every job start passes through, runs the ungate sequence itself when the phase is gated, then queries the
   interrupt controller once (a pending NPU interrupt after the ungate is retained as `RESUME_IRQ`) and writes the
-  command address and fetch word as today. For the EL0 ring that is the doorbell supervisor call, so the first job
-  after an idle period resumes without waking any task.
-- **Rearm.** The completion interrupt of the first job after an ungate notifies the owner once, so that it arms its
-  idle alarm again. All other completions wake no task.
+  command address and fetch word in the doorbell supervisor call.
+- **Rearm.** After the supervisor call returns, the producer wakes the owner for the first job after resume.
+  A job with a timeout below 10 ms also needs a wake because it may expire before the next alarm.
+  If an interrupt starts that job, the handler sends the wake. The owner checks the current job under the lock.
+  A completion that beats the wake leaves the owner free to arm the next job's deadline or the idle alarm.
 
 The doorbell, the completion interrupt and the owner run on the same core (`os_npu_queue_core`; the doorbell refuses
 any other core), and each holds that core's interrupts masked while it touches the queue, so the gate and an in-place
@@ -61,8 +62,8 @@ through the doorbell, which ungates it. A gate that falls between a publish and 
 changes no result.
 
 The owner never ungates for a job. It resumes the device only for the stop (`power_stop`), so that the stop reaches
-registers of a running clock. An EL0 producer inside the doorbell cannot block or notify a task
-(`apps/os/npu-queue.c`, `notify`), and the in-place ungate needs neither.
+registers of a running clock. The producer sends the notification outside the masked supervisor call because
+a task-level notification can unmask interrupts.
 
 ## Latency added
 
@@ -83,8 +84,8 @@ The first job after an idle period of at least 10 ms waits for the ungate; every
   the resume deadline. The NPU core is core
   1 in the default OS images, inside the real-time bar on cores 1 to 7, and CPU0, the service core, in the latency
   images (`cmake/a733-os.cmake`, `SUNSTONE_LATENCY_NPU`).
-- **Jobs in a busy stream.** No added latency and no added work per job: the gate check runs only on the owner's
-  alarm.
+- **Jobs in a busy stream.** The driver compares each timeout with the idle delay. Warm jobs with timeouts
+  of 10 ms or longer need no owner wake. Board timing of the wake after resume remains open.
 
 ## Power saved
 
@@ -113,15 +114,15 @@ default, at a measured cost of 9.75 µs on the first job after idle.
 ## Joined sequences, in-flight jobs and the final fence
 
 - **No gate during a job.** The direct queue holds a job from its start until its completion is accepted, and the
-  gate requires an empty queue. A joined sequence is one job: its parts run back to back in one fetch, their
-  intermediate events were removed when the sequence was built (`a733_npu_sequence_prepare`), so there is no
-  completion, and no idle window, between parts.
+  gate requires an empty queue. A joined sequence stays active across every LINK. The builder removes
+  intermediate completion events, leaving no idle window between parts.
 - **The final fence.** A fence completes only in the completion interrupt, after the event word reads 1 and every
   unit reads idle (`complete()`), so a sequence's fence completes after its last part's writes, as without gating.
   An interrupt that arrives while the device is gated, or with no job queued, is retained as a fault without any
   register access; it never completes or drops a fence.
-- **Timeouts.** A job's timeout starts when `start()` writes its doorbell, after the ungate, so the ungate does not
-  consume job time.
+- **Timeouts.** The driver records the start after the ungate and before programming the fetch.
+  If the interrupt never arrives, the owner fails the direct queue at expiry and wakes the NPU client.
+  The client fails the public ring and wakes its waiter. The buffers remain device-owned.
 - **Dependent jobs.** A job submitted with a dependency fence starts from the completion interrupt of its
   predecessor, when the device is running; it never ungates.
 - **Registration.** Building a joined sequence writes command memory and registers it with the direct queue before
@@ -146,8 +147,7 @@ NPU clocks stopped (shared-SRAM access while gated is unqualified):
    interrupt (`npu_application_irq_quiet`). No producer waits for the owner, so its priority only decides how soon
    it gates when a producer at a higher priority keeps the core busy.
 2. `drivers/npu/npu_runtime_queue.c`: `start()` ungates in place when gated (`ungate_here`), and retains the queue
-   if an interrupt is pending after the ungate; the completion interrupt after an ungate notifies the owner once;
-   the owner arms no alarm while gated.
+   if an interrupt is pending after the ungate. The owner arms no alarm while gated.
 3. The stop path: `os_npu_queue_sdk_fail` calls `npu_runtime_queue_ungate` after it fails the ring, so a thermal
    stop or a failing application leaves the clocks running.
 4. The owner registers a deadline slot, so the npu row of `OS_START_ROWS` (`apps/os/os-services.h`) counts four
@@ -160,7 +160,7 @@ NPU clocks stopped (shared-SRAM access while gated is unqualified):
 
 - **Host.** `checks/npu-idle-queue.py` compiles the whole queue driver on the host, with only its system-register
   reads and barriers replaced. Each case also runs against a source mutation:
-  - the first job after a gated gap ungates at its start, completes, and wakes the owner once (mutation: `start()`
+  - the first job after a gated gap requests an owner wake before completion (mutation: `start()`
     refuses a gated device);
   - no gate while a job is in flight, a joined sequence being one job (mutation: the idle test ignores the queue);
   - an interrupt while gated completes no fence and retains the queue (mutation: the interrupt handler drops the
@@ -170,6 +170,7 @@ NPU clocks stopped (shared-SRAM access while gated is unqualified):
     ignored);
   - an idle deadline retains the submitted job and leaves both doorbell words untouched (mutation: the idle
     check is bypassed).
+  - a missing interrupt after resume retains the job at its 95 ms timeout, between busy alarms.
 
   `checks/npu-idle.py` models busy units becoming idle within the deadline, and a busy unit that runs out of time
   in each budget mode.

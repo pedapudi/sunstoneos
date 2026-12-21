@@ -104,8 +104,10 @@ supply powered. [Idle gating](designs/npu-idle-power-owner.md) ·
 A terminal thermal STOP closes admission. The synchronous service drains
 or cancels a job within the stop window. The resident queue stops accepting
 entries and waits for its active job to finish within the stop bound. The
-direct queue checks completion time at the IRQ and checks for a missing
-IRQ from its power owner on the 10 ms busy alarm. Faults retain resources
+direct queue checks completion time at the IRQ. The power owner checks for
+a missing IRQ at the earlier of the job deadline and its next 10 ms alarm.
+The producer wakes the owner after resuming idle clocks, even if the first
+job never completes. Faults retain resources
 until quiescence is established. The watchdog is the board's
 last recovery mechanism for a hang, and reuse after a watchdog reset
 requires the normal board recovery checks. Gate and resume timing is
@@ -264,8 +266,33 @@ for every address and access extent, including prefetch. See
 
 The [status and evidence](status/npu.md) distinguish current application
 execution from the fault, power, operator and workload coverage still
-needed. Extend the returning image with one bounded case at a time. The
-next command-submission milestone is an exact-output public joined
-sequence that crosses the hardware fetch boundary. Keep its models,
-dependency and output checks comparable to the board-tested single-fetch
-case.
+needed. The [public queue check](../checks/os-npu-service.py) exercises the
+native loader and ring through two submissions of a 524,520-byte sequence
+with modeled completion interrupts. The [application check](../checks/npu-graphs-app.py)
+computes the ReLU outputs on the host. Hardware execution across the fetch
+boundary still needs a returning board run.
+
+### Prepare the two-fetch ReLU pair
+
+Run [queue-aliases.py](../apps/npu-graphs/queue-aliases.py) with
+`--long-join --artifacts PATH --output DIR` using the reviewed graph artifacts.
+Each slot repeats the same 32-byte activation state 8,192 times, reading the
+same input and writing the same output. The loader assembles 262,248 bytes
+per slot. Each graph fits in one fetch. Joining the two graphs requires a
+LINK between them. ReLU applied twice gives the same reference output.
+
+Use the existing `npu-graphs` queue image with `SUNSTONE_NPU_MODEL_DB` set
+to `DIR/models.json`. Set `SUNSTONE_NPU_GRAPHS_ARTIFACTS`,
+`SUNSTONE_NPU_GRAPHS_MODELS` and `SUNSTONE_NPU_DECLARATION` to
+`DIR/artifacts.json`, `DIR/list.json` and `DIR/npu.json`, respectively.
+Enable `SUNSTONE_NPU_GRAPHS_QUEUE` and set `SUNSTONE_NPU_GRAPHS_QUEUE_DEFS`
+to `NPU_GRAPHS_JOINED=1;QUEUE_JOBS=1;QUEUE_KMAX=1;JOINED_ROUNDS=2`
+to keep the long run short. Use `queue_expectation([1], 1, joined=2)`
+from the [receipt decoder](../apps/npu-graphs/host.py).
+
+The application clears both outputs before the first joined job after a
+20 ms gap and again before a final replay. It checks both against the
+original reference and requires one fence per joined submission. Confirm
+the actual gate and resume counts in the OS report. Output equality checks
+the inter-graph dependency and final writes. It cannot distinguish identical
+repeated writes within a graph.

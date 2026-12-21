@@ -135,12 +135,9 @@ static void clock_words(uint64_t *a, uint64_t *b, uint64_t *c)
 static uint32_t timed_job(struct ss_npu_queue *q, ss_npu_handle h, unsigned n)
 {
     struct ss_npu_fence fence;
-    int r;
     const uint64_t t0 = ss_counter_ticks();
-    while ((r = ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence)) == 0) ss_progress();
-    if (r < 0) queue_fault(31, n);
-    while ((r = ss_npu_queue_status(q, fence)) == 0) {}
-    if (r < 0) queue_fault(33, n);
+    if (ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fence) != 1) queue_fault(31, n);
+    if (ss_npu_queue_wait(q, fence) != 1) queue_fault(33, n);
     const uint32_t ticks = (uint32_t)(ss_counter_ticks() - t0);
     if (ss_npu_queue_release(q, fence) != 1) queue_fault(34, n);
     return ticks;
@@ -370,17 +367,10 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         r->index = records; r->input_bytes = 1; r->output_bytes = 1; r->status = NPU_GRAPH_NOT_RUN;
         struct ss_npu_fence f1, f2;
         const uint64_t t0 = ss_counter_ticks();
-        int s1;
-        while ((s1 = ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &f1)) == 0) { ss_progress(); }
-        if (s1 < 0) queue_fault(13, 0);
-        while ((s1 = ss_npu_queue_submit(q, h2, f1, QUEUE_TIMEOUT_US, &f2)) == 0) { ss_progress(); }
-        if (s1 < 0) queue_fault(14, 0);
-        unsigned spins = 0;
-        int done;
-        while ((done = ss_npu_queue_status(q, f2)) != 1) {
-            if (done < 0) queue_fault(15, 0);
-            if ((++spins & 0x3ff) == 0) ss_progress();
-        }
+        /* The ring is empty, so neither of these two jobs can encounter backpressure. */
+        if (ss_npu_queue_submit(q, h, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &f1) != 1) queue_fault(13, 0);
+        if (ss_npu_queue_submit(q, h2, f1, QUEUE_TIMEOUT_US, &f2) != 1) queue_fault(14, 0);
+        if (ss_npu_queue_wait(q, f2) != 1) queue_fault(15, 0);
         r->first_difference = ss_counter_ticks() - t0;
         if (ss_npu_queue_release(q, f1) != 1 || ss_npu_queue_release(q, f2) != 1) queue_fault(17, 0);
         uint64_t waited = ss_counter_ticks();
@@ -411,52 +401,49 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
          * follows an idle gap of JOINED_GATED_GAP_US, so it also runs the ungate. */
         struct npu_graph_record *j = &receipt.graph[records];
         j->index = records; j->input_bytes = 2; j->output_bytes = JOINED_ROUNDS; j->status = NPU_GRAPH_NOT_RUN;
-        struct ss_npu_tensor middle, last;
-        if (!ss_npu_queue_tensor(q, h2, SS_NPU_INPUT, 0, &middle) || !ss_npu_queue_tensor(q, h2, SS_NPU_OUTPUT, 0, &last))
-            queue_fault(24, 0);
-        memset(middle.data, 0, middle.bytes); memset(last.data, 0, last.bytes);
-        if (!ss_npu_queue_dirty(q, h2, SS_NPU_INPUT, 0, 0, middle.bytes) || !ss_npu_queue_dirty(q, h2, SS_NPU_OUTPUT, 0, 0, last.bytes))
-            queue_fault(25, 0);
-        uint64_t pair_ticks = 0, joined_ticks = 0;
-        sleep_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
-        for (unsigned round = 0; round <= 2 * JOINED_ROUNDS; ++round) {
-            /* Round 0: the discriminating joined job. Then JOINED_ROUNDS control pairs and JOINED_ROUNDS joined jobs. */
+        uint64_t pair_ticks = 0, joined_ticks = 0, previous = f2.value;
+        /* Check after idle and again after reuse. Keep both checks outside
+         * the timing comparison so that only those jobs incur cache handoff. */
+        const unsigned replay = 2 * JOINED_ROUNDS + 1;
+        for (unsigned round = 0; round <= replay; ++round) {
+            const int check = round == 0 || round == replay;
             const int pair = round >= 1 && round <= JOINED_ROUNDS;
+            if (check) {
+                if (ss_npu_queue_acquire_handle(q, h2) != 1) queue_fault(29, round);
+                struct ss_npu_tensor middle, last;
+                if (!ss_npu_queue_tensor(q, h2, SS_NPU_INPUT, 0, &middle) ||
+                    !ss_npu_queue_tensor(q, h2, SS_NPU_OUTPUT, 0, &last)) queue_fault(24, round);
+                memset(middle.data, 0, middle.bytes);
+                memset(last.data, 0, last.bytes);
+                if (!ss_npu_queue_dirty(q, h2, SS_NPU_INPUT, 0, 0, middle.bytes) ||
+                    !ss_npu_queue_dirty(q, h2, SS_NPU_OUTPUT, 0, 0, last.bytes)) queue_fault(25, round);
+                if (!round) sleep_until(ss_counter_ticks() / 24 + JOINED_GATED_GAP_US);
+            }
             struct ss_npu_fence fa, fb = {0};
             const uint64_t t1 = ss_counter_ticks();
-            while ((s1 = ss_npu_queue_submit(q, pair ? h : joined, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fa)) == 0) ss_progress();
-            if (s1 < 0) queue_fault(26, round);
-            if (pair) {
-                while ((s1 = ss_npu_queue_submit(q, h2, fa, QUEUE_TIMEOUT_US, &fb)) == 0) ss_progress();
-                if (s1 < 0) queue_fault(26, round);
-            }
+            if (ss_npu_queue_submit(q, pair ? h : joined, (struct ss_npu_fence){0}, QUEUE_TIMEOUT_US, &fa) != 1 ||
+                (pair && ss_npu_queue_submit(q, h2, fa, QUEUE_TIMEOUT_US, &fb) != 1)) queue_fault(26, round);
             const struct ss_npu_fence end = pair ? fb : fa;
-            spins = 0;
-            while ((done = ss_npu_queue_status(q, end)) != 1) {
-                if (done < 0) queue_fault(27, round);
-                if ((++spins & 0x3ff) == 0) ss_progress();
-            }
+            if (ss_npu_queue_wait(q, end) != 1) queue_fault(27, round);
             const uint64_t took = ss_counter_ticks() - t1;
-            if (round == 0) j->ticks = took; else if (pair) pair_ticks += took; else joined_ticks += took;
-            if (ss_npu_queue_release(q, fa) != 1 || (pair && ss_npu_queue_release(q, fb) != 1)) queue_fault(28, round);
-            if (round == 0) {
-                waited = ss_counter_ticks();
-                while ((got = ss_npu_queue_acquire_handle(q, h2)) != 1) {
-                    if (got < 0 || (ss_counter_ticks() - waited) / 24 > 2000000) queue_fault(29, (uint32_t)got);
-                    ss_progress(); vTaskDelay(1);
+            if (!round) j->ticks = took;
+            else if (pair) pair_ticks += took;
+            else if (!check) joined_ticks += took;
+            if (end.value != previous + (pair ? 2 : 1) ||
+                ss_npu_queue_release(q, fa) != 1 || (pair && ss_npu_queue_release(q, fb) != 1)) queue_fault(28, round);
+            previous = end.value;
+            if (check) {
+                if (ss_npu_queue_acquire_handle(q, h2) != 1) queue_fault(29, round);
+                struct ss_npu_tensor first, last;
+                if (!ss_npu_queue_tensor(q, h, SS_NPU_OUTPUT, 0, &first) || !ss_npu_queue_tensor(q, h2, SS_NPU_OUTPUT, 0, &last) ||
+                    first.bytes != v->reference_bytes || last.bytes != v->reference_bytes) queue_fault(30, round);
+                for (size_t b = 0; b < first.bytes; ++b) {
+                    j->expected += ((const uint8_t *)first.data)[b] != v->reference[b];
+                    receipt.differing_bytes[records] += ((const uint8_t *)last.data)[b] != v->reference[b];
                 }
-                unsigned wrong_first = 0, wrong_second = 0;
-                struct ss_npu_tensor t;
-                if (!ss_npu_queue_tensor(q, h, SS_NPU_OUTPUT, 0, &t) || !ss_npu_queue_tensor(q, h2, SS_NPU_OUTPUT, 0, &last) ||
-                    t.bytes != v->reference_bytes || last.bytes != v->reference_bytes) queue_fault(30, 0);
-                for (size_t b = 0; b < t.bytes; ++b) {
-                    wrong_first += ((const uint8_t *)t.data)[b] != v->reference[b];
-                    wrong_second += ((const uint8_t *)last.data)[b] != v->reference[b];
-                }
-                j->expected = wrong_first; receipt.differing_bytes[records] = wrong_second;
-                j->status = wrong_first == 0 && wrong_second == 0 ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH;
             }
         }
+        j->status = !j->expected && !receipt.differing_bytes[records] ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH;
         j->first_difference = joined_ticks; j->observed = pair_ticks;
         if (j->status == NPU_GRAPH_MATCH) ++receipt.completed;
         ++records;

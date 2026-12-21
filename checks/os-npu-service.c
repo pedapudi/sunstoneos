@@ -590,9 +590,22 @@ static int fake_validate(void *context, const struct a733_npu_command *c)
     return npu_runtime_command_admitted(((struct npu_runtime_queue *)context)->runtime, c);
 }
 static unsigned queue_stop, queue_jobs;       /* QUEUE_STOP: the stop of an open queue that has a job in the NPU */
+static struct npu_runtime_queue *joined_queue;
+static struct npu_runtime_model long_graph;
 static int fake_start(void *context, const struct a733_npu_command *c, uint64_t t)
-{ (void)context; (void)c; (void)t; queue_jobs += queue_stop; return (int)queue_stop; }
-static int fake_complete(void *context) { (void)context; return (int)queue_stop; }
+{
+    struct npu_runtime_queue *d = context;
+    if (d->runtime->sequences) {
+        assert(c->device == d->runtime->sequence[0].command.device && t == 95000);
+        joined_queue = d;
+        /* Model the first start after idle. The client receives the owner's wake. */
+        d->power_task = d->task;
+        d->power_rearm = queue_jobs == 0;
+    } else assert(queue_stop);
+    ++queue_jobs;
+    return 1;
+}
+static int fake_complete(void *context) { (void)context; return queue_stop || joined_queue; }
 static void fake_notify(void *context) { (void)context; }
 int npu_runtime_queue_claim(struct npu_runtime_queue *q, struct npu_runtime *rt)
 {
@@ -671,8 +684,10 @@ static void check_sequence(struct ss_npu_queue *q)
     /* The joined stream: the first part's commands without its completion, then the whole second part with its footer; the
      * rest of the fetch is END pairs. The parts' streams are unchanged and stay admitted. */
     const uint8_t *stream = (const uint8_t *)joined->command.cpu;
-    assert(joined->stream_bytes > second->stream_bytes && joined->stream_bytes < first->stream_bytes + second->stream_bytes);
-    assert(!memcmp(stream, (const void *)first->command.cpu, 64));
+    assert(first->stream_bytes > 32 && first->stream_bytes <= A733_NPU_FETCH_BYTES);
+    assert(second->stream_bytes <= A733_NPU_FETCH_BYTES && second->stream_bytes < joined->stream_bytes);
+    assert((joined->stream_bytes > A733_NPU_FETCH_BYTES) == (long_graph.data != NULL));
+    assert(!memcmp(stream, (const void *)first->command.cpu, first->stream_bytes - 32));
     assert(!memcmp(stream + joined->stream_bytes - second->stream_bytes, (const void *)second->command.cpu, second->stream_bytes));
     const uint32_t *tail = (const uint32_t *)(stream + joined->stream_bytes);
     for (size_t i = 0; i < (joined->command.bytes - joined->stream_bytes) / 4; i += 2) assert(tail[i] == 0x10000000u);
@@ -681,11 +696,38 @@ static void check_sequence(struct ss_npu_queue *q)
     assert(npu_runtime_command_admitted(rt, command) && npu_runtime_command_admitted(rt, &rt->commands[1]) &&
            npu_runtime_command_admitted(rt, &rt->commands[2]));
     /* A changed byte of the joined stream is not admitted. */
-    uint8_t *byte = (uint8_t *)joined->command.cpu + 8;
+    uint8_t *byte = (uint8_t *)joined->command.cpu + joined->stream_bytes - 8;
     *byte ^= 1; assert(!npu_runtime_command_admitted(rt, command)); *byte ^= 1;
     assert(npu_runtime_command_admitted(rt, command));
     /* The declared sequences are all registered: another is refused at the call. */
     assert(ss_npu_queue_register_sequence(q, parts, 2, &handle) == -1);
+    /* The first doorbell must wake the owner before any completion. The
+     * second job stays warm. Neither part is available until the one IRQ. */
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    for (unsigned run = 1; run <= 2; ++run) {
+        struct ss_npu_fence fence;
+        assert(ss_npu_queue_submit(q, handle, (struct ss_npu_fence){0}, 95000, &fence) == 1);
+        assert(fence.value == run && queue_jobs == run && ss_npu_queue_status(q, fence) == 0);
+        assert(ulTaskNotifyTake(pdTRUE, 0) == (run == 1));
+        assert(!ss_npu_queue_acquire_handle(q, 1) && !ss_npu_queue_acquire_handle(q, 2));
+        if (getenv("LOST_IRQ")) {
+            atomic_store(&joined_queue->queue.failed, 1);  /* power_owner detected an overdue job */
+            assert(os_npu_queue_sdk_step() == -1 && ss_npu_queue_status(q, fence) == -1);
+            assert(!ss_npu_queue_release(q, fence) && ss_npu_queue_acquire_handle(q, 2) == -1);
+            puts("PASS timeout retains the joined fence and buffers without an IRQ");
+            fflush(stdout);
+            _exit(0);
+        }
+        BaseType_t woken = pdFALSE;
+        taskENTER_CRITICAL();
+        npu_queue_irq(&joined_queue->queue);
+        joined_queue->progress_from_isr(joined_queue->progress_cookie, &woken);
+        taskEXIT_CRITICAL();
+        assert(ss_npu_queue_status(q, fence) == 1 && ss_npu_queue_release(q, fence));
+        assert(ss_npu_queue_acquire_handle(q, 2) == 1);
+    }
+    printf("Joined %u + %u into %u command bytes, %u submissions and completions\n",
+           first->stream_bytes, second->stream_bytes, joined->stream_bytes, queue_jobs);
     queue_sequences = 1;
 }
 /* SHARE_COPIES=N (case 33): the first N graphs of the catalogue, then a second registration of each (npu_runtime_model.shares), as a
@@ -757,10 +799,10 @@ static void queue_client(void *unused)
         assert(opened == 0);
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
     }
+    const struct npu_runtime_model *registration = long_graph.data ? &long_graph : &os_npu_models[register_model];
     for (unsigned i = 0; i < register_later; ++i) {
         unsigned entry = UINT32_MAX;
-        const struct npu_runtime_model *m = &os_npu_models[register_model];
-        if (os_npu_register(m->data, m->bytes, &entry) != 1 || entry != i) {
+        if (os_npu_register(registration->data, registration->bytes, &entry) != 1 || entry != i) {
             fprintf(stderr, "registration %u refused (%u)\n", i, npu.device->runtime.register_refusal);
             abort();
         }
@@ -768,8 +810,7 @@ static void queue_client(void *unused)
     }
     if (register_later) {
         unsigned entry = UINT32_MAX;
-        const struct npu_runtime_model *m = &os_npu_models[register_model];
-        assert(os_npu_register(m->data, m->bytes, &entry) == 0 && npu.device->runtime.register_refusal == NPU_REGISTER_FULL);
+        assert(os_npu_register(registration->data, registration->bytes, &entry) == 0 && npu.device->runtime.register_refusal == NPU_REGISTER_FULL);
     }
     if (getenv("MUTATE_SEQUENCES")) {
         /* The queue's open asks for one more joined sequence than the NPU's open declared: it is refused, with its own
@@ -806,7 +847,7 @@ static void queue_client(void *unused)
         _exit(0);
     }
     for (unsigned pass = 0; pass < 2; ++pass) {
-        struct npu_service_request r = {NPU_SERVICE_SUBMIT, pass ? 5u : npu.device->runtime.slots + 1u, 1000000};
+        struct npu_service_request r = {NPU_SERVICE_SUBMIT, pass ? 2u : npu.device->runtime.slots + 1u, 1000000};
         uint64_t ticket; struct npu_service_reply reply;
         assert(npu_service_send(&npu.device->runtime.service, &r, pdMS_TO_TICKS(100), &ticket));
         assert(npu_service_collect(&npu.device->runtime.service, ticket, &reply, pdMS_TO_TICKS(1000)));
@@ -814,7 +855,8 @@ static void queue_client(void *unused)
     }
     struct ss_npu_queue *q = NULL;
     for (unsigned spin = 0;; ++spin) {
-        const int r = ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences(), &q);
+        const struct ss_npu_queue_edge edge = {0, 0, 1, 0};
+        const int r = ss_npu_queue_open_linked(os_npu_in_flight(), os_npu_sequences(), &edge, long_graph.data != NULL, &q);
         if (r == 1) break;
         assert(r == 0 && spin < 100000);
         assert(os_npu_queue_sdk_step() >= 0);
@@ -1474,6 +1516,13 @@ int main(int argc, char **argv)
      * sizes every slot for the largest graph, to compare the totals. */
     queue_stop = getenv("QUEUE_STOP") != NULL;
     if (mode == 33 && getenv("REGISTER_LATER")) {
+        if (getenv("LONG_RELU")) {
+            FILE *f = fopen(getenv("LONG_RELU"), "rb");
+            void *data = malloc(bounds.graph_bytes);
+            assert(f && data && fread(data, 1, bounds.graph_bytes, f) == bounds.graph_bytes && fgetc(f) == EOF);
+            fclose(f);
+            long_graph = (struct npu_runtime_model){data, bounds.graph_bytes};
+        }
         register_later = (unsigned)atoi(getenv("REGISTER_LATER"));
         register_model = getenv("REGISTER_MODEL") ? (unsigned)atoi(getenv("REGISTER_MODEL")) : 0;
         assert(register_later && register_model < os_npu_model_count && bounds.graph_bytes && bounds.tensor_bytes);

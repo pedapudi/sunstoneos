@@ -16,7 +16,9 @@ stop both leave the NPU power domain and the shared 800 mV supply on.
 **Host-checked.** [Service checks](../../checks/os-npu-service.py) cover
 construction, declaration and graph admission, restart and thermal
 cancellation with modeled device effects. [Queue and sequence checks](../../checks/npu-queue.c)
-exercise joins across hardware fetch boundaries. [Memory checks](../../checks/npu-memory.py)
+exercise joins across hardware fetch boundaries. The [two-fetch ReLU
+pair](../npu.md#prepare-the-two-fetch-relu-pair) uses the public ring and
+one fence per submission. Host checks model its interrupts and outputs. [Memory checks](../../checks/npu-memory.py)
 and [MMU checks](../../checks/npu-mmu.py) exercise buffer and translation
 admission. [Idle checks](../../checks/npu-idle-queue.py) cover gating,
 resume and retention. [Owner-event evidence](../evidence/npu-owner-events.jsonl)
@@ -65,7 +67,7 @@ word error rate (8 errors in 142 words). The board evidence covers the
 
 ## Open work
 
-1. Run a public joined sequence across the 524,280-byte fetch boundary.
+1. Run the two-fetch ReLU pair on the board across the 524,280-byte boundary.
    Check both outputs and one completion fence, including when the first
    doorbell resumes from gated idle.
 2. Qualify active-job timeout, missing IRQ, startup refusal and recovery
