@@ -541,6 +541,10 @@ struct ss_usb_camera_frame {
     size_t slice_count, bytes;
     /* max_bytes: the stream's negotiated dwMaxVideoFrameSize, the most one frame of this mode can hold. */
     uint32_t width, height, format, max_bytes;
+    /* System-counter microseconds at USB frame assembly completion (zero if unavailable).
+     * no_slot_drops counts frame starts with no free assembly slot since stream start,
+     * sampled at completion. Neither field measures sensor exposure or losses at the camera. */
+    uint64_t completed_us, no_slot_drops;
 };
 /* Declare how many completed camera frames the OS can publish while the
  * client holds earlier frames. Reserve one additional assembly slot in the

@@ -11,8 +11,13 @@ static void release(void *c, void *p) {
   (void)p;
   releases++;
 }
+static uint64_t clock_us;
+static int now_us(uint64_t *out) {
+  *out = ++clock_us;
+  return 1;
+}
 int main(void) {
-  struct sunstone_uvc_ops ops = {release, 0};
+  struct sunstone_uvc_ops ops = {.release = release, .now_us = now_us};
   struct sunstone_uvc s;
   struct sunstone_uvc_frame storage[8];
   assert(sunstone_uvc_probe_size(0x100) == 26 &&
@@ -31,6 +36,7 @@ int main(void) {
   const struct sunstone_uvc_frame *f = sunstone_uvc_acquire(&s);
   assert(f && f->bytes == 4 && f->slices == 2 &&
          f->slice[0].data == first + 2 && !releases);
+  assert(f->completed_us == 1 && !f->no_slot_drops);
   sunstone_uvc_disconnect(&s);
   assert(!releases);
   assert(!sunstone_uvc_release(&s, f) && releases == 2);
@@ -63,8 +69,16 @@ int main(void) {
   }
   fresh[1] = 2;
   assert(sunstone_uvc_payload(&s, 9, fresh, 3, fresh, 0) < 0);
+  /* More payloads for the same rejected frame do not count as more drops. */
+  assert(sunstone_uvc_payload(&s, 9, fresh, 3, fresh, 0) < 0);
+  assert(s.no_slot_drops == 1 && !held[7]->no_slot_drops);
+  assert(!sunstone_uvc_release(&s, held[0]));
+  assert(!sunstone_uvc_payload(&s, 9, complete[1], 3, complete[1], 0));
+  f = sunstone_uvc_acquire(&s);
+  assert(f && f->no_slot_drops == 1 && f->completed_us == held[7]->completed_us + 1);
+  assert(!sunstone_uvc_release(&s, f));
   sunstone_uvc_disconnect(&s);
-  for (unsigned i = 0; i < 8; i++) {
+  for (unsigned i = 1; i < 8; i++) {
     assert(held[i]->slice[0].data[0] == i);
     assert(!sunstone_uvc_release(&s, held[i]));
   }

@@ -362,6 +362,7 @@ static void camera_poll(void)
         }
         for(size_t i=0;i<shared.span_count;++i)lease->slice[i]=(struct ss_usb_frame_slice){shared.spans[i].data,shared.spans[i].bytes};
         struct ss_usb_camera_frame view={.token=lease->token,.sequence=shared.sequence,.slices=lease->slice,
+            .completed_us=frame->completed_us,.no_slot_drops=frame->no_slot_drops,
             .slice_count=shared.span_count,.bytes=shared.bytes[0],.width=camera_mode.width,.height=camera_mode.height,
             .format=camera_mode.format==SUNSTONE_CAMERA_YUYV?SS_USB_FRAME_YUYV:SS_USB_FRAME_MJPEG,
             .max_bytes=a733_usb2_camera_negotiation(&board.host)?a733_usb2_camera_negotiation(&board.host)->maximum:0};

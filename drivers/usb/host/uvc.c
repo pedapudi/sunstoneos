@@ -142,7 +142,15 @@ static int next(struct sunstone_uvc *s) {
     }
   return -1;
 }
-static int payload_body(struct sunstone_uvc *s, uint64_t generation,
+static void complete_frame(struct sunstone_uvc *s, struct sunstone_uvc_frame *f) {
+  uint64_t now;
+  f->completed_us = s->ops.now_us && s->ops.now_us(&now) == 1 ? now : 0;
+  f->no_slot_drops = s->no_slot_drops;
+  f->sequence = ++s->sequence;
+  f->generation = s->generation;
+  f->state = 1;
+}
+static int payload_body(struct sunstone_uvc *s,
                         const uint8_t *data, size_t bytes, void *lease,
                         uint8_t flags) {
   struct sunstone_uvc_frame *f = &s->frame[s->current];
@@ -156,16 +164,16 @@ static int payload_body(struct sunstone_uvc *s, uint64_t generation,
     if (!f->state && f->slices) {
       if (!s->dropping &&
           (!s->expected_frame || f->bytes == s->expected_frame)) {
-        f->sequence = ++s->sequence;
-        f->generation = generation;
-        f->state = 1;
+        complete_frame(s, f);
       } else
         clear(s, f);
     }
     s->fid = fid;
     s->dropping = 0;
-    if (next(s))
+    if (next(s)) {
+      ++s->no_slot_drops;
       s->dropping = 1;
+    }
     f = &s->frame[s->current];
   }
   if ((flags & 0x40) || s->dropping || f->state) {
@@ -188,9 +196,7 @@ static int payload_body(struct sunstone_uvc *s, uint64_t generation,
     s->ops.release(s->ops.context, lease);
   if (flags & 2) {
     if (f->bytes && (!s->expected_frame || f->bytes == s->expected_frame)) {
-      f->sequence = ++s->sequence;
-      f->generation = generation;
-      f->state = 1;
+      complete_frame(s, f);
     } else
       clear(s, f);
     s->dropping = 1;
@@ -227,7 +233,7 @@ static int payload_validated(struct sunstone_uvc *s, uint64_t generation,
     s->ops.release(s->ops.context, lease);
     return -2;
   }
-  return payload_body(s, generation, p + p[0], n - p[0], lease, p[1]);
+  return payload_body(s, p + p[0], n - p[0], lease, p[1]);
 }
 int sunstone_uvc_payload(struct sunstone_uvc *s, uint64_t generation,
                          const void *data, size_t n, void *lease, int status) {
@@ -260,7 +266,7 @@ int sunstone_uvc_payload_fragment(struct sunstone_uvc *s, uint64_t generation,
     flags &= (uint8_t)~2;
   else
     s->bulk_active = 0;
-  return payload_body(s, generation, data, n, lease, flags);
+  return payload_body(s, data, n, lease, flags);
 }
 struct sunstone_uvc_frame *sunstone_uvc_acquire(struct sunstone_uvc *s) {
   struct sunstone_uvc_frame *best = 0;

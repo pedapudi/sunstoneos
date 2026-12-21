@@ -1483,7 +1483,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
     if(!transport_open(&host->transport,(uint8_t)camera.address,&ep)){
         camera.failed=1;camera.starting=0;return;
     }
-    struct sunstone_uvc_ops ops={.release=camera_release_packet};
+    struct sunstone_uvc_ops ops={.release=camera_release_packet,.now_us=clock_now};
     if(sunstone_uvc_init(&camera.stream,&ops,camera.generation,camera.negotiation.maximum,
         camera.frames,camera.frame_count)<0){camera.failed=1;camera.starting=0;return;}
     if(a->type==1&&!a733_xhci_isoch_start_depth(&host->core,camera.address,a->endpoint,camera.isoch_depth)){
