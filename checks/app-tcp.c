@@ -30,7 +30,7 @@ static void os_application_wake_task(TaskHandle_t task) { (void)task; ++os_wakes
 #include <stdlib.h>
 #include <string.h>
 
-enum { RING = 16, DATAGRAMS = 32 };
+enum { RING = 16, DATAGRAMS = 32, LARGE_DATAGRAM_RING = 65536 };
 struct net_sock {
     struct ss_shared shared;
     struct ss_kernel kernel;
@@ -39,6 +39,7 @@ struct net_sock {
 };
 static struct sunstone_net_call *posted;
 static struct net_sock listener, peer[2], remote;
+static uint8_t large_tx[LARGE_DATAGRAM_RING], large_rx[LARGE_DATAGRAM_RING];
 static int offline;
 static unsigned notified, queued, accepted, refuse, live;
 
@@ -66,9 +67,11 @@ void sunstone_net_call_notify(struct net_sock *s) { (void)s; }
 
 static void give(struct sunstone_net_call *c, struct net_sock *s)
 {
-    const uint32_t size = c->op == SUNSTONE_NET_CALL_UDP ? DATAGRAMS : RING;
-    ss_kernel_init(&s->kernel, &s->shared, s->tx, size, s->rx, size);
-    c->sock = s; c->shared = &s->shared; c->tx = s->tx; c->rx = s->rx; c->result = 1;
+    const uint32_t size = c->ring_bytes;
+    uint8_t *tx = size == LARGE_DATAGRAM_RING ? large_tx : s->tx;
+    uint8_t *rx = size == LARGE_DATAGRAM_RING ? large_rx : s->rx;
+    ss_kernel_init(&s->kernel, &s->shared, tx, size, rx, size);
+    c->sock = s; c->shared = &s->shared; c->tx = tx; c->rx = rx; c->result = 1;
 }
 static void publish(struct net_sock *s) { if (ss_kernel_publish(&s->kernel)) notify(); }
 
@@ -92,6 +95,7 @@ static const char *mdns_name = "sunstone-default";
 
 /* The port a UDP call must carry, and whether the network task finds it taken. */
 static uint16_t udp_port;
+static uint32_t udp_ring = DATAGRAMS;
 static int udp_taken;
 /* The network task performs the posted call. */
 static void serve(void)
@@ -109,7 +113,7 @@ static void serve(void)
         assert(c->address == 0xc0000201 && c->port == 8080 && c->ring_bytes == RING);
         if (!offline) { remote = (struct net_sock){0}; give(c, &remote); }
     } else if (c->op == SUNSTONE_NET_CALL_UDP) {
-        assert(c->ring_bytes == DATAGRAMS && c->port == udp_port);
+        assert(c->ring_bytes == udp_ring && c->port == udp_port);
         if (!udp_taken) { remote = (struct net_sock){0}; give(c, &remote); }
     } else if (c->op == SUNSTONE_NET_CALL_MDNS_PUBLISH) {
         assert(!strcmp(c->name, mdns_name));
@@ -304,18 +308,39 @@ int main(void)
     assert(u && !ss_udp_send(u, 0xe00000fb, 5353, "query", 5) && !ss_udp_receive(u, data, sizeof(data), NULL, NULL) && !woken());
     serve();
     assert(woken() && ss_udp_send(u, 0xe00000fb, 5353, "query", 0) == -1 && ss_udp_send(u, 0xe00000fb, 5353, data, DATAGRAMS - 7) == -1);
-    assert(ss_udp_send(u, 0xe00000fb, 5353, "query", 5) == 1 && ss_udp_send(u, 0xe00000fb, 5353, "again", 5) == 1 &&
-           !ss_udp_send(u, 0xe00000fb, 5353, "third", 5));
+    static const char third[] = "third message";
+    assert(ss_udp_send(u, 0xe00000fb, 5353, "query", 5) == 1 && ss_udp_send(u, 0xe00000fb, 5353, "again", 5) == 1);
+    assert(!ss_udp_send(u, 0xe00000fb, 5353, third, 11));
+    assert(!ss_udp_send(u, 0xe00000fb, 5353, third, sizeof(third) - 1));
     static const uint8_t record[] = {5, 0, 0xe9, 0x14, 0xfb, 0, 0, 0xe0, 'q', 'u', 'e', 'r', 'y'};
     assert(ss_kernel_read(&remote.kernel) && remote.kernel.tx_seen == 2 * sizeof(record) && !memcmp(remote.tx, record, sizeof(record)));
     assert(!ss_udp_receive(u, data, sizeof(data), &from, &port) && !woken());
+    /* Retiring the first record leaves 19 bytes free. The later send needs 21 bytes, including the header. */
+    remote.kernel.tx_cons += sizeof(record);
+    publish(&remote);
+    assert(!woken());
     /* An empty datagram and then one of five bytes, from 192.0.2.1 port 5353. */
     static const uint8_t arrived[] = {0, 0, 0xe9, 0x14, 1, 2, 0, 0xc0, 5, 0, 0xe9, 0x14, 1, 2, 0, 0xc0, 'r', 'e', 'p', 'l', 'y'};
     memcpy(remote.rx, arrived, sizeof(arrived));
     remote.kernel.rx_prod += sizeof(arrived);
     publish(&remote);
     assert(woken() && ss_udp_receive(u, data, 3, &from, &port) == 5 && from == 0xc0000201 && port == 5353 && !memcmp(data, "rep", 3));
-    assert(!ss_udp_receive(u, data, sizeof(data), NULL, NULL));
+    /* Receiving a datagram leaves the send armed. The retry publishes one complete record across the ring boundary. */
+    remote.kernel.tx_cons += sizeof(record);
+    publish(&remote);
+    assert(woken() == 1 && !ss_udp_receive(u, data, sizeof(data), NULL, NULL) && !woken());
+    assert(ss_udp_send(u, 0xe00000fb, 5353, third, sizeof(third) - 1) == 1);
+    assert(ss_kernel_read(&remote.kernel) && remote.kernel.tx_seen - remote.kernel.tx_cons == SS_RECORD_HEADER + sizeof(third) - 1);
+    char wrapped[sizeof(third)] = {0};
+    ss_ring_read(remote.tx, DATAGRAMS, remote.kernel.tx_cons + SS_RECORD_HEADER, wrapped, sizeof(third) - 1);
+    assert(!strcmp(wrapped, third));
+    /* Sending a datagram leaves the receive armed. */
+    ss_ring_write(remote.rx, DATAGRAMS, remote.kernel.rx_prod, arrived, sizeof(arrived));
+    remote.kernel.rx_prod += sizeof(arrived);
+    publish(&remote);
+    assert(woken() == 1 && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == 5);
+    publish(&remote);
+    assert(!woken() && !ss_udp_send(u, 0xe00000fb, 5353, third, sizeof(third) - 1));
     remote.kernel.status |= SS_ST_ERROR;
     publish(&remote);
     assert(woken() && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1 && ss_udp_send(u, 1, 1, "x", 1) == -1);
@@ -337,6 +362,41 @@ int main(void)
     ss_udp_close(u);
     assert(!posted && !live);
     udp_taken = 0; udp_port = 0;
+
+    /* The largest IPv4 payload queues unchanged. Larger and overflowing lengths fail before the ring is touched. */
+    static uint8_t payload[SS_UDP_MAX_PAYLOAD_BYTES];
+    for (size_t i = 0; i < sizeof(payload); ++i) payload[i] = (uint8_t)i;
+    udp_ring = LARGE_DATAGRAM_RING;
+    u = ss_udp_open(udp_ring);
+    assert(u && ss_udp_send(u, 1, 1, NULL, sizeof(payload) + 1) == -1 && !woken());
+    serve();
+    assert(woken() && ss_udp_send(u, 1, 1, NULL, SIZE_MAX) == -1 && ss_udp_send(u, 1, 1, NULL, sizeof(payload) + 1) == -1);
+    assert(ss_kernel_read(&remote.kernel) && !remote.kernel.tx_seen && !woken());
+    assert(ss_udp_send(u, 1, 1, payload, sizeof(payload)) == 1 && ss_kernel_read(&remote.kernel));
+    assert(remote.kernel.tx_seen == sizeof(payload) + SS_RECORD_HEADER &&
+           ((unsigned)large_tx[0] | (unsigned)large_tx[1] << 8) == sizeof(payload) &&
+           !memcmp(large_tx + SS_RECORD_HEADER, payload, sizeof(payload)));
+    assert(!ss_udp_send(u, 1, 1, payload, sizeof(payload)));
+    publish(&remote);
+    assert(!woken());
+    remote.kernel.tx_cons = remote.kernel.tx_seen;
+    publish(&remote);
+    assert(woken() == 1 && ss_udp_send(u, 1, 1, payload, sizeof(payload)) == 1);
+    ss_udp_close(u);
+    assert(remote.closed && woken() && !posted && !live);
+
+    /* The publisher may make room before the wait is armed. The post-arm recheck observes the new consumer index. */
+    struct net_sock edge = {0};
+    struct ss_sock edge_app;
+    ss_kernel_init(&edge.kernel, &edge.shared, edge.tx, DATAGRAMS, edge.rx, DATAGRAMS);
+    ss_sock_attach(&edge_app, &edge.shared, edge.tx, edge.rx, NULL, NULL);
+    assert(ss_sock_sendto(&edge_app, 1, 1, third, sizeof(third) - 1));
+    assert(!ss_sock_sendto(&edge_app, 1, 1, third, sizeof(third) - 1) && ss_kernel_read(&edge.kernel));
+    edge.kernel.tx_cons = edge.kernel.tx_seen;
+    publish(&edge);
+    assert(!woken());
+    assert(ss_sock_wait_datagram(&edge_app, true, SS_RECORD_HEADER + sizeof(third) - 1) == SS_WAIT_TX);
+
     /* A service: the board's name from its default and from a name file, published once the network task serves, refused when
      * the places are taken, and withdrawn with its handle; the name alone has no type. */
     static const char *const text[] = {"a=bc", "d=e"};
@@ -381,7 +441,7 @@ int main(void)
     assert(!ss_net_lookup("", 500) && !ss_net_lookup(name, 500) && !posted);
     puts("Application lookup: an address, no answer and refusals passed.");
     assert(!lending);
-    puts("Application UDP: opening, datagrams both ways, a full buffer and the end passed.");
+    puts("Application UDP: opening, IPv4 payload limit, datagrams both ways, whole-record wakes and the end passed.");
     puts("Application TCP: accept, connect, both directions, end after the last byte, close and refusals passed.");
     return 0;
 }

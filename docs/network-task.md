@@ -235,9 +235,9 @@ A successful open call can return a handle before the owner establishes the
 socket. The caller should retry when notified. A TCP listener can wait for the
 network, while a TCP connect attempt fails if the owner has no usable address.
 TCP accepts partial writes. UDP accepts a whole datagram or queues nothing.
-TCP and UDP receive can arm a notification on an empty ring. UDP send does not
-arm a notification on a full transmit ring, so a producer needs another retry
-event. TCP receive reports orderly end of stream and connection failure as
+TCP and UDP receive can arm a notification on an empty ring. A blocked UDP
+send arms a notification for enough space for its entire record or socket
+failure. TCP receive reports orderly end of stream and connection failure as
 the same result (`-1`). Close waits for the owner to reclaim the handle. DNS
 lookup waits with a caller-supplied expiry.
 
@@ -436,11 +436,6 @@ It takes about 15 s.
 
 ## Remaining
 
-- Make UDP backpressure usable by a task that sleeps between sends. Check
-  payloads against the IPv4 limit before queuing, then arm a transmit wake
-  when the complete record cannot fit. The current wrapper returns 0 for a
-  payload above 65,507 bytes if the ring can hold it, even though the ring
-  layer will always refuse it. [UDP implementation](../apps/os/tcp.c)
 - Measure control datagram and SSH command latency during sustained bulk
   transfer and concurrent inference. Record tail latency, loss, throughput
   and application wake times. The host simulation cannot bound the radio or

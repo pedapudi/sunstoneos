@@ -231,7 +231,18 @@ void ss_tcp_close(struct ss_tcp *t)
 }
 
 /* A UDP socket is opened, waited for and closed as a connection is; its rings hold datagrams. */
-struct ss_udp { struct ss_tcp t; };
+struct ss_udp {
+    struct ss_tcp t;
+    uint16_t tx_wait_bytes;
+};
+
+_Static_assert(SS_UDP_MAX_PAYLOAD_BYTES == SS_IPV4_UDP_MAX_BYTES &&
+               SS_UDP_MAX_PAYLOAD_BYTES + SS_RECORD_HEADER <= UINT16_MAX, "UDP payload and ring record limits");
+
+static unsigned udp_wait(struct ss_udp *u)
+{
+    return ss_sock_wait_datagram(&u->t.ring, u->t.waits & SS_WAIT_RX, u->tx_wait_bytes);
+}
 
 struct ss_udp *ss_udp_open(uint32_t buffer_bytes) { return ss_udp_open_on(0, buffer_bytes); }
 
@@ -248,12 +259,26 @@ struct ss_udp *ss_udp_open_on(uint16_t port, uint32_t buffer_bytes)
 
 int ss_udp_send(struct ss_udp *u, uint32_t address, uint16_t port, const void *data, size_t bytes)
 {
+    if (!bytes || bytes > SS_UDP_MAX_PAYLOAD_BYTES) return -1;
     struct ss_tcp *t = &u->t;
     const int open = opened(t);
     if (open != 1) return open;
-    if (!bytes || bytes + SS_RECORD_HEADER > t->ring.tx_size) return -1;
-    if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
-    return ss_sock_sendto(&t->ring, address, port, data, bytes) ? 1 : 0;
+    const size_t record = bytes + SS_RECORD_HEADER;
+    if (record > t->ring.tx_size) return -1;
+    int result = -1;
+    while (!(ss_sock_status(&t->ring) & SS_ST_ERROR)) {
+        if (ss_sock_sendto(&t->ring, address, port, data, bytes)) {
+            result = 1;
+            break;
+        }
+        u->tx_wait_bytes = (uint16_t)record;
+        if (!(udp_wait(u) & SS_WAIT_TX)) return 0;
+    }
+    if (u->tx_wait_bytes) {
+        u->tx_wait_bytes = 0;
+        (void)udp_wait(u);
+    }
+    return result;
 }
 
 long ss_udp_receive(struct ss_udp *u, void *data, size_t bytes, uint32_t *address, uint16_t *port)
@@ -261,15 +286,20 @@ long ss_udp_receive(struct ss_udp *u, void *data, size_t bytes, uint32_t *addres
     struct ss_tcp *t = &u->t;
     const int open = opened(t);
     if (open != 1) return open;
-    t->waits &= ~SS_WAIT_RX;
-    for (unsigned pass = 0; pass < 2; ++pass) {
-        long n;
-        while (!(n = ss_sock_recvfrom(&t->ring, data, bytes, address, port))) {}
-        if (n > 0) return n;
-        if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
-        if (!pass && sleeps(t, SS_WAIT_RX)) return 0;
+    long n;
+    for (;;) {
+        const uint32_t status = ss_sock_status(&t->ring);
+        n = ss_sock_recvfrom(&t->ring, data, bytes, address, port);
+        if (n == 0) continue;
+        if (n > 0 || (status & SS_ST_ERROR)) break;
+        t->waits |= SS_WAIT_RX;
+        if (!(udp_wait(u) & SS_WAIT_RX)) return 0;
     }
-    return 0;
+    if (t->waits & SS_WAIT_RX) {
+        t->waits &= ~SS_WAIT_RX;
+        (void)udp_wait(u);
+    }
+    return n;
 }
 
 void ss_udp_close(struct ss_udp *u) { ss_tcp_close(&u->t); }

@@ -116,9 +116,11 @@ later. The caller limits how long it waits for a peer that does not answer.
 server has for a name, or 0; unlike the other calls it waits for its answer.
 
 A UDP socket also belongs to one worker task. A receive that returns 0
-arranges a wake when a datagram arrives. A send can return 0 because the
-transmit buffer is full, and draining the buffer does not wake the worker.
-Use a bounded retry or drop policy for that case. UDP can send to multicast
+arranges a wake when a datagram arrives. A send that returns 0 arranges a wake
+when the socket finishes opening, the transmit ring has room for the entire
+record, or the socket fails. Applications can set their own deadline for
+retrying a blocked send. Each payload can be at most 65,507 bytes, and its
+record needs eight more bytes in the transmit ring. UDP can send to multicast
 addresses and receive replies on its local port. `ss_udp_open_on(port, bytes)`
 binds a chosen port. If the port is already in use, the first send or receive
 returns -1. [UDP API](../include/sunstone_udp.h)

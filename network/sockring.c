@@ -3,6 +3,9 @@
 
 #include <string.h>
 
+/* Publish both interests and the TX threshold together, so a publisher sees one complete wait request. */
+enum { WAIT_DATAGRAM = 4u, WAIT_TX_BYTES_SHIFT = 3 };
+
 void ss_ring_read(const uint8_t *ring, uint32_t size, uint64_t at, void *out, size_t n)
 {
     if (!n)
@@ -168,6 +171,32 @@ bool ss_sock_wait_prepare(struct ss_sock *s, unsigned what)
 
 void ss_sock_wait_done(struct ss_sock *s) { atomic_store_explicit(&s->sh->app_wait, 0, memory_order_relaxed); }
 
+static bool datagram_tx_ready(uint32_t size, uint64_t prod, uint64_t cons, uint32_t bytes)
+{
+    return bytes <= size && prod - cons <= size - bytes;
+}
+
+unsigned ss_sock_wait_datagram(struct ss_sock *s, bool rx, uint16_t tx_bytes)
+{
+    const unsigned what = (rx ? SS_WAIT_RX : 0) | (tx_bytes ? SS_WAIT_TX : 0);
+    if (!what) {
+        ss_sock_wait_done(s);
+        return 0;
+    }
+    atomic_store_explicit(&s->sh->app_wait, WAIT_DATAGRAM | what | (uint32_t)tx_bytes << WAIT_TX_BYTES_SHIFT,
+                          memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (ss_sock_status(s) & SS_ST_ERROR)
+        return what;
+    unsigned ready = 0;
+    if (tx_bytes && datagram_tx_ready(s->tx_size, s->tx_prod,
+                                     atomic_load_explicit(&s->sh->tx_cons, memory_order_acquire), tx_bytes))
+        ready |= SS_WAIT_TX;
+    if (rx && atomic_load_explicit(&s->sh->rx_prod, memory_order_acquire) != s->rx_cons)
+        ready |= SS_WAIT_RX;
+    return ready;
+}
+
 /* Kernel side. */
 
 void ss_kernel_init(struct ss_kernel *k, struct ss_shared *sh, uint8_t *tx, uint32_t tx_size, uint8_t *rx,
@@ -199,7 +228,16 @@ bool ss_kernel_publish(struct ss_kernel *k)
     atomic_store_explicit(&k->sh->status, k->status, memory_order_release);
     atomic_store_explicit(&k->sh->rto_us, k->rto_us, memory_order_relaxed);
     atomic_thread_fence(memory_order_seq_cst);
-    return atomic_load_explicit(&k->sh->app_wait, memory_order_relaxed) != 0;
+    const uint32_t wait = atomic_load_explicit(&k->sh->app_wait, memory_order_relaxed);
+    if (!(wait & WAIT_DATAGRAM))
+        return wait != 0;
+    if (k->status & SS_ST_ERROR)
+        return true;
+    if ((wait & SS_WAIT_TX) &&
+        datagram_tx_ready(k->tx_size, atomic_load_explicit(&k->sh->tx_prod, memory_order_acquire), k->tx_cons,
+                          wait >> WAIT_TX_BYTES_SHIFT))
+        return true;
+    return (wait & SS_WAIT_RX) && k->rx_prod != atomic_load_explicit(&k->sh->rx_cons, memory_order_acquire);
 }
 
 bool ss_kernel_sleep(struct ss_kernel *k)
