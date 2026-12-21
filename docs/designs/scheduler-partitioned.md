@@ -429,12 +429,14 @@ the transition and attempts exactly one acquire-release CAS; success is the
 linearization point, and a failed CAS enters the FIFO path without retrying. The
 FIFO path registers with one acquire-release LSE add to the count field, which
 invalidates older zero-count snapshots and excludes later fast transactions. The
-ticket owner replaces only payload bits with LSE clear and set operations that
-preserve concurrent count changes, commits payload, wait intent and hint
-publication, release-decrements the count, advances serving and signals SEV. At
-most one non-preemptive caller per CPU participates, so eight CPUs cannot overflow
-the seven-bit count. Nested calls on one slot and calls from non-API interrupts are
-forbidden.
+ticket owner uses one release add to replace the payload and remove its
+registration. Only the ticket owner can change the payload, so the difference
+between the new and old payloads is independent of concurrent registrations.
+The owner then advances the serving ticket and signals SEV. A producer that
+completed a wait publishes the wake hint while it still holds the task
+reference. At most one non-preemptive caller per CPU participates, so eight
+CPUs cannot overflow the seven-bit count. Nested calls on one slot and calls
+from non-API interrupts are forbidden.
 
 | Operation | Transaction |
 | --- | --- |

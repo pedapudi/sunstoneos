@@ -38,8 +38,12 @@ def main():
     assert not re.search(r'\b(?:ldaxr|stlxr|ldxr|stxr)\b', disassembly), 'LL/SC is forbidden'
     apply = disassembly.split('<ss_notification_apply>:', 1)[1].split('\n\n', 1)[0]
     assert len(re.findall(r'\bcasal\b', apply)) == 1, 'one full-word CAS required'
-    for instruction in ('ldaddal', 'ldclr', 'ldset', 'ldaddl', 'stlr'):
-        assert re.search(r'\b' + instruction + r'\b', apply), instruction
+    assert re.search(r'\bldaddal\b', apply)
+    end = disassembly.split('<ss_notification_gate_end>:', 1)[1].split('\n\n', 1)[0]
+    for commit in (apply, end):
+        assert len(re.findall(r'\bldaddl\b', commit)) == 1, 'one release add commits payload and count'
+        assert not re.search(r'\b(?:ldclr|ldset)\b', commit), 'split payload commit'
+        assert re.search(r'\bstlr\b', commit), 'release serving ticket'
     # A failed CAS must lead to registration, not another CAS attempt. The only
     # intentional wait cycle is ticket serving through ss_owner_wait (WFE).
     cas = re.search(r'^\s*([0-9a-f]+):[^\n]*\bcasal\b', apply, re.M)

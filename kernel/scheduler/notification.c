@@ -82,11 +82,12 @@ void ss_notification_owner_wait(struct ss_notification *n, unsigned cpu,
 SS_WAKE_HOT void ss_notification_gate_end(struct ss_notification_guard *g)
 {
     struct ss_notification *n = g->slot;
-    /* Count changes from concurrent registrants must survive both writes. */
-    atomic_fetch_and_explicit(&n->word, ~SS_NOTIFICATION_PAYLOAD, memory_order_relaxed);
-    atomic_fetch_or_explicit(&n->word, g->payload & SS_NOTIFICATION_PAYLOAD,
-                             memory_order_relaxed);
-    atomic_fetch_sub_explicit(&n->word, SS_NOTIFICATION_GATE_UNIT, memory_order_release);
+    /* Only the serving ticket can change the payload. Concurrent registrations
+     * add whole gate units, so subtracting one unit plus the old payload
+     * minus the new one preserves every other registration in one update. */
+    uint64_t old = atomic_load_explicit(&n->word, memory_order_relaxed) & SS_NOTIFICATION_PAYLOAD;
+    uint64_t next = g->payload & SS_NOTIFICATION_PAYLOAD;
+    atomic_fetch_sub_explicit(&n->word, SS_NOTIFICATION_GATE_UNIT + old - next, memory_order_release);
     atomic_store_explicit(&n->serving, g->ticket + 1, memory_order_release);
 #if defined(__aarch64__)
     if (!g->backend) __asm__ volatile("dsb ishst\nsev" ::: "memory");

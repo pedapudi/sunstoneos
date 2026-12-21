@@ -70,14 +70,26 @@ int main(void)
     r=ss_notification_apply(&note,SS_NOTIFY_NO_ACTION,0,&backend); assert(r.previous==8);
     r=ss_notification_apply(&note,SS_NOTIFY_OVERWRITE,UINT32_MAX,&backend); assert(r.previous==8);
     r=ss_notification_apply(&note,SS_NOTIFY_INCREMENT,0,&backend); assert(r.previous==UINT32_MAX);
-    /* A registered observer cannot read either intermediate payload write. */
+    /* Exercise both extremes of the payload change. Neither may leave a
+     * registration behind or borrow from the reserved high bits. */
+    ss_notification_init(&note,0);
+    ss_notification_gate_begin(&note,&backend,&g);
+    g.payload = SS_NOTIFICATION_PAYLOAD;
+    ss_notification_gate_end(&g);
+    assert(atomic_load(&note.word)==SS_NOTIFICATION_PAYLOAD);
+    assert(ss_notification_gate_try_begin(&note,&backend,&g));
+    g.payload = 0;
+    ss_notification_gate_end(&g);
+    assert(!atomic_load(&note.word));
+    /* A registered observer sees the committed payload and retains its ticket. */
     ss_notification_gate_begin(&note,&backend,&g); g.payload=1234;
     pthread_t observer; assert(!pthread_create(&observer,NULL,query,NULL));
     while (((atomic_load(&note.word)&SS_NOTIFICATION_GATE)/SS_NOTIFICATION_GATE_UNIT)<2)
         sched_yield();
     assert(!atomic_load(&query_done));
     ss_notification_gate_end(&g); assert(!pthread_join(observer,NULL));
-    assert(!atomic_load(&note.next_ticket) || atomic_load(&note.next_ticket)==atomic_load(&note.serving));
+    assert(atomic_load(&note.next_ticket)==atomic_load(&note.serving));
+    assert(atomic_load(&note.word)==1234);
     ss_notification_init(&note,0);
     pthread_t workers[8];
     for (unsigned i=0;i<8;++i) assert(!pthread_create(&workers[i],NULL,increment,NULL));
