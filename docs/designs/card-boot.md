@@ -526,7 +526,16 @@ still signals 1.8 V from an earlier boot and is identified a second time),
 volume's boot sector is read) and `volume mounted` (`apps/os/large_sd.c`,
 `apps/os/storage.c`); a gap between the last two is the recovery of a dirty
 volume. The network's are `radio power on`, `radio firmware ready`,
-`Wi-Fi associated`, `DHCP request sent`, `SSH listening` and `address leased`.
+`Wi-Fi init started`, `Wi-Fi firmware configured` (the firmware's RF
+calibration is the 1.06 s between them), `Wi-Fi scan started`, `Wi-Fi scan done`,
+`Wi-Fi connecting`, `Wi-Fi handshake started`, `Wi-Fi associated`,
+`DHCP request sent`, `SSH listening` and `address leased`; while the station
+acquires its lease each DHCP message sent and each reply received adds
+`DHCP tx discover`, `DHCP tx request`, `DHCP rx offer`, `DHCP rx ack` or
+`DHCP rx nak` (at most 12 transmissions per acquisition). The measured
+timeline of the boot-time work, one record per run, is in
+[the radio records](../evidence/radio.jsonl); on port 3-3 the network is
+reachable 2.97 s after reset.
 
 ## Coexistence with the scratch partition and backups
 
