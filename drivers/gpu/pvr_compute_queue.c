@@ -451,21 +451,30 @@ void pvr_compute_fast_seal(struct pvr_compute_queue *q)
     pvr_gpu_service_irq_unlock(q->service);
 }
 static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_job *job,
-                     const struct pvr_compute_queue *retained, int job_writes)
+                     const struct pvr_compute_queue *retained, int job_writes,
+                     unsigned cursor, unsigned remaining)
 {
     const struct gpu_queue_binding *bindings = gpu_queue_job_bindings(job);
-    for (unsigned n = 0; n < retained->fast.capacity; ++n) {
-        const struct pvr_compute_fast_entry *e = &retained->fast.entry[n];
-        if (!e->serial || (!job_writes && !e->has_write)) continue;
+    /* Walk back from the insertion cursor. Out-of-order collection can
+     * leave holes. Only live serials count toward the locked total. */
+    for (unsigned n = 0; remaining && n < retained->fast.capacity; ++n) {
+        if (!cursor) cursor = retained->fast.capacity;
+        const struct pvr_compute_fast_entry *e = &retained->fast.entry[--cursor];
+        if (!e->serial) continue;
+        --remaining;
+        if (!job_writes && !e->has_write) continue;
         for (unsigned i = 0; i < job->bindings; ++i) {
             const struct gpu_queue_binding *a = &bindings[i];
             const struct gpu_queue_lease_info *al = &q->lease[a->lease];
             const int aw = (al->access & SS_ACCESS_GPU_WRITE) != 0;
-            if (!aw && !e->has_write) continue;
+            /* CREATE admits disjoint leases within a context. Only bindings to
+             * the same writable lease can conflict there. Across contexts compare addresses. */
+            if (!aw && (q == retained || !e->has_write)) continue;
             const uint64_t af = al->address + (a->sync_bytes ? a->sync_offset : 0);
             const uint64_t an = a->sync_bytes ? a->sync_bytes : al->bytes;
             for (unsigned j = 0; j < e->bindings; ++j) {
                 const struct gpu_queue_binding *b = &e->binding[j];
+                if (q == retained && a->lease != b->lease) continue;
                 const struct gpu_queue_lease_info *bl = &retained->lease[b->lease];
                 if (!aw && !(bl->access & SS_ACCESS_GPU_WRITE)) continue;
                 const uint64_t bf = bl->address + (b->sync_bytes ? b->sync_offset : 0);
@@ -540,7 +549,7 @@ static void probe_after(struct pvr_compute_queue *q, struct gpu_queue_dispatch_p
 }
 #endif
 static int stage_job_locked(struct pvr_compute_queue *q, unsigned client,
-    const struct gpu_queue_job *job, unsigned index, uint32_t serial, uint32_t staged_sequence,
+    const struct gpu_queue_job *job, unsigned index, unsigned staged_count, uint32_t staged_sequence,
     struct payload_dirty *dirty_out)
 {
     if (job->sequence <= staged_sequence || pvr_compute_queue_admit_job(q, client, job, 0, 1))
@@ -551,8 +560,12 @@ static int stage_job_locked(struct pvr_compute_queue *q, unsigned client,
     int job_writes = 0;
     for (unsigned i = 0; i < job->bindings; ++i)
         if (q->lease[bindings[i].lease].access & SS_ACCESS_GPU_WRITE) { job_writes = 1; break; }
-    for (struct pvr_compute_queue *other = pvr_compute_queue_transport(q); other; other = pvr_compute_queue_next(other))
-        if ((other->fast.used || (other == q && staged_sequence)) && conflicts(q, job, other, job_writes)) return GPU_QUEUE_BUSY;
+    for (struct pvr_compute_queue *other = pvr_compute_queue_transport(q); other; other = pvr_compute_queue_next(other)) {
+        /* The staged prefix owns its ranges before publication increments fast.used. */
+        unsigned live = other->fast.used + (other == q ? staged_count : 0);
+        if (live && conflicts(q, job, other, job_writes, other == q ? index : other->fast.head, live))
+            return GPU_QUEUE_BUSY;
+    }
     unsigned char *page = q->job_cpu + (size_t)index * q->job_stride;
     uint64_t gpu = q->job_gpu + (size_t)index * q->job_stride;
     int staged = prepare_job(q, client, index, page, gpu, job, 1, NULL, NULL, dirty_out);
@@ -561,7 +574,7 @@ static int stage_job_locked(struct pvr_compute_queue *q, unsigned client,
     e->sequence = job->sequence;
     e->bindings = job->bindings;
     memcpy(e->binding, bindings, job->bindings * sizeof(*e->binding));
-    e->serial = serial;
+    e->serial = q->timeline_serial + staged_count + 1;
     e->client = client;
     e->fault = 0;
     e->has_write = (uint32_t)job_writes;
@@ -627,7 +640,7 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
             break;
         }
         const struct gpu_queue_job job = jobs[staged];
-        result = stage_job_locked(q, client, &job, tail, q->timeline_serial + staged + 1, last_sequence,
+        result = stage_job_locked(q, client, &job, tail, staged, last_sequence,
             staged ? NULL : &first_dirty);
         if (result != GPU_QUEUE_OK) break;
         if (job.not_after_us && job.not_after_us < not_after) not_after = job.not_after_us;

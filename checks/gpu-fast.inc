@@ -166,15 +166,21 @@ static void independent_cases(const struct gpu_queue_context_config *creation)
 {
     const uint64_t epoch = service.epoch;
     struct gpu_queue_context second, recreated;
-    configASSERT(gpu_queue_context_create(creation, 3000, &second, NULL) == GPU_QUEUE_OK);
+    /* Both contexts share an output under different lease indices. */
+    struct gpu_queue_context_config reordered = *creation;
+    reordered.lease[0] = creation->lease[1];
+    reordered.lease[1] = creation->lease[0];
+    configASSERT(gpu_queue_context_create(&reordered, 3000, &second, NULL) == GPU_QUEUE_OK);
     configASSERT(second.generation > context.generation && service.epoch == epoch);
     const struct gpu_queue_job first = fast_job(1, 0);
     struct gpu_queue_job next = fast_job(7, 0);
+    next.binding[0].lease = 1;
     struct gpu_queue_fence main_fence, other_fence;
     atomic_store(&hold_completion, 1);
     configASSERT(gpu_queue_submit_fence(context, &first, &main_fence) == GPU_QUEUE_OK);
     configASSERT(gpu_queue_submit_fence(second, &next, &other_fence) == GPU_QUEUE_BUSY && !other_fence.serial);
     next = fast_job(7, 1);
+    next.binding[0].lease = 1;
     configASSERT(gpu_queue_submit_fence(second, &next, &other_fence) == GPU_QUEUE_OK);
     configASSERT(main_fence.serial == 1 && other_fence.serial == 1);
     atomic_store(&hold_completion, 0);
@@ -244,6 +250,7 @@ static void fast_cases(unsigned c)
 {
     configASSERT(((c>=54 && c<=68) || c==77 || c==81 || c==82) && level()==CLIENT_LEVEL);
     while (service.irq_masked) vTaskDelay(1);
+    const UBaseType_t client_priority = uxTaskPriorityGet(NULL);
     if (c==56 || c==58) vTaskPrioritySet(NULL,5);
     else if (c!=66 && c!=68) vTaskSuspend(service.worker);
     unsigned requests=uxQueueMessagesWaiting(service.requests);
@@ -312,8 +319,11 @@ static void fast_cases(unsigned c)
             for (unsigned i = 0; i < n; ++i) jobs[i] = fast_job(++seq, i);
             uint64_t payload_before = payload_cache_calls;
             uint32_t accepted = 0;
+            uint64_t start = now_us();
             configASSERT(gpu_queue_submit_batch(context, jobs, n, fences, &accepted) == GPU_QUEUE_OK &&
                 accepted == n);
+            metric(n == 1 ? "submit-1-model-us" : n == 8 ? "submit-8-model-us" : "submit-64-model-us",
+                now_us() - start);
             ++expected_kicks;
             configASSERT(fast_doorbells == expected_kicks);
             /* Coalesced WB payload clean: <= 2 calls even for 64 chained dispatches. */
@@ -328,7 +338,7 @@ static void fast_cases(unsigned c)
         }
         configASSERT(compute->completed_jobs == 1 + 8 + 64 && fast_doorbells == 3);
         /* Advance head from slot 9 to slot 48 (39 dispatches), then wrap a full 64-dispatch
-         * CDM-chained batch across 48..63 -> 0..47, and reuse slot 48 as a single dispatch. */
+         * CDM-chained batch across 48..63 -> 0..47, then reuse slot 48. */
         configASSERT(compute->fast.head == 9);
         for (unsigned i = 0; i < 39; ++i) jobs[i] = fast_job(++seq, i);
         {
@@ -349,23 +359,33 @@ static void fast_cases(unsigned c)
             configASSERT(gpu_queue_submit_batch(context, jobs, 64, fences, &accepted) == GPU_QUEUE_OK && accepted == 64);
             configASSERT(compute->fast.head == 48 && fast_doorbells == 5 &&
                 payload_cache_calls - payload_before == 2);
+            /* Retain slot 63 across the wrap. Collecting later fences leaves
+             * holes between the oldest output and the insertion cursor. */
+            const unsigned retained = 63 - 48;
             for (unsigned i = 0; i < 64; ++i) {
+                if (i == retained) continue;
                 struct gpu_queue_record record;
-                configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                configASSERT(gpu_queue_wait_fence(fences[i], &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
                     record.sequence == jobs[i].sequence &&
                     word((void *)(uintptr_t)(FIXTURE_OUTPUT + i * 128), 4) == jobs[i].sequence);
             }
-            configASSERT(!compute->fast.used);
-        }
-        {
-            struct gpu_queue_job single = fast_job(++seq, 0);
+            configASSERT(compute->fast.used == 1);
+            struct gpu_queue_job pair[] = {fast_job(seq + 1, 0), fast_job(seq + 2, retained)};
+            configASSERT(gpu_queue_submit_batch(context, pair, 2, fences, &accepted) == GPU_QUEUE_BUSY &&
+                accepted == 1 && fast_doorbells == 6 && compute->fast.used == 2);
             struct gpu_queue_record record;
-            configASSERT(gpu_queue_submit(context, &single) == GPU_QUEUE_OK && fast_doorbells == 6 &&
+            configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                record.sequence == jobs[retained].sequence &&
+                word((void *)(uintptr_t)(FIXTURE_OUTPUT + retained * 128), 4) == record.sequence);
+            configASSERT(gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
+                record.sequence == pair[0].sequence &&
+                word((void *)(uintptr_t)FIXTURE_OUTPUT, 4) == record.sequence && !compute->fast.used);
+            configASSERT(gpu_queue_submit(context, &pair[1]) == GPU_QUEUE_OK &&
                 gpu_queue_wait(context, &record, GPU_QUEUE_WAIT_FOREVER) == GPU_QUEUE_OK &&
-                record.sequence == single.sequence &&
-                word((void *)(uintptr_t)FIXTURE_OUTPUT, 4) == single.sequence && !compute->fast.used);
+                record.sequence == pair[1].sequence &&
+                word((void *)(uintptr_t)(FIXTURE_OUTPUT + retained * 128), 4) == record.sequence && !compute->fast.used);
         }
-        configASSERT(compute->completed_jobs == 1 + 8 + 64 + 39 + 64 + 1 && fast_doorbells == 6);
+        configASSERT(compute->completed_jobs == 1 + 8 + 64 + 39 + 64 + 2 && fast_doorbells == 7);
         platform_puts("PASS GPU queue case ");platform_hex(c);
         platform_puts("; 1, 8 and 64 CDM-chained dispatches + slot-48 ring wrap execute behind one KICK each\n");
         platform_exit(0);
@@ -487,6 +507,9 @@ static void fast_cases(unsigned c)
             }
             configASSERT(record.sequence==1 && record.detail==GPU_QUEUE_HANG && !compute->fast.used &&
                 !atomic_load(&compute->clients[0].client_owed) && fast_recovery_contention && reset_readbacks);
+            /* The priority boost forces contention during notification. Restore
+             * the untagged client before requesting OPEN from the service. */
+            vTaskPrioritySet(NULL, client_priority);
             configASSERT(gpu_queue_recover(context,1000)==GPU_QUEUE_OK);
             job=fast_job(2,0);
             configASSERT(gpu_queue_submit(context,&job)==GPU_QUEUE_OK &&
