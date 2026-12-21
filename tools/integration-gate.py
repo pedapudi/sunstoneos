@@ -291,8 +291,8 @@ def host_writes():
 
 
 def main(argv=None):
-    initial_writes = host_writes()
     host_priority.lower()             # nice 10 and the idle I/O class for the gate and everything it starts (tools/host_priority.py)
+    initial_writes = host_writes()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('label', help='evidence label; existing directories receive a unique child')
