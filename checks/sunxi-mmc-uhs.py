@@ -242,8 +242,8 @@ runtime_mutations = [
     ('pf-field-left-fixed', 'drivers/storage/a733_mmc_platform.c', 'if(initial&&p->config.kind==SUNXI_MMC_SD&&p->config.pf_switchable&&', 'if(0&&'),
     ('pf-field-not-restored', 'drivers/storage/a733_mmc_platform.c', 'if(p->pf_found&4){', 'if(0){'),
     ('pf-declaration-ignored', 'drivers/storage/a733_mmc_platform.c', 'p->config.kind==SUNXI_MMC_SD&&p->config.pf_switchable&&', 'p->config.kind==SUNXI_MMC_SD&&'),
-    # The 1.8 V reopen keeps the clock stopped 10 ms after the bank reports 1.8 V, as only CMD11 needs.
-    ('reopen-holds-stopped-clock', 'drivers/storage/a733_mmc_platform.c', 'p->enter_obs|=1u<<5;p->stage=OPEN;}', 'p->enter_obs|=1u<<5;}\n            else if(0){}\n        } else if(p->signal==2){if(p->last_now-p->signal_since>=10000)p->stage=OPEN;'),
+    # The 1.8 V reopen opens as soon as the bank reports 1.8 V, without the stopped-clock hold of the host's switch.
+    ('reopen-without-clock-hold', 'drivers/storage/a733_mmc_platform.c', '} else if(p->last_now-p->signal_since>=10000)p->stage=OPEN;', '} else p->stage=OPEN;'),
 ]
 for name, relative, old_text, new_text in runtime_mutations:
     original = (ROOT / relative).read_text()
