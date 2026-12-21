@@ -727,10 +727,8 @@ int os_npu_close(void)
     npu.opened=0;atomic_store_explicit(&npu.closed,1,memory_order_release);
     xTaskNotifyGive(npu.bootstrap);return 1;
 }
-/* Client task, after a CLOSE whose local stop completed: start the NPU again and OPEN it. The bootstrap admits the restart as
- * it admits the first start (fresh NORMAL thermal readings within one second) and runs it (npu_runtime_restart_poll); the
- * graphs the slot held stay loaded. 1 open, 0 refused (a thermal STOP, readings that are not NORMAL, or no closed and stopped
- * NPU), -1 failure (recorded). */
+/* Client task after a local stop. Restart requires fresh readings on all five channels.
+ * The slot keeps its graphs. Return 1 for open, 0 for refusal and -1 for a recorded failure. */
 int os_npu_reopen(void)
 {
     if(!caller()||!RT.service.restart_irq)return 0;
@@ -764,8 +762,8 @@ static int step_wait(enum a733_npu_platform_result r)
        s->stage==A733_NPU_STARTUP_SUPPLY||s->stage==A733_NPU_STARTUP_ROW))until=s->wait_until;
     return wait_until(until,0,0)==1;
 }
-/* Bootstrap task, on the client's request after a local stop: the thermal admission of the first start (fresh NORMAL readings
- * within one second), then the runtime's restart. 1 restarted, 0 refused (answered to the client), -1 failure (recorded). */
+/* Bootstrap gives admission one second, including during passive throttling.
+ * Return 1 for restart, 0 for refusal and -1 for a recorded failure. */
 static int restart(void)
 {
     uint64_t now;struct watch_failure why;
@@ -1095,7 +1093,7 @@ __attribute__((noinline)) static int construct(void)
     if(!queued&&!npu_runtime_restart_enable(&RT,os_npu_irq_restart)){(void)REFUSE(0x827);goto out;}
     if(os_npu_diagnostic_bind&&!os_npu_diagnostic_bind(&RT)){(void)REFUSE(0x828);goto out;}
     if(!clock_now(&now)){(void)REFUSE(0x829);goto out;}
-    /* The first start is admitted by fresh NORMAL thermal readings within one second, as each restart is (restart). */
+    /* The first start and restart use the same thermal admission check. */
     npu.initial_deadline=now+1000000;
     atomic_store_explicit(&npu.gate,npu.initial_deadline<<3,memory_order_release);npu.started=1;
     ok=1;

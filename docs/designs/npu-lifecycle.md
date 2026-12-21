@@ -6,8 +6,9 @@ An application of the synchronous NPU service (one slot, one job in flight) may 
 boot. `ss_npu_close` returns 1 once the NPU is closed and stopped locally: clocks gated and resets asserted, with the
 power domain, the rail and PLL_NPU left on. The next `ss_npu_run` starts the NPU again and runs. Registered graphs stay
 registered, and the slot keeps the graph it had loaded. A run whose restart is refused returns -2 and leaves the NPU closed.
-A registration or a model description after CLOSE needs no restart and leaves the NPU closed. The NPU is refused a restart
-under the same rule as its first start: fresh NORMAL thermal readings within one second. A thermal STOP stays terminal.
+A registration or a model description after CLOSE needs no restart and leaves the NPU closed.
+Restart gives the thermal owner one second to supply fresh readings on all five channels.
+Passive throttling permits admission. A thermal STOP stays terminal.
 
 The EL0 ring (more than one job in flight) does not restart: its CLOSE is final. The ring's idle power owner and its direct
 queue are claimed once per boot and park permanently at the stop (`drivers/npu/npu_runtime_queue.c`), and the

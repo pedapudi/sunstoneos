@@ -16,8 +16,10 @@ wait for the first open. The bootstrap task sizes and reserves memory after
 `ss_npu_open` receives the application's declaration. It uses the
 [platform providers](designs/npu-platform.md) for clocks, power and SRAM routing.
 It checks the supply and operating point, then starts the controller and
-installs private device page tables. Fresh NORMAL thermal readings are
-required for startup and synchronous restart.
+installs private device page tables. Startup, synchronous restart and
+new queue dispatches require fresh readings from all five thermal channels.
+[Passive throttling](designs/thermal-owner-events.md) permits work while
+readings remain fresh. A stop ends admission for this boot.
 
 The [public configuration](../include/sunstone_app.h) specifies resident
 slots, graph count, tensor and graph bounds, in-flight jobs, links and joined
