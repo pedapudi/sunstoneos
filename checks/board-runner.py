@@ -6,6 +6,7 @@ Optional --hello prepares a real OS ELF for the bench without a board (the offli
 """
 import argparse
 import contextlib
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -29,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import board
 import board_images as images
+import usb0_console
 
 CHECK_INPUTS = ['tools/board_revisions.py', 'tools/board-policy-paths.txt']
 rows = []
@@ -1066,8 +1068,8 @@ def boot_once_cases(out):
     passed('boot-once-deadline-takes-the-runner-limit')
     # --usb0-run: the commands run over USB0 while the image's OS device is on the port (bcdDevice 0100, during the modeled
     # 1 s limit that ends 16 s before the gate's reset), then a refused request and the first command again. The wait,
-    # its deadline and the pass rule are those of the same boot without the option.
-    def usb0(failing=None,commands=('info','log'),record=slot,serving=None):
+    # its deadline and the reset checks are those of the same boot without the option.
+    def usb0(failing=None,commands=('info','log'),record=slot,serving=None,statuses=None,stall_state=1):
         calls=[];boots=[200]
         def setup(model):
             fel=model.discover
@@ -1094,7 +1096,13 @@ def boot_once_cases(out):
             def run(node,line,seconds):
                 assert node==Path('/MODEL/003/%d'%boots[-1]) and running() and 0<seconds,(node,seconds)
                 calls.append(line)
-                if line==failing:raise OSError(19,'injected: the device left')
+                if line==failing:raise usb0_console.Gone('injected: the device left')
+                if line=='io-error':
+                    # Exercise the real transfer boundary. The device is still present when the write fails.
+                    core=types.SimpleNamespace(USBError=OSError,USBTimeoutError=TimeoutError)
+                    channel=types.SimpleNamespace(dead=None,identity=node,node_identity=lambda:node,usb=types.SimpleNamespace(core=core))
+                    def write():raise OSError(errno.EIO,'injected: device stopped answering')
+                    usb0_console.Channel.transfer(channel,write)
                 if line=='reboot':boots.append(boots[-1]+1)   # the card boots again: a new device node
                 if line=='reboot usb':
                     model.stop_target=3                         # the boot ends with the REBOOT_USB stop
@@ -1102,26 +1110,30 @@ def boot_once_cases(out):
                         # The stop resets the system through EL3 into the gate's FEL path a moment later.
                         model.serving=model.serve_next=False;model.pending,model.reset_at=True,model.clock+2
                         model.registers[board.crumbs.RESET_WORDS['flag']]=board.crumbs.BOOT_ONCE
-                return 0,('output of '+line).encode()
+                return (statuses or {}).get(line,0),('output of '+line).encode()
             def refused(node,seconds):
                 calls.append('refused');return 'unknown operation 0xff'
             def request(node,op,seconds):
                 # usb0-hold's stall: the image replies, stops reporting, and WDT0 resets the board 17 s later; the gate
                 # boots the card again (GP2's running value) and the next boot's OS serves after the slot load.
                 assert op==board.USB0_HOLD_STALL and running(),op
-                calls.append('stall');boots.append(boots[-1]+1)
+                calls.append('stall')
+                if stall_state!=1:return stall_state,b''
+                boots.append(boots[-1]+1)
                 if serving:
                     model.serving,model.serve_next=False,True
                     model.pending,model.reset_at=True,model.clock+17+0.6+0.1+5.1+1+17
                     model.registers[board.crumbs.RESET_WORDS['flag']]=board.crumbs.BOOT_ONCE
                 return 1,b''
-            console=types.SimpleNamespace(run=run,refused=refused,request=request)
+            console=types.SimpleNamespace(run=run,refused=refused,request=request,Gone=usb0_console.Gone,
+                                          Unresponsive=usb0_console.Unresponsive)
             model.console=console
         def configure(args):
             args.boot_once_slot=out/'slot.json';args.approved_by='coordinator';args.usb0_run=list(commands);args.run_seconds=1
         real_load=images.load
         name='card-once-usb0'+('-'+failing if failing else '')+('-'+'-'.join(commands).replace(' ','_') if commands!=('info','log') else '')
         name+=('-serving-'+serving if serving else '')
+        if stall_state!=1:name+='-stall-state-'+str(stall_state)
         with patch.object(images,'boot_once_slot',return_value=record),\
              patch.object(images,'load',lambda n,path:console_of[0] if n=='board_usb0_console' else real_load(n,path)):
             console_of=[None]
@@ -1138,7 +1150,21 @@ def boot_once_cases(out):
     result,model,owner,calls=usb0('log')
     boot=result['boot_once'];hooked=boot['usb0_run']
     assert boot['passed'] and calls==['info','log'] and hooked['ended']=='step failed' and 'injected' in hooked['steps'][1]['error'],hooked
-    passed('boot-once-usb0-run-failure-is-recorded-and-the-boot-still-ends-as-before')
+    assert result['expected_reset'] and not board.result_passed(result) and not hooked['passed'],result
+    assert result['first_failure']['site']=='usb0-run' and 'expected card boot reset' in board.result_summary(result)
+    passed('boot-once-usb0-transport-failure-survives-expected-reset')
+    # sysfs still lists the OS after a failed transfer. Neither an immediate stop nor a deadline reclaim may use it.
+    for command in ('log','io-error'):
+        result,model,owner,calls=usb0('log' if command=='log' else None,commands=('info',command),serving='boot')
+        assert calls==['info',command] and model.serving and 'reclaimed' not in result,calls
+        assert result['outcome']=='no-return' and result['quarantined'] and model.quarantined,result
+        boot=result['boot_once']
+        assert not boot['usb0_run']['passed'] and 'error' in boot['usb0_run']['steps'][1],boot
+        if command=='log':
+            assert result['usb0_gone_epoch']==owner.epoch and 'usb_unresponsive' not in result,result
+        else:
+            assert result['usb_unresponsive'] and owner.now()<boot['deadline']['total_s'],result
+    passed('boot-once-does-not-reclaim-a-failed-usb0-instance')
     # The stop commands: after reboot the steps go on with the next boot's device; after reboot usb they end.
     result,model,owner,calls=usb0(commands=('info','reboot'))
     hooked=result['boot_once']['usb0_run']
@@ -1148,7 +1174,10 @@ def boot_once_cases(out):
     hooked=result['boot_once']['usb0_run']
     assert calls==['reboot usb'] and hooked['ended']=='reboot usb' and 'rebooted_s' not in hooked,hooked
     assert result['boot_once']['passed'] and result['boot_once']['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,result['boot_once']
-    passed('boot-once-usb0-run-ends-after-reboot-usb')
+    assert not board.result_passed(result) and 'before all' in result['first_failure']['detail'],result
+    result,model,owner,calls=usb0(commands=('info','reboot usb'))
+    assert board.result_passed(result) and calls==['info','reboot usb'],result
+    passed('boot-once-usb0-reboot-usb-must-complete-the-requested-sequence')
     # The slot's OS has no end of its own (docs/designs/card-boot.md, rule 3) and still serves at the deadline: the wait
     # reclaims it once with `reboot usb`, and the boot passes with the REBOOT_USB stop. @stall hangs the image; the steps go
     # on with the OS of the boot after the reset.
@@ -1157,20 +1186,49 @@ def boot_once_cases(out):
     assert calls[:4]==['info','stall','info','refused'] and calls[-1]=='reboot usb' and len(hooked['recovered_s'])==1,(calls,hooked)
     assert [e['phase'] for e in result['reclaimed']]==['deadline'] and result['reclaimed'][0]['fel_s'] is not None,result['reclaimed']
     assert boot['passed'] and boot['expected']['last']==board.crumbs.EL3_STOP<<16|0x6003,boot
+    assert hooked['steps'][1]['state']==1 and hooked['passed'] and board.result_passed(result),hooked
     passed('boot-once-unbounded-run-stalls-recovers-and-is-reclaimed-at-the-deadline')
+    for state in (0,2):
+        result,model,owner,calls=usb0(commands=('info','@stall','info'),stall_state=state)
+        hooked=result['boot_once']['usb0_run']
+        assert calls==['info','stall'] and 'recovered_s' not in hooked and hooked['ended']=='step failed',hooked
+        step=hooked['steps'][1]
+        assert step['state']==state and 'error' in step and 'status' not in step,step
+        assert result['expected_reset'] and not hooked['passed'] and not board.result_passed(result),result
+    passed('boot-once-stall-requires-ready-before-waiting-for-recovery')
     # @leave ends the run with the OS serving: nothing is sent to stop it, and no FEL contact follows.
     result,model,owner,calls=usb0(commands=('info','@leave'),serving='boot')
     assert calls==['info','refused','info'] and model.serving and 'reclaimed' not in result,(calls,result.get('reclaimed'))
     assert result['outcome']=='left-running' and 'rom_returned' not in result and board.result_passed(result,decoded=False),result
+    assert not board.result_passed(dict(result,boot_once={'passed':True})),result
     passed('boot-once-leaves-the-card-serving')
+    # A bad setup argument can be an intentional refusal. It must return the specified status on both calls.
+    result,model,owner,calls=usb0(commands=('info','bad-argument','@leave'),serving='boot',statuses={'bad-argument':1})
+    saved=json.loads(Path(result['result_path']).read_text())
+    assert calls==['info','bad-argument','refused','info'] and model.serving and 'reclaimed' not in saved,calls
+    assert saved['outcome']=='left-running' and saved['boot_once']['passed'] and not saved['boot_once']['usb0_run']['passed']
+    assert not board.result_passed(saved) and not board.result_passed(saved,decoded=False)
+    assert 'step 2 returned 1, expected 0' in saved['first_failure']['detail'] and 'bad-argument' not in str(board.result_summary(saved))
+    passed('boot-once-leave-retains-the-first-mismatch-after-successful-rerun')
+    result,model,owner,calls=usb0(commands=('@expect 1 bad-argument','@leave'),serving='boot',statuses={'bad-argument':1})
+    hooked=result['boot_once']['usb0_run']
+    assert calls==['bad-argument','refused','bad-argument'] and hooked['passed'] and board.result_passed(result),result
+    assert all(step['status']==step['expected_status']==1 for step in hooked['steps'] if step['kind']=='run'),hooked
+    result,model,owner,calls=usb0(commands=('@expect 1 info',))
+    assert result['expected_reset'] and not board.result_passed(result) and 'returned 0, expected 1' in result['first_failure']['detail']
+    result,model,owner,calls=usb0(commands=('@expect 1 missing',),statuses={'missing':127})
+    assert not board.result_passed(result) and 'returned 127, expected 1' in result['first_failure']['detail']
+    result,model,owner,calls=usb0('log',commands=('@expect 1 log',))
+    assert calls==['log'] and result['expected_reset'] and not board.result_passed(result),result
+    passed('boot-once-usb0-negative-test-needs-the-exact-exit-status')
     # A card that booted its slot without the host (a host power loss) serves when the run starts: the runner reclaims
     # it before taking the FEL device, then runs as usual.
     result,model,owner,calls=usb0(commands=('reboot usb',),serving='before')
     assert calls[0]=='reboot usb' and result['reclaimed'][0]['phase']=='contact' and result['boot_once']['passed'],(calls,result.get('reclaimed'))
     passed('run-start-reclaims-a-serving-os-before-taking-fel')
-    job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','usb0_run':['info','log -n 5']}}
+    job={'image':'/image.elf','directory':str(out),'options':{'boot_once_slot':'/slot.json','usb0_run':['info','@expect 1 bad-argument']}}
     command=board.Queue.runner_command(job,'3-1')
-    assert 'usb0_run' in board.FROZEN_OPTIONS and command[-4:]==['--usb0-run','info','--usb0-run','log -n 5'],command
+    assert 'usb0_run' in board.FROZEN_OPTIONS and command[-4:]==['--usb0-run','info','--usb0-run','@expect 1 bad-argument'],command
     passed('boot-once-usb0-run-is-frozen-into-the-runner-command')
     # The runner's own limit: a positive whole number of seconds, RUN_SECONDS by default, frozen with the submission.
     job={'image':'/image.elf','directory':str(out),'options':{'run_seconds':600}}
@@ -1216,6 +1274,11 @@ def boot_once_cases(out):
         real_load=images.load
         with patch.object(images,'load',lambda name,path:types.SimpleNamespace(OS_CARD_OPEN='ss_card_open',OS_CARD_BOOT='ss_card_boot_begin',classify=lambda _:'no-core') if name=='storage_bounds' else real_load(name,path)):
             images.policy(info,args)
+            for invalid in ('@expect', '@expect -1 info', '@expect 2147483648 info', '@expect 1', '@expect 1 @leave'):
+                args.usb0_run=[invalid]
+                try:images.policy(info,args)
+                except ValueError as error:assert '@expect' in str(error),error
+                else:raise AssertionError(('bad expectation admitted',invalid))
     for slot_path,measured in ((None,None),(out/'slot.json','os')):
         args.boot_once_slot,args.boot_once_measure,args.usb0_run=slot_path,measured,['info']
         with patch.object(images,'boot_once_slot',return_value=slot),\
@@ -2402,6 +2465,7 @@ def bench_board(model, output_address, ending, status=1, run_seconds=1):
             calls.append('no result')
             return None
         calls.append('result')
+        if ending=='unresponsive':raise usb0_console.Unresponsive('injected USB transfer error')
         return status
     def await_halt(channel,address,deadline):
         assert address==output_address and model.halted,'the OS halts only on the runner\'s halt'
@@ -2424,7 +2488,8 @@ def bench_board(model, output_address, ending, status=1, run_seconds=1):
         return 0,b''
     model.discover,model.process=discover,launch
     return types.SimpleNamespace(Channel=channel,result_status=result_status,await_halt=await_halt,read_memory=read_memory,
-                                 run=run,RESULT_FINISHED=1,RESULT_FAILED=2),calls
+                                 run=run,RESULT_FINISHED=1,RESULT_FAILED=2,Gone=usb0_console.Gone,
+                                 Unresponsive=usb0_console.Unresponsive),calls
 
 
 @contextlib.contextmanager
@@ -2582,6 +2647,15 @@ def report_cases(out,hello):
     assert result['outcome']=='watchdog-reset' and not board.result_passed(result) and not result.get('expected_reset'),result
     assert calls==[] and 'reclaimed' not in result and 'os_s' not in result['bench'],result
     passed('bench-no-os-device-then-wdt0-watchdog-reset')
+    result,model,calls=bench('bench-usb0-error','unresponsive')
+    assert calls==['open','result','close'] and model.serving and 'reclaimed' not in result,calls
+    assert result['outcome']=='no-return' and result['usb_unresponsive'] and result['quarantined'],result
+    passed('bench-usb0-transfer-failure-ends-the-run-without-reclaim')
+    with patch.object(images,'capture',side_effect=OSError(errno.EIO,'host capture write failed')):
+        result,model,calls=bench('bench-file-error','result')
+    assert calls[-1]=='reboot usb' and 'usb_unresponsive' not in result and 'usb0_gone_epoch' not in result,calls
+    assert result['reclaimed'][0]['fel_s'] is not None and not board.result_passed(result),result
+    passed('bench-host-io-error-still-reclaims-the-serving-os')
     if hello:
         try:images.inspect(hello,'npu')
         except ValueError as error:assert 'NPU kind requires an application that uses the NPU' in str(error),str(error)

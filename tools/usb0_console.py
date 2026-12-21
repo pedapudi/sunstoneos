@@ -103,13 +103,21 @@ class Channel:
             raise Gone('The OS USB device left before it was opened.')
         if '%04x' % self.device.bcdDevice != OS_REVISION:
             raise RuntimeError('The device is not the OS USB device (bcdDevice %04x).' % self.device.bcdDevice)
-        try:
-            self.device.get_active_configuration()      # pyusb's cached value or a GET_CONFIGURATION
-        except usb.core.USBTimeoutError as error:
-            self.dead = str(error) or type(error).__name__
-            raise Unresponsive(f'{UNRESPONSIVE} ({error})') from None
-        except usb.core.USBError:
-            self.transfer(self.device.set_configuration)    # unconfigured: the one case set_configuration is for
+
+        def configured():
+            try:
+                self.device.get_active_configuration()
+            except usb.core.USBError as error:
+                # PyUSB _ResourceManager.get_active_configuration reports an unset configuration
+                # after a successful query. A failed query must end the channel like any other transfer.
+                if (error.errno is None and getattr(error, 'backend_error_code', None) is None and
+                        error.strerror == 'Configuration not set'):
+                    return False
+                raise
+            return True
+
+        if not self.transfer(configured):
+            self.transfer(self.device.set_configuration)
         self.reset()
 
     def node_identity(self):
@@ -154,7 +162,8 @@ class Channel:
     def send(self, op, flags=0, count=0, offset=0, argument=0, payload=b''):
         data = REQUEST.pack(op, flags, count, offset, argument) + payload
         if self.transfer(self.device.write, OUT_ENDPOINT, data, TRANSFER_MS) != len(data):
-            raise RuntimeError('Incomplete request.')
+            self.dead = 'Incomplete request.'
+            raise Unresponsive(f'{UNRESPONSIVE} ({self.dead})')
 
     def receive(self, op, deadline, again=None):
         """The next frame for OP. The OS replies once output exists; each bulk wait that ends without a frame calls

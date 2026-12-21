@@ -26,6 +26,25 @@ class Check(unittest.TestCase):
             destination.parent.mkdir(exist_ok=True)
             destination.write_bytes(source.read_bytes())
 
+    def test_queue_verdict(self):
+        run = self.root / 'entries' / 'fixture' / 'run'
+        run.mkdir(parents=True)
+        (run.parent / 'entry.json').write_text('{}')
+
+        def verdict(outcome, **fields):
+            (run / 'result.json').write_text(json.dumps(dict(fields, outcome=outcome)))
+            return evidence.queue_record(self.root, 'fixture', 'storage')['verdict']
+
+        boot = {'passed': True}
+        self.assertEqual(verdict('left-running', boot_once=boot), 'failed')
+        boot['usb0_run'] = {'passed': False}
+        self.assertEqual(verdict('left-running', boot_once=boot), 'failed')
+        boot['usb0_run']['passed'] = True
+        self.assertEqual(verdict('left-running', boot_once=boot), 'passed')
+        self.assertEqual(verdict('returned', normal_return=True, decoder_failures=['job failed']), 'failed')
+        self.assertEqual(verdict('returned', normal_return=True, decode_error={'decoded': 'invalid'}), 'inconclusive')
+        self.assertEqual(verdict('returned', normal_return=True), 'passed')
+
     def test_evidence_records_and_claims(self):
         queue = evidence.DEFAULT_QUEUE if evidence.DEFAULT_QUEUE.exists() else None
         self.assertEqual(evidence.validate_records(ROOT, queue), [])

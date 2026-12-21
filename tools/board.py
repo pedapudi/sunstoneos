@@ -386,8 +386,22 @@ class Live:
                 self.journal_error = self.journal_error or error
         self.unsynced_readbacks = []
 
+    def usb0_error(self, console, error):
+        """A vanished OS may return in FEL. A silent device ends the run immediately."""
+        # The same try blocks also cover host file I/O. Only the channel can classify a transfer error.
+        if isinstance(error, console.Gone):
+            self.record['usb0_gone_epoch'] = self.epoch
+        elif isinstance(error, console.Unresponsive):
+            self.failed = True
+            self.record['no_return'] = True
+            detail = f'USB0 on port {self.args.port} stopped answering: {error}'
+            self.mark_unresponsive(detail)
+            raise NoReturn(detail) from None
+
     def os_node(self):
         """The accessible OS USB0 device (bcdDevice 0x0100) on this port, or None."""
+        if self.record.get('usb0_gone_epoch') == self.epoch:
+            return None  # sysfs can still show the failed instance. Only wait for a fresh FEL device.
         try:
             node = self.access.discover(self.args.port, revision=self.access.OS_REVISION)
         except (OSError, ValueError):
@@ -410,14 +424,9 @@ class Live:
             try:
                 entry['status'], output = console.run(node, 'reboot usb', STOP_REPLY_S + STOP_SHARED_S)
                 entry['output'] = output.decode(errors='replace')
-            except console.Unresponsive as error:
-                # The OS did not take the request: it answers nothing, so nothing waits for it to reach FEL.
-                entry['error'] = str(error)[:300]
-                self.record['no_return'] = True
-                self.mark_unresponsive(f'USB0 console on port {self.args.port}: {error}')
-                raise NoReturn(f'The OS on port {self.args.port} did not answer `reboot usb`: {error}') from None
-            except Exception as error:      # Recorded: the OS may have left or refused; FEL decides below.
+            except Exception as error:
                 entry['error'] = f'{type(error).__name__}: {error}'[:300]
+                self.usb0_error(console, error)
             self.journal()
             return self.await_fel(entry, started, bound)
 
@@ -1012,7 +1021,7 @@ class Live:
         the wait has no session term. For 'os' the epoch starts with the runner's 0x41 expiry instead.
 
         With `usb0_run` (--usb0-run), the runner runs those commands over USB0 while the image runs (usb0_commands()); the
-        wait ends at the same deadline and the pass rule is unchanged."""
+        boot deadline and reset checks are independent of the command results."""
         flag, marker = crumbs.RESET_WORDS['flag'], crumbs.MARKER
         stop = BOOT_ONCE_MEASURES[measure] if measure else None
         terms = boot_once_deadline(0 if measure else run_seconds, measure)
@@ -1048,7 +1057,12 @@ class Live:
             self.fel.release()          # the card boots: no FEL work until the board is back, as while an uploaded image runs
         if usb0_run:
             self.usb0_commands(record, armed_at+terms['total_s'], usb0_run)
-            if record['usb0_run']['ended'] == LEFT_RUNNING:
+            run = record['usb0_run']
+            failure = usb0_failure(run)
+            run['passed'] = failure is None
+            if failure:
+                run['failure'] = failure
+            if run['ended'] == LEFT_RUNNING:
                 # As after a power-up: the OS renews WDT0, a hang boots the card again, and the port's next run reclaims it.
                 record['passed'] = True
                 self.journal()
@@ -1087,15 +1101,15 @@ class Live:
     def usb0_commands(self, record, deadline, commands):
         """--usb0-run: once the OS USB0 device (bcdDevice 0x0100) appears on this port with access, run each command on a
         newly opened channel (tools/usb0_console.py), then a request the OS must refuse, then the first command again to show
-        the OS kept serving. Records each step under boot_once.usb0_run. Every failure is recorded and ends the steps; a FEL
-        device on the port ends the search. Nothing here changes the boot's wait, deadline or pass rule.
+        the OS kept serving. Records each step under boot_once.usb0_run. A transport or protocol failure ends the steps. A FEL
+        device on the port ends the search. An unexpected exit status fails the test and the sequence continues.
 
         The stop commands (apps/os/ssh-info.c) change what follows them. After `reboot` exits 0 the card boots again, so
         the steps go on with the OS device of the next boot, a new device node (rebooted_s). After `reboot usb` the board
         resets to FEL and the steps end there. After `halt` the OS keeps USB0 and the steps go on with the same device.
         The step @stall sends usb0-hold's stall request (apps/usb0-hold/main.c), so the image hangs; the steps go on with
         the OS device of the boot after WDT0's reset (recovered_s), or end when FEL enumerates first.
-        With the step @leave, last, the run ends once the others have passed, and the board keeps serving."""
+        With the step @leave, last, the run ends once the others have finished, and the board keeps serving."""
         console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
         result = record['usb0_run'] = {'commands': list(commands), 'steps': []}
         started = self.now()
@@ -1123,10 +1137,11 @@ class Live:
             self.journal()
             return
         result['os_device_s'] = round(self.now()-started, 3)
-        lines = [line for line in commands if line != LEAVE_STEP]
-        steps = [('run', line) for line in lines] + [('refused', None)] + [('run', line) for line in lines[:1]]
-        for kind, line in steps:
+        lines = [('run', *images.usb0_command(line)) for line in commands if line != LEAVE_STEP]
+        for kind, line, expected in lines + [('refused', None, None)] + lines[:1]:
             step = {'kind': kind, 'command': line, 'at_s': round(self.now()-started, 3)}
+            if kind == 'run':
+                step['expected_status'] = expected
             result['steps'].append(step)
             try:
                 # The boot's deadline bounds every step; the OS bounds each command itself (apps/os/console.c).
@@ -1137,7 +1152,11 @@ class Live:
                     step['reason'] = console.refused(node, seconds=seconds)
                 elif line == STALL_STEP:
                     state, _ = console.request(node, USB0_HOLD_STALL, min(seconds, STOP_REPLY_S))
-                    step['status'] = 0 if state == 1 else state
+                    # ss_host_reply.state (include/sunstone_app.h) is pending, ready or failed.
+                    step['state'] = state
+                    if state != 1:
+                        raise ValueError(f'USB0 stall returned state {state}, expected ready (1).')
+                    step['status'] = 0
                 elif line == WIFI_STEP:     # the --wifi network, as `sunstone.py usb setup` sends it; only the step's name is recorded
                     entry = load_wifi(self.args.wifi, getattr(self.args, 'wifi_fingerprint', None))
                     step['status'], _ = console.run(node, shlex.join(
@@ -1148,6 +1167,8 @@ class Live:
             except Exception as error:      # Recorded: the OS may have left, or failed.
                 step['error'] = f'{type(error).__name__}: {error}'[:300]
                 result['ended'] = 'step failed'
+                result['passed'] = False
+                self.usb0_error(console, error)
                 self.journal()
                 return
             step['seconds'] = round(self.now()-started-step['at_s'], 3)
@@ -1774,6 +1795,7 @@ class Live:
                         self.record['usb0_serving'] = False
             except Exception as error:   # Recorded; the reset below decides how the run ended.
                 bench['error'] = f'{type(error).__name__}: {error}'[:300]
+                self.usb0_error(console, error)
             finally:
                 if channel is not None:
                     try:
@@ -2246,11 +2268,14 @@ def run_image(args, backend=Live, guard=None):
                     timed('boot-once', lambda: churned(owner, 'boot-once', 2, lambda: owner.boot_once(
                         args.run_seconds, getattr(args, 'boot_once_measure', None), getattr(args, 'usb0_run', None) or ())))
                     boot = result['boot_once'] = owner.record['boot_once']
-                    if boot.get('usb0_run', {}).get('ended') == LEFT_RUNNING:
+                    console = boot.get('usb0_run', {})
+                    if 'failure' in console:
+                        result['first_failure'] = {'site': 'usb0-run', 'detail': console['failure']}
+                    if console.get('ended') == LEFT_RUNNING:
                         result.update(outcome='left-running', dram_lost=True)
                         return finish_result(result, evidence, started, stage, owner)
                     result.update(outcome='watchdog-reset', dram_lost=True, rom_returned=True, expected_reset=boot['passed'])
-                    if not boot['passed']:
+                    if not boot['passed'] and not result['first_failure']:
                         result['first_failure'] = {'site': 'boot-once', 'detail': 'The card boot did not end as expected: expected %s, observed %s.' % (
                             {k: '0x%08x' % v for k, v in boot['expected'].items()}, {k: '0x%08x' % v for k, v in boot['observed'].items()})}
                     return finish_result(result, evidence, started, stage, owner)
@@ -2433,13 +2458,36 @@ def finish_result(result, evidence, started, stage, owner=None):
     return summary
 
 
+def usb0_failure(run):
+    """Keep the first failure even when later commands succeed or the board returns to FEL."""
+    for index, step in enumerate(run['steps'], 1):
+        if 'error' in step:
+            return f'USB0 step {index} failed. See the step error in boot_once.usb0_run.'
+        if step['kind'] == 'run' and step['status'] != step['expected_status']:
+            return f"USB0 step {index} returned {step['status']}, expected {step['expected_status']}."
+    if run['ended'] == 'reboot usb':
+        if len(run['steps']) < len(run['commands']):
+            return 'The board rebooted to FEL before all requested steps ran.'
+    elif run['ended'] not in ('complete', LEFT_RUNNING):
+        return run['ended']
+    return None
+
+
 def result_passed(result, decoded=True):
     """A normal return or the exact admitted resident test ending."""
-    return (result.get('outcome') in ('returned', 'left-running') or
-            (result.get('outcome') == 'watchdog-reset' and result.get('expected_reset') is True and
-             result.get('dram_lost') is True and result.get('rom_returned') is True and
-             not result.get('first_failure') and not result.get('quarantined'))) and \
-        (not decoded or not (result.get('decoder_failures') or result.get('decode_error')))
+    boot = result.get('boot_once') or {}
+    if 'usb0_run' in boot and boot['usb0_run'].get('passed') is not True:
+        return False
+    if decoded and (result.get('decoder_failures') or result.get('decode_error')):
+        return False
+    if result.get('outcome') == 'returned':
+        return True
+    if result.get('first_failure') or result.get('quarantined'):
+        return False
+    if result.get('outcome') == 'left-running':
+        return boot.get('passed') is True and 'usb0_run' in boot
+    return (result.get('outcome') == 'watchdog-reset' and result.get('expected_reset') is True and
+            result.get('dram_lost') is True and result.get('rom_returned') is True)
 
 
 def result_summary(result, limit=1500):
@@ -2449,7 +2497,9 @@ def result_summary(result, limit=1500):
         return text if len(text) <= limit else text[:limit] + f'... ({len(text)} bytes of JSON in the result)'
     lines = [f"outcome: {result.get('outcome')}", f"stage: {result.get('stage')}",
              'first failure: ' + (short(result['first_failure']) if result.get('first_failure') else 'none')]
-    if result.get('expected_reset'):
+    if 'boot_once' in result and result.get('expected_reset'):
+        lines.append('expected card boot reset')
+    elif result.get('expected_reset'):
         lines.append('expected resident stop: RTC EL3_STOP 0x5000; DRAM lost')
     if 'decoded' in result:
         decoded = result['decoded']
@@ -3444,7 +3494,7 @@ def run_options(parser, submit=False):
                         'when tools/boot_chain.py measurable() admits STAGE; requires --approved-by coordinator '
                         '(docs/designs/card-boot.md, stage 2).')
     parser.add_argument('--usb0-run', action='append', metavar='COMMAND',
-                        help='With --boot-once-slot, once the OS USB0 device appears, run COMMAND (repeatable) over USB0, then a '
+                        help='With --boot-once-slot, run COMMAND (repeatable, default exit 0, or "@expect N COMMAND") over USB0, then a '
                         'request the OS must refuse and the first command again, and record their output (tools/usb0_console.py).')
     parser.add_argument('--descriptor', type=Path, help='Hash-bound image metadata; defaults to IMAGE.board.json.')
     parser.add_argument('--preserve-dram', action='store_true',

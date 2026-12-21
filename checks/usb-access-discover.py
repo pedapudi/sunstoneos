@@ -104,8 +104,14 @@ if True:
         def __init__(self):
             self.inbound, self.events, self.pieces = [b'stale reply of an earlier client'], [], []
             self.slow = False
+        configuration_error = None
         def get_active_configuration(self):
+            if self.configuration_error:
+                self.events.append('query')
+                raise self.configuration_error
             return 1
+        def set_configuration(self):
+            self.events.append('configure')
         def ctrl_transfer(self, request_type, request, value, index, data, timeout):
             assert (request_type, request, value, index, data) == (0x40, console.RESET_REQUEST, 0, 0, None)
             self.events.append('reset')
@@ -204,15 +210,33 @@ if True:
         raise AssertionError('a silent OS did not time out')
     finally:
         Device.write = write
+    # A failed configuration query must never trigger a SET_CONFIGURATION on that device.
+    for failure, expected in ((OSError(errno.EIO, 'I/O error'), console.Unresponsive),
+                              (OSError(errno.ENODEV, 'No such device'), console.Gone),
+                              (Timeout(), console.Unresponsive)):
+        fake.configuration_error, fake.events = failure, []
+        try:
+            console.Channel(node, usb)
+        except expected:
+            assert fake.events == ['query'], fake.events
+        else:
+            raise AssertionError(f'{failure!r} allowed a configuration write')
+    fake.configuration_error, fake.events = OSError(None, 'Configuration not set'), []
+    console.Channel(node, usb).close()
+    assert fake.events == ['query', 'configure', 'reset'], fake.events
+    fake.configuration_error = None
     # USB safety (tools/usb_guard.py): the first failed transfer ends the channel and nothing is sent after it, not even
     # the closing channel reset. An OUT transfer that times out is a device that does not answer (Unresponsive); one
     # that finds the device gone (ENODEV) is Gone; a device node that changes under the channel is Gone before any
     # transfer reaches the new device.
     for failure, expected in ((Timeout(), console.Unresponsive), (OSError(errno.ENODEV, 'No such device'), console.Gone),
-                              (OSError(errno.EPROTO, 'Protocol error'), console.Unresponsive)):
+                              (OSError(errno.EPROTO, 'Protocol error'), console.Unresponsive),
+                              ('short write', console.Unresponsive)):
         fake.events = []
         def failing(self, endpoint, data, timeout, failure=failure):
             self.events.append('write')
+            if failure == 'short write':
+                return len(data) - 1
             raise failure
         Device.write = failing
         try:

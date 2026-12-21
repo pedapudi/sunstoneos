@@ -111,7 +111,8 @@ stored with the entry and the result.
 prints its path. `--no-wait` prints the future path immediately. Use `--wait`
 to also print the outcome, stage, first failure and decoded summary, and to
 make the exit status reflect the run result. A normal return, an approved
-card boot left serving, or an exact expected reset can pass. Decoder errors
+card boot left serving, or an exact expected reset can pass. A requested
+USB0 sequence must also match its expected statuses. Decoder errors
 or reported decoder failures make `--wait` fail.
 
 ### Time budget in the hypothesis
@@ -677,7 +678,7 @@ keep their FEL read-back.
 | Outcome | Meaning |
 | --- | --- |
 | `returned` | For an OS bench run: the result was read over USB0 after the halt and the board stopped with `reboot usb` (EL3 stop crumb on core 0, reset words of the stop); for a probe image: matching return breadcrumbs and a valid retirement report. In both, a success result record. The output is recorded, and `decoded` holds the application decoder's result. This does not qualify the device's complete functionality. |
-| `left-running` | The approved card boot reached its final `@leave` step. The OS continues to serve and the runner releases the port. Review each console command's recorded status separately. A later run reclaims the OS over USB0 before taking FEL ownership. |
+| `left-running` | The approved card boot reached its final `@leave` step. The OS continues to serve and the runner releases the port. An unexpected command status still makes `--wait` exit 1. A later run reclaims the OS over USB0 before taking FEL ownership. |
 | `failure-return` | The run ended as `returned` but with a result record that is not a success record: a result with a nonzero status, a result of another run (another epoch) or a malformed report. The breadcrumbs and the result record describe the failure ([where failures end](designs/failure-return.md#where-failures-end)). The result is failed (exit status 1) and `first_failure` holds the record. The port is not quarantined and not paused. |
 | `watchdog-reset` | A new permitted FEL instance returned with WDT0 still enabled. Breadcrumbs identify the last stage and any first fault. DRAM is lost. The runner disarms WDT0 on the fresh instance and releases it: the result records `dram_released_by_reset`, the instance is not quarantined, and the port is not paused. |
 | `no-return` | No accessible new FEL instance appeared within the watchdog window and margin. Recovery is unresolved. |
@@ -989,21 +990,31 @@ request record `0x0c024800` (WARM, REQUESTED, the disarmed mode 0), the marker
 OS USB0 device (the ROM's IDs with bcdDevice `0x0100`) appears on the port
 with access, the runner runs each command over USB0 on a newly opened channel
 (`tools/usb0_console.py`, `SS_HOST_CONSOLE_OP` in
-`include/sunstone_app.h`), then sends a request the OS must refuse, then
-runs the first command again. Each step is bounded by 10 s and all of them by
-the boot's deadline. `boot_once.usb0_run` records each step's exit status and
-output, the refusal's reason, or the first failure, which ends the steps. The
-wait, its deadline and the pass rule are those of the same boot without the
-option. The step `@stall` sends
-usb0-hold's stall request (`apps/usb0-hold/main.c`, operation `0x10`): the image
-replies and stops reporting, WDT0 resets the board, and the steps go on with
+`include/sunstone_host.h`), then sends a request the OS must refuse, then
+runs the first command again. The boot deadline bounds the sequence.
+`boot_once.passed` records whether the boot reached its expected end.
+`boot_once.usb0_run.passed` records whether the console sequence passed.
+The runner requires both when the submission includes `--usb0-run`.
+
+Each command must exit 0 unless the submission specifies a nonzero status.
+For example, `--usb0-run '@expect 1 COMMAND'` requires exit 1 from COMMAND,
+including any repeat. The runner records `expected_status`, `status` and
+output for each ordinary command. After an unexpected status the runner
+continues the sequence and reports the first mismatch in `first_failure`.
+A protocol refusal of a console command or a transport error ends the
+sequence and fails the test.
+The separate refusal probe must receive a refusal. A successful `reboot usb`
+ends the sequence immediately and fails the test if requested steps remain.
+
+The step `@stall` sends usb0-hold's stall request (`apps/usb0-hold/main.c`,
+operation `0x10`). Only a ready reply (state 1) confirms the request.
+The image stops reporting, WDT0 resets the board, and the steps continue with
 the OS device of the next boot (`recovered_s`) or end when FEL appears first.
 The step `@wifi` saves the `--wifi` network on the board with the console's
 `setup` command, and only its exit status is recorded.
 The last step `@leave` ends the run with the outcome `left-running` once the
-console sequence completes. An ordinary nonzero command status is recorded and
-the sequence continues. Review `boot_once.usb0_run.steps` before accepting the
-test. The card's OS keeps serving, and the port's next run reclaims it.
+console sequence completes. Even if a command returned an unexpected
+status, the card's OS keeps serving and the port's next run reclaims it.
 Outside a run, `tools/sunstone.py usb --port P run COMMAND` does the same
 under the port's board lock, so it refuses while a run holds the port.
 
@@ -1017,8 +1028,8 @@ serving does the same once. The wait for FEL is the stop's bound plus the
 gate's `0xb1` interval and the 10 s margin, because a stop that hangs ends in
 WDT0's reset and the gate's warm path. The result lists each reclaim under
 `reclaimed` (phase `contact` or `deadline`; a bench run's are `stop` and
-`limit`). The slot's OS has no end of its own, so a boot-once run passes after
-a deadline reclaim with the `reboot usb` stop.
+`limit`). The slot's OS has no end of its own, so a deadline reclaim with the
+`reboot usb` stop satisfies the boot check.
 
 `--boot-once-measure os` adds to a boot-once run the measurement of the OS
 row's WDT0 arming after boot0 ([card-boot-chain.md](designs/card-boot-chain.md),
