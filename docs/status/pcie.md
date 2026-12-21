@@ -39,12 +39,14 @@ The owner allocates the queues, PRP list, Identify page and bounce buffer
 below 4 GiB. NVMe uses identity physical addresses. The driver programs no
 inbound translation or IOMMU confinement, so the allocation limit governs the
 addresses the driver supplies. Physical address reach and retirement after
-DMA remain unverified. See the [NVMe owner](../../apps/os/nvme.c).
+DMA remain unverified. The [NVMe owner](../../apps/os/nvme.c) keeps both
+allocations until reboot if the port fails to close. The
+[host model](../../checks/pcie-service.c) injects a rail lease release
+failure and checks that repeated closes keep both allocations reserved.
 
 ## Open work
 
-1. Make failed teardown retain DMA pages and any leases needed for recovery.
-   `os_nvme_stop` currently frees its allocations even if port stop fails.
+1. Retain any leases needed for recovery after a failed teardown.
    `hold_reset` can return before asserting PERST# and `stop` still releases
    leases. Also verify that restoring the inherited GPIO configuration at
    lease release keeps the endpoint quiescent. Exercise these cases through

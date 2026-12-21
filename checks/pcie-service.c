@@ -433,9 +433,11 @@ void *os_owner_memory_below(uint64_t bytes,uint64_t align,unsigned attributes,ui
     for(unsigned i=0;i<4;++i)if(!allocations[i].base){allocations[i].base=m;allocations[i].bytes=bytes;++live_allocations;return m;}
     abort();
 }
+static int data_release_fails;
 int os_owner_private_memory_release(void *m)
 {
     assert(!perst_high);                               /* the drive is in reset: no DMA can reach it */
+    if(data_release_fails&&m==drive.data)return 0;
     for(unsigned i=0;i<4;++i)if(allocations[i].base==m){
         munmap(m,allocations[i].bytes);allocations[i].base=NULL;--live_allocations;return 1;}
     abort();
@@ -705,13 +707,27 @@ int main(void)
     assert(ss_nvme_open(1)==1&&os_pcie_owner.quiesce.bound_us>=(uint64_t)IO_US+2u*ADMIN_US+drive.shutdown_us);
     assert(close_op(NULL)==1&&shutdowns==s+1);nvme_closed();
     assert(close_op(NULL)==1);
+    /* Retry only the allocation that failed to return after a successful port close. */
+    assert(ss_nvme_open(1)==1);
+    data_release_fails=1;
+    assert(ss_nvme_close()==-1&&live_allocations==1&&drive.data&&!drive.control);
+    data_release_fails=0;
+    assert(ss_nvme_close()==1);nvme_closed();
     /* A port whose power cannot be given back is this device's fault: reported once, and the service then offers no
      * port. */
-    assert(!faults&&ss_pcie_open()==1);
+    assert(!faults&&ss_nvme_open(1)==1);
+    uint8_t *control=drive.control,*data=drive.data;
     rail_release_fails=1;
     assert(ss_pcie_close()==-1&&faults==1&&fault_step==F_CLOSE);
+    assert(ss_nvme_close()==-1&&drive.info.fault==N_PORT&&live_allocations==2);
     rail_release_fails=0;
-    assert(ss_pcie_open()==-1);
+    /* An open queued before the owner reported the fault must still leave the port closed. */
+    assert(dispatch(CALL_OPEN,NULL)==-1&&!port.open&&rail_held&&!clock_held);
+    assert(ss_pcie_open()==-1&&ss_nvme_open(1)==-1);
+    assert(!drive.open&&live_allocations==2&&drive.control==control&&drive.data==data);
+    /* A later port close can release the remaining lease without ever running hold_reset again. */
+    assert(ss_pcie_close()==-1&&ss_nvme_close()==-1&&close_op(NULL)==-1);
+    assert(live_allocations==2&&drive.control==control&&drive.data==data);
     puts("PASS pcie-service");
     return 0;
 }

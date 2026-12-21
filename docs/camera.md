@@ -276,7 +276,9 @@ comparison harness is outside the repository. [Reference comparison evidence](ev
 The in-tree [camera service check](../checks/camera-service.py) models sensor
 I2C, the clock gates, the receiver, DMA interrupts and IOMMU-backed frame
 memory. It exercises OV5640 VGA and 720p, OV5647 VGA with both module control
-polarities, slot ownership under drops, DMA errors and stop/restart.
+polarities, slot ownership under drops and DMA errors. It also checks
+that stop cancels a waiting reader and that a delayed release cannot
+free a frame in the next stream.
 These checks leave electrical operation and physical frame timing open.
 
 Physical acceptance requires an electrically matched OV5640 module and a

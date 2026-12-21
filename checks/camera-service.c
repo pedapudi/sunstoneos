@@ -42,7 +42,8 @@ static int pin_write(const struct a733_pin_lease_banked *lease,unsigned bank,uin
 
 /* --- environment stubs ------------------------------------------------------------------------------------------ */
 _Noreturn void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
-TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
+static TaskHandle_t caller=(void *)1;
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return caller;}
 int sunstone_deadline_register(void){return 1;}
 void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[4096];return stack;}
 TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
@@ -236,7 +237,15 @@ int os_owner_gic_enable(const struct gicv3_spi *g)
     if(g->intid==DMA_INTID)gic_dma=1;else{assert(g->intid==54);gic_i2c=1;event('i');}
     return 1;
 }
-int os_owner_gic_disable(const struct gicv3_spi *g){if(g->intid==DMA_INTID)gic_dma=0;else gic_i2c=0;return 1;}
+static int dma_mask_fails;
+int os_owner_gic_disable(const struct gicv3_spi *g)
+{
+    if(g->intid==DMA_INTID){
+        if(dma_mask_fails)return 0;
+        gic_dma=0;
+    }else gic_i2c=0;
+    return 1;
+}
 int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;abort();}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
 /* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
@@ -388,6 +397,8 @@ static void sensor_reset(void)
 /* --- the application's side and the DMA producer ------------------------------------------------------------------ */
 static unsigned wakes, frames_made, inject_error;
 static uint64_t held_y[SLOTS+1];static unsigned holding;
+static unsigned stop_wakes;
+void os_application_wake_task(TaskHandle_t t){assert(t==(void *)1);++stop_wakes;}
 void os_application_wake_task_from_isr(TaskHandle_t t,long *woken){assert(t==(void *)1);++wakes;*woken=1;}
 static uint8_t pattern(unsigned frame,unsigned plane,size_t i){return (uint8_t)(frame*29u+plane*101u+i*7u+(i>>9));}
 /* One frame: VSYNC latches the programmed addresses, the frame is written there, then frame done. */
@@ -417,8 +428,18 @@ static void produce(void)
     put(DMA_STATUS,get(DMA_STATUS)|DMA_FRAME_DONE|(inject_error&&frames_made>=inject_error?BIT(6):0));
     os_camera_irq();
 }
+static void (*during_wait)(void);
+static int wait_error;
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
 {
+    if(wait_error)return SUNSTONE_DEADLINE_ERROR;
+    if(during_wait){
+        void (*hook)(void)=during_wait;
+        during_wait=NULL;
+        caller=(void *)2;
+        hook();
+        caller=(void *)1;
+    }
     if(!ready(context))produce();
     if(ready(context))return 1;
     now_us=until;return 0;
@@ -467,6 +488,23 @@ static int cstart_fmt(unsigned w,unsigned h,uint32_t fmt)
 }
 static int cstart(unsigned w,unsigned h){return cstart_fmt(w,h,SUNSTONE_CAMERA_NV16);}
 static int cnext(struct sunstone_camera_frame *f){return camera.ops->next(camera.context,f,now_us+1000000u);}
+
+static void competing_next(void)
+{
+    struct sunstone_camera_frame f;
+    assert(camera.ops->next(camera.context,&f,now_us)==-1);
+}
+static void restart_stream(void)
+{
+    assert(camera.ops->stop(camera.context,0)==(dma_mask_fails?-1:1));
+    if(dma_mask_fails){
+        assert(gic_dma);
+        put(DMA_STATUS,DMA_FRAME_DONE);
+        os_camera_irq();
+        dma_mask_fails=0;
+    }
+    assert(cstart(640,480)==1);
+}
 
 static void test_ov5647(enum sensor_model_kind kind,const char *label)
 {
@@ -631,6 +669,10 @@ int main(void)
     assert(ss_csi_camera_info(&info)==1&&info.dropped>=3);
     for(unsigned h=0;h<holding;++h)assert(camera.ops->release(camera.context,kept[h].token,0)==1);
     holding=0;
+    /* After the blocked reader times out, the first available frame must not wake it. */
+    const unsigned expired=wakes;
+    produce();
+    assert(wakes==expired);
     assert(cnext(&f)==1&&fnv(&f)==expected(frames_made,640u*480u));
     assert(camera.ops->release(camera.context,f.token,0)==1);
     /* Frames that start and never report their end: each is dropped and gives its slot back, so the stream goes on. */
@@ -644,7 +686,32 @@ int main(void)
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==1&&!attached&&!held_memory&&!gic_dma);
     assert(!(get(PORT(0))&1u)&&!(get(DMA+0x200)&1u)&&!(get(VIPP)&3u)&&!(get(PHY(0))&1u)&&sensor[0x300e]==0x40);
     assert(cnext(&f)==-1);
-    assert(cstart(1280,720)==1&&cnext(&f)==1&&f.bytes[0]==1280u*720u&&camera.ops->stop(camera.context,0)==1);
+    assert(cstart(1280,720)==1&&cnext(&f)==1&&f.bytes[0]==1280u*720u);
+    const uint64_t stale=f.token;
+    assert(camera.ops->stop(camera.context,0)==1);
+    assert(cstart(640,480)==1);
+    const unsigned prior=wakes;
+    produce();  /* No next call yet in this stream. */
+    assert(wakes==prior&&cnext(&f)==1&&f.sequence==1);
+    assert(camera.ops->release(camera.context,stale,0)==-1&&camera.ops->release(camera.context,f.token,0)==1);
+    during_wait=competing_next;
+    assert(cnext(&f)==1&&wakes==prior+1&&camera.ops->release(camera.context,f.token,0)==1);
+    produce();  /* The last successful next has returned. */
+    assert(wakes==prior+1&&cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
+    assert(camera.ops->next(camera.context,&f,now_us)==0);
+    produce();
+    assert(wakes==prior+1&&cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
+    wait_error=1;
+    assert(cnext(&f)==-1);
+    wait_error=0;
+    produce();
+    assert(wakes==prior+1&&cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
+    during_wait=restart_stream;
+    assert(cnext(&f)==-1&&stop_wakes==1&&wakes==prior+1);
+    dma_mask_fails=1;
+    during_wait=restart_stream;
+    assert(cnext(&f)==-1&&stop_wakes==2&&wakes==prior+1);
+    assert(cnext(&f)==1&&f.sequence==1&&camera.ops->stop(camera.context,0)==1);
     /* A stop of the OS ends a stream and closes the camera. The application's memory is not given back. */
     assert(cstart(640,480)==1&&cnext(&f)==1&&end()==1&&cam.phase==CLOSED&&!sensor_streaming&&!attached&&!clock_held&&!pins_held);
     held_memory=0;
