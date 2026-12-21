@@ -333,23 +333,35 @@ static void cache(void *unused,uintptr_t address,size_t bytes)
         CPU_CLEAN_INVALIDATE(address+offset);
     CPU_DSB();
 }
+/* FreeRTOS task notifications can unmask interrupts. Defer the wake until
+ * after ERET. Waiting for the first completion would leave a stalled job
+ * without a deadline because the gated owner has no alarm. */
+enum { REARM_AFTER_RESUME = 2 };
 int ss_npu_queue_svc(void)
 {
     /* Entered with local IRQs masked by the real FreeRTOS SVC handler. */
     if(!opened||closed||!on_core(NULL)||identity(NULL)!=ring.producer)return -1;
     in_svc=1;
     int result=ss_npu_queue_service_progress(&ring,0,0);
-    in_svc=0;return result;
+    in_svc=0;
+    if(result==1&&direct.power_rearm){
+        direct.power_rearm=0;
+        return REARM_AFTER_RESUME;
+    }
+    return result;
 }
 static int doorbell(void *unused)
 {
     (void)unused;
 #ifdef __aarch64__
     register long result __asm__("x0");
-    __asm__ volatile("svc #120":"=r"(result)::"memory");return (int)result;
+    __asm__ volatile("svc #120":"=r"(result)::"memory");
 #else
-    return ss_npu_queue_svc(); /* the host has no supervisor call: the same entry runs in place */
+    const int result=ss_npu_queue_svc();
 #endif
+    if(result!=REARM_AFTER_RESUME)return (int)result;
+    xTaskNotifyGive(direct.power_task);
+    return 1;
 }
 static void progress(void *unused,BaseType_t *woken)
 {
@@ -394,7 +406,13 @@ int os_npu_queue_sdk_bind(void)
     direct.progress_from_isr=progress;direct.progress_cookie=NULL;
     return ss_npu_queue_service_bind(&ring,&b,NULL);
 }
-int os_npu_queue_sdk_step(void){return ss_npu_queue_service_step(&ring);}
+int os_npu_queue_sdk_step(void)
+{
+    /* A timeout wakes this task without an IRQ to retire the public fence. */
+    if(opened&&!closed&&atomic_load_explicit(&direct.queue.failed,memory_order_acquire))
+        ss_npu_queue_service_fail(&ring,0);
+    return ss_npu_queue_service_step(&ring);
+}
 int os_npu_queue_sdk_closed(void){return closed;}
 void os_npu_queue_sdk_fail(void)
 {

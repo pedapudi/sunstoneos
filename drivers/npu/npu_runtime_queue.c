@@ -133,7 +133,7 @@ static int ungate_here(struct npu_runtime_queue *q)
         ++q->power_stats.resume_requests;
         q->power_stats.last_request_to_ready_us = us;
         if (us > q->power_stats.max_request_to_ready_us) q->power_stats.max_request_to_ready_us = us;
-        q->power_rearm = 1;   /* the owner arms no alarm while gated: the next completion wakes it */
+        q->power_rearm = 1;   /* The doorbell wakes the owner after leaving the masked SVC. */
     }
     return 1;
 }
@@ -155,6 +155,9 @@ static int start(void *cookie, const struct a733_npu_command *c, uint64_t timeou
     }
     q->timeout_ticks = timeout * q->frequency / 1000000;
     if (!q->timeout_ticks) return 0;
+    /* A warm job can expire before the next busy alarm. A start in
+     * the completion handler uses the IRQ notification path below. */
+    if (q->power.initialized && timeout < q->power.part->delay_us) q->power_rearm = 1;
     q->started = ticks();
     q->power_resume_irq = 0;
     const uintptr_t base = q->runtime->native.registers;
@@ -294,9 +297,7 @@ static void irq(void *cookie, BaseType_t *woken)
         atomic_fetch_or_explicit(&q->runtime->service.signals->irq_pending, 2u, memory_order_release);
     }
     if (q->progress_from_isr) q->progress_from_isr(q->progress_cookie, woken);
-    /* Completion refreshes the idle time and wakes no task; the owner's alarm
-     * observes it. The first completion after an ungate at a doorbell wakes the
-     * owner once, so that it arms its idle alarm again. */
+    /* The owner's alarm observes the new idle time. */
     if (q->power.initialized && !q->queue.head &&
         atomic_load_explicit(&q->queue.completed, memory_order_acquire) == q->queue.submitted &&
         !atomic_load_explicit(&q->queue.failed, memory_order_acquire))
@@ -472,6 +473,10 @@ static void power_owner(void *argument)
                 notify_ready = 1;
             } else if (!power_idle(q)) {
                 deadline = ticks_to_us(q, now) + delay_us;
+                if (q->queue.head) {
+                    const uint64_t expiry = ticks_to_us(q, q->started + q->timeout_ticks);
+                    if (expiry < deadline) deadline = expiry;
+                }
             } else if (!npu_idle_eligible(&q->power, now)) {
                 deadline = ticks_to_us(q, npu_idle_deadline_ticks(&q->power));
             } else {

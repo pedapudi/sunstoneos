@@ -72,7 +72,7 @@ int npu_runtime_queue_claim(struct npu_runtime_queue *, struct npu_runtime *);
  * queues create no owner and remain on. The owner remains parked after return
  * because the shared deadline registry retains its task identity. */
 int npu_runtime_queue_power_start(struct npu_runtime_queue *, const struct npu_runtime_queue_power_config *);
-/* A job start ungates gated clocks in place (the EL0 doorbell needs no owner wake). A stop path that reaches NPU registers
+/* A job start ungates in place. The doorbell consumes power_rearm and wakes power_task outside the SVC. A stop path
  * outside a job calls this first: 1 the clocks run, 0 the queue is retained. */
 int npu_runtime_queue_ungate(struct npu_runtime_queue *);
 BaseType_t npu_runtime_queue_task_privileged(TaskFunction_t, void *);
