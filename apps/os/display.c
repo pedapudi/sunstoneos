@@ -81,10 +81,9 @@ static struct {
     struct sunstone_display_mode modes[MODES];
     unsigned mode_count;
     uint32_t bytes_per_pixel, frame_us, blank_us;
-    /* RCQ can still be fetching after a timed-out show. Its command page
-     * stays reserved and both surface holds stay live until shutdown. */
-    struct os_large_hold surfaces[2];
-    unsigned active;
+    /* Hold every mapped allocation until the DE is reset and detached. */
+    struct os_large_hold surfaces[OS_DISPLAY_MAPPINGS];
+    unsigned flip_pending;
     atomic_uint vblanks, live;
 } hd;
 
@@ -335,11 +334,16 @@ static const struct step de_down[]={{0xa00,1u<<31,0},{0xa04,1,0},{0xa04,1u<<16,0
 static const struct step de_up_steps[]={
     {0xa74,1u<<16,1u<<16},{0xa04,1u<<16,1u<<16},{0xa00,0x0700001f,0},{0xa04,1,1},{0xa00,1u<<31,1u<<31}
 };
-static int de_down_all(void)
+static int de_reset(void)
 {
     if(hd.de_up&&!ccu(de_down,3))return unsafe(F_DE_RESET,1);
-    if(!os_de_sys_put(&hd.de_sys))return unsafe(F_DE_RESET,3);
     hd.de_up=0;
+    return 1;
+}
+static int de_down_all(void)
+{
+    if(!de_reset())return 0;
+    if(!os_de_sys_put(&hd.de_sys))return unsafe(F_DE_RESET,3);
     return os_owner_clock_release(&hd.de)||unsafe(F_DE_RESET,4);
 }
 static int de_up(void)
@@ -522,12 +526,13 @@ static int off_all(void)
         if(!hd.link_stopped)return 0;
         hd.on=0;
     }
-    /* A timed-out RCQ may still have a command to fetch. Put the DE in
-     * reset before returning its master to bypass in that case. */
-    if(hd.surfaces[hd.active^1u].buffer.cell&&!de_down_all())return 0;
+    /* A disabled layer can still have pending requests. Verify the local
+     * reset before detaching the master and releasing allocation holds. */
+    if(!de_reset())return 0;
     if(!os_display_detach())return unsafe(F_DETACH,0);
-    const int active=os_large_drop(&hd.surfaces[hd.active]);
-    if(!os_large_drop(&hd.surfaces[hd.active^1u])||!active)return unsafe(F_MEMORY,2);
+    hd.flip_pending=0;
+    for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i)
+        if(!os_large_drop(&hd.surfaces[i]))return unsafe(F_MEMORY,2);
     const int de=de_down_all();
     return hdmi_down()&&de;
 }
@@ -605,23 +610,33 @@ static int show_op(void *p)
     if(!is_hdmi(a->output)||!hd.on)return -1;
     const struct sunstone_display_mode *m=&p720;
     const uint64_t row=(uint64_t)m->width*hd.bytes_per_pixel,bytes=(uint64_t)a->stride*(m->height-1u)+row;
-    const unsigned next=hd.active^1u;
-    struct os_large_hold *const pending=&hd.surfaces[next];
-    if(pending->buffer.cell)return -1;
-    if((a->pixels&3)||(a->stride&3)||a->stride<row||!os_large_hold(a->pixels,SS_ACCESS_READ,pending))
-        return note(F_MEMORY,0)-1;
-    const uint64_t base=pending->buffer.base,extent=pending->buffer.bytes;
+    if(hd.flip_pending)return -1;
+    if((a->pixels&3)||(a->stride&3)||a->stride<row)return note(F_MEMORY,0)-1;
+    struct os_large_hold *surface=NULL,*vacant=NULL;
+    for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i){
+        struct os_large_hold *h=&hd.surfaces[i];
+        if(!h->buffer.cell){if(!vacant)vacant=h;continue;}
+        if(a->pixels>=h->buffer.base&&a->pixels-h->buffer.base<h->buffer.bytes){
+            surface=h;break;
+        }
+    }
+    const int fresh=surface==NULL;
+    if(fresh){
+        if(!vacant)return note(F_MAP,0)-1;
+        if(!os_large_hold(a->pixels,SS_ACCESS_READ,vacant))return note(F_MEMORY,0)-1;
+        surface=vacant;
+    }
+    const uint64_t base=surface->buffer.base,extent=surface->buffer.bytes;
     if(bytes>extent-(a->pixels-base)){
-        note(F_MEMORY,0);goto unsubmitted;
+        note(F_MEMORY,0);goto unmapped;
+    }
+    if(!(surface->access&SS_ACCESS_UNCACHED)&&!os_display_clean(a->pixels,(size_t)row,a->stride,m->height)){
+        note(F_MEMORY,1);goto unmapped;
     }
     uint32_t iova,command_iova;
-    if(!os_display_map(base,extent,&iova,&command_iova)){
-        note(F_MAP,0);goto unsubmitted;
-    }
     uint32_t *c=os_display_command();
-    if(!c){note(F_MAP,0);goto unsubmitted;}
-    if(!(pending->access&SS_ACCESS_UNCACHED)&&!os_display_clean(a->pixels,(size_t)row,a->stride,m->height)){
-        note(F_MEMORY,1);goto unsubmitted;
+    if(!c||!os_display_map(base,extent,&iova,&command_iova)){
+        note(F_MAP,0);goto unmapped;
     }
     /* The command page: one block header (data address, length in bytes with the address's high byte, dirty,
      * register offset), a zero header that ends the list, and layer 0's attributes (enabled, global alpha), size,
@@ -642,21 +657,21 @@ static int show_op(void *p)
         if(busy)wr(DE+0x8150,rd(DE+0x8150)|1u);
         taskEXIT_CRITICAL();
         if(busy)break;
-        if(os_owner_now_us()>=submit_until){note(F_SUBMIT,rd(DE+0x8144));goto unsubmitted;}
+        if(os_owner_now_us()>=submit_until)return note(F_SUBMIT,rd(DE+0x8144))-1;
         os_owner_sleep_us(hd.blank_us);
     }
     /* The DE loads the queue at the end of the frame it scans, which is at most two field interrupts away; one frame
      * more is margin for the order of the DE's frame end and the TCON's field interrupt (a choice, sure it is enough). */
+    hd.flip_pending=1;
     if(!os_owner_wait(finished,NULL,started+3u*hd.frame_us))
         return unsafe(F_FLIP,rd(DE+0x8144))-1;
     wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|DE_FINISH);
-    if(!os_large_drop(&hd.surfaces[hd.active]))return unsafe(F_MEMORY,2)-1;
-    hd.active=next;
+    hd.flip_pending=0;
     hd.info.flip_us=(uint32_t)(os_owner_now_us()-started);++hd.info.flips;
     if(rd(TV+0xfc)&0x60000000)++hd.info.underflows;
     return 1;
-unsubmitted:
-    if(!os_large_drop(pending))(void)unsafe(F_MEMORY,2);
+unmapped:
+    if(fresh&&!os_large_drop(surface))(void)unsafe(F_MEMORY,2);
     return -1;
 }
 static int off_op(void *p)

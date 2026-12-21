@@ -455,6 +455,13 @@ static void reuse_raced(void)
 static int map_while_freed(void *s, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
 { (void)s; (void)bytes; (void)prot; *address = b->base + offset; free_raced(); return UMEM_OK; }
 static const struct umem_space_ops record_ops = {UMEM_SPACE_DEVICE, map_while_freed, 0, 0, 0};
+static int map_while_trimmed(void *space, const struct umem_buf *b, uint64_t offset, uint64_t bytes,
+                             unsigned prot, uint64_t *address)
+{
+    CHECK(umem_trim(&ledger, b, MIB) == 0, "another user trims the unmapped extent", 0, 0);
+    return fs_map(space, b, offset, bytes, prot, address);
+}
+static const struct umem_space_ops trim_ops = {UMEM_SPACE_DEVICE, map_while_trimmed, fs_unmap, 0, 0};
 static void case_map_races(void)
 {
     uint64_t va;
@@ -467,6 +474,12 @@ static void case_map_races(void)
     CHECK(umem_unmap(&ledger, &raced, &cpu_ops, &raced_cpu, va) == UMEM_NOT_OWNED, "an old handle removes no new mapping", 0, 0);
     CHECK(umem_unmap(&ledger, &reused, &cpu_ops, &raced_cpu, va) == 0, "the new mapping is there", 0, 0);
     CHECK(umem_free(&ledger, &reused) == 0 && umem_check(&ledger) == 0, "check", 0, 0);
+    struct fake_space trimmed = {.next = 0x4000};
+    CHECK(alloc_ready(req(4 * MIB, 1), &raced) == 0 &&
+          umem_map(&ledger, &raced, &trim_ops, &trimmed, 0, raced.bytes, UMEM_PROT_READ, &va) == UMEM_INVALID,
+          "a concurrent trim invalidates the original full extent", 0, 0);
+    CHECK(trimmed.unmaps == 1 && umem_device_maps(&ledger, &raced) == 0 &&
+          umem_free(&ledger, &raced) == 0 && umem_check(&ledger) == 0, "undo the callback's mapping", 0, 0);
 }
 
 static void case_extent_holds(void)

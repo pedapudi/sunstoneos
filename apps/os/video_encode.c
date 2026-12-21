@@ -161,7 +161,7 @@ static struct {
     RECORD(struct venc_check_record info;)
     uint64_t submit_refusal; /* synchronous diagnostic owned by the submitting task */
     uint64_t limit; /* the deadline of the picture or the call that runs */
-    TaskHandle_t waiter;
+    _Atomic(TaskHandle_t) waiter;
 } ve={.u={.owner=&owner,.binding=&ve.platform.encoder,.calls=&binding_calls,.core=&ve.platform.encoder.unit,
          .cold_step=&ve.platform.encoder.cold_step,.site=0x961,.cold_fault=VE_STEP_COLD,.close_fault=VE_STEP_CLOSE},
      .gic={GICD,VE_INTID}};
@@ -717,7 +717,7 @@ static void frame_done(uint64_t n,int result)
     record->done.sequence=(uint32_t)n;
     record->result=result;
     atomic_store_explicit(&ve.finished,n+1,memory_order_release);
-    os_application_wake_task(ve.waiter);
+    os_application_wake_task(atomic_load_explicit(&ve.waiter,memory_order_relaxed));
 }
 /* Publish failed pictures once shutdown and cache handback make them reusable. */
 static void fail_rest(void)
@@ -1073,6 +1073,7 @@ static int do_close(void)
     copy_record();
     RECORD(if(faulted)ve.info.failed=at_fault;)
     ve.closed=1;
+    fail_rest();
     if(!stopping()&&
        atomic_load_explicit(&ve.reaped,memory_order_acquire)==atomic_load(&ve.submitted))release_queue();
     video_unit_closed(&ve.u);
@@ -1081,10 +1082,7 @@ static int do_close(void)
 /* A FAULT service outside a stop: unavailable, and its close puts the encoder in reset with its clocks gated. */
 static void contain(void)
 {
-    if(video_unit_contained(&ve.u)){
-        (void)do_close();
-        if(phase()==VU_CLOSED)fail_rest();
-    }
+    if(video_unit_contained(&ve.u))(void)do_close();
 }
 static int same_stream(struct ss_video_encode_stream_config a,struct ss_video_encode_stream_config b)
 {return a.outstanding==b.outstanding&&a.h264_picture_bytes==b.h264_picture_bytes;}
@@ -1105,7 +1103,6 @@ static int dispatch(unsigned call,void *arg)
 static int stop_close(void)
 {
     if(video_unit_closable(&ve.u))(void)do_close();
-    if(phase()==VU_CLOSED)fail_rest();
     return video_unit_stopped(&ve.u);
 }
 /* The owner serves calls as OS_OWNER_SERVE does (apps/os/device-owner.h), and between them works the stream's queue. */
@@ -1230,7 +1227,7 @@ int ss_video_encode_submit_until(const struct ss_video_encode_job *job,uint64_t 
     struct ve_record *record=record_of(n);
     record->job=*job;
     record->until=deadline_us;
-    ve.waiter=xTaskGetCurrentTaskHandle();
+    atomic_store_explicit(&ve.waiter,xTaskGetCurrentTaskHandle(),memory_order_relaxed);
     atomic_store_explicit(&ve.submitted,n+1,memory_order_release);
     taskEXIT_CRITICAL();
     xTaskNotifyGive(owner.task);

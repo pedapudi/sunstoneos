@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/os/video_encode.c', 'apps/os/video-unit.c', 'apps/os/video-unit.h', 'apps/os/large-dma.h', 'apps/os/device-owner.c', 'apps/os/device-owner.h', 'checks/os-venc-service.c', 'drivers/video/a733_video_encode_platform.c',
                 'drivers/video/a733_video_h264_encode.c', 'drivers/video/a733_video_jpeg_encode.c', 'drivers/video/a733_video_unit.c',
                 'checks/result_cache.py']
-CASES = ['open-close', 'close-mask-busy', 'close-mask-enabled', 'open-deadline', 'quiesce-open', 'h264-stream',
+CASES = ['open-close', 'close-queued', 'close-mask-busy', 'close-mask-enabled', 'open-deadline', 'quiesce-open', 'h264-stream',
          'h264-capacity', 'h264-memory', 'jpeg-stream', 'jpeg-alias', 'queue', 'queue-memory', 'deadline', 'hang', 'hang-retained', 'quiesce',
          'quiesce-active', 'quiesce-fault', 'jpeg-padding', 'h264-padding', 'late-owner', 'submit-fault']
 UNITS = ['checks/os-venc-service.c', 'apps/os/video-unit.c', 'drivers/video/a733_video_encode_platform.c', 'drivers/video/a733_video_unit.c',

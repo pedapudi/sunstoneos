@@ -283,6 +283,12 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 
 /* --- the application's side -------------------------------------------------------------------------------------------------- */
 #define CHECK(c) do{if(!(c)){fprintf(stderr,"FAIL %s:%d: %s\n",__FILE__,__LINE__,#c);abort();}}while(0)
+static void resume_for_close(void *unused)
+{
+    (void)unused;
+    CHECK(owner.head&&os_owner_call_op(owner.head)==CALL_CLOSE);
+    vTaskResume(owner.task);
+}
 static int app_call(int (*f)(void)){for(unsigned i=0;i<2000;++i){const int r=f();if(r)return r;ss_video_encode_wait(10000);}CHECK(!"call did not finish");return 0;}
 static struct ss_video_encode_job job(unsigned k,unsigned w,unsigned h,unsigned codec,unsigned flags){
     struct ss_video_encode_job j={.input_base=slots[0].base,.output_base=slots[1].base,.input_offset=(uint64_t)(k%4)*SLOT_IN,.output_offset=(uint64_t)(k%4)*SLOT_OUT,
@@ -475,6 +481,19 @@ static void test(void *arg){
         uint32_t step=0;
         CHECK(q==-1&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_IOMMU_FAULT);
         CHECK(model_closes==1&&model_close_faulted&&!buffer_holds);
+    }else if(!strcmp(name,"close-queued")){
+        /* Queue and close before the owner can take its first picture. */
+        vTaskSuspend(owner.task);
+        for(unsigned n=0;n<2;++n){
+            struct ss_video_encode_job j=job(n,640,480,SS_VIDEO_CODEC_JPEG,0);
+            CHECK(ss_video_encode_submit(&j)==1);
+        }
+        CHECK(!triggers&&atomic_load(&ve.finished)==0);
+        host_run_at(host_time_us()+1,resume_for_close,NULL);
+        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1&&!triggers);
+        struct ss_video_encode_done d;
+        for(unsigned n=0;n<2;++n)CHECK(ss_video_encode_reap(&d)==-1&&d.sequence==n);
+        CHECK(ss_video_encode_reap(&d)==0);
     }else if(!strcmp(name,"open-close")){
         mask_busy=2;
         CHECK(app_call(ss_video_encode_close)==1);

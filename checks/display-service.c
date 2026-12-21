@@ -24,6 +24,9 @@ enum os_pck_media_client { OS_PCK_DISPLAY=4 };
 static unsigned os_pck_media_client(enum os_pck_media_client r){return 40u+r;}
 struct a733_pin_handoff;
 #include "../apps/os/display.c"
+#include "../apps/os/iommu.h"
+#include "../apps/os/owner-memory.h"
+#include "aarch64_device_memory.h"
 #include "../apps/os/de-sys.c"
 /* One model task: the DE_SYS users' mutex is a flag, which no call may find taken. */
 static int mutex_taken;
@@ -70,10 +73,11 @@ static unsigned domain10_seq,de_opened,vo1_asserts,seq,vo1_assert,vo1_release_se
 static uint64_t de_stop_us,detach_us;
 static uint32_t frame_period=16737;   /* 1650 x 750 / 73.9375 MHz */
 static uint64_t next_frame;
-static int rcq_pending,hold_rcq,fail_detach;
+static int rcq_pending,hold_rcq,fail_detach,fail_clean,hold_blank;
 static unsigned buffer_holds;
 static uint32_t command_page[1024] __attribute__((aligned(4096)));
 static uint8_t app_memory[8u<<20] __attribute__((aligned(1u<<21)));
+static uint8_t more_memory[4][4u<<20] __attribute__((aligned(1u<<21)));
 static unsigned app_access=SS_ACCESS_READ|SS_ACCESS_WRITE;
 #define CMD_IOVA 0x10000000u
 #define APP_IOVA 0x10200000u
@@ -122,7 +126,7 @@ uint32_t os_owner_rd(uintptr_t a)
         uint32_t *s=reg(a);
         /* Busy while display 1 runs and TCON scans the active lines of a frame. */
         const uint64_t into=now_us+frame_period-next_frame;   /* time into the current frame; the blank is its end */
-        const int busy=(de_top[0x140/4]&1)&&(tv_w[0x90/4]>>31)&&into<frame_period-669u;
+        const int busy=!hold_blank&&(de_top[0x140/4]&1)&&(tv_w[0x90/4]>>31)&&into<frame_period-669u;
         if(!busy&&(de_top[0x140/4]&1)&&(tv_w[0x90/4]>>31))++busy_misses;
         return (*s&~DE_BUSY)|(busy?DE_BUSY:0);
     }
@@ -167,9 +171,10 @@ void os_owner_wr8(uintptr_t a,uint8_t v)
     }
     hdmi_b[o]=v;
 }
-static int ccu_stuck;
+static int ccu_stuck,ccu_stuck_de;
 int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 {
+    if(ccu_stuck_de&&a==CCU+0xa04&&(mask&0x10000u)&&!(value&0x10000u))return 0;
     if(ccu_stuck&&a==CCU+0x16cc&&!(value&mask))return 0;   /* VO1's top cannot be put back in reset */
     if(a==SYSCTRL+0x160){sys160=(sys160&~mask)|(value&mask);return 1;}
     if(a==SYSCTRL+0x164){sys164=(sys164&~mask)|(value&mask);return 1;}
@@ -313,25 +318,91 @@ int os_display_domain(uint32_t *detail)
     if(!domain1_on){domain1_on=1;domain_seq=++seq;}
     return 1;
 }
-uint32_t *os_display_command(void){return command_page;}
-int os_display_map(uint64_t base,uint64_t bytes,uint32_t *iova,uint32_t *command_iova)
+static uint64_t mapped_bases[OS_DISPLAY_MAPPINGS];
+static struct os_iommu_iova *ranges[OS_DISPLAY_MAPPINGS+1];
+static struct a733_iommu_owner iommu;
+void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned flags)
 {
-    assert(base==(uintptr_t)app_memory&&bytes==sizeof app_memory&&de_clocked());
-    if(!attached){attached=1;++maps;}
-    *iova=APP_IOVA;*command_iova=CMD_IOVA;return 1;
+    assert(bytes==4096&&align==4096&&flags==OS_MEMORY_DEVICE);
+    return command_page;
 }
-int os_display_detach(void)
+int os_iommu_iova(uint64_t bytes,uint64_t align,uint64_t *iova,struct os_iommu_iova *range,
+                  uint16_t masters,uint64_t guard)
 {
-    if(attached){assert(!(de_top[0x140/4]&1)&&now_us-de_stop_us>=frame_period);detach_seq=++seq;detach_us=now_us;}
+    assert(masters==(1u<<8)&&!guard&&!range->masters);
+    const unsigned command_slot=OS_DISPLAY_MAPPINGS;
+    unsigned slot=command_slot;
+    if(align!=4096){
+        for(slot=0;slot<command_slot&&ranges[slot];++slot){}
+        assert(slot<command_slot);
+    }
+    assert(!ranges[slot]);
+    *iova=slot==command_slot?CMD_IOVA:APP_IOVA+slot*sizeof app_memory;
+    *range=(struct os_iommu_iova){.iova=*iova,.bytes=bytes,.masters=masters};
+    ranges[slot]=range;
+    return 1;
+}
+static void map_spans(const struct a733_iommu_span *s,unsigned n)
+{
+    assert(de_clocked());
+    for(unsigned i=0;i<n;++i){
+        const unsigned slot=s[i].iova==CMD_IOVA?OS_DISPLAY_MAPPINGS:(unsigned)((s[i].iova-APP_IOVA)/sizeof app_memory);
+        assert(ranges[slot]&&ranges[slot]->iova==s[i].iova&&ranges[slot]->bytes==s[i].bytes&&s[i].access==A733_IOMMU_READ);
+        if(slot<OS_DISPLAY_MAPPINGS){
+            assert(!mapped_bases[slot]);
+            mapped_bases[slot]=s[i].physical;++maps;
+        }else assert(s[i].physical==(uintptr_t)command_page);
+    }
+}
+int os_iommu_attach(uint16_t masters,const struct a733_iommu_span *s,unsigned n)
+{
+    assert(!attached&&masters==(1u<<8)&&n==2);
+    map_spans(s,n);
+    iommu.attached=masters;attached=1;
+    return 1;
+}
+int os_iommu_map(const struct a733_iommu_span *s,unsigned n,uint16_t masters)
+{
+    assert(attached&&masters==(1u<<8)&&n==1);
+    map_spans(s,n);
+    return 1;
+}
+int os_iommu_release(struct os_iommu_iova *range)
+{
+    for(unsigned i=0;i<=OS_DISPLAY_MAPPINGS;++i)
+        if(ranges[i]==range){
+            assert(i==OS_DISPLAY_MAPPINGS||!mapped_bases[i]);
+            ranges[i]=NULL;*range=(struct os_iommu_iova){0};return 1;
+        }
+    return 0;
+}
+int os_iommu_detach(uint16_t masters)
+{
+    assert(attached&&masters==(1u<<8)&&!de_clocked()&&!(de_top[0x140/4]&1)&&now_us-de_stop_us>=frame_period);
+    detach_seq=++seq;detach_us=now_us;
     if(fail_detach)return 0;
-    rcq_pending=0;attached=0;return 1;
+    memset(mapped_bases,0,sizeof mapped_bases);
+    for(unsigned i=0;i<=OS_DISPLAY_MAPPINGS;++i)
+        if(ranges[i])assert(os_iommu_release(ranges[i])==1);
+    rcq_pending=0;attached=0;iommu.attached=0;
+    return 1;
 }
+const struct a733_iommu_owner *os_iommu_owner(void){return &iommu;}
 int os_large_hold(uint64_t address,unsigned required,struct os_large_hold *hold)
 {
-    if(address<(uintptr_t)app_memory||address>=(uintptr_t)app_memory+sizeof app_memory||
-       (app_access&required)!=required)return 0;
+    uint64_t base=(uintptr_t)app_memory,bytes=sizeof app_memory;
+    unsigned access=app_access;
+    if(address<base||address-base>=bytes){
+        bytes=sizeof more_memory[0];
+        unsigned i=0;
+        while(i<4&&(address<(uintptr_t)more_memory[i]||address-(uintptr_t)more_memory[i]>=bytes))++i;
+        if(i==4)return 0;
+        base=(uintptr_t)more_memory[i];
+        if(i==0)access|=SS_ACCESS_UNCACHED;
+    }
+    if((access&required)!=required)return 0;
     assert(!hold->buffer.cell);
-    *hold=(struct os_large_hold){.buffer={(uintptr_t)app_memory,sizeof app_memory,1,(void *)app_memory},.access=app_access};
+    *hold=(struct os_large_hold){.buffer={base,bytes,1,(void *)(uintptr_t)base},.access=access};
     ++buffer_holds;
     return 1;
 }
@@ -339,13 +410,18 @@ int os_large_drop(struct os_large_hold *hold)
 {
     if(hold->buffer.cell){
         assert(buffer_holds&&!rcq_pending);
+        for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i)assert(mapped_bases[i]!=hold->buffer.base);
         --buffer_holds;
         *hold=(struct os_large_hold){0};
     }
     return 1;
 }
-int os_display_clean(uintptr_t first,size_t row_bytes,size_t stride,size_t rows)
-{assert(row_bytes==1280u*4u&&stride==1280u*4u&&rows==720u&&first>=(uintptr_t)app_memory);++cleans;return 1;}
+int aarch64_device_cache_rect(enum aarch64_cache_op op,uintptr_t first,size_t row_bytes,size_t stride,size_t rows)
+{
+    assert(op==AARCH64_CACHE_CLEAN&&row_bytes==1280u*4u&&stride==1280u*4u&&rows==720u&&first);
+    if(fail_clean)return 0;
+    ++cleans;return 1;
+}
 
 /* --- the sink ------------------------------------------------------------------------------------------------------- */
 static uint8_t edid[256];
@@ -464,9 +540,8 @@ int main(void)
     busy_misses=0;
     assert(ss_display_show(0,frames[0],1280u*4u)==1&&ovl_w[4]==APP_IOVA&&busy_misses==2);
     /* Uncached memory needs no cleaning. */
-    app_access|=SS_ACCESS_UNCACHED;
-    assert(ss_display_show(0,frames[1],1280u*4u)==1&&cleans==7);
-    app_access&=~(unsigned)SS_ACCESS_UNCACHED;
+    assert(ss_display_show(0,more_memory[0],1280u*4u)==1&&cleans==7&&buffer_holds==2);
+    assert(maps==2&&mapped_bases[0]==(uintptr_t)app_memory);
     /* Refused shows change nothing: a pitch that is not a multiple of 4, one shorter than a row, memory not taken
      * from the OS, a frame that runs past its extent, memory the application cannot read. */
     const uint32_t shown=ovl_w[4];
@@ -475,7 +550,7 @@ int main(void)
     assert(ss_display_show(0,elsewhere,5120)==-1);
     assert(ss_display_show(0,app_memory+sizeof app_memory-5120u*719u,5120)==-1);
     app_access=SS_ACCESS_WRITE;
-    assert(ss_display_show(0,frames[0],5120)==-1);
+    assert(ss_display_show(0,more_memory[1],5120)==-1);
     app_access=SS_ACCESS_READ|SS_ACCESS_WRITE;
     assert(ovl_w[4]==shown&&ss_display_show(1,frames[0],5120)==-1);
     /* While on, listing and modes read the live state without a reset. */
@@ -483,15 +558,33 @@ int main(void)
     assert(ss_display_outputs(out)==3&&out[0].on&&out[0].state==SS_DISPLAY_CONNECTED&&vo1_asserts==asserted);
     assert(ss_display_modes(0,modes,4)==1);
 
-    /* A timed-out queue still owns its command words and both surfaces. */
+    /* Cache failures leave no mapping. A missing submit window retains
+     * mappings already installed, including the old scanout allocations. */
+    fail_clean=1;
+    for(unsigned n=0;n<OS_DISPLAY_MAPPINGS;++n)
+        assert(ss_display_show(0,more_memory[1],5120)==-1&&maps==2&&buffer_holds==2);
+    fail_clean=0;
+    hold_blank=1;
+    for(unsigned n=0;n<OS_DISPLAY_MAPPINGS;++n)
+        assert(ss_display_show(0,more_memory[1],5120)==-1&&maps==3&&buffer_holds==3&&!rcq_pending);
+    hold_blank=0;
+    assert(ss_display_show(0,more_memory[2],5120)==1&&maps==4&&buffer_holds==4);
+    assert(ss_display_show(0,more_memory[3],5120)==-1&&maps==4&&buffer_holds==4);
+    assert(ss_display_show(0,frames[0],5120)==1&&ovl_w[4]==APP_IOVA&&maps==4);
+
+    /* A timed-out queue still owns its command words and all mapped surfaces. */
     hold_rcq=1;
-    assert(ss_display_show(0,frames[0],5120)==-1&&rcq_pending&&buffer_holds==2);
+    assert(ss_display_show(0,more_memory[2],5120)==-1&&rcq_pending&&buffer_holds==4);
     uint32_t pending_words[13];
     memcpy(pending_words,command_page,sizeof pending_words);
-    assert(ss_display_show(0,frames[1],5120)==-1&&buffer_holds==2);
+    assert(ss_display_show(0,frames[1],5120)==-1&&buffer_holds==4);
     assert(!memcmp(pending_words,command_page,sizeof pending_words));
+    const unsigned last_detach=detach_seq;
+    ccu_stuck_de=1;
+    assert(ss_display_off(0)==-1&&buffer_holds==4&&rcq_pending&&detach_seq==last_detach);
+    ccu_stuck_de=0;
     fail_detach=1;
-    assert(ss_display_off(0)==-1&&buffer_holds==2&&rcq_pending);
+    assert(ss_display_off(0)==-1&&buffer_holds==4&&rcq_pending);
     fail_detach=0;
     hold_rcq=0;
 

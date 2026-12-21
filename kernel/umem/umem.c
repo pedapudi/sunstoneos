@@ -650,11 +650,14 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
     uint64_t a = 0;
     r = ops->map(space, b, offset, bytes, prot, &a);
     lock(u);
-    if (r || !live(b)) {
+    /* An unmapped extent can be trimmed while the callback runs. */
+    const int current = live(b);
+    if (r || !current || offset > c->e.bytes || bytes > c->e.bytes - offset) {
+        const int result = r ? r : !current ? UMEM_NOT_OWNED : UMEM_INVALID;
         cell_put(u, m);
         unlock(u);
         if (!r && ops->unmap) ops->unmap(space, a, bytes);
-        return r ? r : UMEM_NOT_OWNED;
+        return result;
     }
     m->m.kind = KIND_MAP; m->m.prot = (uint16_t)prot; m->m.address = a; m->m.bytes = bytes;
     m->m.space = space; m->m.ops = ops;
