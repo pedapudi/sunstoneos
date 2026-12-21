@@ -197,7 +197,9 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usbserial-probe")
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c"
-            "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/control.c")
+            "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/control.c"
+            "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/camera.c"
+    LIBRARIES sunstone-a733-os-video-decode)
   add_sunstone_image(sunstone-a733-os-usb-webcam APPLICATION usb-webcam)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-keyboard-check")
   add_sunstone_application(usb-keyboard-check

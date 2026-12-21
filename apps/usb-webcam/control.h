@@ -6,6 +6,8 @@
 #include <stddef.h>
 
 #define CONTROL_MAGIC UINT32_C(0x31544355) /* UCT1 */
+#define DECODE_MAGIC UINT32_C(0x32544355) /* UCT2 */
+#define COUNTER_PER_US 24u
 #define CONTROL_PERIOD_US 1000u
 #define CONTROL_PERIODS 2000u
 #define CONTROL_MAX_FRAMES 128u
@@ -34,13 +36,29 @@ struct control_result {
     uint32_t frames, extra_frames, jpeg_bytes;
     struct control_phase phase[2];
     struct control_frame frame[CONTROL_MAX_FRAMES];
-    uint8_t jpeg[CONTROL_JPEG_BYTES];
+};
+/* UCT1 appends the first JPEG. UCT2 appends this report, the last
+ * gathered JPEG and its packed pixels if decoding succeeded. */
+struct decode_frame {
+    uint64_t gathered, released, trigger, irq, published, returned;
+};
+struct decode_report {
+    int32_t allocated, opened, closed, freed;
+    uint32_t fault_step, fault_value, decoded, pixel_bytes;
+    struct decode_frame frame[CONTROL_MAX_FRAMES];
 };
 _Static_assert(sizeof(struct control_sample) == 16, "control sample wire size");
 _Static_assert(sizeof(struct control_frame) == 24, "camera frame wire size");
 _Static_assert(offsetof(struct control_result, phase) == 40, "control header wire size");
 
-#define USB_WEBCAM_CONTROL_BYTES sizeof(struct control_result)
+_Static_assert(sizeof(struct decode_frame) == 48, "decode frame wire size");
+_Static_assert(offsetof(struct decode_report, frame) == 32, "decode header wire size");
+#define CONTROL_PIXEL_BYTES (1920u * 1080u * 3u / 2u)
+#define USB_WEBCAM_CONTROL_BYTES (sizeof(struct control_result) + sizeof(struct decode_report) + \
+                                  CONTROL_JPEG_BYTES + CONTROL_PIXEL_BYTES)
+void usb_webcam_camera_phase(struct control_result *result, void *work, uint64_t end);
+void *usb_webcam_camera_open(struct control_result *result);
+void usb_webcam_decoder_close(struct control_result *result, void *work);
 void usb_webcam_control_if_requested(void);
 
 #endif

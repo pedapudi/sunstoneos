@@ -14,13 +14,10 @@
 enum {
     CONTROL_CORE = 4, CONTROL_PRIORITY = 5, GPIO_PIN = 36,
     ADC_CHANNELS = 1u, ADC_SOURCE_OHMS = 10100u, /* conservative for the board selection dividers */
-    COUNTER_PER_US = 24u, CAMERA_WAIT_US = 20000u,
-    CAMERA_NOT_READY = -4, CAMERA_RELEASE_FAILED = -5
 };
 const struct ss_rt_cores ss_rt_cores = {.mask = SS_CORE(CONTROL_CORE)};
 
 #define PHASE_TICKS ((uint64_t)CONTROL_PERIODS * CONTROL_PERIOD_US * COUNTER_PER_US)
-#define CAMERA_TIMEOUT_US UINT64_C(100000000)
 #define CLOCK_READY_US 2000000u
 static struct control_result *result;
 static StaticTask_t control_tcb;
@@ -115,72 +112,6 @@ static void join_phase(unsigned i)
     }
 }
 
-static int prime_camera(void)
-{
-    const struct ss_usb_camera_mode mode = {SS_USB_FRAME_MJPEG, 1920, 1080, 30};
-    struct ss_usb_camera_mode chosen;
-    if (ss_usb_camera_select(&mode, &chosen) != 1) return -1;
-    const uint64_t until = now_us() + CAMERA_TIMEOUT_US;
-    while (now_us() < until) {
-        struct ss_usb_camera_frame frame;
-        const int got = ss_usb_camera_acquire(&frame);
-        if (got == 1) return ss_usb_camera_release(frame.token) == 1 ? 1 : CAMERA_RELEASE_FAILED;
-        if (got == -1 || got == SS_USB_HOST_FAILED) return got;
-        ss_progress();
-        ss_usb_wait(CAMERA_WAIT_US);
-    }
-    return CAMERA_NOT_READY;
-}
-
-static void record_frame(const struct ss_usb_camera_frame *frame, uint64_t acquired)
-{
-    if (result->frames == CONTROL_MAX_FRAMES) {
-        ++result->extra_frames;
-        return;
-    }
-    struct control_frame *record = &result->frame[result->frames++];
-    *record = (struct control_frame){acquired, frame->sequence, (uint32_t)frame->bytes, 0};
-    if (frame->format != SS_USB_FRAME_MJPEG || frame->width != 1920 || frame->height != 1080 ||
-        frame->bytes < 4 || frame->bytes > CONTROL_JPEG_BYTES) return;
-
-    size_t total = 0;
-    uint8_t first[2] = {0};
-    for (size_t i = 0; i < frame->slice_count; ++i) {
-        const struct ss_usb_frame_slice *slice = &frame->slices[i];
-        if (slice->bytes > frame->bytes - total) return;
-        for (size_t j = 0; j < slice->bytes && total + j < sizeof(first); ++j)
-            first[total + j] = slice->data[j];
-        if (!result->jpeg_bytes && slice->bytes)
-            memcpy(result->jpeg + total, slice->data, slice->bytes);
-        total += slice->bytes;
-    }
-    if (total != frame->bytes || first[0] != 0xff || first[1] != 0xd8) return;
-    record->valid = 1;
-    if (!result->jpeg_bytes) result->jpeg_bytes = (uint32_t)total;
-}
-
-static void camera_phase(uint64_t end)
-{
-    while (ss_counter_ticks() < end) {
-        struct ss_usb_camera_frame frame;
-        const int got = ss_usb_camera_acquire(&frame);
-        if (got == 1) {
-            const uint64_t acquired = ss_counter_ticks();
-            if (acquired >= result->phase[1].began && acquired < end) record_frame(&frame, acquired);
-            if (ss_usb_camera_release(frame.token) != 1) {
-                result->camera_status = CAMERA_RELEASE_FAILED;
-                break;
-            }
-        } else if (got < 0) {
-            result->camera_status = got;
-            break;
-        } else {
-            ss_usb_wait(CAMERA_WAIT_US);
-        }
-        ss_progress();
-    }
-}
-
 void usb_webcam_control_if_requested(void)
 {
     const int fd = ss_file_open("/input/control", SS_FILE_READ);
@@ -188,12 +119,16 @@ void usb_webcam_control_if_requested(void)
     char mode[8];
     const long bytes = ss_file_read(fd, 0, mode, sizeof(mode));
     (void)ss_file_close(fd);
-    const int camera = bytes == 7 && !memcmp(mode, "camera\n", 7);
+    const int decode = bytes == 7 && !memcmp(mode, "decode\n", 7);
+    const int camera = decode || (bytes == 7 && !memcmp(mode, "camera\n", 7));
     if (!camera && (bytes != 5 || memcmp(mode, "idle\n", 5))) ss_fail(9);
 
-    result = calloc(1, sizeof(*result));
+    const size_t header = sizeof(*result) + (decode ? sizeof(struct decode_report) : 0);
+    const size_t payload = decode ? CONTROL_JPEG_BYTES + CONTROL_PIXEL_BYTES : camera ? CONTROL_JPEG_BYTES : 0;
+    result = malloc(header + payload);
     if (!result) ss_fail(7);
-    result->magic = CONTROL_MAGIC;
+    memset(result, 0, header);
+    result->magic = decode ? DECODE_MAGIC : CONTROL_MAGIC;
     result->camera_requested = (uint32_t)camera;
 
     /* Match the video-decoder fixture's two-second bound for settling at the
@@ -219,14 +154,20 @@ void usb_webcam_control_if_requested(void)
         start_phase(0, (now_us() + CONTROL_PERIOD_US) * COUNTER_PER_US);
         join_phase(0);
         if (camera) {
-            result->camera_status = prime_camera();
+            void *work = usb_webcam_camera_open(result);
             const uint64_t began = result->camera_status == 1 ? (now_us() + CONTROL_PERIOD_US) * COUNTER_PER_US : 0;
             start_phase(1, began);
-            if (began) camera_phase(began + PHASE_TICKS);
+            if (began) usb_webcam_camera_phase(result, work, began + PHASE_TICKS);
+            if (work) usb_webcam_decoder_close(result, work);
             join_phase(1);
         }
         result->gpio_close = ss_gpio_close(GPIO_PIN);
     }
     if (result->adc_open == 1) result->adc_close = ss_adc_close();
-    ss_finish(result, offsetof(struct control_result, jpeg) + result->jpeg_bytes);
+    size_t bytes_out = header + result->jpeg_bytes;
+    if (decode) {
+        const struct decode_report *report = (const void *)(result + 1);
+        bytes_out += report->pixel_bytes;
+    }
+    ss_finish(result, bytes_out);
 }

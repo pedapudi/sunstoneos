@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tools/uvc-frames.py reads the usb-webcam result layout and converts YUYV with the BT.601 limited-range matrix.
+"""Exercise the webcam camera window, control report and BT.601 limited-range YUYV conversion.
 
 The check builds a result as apps/usb-webcam/main.c lays it out (six header words, four four-word frame slots, a list
 of two modes, the frames back to back) with two 4x2 YUYV frames: limited-range white, black and the 75% colour bars' red and blue
@@ -14,6 +14,8 @@ import struct
 import subprocess
 import sys
 import zlib
+
+from harness import CLANG, SANITIZE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
@@ -111,6 +113,61 @@ def check_control_overlap():
     print('PASS webcam control: both windows require verified output and camera overlap uses write completion')
 
 
+def check_camera_window(out):
+    host = runpy.run_path(str(ROOT / 'apps/usb-webcam/control.py'))
+    binary = out / 'camera'
+    subprocess.run([CLANG, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', *SANITIZE,
+                    '-I', ROOT / 'include', '-I', ROOT / 'apps/usb-webcam',
+                    ROOT / 'checks/uvc-frames.c', ROOT / 'apps/usb-webcam/camera.c',
+                    ROOT / 'drivers/video/a733_video_jpeg.c', '-o', binary], check=True)
+
+    # A baseline 4:2:0 image. Each of the six blocks in a 16x16 MCU has
+    # one bit for DC category zero and one bit for end of block.
+    def segment(marker, payload):
+        return struct.pack('>BBH', 255, marker, len(payload) + 2) + payload
+
+    jpeg = (b'\xff\xd8' + segment(0xdb, bytes(1) + bytes([1]) * 64)
+            + segment(0xc0, struct.pack('>BHHB', 8, 1080, 1920, 3) + bytes([1, 34, 0, 2, 17, 0, 3, 17, 0]))
+            + segment(0xc4, bytes([0, 1]) + bytes(16) + bytes([16, 1]) + bytes(16))
+            + segment(0xda, bytes([3, 1, 0, 2, 0, 3, 0, 0, 63, 0]))
+            + bytes(120 * 68 * 12 // 8) + b'\xff\xd9')
+
+    def run(case):
+        return subprocess.run([binary, case], input=jpeg, stdout=subprocess.PIPE, env=environment(),
+                              timeout=10, check=True).stdout
+
+    raw = run('good')
+    stats, saved, pixels = host['unpack_result'](raw)
+    assert not host['failures'](stats), stats
+    assert saved == jpeg and pixels == bytes([2]) * host['PIXEL_BYTES']
+    timing = stats['decoder']['timing_us']
+    assert timing['gather']['max'] == 1 and timing['release']['max'] == 3
+    assert timing['trigger_to_irq']['p50'] == 2 and timing['irq_to_publish']['p50'] == 2
+    try:
+        host['unpack_result'](raw[:-1])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('short YU12 output accepted')
+    for case, status, count in [('allocate', -6, 0), ('open', -7, 0), ('release', -5, 1),
+                                ('bad-slice', -10, 1), ('bad-shape', -10, 1), ('oversize', -10, 1),
+                                ('decode', -8, 1), ('wrong-size', -9, 1), ('stale', -9, 1),
+                                ('late', 1, 1), ('disconnect', -2, 2), ('close', 1, 2)]:
+        stats, saved, pixels = host['unpack_result'](run(case))
+        report = stats['decoder']
+        assert host['failures'](stats) and stats['camera']['status'] == status, case
+        assert report['decoded'] == count, case
+        if case in ('late', 'disconnect', 'close'):
+            assert pixels == bytes([count]) * host['PIXEL_BYTES'] and saved == jpeg
+        else:
+            assert not pixels, case
+        if case == 'decode':
+            assert saved == jpeg and (report['fault_step'], report['fault_value']) == (17, 42)
+    stats, saved, pixels = host['unpack_result'](run('camera'))
+    assert not host['failures'](stats) and 'decoder' not in stats and saved == jpeg and not pixels
+    print('PASS webcam camera window, split JPEG gather, release before decode, timing, fault and cleanup')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--output', type=Path, required=True)
@@ -140,6 +197,7 @@ def main():
     print('PASS uvc-frames: two YUYV frames convert to their BT.601 colours within one step; a short result and a '
           'wrong-size frame are refused')
     check_control_overlap()
+    check_camera_window(out)
     return 0
 
 
