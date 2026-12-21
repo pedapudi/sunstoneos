@@ -13,8 +13,19 @@ a request notification. A caller opening that service waits for an event-group
 bit that the owner sets once the open's result is stored and never clears; a
 task notification cannot end that wait, and a call made after the open returns
 at once. The open itself is bounded by the owner's own deadlines, and a caller
-waits at most `OS_SD_OPEN_BOUND_US`, 47.4 s, for it. The main task waits in its
-OS wait instead, which declares it blocked to the service supervisor up to a
+waits at most `OS_SD_OPEN_BOUND_US` for it: 1,530 s in the OS image, which
+selects 200 MHz SDR104, and 1,035 s without that option (`apps/os/sd_hw.h`). The
+bound is the sum of every step's worst case, not a time an open takes; on 3-3
+the open takes about 0.16 s. Its terms, with 1.032 ms for each owner pause:
+the PMIC wait, 10,001 pauses (10.3 s); the interrupt mask, 100 pauses twice
+(0.2 s); two identifications, 168.4 s each, which are almost all three tuning
+sweeps of 54.5 s (SDR104 at 200 and 150 MHz, then SDR50; each sweep's longest
+path is one CMD19 at each of 64 delays, twenty at each of 12, then twenty at
+each of 64, with 11.03 ms for an attempt and a recovery of 26 such waits per
+failed delay); the reopen's one-sector read, 1,182 s, which is eight attempts
+with a re-identification after each of the first seven; and the close, 0.27 s.
+The main task waits in its OS wait instead, which declares it blocked to the
+service supervisor up to a
 bound derived for the open and for each request kind, so a wait longer than its
 progress window does not stop the watchdog's renewal ([the card
 reference](../sd-card.md#2-layers-and-ownership)). A request wait uses
