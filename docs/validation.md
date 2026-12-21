@@ -587,6 +587,20 @@ follow:
   Their defaults are `~/.cache/sunstoneos`, `/usr/bin/clang-21` and the
   `ld.lld-21` link under the cache's `host/usr/bin`. New checks use these
   values instead of literal paths.
+- **Host FreeRTOS fixtures share shim objects.** With the default Clang
+  and [ccache 4](https://ccache.dev/) on `PATH`, the fixtures cache the
+  host shim and FreeRTOS objects under `build/host-shim-ccache` in the
+  Sunstone cache. ccache trims stored results around 32 MiB to keep a
+  working set across checks and checkouts. Each lookup preprocesses the
+  source to resolve the current headers, including generated headers.
+  The cache also tracks Clang's installed sanitizer ignorelists.
+  Each link uses private temporary copies. Shim builds default
+  `SOURCE_DATE_EPOCH` to zero so that both compiler passes expand date and
+  time macros consistently. The shim compiles directly with an explicit
+  compiler, a driver configuration or flags outside the supported compile
+  options. ccache is optional host tooling licensed under
+  [GPL-3.0-or-later](https://ccache.dev/license.html). The checked version
+  is 4.12.3.
 - **Reruns keep earlier attempts.** `Steps` records labelled commands in
   `steps.json` for checks that resume with `--run-only`. A step that passed with
   the same command is skipped. A retried step appends its command to the existing
