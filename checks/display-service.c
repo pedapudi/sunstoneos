@@ -604,6 +604,9 @@ int main(void)
     const int previous_maps=maps;
     assert(ss_display_show(0,more_memory[3],2560)==1&&maps==previous_maps+1);
     assert(mapped_bases[0]==(uintptr_t)more_memory[3]&&ranges[0]->bytes==sizeof more_memory[3]);
+    /* A frame from the previous session also needs a fresh mapping. */
+    assert(ss_display_show(0,more_memory[2],2560)==1&&maps==previous_maps+2);
+    assert(mapped_bases[1]==(uintptr_t)more_memory[2]&&ranges[1]->bytes==sizeof more_memory[2]);
     /* A stop of the OS does the same as off. */
     assert(end()==1&&!hd.on);
     check_down();
