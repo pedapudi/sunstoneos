@@ -36,7 +36,9 @@ int ss_file_open(const char *path, unsigned flags);
 /* Bytes read (0 at the end) or written, or a negated errno value. */
 long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes);
 long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes);
-/* Flushes a writer's data and metadata to the card before it returns. */
+/* Flushes a writer's data and metadata to the card before it returns. A close that leaves no file open for writing also
+ * lets the storage service mark the volume clean once its queue drains, which adds 5 sector writes: FSInfo and the clean
+ * flag in both FATs then, and the dirty flag in both FATs at the next write (apps/os/storage.c checkpoint_drained). */
 int ss_file_close(int fd);
 /* The same flush with the file left open: when it returns, everything written so far is durable. 0 or a negated errno
  * value. Each sync writes again the sector holding the file's end, the directory sector holding its entry and, when the
