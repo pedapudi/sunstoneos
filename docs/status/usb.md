@@ -106,10 +106,38 @@ return includes dispatch and service time. Use a scope on PD2 to measure the
 physical transition itself.
 
 Each camera record checks the negotiated frame shape, slice sizes and JPEG
-start marker. Use the decoder's `--jpeg PATH` option to save the first checked
-frame for independent decoding. Acquisition timestamps refer to the
+start marker. In `camera` mode the decoder's `--jpeg PATH` option saves the
+first checked frame for independent decoding. Acquisition timestamps refer to the
 application's receipt of frames. Physical control timing and camera continuity
 under this workload remain unmeasured.
+
+### Decoding MJPEG during the control window
+
+Use `decode` and a newline in the control file to run the same two windows
+with [VE0 JPEG decoding](../video-decode-os.md) in the second. Leave pin 36
+undriven. The [camera task](../../apps/usb-webcam/camera.c) gathers each
+frame into a 4,147,200-byte input range and releases the USB token before
+submitting the JPEG. It reuses one decoder open and a 3,110,400-byte output
+range for packed 1920 × 1080 YU12. The two ranges share one allocation.
+The decoder still copies compressed data in and active pixels out.
+
+The host report gives median and maximum times for successful frames.
+It separates gather, USB release, submission through hardware trigger,
+trigger to interrupt, interrupt through pixel publication and return to
+the application. The interrupt-to-publication interval includes drain and
+cache maintenance. `over_frame_period` counts acquisitions whose decode
+returned more than 1/30 second later. The 250 ms deadline on open and each
+decode bounds a stall within the one-second progress window.
+
+Use `--jpeg PATH` and `--yu12 PATH` together to compare the last gathered
+JPEG with its decoded planes. A failed gather, release or decode stops
+processing. The report retains the compressed frame if complete and omits
+pixels when their validity is uncertain. The host [camera check](../../checks/uvc-frames.py)
+exercises the application and JPEG parser with simulated USB and decoder
+owners. Board timing and decoded pixel accuracy remain open. The
+[G2D converter](../../include/sunstone_g2d.h) takes packed or semiplanar
+4:2:2 input. The decoder publishes planar 4:2:0, so this workload ends at
+pixel publication.
 
 ## Open work
 
