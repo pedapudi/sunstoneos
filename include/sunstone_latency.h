@@ -171,8 +171,10 @@ void ss_latency_record_at(unsigned core, unsigned region, uint64_t start,
                           uint64_t end, uintptr_t site);
 void ss_latency_mask_open(unsigned core, uint64_t start, uintptr_t site);
 void ss_latency_mask_close(unsigned core, uintptr_t site);
+/* Bracket the lock primitive before calling any recorder. Recursive
+ * acquisitions use a single timestamp for phase counts. */
 void ss_latency_lock_acquired(unsigned core, unsigned lock, uint64_t start,
-                               uintptr_t site);
+                              uint64_t acquired, uintptr_t site);
 void ss_latency_lock_releasing(unsigned core, unsigned lock, uintptr_t site);
 /* One outstanding masked interrupt source per metric. Coalesced IRQs retain
  * the earliest timestamp until the worker completes its observation pass. */

@@ -146,10 +146,19 @@ diagnostic storage and do not limit scheduler work. Generation-checked atomic
 holder metadata identifies the holder observed when a waiter arrives.
 Unmatched releases, competing predecessors and incomplete timer coverage leave
 the cause unclassified. A timer overlap establishes observed interference,
-without attributing the complete wait to that interrupt. The actual task-lock
-FIFO reservation and acquisition timestamps distinguish contention from the
-surrounding wrapper work. An empty FIFO does not establish the cause of that
-remaining work.
+without attributing the complete wait to that interrupt.
+
+The aggregate lock wait and the wait inside a masked span use the same
+interval. For global and object locks, it begins just before ticket reservation
+and ends on acquisition, before the recorder runs. It includes the cost of
+taking an uncontended lock. Recursive entries count toward acquisitions
+without adding wait samples. Hold time begins at acquisition and includes
+the recording work that runs while the caller owns the lock.
+
+The scheduler trace retains the wider task-lock interval, including the
+holder snapshot and wrapper work. For the global task lock, its FIFO fields
+share the aggregate recorder's timestamps. The masked span includes all
+instrumentation between its own entry and exit probes.
 
 Version five links each busy wake to the latest completed selection of its
 task before the captured task-entry timestamp, then finds that selection's

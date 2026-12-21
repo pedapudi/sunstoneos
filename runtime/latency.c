@@ -541,20 +541,18 @@ void ss_latency_mask_close(unsigned core, uintptr_t site)
         local[core].mask_active = 0;
     }
 }
-void ss_latency_lock_acquired(unsigned core, unsigned lock, uint64_t start, uintptr_t site)
+void ss_latency_lock_acquired(unsigned core, unsigned lock, uint64_t start,
+                              uint64_t acquired, uintptr_t site)
 {
     if (!enabled(core) || lock >= 2) return;
     struct local_state *l = &local[core];
-    /* Ownership already belongs to this core. Do not charge subsequent
-     * acquisition counters or phase lookup to contention wait. */
-    const uint64_t now = l->lock_depth[lock] ? 0 : ss_latency_now();
     ++lock_counts[core].total[lock];
     unsigned p = interval_phase(start, 0);
     if (p < SS_LAT_PHASES) ++lock_counts[core].phase[p][lock];
     if (l->lock_depth[lock]++ == 0) {
-        record_metric(core, SS_LAT_LOCK_WAIT0 + 2 * lock, start, now, site);
-        if (l->mask_active && now > start) l->span_wait += now - start;
-        l->lock_start[lock] = now;
+        record_metric(core, SS_LAT_LOCK_WAIT0 + 2 * lock, start, acquired, site);
+        if (l->mask_active && acquired > start) l->span_wait += acquired - start;
+        l->lock_start[lock] = acquired;
         l->lock_site[lock] = site;
     }
 }

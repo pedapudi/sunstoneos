@@ -135,62 +135,62 @@
      }
  
      static inline void prvSpinUnlock( uint32_t * pulLock )
-@@ -1775,6 +1825,9 @@
-         configASSERT( eLockNum < eLockCount );
- 
-         uint32_t ulLockBit = 1u << eLockNum;
-+#ifdef SUNSTONE_LATENCY
-+        const uint64_t latency_start = ss_latency_now();
-+#endif
- 
-         /* Lock acquire */
+@@ -1836,6 +1886,7 @@
          if( uxAcquire )
-@@ -1792,6 +1845,9 @@
+         {
+             #if SUNSTONE_LOCK_TAS_CONTROL
++            const uint64_t latency_start = ss_latency_now();
+             /* Check if spinlock is available.
+              * If spinlock is not available check if the core owns the lock.
+              * If the core owns the lock wait increment the lock count by the core.
+@@ -1848,6 +1899,9 @@
                  {
                      configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 255u );
                      prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), ( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) + 1 ) );
 +#ifdef SUNSTONE_LATENCY
-+                    ss_latency_lock_acquired( ucCoreID, eLockNum, latency_start, ( uintptr_t ) __builtin_return_address( 0 ) );
++                    ss_latency_lock_acquired( ucCoreID, eLockNum, latency_start, latency_start, ( uintptr_t ) __builtin_return_address( 0 ) );
 +#endif
                      return;
                  }
  
-@@ -1824,15 +1880,33 @@
+@@ -1880,15 +1934,36 @@
                  {
                      configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 255u );
                      prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), ( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) + 1 ) );
 +#ifdef SUNSTONE_LATENCY
-+                    ss_latency_lock_acquired( ucCoreID, eLockNum, latency_start, ( uintptr_t ) __builtin_return_address( 0 ) );
++                    const uint64_t latency_start = ss_latency_now();
++                    ss_latency_lock_acquired( ucCoreID, eLockNum, latency_start, latency_start, ( uintptr_t ) __builtin_return_address( 0 ) );
 +#endif
                      return;
                  }
  
--                prvSpinLock( &( xPortLocks[ eLockNum ].ulGateWord ) );
++#ifdef SUNSTONE_LATENCY
++                const uint64_t latency_start = ss_latency_now();
++#endif
 +#ifdef SUNSTONE_SCHED_LATENCY_TRACE
-+                if( eLockNum == eTaskLock )
-+                {
-+                    const uint64_t fifo_start = ss_latency_now();
-+                    const uint32_t fifo_word = prvSpinLock( &( xPortLocks[ eLockNum ].ulGateWord ) );
-+                    const uint64_t fifo_end = ss_latency_now();
-+                    ss_sched_trace_fifo_sample( ucCoreID, fifo_start, fifo_end, fifo_word );
-+                }
-+                else
++                const uint32_t fifo_word = prvSpinLock( &( xPortLocks[ eLockNum ].ulGateWord ) );
++#else
+                 prvSpinLock( &( xPortLocks[ eLockNum ].ulGateWord ) );
 +#endif
-+                {
-+                    prvSpinLock( &( xPortLocks[ eLockNum ].ulGateWord ) );
-+                }
              #endif
  
++#ifdef SUNSTONE_LATENCY
++            const uint64_t acquired = ss_latency_now();
++#if defined( SUNSTONE_SCHED_LATENCY_TRACE ) && !SUNSTONE_LOCK_TAS_CONTROL
++            if( eLockNum == eTaskLock )
++                ss_sched_trace_fifo_sample( ucCoreID, latency_start, acquired, fifo_word );
++#endif
++#endif
              /* Assert the lock count is 0 when the spinlock is free and is acquired. */
              configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) == 0 );
  
 +#ifdef SUNSTONE_LATENCY
-+            ss_latency_lock_acquired( ucCoreID, eLockNum, latency_start, ( uintptr_t ) __builtin_return_address( 0 ) );
++            ss_latency_lock_acquired( ucCoreID, eLockNum, latency_start, acquired, ( uintptr_t ) __builtin_return_address( 0 ) );
 +#endif
              /* Set lock count as 1. */
              prvSet64( &( xPortLocks[ eLockNum ].ullRecursionCount ), 1 );
              /* Record that this core owns the lock. */
-@@ -1845,6 +1919,9 @@
+@@ -1901,6 +1976,9 @@
              configASSERT( ( prvGet64( &( xPortCoreStates[ ucCoreID ].ullOwnedLocks ) ) & ulLockBit ) != 0 );
              configASSERT( prvGet64( &( xPortLocks[ eLockNum ].ullRecursionCount ) ) != 0 );
  
