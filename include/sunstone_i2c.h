@@ -89,9 +89,9 @@ int ss_i2c_submit(unsigned bus, const struct ss_i2c_message *messages, uint32_t 
 /* Collect the calling task's result once. Returns 1 with the result and frees
  * the slot, 0 while the task's transfer is active, or -1 if it owns no transfer. */
 int ss_i2c_result(unsigned bus, struct ss_i2c_result *result);
-/* Sleep until a transfer submitted by this task finishes on any bus or
- * wait_us passes. Call the class operation again after waking. Wake-ups may
- * coalesce. */
+/* Wait at most wait_us for a transfer submitted by this task to finish on any
+ * bus. Returns immediately if the task has a result or no pending transfer.
+ * Call the class operation again after waking. Wake-ups may coalesce. */
 void ss_i2c_wait(uint32_t wait_us);
 /* Counters and observations of the bus: valid at any time for a header bus, and the way to read why an open failed
  * (fault, fault_detail) and the line samples taken at open and at close. 1 filled, -1 not a header bus. */

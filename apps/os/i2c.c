@@ -485,17 +485,21 @@ int ss_i2c_result(unsigned n,struct ss_i2c_result *out)
     if(status==1)*out=result;
     return status;
 }
-static int caller_has_result(void)
+static int caller_can_return(void)
 {
     const TaskHandle_t caller=xTaskGetCurrentTaskHandle();
-    int ready=0;
+    int ready=1;
     taskENTER_CRITICAL();
     for(unsigned n=0;n<A733_I2C_BUS_COUNT;++n){
         const struct bus *b=&buses[n];
-        if((routed_mask&(1u<<n))&&atomic_load_explicit(&b->transfer,memory_order_acquire)==DONE&&b->waiter==caller){
+        if(!(routed_mask&(1u<<n)))continue;
+        const unsigned t=atomic_load_explicit(&b->transfer,memory_order_acquire);
+        if(t==FREE||b->waiter!=caller)continue;
+        if(t==DONE){
             ready=1;
             break;
         }
+        ready=0;
     }
     taskEXIT_CRITICAL();
     return ready;
@@ -503,7 +507,9 @@ static int caller_has_result(void)
 void ss_i2c_wait(uint32_t wait_us)
 {
     const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);
-    if(os_application_wait_unless(until,caller_has_result)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
+    /* The wait registers before the predicate runs. A close that already discarded the caller's slot leaves
+     * no transfer to wait for. A close that ends an active transfer after registration wakes its submitter. */
+    if(os_application_wait_unless(until,caller_can_return)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x758);
 }
 int ss_i2c_info(unsigned n,struct ss_i2c_info *info)
 {

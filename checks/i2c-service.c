@@ -194,6 +194,8 @@ int main(void)
     assert(ss_i2c_submit(n[1], &message, 1, 1000) == 1 && atomic_load(&good->transfer) == ACTIVE);
     struct ss_i2c_result result = {.status = -1};
     assert(ss_i2c_result(n[1], &result) == 0 && result.status == -1);
+    ss_i2c_wait(100);
+    assert(!wait_ready);
     current_task = &clients[1];
     assert(ss_i2c_submit(n[1], &message, 1, 1000) == 0);
     assert(ss_i2c_submit(n[0], &message, 1, 1000) == -1);
@@ -210,7 +212,7 @@ int main(void)
     assert(ss_i2c_submit(n[1], &message, 1, 1000) == 0);
     assert(ss_i2c_result(n[1], &result) == -1 && result.status == -1);
     ss_i2c_wait(100);
-    assert(!wait_ready);
+    assert(wait_ready);
     current_task = &clients[0];
     ss_i2c_wait(100);
     assert(wait_ready);
@@ -230,6 +232,7 @@ int main(void)
     uint8_t byte = 0;
     const struct ss_i2c_message read = {.address = 0x52, .flags = SS_I2C_READ, .data = &byte, .length = 1};
     assert(ss_i2c_submit(n[1], &read, 1, 1000) == 1);
+    assert(ss_i2c_result(n[1], &result) == 0);
     current_task = &clients[0];
     *reg(good->data->base + A733_I2C_STAT) = A733_I2C_STAT_IDLE;
     assert(ss_i2c_close(n[1]) == 1 && good->phase == CLOSED);
@@ -237,12 +240,17 @@ int main(void)
     model_interrupt(n[1], 0x58); /* Late interrupt after closure */
     assert(irq_wakes == 1 && byte == 0 && atomic_load(&good->strays) == 1);
     current_task = &clients[1];
+    /* This submitter observed ACTIVE before close and registers its wait after the close wake. */
+    ss_i2c_wait(100);
+    assert(wait_ready);
     assert(ss_i2c_result(n[1], &result) == -1);
     model_open(good);
     current_task = &clients[0];
     assert(ss_i2c_submit(n[1], &read, 1, 1000) == 1);
     current_task = &clients[1];
     assert(ss_i2c_result(n[1], &result) == -1 && next_deadline() == 3001);
+    ss_i2c_wait(100);
+    assert(wait_ready);
 
     /* The stop: the healthy bus is closed (interrupt masked, gate and reset closed, pins and clock returned), the faulted
      * one is left as it is and reported once, with its bus, step and detail. */
