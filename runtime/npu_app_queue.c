@@ -229,8 +229,10 @@ int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_np
     uint64_t timeout,struct ss_npu_fence *out)
 {
     if(!ready(q))return -1;
-    /* A registration waiting for the owner precedes every job (the backend joins streams only before the first). */
-    if(atomic_load_explicit(&q->registration,memory_order_acquire)==1)return 0;
+    /* Until the producer collects a successful registration, add_sequence
+     * can still merge a busy group into an idle one and lose its fence. */
+    const unsigned registration=atomic_load_explicit(&q->registration,memory_order_acquire);
+    if(registration==1||registration==2)return 0;
     uint64_t tail=atomic_load_explicit(&q->published,memory_order_relaxed);
     if(!out||!handle||handle>q->handles||!timeout||timeout>1000000||tail==UINT64_MAX||tail>=q->job_limit||
        (after.value?(after.queue!=q||after.value>tail):after.queue!=NULL)||

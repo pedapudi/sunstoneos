@@ -6,11 +6,7 @@
 #include <string.h>
 static void idle_race(struct ss_npu_queue *);
 #define SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q) idle_race(q)
-/* A mutation case (checks/npu-app-queue.py) compiles a changed copy of the ring in place of the real one. */
-#ifndef NPU_APP_QUEUE_SOURCE
-#define NPU_APP_QUEUE_SOURCE "../runtime/npu_app_queue.c"
-#endif
-#include NPU_APP_QUEUE_SOURCE
+#include "../runtime/npu_app_queue.c"
 #include "../drivers/npu/npu_queue.c"
 static struct ss_npu_queue q;
 static _Alignas(64) unsigned char input[2][64],output[2][64];
@@ -156,6 +152,10 @@ static ss_npu_handle register_pair(void)
     q.handle=NULL;q.group=NULL;
     assert(ss_npu_queue_service_step(&q)==1&&sequence_calls==1);
     q.handle=handle;q.group=group;
+    /* Part 2 still belongs to a separate group until the producer collects the result. */
+    struct ss_npu_fence untouched={NULL,19};
+    assert(ss_npu_queue_submit(&q,2,(struct ss_npu_fence){0},100,&untouched)==0);
+    assert(!starts&&!cache_calls&&!untouched.queue&&untouched.value==19);
     assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==1&&s==3&&q.handles==3);
     return s;
 }
