@@ -1,12 +1,12 @@
 #ifndef USB_WEBCAM_CONTROL_H
 #define USB_WEBCAM_CONTROL_H
 
-/* Diagnostic wire format. Counter fields are 24 MHz ticks. */
+/* Diagnostic wire format. Timestamps are 24 MHz ticks unless marked _us. */
 #include <stdint.h>
 #include <stddef.h>
 
 #define CONTROL_MAGIC UINT32_C(0x31544355) /* UCT1 */
-#define DECODE_MAGIC UINT32_C(0x32544355) /* UCT2 */
+#define DECODE_MAGIC UINT32_C(0x33544355) /* UCT3 */
 #define COUNTER_PER_US 24u
 #define CONTROL_PERIOD_US 1000u
 #define CONTROL_PERIODS 2000u
@@ -37,10 +37,12 @@ struct control_result {
     struct control_phase phase[2];
     struct control_frame frame[CONTROL_MAX_FRAMES];
 };
-/* UCT1 appends the first JPEG. UCT2 appends this report, the last
- * gathered JPEG and its packed pixels if decoding succeeded. */
+/* UCT1 appends the first JPEG. UCT3 appends this report, the reduced
+ * luma plane, the last gathered JPEG and its packed YU12 pixels.
+ * Both pixel arrays are omitted if the final frame failed. */
 struct decode_frame {
     uint64_t gathered, released, trigger, irq, published, returned;
+    uint64_t completed_us, no_slot_drops, ready, luma_sad;
 };
 struct decode_report {
     int32_t allocated, opened, closed, freed;
@@ -51,11 +53,12 @@ _Static_assert(sizeof(struct control_sample) == 16, "control sample wire size");
 _Static_assert(sizeof(struct control_frame) == 24, "camera frame wire size");
 _Static_assert(offsetof(struct control_result, phase) == 40, "control header wire size");
 
-_Static_assert(sizeof(struct decode_frame) == 48, "decode frame wire size");
+_Static_assert(sizeof(struct decode_frame) == 80, "decode frame wire size");
 _Static_assert(offsetof(struct decode_report, frame) == 32, "decode header wire size");
 #define CONTROL_PIXEL_BYTES (1920u * 1080u * 3u / 2u)
+#define CONTROL_LUMA_BYTES (240u * 135u)
 #define USB_WEBCAM_CONTROL_BYTES (sizeof(struct control_result) + sizeof(struct decode_report) + \
-                                  CONTROL_JPEG_BYTES + CONTROL_PIXEL_BYTES)
+                                  CONTROL_LUMA_BYTES + CONTROL_JPEG_BYTES + CONTROL_PIXEL_BYTES)
 void usb_webcam_camera_phase(struct control_result *result, void *work, uint64_t end);
 void *usb_webcam_camera_open(struct control_result *result);
 void usb_webcam_decoder_close(struct control_result *result, void *work);

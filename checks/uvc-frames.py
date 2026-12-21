@@ -137,9 +137,29 @@ def check_camera_window(out):
                               timeout=10, check=True).stdout
 
     raw = run('good')
-    stats, saved, pixels = host['unpack_result'](raw)
+    stats, saved, pixels, luma = host['unpack_result'](raw)
     assert not host['failures'](stats), stats
-    assert saved == jpeg and pixels == bytes([2]) * host['PIXEL_BYTES']
+    # The second Y plane ramps in both directions within each block.
+    # Its mean is the block base plus 10.5, rounded up. Chroma is constant.
+    expected = bytes((row + col) % 234 + 11 for row in range(135) for col in range(240))
+    assert saved == jpeg and luma == expected and len(pixels) == host['PIXEL_BYTES']
+    assert pixels[:8] == bytes(range(8)) and pixels[1920 * 1080:] == bytes([2]) * (1920 * 540)
+    report = stats['decoder']
+    first, second = report['results']
+    assert first['luma_sad'] is None and second['luma_sad'] == sum(abs(v - 128) for v in expected)
+    assert not report['stale_results'] and not report['no_slot_drops_between_results']
+    backlog = host['decode'](run('backlog'))['decoder']
+    assert backlog['no_slot_drops_between_results'] == 1 and backlog['stale_results'] == 1
+    assert not backlog['over_frame_period'] and backlog['timing_us']['assembly_to_acquire']['max'] == 40001
+    untimed = host['decode'](run('untimed'))['decoder']
+    assert untimed['missing_assembly_times'] == 1 and not untimed['stale_results']
+    for case in ('future', 'regression', 'drop-reset'):
+        try:
+            host['decode'](run(case))
+        except ValueError as exc:
+            assert 'invalid luma result' in str(exc)
+        else:
+            raise AssertionError(f'bad assembly metadata accepted for {case}')
     timing = stats['decoder']['timing_us']
     assert timing['gather']['max'] == 1 and timing['release']['max'] == 3
     assert timing['trigger_to_irq']['p50'] == 2 and timing['irq_to_publish']['p50'] == 2
@@ -153,19 +173,20 @@ def check_camera_window(out):
                                 ('bad-slice', -10, 1), ('bad-shape', -10, 1), ('oversize', -10, 1),
                                 ('decode', -8, 1), ('wrong-size', -9, 1), ('stale', -9, 1),
                                 ('late', 1, 1), ('disconnect', -2, 2), ('close', 1, 2)]:
-        stats, saved, pixels = host['unpack_result'](run(case))
+        stats, saved, pixels, luma = host['unpack_result'](run(case))
         report = stats['decoder']
         assert host['failures'](stats) and stats['camera']['status'] == status, case
         assert report['decoded'] == count, case
         if case in ('late', 'disconnect', 'close'):
-            assert pixels == bytes([count]) * host['PIXEL_BYTES'] and saved == jpeg
+            assert saved == jpeg and luma == (bytes([128]) * len(expected) if count == 1 else expected)
+            assert len(pixels) == host['PIXEL_BYTES']
         else:
-            assert not pixels, case
+            assert not pixels and not luma, case
         if case == 'decode':
             assert saved == jpeg and (report['fault_step'], report['fault_value']) == (17, 42)
-    stats, saved, pixels = host['unpack_result'](run('camera'))
-    assert not host['failures'](stats) and 'decoder' not in stats and saved == jpeg and not pixels
-    print('PASS webcam camera window, split JPEG gather, release before decode, timing, fault and cleanup')
+    stats, saved, pixels, luma = host['unpack_result'](run('camera'))
+    assert not host['failures'](stats) and 'decoder' not in stats and saved == jpeg and not pixels and not luma
+    print('PASS webcam camera window, split JPEG gather, release before decode, luma, backlog, fault and cleanup')
 
 
 def main():

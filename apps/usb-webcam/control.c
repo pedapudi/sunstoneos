@@ -124,8 +124,8 @@ void usb_webcam_control_if_requested(void)
     if (!camera && (bytes != 5 || memcmp(mode, "idle\n", 5))) ss_fail(9);
 
     const size_t header = sizeof(*result) + (decode ? sizeof(struct decode_report) : 0);
-    const size_t payload = decode ? CONTROL_JPEG_BYTES + CONTROL_PIXEL_BYTES : camera ? CONTROL_JPEG_BYTES : 0;
-    result = malloc(header + payload);
+    const size_t capacity = decode ? USB_WEBCAM_CONTROL_BYTES : header + (camera ? CONTROL_JPEG_BYTES : 0);
+    result = malloc(capacity);
     if (!result) ss_fail(7);
     memset(result, 0, header);
     result->magic = decode ? DECODE_MAGIC : CONTROL_MAGIC;
@@ -167,7 +167,7 @@ void usb_webcam_control_if_requested(void)
     size_t bytes_out = header + result->jpeg_bytes;
     if (decode) {
         const struct decode_report *report = (const void *)(result + 1);
-        bytes_out += report->pixel_bytes;
+        if (report->pixel_bytes) bytes_out += CONTROL_LUMA_BYTES + report->pixel_bytes;
     }
     ss_finish(result, bytes_out);
 }
