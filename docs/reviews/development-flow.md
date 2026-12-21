@@ -111,17 +111,41 @@ temporary. Check the cancellation counter alongside gross writes.
 The slowest step in the passing gate spent 84.5 seconds checking GPU
 compiler output. The only changed input it listed was
 `tools/host_evidence.py`. It reaches that module through the GPU tools.
-The [compiler check](../../checks/pvr-pco-fte-invariant.py) builds patched
-Mesa in its own fresh output directory. Its reuse stamp disappears with
-that directory. The other expensive checks were linked scheduler behavior
+The other expensive checks were linked scheduler behavior
 (83.0 s), the gate fixture (63.7 s) and QEMU boot (57.8 s).
 
-Separate host compiler setup from evidence creation first. Reuse an
-existing verified compiler build when the archive, patches, compiler,
-libraries and options match. Check all 30 programs against both the
-intermediate representation and the encoded instructions. Compare the
-same 7,735 groups in each representation for this revision. Account for
-retained build space before adopting another persistent cache.
+The [compiler check](../../checks/pvr-pco-fte-invariant.py) builds patched
+Mesa in temporary storage. It shares identical compiler adapters within
+the run. Each program still gets an independent compilation, reference
+comparison and inspection of both representations. Against the same Mesa
+build, `ec0b8c743` linked seven adapters in place of 55. The shader phase
+took 6.86 s versus 26.92 s and used 86 MiB versus 624 MiB of scratch.
+All 30 programs, both sets of 7,735 instruction groups and the result
+report matched. The comparison excludes the fresh Mesa build.
+
+### Limiting retained files
+
+Use [one named host check](../validation.md#find-the-checks-that-cover-a-change)
+when its behavior covers the edit. The runner publishes compact passing
+records and preserves failed outputs. A sparse image just over 32 MiB
+occupied 4 KiB after the fixture copied it across filesystems. Ordinary
+copies can fill every hole in a multi-gigabyte image.
+The [host RTOS fixtures](../../checks/host_rtos.py) use a separate ccache
+with a 32 MiB eviction target. The target is approximate. The linker's
+temporary objects survive cache eviction until the link finishes.
+
+The [gate](../validation.md#temporary-files-and-retained-evidence) compresses
+distinct failed build roots directly from the locked slot. For example,
+`gate-os-services-1214-pre4` retained 33 roots after one missing header.
+Streaming those saved roots through GNU tar with sparse files and zstd
+level 1 produced 658,139,792 bytes for 2,731.7 MiB of input. This is a
+replay of one historical failure. The archive size excludes other device
+writes. Keep the original failure until its owner has diagnosed it.
+
+These policies limit duplicate files within a run and across fixture builds.
+Gate history, manual builds, board submissions and captured evidence have
+independent lifetimes. Before retiring them, check the recorded paths and
+whether a subsequent run still needs those exact bytes.
 
 ## Next improvements
 

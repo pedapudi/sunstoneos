@@ -44,10 +44,9 @@ release. Device-owned application buffers are released by their class.
 1. Run the current `large-region-test` image on a board with a known input
    and verify its fold and clean return. Exercise SD0 file-read refusals on
    the current storage path. The deterministic failure cases use emulation.
-2. Verify that mapped application buffers remain owned until a device drains
-   or retires. The GPU records a ledger lease. Media paths that construct
-   IOMMU spans from application addresses need equivalent lifetime protection
-   through completion and fault recovery.
+2. Qualify the GPU, G2D, deinterlacer, encoder and display allocation holds
+   on hardware. Attempt release while the device owns a buffer and after
+   teardown. A failed shutdown must retain access protection.
 3. Qualify permission and cache-attribute changes under representative
    cross-core use. Separate EL0 spaces would also require a qualified
    task-switch hook, table teardown and ASID reuse. Those mechanisms belong

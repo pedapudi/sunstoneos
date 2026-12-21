@@ -40,7 +40,7 @@ passed all of them. Host models check software behavior. Only the
 | --- | --- | --- |
 | [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Explicit affinities can use the two A76 cores. | Sustained mixed loads, fault containment and orderly retirement |
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | Local precise waits and one-shot timers are integrated. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Recheck CPU0 idle timing and lock delays under load |
-| [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The OS accounts for RAM and device mappings. The GPU can retain allocations while it uses them. | Extend lifetime protection to media buffers and prove fault containment for each DMA master |
+| [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU reduced its frequency and recovered with a lowered thermal trip. | Production trips, live accelerator transitions, sustained load and management firmware handoff |
 | [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, bounded restart and recognition parity | Qualify longer graphics and compute workloads, contention, recovery and power transitions |
 | [NPU](status/npu.md) | Numerical inference, joined jobs, queue backpressure and idle clock gating | Check sequences that cross a command fetch, repeated use and concurrent load. Clock gating leaves the power domain on |
@@ -49,7 +49,7 @@ passed all of them. Host models check software behavior. Only the
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture | Concurrent camera and control timing, removal under load and additional devices |
 | [Storage](status/storage.md) | 200 MHz SDR104 reads on both ports, scoped writes, remount, recovery after two resets and card boot | Interrupted installation, updated filesystem behavior and longer service operation |
 | [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and voice with emulated peers | External access-point loss, profile coexistence, real headset capture and long sessions |
-| [SSH and console](status/ssh.md) | Shell, exec, SFTP, application commands and USB diagnostics | Expose startup failure and test recovery through link changes and resource pressure |
+| [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM, earlier I2S fixtures and Bluetooth voice captures | Current shared DMA owner, external microphone, physical headset and routed playback |
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
 | [Display and G2D](status/display-g2d.md) | HDMI disconnected detection and several G2D pixel operations | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
@@ -85,13 +85,25 @@ passed all of them. Host models check software behavior. Only the
 
 ## Development follow-ups
 
-1. [Protect active buffers and stop writers](reviews/robotics-and-inference.md#protect-active-buffers-and-stop-writers).
-   These changes unblock trustworthy recovery and concurrent media use.
-2. [Measure a control loop](reviews/robotics-and-inference.md#measure-a-control-loop)
-   and [run a media pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
-   Both can use the existing USB camera path before MIPI accessories arrive.
-3. [Keep the system reachable](reviews/robotics-and-inference.md#keep-the-system-reachable)
-   during network loss. Make setup and application failures visible from USB.
+1. **Prepare the runner before any bench card write.** The daemon and client
+   need the same [admission policy](board-runner.md). The host scratch
+   registry needs the exact capacity in 512-byte sectors. Two independent
+   read-only captures match the registered card IDs. Port 3-1 reported
+   122,138,624 sectors in `1797185256246359072-42140fbf`. Port 3-3 reported
+   61,067,264 in `1793677614855993008-f7a06712`. The saved CSD fields
+   decode to those counts. [Storage records](evidence/storage.jsonl) ·
+   [Backup and approval rules](goal.md)
+2. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
+   and an undriven header pin 36. Use the idle case without a camera.
+   Then add USB MJPEG and the [inference pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
+   Measure missed deadlines and physical GPIO timing. Keep submitted HDMI
+   frames immutable through shutdown. Verify DMA retirement and the
+   [halted readback rules](designs/failure-return.md) before trusting a snapshot.
+3. **Test network recovery.** Use USB `net` to distinguish address loss,
+   a pending SSH listener and startup failure. Exercise AP loss and return.
+   Named [headset discovery](designs/bluetooth-classic-api.md) works with
+   the paired Mimus picker at `1d1b5624a` in host tests. Existing Mimus
+   builds retain automatic connection. A real headset is still required.
 
 [Precise waits](https://github.com/pedapudi/sunstoneos/issues/13) and
 [joined NPU jobs](https://github.com/pedapudi/sunstoneos/issues/15) are closed.

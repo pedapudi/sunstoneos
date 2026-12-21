@@ -20,23 +20,20 @@ an earlier request or if a timeout frees memory still in use.
 
 ## Protect active buffers and stop writers
 
-**A valid address can outlive its allocation.** In the [memory ledger](../../apps/os/large.c),
-`os_large_extent` checks a range. Another task can release and reuse that
-allocation after the check. A device mapping alone does not hold the ledger
-entry. Extend the existing GPU lease mechanism to [G2D and scanout](../status/display-g2d.md)
-and [deinterlacing and encoding](../status/video.md). Acquire the hold while
-checking the extent. Release it after the last DMA access and cache handoff.
-Make the hold identify the allocation generation so a late release cannot
-affect a replacement at the same address.
+**A valid address can outlive its allocation.** The [memory ledger](../../apps/os/large.c)
+identifies a held allocation by its generation. [G2D and scanout](../status/display-g2d.md)
+and [deinterlacing and encoding](../status/video.md) use these holds to block
+release during device access. Qualify the handoff with real devices.
 
-- In [display.c](../../apps/os/display.c), keep the current and pending surfaces
-  separate. A flip timeout can leave a command pending. Protect its command
-  page and both surfaces until the flip completes or the engine stops.
-  Return shutdown failure to the caller when the owner records a fault.
+- The [display owner](../../apps/os/display.c) keeps up to four distinct
+  allocations mapped until reset and detach succeed. Keep submitted
+  pixels immutable. The flip interrupt establishes register loading.
+  Establish when old pixel reads end before allowing earlier reuse.
 - In [camera.c](../../apps/os/camera.c), retire the waiter on stop and carry
   a stream generation in frame tokens. A delayed release from the previous
-  session must fail. In [video_encode.c](../../apps/os/video_encode.c),
-  contain the engine before returning failed buffers for reuse.
+  session must fail. [Encoder clients](../../include/sunstone_video_encode.h)
+  keep queued allocations alive until close, including the interval before
+  the owner prepares its first picture.
 - Apply the same ordering to [audio DMA startup](../../apps/os/audio.c)
   after enable and to [NVMe stop](../../apps/os/nvme.c) after a failed port
   close. Keep the buffers reserved if the driver cannot prove that the
@@ -45,15 +42,15 @@ affect a replacement at the same address.
 **Distinguish a halted console from a stable memory image.**
 [Stop supervision](../../apps/os/cpu-return.c) can publish `halted` after
 an owner overruns its deadline. The console and thermal service remain live.
-[USB memory reads](../../apps/os/usb0.c) check halt and memory type. Report
-the owner failure and refuse a snapshot of a region whose writers may still
-be active. Preserve the reset command so a failed stop remains recoverable.
+[USB memory reads](../../apps/os/usb0.c) check retirement before and after
+copying each page. An overrun, uncontained owner or late fault blocks the
+snapshot. Verify on hardware that the reset command remains available.
 
 **Bind a write to the approved card.** The [runner](../../tools/board_images.py)
-checks admission. The [SD owner](../../apps/os/sd_owner.c) derives a fence
-from the card it opens. Carry the expected card identity across that handoff
-and reject a swap before enabling writes. Check the mismatch in a fixture
-without writing either board. Keep the partition and slot fences. Use the
+supplies the approved CID and sector count for a bench write. The
+[SD owner](../../apps/os/sd_owner.c) checks the card before binding its
+partition and slot fences. Recovery retires the session if it cannot
+confirm the same card. Use the
 [sector counter](../status/storage.md) to compare one settings save with
 the same save split across multiple queue drains before changing flush policy.
 
@@ -65,15 +62,13 @@ timer and omitted the streaming load. In separate 1, 2 and 4 kHz task tests,
 p99.99 was 19.7–24.5 µs against a 10 µs target. A task can meet the
 [regression allowance](../status/latency.md) and still miss that target.
 
-1. Reserve a quiet core with [the real-time declaration](../designs/scheduler-realtime.md).
-   Preallocate a sensor transaction. Time sampling, I2C completion, task
-   dispatch, computation and the PWM or GPIO latch on an observable output.
-   Count missed periods and stale readings alongside the worst delay.
-2. Fix [I2C result ownership](../../apps/os/i2c.c) before sharing a bus.
-   Two consumers can see `DONE`, copy one result and both store `FREE`.
-   A late store can erase a newer submission. Bind retrieval to the submitting
-   task or make claiming the result atomic. Wake the waiter for its bus.
-3. Add camera traffic and inference, then inspect queue dwell, owner CPU
+1. Run the [1 kHz ADC-to-GPIO task](../status/usb.md#measuring-control-during-usb-camera-capture)
+   on CPU4, first alone and then with USB camera traffic. Measure pin 36
+   externally to distinguish the physical transition from API return.
+2. For a real I2C sensor, preallocate the transfer and collect it on the
+   [submitting task](../../include/sunstone_i2c.h). Verify on hardware
+   that cancellation, a late interrupt and the next transfer remain distinct.
+3. Add inference, then inspect queue dwell, owner CPU
    time, interrupt masking and [lock waits](../status/scheduler-locks.md)
    at the worst transition. Priority donation can speed up an owner.
    Earlier FIFO requests still run first. Bound work per request before
@@ -136,25 +131,25 @@ at the production thresholds still need evidence.
   Exercise access-point disappearance and a channel change. Publish association,
   DHCP and socket state separately. Recreate failed sockets after the lease
   returns. Give telemetry an explicit drop policy. [UDP send](../../include/sunstone_udp.h)
-  offers no wake when space returns. Reject payloads above the IPv4 UDP limit
-  before queueing, and arm and recheck whole-packet capacity for lossless users.
-- **Make status reliable.** Publish a consistent [Wi-Fi snapshot](../../apps/os/wifi-status.c)
-  instead of racing ordinary fields behind a sequence counter. Serialize
+  rejects payloads over 65,507 bytes. A blocked sender can wait until a
+  complete datagram fits locally. This makes no guarantee of delivery.
+- **Make status reliable.** Check the [Wi-Fi snapshot](../../apps/os/wifi-status.c)
+  across a real lease change and loss of the access point. Serialize
   [locale](../../apps/os/os-locale.c) changes and report when a restart is needed.
   In [Bluetooth](../../apps/os/bluetooth.c), distinguish task work from an IRQ
   before consuming its timestamp. Otherwise a task wake can count an old IRQ.
 - **Show why login failed.** Accepting `ss_ssh_serve` configures a service.
-  Expose listener readiness or the terminal startup error over USB. Keep
+  USB `net` reports listener readiness and startup failures. Keep
   network login opt-in. Share the existing setup handlers across images that
   offer a local console, and list only linked commands in [help](../../apps/os/ssh-info.c).
   In [USB setup](../../tools/sunstone.py), hold one port for the whole update
   and identify which fields were saved if it stops halfway.
 - **Make application contracts explicit.** Document which task consumes a
   completion, which call can wait and who joins workers before `ss_finish`.
-  Align [public memory flags](../../include/sunstone_app.h) with the
-  [single EL1 address space](../memory-protection.md). A read request alone
-  cannot make an ordinary allocation immutable. Keep heap growth distinct
-  from buffers the application can release.
+  In the [single EL1 address space](../memory-protection.md), requesting
+  [read access](../../include/sunstone_app.h) alone cannot make an
+  ordinary allocation immutable. The ledger refuses public release of
+  Newlib heap extensions.
 
 ## Spend fewer board runs on development
 

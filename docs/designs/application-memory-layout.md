@@ -132,9 +132,10 @@ translations. There is one EL1 table and no address-space switch in this
 path. [Cache policy and permissions](../../kernel/umem/umem_policy.c)
 
 Release takes the base address and checks ledger ownership. Device classes
-release their own allocations after close or retirement. A GPU queue
-records its leases in the ledger through context teardown, so release
-returns `SS_MEMORY_BUSY` while a lease is active. Normal release changes
+release their own allocations after close or retirement. The ledger holds
+GPU leases through context teardown and records the allocation generation
+used by G2D, display, deinterlacing and encoding. Release returns
+`SS_MEMORY_BUSY` while a device holds the extent. Normal release changes
 allocation ownership, and the identity mapping remains accessible. The
 caller must retire all CPU and device access before releasing an extent.
 An old pointer can access memory that has since been reused.
@@ -179,10 +180,9 @@ application and device owners, reads results over USB0, then sends
   [Stack and heap records](../evidence/application-memory-layout.jsonl) ·
   [Card boot records](../evidence/card-fel-recovery.jsonl)
 
-Media paths that accept application addresses need a retained lease through
-completion and fault recovery. A bounds lookup alone leaves the extent
-eligible for release. Reuse the ledger's device-mapping lifecycle and test
-release during a queued job and after retirement. Qualify allocation
-and cache-policy change under concurrent device traffic and a periodic
-control load. [Media extent lookup](../../apps/os/large.c) ·
+Qualify release during a queued job, after a failed stop and after confirmed
+retirement under concurrent device traffic and a periodic control load.
+The encoder client keeps both allocations alive from submission until close.
+HDMI callers keep submitted pixels unchanged until successful shutdown.
+[Media allocation holds](../../apps/os/large.c) ·
 [Runtime heap growth](../../apps/os/memory.c)

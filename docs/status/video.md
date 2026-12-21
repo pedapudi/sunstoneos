@@ -23,17 +23,18 @@ open and close and an ordered submit/reap queue for one producer task. The
 encoder maps the application's input directly for both codecs. It writes
 JPEG entropy data into the application's output and stages H.264 access units
 in a private bitstream ring before copying them out. Reap all answers before
-closing a stream. The current encoder permits one successful open and close
+closing a stream to finish every picture. An early close reports any
+unstarted pictures as failures after shutdown. The encoder permits one successful open and close
 per power lifetime.
 
 The [DI301 API](../../include/sunstone_deinterlace.h) provides blocking open,
 run and close. It accepts NV12 up to 2048 by 1280 and maps application planes
 for master 9. Host checks exercise job admission and compare register
-programming. The DI301 and encoder extent checks do not pin allocations in the memory
-ledger against another task releasing them. Keep encoder allocations
-through close. After a DI301 failure that retains mappings, keep those
-allocations until close completes. A failed encoder job can be reaped
-before the owner finishes fault close.
+programming. DI301 holds the allocations during a job and retains them
+on a failed stop. Keep both encoder allocations alive from the first
+submission through close. The encoder takes ledger holds when it prepares
+the first picture. A failed job becomes available to reap after the owner
+has stopped DMA and returned the output to the CPU.
 
 ## Open work
 

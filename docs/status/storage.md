@@ -16,6 +16,13 @@ admits the card's FAT32 partition at or after sector 139,264 and temporarily
 admits the header and payload of one explicit boot update target. Physical
 writes require a host backup and an approved target. [SD ownership](../sd-card.md#2-layers-and-ownership) · [Storage rules](../goal.md)
 
+Bench launches pass the approved card ID and capacity to the OS. Record
+the independently identified capacity in 512-byte sectors in the scratch
+card entry. A partition length or the number of backed-up sectors cannot
+establish that capacity. If recovery cannot confirm the same card and
+restart interrupts, the owner retires the session before retrying I/O.
+Autonomous boot keeps the card's own mount policy. [Bench contract](../board-runner.md)
+
 The SD owner publishes one open result to every waiter. During identification
 it polls with the completion interrupt masked. It then arms the interrupt for
 data transfers. The default SDR104 clock is 200 MHz. A narrow tuning window

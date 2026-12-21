@@ -69,6 +69,17 @@ authentication counts, the last disconnect reason when available, and the
 channel and link rate with their measurement context.
 [Board setup](../designs/board-setup.md) · [Status formatter](../../apps/os/wifi-status.c)
 
+The owner publishes association and address changes together. USB `net`
+also reports whether SSH has a listener or encountered a startup error.
+A bound listener can outlive the current network lease. Check the address
+before trying to connect.
+
+[Classic discovery](../designs/bluetooth-classic-api.md) reports named
+peers and paging data. The existing automatic connection API remains
+available. Host fixtures cover multiple responders, cancellation at the
+end of a search and selection of a different headset. Test search,
+pairing and voice capture with a physical headset before deployment.
+
 ## The local download measures loss on the host's uplink
 
 The Linux measurement host's uplink limits the LAN download through the access

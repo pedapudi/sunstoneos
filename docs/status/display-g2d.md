@@ -52,9 +52,9 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 [Board records](../evidence/display-g2d.jsonl)
 
 The G2D operation check models refusals, timeouts, cache maintenance and shared
-mixer/rotator interrupts. Keep the source and destination allocations live
-through completion or confirmed fault drain. Extent lookup and IOMMU mapping
-currently provide no allocation lifetime hold against concurrent release.
+mixer/rotator interrupts. The owner holds each source and destination
+allocation in the ledger through completion and cache handback. A failed
+stop retains the holds while the hardware may still access the buffers.
 Prove allocation retirement and mixed mixer/rotate operation, then make the
 packed conversion image run the random-frame linear scale before testing
 1920 by 1080 input. YVYU, VYUY, more RGB byte orders, upscaling, NV16 coarse
