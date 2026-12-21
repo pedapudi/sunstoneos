@@ -269,13 +269,19 @@ def parse_measure(text):
 
 def default_verdict(outcome, result):
     if outcome == 'returned':
-        return 'passed' if result.get('normal_return') is not False else 'failed'
-    if outcome == 'left-running':
+        passed = result.get('normal_return') is not False
+    elif outcome == 'left-running':
         boot = result.get('boot_once') or {}
-        return 'passed' if boot.get('passed') is True else 'failed'
-    if outcome in ('refused-before-launch', 'upload-fault'):
+        console = boot.get('usb0_run') or {}
+        passed = (boot.get('passed') is True and console.get('passed') is True and
+                  not result.get('first_failure') and not result.get('quarantined'))
+    elif outcome in ('refused-before-launch', 'upload-fault'):
         return 'inconclusive'
-    return 'failed'
+    else:
+        return 'failed'
+    if not passed or result.get('decoder_failures'):
+        return 'failed'
+    return 'inconclusive' if result.get('decode_error') else 'passed'
 
 
 def queue_record(queue, entry_id, subsystem):

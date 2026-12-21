@@ -272,6 +272,18 @@ def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned
             'usb_class': any(name in names for name in USB_HOST_ENTRY_POINTS)}
 
 
+def usb0_command(line):
+    """Return the console line and expected exit status, keeping runner directives separate."""
+    parts = line.split(None, 2)
+    if parts[:1] != ['@expect']:
+        return line, 0
+    # apps/os/usb0.c sends the nonnegative int from os_console_output in the DONE frame.
+    require(len(parts) == 3 and re.fullmatch('[0-9]{1,10}', parts[1]) and
+            0 < int(parts[1]) <= 0x7fffffff and not parts[2].startswith('@'),
+            'Use --usb0-run "@expect N COMMAND" with a positive exit status and an ordinary console command.')
+    return parts[2], int(parts[1])
+
+
 def policy(info, args):
     """Check board policy before any device access."""
     info.pop('bench_sd_write', None)
@@ -311,6 +323,8 @@ def policy(info, args):
             '--boot-once-measure applies only to a --boot-once-slot run.')
     require(not getattr(args, 'usb0_run', None) or (getattr(args, 'boot_once_slot', None) and not getattr(args, 'boot_once_measure', None)),
             '--usb0-run applies only to a --boot-once-slot run that enters the image.')
+    for line in getattr(args, 'usb0_run', None) or ():
+        usb0_command(line)
     require('@leave' not in (getattr(args, 'usb0_run', None) or ())[:-1], 'The step @leave ends the run, so it comes last.')
     # The radio stage limit shapes the radio profile; an image without the radio's result channel has none.
     require(not getattr(args, 'radio_stage_limit', 0) or 'os_radio_result_descriptor' in (info.get('symbols') or {}),

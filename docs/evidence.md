@@ -48,7 +48,14 @@ tools/evidence.py sync        # regenerate the table in each status file
 tools/evidence.py validate    # schema, queue agreement, claims
 ```
 
-`add` reads `entry.json` and `result.json` under `~/.cache/sunstoneos/board-queue/` for the entry ID, port, hash, revision, hypothesis, outcome, date and run duration, which it records as the `run_total` measurement and the run directory as evidence. Pass `--measure NAME=VALUE[UNIT]` for each other key number (a name already in the record is refused), `--condition NAME=VALUE`, `--evidence PATH`, `--design PATH`, `--prediction` and `--conclusion` text, and `--verdict` when the default (`passed` for a normal return, `failed` for other outcomes, `inconclusive` for a refusal before launch) is wrong. `--replace` overwrites an existing record.
+`add` reads `entry.json` and `result.json` under `~/.cache/sunstoneos/board-queue/` for the entry ID, port, hash, revision, hypothesis, outcome, date and run duration, which it records as the `run_total` measurement and the run directory as evidence. Pass `--measure NAME=VALUE[UNIT]` for each other key number (a name already in the record is refused), `--condition NAME=VALUE`, `--evidence PATH`, `--design PATH`, `--prediction` and `--conclusion` text, and `--verdict` when the prediction needs a different verdict. `--replace` overwrites an existing record.
+
+A normal return defaults to `passed`. A card left serving requires both
+`boot_once.passed` and `boot_once.usb0_run.passed` for that default.
+A failure reported by the decoder gives `failed`. If decoding itself fails
+after an otherwise successful run, the verdict is `inconclusive`.
+A refusal before launch or an upload fault also gives `inconclusive`.
+Other outcomes default to `failed`.
 
 ## Status files
 
