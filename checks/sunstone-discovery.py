@@ -2,7 +2,7 @@
 """Exercise DNS-SD browsing, queue matching and the OpenSSH pin without board access."""
 import argparse
 import base64
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -22,7 +22,7 @@ import sunstone_ssh as ssh
 
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['tools/dnssd.py', 'tools/sunstone.py', 'tools/sunstone_ssh.py', 'tools/ssh_board.py',
-                'tools/mpremote_ssh.py']
+                'tools/mpremote_ssh.py', 'tools/usb0_console.py', 'tools/usb-access.py', 'tools/usb_guard.py']
 LOOPBACK = socket.inet_ntoa(bytes((127, 0, 0, 1)))
 BLOB = b'\0\0\0\x0bssh-ed25519\0\0\0\x20' + bytes(range(32))
 FINGERPRINT = ssh.fingerprint(BLOB)
@@ -183,6 +183,60 @@ class CLI(unittest.TestCase):
                 ssh.Entry(self.entry).discover(0.5)
         finally:
             result.replace(result.with_name('test-completed.json'))
+
+
+class USBSetup(unittest.TestCase):
+    def test_one_session_and_partial_save(self):
+        import usb0_console
+        args = argparse.Namespace(port=None, name='board', locale='en_US', key=None, ssid='private')
+        events = []
+
+        @contextmanager
+        def lock(node):
+            events.append(('lock', node))
+            try:
+                yield node
+            finally:
+                events.append(('unlock', node))
+
+        def command(connection, data, deadline):
+            self.assertIs(connection, channel.return_value)
+            field = data.split()[1]
+            events.append(field)
+            if field == b'locale' and failure:
+                if failure == 'lost':
+                    raise usb0_console.Gone('device left')
+                return 1, b'the card is read-only\n'
+            return 0, b'saved\n'
+
+        for failure in (None, 'read-only', 'lost'):
+            events.clear()
+            stdout, stderr = StringIO(), StringIO()
+            with (patch.object(sunstone, 'usb_access') as load, patch('usb_guard.port_refusal', return_value=None) as guard,
+                  patch('usb0_console.Channel') as channel, patch('usb0_console.run_command', command),
+                  patch('getpass.getpass', return_value='secret-passphrase'), redirect_stdout(stdout), redirect_stderr(stderr)):
+                access = load.return_value
+                access.discover.return_value = 'board-node'
+                access.target.return_value = Path('3-3')
+                access.board_lock.side_effect = lock
+                channel.return_value.close.side_effect = lambda: events.append('close')
+                if failure == 'lost':
+                    with self.assertRaisesRegex(ValueError, 'do not retry'):
+                        sunstone.usb_setup(args)
+                elif failure:
+                    self.assertEqual(sunstone.usb_setup(args), 1)
+                    self.assertIn('card is read-only', stdout.getvalue())
+                else:
+                    self.assertEqual(sunstone.usb_setup(args), 0)
+                    self.assertFalse(stderr.getvalue())
+                guard.assert_called_once_with('3-3')
+                access.discover.assert_called_once_with(None, revision=access.OS_REVISION)
+                channel.assert_called_once_with('board-node')
+            fields = [b'name', b'locale'] if failure else [b'name', b'locale', b'wifi']
+            self.assertEqual(events, [('lock', 'board-node'), *fields, 'close', ('unlock', 'board-node')])
+            if failure:
+                self.assertIn('Confirmed saves: name. Check locale before continuing. Not attempted: wifi.', stderr.getvalue())
+            self.assertNotIn('private', stdout.getvalue() + stderr.getvalue())
 
 
 class DNS(unittest.TestCase):

@@ -3,6 +3,11 @@ include("${CMAKE_CURRENT_LIST_DIR}/latency-instrumentation.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/codegen-align.cmake")
 option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
 option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
+set(SUNSTONE_MANAGEMENT "none" CACHE STRING "Additional OS management alongside the application (none, usb or ssh)")
+set_property(CACHE SUNSTONE_MANAGEMENT PROPERTY STRINGS none usb ssh)
+if(NOT SUNSTONE_MANAGEMENT MATCHES "^(none|usb|ssh)$")
+  message(FATAL_ERROR "SUNSTONE_MANAGEMENT must be none, usb or ssh")
+endif()
 option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats command (apps/os/ssh.c struct conn_stats)" OFF)
 option(SUNSTONE_MICROPYTHON "Embed MicroPython in the SSH service" ON)
 option(SUNSTONE_SYSINFO_NO_RT_TASK_TIME "Omit per-task CPU time on cores 1-7 while retaining task inventory and IRQ accounting" ON)
@@ -663,24 +668,29 @@ target_link_libraries(sunstone-a733-os-storage PRIVATE sunstone-os-settings)
 target_include_directories(sunstone-a733-os-storage PRIVATE "${os_root}/network" "${os_root}/network/ssh")
 target_compile_definitions(sunstone-a733-os-storage PRIVATE SUNSTONE_A733_OS_STORAGE=1 INTERFACE SUNSTONE_A733_OS_STORAGE=1)
 list(APPEND os_external_inputs ${os_storage_sources})
-# The SSH service (apps/os/ssh.c): the SSH transport over the shell every image links (network/ssh), Monocypher's primitives, pinned in sources.lock.json
-# (python3 tools/fetch-sources.py monocypher), and libcrux's ML-KEM-768 (third_party/libcrux-mlkem768). An image links it when its application lists sunstone-a733-os-ssh in
-# LIBRARIES; the definition puts its start entry in the image's tables (apps/os/os-services.h).
+# Cable provisioning uses the existing storage and network owners. It requires no SSH transport.
+set(os_setup_sources apps/os/console-setup.c apps/os/board-name.c apps/os/hostname.c apps/os/wifi-probe.c)
+list(TRANSFORM os_setup_sources PREPEND "${os_root}/")
+add_library(sunstone-a733-os-setup OBJECT EXCLUDE_FROM_ALL ${os_setup_sources})
+target_link_libraries(sunstone-a733-os-setup PRIVATE sunstone-os-settings)
+target_include_directories(sunstone-a733-os-setup PRIVATE "${os_root}/network" "${os_root}/network/ssh")
+
+# SSH uses Monocypher and libcrux ML-KEM-768. The application or the image can request the service.
 set(os_monocypher "${SUNSTONE_SOURCE_CACHE}/monocypher-4.0.2/src")
 if(EXISTS "${os_monocypher}/monocypher.c")
-  set(os_ssh_sources apps/os/ssh.c apps/os/board-name.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
+  set(os_ssh_sources apps/os/ssh.c network/ssh/ssh_transport.c network/ssh/ssh_auth.c network/ssh/ssh_channel.c
     network/ssh/ssh_crypto.c network/ssh/ssh_sftp.c network/ssh/ssh_drbg.c network/ssh/ssh_mlkem.c
     network/ssh/ssh_editor.c network/ssh/ssh_file_commands.c apps/os/ssh-control.c
     # The card's files for SFTP and the file commands (struct ss_ssh files) come from the storage service, which an image
     # with the SSH service links too; the host identity and login keys on the card are read on its worker.
-    # The set-up command writes them over USB.
-    network/ssh/ssh_identity.c apps/os/console-setup.c apps/os/wifi-probe.c
+    network/ssh/ssh_identity.c
     # The board's settings commands, which the service runs in a task of its own for every application.
     apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c)
-  if(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
-    # The bt command also declares the image's BLE central (ss_ble), which an application with its own declaration cannot share.
-    list(APPEND os_ssh_sources apps/os/ssh-bluetooth-settings.c)
-  endif()
+  # The bt command declares the image's BLE central. An application with its own declaration cannot share it.
+  set(os_ssh_bt "${os_root}/apps/os/ssh-bluetooth-settings.c")
+  add_library(sunstone-a733-os-ssh-bluetooth OBJECT EXCLUDE_FROM_ALL "${os_ssh_bt}")
+  target_link_libraries(sunstone-a733-os-ssh-bluetooth PRIVATE sunstone-os-settings)
+  target_include_directories(sunstone-a733-os-ssh-bluetooth PRIVATE "${os_root}/network" "${os_root}/network/ssh")
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")
   add_library(sunstone-a733-os-ssh OBJECT EXCLUDE_FROM_ALL ${os_ssh_sources})
@@ -691,18 +701,12 @@ if(EXISTS "${os_monocypher}/monocypher.c")
   target_include_directories(sunstone-a733-os-ssh PRIVATE "${os_root}/network" "${os_root}/network/ssh"
     "${os_root}/third_party/libcrux-mlkem768" "${os_monocypher}" "${os_monocypher}/optional")
   target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_A733_OS_SSH=1 INTERFACE SUNSTONE_A733_OS_SSH=1)
-  if(SUNSTONE_MICROPYTHON AND EXISTS "${SUNSTONE_SOURCE_CACHE}/micropython-1.29.0/py/mpconfig.h")
-    include("${CMAKE_CURRENT_LIST_DIR}/micropython.cmake")
-    sunstone_enable_micropython(sunstone-a733-os-ssh)
-    target_sources(sunstone-a733-os-ssh PRIVATE "${os_root}/apps/os/python-service.c")
-    target_compile_definitions(sunstone-a733-os-ssh PUBLIC SUNSTONE_MICROPYTHON=1)
-  elseif(SUNSTONE_MICROPYTHON AND SUNSTONE_APPLICATION STREQUAL "ssh-shell")
-    message(FATAL_ERROR "Fetch the SSH interpreter with tools/fetch-sources.py micropython")
+  if(SUNSTONE_MANAGEMENT STREQUAL "ssh")
+    target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_SSH_AUTOSTART=1)
   endif()
   if(SUNSTONE_SSH_PROFILE)
     target_compile_definitions(sunstone-a733-os-ssh PRIVATE SUNSTONE_SSH_PROFILE=1)
   endif()
-  list(APPEND os_external_inputs ${os_ssh_sources})
 endif()
 add_library(sunstone-os-settings INTERFACE)
 # The OS core's code generation: AArch64 v8.1 with LSE atomics, freestanding, strict alignment (relaxed per unit by

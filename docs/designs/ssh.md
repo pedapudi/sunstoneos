@@ -79,6 +79,28 @@ USB console uses the effective service mask, a fixed 32 KiB guarded stack
 and priority 2. [Task priorities](../../apps/os/os-services.h) ·
 [Build placement](../../cmake/service-mask.cmake)
 
+Choose management when configuring the image with `tools/configure.py`.
+The workload can run without making any management calls.
+
+| CMake setting | Services added by the image |
+| --- | --- |
+| `-DSUNSTONE_MANAGEMENT=none` (default) | USB diagnostics are always available. The application selects any additional services. |
+| `-DSUNSTONE_MANAGEMENT=usb` | Local provisioning through `usb setup`, including Wi-Fi recovery. Saving a login key leaves network login disabled. |
+| `-DSUNSTONE_MANAGEMENT=ssh` | USB provisioning and an OS-managed SSH listener on TCP port 22 with the card's host key, authorized keys and file service. |
+
+The OS submits its SSH configuration before the scheduler starts. The SSH
+task waits for the volume and network independently of the workload.
+One pending login and a TCP window of 187,500 bytes per direction use the
+same budget as the shell fixture. The listener provides Wi-Fi settings,
+hostname and locale commands. It omits MicroPython and Bluetooth pairing.
+
+Applications that register their own commands select `sunstone-a733-os-ssh`
+in `LIBRARIES` and leave `SUNSTONE_MANAGEMENT` at `none`. This also links USB
+setup. The build rejects two owners for SSH startup. An application can
+request Bluetooth pairing with `sunstone-a733-os-ssh-bluetooth` if it
+leaves the BLE central to that command.
+[Image selection](../../cmake/sunstone-image.cmake)
+
 `ss_ssh_serve` submits the application's port, buffer sizes, command
 descriptions and login policy. It returns 1 when the owner accepts the
 configuration. The owner subsequently creates the server and posts the
@@ -438,8 +460,8 @@ in progress. [Console task](../../apps/os/console.c) ·
 [USB owner](../../apps/os/usb0.c) · [Host client](../../tools/usb0_console.py)
 
 `tools/sunstone.py usb setup` can save a name, locale, Ed25519 login key
-and Wi-Fi profile on a writable mounted card. The handler is linked with
-the SSH library and accepts commands from the USB console only. The CLI
+and Wi-Fi profile on a writable mounted card. Only the local console
+registers the setup handler, and only when the image links it. The CLI
 derives the Wi-Fi PMK on the host and sends one command per setting. Each
 setting reports its own result. Wi-Fi persistence precedes the request to
 apply the change, so a saved profile can take effect when the network next

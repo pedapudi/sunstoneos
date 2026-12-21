@@ -20,10 +20,8 @@
 static int critical;
 #define taskENTER_CRITICAL() (++critical)
 #define taskEXIT_CRITICAL() do { assert(critical > 0); --critical; } while (0)
-/* ssh.c's os_ssh_hostname waits on the card and the network owner; the settings dispatch gets a stub below. */
-#define os_ssh_hostname os_ssh_hostname_unused
+#define SUNSTONE_SSH_AUTOSTART 1
 #include "ssh.c"
-#undef os_ssh_hostname
 
 enum { READER = 1, WRITER };
 /* The ssh-shell board fixture declares 256 KiB per relay or interpreter ring. */
@@ -342,6 +340,21 @@ static void free_declared(void)
     vPortFree(ssh.app);
     ssh.app=NULL;ssh.app_count=ssh.board_first=0;
 }
+/* The boot request is ready for the owner before any application task runs. */
+static void test_management(void)
+{
+    owner=(TaskHandle_t)(uintptr_t)READER;
+    assert(request_management());
+    assert(atomic_load(&ssh.requested)==1&&!ssh.waiter&&!board_tasks);
+    assert(ssh.request.card_identity&&ssh.request.files&&!ssh.request.authorized_keys_bytes);
+    assert(ssh.request.tcp_buffer_bytes==187500&&ssh.request.pending_opens==1);
+    assert(!ssh.request.python_heap_bytes&&!ssh.board_first&&ssh.app_count==os_ssh_board_command_count());
+    assert(!ss_ssh_serve(NULL)&&atomic_load(&ssh.requested)==1);
+    free_declared();clean();
+    atomic_store(&ssh.requested,0u);
+    owner=NULL;
+}
+
 static void test_file_declaration(void)
 {
     struct ss_ssh config={.tcp_buffer_bytes=4096,.pending_opens=1,.files=1};
@@ -576,6 +589,7 @@ static void test_board_name(void)
 
 int main(void)
 {
+    test_management();
     test_file_declaration();
     test_board_settings();
     test_restart();

@@ -162,7 +162,7 @@ static int status(struct ss_ssh_run *run, uint64_t until)
     struct text text = {0};
     os_wifi_status_probe(300000u);
     os_wifi_status_read(&state);
-    os_wifi_status_text(&text, &state, sunstone_deadline_now_us());
+    os_wifi_status_text(&text, &state, sunstone_deadline_now_us(), OS_WIFI_SSH_SETTINGS);
     int ok = !text.error && text.s && shell_write(run, text.s, until);
     free(text.s);
     return ok ? 0 : 1;

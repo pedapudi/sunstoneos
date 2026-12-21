@@ -17,6 +17,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 
 import dnssd
 from sunstone_ssh import CACHE, QUEUE, Entry, KEY_TYPE, SSHError, WAIT_SECONDS, decode_key, ssh_command
@@ -180,29 +181,30 @@ def ssh(args):
     os.execvp(command[0], command)
 
 
-def usb_run(args):
-    """Run one command on the OS over USB0 under the port's board lock (tools/usb0_console.py). A runner that holds the
-    lock, such as a board.py run, makes this refuse; the two never share the device."""
+def usb_access():
     import importlib.util
     spec = importlib.util.spec_from_file_location('sunstone_usb_access', ROOT / 'tools/usb-access.py')
     access = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(access)
-    sys.path.insert(0, str(ROOT / 'tools'))
+    return access
+
+
+@contextmanager
+def usb_session(port, reboot=None):
+    """Bind discovery, health checks and the entire command sequence to one locked port."""
     import usb0_console
     import usb_guard
-    refusal = usb_guard.port_refusal(args.port)
-    if refusal:
-        raise ValueError(refusal)
-    node = access.discover(args.port, revision=access.OS_REVISION)
-    out = sys.stdout.buffer
-    # `reboot` and `reboot usb` re-enumerate the board once (the OS leaves; the card's OS or FEL comes): an event in the
-    # shared churn budget (tools/usb_guard.py), like the runner's.
-    words = args.command.split()
-    churn = usb_guard.a733_reenumeration(args.port, 'console ' + ' '.join(words), 1) if words[:1] == ['reboot'] \
-        else contextlib.nullcontext()
+    access = usb_access()
+    node = access.discover(port, revision=access.OS_REVISION)
     try:
-        with access.board_lock(node) as node, churn:
-            status, _ = usb0_console.run(node, args.command, args.timeout, output=lambda data: (out.write(data), out.flush()))
+        with access.board_lock(node):
+            port = access.target(node).name
+            refusal = usb_guard.port_refusal(port)
+            if refusal:
+                raise ValueError(refusal)
+            churn = usb_guard.a733_reenumeration(port, 'console ' + reboot, 1) if reboot else contextlib.nullcontext()
+            with churn, contextlib.closing(usb0_console.Channel(node)) as channel:
+                yield channel
     except BlockingIOError as error:
         raise ValueError(f'{error.strerror}; a board run holds the port, so try again when it ends') from None
     except usb0_console.Refused as error:
@@ -211,6 +213,17 @@ def usb_run(args):
         raise ValueError(f'{error}; do not retry: pause the port (tools/board.py stop) and tell the owner') from None
     except TimeoutError as error:
         raise ValueError(str(error)) from None
+
+
+def usb_run(args):
+    import usb0_console
+    data = usb0_console.command_bytes(args.command)
+    words = args.command.split()
+    reboot = ' '.join(words) if words[:1] == ['reboot'] else None
+    out = sys.stdout.buffer
+    with usb_session(args.port, reboot) as channel:
+        status, _ = usb0_console.run_command(channel, data, time.monotonic() + args.timeout,
+                                             output=lambda data: (out.write(data), out.flush()))
     return status
 
 
@@ -234,11 +247,25 @@ def usb_setup(args):
         lines.append(['setup', 'wifi', name, ssid, wifi.pmk(passphrase, ssid).hex()])
     if not lines:
         raise ValueError('Give at least one of --ssid, --key, --name and --locale.')
-    for words in lines:
-        print(words[1] + ': ', end='', flush=True)
-        args.command, args.timeout = shlex.join(words), 30
-        if usb_run(args):
-            return 1
+    import usb0_console
+    commands = [(words[1], usb0_console.command_bytes(shlex.join(words))) for words in lines]
+    fields = [field for field, _ in commands]
+    with usb_session(args.port) as channel:
+        for index, (field, data) in enumerate(commands):
+            print(field + ': ', end='', flush=True)
+            status = None
+            try:
+                status, reply = usb0_console.run_command(channel, data, time.monotonic() + 30)
+                print(reply.decode(errors='replace'), end='', flush=True)
+                if status == 127:
+                    raise ValueError('This image lacks USB setup. Build with -DSUNSTONE_MANAGEMENT=usb.')
+                if status:
+                    return 1
+            finally:
+                if status != 0:
+                    print(f"Confirmed saves: {', '.join(fields[:index]) or 'none'}. "
+                          f"Check {field} before continuing. Not attempted: {', '.join(fields[index + 1:]) or 'none'}.",
+                          file=sys.stderr)
     return 0
 
 

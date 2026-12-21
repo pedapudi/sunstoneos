@@ -156,6 +156,18 @@ if True:
     assert console.run(node, 'slow', 3, usb=usb) == (0, b'late')
     assert [e[:3] for e in fake.events[1:]] == [(console.CONSOLE_OP, console.RUN, console.REPLY_BYTES),
                                                 (console.CONSOLE_OP, 0, console.REPLY_BYTES)], fake.events
+    # A renewal poll crossing DONE may leave a refusal queued for the next field.
+    import time
+    fake.events = []
+    channel = console.Channel(node, usb)
+    try:
+        assert console.run_command(channel, b'slow', time.monotonic() + 3) == (0, b'late')
+        fake.reply(console.REFUSED, console.CONSOLE_OP, b'no command is running')
+        for _ in range(2):
+            assert console.run_command(channel, b'info', time.monotonic() + 3) == (3, b'first second')
+        assert fake.events.count('reset') == 2
+    finally:
+        channel.close()
     try:
         console.run(node, 'frobnicate', 2, usb=usb)
     except console.Refused as error:

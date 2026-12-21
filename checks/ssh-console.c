@@ -70,7 +70,7 @@ const struct ssh_command os_ssh_info_commands[] = {
     { "big", "more output than the ring", big, NULL, NULL, NULL, NULL },
     { "stream", "a line a second", stream, NULL, NULL, NULL, NULL },
 };
-const size_t os_ssh_info_command_count = sizeof os_ssh_info_commands / sizeof *os_ssh_info_commands;
+size_t os_console_command_count(void) { return sizeof os_ssh_info_commands / sizeof *os_ssh_info_commands; }
 
 static uint8_t got[BIG + 64];
 /* Runs LINE: the console steps and the USB0 owner takes PAGE bytes at a time, until the status. */

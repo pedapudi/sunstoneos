@@ -41,7 +41,7 @@ static void ssh_status_text(struct text *t, const struct os_wifi_status *wifi)
     } else {
         switch (ssh.phase) {
         case OS_SSH_IDLE: word(t, "disabled until the application calls ss_ssh_serve"); break;
-        case OS_SSH_CONFIGURING: word(t, "checking the application configuration"); break;
+        case OS_SSH_CONFIGURING: word(t, "checking the SSH configuration"); break;
         case OS_SSH_STARTING_SERVER: word(t, "starting the server"); break;
         case OS_SSH_OPENING_LISTENER:
             word(t, wifi->address ? "opening TCP port " : "waiting for Wi-Fi to open TCP port ");
@@ -362,7 +362,7 @@ static int step(struct ssh_cmd *cmd)
  * reply, [1] bytes of it sent, [2] its status plus one. */
 extern int os_ssh_restart_allowed(void) __attribute__((weak));
 extern void os_ssh_restart_reply(unsigned target) __attribute__((weak));
-extern int os_console_setup(struct ssh_cmd *cmd) __attribute__((weak));  /* with the SSH service */
+extern int os_console_setup(struct ssh_cmd *cmd) __attribute__((weak));
 static const char *const stop_replies[] = {
     NULL, "unavailable in this session\n", "a stop is already running\n",
     "rebooting\n", "rebooting to the USB loader\n", "halting\n",
@@ -441,7 +441,7 @@ static int wifi_step(struct ssh_cmd *cmd)
         if (!t) return 1;
         st[0] = (uintptr_t)t;
         os_wifi_status_read(&status);
-        os_wifi_status_text(t, &status, ssh_cmd_now(cmd));
+        os_wifi_status_text(t, &status, ssh_cmd_now(cmd), os_console_setup ? OS_WIFI_USB_SETUP : OS_WIFI_READ_ONLY);
         if (t->error) { wifi_stop(cmd); return 1; }
     }
     st[1] += ssh_cmd_write(cmd, t->s + st[1], t->len - st[1]);
@@ -452,13 +452,6 @@ static int wifi_step(struct ssh_cmd *cmd)
 
 #define VIEW "[OBJECT]"
 #define CMD(label, description, arguments) {.name=label, .help=description, .step=step, .stop=stop, .usage=arguments}
-static int setup_step(struct ssh_cmd *cmd)
-{
-    if (os_console_setup) return os_console_setup(cmd);
-    static const char text[] = "not in this image\n";
-    (void)ssh_cmd_write_err(cmd, text, sizeof text - 1);
-    return 1;
-}
 const struct ssh_command os_ssh_info_commands[] = {
     CMD("info", "show a registry object or every object under a path, including app objects", VIEW),
     CMD("ps", "list tasks and their states", VIEW),
@@ -473,14 +466,20 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("irqs", "list interrupt counts and handler time by core", VIEW),
     CMD("accel", "sample accelerator utilisation", "[-i SECONDS] [-n SAMPLES] [OBJECT]"),
     CMD("net", "show Wi-Fi, SSH service status and socket counts; -a lists every socket", "[-a] [OBJECT]"),
-    {.name="wifi", .help="show the Wi-Fi connection: network, signal, channel, address, time online; scan, list, join and forget are over SSH",
+    {.name="wifi", .help="show the Wi-Fi network, signal, channel, address and time online",
      .step=wifi_step, .stop=wifi_stop, .usage="[status]"},
     CMD("bt", "show Bluetooth controller state", VIEW),
     CMD("dmesg", "show retained boot and runtime messages", ""),
-    CMD("log", "read the log; -f follows new messages", "[-f [-i SECONDS]]"),
-    {.name="setup", .help="over USB only: save a network, a login key, the board name or the locale", .step=setup_step,
-     .usage="wifi NAME SSID PMK-HEX | key ssh-ed25519 BASE64 | name NAME | locale ll_CC|ll|none"},
+    CMD("log", "read the log (follow with -f over SSH only)", "[-f [-i SECONDS]]"),
     {.name="reboot", .help="stop the board and boot the card again; reboot usb returns to the USB loader", .step=stop_step, .usage="[usb]"},
     {.name="halt", .help="stop the board's work and wait, the LED flashing slowly", .step=stop_step, .ctx=(void *)1, .usage=""},
+    /* Only the local console can include this last command. */
+    {.name="setup", .help="over USB only: save a network, a login key, the board name or the locale", .step=os_console_setup,
+     .usage="wifi NAME SSID PMK-HEX | key ssh-ed25519 BASE64 | name NAME | locale ll_CC|ll|none"},
 };
-const size_t os_ssh_info_command_count = sizeof os_ssh_info_commands / sizeof *os_ssh_info_commands;
+const size_t os_ssh_info_command_count = sizeof os_ssh_info_commands / sizeof *os_ssh_info_commands - 1;
+
+size_t os_console_command_count(void)
+{
+    return os_ssh_info_command_count + (os_console_setup != NULL);
+}

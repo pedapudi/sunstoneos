@@ -464,10 +464,11 @@ static void stops(void)
  * status 2 (the engine answers help, -h and --help from the same text: checks/ssh.py). */
 static void usages(void)
 {
+    assert(os_console_command_count() == os_ssh_info_command_count);
     for (size_t i = 0; i < os_ssh_info_command_count; ++i) {
         const struct ssh_command *def = os_ssh_info_commands + i;
         assert(def->name && def->help && *def->help && def->usage);
-        if (!strcmp(def->name, "setup")) continue;  /* its arguments are checked with the storage and radio calls: checks/console-setup.c */
+        assert(strcmp(def->name, "setup"));
         struct ssh_cmd cmd = COMMAND(def->name, "bogus", "extra", "words");
         cmd.server = console_server;
         run(&cmd, 2);
@@ -504,11 +505,11 @@ static void wifi(void)
     /* Why the board is not online, and what to run, for each cause. */
     static const struct { struct os_wifi_status s; const char *text[3]; } offline[] = {
         {{.phase = OS_WIFI_NOT_STARTED}, {"wifi0  not started\n", "starts at the first network use", NULL}},
-        {{.phase = OS_WIFI_WAITING, .cause = OS_WIFI_NO_SAVED_NETWORK}, {"no saved network\n", "wifi join NAME [SSID]", "setup wifi"}},
+        {{.phase = OS_WIFI_WAITING, .cause = OS_WIFI_NO_SAVED_NETWORK}, {"no saved network\n", "check the Wi-Fi profile on the card", NULL}},
         {{.phase = OS_WIFI_WAITING, .cause = OS_WIFI_OUT_OF_RANGE, .ssid = "example-net", .ssid_bytes = 11, .saved_networks = 1},
-         {"no saved network in range", "example-net\n", "wifi scan"}},
+         {"no saved network in range", "example-net\n", "move closer"}},
         {{.phase = OS_WIFI_WAITING, .cause = OS_WIFI_AUTH_FAILED, .auth_failed = 3, .saved_networks = 1},
-         {"authentication failed", "authentication failed 3", "right passphrase"}},
+         {"authentication failed", "authentication failed 3", "check the Wi-Fi profile"}},
         {{.phase = OS_WIFI_ONLINE, .reconnects = 2, .address = 0xc0000214, .online_since_us = 5, .disconnect_reason = 3,
           .received_bytes = 1234, .sent_bytes = 99}, {"2 reconnects", "reason code 3", "1234 bytes received, 99 bytes sent"}},
     };
@@ -519,6 +520,14 @@ static void wifi(void)
         for (size_t j = 0; j < 3; ++j) assert(!offline[i].text[j] || strstr(cmd.output, offline[i].text[j]));
         assert(!strstr(cmd.output, "gateway") || offline[i].s.gateway);
     }
+    struct text advice = {0};
+    os_wifi_status_text(&advice, &offline[1].s, 0, OS_WIFI_USB_SETUP);
+    assert(strstr(advice.s, "usb setup --ssid") && !strstr(advice.s, "wifi join"));
+    free(advice.s);
+    advice = (struct text){0};
+    os_wifi_status_text(&advice, &offline[1].s, 0, OS_WIFI_SSH_SETTINGS);
+    assert(strstr(advice.s, "wifi join") && !strstr(advice.s, "usb setup"));
+    free(advice.s);
     cmd = COMMAND("wifi", "scan");  /* the settings verbs run over SSH (apps/os/ssh-wifi-settings.c) */
     run(&cmd, 2);
 }
