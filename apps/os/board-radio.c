@@ -641,17 +641,25 @@ static void wipe_pmk(struct board_radio *r)
  * result arrives as a dispatcher event, whose metadata keeps no frame pointer: the frame is the event's payload
  * (include/aic8800_dispatch.h). */
 #ifdef SUNSTONE_A733_OS
-/* The first scan of a boot: the channel of the last join, when that network is still configured and the channel is in
- * the profile's catalogue (index of the channel, with the network's index in narrow_index), else ~0u for the full scan. */
-static unsigned last_join_channel(struct board_radio *r)
+/* The first scan of a boot: the channels on which the last full scan saw the remembered network, when that network is
+ * still configured and every one is in the profile's catalogue (the mask of their indices, with the network's index in
+ * narrow_index), else 0 for the full scan. A frequency the catalogue lacks means the plan changed. */
+static uint64_t last_join_channels(struct board_radio *r)
 {
+    _Static_assert(OS_LAST_JOIN_CHANNELS>=AIC8800_WIFI_CHANNELS,"the last-join file holds every catalogue channel");
     struct os_last_join j;
-    if(!os_last_join_get(&j))return ~0u;
+    if(!os_last_join_get(&j))return 0;
     const int network=os_wifi_card_index(j.name);
-    if(network<0)return ~0u;
-    for(unsigned i=0;i<r->config.station.wifi.channel_count;++i)
-        if(r->config.station.wifi.channels[i].frequency==j.frequency){r->narrow_index=network;return i;}
-    return ~0u;
+    /* A configured network of higher priority than the remembered one (added since, or out of range last time) must be
+     * looked for: the shortcut covers only the remembered network. */
+    if(network<0||os_wifi_card_outranked(network))return 0;
+    uint16_t catalogue[AIC8800_WIFI_CHANNELS];
+    const unsigned n=r->config.station.wifi.channel_count<AIC8800_WIFI_CHANNELS?r->config.station.wifi.channel_count:AIC8800_WIFI_CHANNELS;
+    for(unsigned i=0;i<n;++i)catalogue[i]=r->config.station.wifi.channels[i].frequency;
+    const uint64_t mask=os_last_join_mask(catalogue,n);
+    if(!mask)return 0;
+    r->narrow_index=network;
+    return mask;
 }
 /* With a country set, the channels its rules let a device initiate on stop being listen-only (the worker refuses a channel
  * that requires radar detection whatever is asked), once, before the first scan of the boot. The scans then probe with the
@@ -676,19 +684,47 @@ static uint32_t last_join_hint(const struct board_radio *r)
     return j.address;
 }
 /* Once per association, when the lease is known: write what the next boot needs, if it differs from what is held.
- * The write is queued and not waited for. */
+ * The channels are the set the last full scan saw (r->seen_mask), which a boot that began with the narrow scan keeps
+ * as it was: only a full scan refreshes it. The write is queued and not waited for. */
 static void last_join_save(struct board_radio *r)
 {
     const uint32_t address=net_address(r->station.netdev.net);
     const char *name=os_wifi_card_name(os_wifi_card_selected());
     if(!address||!name||!r->cand_found)return;
     r->join_saved=1;
-    struct os_last_join now={.frequency=r->cand_frequency,.address=address};
+    struct os_last_join now={.address=address},held;
     strncpy(now.name,name,sizeof now.name-1);
+    if(r->seen_full&&r->seen_card==os_wifi_card_selected()){
+        uint16_t catalogue[AIC8800_WIFI_CHANNELS];
+        const unsigned n=r->config.station.wifi.channel_count<AIC8800_WIFI_CHANNELS?r->config.station.wifi.channel_count:AIC8800_WIFI_CHANNELS;
+        for(unsigned i=0;i<n;++i)catalogue[i]=r->config.station.wifi.channels[i].frequency;
+        os_last_join_set(&now,catalogue,n,r->seen_mask);
+    }else if(os_last_join_get(&held)&&os_wifi_card_index(held.name)==os_wifi_card_selected()){
+        now.count=held.count;memcpy(now.frequency,held.frequency,sizeof now.frequency);
+    }else return;
     uint8_t file[OS_LAST_JOIN_BYTES];
     if(os_last_join_update(&now,file))(void)os_storage_file_replace_detached(OS_LAST_JOIN_PATH,OS_LAST_JOIN_TEMP,file,sizeof file);
 }
 #endif
+/* Whether the first scan over the remembered channels found enough to join without a full scan (wifi-card.h). Only a
+ * station with remembered channels runs one. */
+static int narrow_complete(const struct board_radio *r)
+{
+#ifdef SUNSTONE_A733_OS
+    return os_last_join_complete(r->narrow_mask,r->seen_mask,(int)r->cand_found);
+#else
+    return !!r->cand_found;
+#endif
+}
+/* The remembered channels the first scan has not seen the network on. */
+static uint64_t narrow_missing(const struct board_radio *r)
+{
+#ifdef SUNSTONE_A733_OS
+    return os_last_join_missing(r->narrow_mask,r->seen_mask);
+#else
+    (void)r;return 0;
+#endif
+}
 static void last_join_hint_set(struct board_radio *r)
 {
 #ifdef SUNSTONE_A733_OS
@@ -731,6 +767,13 @@ static void assoc_candidate(struct board_radio *r,const struct aic8800_dispatch_
         memset(t->ap_rsn,0,sizeof(t->ap_rsn));memcpy(t->ap_rsn,element,n);t->ap_rsn_bytes=(uint16_t)n;
         if(aic8800_supplicant_config_valid(t)){
             passed=1;r->assoc.flags|=4u;
+#ifdef SUNSTONE_A733_OS
+            /* The channels of the network this scan will choose: the set the next boot's first scan covers. A network of
+             * higher priority than the one so far starts the set again; one of lower priority is not the choice. */
+            for(unsigned i=0;i<r->config.station.wifi.channel_count;++i)
+                if(r->config.station.wifi.channels[i].frequency==sc->frequency)
+                    os_join_seen_note(&r->seen_card,&r->seen_mask,card_index,preference,i);
+#endif
             /* The access point this chip can expect the highest rate from, by band, width and RSSI
              * (aic8800_wifi_expected_kbit); the stronger one at an equal rate. */
             unsigned width=20;
@@ -1653,6 +1696,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         if(r->config.associate&&!r->recover_rescan&&!assoc_build(r))r->recover_rescan=1; /* the profile was forgotten */
         if(r->recover_rescan&&r->config.associate){
             r->cand_found=0;r->cand_rsn_bytes=0;r->cand_kbit=0;
+            r->seen_card=-1;r->seen_mask=0;r->seen_full=0; /* this full scan refreshes the set */
             const uint64_t span=r->config.scan_timeout_us?r->config.scan_timeout_us:r->config.association_timeout_us;
             const uint64_t dl=recover_deadline(r,now,span);
             if(dl<=now)return retain(r);
@@ -1675,6 +1719,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         {
             struct aic8800_wifi_scan_summary summary;
             if(!a733_radio_take_scan(&r->station,&summary))return publish(r,BOARD_RADIO_PENDING);
+            r->seen_full=1; /* every channel was scanned: the set it saw is the one the join saves */
             if(!r->serve_ended&&r->cand_found&&assoc_build(r)){
                 const uint64_t dl=recover_deadline(r,now,recover_connect_span(r));
                 if(dl<=now)return retain(r);
@@ -1945,13 +1990,16 @@ static enum board_radio_result poll_once(struct board_radio *r)
         /* No configured network: no scan; recovery idles until one is joined. */
         if(r->config.associate&&!station_configured())return acquire_retry(r,now,result,RETRY_NETWORK);
         uint64_t deadline=bounded_deadline(r,now,r->config.scan_timeout_us);
-        unsigned only=~0u;
+        uint64_t only=0;
 #ifdef SUNSTONE_A733_OS
-        if(!r->narrow_done&&r->config.associate)only=last_join_channel(r);
+        if(r->retry_mask)only=r->retry_mask;
+        else if(!r->narrow_done&&r->config.associate)only=last_join_channels(r);
         if(r->config.associate)country_apply(r);
 #endif
-        if(only!=~0u?a733_radio_scan_channel(&r->station,only,deadline):a733_radio_scan(&r->station,deadline)){
-            r->narrow=only!=~0u;r->narrow_done=1;
+        if(only?a733_radio_scan_channels(&r->station,only,deadline):a733_radio_scan(&r->station,deadline)){
+            const int look=r->retry_mask!=0; /* a second look at the channels that were missing keeps what was seen */
+            r->narrow=only!=0;r->narrow_done=1;r->retry_mask=0;
+            if(!look){r->narrow_mask=only;r->seen_mask=0;r->seen_full=0;r->seen_card=r->narrow?r->narrow_index:-1;}
             r->scan_started=1;r->wifi_changed=0;r->operation_deadline=deadline;r->stage=SCANNING;LOG_JOIN(0,"Wi-Fi scan started");
         }
     }else if(r->stage==SCANNING){
@@ -1959,8 +2007,17 @@ static enum board_radio_result poll_once(struct board_radio *r)
         struct aic8800_wifi_scan_summary summary;
         if(a733_radio_take_scan(&r->station,&summary)){
             a733_radio_report_scan_done(&r->report,summary.reported_results);
-            /* The remembered network was not on its channel: scan every channel, as without a memory. */
-            if(r->narrow&&!r->cand_found){r->narrow=0;r->scan_started=0;r->stage=STARTING;return publish(r,BOARD_RADIO_PENDING);}
+            /* The remembered network was not on every remembered channel. One miss is ambiguous between a lost beacon and
+             * a node that moved: look once more at the missing channels alone (one more dwell on each, a fraction of a
+             * full scan). If it is still missing, or the network is nowhere, the channel plan may have changed: scan
+             * every channel as without a memory, which refreshes the set. */
+            if(r->narrow&&!narrow_complete(r)){
+                const uint64_t missing=narrow_missing(r);
+                r->scan_started=0;r->stage=STARTING;
+                if(r->cand_found&&missing&&!r->narrow_retry){r->narrow_retry=1;r->retry_mask=missing;}
+                else{r->narrow=0;r->cand_found=0;r->cand_rsn_bytes=0;r->cand_kbit=0;} /* as recovery's rescan: none is chosen yet */
+                return publish(r,BOARD_RADIO_PENDING);}
+            r->seen_full=!r->narrow;
             r->narrow=0;LOG_JOIN(1,"Wi-Fi scan done");
             r->scan_done=1;r->stage=r->config.scan_only&&!r->config.associate?SCANNED:STARTING;
             if(r->stage==SCANNED)return publish(r,BOARD_RADIO_SCANNED);

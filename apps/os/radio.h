@@ -116,11 +116,14 @@ struct board_radio {
     uint8_t cand_width; /* the width that rate assumes: 0 20 MHz, 1 40 MHz, 2 80 MHz */
     /* The RSN summary in the record: whether one is set, and the RSSI of the result it came from. */
     uint8_t rsn_recorded;int8_t rsn_rssi;
-    /* The last join (apps/os/wifi-card.h os_last_join_get): the first scan of a boot covers the remembered channel alone,
-     * and accepts only the remembered network (narrow, narrow_index); narrow_done once that first scan has begun. The
-     * join is written once the lease is known (join_saved). */
-    uint8_t narrow,narrow_done,join_saved,country_applied; /* country_applied: the country's channels were opened for probing (country_apply) */
-    int narrow_index;
+    /* The last join (apps/os/wifi-card.h os_last_join_get): the first scan of a boot covers the channels where the
+     * remembered network was seen, in one request, and accepts only that network (narrow, narrow_index, narrow_mask: bit i
+     * for channel i of the profile); narrow_done once that first scan has begun. The scan records the channels where the
+     * network it will choose is seen (seen_card, seen_mask); seen_full once a full scan completed, whose set the join
+     * saves. The join is written once the lease is known (join_saved). */
+    uint8_t narrow,narrow_done,narrow_retry,join_saved,country_applied,seen_full; /* country_applied: the country's channels were opened for probing (country_apply) */
+    int narrow_index,seen_card;
+    uint64_t narrow_mask,seen_mask,retry_mask; /* retry_mask: the channels of the second look, which keeps seen_mask */
     unsigned cand_found,entropy_begun,wiped; /* wiped: the credential-derived memory was zeroed; the station is not polled again */
     /* The address stage. The network's random words: the owner draws them from the CE reservoir (whose calls are owner-only)
      * and the network task takes them when it starts; one producer and one consumer, so the two counters need no lock. */

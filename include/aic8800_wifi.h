@@ -137,7 +137,7 @@ struct aic8800_wifi {
     /* Set once a channel may initiate (aic8800_wifi_permit_initiation): the scan then carries one zero-length SSID, the
      * wildcard, since the firmware takes a scan without any SSID to be passive. */
     uint8_t probe_wildcard;
-    uint16_t scan_channel; /* the one channel (index + 1) the scan in progress covers, 0 for every configured channel */
+    uint64_t scan_mask; /* the configured channels (bit i: channels[i]) the scan in progress covers, 0 for every one */
     uint8_t request[512], last_cfm[1024], frame[AIC8800_WIFI_FRAME_BYTES];
 };
 /* Zero storage, once only, no hardware access. All effects/resources remain
@@ -164,10 +164,11 @@ int aic8800_wifi_scan(struct aic8800_wifi *, const void *owner, uint64_t now, ui
  * regulatory rules of the country (apps/os/regdomain.c); the worker holds no rule itself. A channel that requires radar
  * detection refuses, whatever the caller derived. READY only; 1 when the channel may initiate afterwards. The scans that follow probe with the wildcard SSID, which draws an answer from every access point and puts no configured name on the air. */
 int aic8800_wifi_permit_initiation(struct aic8800_wifi *, const void *owner, unsigned channel_index);
-/* The same scan over one configured channel (index into config.channels): a station that knows where its network was
- * need not dwell on the other channels. */
-int aic8800_wifi_scan_channel(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline,
-    unsigned channel_index);
+/* The same scan over a subset of the configured channels, in one request (bit i of mask: config.channels[i]; a bit past
+ * channel_count or an empty mask refuses): a station that knows where its network was need not dwell on the other
+ * channels. */
+int aic8800_wifi_scan_channels(struct aic8800_wifi *, const void *owner, uint64_t now, uint64_t deadline,
+    uint64_t mask);
 /* Only the serialized transport owner admits these operations. Association
  * never means network readiness; WPA2 remains SECURITY_PENDING. */
 int aic8800_wifi_connect(struct aic8800_wifi *, const void *, const struct aic8800_wifi_target *, uint64_t, uint64_t);

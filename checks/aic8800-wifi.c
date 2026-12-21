@@ -13,7 +13,7 @@ static struct sunxi_sdio ready_host;
 static struct sdio_card ready_card;
 static struct model ready_model;
 static uint8_t transcript[14][512];
-static unsigned command_at, scan_count, one_channel, active_scan; /* one_channel: the scan must cover only that channel (index + 1) */
+static unsigned command_at, scan_count, one_channel, active_scan; /* one_channel: the scan must cover only the channels of that mask */
 static int drop_scan, corrupt_result, fail_scan_tx, final_status;
 static int late_completion_clock(void *ctx,uint64_t *now)
 {
@@ -48,9 +48,11 @@ static int wifi_write(void *ctx,uint32_t off,uint32_t value)
         want[16+3]=0;want[16+368]=1;
         assert(command_at<14&&m.bytes==512&&!memcmp(m.transmitted,want,512));++command_at;
     }else if(one_channel&&id==0x1000){
-        /* The scan request of one channel: that channel alone in the table, one channel counted, the rest as the full one. */
+        /* The scan request of a subset: those channels in order at the head of the table, counted, the rest as the full one. */
         uint8_t want[512];memcpy(want,transcript[command_at],512);
-        memset(want+16,0,12);memcpy(want+16,transcript[command_at]+16+6*(one_channel-1),6);want[16+367]=1;
+        memset(want+16,0,12);unsigned n=0;
+        for(unsigned c=0;c<2;++c)if(one_channel>>c&1u)memcpy(want+16+6*n++,transcript[command_at]+16+6*c,6);
+        want[16+367]=(uint8_t)n;
         assert(command_at<14&&m.bytes==512&&!memcmp(m.transmitted,want,512));++command_at;
     }else{assert(command_at<14&&m.bytes==512&&!memcmp(m.transmitted,transcript[command_at],512));++command_at;}
     memset(receive,0,sizeof(receive));uint8_t p[28]={0};unsigned n=0,at=0;uint16_t cfm=id+1;
@@ -412,13 +414,15 @@ int main(int argc,char **argv)
         assert(k->last_reason==skips[corrupt-1].reason&&k->last_frequency==skips[corrupt-1].frequency);
         assert(k->last_bytes==skips[corrupt-1].bytes&&k->last_band==skips[corrupt-1].band);
     }
-    /* A scan of one configured channel sends that channel only; the full scan after it sends them all again. */
-    for(unsigned c=0;c<2;++c){
-        restore_ready();one_channel=c+1;assert(aic8800_transport_scan_channel(&transport,c,m.now+2000));
-        assert(!aic8800_transport_scan_channel(&transport,2,m.now+2000)&&wifi.scan_channel==c+1u);run_scan();
+    /* A scan of a subset of the configured channels sends those channels only, in one request, and refuses an empty
+     * mask or a channel the configuration lacks; the full scan after it sends them all again. */
+    for(unsigned mask=1;mask<=3;++mask){
+        restore_ready();one_channel=mask;assert(aic8800_transport_scan_channels(&transport,mask,m.now+2000));
+        assert(!aic8800_transport_scan_channels(&transport,mask,m.now+2000)&&wifi.scan_mask==mask);run_scan();
         assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error&&wifi.scan_done&&scan_count==1);
         idle();assert(aic8800_transport_take_scan(&transport,&summary));
     }
+    restore_ready();assert(!aic8800_transport_scan_channels(&transport,0,m.now+2000)&&!aic8800_transport_scan_channels(&transport,4,m.now+2000));
     /* A channel may be let initiate; the scan then probes with the wildcard SSID, one zero-length name. A channel that
      * requires radar detection never is, and nothing changes while a command is in flight. */
     restore_ready();
@@ -430,7 +434,7 @@ int main(int argc,char **argv)
     assert(!aic8800_transport_permit_initiation(&transport,0));
     run_scan();assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error);idle();
     assert(aic8800_transport_take_scan(&transport,&summary));
-    restore_ready();assert(aic8800_transport_scan(&transport,m.now+2000)&&!wifi.scan_channel);run_scan();
+    restore_ready();assert(aic8800_transport_scan(&transport,m.now+2000)&&!wifi.scan_mask);run_scan();
     assert(wifi.state==AIC8800_WIFI_SCAN_DONE&&!wifi.error);idle();assert(aic8800_transport_take_scan(&transport,&summary));
     /* A nonzero completion status ends the scan with its results and keeps the status, as the reference does. */
     restore_ready();final_status=7;assert(aic8800_transport_scan(&transport,m.now+2000));run_scan();

@@ -211,24 +211,28 @@ const char *os_wifi_card_name(int index) { return index >= 0 && index < count ? 
 int os_wifi_card_selected(void) { return selected; }
 static struct os_last_join remembered;
 static int remembered_valid;
-static const uint8_t last_join_magic[8] = {'S', 'S', 'L', 'J', 'O', 'I', 'N', '1'};
+static const uint8_t last_join_magic[8] = {'S', 'S', 'L', 'J', 'O', 'I', 'N', '3'};
 static int last_join_sane(const struct os_last_join *j)
 {
-    return j->frequency >= 2412u && j->frequency <= 5895u && j->address && (j->address >> 28) < 14u &&
-        os_wifi_name_valid(j->name);
+    if (!j->address || (j->address >> 28) >= 14u || !os_wifi_name_valid(j->name) || !j->count ||
+        j->count > OS_LAST_JOIN_CHANNELS) return 0;
+    for (unsigned i = 0; i < j->count; ++i)
+        if (j->frequency[i] < 2412u || j->frequency[i] > 5895u || (i && j->frequency[i] <= j->frequency[i - 1u])) return 0;
+    return 1;
 }
 void os_last_join_load(const uint8_t file[OS_LAST_JOIN_BYTES], size_t bytes)
 {
     struct os_last_join j = {0};
     remembered_valid = 0;
     if (bytes != OS_LAST_JOIN_BYTES || memcmp(file, last_join_magic, sizeof last_join_magic)) return;
-    j.frequency = (uint16_t)(file[8] | file[9] << 8);
-    j.address = (uint32_t)file[12] << 24 | (uint32_t)file[13] << 16 | (uint32_t)file[14] << 8 | file[15];
+    j.address = (uint32_t)file[8] << 24 | (uint32_t)file[9] << 16 | (uint32_t)file[10] << 8 | file[11];
+    j.count = (unsigned)(file[12] | file[13] << 8);
     /* A plain loop: the startup pass runs where FP and SIMD registers are off limits, and memchr uses them. */
     unsigned end = 0;
-    while (end < OS_WIFI_NAME_BYTES && file[16 + end]) ++end;
-    if (end == OS_WIFI_NAME_BYTES) return;
-    memcpy(j.name, file + 16, OS_WIFI_NAME_BYTES);
+    while (end < OS_WIFI_NAME_BYTES && file[14 + end]) ++end;
+    if (end == OS_WIFI_NAME_BYTES || j.count > OS_LAST_JOIN_CHANNELS) return;
+    memcpy(j.name, file + 14, OS_WIFI_NAME_BYTES);
+    for (unsigned i = 0; i < j.count; ++i) j.frequency[i] = (uint16_t)(file[56 + 2 * i] | file[57 + 2 * i] << 8);
     if (!last_join_sane(&j)) return;
     remembered = j;
     remembered_valid = 1;
@@ -239,18 +243,61 @@ int os_last_join_get(struct os_last_join *out)
     *out = remembered;
     return 1;
 }
+uint64_t os_last_join_mask(const uint16_t *catalogue, unsigned n)
+{
+    uint64_t mask = 0;
+    if (!remembered_valid || n > 64u) return 0;
+    for (unsigned k = 0; k < remembered.count; ++k) {
+        unsigned i = 0;
+        while (i < n && catalogue[i] != remembered.frequency[k]) ++i;
+        if (i == n) return 0;
+        mask |= (uint64_t)1 << i;
+    }
+    return mask;
+}
+int os_last_join_complete(uint64_t narrow, uint64_t seen, int found)
+{
+    return found && narrow && !os_last_join_missing(narrow, seen);
+}
+uint64_t os_last_join_missing(uint64_t narrow, uint64_t seen) { return narrow & ~seen; }
+void os_join_seen_note(int *card, uint64_t *mask, int card_index, int preference, unsigned channel)
+{
+    if (card_index < 0 || channel >= 64u || (*card >= 0 && card_index != *card && preference <= 0)) return;
+    if (card_index != *card) { *card = card_index; *mask = 0; }
+    *mask |= (uint64_t)1 << channel;
+}
+unsigned os_last_join_set(struct os_last_join *join, const uint16_t *catalogue, unsigned n, uint64_t mask)
+{
+    join->count = 0;
+    for (unsigned i = 0; i < n && i < 64u && join->count < OS_LAST_JOIN_CHANNELS; ++i)
+        if (mask >> i & 1u) join->frequency[join->count++] = catalogue[i];
+    /* The catalogue is not sorted by frequency: the file's set is. */
+    for (unsigned i = 1; i < join->count; ++i)
+        for (unsigned k = i; k && join->frequency[k] < join->frequency[k - 1u]; --k) {
+            const uint16_t t = join->frequency[k]; join->frequency[k] = join->frequency[k - 1u]; join->frequency[k - 1u] = t; }
+    return join->count;
+}
+int os_wifi_card_outranked(int index)
+{
+    if (index < 0 || index >= count) return 0;
+    for (int i = 0; i < count; ++i)
+        if (i != index && compare(&profiles[i], &profiles[index]) > 0) return 1;
+    return 0;
+}
 int os_last_join_update(const struct os_last_join *now, uint8_t file[OS_LAST_JOIN_BYTES])
 {
-    if (!last_join_sane(now) || (remembered_valid && remembered.frequency == now->frequency && remembered.address == now->address &&
+    if (!last_join_sane(now) || (remembered_valid && remembered.address == now->address && remembered.count == now->count &&
+         !memcmp(remembered.frequency, now->frequency, now->count * sizeof now->frequency[0]) &&
          !strcmp(remembered.name, now->name))) return 0;
     remembered = *now;
     remembered_valid = 1;
     memset(file, 0, OS_LAST_JOIN_BYTES);
     memcpy(file, last_join_magic, sizeof last_join_magic);
-    file[8] = (uint8_t)now->frequency; file[9] = (uint8_t)(now->frequency >> 8);
-    file[12] = (uint8_t)(now->address >> 24); file[13] = (uint8_t)(now->address >> 16);
-    file[14] = (uint8_t)(now->address >> 8); file[15] = (uint8_t)now->address;
-    memcpy(file + 16, now->name, strlen(now->name) + 1);
+    file[8] = (uint8_t)(now->address >> 24); file[9] = (uint8_t)(now->address >> 16);
+    file[10] = (uint8_t)(now->address >> 8); file[11] = (uint8_t)now->address;
+    file[12] = (uint8_t)now->count; file[13] = (uint8_t)(now->count >> 8);
+    memcpy(file + 14, now->name, strlen(now->name) + 1);
+    for (unsigned i = 0; i < now->count; ++i) { file[56 + 2 * i] = (uint8_t)now->frequency[i]; file[57 + 2 * i] = (uint8_t)(now->frequency[i] >> 8); }
     return 1;
 }
 
