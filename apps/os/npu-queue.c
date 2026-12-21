@@ -224,7 +224,8 @@ static int open_queue(void *unused,unsigned depth)
      * not fit them and are refused, never silently shortened. */
     if(depth>os_npu_in_flight())return QFAIL(0x701);
     if(ring.sequences>os_npu_sequences())return QFAIL(0x70f);
-    if(opened||os_npu_stopping())return QFAIL(0x702);
+    if(opened)return QFAIL(0x702);
+    if(os_npu_stopping())return 0;
     const int admitted=os_npu_queue_begin();
     if(admitted<0)return QFAIL(0x702);
     if(!admitted)return 0;

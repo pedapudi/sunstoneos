@@ -908,6 +908,15 @@ static void queue_client(void *unused)
         if (!spin && getenv("STALE_QUEUE")) {
             os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
             assert(os_npu_queue_sdk_step() == 0 && !first_site);
+            if (getenv("STOP_OPEN")) {
+                os_npu_thermal(0, 1, 0, host_time_us(), OS_NPU_STOP_THERMAL_CRITICAL);
+                assert(os_npu_queue_sdk_step() == 0 && os_npu_queue_sdk_end() == 1);
+                assert(ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences(), &q) == -1);
+                assert(!first_site && !board_failures && !queue_jobs && os_npu_close() == 1);
+                puts("PASS thermal stop cancels a deferred queue open");
+                fflush(stdout);
+                _exit(0);
+            }
             os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
         }
         assert(os_npu_queue_sdk_step() >= 0);
