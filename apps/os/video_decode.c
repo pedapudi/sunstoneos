@@ -119,7 +119,6 @@ static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(video_decode, owner_tcb);
 
 static uint64_t now_us(void){return os_owner_now_us();}
-static uint64_t owner_us(void){return video_unit_owner_us();}
 static int timely(void){return video_unit_timely(vd.limit);}
 static int refuse(unsigned step,uint32_t value){return video_unit_refuse(&vd.u,step,value);}
 static int fail(unsigned step,uint32_t value){return video_unit_fail(&vd.u,step,value);}
@@ -321,12 +320,12 @@ static int do_open(uint64_t deadline)
     /* The binding's entry hold, its row request, then hold A, the lock wait and hold B in one call after the ON
      * answer, then the identity. The owner answers on the row's wake, which notifies this task; the wait blocks until
      * that or the bound. At the binding's deadline, vd.limit, its next call fails the open. */
-    RECORD(vd.info.row_request_us=owner_us();)
+    RECORD(vd.info.row_request_us=video_unit_owner_us();)
     int r;
     do{
         r=video_unit_open_pass(&vd.u,vd.limit);
         RECORD(if(vd.u.row_state!=A733_POWER_ROW_IDLE&&vd.u.row_state!=A733_POWER_ROW_PENDING&&!vd.info.row_state){
-            vd.info.row_state=vd.u.row_state;vd.info.row_seen_us=owner_us();
+            vd.info.row_state=vd.u.row_state;vd.info.row_seen_us=video_unit_owner_us();
             vd.info.authority=a733_power_authority_load(&providers.shared.rails.authority);
         })
     }while(r==0);
@@ -647,7 +646,10 @@ static int dispatch(unsigned call,void *arg)
     switch(call){
     case CALL_OPEN:r=phase()==VU_CLOSED&&!vd.closed?do_open(c->deadline):phase()==VU_OPEN?1:-1;break;
     case CALL_CLOSE:r=video_unit_closable(&vd.u)?do_close():phase()==VU_CLOSED?1:-1;break;
-    case CALL_DECODE:r=phase()==VU_OPEN?do_decode(c->job,c->deadline):-1;break;
+    case CALL_DECODE:
+        r=phase()==VU_OPEN?do_decode(c->job,c->deadline):-1;
+        if(r==1&&c->out)*c->out=vd.done;
+        break;
     case CALL_DONE:
         r=vd.done.magic==SS_VIDEO_DECODE_DONE_MAGIC;
         if(r)*c->out=vd.done;
@@ -721,28 +723,31 @@ int os_video_decode_start(void)
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static int serving(void){return owner.task!=NULL;}
 /* Every call blocks until the owner has run it. A job's deadline passed already is refused here, with nothing recorded. */
-static int call(unsigned op,const struct ss_video_decode_jpeg *job,uint64_t deadline_us)
+static int call(unsigned op,const struct ss_video_decode_jpeg *job,struct ss_video_decode_done *out,uint64_t deadline_us)
 {
     if(!serving())return -1;
-    struct vd_call c={.job=job,.deadline=os_media_job_deadline(deadline_us)};
+    struct vd_call c={.job=job,.out=out,.deadline=os_media_job_deadline(deadline_us)};
     if(job&&c.deadline<=now_us())return -1;
     /* A close is given the interval a failure's recovery is given (os_media_close_deadline). */
     const uint64_t extra=op==CALL_CLOSE?OS_FAILURE_RETURN_US:os_media_job_extra_us(c.deadline,now_us());
     return op==CALL_OPEN?os_owner_open_for(&owner,op,&c,extra):os_owner_call_for(&owner,op,&c,extra);
 }
-int ss_video_decode_open_until(uint64_t deadline_us){return call(CALL_OPEN,NULL,deadline_us);}
+int ss_video_decode_open_until(uint64_t deadline_us){return call(CALL_OPEN,NULL,NULL,deadline_us);}
 int ss_video_decode_open(void){return ss_video_decode_open_until(0);}
-int ss_video_decode_close(void){return call(CALL_CLOSE,NULL,0);}
+int ss_video_decode_close(void){return call(CALL_CLOSE,NULL,NULL,0);}
 #ifdef SUNSTONE_VDEC_CODEC
 /* The sequence check's stream and its report buffer, both the caller's memory, kept until the call returns. */
 int vdec_check_sequence(const void *stream,size_t stream_bytes,void *report,size_t report_bytes)
 {
     sequence_io=(struct sequence_io){stream,stream_bytes,report,report_bytes};
-    return call(CALL_DECODE,NULL,0);
+    return call(CALL_DECODE,NULL,NULL,0);
 }
 #else
+int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job,struct ss_video_decode_done *out,
+                                      uint64_t deadline_us)
+{return job&&out?call(CALL_DECODE,job,out,deadline_us):-1;}
 int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job,uint64_t deadline_us)
-{return job?call(CALL_DECODE,job,deadline_us):-1;}
+{return job?call(CALL_DECODE,job,NULL,deadline_us):-1;}
 int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job)
 {return ss_video_decode_jpeg_until(job,0);}
 int ss_video_decode_done(struct ss_video_decode_done *out)

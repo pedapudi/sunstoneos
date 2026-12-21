@@ -64,7 +64,7 @@ int a733_i2c_engine_begin(struct a733_i2c_engine *e, const struct a733_i2c_messa
     if (e->active) return 0;
     if (!valid(m, count)) { e->result = A733_I2C_REFUSED; return 0; }
     e->messages = m; e->count = count; e->index = 0; e->cursor = 0;
-    e->last_status = 0; e->result = A733_I2C_PENDING; e->active = 1;
+    e->last_status = 0; e->result = A733_I2C_PENDING; e->active = 1; e->expected = 0x08;
     wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_START);
     return 1;
 }
@@ -78,7 +78,7 @@ static int finish(struct a733_i2c_engine *e, enum a733_i2c_result r, uint32_t co
 static int next(struct a733_i2c_engine *e)
 {
     if (e->index + 1 < e->count) {
-        ++e->index; e->cursor = 0;
+        ++e->index; e->cursor = 0; e->expected = 0x10;
         wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_START);
         return 0;
     }
@@ -94,57 +94,54 @@ int a733_i2c_engine_irq(struct a733_i2c_engine *e)
     if (!e->active) {
         /* A flag with no transfer: release the controller, never leave a level
          * interrupt asserted. */
-        wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_STOP);
+        wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG | (status == 0x38 ? 0u : A733_I2C_CNTR_STOP));
         ++e->spurious;
         return 0;
     }
-    const struct a733_i2c_message *m = &e->messages[e->index];
-    const uint32_t reading = m->flags & A733_I2C_READ;
-    switch (status) {
-    case 0x08: case 0x10: /* START or repeated START sent: the address byte */
-        wr(e, A733_I2C_DATA, ((uint32_t)m->address << 1) | (reading ? 1u : 0u));
-        wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG);
-        return 0;
-    case 0x18: /* address and write acknowledged */
-    case 0x28: /* data byte acknowledged */
-        if (reading) break;
-        if (e->cursor < m->length) {
-            wr(e, A733_I2C_DATA, m->data[e->cursor++]);
-            wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG);
-            return 0;
-        }
-        return next(e);
-    case 0x40: /* address and read acknowledged: acknowledge every byte but the last */
-        if (!reading) break;
-        wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG | (m->length > 1 ? A733_I2C_CNTR_ACK : 0u));
-        return 0;
-    case 0x50: /* byte received and acknowledged */
-        if (!reading || e->cursor + 1 >= m->length) break;
-        m->data[e->cursor++] = (uint8_t)rd(e, A733_I2C_DATA);
-        wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG | (e->cursor + 1 < m->length ? A733_I2C_CNTR_ACK : 0u));
-        return 0;
-    case 0x58: /* last byte received, not acknowledged */
-        if (!reading || e->cursor + 1 != m->length) break;
-        m->data[e->cursor++] = (uint8_t)rd(e, A733_I2C_DATA);
-        return next(e);
-    case 0x20: case 0x48:
-        if (reading != (status == 0x48)) break;
-        return finish(e, A733_I2C_NACK_ADDRESS, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_STOP);
-    case 0x38: /* lost arbitration: release without STOP */
-        return finish(e, A733_I2C_ARBITRATION, CTRL | A733_I2C_CNTR_FLAG);
-    case 0x00:
-        return finish(e, A733_I2C_BUS_ERROR, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_STOP);
-    case 0x30:
-        if (reading) break;
-        return finish(e, A733_I2C_NACK_DATA, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_STOP);
-    default:
-        break;
+    /* Check the outstanding command before touching DATA. A late receive status
+     * can fit the new read's length even before its address has been sent. */
+    if (status != e->expected) {
+        if (status == 0x38) /* lost arbitration: release without STOP */
+            return finish(e, A733_I2C_ARBITRATION, CTRL | A733_I2C_CNTR_FLAG);
+        enum a733_i2c_result error = A733_I2C_UNEXPECTED;
+        if (status == 0x00) error = A733_I2C_BUS_ERROR;
+        else if ((status == 0x20 && e->expected == 0x18) || (status == 0x48 && e->expected == 0x40))
+            error = A733_I2C_NACK_ADDRESS;
+        else if (status == 0x30 && e->expected == 0x28) error = A733_I2C_NACK_DATA;
+        return finish(e, error, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_STOP);
     }
-    return finish(e, A733_I2C_UNEXPECTED, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_STOP);
+    const struct a733_i2c_message *m = &e->messages[e->index];
+    switch (status) {
+    case 0x08: case 0x10: /* START or repeated START sent */
+        e->expected = (m->flags & A733_I2C_READ) ? 0x40 : 0x18;
+        wr(e, A733_I2C_DATA, ((uint32_t)m->address << 1) | (m->flags & A733_I2C_READ));
+        break;
+    case 0x18: case 0x28: /* write address or data acknowledged */
+        if (e->cursor == m->length) return next(e);
+        e->expected = 0x28;
+        wr(e, A733_I2C_DATA, m->data[e->cursor++]);
+        break;
+    case 0x40: case 0x50: case 0x58: /* read address acknowledged or byte received */
+        if (status != 0x40) m->data[e->cursor++] = (uint8_t)rd(e, A733_I2C_DATA);
+        if (status == 0x58) return next(e);
+        /* The master acknowledges every byte except the last. */
+        e->expected = e->cursor + 1 < m->length ? 0x50 : 0x58;
+        wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG | (e->expected == 0x50 ? A733_I2C_CNTR_ACK : 0u));
+        return 0;
+    default:
+        return finish(e, A733_I2C_UNEXPECTED, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_STOP);
+    }
+    wr(e, A733_I2C_CNTR, CTRL | A733_I2C_CNTR_FLAG);
+    return 0;
 }
 int a733_i2c_engine_abort(struct a733_i2c_engine *e)
 {
     if (!e->active) return 0;
+    /* Arbitration can be lost while the owner masks the interrupt to abort. */
+    if ((rd(e, A733_I2C_CNTR) & A733_I2C_CNTR_FLAG) && rd(e, A733_I2C_STAT) == 0x38) {
+        e->last_status = 0x38;
+        return finish(e, A733_I2C_TIMEOUT, CTRL | A733_I2C_CNTR_FLAG);
+    }
     return finish(e, A733_I2C_TIMEOUT, CTRL | A733_I2C_CNTR_FLAG | A733_I2C_CNTR_STOP);
 }
 int a733_i2c_engine_lines_high(struct a733_i2c_engine *e)

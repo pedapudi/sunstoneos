@@ -40,7 +40,8 @@ def main():
     run([output / 'service'])
     run([*common, '--target=aarch64-none-elf', '-ffreestanding', '-fno-builtin', '-c',
          'drivers/i2c/a733_i2c_bus.c', '-o', output / 'a733_i2c_bus.o'])
-    inputs = ['checks/i2c-bus.py', 'checks/a733-i2c-bus.c', 'checks/i2c-service.c', 'checks/harness.py', 'apps/os/i2c.c',
+    inputs = ['checks/i2c-bus.py', 'checks/a733-i2c-bus.c', 'checks/i2c-service.c', 'checks/harness.py',
+              'checks/register_latency.h', 'apps/os/i2c.c',
               'drivers/i2c/a733_i2c_bus.c', 'include/a733_i2c_bus.h', 'include/sunstone_i2c.h']
     hashes = {}
     for name in inputs:

@@ -225,26 +225,41 @@ static void clean_dirty(struct ss_npu_queue *q,struct ss_npu_queue_handle *h,uns
         d->first=d->end=0;
     }
 }
+/* Membership is fixed before the first job. Skip empty bitmap words and
+ * visit only the handles sharing this lease, in ascending handle order. */
+static void transfer_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsigned to_device)
+{
+    const unsigned words=ss_npu_queue_member_words(q->handles);
+    for(unsigned w=0;w<words;++w){
+        for(uint32_t bits=g->members[w];bits;bits&=bits-1){
+            struct ss_npu_queue_handle *h=&q->handle[32u*w+__builtin_ctz(bits)];
+            if(to_device){
+                clean_dirty(q,h,SS_NPU_INPUT);
+                clean_dirty(q,h,SS_NPU_OUTPUT);
+            }else{
+                for(unsigned i=0;i<h->outputs;++i)
+                    q->backend.cache(q->context,(uintptr_t)h->output[i].data,
+                        (h->output[i].bytes+63)&~(size_t)63);
+            }
+        }
+    }
+    g->device_owned=to_device;
+}
 int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
     uint64_t timeout,struct ss_npu_fence *out)
 {
     if(!ready(q))return -1;
-    /* A registration waiting for the owner precedes every job (the backend joins streams only before the first). */
-    if(atomic_load_explicit(&q->registration,memory_order_acquire)==1)return 0;
+    /* Until the producer collects a successful registration, add_sequence
+     * can still merge a busy group into an idle one and lose its fence. */
+    const unsigned registration=atomic_load_explicit(&q->registration,memory_order_acquire);
+    if(registration==1||registration==2)return 0;
     uint64_t tail=atomic_load_explicit(&q->published,memory_order_relaxed);
     if(!out||!handle||handle>q->handles||!timeout||timeout>1000000||tail==UINT64_MAX||tail>=q->job_limit||
        (after.value?(after.queue!=q||after.value>tail):after.queue!=NULL)||
        tail-atomic_load_explicit(&q->released,memory_order_acquire)>=q->depth)return 0;
     struct ss_npu_queue_handle *h=&q->handle[handle-1];
     struct ss_npu_queue_group *g=&q->group[h->group];
-    if(!g->device_owned){
-        /* Component membership is fixed at admission. Clean every CPU-dirty
-         * member before starting any job that can touch a shared tensor. */
-        for(unsigned i=0;i<q->handles;++i)if(ss_npu_queue_member(q,g,i)){
-            clean_dirty(q,&q->handle[i],SS_NPU_INPUT);clean_dirty(q,&q->handle[i],SS_NPU_OUTPUT);
-        }
-        g->device_owned=1;
-    }
+    if(!g->device_owned)transfer_group(q,g,1);
     if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
     q->entry[tail%q->depth]=(struct ss_npu_queue_entry){handle,after.value,timeout};
     g->last_use=tail+1;
@@ -303,15 +318,7 @@ int ss_npu_queue_acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
     if(!ready(q)||!handle||handle>q->handles)return -1;
     struct ss_npu_queue_group *g=&q->group[q->handle[handle-1].group];
     if(atomic_load_explicit(&q->completed,memory_order_acquire)<g->last_use)return 0;
-    if(g->device_owned){
-        for(unsigned h=0;h<q->handles;++h)if(ss_npu_queue_member(q,g,h)){
-            struct ss_npu_queue_handle *member=&q->handle[h];
-            for(unsigned i=0;i<member->outputs;++i)
-                q->backend.cache(q->context,(uintptr_t)member->output[i].data,
-                    (member->output[i].bytes+63)&~(size_t)63);
-        }
-        g->device_owned=0;
-    }
+    if(g->device_owned)transfer_group(q,g,0);
     return 1;
 }
 int ss_npu_queue_acquire(struct ss_npu_queue *q,struct ss_npu_fence f)

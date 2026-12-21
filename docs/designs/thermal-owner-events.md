@@ -81,3 +81,28 @@ points before physical qualification.
 
 The [owner evidence](../evidence/thermal-owner-events.jsonl) records the
 recognition profile, whole-lifetime counters and remaining measurement limits.
+
+## Observing cooling during a workload
+
+On images with [system information](system-information.md), run `sensors`
+or call `sunstone.get("thermal/policy")` in Python. The policy row captures
+one update across all five channels. Bits 0 through 4 of `seen`, `passive`
+and `stale` correspond to CPUB, DDR, NPU, CPUL and GPU. The masks identify
+channels with a valid reading since boot, a passive trip still in force
+and an expired reading, respectively.
+
+At startup, a normal policy level can coexist with reduced load until
+`seen` reaches 31. Then `fresh_until_us` gives the inclusive deadline of the
+oldest reading. The shell shows `expired=true` once that deadline passes,
+even before the next policy update.
+
+Compare `step_us` and `floor_us` before and after a workload to measure how
+long the policy requested intermediate and minimum CPU clocks. Each update
+adds the elapsed time since the preceding update to the counter for the
+preceding request. A return to `cooling=none` preserves both totals.
+Use the difference in `update_us` as the observation interval. The CPU
+clock owner reports actual rate changes separately through `clocks`.
+
+The [host check](../../checks/obs-devices.c) exercises both cooling stages
+within one 125 ms report interval, loss of a GPU reading and recovery.
+Board timing under concurrent load remains unqualified.

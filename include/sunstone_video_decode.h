@@ -42,7 +42,11 @@ int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job);
 /* Absolute system-counter microseconds. Zero asks for no deadline of the job's own: the job runs until it completes or a stop ends the OS run (the run has
  * no time bound). */
 int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *,uint64_t deadline_us);
-/* Copy the answer of the latest decode into out: 1 copied, 0 none yet, -1 without the service. */
+/* Decode and return this picture's answer in one call. Supply a separate writable out that stays live
+ * until return. Only 1 publishes the answer. A failure can still leave pixels in the destination. */
+int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job, struct ss_video_decode_done *out,
+                                      uint64_t deadline_us);
+/* Copy the latest service answer, which may belong to another caller. 1 copied, 0 none yet, -1 without the service. */
 int ss_video_decode_done(struct ss_video_decode_done *out);
 /* 1 with the step and value of the check that refused or failed, 0 when none, -1 without the service. */
 int ss_video_decode_fault(uint32_t *step, uint32_t *value);

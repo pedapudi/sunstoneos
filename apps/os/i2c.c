@@ -347,8 +347,14 @@ static int submit_op(const struct call_args *a)
     struct bus *b=&buses[a->bus];
     if(b->phase!=OPEN)return -1;
     if(atomic_load_explicit(&b->transfer,memory_order_acquire)!=FREE)return 0;
-    /* The previous STOP has long completed if the bus reads idle; a start before that is hardware-ordered, and counted. */
-    if(a733_i2c_engine_idle(&b->engine))++b->idle_starts;else ++b->busy_starts;
+    /* A normal STOP can still be in progress. After abort, bus error or lost
+     * arbitration, require evidence that the previous transaction has ended. */
+    if(a733_i2c_engine_idle(&b->engine))++b->idle_starts;
+    else {
+        const enum a733_i2c_result last=b->engine.result;
+        if(last!=A733_I2C_OK&&last!=A733_I2C_NACK_ADDRESS&&last!=A733_I2C_NACK_DATA)return -1;
+        ++b->busy_starts;
+    }
     TaskHandle_t waiter=NULL;
     taskENTER_CRITICAL();
     b->waiter=a->waiter;

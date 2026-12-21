@@ -28,11 +28,14 @@ TWI0–TWI3 and S_TWI2. [The OS owner](../../apps/os/i2c.c) leases the
 controller, its parent clock and both pads, derives the rate from the live
 parent and advances transfers on controller interrupts. One request per
 controller can be in flight. The caller keeps its message buffers through
-result collection. On timeout the owner requests STOP, and close requires
-an idle bus before releasing resources. TWI1 shares PB7/PB8 with I2S0, and
-TWI2 and TWI3 share PE1–PE4 with SPI3.
+result collection. After a timeout, lost arbitration, bus error or unexpected
+status, the service refuses another transfer until the bus reads idle.
+Close also requires an idle bus before releasing resources. TWI1 shares
+PB7/PB8 with I2S0, and TWI2 and TWI3 share PE1–PE4 with SPI3.
 [Header I2C design](../designs/header-i2c.md)
 
+The [host model](../../checks/i2c-bus.py) checks repeated register reads,
+late interrupts and resubmission while STOP is pending after a timeout.
 Empty-bus scans on port 3-3 demonstrated open, address NACK, interrupt
 progress and close on all five controllers at standard and fast settings.
 A 3.3 V peripheral and electrical capture are needed to verify addressed

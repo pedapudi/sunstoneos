@@ -6,14 +6,12 @@
 #include <string.h>
 static void idle_race(struct ss_npu_queue *);
 #define SS_NPU_QUEUE_AFTER_IDLE_CLEAR(q) idle_race(q)
-/* A mutation case (checks/npu-app-queue.py) compiles a changed copy of the ring in place of the real one. */
-#ifndef NPU_APP_QUEUE_SOURCE
-#define NPU_APP_QUEUE_SOURCE "../runtime/npu_app_queue.c"
-#endif
-#include NPU_APP_QUEUE_SOURCE
+#include "../runtime/npu_app_queue.c"
 #include "../drivers/npu/npu_queue.c"
 static struct ss_npu_queue q;
-static _Alignas(64) unsigned char input[2][64],output[2][64];
+enum { PACK = 145 };
+static _Alignas(64) unsigned char input[PACK][64],output[PACK][64];
+static unsigned sparse;
 static unsigned starts,finishes,bells,cache_calls,requests,notifications,waits;
 static unsigned running,race,fault,inside,closed,linked,admission_failure;
 /* The joined sequence (mode 10): the backend's registrations, its answer (1 joins, 0 refuses, -1 retains), the hardware
@@ -32,13 +30,17 @@ static void request(void *c){(void)c;++requests;}
 static int open_backend(void *c,unsigned depth)
 {
     (void)c;assert(depth==3);
-    for(unsigned i=0;i<2;++i){
-        struct ss_npu_tensor a={linked&&i==1?output[0]:input[i],admission_failure==7&&i==1?32:64},b={output[i],64};
+    for(unsigned i=0;i<(sparse?PACK:2);++i){
+        const int alias=sparse?(i==31||i==PACK-1):linked&&i==1;
+        struct ss_npu_tensor a={alias?output[0]:input[i],admission_failure==7&&i==1?32:64},b={output[i],64};
         assert(ss_npu_queue_service_handle(&q,&a,1,&b,1,
             (struct ss_npu_cache_span){(uintptr_t)input[i],64},
             (struct ss_npu_cache_span){(uintptr_t)output[i],64}));
     }
-    if(linked){
+    if(sparse){
+        const struct ss_npu_queue_edge edges[]={{0,0,31,0},{0,0,PACK-1,0}};
+        assert(ss_npu_queue_service_edges(&q,edges,2));
+    }else if(linked){
         const struct ss_npu_queue_edge edges[2]={{0,0,1,0},{0,0,1,0}};
         if(admission_failure){
             if(admission_failure==4)assert(!ss_npu_queue_service_edges(&q,NULL,0));
@@ -75,7 +77,15 @@ static int finish(void *c,uint64_t seq)
         npu_queue_release(&native_queue,&native_job)?1:-1;
 }
 static void cache(void *c,uintptr_t addr,size_t bytes)
-{(void)c;assert(bytes==64&&!(addr&63));++cache_calls;}
+{
+    (void)c;assert(bytes==64&&!(addr&63));
+    if(sparse){
+        const unsigned char *const initial[]={input[0],output[0],output[31],output[PACK-1]};
+        const unsigned char *const repeat[]={output[0],output[31],output[PACK-1],output[0]};
+        assert(addr==(uintptr_t)(cache_calls<4?initial[cache_calls]:repeat[cache_calls%4]));
+    }
+    ++cache_calls;
+}
 static int doorbell(void *c)
 {
     (void)c;++bells;
@@ -156,6 +166,10 @@ static ss_npu_handle register_pair(void)
     q.handle=NULL;q.group=NULL;
     assert(ss_npu_queue_service_step(&q)==1&&sequence_calls==1);
     q.handle=handle;q.group=group;
+    /* Part 2 still belongs to a separate group until the producer collects the result. */
+    struct ss_npu_fence untouched={NULL,19};
+    assert(ss_npu_queue_submit(&q,2,(struct ss_npu_fence){0},100,&untouched)==0);
+    assert(!starts&&!cache_calls&&!untouched.queue&&untouched.value==19);
     assert(ss_npu_queue_register_sequence(&q,parts,2,&s)==1&&s==3&&q.handles==3);
     return s;
 }
@@ -254,7 +268,8 @@ static int sequence_case(const char *name)
 int main(int argc,char **argv)
 {
     const int mode=argc>1?atoi(argv[1]):0;
-    if(mode>=3&&mode!=10)linked=1;
+    sparse=mode==11;
+    if(mode>=3&&mode<=7)linked=1;
     if(mode>=4&&mode<=7)admission_failure=(unsigned)mode;
     const struct ss_npu_queue_backend b={identity,on_core,request,open_backend,close_backend,
         start,finish,cache,doorbell,notify,wait,sequence};
@@ -265,14 +280,13 @@ int main(int argc,char **argv)
         assert(npu_queue_register(&native_queue,&native_command[i],&cmd));
     }
     assert(ss_npu_queue_service_bind(&q,&b,NULL));
-    /* The queue's tables come from memory the OS gives it, sized by the declaration: 4 handles, 16 tensors, 4 links and a
-     * ring of the jobs declared in flight (NPU_QUEUE_DEPTH, 64 by default). */
+    const unsigned handles=sparse?PACK:4,tensors=sparse?2*PACK:16;
     const unsigned depth=getenv("NPU_QUEUE_DEPTH")?(unsigned)strtoul(getenv("NPU_QUEUE_DEPTH"),NULL,0):64u;
-    const size_t table_bytes=ss_npu_queue_tables_bytes(4,16,4,depth);
+    const size_t table_bytes=ss_npu_queue_tables_bytes(handles,tensors,4,depth);
     unsigned char *tables=aligned_alloc(8,(table_bytes+7)&~(size_t)7);
-    assert(tables&&!ss_npu_queue_service_tables(&q,4,16,4,depth,tables,64));
-    assert(!ss_npu_queue_service_tables(&q,4,16,4,depth,tables,table_bytes-1));   /* one byte short of the ring: refused */
-    assert(ss_npu_queue_service_tables(&q,4,16,4,depth,tables,table_bytes));
+    assert(tables&&!ss_npu_queue_service_tables(&q,handles,tensors,4,depth,tables,64));
+    assert(!ss_npu_queue_service_tables(&q,handles,tensors,4,depth,tables,table_bytes-1));   /* one byte short of the ring: refused */
+    assert(ss_npu_queue_service_tables(&q,handles,tensors,4,depth,tables,table_bytes));
     struct ss_npu_queue *pub=NULL;
     if(argc>1&&atoi(argv[1])==8){
         /* The ring holds the depth the application declared: one more is refused and exactly that many is accepted,
@@ -300,6 +314,23 @@ int main(int argc,char **argv)
     }
     assert(ss_npu_queue_service_step(&q)==1&&notifications==1);
     assert(ss_npu_queue_open(3,0,&pub)==1&&pub==&q);
+    if(sparse){
+        /* Bits 0 and 31 of the first word and one bit in the partial last word.
+         * Recycle the ring while reacquiring through the last alias. */
+        struct ss_npu_fence f={0};
+        for(unsigned i=0;i<1024;++i){
+            assert(ss_npu_queue_dirty(&q,PACK,SS_NPU_INPUT,0,0,1));
+            assert(ss_npu_queue_submit(&q,1,f,100,&f)==1&&f.value==i+1);
+            assert(ss_npu_queue_acquire_handle(&q,PACK)==0);
+            complete();
+            assert(ss_npu_queue_release(&q,f)&&ss_npu_queue_acquire_handle(&q,PACK)==1);
+            /* First use cleans the external input and all three outputs.
+             * Later submits clean one dirty alias. Every acquire touches three outputs. */
+            assert(cache_calls==7+i*4);
+        }
+        assert(ss_npu_queue_close(&q)==0&&ss_npu_queue_service_step(&q)==1&&closed);
+        puts("PASS repeated sparse group handoff across empty bitmap words and ring wraps");return 0;
+    }
     if(linked){linked_case();return 0;}
     if(mode==10)return sequence_case(argc>2?argv[2]:"");
     ss_npu_handle a=0,bh=0;assert(ss_npu_queue_register(&q,0,&a)&&a==1);

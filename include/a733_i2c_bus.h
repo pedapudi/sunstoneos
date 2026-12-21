@@ -95,6 +95,7 @@ struct a733_i2c_engine {
     uint32_t last_status, interrupts, spurious;
     enum a733_i2c_result result;
     uint8_t active;
+    uint8_t expected; /* TWI_STAT on success for the outstanding command */
 };
 void a733_i2c_engine_init(struct a733_i2c_engine *, const struct a733_i2c_io *);
 /* Starts a transfer: validates the list, then requests START. 1 started, 0 refused
@@ -106,8 +107,8 @@ int a733_i2c_engine_begin(struct a733_i2c_engine *, const struct a733_i2c_messag
  * finished the transfer (result is final), 0 otherwise. A call without a flag
  * set counts as spurious and changes nothing. */
 int a733_i2c_engine_irq(struct a733_i2c_engine *);
-/* The owner's deadline expired with the transfer active: request STOP, mark
- * A733_I2C_TIMEOUT and finish. Returns 1 if a transfer was aborted. The bus is
+/* Abort an active transfer with A733_I2C_TIMEOUT. Request STOP unless the
+ * controller reports arbitration loss. Return 1 on abort. The bus is
  * not proven idle: check a733_i2c_engine_idle() before the next transfer. */
 int a733_i2c_engine_abort(struct a733_i2c_engine *);
 /* No transfer active, STAT is idle (0xf8), STOP and START requests are clear

@@ -38,17 +38,6 @@ struct video_decode_check_result {
 /* The result, with the first frame's pixels, is larger than the OS's fixed 48-byte record. */
 const uint32_t ss_result_bytes = sizeof(struct video_decode_check_result);
 
-static struct ss_video_decode_jpeg job;
-static int decode(void) { return ss_video_decode_jpeg(&job); }
-static int finish_call(int (*call)(void))
-{
-    for (;;) {
-        const int r = call();
-        if (r) return r;
-        ss_progress();
-        ss_video_decode_wait(100000);
-    }
-}
 static void clock_words(uint64_t out[2])
 {
     char line[192];
@@ -93,20 +82,20 @@ void vdec_check_main(void)
     result.clock_ticks = ss_counter_ticks() - began;
     result.clock_ready = ss_clock_ready() == 1 && !ss_throttled();
     clock_words(result.clock);
-    result.open_result = (uint32_t)finish_call(ss_video_decode_open);
+    result.open_result = (uint32_t)ss_video_decode_open();
     if ((int)result.open_result == 1) {
         uint8_t *input = memory(VDEC_CHECK_FIXTURE_BYTES), *output = memory(VD_CHECK_PIXELS);
         if (input && output) {
             memcpy(input, vdec_check_fixture, VDEC_CHECK_FIXTURE_BYTES);
-            job = (struct ss_video_decode_jpeg){(uintptr_t)input, (uintptr_t)output, 0, 0,
+            const struct ss_video_decode_jpeg job = {(uintptr_t)input, (uintptr_t)output, 0, 0,
                 VDEC_CHECK_FIXTURE_BYTES, VD_CHECK_PIXELS};
             for (unsigned i = 0; i < VD_CHECK_FRAMES; ++i) {
                 struct ss_video_decode_done done = {0};
                 memset(output, VD_CHECK_UNWRITTEN, VD_CHECK_PIXELS);
                 const uint64_t submitted = ss_counter_ticks();
-                const int r = finish_call(decode);
+                const int r = ss_video_decode_jpeg_result_until(&job, &done, 0);
                 result.decode_result = (uint32_t)r;
-                if (r != 1 || ss_video_decode_done(&done) != 1) break;
+                if (r != 1) break;
                 if (!i) {
                     result.done = done;
                     memcpy(result.pixels, output, VD_CHECK_PIXELS);
@@ -125,14 +114,14 @@ void vdec_check_main(void)
                 ++result.frames;
             }
         }
-        result.close_result = (uint32_t)finish_call(ss_video_decode_close);
+        result.close_result = (uint32_t)ss_video_decode_close();
         result.status = !input || !output ? VD_CHECK_NO_MEMORY :
             result.frames != VD_CHECK_FRAMES ? VD_CHECK_DECODE_FAILED :
             (int)result.close_result == 1 ? VD_CHECK_DECODED : VD_CHECK_CLOSE_FAILED;
     } else {
         /* After a fault the close runs the service's one fault close, which keeps the fault and lets the application
          * end normally; after a refusal with no write it returns 1 at once. */
-        result.close_result = (uint32_t)finish_call(ss_video_decode_close);
+        result.close_result = (uint32_t)ss_video_decode_close();
         result.status = VD_CHECK_REFUSED;
     }
     (void)ss_video_decode_fault(&result.fault_step, &result.fault_value);

@@ -21,9 +21,9 @@
  * controller interrupt completes it: the OS reads each received byte and
  * writes each sent byte in that interrupt, and wakes the application task at
  * the final one. The owner starts a transfer in the submit call; there is no
- * polling and no tick wait. A deadline bounds every transfer precisely:
- * at timeout_us after the start the owner requests STOP and reports
- * SS_I2C_TIMEOUT.
+ * polling and no tick wait. If the transfer is still active when the owner
+ * handles the deadline (timeout_us after START), it reports SS_I2C_TIMEOUT
+ * and requests STOP unless the controller reports arbitration loss.
  *
  * The caller keeps the message list and its buffers unchanged and valid from
  * ss_i2c_submit until that task collects the result or close succeeds. Each
@@ -84,7 +84,10 @@ struct ss_i2c_info {
  * and does nothing. */
 int ss_i2c_open(unsigned bus, uint32_t rate_hz);
 /* Start a transfer: 1 started, 0 the bus still has a transfer or an uncollected
- * result, -1 refused (invalid list, the bus is not open, or the service is stopping). */
+ * result, -1 refused (invalid list, closed bus, service stopping or bus busy
+ * without a normal STOP). After timeout, lost arbitration, bus error or
+ * unexpected status, the OS accepts a retry only once the controller is idle
+ * and both lines are high. */
 int ss_i2c_submit(unsigned bus, const struct ss_i2c_message *messages, uint32_t count, uint32_t timeout_us);
 /* Collect the calling task's result once. Returns 1 with the result and frees
  * the slot, 0 while the task's transfer is active, or -1 if it owns no transfer. */
