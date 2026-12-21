@@ -336,7 +336,7 @@ int npu_runtime_tensor(const struct npu_runtime *, unsigned slot, enum nbg_secti
  * owner of the resident runtime only, while every part is READY and no job runs. Each part's stream is checked intact before
  * it is read; the parts are not changed and stay usable. The sequence reads and writes the parts' own buffers, through the
  * mappings the parts already have. Returns 1 built and cleaned to memory, 0 refused with nothing changed (a part that is not
- * a distinct READY slot, a sequence already built, a stream longer than one fetch), -1 a part whose stream changed. */
+ * a distinct READY slot, a sequence already built, a stream exceeding its reservation), -1 a part whose stream changed. */
 int npu_runtime_sequence_build(struct npu_runtime *, unsigned index, const unsigned *slots, size_t count);
 /* Whether c is the command of a READY slot or of a built sequence, and its bytes are those that were admitted: the slot's
  * address-bearing bytes or the sequence's stream, and END pairs to the end of the fetch. The direct queue's registration check. */

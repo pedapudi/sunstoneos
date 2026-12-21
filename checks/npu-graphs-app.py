@@ -31,7 +31,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / '.cache/sunstoneos'
-CHECK_INPUTS = ('drivers/npu',
+CHECK_INPUTS = ('drivers/npu', 'tools/nbg_fixture.py',
                 'apps/npu-graphs/main.c', 'apps/npu-graphs/vectors.py', 'apps/npu-graphs/host.py', 'apps/npu-graphs/receipt.h',
                 'apps/npu-graphs/vectors.h', 'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/npu-queue.json', 'apps/npu-graphs/npu-joined.json',
                 'apps/npu-graphs/npu.json', 'apps/cpu-npu-concurrency/input.h', 'include/sunstone_app.h', 'include/sunstone_npu_queue.h',
@@ -155,6 +155,24 @@ assert rows[-2]['link'] and rows[-1]['joined'] and rows[-1]['status'] == 'match'
 assert 'IDLE_STARTS 3\n' in text, text
 print('joined image: the linked pair as one joined sequence matches the reference; receipt equals the board expectation;'
       ' three 20 ms idle gaps')
+# One depth and two rounds keep the long workload bounded on the board.
+long = a.output / 'long'
+run([sys.executable, str(APP / 'queue-aliases.py'), '--graph', 'graph-relu', '--long-join',
+     '--artifacts', str(artifacts_path), '--output', str(long)])
+long_names = json.loads((long / 'list.json').read_text())['npu_models']
+long_model = json.loads((long / 'models.json').read_text())['models'][0]['model']
+kinds[long_model['sha256']] = 2   # the repeated operation writes the same ReLU of its immutable input
+status, text, raw = image('joined-long', long_names, long / 'models.json', long / 'npu.json', True,
+                          defines=['NPU_GRAPHS_JOINED=1', 'QUEUE_JOBS=1', 'QUEUE_KMAX=1', 'JOINED_ROUNDS=2'])
+assert status == 0 and raw and 'IDLE_STARTS 3\n' in text, text
+assert not matches(raw, host.queue_expectation([1], 1, joined=2))
+assert host.decode(raw, queue=True)['queue'][-1]['status'] == 'match'
+replay = a.output / 'bad-replay.bin'
+run([str(a.output / 'joined-long/application'), str(replay)], env=dict(os.environ, DROP_JOINED_REPLAY='1'))
+bad = host.decode(replay.read_bytes(), queue=True)['queue'][-1]
+assert bad['status'] == 'mismatch' and not bad['wrong_first_output_bytes'] and bad['wrong_output_bytes'], bad
+print('PASS joined ReLU across fetches with modeled outputs after idle and reuse, missing second part detected')
+
 # Mutation: a declaration that states no sequence refuses a queue open that asks for one (fault 0xb001, the answer -1).
 status, text, raw = image('joined-undeclared', names, aliases / 'models.json', APP / 'npu-queue.json', True,
                           defines=['NPU_GRAPHS_JOINED=1'])

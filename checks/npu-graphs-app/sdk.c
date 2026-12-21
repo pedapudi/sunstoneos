@@ -180,7 +180,7 @@ static int ring_open, open_asked;
 #ifndef NPU_GRAPHS_DECL_SEQUENCES
 #define NPU_GRAPHS_DECL_SEQUENCES 0u
 #endif
-static unsigned sequence_part[64], sequence_parts, sequence_asked;
+static unsigned sequence_part[64], sequence_parts, sequence_asked, joined_jobs;
 static unsigned handles(void) { return ring.slots + (sequence_parts ? 1u : 0u); }
 /* A job's slots: a slot's job runs that slot; the sequence's job runs its parts in order. */
 #define SEQUENCE_SLOT 0xffffu
@@ -275,7 +275,11 @@ int ss_npu_queue_status(struct ss_npu_queue *q, struct ss_npu_fence f)
     for (uint64_t s = 1; s <= f.value; ++s) {
         struct job *k = job_of(s);
         if (k->done) continue;
+        if (k->slot == SEQUENCE_SLOT) ++joined_jobs;
         for (unsigned p = 0; p < (k->slot == SEQUENCE_SLOT ? sequence_parts : 1u); ++p) {
+            /* Inject a missing second part only on reuse. A stale output
+             * from the control pair would hide it unless cleared first. */
+            if (p && joined_jobs > 1 && getenv("DROP_JOINED_REPLAY")) break;
             const unsigned slot = k->slot == SEQUENCE_SLOT ? sequence_part[p] : k->slot;
             compute(&model_graphs[slot], vector(npu_graph_count + slot), ring.in[slot], ring.out[slot]);
         }
@@ -284,6 +288,8 @@ int ss_npu_queue_status(struct ss_npu_queue *q, struct ss_npu_fence f)
     }
     return 1;
 }
+int ss_npu_queue_wait(struct ss_npu_queue *q, struct ss_npu_fence f)
+{ return ss_npu_queue_status(q, f); }
 int ss_npu_queue_release(struct ss_npu_queue *q, struct ss_npu_fence f)
 {
     struct job *j = q == &ring ? job_of(f.value) : NULL;
