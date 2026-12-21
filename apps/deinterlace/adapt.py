@@ -3,6 +3,14 @@
 import argparse,hashlib,json,re
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
+
+
+def write_if_changed(path, text):
+    data = text.encode("utf-8")
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+
 def block(text,name):
     start=re.search(r'(?:const char \*|u32 )'+name+r'\(',text).start();a=text.index('{',start);n=a+1;depth=1
     while depth:depth+=(text[n]=='{')-(text[n]=='}');n+=1
@@ -21,7 +29,7 @@ def main():
         text=re.sub(r'^#include [^\n]+\n','',text,flags=re.M)
         dependencies={'di301.c':['di30x.h','di301_reg.h','di301_alg.h','di_client.h','di_utils.h'],'di301_alg.c':['di301_alg.h'],'di301_alg.h':['di_client.h'],'di_client.h':['sunxi_di.h','di_utils.h'],'di30x.h':['sunxi_di.h'],'sunxi_di.h':['drm_fourcc.h'],'di_utils.h':['sunxi_di.h']}.get(name,[])
         text='#include "di-port.h"\n'+''.join('#include "'+v+'"\n' for v in dependencies)+text
-        (a.output/name).write_text(text)
+        write_if_changed(a.output / name, text)
     raw=values['di_utils.c'];notice=raw[:raw.index('#include')]
-    (a.output/'di-formats.c').write_text(notice+'#include "di-port.h"\n#include "di_utils.h"\n'+ '\n'.join(block(raw,n) for n in ['di_format_to_string','di_format_get_planar_num','di_format_get_uvseq'])+'\n')
+    write_if_changed(a.output / 'di-formats.c', notice+'#include "di-port.h"\n#include "di_utils.h"\n'+ '\n'.join(block(raw,n) for n in ['di_format_to_string','di_format_get_planar_num','di_format_get_uvseq'])+'\n')
 if __name__=='__main__':main()

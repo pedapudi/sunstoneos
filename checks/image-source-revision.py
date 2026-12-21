@@ -3,7 +3,7 @@
 
 The runner used to record the host tree's HEAD at run time as the image's revision. A worker can commit after building, or build from a
 dirty tree, so that revision is not the image's. Every image now embeds a 48-byte object a733_source_revision (cmake/source-revision-write.cmake,
-run at every build by cmake/sunstone-source-revision.cmake): "SRV1", the 40 hex digits of HEAD, a known flag and a dirty flag. The runner reads
+run at link time by cmake/sunstone-source-revision.cmake): "SRV1", the 40 hex digits of HEAD, a known flag and a dirty flag. The runner reads
 it from the ELF (tools/board_images.py, embedded_source_revision) and records it as git_revision; the HEAD of the host tree is a separate
 field, host_tree_git_revision, and git_revision_host_tree_mismatch is true when they differ (tools/board.py, source_revisions).
 Cases, on a scratch git repository and the object compiled and linked as the images do:
@@ -13,14 +13,12 @@ Cases, on a scratch git repository and the object compiled and linked as the ima
   unknown             a build outside any git checkout carries no revision (known false) and the record falls back to the host tree;
   old-image           an ELF without the object, and a file that is not an ELF, give no embedded revision and the same fallback;
   quiet-rebuild       a build with no new commit leaves the generated file untouched, so nothing recompiles or relinks;
-  every-image         a configure of this tree lists every image that has a build id in source-revision-targets.txt;
+  incremental         an unrelated commit preserves the original image; changing the program records the new link revision;
   selection           a change to cmake/source-revision-write.cmake, which a build runs with cmake -P, selects the checks that build images,
                       as a change to an included CMake file does (checks/check-index.py, CMAKE_SCRIPT).
 Usage: image-source-revision.py --output DIR
 """
 import argparse
-import json
-import shlex
 from elftools.elf.elffile import ELFFile
 from pathlib import Path
 import subprocess
@@ -59,6 +57,46 @@ def build(tree, out, name):
         section = compiled.get_section(stamp['st_shndx'])
         assert section['sh_addralign'] >= 8 and stamp['st_value'] % 8 == 0
     return source, elf
+
+
+def incremental_link(tree, build_dir):
+    """Use the same link rule as production without rebuilding the OS for this mutation."""
+    tree.mkdir()
+    git(tree, 'init', '-q')
+    git(tree, 'config', 'user.email', 'check@example.invalid')
+    git(tree, 'config', 'user.name', 'check')
+    (tree / 'CMakeLists.txt').write_text(f"""cmake_minimum_required(VERSION 3.24)
+project(link_stamp C)
+set(SUNSTONE_SOURCE_ROOT "{ROOT}")
+include("{ROOT}/cmake/sunstone-source-revision.cmake")
+add_executable(probe main.c)
+target_link_options(probe PRIVATE -nostdlib -Wl,-e,main)
+sunstone_embed_source_revision(probe "${{CMAKE_BINARY_DIR}}")
+""")
+    source = tree / 'main.c'
+    source.write_text('int main(void) { return 0; }\n')
+    git(tree, 'add', '.')
+    git(tree, 'commit', '-qm', 'initial link')
+    first = git(tree, 'rev-parse', 'HEAD')
+    subprocess.run(['cmake', '-S', str(tree), '-B', str(build_dir),
+                    '-DCMAKE_TOOLCHAIN_FILE=' + str(ROOT / 'cmake/aarch64-clang.cmake'),
+                    '-DCMAKE_C_COMPILER=' + str(harness.CLANG), '-DSUNSTONE_LLD=' + str(harness.LLD)], check=True)
+    command = ['cmake', '--build', str(build_dir)]
+    subprocess.run(command, check=True)
+    image = build_dir / 'probe'
+    assert board_images.embedded_source_revision(image)['revision'] == first
+    before = image.stat().st_mtime_ns
+    git(tree, 'commit', '--allow-empty', '-qm', 'unrelated host change')
+    subprocess.run(command, check=True)
+    assert image.stat().st_mtime_ns == before and board_images.embedded_source_revision(image)['revision'] == first
+    source.write_text('int main(void) { return 1; }\n')
+    git(tree, 'commit', '-qam', 'new program')
+    subprocess.run(command, check=True)
+    assert board_images.embedded_source_revision(image)['revision'] == git(tree, 'rev-parse', 'HEAD')
+    with (build_dir / 'source-revision.o').open('rb') as stream:
+        compiled = ELFFile(stream)
+        assert not any(s.name.startswith(('.debug_', '.zdebug_')) for s in compiled.iter_sections())
+    print('PASS only a real link changes the producer revision, and the stamp carries no duplicate debug checksum')
 
 
 def main():
@@ -127,30 +165,7 @@ def main():
         assert record['git_revision'] == second and record['git_revision_source'] == 'host-tree', record
     print('PASS a build outside git, an ELF without the object and a raw file fall back to the host tree')
 
-    configured = out / 'configured'
-    done = subprocess.run([str(harness.CACHE / 'bin/cfg.sh'), str(ROOT), str(configured), '-DPython3_EXECUTABLE=' + sys.executable,
-                           '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON',
-                           '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON'],
-                          capture_output=True, text=True)
-    assert done.returncode == 0, done.stdout[-600:] + done.stderr[-600:]
-    listed = (configured / 'source-revision-targets.txt').read_text().split()
-    images = {path.parent.name for path in configured.rglob('build-id.txt')}
-    # Every image with a build id that the configure makes is listed for the revision object.
-    assert 'os-image' in images, sorted(images)
-    assert len(listed) >= len(images), (len(listed), sorted(images))
-    print('PASS a configure lists %d images for the revision object (%d build ids)' % (len(listed), len(images)))
-
-    # The fixture compiler above omits the production debug flags. Compile the real stamp with the configured command.
-    commands = json.loads((configured / 'compile_commands.json').read_text())
-    stamp = next(c for c in commands if Path(c['file']) == configured / 'source-revision/source-revision.c')
-    obj = out / 'configured-stamp.o'
-    subprocess.run([*shlex.split(stamp['command']), '-o', str(obj)], cwd=stamp['directory'], check=True)
-    with obj.open('rb') as stream:
-        compiled = ELFFile(stream)
-        assert compiled.get_section_by_name('.symtab').get_symbol_by_name('a733_source_revision')
-        assert not any(section.name.startswith(('.debug_', '.zdebug_')) for section in compiled.iter_sections()), (
-            'a source checksum can invalidate the interrupt audit')
-    print('PASS the configured revision object carries the stamp without debug metadata')
+    incremental_link(out / 'project', out / 'incremental')
 
     selected = subprocess.run([sys.executable, str(ROOT / 'checks/check-index.py'), '--changed', 'cmake/source-revision-write.cmake'],
                               capture_output=True, text=True, cwd=ROOT)

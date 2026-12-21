@@ -50,9 +50,11 @@ for kind, paths in [('input', files['inputs']), ('reference', files['references'
     if not data or len(data) > (1024*1024 if kind == 'input' else 8):
         raise ValueError('Diagnostic vector exceeds its bounded receipt or SDK window.')
     if kind == 'input':
-        if a.region:
+        if a.region and (not a.region.exists() or a.region.read_bytes() != data):
             a.region.write_bytes(data)
         continue
     text += 'const uint8_t cpu_npu_reference[]={' + ','.join(map(str, data)) + '};\n'
     text += 'const size_t cpu_npu_reference_bytes=sizeof(cpu_npu_reference);\n'
-a.output.write_text(text)
+output = text.encode("utf-8")
+if not a.output.exists() or a.output.read_bytes() != output:
+    a.output.write_bytes(output)

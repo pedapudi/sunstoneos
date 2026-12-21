@@ -3,6 +3,13 @@
 import argparse,hashlib,json,re
 from pathlib import Path
 
+
+def write_if_changed(path, text):
+    data = text.encode("utf-8")
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+
 def generate(source,reader,out):
     source=Path(source);reader=Path(reader);out=Path(out)
     pins=json.loads((Path(__file__).parent/'sources.json').read_text())
@@ -18,17 +25,17 @@ def generate(source,reader,out):
     declarations=[b for b in re.findall(r'GST_CODEC_PARSERS_API\n[^;]+;',h) if any(re.search(r'\b'+n+r'\s*\(',b) for n in names)]
     assert len(declarations)==len(names)
     h=h[:h.index('GST_CODEC_PARSERS_API')]+'\n'.join(declarations)+'\nG_END_DECLS\n#endif\n'
-    (out/'gst-hevc-types.h').write_text('#include "gst-port.h"\n'+h)
+    write_if_changed(out / 'gst-hevc-types.h', '#include "gst-port.h"\n'+h)
     n=nal('nalutils.h');n=n[n.index('typedef struct'):n.index('G_GNUC_INTERNAL\ngint scan_for_start_codes')]
     n=re.sub(r'typedef struct\n\{\n  GstBitWriter.*?\} NalWriter;','',n,flags=re.S)
-    (out/'gst-nal.h').write_text('#include "gst-port.h"\n'+n)
+    write_if_changed(out / 'gst-nal.h', '#include "gst-port.h"\n'+n)
     n=nal('nalutils.c');n=n[:n.index('\ngint\nscan_for_start_codes')]
     n=n.replace('#include "nalutils.h"','#include "gst-nal.h"').replace('(1 << i) - 1 + value','(UINT32_C(1) << i) - 1 + value').replace('    i++;','    if (++i > 30) return FALSE;')
-    (out/'gst-nal.c').write_text(n)
+    write_if_changed(out / 'gst-nal.c', n)
     regs=hevc('cedrus_regs.h')
     notices=regs[:regs.index('#ifndef')]
     selected=regs[regs.index('#define VE_DEC_H265_DEC_NAL_HDR'):regs.index('#define VE_H264_SPS')]
-    (out/'cedrus-hevc-regs.h').write_text(notices+'\n#include <stdint.h>\n#define BIT(n) (UINT32_C(1)<<(n))\n#define GENMASK(h,l) ((UINT32_MAX>>(31-(h))) & (UINT32_MAX<<(l)))\n#define SHIFT_AND_MASK_BITS(v,h,l) (((uint32_t)(v)<<(l))&GENMASK(h,l))\n#define VE_ENGINE_DEC_H265 0x500u\n'+selected)
+    write_if_changed(out / 'cedrus-hevc-regs.h', notices+'\n#include <stdint.h>\n#define BIT(n) (UINT32_C(1)<<(n))\n#define GENMASK(h,l) ((UINT32_MAX>>(31-(h))) & (UINT32_MAX<<(l)))\n#define SHIFT_AND_MASK_BITS(v,h,l) (((uint32_t)(v)<<(l))&GENMASK(h,l))\n#define VE_ENGINE_DEC_H265 0x500u\n'+selected)
     p=hevc('gsth265parser.c')
     def block(a,b):return p[p.index(a):p.index(b)]
     chunks=[p[:p.index('/**\n * SECTION:')], '#include "gst-hevc-types.h"\n#include "gst-nal.h"\n',
@@ -63,7 +70,7 @@ def generate(source,reader,out):
 
 '''+s[b:]
     s+='\nvoid gst_h265_slice_hdr_free (GstH265SliceHdr *s) { s->entry_point_offset_minus1 = NULL; s->num_entry_point_offsets = 0; }\n'
-    (out/'gst-hevc-parser.c').write_text(s)
-    (out/'gst-inputs.json').write_text(json.dumps({'hevc':pins,'reader':rpins},indent=2)+'\n')
+    write_if_changed(out / 'gst-hevc-parser.c', s)
+    write_if_changed(out / 'gst-inputs.json', json.dumps({'hevc':pins,'reader':rpins},indent=2)+'\n')
 if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--source',required=True);p.add_argument('--reader',required=True);p.add_argument('--output',required=True);a=p.parse_args();generate(a.source,a.reader,a.output)

@@ -1,4 +1,5 @@
 include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/sunstone-source-revision.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-application.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-build-identity.cmake")
 
@@ -254,6 +255,7 @@ function(add_sunstone_image target)
   sunstone_write_if_changed("${output}/${target}-build-id.c" "const unsigned char a733_smp_build_id[32]={${id_bytes}};\n")
   sunstone_write_if_changed("${output}/build-id.txt" "${build_id}\n")
   target_sources(${target} PRIVATE "${output}/${target}-build-id.c")
+  sunstone_embed_source_revision(${target} "${output}")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
   set(symbol_arguments)
   # The report of which objects call the strict and which the unaligned memory routines (cmake/codegen-align.cmake).
