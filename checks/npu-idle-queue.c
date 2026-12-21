@@ -91,17 +91,25 @@ static int submit(void)
 static void interrupt(void) { BaseType_t woken = pdFALSE; irq(&q, &woken); }
 
 /* The first job after a gated gap: its start ungates in place before the command address, the job completes, and its
- * completion wakes the owner once so that it arms the next idle alarm. */
+ * doorbell requests one owner wake before any interrupt. */
 static int doorbell_ungate(void)
 {
     if (!owner_gates() || q.power.phase != NPU_IDLE_SUSPENDED || !(reg(0) & 1)) return 0;
     if (submit() != 1) { printf("the first job after the gap was refused\n"); return 0; }
     if (q.power.phase != NPU_IDLE_ON || (reg(0) & 1) || reg(NPU_REG_COMMAND_ADDRESS) != DEVICE) return 0;
+    if (!q.power_rearm) return 0;
+    q.power_rearm = 0;   /* consumed by ss_npu_queue_svc */
     interrupt();
-    if (atomic_load(&q.queue.completed) != 1 || q.power.phase != NPU_IDLE_ON || owner_notes() != 1) return 0;
+    if (atomic_load(&q.queue.completed) != 1 || q.power.phase != NPU_IDLE_ON || owner_notes() != 0) return 0;
     if (submit() != 1) return 0;
-    interrupt();   /* a warm job wakes nobody */
-    return atomic_load(&q.queue.completed) == 2 && owner_notes() == 1 && q.power_stats.resume_requests == 1;
+    if (q.power_rearm) return 0;  /* warm job with an ordinary timeout */
+    struct npu_queue_job short_job = {0};
+    struct npu_queue_fence out;
+    if (npu_queue_submit(&q.queue, &short_job, &command, job.fence, 500, &out) != 1 || q.power_rearm) return 0;
+    interrupt();   /* starts the 500 us job from the previous job's IRQ */
+    if (atomic_load(&q.queue.completed) != 2 || owner_notes() != 1 || q.power_rearm) return 0;
+    interrupt();
+    return npu_queue_fence_status(&q.queue, out) == 1 && owner_notes() == 1 && q.power_stats.resume_requests == 1;
 }
 /* A job in flight (one joined sequence is one job: its parts have no completion between them) holds the clocks on,
  * however long it runs; its completion restarts the idle time. */
@@ -157,12 +165,13 @@ static int resume_busy(void)
         q.queue.head == &job && job.held && command.users == 1 && !npu_queue_release(&q.queue, &job) &&
         npu_queue_fence_status(&q.queue, out) == -1 && atomic_load(&q.queue.completed) == 0;
 }
-/* A job that never ends raises no interrupt. The owner itself, woken by its alarms alone, lets it run for its 100 ms and
+/* A job that never ends raises no interrupt. The owner itself, woken by its alarms alone, lets it run for its 95 ms and
  * then fails the queue, so that whoever waits for the fence returns. An interrupt after that completes nothing. */
 static int hung_job(void)
 {
     struct npu_queue_fence out;
-    if (npu_queue_submit(&q.queue, &job, &command, (struct npu_queue_fence){0}, 100000, &out) != 1) return 0;
+    if (!owner_gates() || npu_queue_submit(&q.queue, &job, &command, (struct npu_queue_fence){0}, 95000, &out) != 1 ||
+        !q.power_rearm) return 0;
     const uint64_t began = clock_ticks;
     sleeps = 5;
     if (!setjmp(asleep)) power_owner(&q);
@@ -170,6 +179,9 @@ static int hung_job(void)
     sleeps = 20;
     if (setjmp(asleep) == 0) power_owner(&q);
     if (!atomic_load(&q.queue.failed)) { printf("the job still runs after its time\n"); return 0; }
+    /* The 10 ms idle cadence would round this up to 100 ms. Allow two
+     * microseconds for timer rounding and the modeled counter reads. */
+    if (clock_ticks - q.started > q.timeout_ticks + 2 * FREQUENCY / 1000000) return 0;
     interrupt();
     return npu_queue_fence_status(&q.queue, out) == -1 && atomic_load(&rt.service.signals->runtime_failed) == 1 &&
         atomic_load(&q.queue.completed) == 0 && job.held;
