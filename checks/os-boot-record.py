@@ -66,8 +66,8 @@ LAYOUTS = {'a733_smp_contract', 'os_boot'}
 
 
 class Image(harness.Image):
-    def __init__(self, path):
-        super().__init__(path, layout_names=LAYOUTS)
+    def __init__(self, path, extra_layouts=()):
+        super().__init__(path, layout_names=LAYOUTS.union(extra_layouts))
         self.path = Path(path)
         with self.path.open('rb') as f:
             elf = ELFFile(f)
