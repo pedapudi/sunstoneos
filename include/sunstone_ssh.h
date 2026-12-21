@@ -101,8 +101,4 @@ unsigned ss_ssh_state(const struct ss_ssh_run *run);
  * the run is gone, and the memory is the application's again. The run must not be used afterwards. */
 void ss_ssh_exit(struct ss_ssh_run *run, int status);
 
-/* The board shell delegates its settings commands to the OS service. The first Bluetooth command after Bluetooth is
- * ready restores the bonds kept on the card. */
-int ss_ssh_board_setting(struct ss_ssh_run *run, int argc, const char *const *argv, uint64_t until_us);
-
 #endif

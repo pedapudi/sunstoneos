@@ -23,6 +23,11 @@
 #include "ssh_drbg.h"
 #include "ssh-control.h"
 #include "ssh-settings.h"
+/* Absent from a build without apps/os/ssh-settings.c, which has no board commands. */
+extern const struct ss_ssh_command os_ssh_board_commands[] __attribute__((weak));
+extern size_t os_ssh_board_command_count(void) __attribute__((weak));
+extern int ss_ssh_board_setting(struct ss_ssh_run *run,int argc,const char *const *argv,uint64_t until_us)
+    __attribute__((weak));
 #include "ssh-info.h"
 #include "console.h"
 #include "sunstone_log_owner.h"
@@ -106,8 +111,9 @@ static struct {
     struct ss_sock listener;
     struct ssh_server *server;
     struct conn *conns;
-    struct app_command *app;            /* the application's commands, copied by ss_ssh_serve */
-    size_t app_count;
+    struct app_command *app;            /* the application's commands, then the board's, copied by ss_ssh_serve */
+    size_t app_count;                   /* both */
+    size_t board_first;                 /* the index of the board's first command: the application declared fewer */
     struct ssh_command *table;          /* the engine's: the application's commands, then the service's */
     struct ss_ssh_run *runs;            /* service only */
     struct ss_ssh_run *pending, *pending_tail; /* under the critical section */
@@ -153,6 +159,7 @@ struct acceptor {
     uint32_t input_bytes, output_bytes;
     struct ss_ssh_run *reserved;
     bool bound;
+    bool board;                         /* the board's settings worker: takes the runs of the board's commands only */
 };
 /* The deepest call chain, the hybrid key exchange's ML-KEM-768 encapsulation (process_one, ssh_mlkem768_encapsulate,
  * libcrux's ind_cpa_encrypt and SHAKE-256), takes 36,272 bytes by the frames clang -fstack-usage reports for this
@@ -324,12 +331,30 @@ static struct ss_ssh_run *run_new(struct ssh_cmd *cmd)
     return r;
 }
 
+/* A run of the board's commands (apps/os/ssh-settings.c) goes to the OS's settings worker, and a run of the
+ * application's to the application's tasks: those commands wait on the card and the radio, as a step in the SSH task
+ * must not, and a task of the OS runs them so that every image has them whatever its application. */
+static bool takes(const struct acceptor *a,const struct ss_ssh_run *r){return a->board==(r->command>=ssh.board_first);}
+/* The first pending run the acceptor takes, under the critical section. */
+static struct ss_ssh_run *pending_for(const struct acceptor *a)
+{
+    struct ss_ssh_run *r=ssh.pending;
+    while(r&&!takes(a,r))r=r->next_pending;
+    return r;
+}
+/* Takes the run off the pending queue if it is there, under the critical section. */
+static void pending_unlink(struct ss_ssh_run *r)
+{
+    struct ss_ssh_run **p=&ssh.pending,*prev=NULL;
+    for(;*p&&*p!=r;prev=*p,p=&(*p)->next_pending){}
+    if(*p){*p=r->next_pending;if(ssh.pending_tail==r)ssh.pending_tail=prev;}
+}
 static void queue_run(struct ss_ssh_run *r)
 {
     taskENTER_CRITICAL();
     if(ssh.pending_tail)ssh.pending_tail->next_pending=r;else ssh.pending=r;
     ssh.pending_tail=r;
-    for(struct acceptor *a=ssh.acceptors;a;a=a->next)if(!a->reserved)os_application_wake_task(a->task);
+    for(struct acceptor *a=ssh.acceptors;a;a=a->next)if(!a->reserved&&takes(a,r))os_application_wake_task(a->task);
     taskEXIT_CRITICAL();
 }
 
@@ -402,9 +427,7 @@ static void app_stop(struct ssh_cmd *cmd)
         os_application_wake_task(r->offer->task);
         r->offer=NULL;
     }else if(!taken){
-        struct ss_ssh_run **p=&ssh.pending,*prev=NULL;
-        for(;*p&&*p!=r;prev=*p,p=&(*p)->next_pending){}
-        if(*p){*p=r->next_pending;if(ssh.pending_tail==r)ssh.pending_tail=prev;}
+        pending_unlink(r);
     }
     taskEXIT_CRITICAL();
     ssh_cmd_state(cmd)[0]=0;
@@ -425,7 +448,7 @@ static int reserve_app(struct ssh_cmd *cmd)
     uint64_t now=now_us();
     taskENTER_CRITICAL();
     for(struct acceptor *a=ssh.acceptors;a;a=a->next){
-        if(a->reserved||a->until<=now||a->input_bytes>max_in||a->output_bytes>max_out)continue;
+        if(a->reserved||!takes(a,r)||a->until<=now||a->input_bytes>max_in||a->output_bytes>max_out)continue;
         r->offer=a;
         a->reserved=r;
         in=a->input_bytes;
@@ -1017,6 +1040,11 @@ int os_ssh_start(void)
 
 /* --- application call --------------------------------------------------------------------------------------------- */
 static int answered(void){return atomic_load_explicit(&ssh.requested,memory_order_acquire)==2;}
+static size_t board_count(void){return os_ssh_board_command_count?os_ssh_board_command_count():0;}
+/* The service's i-th command as the application declared it, then the board's. */
+static const struct ss_ssh_command *declared(const struct ss_ssh *config,size_t i)
+{return i<config->command_count?&config->commands[i]:&os_ssh_board_commands[i-config->command_count];}
+static void board_start(void);
 int ss_ssh_serve(const struct ss_ssh *config)
 {
     unsigned idle=0;
@@ -1032,9 +1060,10 @@ int ss_ssh_serve(const struct ss_ssh *config)
        (!!config->python_heap_bytes!=!!config->python_ring_bytes)||
        !atomic_compare_exchange_strong(&ssh.requested,&idle,3u))return 0;
     /* The application's commands, copied here, where its memory is mapped: the service's task does not see it. */
-    size_t bytes=config->command_count*sizeof(struct app_command);
-    for(size_t i=0;i<config->command_count;++i){
-        const struct ss_ssh_command *c=&config->commands[i];
+    const size_t total=config->command_count+board_count();
+    size_t bytes=total*sizeof(struct app_command);
+    for(size_t i=0;i<total;++i){
+        const struct ss_ssh_command *c=declared(config,i);
         if(!c->name||!*c->name){atomic_store(&ssh.requested,0u);return 0;}
         if(__builtin_add_overflow(bytes,strlen(c->name)+1u,&bytes)||
            __builtin_add_overflow(bytes,(c->help?strlen(c->help):0u)+1u,&bytes)||
@@ -1044,12 +1073,12 @@ int ss_ssh_serve(const struct ss_ssh *config)
             atomic_store(&ssh.requested,0u);return 0;
         }
     }
-    if(config->command_count){
+    if(total){
         struct app_command *app=pvPortMalloc(bytes);
         if(!app){atomic_store(&ssh.requested,0u);return 0;}
-        char *w=(char *)(app+config->command_count);
-        for(size_t i=0;i<config->command_count;++i){
-            const struct ss_ssh_command *c=&config->commands[i];
+        char *w=(char *)(app+total);
+        for(size_t i=0;i<total;++i){
+            const struct ss_ssh_command *c=declared(config,i);
             size_t n=strlen(c->name)+1u;memcpy(w,c->name,n);app[i].name=w;w+=n;
             n=c->help?strlen(c->help):0u;memcpy(w,c->help?c->help:"",n);w[n]=0;app[i].help=w;w+=n+1u;
             app[i].private_input_subcommand=NULL;
@@ -1067,7 +1096,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
                 w+=n;
             }
         }
-        ssh.app=app;ssh.app_count=config->command_count;
+        ssh.app=app;ssh.app_count=total;ssh.board_first=config->command_count;
     }
     const int lent=os_owner_lend(owner,OS_PRIORITY_SSH);
     ssh.request=*config;ssh.waiter=xTaskGetCurrentTaskHandle();
@@ -1078,6 +1107,7 @@ int ss_ssh_serve(const struct ss_ssh *config)
             os_owner_lend_end(lent);ss_fail(0x75a);
         }
     os_owner_lend_end(lent);
+    if(ssh.answer==1)board_start();
     return ssh.answer;
 }
 
@@ -1112,18 +1142,19 @@ static int accept_ready(void *ctx)
 {
     struct acceptor *a=ctx;
     taskENTER_CRITICAL();
-    bool ready=a->bound||(!a->reserved&&ssh.pending)||atomic_load_explicit(&ssh.stop,memory_order_acquire);
+    bool ready=a->bound||(!a->reserved&&pending_for(a))||atomic_load_explicit(&ssh.stop,memory_order_acquire);
     taskEXIT_CRITICAL();
     return ready;
 }
 
-struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t output_bytes,uint64_t until_us,
-                                 unsigned *command,int *argc,const char *const **argv)
+static struct ss_ssh_run *accept_run(bool board,void *memory,uint32_t input_bytes,uint32_t output_bytes,
+                                     uint64_t until_us,unsigned *command,int *argc,const char *const **argv)
 {
-    if(!serving()||!ssh.app_count||!memory||((uintptr_t)memory&63u)||!input_bytes||!output_bytes||!command||!argc||!argv)
+    if(!serving()||!(board?ssh.app_count>ssh.board_first:ssh.board_first)||!memory||((uintptr_t)memory&63u)||
+       !input_bytes||!output_bytes||!command||!argc||!argv)
         return NULL;
     struct acceptor self={.task=xTaskGetCurrentTaskHandle(),.until=until_us,
-                          .input_bytes=input_bytes,.output_bytes=output_bytes};
+                          .input_bytes=input_bytes,.output_bytes=output_bytes,.board=board};
     taskENTER_CRITICAL();
     self.next=ssh.acceptors;ssh.acceptors=&self;
     struct ss_ssh_run *r=NULL;
@@ -1133,10 +1164,8 @@ struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t outp
             r=self.reserved;
             break;
         }
-        if(!self.reserved&&ssh.pending){
-            r=ssh.pending;
-            ssh.pending=r->next_pending;
-            if(!ssh.pending)ssh.pending_tail=NULL;
+        if(!self.reserved&&(r=pending_for(&self))){
+            pending_unlink(r);
             break;
         }
         if(now_us()>=until_us)break;
@@ -1160,6 +1189,52 @@ struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t outp
     *command=r->command;*argc=r->argc;*argv=(const char *const *)r->argv;
     xTaskNotifyGive(owner);
     return r;
+}
+struct ss_ssh_run *ss_ssh_accept(void *memory,uint32_t input_bytes,uint32_t output_bytes,uint64_t until_us,
+                                 unsigned *command,int *argc,const char *const **argv)
+{return accept_run(false,memory,input_bytes,output_bytes,until_us,command,argc,argv);}
+
+/* The board's settings worker: one run at a time, in a task of the OS, whatever the application is. Its rings are small:
+ * the commands write lines and read a line or a secret. */
+#define SETTINGS_RING_BYTES 4096u
+#define SETTINGS_STACK_WORDS 4096u
+static _Alignas(64) uint8_t board_memory[SS_SSH_RUN_BYTES(SETTINGS_RING_BYTES,SETTINGS_RING_BYTES)];
+static StaticTask_t board_tcb;
+/* Takes one run of a board command, runs it and ends it; false when none came before until_us or the service stops. */
+static bool board_once(uint64_t until_us)
+{
+    unsigned command;int argc;const char *const *argv;
+    struct ss_ssh_run *r=accept_run(true,board_memory,SETTINGS_RING_BYTES,SETTINGS_RING_BYTES,until_us,&command,&argc,&argv);
+    if(!r)return false;
+    int status=ss_ssh_board_setting(r,argc,argv,UINT64_MAX);
+    if(status==2){
+        /* Arguments the command does not take: the usage line, as the shell answers `NAME -h`. */
+        const struct ss_ssh_command *c=&os_ssh_board_commands[command-ssh.board_first];
+        char line[160];
+        const size_t name=strlen(c->name),usage=c->usage?strlen(c->usage):0;
+        if(name+usage+9<=sizeof line){
+            char *p=memcpy(line,"usage: ",7);p+=7;
+            memcpy(p,c->name,name);p+=name;
+            *p++=' ';
+            memcpy(p,c->usage?c->usage:"",usage);p+=usage;
+            *p++='\n';
+            (void)ss_ssh_write(r,line,(size_t)(p-line));
+        }
+    }
+    ss_ssh_exit(r,status);
+    return true;
+}
+static void board_task(void *unused)
+{
+    (void)unused;
+    while(board_once(UINT64_MAX)){}
+    for(;;)vTaskSuspend(NULL);
+}
+static void board_start(void)
+{
+    if(!board_count())return;
+    if(!os_guarded_task_create_affinity(board_task,"ssh-settings",SETTINGS_STACK_WORDS,NULL,SSH_PRIORITY,&board_tcb,
+                                        os_elastic_affinity()))ss_fail(0x761);
 }
 
 static bool gone(const struct ss_ssh_run *r)

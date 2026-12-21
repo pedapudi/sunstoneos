@@ -676,9 +676,12 @@ if(EXISTS "${os_monocypher}/monocypher.c")
     # The card's files for SFTP and the file commands (struct ss_ssh files) come from the storage service, which an image
     # with the SSH service links too; the host identity and login keys on the card are read on its worker.
     # The set-up command writes them over USB.
-    network/ssh/ssh_identity.c apps/os/console-setup.c apps/os/wifi-probe.c)
+    network/ssh/ssh_identity.c apps/os/console-setup.c apps/os/wifi-probe.c
+    # The board's settings commands, which the service runs in a task of its own for every application.
+    apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c)
   if(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
-    list(APPEND os_ssh_sources apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c apps/os/ssh-bluetooth-settings.c)
+    # The bt command also declares the image's BLE central (ss_ble), which an application with its own declaration cannot share.
+    list(APPEND os_ssh_sources apps/os/ssh-bluetooth-settings.c)
   endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")

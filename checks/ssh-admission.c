@@ -19,7 +19,10 @@
 static int critical;
 #define taskENTER_CRITICAL() (++critical)
 #define taskEXIT_CRITICAL() do { assert(critical > 0); --critical; } while (0)
+/* ssh.c's os_ssh_hostname waits on the card and the network owner; the settings dispatch gets a stub below. */
+#define os_ssh_hostname os_ssh_hostname_unused
 #include "ssh.c"
+#undef os_ssh_hostname
 
 enum { READER = 1, WRITER };
 /* The ssh-shell board fixture declares 256 KiB per relay or interpreter ring. */
@@ -109,7 +112,16 @@ void *ssh_cmd_ctx(const struct ssh_cmd *c){return c->def->ctx;}
 size_t ssh_cmd_write_err(struct ssh_cmd *c,const void *p,size_t n){return n;}
 size_t ssh_cmd_readable(const struct ssh_cmd *c){return 0;}
 size_t ssh_cmd_read(struct ssh_cmd *c,void *p,size_t n){abort();}
-size_t ssh_cmd_write(struct ssh_cmd *c,const void *p,size_t n){abort();}
+/* Output of a board command, which the service's step relays; any other command writes nothing here. */
+static struct ssh_cmd *settings_cmd;
+static char settings_out[256];
+static size_t settings_len;
+size_t ssh_cmd_write(struct ssh_cmd *c,const void *p,size_t n)
+{
+    if(c!=settings_cmd||settings_len+n>sizeof settings_out)abort();
+    memcpy(settings_out+settings_len,p,n);settings_len+=n;
+    return n;
+}
 bool ssh_cmd_input_ended(const struct ssh_cmd *c){return false;}
 bool ssh_cmd_interrupted(const struct ssh_cmd *c){return interrupted;}
 
@@ -296,6 +308,22 @@ static void test_internal_stages(void)
 const struct ssh_file_ops *os_storage_file_queue(void){return NULL;}
 const struct ssh_fs *os_storage_file_system(void){return NULL;}
 _Noreturn void ss_fail(uint32_t detail){abort();}
+/* The board's handlers, which the dispatch of apps/os/ssh-settings.c reaches; each notes that it was called. */
+static const char *reached;
+int shell_wifi(struct ss_ssh_run *run,int argc,const char *const *argv,uint64_t until){reached="wifi";return 0;}
+int shell_bluetooth(struct ss_ssh_run *run,int argc,const char *const *argv,uint64_t until){reached="bt";return 0;}
+int shell_write(struct ss_ssh_run *run,const char *s,uint64_t until){return 1;}
+int os_ssh_hostname(char *name,const char *requested){reached="hostname";strcpy(name,"board");return 0;}
+int os_country_get(char code[2]){reached="country";return 0;}
+int os_country_set(const char *code){reached="country";return 0;}
+int os_country_clear(void){reached="country";return 0;}
+/* The settings worker's task, which the board creates when the service starts serving. */
+static unsigned board_tasks;
+void *os_guarded_task_stack(uint32_t words){static StackType_t stack[1];return stack;}
+TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t stack_words,
+    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *tcb,UBaseType_t affinity)
+{assert(entry==board_task&&!strcmp(name,"ssh-settings"));++board_tasks;return (TaskHandle_t)(uintptr_t)1;}
+#include "ssh-settings.c"
 int os_application_wait_unless(uint64_t until,int (*ready)(void))
 {
     assert(!critical&&!ready()&&atomic_load(&ssh.requested)==1u);
@@ -306,11 +334,68 @@ int os_application_wait_unless(uint64_t until,int (*ready)(void))
 }
 
 /* The volume is served with nothing declared: files only switches it on. */
+/* ss_ssh_serve's copy of the declared commands, which the fixture frees between tests. */
+static void free_declared(void)
+{
+    vPortFree(ssh.app);
+    ssh.app=NULL;ssh.app_count=ssh.board_first=0;
+}
 static void test_file_declaration(void)
 {
     struct ss_ssh config={.tcp_buffer_bytes=4096,.pending_opens=1,.files=1};
     owner=(TaskHandle_t)(uintptr_t)READER;
     assert(ss_ssh_serve(&config)==1&&ssh.request.files==1);
+    free_declared();
+    atomic_store(&ssh.requested,0u);
+    owner=NULL;
+}
+
+/* Each board setting command reaches ss_ssh_board_setting, and so its own handler, from a run of the SSH service on an
+ * application that declares only `relay` and takes no board command: the settings worker takes the run, not the
+ * application's acceptor. The handlers are the stubs above; the dispatch is apps/os/ssh-settings.c's own. */
+/* The service's step that ends a run: ss_ssh_exit waits for it, here from the wait. */
+static int settings_status=-1;
+static void step_settings(void){settings_status=app_step(settings_cmd);}
+static void test_board_settings(void)
+{
+    static const struct ss_ssh_command relay_declared={.name="relay",.help=""};
+    struct ss_ssh config={.tcp_buffer_bytes=4096,.pending_opens=1,.commands=&relay_declared,.command_count=1};
+    owner=(TaskHandle_t)(uintptr_t)READER;
+    board_tasks=0;
+    assert(ss_ssh_serve(&config)==1&&ssh.board_first==1&&ssh.app_count==1+os_ssh_board_command_count());
+    assert(board_tasks==1);
+    static const char *const expected[]={"wifi","hostname","country","bt"};
+    assert(os_ssh_board_command_count()==sizeof expected/sizeof *expected);
+    for(size_t i=0;i<os_ssh_board_command_count();++i){
+        assert(!strcmp(ssh.app[ssh.board_first+i].name,expected[i])&&!strcmp(os_ssh_board_commands[i].name,expected[i]));
+        char *argv[]={(char *)expected[i],NULL};
+        struct ssh_command def={.name=expected[i],.step=app_step,.stop=app_stop,.ctx=(void *)(uintptr_t)(ssh.board_first+i)};
+        struct ssh_cmd cmd={.argc=1,.argv=argv,.def=&def};
+        assert(app_step(&cmd)==SSH_CMD_MORE&&ssh.pending);
+        /* The application's acceptor leaves the run. */
+        unsigned id;int argc;const char *const *argv_out;
+        assert(!ss_ssh_accept(worker_memory[0],8,8,clock_us,&id,&argc,&argv_out)&&ssh.pending);
+        reached=NULL;
+        current_task=WRITER;
+        settings_cmd=&cmd;on_wait=step_settings;
+        assert(board_once(clock_us+1)&&!ssh.pending);
+        current_task=0;
+        assert(reached&&!strcmp(reached,expected[i])&&settings_status==0);
+        runs_sweep();
+        assert(!ssh.runs&&!ssh.pending);
+    }
+    /* Arguments a command refuses end the run with status 2. */
+    char *bad[]={"hostname","a","b",NULL};
+    struct ssh_command def={.name="hostname",.step=app_step,.stop=app_stop,.ctx=(void *)(uintptr_t)(ssh.board_first+1)};
+    struct ssh_cmd cmd={.argc=3,.argv=bad,.def=&def};
+    reached=NULL;
+    assert(app_step(&cmd)==SSH_CMD_MORE);
+    current_task=WRITER;settings_cmd=&cmd;on_wait=step_settings;
+    assert(board_once(clock_us+1));current_task=0;
+    assert(!reached&&settings_status==2);
+    assert(settings_len==strlen("usage: hostname [NAME]\n")&&!memcmp(settings_out,"usage: hostname [NAME]\n",settings_len));
+    runs_sweep();assert(!ssh.runs&&!ssh.pending);
+    free_declared();clean();
     atomic_store(&ssh.requested,0u);
     owner=NULL;
 }
@@ -455,11 +540,12 @@ static void test_board_name(void)
 int main(void)
 {
     test_file_declaration();
+    test_board_settings();
     test_restart();
     test_board_name();
     test_listener_close();
     test_ring_memory();
-    ssh.app_count=1;ssh.answer=1;ssh.requested=2;
+    ssh.app_count=ssh.board_first=1;ssh.answer=1;ssh.requested=2;
     first.def=second.def=&os_python_command;
     assert(admit_pipeline(NULL,stages,2)==-EBUSY);clean();
     second=(struct ssh_cmd){.argc=2,.argv=words,.def=&relay};
@@ -470,6 +556,6 @@ int main(void)
     test_cancel();
     test_internal_stages();
     assert(loans&&!lending);
-    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, stop commands, board name, listener close and cancellation pass");
+    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, stop commands, board name, listener close, cancellation and the board settings commands pass");
     return 0;
 }

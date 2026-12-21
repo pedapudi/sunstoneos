@@ -128,6 +128,8 @@ TASK_ONLY = {
     ('worker', APP): ((APP,), 'the cpu-gemm task entry of the CPU and NPU load application, which its init hook '
                       'creates'),
     ('task', 'apps/os/ssh.c'): (('apps/os/ssh.c',), 'the SSH service entry, passed to task creation'),
+    ('board_task', 'apps/os/ssh.c'): (('apps/os/ssh.c',), 'the entry of the SSH service\'s settings task, passed to task '
+                                      'creation; the commands it runs format their replies with snprintf'),
     ('interpreter', PY_SERVICE): ((PY_SERVICE,), 'the Python task entry passed to task creation'),
     ('get_byte', PY_SERVICE): ((PY_SERVICE,), 'the input function in the interpreter task-local ss_python_io'),
     ('put_bytes', PY_SERVICE): ((PY_SERVICE,), 'the output function in that same VM invocation'),

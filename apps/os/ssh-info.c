@@ -342,9 +342,10 @@ static int stop_step(struct ssh_cmd *cmd)
     return status;
 }
 
-/* The Wi-Fi status over the USB0 console and, where an application has no `wifi` of its own, SSH: the text of
+/* The Wi-Fi status over the USB0 console. Over SSH the board's `wifi` (apps/os/ssh-settings.c) replaces it and still answers `status`;
+ * this one stays for an image that links the service without the board's commands. The text of
  * apps/os/wifi-status.c from the radio owner's latest record. state[0]: the text, state[1]: bytes written. The
- * application's settings verbs (scan, list, join, forget) run only over SSH (apps/os/ssh-wifi-settings.c). */
+ * settings verbs (scan, list, join, forget) run only over SSH (apps/os/ssh-wifi-settings.c). */
 static void wifi_stop(struct ssh_cmd *cmd)
 {
     struct text *t = (struct text *)(uintptr_t)ssh_cmd_state(cmd)[0];
