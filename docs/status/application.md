@@ -1,87 +1,65 @@
 # Applications and development execution
 
-**Status: implemented.**
+**Status: implemented.** The FreeRTOS application kit links one trusted EL1
+application into the A733 OS image. The init hook configures the main task and
+its supervision window. The main task starts when volume startup settles.
+Device services start on demand and the application reads inputs from FAT32.
+[Application guide](../application-guide.md)
 
-SunstoneOS supplies the FreeRTOS application kit, an OS-only image, the hello-compute control and optional service profiles. Applications own their algorithms and assets in external repositories.
+The application reports progress to the watchdog supervisor and publishes its
+result with `ss_finish`. The bench runner waits over USB0, requests `halt`,
+reads the result and diagnostics from halted RAM, and requests `reboot usb`.
+The reset returns to FEL and loses DRAM. A board failure such as `ss_fail` leaves
+the first failure in retained RTC breadcrumbs and ends at the watchdog.
+[Current stop and failure contract](../designs/failure-return.md)
 
-Applications carry no manifest and declare no devices. The init hook places the main task (`ss_main_task`,
-`ss_progress_window`); inputs are files under `/input/` and outputs files under `/output/` on the volume
-(`include/sunstone_storage.h`); a result larger than 48 bytes is declared in `ss_result_bytes`; and every service the
-image links is available, an optional one starting on the application's first open or call
-([application guide](../application-guide.md)).
-
-The returning OS image uses one registered stop protocol for every started
-owner. Its supervisor orders application queues, device owners, CPU clock
-lowering, thermal stop, PMIC stop and per-core terminals within three seconds.
-Device faults during the window retain their resources and record the owner and
-code while other cleanup continues. Terminals run only after every owner proves
-retirement. [The owner audit](../designs/failure-return-audit.md) lists the
-implemented stop proofs, admission limits and retained faults.
-The USB0 device service has its own registration and fault records. Its returning
-composition remains refused because active USB0 has no proven native close path.
-
-GPU compute, NPU recognition with an open queue, and failure after a verified
-512 MiB storage read return to FEL without watchdog reset on port 3-3
-([return evidence](../evidence/failure-return.jsonl)). Those cases qualify healthy
-device retirement after application failure. Earlier application failures and
-EL0 exceptions also returned without watchdog reset, as the evidence table
-records. An NPU failure before its service starts publishes a
-never-started report. EL1/EL3 exceptions, SError, unsafe ownership and unfinished
-returns retain their watchdog ending. The
-[return design](../designs/failure-return.md) defines these boundaries.
-
-**Board-qualified scope:** One eight-worker CPU-only mimus recording matches its
-90-frame reference, retires seven secondary cores and restores RAM, boot clocks
-and CPU rails. A corrected hello-compute control returns normally with seven
-secondaries off. These inputs do not establish general recognition or startup
-repeatability. Selected GPU compute, open-queue NPU recognition and verified
-read-only storage failures also retire all eight cores without a watchdog reset
-([return evidence](../evidence/failure-return.jsonl)). [CPU status](cpu.md)
-identifies the CPU result and failed controls. In one returning image, GPU vector-add jobs, NPU relu jobs and five CPU
-streaming workers ran together on port 3-1 with every output correct, both device retirement receipts valid and PLL_NPU
-locked through three GPU power cycles ([concurrent design](../designs/concurrent-accel.md), entry
-`1794707177945351013-cb244af9`).
+**Host-checked scope.** The application ABI checks cover image composition and
+entry points. The QEMU OS checks cover startup, heap and task behavior, and
+the exception path. Owner-specific checks cover bounded halt and retirement.
+These checks exercise different contracts from the physical launch, transport
+and recovery sequence.
+[ABI checks](../../checks/sunstone-app-abi.py) ·
+[QEMU checks](../../checks/qemu-os-boot.py) ·
+[Owner audit](../designs/failure-return-audit.md)
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence and design |
-| --- | --- | --- | --- |
-| Application kit ([design](../designs/app-abi.md)) | implemented | entry `void <name>_main(void)`, an optional init hook, calls into the image (`include/sunstone_app.h`); nothing is declared or granted | `checks/sunstone-app-abi.py`; earlier layout checks in [app-abi.jsonl](../evidence/app-abi.jsonl) |
-| OS-only, hello-compute and external-mimus builds | host-tested | 12 OS variants, 84 indexed checks passed | `application-host-gate-selection` in [application.jsonl](../evidence/application.jsonl) |
-| Failure return to the boot ROM ([design](../designs/failure-return.md)) | host-tested; selected GPU, NPU and read-only storage failures board-qualified | 13 registered owner identities; three selected failures return without watchdog reset or secondary owner fault | [owner audit](../designs/failure-return-audit.md), [records](../evidence/failure-return.jsonl) |
-| Eight-worker CPU-only mimus recording | qualified on the board | 90-frame reference matched, seven secondaries off | [CPU status](cpu.md) |
-| GPU compute queue and trusted GPU peer | selected compute failure board-qualified | two completed jobs, one abandoned output, firmware OFF and worker PARK at return | [return record](../evidence/failure-return.jsonl); broader GPU scope in [GPU status](gpu.md) |
-| Concurrent CPU, GPU and NPU operation ([design](../designs/concurrent-accel.md)) | correctness and retirement qualified on the board; throughput under CPU streaming open | 278,635 NPU completions with a GPU job in flight, no output mismatch, GPU and NPU retirement receipts valid, PLL_NPU word and lock unchanged through 52 PLL_GPU0 writes; with five workers streaming 6.5 GB/s the GPU job rate falls 63% (9,558 to 3,512 jobs/s) and the NPU relu rate 54% (177,768 to 81,744 jobs/s) | `1794707177945351013-cb244af9` in [latency.jsonl](../evidence/latency.jsonl) |
-| One contract magic in one OS image ([design](../designs/one-os-image.md)) | implemented: EL3 admits the contract by one magic and version (`apps/os/admission.c`) and copies its boot words into the boot record (`os_boot()`); the OS runs until it is stopped. The earlier per-lifetime magics were qualified as in the records | earlier resident image: bounded hello-compute completion and watchdog reset on port 3-3, core-0 EL3 stop `0x0111/0x5000`, no retained fault or board failure, return to FEL and lost DRAM | resident `1794474070488494360-23d98e20` below; returning `1793948483319321125-4d7fb7af` and the [NPU](npu.md), [latency](latency.md) and [radio](radio.md) records; supervised `1793940886685882479-99c7d548` and `1793943016757588735-a94fc5b2`; `checks/el3-stop-trace.py`, `checks/os-contract-admission.py`, `checks/os-boot-record.py`, `checks/board-lifetime-admission.py` |
-| Application without a manifest ([application guide](../application-guide.md)) | board-qualified on port 3-3 | `apps/no-manifest` returns its 48-byte result with the default placement (any Cortex-A55 core, no worker cores); ten deadlines 100 ms apart, latest wake 32 µs late | `1796718735627560831-5f6246db` below; `checks/sunstone-app-abi.py`, `checks/qemu-os-boot.py` (`no-manifest-default`) |
-| Manifest removed ([application guide](../application-guide.md)) | board-qualified on port 3-3 | No application has a manifest; hello-compute (Adler-32 of 1 MiB), queue-add (checksum 8840), the mimus recording (90 frames, reference text) and the joined NPU sequence (0 wrong bytes, joined job 10.5 µs) return their references | `1796824485477820728-1d10e1d7`, `1796824513149830006-41506b20`, `1796824541604912894-140eb597`, `1796824600270895971-a87f22a4` in [application.jsonl](../evidence/application.jsonl) |
-| Memory taken while the application runs ([design](../designs/application-memory-layout.md#memory-requests-while-the-application-runs)) | board-qualified on port 3-3 | `ss_memory_acquire` zeroes, cleans and maps whole 2 MiB blocks of the ledger in the application's tables; `ss_memory_release` gives back only memory that call returned and no GPU address space maps. Uncached memory (`SS_MEMORY_UNCACHED`), which the CPU and the GPU may both write, is host-tested in QEMU only. `apps/memory-acquire` took and gave back 256 MiB and 1 GiB from a Cortex-A76 and a Cortex-A55 task: every take read zero and read back its pattern, acquire ran at 5.4 GB/s (the first 256 MiB at 1.9 GB/s), release took 20 to 33 µs | `1796764520102396469-ade1feb4` below; `checks/app-region.py`, `checks/qemu-os-boot.py` (`memory-acquire-release`, `memory-released-faults`, `memory-read-only-write-faults`) |
-| Warm PCM-to-transcription time | open | target 0.05 times the audio duration | `application-recognition-time-target` (not run) |
+| Capability | Board evidence and limit |
+| --- | --- |
+| Application without a manifest | On port 3-3, the default-placement test published 48 bytes after ten deadlines 100 ms apart. The maximum measured lateness was 32 µs. Separate frozen images returned the 1 MiB hello-compute checksum, a GPU add with checksum 8840, the 90-frame CPU recognizer reference and a joined NPU result with zero wrong bytes. See entries `1796718735627560831-5f6246db` and `1796824485477820728-1d10e1d7` through `1796824600270895971-a87f22a4`. [Records](../evidence/application.jsonl) |
+| CPU recognition and replay | Six fresh paced replay runs of image `d789333c6090` on port 3-1 matched the recording and collected thermal samples. Separate corpus images preserved all 32 CPU text references at about 0.028× real time in aggregate. The default-pin control for that series recognized a 29.84-second clip in 990.664 ms. The 90-frame image `326405a81043` returned exact output on port 3-3 with 96.166 ms of compute. [Paced runs](../evidence/mimus.jsonl) · [Corpus scope](mimus-cpu.md) · [Application records](../evidence/application.jsonl) |
+| Allocation from the memory ledger | Port 3-3's December 11 CPU-only allocation diagnostic acquired and returned 256 MiB and 1 GiB extents from callers with A55 and A76 affinities. Its 1 GiB acquisitions took 93.0–93.1 ms with zero cache-clean time. The run used image `1237b4d2780f`. The current allocator zeroes on the calling task's core and ordinarily leaves the released address in the kernel's identity map. [Records](../evidence/application.jsonl) · [Allocator](../../apps/os/large.c) |
+| Accelerator recognition | The 512-frame NPU case preserved formatted text and feature checksums and measured 250.7 ms against 599.4 ms of CPU compute for its input. The measured GPU recognition case preserved exact output and took 327.476 ms against 135.474 ms on the CPU. These are workload-specific measurements. [NPU scope](npu.md) · [GPU scope](gpu.md) |
+| Concurrent CPU, GPU and NPU | One returning image on port 3-1 ran GPU vector add, NPU ReLU and five streaming CPU workers with correct outputs and both accelerator retirement receipts. With the CPU workers streaming 6.5 GB/s, GPU and NPU job rates fell by 63% and 54%. This measures shared-memory contention for those jobs. See entry `1794707177945351013-cb244af9`. [Design](../designs/concurrent-accel.md) · [Records](../evidence/latency.jsonl) |
+| Failure after useful work | Three November frozen images on port 3-3 returned to FEL without a watchdog reset under the warm-return implementation. The images cover GPU failure after two completed jobs, a recognition failure with the NPU queue open, and a failure after a verified 512 MiB read. These records establish owner retirement in those images. The current USB0 halt/read/reboot sequence has a different host and reset contract. [Warm-return records](../evidence/failure-return.jsonl) · [Current contract](../designs/failure-return.md) |
+| Card startup and management | Port 3-3 has a scoped autonomous slot boot with a published result and a separate remembered-network SSH run with a DHCP lease at 2.968 s from reset. The Wi-Fi startup measurement is for image `6eb4b70cc997` and its configured access point. [Card startup](storage.md) · [Wi-Fi timeline](../evidence/radio.jsonl) · [SSH functions](ssh.md) |
 
 ## Open work
 
-USB and radio failure-injection stages await reviewed USB launch admission
-facts. An empty USB port cannot qualify started-xHCI retirement. Audio and headset
-capture need physical accessories and return qualification. Storage has an
-owner-held consistency record, but failure during a filesystem write remains
-unqualified.
-
-1. Run an NPU image that fails before its NPU service starts, to confirm on the board that the never-started stop report keeps the port usable.
-2. Run the checks that need external inputs (H.264 capture, SAE); the full gate lists nine remaining checks.
-3. Qualify GPU recovery and application recognition.
-4. Recover GPU and NPU throughput under CPU streaming. Five workers streaming 6.5 GB/s cut the GPU job rate by 63% and the
-   NPU relu rate by 54% (entry `1794707177945351013-cb244af9`). A sweep of streaming sets (entry
-   `1794709286170370328-b5d81897`) shows that the loss grows with the number of concurrent CPU streams more than with the
-   bytes they move: one A76 stream at 7.6 GB/s costs the NPU 29%, three A55 streams at 7.0 GB/s cost it 48%. The vendor
-   sets no quality-of-service value for these masters. A 262,144-element add and a 360,448-byte relu lose more, 68-69% at the
-   stage-1 set, and three interleaved areas on one core cost about the same as one at fewer bytes (entry
-   `1794711666388475314-76dd9c8e`). An add with four elements per lane runs the GPU alone at 676 jobs/s, three times the one-element add
-   (entry `1794714617637336813-d6d9ac0d`). The open levers are the CPU-side bandwidth limiter and per-master request counters ([design](../designs/concurrent-accel.md#stage-1c-larger-jobs-lose-more-under-cpu-streaming)).
-5. Qualify returning accelerator execution; [NPU status](npu.md) lists the finite images that already pass.
-6. Add broader application inputs, native audio input, autonomous card boot, fault recovery and concurrent thermal qualification.
-7. Qualify continued supervision after application completion, and autonomous card boot. An earlier bounded hello-compute diagnostic passed over FEL without USB0 and stopped renewal after its completion. FEL runs with USB0 still need ROM takeover admission and current rail readbacks ([entry contract and open work](../designs/resident-fel.md), [physical evidence](../evidence/application.jsonl)).
-8. Qualify ledger-backed USB host memory with one empty-port board run after port 3-1 recovers. Host cases and linked images pass at device counts 24 and 127; the build setting `SUNSTONE_USB_HOST_DEVICES` defaults to 24. Controller backing is NC, HID parser state is cached, and OS images reserve no linked arena ([design and host evidence](../designs/ledger-nc.md)).
-9. Size the USB serial slots (4 per port, `SS_USB_SERIAL_SLOTS` in `drivers/usb/host/serial.c`) at the application's open. Their transport-buffer loans already use NC ledger backing. The application gives the input event queue's depth to `ss_input_open` (a power of two), and the queue takes ledger storage from `os_usb_service_memory` in `apps/os/usb-service.c`.
+1. Qualify the current image's full bench sequence with a small result, a
+   separate injected application failure and a started device through halt.
+   Record the result read, first failure, owner retirement and return to FEL
+   for the relevant cases. Use the existing [hello-compute](../../apps/hello-compute/main.c)
+   and [failure controls](../designs/failure-return.md).
+2. Measure control-task wake latency and completion deadlines with actual
+   sensor I/O, concurrent inference and management traffic. Keep allocations
+   outside the control loop, measure bounded queue backpressure and include
+   startup, disconnect and stop. Finite timing and empty-port results alone
+   cover narrower conditions. [Scheduler scope](scheduler.md) · [USB scope](usb.md)
+3. Run live audio capture through the same recognition pipeline and qualify
+   end-to-end latency, sustained operation, accelerator restart and concurrent
+   thermal behavior. Separate volume/model load, input collection, compute and
+   output publication. The recorded CPU corpus establishes compute parity and
+   throughput for its images. Live microphone and headset qualification require
+   the peripherals and admitted capture paths. [Audio scope](audio.md)
+4. Match the memory API to actual CPU mapping semantics. For CPU-only read
+   requests the allocator keeps the shared mapping writable, and release usually
+   leaves the identity mapping in place. Either give those flags enforceable
+   semantics or narrow the public contract to the GPU protection it implements.
+   Remove `ss_large_attach` after the diagnostic drops its redundant call.
+   Creation already tags application tasks, and retagging an OS task can make
+   the stop suspend it as if it belonged to the application.
+   [Memory implementation](../../apps/os/large.c) · [Task tagging](../../include/os_space.h)
 
 ## Evidence
 

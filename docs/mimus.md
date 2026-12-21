@@ -1,50 +1,68 @@
 # Mimus as an external SunstoneOS application
 
-Mimus's `port/sunstoneos-split` branch owns its native application under
-`sunstoneos/`: recognizer entry, WAV capture adapter, USB operations
-0–4, transcript decoder, tensor placement, GPU linear kernel, model
-preparation and recognition checks. Its engine and formatter remain in the
-mimus repository's existing firmware components.
+Mimus's `main` branch owns the native application under `sunstoneos/`. Its
+recognition engine and formatter come from the same repository's firmware
+components. SunstoneOS provides the [application kit](designs/app-abi.md)
+and device services.
 
-SunstoneOS provides the application kit and generic services. An OS-only
-build sets `MIMUS_DIR` and `SUNSTONE_APPLICATION` empty. Supplying `MIMUS_DIR`
-and selecting `SUNSTONE_APPLICATION=mimus` registers the external application
-through `add_sunstone_application()`; the resulting OS image remains
-`sunstone-a733-os.elf`. [Build commands](os-image.md#build-an-os-image) cover
-the empty, hello-compute and mimus configurations. Mimus also has a standalone
-`sunstoneos/CMakeLists.txt` entry accepting `SUNSTONEOS_DIR`.
+Set `MIMUS_DIR` to the pinned checkout and select
+`SUNSTONE_APPLICATION=mimus` to register it with `add_sunstone_application()`
+and build `sunstone-a733-os.elf`. Leave both empty for an OS-only build.
+[Build commands](os-image.md#build-an-os-image) cover application selection.
+Mimus also provides a `sunstoneos/CMakeLists.txt` entry accepting
+`SUNSTONEOS_DIR`.
 
 ## Engine and model
 
-[The optional source record](../apps/mimus/source.json) records the mimus
-branch and application commit. The application's own source record pins its
-engine baseline. Its build checks the engine input trees and refuses local
-changes under `firmware/` or `host/`.
+[The optional source record](../apps/mimus/source.json) pins application
+revision `4999f1032`. Its `sunstoneos/apps/mimus/source.json` pins engine
+revision `1f06a285f`. The engine configuration verifies that `firmware/`
+and `host/` match the engine input trees and have no uncommitted changes.
+The native application links cJSON 1.7.19 through `MIMUS_CJSON_DIR`.
 
 The application retains the P4 all-int8 reference model and punctuation
-overlay, exact arithmetic and disabled floating-point contraction. Its
-preparation tool changes only Orange Pi target metadata and the corresponding
-hash references. Model bodies remain unchanged. The inputs of the session
-bind the staged model and recording identities.
+overlay. The preparation tool adjusts Orange Pi target metadata and its
+hash references while preserving the model bodies. The application reads
+`/input/base.mimus` and `/input/overlay.mimus` through the file service and
+checks tensor CRCs on load.
+
+## Runtime
+
+With a 16 kHz mono WAV at `/input/recording.wav`,
+`sunstoneos/apps/mimus-board/recognition-ss.cc` runs local recognition,
+closes any accelerator context, stops its workers and publishes the
+transcript through `ss_finish`. The application reports load, recognition and
+accelerator ownership failures through `ss_fail_value`. An optional corpus
+build accepts a batch and keeps the engine warm across its clips.
+
+Without a recording, the application uses Bluetooth Classic Hands-Free
+Profile (HFP) input,
+segments it locally and delivers text as a Bluetooth LE keyboard. It exposes
+speech and keyboard state through OS observability and serves a web page for
+control and status. An optional network inference host can stream text back
+during speech. The application falls back to local recognition on a host
+failure and holds conflicting text for review when it cannot reconcile it
+with text already typed. See the pinned Mimus
+`sunstoneos/apps/mimus-board/README.md` for controls and access to transcripts
+and pairing.
+
+CPU recognition is the default. `SUNSTONE_MIMUS_NPU` loads the graph and
+layer packs through the file service and opens an NPU queue owned by the
+encoder task. `SUNSTONE_MIMUS_GPU` builds an exact-sum hook using the GPU
+compute queue and takes a model directory for tensor placement. Select at
+most one accelerator per build. The GPU path checks every device sum with a
+scalar CPU sum before accepting the output.
 
 ## Checks
 
-Run application checks from the mimus checkout with `SUNSTONEOS_DIR` naming
-the OS checkout. Host recognition, paced replay, exact GPU sums, peripheral
-adapters, native result decoding and QEMU checks live under `sunstoneos/`.
-The application's build preserves the existing SMP and native target names.
-The OS integration gate invokes the external check paths only when mimus is
-explicitly supplied.
+The external gate declares recognition and NPU checks in
+`sunstoneos/gate.json`. The OS integration gate includes them when the
+external checkout is supplied with `--application`. The application checks
+`check-ss.py`, `check-keyboard.py`, `check-web.py` and `check-remote.py` cover
+modeled device paths.
 
 ## Physical evidence and remaining work
 
-[The retained recognition evidence](mimus-evidence.md) records historical
-images, model identities, parity and physical timing. Those measurements do
-not qualify the split images. The hardware matrix and handoff retain the
-current board and recovery state.
-
-GPU recognition uses the explicitly selected legacy compatibility backend;
-the generic queue is not implemented. General CPU INPUT access permissions
-are trusted-code obligations rather than enforced per-region protection.
-Physical USB/board runs, accessory qualification and recognition performance
-qualification remain coordinator work.
+[Application acceptance](status/mimus.md) records the board results and their
+timing boundaries. Current-pin recognition, headset pairing and capture,
+keyboard delivery and network fallback still require board qualification.

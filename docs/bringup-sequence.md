@@ -1,106 +1,68 @@
 # Hardware bring-up and performance sequencing
 
-SunstoneOS must support every function in the [hardware matrix](hardware.md),
-independently of mimus. The order below follows shared dependencies. Work on
-sources, firmware, interfaces, and host checks can continue when physical work
-is blocked. Missing accessories remain explicit qualification blockers.
+The [inventory](hardware.md) covers the whole board. The [handoff](handoff.md)
+links each function to current evidence. The [engineering review](reviews/robotics-and-inference.md)
+explains where outstanding defects would affect a robot or an inference application.
 
 ## Recovery gates persistent writes and the UFS probe
 
-Physical work starts with supervised RAM-only execution and reviewed return
-procedures. Stop device communication after the first transport failure,
-preserve its evidence, and require explicit recovery before the board is used
-again. Intentional watchdog expiry and USB power automation are deferred; they
-are not prerequisites for unrelated device work.
+Check live identity, port ownership and the recovery record with the
+[board runner](board-runner.md) before launch. After a transport failure,
+preserve the result and follow the recovery procedure for that instance.
+A USB descriptor alone cannot establish that the ROM is ready. A card can
+now start an OS on power-up. See [boot selection](designs/card-boot.md) and
+[physical recovery](board-wiring.md) before relying on a power cycle.
 
-The UFS probe stalled without returning through the CPU secure timer. It stays
-disabled (`SUNSTONE_EXPERIMENTAL_UFS=OFF`) until that failure and its recovery
-are resolved.
-
-The board has BOOT and GND test pads beside mini-HDMI. The documented manual
-recovery procedure uses a stable connection between those pads, attached with
-power disconnected. It does not require a boot pushbutton. The procedure has
-not been qualified on the attached boards. The user's ordinary USB power cycle reached FEL with
-a microSD card inserted. The [physical recovery procedure](board-wiring.md)
-identifies the pads and the prepared input checker.
-
-Preserve the existing contents of both microSD cards. Physical writes depend
-on the target, as [the goal](goal.md) states in section 4: the boot area only
-through the backup-first update path with slot fallback; a data partition once
-a host backup of the card exists and the image confines its writes to it; an
-NVMe device only when the user designates it as scratch storage.
+Keep writes inside [approved targets](goal.md) and the [SD write fence](sd-card.md).
+Check the card identity, backup and selected partition or boot slot before
+a write. Keep a bootable fallback during updates. An NVMe device must be
+designated as scratch storage before writes. Neither board has eMMC or UFS.
+The UFS probe stalled without returning through the CPU secure timer.
+Keep `SUNSTONE_EXPERIMENTAL_UFS=OFF` until its failure and recovery are understood.
 
 ## Shared platform services enable device drivers
 
-Establish clocks, resets, regulators, power domains, pin ownership, and
-interrupt delivery. Extend RAM accounting, protection, cache
-coherence, and startup to all CPU cores. Qualify DMA and device address
-translation before peripheral drivers depend on them.
-
-Complete the USB development channel's cold initialization and interrupts.
-Identify populated storage, obtain read-only access, and back up existing
-contents before persistent writes. Then establish reproducible storage boot,
-image loading, recovery, and updates.
+1. Establish which owner controls the pins, clocks, reset, power domain and
+   interrupt. Check shared rails and multiplexed routes before a transition.
+2. Reserve memory, check the device's address width, establish mappings and
+   transfer cache ownership. Retain every buffer until the last hardware user
+   retires. A timed-out wait can leave a transfer active.
+3. Bound work on each service task. Measure request wait, device time and
+   notification delay separately when a deadline is missed. Include a load
+   transition to expose priority and queueing problems.
+4. On stop, close admission, retire requests and prove that device and CPU
+   writers have stopped before freeing memory. Retain the fault and resources
+   if containment fails. Verify recovery before reusing the device.
 
 ## Device work follows its dependencies
 
-These groups can progress independently once their shared services work.
-The [handoff](handoff.md) identifies the next concrete implementation tasks;
-the [hardware matrix](hardware.md) remains the authoritative coverage record.
+Independent work can proceed alongside the shared changes above. Select a
+board run when it can answer a question that code review or a model cannot.
 
-| Group | Implementation and first physical result |
-| --- | --- |
-| Basic interfaces | GPIO, UART, I2C, SPI, PWM, ADC, RTC, timers, and routed board controls; exercise transfers, interrupts, and error recovery |
-| Storage and USB | SD, populated eMMC/UFS, routed SPI storage, USB host/device roles, PHYs, and Type-C control; verify transfers and reconnects |
-| Radio and audio | Wi-Fi firmware and SDIO transport, association and packets; Bluetooth firmware, HCI, profiles and reconnects; I2S PCM and headset voice transport |
-| Camera and display | CSI, OV5640 control and frame capture, ISP, display engine, HDMI, DSI and applicable DisplayPort routes; verify actual frames and scanout |
-| Accelerators | GPU firmware, memory management, submissions, graphics/compute runtime and recovery; NPU admission, resources, numerical inference and recovery; video/image codecs |
-| Remaining platform functions | PCIe, thermal management, frequency/power transitions, crypto, random generation, identity, mailboxes and remaining usable SoC functions |
-
-Investigate difficult GPU, radio, codec, and NPU dependencies before their
-physical bring-up slots. GPU implementation must not wait for an optimized
-NPU or a native NPU compiler. External NPU tools remain acceptable until
-complete hardware support; [issue 12](https://github.com/pedapudi/sunstoneos/issues/12)
-tracks their lower-priority native replacement.
-
-Recorded audio supports mimus development now. I2S microphone and Bluetooth
-headset input remain required. An OV5640 module, selected DSI panel, and
-applicable PCIe/display accessories are needed for their physical checks.
-Controller implementation can proceed before those accessories are available.
+| Path | Next useful result | Dependency |
+| --- | --- | --- |
+| [CPU](status/scheduler.md) and [buses](status/buses-rtc.md) | Time a sensor read through a task wake to an actuator update during camera traffic | Single-consumer I2C completion, a declared control core, routed sensor and observable output |
+| [GPU](status/gpu.md) and [NPU](status/npu.md) | Keep outputs correct across queue pressure, clock transitions and local recovery | Buffer lifetime, shared memory bandwidth and [thermal policy](status/power-thermal.md) |
+| [USB camera](status/usb.md), [codecs](status/video.md) and [G2D](status/display-g2d.md) | Recycle frames from capture through inference under overload and unplug | Bounded USB work, downstream completion and confirmed DMA stop |
+| [MIPI camera](status/camera-isp.md) and [display](status/display-g2d.md) | Capture real pixels, verify scanout and retire active buffers | OV5640 module, selected panel or HDMI sink. DisplayPort also needs Type-C negotiation and PHY ownership |
+| [Radio](status/radio.md), [audio](status/audio.md) and [SSH](status/ssh.md) | Rejoin after an access point disappears while preserving local operation | Explicit reconnect and socket state. Real headset and I2S microphone for live audio |
+| [Storage](status/storage.md) and [boot](designs/card-boot.md) | Confirm independent startup on port 3-1 and fallback after interrupted installation | Approved card identity and target, retained boot result and recovery access |
+| [PCIe](status/pcie.md), [security](status/security.md) and [management processor](status/power-thermal.md#management-processor) | Prove endpoint retirement, accelerator ownership and firmware handover separately | An endpoint for PCIe, exclusive resources for CE and a defined E902 handoff |
 
 ## Functional coverage precedes performance optimization
 
-The [integrated component status](handoff.md#subsystem-status)
-lists the implemented GPU, NPU and other device paths with their host, emulator
-or model evidence. GPU firmware boot, graphics and compute runtime, physical
-identity, cold initialization and device isolation remain unqualified. NPU
-physical numerical execution remains outstanding. Neither accelerator is fully
-functional in SunstoneOS. Reproducible boot images, recovery and update
-procedures, and physical qualification also remain goal requirements.
+Use performance measurements to decide whether a function meets its deadline,
+sustains the input rate or starves another service. Tune further once the
+operation, fault path and recovery work. Reuse [existing evidence](validation.md)
+when the relevant inputs are unchanged. External NPU tools can remain during
+bring-up. [Issue 12](https://github.com/pedapudi/sunstoneos/issues/12)
+tracks the later toolchain work.
 
-Once each hardware function works, qualify operational modes, concurrent
-workloads, cancellation, errors, recovery, and applicable power transitions.
-Use the [validation policy](validation.md) to select checks for changed behavior
-and reuse evidence whose inputs remain valid.
-
-CPU, GPU, and NPU optimization follows functional coverage. The accepted
-mimus target is complete warm recognition within 0.05 times audio duration:
-a ten-second recording permits 500 ms from available PCM to formatted text.
-This includes feature extraction, inference, decoding, punctuation, transfers
-and synchronization. The 0.01-times target is a stretch objective for bounded
-investigation. Preserve the model and established accuracy requirements.
-Report startup time and live end-of-speech latency separately.
-
-The [physical USB application result](mimus-usb.md#physical-integration-evidence)
-records 19.588 seconds of compute for approximately 8.87 seconds of audio,
-with 20.259 seconds from request through result retrieval. That boot-CPU result
-does not meet the target. The configured clock was 494 MHz; independent
-frequency measurement and physical multicore execution remain outstanding.
-Sustained-performance qualification remains outstanding.
-
-Independent GPU and NPU throughput targets have not been set. Establish
-workload-specific acceptance criteria after their capabilities and runtime
-paths are functional. Compare equivalent work at recorded clocks, precision,
-and correctness requirements, including transfer costs and thermal behavior.
-Every measurement batch needs a concrete question and sample count or stopping
-rule. No recurring benchmarks are required during hardware bring-up.
+The [Mimus goal](goal.md) allows 500 ms to turn ten seconds of available PCM
+into formatted text with a warm model. Include features, inference, decoding,
+punctuation, transfers and synchronization. The 0.01× stretch goal would
+allow 100 ms. Report model preparation, cold startup and live end-of-speech
+latency separately. [Board results](status/mimus.md) include a 20.46 s
+recording processed in 596.074 ms with eight CPU workers and 250.843 ms
+with NPU assistance. The results cover those inputs and source revisions.
+Check output parity before comparing timings on new ones.

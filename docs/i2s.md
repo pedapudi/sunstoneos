@@ -1,42 +1,24 @@
-# I2S0 receive and transmit streams
+# I2S0 receive on the 40-pin header
 
-I2S0 is the external digital-audio controller on the 40-pin header. Its native
-support has two parts:
-
-- The pure format planner in [a733_i2s.h](../include/a733_i2s.h) and
-  [a733_i2s.c](../drivers/audio/a733_i2s.c) checks a requested format and
-  computes controller register values, clock divisors, pin set and DMA access
-  width without I/O.
-- The I2S0 capture owner in [apps/os/audio.c](../apps/os/audio.c) runs directly
-  on the core-0 DMA0 owner task ([apps/os/dma.c](../apps/os/dma.c),
-  [dma.md](dma.md)) using DMA0 channel 0 (DRQ 3). On first open it brings up
-  `PLL_AUDIO1` (614.4 MHz, DIV5) and publishes `A733_CLOCK_AUDIO5`; each capture
-  run leases `A733_CLOCK_I2S0` and pins PB5/PB6/PB8, configures I2S0 at
-  24.576 MHz, and copies each completed period once into the client buffer in
-  both finite and cyclic modes. An I2S0, pin or `PLL_AUDIO1` fault stays with
-  audio and leaves DMA0 channel 1 running.
-
-Status: implemented and software-tested in [checks/dma-audio-owner.py](../checks/dma-audio-owner.py)
-and [checks/os-image-audio.py](../checks/os-image-audio.py). External audio and
-the OS microphone capture path remain unqualified on hardware. See
-[audio status](status/audio.md). The remaining requirements are:
-
-- Period handoff timing, FIFO continuity, cache visibility and cyclic receive
-  ordering need physical qualification.
-- A microphone and a playback device must be selected, wired and qualified.
-- External clock input, wider TDM frames, Bluetooth PCM, wire timestamps and
-  power transitions are not implemented.
+I2S0 is the digital-audio controller routed to the 40-pin header.
+The integrated OS configures receive through the [shared DMA0/I2S0
+owner](i2s-stream.md). The pure format planner in
+[a733_i2s.c](../drivers/audio/a733_i2s.c) computes receive register settings,
+clock divisors, pin choices and DMA access width. The supported OS path is
+controller-clocked receive. Header playback, external clock input, wider TDM
+frames and device power transitions remain open. See [audio status](status/audio.md)
+for the tested scope.
 
 ## Internal loopback measures DMA period handling
 
 A733 User Manual §17.1.8.1 defines the I2S control word's LOOP bit, which
 connects the serial transmit and receive paths inside the controller. The
-returning diagnostic opens both DMA directions, sets LOOP after format setup,
-then starts receive before transmit. It checks the received sequence against the
-transmit pattern after alignment. It retires both channels and verifies an empty
-bus before returning. The capture reports copied periods, matched samples, DMA
-interrupts and closed rounds for the fixed 16 kHz mono profile. See
-[the board evidence](evidence/audio.jsonl).
+board diagnostic opened both DMA directions, set LOOP after format setup,
+then started receive before transmit. It checked the received sequence against
+the transmit pattern after alignment and verified DMA drain before returning.
+That fixed 16 kHz mono profile exercised the internal serial path. The
+separate OS capture fixture exercised a pulled-low header input. Both runs
+leave external signal fidelity open. [Board evidence](evidence/audio.jsonl).
 
 ## The source defines the external route and its conflicts
 
@@ -44,7 +26,7 @@ The [board wiring record](board-wiring.md) identifies schematic sheets 14 and 18
 The pinned device tree assigns I2S0 registers at `0x02532000`, a `0xa0`-byte
 window, and DMA0 request 3 for receive and transmit. The RX FIFO is at offset
 `0x10`. The pin controller assigns function 3 to each selected pin below.
-These are source-defined routes; electrical operation remains unqualified.
+The schematic establishes the routes. Electrical operation remains unqualified.
 
 | Signal | Header pin | SoC pin | Ownership |
 | --- | --- | --- | --- |
@@ -52,47 +34,44 @@ These are source-defined routes; electrical operation remains unqualified.
 | Frame clock, LRCK | 35 | PB6 | Required output |
 | Data input, DIN0 | 38 | PB8 | Required input for capture |
 | Data output, DOUT0 | 40 | PB7 | Required output for playback |
-| Master clock, MCLK | 7 | PB4 | Optional output; omitted when `mclk_hz` is zero |
+| Master clock, MCLK | 7 | PB4 | Optional output, disabled in the OS receive profile |
 
-PB7 on header pin 40 provides DOUT0 at function 3 and DIN1 at function 4.
-Capture leaves PB7 unselected; playback selects DOUT0 on PB7 and leaves PB8
-unselected, and simultaneous operation selects both. The platform must lease
-PB5, PB6 and the selected data pins exclusively, and PB4 only when MCLK is
-requested. The pin lease
-must reject alternate functions already assigned to GPIO, SPI2, PWM, LCD,
-trace, TWI1, clock output, or OWA on those pins. PB4 also has an HDMI alternate
-function. The precise alternatives differ by pin in the pinned pin controller.
-The platform must establish suitable voltage, drive, and pull settings from the
-selected microphone and board electrical requirements.
+The receive owner leases PB5, PB6 and PB8 with no pull and leaves PB4 and PB7
+unselected. PB7 can provide DOUT0 at function 3 or DIN1 at function 4.
+Alternate functions on these pins include SPI2, PWM, LCD, trace, TWI1 and OWA.
+A microphone binding must confirm the voltage, drive and pull settings against
+the accessory and the board.
 
-Bluetooth uses the separately wired I2S1 controller at `0x02533000`, DMA request
-4, and module PCM signals. That route still needs its own protocol, ownership,
-and headset qualification. Configuring I2S0 does not configure Bluetooth audio.
+The Bluetooth module has a separate I2S1 PCM route at `0x02533000` using DMA
+request 4. That route needs its own pin, clock and DMA binding. The OS Hands-Free
+gateway carries SCO/eSCO data through HCI over UART1.
+[HFP interface](bluetooth-hfp.md)
 
 ## Formats separate wire timing from stored sample meaning
 
 `a733_i2s_plan` checks a requested format without I/O and leaves its output
-unchanged on refusal. It accepts 16-bit or 32-bit containers, 16-bit or 32-bit
-wire slots, and one or two channels. A container must fit its wire slot.
-Mono capture selects wire slot 0 or 1; mono playback uses slot 0. Stereo uses
-slot 0 followed by slot 1.
-The wire always has two slots, even for mono. Normal polarity, MSB-first order,
-and the I2S one-bit data delay are fixed.
+unchanged on refusal. It supports 16-bit or 32-bit containers and wire slots
+with the container width at most the slot width. The OS owner fixes two
+32-bit wire slots, uses slot 0 for mono and both slots in order for stereo.
+The application ABI exposes 16-bit containers. Normal polarity, MSB-first
+order and the I2S one-bit data delay are fixed.
 
 The module clock must be a known, stable platform lease. The bit clock is
 `rate_hz × 2 × slot_bits`. Both bit-clock and optional MCLK divisions must be
 exact integer divisions supported by the controller. Supported divisors are
-1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 176, and 192. The accepted
-sample-rate range of 8–192 kHz is a software policy; it is not a measured limit.
+1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 176, and 192. The owner admits
+8, 12, 16, 24, 32, 48, 64, 96 and 192 kHz with its fixed format. These rates
+follow from the configured clock and divider table. Physical rate
+qualification is separate.
 
 For example, a leased 24.576 MHz module clock produces 16 kHz audio with two
-32-bit slots at a 1.024 MHz bit clock, using divisor 24. Optional 12.288 MHz
-MCLK uses divisor 2. The planner does not select a PLL or change a shared clock.
+32-bit slots at a 1.024 MHz bit clock, using divisor 24. The planner can compute optional 12.288 MHz
+MCLK using divisor 2. The OS owner keeps MCLK disabled.
 
 | Sample container | FIFO and DMA configuration | Stored result |
 | --- | --- | --- |
-| 16 bits | Sample-resolution code 3, RXOM 1, TXIM 1, two-byte accesses | Raw 16-bit word, little-endian memory |
-| 32 bits | Sample-resolution code 7, RXOM 1, TXIM 1, four-byte accesses | Raw 32-bit word, little-endian memory |
+| 16 bits | Sample-resolution code 3, RXOM 1, two-byte accesses | Raw 16-bit word, little-endian memory |
+| 32 bits | Sample-resolution code 7, RXOM 1, four-byte accesses | Raw 32-bit word, little-endian memory |
 
 The driver performs no arithmetic conversion or implicit sign extension.
 A signed microphone sample uses the sensor's two's-complement convention.
@@ -111,53 +90,23 @@ padding, channel strap, startup time, or valid sample rate.
 
 ## Platform clock facts guide the binding
 
-Platform acquisition can return ready, busy, pending or retained recovery.
-Pending acquisition preserves partial ownership; only ready acquisition presents
-a fresh reset controller. Retained recovery preserves all tokens and prohibits
-further hardware access. Resource deadlines are absolute monotonic microseconds,
-separate from DMA period ticks. The [I2S0 platform binding](i2s-platform.md)
-implements pin ownership and a bounded 16 kHz audio-clock profile with explicit
-shared PLL leases. The source clock controller identifies module register offset
-`0x1200`, its divider at bits 0–4, mux at bits 24–26, and gate at bit 31.
-Bus gating and reset use offset `0x120c`, bits 0 and 16 respectively. Parent
-choices include the audio PLL outputs and the 200 MHz peripheral PLL output.
-The stream driver writes none of these clock registers.
-
-The register sequence, DMA ownership and stop order are specified in
-[i2s-stream.md](i2s-stream.md). The stream driver disables its DMA request before
-any DMA stop, keeps every allocation until the DMA controller proves drain, and
-retains all resources after an uncertain register access or failed drain.
+The receive owner checks the normalized 24 MHz reference and starts
+`PLL_AUDIO1` at 614.4 MHz with its DIV5 output. It publishes the shared
+`A733_CLOCK_AUDIO5` lease and divides that clock to a 24.576 MHz I2S0 module
+clock. The shared clock lease protects the parent across local capture
+windows. The owner checks that audio consumers are closed before changing the
+parent and uses a bounded lock and output-gate wait. Local setup, DMA handoff
+and stop are described in [I2S0 receive stream](i2s-stream.md).
 
 ## Focused evidence
 
-The host fixture `checks/i2s.c` links the actual stream driver, format planner
-and DMA controller. It checks period completion with delayed drain, raw-word
-preservation for 16-bit and 32-bit containers, pending, busy, retained and late
-platform operations, invalid catalogues, a refused memory mapping, flush timeout,
-cancellation, receive overrun, DMA faults, DMA deadline exhaustion, lost DMA
-routing and retained uncertain stops. Its register model asserts that the DMA
-request is off whenever a DMA channel starts or stops and whenever the CPU
-acquires a captured period. Address and undefined-behavior sanitizers pass.
-
-No host check compares the format planner with the pinned audio driver's
-clock ratios, wire timing, I2S delay, channel counts or reversed RX
-mapping-register order. An earlier comparison of unmodified driver functions
-accepted 135 supported plans and refused 1,602 ratios. Sample-resolution and
-DMA-width choices have direct source evidence; physical FIFO packing remains
-unqualified.
-
-Reproduce only affected checks when their relevant inputs change:
-
-```sh
-cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-  -Iinclude checks/i2s.c drivers/audio/a733_i2s_stream.c drivers/audio/a733_i2s.c \
-  drivers/dma/a733_dma.c drivers/dma/a733_dma_controller.c -o /tmp/i2s-check
-/tmp/i2s-check
-```
-
-The two-core service compositions and the native application evidence are
-described in [i2s-stream.md](i2s-stream.md) and
-i2s-application.md.
+The [shared owner check](../checks/dma-audio-owner.py) models the current finite
+and cyclic receive paths, DMA contention, cache operations, drain and fault
+handling. The [image check](../checks/os-image-audio.py) compares the admitted
+rate family with the pinned source and checks the linked state allocation.
+The [archived check record](evidence/i2s.jsonl) preserves measurements for
+the removed driver and tests. Physical FIFO continuity and sample alignment
+still require a known external input.
 
 ## Pinned source provenance
 
@@ -178,5 +127,3 @@ Board routing, request IDs, alternate pin functions, and CCU offsets come from
 and `bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c` at the same revision. The cached
 source manifest records downloaded input identities. Schematic provenance is
 maintained in the [board wiring record](board-wiring.md).
-
-Results of host checks that no longer exist are kept in the evidence record [i2s.jsonl](evidence/i2s.jsonl).

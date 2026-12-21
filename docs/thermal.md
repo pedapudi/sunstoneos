@@ -116,17 +116,14 @@ counted. A conversion concurrent with acknowledgement can be coalesced; the
 next update restores data-ready status. This API reports latest values and event
 presence, without claiming complete event counts or exact acquisition timestamps.
 
-The manual identifies GIC interrupt 71, equivalent to SPI 39. It lists UART0 as
-interrupt 34 while the device tree uses SPI 2, corroborating the numbering.
-The native adapter does not configure GIC security, routing, masking or EOI.
-The platform must reserve and mask that interrupt before setup, bind an actual
-ISR/deferred service, and then use the existing GIC primitives to enable it.
-The service runs in task context under the common register mutex.
-
-An acknowledged status bit can reassert immediately. W1C success does not prove
-that the interrupt line is inactive. Alarm and critical-temperature events are
-reported in each sample. The fixed board policy described below acts on the
-converted readings, not on these events.
+The integrated OS binds IRQ71 to `os_thermal_irq`. The ISR masks the SPI
+and notifies the thermal task. The task reads and acknowledges the THS flags,
+then rearms the SPI after the distributor completes the mask write.
+Rearm waits for propagation under a 100 ms deadline and verifies the enable
+readback. A new event can arrive
+after acknowledging an earlier event. The temperature policy uses converted
+readings and their age. Alarm and critical flags trigger a read without
+setting the software level on their own.
 
 ## A fixed board policy throttles and stops work
 
@@ -134,19 +131,16 @@ converted readings, not on these events.
 keeps the latest valid reading of each channel and publishes one of three
 levels:
 
-- **Normal.** No trip is active and every channel has a recent reading.
-- **Throttle.** A channel has reached its passive trip and has not yet cooled
-  below the trip minus its hysteresis, or a channel has had no valid reading
-  for more than 1 s. Consumers reduce load but keep making progress, so a
-  watchdog that is fed on progress keeps being fed. A workload scheduler would,
-  for example, run one worker instead of two.
-- **Critical.** A channel has reached its critical trip, a channel has had no
-  valid reading for more than 5 s, or supervision has failed. Supervision fails
-  when the controller returns a result other than a sample, `AGAIN` or `BUSY`,
-  when a sample repeats an earlier sequence number or carries an impossible
-  time, or when the supplied time moves backward. The consumer stops admitting
-  work and requests a stop of the OS or board power-off. The level is terminal
-  until power removal.
+- **Normal.** No passive, stale or critical condition applies. The policy
+  starts at NORMAL, and the OS restricts load until all five channels have
+  reported valid readings.
+- **Throttle.** A passive trip is active or a channel's last valid reading
+  is older than 1 s. A channel that has never reported counts its age from
+  policy startup.
+- **Critical.** A converted reading reaches its critical trip, a channel goes
+  more than 5 s without a valid reading, or the input fails supervision.
+  Supervision rejects invalid controller results, replayed sequences and
+  impossible or backward times. The policy latches CRITICAL for that lifetime.
 
 | Channel | Passive trip | Hysteresis | Critical trip |
 | --- | --- | --- | --- |
@@ -181,8 +175,8 @@ DSU at 1794, 2002 and 1274 MHz) for 608 s on the bare board on port 3-1 reached
 65.2 °C and no trip acted. The warmer CPU channel rose from 38.7 °C to 50 °C
 in 2.3 s and to 55 °C in 15 s, then crept up by about 1 °C a minute and
 flattened: 60.8 °C at 120 s, 62.9 °C at 300 s and 65.0 °C at 600 s. DDR peaked
-at 60.8 °C. The run never came within 25 °C of the passive trip, so the throttle
-path at 90 °C remains measured only with the 44 °C fixture trip. Board queue
+at 60.8 °C. The run never came within 25 °C of the passive trip, so the
+board demonstration of the throttle path uses the 44 °C fixture trip. Board queue
 entry `1797210438139215892-8153d0fa`, image `apps/thermal-perf`, 2026-12-13.
 
 The zones that refer to sensors 5–7 describe no hardware and are
@@ -206,10 +200,10 @@ Every trip lies in the code ≤ 1769 branch of the conversion formula, where
 temperature decreases strictly as the code increases. For example, code 1309
 converts to 90.034 °C, code 1394 to 85.019 °C and code 970 to 110.035 °C. The
 discontinuity at code 1769 therefore cannot reorder a reading relative to a
-trip. The hardware alarm and critical thresholds are separate raw codes in each
-configuration. The thermal application requires all five alarm and critical
-interrupts, while the returning client disables them, so the policy cannot
-depend on either setting.
+trip. Hardware alarm and critical thresholds are separate raw codes. The integrated
+OS enables both interrupt sources for all five sensors. The software
+thresholds, including the optional lower CPU test trip, apply to sampled
+temperatures.
 
 Other tasks and cores read the level with `a733_thermal_policy_level`, and
 the channels that have had at least one valid reading with
@@ -220,32 +214,29 @@ for each level change, after both are published. Its result is
 ignored for normal and throttle. For critical, the callback returns 1 after it
 has refused new work and issued its stop request. A return of 0 repeats the
 request at the next update. Any other value records an uncertain outcome, and
-the policy does not repeat the request. The policy object keeps the channel
-masks that caused the critical level for reporting. The policy changes no
-clock, voltage, power or controller state itself. The
-[CPU clock driver](cpu-clock.md#the-thermal-policy-selects-operating-points)
-reads its level and channels: it raises a cluster only after that cluster's
-sensor has a valid reading and the level is NORMAL, lowers raised clusters to
-1014 MHz under THROTTLE, and refuses every transition at CRITICAL. No image
-connects the two yet. Any physical CPU PLL or voltage increase still requires
-this policy to run on a qualified controller first.
+the policy does not repeat the request. The policy keeps the channel masks that caused CRITICAL for reporting. The
+thermal task feeds the CPU clock owner after each policy update. A passive
+event can lower CPU and DSU points, and NORMAL allows their restoration. The
+CPU owner checks the relevant sensor before raising a cluster. The timed
+performance-mode boot request waits for all five channels at NORMAL.
+[CPU clock order](cpu-clock.md#the-thermal-policy-selects-operating-points)
+
+At CRITICAL the thermal task starts the OS stop to FEL, revokes accelerator
+admission, requests NPU local stop and steps the CPU clock owner's lowering
+close. The stop path requires completion from the registered owners before
+normal return. Physical shutdown and accelerator retirement under thermal
+load still need qualification. [Thermal qualification](designs/thermal-management-qualification.md)
 
 ## A fault ends the sensor's service
 
-After a failed startup, read or stop check, `ths_contain` in `apps/os/thermal.c`
-gates the THS bus clock and asserts THS reset (`CCU+0xfe4`), and closes
-`GPADC0_24M` (`CCU+0xfc0` bit 31) only if the thermal owner still holds
-`A733_CLOCK_GPADC24M` exclusively (before `a733_clock_publish_stable`); once
-shared, `GPADC0_24M` stays enabled for GPADC. Retaining the THS clock token
-sets `no_temperature` in the clock registry without poisoning other devices.
-
-The OS then runs on without temperature readings. The clock registry refuses
-every clock rise (`a733_clock_rise`), the NPU is cancelled, and the CPU clocks
-return to their boot points (`returning_to_boot` in `apps/os/cpu.c`), because
-nothing could lower them when the die gets hot. The thermal task carries out
-that return before it ends. The service starts again only with the OS.
-
-The policy acts on readings whose physical accuracy is not yet qualified.
+A failed startup, read, GIC rearm or stop check enters fault handling in
+`apps/os/thermal.c`. The task publishes CRITICAL load state, requests NPU
+stop, masks the interrupt and retains the THS clock token. An owner fault
+outside a system stop marks the service unavailable and leaves the OS running
+with restrictions. Retaining the token denies clock rises and the thermal
+task steps pending CPU clock work toward boot points. An uncontained fault
+during a system stop counts as a failed close. On a normal stop the owner
+masks the interrupt and verifies converter and local interrupt disables.
 
 ## References and focused validation
 

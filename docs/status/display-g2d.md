@@ -1,66 +1,67 @@
 # Display and G2D
 
-**Status: implemented.**
-
-The OS display service (`apps/os/display.c`) drives HDMI. The DSI and DisplayPort
-drivers have host checks only and no OS service. Physical display timing and
-sink output are open. The retained images need
-a reviewed return path. No MIPI panel is attached or selected.
-
-**Software evidence:** host, source.
-
-**Board-qualified scope:** the OS-image G2D service on port 3-1: open and close (run `1794705812820143004-c987f8e7`), one ARGB8888 fill through IOMMU master 10 with INTID 83 completion (run `1794714427314630502-a44050c7`), two copies in one session, one converting ARGB8888 to BGRA8888 (run `1794725199336568290-5c9e9da6`), exact ARGB8888 rotates at 0, 90, 180 and 270 degrees through the rotate module (run `1794743298175050163-4ed14c80`), and NV16-to-ARGB8888 conversion of a 640 by 480 frame with all four derived tables through csc0, plus scaling to 320 by 240 and 224 by 224 (run `1794754244027087094-2256ed85`).
-
-## Capabilities
-
-| Capability | Status | Key figure | Evidence or design |
-| --- | --- | --- | --- |
-| G2D command builder CPU span validation | host-tested | accepted pages byte-identical to the earlier builder | [design](../designs/display-command-admission.md), `display-command-admission-host` |
-| DisplayPort, four lanes at 5.4 Gb/s, 1280 by 720 at 60 Hz | implemented | 22 matching PHY traces and 1483 preparation operations in archived models | [design](../designs/displayport-top-rate.md), `displayport-top-rate-host` |
-| OS-image G2D fill through IOMMU master 10, INTID 83 completion ([g2d-os.md](../g2d-os.md#operations)) | board-qualified on 3-1 | 420 by 271 surface, CRC as predicted; launch to interrupt 11.5 us | `1794714427314630502-a44050c7` |
-| OS-image G2D copy, unconverted and ARGB8888 to BGRA8888, two operations in one session ([g2d-os.md](../g2d-os.md#operations)) | board-qualified on 3-1 | 395 by 257 surfaces, CRC and 12 samples as predicted; alpha-0 pixels written as 0; launch to interrupt 130.5 us for 32,148 pixels | `1794725199336568290-5c9e9da6` |
-| OS-image G2D copy of alpha-0 pixels on four alternative blender configurations ([g2d-os.md](../g2d-os.md#copy-paths)) | board-measured on 3-1 | none copies exactly: three write 0x00000000 like the vendor path, and the premultiplied words multiply colour by alpha | `1794732202569746479-c9b5e324` |
-| OS-image G2D rotate of ARGB8888 at 0, 90, 180 and 270 degrees through the rotate module ([g2d-os.md](../g2d-os.md#first-rotate-stage)) | board-qualified on 3-1 | 96 by 40 rectangle, every CRC as predicted, alpha-0 pixels copied exactly; 90 turns clockwise; launch to interrupt 16 to 23 us | `1794743298175050163-4ed14c80` |
-| OS-image G2D convert of NV16 camera frames to RGB with scaling, four YUV-to-RGB tables derived from the BT.601 and BT.709 matrices ([g2d-os.md](../g2d-os.md#third-conversion-stage)) | board-qualified on 3-1 | 640 by 480 in 1050 us (292 Mpixel/s) with every table, every CRC as predicted; luma 0 to 255 kept through csc0, rounding to nearest; scales to 320 by 240 and 224 by 224 in 1039 us, equal to the scaler model; one A76 in scalar C without NEON 2478 us | `1794754244027087094-2256ed85`, `1794752244516494656-bd8feb22`, `1794749218366895381-6f184f31` |
-| OS-image G2D convert of packed 4:2:2 frames (YUYV, UYVY, YVYU, VYUY) to RGB with vertical scaling through the vendor's linear vertical bank ([g2d-os.md](../g2d-os.md#packed-conversion-stage)) | board-measured on 3-1 | 640 by 480 YUYV and UYVY in 1050 us (292 Mpixel/s), every CRC as predicted, codes 0x20 and 0x21 are YUYV and UYVY; the 224 by 250 linear scale equals the model, edge rows included; the Lanczos vertical variant never finished (100 ms timeout); the random-frame scales did not run | `1794764737608773205-864354f2` |
-| HDMI output from the OS display service | implemented | none | [OS device services](../os-device-services.md), `checks/display-service.py` |
-| Visible sink output and physical pixels | open | none | open work 1 and 2 |
+The OS image drives mini-HDMI through the display service and exposes G2D through
+a separate application service. DSI and DisplayPort have component drivers.
+Their board connectors are listed as unavailable by the OS display service.
 
 ## Display outputs
 
-**Board-qualified scope:** None.
+| Output | Implemented and host-checked scope | Physical scope |
+| --- | --- | --- |
+| Mini-HDMI | One OS owner probes hot plug, reads up to four EDID blocks and admits exact 720p60 timing with XRGB8888 or RGB565. The service starts with black and flips an application surface through the display engine's register command queue. The host check covers mode admission, flips, extent remapping, normal shutdown and fault reporting. [Service](../os-device-services.md#display-outputs), [host check](../../checks/display-service.c) | On port 3-3 with no monitor, `display-test` returned normally after listing the three connectors, reporting mini-HDMI disconnected and no fault (queue run `1797259233716568780-09fd7ce7`). Sink EDID, active scanout, field interrupts, flip timing and active-output shutdown still need board evidence. |
+| LCD (DSI1) | The board routes four lanes. PHY, commands, video timing and the panel contracts are implemented as components. The [TCON LCD host check](../../checks/a733-tcon-lcd.py) exercises timing, route setup and controller start and stop. The composed standalone image and its fixture are retired. [DSI video](../dsi-video.md), [panel contracts](../display-classes.md#the-selected-panel-remains-separate-from-board-wiring) | No panel is selected or attached. Panel commands, signaling, backlight and returning scanout remain open. |
+| TYPEC24 (DisplayPort) | Retained component source programs a four-lane 5.4 Gb/s 720p60 link, reads sink capabilities over AUX and trains the link before starting an armed pixel source. Archived host models cover both orientations and retained fault handling. The Type-C negotiation component is opt-in and has no binding to the display service. The standalone image is retired. [Top-rate design](../designs/displayport-top-rate.md), [model evidence](../evidence/displayport-top-rate.jsonl) | Actual board revision, Type-C negotiation, orientation, HPD, AUX and COMB0/SERDES ownership, link training, scanout and return remain open. A suitable Type-C sink is required. |
 
-**Software evidence:** host, source.
+The HDMI owner cleans the frame unless uncached and maps its extent read-only
+for IOMMU master 8. TCON TV0 field interrupts (INTID 89) wake the owner to check
+that the display engine finished the flip. Keep the active frame allocated and
+unwritten until the next successful flip or verified shutdown. Extent lookup
+does not pin the allocation against another task's release.
 
-The native DSI host fixture models ownership, PHY and timing setup.
-HDMI and DisplayPort output lack physical timing or sink evidence.
-The current GPU-to-HDMI replay image needs an admitted HDMI link and a
-run with whole-board power removal.
-[OS device services](../os-device-services.md).
+On the normal shutdown path the owner mutes HDMI, retires the field interrupt,
+stops the DE, waits one frame, detaches the IOMMU and resets the blocks. Power
+domains 1 and 10 stay on. Source review found gaps on failure. A submitted
+flip that times out can still be pending when the next show rewrites the
+command page. The mapping cache records attempted shows, so repeated failed
+flips can also let it evict a frame still on screen. Shutdown continues through detach even if the DE stop write
+fails readback, and through reset even if interrupt retirement fails. The
+public off call returns success after recording a shutdown fault. A sampled
+disconnect also leaves active scanout and cached modes in place.
+[HDMI owner](../../apps/os/display.c), [mapping provider](../../apps/os/display-power.c)
+
+Before connected-sink qualification, prove that failed flips and shutdown keep
+frame and command ownership until DMA and the interrupt are retired, and make
+off report a failed teardown. Then run `display-test` with an admitted monitor
+advertising 720p60 and verify the bars, flips and active-output return. DSI and
+DisplayPort separately need OS owners that compose the panel or Type-C provider,
+scanout and shutdown. HDMI audio has no application path in this display owner.
 
 ## G2D
 
-**Board-qualified scope:** the OS-image G2D service on port 3-1: open and close (run `1794705812820143004-c987f8e7`), one ARGB8888 fill through IOMMU master 10 with INTID 83 completion (run `1794714427314630502-a44050c7`), two copies in one session, one converting ARGB8888 to BGRA8888 (run `1794725199336568290-5c9e9da6`), exact ARGB8888 rotates at 0, 90, 180 and 270 degrees through the rotate module (run `1794743298175050163-4ed14c80`), and NV16-to-ARGB8888 conversion of a 640 by 480 frame with all four derived tables through csc0, plus scaling to 320 by 240 and 224 by 224 (run `1794754244027087094-2256ed85`).
+The [OS service](../g2d-os.md) submits one job at a time at 300 MHz and waits for
+INTID 83. It uses IOMMU master 10. The command builder checks CPU span overlap
+and address wrap before construction. [Command admission evidence](../evidence/display-command-admission.jsonl)
 
-The two 395 by 257 blits on port 3-1 use 282 by 114 and 172 by 48 rectangles. With rectangle cache maintenance, the first owner request took 1,031 µs, including 359 µs to attach the IOMMU. The second took 106 µs with the mapping warm. G2D ran at 300 MHz and completed the operations in 131 and 38 µs from launch to interrupt. Both output and source CRCs matched. [Paired board records](../evidence/display-g2d.jsonl)
+| Operation | Board-demonstrated scope on port 3-1 |
+| --- | --- |
+| Open, close and fill | Returning open and close. ARGB8888 fill matched the expected CRC and completed 11.5 µs after launch. |
+| Blit | Two jobs in one session, including ARGB8888 to BGRA8888. The blender zeroes fully transparent pixels. With rectangle cache maintenance the measured owner times were 1,031 µs for the first blit, including 359 µs for IOMMU attach, and 106 µs for the warm blit. |
+| Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. Flips and mixed mixer/rotator use have host coverage. |
+| NV16 conversion | All four BT.601/BT.709 range tables matched the model for 640 by 480 NV16 to ARGB8888 at about 1,050 µs. Downscales to 320 by 240 and 224 by 224 matched on a frame with identical rows. |
+| Packed 4:2:2 conversion | Unscaled YUYV and UYVY matched the model. A 640 by 480 YUYV frame with row-varying data scaled to 224 by 250 using the linear vertical filter. The diagnostic packed Lanczos job timed out and the image returned after close. The subsequent random-frame scales did not run. |
 
-**Software evidence:** host, source.
+[Board records](../evidence/display-g2d.jsonl)
 
-The OS-image service is described in [g2d-os.md](../g2d-os.md). Exact copies of camera frames and packed sensor data use a rotate at 0 degrees; the blit treats alpha as coverage. NV16-to-RGB conversion and scaling are board-qualified: the builder converts with csc0 at pipe 0's input, the blender in RGB, and tables derived from the BT.601 and BT.709 matrices that round to nearest (run `1794754244027087094-2256ed85`, [third conversion stage](../g2d-os.md#third-conversion-stage)). Behaviour change from the vendor's path: luma below 16 now reaches the table unchanged, so limited-range pixels with luma below 16 and non-neutral chroma convert to the matrix's value instead of the value for luma 16, full-range BT.709 no longer subtracts 16, and every table rounds to nearest instead of down. Blending, flipped rotates, YUV rotates, the X-byte formats and the retained native paths are host-tested or open.
-
-## Open work
-
-1. Show visible sink output and physical pixels; qualify DMA visibility, IRQ delivery, electrical timing and recovery.
-2. Establish DisplayPort negotiation: analog and SERDES authority, AUX clock, board revision, orientation, link training and sink output.
-3. Obtain panel-bound electrical, PLL, rail and wiring evidence, and the DSI read transactions.
-4. Add per-access ownership checks to the G2D command path.
-5. Finish the packed conversion stage ([g2d-os.md](../g2d-os.md#packed-conversion-stage), apps/g2d-convert). Run `1794764737608773205-864354f2` qualified the byte orders and the linear vertical bank; the Lanczos vertical variant timed out, which stopped the run before the random-frame scales.
-   - Next: remove the Lanczos variant (`A733_G2D_CONVERT_LANCZOS_VERTICAL`, `SUNSTONE_G2D_CONVERT_VARIANTS` for g2d-convert) and ops 4 and 6 from apps/g2d-convert, then run the frame-Q linear scale.
-   - Then add to that application a 1920 by 1080 YUYV frame scaled to 224 by 224 and a 1280 by 720 frame scaled to 640 by 360, generated on the board, each predicted by apps/g2d-convert/host.py, with the engine time reported (about 7 ms at 1080p at 296 Mpixel/s).
-   - Then make a USB camera frame one surface for the engine. drivers/usb's UVC path (uvc.c) delivers a frame as up to 1024 payload spans in transfer buffers. Measure a CPU gather into a large-region surface against a descriptor chain of the DMA controller (drivers/dma) copying each span, on the board, and keep the faster.
-   - Then parse the UVC colour-matching descriptor through the camera class interface, so that the matrix and range come from the camera.
-   - Then convert MJPEG frames, which ss_usb_camera_decode turns into I420 (code 0x2a), through the engine.
-6. Measure a SIMD conversion on one A76. The existing board comparison used scalar C. RGB888 output, NV12 input, YUV rotation, flips, mixed mixer and rotation jobs and translucent solid backgrounds still need physical evidence.
+The G2D operation check models refusals, timeouts, cache maintenance and shared
+mixer/rotator interrupts. Keep the source and destination allocations live
+through completion or confirmed fault drain. Extent lookup and IOMMU mapping
+currently provide no allocation lifetime hold against concurrent release.
+Prove allocation retirement and mixed mixer/rotate operation, then make the
+packed conversion image run the random-frame linear scale before testing
+1920 by 1080 input. YVYU, VYUY, more RGB byte orders, upscaling, NV16 coarse
+decimation and real camera input still require physical evidence. NV12 and
+I420 input and YUV-format rotation are outside the public service's accepted
+formats.
 
 ## Evidence
 
@@ -69,7 +70,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-15 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+18 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -88,4 +89,7 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1796968959550030953-49f5315a` | 2026-12-11 | 3-1 | `2246fbdc42a8` | returned | passed | run_total 23.088 s, first_owner 1147 us, first_attach 358 us, warm_owner 294.5 us, first_engine 131.458 us, warm_engine 38.167 us |
 | `1796969589177965052-4ea1af11` | 2026-12-11 | 3-1 | `3eae07efae40` | returned | passed | run_total 24.57 s, first_owner 1149.12 us, first_attach 360 us, warm_owner 297.458 us, first_engine 130.958 us, warm_engine 38.333 us |
 | `1796969668721552047-b4090851` | 2026-12-11 | 3-1 | `d3918e51fa7e` | returned | passed | run_total 22.95 s, first_owner 1031.25 us, first_attach 359 us, warm_owner 105.708 us, first_engine 131.167 us, warm_engine 37.917 us |
+| `1797258793203367683-e443d16a` | 2026-12-14 | 3-3 | `5dbeb2a4b7ec` | watchdog-reset | failed | run_total 49.455 s |
+| `1797259092521154405-97b538b4` | 2026-12-14 | 3-3 | `0aca74a2da9e` | returned | passed | run_total 34.462 s |
+| `1797259233716568780-09fd7ce7` | 2026-12-14 | 3-3 | `ed6f39670b92` | returned | failed | run_total 34.862 s, outputs 3, connected 0, flips 0 |
 <!-- evidence-table:end -->

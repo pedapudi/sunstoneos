@@ -2,25 +2,25 @@
 
 The [OV5640 driver](../drivers/camera/ov5640.c) implements sensor power sequencing,
 identity checks, the reference driver's ten output sizes in three CSI-2 pixel
-formats, stream start/stop, and bounded shutdown. Host checks and AArch64
-compilation pass. Physical sensor control, frame capture, receiver/D-PHY
-operation, and A733 image processing remain unqualified. The driver has no
-Linux runtime dependency.
+formats, stream start/stop, and bounded shutdown. The OS service uses this
+driver for OV5640 and selects a separate OV5647 driver for RAW10. Software checks exercise both sensor routes on modeled
+hardware. Physical sensor control, receiver timing, frame capture and
+shutdown remain unqualified. FreeRTOS runs the drivers.
 
 ## Modes follow the reference driver's mode table
 
 Every mode uses two CSI-2 data lanes, virtual channel 0 and a 24 MHz external
 sensor clock. `ov5640_mode_get` derives a mode from an output size, a pixel
 format and an optional frame length, and `ov5640_select` installs it before
-open; without a selection the driver uses 640 × 480 UYVY. The derivation
-repeats the reference driver's calculations:
+open. Without a selection the driver uses 640 × 480 UYVY. The derivation
+uses the reference driver's mode geometry and clock calculations.
 
-- the crop rectangle, line length and default vertical blanking of each size;
-- the starting pixel rate of each size and the link rate it implies for the
-  format's bits per pixel, halved in the lanes when it exceeds 490 MHz;
-- the PLL multiplier and system divider, chosen as the first PLL output at or
-  above the required rate with the smallest excess;
-- the timing clock the sensor derives from those dividers, and the 50 Hz and
+- The crop rectangle, line length and default vertical blanking of each size.
+- The starting pixel rate of each size and the link rate it implies for the
+  format's bits per pixel, halved in the lanes when it exceeds 490 MHz.
+- The PLL multiplier and system divider, chosen as the first PLL output at or
+  above the required rate with the smallest excess.
+- The timing clock the sensor derives from those dividers, and the 50 Hz and
   60 Hz automatic-exposure band steps for the default frame length.
 
 The formats are UYVY and YUYV, both CSI-2 data type `0x1e` with 16 bits per
@@ -41,9 +41,8 @@ the low-resolution sizes halves and so does the frame rate.
 | 1080p | 1920 × 1080 | 74 MHz | 296 MHz | 30.00 | 30.00 |
 | QSXGA | 2592 × 1944 | 84 MHz | 336 MHz | 15.01 | 15.01 |
 
-The timing and link clocks are those of the YUV422 formats; for the raw format
-the four lowest sizes use 24 MHz and 96 MHz, and NTSC, PAL and XGA use 48 MHz
-and 192 MHz. A frame takes `htotal × vtotal` timing-clock periods. The frame
+The table gives the YUV422 clocks. In Bayer mode the four lowest sizes use
+24 MHz and 96 MHz, and NTSC, PAL and XGA use 48 MHz and 192 MHz. A frame takes `htotal × vtotal` timing-clock periods. The frame
 length `vtotal` may be set between the output height plus 24 lines and 3,375
 lines, the range of the reference vertical-blanking control. For example, VGA
 with 2,000 lines runs at 15 frames/s. The automatic-exposure limits and band
@@ -52,17 +51,16 @@ driver after its blanking control changes the frame length.
 
 For VGA UYVY the link clock is 192 MHz, 384 Mbit/s per data lane, and the
 48 MHz timing clock divided by 1,600 clocks per line and 1,000 lines per frame
-gives a nominal 30 frames/s. Each active line carries 1,280 image bytes; a
-tightly packed frame occupies 614,400 bytes before any receiver stride or
+gives a nominal 30 frames/s. Each active line carries 1,280 image bytes. A tightly packed frame occupies 614,400 bytes before any receiver stride or
 allocation padding. No physical clock or frame rate has been measured.
 
 The sensor handles automatic exposure, gain and white balance. The initial
 anti-flicker setting is 50 Hz. Initialization selects ordinary images or the
 sensor's color-bar test pattern, which register `0x503d` = `0x84` enables as in
-the Linux driver. The OS camera service (`apps/os/camera.c`) opens the sensor in the mode that
-the application requests, UYVY, with VGA as the default. Runtime exposure controls,
-autofocus, orientation controls and the JPEG and RGB formats remain to be
-implemented. The A733 receiver driver has no RGB565 input format.
+the Linux driver. The OS camera service configures ordinary UYVY output at the size the
+application selects. The service exposes neither the sensor's test pattern
+nor runtime exposure, autofocus or orientation controls. JPEG, RGB and
+OV5640 Bayer modes are outside the service's current capture contract.
 
 The reference sensor driver is
 [Linux `drivers/media/i2c/ov5640.c`](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/drivers/media/i2c/ov5640.c),
@@ -77,8 +75,7 @@ One privileged worker serializes the [public API](../include/ov5640.h).
 The worker initializes fresh zeroed storage once, requests open with an absolute
 microsecond deadline, and polls until ready or faulted. Each poll performs at
 most one I2C or platform operation, plus clock reads. Masked register updates
-use separate read and write polls. Delays yield to the worker; the driver neither
-spins nor allocates memory.
+use separate read and write polls. The worker sleeps during delays and supplies the driver storage.
 
 A platform can supply an optional block-write operation. The driver then writes
 a run of up to 40 configuration entries at consecutive register addresses in
@@ -86,15 +83,15 @@ one I2C transaction, relying on the sensor's register-address auto-increment.
 Masked entries, entries followed by a delay and the test-pattern register are
 always written alone. Every register receives the same value in the same order
 as with single writes. With block writes, configuration takes 125 write
-transactions instead of 308. The native binding supplies the operation; the
-sensor's auto-increment behavior on this board has not been observed.
+transactions instead of 308. The native binding supplies the operation. The
+sensor's auto-increment behavior on this board remains unverified.
 
 The platform acquire callback must reserve the sensor, bus, pins, clocks and
 power resources. It publishes a nonzero lease before any change that could
 require recovery. Successful admission proves stable 24 MHz XCLK, suitable
 module rails, PWDN asserted, and RESETB asserted when RESETB has its own control.
-Module-specific circuitry may combine these controls; its adapter must prove
-equivalent timing and electrical behavior. Neither connector voltage nor a
+A module that combines the controls needs equivalent timing and electrical
+behavior from its adapter. Neither connector voltage nor a
 matching connector establishes this.
 
 After admission, the driver waits at least 5 ms, deasserts PWDN, waits at least
@@ -112,8 +109,8 @@ Initialization disables frame transmission before the reference table exits
 software standby. It preserves the table's 300 ms delay, programs the selected mode,
 configures the lanes to enter the low-power LP11 idle state, and waits at least
 500 microseconds. Readback verifies the clock, dimensions, format, virtual
-channel, packet-disable state and selected test pattern. Ready means the sensor
-has accepted this configuration; it does not prove that frames can be captured.
+channel, packet-disable state and selected test pattern. Ready indicates that the sensor register values match the requested
+configuration. Capture requires a receiver and buffer setup.
 
 Stream start requires a nonzero receiver capability. The platform validates
 that capability against the complete mode and retains its clocks, routing,
@@ -125,22 +122,21 @@ The same sensor instance refuses a different receiver capability.
 Close is accepted only after the sensor is ready with packets disabled.
 The platform release callback must prove receiver isolation and drain before
 powering down the module and releasing its resources. Sensor register readback
-alone does not establish receiver or DMA quiescence. Closed objects cannot reopen;
-a fresh object requires a fresh platform admission.
+alone does not establish receiver or DMA quiescence. Reopening requires a fresh driver object and platform admission.
 
 A failed callback, changed lease identity, wrong readback, backward clock or
 expired deadline enters a terminal fault. The driver retains the sensor and
 receiver identities and issues no further callbacks. Recovery must independently
 establish isolation before reclaiming resources. A release callback that already
-succeeded cannot be undone; an overdue successful release clears the sensor lease
-and leaves a terminal fault. Callback contexts and the driver object must remain
+succeeded cannot be undone. An overdue successful release clears the sensor lease and leaves
+a terminal fault. Callback contexts and the driver object must remain
 reserved while operations or retained faults can reference them.
 
 ## Connector routes require module-specific electrical verification
 
 The [board wiring record](board-wiring.md) identifies the V1.2 schematic.
 Sheet 13 routes MCSIA to CAM1 and MCSIB to CAM2. Both connectors have four
-physical data lanes; the initial OV5640 profile uses lanes zero and one.
+physical data lanes. The OV5640 profile uses lanes zero and one.
 The [SoC pin definitions](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/arch/arm64/boot/dts/allwinner/sun60iw2p1.dtsi)
 identify PE5 as MCLK1 and PE9 as MCLK2.
 
@@ -161,7 +157,7 @@ It does not establish OV5640 module compatibility. Its disabled alternative
 sensor also names different reset pins. Use the schematic and the actual
 module's circuit to establish reset/power behavior, I/O voltage, cable orientation
 and lane assignment before connection. The board description supplies the
-camera pin domains from a 1.8 V rail; the connector's 3.3 V module supply does
+camera pin domains from a 1.8 V rail. The connector's 3.3 V module supply does
 not establish the sensor's individual digital, analog or I/O supply voltages.
 
 ## CSI, D-PHY and ISP support remain separate implementation requirements
@@ -174,7 +170,7 @@ The native receiver must configure the two-lane profile explicitly and preserve
 ownership of the unused lanes and shared PHY resources.
 
 The pinned [camera platform definitions](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/vin/platform/sun60iw2_vin_cfg.h)
-and device tree identify these register groups:
+and device tree give the base addresses in the table.
 
 | Function | Register base addresses |
 | --- | --- |
@@ -185,79 +181,109 @@ and device tree identify these register groups:
 | Camera DMA channels | `0x05830000` through `0x05835000`, stride `0x1000` |
 | ISP and scalers | `0x05900000`; `0x05910000` through `0x05910c00`, stride `0x400` |
 
-The receiver implementation needs power and clock leases, reset ordering,
-PHY lane/settle configuration, parser routing, packet error handling and interrupt
-acknowledgement. Capture needs admitted buffers, IOMMU/cache visibility, stride
-and format handling, frame ownership, cancellation and verified drain.
-The camera DMA block is distinct from the general-purpose DMA controller.
+The [OS camera service](../apps/os/camera.c) owns one connector at a time.
+It brings up the VI power domain through the shared power owner and leases
+the VI, PLL_VIDEO0, the sensor bus and the connector pins. PLL_VIDEO0 supplies
+324 MHz to the CSI and ISP clocks, using 24 MHz × 54 ÷ 4 as selected for this
+board. The service gates the module clocks and asserts CSI and VIDEO_IN
+reset before configuring the PLL. It releases reset, opens the local camera
+clock gates, configures the shared PHY and starts the sensor's 24 MHz MCLK.
+It probes the connector's sensor I2C bus and returns the module to power-down
+after identifying it. The service leaves board supply control to the platform.
 
-YUV422 sensor output permits a capture path using the sensor's own image
-processing, through the pass-through ISP1. The sensor driver also produces
-8-bit raw Bayer, but no receiver, ISP0 or DMA path accepts raw frames from the
-sensor yet. Processing live sensor frames in ISP0 still requires raw receiver
-input, parser-to-ISP0 routing, ISP0 operation on a live input with a stop and
-drain sequence, the ISP's second IOMMU master in the capture coordinator,
-scaling, statistics, exposure/white-balance integration and tuning. The
-recorded-image ISP0 application processes a frame from memory
-instead. No ISP functionality is established by the OV5640 host checks.
-The receiver must establish the real connector-to-parser route; device-tree
-sensor numbers are not sufficient proof of physical lane routing.
+CAM1 uses port and parser 0 with TWI11. CAM2 uses port and parser 1 with
+TWI9 on PE14/PE15. The service configures two lanes on virtual channel 0.
+It derives D-PHY high-speed settle from the mode's link rate and a target
+window of 115 ns + 8 unit intervals, where one unit interval is one data bit
+period. OV5640 VGA uses 43 cycles of the CSI clock. The vendor defaults
+give deskew codes of 2 for CAM1 and 7 for CAM2. Both settings need physical
+verification on their respective ports.
+
+| Detected sensor | Service output | Internal path after the parser |
+| --- | --- | --- |
+| OV5640 at `0x3c`, chip ID `0x5640` | Ten NV16 modes. Y and interleaved Cb/Cr planes each have a stride of one byte per pixel. | ISP1 pass-through, VIPP0 scaler at unity, capture DMA0 |
+| OV5647 at `0x36`, chip ID `0x5647` | VGA SBGGR10. One plane stores 10-bit Bayer samples in little-endian 16-bit words. | ISP1 pass-through, VIPP0 disabled, capture DMA0 |
+
+The [OV5647 driver](../drivers/camera/ov5647.c) supplies CSI-2 data type
+`0x2b` for RAW10. The service probes both supported power-down polarities
+for OV5647. The Raspberry Pi v1.3 module uses an active-high supply enable
+on the connector control pin. Its onboard crystal changes the physical link
+rate from the 132 MHz derived for the board's 24 MHz MCLK. Verify the module
+circuit and actual timings before using either profile. The native driver
+adapts the VGA mode and stream sequence from Linux v6.12.
+[OV5647 source record](../drivers/camera/sensor-sources.json)
+
+## Applications acquire frames from a four-slot DMA ring
+
+An application opens a connector with
+[`ss_csi_camera_open`](../include/sunstone_csi_camera.h) and uses the
+[shared camera API](../include/sunstone_camera.h) to enumerate, start, get,
+release and stop frames. Open can succeed without a sensor. Enumeration then
+returns no modes. The [capture application](../apps/camera-capture/main.c)
+opens CAM1, selects VGA from the detected sensor's inventory and reports up
+to eight frames with sequence, geometry, elapsed ticks and a payload
+checksum, followed by stop and close results. The report carries checksums
+only. Pixel inspection needs a consumer that exports the frame payload.
+
+The owner maps four slots with guard pages for the CSI IOMMU master. OV5640
+also maps a read-only VIPP parameter page. The owner arms the route, capture
+DMA and receiver before enabling sensor packets. DMA0 interrupt 149 handles
+frame start, frame completion and errors on CPU0. Frame start advances the
+DMA slot. Completion makes the slot readable unless DMA will overwrite it
+for lack of a free slot. The handler wakes the application when a frame or
+stream error is available. The application gets the completed slot after
+cache invalidation and returns it with a token. The pointer is valid until
+release or stop.
+
+Stop masks the DMA interrupt, disables the route, stops the sensor and
+asserts power-down. The service checks the DMA active bit, scans the IOMMU
+and detaches the master before returning the memory to the allocator. Active
+DMA or a failed detach keeps the mapping and memory retained. A route or
+sensor shutdown error can still return backing after detach. The stop and
+release operations use owner and driver time bounds and currently disregard
+the deadlines supplied by callers. Close gates
+the module clocks and releases the pin and clock leases. The VI power owner
+keeps the domain on. The physical stop condition, including retirement of
+in-flight transactions, remains unqualified.
+
+Live Bayer processing through ISP0 needs an online sensor route, completion
+and drain checks for both camera IOMMU masters, statistics and sensor tuning.
+The [ISP0 driver](camera-isp0.md) has a memory-input profile that the OS
+service does not use.
 
 ## Hawkeye full-resolution support remains unresolved
 
 The [Hawkeye documentation](https://docs.arducam.com/Raspberry-Pi-Camera/Native-camera/64MP-Hawkeye/)
 identifies a 9,152 × 6,944 full-resolution image. The A733 datasheet gives
-3,264 × 4,224 for online ISP operation. Its offline limits disagree between
-sections: section 3.3.1 gives 5,874 × 4,224, while section 3.7.1 gives
+3,264 × 4,224 for online ISP operation. Section 3.3.1 gives an offline limit of 5,874 × 4,224. Section 3.7.1 gives
 5,664 × 4,248. Both exclude a full Hawkeye frame through the documented ISP path.
 Do not infer a valid raw bypass from this discrepancy. Receiver/parser widths,
 line stride, DMA addressing, packet sizes and a real sensor mode must all be
 established independently. Lower-resolution modes remain candidates. Hawkeye
 sensor/actuator programming, firmware terms and physical module compatibility
-remain separate work; OwlSight documentation describes a different product.
+remain separate work. OwlSight documentation describes a different product.
 
 ## Sensor configuration matches the pinned reference driver
 
-The changed behavior is bounded sensor configuration and stream ownership.
-The principal risks are wrong clock/timing bytes, premature transmission,
-skipped settling delays and resource reuse after partial failure. A software
-comparison against the pinned Linux OV5640 driver, using its unchanged clock,
-timing and control functions and initialization tables, covered them. The complete modeled 65,536-byte sensor image matches the native driver for the selected color-bar profile. For each of 36 modes (all ten sizes in all
-three formats and six frame lengths, including both ends of the admitted range)
-the register image at `READY` and the derived link clock, timing clock, line
-length and frame length match. Block writes reproduce the single-write access
-sequence register for register. The harnesses supply transport and Linux-type
-stubs and do not execute a Linux kernel or simulate sensor electronics; they
-are not in the tree, so no host check reproduces the comparison. The
-results are in [camera.jsonl](evidence/camera.jsonl).
+A software comparison against the pinned Linux OV5640 driver matched the
+65,536-byte modeled sensor image, including the selected color-bar profile.
+It covered all size and format combinations and six additional frame
+lengths, including the ends of the admitted range. The comparison also
+matched link clock, timing clock, line length and frame length. Block
+writes preserved the individual register values and their order. The
+comparison harness is outside the repository. [Reference comparison evidence](evidence/camera.jsonl)
 
-The AArch64 freestanding object compiles with Clang 21 and contains 9,612 bytes
-of code and read-only data, with no writable static data. It requires the
-runtime `memmove`, `memcpy` and `memset` implementations. No runtime performance was
-measured. The VGA evidence is under `~/.cache/sunstoneos/evidence/ov5640-20261016/`;
-the multi-mode results are under
-`~/.cache/sunstoneos/build/audit-camera-streaming/dev/ov5640-modes/`.
+The in-tree [camera service check](../checks/camera-service.py) models sensor
+I2C, the clock gates, the receiver, DMA interrupts and IOMMU-backed frame
+memory. It exercises OV5640 VGA and 720p, OV5647 VGA with both module control
+polarities, slot ownership under drops, DMA errors and stop/restart.
+These checks leave electrical operation and physical frame timing open.
 
-The OS camera service ([OS device services](os-device-services.md#csi-camera))
-drives this sensor driver on either CSI connector, in any of the ten UYVY sizes,
-and delivers NV16 frames into slots through capture DMA0. Its stop leaves the
-camera hardware and memory retained, because packet quiescence and transaction
-drain remain unproved. Output availability does not establish successful
-shutdown, resource release or safe restart. Host checks (`checks/camera-service.py`)
-cover the service with modeled hardware. Sensor wiring, slot timing, coherence,
-guards and drain remain physically unqualified without an attached module.
-
-CAM1 uses the sensor bus TWI11 and CAM2 TWI9 at `0x02519000`, PE14/PE15. CAM2's
-data pins are PK10–PK19, MCLK2 is PE9 and module power-down is PE10 (the board
-description in `drivers/board/orangepi_zero3w.c`). The explicit reset, pin, supply
-and receiver timing fields must be qualified for the selected connector; no CAM2
-deskew value is inferred from CAM1.
-
-Physical validation requires an electrically matched OV5640 module,
-independent recovery and a coordinator-owned board test. The first
-sensor-to-memory acceptance result is a color-bar frame with verified
-dimensions and plane ordering, followed by transport error handling and
-repeated stop/start through discarded images.
-`apps/camera/observe.py --image <frame> --color-bars --ppm <file>` checks a
-saved frame for vertical-bar structure and writes a review image. No board
-request or physical camera test has run for this component.
+Physical acceptance requires an electrically matched OV5640 module and a
+coordinator-owned board test. Start with identity, sensor register readback
+and receiver timing on the selected connector. Confirm IRQ delivery and
+capture dimensions, plane order and cache visibility on a controlled image.
+Using the sensor's color bars requires exposing the driver's test-pattern
+option to the capture path and exporting pixel bytes. Then check transport
+errors, IOMMU faults and DMA retirement before reusing memory, followed by
+repeated stop and restart. No CSI module is attached.

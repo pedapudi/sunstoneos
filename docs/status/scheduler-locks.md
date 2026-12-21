@@ -2,35 +2,29 @@
 
 **Status: implemented.**
 
-Both global FreeRTOS kernel locks are FIFO ticket locks, and the latency recorder attributes each retained mask and lock hold to its entry and exit sites.
-
-**Board-qualified scope:** Three eight-core CPU latency images on port 3-1
-return normally with CPU rails restored: test-and-set, tickets, and tickets
-with the thermal fast path. The matched lock pair reduces worst loaded wait
-from 137.625 to 29.625 microseconds and masking from 127.667 to 33.792.
-The ticket locks are integrated. The thermal fast path is not: its single run
-records 32.500 microseconds wait and 38.458 masking, so it is reverted.
-The 25 microsecond budget remains unmet. These finite runs do not qualify
-worst-case timing, sustained operation or power behavior.
+The port serializes the global task and ISR locks with FIFO tickets.
+Recursive acquisition on the same CPU reserves no additional ticket.
+The partitioned scheduler uses separate hashed locks for queue, stream
+buffer and event group operations. The optional unmasked task-lock
+prewait is off by default. [Port implementation](../../patches/freertos-smp-c.patch) ·
+[Object locking design](../designs/scheduler-partitioned.md#object-locks-queues-event-groups-and-stream-buffers-lock-their-own-object)
 
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
-| FIFO ticket kernel task and ISR locks | qualified on the board | Worst loaded task-lock wait 137.625 to 29.625 µs; masking 127.667 to 33.792 µs (three finite runs on port 3-1) | `1793575947324491365-4f50a160`, `1793576137408460593-a3232b16`; [design](../designs/smp-heterogeneous.md) |
-| Interrupt-mask and lock-hold attribution by entry and exit site | qualified on the board | Dominant masked path `ulTaskGenericNotifyTake` to `FreeRTOS_Yield`, 33.792 µs | `1793576137408460593-a3232b16` |
-| Thermal rearm fast path | host-tested; reverted | Wait 32.500 µs, masking 38.458 µs, worse than the ticket locks alone | `1793576768527805851-5709adc9` |
-| 25 µs task-lock wait and masking budget | open | 29.625 µs wait, 33.792 µs masking | [partitioned scheduler](../designs/scheduler-partitioned.md) |
+| Global task and ISR ticket locks | board-demonstrated | In the matched eight-core load on port 3-1, task-lock wait reached 29.625 µs and masking reached 33.792 µs with ticket locks. The test-and-set control reached 137.625 and 127.667 µs | `1793575947324491365-4f50a160`, `1793576137408460593-a3232b16` in the [lock records](../evidence/scheduler-locks.jsonl) |
+| Diagnostic attribution | board-demonstrated | The recorder names entry and exit sites for retained lock and mask intervals. The ticket-lock comparison's longest masking span ran from `ulTaskGenericNotifyTake` to `FreeRTOS_Yield` | [Lock records](../evidence/scheduler-locks.jsonl) · [Recorder scope](../designs/scheduler-latency-measurement.md) |
+| 25 µs task-lock wait and masking budgets | open | A separate partitioned PMU fixture measured a public lock-wait maximum of 9.792 µs and a post-start mask interval of 86.250 µs on CPU4. The two fixtures exercise different paths and neither bounds the current worst case | `1794497365941804086-44d410dc` in the [PMU records](../evidence/scheduler-latency-measurement.jsonl) |
 
 ## Open work
 
-1. Meet the 25 microsecond budget for task-lock wait and interrupt masking. The ticket locks reach 29.625 microseconds of wait and 33.792 of masking.
-2. Shorten the dominant masked path, `ulTaskGenericNotifyTake` to `FreeRTOS_Yield` (33.792 microseconds with tickets). Notification and suspension changes belong to the partitioned scheduler.
-3. Shorten the dominant task-lock holds, `vTaskSuspendAll` to `vTaskExitCritical` (18.125 microseconds) and `vTaskSwitchContext` (9.625 and 8.792). The partitioned scheduler owns them; `patches/freertos-smp-tasks.patch` and the owner run queues are unchanged here.
-4. Explain why the thermal rearm fast path raised wait and masking (32.500 and 38.458 microseconds) before attempting it again; the cause of the single-run regression is unknown.
-5. Repeat each lock condition on the board. One run per condition does not establish repeatability, and the ticket locks raise the task-lock wait median on every core.
-6. Reduce the initialization masking maximum of 266.333 microseconds at `prvAddNewTaskToReadyList` to `vPortRestoreTaskContext`.
-7. Qualify worst-case timing, sustained operation and power behavior.
+1. Measure elapsed time from ticket reservation through acquisition under
+   contention on the current scheduler. Separate time spent waiting
+   from the recorder's call overhead.
+2. Measure complete masked spans through scheduler startup, owner
+   maintenance, context restoration and the final mask-open boundary.
+   Use the [latency status](latency.md) for workload and budget details.
 
 ## Evidence
 

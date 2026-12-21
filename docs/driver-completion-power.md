@@ -1,12 +1,11 @@
 # Completion checks in power, memory, storage, PCIe and USB drivers
 
-This source audit covers every tracked file in `drivers/clock`, `drivers/dram`,
-`drivers/power`, `drivers/thermal`, `drivers/storage`, `drivers/pci` and
-`drivers/usb`, including the USB host subdirectory. It concerns hardware
-completion after a write, including delayed register readback, native barrier
-placement and vendor inter-write delays. It does not qualify hardware. A DSB
-completes the processor's earlier accesses; a separate status bit or specified
-delay establishes the peripheral operation's completion.
+This audit documents completion boundaries in the A733 clock, power, thermal,
+memory, storage, PCIe and USB paths. It follows native callbacks to the MMIO
+access and identifies the readback, status transition or minimum hold that the
+next operation depends on. A DSB completes the processor's earlier accesses.
+Hardware completion requires the device-specific status or delay listed for
+each operation.
 
 The intended reader maintains A733 native drivers and understands MMIO,
 interrupts, DMA and deadlines. MMIO means memory-mapped device registers.
@@ -46,8 +45,8 @@ named. Cached paths are relative to `~/.cache/sunstoneos/sources/`.
 | `power/a733_power_domains.c`: `command` | PCK domain page `0x07060000 + id*0x1000`: delays `+170,+174,+c00,+c04,+c10` | Programs the vendor delay row before a transition, including first OFF. Compares documented delay fields; `+c10` ignores board-observed read-only high bits. Transition acknowledgment comes from the separate status word. |
 | Same file: `command`, `advance`, `status` | Policy `+0`, status `+8`, low nibble OFF=0/ON=8 | Waits independent status under a transition deadline; short spin then service polls. Never releases the rail on pending or late OFF. A stale starting status remains pending. Existing model delays status by `ack_us` and exercises stuck status. |
 | Same file: supply `verify` | PMIC supply snapshots | Waits startup settling unless separately established, then independent PMIC requests. Publishing verified rail state requires matching identity, enabled output and selector. No domain command can use a pending snapshot. |
-| `apps/os/thermal.c`: `ths_start`, `ths_update` | CCU `+fc0,+fe4` via `os_owner_update`; THS `0x02522000`: control, period, filter, calibration, threshold and enable registers | Shared CCU configuration and source-defined THS setup use exact readback. THS enable does not promise a conversion result. A later `ths_read` requires data-ready flags before reading channel data. Manual §7.1 and the effective A733 source supply no additional apply/busy handshake for configuration. |
-| Same file: `ths_read`, `ths_stop` | THS flags `+20,+24,+28,+2c`; sensor/interrupt enables `+4,+14,+18` | Flags are write-one-to-clear; writing zero would not acknowledge them. Stop reads enable state after clearing it. No analog drain or automatic completion is inferred from flag acknowledgment. |
+| `apps/os/thermal.c`: `ths_start`, `ths_update` | CCU `+fc0,+fe4` via `os_owner_update`; THS `0x02522000`: control, period, filter, calibration, threshold and enable registers | Shared CCU configuration and source-defined THS setup use exact readback. A later `ths_read` requires data-ready flags before reading channel data. Alarm and critical sources are enabled in the OS. Data-ready interrupt stays disabled. Manual §7.1 and the effective A733 source supply no additional apply/busy handshake for configuration. |
+| Same file: `ths_read`, `ths_stop` | THS flags `+20,+24,+28,+2c`; sensor/interrupt enables `+4,+14,+18` | Flags are write-one-to-clear; writing zero would not acknowledge them. Stop masks IRQ71, waits for the distributor write to complete and verifies converter and local interrupt disables. IRQ rearm waits for distributor write propagation and verifies the enable bit independently of THS flag acknowledgment. |
 
 ## Memory and storage writes
 
@@ -69,7 +68,6 @@ named. Cached paths are relative to `~/.cache/sunstoneos/sources/`.
 | Same file: `issue_step`, `transfer_step` | FIFO reset, CMD, RINTSTS, STATUS | Waits FIFO reset, command response, required data interrupt, exact bytes and write/select busy release. Late error sample precedes acknowledgment and DONE. |
 | `storage/sdio_card.c`: command/result state machine | CMD5 OCR ready; CMD52 configuration and readback | Card readiness comes from the response ready bit with a bounded retry interval. Controller completion comes from `sunxi_sdio`; CMD52 readback verifies card configuration. |
 | `storage/a733_storage_update.c`: `a733_storage_update_poll` | Granted single-sector write, verification read | Waits platform COMPLETE and error-free result, then compares owned readback bytes before publishing a receipt. No direct MMIO or independent apply register. |
-| `storage/fatfs_port.c` (removed): `mmc_read` | Read-only MMC consumer | Waits core DONE/FAULT and verifies result size before copying. It inherits the controller's hardware completion proof. |
 
 ## PCIe and USB writes
 
@@ -103,7 +101,7 @@ boundary.
 | Sequence | Native provider and barrier boundary | Source delay and assessment |
 | --- | --- | --- |
 | CPU park, N, UPDATE and P/mux restore | `apps/os/cpu.c:clock_write` and `apps/board-bundles-power/cpu-opp-step.c:cpu_write` end each store with DSB, before dependent writes and timing. | Boot0 `0x2114`–`0x21b4` and `ccu_common.c:47–64`: guarded 20 µs after park, between N and UPDATE, after qualified LOCK and after reselect. UPDATE clear precedes N verification. |
-| Thermal setup/flags | `apps/os/thermal.c` uses `os_owner_rd`/`os_owner_wr` and `os_owner_update` (`apps/os/device-owner.c`), which bracket accesses with DSB. CCU completion precedes peripheral setup. | Manual generic-module sequence and `sun60iw2_ths_init`: no additional inter-write settle specified. Thermal conversion readiness remains separate. |
+| Thermal setup/flags | `apps/os/thermal.c` uses `os_owner_rd`/`os_owner_wr` and `os_owner_update` (`apps/os/device-owner.c`), which bracket accesses with DSB. Shared CCU readback precedes peripheral setup. | Manual generic-module sequence and `sun60iw2_ths_init`: no additional inter-write settle specified. Thermal conversion readiness remains separate. |
 | PMIC DATA, CNTR, flag/status | `a733_pmic_native.c` ends DATA with DSB before CNTR, and ends CNTR with DSB before `phase_at` or polling. Other-peripheral reads have DSB on both sides. | Manual §18.11.10.4–5: DATA precedes the CNTR bus event; no DATA-to-CNTR minimum delay. Architectural completion of both stores precedes their dependent operations. The wire transaction still needs INT_FLAG and expected status. |
 | PCK delay row, policy and status | `a733_power_domains_native.c:read32/write32` use DSB on both sides. Delay writes complete before policy; policy completes before `command_at` and polling. | `pck600_domains.c:126–142,547–569`: programmed hardware delay fields implement the sequence. PMIC supply/ramp waits remain separate. |
 | NSI priority and counter controls | Board bundle `apps/board-bundles-dram/main.c:bb8_access` brackets each access with DSB. The counter API has no currently linked native caller; its I/O contract requires enable completion before `t1`. | `nsi_port_setmode/setpri/setio`: no field delay. `__nsi_pmu_timer_store_v2:705` waits 10 µs after enable. Counter collection is deferred for a 50 ms window; the unbound interface supplies no native barrier evidence. |
@@ -134,16 +132,12 @@ separate apply, busy, lock, ready or settling requirement.
 
 ## Model evidence and remaining gaps
 
-- No host check executes the native PMIC and legacy USB write sequences with a
-  posted-store model. The design is: PMIC DATA/CNTR execute two DSBs while the
-  modeled bus status stays pending for 500 µs afterward. Legacy USB executes
-  five stores and six DSBs, including entry, and verifies each minimum from its
-  completed trigger. Frozen, backward and overflowing counters panic before
-  preparation writes. The added cost is one DSB per PMIC DATA phase and four
-  DSBs in USB preparation; coarse waits retain at most one tick of nominal tail
-  per long hold, plus the 40 µs release interval. The shared posted-store model
-  describes architectural completion; it does not substitute for endpoint
-  status or peripheral drain.
+- The [native posted-write fixture](../checks/power-write-order.py) executes
+  PMIC DATA and CNTR stores with DSB completion before the still-pending bus
+  operation. It also checks minimum holds from completed USB stores, barrier
+  removal, and refusal on invalid counters. The model's programmed 500 µs
+  event delay distinguishes CPU store completion from wire completion.
+  [Recorded fixture results](evidence/driver-completion-power.jsonl)
 - The CPU owner's complete check passes for the merged implementation. It
   covers delayed N readback and the restored N-to-UPDATE hold; [CPU
   clocks](cpu-clock.md) records its evidence and limits.
@@ -191,4 +185,4 @@ The final hub/PMA batch passes seven cases and six native objects in
 `power/hub-pma-final/`. Both PCIe PM transition modes, nominal NVMe and stuck
 ATU1 shutdown pass in `power/pcie-pm-hold-2/`.
 
-The recorded results of the removed host checks are in [the evidence record](evidence/driver-completion-power.jsonl).
+The board qualification gaps for clocks, power and thermal protection are tracked in [power and thermal status](status/power-thermal.md).

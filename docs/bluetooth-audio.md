@@ -3,9 +3,9 @@
 The synchronous audio worker binds an established Hands-Free Profile (HFP)
 audio-gateway session to SCO or eSCO transport. It exchanges signed 16-bit
 8 kHz PCM for CVSD, or transparent H2-framed mSBC with copied 16 kHz PCM, through
-standard HCI commands and H4 UART packets. Native integration has source, codec
-and modeled-controller evidence; controller acceptance, headset interoperability,
-capture and playback require physical qualification.
+standard HCI commands and H4 UART packets. An Orange Pi Zero 3W captured
+both formats from a BlueZ Hands-Free emulator. Physical headset interoperability
+and audible playback still need qualification.
 
 The Orange Pi is the audio gateway and the headset is the hands-free device.
 HFP 1.9 §4.11 permits an audio connection without an active call. Audio admission
@@ -15,11 +15,14 @@ indicators. The existing security owner must establish pairing, keys and encrypt
 
 ## Controller configuration precedes every connection
 
-The default Classic configuration has eight commands. Selecting
-`bt_hci_incoming_config.synchronous_audio` inserts four commands before page
-scan: synchronous flow-control enable/readback and erroneous-data-reporting
-enable/readback. Scan and its readback remain last. Synchronous flow control can
-change only when the controller has no connections.
+The OS configures HFP before opening any link. It sets the HCI event mask,
+reads the connection accept timeout and enables and reads back synchronous
+flow control and erroneous-data reporting. Synchronous flow control can
+change only when the controller has no connections. A resident gateway
+enables page scan later, after the security owner configures Secure
+Connections host support. The [controller service](../apps/os/bluetooth.c)
+uses `bt_hci_configure_outgoing_audio` in
+[the HCI driver](../drivers/bluetooth/bt_hci.c).
 
 Audio admission requires reported HCI version 4.1 through 5.4, SCO and CVSD
 features, nonzero synchronous buffers, and the supported-command bits for every
@@ -47,8 +50,12 @@ One refusal is outstanding at a time. Another unexpected request during that
 time, or a refusal that cannot be sent within the response bound, receives no
 host reply; the controller refuses it when its accept timeout expires. The
 matching failed Synchronous Connection Complete ends the refusal.
-The scheduling authority must prove that classification and response fit the
-read-back controller acceptance timeout.
+The service admits incoming requests only when its UART classification bound
+and command response allowance fit the controller's read-back accept timeout.
+The receive budget includes FIFO trigger delay and the radio owner's
+supervision window. RTS/CTS protects the FIFO while the owner serves Wi-Fi.
+An interrupt that waits past the service bound invalidates the audio binding.
+See `configure_synchronous` in [the controller service](../apps/os/bluetooth.c).
 
 ## Audio uses the standard HCI data path
 
@@ -82,9 +89,33 @@ lengths; these are separate from HCI packet lengths.
 The module also has wired PCM signals on I2S1 pins PG11–PG14. Board wiring and
 an enabled PCM build option do not identify the controller's routing command or
 framing. This worker therefore does not configure that physical path. Controller-specific physical PCM routing and LC3-SWB remain unimplemented.
-The optional native mSBC path
-uses transparent HCI data, explicit codec negotiation and copied16kHz PCM.
-Controller support and physical operation remain unqualified.
+The Classic SDK enables mSBC with `SS_CLASSIC_HFP_WIDEBAND`. The gateway
+selects mSBC only if the Hands-Free peer offers it and negotiates the codec
+before opening audio. A confirmed eligible mSBC setup failure can fall back
+to CVSD. The radio owner decodes transparent H2-framed mSBC in 120-sample
+frames at 16 kHz. See [the SDK header](../include/sunstone_classic.h) and
+[the HFP worker](../apps/os/bluetooth-classic-hfp.c).
+
+## The Classic SDK publishes microphone audio
+
+The gateway publishes `SS_CLASSIC_CONNECTED` when its service-level
+connection is ready. With `SS_CLASSIC_HFP_VOICE_RECOGNITION` enabled, the
+Hands-Free peer's `AT+BVRA` or a one-byte `ss_classic_send` activates or stops
+recognition. The owner reports the change in `SS_CLASSIC_HFP_VOICE` and
+opens or closes audio while retaining the service-level connection. Without
+that feature, the gateway opens audio when the service-level connection is
+ready.
+
+Each audio connection publishes `SS_CLASSIC_AUDIO_CONFIG` with its sample
+rate before the first `SS_CLASSIC_HFP_PCM` payload. CVSD delivers the
+controller's PCM bytes and packet status. One sample may span two events.
+mSBC delivers decoded frames or a loss marker. When the event queue fills,
+the owner drops PCM and reports the drop count once space returns. It
+continues draining the HCI receive stream so other links can progress.
+
+The public HFP send operation controls voice activation. The gateway sends
+CVSD zero samples or valid mSBC silence while the synchronous link is open.
+The SDK provides no HFP application playback operation.
 
 ## Credits and retained records have separate owners
 
@@ -138,12 +169,12 @@ all unresolved ownership. A late observation cannot publish a usable audio
 link. Confirmed closure retains terminal TX results and received audio until
 explicit release.
 
-The application declares the synchronous link slots available per controller lifetime. Ordinary open keeps
-previously connected peers and handles quarantined. `bt_sco_reopen` reuses one
-slot only after a successful local disconnect and a drained host boundary.
-The completion must follow the matching command acknowledgment while the link
-is waiting for that disconnect. Remote release, failed setup and timeout do
-not establish this receipt.
+The audio worker has a bounded pool of synchronous link slots. An ordinary
+open cannot reuse a slot for the same peer. `bt_sco_reopen` can reuse a closed
+slot after a successful Disconnection Complete from either side, or after
+a refused setup that acquired no handle. When a local Disconnect waits for
+completion, that event must follow its command acknowledgment. A timeout
+with uncertain controller state cannot establish closure.
 
 Reopen requires the same live AG, ACL, security generation and controller
 binding. Every old copied TX result and RX packet must be acknowledged. Held
@@ -163,9 +194,8 @@ service connection; section 4.11.3 permits retaining its selected codec.
 The focused `checks/bt-sco.py --reopen` check exercises five reopens in the
 same slot with controller handle zero. It checks old-generation refusal,
 held/copied data, partial and staged H4 data, pending commands, changed security,
-counter exhaustion and unsuccessful local or remote closure. Evidence is in
-`~/.cache/sunstoneos/evidence/radio-audio-idle-1026/`. These software checks do
-not qualify physical controller ordering or headset operation.
+counter exhaustion, remote closure and rearm after setup refusal.
+These checks exercise controller ordering in the host model.
 
 ## Source and validation scope
 
@@ -184,28 +214,22 @@ The focused composition uses the actual UART, H4, configured HCI, incoming ACL,
 SDP, RFCOMM and AG workers. It covers audio configuration/readback, complete
 enhanced-command bytes, incoming and outgoing setup, security-dependent
 fallback, typed mixed credits, loss metadata, retained buffers and faults.
-Native compilation covers changed runtime objects and consumers of the changed
-HCI/ACL layout. Earlier Bluetooth scenario suites are reused without replay.
-Physical headset and board checks are pending coordinator-owned recovery and
-security/scheduling prerequisites.
+The board fixture on port 3-3 received 512 contiguous 8 kHz samples of a
+500 Hz tone over CVSD, without loss in the capture window
+(`1797106130390980930-76974796`). On port 3-1, a BlueZ Hands-Free emulator
+sent two 1,024-sample 16 kHz mSBC captures. The gateway selected mSBC once,
+reopened audio for the second activation and reported no loss
+(`1797195349316149197-578dc75a`). The emulator also exercised CVSD service
+reconnect after a peer outage and peer-initiated release
+(`1797208031365862405-9ace08f4`).
+[Radio evidence](evidence/radio.jsonl) and
+[voice activation evidence](evidence/bluetooth-voice-recognition.jsonl)
+
+Qualify a physical headset through pairing, activation, capture, audio close
+and reconnection on the native SDK path. Record capture loss and UART service
+delay with concurrent Wi-Fi traffic and HID input. The emulator runs establish
+neither audible playback nor the timing of a physical headset.
 
 Primary references: [Core 5.4 HCI specification](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-54/out/en/host-controller-interface/host-controller-interface-functional-specification.html),
 [HFP 1.9](https://www.bluetooth.org/DocMan/handlers/DownloadDoc.ashx?doc_id=574215),
 and the pinned [published CVSD setup](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/net/bluetooth/hci_conn.c).
-
-
-The native recognition application also supports successive copied CVSD
-segments within
-one bounded supervised session. Two input slots and exact transcript delivery
-acknowledgments provide backpressure; capture stops on backlog or loss. This
-application extension keeps the existing CVSD negotiation and disconnect path.
-Physical capture and wideband mSBC remain unqualified.
-
-The native mSBC application supports caller-supplied mono S16LE 16 kHz playback
-and simultaneous repeated capture/recognition. Two bounded copied input periods
-feed the existing codec and HCI owner. Caller consumption, local UART completion,
-controller-buffer release and disconnect flushing remain separate observations;
-none establishes headset rendering. Playback-only releases and counts incoming
-audio. Duplex preserves accepted capture/transcript ownership when backpressure
-stops admission. Physical playback and duplex
-operation remain unqualified.

@@ -2,33 +2,53 @@
 
 **Status: implemented.**
 
-The sensor and display interfaces separate device protocols from board wiring. The shared camera interface describes formats, frame intervals and retained buffers for CSI and USB providers. Host checks pass for sensor lifecycle, mode negotiation, EDID and DisplayID parsing, panel sequences, shared camera lifecycle, UVC, HID, serial and Type-C behavior.
+The sensor and display classes keep device protocols separate from board wiring.
+The CSI service exposes the shared camera mode and retained-frame interface.
+The USB Video Class (UVC) adapter also implements that interface in host
+checks. The native USB webcam applications use the separate
+`ss_usb_camera_*` functions and return frame payload spans.
+[Camera interface](../../include/sunstone_camera.h),
+[USB application API](../../include/sunstone_app.h).
 
-**Software evidence:** host.
+**Software evidence** covers sensor lifecycle, camera modes and buffer
+ownership, EDID and DisplayID parsing, panel sequences, and USB HID, serial,
+UVC and Type-C behavior. [Device-class checks](../evidence/device-classes.jsonl).
 
-**Board-qualified scope:** None.
-
-No CSI sensor is attached, no MIPI panel is selected, and no USB peripheral is attached, so no host check establishes board timing, throughput, power or visible pixels.
+**Board-demonstrated scope** includes a returning USB keyboard run with
+17 ordered press and release events on port 3-1, USB webcam streaming in
+YUYV and MJPEG, and MJPEG streaming recovery after unplug and replug. Native
+mini-HDMI controller register access has run on the board. Sensor frames
+from the CSI service and visible output from the HDMI OS service still need
+physical evidence. [USB status](usb.md),
+[OS device services](../os-device-services.md#display-outputs).
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence and design |
+| Capability | Status | Scope | Evidence and design |
 | --- | --- | --- | --- |
-| Camera sensor class and shared camera frames | host-tested | sensor lifecycle, mode negotiation, retained CSI frames | `device-classes-host-checks` in [device-classes.jsonl](../evidence/device-classes.jsonl) |
-| Display connector and panel classes | host-tested | 20,000 mutated EDIDs under sanitizers | same record |
-| USB HID, serial, UVC and Type-C | host-tested | FUSB302 on S_TWI1 is the only Type-C adapter | same record |
-| CSI RAW input to the ISP | open | RAW10 OV5647 refused | open work item 1 |
-| Physical timing, throughput, power and pixels | open | none attached | `device-classes-physical-measurements` (not run) |
+| CSI camera | implemented and host-checked | OV5640 YUV422 to NV16 and OV5647 RAW10 to single-plane Bayer words, using four capture slots | [CSI camera](../os-device-services.md#csi-camera), `checks/camera-service.py` |
+| ISP0 live RAW processing | open | demosaic, color processing and sensor feedback | [Camera and ISP status](camera-isp.md) |
+| Display connector and panel classes | host-checked | EDID parser checked with 20,000 mutated inputs under sanitizers | `device-classes-host-checks` in [device-classes.jsonl](../evidence/device-classes.jsonl) |
+| Native mini-HDMI | implemented and host-checked | EDID-filtered 720p60 scanout from application buffers, in XRGB8888 or RGB565 | [Display outputs](../os-device-services.md#display-outputs), `checks/display-service.py` |
+| USB HID, serial, UVC and Type-C | implemented, host-checked and board-demonstrated within the cited scope | keyboard input, YUYV and MJPEG webcam, CDC-ACM and FUSB302 source power | [USB status](usb.md), [USB records](../evidence/usb.jsonl) |
+| Physical measurements across device classes | open | CSI timing and drain, visible HDMI pixels, representative USB load and power | `device-classes-physical-measurements` (not run) |
 
 ## Open work
 
-1. Connect sensor-negotiated RAW media-bus formats and dimensions to the ISP0 input configuration, add RAW conversion and tuning, and keep the completion and retained-buffer contract. The native CSI workload requires YUV422 input and NV16 output, so the RAW10 OV5647 is refused.
-2. Add exposure, gain and white-balance control to the sensor adapters, which report them unsupported.
-3. Complete CSI EL0 publication and independent drain.
-4. Admit more display modes: the PLL planner refuses the Innolux 56.9 MHz mode, the LCD planner refuses the 1280-line LG panel, parallel LCD has no native board route, and DisplayPort admits one EDID extension in its 256-byte result.
-5. Add a Type-C controller adapter for any controller other than the FUSB302 on S_TWI1.
-6. Add the display OS service (a separate stream): the standalone HDMI, DSI, DisplayPort and GPU display images were deleted on 2026-12-13; the display drivers and their unit checks stay.
-7. Measure latency percentiles, throughput, CPU cost, idle power and visible pixels once the sensor, panel and peripherals are attached.
+1. Capture a known scene with each supported CSI sensor. Verify pixel layout,
+   frame timing, interrupt delivery and reuse of buffers after stop and
+   restart. Then connect live RAW input to ISP0 and qualify its output and
+   drain. The sensor adapters still lack application exposure, gain and
+   white-balance controls.
+2. Show a known pattern on a 720p60 HDMI sink, verify page flips and teardown,
+   then admit additional modes against measured clock and sink behavior.
+   DSI needs a selected panel. The LCD planner currently refuses the
+   1280-line LG panel, and the PLL planner refuses the Innolux 56.9 MHz mode.
+   Parallel LCD has no native board route. DisplayPort admits one EDID
+   extension in its 256-byte result.
+3. Qualify USB keyboard reconnect and mouse operation, plus timing and CPU cost
+   under concurrent camera traffic. The Type-C adapter supports the FUSB302
+   on S_TWI1. A different controller requires a corresponding adapter.
 
 ## Evidence
 

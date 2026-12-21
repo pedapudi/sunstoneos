@@ -1,19 +1,20 @@
-# Native USB diagnostics on A733
+# Native USB0 device service and diagnostics on A733
 
-The FreeRTOS runtime provides a tested USB 2 high-speed device channel on the
-attached board's recovery port. It accepts status, echo, log, and recovery
-commands. The driver transfers data through programmed I/O and runs in one
-FreeRTOS task. The [mimus runtime](mimus-usb.md) extends this channel with asset
-uploads and repeated transcription. USB host operation, hardware interrupt delivery, DMA, USB 3,
-Type-C role changes, and complete USB qualification remain outstanding.
+TYPEC16 carries board power and the USB0 device link on the Orange Pi Zero
+3W. Its fixed sink wiring supports the boot ROM's FEL recovery link and
+SunstoneOS's vendor bulk channel. The OS uses the channel for application
+requests, result reads and its shell console. The standalone diagnostic
+image uses its own request format. TYPEC24 is the separate
+[USB host and DisplayPort connector](status/usb.md#host-and-type-c).
 
 ## Controller and runtime
 
-USB0 uses the sunxi MUSB controller at `0x04100000`. The driver adapts TinyUSB's
+The standalone `a733-usb-runtime` image uses the sunxi MUSB controller at
+`0x04100000`. The driver adapts TinyUSB's
 sunxi device-controller implementation through the patches in `patches/`.
 [Source identities](../sources.lock.json) pin the downloaded implementation.
-The AArch64 adaptation uses 32-bit register accesses, A733 clock/reset controls,
-and polling from the USB task. Local corrections handle control-transfer
+The AArch64 adaptation uses A733 clock and reset controls and polls the
+controller from the USB task. Local corrections handle control-transfer
 completion coalesced with a subsequent setup packet and arm zero-length IN
 packets after responses ending on a packet boundary.
 
@@ -113,21 +114,9 @@ python3 -m venv "$cache/venv"
 "$cache/venv/bin/pip" install -r checks/host-requirements.txt
 ```
 
-The board must already have initialized DDR and a successful physical kernel
-result. The check verifies ROM identity and upload contents, holds the shared
-board lock, and requires [automatic reconnect access](../tools/README.md).
-Run it when changed inputs require physical validation:
-
-```sh
-"$cache/venv/bin/python" tools/usb-diagnostic.py \
-  --fel "$cache/build/sunxi-a733/sunxi-fel"
-```
-
-The check stops at the first failed request. It does not retry connections or
-reset the board after a failure. Inspect host USB metadata to establish that
-ROM returned independently before using `tools/read-returned-result.py` to
-retrieve retained diagnostics. Pass the failed run's evidence directory
-and the same `--fel` executable. That reader refuses an active native service.
+The standalone host client is `tools/usb-diagnostic.py`. Its wire protocol
+applies to this image. Board access and a new physical run require an
+admitted [board queue entry](board-runner.md).
 
 The host model in `checks/usb-diagnostic-protocol/check.py` compiles the
 actual `drivers/usb/diagnostic.c` for AArch64 and runs it under Unicorn with
@@ -153,124 +142,79 @@ boundary. Status remained available after a 2.1-second host wait, confirming
 that the task renewed its initial recovery deadline. The recovery command
 returned successfully to FEL, with automatic access to the recreated USB node.
 
-The successful raw image contains 40,124 bytes. Its SHA-256 is
-`545a8ce03bc908689c2488eddf34a048d187897eeaa4bd4b2dfb5464eaa14816`.
-ELF sections contain 39,912 bytes of text/read-only data, 201 bytes of initialized
-data, and 85,184 bytes of reserved RAM. Diagnostics reserve another 20 KiB at
-`0x42000000`, including a bounded USB event trace.
-
-Raw evidence is in `~/.cache/sunstoneos/evidence/usb-20261015-234013`.
-It includes transactions, input hashes, upload readback, and the returned result.
-The result reports stage 5 and status 0. The compiled-driver result is recorded
-in `usb-zlp.json`; monitor renewal evidence is in `monitor-renewal.json` under
-the same evidence root. Earlier failed runs returned automatically and
-retain traces that distinguish control-transfer and zero-length-packet defects.
-
-The host script now preserves the previous diagnostic header while waiting for
-the USB cooldown and checks the returned ROM revision explicitly. These host
-sequencing changes followed the successful run and received source and
-syntax checks; they did not change the firmware image. No repeat of the physical
-run was needed for those changes.
-
-This result establishes one bounded diagnostic run from a ROM-initialized
-board. It does not establish sustained throughput, long-duration stability,
-full-speed operation, suspend/resume, other USB classes, or arbitrary fault
-recovery. Those checks remain part of the USB qualification issue.
+The retained diagnostic run is `usb-20261015-234013`. It covers a bounded
+high-speed exchange from an already initialized board using PIO. Sustained
+throughput, full-speed device operation, suspend/resume and physical protocol
+resynchronization remain open.
 
 ## Native application USB0 service
 
-The OS owns USB0 through the board providers and
-exposes a vendor result channel on the same endpoints. Most applications
-derived from the board image include the shared header
-`apps/os/usb0_service.h`.
-It supplies their device, configuration, qualifier and string descriptors
-from a per-image identity: product ID, device revision and product, serial and
-interface strings. It also supplies the TinyUSB platform hooks, the provider
-startup and the service loop. Each application keeps its own failure policy,
-exchange and transmit accounting.
+The A733 OS starts USB0 in every boot. Its native provider claims the USB0
+platform, verifies upstream power and clocks, and resets the local block
+before initializing the device controller and PHY. A FEL start can find
+the ROM's PIO device active. A card start can find the block cold. Both
+enter the same [platform startup](usb-platform.md). The OS then uses the
+patched TinyUSB MUSB driver in PIO mode. See
+[`apps/os/usb0.c`](../apps/os/usb0.c) and
+[`apps/os/usb0_service.h`](../apps/os/usb0_service.h).
 
-Each image has a build ID: a SHA-256 digest of its listed source, header and
-patch inputs, which evidence and fixture records use to name the binary. A
-change to the shared header must change the build ID of every image that
-compiles it, so only images whose build identity hashes every `apps/os/*.h`
-file may include it. The board image and the images that inherit its board
-inputs qualify, as do the board, storage-read and eMMC single-core images.
-The images that use the header are the board image and the ADC, SPI, UART,
-PCIe, PCIe test, monitor, storage read, JPEG decode and encode, H.264 decode
-and encode, G2D, ISP0, deinterlace, Bluetooth and mimus board images.
-The HEVC and DisplayPort images inherit the board inputs but replace
-`apps/os/usb0.c` and do not compile the header. DisplayPort keeps its own
-copy of the service loop in `apps/displayport/output.c`, which services one
-pass per tick.
+On core 0, the INTID 188 handler masks the level interrupt and notifies the
+USB0 task. The task runs TinyUSB, clears controller status and rearms the
+line after a pass finds no work. Application replies also notify the task.
+The start-of-frame interrupt stays off when unused. Active servicing stops
+after 200 µs or 64 passes. A pass that arms an IN packet counts as progress
+even if it leaves the FIFO level unchanged. After a budget-limited burst
+with work still moving, the task sleeps until 1 ms after the burst began so
+other owners on core 0 can run.
 
-The camera, I2S, GPU render, GPU display, HDMI audio, accelerator, NPU
-runtime, NPU large-graph and DSI scanout images do not hash `apps/os/*.h`.
-Neither do the PWM, RTC, thermal and crypto single-core images, which compile
-the same USB source files as their multicore images. All of these application
-USB sources therefore keep their own copies of the descriptors, hooks and
-service loop. Those loops service one pass per tick, or eight passes per tick
-in the GPU display, HDMI audio, NPU large-graph and accelerator owners. Moving
-them to the shared header first requires adding the header to the build
-identity inputs of every image that compiles them.
+The [USB0 wait check](../checks/usb0-wait.py) models the controller level
+and distributor and exercises the current wait and service loop. It checks
+an idle host with zero timeout wakes and a reply leaving within 200 µs of
+the application's modeled answer. These are software results. The separate
+[burst model](evidence/usb-service.jsonl) measures modeled packet movement
+with a specified host turnaround.
 
-The shared loop uses the same burst rules as the diagnostics runtime, with one
-more progress condition: a pass that arms the IN endpoint counts as progress.
-A response of 512 bytes or less that the same pass writes and flushes leaves
-the TX FIFO level unchanged, so without this condition its completion would
-wait for the next tick. The loop also rechecks application liveness and
-provider health on every pass. The board image's failure path parks only
-USB0. An image that reuses the board's USB0 source can add its own revocation
-by defining `BOARD_USB0_STOP()`; the mimus board image uses it to fail the
-board and revoke Type-C.
-
-In a model of the actual service loop with a modeled vendor stream, controller
-and host and a 20 µs host turnaround, a 64 KiB response moves in 13 ticks, a
-1,160-byte board frame within one tick and a 2,064-byte request within two
-ticks. A 256-byte response completes within one tick, and takes two ticks if
-armed-endpoint progress is not counted. A one-pass loop needs one tick per
-packet: 128 ticks for the 64 KiB response. Idle and abandoned hosts cost one pass
-per tick and no burst exceeds its budget. The shared descriptors of two linked
-images match the per-application copies they replaced. These models have no
-retained check; they are recorded in [the evidence file](evidence/usb-service.jsonl).
+On a requested halt, the OS keeps USB0 available for the next command. On
+reboot or return to FEL it gives the last console reply a bounded interval
+to drain, then the EL3 stop clears SoftConn before reset. The OS keeps
+USB0 out of the device-owner retirement sequence because it still carries
+the console. Soft disconnect ends the link. Complete controller and
+provider retirement independent of reset remains unqualified. See the
+[stop supervisor](../apps/os/cpu-return.c) and [EL3 stop](../apps/os/boot.c).
 
 ## The OS host channel and console
 
-Every OS image answers on USB0, a core service that starts at boot
-(`apps/os/main.c`). It enumerates
+The A733 OS device enumerates
 as `1f3a:efe8`, like the boot ROM, because the host's access rule grants only
 those IDs; `tools/usb-access.py discover()` tells the two apart by device
 revision: `02b3` is the ROM's FEL service and `0100` the OS.
 
-Requests are the 16-byte `ss_host_request` and replies the 64-byte
-`ss_host_frame` header with its payload (`include/sunstone_host.h`).
-Operations below `0x80`, other than the OS reports 5 to 8, belong to the
-application (`ss_host_recv`, `ss_host_send`); the OS owns `0x80` and up. The OS
-replies from its own frame, so an application reply in flight never shares a
-buffer with an OS reply. A request the OS cannot serve, malformed, unknown, or
-arriving while an earlier application request is pending, gets a frame with
-state `SS_HOST_REFUSED` (2) and the reason as text, and the OS drops the rest
-of the OUT stream; the OS keeps running. Only broken invariants of the
-OS itself still stop it.
+The host sends the 16-byte `ss_host_request` to bulk OUT endpoint `0x02`.
+Most replies carry a 64-byte `ss_host_frame` header followed by a payload on
+bulk IN endpoint `0x81`. Operations 5, 6 and 8 return fixed records when their
+services are available. The OS owns operations 5 through 8 and `0x80` and
+above. The application handles other operations through `ss_host_recv` and
+`ss_host_send`. See [the wire types](../include/sunstone_host.h). The OS
+uses a separate buffer for its replies. It answers a malformed or unknown
+request, or an application request that arrives while another is pending,
+with `SS_HOST_REFUSED` (2) and a text reason. It flushes the OUT FIFO and
+continues serving the channel.
 
 Operation `0x81` (`SS_HOST_CONSOLE_OP`) runs one shell command line on the
 OS's own command table (`apps/os/ssh-info.c`), through the shell's local
 channel (`ssh_local_*` in `network/ssh/ssh.h`, `network/ssh/ssh_session.c`).
-Every OS image links the shell, the table and the console, with no radio and
-no network; the SSH service, when an image links it, is the shell's second
-transport and serves the same table. The shell's file commands, redirection
-and line editor come with the SSH service. The commands run on a console task
-at EL1 on the service core at priority 2, never on the USB0 owner, with the
-stack bound the stack tool proves for its entry. A request with
-`SS_HOST_CONSOLE_RUN` carries the line's length in `argument`, and the line
-follows; replies carry output pages of at most `count` bytes, state 0 while
-the command runs and state 1 with the exit status in `total` at its end; a
-request without the flag asks for the next page. The host waits at most
-`SS_HOST_CONSOLE_WAIT_MS` (1 s) for a frame and then asks again with the same
-request, so a running command whose host has not asked for one wait and one
-transfer (2 s) has lost its host and ends with status 124. A streaming command
-therefore runs as long as its host keeps reading, and the host's own deadline
-ends it with a channel reset. `log -f`, whose follower belongs to the SSH
-service, refuses on the console.
+The USB0 console works independently of network bring-up. Images with SSH
+also use the command table over SSH. The console task executes commands at
+EL1 and the USB0 task moves request and reply bytes.
+
+A request with `SS_HOST_CONSOLE_RUN` carries the line length in `argument`,
+followed by 1 to 256 bytes of command text. Replies carry at most `count`
+bytes of output. State 0 means the command is running. State 1 carries its
+exit status in `total`. A request without the flag fetches the next output.
+The host waits at most 1 s for a frame before repeating the request.
+A command ends with status 124 when the host has stopped fetching output
+for 2 s. The host can also end it through the channel reset. The console
+refuses `log -f` because the follower uses the SSH service.
 
 The host resets the channel with vendor request `0x01` (type `0x40`, value,
 index and length 0). The reset, a bus reset with its new configuration and a

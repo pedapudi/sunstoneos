@@ -2,125 +2,111 @@
 
 **Status: implemented.**
 
-The partitioned fork is the kernel of every SMP image. The design is [the scheduler design](../designs/scheduler-partitioned.md); the priority map and tick are in [the scheduler timekeeping design](../designs/scheduler-realtime.md); hardware values that the interrupt and mask paths assert (GIC priority views, routes, CPU identity) are in [the A733 hardware facts](../hardware/a733-facts.md). The lock status is in [FIFO kernel locks](scheduler-locks.md), the timing budgets in [latency](latency.md) and the topology queries in [CPU topology](cpu-topology.md).
+The A733 SMP images build the partitioned FreeRTOS fork. Each CPU owns its
+ready queues and deadline heap. Remote operations publish a command and
+signal the owner with a software-generated interrupt. A blocked task's
+deadline travels with it if its affinity changes. Idle cores may pull
+eligible work. By default, unpinned OS services use CPU0 and unpinned
+application tasks use the Cortex-A55 cores. Explicit affinities can use
+the Cortex-A76 cores. [Build selection](../../cmake/scheduler-partitioned.cmake) ·
+[Scheduler design](../designs/scheduler-partitioned.md) · [Timing budgets](latency.md) ·
+[CPU topology](cpu-topology.md)
 
-The real-time wake bar measures each secondary core separately under memory
-load. In the partitioned diagnostic with `top` on CPU0, local timers cut
-CPU5's three-run maximum from 67.458 to 36.500 µs. Both images used L3
-partition `0x1e` and skipped IRQ FP saves. The experimental CPU0-only
-partition `0xe1` gave 41.833 µs with local timers. Shipped images leave L3
-unpartitioned. [Scheduler board records](../evidence/scheduler.jsonl)
+Native OS images default to one-shot PPI30 timers on all eight cores.
+A local compare serves the earliest deadline or due time slice. The
+CPU0 idle path also checks for pending task retirement and reconciles
+the hardware timer before sleeping. Control-interrupt profiles reserve
+PPI30 on CPUs 1–7 and retain periodic release from CPU0. Selected
+measurement builds also keep CPU0 periodic. [Native OS build selection](../../cmake/sunstone-os-core.cmake) ·
+[Scheduler implementation](../../kernel/scheduler/freertos.c)
 
-With unpartitioned L3 and IRQ FP saving, all seven cores met the +1 µs
-bar in three interleaved pairs with `top` on CPU0 and streams on CPUs 4–7.
-Each secondary's mean fell by 0.361–1.783 µs. CPU5's maximum fell from
-41.625 to 37.667 µs. The largest increases were 0.583 µs on CPU1 and
-0.125 µs on CPU3. CPU0 is outside the bar. Its maximum increased from
-93.875 to 101.333 µs while its mean fell from 29.240 to 28.141 µs.
-[Control and candidate evidence](../evidence/scheduler.jsonl)
+Tick waits and precise waits share the owner's deadline heap when the
+counter time base is available. Tick waits use the counter at their
+tick boundary, and precise waits use the requested counter deadline.
+Expiry checks the wait generation and arbitrates with notification
+delivery under the notification lock. A timeout that wins stores the
+result before making the task ready, so the resumed task returns without
+masking interrupts again. A later notification remains pending for the
+next wait. Registered service waits retain a CPU0 timer fallback without
+a local timer, while unregistered task waits fall back to a tick timeout.
+Callers recheck the device condition after either result. [Deadline API](../../include/sunstone_deadline.h) ·
+[Deadline runtime](../../runtime/deadline.c) · [Scheduler implementation](../../kernel/scheduler/freertos.c)
 
-**Software evidence:** host, emulator, source.
-
-**Board-qualified scope:** CPU-return images on port 3-3 run the recorded mimus recognition (eight workers, engine `bcaf39ff5`, output exact) with the OS services and drivers linked. The fork, the control interrupts above the kernel API mask (1, 2, 4, 8 and 10 kHz, one rate per core), the unmasked task-lock wait and idle pull return normally with exact output in 25 s soaks and single runs. The control path meets the 10 microsecond wake target at 10 kHz over 1 254 587 periods (maximum 3.6, 99.99th percentile 3.0 microseconds); the task path does not (maximum 23.5 to 31.5 microseconds at 1, 2 and 4 kHz). Figures are maxima of finite runs; they establish no worst-case bound, sustained operation, power behavior, heterogeneous placement or tickless timing.
+The linked QEMU wait cases exercise notification races at expiry,
+migration, suspension, abort and deletion. Negative controls verify
+that the cases catch stale expiry results, a second interrupt mask on
+timeout return and a precise wait routed through CPU0.
+[Precise-wait cases](../../checks/scheduler-precise-qemu.c) ·
+[Linked negative controls](../../checks/scheduler-control-linked.py)
 
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
-| Owner scheduler: per-core queues, remote wake, notifications, migration, descriptors | qualified on the board | Exact recognition in all soaks; no stop in 16 soaks after the exit fix | `scheduler-owner-exit-guard-validation`; [design](../designs/scheduler-partitioned.md) |
-| Control path above the API mask | Board-tested with Mimus. Streaming jitter remains open. | Wake latency maximum 3.6 µs and jitter maximum 3.4 µs at 10 kHz without the four streaming workers | `scheduler-owner-exit-guard-validation`, `scheduler-robot-target-results` |
-| Task path (woken task) wake latency | qualified on the board; target not met | Maximum 23.5 to 31.5 µs, p99.99 19.7 to 24.5 µs | `scheduler-long-runs-kernel-verdict`, `scheduler-task-path-wake-tail` |
-| Model cost of the interrupts | qualified on the board | 0.02 to 0.06 percent of recognition time per kHz | `scheduler-robot-target-results` |
-| Owner exit work under the API mask, exit guard | qualified on the board | 3.6 µs control maximum; QEMU storm case 18 of 18 passes | `scheduler-owner-exit-guard-validation`, `scheduler-partitioned-storm-qemu` |
-| Unmasked task-lock wait (`SUNSTONE_LOCK_PREWAIT`, off by default) | qualified on the board | Long-span time halved; recognition +0.14% (stock), +0.97% (fork) | `1793603800991531488-e4485ccd`, `1793603872067351594-076593c9` |
-| Idle pull | qualified on the board for activity only | 3939 to 6722 pulls per 25 s; a missed pull is unmeasurable | `1793617020998598953-a6ecdfc1` |
-| Notification from the handler without the mask round trip, event-list race fix | qualified on the board | 4 kHz wakes of 10 µs or more fall from 1.43% to 0.17% | `scheduler-task-path-wake-tail` |
-| Per-object locks for queues, event groups and stream buffers (the only scheme) | qualified on the board | Six soaks of the merged kernel returned exact output; the task path is unchanged within the run-to-run spread; independent objects do not wait for each other (`objects` emulator case) | `1793685079986070508-ab781052`, `1793684142662104594-42dca3b9`; [design](../designs/scheduler-partitioned.md#object-locks-queues-event-groups-and-stream-buffers-lock-their-own-object) |
+| Per-core queues, remote wake, notifications, migration and task descriptors | board-demonstrated | Five 25 s soaks at 10 kHz returned with exact recognition output | `scheduler-owner-exit-guard-validation` in the [scheduler board records](../evidence/scheduler.jsonl) |
+| Control interrupt above the kernel API mask | board-demonstrated | At 10 kHz, wake maximum 3.6 µs and p99.99 3.0 µs over 1,254,587 periods. Maximum jitter 3.4 µs. The workload ran Mimus without the four-core memory streaming fixture | `scheduler-owner-exit-guard-validation`, `scheduler-robot-target-results` in the [scheduler board records](../evidence/scheduler.jsonl) |
+| Task wake in the control interrupt diagnostic | board-demonstrated, target missed | At 1, 2 and 4 kHz, maxima of 23.5–31.5 µs and p99.99 of 19.7–24.5 µs | `scheduler-long-runs-kernel-verdict`, `scheduler-task-path-wake-tail` in the [scheduler board records](../evidence/scheduler.jsonl) |
+| Boot-time task reporting and interrupt encodings | host-checked | Boot reporting uses registered task state and priority. Linked checks reject regressions in boot reporting and interrupt encoding | [QEMU and linked checks](../../checks/scheduler-control-linked.py) |
+| Owner-local precise waits and notification timeouts | host-checked and board-demonstrated | Each of two comparisons met the 1 µs maximum-wake allowance on CPUs 1–4, 6 and 7 | [Timing conditions and results](latency.md#precise-waits-and-notification-timeouts) |
+| One-shot service, idle entry and deadline recovery | host-checked | QEMU exercises a due, unarmed or out-of-sync timer and runnable work published before idle | [QEMU fixture](../../checks/scheduler-idle-timer-qemu.c) · [Linked negative controls](../../checks/scheduler-control-linked.py) |
+| Application-declared real-time cores | host-checked and board-demonstrated | The declared-core fixture kept streams on CPUs 2–5 and recorded maxima of 7.2 µs on CPU1 and 6.4 µs on CPUs 6–7 | [Admission and board comparison](../designs/scheduler-realtime.md#declaration-admission-and-placement) |
 | Wake and publication models | host-tested | Finite abstractions | [design](../designs/scheduler-partitioned.md#validation-exercises-ownership-transitions-and-hardware-completion) |
-| Direct self-suspension and interruptible control preparation | host-tested; board timing target not met | Self-suspension drains no controls; maintenance attempts at most sixteen distinct records; full batch cost remains unqualified | [timing records](../evidence/scheduler-latency-measurement.jsonl); [measurement scope](../designs/scheduler-latency-measurement.md) |
-| Per-core scheduler PMU windows | host-tested; one board diagnostic returns normally | Cached walks; effective clocks 1793 and 1998 MHz; retained target windows have zero TLB walks; instrumented CPU0 tick reaches 165.917 µs | `1794497365941804086-44d410dc`; [counter scope](../designs/scheduler-latency-measurement.md#per-core-pmu-windows-retain-separate-event-banks) |
 | Diagnostic exclusion from production | host-tested | Default production OS and mimus builds contain no latency recorder, scheduler trace, scheduler PMU capture or restore-span implementation | `scheduler-production-measurement-exclusion`; [audit record](../evidence/scheduler-latency-measurement.jsonl) |
-| One-shot local timers on CPUs 1-7 | board-tested, one run | CPUs 1-3 awake 0.59, 0.76 and 0.32%; CPU0 busy tick 14,018 cycles | `1794692009857062646-48facc67`; [design](../designs/scheduler-partitioned.md#one-shot-local-timers-replace-periodic-scheduler-ticks) |
-| CPU0 one-shot local timer | Board-tested. Loaded wake bar missed. | 10 timer interrupts per quiet 100 ms, 99.72% scheduler-accounted idle. One rejected run recorded a 4.426 ms CPU0 wake. | [scheduler board records](../evidence/scheduler.jsonl) |
-| Capacity hints, topology-driven placement, EDF/CBS | open | None | [design](../designs/scheduler-partitioned.md#open-work) |
 
 ## Known limits
 
-- **Real-time wake latency with system information.** Per-task CPU timing is off on cores 1–7. With no reader,
-  every increase in worst busy-phase wake latency was within that core's spread across three control runs.
-  Only CPU1 exceeded the 1 µs acceptance threshold, with a 1.583 µs increase against a 2.917 µs control spread.
-  With `top` active on CPU0 and cores 1–7 waking on their own timers, all seven met the 1 µs allowance
-  against the CPU0-tick release controls. CPU5's worst busy-phase wake was 36.500 µs on its own timer and
-  67.458 µs when CPU0's tick released it. Applications use the local-timer path. The separate CPU0-tick
-  series measured a 6.750 µs increase on CPU5 with the reader active.
-  [Local-timer and CPU0-tick board runs](../evidence/scheduler.jsonl) (`5dc543a9f`, local run `1796954571611665181-dd34caea`) · [No-reader and CPU0-tick comparison](../evidence/sysinfo-latency.jsonl)
-- **Idle pull is on in the default fork** and every fork figure was measured with it on. A missed pull is a performance defect only: it cannot lose or duplicate a task, move a pinned task or invert priority. The cost of a miss is unmeasured. The eight-core check's stranding phase fails on the wall clock about 1 run in 50 at host load 30 and in none of 43 runs on the instruction counter.
-- **Unmasked task-lock wait.** An EL0 task cannot read the mask, so the wait infers an open mask from a zero critical nesting count. A bare `portSET_INTERRUPT_MASK` outside a critical section can wait with the mask raised for at most 100 µs. The limit is checked only when an event wakes the core, so a wait behind a long holder can last as long as the holder (914 µs once).
-- **Panic fixed.** One fork soak panicked before the exit guard existed (`1793608348858278119-8f8e4282`). A QEMU case reproduces it, and the fixed image ran 16 clean soaks. Board hours with control interrupts stay a watched item.
-- Heterogeneous placement and hardware idle-state residency remain unqualified.
+- With `top` on CPU0, memory streams on CPUs 4–7, unpartitioned L3 and
+  IRQ FP saves enabled, the secondary-core local timer comparison met
+  the 1 µs allowance on all seven secondary cores. CPU5's maximum fell
+  from 41.625 to 37.667 µs. This comparison excludes CPU0 from acceptance.
+  The separate CPU0 one-shot comparison missed the allowance, and one
+  run skipped four sample periods. [Latency status](latency.md) ·
+  [Scheduler board records](../evidence/scheduler.jsonl)
+- The default enables idle pull. Board soaks demonstrate that tasks are
+  pulled. The performance cost of missed pulls remains unmeasured.
+- CPU0 one-shot operation is enabled in production. A board timing series
+  with the current idle-entry and timer-reconciliation code is still
+  required. Full tickless qualification also needs hardware idle residency
+  and sustained wake measurements.
+- Above-mask control interrupt measurements occupy PPI30 on secondary
+  cores. Qualifying control jitter alongside local scheduler timers
+  requires a diagnostic that keeps those timers available.
 
 ## Per-object locks
 
-Queues, event groups and stream buffers lock their own hashed slot instead of the two global locks. The object model verifies that unrelated slots do not wait for each other. Board comparisons establish no task-path latency improvement from these locks. Driver critical sections and scheduler compatibility sections retain global exclusion; the [locking design](../designs/scheduler-partitioned.md#sections-that-keep-the-global-locks) defines their scope.
+Queues, event groups and stream buffers use hashed task-side and
+interrupt-side locks. Independent hash slots can progress concurrently.
+Scheduler compatibility sections retain global exclusion.
+[Lock status](scheduler-locks.md) ·
+[Locking design](../designs/scheduler-partitioned.md#sections-that-keep-the-global-locks)
 
 ## Open work
 
-1. Shorten CPU0's task wake path under load. A timer IRQ can select idle and defer deadline handling to a second interrupt while the outgoing task's frame is saved. The task wake path still needs qualification against the 10 µs 99.99th-percentile target.
-2. Bound the masked work after control preparation and isolate dispatch and recorder costs. One maintenance entry attempts at most sixteen distinct records; its full physical batch cost remains unqualified. The unlock event must precede lifetime callbacks, so it cannot be deferred across records. A second event is emitted only when those callbacks run.
-3. Run five soaks of the global-lock images with the notification change to isolate its 4 kHz effect; repeat the A76 task-path soak and measure recognition time with the task path on those cores.
-4. Bound owner work at interrupt exit and shorten the yield and mask supervisor calls. The retained C exit reaches 71.792 µs in the instrumented CPU workload. Add a serialized recorder endpoint when both interrupt masks open; a deferred FromISR close can otherwise omit that boundary. The [timing records](../evidence/scheduler-latency-measurement.jsonl) describe this coverage limit and the unresolved CPU0 wake regression.
-5. Provide an abortable queue lock so a waiter can take its place with the mask open.
-6. Sweep the eight-core soak for masked spans; the earlier 95 to 206 µs stock spans did not recur under the mimus load.
-7. Idle pull: fix the missed pull or measure it on against off on the board.
-8. Control-path long runs (10^6 periods) at 1 to 8 kHz; only 10 kHz has them.
-9. Qualify heterogeneous placement and measure hardware idle-state residency.
-10. Move the control-interrupt measurement off PPI30 the next time it is needed. It uses PPI30 on CPUs 1-7, so its builds keep CPU0's periodic release and do not measure the shipped timer path.
-11. After per-core precise deadlines (stage 7), revisit the woken-frame prefetch (stage 6c, work/sched-stage6-1114). Over three runs it lowered the mean busy wake on every one of CPUs 1-7 and CPU4's and CPU6's worst by about 4 µs, but at a cold wake 0 on CPUs 1-3 it added about 2,200 cycles of interrupt-exit work, which put the whole-phase worst over stage 5's on CPU1 and CPU3. Test skipping the prefetch on the first wake after a phase change, and enabling it only on the cores where it helps.
-12. Explain the A76 cost of a per-core port line before trying it again (work/false-share-1115, 0cd0772ea). The SMP port keeps each core's critical nesting depth, ISR yield flag and interrupt nesting depth in three arrays of eight words. In the latency image the arrays are not line-aligned and span four 64-byte lines that every core writes, two of them shared with boot-only flags and a cause-bench word. The change moved the three words into each core's own `xPortCoreStates` line. Six interleaved runs on 3-1, three of the latency bar image without the change (8c0f8b89) and three with it (6e1300d1), both with `configSS_IRQ_SAVES_FP` 0:
-    - On CPUs 1-5, the change lowered the mean busy wake by 0.7-3.0 µs and kept the three-run worst within the bar (the unchanged image's worst plus 1 µs).
-    - On the A76 cores it missed the bar: CPU6 23.6 against 23.2 µs, CPU7 21.3 against 20.8 µs. CPU7's mean rose by about 1.1 µs in each of the three runs.
-    - The 64-byte layout does not explain the A76 result. In the changed image each core's state is its own aligned line, with no other object in it and the new words at offsets 24-47. CPU7's line is followed by the first `xPortLocks` line in both images.
-    - Two differences remain untested. The repository holds no A76 reference for either:
-      - Pairing of 128-byte-aligned lines: without the change, CPU6's and CPU7's lines form one aligned pair. With it, CPU7's line pairs with the interrupt lock's line and CPU6's with CPU5's.
-      - Code placement: the IRQ handler is 11 instructions shorter, which moves every later function.
-13. Make the precise wait on CPUs 1-7 as cheap as a tick wait before trying per-core precise deadlines again (stage 7, work/sched-stage7-1115, 7b779f2e3). In that change a precise wait (`sunstone_deadline_wait_until`) on CPUs 1-7 enters the CPU's own deadline heap through a notification wait with a counter deadline (`ss_kernel_notify_take_until`), and expiry no longer passes through CPU0. Nine interleaved runs on 3-1, all with `configSS_IRQ_SAVES_FP` 0, in which the wake tasks of CPUs 1-4, 6 and 7 wait for their next tick boundary:
-    - T (560decd0, bringup b1f0165f7) waits one tick on the CPU's own timer. B (adbe3dfc) uses today's precise wait through CPU0. C (688d1175) uses the change.
-    - C misses the bar (T's three-run worst plus 1 µs) on CPUs 1, 2, 3, 6 and 7 by 0.6-4.2 µs and meets it on CPU4. Its mean busy wake is 1.9-3.1 µs above T's on each of those cores. Excluding run c1, which followed an NPU run on the same board, does not change the result.
-    - The wake segments place most of C's extra time after the context switch: from switch end to the task's running stamp takes about 4,000 cycles against 1,600 on CPUs 1-3. The expiry takes about 400 cycles more. Both are the notification wait's and the runtime's return path, which the tick delay does not take.
-    - B's mean busy wake is 51-100 µs on those cores. The deadlines fall 0-1 µs after the tick boundary, so CPU0 takes its own tick before its deadline interrupt and then notifies the six cores one after another. CPU0 linked 113-125 of 128 busy wakes in B and 128 in T and C.
-    - On QEMU's single TCG thread with an instruction count, the change's host fixture (`checks/scheduler-precise-qemu.c`) saw a CPU0 tick wait end 6-11 ms late after a remote notify, and bringup showed the same, with CPU0 re-entering its service pass with no work. That is an artefact of the emulator, not a board stall. In the 19 latency runs of stage 5, stage 5 plus A, the false-share series and this series, the 64- and 128-sample phases took 65-67 and 129-130 ms, CPU0's main task, which waits one tick at a time after notifying the other cores, crossed between phases in 1.03-2.03 ms, and CPU0's tick-released wakes stayed at or below 52 µs.
-    - CPU0's largest timer interrupt was 22.1-22.8 µs in T and 5.8-8.2 µs in C, over 1291-1292 interrupts in each run. In both images CPU0's tick reads only CPU0's deadlines.
-    - A second change (stage 7b, work/sched-stage7b-1115, 7b621e620) finishes a precise wait's timeout in its expiry. The owner core's expiry already holds the interrupt mask, so it completes the notification wait there and stores the outcome in the task. The woken task then returns from its yield without a second masked section, and `ss_kernel_notify_take_until` returns the kernel's outcome to the runtime. The latency image also counts every period of the measured phases that gives no sample, per core, with its reason. Nine interleaved runs on 3-1, all with `configSS_IRQ_SAVES_FP` 0, the dropped-wake count, and the same resume marks in every image, so their totals compare with each other and not with the stage 7 runs:
-      - T (2b0b0192) waits one tick on the CPU's own timer. C′ (c4e36145) uses precise waits with the change. D (cab8b4ea) waits one tick on the same counter-keyed kernel as C′.
-      - No run dropped a wake on any core. Every run linked 128 of 128 busy wakes on every core, with a nested count of 0, and returned. No other board entry ran on 3-1 during the series.
-      - C′ misses the bar on all six judged cores, by 1.2-4.4 µs. It takes its worst wake at wake 0 in 14 of its 18 judged core-runs, and its three-run worst wake 0 is 2.7-6.2 µs above T's on each judged core. Its mean busy wake is 0.3-2.0 µs above T's, against 1.9-3.1 µs for C in stage 7.
-      - The change cut C′'s extra time after the context switch: from switch end to the running stamp, C′ takes 395-1,008 cycles more than T on CPUs 1-3, against 2,288-2,627 in stage 7. Most of what remains lies between the return of the kernel's wait call (`ss_kernel_notify_take_until`) and the return of the task's wait: 214-998 cycles against 54-57 in T. From the task's resume after its yield to that call's return, C′ takes 125-154 cycles against 60-64 in T. On CPUs 1-3 the expiry takes 6-129 cycles more than C's in stage 7.
-      - D meets the bar on CPUs 1, 3, 4, 6 and 7 and misses it on CPU2: 19.2 against 16.7 µs, at wakes 3 and 29 of two runs. Its mean busy wake is within 0.3 µs of T's on each judged core except CPU4, where it is 0.5 µs higher.
-      - In all three images the largest part of the time after the context switch lies between the switch end and the woken task's first instruction after its yield: 1,350-1,570 cycles on CPUs 1-3, 4,900-5,400 on CPUs 6 and 7, and 10,500-14,300 on CPU4. That span holds the end of the switch, the restore of the task's registers and the return from the interrupt. From the switch end to the running stamp, CPUs 4-7, which run the streaming load, take 26-35 level 1 data cache refills per wake, against 2-7 on CPUs 1-3.
-      - CPU0's largest timer interrupt was 21.2-21.6 µs in T, 5.1-7.5 µs in C′ and 5.8-6.5 µs in D. The counter-keyed kernel lowers it with tick waits as well as with precise waits.
-      - CPU0 and CPU5, which are not judged, had three-run worst busy wakes of 51.2 and 54.0 µs in T, 53.5 and 53.5 µs in C′, and 48.3 and 52.4 µs in D.
-    - Stage 7c moved the OS services to CPU0. In stage 7b the thermal service, created with no affinity, ran on CPU2: CPU2's busy wakes were slow every 25 wakes, the service's 25 ms read period, and CPU2 took 252-291 interrupts per run against 197 on CPU3. Since 8ee928c39 an OS service created without an affinity runs on CPU0 alone (`os_space_default_affinity`, `include/os_space.h`). Six interleaved runs on 3-1, T (506f361d) and D (68045cee) as in stage 7b with bringup merged. Since stage 7b no file under `kernel/`, `runtime/`, `patches/` or `apps/latency/` changed; on the scheduler, thermal and placement paths the placement is the only change:
-      - No run dropped a wake on any core. Every run linked 128 of 128 busy wakes on every core, with a nested count of 0, and returned. No other board entry ran on 3-1 during the series.
-      - CPU2 took 197 interrupts in every run, as CPU3 did. Its slow mid-phase busy wakes (at least 4 µs above the run's median) fell from 9 to 8 over three T runs and from 16 to 0 over three D runs, and no longer recur every 25 wakes. Its three-run worst wake is 15.2 µs in both images, against 15.7 in T and 19.2 in D in stage 7b.
-      - D meets the bar on CPUs 1, 2, 4, 6 and 7 and misses it on CPU3 by 0.5 µs: 15.6 against 15.1 µs, at wake 0 of its first run. D's three-run worst is 0.2-2.0 µs below T's on CPUs 1, 4, 6 and 7 and 0.1 µs above on CPU2. D takes its worst wake at wake 0 in 11 of its 18 judged core-runs, T in 6. The mean busy wakes of the two images are within 0.2 µs on CPUs 1-3 and 7; D's is 0.9 and 0.8 µs lower on CPUs 4 and 6.
-      - CPU1 took 583 interrupts per run, 386 of them SGIs, in every run of stages 7b and 7c. The latency-cause benchmark sends them from CPU0 to CPU1 after the measured wakes, so they are part of the measurement. An earlier reading of the stage 7b records that called them a second service load on CPU1 was wrong.
-      - CPU0, which is not judged, took 1,392-1,394 interrupts per run in both images, against 1,392-1,394 in T and 1,282-1,283 in D in stage 7b. Its largest timer interrupt was 7.8-11.6 µs in T, against 21.2-21.6 in stage 7b, and 12.3-15.0 µs in D, against 5.8-6.5. Its three-run worst busy wake was 50.0 µs in T and 47.5 µs in D; CPU5's was 69.0 and 58.2 µs.
-      - The run's session (removed 2026-12-13) granted no NPU and the image links no video decoder, so neither service ran. Whether those services move to CPU0 needs a run whose application opens them.
-      - D was built without `SUNSTONE_LATENCY_PRECISE`, so its wake tasks wait one tick (`vTaskDelay(1)`) and make no precise wait: the stage 7c D result says nothing about precise waits.
-    - Stage 7d (work/sched-precise-1208, 5158c5939) ports stage 7b onto bringup f57ad9109. Each deadline slot is one cache line, as bringup already has it. CPU0 scans only the slots published on its own path, recorded in a bitmask, and a wait on CPUs 1-7 never publishes its slot. With no notification first, the expiry completes the timeout under the notification gate; a notification that wins the gate first keeps the outcome. The expired return has the shape of `vTaskDelay`'s: after the svc, `ss_kernel_notify_take_until` tests the flag the expiry set and returns, and a notified wait finishes in a separate cold function. It takes no interrupt mask and no lock. `checks/scheduler-precise-qemu.c` checks each of these, and `checks/scheduler-control-linked.py` refuses a mutant of each.
-      - A first build (b8a82188) returned through the shared notification wait. At busy wake 0 on CPUs 1-3 its return touched four cache lines that the wait's entry, 1 ms earlier, had not fetched, and from the switch end to the running stamp it took about 1,580 cycles more than the tick wait, with 12-15 level 1 instruction refills against 3-7. Over three interleaved runs with bringup's tick wait (25ec8c2a) it missed the bar on CPU2 by 1.0 µs and CPU3 by 1.2 µs, both at wake 0. The current return touches one such line, in 25 instructions against 47.
-      - Six interleaved runs on 3-1, all with `configSS_IRQ_SAVES_FP` 0: T (25ec8c2a, bringup's tick wait) and C (a23fce2b, the precise wait). Every run returned and linked 128 of 128 busy wakes on every core.
-      - C meets the bar on all six judged cores, with 0.8-2.1 µs to spare: CPU1 14.4 against 14.6 µs, CPU2 13.9 against 14.9, CPU3 14.2 against 14.0, CPU4 36.7 against 37.8, CPU6 22.1 against 23.0, CPU7 22.6 against 23.2.
-      - C's mean busy wake is within 0.15 µs of T's on CPUs 1-3 and 0.3-0.4 µs lower on CPUs 4, 6 and 7. Its mean wake 0 on CPUs 1-3 is 12.8 µs against 12.9 in T. CPU5, which is not judged, falls from 39.5 to 35.1 µs mean and from 57.6 to 48.3 µs worst.
-      - At wake 0 on CPUs 1-3, from the switch end to the running stamp, C takes about 470 cycles more than T (2,510 against 2,040). Its level 1 instruction refills there are still about 6 more than T's (12.7 against 6.7), against a predicted 2 to 5, so the refill count fell less than the cycles did; the cause build counts no instructions retired.
-    - Stage 7e (work/sched-keyed-1208, a050c2bc3) finishes every timed notification wait in its expiry, the tick timeouts of `ulTaskNotifyTake` and `xTaskNotifyWait` as well as the precise wait. The woken task of a timed-out wait returns without masking interrupts again. `checks/scheduler-precise-qemu.c` covers the tick-timeout finish, the value a state wait reports, a notification that wins at expiry, 41 raced notifications, a re-pin, a suspension with and without a notification, an abort and a deletion during the wait. `checks/scheduler-control-linked.py` refuses a stale expiry flag and a return that masks again. The latency image's `SUNSTONE_LATENCY_NOTIFY_TIMEOUT` mode times each busy wake of CPUs 1-4, 6 and 7 through a one-tick notification timeout that nothing notifies. Six interleaved runs on 3-1 in that mode, all with `configSS_IRQ_SAVES_FP` 0: T (46f56251, the kernel of fdec296e0) and C (e265e60b, the change):
-      - Every run returned and linked 128 of 128 busy wakes on every core.
-      - C meets the bar on all six judged cores, with 0.1-3.2 µs to spare: CPU1 14.2 against 16.3 µs, CPU2 15.8 against 16.0, CPU3 15.4 against 14.5, CPU4 36.9 against 38.6, CPU6 25.6 against 25.4, CPU7 22.4 against 24.1.
-      - C's mean busy wake is 1.0-1.2 µs lower than T's on CPUs 1-3, 1.8 µs lower on CPU4, 1.2 µs on CPU6 and 0.7 µs on CPU7.
-      - From the switch end to the running stamp, averaged over all busy wakes, C takes 1,780-1,840 fewer cycles on CPUs 1-3, 3,200 fewer on CPU4, 2,540 on CPU6 and 1,980 on CPU7. The expiry part changes by -240 to +80 cycles.
-14. Cut the wake-0 excess on CPUs 1-3 with wake-path code locality. In the stage 7b and 7c series (three runs each of T and D), busy wake 0 on CPUs 1-3 took 5,500-8,600 cycles more than the mean of wakes 1-127, with 6-17 more level 1 instruction refills, 10-15 more level 2 refills, 6-8 more level 3 refills and 0-3 more level 1 data refills; the median of the cycles not counted as backend stalls was about 4,800 above. The deadline-to-entry span was also 0.4-1.2 µs longer. On CPUs 4, 6 and 7, which stream between wakes, the excess is backend time. At the measured DRAM latencies (152 ns idle, 416 ns streaming, `docs/designs/dram-bandwidth.md`) and 61-101 ns per level 3 hit, the extra refills cost 1.1-4.2 µs. The static wake path (timer interrupt entry to the task's resume) is 71 C functions plus the port's entry and exit, about 29 KiB, spread over 1 MiB of text inside one 2 MiB block mapping. Grouping it alone would save about 8% of its lines, 0.1-0.3 µs. The plan pairs a contiguous wake-text section with one `prfm plil2keep` pass over it when a core arms its timer from stopped (`ssKernelLocalArm`), and predicts up to 1.1-4.2 µs off wake 0 on CPUs 1-3 and no change on later wakes. Next step: one board run of T counting instructions retired (0x08), front-end cache stalls (0xE1), front-end TLB stalls (0xE2), and level 2 and level 3 refills at wake 0, and continue only if front-end cache stalls make up most of the excess. The numbers come from the wake segments of the stage 7b and 7c records in `docs/evidence/scheduler.jsonl`.
-15. Finish floating-point design (a) for application tasks. Step 1 (work/app-fp-1115) builds application sources without `-mgeneral-regs-only`, and the exception-code walk (`checks/irq-general-regs.py`, rule 4) excludes only each application's init hook and main. Any other application function whose address is taken, such as a task entry the application creates or an owner-table entry, counts as a target of the walk's indirect calls, so its unit must keep the flag. Today `apps/cpu-npu-concurrency/platform-puts.c`, the table-walks sources and `apps/gpu-queue-peer/main.c` keep it for that reason (`cmake/a733-os.cmake`, `apps/cpu-npu-concurrency/cmake/application.cmake`). Until the remaining steps land, NEON in G2D or mimus works only in code that the init hook and main reach directly. Next steps: mark task entries so the walk leaves them out, with a mutation that drops a mark; look the marks up per port; then one board pair with a trap run. The rule-2 test also accepts a unit that carries the flag together with an `-Xclang -target-feature +neon` override, as the CPU and NPU load application's `main.c` does; the walk proof should refuse that.
-16. Finish the deadline runtime's remaining review items. A deadline wait finds its task and slot with one read of the task register (`include/sunstone_task_self.h`, checked by `checks/deadline-self-lookup.py`), but `sunstone_deadline_notify_index` (`apps/os/application.c`) still makes its own current-task and task-tag calls on every wait; read the tag from the same TCB. Three items from the code review of the deadline slots remain: count each image's task creations once from the linked code (`checks/deadline-owners.py`); size the host builds without including `os-services.h` from `include/sunstone_deadline.h`; and move `mutant_image` from `checks/deadline-owners.py` into `checks/harness.py`, which `checks/deadline-self-lookup.py` then imports.
+1. Repeat the CPU0 one-shot comparison with the current default image and
+   IRQ FP saves enabled. Require consecutive periods on every core, capture
+   deadline-to-dispatch time and measure quiet-state hardware residency.
+2. Measure masked work through the full owner dispatch and restore path
+   against the 25 µs budget. The sixteen-record maintenance limit bounds
+   work per pass. The complete elapsed time remains unqualified.
+3. Measure the 10 µs p99.99 task wake target under representative CPU,
+   device and service loads. Characterize above-mask control jitter with
+   memory streaming and collect long runs at 1–8 kHz. Keep the measured
+   control interrupt and task deadlines separate. For a loop that waits
+   on an owner request, include queued work ahead of that request in the
+   response time. [Priority lending limits](../designs/scheduler-realtime.md#an-owner-serves-at-its-callers-priority)
+4. Measure a pinned control task alongside the intended camera and lidar
+   loads. Start with the same pinned control task and the existing bulk
+   stream fixture. Measure every release through completion, including
+   load steps. Compare placement with and without the L3 split before
+   spending ways on the control loop. The synthetic comparison changed
+   the quiet-core maxima by less than 1 µs with partitioning and reduced
+   bulk stream throughput by about 4%. Capacity-based placement and
+   EDF/CBS scheduling remain open.
+   [Placement comparison](../designs/scheduler-realtime.md#board-measurement)
+5. Count deadline owner slots from linked task creations and avoid the
+   extra task-tag lookup in the deadline notification-index path.
+   [Owner-count check](../../checks/deadline-owners.py) ·
+   [Notification-index implementation](../../apps/os/application.c)
 
 ## Evidence
 

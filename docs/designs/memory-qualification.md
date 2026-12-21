@@ -1,6 +1,14 @@
 # Design: returning memory qualification image
 
-Status: **implemented** and host-modeled (Unicorn emulation, planner and table checks). **Qualified on the board** for the data-line, address-line, window-scan and page-signature tests over the 12,224 MiB tested map: a run of mask data+address+signature on port 3-1 passed with no alias and no beacon (record `1793600664425885881-a871e54d` in [the memory-dma evidence](../evidence/memory-dma.jsonl)). The march, the bandwidth and latency harness and the full multi-run session have not run on a board, and every time figure for them is *estimated* from the cost model in the record `memory-qualification-cost-model` of [the evidence file](../evidence/memory-qualification.jsonl). The DMA0 cache-maintenance and reachability cases (test 7) are **open**: they are not built, and admission refuses their contract bits. [memory-qualification.md](../memory-qualification.md) describes the image as built.
+**Status** — The native probe is implemented and host-modeled. After a FEL
+training restore, both boards passed the scan, page signature and March C-
+over 12,224 MiB with no mismatch. March C- took 61.339 s on port 3-1 and
+61.328 s on port 3-3. Port 3-1 also passed the data-line and address-line
+tests in a separate run. The bandwidth and latency harness, chained resume
+across several contracts and the unimplemented DMA0 tests remain open.
+[March records](../evidence/memory-qualification.jsonl) ·
+[Address tests](../evidence/memory-dma.jsonl) ·
+[Probe implementation](../memory-qualification.md)
 
 Readers are assumed to know AArch64 caches, translation and Advanced SIMD (NEON), the returning platform in [a733-kernel.md](../a733-kernel.md) and [performance-architecture.md](../performance-architecture.md).
 
@@ -262,7 +270,9 @@ Changes outside the package, all selected by the memtest build definition `SUNST
 
 ## Qualified figures
 
-All figures come from host models ([record](../evidence/memory-qualification.jsonl) `memory-qualification-host-models`); none is a board measurement.
+The table records host model figures from `memory-qualification-host-models`.
+The board timings above cover one full-map run per port.
+[Evidence](../evidence/memory-qualification.jsonl)
 
 | Metric | Figure |
 | --- | --- |
@@ -389,7 +399,13 @@ access.
 
 ## Open work
 
-1. **Return path for the full session.** The image uses the legacy secure-timer monitor, which has no host-armed WDT0 contract or RTC breadcrumbs; the development runner has no memory-test kind. The owner supplies both before the march runs on a board.
-2. **DMA0 cases** (test 7): build the cache-maintenance and reachability cases and the admission-record link.
-3. **Board evidence that would confirm the design.** Every record of a session shows a remote-writer mask of OR100, CE and USB0 only, SError unmasked, a passing scan and address-line result for bits 6–33, no mismatch, no unconfirmed hit and no digest change. The first run passes the signature with no abort, and the resume addresses chain across the tested map. With a DMA admission record, both cache cases pass with stale controls and the guard matrix passes for bits 32 and 33. The first record carries the harness table and clock words, and measured scan and march times replace the estimates. The prediction is the record `memory-qualification-board-session`.
-4. The user's acceptance of the remote-writer, bus-stall and recovery-region residuals must be in the run log before any contract is prepared.
+1. Run the bandwidth and latency harness and verify resume across several
+   bounded native probe contracts. Each record should show the contracted
+   coverage, a passing scan, the admitted remote-writer mask and the correct
+   resume address. The first record also reports the harness table and
+   operating clocks.
+2. Implement the DMA0 cache-maintenance and reachability cases and link their
+   authority check to the native probe. Verify stale-cache controls and
+   address bits 32 and 33 with protected guards.
+3. Record acceptance of the remote-writer, bus-stall and recovery-region
+   residuals before preparing a qualification contract.

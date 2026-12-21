@@ -1,45 +1,50 @@
 # Audio
 
-**Status: implemented.**
-
-I2S0 capture, playback, cyclic cancellation and drain use the FreeRTOS DMA
-service, the cyclic stream driver and the native cache adapter. The OS links the
-I2S0 receive service. Secure EL3 checks and establishes the DMA0 handoff in the
-running image (apps/os/dma-open.c). The headset service library
-was retired on 2026-12-13; a Bluetooth headset's microphone reaches the
-application through the Bluetooth controller service's HFP gateway
-([HFP](../bluetooth-hfp.md)). See [OS composition](../designs/one-os-image.md).
-
-**Board-qualified scope:** A standalone returning diagnostic exercises I2S0
-internal loopback on port 3-3, including cyclic cancellation, drain and raw-ring
-overrun. The returning OS image on that port captured 8,192 mono samples from
-an empty header with the I2S0 input pulled low, drained DMA0 and returned to
-ROM. External microphone and headset operation remain unqualified.
+The integrated OS provides finite I2S0 header capture, immediate or paced PCM
+replay, and Bluetooth Hands-Free Profile (HFP) audio. The internal I2S0
+stream interface also implements cyclic receive. The board has no built-in
+microphone and no external I2S microphone is attached. The integrated OS
+has no I2S0 header playback, I2S1 Bluetooth PCM or I2S3 HDMI audio service.
+[Board wiring](../board-wiring.md) · [I2S0 interface](../i2s.md)
 
 ## Capabilities
 
-| Capability | Status | Key figure | Evidence or design |
-| --- | --- | --- | --- |
-| Standalone I2S0 internal loopback, cyclic cancellation and drain, raw-ring overrun | qualified on the board | 16 kHz mono, 32-bit samples, 72 copied periods in three rounds | [audio.jsonl](../evidence/audio.jsonl) |
-| Returning OS capture from a biased I2S0 input | qualified on the board (returning lifetime, removed 2026-12-13 with its fixture `apps/audio-returning`) | Four 4,096-byte periods at 16 kHz mono. Open took 0.738 ms. Capture through stop took 514.143 ms for 512 ms of nominal PCM time. | [audio evidence](../evidence/audio.jsonl) |
-| HDMI audio streaming through I2S3, four 4,096-byte periods, up to 576,000 frames | host-tested (its image was deleted on 2026-12-13 with the session) | 50,177 frames and 50 periods in the modeled run | design, `hdmi-audio-streaming-software` |
-| Bluetooth headset voice-recognition capture (CVSD and mSBC) | host-tested in the controller's HFP gateway; the OS headset library that measured the segments is retired (2026-12-13) | headset library: 2,090,169 owner instructions per 48,000-byte CVSD segment; mSBC decode adds about 36,800 instructions per 60-byte frame | [HFP](../bluetooth-hfp.md), `checks/bt-classic-profiles.py`, `checks/bt-msbc.py`; earlier [design](../designs/bluetooth-voice-recognition.md), `bluetooth-voice-recognition-measure` |
-| I2S and native UART owner notification waits | host-tested | modeled quiet I2S/UART rates 1,000 to 0 wakes/s; the retired headset segment client 4 to 0 wakes/s | [audio owner](../designs/dma-audio-owner-events.md), [UART owner](../designs/bluetooth-uart-events.md) |
-| Capture buffer from the unified ledger at admission | host-tested | an EL0 write to the capture buffer passes in QEMU and faults when it is taken for EL1 only; the retired headset's state came from the ledger too (headset fixture image `.bss` 3,210,688 to 1,905,296 bytes) | [unified memory](../designs/unified-memory.md) (Device owners), `checks/qemu-os-boot.py` |
-| External microphone and headset operation | open | none | open work 3 |
+| Path | Evidence and limits |
+| --- | --- |
+| I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation, overrun and fault containment. The current owner still needs physical qualification. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
+| I2S0 internal loopback on port 3-3 | A standalone board diagnostic copied 72 receive periods in three 16 kHz mono, 32-bit rounds and exercised cyclic cancellation, drain and raw-ring overrun. The controller routed its transmit pattern internally. [Audio evidence](../evidence/audio.jsonl) |
+| I2S0 biased header input on port 3-3 | A returning OS fixture captured 8,192 zero samples in four 4,096-byte periods at 16 kHz mono. Open took 738 µs and capture through stop took 514.143 ms for 512 ms of nominal audio. The fixture drained DMA0 and returned to ROM. The pull-down on the empty input supplied defined silence. [Audio evidence](../evidence/audio.jsonl) |
+| Application PCM replay | The generic capture API accepts recorded PCM from application memory and can pace delivery against cumulative sample duration. The OS can exercise the external speech recognizer with recorded 16 kHz mono input while microphone hardware is unavailable. [Replay check](../../checks/os-audio-replay.py) · [Application ABI](../../include/sunstone_app.h) |
+| Bluetooth HFP over controller HCI | The gateway delivers 8 kHz CVSD-derived PCM or decodes mSBC to 16 kHz PCM over the radio owner's HCI/UART1 path. With an emulated Hands-Free peer on port 3-1, board runs received 512 contiguous tone samples at 8 kHz and two 1,024-sample tone captures at 16 kHz with voice activation. Reconnect and disconnect were also exercised with that peer. Acoustic input, headset interoperability and uplink playback remain unqualified. [HFP interface](../bluetooth-hfp.md) · [Board evidence](../evidence/bluetooth-voice-recognition.jsonl) |
+| Bluetooth module PCM over I2S1 | The schematic connects the module's PCM pins to I2S1. That route needs a native clock, pin and DMA binding and its own qualification. HFP currently delivers audio through UART1. [Board wiring](../board-wiring.md) |
+| HDMI audio over I2S3 | The internal route uses I2S3 transmit and DMA0 request 6. A retired streaming image moved 50,177 frames through 50 periods in a host model. Native HDMI display support does not provide PCM output. Serializer drain and sink audio remain unqualified. [Route sources](../hdmi-audio-sources.json) · [Streaming evidence](../evidence/hdmi-audio-streaming.jsonl) |
 
 ## Open work
 
-1. Measure the unguarded DMA ordering margin.
-2. Qualify external microphone and headset operation, including physical pairing, interoperability and safe shutdown.
-3. Keep the generic capture and paced or recorded input services independent of the external recognition application.
-4. Make the HDMI audio variants configure on their own, or state what they need: `-DSUNSTONE_HDMI_AUDIO_STREAM=ON` alone stops with `HDMI streaming requires audio and USB`, and `-DSUNSTONE_HDMI_AUDIO_USB=ON` alone with `HDMI audio observation requires the finite audio profile` (cmake/a733-hdmi-application.cmake).
+1. Qualify finite capture and shutdown through the current shared owner with
+   known header input. Measure continuity across DMA periods and exercise error
+   return while channel 1 is active. Cover failed clock setup after a partial
+   register update and failed cyclic submit after channel enable. For cyclic receive, measure the margin
+   between DMA completion visibility and buffer reuse before relaxing the guard.
+2. Select an I2S microphone compatible with the board's signal levels, two
+   32-bit wire slots, clock outputs and slot selection. Confirm sample alignment
+   and startup time, then capture a known nonzero signal and verify its PCM
+   format and frequency. A microphone with 24 valid bits requires a validated
+   conversion if the application needs 16 kHz mono signed 16-bit PCM.
+   [I2S0 wiring and formats](../i2s.md)
+3. Qualify a physical Bluetooth headset through pairing, voice activation,
+   capture and disconnect. Verify the negotiated sample rate, loss reporting,
+   recognizable microphone input and safe shutdown. Exercise the external
+   recognizer through the application ABI with replay before comparing live
+   microphone results.
+4. Add and qualify transmit ownership for the I2S0 header and HDMI. For HDMI,
+   validate the selected sink's audio support, continuous output and serializer
+   drain before releasing DMA and clock resources.
 
 ## Evidence
 
-Designs: HDMI audio streaming (records in `docs/evidence/hdmi-audio-streaming.jsonl`) and [headset voice recognition](../designs/bluetooth-voice-recognition.md) (records in `docs/evidence/bluetooth-voice-recognition.jsonl`).
-
-Board results are records in `docs/evidence/audio.jsonl`; add one with `tools/evidence.py add`.
+[I2S0 board runs](../evidence/audio.jsonl) record the input, image, scope and
+return for each result.
 
 <!-- evidence-table:begin -->
 9 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
