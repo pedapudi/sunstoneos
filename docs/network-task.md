@@ -216,7 +216,10 @@ and `LWIP_TIMERS_CUSTOM`. Its cyclic timers each count ticks of a fixed period (
 running one k times in a row has the effect of k periods passing. So:
 
 - DHCP's fine timer is due when a request times out, and its coarse timer at the lease's renewal, rebinding or
-  expiry; both deadlines are read from `struct dhcp`.
+  expiry; both deadlines are read from `struct dhcp`. The fine timer's tick is 125 ms and each DHCP transmission
+  restarts its phase, so the retransmission waits 125 ms, 250 ms, ... 4 s, 8 s ... 60 s after the n-th transmission
+  (`SUNSTONE_DHCP_RETRY_MSECS`, with its reason in `network/lwip/sunstone_lwip_port.h`). The task logs each DHCP
+  message it sends and each reply it receives as a milestone with the counter.
 - DNS retries outstanding queries on one-second deadlines. A cached answer expires at its
   arrival time plus the resource record's TTL. Lookup checks the monotonic expiry time
   directly. A zero TTL or a TTL with the high bit set permits only the current answer.

@@ -935,7 +935,7 @@ static enum board_radio_result address_poll(struct board_radio *r,uint64_t now)
     if(!r->address_offline){
         /* The client has closed its sockets before data_done; the park below stops the network task's passes.
          * A measurement stage that ends without its lease fails. A serve stage does not: lwIP's DHCP client never gives
-         * up (it retries at 1, 2, 4, ... 32 s, then every 60 s; dhcp.c DHCP_REQUEST_BACKOFF_SEQUENCE), so a serve
+         * up (it retries at 0.125, 0.25, ... 32 s, then every 60 s; dhcp.c DHCP_REQUEST_BACKOFF_SEQUENCE), so a serve
          * stage without a lease is a network without a DHCP answer yet, and its end is fenced like any other. In run
          * bbd48ecd the station had re-associated and sent its DHCP discover when this failed it. */
         if(!net_address(r->station.netdev.net)&&!r->config.serve){address_record(r,0);return retain(r);}

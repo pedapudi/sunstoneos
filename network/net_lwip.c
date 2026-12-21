@@ -7,7 +7,7 @@
  * lwIP's cyclic timers (lwip:core/timeouts.c:77-113) are run as one-shot deadlines. Each counts ticks of a fixed
  * period, and running it k times in a row has the effect of k periods passing, so a timer whose next action is known
  * runs when that action is due, and the others catch up on the ticks they missed whenever lwIP is next used:
- *  - DHCP's fine timer is due when a request times out (request_timeout ticks of 500 ms), and its coarse timer at
+ *  - DHCP's fine timer is due when a request times out (request_timeout ticks of SUNSTONE_DHCP_TICK_MSECS, 125 ms), and its coarse timer at
  *    the lease's renewal, rebinding or expiry (ticks of 60 s); both are read from struct dhcp.
  *  - DNS's timer resends queries, so it ticks each second while a lookup is outstanding.
  *  - ARP catches up before its table is used, up to its longest age.
@@ -97,6 +97,9 @@ static struct lwip_timeout {
     void *arg;
 } *g_timeouts;
 static bool g_timeout_failed, g_dhcp_logged;
+static bool g_dhcp_acquiring; /* From START or INIT-REBOOT, or a lost lease, to the lease: the only time DHCP is logged. */
+static unsigned g_dhcp_traced;
+#define DHCP_TRACE_MAX 12 /* The schedule reaches its 60 s cap at the tenth transmission; a network with no server adds one line a minute. */
 
 extern void os_log_ssh(void *, const char *) __attribute__((weak));
 /* Boot milestones in the OS log (include/sunstone_log_owner.h); absent outside the OS. */
@@ -213,7 +216,7 @@ static const struct cyclic g_timers[T_COUNT] = {
     [T_REASS] = {NULL, IP_TMR_INTERVAL},
     [T_ARP] = {etharp_tmr, ARP_TMR_INTERVAL},
     [T_DHCP_COARSE] = {dhcp_coarse_tmr, DHCP_COARSE_TIMER_MSECS},
-    [T_DHCP_FINE] = {dhcp_fine_tmr, DHCP_FINE_TIMER_MSECS},
+    [T_DHCP_FINE] = {dhcp_fine_tmr, SUNSTONE_DHCP_TICK_MSECS},
     [T_DNS] = {NULL, DNS_TMR_INTERVAL},
     [T_IGMP] = {igmp_tmr, IGMP_TMR_INTERVAL},
 };
@@ -712,6 +715,43 @@ void net_time_server(struct net *n, uint32_t addr, uint16_t port)
 
 /* The interface. */
 
+/* One log line per DHCP message the station sends and per server reply it parses while it acquires a lease, with the
+ * counter (24 MHz) at the event ("DHCP tx discover ticks=N"). With the retransmission schedule of sunstone_lwip_port.h,
+ * one run shows which transmission the server answered, and so how long the access point ignored the station after
+ * the handshake. Renewals and rebinds are silent, and so is the acquisition after DHCP_TRACE_MAX transmissions: a
+ * lease's hours of retries, or a network with no server, must not push the boot milestones out of the log ring. */
+static void dhcp_trace(unsigned type, bool sent)
+{
+    static const char *const tx[] = {NULL, "DHCP tx discover", NULL, "DHCP tx request"};
+    static const char *const rx[] = {NULL, NULL, "DHCP rx offer", NULL, NULL, "DHCP rx ack", "DHCP rx nak"};
+    if (!g_dhcp_acquiring || !os_log_milestone || g_dhcp_traced >= DHCP_TRACE_MAX)
+        return;
+    const char *name = NULL;
+    if (sent && type < sizeof tx / sizeof *tx)
+        name = tx[type];
+    else if (!sent && type < sizeof rx / sizeof *rx)
+        name = rx[type];
+    if (!name)
+        return;
+    g_dhcp_traced += sent;
+    os_log_milestone(name);
+}
+
+/* lwIP counts a timeout in ticks of the fine timer from the next tick, so the wait is measured from the transmission,
+ * whatever phase the last timeout left: each transmission arms its own one-shot wait. The callers, the network task's
+ * passes, have set g_net->now to the pass's time before they run lwIP. */
+void sunstone_dhcp_sent(unsigned type, int sent)
+{
+    timer_last[T_DHCP_FINE] = g_net->now;
+    if (sent)
+        dhcp_trace(type, true);
+}
+
+void sunstone_dhcp_received(unsigned type)
+{
+    dhcp_trace(type, false);
+}
+
 static err_t link_output(struct netif *netif, struct pbuf *p)
 {
     (void)netif;
@@ -740,9 +780,11 @@ static err_t netif_setup(struct netif *netif)
 static void status_changed(struct netif *netif)
 {
     const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
-    if (!address)
+    g_dhcp_acquiring = !address;
+    if (!address) {
+        g_dhcp_traced = 0;
         sunstone_dns_set_servers(NULL, 0);
-    else if (!g_net->addr && os_log_milestone)
+    } else if (!g_net->addr && os_log_milestone)
         os_log_milestone("address leased");
     sntp_online(&g_sntp, address != 0, g_net->now);
     net_address_changed(g_net, address,
@@ -870,6 +912,7 @@ void net_lwip_init(struct net *n)
     g_dns_pending = 0;
     g_closing = false;
     g_dhcp_logged = false;
+    g_dhcp_acquiring = false;
     memcpy(&g_rand, n->env.secret + 8, sizeof g_rand);
     g_rand |= 1;
     g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
@@ -965,8 +1008,10 @@ void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
 void net_lwip_dhcp(struct net *n)
 {
     catch_up(n->now);
-    /* Align the DHCP timers to the start time so the first retry waits the full
-     * lwIP backoff (2.0 s) instead of firing early at an inherited 500 ms phase. */
+    g_dhcp_acquiring = true;
+    g_dhcp_traced = 0;
+    /* Align the DHCP timers to the start time so the first retry waits its full backoff
+     * instead of firing early at an inherited phase. */
     timer_last[T_DHCP_FINE] = n->now;
     timer_last[T_DHCP_COARSE] = n->now;
     if (dhcp_start(&g_netif) == ERR_OK && !g_dhcp_logged && os_log_milestone) {
@@ -981,6 +1026,8 @@ void net_lwip_dhcp(struct net *n)
 void net_lwip_dhcp_reboot(struct net *n, uint32_t address)
 {
     catch_up(n->now);
+    g_dhcp_acquiring = true;
+    g_dhcp_traced = 0;
     timer_last[T_DHCP_FINE] = n->now;
     timer_last[T_DHCP_COARSE] = n->now;
     g_netif.flags &= (uint8_t)~NETIF_FLAG_LINK_UP;

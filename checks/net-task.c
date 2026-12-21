@@ -415,7 +415,7 @@ static void test_task(void)
     net_dhcp_start(net, 0);
     uint64_t next = net_pass(net, 0);
     CHECK(nframes == 1 && frame_len[0] > 280 && rd16(frames[0] + 34) == 68 && rd16(frames[0] + 36) == 67);
-    CHECK(next > 0 && next != UINT64_MAX && next % 500000 == 0);
+    CHECK(next > 0 && next != UINT64_MAX && next % 125000 == 0);
     nframes = 0;
     net_pass(net, next - 1);
     CHECK(nframes == 0);
@@ -966,7 +966,7 @@ static const uint8_t *dhcp_option_of(unsigned i, uint8_t code, uint8_t *len)
 
 /* INIT-REBOOT (RFC 2131 4.3.2): the first message asks for the remembered address with a REQUEST that names no server
  * and carries no client address; an ACK binds it; a NAK sends the client to discovery; and no answer repeats the REQUEST
- * (1 s, then 2 s) before discovery. */
+ * on the retransmission schedule (test_dhcp_schedule) before discovery. */
 static void test_dhcp_init_reboot(void)
 {
     struct memory_budget memory = {.limit = SIZE_MAX};
@@ -1043,8 +1043,115 @@ static void test_dhcp_init_reboot(void)
             else if (type && *type == 1) ++discovers;
         }
     }
-    CHECK(requests == 2 && discovers >= 1);
+    CHECK(requests == 5 && discovers >= 1); /* SUNSTONE_DHCP_REBOOT_TRIES transmissions, then discovery */
     net_destroy(net);
+    nframes = 0;
+}
+
+/* The type of the DHCP message the task sent in the last pass (1 DISCOVER, 3 REQUEST), or 0. */
+static unsigned dhcp_sent_type(void)
+{
+    uint8_t len;
+    for (unsigned i = 0; i < nframes; ++i) {
+        if (frames[i][23] != 17 || rd16(frames[i] + 36) != 67) continue;
+        const uint8_t *type = dhcp_option_of(i, 53, &len);
+        if (type) return *type;
+    }
+    return 0;
+}
+
+/* The task's wake for DHCP is a one-shot deadline per transmission, and the wait after the n-th transmission is
+ * 125 ms * 2^(n-1) up to lwIP's 60 s (sunstone_lwip_port.h): so a server that ignores the first frames after the
+ * handshake is asked again within twice its blackout, and the lease timers do not move. */
+static void test_dhcp_schedule(void)
+{
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory, .secret = {6}};
+    struct net_dev dev = {.ops = &ops, .mtu = 1500};
+    memcpy(dev.mac, mac, 6);
+    static const uint64_t waits_ms[] = {125, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000};
+
+    /* DISCOVER: 0 ms, then each wait in turn, to the cap. The task is woken only at those instants. */
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_dhcp_start(net, 0);
+    nframes = 0;
+    uint64_t now = 0, next = net_pass(net, 0);
+    CHECK(dhcp_sent_type() == 1);
+    for (unsigned n = 0; n < sizeof waits_ms / sizeof *waits_ms; ++n) {
+        CHECK(next == now + waits_ms[n] * 1000);
+        nframes = 0;
+        net_pass(net, next - 1);
+        CHECK(nframes == 0);
+        now = next;
+        next = net_pass(net, now);
+        CHECK(dhcp_sent_type() == 1);
+    }
+    net_destroy(net);
+
+    /* REQUEST, after an OFFER: the same schedule; with no answer for 10 transmissions (about 2 min) the client starts
+     * again from DISCOVER. */
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_dhcp_start(net, 0);
+    nframes = 0;
+    net_pass(net, 0);
+    dhcp_answer(2, NULL, 0, 1000);
+    now = 1000;
+    next = net_pass(net, now);
+    CHECK(dhcp_sent_type() == 3);
+    unsigned requests = 1;
+    for (unsigned n = 0; n < 12 && dhcp_sent_type() != 1; ++n) {
+        if (n < 9)
+            CHECK(next == now + waits_ms[n] * 1000);
+        now = next;
+        nframes = 0;
+        next = net_pass(net, now);
+        requests += dhcp_sent_type() == 3;
+    }
+    CHECK(requests == 10 && dhcp_sent_type() != 3);
+    net_destroy(net);
+
+    /* INIT-REBOOT: 5 transmissions in 3.875 s, then DISCOVER. */
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_dhcp_start_reboot(net, 0, ADDR);
+    nframes = 0;
+    now = 0;
+    next = net_pass(net, 0);
+    CHECK(dhcp_sent_type() == 3);
+    for (unsigned n = 0; n < 5; ++n) {
+        CHECK(next == now + waits_ms[n] * 1000);
+        now = next;
+        nframes = 0;
+        next = net_pass(net, now);
+        CHECK(dhcp_sent_type() == (n < 4 ? 3u : 1u));
+    }
+    CHECK(now == 3875000);
+    net_destroy(net);
+
+    /* A lease is untouched: ACKed at 2 ms with T1 = 60 s, nothing is sent until the renewal at the first coarse tick
+     * (60 s); no retransmission timer runs in between. */
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    net_dhcp_start(net, 0);
+    nframes = 0;
+    net_pass(net, 0);
+    dhcp_answer(2, NULL, 0, 1000);
+    net_pass(net, 1000);
+    dhcp_answer(5, NULL, 0, 2000);
+    net_pass(net, 2000);
+    CHECK(net_address(net) == ADDR);
+    /* The wake that follows is the renewal's, at 60 s (the gateway's address is asked for first, as in
+     * test_dhcp_init_reboot); a retransmission tick would show as an earlier wake. */
+    nframes = 0;
+    CHECK(net_pass(net, 2000) == 60000000);
+    CHECK(nframes == 0);
+    nframes = 0;
+    net_pass(net, 60000000);
+    CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
     nframes = 0;
 }
 
@@ -1078,7 +1185,7 @@ static void test_first_dns_after_lease(void)
     for (unsigned i = 0; i < nframes; ++i) {
         if (rd16(frames[i] + 12) == 0x0806 && rd16(frames[i] + 20) == 1)
             ++arp_reqs;
-        if (rd16(frames[i] + 12) == 0x0800 && frames[i][23] == 17)
+        if (rd16(frames[i] + 12) == 0x0800 && frames[i][23] == 17 && rd16(frames[i] + 36) != 67) /* DHCP's retry is not DNS */
             ++udp_sent;
     }
     CHECK(arp_reqs >= 1 && udp_sent == 0);
@@ -1086,7 +1193,7 @@ static void test_first_dns_after_lease(void)
     /* At t = 3,000,000 (50 ms later), neither DNS lookup has retried yet (only T_ARP may tick on its 1 s grid). */
     net_pass(net, 3000000);
     for (unsigned i = 0; i < nframes; ++i)
-        CHECK(!(rd16(frames[i] + 12) == 0x0800 && frames[i][23] == 17));
+        CHECK(!(rd16(frames[i] + 12) == 0x0800 && frames[i][23] == 17 && rd16(frames[i] + 36) != 67));
     nframes = 0;
 
     /* ARP reply flushes every queued client packet in one pass: both DNS queries and the SNTP request. */
@@ -1317,39 +1424,42 @@ static void test_link_loss_and_recovery(void)
     CHECK(nframes == 0);
 
     /* Link recovery brings interface up, reacquires DHCP lease, resolves DNS and opens a fresh TCP connection.
-     * Start DHCP 300 ms past a 500 ms tick boundary (matching board startup at arbitrary monotonic time) and verify
-     * the first DHCP discover waits a full 2.0 s before retransmitting rather than firing early at 1.7 s. */
+     * Start DHCP 300 ms past a 125 ms tick boundary (matching board startup at arbitrary monotonic time) and verify
+     * the first DHCP discover waits a full 125 ms before retransmitting rather than firing early. */
     net_link_up(net, 10800300);
     net_dhcp_start(net, 10800300);
     nframes = 0;
     uint64_t next = net_pass(net, 10800300);
     CHECK(nframes == 1);
-    CHECK(next == 12800300);
-    net_pass(net, 12600300); /* 1.8 s after discover #1: must not resend yet */
+    CHECK(next == 10800300 + 125000);
+    nframes = 0;
+    net_pass(net, next - 1); /* just before the first retransmission: must not resend yet */
+    CHECK(nframes == 0);
+    net_pass(net, next);
     CHECK(nframes == 1);
-    dhcp_answer(2, &dns_srv, 1, 12600300);
-    net_pass(net, 12600300);
-    dhcp_answer(5, &dns_srv, 1, 12650000);
-    net_pass(net, 12650000);
+    dhcp_answer(2, &dns_srv, 1, 10930000);
+    net_pass(net, 10930000);
+    dhcp_answer(5, &dns_srv, 1, 10940000);
+    net_pass(net, 10940000);
     CHECK(net_address(net) == ADDR);
     nframes = 0;
     struct dns_result dr2 = {0};
-    net_resolve(net, "recovered.example", got_dns, &dr2, 12660000);
-    net_pass(net, 12660000);
-    arp_reply(12670000);
-    net_pass(net, 12670000);
-    dns_answer(dns_srv, 60, 0, 12680000);
+    net_resolve(net, "recovered.example", got_dns, &dr2, 10960000);
+    net_pass(net, 10960000);
+    arp_reply(10970000);
+    net_pass(net, 10970000);
+    dns_answer(dns_srv, 60, 0, 10980000);
     CHECK(dr2.calls == 1 && dr2.answer == GW);
 
-    struct net_sock *tcp2 = net_tcp_connect(net, GW, 80, &so, 12690000);
+    struct net_sock *tcp2 = net_tcp_connect(net, GW, 80, &so, 10990000);
     CHECK(tcp2 != NULL);
     nframes = 0;
-    net_pass(net, 12690000);
+    net_pass(net, 10990000);
     CHECK(nframes == 1 && frames[0][23] == 6 && (frames[0][47] & 0x02));
 
     net_sock_close(tcp2);
     net_sock_close(lis_s);
-    net_pass(net, 12700000);
+    net_pass(net, 11000000);
     reorder_fini(&ro);
     net_destroy(net);
     CHECK(memory.bytes == 0);
@@ -1795,6 +1905,7 @@ int main(void)
     test_udp_reassembly();
     test_dns_config_and_expiry();
     test_dhcp_init_reboot();
+    test_dhcp_schedule();
     test_first_dns_after_lease();
     test_link_loss_and_recovery();
     test_link_loss_frees_connections();
