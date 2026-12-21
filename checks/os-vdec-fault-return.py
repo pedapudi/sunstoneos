@@ -37,14 +37,14 @@ it comes among the CCU writes:
 - decode-drained-closes: an OPEN service whose decode drained. The application's close detaches the masters before
   any CCU write and is answered 1.
 - decode-detach-fails: as decode-timeout-closes, but the detach fails: the service stays FAULT (site 0x941).
-One case runs a decode, from an OPEN service whose decoder is started as after the stage-1 open:
-- decode-runs: the application's decode request through the image's do_decode, executor, binding and INTID 81 handler.
-  The application's two memory extents (os_large_extent), the allocator and the IOMMU owner are hooks; the decoder
-  model sets completion at the trigger, and the planes are filled with the pinned reference at the programmed stride
-  before the handler runs. The answer is 1, the copied 2,304 bytes and the answer's SHA-256 equal the reference, the
-  three buffers are mapped at the predicted device addresses, both masters are scanned, the handler masks INTID 81,
-  the record holds 661 writes and one armed interrupt, and the close that follows detaches the masters before any CCU
-  write.
+From an OPEN service the owner runs the JPEG executor, binding and INTID 81 handler. Hooks provide application
+memory, allocation and IOMMU operations. The decoder model sets completion at the trigger and fills the planes
+at the programmed stride before the handler runs.
+- decode-runs: a short destination leaves the reply untouched. Two requests receive separate replies, which must
+  survive the next submission. A third requests the latest answer separately. Each picture must match the pinned
+  reference and its digest. The check covers mapping growth, cache operations, fault scans, interrupt masking,
+  register writes and detach before clock shutdown.
+- decode-attach-retained: an IOMMU attachment failure leaves both masters attached until fault close resets VE0.
 One more case starts from a CLOSED service whose open the application has requested, with the CCU at the port 3-3 FEL
 words and the published nonsecure boot ROM mapped:
 - row-wait: the open runs its read-only entry hold and requests domain 2, which the owner never answers. Before
@@ -226,13 +226,13 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
 
     owner = image.address('owner', UNIT)
 
-    def post(op, deadline=0, job=None):
+    def post(op, deadline=0, job=None, out=0):
         """Queue an application call for the owner, as os_owner_call does, and return its address."""
         c, a = L['os_owner_call'], L['vd_call']
         for field, value, n in (('op', enums[op], 4), ('arg', VCALL, 8), ('result', 0xffffffff, 4), ('done', 0, 4),
                                 ('waiter', 0, 8), ('owner', owner, 8), ('next', 0, 8)):
             put(CALL + c[field], value, n)
-        put(VCALL + a['job'], job or 0, 8); put(VCALL + a['deadline'], deadline, 8); put(VCALL + a['out'], 0, 8)
+        put(VCALL + a['job'], job or 0, 8); put(VCALL + a['deadline'], deadline, 8); put(VCALL + a['out'], out, 8)
         put(owner + L['os_owner']['head'], CALL, 8); put(owner + L['os_owner']['tail'], CALL, 8)
         return CALL
 
@@ -638,23 +638,31 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         return f'fault {word >> 32:#x} {word & 0xffffffff:#x}'
     task = image.address('os_video_decode_task', UNIT)
     problems = []
+    replies = extents[1] + 4096
+    untouched = b'\xa5' * host.DONE_SIZE
+    uc.mem_write(replies, untouched * 3)
     set_job(output_bytes=1)
-    post('CALL_DECODE', state['time'] + 240_000, JOB)
+    post('CALL_DECODE', state['time'] + 240_000, JOB, replies)
     state['slice_done'] = False
     call(task, 0, stack=STACKS + 0x40000)
     if answer() != (1, -1) or alloc['spans']:
         problems.append('a short output must be refused before the masters attach')
+    if uc.mem_read(replies, host.DONE_SIZE) != untouched:
+        problems.append('refusal published a completion')
     set_job(output_bytes=host.PIXELS)
     # An APP1 payload gives the second frame a larger input span with identical pixels.
     expanded = jpeg[:2] + b'\xff\xe1\x10\x02' + bytes(4096) + jpeg[2:]
     ve, gic = others['ve'], others['gic']
     records = []
+    expected_replies = bytearray()
     for frame, source in enumerate((jpeg, expanded, jpeg), 1):
         uc.mem_write(REGIONS, source)
         uc.mem_write(REGIONS + 0x100000, b'\x5a' * host.PIXELS)
         set_job(input_bytes=len(source))
         deadline = state['time'] + 240_000
-        post('CALL_DECODE', deadline, JOB)
+        # Two callers keep their own replies. The third uses the separate latest-answer query.
+        reply = replies + len(expected_replies)
+        post('CALL_DECODE', deadline, JOB, reply if frame < 3 else 0)
         state['slice_done'] = False
         call(task, 0, stack=STACKS + 0x40000)
         if attach_result == -2:
@@ -671,6 +679,8 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
             return {'case': 'decode-runs', 'passed': False, 'problems': problems}
         if not gic.words.get(0x108, 0) & 1 << 17:
             problems.append('INTID 81 must be enabled for the trigger')
+        if uc.mem_read(reply, host.DONE_SIZE) != untouched:
+            problems.append(f'frame {frame} published a completion before the interrupt')
         spans = alloc['spans']
         luma, chroma = spans[1][2], spans[2][2]
         w, h, stride = 48, 32, 64
@@ -695,6 +705,14 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         done_sha = bytes(uc.mem_read(vd + layout['done.sha256'], 32)).hex()
         if answer() != (1, 1):
             problems.append(f'frame {frame} must be answered 1: {answer()}, {fault_words()}')
+        if frame == 3:
+            post('CALL_DONE', out=reply)
+            call(task, 0, stack=STACKS + 0x40000)
+            if answer() != (1, 1):
+                problems.append('latest-answer query failed')
+        expected_replies.extend(uc.mem_read(vd + layout['done'], host.DONE_SIZE))
+        if uc.mem_read(replies, len(expected_replies)) != expected_replies:
+            problems.append(f'frame {frame} caller replies differ from completed frames')
         if output != reference or done_sha != host.REFERENCE_SHA256:
             problems.append(f'frame {frame} pixels or their hash differ from the reference')
         if done != {'magic': host.DONE_MAGIC, 'width': 48, 'height': 32, 'output_bytes': host.PIXELS}:

@@ -16,15 +16,19 @@ the service can open again. That path has host model coverage. A fault
 after programming begins makes the decoder unavailable for the rest of
 the power lifetime.
 
-`ss_video_decode_open_until` and `ss_video_decode_jpeg_until` take absolute
-counter deadlines in microseconds. Without a job deadline the owner waits
-for the completion interrupt or OS stop. The shared quiesce step notifies
-the owner, which ends the interrupt wait and retains ownership for fault
-close if completion is uncertain. A deadline can also expire during
-pixel publication. A return of -1 can therefore follow writes to the
-destination. Use `ss_video_decode_done` and `ss_video_decode_fault` to inspect the
-latest service records. Use the synchronous decode return value to decide
-whether its output is valid.
+Use `ss_video_decode_jpeg_result_until` to receive the packed pixels and
+their dimensions, byte count, status and timing in one request. Keep a
+separate writable result for each outstanding call. The owner fills it
+only on success, before serving the next request. The separate queries
+`ss_video_decode_done` and `ss_video_decode_fault` report the latest
+service records, which may belong to another task.
+
+Open and decode calls ending in `_until` take absolute system-counter
+deadlines in microseconds. Without a job deadline the owner waits for the
+completion interrupt or OS stop. The shared quiesce step notifies the
+owner, which ends the interrupt wait and retains ownership for fault
+close if completion is uncertain. A deadline can expire while the owner
+copies pixels. Discard the destination contents if the call returns -1.
 
 ## Vendor sequence and the native diff
 
