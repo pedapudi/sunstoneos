@@ -20,8 +20,14 @@ placement, GPU kernel, preparation tools and application checks under
 `sunstoneos/` in the mimus repository. Its `SUNSTONEOS_DIR` selects the kit.
 CMake registers the checkout through `SUNSTONE_EXTERNAL_APPLICATIONS` or
 its compatibility alias `MIMUS_DIR`. [The source record](../apps/mimus/source.json)
-pins the revision and supplies the default checkout to `tools/configure.py`.
-Pass `-DMIMUS_DIR=` to configure without that checkout.
+pins the revision. When you select `mimus` without a checkout list or alias,
+[CMake](../cmake/external-applications.cmake) uses the record's
+`local_worktree` for that configuration only. Other images need no Mimus
+checkout.
+
+CMake retains explicit settings across configurations. Use `-UMIMUS_DIR`
+to remove a cached path or empty override and `-DSUNSTONE_EXTERNAL_APPLICATIONS=`
+to clear a cached checkout list.
 
 ## Build an OS image
 
@@ -33,13 +39,13 @@ image under the cache.
 build="$HOME/.cache/sunstoneos/build/os-examples"
 export PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH"
 
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/core" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/core" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=
 cmake --build "$build/core" --target sunstone-a733-os
 
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/hello" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/hello" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
 cmake --build "$build/hello" --target sunstone-a733-os-hello
 
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/ssh" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=ssh-shell
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build/ssh" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=ssh-shell
 cmake --build "$build/ssh" --target sunstone-a733-os-ssh-shell
 ```
 

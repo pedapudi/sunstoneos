@@ -1,6 +1,5 @@
 # Select one application of the native OS core. An empty selection builds the
 # same OS services with no application task.
-set(SUNSTONE_APPLICATION "" CACHE STRING "Registered OS application name; empty builds only OS services")
 if(SUNSTONE_APPLICATION MATCHES "^vulkan-(cube|compute-transfer)$")
   set(SUNSTONE_GPU_VULKAN ON)
 endif()
@@ -408,17 +407,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "hw-facts")
   add_sunstone_application(hw-facts
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/hw-facts/main.c")
   add_sunstone_image(sunstone-a733-os-hw-facts APPLICATION hw-facts)
-elseif(SUNSTONE_APPLICATION MATCHES "^queue-(add|gemm)$")
-  add_sunstone_application(${SUNSTONE_APPLICATION}
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c"
-    INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}")
-  if(SUNSTONE_APPLICATION STREQUAL "queue-gemm")
-    option(SUNSTONE_GPU_GEMM_CONTROL "Use direct global loads for the GEMM control" OFF)
-    if(SUNSTONE_GPU_GEMM_CONTROL)
-      target_compile_definitions(queue-gemm PRIVATE SUNSTONE_GPU_GEMM_CONTROL=1)
-    endif()
-  endif()
-  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} APPLICATION ${SUNSTONE_APPLICATION})
+elseif(SUNSTONE_APPLICATION STREQUAL "queue-add")
+  add_sunstone_application(queue-add
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/queue-add/main.c"
+    INCLUDE_DIRECTORIES "${SUNSTONE_SOURCE_ROOT}/apps/queue-add")
+  add_sunstone_image(sunstone-a733-os-queue-add APPLICATION queue-add)
 elseif(SUNSTONE_APPLICATION STREQUAL "gpu-fast")
   if(NOT SUNSTONE_GPU_FAST_TIMING)
     message(FATAL_ERROR "GPU benchmark requires the GPU and optional GPU timing")

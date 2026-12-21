@@ -501,16 +501,15 @@ add_sunstone_application(hello-compute
 add_sunstone_image(sunstone-a733-os-hello APPLICATION hello-compute)
 ```
 
-To add an application, add an `elseif(SUNSTONE_APPLICATION STREQUAL "<name>")`
-branch with the same two calls and its sources, then configure and build:
+Build the example with the OS dependencies in a dedicated build directory.
 
 ```sh
 build=~/.cache/sunstoneos/build/my-work/hello
-"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
+"$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hello-compute
 PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build "$build" --target sunstone-a733-os-hello -j8
 ```
 
-`tools/configure.py` supplies every pinned dependency path and refuses with the
+`tools/configure.py` supplies the pinned OS dependency paths and refuses with the
 fetch command when one is missing. The build ends with the image link check,
 which prints `PASS OS image link: hello-compute ...`. To
 run hello-compute's main task on a Cortex-A76 core, configure with
@@ -519,22 +518,36 @@ run hello-compute's main task on a Cortex-A76 core, configure with
 
 ### An external application
 
-An application in another repository supplies `sunstoneos/cmake/register.cmake`,
-which sets `SUNSTONE_APPLICATION_<name>_ROOT` to its port directory, and
-`<root>/cmake/application.cmake`, which calls `add_sunstone_application`. The
-OS builds target `sunstone-a733-os` with that application when its name is
-selected by `SUNSTONE_APPLICATION`. With an empty selection the target builds
-the OS without an application. Pass the checkout in
-`SUNSTONE_EXTERNAL_APPLICATIONS` or use its compatibility selector, such as
-`MIMUS_DIR`. [External checkouts](designs/app-abi.md#external-checkouts-supply-their-build-hooks-and-checks) ·
-[Mimus source pin](../apps/mimus/source.json)
+Keep your application and its build files in its own repository. For example,
+save the [file reader](#inputs-and-outputs-are-files-on-the-volume) as
+`sunstoneos/main.c`. The name `example` matches the entry point
+`example_main`.
+
+Give CMake the port directory in `sunstoneos/cmake/register.cmake`.
+
+```cmake
+set(SUNSTONE_APPLICATION_example_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
+```
+
+List the sources in `sunstoneos/cmake/application.cmake`.
+
+```cmake
+add_sunstone_application(example SOURCES "${CMAKE_CURRENT_LIST_DIR}/../main.c")
+```
+
+From the OS repository, pass the application checkout and select its name.
 
 ```sh
-build=~/.cache/sunstoneos/build/my-work/mimus
+build=~/.cache/sunstoneos/build/my-work/example
 "$HOME/.cache/sunstoneos/venv/bin/python3" -B tools/configure.py . "$build" -DSUNSTONE_A733_OS=ON \
-    -DMIMUS_DIR="$HOME/git/mimus-worktrees/<checkout>" -DSUNSTONE_APPLICATION=mimus
+    -DSUNSTONE_EXTERNAL_APPLICATIONS="$HOME/git/example" -DSUNSTONE_APPLICATION=example
 PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build "$build" --target sunstone-a733-os -j8
 ```
+
+An empty `SUNSTONE_APPLICATION` builds the OS without an application.
+[External checkouts](designs/app-abi.md#external-checkouts-supply-their-build-hooks-and-checks)
+can supply additional build targets. The [image guide](os-image.md)
+covers compatibility selectors and how to clear cached paths.
 
 ### Running on the bench
 

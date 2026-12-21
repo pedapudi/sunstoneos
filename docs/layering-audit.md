@@ -15,8 +15,9 @@ defines the calls and linked declarations.
 | Image and launch | Link composition, launch contract, host channel and generic result decoding |
 | Application | Models, program code, task placement, input formats, policies and result decoding |
 
-The base image builds from `sunstone-a733-os-core`. CMake registers an
-application checkout and composes its sources and library inputs separately.
+The base image builds from `sunstone-a733-os-core` without an application
+checkout. [CMake](../cmake/external-applications.cmake) registers explicit
+checkouts and resolves a default path only for the selected application.
 Mimus supplies its recognizer and GPU kernel from its own repository.
 [Image selection](../cmake/a733-os.cmake) and [the source record](../apps/mimus/source.json)
 
@@ -58,12 +59,6 @@ over USB. Verify the same setup, diagnostics and file upload workflow with a
 workload running, including stop and reboot while the network is unavailable.
 
 ### Application-neutral startup and build inputs
-
-`tools/configure.py` resolves the pinned mimus checkout whenever the source
-record is present and `MIMUS_DIR` is omitted. OS-only builds and unrelated
-applications therefore need an explicit empty override when that checkout
-is absent. Resolve the compatibility checkout only when mimus is selected
-or the caller explicitly requests it. [Configure tool](../tools/configure.py)
 
 The OS image selector contains individual branches for in-tree tests and
 some application-name conditions in the OS core build. Ordinary applications
