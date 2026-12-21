@@ -45,7 +45,10 @@ catalogue. See [declarations and allocation](designs/npu-resources.md) and
   and use the retained graph registration and loaded slot.
   [Lifecycle](designs/npu-lifecycle.md)
 - **Resident queue.** At `in_flight > 1`, one trusted producer pinned to the
-  IRQ core opens the [public ring](../include/sunstone_npu_queue.h). It can
+  IRQ core opens the [public ring](../include/sunstone_npu_queue.h). The
+  init hook can call `ss_npu_core()` before selecting the main task's
+  affinity. A main task that submits jobs must request this core explicitly.
+  Opening the queue preserves the task's placement. The producer can
   alias compatible producer outputs to consumer inputs at queue open.
   The ring depth may be smaller than the declared in-flight limit. Submitting
   to an idle queue issues `svc #120` to [kick the queue](../apps/os/npu-queue.c).
@@ -283,8 +286,10 @@ same input and writing the same output. The loader assembles 262,248 bytes
 per slot. Each graph fits in one fetch. Joining the two graphs requires a
 LINK between them. ReLU applied twice gives the same reference output.
 
-Use the existing `npu-graphs` queue image with `SUNSTONE_NPU_MODEL_DB` set
-to `DIR/models.json`. Set `SUNSTONE_NPU_GRAPHS_ARTIFACTS`,
+Export `SUNSTONE_NPU_MODEL_DB=DIR/models.json` before configuring the
+image. From the source root, select `-DSUNSTONE_APPLICATION=npu-graphs`
+and pass `"-DSUNSTONE_APPLICATION_npu-graphs_ROOT=$PWD/apps/npu-graphs"`
+to [configure.py](../tools/configure.py). Set `SUNSTONE_NPU_GRAPHS_ARTIFACTS`,
 `SUNSTONE_NPU_GRAPHS_MODELS` and `SUNSTONE_NPU_DECLARATION` to
 `DIR/artifacts.json`, `DIR/list.json` and `DIR/npu.json`, respectively.
 Enable `SUNSTONE_NPU_GRAPHS_QUEUE` and set `SUNSTONE_NPU_GRAPHS_QUEUE_DEFS`

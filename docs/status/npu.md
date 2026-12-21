@@ -109,7 +109,7 @@ word error rate (8 errors in 142 words). The board evidence covers the
 Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl).
 
 <!-- evidence-table:begin -->
-120 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+121 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -233,4 +233,5 @@ Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl)
 | `1796968711412482714-9f4004cc` | 2026-12-11 | 3-3 | `ee4c7c190aa8` | returned | passed | run_total 66.897 s, queue_open 99.131 ms, timed_pass 233.374 ms, native_setup 12.693 ms, decode 6.181 ms, jobs 768, wrong_job_crcs 0 |
 | `1796968809383531182-4974dfe6` | 2026-12-11 | 3-3 | `b87179799dac` | returned | passed | run_total 64.471 s, queue_open 33.719 ms, open_saved 65.412 ms, timed_pass 233.524 ms, native_setup 4.328 ms, decode 3.142 ms, jobs 768, wrong_job_crcs 0 |
 | `1796968885579385349-5949127f` | 2026-12-11 | 3-3 | `7e0a9e6f96ae` | returned | passed | run_total 82.209 s, compute 250.701 ms, native_setup 7.36 ms, decode 3.117 ms, prepare 62.899 ms, jobs 772, idle_resumes 2, longest_resume 10 us |
+| `1797897086865254850-1ed8e15c` | 2026-12-21 | 3-1 | `ef18508d35cd` | watchdog-reset | failed | run_total 27.724 s, producer_core 2, irq_core 1 |
 <!-- evidence-table:end -->

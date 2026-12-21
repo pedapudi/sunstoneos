@@ -28,8 +28,18 @@ struct model_graph { int kind; unsigned inputs, outputs; size_t in_bytes[4], out
 extern const struct model_graph model_graphs[];
 enum { OTHER, ADD, RELU };
 
+void npu_graphs_init(void);
 void npu_graphs_main(void);
-int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
+/* The OS preserves explicit placement. Only the IRQ core may open the ring. */
+static uint32_t main_affinity;
+uint32_t ss_npu_core(void) { return 1; }
+int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity)
+{
+    (void)priority;
+    (void)stack_bytes;
+    main_affinity = affinity;
+    return 0;
+}
 static const char *destination;
 /* Time is the model's own: a microsecond for every counter read and a millisecond for every task delay, so the application's
  * timeouts end the same way on every run. */
@@ -196,6 +206,7 @@ static unsigned opened_sequences;   /* the joined sequences the open asked for, 
 int ss_npu_queue_open_linked(unsigned depth, unsigned sequences, const struct ss_npu_queue_edge *links, size_t count,
                              struct ss_npu_queue **out)
 {
+    if (main_affinity != SS_CORE(ss_npu_core())) return -1;
     if (!out || ring_open || NPU_GRAPHS_DECL_IN_FLIGHT <= 1 || sequences > NPU_GRAPHS_DECL_SEQUENCES) return -1;
     opened_sequences = sequences;
     if (!depth || depth > NPU_GRAPHS_DECL_IN_FLIGHT || count > NPU_GRAPHS_DECL_LINKS || count > 8 || (count && !links)) return -1;
@@ -317,6 +328,7 @@ int main(int argc, char **argv)
 {
     if (argc != 2) return 4;
     destination = argv[1];
+    npu_graphs_init();
     npu_graphs_main();
     puts("npu_graphs_main returned");
     return 3;
