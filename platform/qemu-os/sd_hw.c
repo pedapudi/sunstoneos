@@ -10,6 +10,7 @@
  * image (the first sector without the 0x55 0xaa signature) has no card: the open fails as an identification that found
  * none. */
 #include "sd_hw.h"
+#include "os-boot.h"
 #include "a733_storage_bounds.h"
 #include <string.h>
 #include <stdatomic.h>
@@ -37,6 +38,7 @@ static uint8_t fence_blob[2][128];
 static unsigned fence_current;
 static uint8_t *write_region;
 static size_t write_region_bytes;
+static int write_approved;
 
 static int ram_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
 {
@@ -46,6 +48,7 @@ static int ram_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
     return 1;
 }
 static int allocation_unit(uint32_t *sectors) { *sectors = 8192; return 1; }
+static int write_admitted(void) { return write_approved; }
 static int fence(const uint8_t *blob, size_t bytes)
 {
     if (qemu_os_scenario()->fault == QEMU_OS_FAULT_LOCK_RETAINED) {
@@ -125,7 +128,14 @@ const struct os_sd_hw *os_sd_open_owner(void)
         return NULL;
     }
     device = (struct os_sd_device){{0, ram_read, CARD_SECTORS}, 128u * 1024u / 512u};
-    hw = (struct os_sd_hw){&device, CARD_SECTORS, 1, cid, allocation_unit, fence, fence_renew, write_piece, live, set_write_region,
-                           owner_sleep_us, owner_wakes, irq_counts, os_sd_close_owner, hw_closed, release_write_region};
+    const struct os_boot *boot = os_boot();
+    write_approved = boot->boot_source == A733_BOOT_SOURCE_CARD || os_boot_bench_sd_matches(boot, cid, CARD_SECTORS, 1);
+    hw = (struct os_sd_hw){
+        .device = &device, .sectors = CARD_SECTORS, .sector_addressed = 1, .cid = cid,
+        .allocation_unit = allocation_unit, .write_admitted = write_admitted, .fence = fence, .fence_renew = fence_renew,
+        .write_piece = write_piece, .live = live, .set_write_region = set_write_region,
+        .owner_sleep_us = owner_sleep_us, .owner_wakes = owner_wakes, .irq_counts = irq_counts,
+        .close = os_sd_close_owner, .closed = hw_closed, .release_write_region = release_write_region,
+    };
     return &hw;
 }

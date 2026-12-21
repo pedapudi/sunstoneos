@@ -20,9 +20,8 @@ The cases:
 - a card that changed since the plan is refused before any write;
 - an input that names the first stage or a payload past the floor is refused by the fence's window and writes nothing;
 - the host command refuses the board's private settings and a card image other than the plan's.
-- the runner admits an OS image that calls ss_card_open only with --storage-write, the port's listed scratch card and its
-  coordinator record, and one that calls ss_card_boot_begin only when that record covers the boot area and the card has
-  its restore point.
+- the runner requires --storage-write, the port's listed scratch card, its exact capacity and its coordinator record.
+  An image that calls ss_card_boot_begin also requires boot-area approval and the card's restore point.
 """
 import argparse
 import hashlib
@@ -196,7 +195,8 @@ def admission(root):
     backup = root / 'backup.bin'
     backup.write_bytes(bytes(520))
     scratch, approvals, points = root / 'scratch.json', root / 'approvals', root / 'points.json'
-    scratch.write_text(json.dumps({cid: {'port': port, 'partition': [FLOOR, PARTITION]}}))
+    scratch.write_text(json.dumps({cid: {'port': port, 'partition': [FLOOR, PARTITION], 'sectors': CARD}}))
+    proof = (0x00112233, 0x44556677, 0x8899aabb, 0xccddeeff, CARD)
     approvals.mkdir()
     storage_bounds.register_restore_point(cid, port, backup, sha(backup.read_bytes()), points)
     record = storage_bounds.card_approval_path(cid, approvals)
@@ -209,12 +209,12 @@ def admission(root):
         else:raise AssertionError(('admitted', boot_area, options, words))
     refused(False, 'coordinator approval record')
     record.write_text(json.dumps({'card_cid': cid, 'port': port}))
-    assert admit(False) == cid
+    assert admit(False) == proof
     refused(False, '--storage-write', storage_write=False)
     refused(False, 'not listed', port='3-1')
     refused(True, 'boot_area')
     record.write_text(json.dumps({'card_cid': cid, 'port': port, 'boot_area': True}))
-    assert admit(True) == cid
+    assert admit(True) == proof
     points.write_text('{}')
     refused(True, 'No restore point')
     passed('the-runner-admits-a-card-writer-only-with-storage-write-a-listed-scratch-card-its-record-and-for-boot-writes-boot-area')

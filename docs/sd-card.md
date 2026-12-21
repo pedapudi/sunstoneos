@@ -250,7 +250,8 @@ An image cannot write until the owner holds a **bounds blob**, an object that na
 - **Bench write approval.** A bench OS write requires the runner's approval for the card's CID and exact capacity in
   512-byte sectors. The coordinator records capacity as `sectors` in `scratch-cards.json` from an independent card
   identification. The MBR supplies the partition bounds. The SD owner compares the approved identity before building
-  the fence and on each reidentification. A mismatch during recovery closes the fence for the rest of the boot.
+  the fence and on each reidentification. Recovery retires the open device if its identity changes or the controller
+  cannot complete the restart. The owner refuses further reads and writes through that device.
 - **Read-only open.** A card without matching bench approval or a valid fence opens read-only. `ss_card_open` returns 1
   with a device that can mount a clean FAT32 volume and refuses to recover a dirty one.
 - **The FAT32 layer's own guard.** `fat32_rw.c:guard` allows writes only to both FATs, the FSInfo sector, and the data area at or after an optional floor, whatever the blob admits.

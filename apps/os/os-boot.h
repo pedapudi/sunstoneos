@@ -24,6 +24,14 @@ _Static_assert(sizeof(struct os_boot) == OS_BOOT_RECORD_BYTES, "boot record flus
 /* The record. EL3 admission writes every word before any EL1 code runs, so nothing here reads it earlier. The loaders write
  * only file bytes (a card boot copies the extents of docs/boot-slots.md), so its section holds whatever the DRAM held before. */
 const struct os_boot *os_boot(void);
+static inline int os_boot_bench_sd_matches(const struct os_boot *boot, const uint32_t cid[4],
+                                           uint64_t sectors, unsigned sector_addressed)
+{
+    const struct a733_bench_sd_write *proof = &boot->bench_sd_write;
+    return boot->boot_source == A733_BOOT_SOURCE_BENCH && sector_addressed &&
+           proof->sectors && proof->sectors == sectors && proof->cid[0] == cid[0] &&
+           proof->cid[1] == cid[1] && proof->cid[2] == cid[2] && proof->cid[3] == cid[3];
+}
 /* WDT0's interval for a mode word the admission accepts, in counter ticks. */
 static inline uint64_t os_boot_watchdog_ticks(uint64_t mode){return (mode==0xb1?16u:4u)*UINT64_C(24000000);}
 /* The first WDT0 expiry after the handoff, in counter ticks. */

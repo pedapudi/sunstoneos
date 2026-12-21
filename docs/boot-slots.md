@@ -392,20 +392,16 @@ The contract is `struct a733_smp_contract`
 | `fel_flag`, `redirect_flag`, `redirect_entry`, `alternate_flag` | Zero |
 | `boot_source` | 1: a card boot. The bench runner writes 2 |
 | `volume_base`, `volume_bytes` | Zero: the card's FAT32 partition is the volume |
-| `reserved_os` | Zero |
+| `bench_sd_write` | Zero |
 
 The image's EL3 admission reads WDT0, the redirect words and the build ID back
 against this contract before it runs.
 
-The layout stays 224 bytes for now. Stage 2 on the cards writes it, and a new
-layout would mean writing a new stage 2 to both cards on the day the OS changes.
-The OS copies `boot_source`, `epoch`, `generation`, `armed_at`,
-`watchdog_mode`, `volume_base` and `volume_bytes` into its boot record.
-`startup_deadline` and `expires_at` follow from `armed_at` and the watchdog
-mode, and the remaining words (`lease`, `diagnostic_deadline`, the FEL and
-redirect words, `alternate_flag`, the watchdog configuration and output words,
-`reserved_os`) hold fixed values that admission checks and nothing else reads.
-The record shrinks to the copied fields at the next stage-2 refresh.
+The 224-byte layout also supports bench launch. Its last 24 bytes carry the
+bench write approval. Stage 2 leaves those bytes zero and the autonomous OS
+uses the card's own volume policy. The OS copies the boot source, epoch,
+generation, watchdog arming time and mode, volume range and any bench write
+approval into its read-only boot record.
 
 ## The card's files
 
