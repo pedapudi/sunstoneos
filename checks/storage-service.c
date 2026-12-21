@@ -679,6 +679,7 @@ int main(int argc, char **argv)
     host_rtos_run(files ? run : card_config, (void *)mode, OS_PRIORITY_STORAGE, 100000);
     /* The bench volume took the writes in memory; the card image is untouched. */
     if (bench) assert(memcmp(original, ram_volume, sectors * FWR_SECTOR) && !writes);
+    free(original);
     assert(!fclose(disk));
     return 0;
 }
