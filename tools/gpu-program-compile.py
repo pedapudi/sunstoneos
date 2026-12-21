@@ -53,8 +53,8 @@ def run(command,cwd,out,name,env=None):
     if p.returncode:raise ValueError(name+' failed; inspect '+str(out/(name+'.log')))
     return p.stdout,p.stderr
 
-def upstream_binary(build,out,compiler,predicated_cf):
-    env={**os.environ,'PCO_DEBUG':'' if predicated_cf else 'no_pred_cf'}
+def upstream_binary(build,out,compiler,predicated_cf,env):
+    env={**env,'PCO_DEBUG':'' if predicated_cf else 'no_pred_cf'}
     command=[str(compiler or build/'src/imagination/pco/uscgen/pco_clc'),str(out/'kernel.spv'),str(out/'upstream.h'),str(out/'upstream.c')]
     run(command,build,out,'upstream-usc',env)
     arrays=re.findall(r'static const uint32_t \w+\[\d+\] = \{(.*?)\};',(out/'upstream.c').read_text(),re.S)
@@ -134,15 +134,61 @@ def grid_compiler_source(original,mesa,local_memory=False,vtxins=GRID_VTXINS):
             COMMON_STORE_WORDS)
     return source.replace('   pco_postprocess_nir(ctx, nir, data);','   pco_postprocess_nir(ctx, nir, data);'+allocation)
 
-def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_program=False,inline_arguments=False,predicated_cf=True):
+def build_adapters(mesa, build, out, ninja, patched, reference_source, env):
+    """Build the metadata adapter and, for grid programs, its uninstrumented reference."""
+    metadata_source = out / 'pco_clc_metadata.c'
+    metadata_compiler = out / 'pco_clc_metadata'
+    metadata_source.write_text(patched)
+    entries = json.loads((build / 'compile_commands.json').read_text())
+    entry = next((e for e in entries if e['file'].endswith('/pco_clc.c')), None)
+    if entry is None:
+        raise ValueError(f'Missing pco_clc.c command in {build / "compile_commands.json"}')
+    cc = shlex.split(entry['command'])
+    cc[cc.index('-o') + 1] = str(out / 'metadata.o')
+    cc[-1] = str(metadata_source)
+    # Quoted local includes belong to the unchanged source directory.
+    cc.append('-I' + str(mesa / 'src/imagination/pco/uscgen'))
+    run(cc, build, out, 'metadata-build', env)
+    link = shlex.split(subprocess.check_output(
+        [str(ninja), '-t', 'commands', 'src/imagination/pco/uscgen/pco_clc'],
+        cwd=build, env=env, text=True).splitlines()[-1])
+    link[link.index('-o') + 1] = str(metadata_compiler)
+    link = [str(out / 'metadata.o') if x == 'src/imagination/pco/uscgen/pco_clc.p/pco_clc.c.o' else x
+            for x in link]
+    run(link, build, out, 'metadata-link', env)
+    commands = [cc, link]
+
+    reference_compiler = None
+    if reference_source is not None:
+        reference_c = out / 'pco_clc_grid_reference.c'
+        reference_compiler = out / 'pco_clc_grid_reference'
+        reference_c.write_text(reference_source)
+        substitutions = {str(out / 'metadata.o'): str(out / 'reference.o'),
+                         str(metadata_source): str(reference_c),
+                         str(metadata_compiler): str(reference_compiler)}
+        ref_cc = [substitutions.get(arg, arg) for arg in cc]
+        ref_link = [substitutions.get(arg, arg) for arg in link]
+        run(ref_cc, build, out, 'reference-build', env)
+        run(ref_link, build, out, 'reference-link', env)
+        commands.extend((ref_cc, ref_link))
+    return metadata_compiler, reference_compiler, commands
+
+
+def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_program=False,inline_arguments=False,
+                    predicated_cf=True, *, env=None, adapters=None):
     """Compile a supported GPU profile and check its resource metadata.
 
     inline_arguments: a profile 3 queue program for GPU_QUEUE_ABI_GRID_INLINE,
-    which reads its argument block from unified registers 0-1 and 4-5."""
+    which reads its argument block from unified registers 0-1 and 4-5.
+
+    An adapter map belongs to one sequential batch with fixed Mesa build inputs.
+    Its binaries live in the output directory of the first program that uses them.
+    """
     if queue_program:session=True
     if profile not in (1,2,3,4) or (session and profile not in (3,4)) or (profile==4 and not session) or \
        (inline_arguments and (profile!=3 or not queue_program)):raise ValueError('Unsupported register/dispatch ABI')
     source,mesa,build,out=map(lambda p:Path(p).resolve(),(source,mesa,build,out))
+    env = os.environ if env is None else env
     out.mkdir(parents=True,exist_ok=True)
     local_source_hashes = {}
     if profile==4:
@@ -199,33 +245,22 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
             '   nir_print_shader(nir,stderr);\n   pco_shader *shader = pco_trans_nir(ctx, nir, data, NULL);')
         patched=patched.replace('   pco_encode_ir(ctx, shader);',
             '   pco_encode_ir(ctx, shader);\n   pco_print_shader(shader,stderr,"local-memory compiler evidence");')
-    (out/'pco_clc_metadata.c').write_text(patched)
-    entries=json.loads((build/'compile_commands.json').read_text())
-    entry=next(e for e in entries if e['file'].endswith('/pco_clc.c'))
-    cc=shlex.split(entry['command']);cc[cc.index('-o')+1]=str(out/'metadata.o')
-    cc[-1]=str(out/'pco_clc_metadata.c')
-    # Quoted local includes belong to the unchanged source directory.
-    cc+=['-I'+str(mesa/'src/imagination/pco/uscgen')]
-    commands=[cc]
-    run(cc,build,out,'metadata-build')
-    link=shlex.split(subprocess.check_output([str(ninja),'-t','commands','src/imagination/pco/uscgen/pco_clc'],cwd=build,text=True).splitlines()[-1])
-    link[link.index('-o')+1]=str(out/'pco_clc_metadata')
-    link=[str(out/'metadata.o') if x=='src/imagination/pco/uscgen/pco_clc.p/pco_clc.c.o' else x for x in link]
-    commands.append(link);run(link,build,out,'metadata-link')
-    reference_compiler=None
-    if profile>=3:
-        (out/'pco_clc_grid_reference.c').write_text(base_source)
-        ref_cc=[str(out/'reference.o') if x==str(out/'metadata.o') else str(out/'pco_clc_grid_reference.c') if x==str(out/'pco_clc_metadata.c') else x for x in cc]
-        commands.append(ref_cc);run(ref_cc,build,out,'reference-build')
-        ref_link=[str(out/'reference.o') if x==str(out/'metadata.o') else str(out/'pco_clc_grid_reference') if x==str(out/'pco_clc_metadata') else x for x in link]
-        commands.append(ref_link);run(ref_link,build,out,'reference-link');reference_compiler=out/'pco_clc_grid_reference'
+    reference_source = base_source if profile >= 3 else None
+    key = (mesa, build, ninja, tuple(sorted(env.items())), patched, reference_source)
+    tools = adapters.get(key) if adapters is not None else None
+    if tools is None:
+        tools = build_adapters(mesa, build, out, ninja, patched, reference_source, env)
+        if adapters is not None:
+            adapters[key] = tools
+    metadata_compiler, reference_compiler, adapter_commands = tools
+    commands = list(adapter_commands)
     includes=['include','src/compiler/libcl','src/imagination/pco/usclib','src/imagination','src/imagination/include','src']
     clc=[str(build/'src/compiler/clc/mesa_clc'),'-o',str(out/'kernel.spv'),str(source),'--']
     clc+=['-I'+str(mesa/x) for x in includes]+['-I'+str(build/'src/imagination'),'-cl-std=cl2.0','-D__OPENCL_VERSION__=200','-DHAVE___BUILTIN_FFS','-DHAVE___BUILTIN_CLZ','-DNDEBUG']
-    commands.append(clc);run(clc,build,out,'spirv')
-    env={**os.environ,'PCO_DEBUG':'' if predicated_cf else 'no_pred_cf','PYTHONDONTWRITEBYTECODE':'1'}
-    cmd=[str(out/'pco_clc_metadata'),str(out/'kernel.spv'),str(out/'kernel.h'),str(out/'kernel.c')]
-    commands.append(cmd);_,err=run(cmd,build,out,'usc',env)
+    commands.append(clc);run(clc,build,out,'spirv',env)
+    usc_env={**env,'PCO_DEBUG':'' if predicated_cf else 'no_pred_cf','PYTHONDONTWRITEBYTECODE':'1'}
+    cmd=[str(metadata_compiler),str(out/'kernel.spv'),str(out/'kernel.h'),str(out/'kernel.c')]
+    commands.append(cmd);_,err=run(cmd,build,out,'usc',usc_env)
     lines=re.findall(r'^SUNSTONE_META (.*)$',err,re.M)
     if len(lines)!=1:raise ValueError('Require exactly one common-profile entrypoint')
     meta=list(map(int,lines[0].split()))
@@ -245,7 +280,7 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
     if not queue_program and len(blob) - 8 > (SESSION_CODE if session else CODE - (32 if profile == 3 else 0)):
         raise ValueError('USC exceeds the diagnostic payload')
     if blob[:2]!=bytes(meta[:2]) or blob[2:5]!=precomp_prefix(meta)[2:5]:raise ValueError('Metadata/header disagreement')
-    upstream,command=upstream_binary(build,out,reference_compiler,predicated_cf)
+    upstream,command=upstream_binary(build,out,reference_compiler,predicated_cf,env)
     commands.append(command)
     if upstream!=blob:raise ValueError('Instrumented compiler changed USC bytes')
     sysvals=[]
@@ -262,7 +297,7 @@ def compile_program(source,mesa,build,out,ninja,profile=1,session=False,queue_pr
     (out/'source.cl').write_bytes(source.read_bytes())
     manifest={'schema':'sunstone-pco-profile-v'+str(profile),'profile':profile,'session':session,'explicit_vtxin_mask':explicit_mask,'abi_vtxins':(INLINE_VTXINS+1 if inline_arguments else GRID_VTXINS+1) if profile>=3 else 6 if profile==2 else 4,'sysval_ranges':sysvals,'mesa_revision':MESA,'source_sha256':digest(source.read_bytes()),
       'spirv_sha256':digest((out/'kernel.spv').read_bytes()),'program_sha256':digest(blob),'metadata':meta,
-      'compiler_sha256':digest((out/'pco_clc_metadata').read_bytes()),
+      'compiler_sha256':digest(metadata_compiler.read_bytes()),
       'upstream_compiler_sha256':digest((build/'src/imagination/pco/uscgen/pco_clc').read_bytes()),
       'reference_compiler_sha256':digest((reference_compiler or build/'src/imagination/pco/uscgen/pco_clc').read_bytes()),
       'reference_adapter_source_sha256':digest(base_source.encode()) if profile>=3 else None,

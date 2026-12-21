@@ -13,15 +13,19 @@ all 7 conformance compute programs, and the SDK/check OpenCL compute programs) a
 verifies both the final PCO IR and the raw encoded USC instruction bytes.
 """
 import argparse
+from contextlib import ExitStack
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -373,52 +377,44 @@ def self_test_detectors():
     assert not bin_ok, f'Binary detector rejected valid fadd+p2_pck: {bin_ok}'
 
 
-def ensure_patched_mesa(cache_root, host):
-    """Build or reuse a stamp-verified patched Mesa pco_clc + mesa_clc."""
+def build_patched_mesa(scratch, out, host, env):
+    """Build Mesa and the two compiler tools in private scratch."""
     archive = host['MESA_ARCHIVE']
-    stamp = {
-        'archive_sha256': host['MESA_SHA256'],
-        'patches': {p: hashlib.sha256((ROOT / p).read_bytes()).hexdigest() for p in PATCHES},
-        'options': list(MESA_BUILD_OPTIONS),
-    }
-    src = cache_root / 'src'
-    bld = cache_root / 'build'
-    stamp_path = cache_root / 'stamp.json'
-    if (stamp_path.exists()
-            and json.loads(stamp_path.read_text()) == stamp
-            and (bld / 'src/compiler/clc/mesa_clc').exists()
-            and (bld / 'src/imagination/pco/uscgen/pco_clc').exists()):
-        return src, bld
-
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != host['MESA_SHA256']:
-        raise RuntimeError(f'Mesa archive SHA-256 mismatch: {archive}')
-
-    trash = Path.home() / '.cache/sunstoneos/trash' / f'pvr-pco-fte-invariant-{os.getpid()}'
-    for d in (src, bld):
-        if d.exists():
-            trash.mkdir(parents=True, exist_ok=True)
-            d.rename(trash / d.name)
-
-    src.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive) as tf:
-        for member in tf.getmembers():
-            parts = Path(member.name).parts[1:]
-            if parts:
-                member.name = str(Path(*parts))
-                tf.extract(member, src, filter='data')
-
-    for patch in PATCHES:
-        subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(ROOT / patch)],
-                       cwd=src, check=True, stdout=subprocess.DEVNULL)
+    src = scratch / 'src'
+    bld = scratch / 'build'
+    src.mkdir()
+    with archive.open('rb') as stream:
+        archive_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if archive_hash != host['MESA_SHA256']:
+            raise RuntimeError(f'Mesa archive SHA-256 mismatch: {archive}')
+        stream.seek(0)
+        with tarfile.open(fileobj=stream) as tf:
+            for member in tf:
+                parts = Path(member.name).parts[1:]
+                if parts:
+                    member.name = str(Path(*parts))
+                    tf.extract(member, src, filter='data')
 
     venv = host['PRODUCER_VENV']
-    env = host['producer_env']()
-    subprocess.run([str(venv / 'bin/meson'), 'setup', str(bld), str(src), *MESA_BUILD_OPTIONS],
-                   env=env, check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([str(venv / 'bin/ninja'), '-C', str(bld), '-j5',
-                    'src/compiler/clc/mesa_clc', 'src/imagination/pco/uscgen/pco_clc'],
-                   env=env, check=True, stdout=subprocess.DEVNULL)
-    stamp_path.write_text(json.dumps(stamp, indent=2) + '\n')
+    log_path = out / 'mesa-build.log'
+    try:
+        with log_path.open('w', buffering=1) as log:
+            log.write(f'{archive_hash}  {archive}\n')
+            for patch in PATCHES:
+                data = (ROOT / patch).read_bytes()
+                log.write(f'{hashlib.sha256(data).hexdigest()}  {patch}\n')
+                subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1'],
+                               input=data, cwd=src, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+            subprocess.run([str(venv / 'bin/meson'), 'setup', str(bld), str(src), *MESA_BUILD_OPTIONS],
+                           env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+            subprocess.run([str(venv / 'bin/ninja'), '-C', str(bld), '-j5',
+                            'src/compiler/clc/mesa_clc', 'src/imagination/pco/uscgen/pco_clc'],
+                           env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+    except subprocess.CalledProcessError as error:
+        meson_log = bld / 'meson-logs/meson-log.txt'
+        if meson_log.is_file():
+            shutil.copyfile(meson_log, out / 'mesa-configure.log')
+        raise RuntimeError(f'Mesa build failed. See {log_path}') from error
     return src, bld
 
 
@@ -435,16 +431,26 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     host = runpy.run_path(str(ROOT / 'tools/gpu-vulkan.py'))
     venv = host['PRODUCER_VENV']
-    env = {**host['producer_env'](), 'PCO_COLOR': '0', 'PCO_DEBUG_PRINT': 'cs,internal'}
+    env = {**host['producer_env'](), 'TMPDIR': tempfile.gettempdir(), 'PYTHONDONTWRITEBYTECODE': '1'}
 
-    if args.mesa or args.build:
-        if not (args.mesa and args.build):
-            raise SystemExit('Specify both --mesa and --build, or neither')
-        mesa_src, mesa_bld = args.mesa.resolve(), args.build.resolve()
-    else:
-        cache_root = out / 'mesa'
-        mesa_src, mesa_bld = ensure_patched_mesa(cache_root, host)
+    if bool(args.mesa) != bool(args.build):
+        raise SystemExit('Specify both --mesa and --build, or neither')
+    compile_program = runpy.run_path(str(ROOT / 'tools/gpu-program-compile.py'))['compile_program']
+    with ExitStack() as stack:
+        lock = os.open(out, os.O_RDONLY | os.O_DIRECTORY)
+        stack.callback(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.mesa:
+            mesa_src, mesa_bld = args.mesa.resolve(), args.build.resolve()
+        else:
+            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='sunstoneos-pco-mesa-')))
+            mesa_src, mesa_bld = build_patched_mesa(scratch, out, host, {**env, 'TMPDIR': str(scratch)})
+        check_env = {**env, 'PCO_COLOR': '0', 'PCO_DEBUG_PRINT': 'cs,internal'}
+        return check_programs(out, mesa_src, mesa_bld, venv / 'bin/ninja', check_env, compile_program)
 
+
+def check_programs(out, mesa_src, mesa_bld, ninja, env, compile_program):
+    adapters = {}
     all_violations = []
     summary = {}
     total_ir_groups = 0
@@ -454,24 +460,12 @@ def main():
         src_path = ROOT / rel
         name = src_path.stem
         prog_out = out / 'programs' / name
-        cmd = [
-            str(venv / 'bin/python3'), '-B', str(ROOT / 'tools/gpu-program-compile.py'),
-            'compile', '--profile', str(profile),
-            '--mesa', str(mesa_src), '--build', str(mesa_bld),
-            '--ninja', str(venv / 'bin/ninja'),
-            '--source', str(src_path), '--output', str(prog_out),
-        ]
-        if queue_prog:
-            cmd.append('--queue-program')
-        if inline_args:
-            cmd.append('--inline-arguments')
-
-        run = subprocess.run(cmd, env=env, capture_output=True, text=True)
-        if run.returncode != 0:
-            all_violations.append(
-                f'{name}: compilation failed (rc={run.returncode}): '
-                f'{(run.stderr or run.stdout).strip().splitlines()[-1]}'
-            )
+        try:
+            compile_program(src_path, mesa_src, mesa_bld, prog_out, ninja, profile,
+                            queue_program=queue_prog, inline_arguments=inline_args,
+                            env=env, adapters=adapters)
+        except Exception as error:
+            all_violations.append(f'{name}: compilation failed: {error}')
             continue
 
         usc_text = (prog_out / 'usc.log').read_text()
