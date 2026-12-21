@@ -73,45 +73,59 @@ print("producer diagnostic", flush=True)
 case = os.environ["PRODUCER_CASE"]
 if case == "timeout":
     time.sleep(60)
-if case == "blocked":
-    destination = Path(os.environ["PRODUCER_DESTINATION"]) / "producer"
-    destination.mkdir()
-    (destination / "existing.txt").write_text("publication conflict")
+destination = Path(os.environ["PRODUCER_DESTINATION"])
+if case == "existing-file":
+    (destination / "producer").write_text("publication conflict")
+if case == "existing-directory":
+    (destination / "producer").mkdir()
+if case == "log-symlink":
+    target = destination / "untouched.txt"
+    target.write_text("unrelated log")
+    (destination / "producer.log").symlink_to(target)
+if case == "fail":
+    with (output / "build/sparse.img").open("wb") as sparse:
+        sparse.seek(32 << 20)
+        sparse.write(b"end")
 raise SystemExit(17 if case == "fail" else 0)
 ''')
     (source / 'checks/unselected.py').write_text('print("unselected")\n')
+    conflicts = ('existing-file', 'existing-directory', 'log-symlink')
     cases = (('pass', 0, []), ('fail', 17, []), ('timeout', 124, ['--timeout', '2']),
-             ('full', 0, ['--keep-full-output']), ('blocked', 0, []))
+             ('full', 0, ['--keep-full-output']), *((case, 0, []) for case in conflicts))
     retained = {}
     for case, status, flags in cases:
         destination = out / case
         completed = subprocess.run([sys.executable, '-B', 'checks/check-index.py', '--check', path.name, '--run',
                                     '--output', str(destination), *flags], cwd=source, capture_output=True, text=True,
                                    env={**env, 'PRODUCER_CASE': case, 'PRODUCER_DESTINATION': str(destination)})
-        assert (completed.returncode != 0) == (status != 0 or case == 'blocked'), completed
+        assert (completed.returncode != 0) == (status != 0 or case in conflicts), completed
         results = json.loads((destination / 'results.json').read_text())
         assert results['selected'] == list(results['ran']) == [path.name], results
         result = results['ran'][path.name]
         assert result['exit'] == status, result
-        log = (destination / 'producer.log').read_text()
+        recovery = Path(result['recovery']) if case in conflicts else None
+        log = ((recovery or destination) / 'producer.log').read_text()
         assert 'producer diagnostic' in log, log
         if case == 'timeout':
             assert 'Declared check deadline expired.' in log, log
         published = destination / path.stem
-        artifact = published
-        recovery = None
-        if case == 'blocked':
-            recovery = Path(result['recovery'])
+        artifact = (recovery or destination) / path.stem
+        if recovery:
             assert str(recovery) in completed.stderr and result['retention_error'], completed
-            assert (published / 'existing.txt').read_text() == 'publication conflict'
-            artifact = recovery / path.stem
-            assert result['output'] is None and (recovery / 'producer.log').read_text() == log, result
+            assert result['output'] is None, result
+            if case == 'existing-file':
+                assert published.read_text() == 'publication conflict'
+            if case == 'existing-directory':
+                assert published.is_dir() and not list(published.iterdir())
+            if case == 'log-symlink':
+                assert (destination / 'producer.log').is_symlink()
+                assert (destination / 'untouched.txt').read_text() == 'unrelated log'
         else:
             assert result['output'] == str(published), result
         report = json.loads((artifact / 'report.json').read_text())
         temporary = Path(report['temporary'])
         assert result['command'][-1] == report['output']
-        if case in ('pass', 'blocked'):
+        if case in ('pass', 'existing-file', 'existing-directory'):
             assert (artifact / 'retention.json').is_file() and not (artifact / 'build').exists()
             with tarfile.open(artifact / 'records.tar.gz') as records:
                 assert records.extractfile('nested/check.log').read() == b'nested record'
@@ -125,6 +139,15 @@ raise SystemExit(17 if case == "fail" else 0)
         else:
             assert not temporary.exists(), temporary
         retained[case] = {'exit': status, 'device': report['device']}
+        if case == 'fail':
+            sparse = artifact / 'build/sparse.img'
+            with sparse.open('rb') as stream:
+                assert stream.read(3) == b'\0\0\0'
+                stream.seek(32 << 20)
+                assert stream.read() == b'end'
+            info = sparse.stat()
+            assert info.st_size == (32 << 20) + 3 and info.st_blocks * 512 < info.st_size // 4, info
+            retained[case]['sparse_allocated_bytes'] = info.st_blocks * 512
     (source / 'checks/file-record.py').write_text(
         'import argparse\nfrom pathlib import Path\nparser = argparse.ArgumentParser()\n'
         'parser.add_argument("--output", required=True, type=Path)\n'

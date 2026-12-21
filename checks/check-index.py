@@ -61,6 +61,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import build_graph
 import gate_images
 import harness
+from host_evidence import copy_evidence
 
 ROOT = Path(__file__).resolve().parents[1]
 # The index was once a tracked file at this path; --verify refuses its return.
@@ -605,18 +606,20 @@ def ram_directory():
 
 def publish_output(source, destination):
     """Publish a complete output, copying only across filesystems."""
+    def rename_output(path):
+        if os.path.lexists(destination):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), destination)
+        path.rename(destination)
+
     try:
-        source.rename(destination)
+        rename_output(source)
     except OSError as error:
         if error.errno != errno.EXDEV:
             raise
         with tempfile.TemporaryDirectory(prefix='.output-', dir=destination.parent, ignore_cleanup_errors=True) as staging:
             copy = Path(staging) / destination.name
-            if source.is_dir() and not source.is_symlink():
-                shutil.copytree(source, copy, symlinks=True)
-            else:
-                shutil.copy2(source, copy, follow_symlinks=False)
-            copy.rename(destination)
+            copy_evidence(source, copy)
+            rename_output(copy)
 
 
 def execute_check(command, environment, timeout, log):
@@ -663,7 +666,8 @@ def run_check(name, option, out, timeout, full_output, ram, cleaner):
             except OSError as error:
                 log.write((str(error) + '\n').encode())
                 result['exit'] = 1
-        shutil.copyfile(scratch_log, log_path)
+        with scratch_log.open('rb') as source, log_path.open('xb') as log:
+            shutil.copyfileobj(source, log)
         if artifact.exists() or artifact.is_symlink():
             if not full_output:
                 if result['exit'] == 0 and artifact.is_dir() and not artifact.is_symlink():

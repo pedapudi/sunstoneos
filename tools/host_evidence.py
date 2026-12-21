@@ -1,7 +1,16 @@
 """Create strict artifact destinations and distinct evidence directories."""
 from datetime import datetime, timezone
 from pathlib import Path
+import subprocess
 import tempfile
+
+
+def copy_evidence(source, destination):
+    """Copy sparse files, links and metadata, merging into an existing directory."""
+    result = subprocess.run(['cp', '-a', '--sparse=always', '-T', '--', source, destination],
+                            capture_output=True, text=True, errors='replace')
+    if result.returncode:
+        raise OSError(result.stderr.strip() or f'cp exited with status {result.returncode}: {source} -> {destination}')
 
 
 def new_directory(requested):
