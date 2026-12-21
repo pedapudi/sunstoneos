@@ -13,7 +13,8 @@ Start with the assigned row in the [hardware matrix](../../../docs/hardware.md),
 its linked component document, and the accepted artifact named in the handoff.
 Find missing initialization, ownership, application access, interrupt, completion
 or recovery steps. Prefer closing those gaps over adding another isolated API.
-Workers have no hardware access; prepare a bounded proposal for the coordinator.
+Workers can submit approved jobs through the queue. The coordinator controls
+physical runs. Follow the [board operations skill](../sunstone-a733-board/SKILL.md).
 
 ## Reuse the right source and preserve its execution boundary
 
@@ -187,13 +188,12 @@ Check the complete address and peripheral base, then exercise the real provider
 in the affected case. A fixture that substitutes its read callback cannot prove
 that the native access policy admits the register.
 
-## Validate the changed path without repeating earlier work
+## Validate device behavior
 
-Apply [selective validation](../../../docs/validation.md). State the changed
-behavior, credible failure and smallest useful check before a batch. Reuse an
-unchanged image and successful checks; a cherry-pick or documentation edit does
-not invalidate them. Compare relevant source, tool, configuration and compiled
-dependency identities when integrating frozen work.
+Follow the [validation policy](../../../docs/validation.md). Exercise the
+conditions that could invalidate the result, including delayed completion
+and concurrent access where relevant. Check the image, configuration and
+fixture against the claim before citing an earlier result.
 
 Prevent recurring fixture failures at setup:
 
@@ -258,26 +258,17 @@ Prevent recurring fixture failures at setup:
   Before accepting a fault case, require the intended injection count, expected
   submission count and matching native terminal classification. Retained buffers
   alone cannot distinguish a fault from successful retained operation.
-- Use the configured tool paths and Python environment from accepted evidence.
-  Follow the [host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
-  Configure the real OS or external application with `tools/configure.py`
-  and its pinned dependencies. Rebuild the affected target in place as the
-  driver changes and run its focused fixture. When diagnostic flags differ
-  from production flags, reuse a separate build for those probes.
-  Preserve the accepted generator, compiler and linker invocations. Use
-  `tools/board.py` for checking and submission. Retired application selectors and cached configure scripts are
-  not the current build interface.
-  Resolving a linker symlink can change invocation behavior; system Python may
-  lack the native tooling's packages. Keep builds and downloads in the cache.
-  For a small target with a shared-layout change, prefer rebuilding its
-  dependent objects through the accepted build graph or compile commands when
-  that costs less than proving partial reuse. Mixing old and new debug-type
-  definitions caused avoidable GPU fixture setup repairs. Reserve manual object
-  reuse for material savings, and bind type lookups to the defining current unit.
+- Follow the [host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
+  Use the configured tool paths and Python environment. Resolving a linker
+  symlink can change its behavior. System Python can lack required packages.
+  Keep diagnostic flags separate from production settings.
+- After a shared layout changes, rebuild dependent objects through the build
+  graph. Mixing debug types from different revisions can invalidate a GPU
+  fixture. Bind type lookups to the current defining unit.
 
-If setup fails, preserve completed cases, fix the cause and resume only affected
-or unexecuted work. Model hardware effects explicitly; do not present injected
-GPU outputs, simulated NPU results or emulated interrupts as physical operation.
+If setup fails, preserve completed cases and check which results the repair
+affects. Label injected GPU outputs, simulated NPU results and emulated
+interrupts as model evidence. Only board records establish physical operation.
 Host capture must match the frozen native producer's mode and result layout.
 Derive report magic, field widths and status meanings from the frozen native
 writer. A fixture assembled from the parser's own constants cannot establish
@@ -287,10 +278,11 @@ and cleanup path with the real entry policy. Then run the changed refusal cases.
 Use the existing runner and evidence format; no per-attempt finalizer or copied
 approval chain is needed. Keep generated logs and results outside frozen inputs.
 
-Hand off changed behavior, frozen artifacts, checks and their limits, unresolved
-physical prerequisites, and the smallest next board procedure. Use existing
-evidence tools and component records; do not add a parallel reporting system.
-Leave performance measurement until required hardware functionality is established.
+Hand off the changed behavior, frozen artifacts, checks and their limits,
+physical prerequisites and remaining qualification work. Use the existing
+evidence tools and component records. Measure design budgets during
+development. The [project goal](../../../docs/goal.md) sets the schedule
+for end-to-end recognition benchmarks.
 
 ## Early boot0 storage reads and parameter slots
 
@@ -298,5 +290,5 @@ Before DRAM training, use the pinned boot0 single-sector PIO interface. Larger
 reads enter a DMA path whose descriptors are in untrained DRAM. Keep the first
 word of each unused DRAM parameter slot zero: the selector treats a nonzero word
 as a populated timing set. Use the source audit and bounded-read contract in
-[the DRAM restore design](../../../docs/designs/dram-training-restore.md#card-boots-need-a-host-built-boot0-variant)
+[the DRAM restore design](../../../docs/designs/dram-training-restore.md#restore-reads-have-one-full-width-deadline)
 before changing either early boot hook.

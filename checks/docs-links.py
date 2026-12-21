@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check local Markdown links in docs, including heading fragments. No network or device access."""
+"""Check local links and headings in docs, project instructions and skills. No network or device access."""
 import html
 from pathlib import Path
 import re
@@ -70,6 +70,8 @@ def links(text):
 
 def main():
     documents = sorted((ROOT / 'docs').rglob('*.md'))
+    documents.extend(ROOT.glob('AGENTS.md'))
+    documents.extend(sorted((ROOT / '.agents/skills').rglob('SKILL.md')))
     heading_cache, broken, checked = {}, [], 0
     for document in documents:
         for line, destination in links(document.read_text()):

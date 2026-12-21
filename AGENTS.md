@@ -76,53 +76,38 @@ defines the layers and lists the remaining defects.
 
 The review a change needs depends on what it touches:
 
-- **Probe or diagnostic:** its author checks it once and runs it.
+- **Probe or diagnostic:** its author reviews and runs it.
 - **Feature:** one reviewer and a host test.
 - **Voltage, power-domain or storage-write change:** before coding, a short
   design with measurable budgets goes to a design panel of three reviewers, for
   simplicity, hardware performance and correctness. The same three review the
   code. Measure before and after; an unexplained regression blocks the merge.
 
-Build and run the checks your change affects
-([docs/validation.md](docs/validation.md)). Test behaviour by running the code:
-extend the subsystem's existing test before writing a new one, and add no build
-option, image or check script for a single fix. A new check does not match C
-source with regular expressions or mutate it as text. Do not run the
-affected gate after each commit. Keep dependent fixes together until the
-capability is ready to validate. Split a landing when part is useful on its
-own or later work depends on its result. Assign one owner to validate the
-combined change at landing.
+Choose [validation](docs/validation.md) that can establish the claim, including
+[completion and timing tests](docs/driver-validation.md) for drivers and
+fixtures. Exercise the code. Extend existing tests where they fit. Avoid a
+new image, build option or check script for a single fix. Do not test C
+behavior by matching or mutating source text.
 
-If the worker needs an early pass, pin the `main` revision integrated into the
-branch as `base`. Inspect `git diff --stat "$base" HEAD` before running
-`checks/affected.py "$base..HEAD"`. If a narrow change selects many images,
-trace the shared input or an overly broad dependency declaration. Keep all
-required checks. Run the affected gate once on the clean tip with the same
-range and hand off the revision and record. The
-[landing tool](docs/landing.md#the-gate-runs-once) determines which results
-still apply from the inputs of each check. A full suite requires an explicit
-milestone or shared-dependency reason. Use `tools/land.py --full-gate` to
-request it. Driver and fixture authors follow
-[completion and timing validation](docs/driver-validation.md).
+The coordinator owns [integration at landing](docs/landing.md#integration-evidence).
+Workers report what they tested and what remains uncertain. A commit or
+handoff alone requires no extra gate.
 
 ## Host builds and SSD writes
 
-- Reuse the task's worktree and one build directory per compatible image
-  configuration under `~/.cache/sunstoneos/build/`. Configure with
-  `tools/configure.py` and iterate with `cmake --build BUILD --target TARGET`.
-  Keep separate directories for incompatible toolchains or concurrent writers.
-- Let the [gate](docs/validation.md#select-the-integration-gate-explicitly)
-  own its persistent checkouts and incremental builds. Each run needs a fresh
-  evidence label. Keep worker builds out of the gate's slots. Let the gate
-  manage temporary files in RAM and respect the host tools' space checks.
-- When a check fails, isolate its failing case with the recorded inputs.
-  Run that case as you fix it. Check existing verdicts before launching
-  another batch so a known failure does not recur across branches.
-- When changing a generator or build recipe, check what an unchanged input
-  would rebuild. Preserve timestamps on identical outputs. If a small change
-  triggers a broad rebuild, trace the dependency or rewrite before repeating
-  it across images. Deleting generated files after each run wastes the next
-  run's incremental build.
+- Configure manual builds with `tools/configure.py SRC BUILD [cmake args]`
+  under `~/.cache/sunstoneos/build/`. For ordinary edits, use
+  `cmake --build BUILD --target TARGET` in the same compatible directory.
+  Isolate concurrent writers, incompatible configurations and clean builds.
+- The [gate](docs/validation.md#select-the-integration-gate-explicitly) owns
+  its build slots and temporary storage. Give each run a fresh evidence
+  label. Leave space checks and scratch allocation to the tools.
+- Extend the maintained build, packaging and submission tools when an option
+  is missing. Keep ad hoc scripts out of the build cache.
+- Trace unexpected rebuilds to their inputs. Fix generators that rewrite
+  identical files and dependency declarations that select unrelated work.
+  Preserve timestamps on unchanged outputs. Share required logs, captures
+  and backups by path and revision.
 
 ## Documents and evidence
 
@@ -143,23 +128,21 @@ in a design or status document.
 
 ## Parallel work and tool use
 
-- Give independent writers separate worktrees, builds and evidence paths.
-  Assign each file to one writer. Check for overlap in shared headers,
-  build recipes and the images that workers would validate. Coordinate
-  shared changes before launching dependent builds. Size parallel work by
-  the coordinator's integration capacity and the host's measured build load.
-- For a read-only review, supply the revision, diff and existing evidence.
-  Use `git show` for a comparison that needs no checkout. Give shared builds
-  one producer and pass immutable artifacts to consumers by path and hash.
-- Each assignment names a usable device outcome, the fixed baseline image and
-  input, the unresolved question, owned files and the complete deliverable.
-  Agree on shared interfaces before parallel implementation. Keep a candidate
-  fixed while diagnosing a physical failure; change one variable per run.
+- Isolate writers in separate worktrees with their own mutable outputs.
+  Assign each file to one writer per branch and coordinate shared interfaces.
+  Plan concurrent builds around measured host load and integration capacity.
+  For independent designs, agree on the question and how to compare results.
+- Give reviewers the revision and evidence. Use `git show` or `git diff`
+  when the review needs no checkout. Share immutable builds by path and hash
+  when useful. Independent verification can require fresh builds.
+- For device work, name the intended outcome, known baseline image and input,
+  files in scope and remaining uncertainty. See [hardware access](#hardware-access)
+  for physical experiments.
 - Before freezing a package, exercise its complete nominal host flow. Report
   implemented, software-tested and physically working scope explicitly; counts
   of checks, commits or staged images are not device capability milestones.
-- Give implementation to one agent and review to another, each with concise
-  task-specific context.
+- Assign implementation and independent review to different people or agents.
+  Give each participant the context needed for their assignment.
 - Before assigning a missing function, confirm in the current code that it is
   missing. The code decides when a document contradicts it.
 - Keep handoffs concise: changed behaviour, inputs, result and remaining gap.
@@ -169,9 +152,8 @@ in a design or status document.
   of a newly cached reference. Read instructions once; later, read only the
   relevant heading or symbol. After context recovery, read the objective and
   recent Git changes. Never substitute a cached conclusion for live board state.
-- Discover paths with one scoped `git ls-files` search. Summarize large output,
-  and print named fields from large JSON files. After a failed command, find its
-  cause and resume only the failed steps.
+- Scope searches to the question. Summarize large outputs and cite the
+  source. After a failure, diagnose the cause and check which results hold.
 - Invoke tools by their configured paths: `ld.lld` needs its name and Python its
   virtualenv path. Give CMake the compiler and every dependency path on the
   first configuration; changing the compiler in an existing cache can clear
@@ -184,10 +166,11 @@ in a design or status document.
 - Neither A733 board has populated eMMC or UFS; do not probe these devices.
   Keep the failed UFS probe disabled until its failure and recovery path are
   resolved. Do not make USB power automation a prerequisite for other work.
-- All board access goes through the queue: workers submit frozen images with
-  `tools/board.py` and never open a USB device. Identify the target before any
-  device command, and open no other board. The runner holds the per-port lock
-  (`tools/usb-access.py:board_lock`) during every device operation.
+- The coordinator controls physical runs. Workers may submit approved jobs
+  through `tools/board.py check` and `tools/board.py submit --wait`. The queue
+  freezes the image and inputs. Workers never open USB. Only the runner
+  operates the selected board, verifying its identity and holding the per-port
+  lock (`tools/usb-access.py:board_lock`) during every device operation.
 - Before a board run of a subsystem, derive its complete sequence from the
   vendor reference (vendor source and binaries, upstream Linux, TF-A, manuals)
   and diff SunstoneOS against it, including checks the reference lacks. A run
@@ -230,13 +213,6 @@ in a design or status document.
 - Do not send keyboard events into the user's desktop. Record missing
   peripherals as qualification blockers. Source inspection and emulation are
   not physical qualification.
-
-## Build and submit tools
-
-- Follow [the host build rules](#host-builds-and-ssd-writes) and submit with
-  `tools/board.py submit --wait`. Do not write configure, packaging
-  or submit scripts under `~/.cache/sunstoneos/build/`; when a tool lacks an option
-  you need, add it to the tool.
 
 ## Git and files
 

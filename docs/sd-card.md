@@ -355,7 +355,7 @@ window of at least 12 taps and retunes at 150 MHz after a narrow 200 MHz window.
 | fence | `checks/storage-fence.py` (the partition, and one boot target's window at a time), `checks/card-install.py` (the runner's admission of a card writer) |
 | whole image | `checks/qemu-os-boot.py` (the storage-write image boots and opens the card in QEMU) |
 
-`tools/integration-gate.py --affected main..HEAD` runs the checks a change affects.
+The [landing tool](landing.md#integration-evidence) selects checks for the combined change.
 
 **Building an image.** Configure with the cross toolchain and the dependency directories (see `checks/image_dependencies.py`, which prints them), then `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=storage-write-test` and the scheduler options of `docs/os-image-history.md`, and build the target `sunstone-a733-os-storage-write-test`. The image is `sunstone-a733-os-storage-write-test.elf`.
 

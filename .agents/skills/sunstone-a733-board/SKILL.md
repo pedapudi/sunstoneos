@@ -3,7 +3,7 @@ name: sunstone-a733-board
 description: Prepare and coordinate SunstoneOS physical tests on Orange Pi Zero 3W A733 boards, including FEL access, RAM-only boot, per-board evidence and failure recovery. Use for board operations or offline preparation of a board-test proposal.
 ---
 
-# Run one observable A733 experiment through the current queue
+# Run observable A733 experiments through the queue
 
 Read [AGENTS.md](../../../AGENTS.md), the affected
 [subsystem status](../../../docs/handoff.md) and the
@@ -13,22 +13,17 @@ capacity and attached peripherals require evidence for the selected board.
 
 ## Use the maintained build and submission path
 
-Use `tools/configure.py`, the configured build target and
-`tools/board.py submit --wait`. The runner builds the bench volume from the
-`--input NAME=PATH` files; the queue freezes the image and its inputs and runs
-preflight before admission. Follow the
-[host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
-If only the input changes, verify the image hash and submit the same image.
-Use the queue's frozen copies and cite its run ID and capture paths. Avoid
-copying the entire run into each worker's directory. Keep required backups,
-raw evidence and failure records intact.
-Add a missing option to these tools rather than creating another configure,
-packaging or submission script. Use the configured host virtualenv.
+Follow the [host build rules](../../../AGENTS.md#host-builds-and-ssd-writes)
+and [hardware access rules](../../../AGENTS.md#hardware-access).
+The coordinator controls physical runs. Workers can check and submit approved
+jobs through the queue. Only the runner opens USB. It verifies the target
+and holds the selected port's lock. Different ports have independent queues
+and locks. Leave unrelated boards alone.
 
-Workers prepare and submit images without opening USB. The coordinator owns
-physical runs. `board.py` holds the selected port lock and rechecks its identity
-through device operations. Different ports have independent queues and locks;
-unrelated application boards are outside this ownership.
+Run `tools/board.py check` before `tools/board.py submit --wait`. The queue
+freezes the image and its `--input NAME=PATH` files. The runner builds the
+bench volume from those inputs. Cite the run ID and capture paths. Keep
+required backups, raw evidence and failure records intact.
 
 State the device operation, known baseline image and input, one changed variable,
 source-backed prediction and expected result. Supply the reference required by

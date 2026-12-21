@@ -56,11 +56,11 @@ Design for the hardware's performance from the start. Each change follows docs/p
 
 Document third-party source, firmware and tool dependencies, their licenses, provenance and execution locations. Opaque dependencies are temporarily acceptable. Defer their replacement and the native NPU development toolkit until hardware functionality and performance tuning are complete. Do not rewrite adequate open-source dependencies merely to make them repository-native.
 
-7. Validate parsimoniously
+7. Validate the engineering claim
 
-Before each test batch, identify the changed behavior, credible failure risk and smallest useful check. Reuse successful builds and tests while their relevant inputs remain valid. Run only affected or previously unexecuted cases after fixture repairs.
+Choose experiments that distinguish plausible explanations and test the intended behavior. Independent implementations, clean builds, repeated trials and system tests can all supply necessary evidence.
 
-Do not rerun tests for commits, handoffs or documentation changes. Avoid recurring benchmarks during bring-up. Fix recurring fixture setup defects instead of repeatedly repairing individual runs.
+Preserve valid results and diagnose recurring fixture failures at their source. Let the [landing tool](landing.md#integration-evidence) determine which integration checks the combined change still needs.
 
 8. Optimize after hardware functionality
 

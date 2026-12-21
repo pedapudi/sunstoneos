@@ -5,8 +5,8 @@ description: Diagnose or change A733 secondary CPU startup, GIC-600 initializati
 
 # Advance multicore startup from the last observed boundary
 
-Multicore diagnosis, implementation and review may be delegated; only the
-coordinator runs board tests, following the
+Workers can diagnose, implement, review and submit approved jobs through
+the queue. The coordinator controls physical runs. Follow the
 [board operations skill](../sunstone-a733-board/SKILL.md).
 Use [current CPU status](../../../docs/status/cpu.md) and its evidence to establish
 what has run; a successful instruction model is not a physical checkpoint.
@@ -141,11 +141,9 @@ instructions, structure offsets and hash checks are one binary's ABI. A rebuilt
 native image requires fresh symbol/disassembly verification and affected fixture
 updates; never transplant old patch addresses into a new build.
 
-For repeated analysis of the same frozen ELF, verify its hash and share the
-symbol map by path. Disassemble the relevant functions or address ranges on
-demand. If the image must change, follow the
-[host build rules](../../../AGENTS.md#host-builds-and-ssd-writes) and verify
-the new executable before using the overlay.
+Tie each symbol map to the frozen ELF by hash. After a rebuild, verify the
+executable against the overlay before use. Follow the
+[host build rules](../../../AGENTS.md#host-builds-and-ssd-writes).
 
 When a fixture models a whole function, give that hook precedence over an
 instruction hook at the same address. A boundary function may begin with `MRS`.

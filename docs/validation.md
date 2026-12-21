@@ -6,10 +6,13 @@ inter-write delays, and model delayed completion with stale readback.
 
 Board runs are recorded as [evidence records](evidence.md), not prose.
 
-Before a test batch, state the changed behavior, credible failure risk, and
-smallest check that resolves that risk. Run focused checks during iteration.
-Broaden testing when a shared dependency changes, a failure reveals wider impact,
-or a milestone lacks integration evidence.
+Choose tests that can expose the failure modes behind the claim. A timing
+claim may need repeated observations under load. A build reproducibility
+claim may need independent clean builds. Record the inputs, conditions,
+results and remaining uncertainty.
+
+The coordinator handles [integration at landing](landing.md#integration-evidence).
+Workers can request early evidence when it informs a decision.
 
 ## Select the integration gate explicitly
 
@@ -42,24 +45,20 @@ A source-only check configures no build. Duplicate selections run once.
 selected declarations. Other component checks run directly with their
 required inputs.
 
-A path that a change deletes or renames also selects `checks/docs-links.py`, which runs in under a second, because a document may link to it.
+The landing tool checks local links in `docs/`, `AGENTS.md` and project skills.
+Deleting or renaming a path also selects `checks/docs-links.py` in the gate.
 
-Use the affected-check selector for a worker's Git range:
-
-```sh
-~/.cache/sunstoneos/venv/bin/python3 -B checks/affected.py main..HEAD
-~/.cache/sunstoneos/venv/bin/python3 -B tools/integration-gate.py "$PWD" affected \
-  --affected main..HEAD --build-root "$HOME/.cache/sunstoneos/build/my-task" \
-  --reason 'Run the checks whose inputs changed and one OS baseline'
-```
+For an [optional early gate](landing.md#optional-early-gate), use the same
+pinned commits for inspection and execution. To inspect selection without
+building, run `checks/affected.py "$base..$tip"` in the project virtualenv.
 
 The selector compares both range endpoints and the checkout's generated check
 index. It includes removed dependencies and both sides of renames. Every plan
 includes one OS baseline (gate variant `sup`) with external applications cleared.
 `--changed PATH...` selects paths directly; the gate still builds the checked-out commit.
-The gate runs selected pure-host checks once. It records checks requiring images,
-cached evidence, USB or other arguments as PENDING and exits 2 when these remain.
-Supply those inputs to the component checks before claiming complete coverage.
+The gate runs selected host checks and provides declared image inputs.
+It reports board checks separately and exits 2 for unclassified missing
+inputs. A passing gate establishes no physical result.
 
 Selection uses declared and inferred repository inputs. Textual inference misses
 paths assembled dynamically; an empty selection cannot establish complete
@@ -86,36 +85,29 @@ Select baseline images and check-index validation when their inputs or the
 acceptance requirement need them. A final report alone does not require new
 runs; report the checks performed, reused evidence and remaining gaps.
 
-A worker builds and runs the checks it changed while it works. The affected
-gate runs once at landing ([landing](landing.md#the-gate-runs-once)). A worker
-may run `--affected main..HEAD` once on a clean tree before requesting a
-landing, and the landing reuses that pass. Full-suite runs use an explicit
-`--full` gate invocation, `tools/full-gate.py`, or `tools/land.py --full-gate`.
-Reuse passing results while their relevant inputs remain unchanged.
+Use `--full`, `tools/full-gate.py` or `tools/land.py --full-gate` for a full suite.
 
-Each invocation uses a new label under `~/.cache/sunstoneos/build/gate-LABEL`.
-It records the selection, reason, revision, commands and logs. A gate builds a commit, not a working tree: it reads the source
-checkout's `HEAD` once and refuses a checkout with uncommitted or untracked changes (exit 2, before it queues for a slot). Each gate
-slot owns one checkout, `~/.cache/sunstoneos/gate-trees/slotN`, a detached worktree of the source's repository that the gate adds
-the first time, and one set of build directories, `gate-central-slotN`, `gate-APPLICATION-slotN`, `gate-os-VARIANT-slotN`,
-`gate-img-IMAGE-slotN` and `gate-bundle-NAME-slotN` under `~/.cache/sunstoneos/build`, whatever `--build-root` is. The full suite
-uses `gate-trees/full` and the `-full` directories. The gate checks the commit out in its slot's checkout and builds there, so it
-rebuilds only what changed since the last gate in that slot, whichever worktree started either gate, and there are as many sets
-of build directories as slots, however many worktrees gate. Before the slots, the build directories were keyed by the source
-checkout's path, so every new worktree that gated rebuilt its images from empty. The source checkout may change once the gate has
-read its `HEAD`.
+Each invocation uses a fresh label under `~/.cache/sunstoneos/build/gate-LABEL`
+for its selection, reason, revision, commands and logs. The gate takes the
+source checkout's `HEAD` and builds it in a persistent detached checkout at
+`~/.cache/sunstoneos/gate-trees/slotN`. It refuses a dirty source checkout
+before queuing (exit 2). After it reads the commit the worker can move on.
 
-Local changes are refused rather than carried into the slot: `tools/land.py` takes only a pass on a clean tree, and carrying them
-would leave files in the slot's checkout that the next gate would have to delete. Commit them on the work branch first. A slot
-checkout with local changes (a step wrote into it) is refused and left as it is, naming the files, so that what the step wrote can
-be read; the gate fails when a step changes the checkout it builds. The summary records the source, the slot checkout and the
-revision.
+Each slot owns its build directories under `~/.cache/sunstoneos/build/`,
+independent of the worker checkout and `--build-root`. The directories
+include `gate-central-slotN`, `gate-APPLICATION-slotN`, `gate-os-VARIANT-slotN`,
+`gate-img-IMAGE-slotN` and `gate-bundle-NAME-slotN`. The full suite uses
+`gate-trees/full` and the `-full` directories. A shared build directory
+can still contain separate outputs for different revisions.
 
-There are no automatic retries, including for emulator timeouts.
-Diagnose the failures and run only the affected work with a new label; reuse the
-successful evidence from the earlier invocation. The soak defaults to one
-trial; `--trials N` declares a repeatability sample in advance and needs a
-reason for that sample count. It does not retry failures.
+The gate refuses a dirty slot checkout and reports the files for diagnosis.
+It also fails if a step changes the checkout. The summary identifies the
+source, slot checkout and revision.
+
+The gate never retries automatically. Diagnose failures, including emulator
+timeouts, and choose follow-up runs based on the cause. The soak defaults
+to one trial. Use `--trials N` to declare a repeatability sample in advance
+and explain the sample size.
 
 ### Checks that need a built image
 

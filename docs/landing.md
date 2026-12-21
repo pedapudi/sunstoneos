@@ -56,12 +56,45 @@ The gate builds that commit in the checkout of its gate slot, usually slot 0
 ([validation](validation.md#select-the-integration-gate-explicitly)), so its build directories persist from one gate to
 the next and it rebuilds only what changed.
 
-## The gate runs once
+## Integration evidence
 
-A worker builds and runs the checks it changed while it works. It does not run
-the affected gate after each commit: the gate runs at landing. A worker that wants
-an early result runs `tools/integration-gate.py TREE LABEL --reason TEXT
---affected main..HEAD` once on a clean tree before requesting a landing.
+Workers choose experiments for the behavior under investigation. The coordinator
+uses `tools/land.py` to merge `main` and check the combined change at landing.
+Workers can hand off a committed branch without running an early gate or
+merging `main`. Changes confined to `docs/` take the [documentation path](#checks-by-risk).
+
+### Optional early gate
+
+When an early integration result would inform the work, choose a recent
+`tip` from `~/.cache/sunstoneos/landings.jsonl` that both `main` and the
+worker branch contain. Set `base` to its full commit ID. A local fast-forward
+can leave `main` ahead of the recorded landings. If no suitable record exists,
+leave integration to the coordinator.
+
+From the clean worker checkout, pin both revisions and inspect the range.
+Check for unrelated changes or an unexpectedly broad selection before building.
+
+```sh
+tip=$(git rev-parse HEAD)
+git merge-base --is-ancestor "$base" main &&
+  git merge-base --is-ancestor "$base" "$tip" &&
+  git diff --stat "$base" "$tip"
+```
+
+If both ancestry checks passed and the range is appropriate, use a fresh
+`label` and describe the risk in `reason`. Keep the checkout at `tip`
+until the gate has read it.
+
+```sh
+test "$(git rev-parse HEAD)" = "$tip" &&
+  ~/.cache/sunstoneos/venv/bin/python3 -B tools/integration-gate.py "$PWD" "$label" \
+    --affected "$base..$tip" --reason "$reason"
+```
+
+Give the coordinator the tested revision and gate record. The landing tool
+decides which results still apply after merging.
+
+### Eligibility and reuse
 
 A passing gate on a clean tree writes `gate-record.json` in its output: the git
 tree it ran on, a base commit, and the checks it selected with their inputs. It
@@ -69,7 +102,7 @@ also writes a copy with its output directory under
 `~/.cache/sunstoneos/gate-records/`, so the landing finds the record whatever
 `--build-root` the gate used. Two kinds of gate write one:
 
-- **A gate with `--affected BASE..HEAD`,** where `HEAD` is the commit checked
+- **A gate with `--affected BASE..TIP`,** where `TIP` is the commit checked
   out. The base is `BASE`. The checks it ran passed on the tree, and every other
   check has the same inputs as at `BASE`.
 - **A landing gate.** It runs `--changed PATH... --only CHECK...`, and
@@ -112,16 +145,10 @@ in `docs/`.
 - With no usable record, the tool runs `--affected BASE..TIP`, every check the
   branch affects.
 
-A landing usually has two records: the worker's gate on its branch and the last
-landing's gate. Their paths are `main`'s files since the worker merged `main`,
-and the branch's own files. So the checks that rerun are those affected by both,
-the only places where the merge can change a result. A file edited on both sides
-differs from both trees, so its checks rerun.
-
-Because each landing gate records the tree it landed, the next landing compares
-its merged tip with that tree. The differing files are the branch's own, plus
-those of any landing since then that ran no gate: a `docs/` landing, or a landing
-whose files affected no check.
+For example, a worker and a concurrent landing may each have a passing
+record. Checks whose inputs differ from both recorded trees run again on
+the merged result. An edit on both branches can require a new check even
+when both branches passed independently.
 
 ## Sequence
 
