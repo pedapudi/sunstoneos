@@ -18,6 +18,9 @@ board-queue entry names, because runners verify those files by hash.
   clean-generated.py worktrees [NAME...]       # merged, clean, unused checkouts; branches are kept
 Refuses anything changed within the last 6 hours; --recent overrides this only
 for generated-file modes. Worktree cleanup always protects recent work.
+For build, stale-builds, path, trash and evidence, the estimated footprint counts
+allocated file blocks once across targets. Hard links outside the targets can
+keep those blocks allocated after deletion.
 Add --apply to delete; without it the tool only reports what it would delete."""
 import argparse
 import json
@@ -25,6 +28,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -341,11 +345,27 @@ def stat_or_none(path):
         return None
 
 
-def size(path):
-    if path.is_file() or path.is_symlink():
-        st = stat_or_none(path)
-        return st.st_size if st else 0
-    return sum(st.st_size for p in path.rglob("*") if p.is_file() and not p.is_symlink() for st in [stat_or_none(p)] if st)
+def size(path, seen=None):
+    """Count allocated bytes of regular files, charging hard links to the first target."""
+    if seen is None:
+        seen = set()
+    root = stat_or_none(path)
+    if root is None:
+        return 0
+    entries = map(stat_or_none, path.rglob("*")) if stat.S_ISDIR(root.st_mode) else (root,)
+    total = 0
+    for st in entries:
+        if st is None or not stat.S_ISREG(st.st_mode):
+            continue
+        # With --apply, deleting an earlier target can leave just one link.
+        if seen or st.st_nlink > 1:
+            key = (st.st_dev, st.st_ino)
+            if key in seen:
+                continue
+            if st.st_nlink > 1:
+                seen.add(key)
+        total += st.st_blocks * 512
+    return total
 
 
 def newest(path):
@@ -569,17 +589,18 @@ def main():
         print(f"{'Freed' if args.apply else 'Would free'} {total / 2**30:.1f} GiB in the passing steps of {len(gates)} gate directories"
               f"{'' if args.apply else ' (dry run; add --apply)'}")
         return
+    seen = set()
     if args.mode == "evidence":
         days = float(args.items[0]) if args.items else 7
         kept = cited_evidence()
         targets = [p for p in sorted(EVIDENCE.iterdir()) if p.is_dir() and not p.is_symlink() and p.name not in kept
                    and newest(p) < time.time() - days * 86400]
-        total = sum(size(p) for p in targets)
+        total = sum(size(p, seen) for p in targets)
         for target in targets:
             print(f"{'delete' if args.apply else 'would delete'} {target}")
             if args.apply:
                 remove(target)
-        print(f"{'Deleted' if args.apply else 'Would delete'} {len(targets)} uncited evidence directories, {total / 2**30:.1f} GiB"
+        print(f"{'Deleted' if args.apply else 'Would delete'} {len(targets)} uncited evidence directories, estimated footprint {total / 2**30:.1f} GiB"
               f"{'' if args.apply else ' (dry run; add --apply)'}; {len(kept)} cited directories kept")
         return
     if args.mode == "trash":
@@ -607,7 +628,7 @@ def main():
     for target in targets:
         if not target.exists() and not target.is_symlink():
             continue
-        bytes_ = size(target)
+        bytes_ = size(target, seen)
         total += bytes_
         print(f"{'delete' if args.apply else 'would delete'} {target} ({bytes_ / 2**20:.0f} MiB)")
         if args.apply:
@@ -615,7 +636,7 @@ def main():
                 remove(target)
             except OSError as error:
                 print(f"failed to delete {target}: {error}; carrying on")
-    print(f"{'Deleted' if args.apply else 'Would delete'} {len(targets)} items, {total / 2**30:.1f} GiB"
+    print(f"{'Deleted' if args.apply else 'Would delete'} {len(targets)} items, estimated footprint {total / 2**30:.1f} GiB"
           f"{'' if args.apply else ' (dry run; add --apply)'}; {len(references)} build directories protected")
 
 
