@@ -36,6 +36,7 @@ static uint64_t now_us;
 static uint32_t bgr, gpadc24m=UINT32_C(0x80000000), xo_ctrl0=UINT32_C(0x10000002), apb1=0, sr_con=UINT32_C(0x01df002f), ctrl=UINT32_C(0x00800000);
 static uint32_t cs_en, intc, ints, data[SS_ADC_CHANNELS];
 static int gic_enabled, clock_held, converts=1, reset_pulses, release_fails;
+static uint32_t fail_readback;
 static uint32_t trace[16];static unsigned traced;
 static void record(uint32_t step){assert(traced<16);trace[traced++]=step;}
 uint32_t os_owner_rd(uintptr_t a)
@@ -82,7 +83,10 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
         /* Reset returns every controller register to its reset value. */
         sr_con=UINT32_C(0x01df002f);ctrl=UINT32_C(0x00800000);cs_en=intc=ints=0;memset(data,0,sizeof data);
     }
-    bgr=next;return 1;
+    bgr=next;
+    /* The CCU write can take effect even if its readback fails. */
+    if(mask==fail_readback){fail_readback=0;return 0;}
+    return 1;
 }
 uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
@@ -106,7 +110,12 @@ int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclus
     clock_held=1;t->id=1;return 1;
 }
 int os_owner_clock_release(struct a733_clock_token *t)
-{if(t->id&&release_fails)return 0;if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
+{
+    if(!t->id)return 1;
+    assert(clock_held&&!gic_enabled&&bgr==0);
+    if(release_fails)return 0;
+    clock_held=0;t->id=0;return 1;
+}
 uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared){*shared=A733_CLOCK_FABRIC;return apb1==0?24000000u:0;}
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==70);gic_enabled=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==70);gic_enabled=0;return 1;}
@@ -188,13 +197,19 @@ int main(void)
     assert(ss_adc_open(1,0)==-1&&!clock_held&&!faults);
     gpadc24m=UINT32_C(0x82000000);
     assert(ss_adc_open(1,0)==-1&&!clock_held&&!faults);
+    gpadc24m=UINT32_C(0x80000000);traced=0;
+    fail_readback=BGR_RESET;
+    assert(ss_adc_open(1,0)==-1&&!fail_readback&&!clock_held&&!faults&&traced==1);
+    fail_readback=BGR_GATE;
+    assert(ss_adc_open(1,0)==-1&&!fail_readback&&!clock_held&&!faults&&traced==3);
     /* A controller that cannot be returned to reset with its lease given back is this device's fault: reported once, and
      * the service then offers no device. */
-    gpadc24m=UINT32_C(0x80000000);traced=0;
     assert(ss_adc_open(1,0)==1&&clock_held);
     release_fails=1;
     assert(ss_adc_close()==-1&&faults==1&&fault_step==adc.fault);
     release_fails=0;
+    fail_readback=BGR_RESET|BGR_GATE;
+    assert(ss_adc_close()==-1&&!fail_readback&&clock_held);
     assert(ss_adc_open(1,0)==-1&&ss_adc_close()==1&&!clock_held&&faults==1);
     puts("PASS adc-service");
     return 0;

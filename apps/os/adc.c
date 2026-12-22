@@ -58,7 +58,7 @@ static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
 static struct {
     struct a733_clock_token clock;
     uint32_t channels, acquire, period, first_us, fault, fault_detail;
-    unsigned open, reset_held;
+    unsigned open;
     atomic_uint live, seen;
 } adc;
 
@@ -84,14 +84,14 @@ static int hold_reset(void)
 {
     if(!os_owner_gic_disable(&line)){note(F_GIC,0);return 0;}
     if(!os_owner_update(BGR,BGR_GATE|BGR_RESET,0)){note(F_RESET,os_owner_rd(BGR));return 0;}
-    adc.reset_held=1;
     return 1;
 }
 static int stop(void)
 {
     atomic_store_explicit(&adc.live,0,memory_order_release);
     adc.open=0;
-    if(!adc.reset_held&&adc.clock.id&&!hold_reset())return unsafe();
+    /* Even a failed update may have released reset or opened the gate before readback. */
+    if(adc.clock.id&&!hold_reset())return unsafe();
     if(!os_owner_clock_release(&adc.clock)){note(F_CLOSE,0);return unsafe();}
     return 1;
 }
@@ -120,7 +120,6 @@ static int open_op(void *p)
     os_owner_sleep_us(2);
     if(!os_owner_update(BGR,BGR_RESET,BGR_RESET)||!os_owner_update(BGR,BGR_GATE,BGR_GATE)){
         note(F_RESET,os_owner_rd(BGR));(void)stop();return -1;}
-    adc.reset_held=0;
     adc.channels=a->channels;adc.acquire=acquire;adc.period=period;
     atomic_store_explicit(&adc.seen,0,memory_order_relaxed);
     os_owner_wr(SR_CON,(period-1u)<<16|(acquire-1u));
