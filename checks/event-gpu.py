@@ -90,7 +90,8 @@ def run(image_path, case):
     set_field(service, 'pvr_gpu_service', 'clients', client)
     set_field(service, 'pvr_gpu_service', 'client_count', 1, 4)
     set_field(client, 'pvr_gpu_service_client', 'task', task)
-    if case in ('job-deadline', 'completed-job', 'during-arm'):
+    closing_locked = case in ('shutdown-lock-expiry', 'shutdown-lock-timer-error')
+    if closing_locked or case in ('job-deadline', 'completed-job', 'during-arm'):
         entry = field(fast, 'pvr_compute_fast', 'entry')
         if 'capacity' in image.layouts['pvr_compute_fast']:
             set_field(fast, 'pvr_compute_fast', 'capacity', 1, 4)
@@ -102,10 +103,17 @@ def run(image_path, case):
             set_field(fast, 'pvr_compute_fast', 'completed', 1, 4)
     if case == 'close-performance-busy':
         put(field(service, 'pvr_gpu_service', 'performance') + performance['ticket'], 1)
-    if case == 'owner-lock':
+    if closing_locked:
+        set_field(config, 'pvr_gpu_service_config', 'park', SCRATCH + 0x210)
+        set_field(queue, 'pvr_compute_queue', 'phase', enums['PVR_COMPUTE_QUEUE_IN_FLIGHT'], 4)
+        set_field(queue, 'pvr_compute_queue', 'owed', 1, 4)
+        set_field(fast, 'pvr_compute_fast', 'submitted', 1, 4)
+        set_field(fast, 'pvr_compute_fast', 'used', 1, 4)
+        state['notified'] = 0
+    if closing_locked or case == 'owner-lock':
         set_field(fast, 'pvr_compute_fast', 'locked', 1, 4)
     direct_case = case in ('direct-during-arm', 'direct-expiry', 'subtick-close', 'direct-wait-refused', 'close-wait-refused')
-    if direct_case:
+    if direct_case or closing_locked:
         submitter = SCRATCH + 0x2D000
         modern = 'clients' in image.layouts['pvr_compute_queue']
         if modern:
@@ -114,7 +122,10 @@ def run(image_path, case):
             set_field(submitter, 'pvr_compute_queue_client', 'task', task)
         submitter_fields = (submitter, 'pvr_compute_queue_client') if modern else (queue, 'pvr_compute_queue')
         pending_fields = submitter_fields if modern else (fast, 'pvr_compute_fast')
-        state['now'] = 12000
+        if closing_locked:
+            set_field(*submitter_fields, 'slot_state', enums['PVR_COMPUTE_QUEUE_TAKEN'], 4)
+        else:
+            state['now'] = 12000
         put(image.address('instance', '/drivers/gpu/gpu_queue.c'), queue)
         set_field(queue, 'pvr_compute_queue', 'service', service)
         set_field(queue, 'pvr_compute_queue', 'generation', 1, 4)
@@ -175,7 +186,10 @@ def run(image_path, case):
                  'ss_kernel_lend_end'):
         if name in image.symbols:
             hooks[image.address(name)] = name
-    if case != 'worker-start-wait':
+    if closing_locked:
+        for name in ('vTaskSuspend', 'xQueueGenericSend'):
+            hooks[image.address(name)] = name
+    elif case != 'worker-start-wait':
         hooks[image.address('step', UNIT)] = 'step'
     hooks[SCRATCH + 0x100] = 'clock'
     hooks[SCRATCH + 0x110] = 'started'
@@ -238,6 +252,12 @@ def run(image_path, case):
             assert state['lending'], (case, 'loan ended twice')
             state['lending'] = 0
             ret()
+        elif name == 'xQueueGenericSend':
+            ret(1)
+        elif name == 'vTaskSuspend':
+            assert args[0] == 0
+            state['suspended'] = True
+            uc.emu_stop()
         elif name == 'uxQueueMessagesWaiting':
             ret()
         elif name == 'xTaskGenericNotify':
@@ -298,6 +318,18 @@ def run(image_path, case):
             state['waits'].append(args[0])
             if name == 'sunstone_deadline_task_wait_until':
                 assert args[1] == 2, ('GPU wait used a different index from its producer', args)
+            if closing_locked:
+                assert args[0] == 900 and len(state['waits']) <= 2, state
+                if len(state['waits']) == 1:
+                    # An unrelated notification must not extend the deadline.
+                    state['now'] += 100
+                    ret(0)
+                elif case == 'shutdown-lock-expiry':
+                    state['now'] = args[0]
+                    ret(1)
+                else:
+                    ret(0xffffffffffffffff)
+                return
             assert not get(field(fast, 'pvr_compute_fast', 'locked'), 4), 'owner slept while the transport lock remained held'
             if case == 'cpu-work':
                 state['runs'].append((state['began'], state['now'], args[0]))
@@ -343,6 +375,14 @@ def run(image_path, case):
     u.reg_write(UC_ARM64_REG_SP, SCRATCH + 0x3f000)
     u.reg_write(UC_ARM64_REG_LR, SCRATCH)
     u.reg_write(UC_ARM64_REG_X0, service)
+    if closing_locked:
+        # The worker has consumed the supervisor's wake. A failed producer
+        # still owns the transport and a submitted fence has no completion.
+        u.reg_write(UC_ARM64_REG_X0 + 1, 900)
+        u.emu_start(image.address('pvr_gpu_service_quiesce'), SCRATCH, count=100000)
+        assert u.reg_read(UC_ARM64_REG_X0) == 1 and state['notified'] == 1
+        u.reg_write(UC_ARM64_REG_LR, SCRATCH)
+        u.reg_write(UC_ARM64_REG_X0, service)
     if measured_idle:
         u.reg_write(UC_ARM64_REG_X0 + 1, SCRATCH + 0x26000)
         u.reg_write(UC_ARM64_REG_X0 + 2, 0)
@@ -371,7 +411,18 @@ def run(image_path, case):
     else:
         function = image.address('worker', UNIT)
     u.emu_start(function, SCRATCH, count=10000000)
-    if measured_idle:
+    if closing_locked:
+        assert state['waits'] == [900, 900] and state['suspended'], state
+        assert get(field(service, 'pvr_gpu_service', 'quiesce'), 4) == 3
+        assert get(field(service, 'pvr_gpu_service', 'deadline_wakes')) == (case == 'shutdown-lock-expiry')
+        assert get(field(queue, 'pvr_compute_queue', 'owed'), 4) == 1
+        assert get(field(*submitter_fields, 'client_owed'), 4) == 1
+        assert get(field(*pending_fields, 'pending'), 4) == 1
+        assert get(field(queue, 'pvr_compute_queue', 'lost'), 4) == 0
+        assert get(field(fast, 'pvr_compute_fast', 'locked'), 4) == 1
+        assert get(field(fast, 'pvr_compute_fast', 'used'), 4) == 1
+        assert get(field(entry, 'pvr_compute_fast_entry', 'serial'), 4) == 1
+    elif measured_idle:
         assert u.reg_read(UC_ARM64_REG_PC) == SCRATCH
         values = [get(field(service, 'pvr_gpu_service', name)) for name in
                   ('event_wakes', 'deadline_wakes', 'idle_wakes', 'idle_wait_us')]
@@ -432,6 +483,7 @@ def main():
     parser.add_argument('--baseline-image', type=Path)
     args = parser.parse_args()
     rows = [run(args.image, case) for case in ('idle', 'idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow', 'completed-job', 'job-deadline', 'owner-lock',
+                                              'shutdown-lock-expiry', 'shutdown-lock-timer-error',
                                               'before-arm', 'during-arm', 'expiry', 'direct-during-arm', 'direct-expiry', 'subtick-close', 'close-performance-busy',
                                               'client-notify-phase', 'direct-wait-refused', 'close-wait-refused',
                                               'worker-start-wait', 'lifecycle-retry-overhead', 'platform-retry-overhead', 'cpu-work')]

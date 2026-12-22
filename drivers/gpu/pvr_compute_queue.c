@@ -287,9 +287,9 @@ static int post(struct pvr_compute_queue *q, uint32_t sequence, unsigned result,
 }
 
 /* ---- Direct caller-owned lock, ISR snapshot, submission, and collection ---- */
-/* An application task takes this lock in its submit and collect calls, and the GPU worker waits for its release without a
- * deadline (pvr_gpu_service.c wait_deadline), so a stop must not suspend its holder (include/os_space.h). Weak: the host
- * checks and the images without the OS link no stop. */
+/* A stop must let a submitter or collector release the transport lock
+ * (include/os_space.h). Only shutdown bounds the worker's wait for it.
+ * Host checks and images without the OS omit the stop hook. */
 extern void os_space_lock_count(int change) __attribute__((weak));
 static void lock_count(int change) { if (os_space_lock_count) os_space_lock_count(change); }
 int pvr_compute_fast_lock(struct pvr_compute_queue *q)
@@ -331,7 +331,7 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
      * RCpc LDAPR. */
     atomic_store_explicit(&q->fast.locked, 0, memory_order_seq_cst);
 #ifdef SUNSTONE_A733_OS
-    if (atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_acq_rel))
+    if (atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_seq_cst))
         xTaskNotifyGive(q->service->worker);
     unsigned waiting = 0;
     for (struct pvr_compute_queue *context = q; context && !waiting; context = has_children ? pvr_compute_queue_next(context) : NULL)
