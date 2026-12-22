@@ -85,17 +85,18 @@ The pool is the DRAM that the NPU runtime reserves for its slots: per slot a com
 with `npu_runtime_requirements_with`. Both the size and the base must be
 multiples of `NPU_RUNTIME_GROUP_BYTES` (2 MiB). The owner requests that
 alignment through `os_memory_device_acquire`. The ledger applies the NPU
-[physical limit](unified-memory.md) of 4 GiB and keeps any stricter device
-alignment. A smaller pool can otherwise land on a 1 MiB boundary and fail
+[physical limit](unified-memory.md) and keeps any stricter device alignment. A smaller pool can otherwise land on a 1 MiB boundary and fail
 `npu_runtime_prepare` even when enough space is available.
 
 The application shares the pool read-write because it contains the tensor
 and ring windows. Preparation records the extent it used in `placed_bytes`.
-The runtime returns any unused tail to the ledger. The OS publishes the
-range for return before the NPU can write to it. Two bounds apply.
+`npu_runtime_trim_parent` updates the recorded size without releasing memory.
+The OS publishes the range for return before the NPU can write to it.
 
-- NPU side, device addresses: 32 bits from `NPU_RUNTIME_DEVICE_BASE` (`0x10000000`) with a guard page after every allocation; the total of the three groups and the guards must stay below 4 GiB (`place()` refuses otherwise). The pool size does not change the device layout.
-- NPU side, physical addresses: the page-table builder maps physical addresses below 2^40 with the tables in one 4 GiB window (`a733_npu_mmu_build`), so the extent does not cross a 4 GiB boundary. The NPU's physical limit is its 40-bit width, one entry of the device-width table, so the pool may lie anywhere in DRAM.
+- The 32-bit device address space starts at `NPU_RUNTIME_DEVICE_BASE`
+  (`0x10000000`). Each allocation includes an unmapped guard page.
+- Physical addresses have 40 bits. The page tables must fit within a
+  single 4 GiB window. This restriction applies only to the tables.
 
 ## Graphs from the graph
 

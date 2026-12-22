@@ -1022,11 +1022,9 @@ __attribute__((noinline)) static int construct(void)
     const size_t need=npu_runtime_requirements_with(models,model_count,slots,&bounds);
     if(bounds.scratch){npu_meta_release(meta,bounds.scratch,scratch_bytes);bounds.scratch=NULL;bounds.scratch_bytes=0;}
     if(!need)return REFUSE(0x804);
-    /* The reservation is the application's memory: its tensor windows and its ring are in it, and the kernel's table maps
-     * it at EL1, where every task runs. The NPU reaches it through its own page tables, whose entries the driver limits to
-     * 4 GiB of physical address until a board test covers more, and whose tables share one 4 GiB physical window
-     * (drivers/npu/a733_npu_mmu.c; docs/designs/unified-memory.md). The request names the NPU, so the ledger places the
-     * extent within the NPU's limit (UMEM_DEV_NPU, kernel/umem/umem.c device_limit) and its alignment rule. */
+    /* The application shares the tensor windows and queue. The ledger enforces
+     * the NPU's physical address width and the runtime's group alignment.
+     * Only the NPU page tables must share a 4 GiB physical window. */
     void *pool=NULL;
     if(os_memory_device_acquire(need,SS_MEMORY_READ|SS_MEMORY_WRITE,UMEM_DEV_NPU,&pool)!=SS_MEMORY_OK)return REFUSE(0x803);
     const uint64_t base=(uintptr_t)pool;

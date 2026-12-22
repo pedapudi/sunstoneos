@@ -446,7 +446,7 @@ def run_case(name, image):
 
         harness.hook_addresses(model.u, [image.address('umem_prepare_step')], placed)
         base = model.call('os_large_acquire_held', 5 * BLOCK, 3, 1, SCRATCH)  # read/write, UMEM_DEV_NPU
-        assert FLOOR <= base < 1 << 32 and base % BLOCK == 0, f'Misaligned NPU pool at {base:#x}'
+        assert FLOOR <= base <= 13 * GIB - 5 * BLOCK and base % BLOCK == 0, f'Misaligned NPU pool at {base:#x}'
         return dict(base=base, bytes=5 * BLOCK)
     if name == 'owner-nc-allocation':
         pointer = model.call('os_owner_memory_below', 4096, BLOCK, 1, 1 << 32)
