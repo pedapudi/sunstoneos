@@ -260,8 +260,11 @@ def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned
             returning = load('inspect_return_geometry', physical_tree/'apps/os/cpu-return-host.py')
             geometry = returning.geometry(Path(image))
             if kind == 'gpu-return':
-                # Every OS image links the GPU queue and its receipt; the GPU kind is an application that submits work.
-                require('gpu_receipt' in geometry and 'gpu_queue_submit' in names,
+                # All OS images carry the receipt. Mesa submits through the
+                # Vulkan bridge instead of the compute queue. Capture still
+                # requires a completed job or an image-bound diagnostic.
+                submits = 'gpu_queue_submit' in names or 'ss_gpu_vk_call' in names
+                require('gpu_receipt' in geometry and submits,
                         'GPU kind requires an application that submits GPU work.')
         if kind=='npu':
             require(uses_npu(names), 'NPU kind requires an application that uses the NPU.')

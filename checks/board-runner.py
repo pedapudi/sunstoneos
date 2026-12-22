@@ -2508,11 +2508,13 @@ def gpu_capture_cases(out, gpu_images):
     for index,image in enumerate(gpu_images):
         info=images.inspect(image,'gpu-return')
         geo=info['report_geometry'];gpu=geo['gpu_receipt']
-        assert info['generic'] and 'thermal' in geo
+        assert info['generic']
+        thermal=geo.get('thermal')
         diagnostic=gpu.get('bisect')
         host=images.load('capture_fixture_host',ROOT/'apps/os/host.py')
         limit=host.FAILURE.size        # the result size of a run that states none (apps/os/host.py run_description)
-        variants=['normal','foreign-output','foreign-gpu','foreign-thermal','thermal-unknown','thermal-incomplete','short-gpu']
+        variants=['normal','foreign-output','foreign-gpu','short-gpu']
+        if thermal:variants+=['foreign-thermal','thermal-unknown','thermal-incomplete']
         if diagnostic:
             variants+=['wrong-diagnostic','normal-for-diagnostic']
         else:
@@ -2537,17 +2539,19 @@ def gpu_capture_cases(out, gpu_images):
             if variant=='zero-jobs':jobs=0
             receipt=struct.pack('<8Q',0x3152475033333741,version,64,
                                 epoch+1 if variant=='foreign-gpu' else epoch,generation,jobs,flags,final)
-            thermal=geo['thermal'];w=bytearray(thermal['window']['bytes']);r=bytearray(thermal['readings']['bytes'])
-            # Native thermal.c publishes a 72-byte header plus existing rows.
-            struct.pack_into('<4I5Q4I',w,0,0x5448524d,1,128,1,
-                             epoch+1 if variant=='foreign-thermal' else epoch,generation,1,100,200,0,100000,56,1)
-            for field,value in [('first',0),('collecting',1),('ready',1)]:
-                struct.pack_into('<I',w,thermal['window']['members'][field],value)
-            struct.pack_into('<Q5i6I4B',r,0,100,*([50000]*5),*([0]*5),1,31,0,0,0)
-            struct.pack_into('<I',r,thermal['readings']['members']['count'],1)
-            if variant=='thermal-unknown':struct.pack_into('<I',w,thermal['window']['members']['ready'],0)
-            if variant=='thermal-incomplete':struct.pack_into('<Q',r,0,101)
-            objects=[(geo['output_address'],fixed),(PUBLISHED_AT,output),(gpu['address'],receipt),(thermal['window']['address'],w),(thermal['readings']['address'],r)]
+            objects=[(geo['output_address'],fixed),(PUBLISHED_AT,output),(gpu['address'],receipt)]
+            if thermal:
+                w=bytearray(thermal['window']['bytes']);r=bytearray(thermal['readings']['bytes'])
+                # Native thermal.c publishes a 72-byte header plus existing rows.
+                struct.pack_into('<4I5Q4I',w,0,0x5448524d,1,128,1,
+                                 epoch+1 if variant=='foreign-thermal' else epoch,generation,1,100,200,0,100000,56,1)
+                for field,value in [('first',0),('collecting',1),('ready',1)]:
+                    struct.pack_into('<I',w,thermal['window']['members'][field],value)
+                struct.pack_into('<Q5i6I4B',r,0,100,*([50000]*5),*([0]*5),1,31,0,0,0)
+                struct.pack_into('<I',r,thermal['readings']['members']['count'],1)
+                if variant=='thermal-unknown':struct.pack_into('<I',w,thermal['window']['members']['ready'],0)
+                if variant=='thermal-incomplete':struct.pack_into('<Q',r,0,101)
+                objects.extend([(thermal['window']['address'],w),(thermal['readings']['address'],r)])
             model=Model('normal')
             for address,data in objects:model.memory.update({address+n:b for n,b in enumerate(data)})
             console=[bench_board(model,geo['output_address'],'result')[0]]
@@ -2574,14 +2578,19 @@ def gpu_capture_cases(out, gpu_images):
             report=result['return_report']
             assert 'qualification_passed' not in report
             assert result['normal_return'] and not model.lock and not model.quarantined
-            assert (root/'run/output-record.bin').read_bytes()==output
-            assert (root/'run/gpu-report.bin').exists() and (root/'run/thermal-window.bin').read_bytes()==w
-            assert (root/'run/thermal-readings.bin').read_bytes()==r
+            assert (root/'run/output-record.bin').read_bytes()==fixed
+            assert (root/'run/result-record.bin').read_bytes()==output
+            assert (root/'run/gpu-report.bin').exists()
+            if thermal:
+                assert (root/'run/thermal-window.bin').read_bytes()==w
+                assert (root/'run/thermal-readings.bin').read_bytes()==r
             if variant=='foreign-output':
                 assert report['output_capture_status']=='malformed' and report['gpu_capture_status']=='decoded'
                 assert (root/'run/output.bin').read_bytes()==b''
             else:assert (root/'run/output.bin').read_bytes()==payload
-            if variant in ('foreign-thermal','thermal-unknown'):
+            if not thermal:
+                assert report['thermal_capture_status']=='absent'
+            elif variant in ('foreign-thermal','thermal-unknown'):
                 assert report['thermal_capture_status']=='malformed' and 'thermal_error' in report
             elif variant=='thermal-incomplete':
                 assert report['thermal_capture_status']=='decoded' and report['thermal']['classification']=='incomplete'
