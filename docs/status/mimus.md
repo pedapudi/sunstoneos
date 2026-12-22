@@ -31,9 +31,14 @@ live end-of-speech latency.
 
 Mimus `84f1301cf` completed 9,858 NPU jobs. IDs 10, 14, 23, 25 and 30
 differed from CPU recognition. ID 30 also differed in punctuation and
-capitalization. The SDK simulator reproduced ID 10 from the frozen graphs,
-including its text and log-probability checksum `881a006f`. The remaining
-four differences still need independent graph references.
+capitalization. The offline SDK reproduced the board output on all five.
+It ran the frozen subsampler and all 16 encoder layers, then used the
+host decoder with automatic formatting and a final flush. Frame counts,
+feature and log-probability checksums, raw text, marks, capitalization,
+formatted text and reported saturation counts matched the board. This
+locates the five differences in the quantized inference path. The replay
+covered these five recordings only. [Checksums and conditions](../evidence/mimus.jsonl)
+`1797953611418798776-2e61db15` remain separate from the CPU comparisons.
 
 Against the same 551 words in the development manifest, CPU output had
 64 word errors and NPU output had 62. The comparison lowercases and splits
@@ -64,8 +69,9 @@ results and graph accuracy scope.
 
 ## Open work
 
-1. Compare the remaining differences with the simulator. Keep the pinned
-   build separate from the companion application until integration.
+1. Evaluate changes to the quantized model against both references.
+   Keep the current CPU parity requirement and report word errors on
+   held-out recordings separately. The application pin is unchanged.
 2. Extend physical NPU coverage to other recording lengths and repeated
    utterances under concurrent CPU, radio and sensor workloads. Capture
    thermal and fault recovery for sustained use.

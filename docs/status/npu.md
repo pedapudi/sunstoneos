@@ -40,7 +40,8 @@ each pair completed before its NPU interrupt. The [owner event check](../designs
 covers deferred queue startup and bootstrap failure on the host.
 The [warm speech corpus](mimus.md) used 9,858 jobs for 32 recordings.
 Feature checksums matched on every recording. Five transcripts differed
-from the CPU reference.
+from the CPU reference. Independent replay of the frozen quantized graphs
+reproduced all five board transcripts and log-probability checksums.
 
 The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
 [board results](../evidence/npu.jsonl) below.
@@ -117,7 +118,7 @@ boundary. The two rounds give no evidence of a throughput gain.
 4. [Passive CPU cooling](power-thermal.md) allows NPU work to continue.
    Qualify thermal STOP, stale readings and sustained inference under load,
    then card-booted NPU use with an admitted graph pack. [Resident NPU](../designs/resident-npu.md)
-5. Resolve the [warm corpus differences](mimus.md#transcript-differences)
+5. Reduce the [quantized model differences](mimus.md#transcript-differences)
    and qualify paced NPU replay with the same model and reference checks.
    Qualify live input and representative concurrent radio or headset use
    when peripherals are available. The external compiler remains the graph

@@ -59,7 +59,7 @@ passed all of them. Host models check software behavior. Only the
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On a separate application branch, 260.504 s of speech took 6.456 s on CPU and 3.428 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | Resolve the five differences, qualify live end-of-speech latency and improve GPU throughput |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On a separate application branch, 260.504 s of speech took 6.456 s on CPU and 3.428 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | The SDK reproduced all five differences. Improve quantized model parity and GPU throughput. Qualify live end-of-speech latency |
 
 ## Decisions for the owner
 
@@ -105,11 +105,13 @@ DMA still needs proof.
 
 **Sustained concurrency.** The [one-minute comparisons](status/latency.md#control-work-under-sustained-load)
 on 3-1 met every GPADC0 read deadline with five streams and both queues
-advancing. The [instrumented sweep](status/latency.md#control-work-under-sustained-load)
-paired 60,000 CPU7 wakes. The early IRQ timestamp came within 0.417 µs
+advancing. The instrumented sweep paired 60,000 CPU7 wakes. The early IRQ timestamp came within 0.417 µs
 on the seven slowest wakes. Six were already over 10 µs by the switch
 request. Wake p99.99 was 23.042 µs. Read completion p99.99 was 407.875 µs.
-Physical GPIO timing remains open.
+In the [audited integer build](../apps/accel-overlap/README.md),
+mean prologue time fell from 3.848 to 2.011 µs and wake p99.99 fell to
+19.292 µs. It still missed 10 µs. Keep the default FP save in builds
+without a linked exception audit. Physical GPIO timing remains open.
 
 **Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
 the GPU drained three jobs, the NPU kept working and both queues resumed
