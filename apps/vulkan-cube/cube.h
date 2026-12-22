@@ -23,8 +23,8 @@ struct cube_result {
 };
 #define CUBE_MAGIC 0x45425543u
 
-/* The host reference and board image provide the clock and consume the same
- * linear colour attachment immediately after its submission fence signals. */
+/* The host reference and board image provide the clock and read both linear
+ * colour attachments in submission order, one completed frame behind. */
 uint64_t cube_now_us(void);
 void cube_pixels(unsigned frame, struct cube_frame *, const unsigned char *bgra, size_t pitch);
 void cube_run(PFN_vkGetInstanceProcAddr, const struct cube_scene *, struct cube_result *);

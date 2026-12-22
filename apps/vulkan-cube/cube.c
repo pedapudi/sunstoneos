@@ -22,6 +22,12 @@ struct driver {
     VkDevice d;
 };
 struct attachment { VkImage image; VkDeviceMemory memory; VkImageView view; };
+struct target {
+    struct attachment colour, depth;
+    VkFramebuffer framebuffer;
+    VkSubresourceLayout rows;
+    void *pixels;
+};
 struct vertex { float position[4], colour[4]; };
 
 static VkResult allocate(struct driver *v, const VkMemoryRequirements *req, VkMemoryPropertyFlags want,
@@ -79,9 +85,8 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     *out = (struct cube_result){.magic = CUBE_MAGIC, .version = 1};
     VkInstance instance = VK_NULL_HANDLE;
     struct driver v = {0};
-    struct attachment colour = {0}, depth = {0};
+    struct target targets[2] = {0};
     VkRenderPass pass = VK_NULL_HANDLE;
-    VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkShaderModule shaders[2] = {0};
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -89,7 +94,6 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     VkDeviceMemory vertex_memory = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
-    void *pixels = NULL;
     PFN_vkDestroyInstance destroy_instance = NULL;
 #define CHECK(call) do { VkResult status = (call); if (status != VK_SUCCESS) { \
     out->vk_result = status; out->failure_line = __LINE__; goto cleanup; } } while (0)
@@ -136,8 +140,6 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
 #undef REQUIRE
     VkQueue queue;
     v.GetDeviceQueue(v.d, family, 0, &queue);
-    CHECK(attachment(&v, 0, &colour));
-    CHECK(attachment(&v, 1, &depth));
     VkAttachmentDescription attachments[2] = {
         {.format = VK_FORMAT_B8G8R8A8_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
          .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -155,10 +157,18 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     VkRenderPassCreateInfo rp = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 2,
         .pAttachments = attachments, .subpassCount = 1, .pSubpasses = &sub, .dependencyCount = 1, .pDependencies = &host_read};
     CHECK(v.CreateRenderPass(v.d, &rp, NULL, &pass));
-    VkImageView views[] = {colour.view, depth.view};
-    VkFramebufferCreateInfo fb = {.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = pass,
-        .attachmentCount = 2, .pAttachments = views, .width = CUBE_SIZE, .height = CUBE_SIZE, .layers = 1};
-    CHECK(v.CreateFramebuffer(v.d, &fb, NULL, &framebuffer));
+    for (unsigned i = 0; i < 2; ++i) {
+        struct target *t = &targets[i];
+        CHECK(attachment(&v, 0, &t->colour));
+        CHECK(attachment(&v, 1, &t->depth));
+        VkImageView views[] = {t->colour.view, t->depth.view};
+        VkFramebufferCreateInfo fb = {.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = pass,
+            .attachmentCount = 2, .pAttachments = views, .width = CUBE_SIZE, .height = CUBE_SIZE, .layers = 1};
+        CHECK(v.CreateFramebuffer(v.d, &fb, NULL, &t->framebuffer));
+        CHECK(v.MapMemory(v.d, t->colour.memory, 0, VK_WHOLE_SIZE, 0, &t->pixels));
+        VkImageSubresource level = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
+        v.GetImageSubresourceLayout(v.d, t->colour.image, &level, &t->rows);
+    }
     VkPipelineShaderStageCreateInfo stages[2];
     for (unsigned i = 0; i < 2; ++i) {
         VkShaderModuleCreateInfo sm = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -211,10 +221,6 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     CHECK(v.MapMemory(v.d, vertex_memory, 0, VK_WHOLE_SIZE, 0, &mesh));
     vertices(mesh);
     v.UnmapMemory(v.d, vertex_memory);
-    CHECK(v.MapMemory(v.d, colour.memory, 0, VK_WHOLE_SIZE, 0, &pixels));
-    VkImageSubresource level = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0};
-    VkSubresourceLayout rows;
-    v.GetImageSubresourceLayout(v.d, colour.image, &level, &rows);
     VkCommandPoolCreateInfo cp = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family};
     CHECK(v.CreateCommandPool(v.d, &cp, NULL, &pool));
     VkCommandBufferAllocateInfo ca = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool,
@@ -227,7 +233,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     VkRenderPassBeginInfo rb = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = pass,
-        .framebuffer = framebuffer, .renderArea = rect, .clearValueCount = 2, .pClearValues = clear};
+        .renderArea = rect, .clearValueCount = 2, .pClearValues = clear};
     VkDeviceSize offset = 0;
     VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
     for (unsigned f = 0; f < CUBE_FRAMES; ++f) {
@@ -235,6 +241,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
             CHECK(v.ResetCommandPool(v.d, pool, 0));
             CHECK(v.ResetFences(v.d, 1, &fence));
         }
+        rb.framebuffer = targets[f % 2].framebuffer;
         CHECK(v.BeginCommandBuffer(cmd, &begin));
         v.CmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
         v.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -250,11 +257,16 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
         VkResult done = v.WaitForFences(v.d, 1, &fence, VK_TRUE, UINT64_C(200000000));
         if (done != VK_SUCCESS) { out->vk_result = done; out->failure_line = __LINE__; return; }
         out->frame[f].submit_us = (uint32_t)(cube_now_us() - start);
-        cube_pixels(f, out->frame + f, (const unsigned char *)pixels + rows.offset, rows.rowPitch);
-        ++out->frames;
+        /* Leave each result unread until the other target has rendered.
+         * A write to the wrong target must be visible before we reuse it. */
+        unsigned readable = f + 1 == CUBE_FRAMES ? CUBE_FRAMES : f;
+        while (out->frames < readable) {
+            unsigned ready = out->frames++;
+            struct target *t = &targets[ready % 2];
+            cube_pixels(ready, out->frame + ready, (const unsigned char *)t->pixels + t->rows.offset, t->rows.rowPitch);
+        }
     }
 cleanup:
-    if (pixels) v.UnmapMemory(v.d, colour.memory);
     if (fence) v.DestroyFence(v.d, fence, NULL);
     if (pool) v.DestroyCommandPool(v.d, pool, NULL);
     if (vertex_buffer) v.DestroyBuffer(v.d, vertex_buffer, NULL);
@@ -262,14 +274,18 @@ cleanup:
     if (pipeline) v.DestroyPipeline(v.d, pipeline, NULL);
     if (layout) v.DestroyPipelineLayout(v.d, layout, NULL);
     for (unsigned i = 0; i < 2; ++i) if (shaders[i]) v.DestroyShaderModule(v.d, shaders[i], NULL);
-    if (framebuffer) v.DestroyFramebuffer(v.d, framebuffer, NULL);
-    if (pass) v.DestroyRenderPass(v.d, pass, NULL);
-    struct attachment *images[] = {&colour, &depth};
     for (unsigned i = 0; i < 2; ++i) {
-        if (images[i]->view) v.DestroyImageView(v.d, images[i]->view, NULL);
-        if (images[i]->image) v.DestroyImage(v.d, images[i]->image, NULL);
-        if (images[i]->memory) v.FreeMemory(v.d, images[i]->memory, NULL);
+        struct target *t = &targets[i];
+        if (t->pixels) v.UnmapMemory(v.d, t->colour.memory);
+        if (t->framebuffer) v.DestroyFramebuffer(v.d, t->framebuffer, NULL);
+        struct attachment *images[] = {&t->colour, &t->depth};
+        for (unsigned j = 0; j < 2; ++j) {
+            if (images[j]->view) v.DestroyImageView(v.d, images[j]->view, NULL);
+            if (images[j]->image) v.DestroyImage(v.d, images[j]->image, NULL);
+            if (images[j]->memory) v.FreeMemory(v.d, images[j]->memory, NULL);
+        }
     }
+    if (pass) v.DestroyRenderPass(v.d, pass, NULL);
     if (v.d && v.DestroyDevice) v.DestroyDevice(v.d, NULL);
     if (instance && destroy_instance) destroy_instance(instance, NULL);
 }

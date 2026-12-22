@@ -1,8 +1,9 @@
 # Off-screen Vulkan cube
 
 The board and the llvmpipe reference run the same Vulkan draw in `cube.c`.
-They render a cube on a 64 × 64 linear BGRA8 colour attachment with a D16
-depth attachment. Each of the six faces has a single colour. The vertex shader
+They alternate between two live framebuffers. Each has a 64 × 64 linear
+BGRA8 colour attachment and a D16 depth attachment. Each face has one colour.
+The vertex shader
 takes a column-major matrix in push constants. The 60 matrices rotate the cube
 by 6° per frame about Y and keep a 180°/7 tilt about X. The projected coordinates
 use the 1/16-pixel grid that PVR advertises (`pvr_physical_device.c:744` in Mesa
@@ -13,8 +14,10 @@ modules.
 The board links Mesa through `sunstone-mesa-vulkan`. Its application runs on
 core 6, a Cortex-A76. It times the call to `vkCreateGraphicsPipelines` with an
 empty pipeline cache. For each frame it records the time from `vkQueueSubmit`
-through the successful return of `vkWaitForFences`. It then compares all four
-bytes of every pixel with the reference. The result counts discrepancies within
+through the successful return of `vkWaitForFences`. Only one submission is in flight.
+The application reads each frame after the other framebuffer has rendered,
+then reads the final frame at the end. This delay exposes writes to the
+previous target. It compares all four bytes of each pixel with the reference. The result counts discrepancies within
 one pixel of a projected visible face edge and discrepancies everywhere else.
 A byte-identical run has zero in both counts across 245,760 pixels. Check the
 separate GPU receipt for 60 completed frames.
@@ -44,6 +47,6 @@ The application declares its 1,724-byte result (`ss_result_bytes`); `host.py`
 decodes it. The 60 fences have 200 ms each, and the first Vulkan call starts the
 GPU. The decoder reports the first differing
 pixel with its frame number, coordinates and both BGRA values. A Vulkan error
-records its result code, the source line in `cube.c` and the number of completed
-frames. The [board measurement](../../docs/evidence/gpu-vulkan-on-board.jsonl)
+records its result code, the source line in `cube.c` and the number of frames compared.
+A completed frame can still be waiting for its comparison. The [board measurement](../../docs/evidence/gpu-vulkan-on-board.jsonl)
 records the A76 compilation time, pixel comparisons and GPU receipt.
