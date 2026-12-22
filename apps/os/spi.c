@@ -87,7 +87,7 @@ static void arm(struct port *p)
 static void irq(struct port *p)
 {
     ++p->interrupts;
-    if(!atomic_load_explicit(&p->active,memory_order_acquire)){os_owner_wr(p->plan.base+IER,0);return;}
+    if(!atomic_load_explicit(&p->active,memory_order_acquire))return;
     const int state=a733_spi_poll(&p->spi,64);
     if(state==A733_SPI_ACTIVE){arm(p);return;}
     os_owner_wr(p->plan.base+IER,0);
@@ -99,26 +99,21 @@ void os_spi_irq_3(void){irq(&ports[3]);}
 
 /* --- owner ---------------------------------------------------------------------------------------------------------- */
 static void note(struct port *p,unsigned step,uint32_t detail){if(!p->fault){p->fault=step;p->fault_detail=detail;}}
-/* Hold the controller in reset with its gate closed, then return the pins and the clock. 1 when every step held. */
+/* Only an open port can arm interrupts. A partial open may still have its bus gate closed.
+ * A closed port with a clock lease retains its resources after a failure, even across queued calls. */
 static int stop(struct port *p)
 {
     atomic_store_explicit(&p->active,0,memory_order_release);
+    if(p->open)os_owner_wr(p->plan.base+IER,0);
     p->open=0;
-    int ok=1;
-    if(p->clock.id){
-        os_owner_wr(p->plan.base+IER,0);
-        ok&=os_owner_gic_disable(&p->gic);
-        ok&=os_owner_update(p->plan.reset,BGR_GATE|BGR_RESET,0);
-    }
-    ok&=os_owner_pins_release(&p->pins);
-    ok&=os_owner_clock_release(&p->clock);
-    p->spi=(struct a733_spi){0};
-    if(!ok){
-        /* The controller may still run or hold its pins and clock: this device is unavailable (os_owner_fault). */
+    if(!os_owner_gic_disable(&p->gic)||!os_owner_update(p->plan.reset,BGR_GATE|BGR_RESET,0)||
+       !os_owner_pins_release(&p->pins)||!os_owner_clock_release(&p->clock)){
         note(p,F_CLOSE,0);
         os_owner_fault(&owner,p->fault,p->fault_detail);
+        return 0;
     }
-    return ok;
+    p->spi=(struct a733_spi){0};
+    return 1;
 }
 /* The engine's soft reset and FIFO reset raise no interrupt and clear themselves within a few module clocks, so begin
  * steps the engine with microsecond sleeps until it is ready. The engine faults any register access after the bound, so
@@ -147,7 +142,7 @@ static int open_op(void *a)
     const struct open_args *o=a;
     struct port *p=&ports[o->port];
     const struct ss_spi_config *c=o->config;
-    if(p->open&&!stop(p))return -1;
+    if(p->clock.id&&(!p->open||!stop(p)))return -1;
     const struct sunstone_spi_route *r=p->route;
     if(c->cs>1||r->cs_pin[c->cs]==UINT8_MAX||c->mode>3||(c->flags&~(SS_SPI_LSB_FIRST|SS_SPI_CS_ACTIVE_HIGH)))return -1;
     const struct a733_spi_format format={.port=o->port,.cs=c->cs,.mode=c->mode,.lsb_first=(c->flags&SS_SPI_LSB_FIRST)!=0,
@@ -176,7 +171,11 @@ static int open_op(void *a)
         requests[i]=(struct a733_pin_request_banked){.bank=r->bank,.pin=pins[i],.desired={.function=r->function,.pull=0,.drive=1}};
     int retained;
     if(!os_owner_pins(OWNER_BASE+o->port,requests,4,&p->pins,&retained)){
-        note(p,F_PINS,(uint32_t)retained);if(!retained)(void)stop(p);return -1;}
+        note(p,F_PINS,(uint32_t)retained);
+        if(retained)os_owner_fault(&owner,p->fault,p->fault_detail);
+        else (void)stop(p);
+        return -1;
+    }
     if(!os_owner_gic_enable(&p->gic)){note(p,F_GIC,1);(void)stop(p);return -1;}
     p->cs=c->cs;p->open=1;
     return 1;
@@ -204,8 +203,8 @@ static int transfer_op(void *a)
         }
         /* ACTIVE: the interrupt runs the engine until it leaves ACTIVE. */
         atomic_store_explicit(&p->ended,0,memory_order_relaxed);
-        atomic_store_explicit(&p->active,1,memory_order_release);
         taskENTER_CRITICAL();
+        atomic_store_explicit(&p->active,1,memory_order_release);
         arm(p);
         taskEXIT_CRITICAL();
         if(!os_owner_wait(ended,p,until))break;
@@ -223,7 +222,8 @@ static int transfer_op(void *a)
 static int close_op(void *a)
 {
     struct port *p=&ports[*(const unsigned *)a];
-    if(p->open&&a733_spi_close(&p->spi,os_owner_now_us()+1000)!=A733_SPI_CLOSED)note(p,F_CLOSE,p->spi.state);
+    if(!p->open)return p->clock.id?-1:1;
+    if(a733_spi_close(&p->spi,os_owner_now_us()+1000)!=A733_SPI_CLOSED)note(p,F_CLOSE,p->spi.state);
     return stop(p)?1:-1;
 }
 static int close_all(void)
