@@ -34,19 +34,21 @@ The OS uses one TinyUSB host stack. Its APIs in
 [`sunstone_app.h`](../../include/sunstone_app.h) provide keyboard and mouse
 events, read-only Bulk-Only Transport (BOT) storage with 512-byte sectors,
 [serial control by attachment](../usb-serial.md#addressing-serial-functions)
-and UVC mode selection and frame acquisition. Host checks cover four
-identical serial functions, peer reads during delayed echo, cancellation,
-detach during transmit and rejection of stale handles after address reuse. Rebuild clients for the new identity and receive
-structures. Pending keyboard snapshots now coalesce per interface.
+and UVC mode selection and frame acquisition. In the host model, holding
+a receive buffer and delaying a write on one port left three others free
+to exchange data. The checks cover cancellation, forwarding between ports,
+detach during transmit and stale handles after address reuse. Each port
+can hold one receive buffer. Rebuild clients for the extended identity
+and receive structures. Pending keyboard snapshots coalesce per interface.
 The [keyboard check](../../checks/usb-keyboard-client.py) confirms that
 detaching one keyboard preserves a pending release from another. Use
 `ss_input_event` for individual transitions.
 Physical testing with multiple devices remains open. Device discovery is
 independent of which class opens the host. A class call without its device
 returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A
-failed host reports `SS_USB_HOST_FAILED`. Applications recheck pending operations after
-`ss_usb_wait`. USB microphone capture has no active host class or application
-API. The camera API binds one camera at a time. The normal board
+failed host reports `SS_USB_HOST_FAILED`. Workers can [wait for USB changes](../application-guide.md)
+and recheck pending operations after each wake. USB microphone capture has
+no active host class or application API. The camera API binds one camera at a time. The normal board
 configuration selects USB2 host mode and allows a directly attached
 self-powered hub. Gen1, extra hub modes and the PD DisplayPort source
 profile have separate driver options and model evidence. They require an

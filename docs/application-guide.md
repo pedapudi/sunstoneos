@@ -478,10 +478,14 @@ define each call.
 
 The USB class calls return 1 for a result, 0 while pending, -1 on refusal or
 disconnect, `SS_USB_NO_DEVICE` while no device of the class is attached, and
-`SS_USB_HOST_FAILED` once the USB host has failed, when no device will attach; the
-other headers state their own return values. A class's wait call
-may wait for a condition or provide a wake hint. For example, use
-`ss_usb_wait` from the main task and recheck the class operation after waking.
+`SS_USB_HOST_FAILED` once the USB host has failed. The main task can call
+`ss_usb_wait` with a relative timeout. A worker or the main task can read
+`ss_usb_generation()` before attempting an operation. If the operation
+is pending, call `ss_usb_wait_since(generation, until_us)` with that snapshot and an
+absolute deadline. A change between the attempt and the wait ends the wait
+immediately. Any class can wake the task, so retry the operation with the
+same deadline. A timeout leaves pending requests active.
+
 G2D, deinterlacing and ADC calls served synchronously by the shared device
 owner return when the request is complete. Check each API for ownership of
 buffers and completion events.

@@ -67,34 +67,30 @@ workload. Test cable recovery, halt and reboot with Wi-Fi unavailable.
 
 ### Independent USB serial devices
 
-The [native driver](../drivers/usb/host/serial-native.c) polls multiple
-ports but lends one receive buffer at a time. The [OS service](../apps/os/usb-service.c)
-also shares one write and one configuration request across devices. A
-held sensor buffer can delay another sensor, and a stalled output can
-block commands to a different device. [USB waits](../include/sunstone_app.h)
-currently serve the main task.
+The [native driver](../drivers/usb/host/serial-native.c) and
+[OS service](../apps/os/usb-service.c) keep one receive loan, one write
+and one configuration or control request per port. The application uses
+attachment IDs to address devices and sequence numbers to collect results.
+The USB owner still serializes transfers on the shared control endpoint.
+A worker can [wait for USB activity](application-guide.md) between attempts.
 
-Give each open port its own receive loan, write, configuration and waiting
-task. Keep the attachment ID on every request so a replacement device
-cannot inherit it. Register the waiter before checking readiness, as in
-[application waits](../apps/os/application.c). Extend the [USB service
-check](../checks/app-usb-service.c) to hold a receive buffer and block a
-write on one device while a second device makes progress. Disconnect
-the first and check that the second continues.
+Verify simultaneous traffic through a physical hub. Hold one receive
+buffer, stall a write and reset that device while checking the other
+devices for lost or misdirected data. [Host coverage](status/usb.md)
 
 ### Service composition and media buffers
 
-The [core build](../cmake/sunstone-os-core.cmake) groups audio, GPU, NPU and
-radio sources by filename. All four groups link into every OS image. Before
-combining them, check which compile options must remain local. In particular,
-keep the [linked NPU interrupt route](../checks/latency-npu.py) consistent
-with the task that services it. SSH and the video codecs remain optional.
+The [core build](../cmake/sunstone-os-core.cmake) compiles audio, GPU, NPU
+and radio with the rest of the core. The [NPU placement check](../checks/latency-npu.py)
+compares the interrupt route with the owner task in the linked image.
+SSH and the video codecs remain optional.
 
-The [JPEG decoder](../apps/os/video_decode.c) packs output rows into
-application memory. Measure the copy separately in a full-size frame
-pipeline before adding a second layout. Direct output would need verified
-alignment, explicit plane offsets and a memory hold through device stop
-and unmapping. Keep the input stable after header validation.
+The [JPEG decoder](../apps/os/video_decode.c) keeps its input stable after
+header validation and packs the active rows into application memory.
+Packing took 0.866 ms of a 13.648 ms [1080p decode](status/display-g2d.md#g2d).
+Keep one packed layout unless a live workload needs the padded planes.
+Direct output would require aligned storage, explicit plane offsets and
+a memory hold through device stop and unmapping.
 
 ## Completion test
 

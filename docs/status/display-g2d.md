@@ -53,7 +53,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 
 | Operation | Board-demonstrated scope on port 3-1 unless noted |
 | --- | --- |
-| JPEG decode to scaled colour | A saved 1920 × 1080 4:2:2 frame passed directly from VE0 to G2D in a shared YU12 allocation. All 129,600 ARGB words matched the CPU calculation from the returned planes. [Frame 32](../evidence/display-g2d.jsonl) `1797920665544171161-e695ac3f`. |
+| JPEG decode to scaled colour | VE0 decoded a saved 1920 × 1080 4:2:2 JPEG. Packing the active rows into the YU12 buffer read by G2D took 866 µs of the 13.648 ms decode. All 129,600 ARGB words matched the CPU calculation from those planes. [Frame 32](../evidence/display-g2d.jsonl) `1797982055395693644-c9bf8b12`. |
 | VE0 restart with G2D active | [Alternating 1080p replay](../g2d-os.md#reusing-both-surfaces-across-a-decoder-restart) verified 60 frames over two opens. Decode through conversion averaged 20.454 ms and peaked at 21.646 ms. Including CRCs and restart, replay took 1.811 s (33.12 frames/s). [Record](../evidence/display-g2d.jsonl) `1797923489883984439-f3efc280`. |
 | Open, close and fill | Returning open and close. ARGB8888 fill matched the expected CRC and completed 11.5 µs after launch. |
 | Blit | Two jobs in one session, including ARGB8888 to BGRA8888. The blender zeroes fully transparent pixels. With rectangle cache maintenance the measured owner times were 1,031 µs for the first blit, including 359 µs for IOMMU attach, and 106 µs for the warm blit. |
@@ -89,7 +89,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-33 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+34 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -126,4 +126,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797956143671677583-b61356af` | 2026-12-22 | 3-3 | `e0976fe57af5` | returned | passed | run_total 18.274 s, jobs 10, interrupts 10 IRQs, stray 0 IRQs, horizontal_output_errors 0 pixels, vertical_output_errors 0 pixels, horizontal_input_errors 3840 pixels, vertical_input_errors 3840 pixels, horizontal_launch_to_irq 16.667 µs, vertical_launch_to_irq 16.833 µs |
 | `1797957580594210160-3e6f74bb` | 2026-12-22 | 3-3 | `4e291547c0cf` | returned | passed | run_total 19.344 s, jobs 8, interrupts 8 IRQs, stray 0 IRQs, attachments 1, upscale_output 50176 words, upscale_mismatches 0 words, upscale_launch_to_irq 177.667 µs, upscale_submit_to_done 224.708 µs |
 | `1797967795111727318-09538317` | 2026-12-22 | 3-3 | `df2087c99cc2` | returned | passed | run_total 18.742 s, jobs 9, interrupts 9 IRQs, stray 0 IRQs, attachments 1, nv16_output 50176 words, nv16_mismatches 0 words, nv16_launch_to_irq 1038.54 µs, nv16_submit_to_done 1124.92 µs |
+| `1797982055395693644-c9bf8b12` | 2026-12-22 | 3-1 | `00ee5774379c` | returned | passed | run_total 22.522 s, pack_yu12 866.083 µs, irq_to_publication 1040 µs, decode 13648.1 µs, convert 7405.33 µs, decode_to_convert 33125.9 µs, wrong_pixels 0 |
 <!-- evidence-table:end -->

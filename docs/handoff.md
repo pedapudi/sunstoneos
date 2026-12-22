@@ -143,8 +143,10 @@ On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md)
 through internal loopback. Callers can reuse their source immediately.
 The host model covers `ss_i2s_play_stop` and restart. The [layering audit](layering-audit.md)
 describes the storage boundary, board task slots and shared allocation
-rules. The next USB change is independent progress for serial devices
-when another port holds a buffer or has a stalled write.
+rules. In the host model a held receive buffer and stalled write on one
+[USB serial port](usb-serial.md#addressing-serial-functions) leave other
+ports usable. Workers can wait for USB changes. Verify concurrent traffic
+and reset on a physical hub.
 The [application guide](application-guide.md) covers querying open files with
 `ss_file_fstat` and discovering the port assigned to a UDP socket with
 `ss_udp_local_port`. Host checks cover those calls, USB serial reattachment
