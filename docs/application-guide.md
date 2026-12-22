@@ -122,8 +122,11 @@ record, or the socket fails. Applications can set their own deadline for
 retrying a blocked send. Each payload can be at most 65,507 bytes, and its
 record needs eight more bytes in the transmit ring. UDP can send to multicast
 addresses and receive replies on its local port. `ss_udp_open_on(port, bytes)`
-binds a chosen port. If the port is already in use, the first send or receive
-returns -1. [UDP API](../include/sunstone_udp.h)
+binds a chosen port. With `ss_udp_open(bytes)` the OS picks a port.
+Call `ss_udp_local_port` before advertising it. A positive value is the
+bound port, 0 means the open is pending and −1 indicates failure. After
+link loss close the failed socket and reopen it when the network returns.
+[UDP API](../include/sunstone_udp.h)
 
 [sunstone_mdns.h](../include/sunstone_mdns.h) advertises an application's service by
 multicast DNS and DNS-SD under the board's network name, whether or not SSH
@@ -174,11 +177,13 @@ void example_main(void)
 }
 ```
 
-For a large model or another input that needs a contiguous buffer, obtain its
-size with `ss_file_stat`, acquire writable memory with `ss_memory_acquire`, and
-read into that memory in chunks. See `input_load` in the application that
-exercises several services together. The C and C++ heap also grows from the
-ledger in images with newlib. Available extents, mapping resources and device
+For an input that needs a contiguous buffer, open it and call
+`ss_file_fstat(fd, &size, NULL)` to reuse the descriptor’s lookup. Acquire
+writable memory with `ss_memory_acquire` and read in chunks. A file can
+change between calls, so check how many bytes each read delivered.
+
+The C and C++ heap also grows from the ledger in images with newlib.
+Available extents, mapping resources and device
 address limits can constrain allocation. [Multi-service example](../apps/all-services/main.c)
 
 Allocate working memory before starting a control loop or accepting frames.
@@ -456,7 +461,7 @@ define each call.
 | Life cycle and supervision | `ss_progress`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
 | Tasks, placement, time and CPU | `ss_main_task`, `ss_progress_window`, `ss_task_create_static_affinity_set`, `ss_main_core`, `ss_worker_cores`, `ss_npu_core`, `ss_wait_until`, `ss_sleep_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
 | Memory | `ss_memory_acquire`, `ss_memory_release`, `ss_pool_usage` (the OS-wide pools' in-use counts, for a leak check) | [sunstone_app.h](../include/sunstone_app.h) |
-| Files on the volume | `ss_storage_mounted`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`; POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |
+| Files on the volume | `ss_storage_mounted`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_fstat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`; POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
 | System information and logs | `ss_obs_*`, `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire`; `ss_log_batch`, `ss_log_next` | [sunstone_obs.h](../include/sunstone_obs.h), [sunstone_log.h](../include/sunstone_log.h) |
 | Host channel over USB0 | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |

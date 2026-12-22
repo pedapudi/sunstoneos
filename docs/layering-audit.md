@@ -73,6 +73,21 @@ Preserve file policy, cancellation, write fencing and the single worker.
 [Storage owner](../apps/os/storage.c) and
 [storage object sources](../cmake/sunstone-os-core.cmake)
 
+### Board tasks and allocation
+
+[Startup](../apps/os/main.c) assigns board task slots by position.
+[Radio](../apps/os/radio.c) and [shutdown](../apps/os/cpu-return.c)
+refer to those slots by number. Name each slot alongside its entry point,
+priority and stack before changing task placement. Keep the separate
+[supervision IDs](../apps/os/os-services.h). Index 5 selects the radio
+task in the board table and the application in the supervision table.
+
+The [storage](../apps/os/storage.c), [shell](../apps/os/ssh.c) and
+[console](../apps/os/console.c) allocation callbacks each zero memory
+that the [OS allocator](../apps/os/owner-memory.h) already clears. Share
+the allocation contract before removing clears. Standalone allocators
+may return uninitialized bytes. Preserve the wipes on release.
+
 ## Completion test
 
 Use a small external workload that adds no OS source changes. Build through

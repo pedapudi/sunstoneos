@@ -139,11 +139,13 @@ switching during recognition until an application needs it.
 
 **OS services.** Applications can copy 1 to 4,096 bytes between reserved
 pages with `ss_dma_submit_bytes`. The full-page call still works.
-[Board evidence](evidence/memory-dma.jsonl) covers full and short transfers,
-interrupt completion and retirement on 3-3. Host checks cover USB serial
-reattachment with a held receive view, UDP close and reopen after link loss,
-FAT32 cursor reuse across reads and seeks, and mSBC framing under queue
-pressure. Physical hotplug, access point loss and headset audio remain open.
+[DMA copies](evidence/memory-dma.jsonl) and [short I2S playback](status/audio.md)
+passed separately on 3-3. Callers can reuse the playback buffer immediately.
+The [application guide](application-guide.md) covers querying open files with
+`ss_file_fstat` and discovering the port assigned to a UDP socket with
+`ss_udp_local_port`. Host checks cover those calls, USB serial reattachment
+with a held view, UDP recovery by reopening the socket, and the shared
+[USB and SSH Wi-Fi settings path](status/radio.md#provisioning-and-status).
 
 **Integration.** Host checks cover rediscovery after allocation failure,
 headset audio boundaries between recognitions, rejection of invalid SD
@@ -158,9 +160,10 @@ Rebuild applications against the updated camera frame structure.
    lease. This test remains open until a controlled access point is available.
 2. **Check Bluetooth audio on a headset.** Exercise discovery, capture,
    disconnect and reopen through the [Classic API](designs/bluetooth-classic-api.md).
-   Queue loss counts 7.5 ms frames for mSBC. CVSD packet counts alone
-   cannot tell applications how much audio was lost. Keep [transcript
-   differences](status/mimus.md#transcript-differences) separate from capture.
+   Queue loss counts 7.5 ms frames for mSBC. For CVSD, the host model
+   verifies [lost byte counts](../include/sunstone_classic.h) when every
+   packet length is known. A zero count on a loss marker means unknown.
+   [Transcript differences](status/mimus.md#transcript-differences) remain open.
 3. **Prepare the runner before any bench card write.** The daemon and client
    need the same [admission policy](board-runner.md). The host scratch
    registry needs the exact capacity in 512-byte sectors. Two independent

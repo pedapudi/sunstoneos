@@ -95,6 +95,12 @@ It remains visible across a new association. A beacon loss clears the
 reason because the firmware supplies no code.
 [Board setup](../designs/board-setup.md) · [Status formatter](../../apps/os/wifi-status.c)
 
+USB and SSH share the [profile update](../../apps/os/wifi-settings.c).
+A settings change holds the settings lock from the card operation through
+the radio reply. The [host check](../../checks/console-setup.c) covers a
+delayed reply and a saved profile that the radio could not apply. Other
+settings writers can wait while the radio starts.
+
 The owner publishes association and address changes together. USB `net`
 also reports whether SSH has a listener or encountered a startup error.
 A bound listener can outlive the current network lease. Check the address
