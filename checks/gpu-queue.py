@@ -83,7 +83,10 @@ CASES = {1: 'grid replay, exact sums', 2: 'grid replay, pattern sums', 3: 'grid 
          79: 'two independent raw contexts use one power lifetime and cleanly release their objects',
          80: 'a secondary hang resets both rings, preserves the primary and retires the failed context',
          81: '1, 8 and 64 CDM-chained dispatches behind one KICK each with coalesced cleans',
-         82: 'contended submit and batch sleep on lock_waiter without transient BUSY'}
+         82: 'contended submit and batch sleep on lock_waiter without transient BUSY',
+         83: 'peer UPDATE after admission closes and before recovery reset',
+         84: 'busy external reads retain both direct jobs despite late firmware writes',
+         85: 'restart seeds the peer serial without a firmware UPDATE'}
 COUNTED = ('aarch64_device_translate', 'aarch64_device_cache', 'vTaskEnterCritical', 'vTaskEnterCriticalFromISR',
            'xQueueGenericSend', 'xQueueReceive', 'xQueueGenericSendFromISR', 'gicv3_spi_mask', 'gicv3_spi_rearm',
            'advance', 'external', 'now', 'gpu_queue_submit', 'gpu_queue_wait', 'kick',
@@ -275,8 +278,8 @@ def main():
     args = parser.parse_args()
     performance = any(25 <= c <= 30 or c==68 for c in args.cases)
     returning = any(31 <= c <= 33 or 69 <= c <= 76 for c in args.cases)
-    recovery = any(41 <= c <= 49 or c==52 for c in args.cases)
-    assert not recovery or all(41 <= c <= 49 or c==52 for c in args.cases) and not args.trace
+    recovery = any(41 <= c <= 49 or c in (52, 83, 84, 85) for c in args.cases)
+    assert not recovery or all(41 <= c <= 49 or c in (52, 83, 84, 85) for c in args.cases) and not args.trace
     assert not returning or all(31 <= c <= 33 or 69 <= c <= 76 for c in args.cases) and not args.trace
     assert not performance or all(25 <= c <= 30 or c==68 for c in args.cases) and not args.trace
     out = args.output.resolve()

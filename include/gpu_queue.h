@@ -224,6 +224,11 @@ static inline int gpu_queue_job_has_bindings(const struct gpu_queue_job *job)
 static inline int gpu_queue_job_has_arguments(const struct gpu_queue_job *job)
 { return job->argument_data || job->argument_bytes <= GPU_QUEUE_INLINE_ARGUMENT_BYTES; }
 
+/* Only the lifecycle recovery diagnostic uses reserved. Its low 31 bits
+ * encode the peer delay in microseconds plus one. Bit 31 marks a firmware
+ * UPDATE first visible after sealing and sampled before restart. */
+#define GPU_QUEUE_PEER_UPDATE_AFTER_SEAL UINT32_C(0x80000000)
+
 /* kick_to_done_us covers command publication through the interrupt's
  * acquisition of the completed timeline, in microseconds. */
 struct gpu_queue_record {

@@ -54,7 +54,24 @@ SunstoneOS differs from the PowerVR driver in two respects. Jobs lost to the res
 
 A recovered hang is recorded in breadcrumbs, and the recovery stop breadcrumb carries the guilty serial. A recovery that cannot start fails the service, which writes the board failure record.
 
-The [recovery qualification image](../../apps/gpu-lifecycle/README.md) withholds completion observations and wakes the worker on the peer's submission. If the firmware timeline still precedes the peer's serial, the worker injects the owner's timeout. Otherwise it waits for the ordinary deadline. Board run `1796896618589387531-fc82b0f4` returned normally after an ordinary deadline expiry. The owner's first job failed with `GPU_QUEUE_HANG` and one recovery followed. The peer's job failed with `GPU_QUEUE_RESET`, and its resubmission, with new inputs, produced all 65 sums. The owner's next job completed with checksum 8,840.
+The [recovery qualification image](../../apps/gpu-lifecycle/README.md)
+withholds completions and wakes the worker on the peer's submission. If
+the firmware timeline still precedes the peer's serial, the worker injects
+the owner's timeout. Otherwise it waits for the ordinary deadline.
+Two additional reads of the uncached timeline can detect a peer UPDATE
+that becomes visible after admission closes. Neither read completes a job.
+The worker still requires the [idle, reset and isolation checks](gpu-recovery-reset-readback.md)
+before returning either record.
+
+The [two-core FreeRTOS model](../../checks/gpu-queue.py) releases both
+output writes during the idle checks. With external reads still pending
+at the stop deadline, both clients retain outstanding jobs and further
+submissions fail. The service leaves the mappings and buffers in place
+without asserting reset or starting power-off. With the reads drained,
+the clients receive HANG and RESET. A separate case suppresses the peer
+UPDATE so the CPU's timeline initialization on restart must leave the
+diagnostic flag clear. These cases model the firmware and registers.
+[Physical recovery evidence](../status/gpu.md) covers finite jobs.
 
 ## Mapping and cache
 

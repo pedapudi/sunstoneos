@@ -445,7 +445,14 @@ void pvr_compute_fast_seal(struct pvr_compute_queue *q)
     atomic_store_explicit(&q->fast.armed_deadline, 0, memory_order_release);
 #endif
     pvr_gpu_service_irq_lock(q->service);
+#ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
+    /* Sample only on the first seal. Recovery seals again after OFF. */
+    unsigned enabled = atomic_exchange(&q->fast.enabled, 0);
+    if (enabled && q->fast.peer_observation && q->timeline_serial == 2)
+        q->fast.peer_pending_at_seal = read_nc32_acquire(q->firmware[TIMELINE].storage.cpu) < 2;
+#else
     atomic_store_explicit(&q->fast.enabled, 0, memory_order_release);
+#endif
     pvr_gpu_service_irq_unlock(q->service);
 }
 static int conflicts(const struct pvr_compute_queue *q, const struct gpu_queue_job *job,
@@ -849,7 +856,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     result = e->fault ? GPU_QUEUE_FAULT : GPU_QUEUE_OK;
     *out = (struct gpu_queue_record){e->sequence, (uint16_t)result, (uint16_t)e->fault, duration, 0};
 #ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
-    if (e->serial == 1 && e->fault == GPU_QUEUE_HANG) out->reserved = q->fast.peer_pending_us;
+    if (e->serial == 1 && e->fault == GPU_QUEUE_HANG) out->reserved = q->fast.peer_observation;
 #endif
 #ifdef SUNSTONE_GPU_FAST_TIMING
     atomic_store_explicit(&q->clients[client].last_irq, e->fault ? 0 :
@@ -929,7 +936,7 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
     if (first->serial == 1 && submitted == 2 && q->fast.capacity >= 2 &&
         q->fast.entry[1].client == 1 && now < first->deadline &&
         read_nc32_acquire(q->firmware[TIMELINE].storage.cpu) < submitted) {
-        q->fast.peer_pending_us = (uint32_t)(now - q->fast.entry[1].kicked) + 1;
+        q->fast.peer_observation = (uint32_t)(now - q->fast.entry[1].kicked) + 1;
         missed_deadline(q, first->serial, __LINE__);
         return -1;
     }
@@ -1384,6 +1391,14 @@ int pvr_compute_queue_recovered(struct pvr_compute_queue *q)
     os_accel_compute_event(&q->observations, OS_ACCEL_ABORT, 0);
     if (q->service->config.job_irq_ack) {
         pvr_compute_fast_seal(q);
+#ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
+        /* The retained NC timeline still belongs to this epoch. Read it
+         * before prepare() seeds the next epoch with the submitted serial.
+         * This observation never advances the completion frontier. */
+        if (q->fast.peer_pending_at_seal && q->timeline_serial == 2 &&
+            read_nc32_acquire(q->firmware[TIMELINE].storage.cpu) == 2)
+            q->fast.peer_observation |= GPU_QUEUE_PEER_UPDATE_AFTER_SEAL;
+#endif
         /* The guilty job fails with the latched error. Every other job in flight
          * lost its execution to the reset and fails with GPU_QUEUE_RESET; its
          * submitter decides whether to resubmit, and the driver never replays it.

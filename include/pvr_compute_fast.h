@@ -38,7 +38,8 @@ struct pvr_compute_fast {
      * latched error and every other job in flight with GPU_QUEUE_RESET. */
     uint32_t guilty;
 #ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
-    uint32_t peer_pending_us; /* Peer submission to timeout injection, plus one. */
+    unsigned peer_pending_at_seal;
+    uint32_t peer_observation; /* Diagnostic bits for gpu_queue_record.reserved. */
 #endif
     struct pvr_compute_fast_entry *entry;
     unsigned capacity, head, used;
