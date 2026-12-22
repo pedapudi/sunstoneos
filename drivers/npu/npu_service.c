@@ -592,11 +592,13 @@ static void runtime_settle(struct npu_service *s)
         if (a733_npu_recover(c, &s->commands[0], rt->open_timeout_us, &cancel_seen)) {
             rt->marks |= NPU_MARK_REINIT | (cancel_seen ? NPU_MARK_CANCEL_DONE : 0u);
             ++rt->recoveries;
-        } else {
-            rt->marks |= NPU_MARK_RECOVER_FAILED;
-            rt->failed = 1;
+            return;
         }
-        return;
+        /* A refused reopen may leave the controller CLOSED. Retain it and
+         * publish the terminal fault to every waiter below, preserving any
+         * specific fault raised during cancellation or reset. */
+        rt->marks |= NPU_MARK_RECOVER_FAILED;
+        npu_service_retain(s);
     }
     if (c->state != A733_NPU_FAULT || rt->failed) return;
     rt->failed = 1;

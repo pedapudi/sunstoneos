@@ -12,7 +12,7 @@ static struct npu_service_runtime_state runtime;
 static StaticQueue_t request_state;
 static uint8_t request_bytes[sizeof(struct npu_service_message)];
 static unsigned device_reads,finishes,counter_reads,faults,use_runtime,mask_pending;
-static unsigned unbound;
+static unsigned unbound,held_job,recovery_failure,job_faults,deliveries;
 uint64_t npu_arch_current_el(void){return 4;}
 uint64_t npu_arch_stack_select(void){return 0;}
 int npu_arch_zva_block_is_64(void){return 1;}
@@ -21,6 +21,15 @@ static uint64_t clock_us(void *cookie){(void)cookie;++counter_reads;return host_
 static int read_reg_model(void *cookie,uint32_t offset,uint32_t *out)
 {
     (void)cookie;++device_reads;
+    if(recovery_failure){
+        switch(offset){
+        case 0x10:*out=UINT32_C(0x40000000);return 1;
+        case 0x384:*out=3;return 1;
+        case 0x380:*out=0x8000;return 1;
+        case 0x3a8:return 0; /* First cancel read fails after MMU capture. */
+        default:assert(0);
+        }
+    }
     assert(offset==0x10||offset==4);
     *out=offset==0x10?1:UINT32_C(0x7fffffff);
     return 1;
@@ -34,11 +43,21 @@ static int request_model(void *cookie,unsigned client,const struct npu_service_r
 {(void)cookie;(void)client;(void)request;(void)result;assert(0);return 0;}
 static int step_model(void *cookie){(void)cookie;return 0;}
 static void fault_model(void *cookie,unsigned client,enum npu_service_result result)
-{(void)cookie;assert(client==NPU_SERVICE_NONE&&result==NPU_SERVICE_FAULT);++faults;}
+{
+    (void)cookie;
+    if(result==NPU_SERVICE_JOB_FAULT){
+        assert(recovery_failure&&client==0);
+        ++job_faults;
+        return;
+    }
+    assert(result==NPU_SERVICE_FAULT&&client==(held_job&&!recovery_failure?0:NPU_SERVICE_NONE));
+    ++faults;
+}
 static void closed_model(void *cookie,unsigned client){(void)cookie;(void)client;assert(0);}
 static void irq(void *cookie)
 {
     (void)cookie;BaseType_t woken=pdFALSE;
+    ++deliveries;
     npu_service_irq_notify_from_isr(&service,1,&woken);
     portYIELD_FROM_ISR(woken);
 }
@@ -54,6 +73,40 @@ static void start_job(uint64_t timeout)
     service.controller.irq_seen=0;service.controller.bootstrap=0;
     service.irq_masked=0;
     xTaskNotifyGive(service.worker);
+}
+static void test_held_job(struct npu_service_client *client)
+{
+    /* Start at the point where the worker holds the running client's SUBMIT. */
+    static struct npu_service_member member;
+    static struct a733_npu_command boot;
+    service.commands=&boot;
+    service.member=&member;
+    service.running=0;
+    member.state=MEMBER_RUNNING;
+    member.has_wait=1;
+    member.wait.request.operation=NPU_SERVICE_SUBMIT;
+    member.wait.ticket=member.job_ticket=client->pending=1;
+    const uint64_t start=host_time_us();
+    start_job(1237);
+    if(recovery_failure)host_irq_at(start+100,irq,NULL);
+    assert(sunstone_deadline_wait_until(start+2000)==SUNSTONE_DEADLINE_NOTIFIED);
+    assert(host_time_us()==start+(recovery_failure?100:1237));
+    struct npu_service_reply reply;
+    assert(npu_service_collect(&service,1,&reply,0));
+    assert(reply.job_ticket==1&&reply.result==NPU_SERVICE_FAULT&&reply.state==A733_NPU_FAULT);
+    assert(reply.fault==(recovery_failure?A733_NPU_IO:A733_NPU_TIMEOUT));
+    assert(runtime.failed&&!runtime.recoveries&&faults==1&&job_faults==recovery_failure);
+    if(recovery_failure)assert((runtime.marks&NPU_MARK_RECOVER_FAILED)&&
+                               runtime.fault_status==3&&runtime.fault_address==0x8000);
+    /* A late delivery may neither read the event register nor publish a second reply. */
+    host_irq_at(start+1500,irq,NULL);
+    pause_until(start+2000);
+    assert(service.irq_masked&&service.controller.state==A733_NPU_FAULT);
+    assert(deliveries==1+recovery_failure);
+    assert(device_reads==(recovery_failure?4:0)&&!finishes&&faults==1);
+    assert(!member.has_wait&&!uxQueueMessagesWaiting(client->replies));
+    puts(recovery_failure?"PASS MMU recovery I/O failure: immediate fault reply and retention after late IRQ":
+                          "PASS missing IRQ: timeout reply at 1237 us and retention after late IRQ");
 }
 static void test(void *unused)
 {
@@ -82,11 +135,15 @@ static void test(void *unused)
     pause_until(2000137);
     assert(npu_service_wakes.waits==1&&!npu_service_wakes.events&&!npu_service_wakes.deadlines);
     assert(counter_reads==1&&!device_reads); /* Two seconds, no owner wake. */
-    if(unbound){
+    if(unbound||held_job){
         static struct npu_service_client client;
         service.clients=&client;service.client_count=1;
         client.task=xTaskGetCurrentTaskHandle();
         client.replies=xQueueCreateStatic(1,sizeof(struct npu_service_reply),client.reply_storage,&client.reply_state);
+        if(held_job){
+            test_held_job(&client);
+            return;
+        }
         start_job(200000);
         pause_until(2000138);
         assert(service.controller.state==A733_NPU_DONE&&finishes==1);
@@ -129,7 +186,9 @@ static void test(void *unused)
 }
 int main(int argc,char **argv)
 {
-    use_runtime=argc>1&&atoi(argv[1])==1;
+    recovery_failure=argc>1&&atoi(argv[1])==3;
+    held_job=recovery_failure||(argc>1&&atoi(argv[1])==4);
+    use_runtime=held_job||(argc>1&&atoi(argv[1])==1);
     unbound=argc>1&&atoi(argv[1])==2;
     host_timer_handler(sunstone_deadline_irq);
     host_rtos_run(test,NULL,2,3000000);

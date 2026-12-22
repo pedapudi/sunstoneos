@@ -49,7 +49,13 @@ A timeout supplies no proof that DMA or the NPU stopped.
 `checks/event-npu.py` runs the actual finite and runtime service loops with
 FreeRTOS and the deadline runtime. Both remain blocked for two seconds without
 events, complete after one interrupt, and retain a job at a 1,237 microsecond
-deadline. A stuck GIC callback reaches its ten-millisecond budget and remains
+deadline. A client waiting for a submitted job receives a timeout at that
+deadline if the interrupt never arrives. If the first cancellation read fails
+during recovery from an NPU memory translation fault, the client receives
+the I/O fault immediately. In both cases a late interrupt leaves the job
+retained and produces no second reply.
+
+A stuck GIC callback reaches its ten-millisecond budget and remains
 blocked afterward. A mutation that restores idle tick waits fails the check.
 The actual native-delay and PLL-wait functions also run with early notifications
 and a stopped source clock. These are software scheduling and register models,
