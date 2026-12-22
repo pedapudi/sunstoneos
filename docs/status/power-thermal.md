@@ -72,10 +72,11 @@ mask reserves the former OR100 bit because the A733 has no OR100.
 Board results are records in `docs/evidence/power-thermal.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-2 records in `docs/evidence/power-thermal.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+3 records in `docs/evidence/power-thermal.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
 | `1796969886282485097-c145b121` | 2026-12-11 | 3-3 | `b034a289fe5b` | failure-return | failed | run_total 24.21 s, cpul_passive_sample 45.694 °C, heat_to_intermediate 900001 µs, cooldown_to_top 199999 µs |
 | `1796970039116411798-79176c1b` | 2026-12-11 | 3-3 | `95a62db327a2` | returned | passed | run_total 20.503 s, cpul_start 37.51 °C, cpul_passive_sample 45.074 °C, cpul_cleared 41.23 °C, pass_to_intermediate 25001 µs, heat_to_intermediate 800001 µs, cleared_to_top 24999 µs, cooldown_to_top 199999 µs, middle_cpu_l 1196 MHz, middle_cpu_b 1404 MHz, middle_dsu 910 MHz, middle_dcdc5 800 mV, middle_dcdc3 800 mV, checked_matrices 586342, max_pll_park 300 µs |
+| `1797901869964017559-fc9069d8` | 2026-12-21 | 3-1 | `63a01050a6fc` | returned | passed | run_total 26.759 s, cpu_b_passive 44.082 °C, gpu_drained 3 jobs, npu_between_marks 2793 jobs, refusal_to_step 35.735 ms, refusal_to_recovery 129.723 ms, replay_gpu 752 jobs, replay_npu 16756 jobs, replay 100 ms, checked_sweeps 5967 |
 <!-- evidence-table:end -->
