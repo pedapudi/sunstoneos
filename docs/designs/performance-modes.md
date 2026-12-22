@@ -61,10 +61,10 @@ The service therefore changes the NPU only after its client has closed it and th
 **Safety rules.**
 
 1. **Admission before any write.** A switch starts only when the speed bin has an entry, every named block is owned, and the thermal policy reads NORMAL with every sensor read. No other command may run, the last readback must cover every owned block, and the DSU rule must give a table row. Otherwise the service refuses with a reason and writes nothing.
-2. **Plan from the hardware, report the hardware.** Every command ends with a readback of every block, and a switch plans from the last readback. The CPU clock driver inspects the live PLL and rail again before each write.
+2. **Readback.** The CPU clock driver inspects the live PLL and rail before each write. Completed changes and clean stops include a fresh readback. A terminal fault invalidates it.
 3. **NPU only while stopped.** The NPU changes after its client has closed it. An NPU still open after 1.5 s makes the service refuse the switch as busy, with nothing written.
 4. **CPU order** as above; the driver orders voltage and frequency inside each domain.
-5. **Stop at the first failure.** A step that the driver refuses, that expires or that fails ends the switch. Blocks already changed keep their new point, the failed block keeps the state its driver leaves, and the remaining blocks keep their old point. The service reads every block back and reports the mode as mixed, the failed block and the reason. It makes no automatic rollback, which would add writes after a failure whose cause is not known. The user may request a mode again.
+5. **Stop at the first failure.** Earlier changes can persist. A clean refusal permits readback. The service avoids further writes if any owner cannot establish its hardware state.
 
 **Failure classes** (performance architecture, section 1.8):
 
@@ -72,13 +72,13 @@ The service therefore changes the NPU only after its client has closed it and th
 | --- | --- | --- |
 | Any admission refusal; the NPU still open after 1.5 s | 1, before any device access | Nothing |
 | CPU driver REFUSED or EXPIRED | 1 before the first write; after a voltage raise the rate is unchanged and the raised voltage covers it, which the readback shows | Nothing; the driver releases its leases |
-| CPU driver RETAINED | 3, state unknown | The driver's leases and PMIC request; the thermal task fails the board. The report is written first, but USB0 stops answering once the board fails, so it stays in RAM |
-| NPU PLL write or lock failure | 3 | The NPU startup's tokens and register lock; the board fails, as for every NPU platform fault in the OS image |
+| CPU driver RETAINED | 3, state unknown | The driver's leases and pending PMIC request |
+| NPU PLL write or lock failure | 3 | The NPU startup tokens and register lock |
 | A decoded read refusal with completed provider cleanup | 1 | Nothing; the block is reported as not read |
-| PMIC completion still pending at its deadline, or uncertain reap/release | 3 | The outstanding request and rail token; the CPU owner publishes failure and fails the board |
+| PMIC completion still pending at its deadline, or uncertain reap or release | 3 | The outstanding request and rail token as applicable |
 
 **Thermal.** A switch needs NORMAL. The CPU clock driver controls the [thermal operating points](../cpu-clock.md#the-thermal-policy-selects-operating-points).
-A thermal transition or an independently started CPU transition invalidates the cached readback. During a switch it also cancels the remaining plan. An already-started owner action finishes under its original bound; no later planned write starts, even if NORMAL returns first. A fresh stable readback is required before another switch. Readback snapshots drain any outstanding request before releasing its rail; unproven completion fails the board.
+A thermal transition or an independently started CPU transition invalidates the cached readback. During a switch it also cancels the remaining plan. An already-started owner action finishes under its original bound; no later planned write starts, even if NORMAL returns first. A fresh stable readback is required before another switch. Readback snapshots drain any outstanding request before releasing its rail. Uncertain completion ends service.
 
 **Boot.** The boot mode is high (`os_perf_boot_mode` in `apps/os/perf.c`). The NPU starts at that mode's rate. Once the CPU sensors have a reading, the CPU owner reads every block back and then switches the CPU domains to the boot mode through the user path. This replaces the one-request-per-cluster start of an image without the service. The recognizer waits for it as it waits for those requests (`os_cpu_clock_ready`).
 
@@ -86,14 +86,28 @@ A thermal transition or an independently started CPU transition invalidates the 
 
 ## OS integration
 
+The [CPU clock owner](../../apps/os/cpu.c) records a device fault on
+a terminal performance step and stops advancing the service. Outside
+shutdown the rest of the OS can keep running. The [service](../../apps/os/perf.c)
+closes its mailbox before publishing STOPPED with STEP_FAILED, state 1,
+unknown mode and no valid readbacks. Even a sender holding an older idle
+report can no longer post. A command posted just before closure can remain
+incomplete. The [lifecycle diagnostics](../../apps/thermal-perf/accel-rates.c)
+recognize that terminal report before checking for a matching completion.
+
+The [host model](../../checks/perf-os-model.c) checks both terminal CPU
+statuses, a post racing closure and provider faults. The closure adds one
+atomic store on failure and no work to the idle polling loop. Physical
+recovery after a failed change remains open.
+
 - **Speed bin.** Every OS image links the service. It runs when the chip's speed bin has an entry in the mode table (`os_cpu_perf_modes` in `apps/os/cpu.c`), with high as its boot mode. USB0 serves operation 8 only while the service runs (`os_perf_enabled`).
 - **Owner.** The thermal task, which owns the CPU clock driver, runs the service: one bounded step after each thermal step, once per 1 ms tick, with the driver's 200 µs bursts. A thermal transition cancels the active plan after its outstanding owner action finishes. A terminal driver result belongs to the service only when the service's own request started the transition.
 - **Bin without modes.** On a chip whose bin has no entry the service does not run. After its own requests the CPU clock owner follows the driver only and makes no readback snapshot, and USB0 operation 8, the GPU and the NPU answer no performance command. A service that runs without a mode to switch to reads back every block (four PMIC snapshots) and asks for a switch to mode 0, which the engine refuses; a radio scan run failed in that step on the board (queue entry `1794710036275696502-d69a2b9a`). `checks/os-cpu-clock-owner.c` steps an owner without the service through FOLLOW and fails if the service is reached.
 - **Failure record.** When the service step returns -1, the CPU clock owner's refusal records the service's state word (`os_perf_fault_word`, `apps/os/perf.h`) as its value: the driver result, the failed flag, the engine's retained and failed blocks, the snapshot stage, the service and engine phases, the last PMIC and rail ledger answers, the statement that set the failed flag and the rail of the last snapshot. `tools/a733-crumbs.py` decodes it under `perf`, and `checks/perf-os-model.c` checks the word for each provider failure.
 - **Readback.** Register words: the CPU clock report's eight reads (oscillator, SID, each CPU PLL and mux word); PLL_REF (CCU `+0x000`), PERI0 (`+0x0a0`), PLL_GPU0 (`+0x0e0`), the GPU clock word (`+0xb20`), PLL_NPU (`+0x2a0`) and the NPU clock word (`+0xb00`). Rates are decoded with N and P0 as field + 1 from the 24 MHz PLL_REF, which the decode verifies, with the GPU divider table and the NPU module divider. A gated module clock is reported as stopped, with its PLL's rate. Voltages: one PMIC snapshot each of DCDC5, DCDC3, DCDC4 and DCDC2, each under a separate shared rail lease, taken only while the CPU driver is idle. Each request has a 150 ms deadline; expiry with completion unproven retains ownership and fails the board. Rates and voltages are programmed values, and the readback changes no driver state.
 - **NPU stop and retune.** The NPU bootstrap task waits for retune requests after the local stop. The service posts the target rate in an atomic word and notifies the task; the task answers in a second atomic word. The service admits an NPU change only when the startup reached READY at boot, and waits for the stop as above.
-- **USB0 operation 8.** One 16-byte request carries one of three commands in its flags byte: report (0), read back (1) and switch (2), with the mode and block selection in the offset word. A switch must name the boot's epoch (`os_boot()`) in the generation field; a report and a read back need none. USB0 numbers each accepted command and answers every request with the 192-byte report, without a frame header, as operations 5 and 6 do. USB0 writes the answer field: accepted with its number, busy (a command waiting or running, or a report that could not be copied consistently), or refused (a stale epoch). An accepted readback or switch notifies the thermal task, which uses its 1 ms retry while it has work. A request whose framing is malformed stops USB0, as for every other operation.
-- **Report.** Written by the thermal task under a sequence counter (odd while writing) and copied by the USB0 task with at most four attempts. It names the boot's epoch and generation, the last accepted and completed command numbers, the result, the reason and the failed block, the boot mode, the present mode (high, low or mixed), the bin, the CPU changes left. Per block it names the target point, the read-back rate and voltage, whether the image owns it, and whether its clock is stopped.
+- **USB0 operation 8.** The [16-byte request](../../apps/os/perf.h) specifies report, readback or switch. A switch includes the boot epoch, mode and block mask. Each well-formed request to the enabled service returns a raw 192-byte report. The USB task numbers accepted commands and wakes the thermal owner. Malformed requests get a framed refusal.
+- **Report.** The thermal task publishes under a sequence counter. The USB task tries up to four times to copy it consistently. A busy answer can mean an unstable copy or a closed or occupied mailbox. Check the boot epoch and generation, accepted and completed command numbers, result, reason, failed block and mode. Each block has a target, readback, ownership bit and clock gate bit.
 
 ## The host command
 

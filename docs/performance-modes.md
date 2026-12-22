@@ -54,22 +54,21 @@ submit commands directly to the OS owner between jobs. A host switch needs a sen
 
 ## When a switch is refused or stops
 
-The image refuses a new switch or stops its bounded preparation when:
+The owner needs fresh NORMAL temperatures and a ready service for each
+selected block. A busy mailbox rejects a new command. The diagnostics post
+once and poll the report for at most five seconds. The NPU must stop within
+the shared 1.5 s hold interval.
 
-- the thermal level is not normal, or a sensor has not been read yet;
-- another command is running (the command answers "busy" and retries for
-  5 s);
-- the named block is not owned or its service is not ready;
-- the NPU's work has not stopped 1.5 s after the request.
+A clean refusal can leave a mix of old and new settings. The OS makes no
+automatic rollback. Thermal interruption cancels the rest of a switch and
+invalidates the cached readings. A fresh readback is required before
+another switch.
 
-A switch stops at the first block that fails. Device release is bounded;
-uncertainty retains ownership. Blocks changed before the failure keep
-their new point, and the rest keep their old one; the printout then shows
-the mode as mixed, the failed block and the reason. A thermal interruption
-invalidates the readback and the remaining plan, even if NORMAL returns
-before the current change finishes. Run `status` after the driver settles
-to establish a fresh readback before requesting another mode. Unknown hardware
-state fails the OS and retains its resources.
+A terminal clock or performance fault closes command admission. The OS
+can still answer reports. A stable STOPPED result with STEP_FAILED and
+state 1 ends the wait, even if the command number has yet to appear.
+The owner retains uncertain resources. A watchdog reset is not guaranteed.
+See [failure handling](designs/performance-modes.md#os-integration).
 
 ## Limits
 
@@ -77,8 +76,7 @@ state fails the OS and retains its resources.
   retaining DCDC4 and PERI0 ownership through the transition. Voltage rises
   before a frequency increase and falls after a decrease. Firmware clock
   publication and idle cancellation complete before jobs resume. A healthy
-  CLOSE removes readiness; uncertainty retains resources and fails the
-  OS. See [the GPU design](designs/gpu-performance.md).
+  CLOSE removes readiness. Uncertain state keeps the GPU resources reserved. See [the GPU design](designs/gpu-performance.md).
 - **NPU.** Retuning requires local stop. Its PLL and power ownership remain
   retained, and each command has a fixed deadline independent of the finite
   application's deadline. A performance command leaves the NPU stopped at its selected rate. Starting
@@ -87,8 +85,3 @@ state fails the OS and retains its resources.
   intermediate points or the floor according to the cause and temperature.
   NORMAL restores the points applied before throttling. A mode switch that
   thermal policy interrupted must be requested again. [Thermal clock order](cpu-clock.md#the-thermal-policy-selects-operating-points)
-- **Runtime switching.** Runtime switching requires qualification beyond cold
-  startup at a fixed point. Per-operation deadlines remain finite while the
-  OS runs. Uncertain transitions stop watchdog renewal and retain
-  resources for qualified cold recovery; the software checks do not establish
-  that physical recovery.

@@ -130,6 +130,11 @@ stopped locally before each switch and restarted at 492 MHz and then
 queue at its supported operating point. The clock comparison used the
 synchronous service’s reopen path.
 
+**Clock faults.** The [performance owner](designs/performance-modes.md#os-integration)
+rejects further commands after a terminal step. A report can still be
+available. Host checks cover this behavior. Combined switching and physical
+recovery from a failed switch remain open.
+
 **Integration.** Host and emulator checks cover notification release, GPU and NPU submissions,
 JPEG output metadata, camera frame loss, HDMI shutdown retries, a second
 Wi-Fi loss before resume, channel changes, SSH shutdown with queued

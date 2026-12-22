@@ -1,85 +1,43 @@
-# High and low performance modes in one OS lifetime
+# High and Low in one OS lifetime
 
-The combined recognition case needs a [USB0 operation 8 sender](../performance-modes.md#switching-from-the-host).
-Only the boot row below can run without one. The separate
-[GPU](../designs/gpu-performance.md#bench-comparison) and
-[NPU](../designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
-diagnostics issue requests to the same owner inside the OS.
+**Planned.** [Board results](../status/power-thermal.md) cover CPU cooling
+and separate GPU and NPU switches. Combined switching needs a coordinated
+workload. Host control also needs a USB0 operation 8 sender in the
+[board runner](../board-runner.md).
 
-## What the run tests
+## Check fixed workloads inside the image first
 
-The supervised OS image with the performance-mode service
-([design](../designs/performance-modes.md)) boots in high, runs its NPU jobs,
-then switches to low and back to high while each block's rate and voltage are
-read back, and runs one recorded-audio recognition in each mode. Every switch
-goes through USB0 operation 8 from a host sender; the device is not released
-between them.
+Follow the [transition review and budgets](../designs/thermal-management-qualification.md#qualify-existing-top-points-and-transitions-after-lifecycle-acceptance).
+Run a High control before comparing High, Low and High on the same bench
+image. Wait for clock readiness and fresh NORMAL readings before timing.
 
-## Prerequisites
+1. Repeat identical checked CPU, GPU and synchronous NPU jobs at each point.
+   Time jobs separately from switches.
+2. Before switching, collect every completion. Keep the GPU open for
+   firmware idle acknowledgment. Close the NPU and wait for local stop.
+   The next synchronous inference restarts it. The resident queue cannot reopen.
+3. Check [rates and voltage selectors](../performance-modes.md#the-two-modes)
+   after each switch and with both accelerators running. Require matching
+   outputs, complete NORMAL thermal coverage, final High readback and normal retirement.
 
-1. **CPU top points.** Steps 1 to 7 of
-   [the CPU top-point plan](../designs/cpu-top-opp.md#board-qualification)
-   have passed on port 3-3, one step at a time. They are the CPU-B relock, the
-   CPU-L park, the first DCDC3 write, the top points of CPU-B and CPU-L with
-   the DSU, the all-core workload at the top points, and B1 with the OS image
-   at the top points. This run makes the same changes in one lifetime and in
-   both directions, so it adds nothing that those steps have not each shown.
-2. **OS NPU profile.** One supervised run of the OS NPU profile has returned
-   a matched NPU report (operation 6), so the NPU service itself is known to
-   work in the OS image.
-3. **Merged sources.** The CPU top-point branch and this branch are merged,
-   and the integration gate and `checks/perf-mode.py` pass on the merged
-   revision.
+## Follow up with recorded recognition over USB0
 
-## Images and records
+Use an external application that pauses between runs while the runner
+controls switching. Repeat the same recording on the CPU and NPU at each
+point. Compare transcripts with their references and record elapsed times.
 
-- **Image A** (this lifetime): the one OS image with the NPU service and an
-  application that opens the NPU (`ss_npu_open`) and submits two jobs.
-- **CPU points.** The OS takes the top points from the chip's speed bin
-  (`a733_cpu_clock_top`, `apps/os/cpu.c`), and the performance service boots
-  in high (`os_perf_boot_mode`, `apps/os/perf.c`): 1794 MHz for CPU-L and
-  2002 MHz for CPU-B, from the bin-4 row of `drivers/power/a733_perf_mode.c`.
-  The board queue records the approver (`--approved-by coordinator`).
-- **Launch.** `tools/board.py submit --kind npu ...` for the
-  boot row. The switch rows need the host sender first.
+Send [operation 8](../../apps/os/perf.h) with count zero. Start with READ.
+REPORT and READ use zero offset and argument. SWITCH takes the boot epoch
+as its argument. For both clusters and the NPU, use offset `0x213` for Low
+and `0x113` for High. The DSU follows the clusters.
 
-## Sequence and predictions
+Expect a raw 192-byte report. After ACCEPTED, poll REPORT within the deadline
+until the same boot reports idle and both `accepted` and `completed` match the assigned
+number. Require DONE, reason OK, all five readbacks and the expected gate states.
 
-One cold lifetime on port 3-3: power removal, the cold DDR start, then
-image A.
-
-| Step | What runs | Prediction |
-| --- | --- | --- |
-| Boot | Thermal start, CPU inspection, the boot readback and the boot switch to high; the NPU starts at 852 MHz and runs its two jobs | `CLOCK` line before recognition 1: CPU-L 1794 MHz, CPU-B 2002 MHz, DSU 1274 MHz; report: mode high, 61 changes left; CPU-L PLL `0xf8804500`, CPU-B `0xf8804d00`, DSU `0xf8803100`; DCDC5 selector `0xb2` (1000 mV), DCDC3 `0xb7` (1050 mV) |
-| Switch 1, high | Readback only: the image is already in high | Accepted as command 1, done, no CPU request, 61 changes left; NPU 852 MHz and stopped once its jobs ended; GPU 0 MHz and stopped, DCDC4 800 mV (no GPU image runs on port 3-3) |
-| Recognition 1 | Recorded audio on the A76 pair | Transcript matches the reference; time as the CPU top-point step 7 measured |
-| Switch 2, low | The stopped NPU to 492 MHz, the DSU to 910 MHz, CPU-L to 1196 MHz then DCDC5 to 800 mV, CPU-B to 1404 MHz then DCDC3 to 800 mV | Done, mode low, 58 changes left; NPU PLL `0xf8305100` (or with bit 24 set); DSU `0xf8802300`, CPU-L `0xf8802e00`, CPU-B `0xf8803600`; both selectors `0x9e`; the report's elapsed time under 50 ms |
-| Recognition 2 | Recorded audio at low | Same transcript; time 1.2 to 1.45 times recognition 1, at most the ratio 2002 ÷ 1404 |
-| Switch 3, high | The NPU to 852 MHz, DCDC3 to 1050 mV then CPU-B to 2002 MHz, DCDC5 to 1000 mV then CPU-L to 1794 MHz, then the DSU to 1274 MHz | Done, mode high, 55 changes left; the words of the boot row |
-| Recognition 3 | Recorded audio at high | Same transcript; time within 5% of recognition 1 |
-| Final status | One readback | Mode high; every owned block read; thermal NORMAL throughout, hottest sensor below 90 °C |
-
-The NPU report (operation 6) after the capture is matched, with both jobs
-completed at 852 MHz. The fault report before the capture is that of the
-earlier lifetime.
-
-**What each departure would mean.**
-
-- **A switch refused as thermal or as busy**: the image is working as
-  designed; the record names the reason. Stop the sequence and record the
-  temperatures; do not repeat the run in this lifetime.
-- **A switch stopped at a CPU domain with the step expired or refused**: the
-  CPU clock driver's own checks refused the change; the readback shows the
-  domain's state. Compare it with the matching CPU top-point step.
-- **No answer after a switch**: a CPU or NPU change failed with an unknown
-  state and the board failed. Remove power. The step's block, from the last
-  report, names the change to diff against the reference.
-- **Recognition 2 not slower**: the CPU-B rate did not change, or the
-  recognition is limited by something other than the A76 clock; the CLOCK
-  lines and the report decide which.
-
-## NPU work at low
-
-The synchronous service can restart after CLOSE. The resident queue closes
-permanently. Image A runs its two jobs before the first switch. Use the
-[lifecycle diagnostic](../../apps/npu-lifecycle/README.md) for jobs at both rates.
+A stable STOPPED report with STEP_FAILED and state 1 ends the wait even
+if the command number has yet to appear. The owner cannot complete a pending
+command after this fault. Stop on refusal, timeout or inconsistent results.
+Preserve the last report.
+Do not replay a switch. Earlier changes can persist. On transport failure,
+stop communication and follow the runner’s recovery rules.
