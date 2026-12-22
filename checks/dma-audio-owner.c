@@ -1238,7 +1238,7 @@ static void test_output(void)
     struct os_audio_stream_config cfg = {
         .format = {48000u, 2u, 16u, {0}}, .period_bytes = sizeof(samples), .playback = samples,
     };
-    enum { GOOD, UNDERRUN, LATE_UNDERRUN, SHORT, STUCK, CANCEL, PIN_BUSY, STOP_FAILED };
+    enum { GOOD, DELAYED, SHORT, STUCK, NO_PROGRESS, UNDERRUN, LATE_UNDERRUN, CANCEL, PIN_BUSY, STOP_FAILED };
     for (unsigned mode = GOOD; mode <= STOP_FAILED; ++mode) {
         reset_all();
         boot_services(1);
@@ -1252,6 +1252,9 @@ static void test_output(void)
         assert(ss_i2s_play(48000, 1, samples, sizeof(samples)) == -1);
         const struct ss_audio_format mic = {16000, 1, 16, 2048, 2048};
         assert(os_audio_capture_open(&mic, (uint8_t *)samples, sizeof(samples)) == -1);
+        /* Simulate stale count and errors inherited at open. */
+        reg_i2s[I2S_TXCNT / 4u] = 4096;
+        reg_i2s[I2S_ISTA / 4u] = 0x60;
         inject_pin_fail = mode == PIN_BUSY;
         pump_owner(4);
         if (mode == PIN_BUSY) {
@@ -1259,6 +1262,7 @@ static void test_output(void)
             continue;
         }
         assert(!ss_i2s_play_done() && active_pin_leases == 1);
+        assert(!reg_i2s[I2S_TXCNT / 4u] && !reg_i2s[I2S_ISTA / 4u]);
         assert((reg_i2s[I2S_CTL / 4u] & 0x107u) == 0x105u && reg_i2s[I2S_ICTL / 4u] == 128u);
         assert(reg_i2s[0x34 / 4] == 0x110003u && reg_i2s[0x48 / 4] == 0x10u);
         const struct a733_dma_descriptor *d = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*d));
@@ -1279,24 +1283,28 @@ static void test_output(void)
         if (mode == GOOD) verify_copy_still_works();
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending |= 4u;
-        reg_i2s[I2S_TXCNT / 4u] = mode == SHORT ? 2048u : 2056u;
+        /* Queue end with 64 words buffered and a stereo frame in flight.
+         * A delayed IRQ can instead see the last frame or even underrun. */
+        const int delayed = mode == DELAYED || mode == UNDERRUN || mode == LATE_UNDERRUN;
+        reg_i2s[I2S_TXCNT / 4u] = mode == NO_PROGRESS ? 0 : 2056u - (delayed ? 2u : 66u);
+        reg_i2s[I2S_FSTA / 4u] = (delayed ? 128u : 64u) << 16;
         underrun_at_drq_disable = mode == LATE_UNDERRUN;
         if (mode == UNDERRUN) reg_i2s[I2S_ISTA / 4u] = BIT(6);
         pump_owner(4);
-        if (mode == GOOD || mode == STUCK) {
+        const int good = mode == GOOD || mode == DELAYED;
+        if (good || mode == STUCK || mode == SHORT) {
             assert(!ss_i2s_play_done() && active_pin_leases && !reg_i2s[I2S_ICTL / 4u]);
-            if (mode == GOOD) {
-                reg_i2s[I2S_FSTA / 4u] = 128u << 16;
-                reg_i2s[I2S_ISTA / 4u] = BIT(6);
-            }
-            sim_now_us += 1354; /* 65 frames at 48 kHz need 1354.17 us */
+            if (mode != STUCK) reg_i2s[I2S_FSTA / 4u] = 128u << 16;
+            reg_i2s[I2S_TXCNT / 4u] = mode == SHORT ? 2048u : 2056u + (delayed ? 128u : 64u);
+            reg_i2s[I2S_ISTA / 4u] = BIT(6);
+            sim_now_us += 1355; /* 65 frames take 1354.17 us, plus clock truncation. */
             pump_owner(4);
             assert(!ss_i2s_play_done() && active_pin_leases);
             ++sim_now_us;
             pump_owner(4);
         }
-        assert(ss_i2s_play_done() == (mode == GOOD ? 1 : -1));
-        if (mode == GOOD) {
+        assert(ss_i2s_play_done() == (good ? 1 : -1));
+        if (good) {
             assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
             assert(!ss_i2s_play_done());
         }
@@ -1310,8 +1318,9 @@ static void test_output(void)
 #include "../apps/i2s-loopback/main.c"
 static FILE *reports;
 static jmp_buf finished;
-static enum { ECHO, BAD_LAST, LATE_COUNT, SHORT_COUNT, QUEUE_UNDERRUN, RX_STALL } scenario;
+static enum { ECHO, BAD_LAST, BAD_TAIL, RX_STALL } scenario;
 static unsigned phase;
+static uint64_t tx_start_us;
 uint64_t ss_counter_ticks(void) { return sim_now_us * 24u; }
 int ss_main_task(unsigned priority, uint32_t stack, uint32_t affinity) { return 1; }
 int ss_progress_window(uint64_t us) { return 1; }
@@ -1333,23 +1342,21 @@ void ss_wait_until(uint64_t until)
         const struct a733_dma_descriptor *rx = (const void *)pa_to_host(hw_dma.ch[2].active_desc, sizeof(*rx));
         assert(desc_word(rx, 1) == 0x02532010u && desc_word(tx, 2) == 0x02532020u);
         assert(desc_word(tx, 3) == 4112 && desc_word(rx, 3) == 4112 && desc_word(rx, 5) == DMA_LINK_END);
-        /* One idle frame before the first transmitted sample. */
         int16_t *dst = (void *)pa_to_host(desc_word(rx, 2), 4112);
-        dst[0] = 0;
-        memcpy(dst + 1, pa_to_host(desc_word(tx, 1), 4112), 4110);
-        if (scenario == BAD_LAST) dst[2048] ^= 1;
-        sim_now_us += 124500;
+        memcpy(dst, pa_to_host(desc_word(tx, 1), 4112), 4112);
+        if (scenario == BAD_LAST) dst[2047] ^= 1;
+        if (scenario == BAD_TAIL) dst[2055] ^= 1;
+        tx_start_us = sim_now_us;
+        /* Model the queue interrupt with 64 sample periods still to go,
+         * one sample in flight and the rest buffered. */
+        sim_now_us += (2056u - 64u) * 1000000u / 16000u;
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending = 4;
-        reg_i2s[I2S_TXCNT / 4u] = scenario == LATE_COUNT ? 1992 : scenario == SHORT_COUNT ? 2048 : 2056;
-        reg_i2s[I2S_FSTA / 4u] = 64u << 16;
-        underrun_at_drq_disable = scenario == QUEUE_UNDERRUN;
+        reg_i2s[I2S_FSTA / 4u] = (128u - 63u) << 16;
     } else if (phase == 2) {
         assert(reg_i2s[I2S_ICTL / 4u] == 8u && active_pin_leases);
         sim_now_us += 4000;
-        if (scenario == LATE_COUNT) reg_i2s[I2S_TXCNT / 4u] = 2056;
         reg_i2s[I2S_FSTA / 4u] = 128u << 16;
-        reg_i2s[I2S_ISTA / 4u] = BIT(6);
         if (scenario != RX_STALL) {
             hw_dma.ch[2].enable = 0;
             hw_dma.ch[2].pending = 4;
@@ -1357,7 +1364,9 @@ void ss_wait_until(uint64_t until)
     } else {
         assert(phase == 3);
         sim_now_us = audio->period_deadline_us;
+        reg_i2s[I2S_ISTA / 4u] = BIT(6);
     }
+    reg_i2s[I2S_TXCNT / 4u] = (uint32_t)((sim_now_us - tx_start_us) * 16000u / 1000000u);
     pump_owner(4);
 }
 
@@ -1372,12 +1381,11 @@ static void test_loopback(void)
         if (!setjmp(finished)) i2s_loopback_main();
         assert(main_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario != RX_STALL) {
-            assert(result.queue_end.txcnt == (scenario == LATE_COUNT ? 1992 : scenario == SHORT_COUNT ? 2048 : 2056));
-            assert(result.queue_end.ista == (scenario == QUEUE_UNDERRUN ? BIT(6) : 0));
-            assert(result.queue_end.fsta == (64u << 16));
-            assert(result.drain.txcnt == (scenario == SHORT_COUNT ? 2048 : 2056));
-            assert(result.drain.fsta == (128u << 16) && result.drain.ista == BIT(6));
-            assert(result.leading == 1 && result.silent == 7 && result.mismatches == (scenario == BAD_LAST));
+            assert(result.queue_end.txcnt == 2056u - 64u && !result.queue_end.ista);
+            assert(result.drain.txcnt > 2056 && result.drain.ista == BIT(6));
+            assert(result.drain.fsta == (128u << 16));
+            assert(!result.leading && result.silent == 8u - (scenario == BAD_TAIL));
+            assert(result.mismatches == (scenario == BAD_LAST));
             assert(result.first == 0x5a35 && result.last == (pattern[2047] ^ (scenario == BAD_LAST)));
             if (scenario == BAD_LAST) assert(result.first_mismatch == 2047);
         }
@@ -1387,7 +1395,7 @@ static void test_loopback(void)
         assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE);
     }
     loopback = 0;
-    puts("PASS test 10: internal loopback application, last-word corruption and missing RX completion");
+    puts("PASS test 10: internal loopback application, corrupted PCM or silence and missing RX completion");
 }
 
 int main(int argc, char **argv)

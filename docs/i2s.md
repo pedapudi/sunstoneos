@@ -20,13 +20,20 @@ it. Each request transmits one period on DMA0 channel 0. RAM copies
 continue on channel 1. Runs have gaps between them.
 
 The [owner](../apps/os/audio.c) appends eight silent samples so the last
-data frame precedes the end of the FIFO. The A733 manual §17.1.8.11 defines
-TXCNT as writes into that FIFO. After a clean DMA completion with the full
-sample count, the owner allows time for a full FIFO and one more frame,
-then checks for an empty FIFO and retires the channel. A late interrupt
-that first observes underrun at DMA completion fails the run. The
-`ss_i2s_play_done` result covers these checks. Physical output timing
-and the last data frame still need a logic analyzer.
+data frame precedes the end of the FIFO. DMA queue end confirms transfer
+of the descriptor (A733 User Manual §13.1.4.3). The owner checks for
+transmit progress and rejects underrun or overrun through that observation.
+A delayed interrupt can therefore fail a run.
+
+The manual describes TXCNT as a count of writes into the FIFO (§17.1.8.11).
+[Internal loopback measurements](evidence/audio.jsonl) show a count below
+the submitted length at queue end and above it after the FIFO emptied.
+The owner allows time for a full FIFO and one frame in flight. It then
+requires 128 free FIFO words, a count at least as large as the submitted
+sample count including silence, and no overrun. Underrun during this drain
+can indicate the end of silence. A successful `ss_i2s_play_done` also
+requires DMA retirement. External timing and the last data frame on PB7
+still need a logic analyzer.
 
 ## Internal playback check
 
@@ -48,15 +55,11 @@ words reduce the remaining space for silence. The 24 MHz counter measures
 request through completion, including setup, drain and task wake. The
 nominal payload lasts 128 ms.
 
-In this image, `done` records retirement. The decoder evaluates the
-transmit count and status after DMA queue end and again after drain. Each
-observation records TXCNT, ISTA and FSTA in that order. The reads span
-several bus accesses. A733 §13.1.4.3 defines queue completion and §17.1.8.11
-defines TXCNT in samples written into the FIFO. The expected count is
-2,056 for 4,112 bytes. A different count at either point fails the check.
-Only an underrun after clean queue completion can indicate the end of
-silence. The [owner model](../checks/dma-audio-owner.py) covers late and
-short counts, underrun, a corrupted final word and missing receive completion.
+The diagnostic runs the same transmit checks as ordinary playback.
+It records TXCNT, ISTA and FSTA at queue end and drain. The registers
+can change between reads. The [owner model](../checks/dma-audio-owner.py)
+covers delayed interrupts, short counts, underrun, corrupted data or
+silence and missing receive completion.
 
 ## Internal loopback measures DMA period handling
 

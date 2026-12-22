@@ -69,6 +69,7 @@ enum {
     I2S_RXSEL = 0x64, I2S_RXMAP0 = 0x68, I2S_RXMAP1 = 0x6c, I2S_RXMAP2 = 0x70, I2S_RXMAP3 = 0x74,
 };
 
+enum { TX_FIFO_WORDS = 128u, TX_TAIL_WORDS = 8u };
 enum { PERIODS = 4u, MODULE_HZ = 24576000u, SLOT_BITS = 32u, OPERATION_US = 10000u };
 
 enum audio_fault_step {
@@ -217,7 +218,7 @@ static int flush_cleared(void *unused)
 static int tx_primed(void *unused)
 {
     (void)unused;
-    return ((i2s_rd(I2S_FSTA) >> 16) & 255u) <= 128u - 8u;
+    return ((i2s_rd(I2S_FSTA) >> 16) & 255u) <= TX_FIFO_WORDS - 8u;
 }
 
 static int publish_or_reclaim(int publish)
@@ -498,9 +499,9 @@ static int local_open_and_start(void)
     /* Enable bit clocks, flush FIFO, zero counter, clear error status. */
     const uint32_t flush = loop ? 3u << 24 : tx ? BIT(25) : BIT(24);
     if (!i2s_ctl(1u) || !i2s_wr(I2S_FCTL, i2s_rd(I2S_FCTL) | flush) ||
-        (loop && (!i2s_wr(I2S_RXCNT, 0) || !i2s_wr(I2S_ISTA, 6u))) ||
-        !i2s_wr(tx ? I2S_TXCNT : I2S_RXCNT, 0) || !i2s_wr(I2S_ISTA, tx ? 0x60u : 6u) ||
-        !os_owner_settle(flush_cleared, NULL, os_owner_now_us() + OPERATION_US, 10))
+        !os_owner_settle(flush_cleared, NULL, os_owner_now_us() + OPERATION_US, 10) ||
+        (rx_enabled && (!i2s_wr(I2S_RXCNT, 0) || !i2s_wr(I2S_ISTA, 6u))) ||
+        (tx && (!i2s_wr(I2S_TXCNT, 0) || !i2s_wr(I2S_ISTA, 0x60u))))
         return audio_fault(AUD_F_FIFO, 1);
 
     audio->frames = 0;
@@ -551,8 +552,8 @@ static int local_open_and_start(void)
              * FIFO cannot leave the last PCM word in the serializer. */
             audio->tx_draining = 0;
             memcpy(audio->period_bufs, audio->client.playback, seg.bytes);
-            memset(audio->period_bufs + seg.bytes, 0, width * 8u);
-            seg.bytes += width * 8u;
+            memset(audio->period_bufs + seg.bytes, 0, width * TX_TAIL_WORDS);
+            seg.bytes += width * TX_TAIL_WORDS;
         }
         /* Maintain whole cache lines within the private four-slot allocation.
          * Only seg.bytes, including the silent burst, go to the FIFO. */
@@ -763,9 +764,10 @@ static void step_cyclic(int irq_event)
     }
 }
 
-/* Capture the same first two reads as playback, before local_close resets
- * I2S0. These registers can change between reads. TXCNT counts samples
- * put into TXFIFO (A733 §17.1.8.11), FSTA reports free words (§17.1.8.7). */
+/* A733 §17.1.8.11 describes FIFO writes, but the board counter advances
+ * with the serializer even after the FIFO empties (docs/i2s.md). Read the
+ * sticky W1C errors after the count so a late IRQ cannot hide an underrun.
+ * FSTA counts free words (§17.1.8.7). The reads are not an atomic snapshot. */
 static struct i2s_tx_observation observe_tx(void)
 {
     struct i2s_tx_observation observation;
@@ -803,14 +805,14 @@ static void step_finite(int irq_event)
             loop_rx.complete = 1;
         }
     }
+    const unsigned tx_words = audio->period_frames * audio->wire.channels + TX_TAIL_WORDS;
     if (tx && audio->tx_draining) {
         if (!timed_out) return;
-        if (SUNSTONE_I2S_LOOPBACK) i2s_drain = observe_tx();
-        /* After a clean queue end, underrun only means the FIFO ran out
-         * of silence. Overrun or a nonempty FIFO still fails the run. */
-        const uint32_t status = SUNSTONE_I2S_LOOPBACK ? i2s_drain.ista : i2s_rd(I2S_ISTA);
-        const uint32_t fifo = SUNSTONE_I2S_LOOPBACK ? i2s_drain.fsta : i2s_rd(I2S_FSTA);
-        if ((status & BIT(5)) || ((fifo >> 16) & 255u) != 128u)
+        const struct i2s_tx_observation end = observe_tx();
+        if (SUNSTONE_I2S_LOOPBACK) i2s_drain = end;
+        /* Only now can underrun mean the silent tail ran out. The counter
+         * can advance beyond it, so require a lower bound and an empty FIFO. */
+        if (end.txcnt < tx_words || (end.ista & BIT(5)) || ((end.fsta >> 16) & 255u) != TX_FIFO_WORDS)
             (void)audio_fault(AUD_F_FIFO, 5);
         else if (SUNSTONE_I2S_LOOPBACK && !loop_rx.complete)
             (void)audio_fault(AUD_F_TIMEOUT, 20);
@@ -826,18 +828,20 @@ static void step_finite(int irq_event)
 
     if (tx) {
         if (!i2s_drq(0)) { (void)audio_fault(AUD_F_I2S_CFG, 5); return; }
-        /* TXCNT counts FIFO writes, not output. Require the whole transfer
-         * before allowing end underrun. Wait one FIFO plus a frame on the
-         * owner's deadline so DMA channel 1 can still make progress. */
-        /* Only the internal diagnostic defers this verdict to the host.
-         * Keep draining so both counts and the received samples survive
-         * a mismatch. DMA, RX and final FIFO checks still gate retirement. */
-        if (SUNSTONE_I2S_LOOPBACK) i2s_queue_end = observe_tx();
-        else if (i2s_rd(I2S_TXCNT) != audio->client.period_bytes / audio->plan.dma_width + 8u ||
-                 (i2s_rd(I2S_ISTA) & 0x60u)) { (void)audio_fault(AUD_F_FIFO, 6); return; }
+        /* Queue end proves the full descriptor transferred (§13.1.4.3).
+         * The freshly reset counter must show progress. FIFO and serializer
+         * can still hold samples. Reject underrun even on delayed delivery. */
+        const struct i2s_tx_observation queued = observe_tx();
+        if (SUNSTONE_I2S_LOOPBACK) i2s_queue_end = queued;
+        if (!queued.txcnt || queued.txcnt > tx_words || (queued.ista & 0x60u)) {
+            (void)audio_fault(AUD_F_FIFO, 6);
+            return;
+        }
+        /* Allow a full FIFO plus a frame in flight. The time source rounds
+         * down to whole microseconds, so add one after rounding duration up. */
         audio->tx_draining = 1;
-        const unsigned frames = 128u / audio->wire.channels + 1u;
-        audio->period_deadline_us = os_owner_now_us() +
+        const unsigned frames = TX_FIFO_WORDS / audio->wire.channels + 1u;
+        audio->period_deadline_us = os_owner_now_us() + 1u +
             (frames * 1000000u + audio->wire.rate_hz - 1u) / audio->wire.rate_hz;
         return;
     }
@@ -1060,7 +1064,7 @@ int os_audio_stream_configure(const struct os_audio_stream_config *c)
     struct os_audio_period *records = compute_ring(c);
     if (c->playback) {
         if (c->cyclic || c->periods || c->buffer || c->buffer_bytes ||
-            c->period_bytes > A733_DMA_MAX_SEGMENT_BYTES - 8u * (f.container_bits / 8u)) return 0;
+            c->period_bytes > A733_DMA_MAX_SEGMENT_BYTES - TX_TAIL_WORDS * (f.container_bits / 8u)) return 0;
     } else if (!records) return 0;
     apply_client(c, &f, frames, records);
     return 1;
