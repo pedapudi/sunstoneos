@@ -86,6 +86,8 @@ Cases:
   - convert-packed-session: the same three jobs from a packed 640 by 480 frame (docs/g2d-os.md#packed-conversion-stage)
     in the YUYV, UYVY and YVYU orders, and a 2048 by 64 VYUY frame scaled to 224 by 64, with the same checks; a packed
     source has no chroma plane to clean.
+  - convert-yu12-session checks a JPEG output at its original size and scaled to 224 by 224, then a crop
+    of a padded frame. Check both chroma addresses and all three source planes' cache lines.
   - Convert refusals: a table outside 1 to 4, an odd sx, an RGB source, a degree or a colour, scale fields on a blit,
     chroma fields on an RGB surface, an NV16 output, a chroma plane outside its region or narrower than the frame, a
     zero output width, an output rectangle that leaves the surface, and a nonzero reserved word on a convert or a
@@ -198,6 +200,12 @@ PACKED_OPS = [dict(CONVERT_OPS[0], source=YUYV_FRAME),
               dict(op='convert', source=dict(YUYV_FRAME, format=0x23, width=2048, height=64, stride=4096),
                    output=dict(region=0, format=5, width=224, height=64, stride=896, offset=0x180000),
                    sx=0, sy=0, w=2048, h=64, dx=0, dy=0, ow=224, oh=64, csc=3)]
+# The JPEG application's active rows, then an odd-sized crop in a padded allocation.
+YU12_FRAME = dict(region=1, format=0x2a, width=640, height=480, stride=640, offset=4,
+                  chroma_offset=4 + 640 * 480, chroma_stride=320)
+YU12_OPS = [dict(op, source=YU12_FRAME, csc=2) for op in CONVERT_OPS[:2]]
+YU12_OPS.append(dict(CONVERT_OPS[2], source=dict(YU12_FRAME, height=512, stride=704, chroma_stride=352,
+                                               chroma_offset=0x60000), sx=2, sy=38, w=319, h=239))
 RGB_FRAME = dict(region=1, format=0, width=256, height=160, stride=1024)
 
 
@@ -982,6 +990,7 @@ def check_converts(record, state, ops, words):
         packed = s['format'] in words.PACKED
         luma = IOVA_BASE + REGION_BYTES + s.get('offset', 0)
         chroma = 0 if packed else IOVA_BASE + REGION_BYTES + s['chroma_offset']
+        cr = chroma + s['chroma_stride'] * (s['height'] // 2) if s['format'] == words.YU12 else 0
         output = IOVA_BASE + d.get('offset', 0)
         assert (o['output_iova'], o['source_iova']) == (output, luma), \
             (name, n, hex(o['output_iova']), hex(o['source_iova']))
@@ -993,7 +1002,7 @@ def check_converts(record, state, ops, words):
         # The vendor's images: the source pitch is its width (align 0; twice it for a packed source) and the output's
         # is four times its width.
         src_image = words.image(s['format'], s['stride'] // (2 if packed else 1), op['sx'], op['sy'], op['w'], op['h'],
-                                (luma, chroma, 0))
+                                (luma, chroma, cr))
         dst_image = words.image(d['format'], d['stride'] // 4, op['dx'], op['dy'], op['ow'], op['oh'], (output, 0, 0))
         problems = words.check_page(f'{name} operation {n + 1}', o['page'],
                                     words.vendor_blocks(src_image, dst_image, tables[op['csc']], lan2), rcq_iova)
@@ -1007,7 +1016,12 @@ def check_converts(record, state, ops, words):
         luma = rectangle(CACHE_CLEAN, SOURCE + s.get('offset', 0), s['stride'],
                          op['sx'] * bpp, op['sy'], op['w'] * bpp, op['h'])
         expected.extend((out, luma))
-        if bpp == 1:
+        if s['format'] == words.YU12:
+            cb = SOURCE + s['chroma_offset']
+            for start in (cb, cb + s['chroma_stride'] * (s['height'] // 2)):
+                expected.append(rectangle(CACHE_CLEAN, start, s['chroma_stride'], op['sx'] // 2, op['sy'] // 2,
+                                          (op['w'] + 1) // 2, (op['h'] + 1) // 2))
+        elif bpp == 1:
             expected.append(rectangle(CACHE_CLEAN, SOURCE + s['chroma_offset'], s['chroma_stride'],
                                       op['sx'], op['sy'], (op['w'] + 1) & ~1, op['h']))
         expected.append(out)
@@ -1156,7 +1170,17 @@ def main():
                                  SOURCE_REFUSED),
         'refuse-packed-stride': (dict(packed, source=dict(YUYV_FRAME, stride=1276)), 49, SOURCE_REFUSED),
         'refuse-packed-output': (dict(packed, output=dict(YUYV_FRAME, region=0)), 49, OUTPUT_REFUSED)})
-    converts = {'convert-session': CONVERT_OPS, 'convert-packed-session': PACKED_OPS}
+    planar = YU12_OPS[0]
+    refusals.update({
+        'refuse-yu12-odd-sy': (dict(planar, sy=1, h=479), 48, 4),
+        'refuse-yu12-output': (dict(planar, output=dict(YU12_FRAME, region=0)), 49, OUTPUT_REFUSED),
+        'refuse-yu12-overlap': (dict(planar, output=dict(planar['output'], region=1, offset=400000)), 50, 2)})
+    for name, fields_changed in [('width', dict(width=639)), ('height', dict(height=479)),
+                                 ('pitch', dict(chroma_stride=316)), ('overlap-y', dict(chroma_offset=640 * 480)),
+                                 ('short-cr', dict(chroma_offset=REGION_BYTES - 320 * 480 + 4)),
+                                 ('wrap', dict(chroma_offset=(1 << 64) - 4))]:
+        refusals['refuse-yu12-' + name] = (dict(planar, source=dict(YU12_FRAME, **fields_changed)), 49, SOURCE_REFUSED)
+    converts = {'convert-session': CONVERT_OPS, 'convert-packed-session': PACKED_OPS, 'convert-yu12-session': YU12_OPS}
     cases += [(n, rotate_shape, {'converts': o}) for n, o in converts.items()]
     cases += [(n, rotate_shape, {'converts': [o]}) for n, (o, _, _) in refusals.items() if 'source' in o]
     vendor, words = rotate_vendor(), convert_vendor()
@@ -1247,7 +1271,7 @@ def main():
           f'service open, timeout faults, {len(closes)} closes after a fault, both stage-3 copies in one session, two '
           f'fills with the update bit left set, and every copy and fill page equal to the qualified image\'s; '
           f'{len(rotations)} rotate sessions with the vendor\'s words, a rotator stray masked during a fill, a rotate '
-          f'timeout and its close; {len(converts["convert-session"])} NV16 and '
+          f'timeout and its close; {len(YU12_OPS)} YU12, {len(converts["convert-session"])} NV16 and '
           f'{len(converts["convert-packed-session"])} packed camera-frame converts, each set in one session, with the '
           f'vendor\'s command pages and plane maintenance; and {len(refusals)} refusals that touch nothing')
 

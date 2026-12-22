@@ -390,20 +390,27 @@ static int inside_region(const struct os_large_hold *l,uint64_t offset,uint64_t 
 /* Whether a format is one of the four packed 4:2:2 orders. */
 static int packed_format(uint32_t f){return f-SS_G2D_FORMAT_YUYV<=SS_G2D_FORMAT_VYUY-SS_G2D_FORMAT_YUYV;}
 /* The large region holding a surface, or null: ready, writable for an output, and the surface's rows inside it. An
- * output is one of the RGB orders; an NV16 surface's chroma plane must lie in the region too, and an RGB or packed
+ * output is one of the RGB orders; all chroma planes must lie in the region too, and an RGB or packed
  * surface names no chroma plane. */
 static const struct os_large_hold *surface_slot(const struct ss_g2d_surface *f,int write,struct os_large_hold *l)
 {
     const int found=f->base&&os_large_hold(f->base,SS_ACCESS_READ|(write?SS_ACCESS_WRITE:0),l)&&
         l->buffer.base==f->base;
-    const int yuv=f->format==SS_G2D_FORMAT_NV16&&!write,packed=packed_format(f->format)&&!write;
+    const int planar=f->format==SS_G2D_FORMAT_YU12;
+    const int yuv=(planar||f->format==SS_G2D_FORMAT_NV16)&&!write,packed=packed_format(f->format)&&!write;
     if(!found||
        (f->format>7&&!yuv&&!packed)||f->reserved||f->reserved1||!f->width||!f->height||
        f->stride<(uint64_t)f->width*(yuv?1u:packed?2u:4u)||(f->stride&3)||(f->offset&3))return NULL;
-    if(!yuv?f->chroma_offset||f->chroma_stride:
-       f->chroma_stride<(((uint64_t)f->width+1)&~UINT64_C(1))||((f->chroma_stride|f->chroma_offset)&3)||
+    const uint64_t bytes=(uint64_t)f->stride*f->height;
+    if(!inside_region(l,f->offset,bytes))return NULL;
+    if(!yuv)return f->chroma_offset||f->chroma_stride?NULL:l;
+    /* Planar Cb and Cr each occupy height/2 rows. Their combined span has
+     * the same row count as NV16. The pinned driver halves even dimensions. */
+    if(planar&&(((f->width|f->height)&1)||f->chroma_offset<f->offset+bytes))return NULL;
+    const uint64_t row=planar?f->width/2:((uint64_t)f->width+1)&~UINT64_C(1);
+    if(f->chroma_stride<row||((f->chroma_stride|f->chroma_offset)&3)||
        !inside_region(l,f->chroma_offset,(uint64_t)f->chroma_stride*f->height))return NULL;
-    return inside_region(l,f->offset,(uint64_t)f->stride*f->height)?l:NULL;
+    return l;
 }
 /* A region an operation uses, and the access its role needs: the output read-write, a source read-only, a region that
  * is both read-write. */
@@ -671,32 +678,41 @@ static int mixer_run(struct ss_g2d_done *d,const struct cache_rect *output)
     return finish(d,output);
 }
 /* A convert (g2d_bsp_bitblt with a YUV source): the regions mapped as for a blit, the command page from
- * a733_g2d_convert_commands at the planes' device addresses, the output's lines cleaned and invalidated and both source
+ * a733_g2d_convert_commands at the planes' device addresses, the output's lines cleaned and invalidated and all source
  * planes' cleaned, then the mixer's launch. */
 _Static_assert(SS_G2D_CSC_BT601_LIMITED==A733_G2D_CSC_BT601_LIMITED&&SS_G2D_CSC_BT601_FULL==A733_G2D_CSC_BT601_FULL&&
     SS_G2D_CSC_BT709_LIMITED==A733_G2D_CSC_BT709_LIMITED&&SS_G2D_CSC_BT709_FULL==A733_G2D_CSC_BT709_FULL&&
+    SS_G2D_FORMAT_YU12==A733_G2D_YUV420_PLANAR&&
     SS_G2D_FORMAT_NV16==A733_G2D_YUV422_SP_A&&SS_G2D_FORMAT_YUYV==A733_G2D_YUV422_PACKED_FIRST&&
     SS_G2D_FORMAT_VYUY==A733_G2D_YUV422_PACKED_LAST,"the job's codes are the builder's");
 static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const struct os_large_hold *l,
                       const struct os_large_hold *src)
 {
-    if(!a733_g2d_inside(j->sx,j->sy,j->w,j->h,j->source.width,j->source.height)||
+    const struct ss_g2d_surface *s=&j->source;
+    const int planar=s->format==SS_G2D_FORMAT_YU12;
+    const int same=s->base==j->output.base;
+    const uint64_t chroma_bytes=(uint64_t)s->chroma_stride*s->height;
+    /* surface_slot checked both extents before these end offsets are added. */
+    if((planar&&same&&j->output.offset<s->chroma_offset+chroma_bytes&&
+        s->offset<j->output.offset+(uint64_t)j->output.stride*j->output.height)||
+       !a733_g2d_inside(j->sx,j->sy,j->w,j->h,s->width,s->height)||
        !a733_g2d_inside(j->dx,j->dy,j->ow,j->oh,j->output.width,j->output.height))
         return refuse(G2D_STEP_RUN_GEOMETRY,2);
     if(!g2d.rcq&&!(g2d.rcq=os_owner_memory(G2D_RCQ_BYTES,G2D_RCQ_BYTES,OS_MEMORY_DEVICE)))
         return refuse(G2D_STEP_RUN_MEMORY,0);
-    const int same=j->source.base==j->output.base;
-    const struct need need[2]={{l,j->output.base,A733_IOMMU_READ|A733_IOMMU_WRITE},{src,j->source.base,A733_IOMMU_READ}};
+    const struct need need[2]={{l,j->output.base,A733_IOMMU_READ|A733_IOMMU_WRITE},{src,s->base,A733_IOMMU_READ}};
     if(map_regions(need,same?1:2)!=1)return -1;
-    const int packed=packed_format(j->source.format);
+    const int packed=packed_format(s->format);
     const uint64_t output_iova=mapped_iova(j->output.base)+j->output.offset;
-    const uint64_t luma_iova=mapped_iova(j->source.base)+j->source.offset;
-    const uint64_t chroma_iova=packed?0:mapped_iova(j->source.base)+j->source.chroma_offset;
-    if((output_iova|luma_iova|chroma_iova)>>32)return refuse(G2D_STEP_RUN_GEOMETRY,4);
+    const uint64_t source_iova=mapped_iova(s->base);
+    const uint64_t luma_iova=source_iova+s->offset;
+    const uint64_t chroma_iova=packed?0:source_iova+s->chroma_offset;
+    const uint64_t cr_iova=planar?chroma_iova+chroma_bytes/2:0;
+    if((output_iova|luma_iova|chroma_iova|cr_iova)>>32)return refuse(G2D_STEP_RUN_GEOMETRY,4);
     d->output_iova=(uint32_t)output_iova;d->source_iova=(uint32_t)luma_iova;
-    const struct a733_g2d_convert c={(uint32_t)luma_iova,(uint32_t)chroma_iova,j->source.stride,j->source.chroma_stride,
-        j->sx,j->sy,j->w,j->h,j->source.format,(uint32_t)output_iova,j->output.stride,j->dx,j->dy,j->ow,j->oh,
-        j->output.format,j->csc
+    const struct a733_g2d_convert c={(uint32_t)luma_iova,(uint32_t)chroma_iova,s->stride,s->chroma_stride,
+        j->sx,j->sy,j->w,j->h,s->format,(uint32_t)output_iova,j->output.stride,j->dx,j->dy,j->ow,j->oh,
+        j->output.format,j->csc,(uint32_t)cr_iova
 #ifdef SUNSTONE_G2D_CONVERT_VARIANTS
         ,j->reserved
 #endif
@@ -704,14 +720,21 @@ static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const str
     if(!a733_g2d_convert_commands(g2d.rcq,G2D_RCQ_BYTES,&c,(uint32_t)g2d.rcq_iova))return refuse(G2D_STEP_RUN_GEOMETRY,3);
     const struct cache_rect output=rgb_rect(l,&j->output,j->dx,j->dy,j->ow,j->oh);
     const unsigned luma_bytes_per_pixel=packed?2:1;
-    const struct cache_rect luma=rect(src,j->source.offset,j->source.stride,j->sx*luma_bytes_per_pixel,j->sy,
+    const struct cache_rect luma=rect(src,s->offset,s->stride,j->sx*luma_bytes_per_pixel,j->sy,
                                       j->w*luma_bytes_per_pixel,j->h);
     if(!cache_rect(AARCH64_CACHE_CLEAN_INVALIDATE,&output))return refuse(G2D_STEP_RUN_CACHE,0);
     if(!cache_rect(AARCH64_CACHE_CLEAN,&luma))return refuse(G2D_STEP_RUN_CACHE,2);
     if(!packed){
-        const struct cache_rect chroma=rect(src,j->source.chroma_offset,j->source.chroma_stride,j->sx,j->sy,
-                                            (j->w+1)&~1u,j->h);
+        /* NV16 interleaves the two bytes per pair. YU12 splits them into
+         * two planes and shares each pair between two successive rows. */
+        const unsigned pair_bytes=planar?1:2;
+        struct cache_rect chroma=rect(src,s->chroma_offset,s->chroma_stride,
+            j->sx/2*pair_bytes,planar?j->sy/2:j->sy,(j->w+1)/2*pair_bytes,planar?(j->h+1)/2:j->h);
         if(!cache_rect(AARCH64_CACHE_CLEAN,&chroma))return refuse(G2D_STEP_RUN_CACHE,3);
+        if(planar){
+            chroma.first+=chroma_bytes/2;
+            if(!cache_rect(AARCH64_CACHE_CLEAN,&chroma))return refuse(G2D_STEP_RUN_CACHE,4);
+        }
     }
     return mixer_run(d,&output);
 }
@@ -734,7 +757,7 @@ static int do_run(const struct ss_g2d_job *j)
     atomic_store(&g2d.stray_finishes,0);g2d.stray_word=0;
     /* A fill writes an ARGB8888 output and reads no source. A blit reads a source of the output's geometry (the
      * builder's one width, height and stride) and converts from its format to the output's. A rotate reads a source
-     * of its own geometry in the output's format, through the rotate module. A convert reads an NV16 or packed 4:2:2
+     * of its own geometry in the output's format, through the rotate module. A convert reads a YUV
      * source of its own geometry and writes an RGB output; a packed rectangle's width is even and at most 2048. */
     const int blit=j->op==SS_G2D_BLIT,rotate=j->op==SS_G2D_ROTATE,convert=j->op==SS_G2D_CONVERT;
     const int reads=blit||rotate||convert;
@@ -742,7 +765,8 @@ static int do_run(const struct ss_g2d_job *j)
        (j->reserved&~(convert&&packed_format(j->source.format)?VARIANT_BITS:0u))||
        (!reads&&(j->sx||j->sy||!zero(&j->source,sizeof(j->source))||j->output.format))||
        (reads&&!convert&&j->source.format>7)||
-       (convert&&(j->color||(j->source.format!=SS_G2D_FORMAT_NV16&&!packed_format(j->source.format))||(j->sx&1)||
+       (convert&&(j->color||(j->source.format==SS_G2D_FORMAT_YU12?(j->sy&1):
+                  j->source.format!=SS_G2D_FORMAT_NV16&&!packed_format(j->source.format))||(j->sx&1)||
                   j->csc-1u>=4u||(packed_format(j->source.format)&&((j->w&1)||j->w>A733_G2D_VSU_MAX_INPUT))))||
        (blit&&(j->color||j->source.width!=j->output.width||j->source.height!=j->output.height||
                j->source.stride!=j->output.stride))||

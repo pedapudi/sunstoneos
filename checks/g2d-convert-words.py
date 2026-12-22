@@ -3,8 +3,8 @@
 
 drivers/g2d/a733_g2d_convert.c builds the mixer's RCQ command page for one YUV-to-RGB conversion with scaling.
 vendor_blocks() below transcribes the vendor's g2d_bsp_bitblt with flag G2D_BLT_NONE (g2d_mixer.c 304-371 in
-linux-orangepi 2ac08e8c, bsp/drivers/g2d/g2d_rcq) for a 4:2:2 semi-planar or packed source and a 32-bit RGB output,
-with the functions it calls: g2d_vlayer_set (g2d_ovl_v.c 244-335), g2d_ovl_v_calc_coarse (76-126), g2d_vsu_para_set and
+linux-orangepi 2ac08e8c, bsp/drivers/g2d/g2d_rcq) for a planar 4:2:0, semi-planar or packed 4:2:2 source and a 32-bit RGB output,
+with the functions it calls: g2d_vlayer_set (g2d_ovl_v.c 244-335), g2d_ovl_v_calc_coarse (76-158), g2d_vsu_para_set and
 g2d_vsu_calc_fir_coef (g2d_scal.c 248-475), bld_porter_duff, bld_set_rop_ctrl, bld_in_set, bld_cs_set,
 bld_csc_reg_set and bld_out_setting (g2d_bld.c 84-354), and g2d_wb_set (g2d_wb.c 100-170), with g2d_byte_cal and
 cal_align (g2d.c 351-450). The colour conversion follows g2d_bsp_bld instead (g2d_mixer.c 216-220 and 287):
@@ -22,7 +22,7 @@ first words as zero blocks, as a733_g2d_commands_at does.
 
 The check builds the builder on the host and runs it on the stage's three geometries, enlargements, the coarse
 decimation in both directions, the 2048-column scaler limit, odd widths, offsets, both 4:2:2 semi-planar codes, the
-four packed codes, the eight RGB orders and the four tables. It builds the builder a second time with
+four packed codes, planar YU12, the eight RGB orders and the four tables. It builds the builder a second time with
 SUNSTONE_G2D_CONVERT_VARIANTS, as board stage 10's image is built: there every job without a variant must give the
 same words, and a packed job with A733_G2D_CONVERT_LANCZOS_VERTICAL the vendor's words with filter_type 1 and the
 Lanczos bank of the vertical step in place of the linear bank. Each accepted job must give the vendor's words in every block. Each job outside the
@@ -43,6 +43,7 @@ GATE_RUNS = [['--output', '{output}']]
 ROOT = Path(__file__).resolve().parents[1]
 M32 = 0xffffffff
 G2D_V0, G2D_UI0, G2D_UI1, G2D_UI2, G2D_VSU, G2D_BLD, G2D_WB = 0x800, 0x1000, 0x1800, 0x2000, 0x8000, 0x400, 0x3000
+YU12 = 0x2a
 YUV422 = (0x24, 0x25, 0x26)
 PACKED = (0x20, 0x21, 0x22, 0x23)
 
@@ -114,10 +115,17 @@ def vendor_blocks(src, dst, table, lan2):
     v[0x2c] = size                                                      # 269-272 ovl_winsize
     v[0x08] = 0                                                         # 275 ovl_mem_coor
     packed = src['format'] in PACKED
-    assert packed or src['format'] in YUV422
+    planar = src['format'] == YU12
+    assert packed or planar or src['format'] in YUV422
     if packed:                                                          # 298-303: no chroma plane
         cw = cx = cy = 0
         ycnt, ucnt, vcnt = 2, 0, 0                                      # 306, g2d_byte_cal (g2d.c 368-370)
+    elif planar:                                                        # 284-290 and g2d.c 388-392
+        cw, cx, cy = src['width'] // 2, src['clip_x'] // 2, src['clip_y'] // 2
+        ycnt, ucnt, vcnt = 1, 1, 1
+        # g2d.c 334-337 swaps the addresses of the two consecutive chroma planes.
+        y, cb, cr = src['laddr']
+        src = dict(src, laddr=(y, cr, cb))
     else:                                                               # 276-282: 4:2:2 semi-planar
         cw, cx, cy = src['width'] >> 1, src['clip_x'] >> 1, src['clip_y']
         ycnt, ucnt, vcnt = (1, 2, 0) if src['format'] != 0x26 else (1, 1, 1)  # 306, g2d_byte_cal (g2d.c 372-381)
@@ -152,6 +160,8 @@ def vendor_blocks(src, dst, table, lan2):
     elif inh >= (outh << 2):
         midh = outh << 2
         v[0x38] = v[0x3c] = (midh << 16 | inh) & M32
+        if planar:                                                      # g2d_ovl_v.c 149-154
+            v[0x3c] = (midh // 2 << 16) | ((inh + 1) // 2)
     else:
         midh = inh
     # g2d_vsu_para_set(fmt, midw, midh, dst w, dst h, 0xff) (g2d_mixer.c 328-330; g2d_scal.c 270-475)
@@ -169,6 +179,8 @@ def vendor_blocks(src, dst, table, lan2):
         vs[0x200 + 4 * i] = lan2[fir_coef(yhstep) + i]
     yvcoef = fir_coef(yvstep)                                           # 319
     incw, inch = (midw + 1) >> 1, midh                                  # 339-345, 361-366: 4:2:2, both kinds
+    if planar:                                                          # g2d_scal.c 384-403
+        inch = (midh + 1) // 2
     vs[0xc0] = ((incw - 1) & 0x1fff) | ((inch - 1) & 0x1fff) << 16      # 367-368 c_ch_size
     vs[0xc8] = yhstep & M32                                             # 371 c_hor_step
     vs[0xcc] = (yvstep << 1) & M32                                      # 372 c_ver_step
@@ -176,6 +188,9 @@ def vendor_blocks(src, dst, table, lan2):
         vs[0x400 + 4 * i] = lan2[fir_coef(yhstep >> 1) + i]             # 373-377 c horizontal
         vs[0x300 + 4 * i] = LINEAR[i] if packed else lan2[yvcoef + i]   # 354-356 linear, 379-381 Lanczos
     vs[0x90] = vs[0x98] = vs[0xd0] = vs[0xd8] = 0                       # 464-469 phases
+    if planar:
+        vs[0xcc] = yvstep
+        vs[0xd0] = vs[0xd8] = 0xfffc0000                               # g2d_scal.c 453-463
     # bld_porter_duff(G2D_BLD_SRCOVER) (g2d_mixer.c 332; g2d_bld.c 375-376)
     b[0x4c] = 0x03010301
     # bld_set_rop_ctrl(0xf0) (g2d_mixer.c 334; g2d_bld.c 205-206)
@@ -216,11 +231,11 @@ HARNESS = r'''
 static _Alignas(32) unsigned char page[4096];
 int main(void)
 {
-    unsigned v[19];
+    unsigned v[20];
     while (1) {
-        for (int i = 0; i < 19; ++i) if (scanf("%u", &v[i]) != 1) return 0;
+        for (int i = 0; i < 20; ++i) if (scanf("%u", &v[i]) != 1) return 0;
         const struct a733_g2d_convert c = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11],
-                                           v[12], v[13], v[14], v[15], v[16],
+                                           v[12], v[13], v[14], v[15], v[16], v[19],
 #ifdef SUNSTONE_G2D_CONVERT_VARIANTS
                                            v[18]
 #endif
@@ -251,9 +266,11 @@ def job(src, dst, csc, rcq=0x10800000, variant=0):
     packed = src['format'] in PACKED
     pitch0 = cal_align((2 if packed else 1) * src['width'], src['align'][0])
     pitch1 = 0 if packed else cal_align(2 * (src['width'] >> 1), src['align'][1])
+    if src['format'] == YU12:
+        pitch1 = cal_align(src['width'] // 2, src['align'][1])
     return [src['laddr'][0], src['laddr'][1], pitch0, pitch1, src['clip_x'], src['clip_y'], src['w'], src['h'],
             src['format'], dst['laddr'][0], cal_align(4 * dst['width'], dst['align'][0]), dst['clip_x'], dst['clip_y'],
-            dst['w'], dst['h'], dst['format'], csc, rcq, variant]
+            dst['w'], dst['h'], dst['format'], csc, rcq, variant, src['laddr'][2]]
 
 
 def image(fmt, width, x, y, w, h, laddr, align=(0, 0, 0)):
@@ -294,6 +311,16 @@ def cases():
                  image(3, 900, 12, 9, 224, 224, (0x20000000, 0, 0)), 3))
     out_.append(('aligned-pitches', image(0x24, 650, 2, 1, 600, 400, (y, c, 0), (64, 64, 0)),
                  image(5, 330, 1, 1, 320, 240, (out, 0, 0), (64, 0, 0)), 4))
+    for name, x, sy, w, h, ow, oh in [
+            ('active', 0, 0, 1920, 1080, 1920, 1080),
+            ('inference', 0, 0, 1920, 1080, 224, 224),
+            ('crop', 2, 38, 639, 479, 320, 240),
+            ('vertical-decimation', 4, 10, 640, 961, 640, 240),
+            ('upscale', 0, 0, 64, 64, 2048, 2048),
+            ('downscale', 0, 0, 1920, 960, 120, 60)]:
+        cb = y + 1920 * 1080
+        out_.append(('yu12-' + name, image(YU12, 1920, x, sy, w, h, (y, cb, cb + 960 * 540)),
+                     image(1, ow, 0, 0, ow, oh, (out, 0, 0)), 2))
     return out_
 
 
@@ -303,7 +330,7 @@ def refusals():
                image(0, 640, 0, 0, 320, 240, (0x10400000, 0, 0)), 1)
     def with_(**kw):
         names = ['luma', 'chroma', 'luma_stride', 'chroma_stride', 'sx', 'sy', 'w', 'h', 'format', 'output',
-                 'output_stride', 'dx', 'dy', 'ow', 'oh', 'out_format', 'csc', 'rcq']
+                 'output_stride', 'dx', 'dy', 'ow', 'oh', 'out_format', 'csc', 'rcq', 'variant', 'cr']
         j = list(base)
         for k, value in kw.items():
             j[names.index(k)] = value
@@ -311,6 +338,15 @@ def refusals():
     return [('odd-sx', with_(sx=1, w=638)), ('w-0', with_(w=0)), ('w-8193', with_(w=8193, luma_stride=8196,
             chroma_stride=8196)), ('h-0', with_(h=0)), ('ow-0', with_(ow=0)), ('oh-8193', with_(oh=8193)),
             ('out-format-8', with_(out_format=8)), ('csc-0', with_(csc=0)), ('csc-5', with_(csc=5)),
+            ('yu12-sy', with_(format=YU12, cr=0x10100000, sy=1)),
+            ('yu12-stride', with_(format=YU12, cr=0x10100000, chroma_stride=316)),
+            ('yu12-align', with_(format=YU12, cr=0x10100002)),
+            ('yu12-cr-wrap', with_(format=YU12, cr=0xfffffffc, sy=2)),
+            ('yu12-out-limit', with_(format=YU12, cr=0x10100000, oh=2049)),
+            ('yu12-in-limit', with_(format=YU12, cr=0x10100000, h=7681, oh=1024)),
+            ('yu12-up-limit', with_(format=YU12, cr=0x10100000, w=16, ow=513, output_stride=2052)),
+            ('yu12-down-limit', with_(format=YU12, cr=0x10100000, oh=29)),
+            ('nv16-cr', with_(cr=0x10100000)),
             ('nv12', with_(format=0x28)), ('planar', with_(format=0x26)), ('rgb', with_(format=0)),
             ('luma-stride', with_(luma_stride=636)), ('chroma-stride', with_(chroma_stride=636)),
             ('output-stride', with_(output_stride=1276)), ('luma-align', with_(luma=0x10000002)),
