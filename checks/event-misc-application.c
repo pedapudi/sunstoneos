@@ -20,7 +20,10 @@ static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {
     /* As apps/os/services.c: no certificate for a wait whose end and window have passed. */
-    if(refuse)return 0;
+    if(refuse){
+        if(race)os_wake(main_task);
+        return 0;
+    }
     if(past){
         struct sunstone_deadline_record r;
         assert(sunstone_deadline_owner_record(main_task,&r)&&!r.failed&&!r.armed);
@@ -70,7 +73,8 @@ static void owner(void *unused)
     assert(sunstone_deadline_register());
     if(!race){host_run_at(1000000,observe,NULL);host_run_at(2000000,publish,NULL);}
     application_wait_for(done,1);
-    assert(complete&&progresses==1&&waits==(race?0u:1u));
+    /* A publication during certification now reaches the registered waiter. */
+    assert(complete&&progresses==1&&waits==1&&!main_wake_pending);
     assert(host_time_us()==(race?0u:2000000u));
     assert(!waiters);
 }
@@ -161,11 +165,20 @@ static void sleeper(void *unused)
             assert(sunstone_deadline_owner_record(self,&r)&&!r.armed&&!r.failed);
             assert(r.sequence==expected_sequence&&r.deadline_us==until&&r.woken_us==until);
             assert(application_wait_until(now+1000)==SUNSTONE_DEADLINE_NOTIFIED);
-            assert(!main_wake_pending&&!waiters&&waits==1&&host_time_us()==now);
+            assert(!main_wake_pending&&!waiters&&certificates==1&&r.sequence==expected_sequence);
+            complete=1;
+            assert(application_wait_until_unless(now+1000,done)==SUNSTONE_DEADLINE_NOTIFIED);
+            assert(!waiters&&certificates==1&&sunstone_deadline_owner_record(self,&r));
+            assert(r.sequence==expected_sequence&&r.deadline_us==until&&r.woken_us==until);
+            assert(waits==1&&host_time_us()==now);
         }else assert(!certificates&&!waits);
     }
     refuse=1;
     assert(!ss_sleep_until(host_time_us()+1000)&&!waiters);
+    race=1;
+    assert(application_wait_until(host_time_us()+1000)==SUNSTONE_DEADLINE_ERROR);
+    assert(!waiters&&!main_wake_pending&&waits==1);
+    assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
 }
 int main(int argc,char **argv)
 {

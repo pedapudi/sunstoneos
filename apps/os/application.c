@@ -281,21 +281,21 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
 {
     /* UINT64_MAX asks for no deadline of the caller's own (sunstone_app.h). The deadline wait refuses UINT64_MAX. */
     if(until==UINT64_MAX)until=OS_NO_DEADLINE_US;
-    /* A deadline already passed returns at once, however old it is (sunstone_app.h). The supervisor's certificate covers
-     * a wait from now on, and refuses one that ended more than the window ago (board_service_blocked_wait). */
-    const uint64_t now=sunstone_deadline_now_us();
-    if(until<now)until=now;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
     const int is_main=self.task==main_task;
-    if(is_main&&certified){
-        if(!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))return SUNSTONE_DEADLINE_ERROR;
-    }
     os_wait_begin(&self);
-    int result=0;
+    int result=SUNSTONE_DEADLINE_NOTIFIED;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
     if(!kept&&!(ready&&ready(context))){
-        result=is_main?sunstone_deadline_wait_until(until):
-                       sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
+        /* An old deadline returns at once. Its supervision window starts now. */
+        const uint64_t now=sunstone_deadline_now_us();
+        if(until<now)until=now;
+        /* Certification names the next recorded wait. A pending hint or
+         * satisfied predicate must leave the previous certificate intact. */
+        if(is_main&&certified&&!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))
+            result=SUNSTONE_DEADLINE_ERROR;
+        else result=is_main?sunstone_deadline_wait_until(until):
+                            sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     }
     os_wait_end(&self);
     return result;
