@@ -82,16 +82,17 @@ _Static_assert(sizeof(struct accel_overlap_sweep) == 56 && sizeof(struct accel_o
 /* The small-job sweep with a minute of both accelerators and all five CPU workers.
  * Each row records cumulative completions at the first GPU collection at or after
  * that second. The last row includes the drain. Workers run on cores 2, 3, 4, 5, 7.
- * Counts are memory sweeps except for core 7 in version 13, which counts
+ * Counts are memory sweeps except for core 7 in versions 13 and 14, which counts
  * batches of register increments. Only memory sweeps enter the phase total. */
 #define ACCEL_OVERLAP_SUSTAINED_VERSION 12u
 #define ACCEL_OVERLAP_REGISTER_VERSION 13u
+#define ACCEL_OVERLAP_PI_VERSION 14u
 #define ACCEL_OVERLAP_SECONDS 60u
 struct accel_overlap_progress {
     uint32_t ticks, gpu, npu, completed[5];
 };
 /* Wake and response are relative to the same 1 ms release, in counter ticks.
- * An expired slot is skipped. A read ending at or after the next release is late. */
+ * An expired slot is skipped. A response ending at or after the next release is late. */
 #define ACCEL_OVERLAP_PERIOD_US 1000u
 #define ACCEL_OVERLAP_RELEASES (ACCEL_OVERLAP_SECONDS * 1000000u / ACCEL_OVERLAP_PERIOD_US)
 struct accel_overlap_control {
@@ -109,13 +110,20 @@ struct accel_wake_trace {
     uint32_t paired, total[ACCEL_WAKE_SEGMENTS], maximum[ACCEL_WAKE_SEGMENTS], reserved;
     struct accel_wake_sample tail[ACCEL_WAKE_TAIL];
 };
+struct accel_pi_sample {
+    uint16_t code_plus_one; /* An all-zero slot records a skipped release. */
+    int16_t command;
+};
 struct accel_overlap_sustained_result {
     struct accel_overlap_sweep_result sweep;
     struct accel_overlap_progress progress[ACCEL_OVERLAP_SECONDS];
     struct accel_overlap_control control;
     struct accel_wake_trace trace;
+    struct accel_pi_sample pi[ACCEL_OVERLAP_RELEASES]; /* version 14 only */
 };
-_Static_assert(sizeof(struct accel_overlap_progress) == 32 && sizeof(struct accel_overlap_sustained_result) == 3792,
+#define ACCEL_OVERLAP_READ_BYTES __builtin_offsetof(struct accel_overlap_sustained_result, pi)
+_Static_assert(sizeof(struct accel_pi_sample) == 4, "one ADC code and one command per release");
+_Static_assert(sizeof(struct accel_overlap_progress) == 32 && ACCEL_OVERLAP_READ_BYTES == 3792,
                "host.py decodes the sustained sweep");
 /* Two phases use the base layout: heat with all five streams and replay with none.
  * The other three phase slots stay zero. Clock words use the base layout, including

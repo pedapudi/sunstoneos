@@ -155,11 +155,11 @@ static uint64_t epoch;
 static unsigned sampled;
 #include "wake.h"
 struct wake_stamps control_stamps;
-static int register_load; /* Published once with stream_area. */
+static unsigned sweep_version; /* Published once with stream_area. */
 static atomic_uint register_batches;
 static int register_worker(unsigned active, unsigned w)
 {
-    return register_load && active == ALL_STREAMS && stream_core[w] == CONTROL_CORE;
+    return sweep_version != ACCEL_OVERLAP_SUSTAINED_VERSION && active == ALL_STREAMS && stream_core[w] == CONTROL_CORE;
 }
 enum { CONTROL_PRIORITY = 5, TICKS_US = 24 };
 static StaticTask_t control_tcb;
@@ -298,6 +298,8 @@ static void control_worker(void *arg)
     c->min_code = UINT32_MAX;
     const uint64_t stop = due + (uint64_t)ACCEL_OVERLAP_SECONDS * 1000000u;
     const uint32_t period = ACCEL_OVERLAP_PERIOD_US * TICKS_US;
+    const int compute = sweep_version == ACCEL_OVERLAP_PI_VERSION;
+    struct pi_state pi = {0};
     unsigned release = 0;
     for (; due < stop; due += ACCEL_OVERLAP_PERIOD_US) {
         ++release;
@@ -317,8 +319,15 @@ static void control_worker(void *arg)
         }
         uint16_t code[SS_ADC_CHANNELS];
         const int read = ss_adc_read(1, code);
-        const uint64_t response = ss_counter_ticks() - due * TICKS_US;
+        uint64_t done = compute ? 0 : ss_counter_ticks();
         if (read != 1 || code[0] > 4095u) fail(0x0a2, read == 1 ? code[0] : (uint32_t)read);
+        if (compute) {
+            sustained.pi[release - 1] = pi_step(&pi, release - 1, code[0]);
+            /* Complete the command store before the counter's ISB. */
+            __asm__ volatile("dsb ishst" ::: "memory");
+            done = ss_counter_ticks();
+        }
+        const uint64_t response = done - due * TICKS_US;
         if (code[0] < c->min_code) c->min_code = code[0];
         if (code[0] > c->max_code) c->max_code = code[0];
         c->wake_over_10us += wake > 10u * TICKS_US;
@@ -1223,15 +1232,27 @@ void accel_overlap_init(void)
 #endif
 }
 
+#ifdef SUSTAINED_SWEEP
+static int marker_present(const char *path)
+{
+    uint64_t bytes;
+    int directory;
+    const int status = ss_file_stat(path, &bytes, &directory);
+    if (status == -ENOENT) return 0;
+    if (status || directory || bytes != 1) fail(0x0a7, (uint32_t)status);
+    return 1;
+}
+#endif
+
 void accel_overlap_main(void)
 {
     main_task = xTaskGetCurrentTaskHandle();
 #ifdef SUSTAINED_SWEEP
-    uint64_t bytes;
-    int directory;
-    const int marker = ss_file_stat("/input/reg7", &bytes, &directory);
-    if (marker != -ENOENT && (marker || directory || bytes != 1)) fail(0x0a7, (uint32_t)marker);
-    register_load = !marker;
+    const int registers = marker_present("/input/reg7");
+    const int pi = marker_present("/input/pi7");
+    if (registers && pi) fail(0x0a9, 0);
+    sweep_version = pi ? ACCEL_OVERLAP_PI_VERSION :
+                    registers ? ACCEL_OVERLAP_REGISTER_VERSION : ACCEL_OVERLAP_SUSTAINED_VERSION;
 #endif
     /* The CPU fills the GPU's input, which the GPU reads; the GPU writes its output, which the CPU only reads. The streams and
      * the chase are the CPU's own. */
@@ -1479,10 +1500,10 @@ void accel_overlap_main(void)
     trial.base = result;
     ss_finish(&trial, sizeof(trial));
 #elif defined(ACCEL_OVERLAP_SWEEP)
-    result.version = register_load ? ACCEL_OVERLAP_REGISTER_VERSION : ACCEL_OVERLAP_SUSTAINED_VERSION;
-    result.bytes = sizeof(sustained);
+    result.version = sweep_version;
+    result.bytes = sweep_version == ACCEL_OVERLAP_PI_VERSION ? sizeof(sustained) : ACCEL_OVERLAP_READ_BYTES;
     sustained.sweep.base = result;
-    ss_finish(&sustained, sizeof(sustained));
+    ss_finish(&sustained, result.bytes);
 #else
     ss_finish(&result, sizeof(result));
 #endif

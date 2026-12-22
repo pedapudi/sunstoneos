@@ -26,7 +26,26 @@ static inline unsigned register_batch(unsigned count)
     return sum;
 }
 
-/* Called after the ADC response stamp. A direct return, a notification or
+/* The board divider is fixed. Step the reference around the first reading
+ * every 250 ms to exercise both signs. Hold the integral on skipped slots.
+ * Clamp its contribution to +/-1024 and the command to signed 12-bit range.
+ * The largest pre-clamp sum is 1024 * 128 + 4095 + 64, within int32_t. */
+struct pi_state { int origin_plus_one, integral; };
+static inline struct accel_pi_sample pi_step(struct pi_state *state, unsigned slot, uint16_t code)
+{
+    if (!state->origin_plus_one) state->origin_plus_one = code + 1;
+    const int step = (slot / 250) % 2 ? -64 : 64;
+    const int error = state->origin_plus_one - 1 + step - code;
+    state->integral += error;
+    if (state->integral > 1024 * 128) state->integral = 1024 * 128;
+    if (state->integral < -1024 * 128) state->integral = -1024 * 128;
+    int command = 2 * error + state->integral / 128;
+    if (command > 2047) command = 2047;
+    if (command < -2048) command = -2048;
+    return (struct accel_pi_sample){code + 1, command};
+}
+
+/* Called after the response stamp. A direct return, a notification or
  * another interrupt can end the wait without a matching timer dispatch. */
 static inline void record_wake(struct accel_wake_trace *t, unsigned release, uint64_t due,
                                const struct wake_stamps *w, uint64_t woke)

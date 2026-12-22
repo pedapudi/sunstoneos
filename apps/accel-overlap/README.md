@@ -69,7 +69,30 @@ mask and bandwidth cover cores 2–5 only. Omit the file for version 12
 with all five streams. Compare both runs’ chase latency and device rates
 alongside wake timing because removing a stream also changes shared memory
 traffic. The decoder omits the five-stream predictions, `in_range` and `decision`
-for version 13. It still checks device outputs, clocks and progress.
+for versions 13 and 14. It still checks device outputs, clocks and progress.
+
+To time a 1 kHz proportional–integral (PI) controller with the same
+register workload, replace the `reg7` argument with
+`--input pi7="$B/data/reg7"`. Supplying both markers fails admission
+in the application. Version 14 records 60,000 four-byte slots after
+the 3,792-byte sweep record. Each slot holds the ADC code plus one and
+the signed command. A skipped release leaves both fields zero.
+
+The onboard divider is fixed. To exercise both directions, the target
+alternates every 250 releases between 64 counts above and below the
+first reading. Each command adds twice the current error to the accumulated
+error divided by 128, rounding toward zero. The integral term contributes
+at most 1,024 counts in either direction. The controller limits the command
+to the signed 12-bit range and holds its state across skipped releases.
+These gains define a test workload.
+
+For this mode, `control.response` measures time from release through
+ADC validation, computation and completion of the command store in RAM.
+The other modes stop at ADC return. The decoder replays the samples and
+reports the matched count and command range in `control.pi`. Check
+`control.pi.matched` for 60,000 and `control.deadlines_met` for true.
+The test drives no pins and measures neither conversion age nor actuator
+response.
 
 The small sweep times each wake with the 24 MHz physical counter.
 `control.segments` reports means and maxima for paired releases.
@@ -113,7 +136,7 @@ The entry stamp and the two task pointers occupy separate cache lines
 from the other timestamps, so the diagnostic can change cache traffic.
 
 Check `control.deadlines_met` separately. Skipped slots or late
-reads are valid observations. Malformed results fail decoding.
+responses are valid observations. Malformed results fail decoding.
 Check phase outputs, the thermal report and device retirement separately.
 The separate `in_range` field compares rates with
 [historical predictions](../../docs/designs/concurrent-accel.md#stage-1b-the-loss-follows-the-number-of-cpu-streams).

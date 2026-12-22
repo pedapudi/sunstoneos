@@ -60,7 +60,7 @@ static int sweep(const char *path, const char *mode)
     struct accel_overlap_result *base = &run.sweep.base;
     base->magic = ACCEL_OVERLAP_MAGIC;
     base->version = sustained ? ACCEL_OVERLAP_SUSTAINED_VERSION : ACCEL_OVERLAP_SWEEP_VERSION;
-    base->bytes = sustained ? sizeof(run) : sizeof(run.sweep);
+    base->bytes = sustained ? ACCEL_OVERLAP_READ_BYTES : sizeof(run.sweep);
     base->phases = ACCEL_OVERLAP_PHASES;
     base->stream_workers = 5;
     base->stream_bytes_per_worker = 4u << 20;
@@ -70,11 +70,21 @@ static int sweep(const char *path, const char *mode)
         run.sweep.sweep[i].stream_mask = masks[i];
     }
     struct accel_overlap_phase *p = &base->phase[3];
-    const int registers = !strcmp(mode, "registers");
+    const int pi = !strcmp(mode, "pi");
+    const int registers = pi || !strcmp(mode, "registers");
     if (registers) {
         if (register_batch(base->stream_bytes_per_worker / 8) != 524288) return 1;
         base->version = ACCEL_OVERLAP_REGISTER_VERSION;
         run.sweep.sweep[3].stream_mask = 15;
+    }
+    if (pi) {
+        base->version = ACCEL_OVERLAP_PI_VERSION;
+        base->bytes = sizeof(run);
+        struct pi_state state = {0};
+        /* Both command limits, integral clamps and recovery. */
+        const uint16_t levels[] = {2048, 4095, 112, 2049};
+        for (unsigned i = 0; i < ACCEL_OVERLAP_RELEASES; ++i)
+            run.pi[i] = pi_step(&state, i, levels[i / 1000 % 4]);
     }
     unsigned seconds = sustained ? ACCEL_OVERLAP_SECONDS : 1;
     for (unsigned k = 1; k <= seconds; ++k) {
