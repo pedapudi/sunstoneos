@@ -1,6 +1,10 @@
 # GPU jobs execute in the caller and complete through interrupts
 
-Status: **implemented** in `drivers/gpu/pvr_compute_queue.c`, `drivers/gpu/gpu_queue.c` and `include/gpu_queue.h`. The board test covers serial submission and two depth-four pipelines, plus two vector additions with distinct fences in one KICK. The result and receipt are in [gpu.jsonl](../evidence/gpu.jsonl), entry `1796951068182903285-b2530211`.
+The [GPU queue](../../include/gpu_queue.h) runs in the caller and signals
+completion through interrupts. The [board benchmark](../../apps/gpu-fast/README.md)
+covers serial submissions, a depth-four pipeline, chains of eight and 64
+dispatches, and reverse collection of eight vector outputs. See the
+[driver](../../drivers/gpu/pvr_compute_queue.c) and [queue API](../../drivers/gpu/gpu_queue.c).
 
 This design assumes familiarity with FreeRTOS tasks, device drivers and shared memory. A fence is the monotonically increasing firmware timeline value written after a job finishes. A client command buffer (CCCB) carries compute and timeline commands, and the shared kernel command buffer (KCCB) carries their KICK command.
 
@@ -26,7 +30,7 @@ UPDATE has no interrupt-request field. The reference handler scans active timeli
 - Submissions serialize the CCCB and the shared KCCB with the context lock that service control uses. The uncontended path takes one CAS; lock contention sleeps on `lock_waiter` and wakes on `pvr_compute_fast_unlock`, so callers see `GPU_QUEUE_BUSY` only for real queue-full, conflict or ring-space backpressure. The service worker's deadline scan (`wait_deadline` and `pvr_compute_fast_poll`) locates the earliest uncompleted job at `entry[completed % capacity]` in O(1), independent of ring capacity. READY admits the retained uncached KCCB regions and the doorbell register once. Job publication uses aligned stores and orders command bytes, the write offset and the doorbell. A stale firmware read cursor can yield BUSY, and an impossible advance latches the offending values for recovery.
 - A batch stages up to the context's declared slot capacity (disjoint in GPU-writable ranges) and chains slots `0..N-2` into one hardware CDM control stream via `CDMCTRL_STREAM_LINK`, leaving a single fence kernel and `CDMCTRL_STREAM_TERMINATE` on slot `N-1`. The entire batch uses one pre-built 96-byte firmware compute command (with `PREVENT_ALL_OVERLAP` set only when the program uses barriers) and one 8-byte timeline UPDATE carrying the final serial — 184 bytes in the CCCB and one KICK for 1, 8, or 64 dispatches. A full KCCB discards the unpublished prefix; an uncertain doorbell retains every staged fence for recovery.
 - A job owns its output ranges until collection. The driver checks the staged batch and uncollected jobs for overlap, including jobs in other contexts. In an empty queue, staging eight disjoint jobs examines 28 earlier slots regardless of queue capacity. Collecting fences out of order can leave holes and extend a search to the full ring.
-- Fences stay context-bound, and collection can select a fence or take the oldest record. Context priorities normal, low and high map to firmware values 1, 0 and 2.
+- Fences stay context-bound, and collection can select a fence or take the oldest record. The benchmark records the public priority codes 0, 1 and 2 for normal, low and high. The queue translates these to firmware values 1, 0 and 2.
 - Application tasks run at EL1t, as every task of an OS image does ([app-abi.md](app-abi.md#applications-call-the-os-through-plain-functions)), and `pvr_gpu_call` is a plain call of the GPU dispatcher on the same task stack. The fixed supervisor-call gateway that once entered EL1t from EL0 tasks is deleted: since applications run at EL1 it only refused them. IRQs and task preemption stay enabled, and the dispatcher verifies the admitted caller and that the argument is mapped (the kernel's tables keep task memory readable and writable at EL0, [memory-protection.md](../memory-protection.md)).
 - The interrupt handler acknowledges the device before it reads the uncached timeline, publishes the completed sequence and notifies admitted clients whose fences have passed. It performs no cache maintenance, event draining, ring scan, allocation or waiting. Interrupts that arrive after the timeline snapshot remain pending. Firmware events and failures wake the service task for bounded slow-path handling.
 - Wait registration is publish, recheck, block: a completion between registration and blocking leaves a task notification pending, and an interrupt before registration is caught by the recheck. When the notification wakes a task whose waiter flag is already zero and whose fence has passed, the caller skips the redundant critical-section clear. Output cache acquisition runs in the collecting caller after its fence. Notification index 1 belongs to GPU waits, and index 0 stays available to other task users.
@@ -58,24 +62,41 @@ Mappings and the initial MMU invalidation happen once at context creation. Per-j
 
 ## Qualified figures
 
+Port 3-1 ran the [queue benchmark](../../apps/gpu-fast/README.md) at normal
+priority with write-back mappings. The timing samples use a vector shader
+with zero elements and inline arguments. All 10,000 serial jobs reported
+an interrupt and wake. [GPU evidence](../evidence/gpu.jsonl) ·
+`1797898471624297720-2aded398`
+
+| Measurement | Median | p99 | Maximum |
+| --- | --- | --- | --- |
+| Serial round trip | 103.667 µs | 109.167 µs | 111.500 µs |
+| Submission | 3.542 µs | 4.250 µs | 4.625 µs |
+| Submission return to interrupt | 94.875 µs | 100.208 µs | 102.667 µs |
+| Interrupt entry to notification return | 4.083 µs | 4.500 µs | 4.708 µs |
+| Interrupt entry to wait return | 5.167 µs | 5.583 µs | 5.792 µs |
+
+The depth-four pipeline delivered 9,611 jobs/s. Batching amortizes the
+firmware task cost. Eight dispatches per KICK averaged 13.058 µs each,
+including 0.851 µs of submission time. At 64 per KICK, the averages
+were 3.359 µs and 0.716 µs respectively. The separate correctness check
+used eight jobs writing 65 words each. It verified all 520 words.
+
+Separate experiments isolate other parts of the cost.
+
 | Figure | Value | Record |
 | --- | --- | --- |
-| Submission wall time, median (guarded ring, then admitted ring) | 13.458 µs, then 3.833 µs | `1793563967717509980-ac170b9a`, `1793567368102223375-02dbc4e4` in [gpu.jsonl](../evidence/gpu.jsonl) |
-| Empty-job round trip, median; pipeline at depth four | about 104 µs; 9,540 jobs/s | `1793567368102223375-02dbc4e4` |
-| Individual and two-job KICKs at depth four | 9,656 and 12,409 jobs/s | `1796951068182903285-b2530211` |
-| Submit wall time; submit return to IRQ entry; IRQ entry to acquired fence, medians | 3.833 µs; 90.792 µs; 7.958 µs | `1796951068182903285-b2530211` |
-| IRQ C-entry to notification return: median, 99th percentile, maximum | 4.792 µs, 6.0 µs, 152 µs, with the per-GPU interrupt lock; 4.625 µs, 14.042 µs, 290 µs on the same port without it; 2.292 µs, 8.167 µs, 118 µs on the 2026-11-01 build | `1796895965976080167-c713f619`, `1796896122150278060-bab6fece`, `1793567368102223375-02dbc4e4` |
-| Chained dispatches behind one KICK and one firmware task: 1, 8 and 64 per submission | 103.1, 15.0 and 3.72 µs per job; 268,832 jobs/s at 64 | `1797014810677471893-7e725019` |
 | Firmware intervals with clock gating disabled: KICK to job start (idle, warm), job start to end | 36.4 and 44.6 µs, 61.6 µs; unchanged from clock gating enabled and from high priority | `1797014866560074186-57edbfcc` |
-| Submission wall time maximum | 51.875 µs | `1793567368102223375-02dbc4e4` |
 | Share of aggregate job time inside device scheduling and shader execution; time in 154 reference jobs | 94.6%; 339.188 ms | `1793561022387122671-06be5388`, `1793560651607761780-3cb221f5` |
 | Uncached against write-back payloads | saves 0.208 µs at the median, no tail gain | `1793564171325300569-9135052d` |
 
-These observations do not isolate a firmware lower bound. The zero-element vector shader of those measurements still loaded its argument block in every lane, so the benchmark was a minimal real compute dispatch with a fence; the shader now receives its arguments in unified registers. The measured recognition penalty cannot be attributed to tick polling, because each completion interrupts the blocked service task before its backup poll expires.
+The measured time includes firmware scheduling, shader execution and fence
+completion. The zero-element dispatch still launches a shader. Its elapsed
+time cannot establish a lower bound for firmware alone.
 
 ## Limitations and open work
 
-- The two-job pipeline exceeds the initial target of 10,000 jobs per second. The p99 serial round trip remains 108.625 µs against a 50 µs target. The submit and IRQ samples measure elapsed time and contain scheduling delays.
+- The depth-four pipeline falls short of 10,000 jobs/s. The serial p99 of 109.167 µs exceeds the 50 µs target. The submit and IRQ samples measure elapsed time and contain scheduling delays.
 - The fixed GPU loops have bounded operation counts, but FreeRTOS's shared notification and scheduler locks need a bounded contention proof. The CPU timing record on `work/latency-1101` (`docs/status/latency.md`) records long waits on those locks and does not identify the origin of this run's tail samples.
 - Idle timeout and hysteresis remain an integration requirement for the lifecycle owner.
 - Host checks model delayed firmware reads, timeline writes and interrupts (coalescing, an interrupt during waiter registration, ring wrap and full, multiple clients, timeouts, retained failures) and reject a service hop or tick poll in submission and completion. Host timings do not establish board latency or speedup.

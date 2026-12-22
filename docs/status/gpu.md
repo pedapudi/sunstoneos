@@ -73,15 +73,11 @@ measuring concurrent bandwidth as well as accelerator occupancy.
 | Recognition grid replay | The 148-grid replay used original model weights and deterministic synthetic signed activations. The packed variant with ordinary device caching took 176.722 ms, or 3.199 GMAC/s, with exact sums. Expanding both operands and reading weights directly took 234.573 ms, or 2.410 GMAC/s. This fixture measures queue and shader execution for fixed grids. [Replay evidence](../evidence/gpu-linear-replay.jsonl) |
 | Recognition with recorded audio | In the matched reference timing comparison on port 3-1, GPU placement took 327.476 ms and CPU-only took 135.474 ms. The GPU did 33.5% of the linear work. CPU-only remains the selected placement. [Recognition comparison](../evidence/gpu.jsonl) |
 
-The [queue benchmark](../../apps/gpu-fast/README.md) used the same input
-as `1797015642069763749-c088aef2` on port 3-1. Submission time per job
-fell from 1.170 to 0.851 µs for chains of eight and from 0.837 to
-0.716 µs for chains of 64. Other OS changes separate the images. The
-timed jobs dispatch zero elements. The eight jobs that write outputs
-check correctness separately. The GPU and application both reported
-40,056 completions, with no busy retries. The GPU shut down and its
-worker parked. The serial p99 of 109.167 µs exceeded the 50 µs goal and
-the depth-four pipeline delivered 9,611 jobs/s against a goal of 10,000.
+The [queue benchmark](../designs/gpu-fast-path.md#qualified-figures)
+reported 40,056 completions in both the application and the GPU owner,
+with no busy retries. The GPU shut down and its worker parked. The
+serial p99 of 109.167 µs exceeded the 50 µs goal. The depth-four
+pipeline delivered 9,611 jobs/s against a goal of 10,000.
 
 ## Open work
 

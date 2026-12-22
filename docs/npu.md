@@ -279,14 +279,12 @@ outputs on the host. A fixed producer core would fail one of these cases.
 
 ### Prepare the two-fetch ReLU pair
 
-On port 3-1 the first image requested core 2. The queue refused to open
-because the interrupt ran on core 1. After the producer selected
-`ss_npu_core()`, both outputs matched after gated idle and on replay.
-The first joined job after idle took 60.907 ms. Over two rounds, a joined
-pair averaged 60.926 ms and two dependent jobs averaged 60.884 ms.
-This run establishes correctness across the fetch boundary. It shows
-no speedup for this workload. [Board records](evidence/npu.jsonl)
-`1797897086865254850-1ed8e15c` and `1797897496365777912-fafaa229`.
+Pin the queue producer to `ss_npu_core()` during init. On port 3-1
+both outputs matched after gated idle and on replay. The first joined
+job after idle took 60.907 ms. Over two rounds, a joined pair averaged
+60.926 ms and two dependent jobs averaged 60.884 ms. This workload
+showed no speedup. [Board record](evidence/npu.jsonl)
+`1797897496365777912-fafaa229`.
 
 Run [queue-aliases.py](../apps/npu-graphs/queue-aliases.py) with
 `--long-join --artifacts PATH --output DIR` using the reviewed graph artifacts.
