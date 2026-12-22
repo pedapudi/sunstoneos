@@ -34,6 +34,7 @@ static struct {
 static struct {
     atomic_uint state;
     atomic_uint_fast64_t sequence,cancel;
+    uint64_t attachment;
     const void *data;
     size_t bytes,actual;
     int status;
@@ -42,12 +43,13 @@ static struct {
 static struct {
     atomic_uint state;
     atomic_uint_fast64_t sequence,cancel;
+    uint64_t attachment;
     struct ss_usb_serial_line line;
     unsigned control,lines;
     int result;
 } config;
-/* The attached serial device's identity under a sequence count: odd while the host owner writes it. */
-static struct {atomic_uint count;struct ss_usb_serial_identity value;} identity;
+/* The USB owner publishes identities before setting the connected bit. */
+static struct {atomic_uint count,used;struct ss_usb_serial_identity *ports;} identity;
 static uint64_t last_config;
 static atomic_uint connected,disconnected,retiring;
 static atomic_uint retirement_published;
@@ -341,11 +343,92 @@ void os_usb_service_camera_unpin(uint64_t token)
     }
     camera_pinned=0;
 }
-int ss_usb_serial_write(uint64_t sequence,const void *data,size_t bytes)
+void os_usb_service_serial_ports(struct ss_usb_serial_identity *ports)
+{identity.ports=ports;}
+void os_usb_service_serial_identity(unsigned port,const struct ss_usb_serial_identity *v)
 {
-    if(!allowed()||(!sequence||sequence<=last_tx)||(!data&&bytes)||!bytes)return -1;
-    if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))return absent(OS_USB_SERIAL);
+    struct ss_usb_serial_identity *id=&identity.ports[port];
+    if(!v&&serial[0].value.attachment==id->attachment){
+        unsigned ready=1;
+        atomic_compare_exchange_strong_explicit(&serial[0].state,&ready,3,memory_order_acq_rel,memory_order_acquire);
+    }
+    atomic_fetch_add_explicit(&identity.count,1,memory_order_acq_rel);
+    atomic_thread_fence(memory_order_release);
+    /* Readers can overlap an update even though the sequence check will
+     * discard it. Publish the attachment as one word for command lookups. */
+    __atomic_store_n(&id->attachment,v?v->attachment:0,__ATOMIC_RELAXED);
+    if(v)for(size_t i=sizeof(id->attachment);i<sizeof(*id);i++)
+        __atomic_store_n((uint8_t *)id+i,((const uint8_t *)v)[i],__ATOMIC_RELAXED);
+    if(atomic_load_explicit(&identity.used,memory_order_relaxed)<=port)
+        atomic_store_explicit(&identity.used,port+1,memory_order_relaxed);
+    atomic_fetch_add_explicit(&identity.count,1,memory_order_release);
+    if(!v)changed();
+}
+/* Look up one function by attachment, require a unique default, or enumerate
+ * the next attachment. A concurrent update asks the caller to retry. */
+static int serial_lookup(uint64_t *attachment,int next,struct ss_usb_serial_identity *out)
+{
+    if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))
+        return out?os_usb_service_no_device():*attachment?-1:absent(OS_USB_SERIAL);
+    const unsigned before=atomic_load_explicit(&identity.count,memory_order_acquire);
+    if(before&1u)return 0;
+    const unsigned used=atomic_load_explicit(&identity.used,memory_order_relaxed);
+    unsigned found=used;
+    uint64_t number=0;
+    int result=next?SS_USB_NO_DEVICE:*attachment?-1:0;
+    for(unsigned i=0;i<used;++i){
+        const uint64_t id=__atomic_load_n(&identity.ports[i].attachment,__ATOMIC_RELAXED);
+        if(!id)continue;
+        if(next){
+            if(id<=*attachment||(number&&number<id))continue;
+        }else if(*attachment){
+            if(id!=*attachment)continue;
+        }else if(number){result=-1;break;}
+        found=i;number=id;result=1;
+        if(!next&&*attachment)break;
+    }
+    struct ss_usb_serial_identity copy;
+    if(out&&result==1){
+        copy.attachment=number;
+        for(size_t i=sizeof(number);i<sizeof(copy);i++)
+            ((uint8_t *)&copy)[i]=__atomic_load_n((const uint8_t *)&identity.ports[found]+i,__ATOMIC_RELAXED);
+    }
+    atomic_thread_fence(memory_order_acquire);
+    if(atomic_load_explicit(&identity.count,memory_order_relaxed)!=before)return 0;
+    if(result==1){
+        *attachment=number;
+        if(out)*out=copy;
+    }
+    return result;
+}
+int ss_usb_serial_next(uint64_t after,struct ss_usb_serial_identity *out)
+{
+    if(!out)return -1;
+    (void)allowed();
+    return serial_lookup(&after,1,out);
+}
+int ss_usb_serial_identity(struct ss_usb_serial_identity *out)
+{
+    if(!out)return -1;
+    (void)allowed();
+    uint64_t only=0;
+    return serial_lookup(&only,0,out);
+}
+unsigned os_usb_service_serial_port(unsigned control)
+{
+    const uint64_t target=control?config.attachment:tx.attachment;
+    const unsigned used=atomic_load_explicit(&identity.used,memory_order_relaxed);
+    for(unsigned i=0;i<used;++i)
+        if(target&&identity.ports[i].attachment==target)return i;
+    return SS_USB_SERIAL_PORTS;
+}
+static int serial_write(uint64_t attachment,uint64_t sequence,const void *data,size_t bytes)
+{
+    if(!allowed()||!sequence||sequence<=last_tx||!data||!bytes)return -1;
+    const int selected=serial_lookup(&attachment,0,NULL);
+    if(selected!=1)return selected;
     if(atomic_load_explicit(&tx.state,memory_order_acquire))return 0;
+    tx.attachment=attachment;
     if(ops.enter){
         int entered=ops.enter(context);if(entered!=1)return entered<0?-1:0;
         if(!allowed()||atomic_load_explicit(&tx.state,memory_order_acquire)||
@@ -362,6 +445,10 @@ int ss_usb_serial_write(uint64_t sequence,const void *data,size_t bytes)
     last_tx=sequence;atomic_store_explicit(&tx.sequence,sequence,memory_order_relaxed);tx.data=data;tx.bytes=bytes;
     atomic_store_explicit(&tx.state,1,memory_order_release);wake();return 1;
 }
+int ss_usb_serial_write(uint64_t sequence,const void *data,size_t bytes)
+{return serial_write(0,sequence,data,bytes);}
+int ss_usb_serial_write_to(uint64_t attachment,uint64_t sequence,const void *data,size_t bytes)
+{return attachment?serial_write(attachment,sequence,data,bytes):-1;}
 int ss_usb_serial_write_result(uint64_t sequence,size_t *actual)
 {
     if(!actual||!atomic_load_explicit(&tx.state,memory_order_acquire)||atomic_load_explicit(&tx.sequence,memory_order_relaxed)!=sequence)return -1;
@@ -391,43 +478,26 @@ int ss_usb_serial_config_cancel(uint64_t sequence)
 {
     return request_cancel(sequence,&config.state,&config.sequence,&config.cancel);
 }
-int ss_usb_serial_configure(uint64_t sequence,const struct ss_usb_serial_line *line)
-{
-    if(!allowed()||!line||!sequence||sequence<=last_config||!line->baud||
-       line->bits<5||line->bits>8||line->parity>4||line->stop>2||line->rtscts>1)return -1;
-    if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))return absent(OS_USB_SERIAL);
-    if(atomic_load_explicit(&config.state,memory_order_acquire))return 0;
-    atomic_store_explicit(&config.sequence,sequence,memory_order_relaxed);config.line=*line;config.control=0;last_config=sequence;
-    atomic_store_explicit(&config.state,1,memory_order_release);wake();return 1;
-}
-int ss_usb_serial_control(uint64_t sequence,unsigned lines)
+static int serial_config(uint64_t attachment,uint64_t sequence,const struct ss_usb_serial_line *line,unsigned lines)
 {
     if(!allowed()||!sequence||sequence<=last_config||lines>(SS_USB_SERIAL_DTR|SS_USB_SERIAL_RTS))return -1;
-    if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))return absent(OS_USB_SERIAL);
+    if(line&&(!line->baud||line->bits<5||line->bits>8||line->parity>4||line->stop>2||line->rtscts>1))return -1;
+    const int selected=serial_lookup(&attachment,0,NULL);
+    if(selected!=1)return selected;
     if(atomic_load_explicit(&config.state,memory_order_acquire))return 0;
-    atomic_store_explicit(&config.sequence,sequence,memory_order_relaxed);config.control=1;config.lines=lines;last_config=sequence;
+    config.attachment=attachment;config.control=!line;config.lines=lines;
+    if(line)config.line=*line;
+    atomic_store_explicit(&config.sequence,sequence,memory_order_relaxed);last_config=sequence;
     atomic_store_explicit(&config.state,1,memory_order_release);wake();return 1;
 }
-void os_usb_service_serial_identity(const struct ss_usb_serial_identity *v)
-{
-    atomic_fetch_add_explicit(&identity.count,1,memory_order_acq_rel);
-    atomic_thread_fence(memory_order_release);
-    if(v)identity.value=*v;else memset(&identity.value,0,sizeof(identity.value));
-    atomic_fetch_add_explicit(&identity.count,1,memory_order_release);
-}
-int ss_usb_serial_identity(struct ss_usb_serial_identity *out)
-{
-    if(!out)return -1;
-    (void)allowed();
-    if(!(atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_SERIAL))return os_usb_service_no_device();
-    /* No spin: a read that overlaps the host owner's write returns 0, and the caller asks again after ss_usb_wait. */
-    const unsigned before=atomic_load_explicit(&identity.count,memory_order_acquire);
-    if(before&1u)return 0;
-    struct ss_usb_serial_identity v=identity.value;
-    atomic_thread_fence(memory_order_acquire);
-    if(atomic_load_explicit(&identity.count,memory_order_relaxed)!=before||!v.attachment)return 0;
-    v.serial[sizeof(v.serial)-1]=0;*out=v;return 1;
-}
+int ss_usb_serial_configure(uint64_t sequence,const struct ss_usb_serial_line *line)
+{return line?serial_config(0,sequence,line,0):-1;}
+int ss_usb_serial_configure_on(uint64_t attachment,uint64_t sequence,const struct ss_usb_serial_line *line)
+{return attachment&&line?serial_config(attachment,sequence,line,0):-1;}
+int ss_usb_serial_control(uint64_t sequence,unsigned lines)
+{return serial_config(0,sequence,NULL,lines);}
+int ss_usb_serial_control_on(uint64_t attachment,uint64_t sequence,unsigned lines)
+{return attachment?serial_config(attachment,sequence,NULL,lines):-1;}
 int ss_usb_serial_config_result(uint64_t sequence)
 {
     if(!atomic_load_explicit(&config.state,memory_order_acquire)||atomic_load_explicit(&config.sequence,memory_order_relaxed)!=sequence)return -1;

@@ -139,8 +139,16 @@ bool ss_usb_serial_rx_complete(unsigned n,uint64_t cookie,size_t bytes,bool succ
   struct slot *s=&p->slots[i]; if(s->cookie!=cookie || (s->state!=DMA && s->state!=RETIRED)) continue;
   if(s->state==RETIRED || !p->attached) { free_slot(p,n,s); p->stats.stale++; publish_stats(p,n); return false; }
   if(!success || bytes>SS_USB_SERIAL_BUFFER) { free_slot(p,n,s); p->stats.errors++; publish_stats(p,n); return false; }
+  p->stats.received+=bytes;
+  /* A status-only FTDI packet has no view to release. Retire it now so
+   * another port's held view cannot leave this endpoint out of slots. */
+  if(p->ftdi) {
+   const size_t tail=bytes&(p->packet-1u);
+   if(p->packet<=2) bytes=0;
+   else if(tail<=2) bytes-=tail;
+  }
   s->bytes=bytes; s->offset=0; if(bytes) s->state=READY; else free_slot(p,n,s);
-  p->stats.received+=bytes; publish_stats(p,n); if(bytes) ss_usb_serial_ready(n); return true;
+  publish_stats(p,n); if(bytes) ss_usb_serial_ready(n); return true;
  }
  p->stats.stale++; publish_stats(p,n); return false;
 }
@@ -152,17 +160,12 @@ bool ss_usb_serial_peek(unsigned n,struct ss_usb_serial_view *v) {
   if((t->state==READY || t->state==LEASED) && (!s || t->cookie<s->cookie)) s=t;
  }
  if(!s || s->state==LEASED) return false;
- while(s->offset<s->bytes) {
-  size_t count=s->bytes-s->offset;
-  if(p->ftdi) {
-   if(count>p->packet) count=p->packet;
-   if(count<=2) { s->offset+=count; continue; }
-   v->data=s->data+s->offset+2; v->size=count-2;
-  } else { v->data=s->data+s->offset; v->size=count; }
-  if(p->next_cookie==UINT64_MAX) return false;
-  v->token=s->lease=++p->next_cookie; s->state=LEASED; return true;
- }
- free_slot(p,n,s); return false;
+ size_t count=s->bytes-s->offset;
+ if(p->ftdi && count>p->packet) count=p->packet;
+ const size_t status=p->ftdi?2:0;
+ v->data=s->data+s->offset+status; v->size=count-status;
+ if(p->next_cookie==UINT64_MAX) return false;
+ v->token=s->lease=++p->next_cookie; s->state=LEASED; return true;
 }
 bool ss_usb_serial_rx_release(unsigned n,uint64_t token) {
  struct port *p=get(n); if(!p) return false;

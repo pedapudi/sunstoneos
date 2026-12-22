@@ -17,9 +17,12 @@ struct os_usb_service_ops {
     int (*serial_depth)(void *context, unsigned retained);
     void (*cancel)(void *context, unsigned config); /* Cancel the pending write (0) or configure/control request (1). */
 };
-/* The host owner publishes the attached serial device's identity, or NULL once none is attached. */
-struct ss_usb_serial_identity;
-void os_usb_service_serial_identity(const struct ss_usb_serial_identity *identity);
+/* Owner only. Register the zeroed array once before the first connection.
+ * The native owner retains it through shutdown. Applications receive copies. */
+void os_usb_service_serial_ports(struct ss_usb_serial_identity *ports);
+void os_usb_service_serial_identity(unsigned port,const struct ss_usb_serial_identity *identity);
+/* Resolve at submission so a reused slot cannot inherit a queued request. */
+unsigned os_usb_service_serial_port(unsigned config);
 void os_usb_service_init(const struct os_usb_service_ops *ops, void *context);
 /* The USB host's device classes, as bits: the masks of os_usb_service_connected and os_usb_service_disconnected, and
  * the device of the release callback. */
