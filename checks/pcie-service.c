@@ -112,6 +112,7 @@ static struct {
     struct mq sq[2], cq[2];
     int intx;
 } ctl;
+static uint64_t enabled_at;
 static unsigned commands, io_reads, io_writes, interrupts, shutdowns, bme_off_after_shutdown;
 static uint8_t disk[4u<<20];
 static int gic_on, notified;
@@ -243,7 +244,7 @@ static void controller_wr(unsigned r,uint32_t v)
             ctl.sq[0]=(struct mq){ctl.asq,(ctl.aqa&0xfffu)+1u,0,0,0,0,0,1};
             ctl.cq[0]=(struct mq){ctl.acq,(ctl.aqa>>16&0xfffu)+1u,0,0,1,0,1,1};
             (void)dma(ctl.asq,64u*ctl.sq[0].size);(void)dma(ctl.acq,16u*ctl.cq[0].size);
-            ctl.ready_at=now_us+nv.ready_delay;
+            enabled_at=now_us;ctl.ready_at=now_us+nv.ready_delay;
         }
         if(!(v&1u)){const uint32_t aqa=ctl.aqa;const uint64_t asq=ctl.asq,acq=ctl.acq;memset(&ctl,0,sizeof ctl);
             ctl.aqa=aqa;ctl.asq=asq;ctl.acq=acq;}
@@ -643,7 +644,27 @@ static void nvme_checks(void)
     assert(ss_nvme_open(1)==1&&ss_nvme_close()==1);nvme_closed();
     nv.version=0x00010400u;
     assert(ss_nvme_open(1)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_ENABLE);nvme_closed();
-    nv.to=20;nv.ready_delay=20000;nv.crwmt=0;
+    /* CRWMT can extend the enable beyond CAP.TO up to the owner's 127.5 s limit.
+     * Ready at the deadline succeeds. A drive ready one microsecond later times out. */
+    nv.version=0x00020000u;nv.to=1;nv.crwmt=255;nv.ready_delay=127500000u;
+    assert(ss_nvme_open(1)==1&&now_us-enabled_at==127500000u);
+    assert(last_extra==2u*127500000u+5u*ADMIN_US);
+    assert(ss_nvme_close()==1);nvme_closed();
+    ++nv.ready_delay;
+    assert(ss_nvme_open(1)==-1&&now_us-enabled_at==127500000u);
+    assert(ss_nvme_info(&ni)==1&&ni.fault==N_ENABLE);nvme_closed();
+
+    /* Refuse the first unsupported interval and the largest (which overflows 32-bit microseconds)
+     * before enabling even a controller that would report ready immediately. */
+    nv.to=255;nv.ready_delay=0;
+    const unsigned submitted=commands;
+    const uint32_t unsupported[]={256,65535};
+    for(unsigned i=0;i<sizeof unsupported/sizeof unsupported[0];++i){
+        nv.crwmt=unsupported[i];enabled_at=0;
+        assert(ss_nvme_open(1)==-1&&!enabled_at&&commands==submitted);
+        assert(ss_nvme_info(&ni)==1&&ni.fault==N_CAP&&ni.fault_detail==nv.crwmt);nvme_closed();
+    }
+    nv.version=0x00010400u;nv.to=20;nv.ready_delay=20000;nv.crwmt=0;
 
     /* A shutdown that never completes: RTD3E, or 1 s when the drive reports none (NVMe Base 2.0e 3.6); the port is put
      * in reset and the memory returned all the same. */
