@@ -901,28 +901,42 @@ static void queue_client(void *unused)
         if (pass) queue_invalid = reply.result == NPU_SERVICE_INVALID; else queue_denied = reply.result == NPU_SERVICE_DENIED;
     }
     struct ss_npu_queue *q = NULL;
-    for (unsigned spin = 0;; ++spin) {
-        const struct ss_npu_queue_edge edge = {0, 0, 1, 0};
-        const int r = ss_npu_queue_open_linked(os_npu_in_flight(), os_npu_sequences(), &edge, long_pair[0].data != NULL, &q);
-        if (r == 1) break;
-        assert(r == 0 && spin < 100000);
-        if (!spin && getenv("STALE_QUEUE")) {
-            os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
-            assert(os_npu_queue_sdk_step() == 0 && !first_site);
-            if (getenv("STOP_OPEN")) {
-                os_npu_thermal(0, 1, 0, host_time_us(), OS_NPU_STOP_THERMAL_CRITICAL);
-                assert(os_npu_queue_sdk_step() == 0 && os_npu_queue_sdk_end() == 1);
-                assert(ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences(), &q) == -1);
-                assert(!first_site && !board_failures && !queue_jobs && os_npu_close() == 1);
-                puts("PASS thermal stop cancels a deferred queue open");
-                fflush(stdout);
-                _exit(0);
-            }
-            os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+    const struct ss_npu_queue_edge edge = {0, 0, 1, 0};
+    assert(ss_npu_queue_open_linked(os_npu_in_flight(), os_npu_sequences(), &edge, long_pair[0].data != NULL, &q) == 0);
+    if (getenv("STALE_QUEUE")) {
+        os_npu_thermal(0, 0, host_time_us(), host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
+        assert(os_npu_queue_sdk_step() == 0 && !first_site);
+        if (getenv("STOP_OPEN")) {
+            os_npu_thermal(0, 1, 0, host_time_us(), OS_NPU_STOP_THERMAL_CRITICAL);
+            assert(os_npu_queue_sdk_step() == 0 && os_npu_queue_sdk_end() == 1);
+            assert(ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences(), &q) == -1);
+            assert(!first_site && !board_failures && !queue_jobs && os_npu_close() == 1);
+            puts("PASS thermal stop cancels a deferred queue open");
+            fflush(stdout);
+            _exit(0);
         }
-        assert(os_npu_queue_sdk_step() >= 0);
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+        os_npu_thermal(1, 0, npu.end, host_time_us(), OS_NPU_STOP_THERMAL_LEVEL);
     }
+    /* This task plays both the producer and the owner. Consume the open request before serving it. */
+    (void)ulTaskNotifyTake(pdTRUE, 0);
+    struct npu_service *s = &npu.device->runtime.service;
+    assert(os_npu_queue_sdk_step() == 0 && s->controller.state == A733_NPU_BOOTING && !model.delivered);
+    if (getenv("QUEUE_BOOT_FAULT")) model.mmu_exception = 0x1000;
+    /* A timer retry would hide a missing wake. Allow one extra bootstrap interval to observe the event. */
+    const uint64_t events = os_npu_owner_wakes[1].events;
+    assert(wait_until(host_time_us() + 2 * bootstrap_us, 1, 1) == 1);
+    assert(model.delivered == 1 && s->controller.state == (model.mmu_exception ? A733_NPU_FAULT : A733_NPU_READY));
+    assert(os_npu_owner_wakes[1].events == events + 1);
+    if (model.mmu_exception) {
+        assert(s->controller.fault == A733_NPU_MMU && atomic_load(&s->signals->runtime_failed));
+        assert(os_npu_queue_sdk_step() == -1 && first_site && (first_value & 0xffff) == 0x703);
+        assert(ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences(), &q) == -1 && !queue_jobs);
+        puts("PASS a bootstrap fault wakes the owner and refuses the pending open");
+        fflush(stdout);
+        _exit(0);
+    }
+    assert(os_npu_queue_sdk_step() == 1);
+    assert(ss_npu_queue_open(os_npu_in_flight(), os_npu_sequences(), &q) == 1);
     queue_handles = q->handles;
     /* The producer's wake-ups and its wait are the OS's, on index 2 through os_wake (include/sunstone_notify.h): the one
      * notification of index 0 that the application is owed stays, whatever the queue gives and the wait takes. */

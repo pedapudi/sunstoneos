@@ -148,6 +148,11 @@ done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=Tru
 assert done.returncode == 0, ('case 33', done.stdout[-800:], done.stderr[-2500:])
 print(done.stdout.strip().splitlines()[-1])
 
+done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=3000,
+                      env={**environment(), 'QUEUE_BOOT_FAULT': '1'})
+assert done.returncode == 0 and 'PASS a bootstrap fault' in done.stdout, ('bootstrap fault', done.stdout[-800:], done.stderr[-2500:])
+print(done.stdout.strip().splitlines()[-1])
+
 # Case 33 with the queue image's declaration and no linked graph (every OS image since the one-image series): 31 slots and 31
 # graphs of graph_bytes and tensor_bytes 262,144 (apps/npu-graphs/npu-queue.json); the owner registers graph-relu 31
 # times, a 32nd registration is refused as full, and the open loads each registered graph into its slot.
