@@ -86,8 +86,47 @@ static int sweep(const char *path, int sustained)
     return !f || fwrite(&run, base->bytes, 1, f) != 1 || fclose(f);
 }
 
+static int thermal(const char *path)
+{
+    struct accel_overlap_thermal_result r = {.base = {
+        .magic = ACCEL_OVERLAP_MAGIC, .version = ACCEL_OVERLAP_THERMAL_VERSION,
+        .bytes = sizeof(r), .phases = 2, .initial_top = 1, .final_top = 1,
+        .stream_workers = 5, .stream_bytes_per_worker = 4u << 20},
+        .trip_mc = 44000, .refused_us = 5000000, .gpu_accepted = 10000, .gpu_pending = 3,
+        .sweeps = {100, 101, 102, 103, 104}};
+    for (unsigned i = 0; i < 2; ++i) {
+        struct accel_overlap_phase *p = &r.base.phase[i];
+        p->devices = i ? 3 : 7;
+        p->throttled = !i;
+        p->ticks = p->gpu.pipelined_ticks = p->npu.pipelined_ticks = i ? 2400000 : 98400000;
+        p->gpu.pipelined_jobs = i ? 800 : 10000;
+        p->npu.pipelined_jobs = i ? 4000 : 120000;
+        p->overlap = i ? 3000 : 110000;
+    }
+    r.base.phase[0].stream_ticks = r.base.phase[0].ticks;
+    r.base.phase[0].sweeps = 510;
+    /* CPU-B clears first and warms again while CPU-L cools. */
+    const uint32_t masks[] = {0, 9, 8, 0}, jobs[] = {0, 119980, 119990, 120000};
+    const uint64_t times[] = {1000000, 5000002, 5050000, 7000000};
+    for (unsigned i = 0; i < THERMAL_MARKS; ++i) {
+        struct accel_overlap_thermal_sample *m = &r.mark[i];
+        m->us = times[i]; m->sequence = i + 1; m->seen = 31;
+        m->passive = masks[i]; m->level = m->cause = masks[i] != 0;
+        m->cpu_b_mc = i == GPU_REFUSED ? 44500 : i == CPU_RECOVERED ? 43000 : 41000;
+        m->cpu_l_mc = masks[i] ? 44500 : 41500;
+        m->npu_jobs = jobs[i];
+        const uint64_t transitions = i < CPU_STEP ? 3 : i == CPU_STEP ? 6 : 9;
+        m->clock[0] = (transitions << 40) | (i == CPU_STEP ? 1196u | 1404u << 16 : 1794u | 2002u << 16);
+        m->clock[1] = i == CPU_STEP ? 800u | 800u << 16 | UINT64_C(910) << 32 :
+                                     1000u | 1050u << 16 | UINT64_C(1274) << 32;
+    }
+    FILE *f = fopen(path, "wb");
+    return !f || fwrite(&r, sizeof(r), 1, f) != 1 || fclose(f);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[2], "thermal")) return thermal(argv[1]);
     if (argc == 3) return sweep(argv[1], !strcmp(argv[2], "sustained"));
     if (argc != 4) return 2;
     const char *form = argv[2];

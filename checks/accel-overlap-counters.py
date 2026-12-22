@@ -131,6 +131,33 @@ def main():
     else:
         raise SystemExit('FAIL truncated sustained result decoded as an ordinary sweep')
     print('sustained: per-worker and device progress, timing and totals checked')
+    path = args.output / 'thermal.bin'
+    subprocess.run([str(writer), str(path), 'thermal'], check=True)
+    raw = path.read_bytes()
+    trial = host.decode(raw)
+    assert trial['thermal']['ok'] and not host.failures(trial)
+    assert trial['thermal']['marks']['cpu_step']['transitions'] == 6
+    assert [p['name'] for p in trial['phases']] == ['heat', 'replay']
+    results.append({'case': 'thermal', 'thermal': trial['thermal']})
+    before, refused, step, recovered = (1200 + 64 * i for i in range(4))
+    for offset, value, reason in (
+            (before + 48, 42000, 'warm baseline'),
+            (refused + 40, 1, 'stale'),
+            (refused + 36, 2, 'CPU-only'),
+            (step + 56, 119988, 'queue depth'),
+            (step + 16, 800, 'voltages'),
+            (recovered + 56, 119999, 'NPU drain'),
+            (recovered + 12, 6 << 8, 'transitions'),
+            (1456, 5000003, 'order'),
+            (1456 + 16, 5, 'GPU acceptance'),
+            (1456 + 20, 0, 'stream counts'),
+            (120 + 216 + 184, 0, 'replay'),
+            (120 + 216 + 8 + 76, 1, 'incorrect gpu work')):
+        bad = bytearray(raw)
+        struct.pack_into('<I', bad, offset, value)
+        errors = host.failures(host.decode(bad))
+        assert any(reason in error for error in errors), (reason, errors)
+    print('thermal: fresh CPU trip, clock step, queue progress, recovery and replay checked')
     harness.save(args.output / 'result.json', {'physical_access': False, 'cases': results})
 
 

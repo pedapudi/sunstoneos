@@ -14,6 +14,10 @@ SUSTAINED_PHASE = 3  # both accelerators with all five streaming workers
 SUSTAINED_SECONDS = 60
 PROGRESS = struct.Struct('<8I')
 SUSTAINED_BYTES = SWEEP_BYTES + SUSTAINED_SECONDS * PROGRESS.size
+THERMAL_VERSION = 8
+THERMAL_BYTES = 1496
+THERMAL_MARK = struct.Struct('<3Q6I2i2I')
+THERMAL_NAMES = ('heat', 'replay')
 LARGE_VERSION = 3
 # The four-elements-per-lane GPU run (ACCEL_OVERLAP_WIDTH): the larger-job layout with only phase 0, the GPU alone.
 WIDTH_VERSION = 4
@@ -70,18 +74,30 @@ def device(raw, at, *, raw_ticks=False):
             'jobs_per_second': round(pipelined * TICKS_PER_US * 1e6 / ticks, 1) if ticks else None}
 
 
+def clock(clock0, clock1):
+    return {'cpu_l_mhz': clock0 & 0xffff, 'cpu_b_mhz': clock0 >> 16 & 0xffff, 'cpu_l_mv': clock1 & 0xffff,
+            'cpu_b_mv': clock1 >> 16 & 0xffff, 'dsu_mhz': clock1 >> 32 & 0xffff}
+
+
 def decode(raw):
     if len(raw) == LARGE_BYTES:
         return decode_large(raw)
     if len(raw) == COUNTERS_BYTES:
         return decode_counters(raw)
-    versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, SUSTAINED_BYTES: SUSTAINED_VERSION}
+    versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, SUSTAINED_BYTES: SUSTAINED_VERSION,
+                THERMAL_BYTES: THERMAL_VERSION}
     if len(raw) not in versions:
         raise ValueError(f'Unexpected result length of {len(raw)} bytes.')
     magic, version, size, phases, clock0, clock1 = struct.unpack_from('<4I2Q', raw, 0)
+    thermal = version == THERMAL_VERSION
     sustained = version == SUSTAINED_VERSION
     sweep = sustained or version == SWEEP_VERSION
-    if (magic, version, size, phases) != (MAGIC, versions[len(raw)], len(raw), PHASES):
+    names, devices_by_phase = NAMES, DEVICES
+    if thermal:
+        names, devices_by_phase = THERMAL_NAMES, (7, 3)
+    elif sweep:
+        names, devices_by_phase = SWEEP_NAMES, tuple(7 if mask else 3 for mask in SWEEP_MASKS)
+    if (magic, version, size, phases) != (MAGIC, versions[len(raw)], len(raw), len(names)):
         raise ValueError('The result header differs (a failure record, or another image).')
     initial_top, final_top, workers, worker_bytes = struct.unpack_from('<4I', raw, 32)
     (reference, diff, last, unlocked, writes, in_flight, completions, first_site, first_word, cycles, cycle_mismatches,
@@ -90,26 +106,29 @@ def decode(raw):
            'writes': writes, 'writes_in_flight': in_flight, 'completion_reads': completions, 'first_site': first_site,
            'first_word': '0x%08x' % first_word, 'cycles': cycles, 'cycle_mismatches': cycle_mismatches,
            'close_ms_max': round(close_ticks / TICKS_PER_US / 1000, 3), 'open_ms_max': round(open_ticks / TICKS_PER_US / 1000, 3)}
-    result = {'clock': {'cpu_l_mhz': clock0 & 0xffff, 'cpu_b_mhz': clock0 >> 16 & 0xffff, 'cpu_l_mv': clock1 & 0xffff,
-                        'cpu_b_mv': clock1 >> 16 & 0xffff, 'dsu_mhz': clock1 >> 32 & 0xffff},
+    result = {'clock': clock(clock0, clock1),
               'initial_top': initial_top, 'final_top': final_top, 'stream_workers': workers,
               'stream_bytes_per_worker': worker_bytes, 'pll': pll, 'phases': []}
-    for i in range(PHASES):
+    for i, name in enumerate(names):
         at = 120 + 216 * i
         devices, throttled = struct.unpack_from('<2I', raw, at)
         overlap, ticks, sweeps, stream_ticks = struct.unpack_from('<4Q', raw, at + 184)
-        expected = (3 | (4 if SWEEP_MASKS[i] else 0)) if sweep else DEVICES[i]
+        expected = devices_by_phase[i]
         if devices != expected:
             raise ValueError('Phase %d ran devices 0x%x, not 0x%x.' % (i, devices, expected))
-        phase = {'name': SWEEP_NAMES[i] if sweep else NAMES[i], 'devices': devices, 'throttled': throttled,
-                 'gpu': device(raw, at + 8, raw_ticks=sustained), 'npu': device(raw, at + 96, raw_ticks=sustained),
+        phase = {'name': name, 'devices': devices, 'throttled': throttled,
+                 'gpu': device(raw, at + 8, raw_ticks=sustained or thermal),
+                 'npu': device(raw, at + 96, raw_ticks=sustained or thermal),
                  'overlap': overlap, 'ms': round(ticks / TICKS_PER_US / 1000, 3),
                  'stream_sweeps': sweeps,
                  'stream_gb_per_second': round(sweeps * worker_bytes * 2 * TICKS_PER_US * 1e6 / stream_ticks / 1e9, 2)
                  if stream_ticks else None}
-        if sustained:
+        if sustained or thermal:
             phase['ticks'], phase['stream_ticks'] = ticks, stream_ticks
         result['phases'].append(phase)
+    if thermal:
+        result['thermal'] = decode_thermal(raw, result)
+        return result
     if sweep:
         return decode_sweep(raw, result)
     result['checks'] = checks(result)
@@ -178,8 +197,70 @@ def sustained_progress(raw, result):
             'minimum_per_interval': minimum}
 
 
+def decode_thermal(raw, result):
+    """Check CPU cooling and queue progress from the four recorded observations."""
+    errors = []
+    heat, replay = result['phases']
+    if any(raw[120 + 2 * 216:BYTES]):
+        errors.append('unused thermal phase slots contain data')
+    marks = {}
+    at = BYTES
+    for name in ('before_heat', 'gpu_refused', 'cpu_step', 'cpu_recovered'):
+        us, c0, c1, seq, level, seen, passive, stale, cause, big, little, jobs, reserved = THERMAL_MARK.unpack_from(raw, at)
+        at += THERMAL_MARK.size
+        marks[name] = dict(us=us, clock=clock(c0, c1), transitions=c0 >> 40, sequence=seq, level=level, seen=seen,
+                           passive=passive, stale=stale, cause=cause, cpu_b_mc=big, cpu_l_mc=little, npu_jobs=jobs)
+        if seen != 31 or stale or reserved or not seq:
+            errors.append(f'{name} has incomplete, stale or malformed sensor data')
+        if name in ('gpu_refused', 'cpu_step'):
+            if level != 1 or cause != 1 or passive not in (1, 8, 9):
+                errors.append(f'{name} lacks a CPU-only passive trip')
+        elif level or cause or passive:
+            errors.append(f'{name} lacks a normal thermal reading')
+        # Each CPU clears its own bit below 42 C and can warm again up to
+        # the 44 C trip while the other CPU cools.
+        for bit, temperature in ((1, big), (8, little)):
+            if (passive & bit and temperature < 42000) or (not passive & bit and temperature >= 44000):
+                errors.append(f'{name} CPU temperature contradicts the passive mask')
+    refused_us, trip, accepted, pending, *sweeps = struct.unpack_from('<Q8I', raw, at)
+    before, refused, step, recovered = marks.values()
+    if trip != 44000 or max(before['cpu_b_mc'], before['cpu_l_mc']) >= 42000:
+        errors.append('incorrect CPU trip or warm baseline')
+    if not 0 < before['us'] < refused_us <= refused['us'] < step['us'] < recovered['us']:
+        errors.append('thermal observations out of order')
+    if not before['sequence'] < refused['sequence'] <= step['sequence'] < recovered['sequence']:
+        errors.append('sensor sequence did not advance across thermal level changes')
+    top = dict(cpu_l_mhz=1794, cpu_b_mhz=2002, dsu_mhz=1274, cpu_l_mv=1000, cpu_b_mv=1050)
+    middle = dict(cpu_l_mhz=1196, cpu_b_mhz=1404, dsu_mhz=910, cpu_l_mv=800, cpu_b_mv=800)
+    if before['clock'] != top or step['clock'] != middle or recovered['clock'] != top:
+        errors.append('CPU clocks, DSU or programmed voltages missed the top, step or recovery point')
+    if not before['transitions'] < step['transitions'] < recovered['transitions']:
+        errors.append('missing CPU frequency transitions')
+    if before['npu_jobs']:
+        errors.append('NPU count is nonzero before heating')
+    if step['npu_jobs'] - refused['npu_jobs'] <= 8:
+        errors.append('NPU did not complete more than one queue depth after GPU refusal')
+    if not step['npu_jobs'] <= recovered['npu_jobs'] == heat['npu']['pipelined_jobs']:
+        errors.append('NPU drain differs from heat completions')
+    if accepted != heat['gpu']['pipelined_jobs'] or pending > min(accepted, 4):
+        errors.append('GPU acceptance or pending count inconsistent with heat drain')
+    if result['stream_workers'] != 5 or not all(sweeps) or sum(sweeps) != heat['stream_sweeps'] or replay['stream_sweeps']:
+        errors.append('CPU stream counts disagree with heat or replay')
+    for phase, throttled in ((heat, 1), (replay, 0)):
+        if phase['throttled'] != throttled or not 0 < phase['overlap'] <= phase['npu']['pipelined_jobs']:
+            errors.append(f"{phase['name']} has incorrect throttle or overlap evidence")
+        for key in ('gpu', 'npu'):
+            d = phase[key]
+            if not d['pipelined_jobs'] or not d['pipelined_ticks'] or d['mismatches']:
+                errors.append(f"{phase['name']} has missing or incorrect {key} work")
+    return dict(marks=marks, refused_us=refused_us, trip_mc=trip, gpu_accepted=accepted, gpu_pending=pending,
+                sweeps=sweeps, ok=not errors, errors=errors)
+
+
 def failures(result):
-    """Only sustained progress errors fail a run. Rate predictions remain diagnostic."""
+    """Report trial errors independently of historical rate predictions."""
+    if 'thermal' in result:
+        return result['thermal']['errors']
     return result['progress']['errors'] if 'progress' in result else []
 
 
