@@ -36,7 +36,7 @@ static int quiescent_mask(void)
 }
 int board_host_irq_bind(void)
 {
-    if(irq.bound||!board.handles[4]||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||
+    if(irq.bound||!board.handles[BOARD_SLOT_USB2]||xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED||
        (read32(0)&(1u<<31))||((read32(0x114)|read32(0x214)|read32(0x314))&(1u<<27))||
        ((read32(0xc2c)>>22)&3)||(read32(0x4b8)>>24)!=A733_GIC_NS_VIEW(USB2_IRQ_STORED_PRIORITY))return 0;
     irq.bound=irq.masked=1;return 1;
@@ -51,7 +51,7 @@ void board_host_irq(void)
     else atomic_store_explicit(&irq.notifications,count+1,memory_order_release);
     atomic_store_explicit(&irq.pending,1,memory_order_release);
     BaseType_t woken=pdFALSE;
-    if(irq.bound)vTaskNotifyGiveFromISR(board.handles[4],&woken);
+    if(irq.bound)vTaskNotifyGiveFromISR(board.handles[BOARD_SLOT_USB2],&woken);
     taskEXIT_CRITICAL_FROM_ISR(saved);
     portYIELD_FROM_ISR(woken);
 }

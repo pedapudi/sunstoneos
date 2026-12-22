@@ -296,7 +296,7 @@ static int wanted(void){return (int)atomic_load_explicit(&wanted_flag,memory_ord
 static void wake_owner(void)
 {
     atomic_fetch_or_explicit(&bt.pending,TASK_PENDING,memory_order_release);
-    if(board.handles[5]){os_owner_priority_check(OS_PRIORITY_BOARD_RADIO);xTaskNotifyGive(board.handles[5]);}
+    if(board.handles[BOARD_SLOT_RADIO]){os_owner_priority_check(OS_PRIORITY_BOARD_RADIO);xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);}
 }
 static void bluetooth_open(void)
 {
@@ -1615,7 +1615,7 @@ void os_bluetooth_irq(void)
     atomic_fetch_or_explicit(&bt.pending,IRQ_PENDING,memory_order_release);
     taskEXIT_CRITICAL_FROM_ISR(saved);
     BaseType_t woken=pdFALSE;
-    if(board.handles[5])vTaskNotifyGiveFromISR(board.handles[5],&woken);
+    if(board.handles[BOARD_SLOT_RADIO])vTaskNotifyGiveFromISR(board.handles[BOARD_SLOT_RADIO],&woken);
     portYIELD_FROM_ISR(woken);
 }
 /* What changes when a step makes progress: the transport, the worker, the scan, the LE object and each link, and the
@@ -1978,7 +1978,7 @@ static enum os_quiesce_result quiesce_step(struct os_quiesce *q)
         return OS_QUIESCE_FAULT;
     }
     if(c>0){os_quiesce_complete(q);return OS_QUIESCE_DONE;}
-    if(board.handles[5])xTaskNotifyGive(board.handles[5]);
+    if(board.handles[BOARD_SLOT_RADIO])xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);
     return OS_QUIESCE_PENDING;
 }
 static struct os_quiesce bluetooth_quiesce={.owner=OS_QUIESCE_BLUETOOTH,.order=OS_QUIESCE_DEVICES,.step=quiesce_step};
@@ -2356,7 +2356,7 @@ int ss_ble_bond_remove(unsigned address_type,const uint8_t address[6])
         wake_owner();
     }
     /* A caller above the radio owner lends it its priority until the removal ends (include/os_priority_order.h). */
-    const int lent=os_owner_lend(board.handles[5],OS_PRIORITY_BOARD_RADIO);
+    const int lent=os_owner_lend(board.handles[BOARD_SLOT_RADIO],OS_PRIORITY_BOARD_RADIO);
     int result;
     while(!(result=bt_le_security_remove_result(&ble.security))){
         if(ble_ready()!=1&&bt_le_security_remove_cancel(&ble.security)){os_owner_lend_end(lent);return -1;}

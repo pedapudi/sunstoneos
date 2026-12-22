@@ -5,6 +5,7 @@
 #define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
 #define SUNSTONE_OS_H
 #define SUNSTONE_OS_APPLICATION_H
+#include "../apps/os/board-slots.h"
 #include "host_rtos.h"
 #include "sunstone_app.h"
 #include "sunstone_host.h"
@@ -20,7 +21,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
-static struct {void *handles[8];struct a733_usb2_native host;struct a733_typec_native typec;uint8_t sector[512];atomic_uint result;} board;
+static struct {void *handles[BOARD_SLOT_COUNT];struct a733_usb2_native host;struct a733_typec_native typec;uint8_t sector[512];atomic_uint result;} board;
 static atomic_uint owner_notifications,application_notifications;
 static unsigned storage_submissions,storage_complete;
 /* The owner task: every wake the client sends it is a notification given to it. */
@@ -241,7 +242,7 @@ int main(void)
 {
     host_rtos_prepare(test,NULL,2,1000000);
     owner_task=host_task_create("usb-owner",owner_body,NULL,3);
-    board.handles[4]=owner_task;
+    board.handles[BOARD_SLOT_USB2]=owner_task;
     host_rtos_start();
     return 0;
 }

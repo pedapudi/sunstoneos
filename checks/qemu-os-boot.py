@@ -607,17 +607,13 @@ def a55_board(work):
     """An apps/os/main.c whose PMIC task is created on the A55 cluster, where every OS service created without an
     affinity ran before the service core became the default (include/os_space.h). Its vTaskCoreAffinitySet to core 0
     before the start is then a change, which the unguarded scheduler above turns into a yield."""
-    source = (ROOT / 'apps/os/main.c').read_text()
-    create = '        board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,functions[i].priority,board.stacks[i],&board.tasks[i]);\n'
-    assert source.count(create) == 1, 'apps/os/main.c no longer creates its tasks without an affinity'
-    source = source.replace(create, create.replace('xTaskCreateStatic(', 'xTaskCreateStaticAffinitySet(').replace(
-        '&board.tasks[i]);', '&board.tasks[i],A733_SMP_A55_MASK);'))
-    assert source.count('            vTaskCoreAffinitySet(board.handles[i],1u);\n') == 1, \
-        'the PMIC task no longer moves to core 0 before the start'
     directory = Path(work)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / 'main.c').write_text(source)
-    return directory / 'main.c'
+    wrapper = directory / 'a55-board.c'
+    wrapper.write_text('#include "board.h"\n'
+                       '#define xTaskCreateStatic(...) xTaskCreateStaticAffinitySet(__VA_ARGS__, A733_SMP_A55_MASK)\n'
+                       '#include "main.c"\n')
+    return wrapper
 
 
 def main():

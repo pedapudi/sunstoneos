@@ -3,6 +3,7 @@
  * (checks/host/); deferred hardware effects follow the fixture's device clock, which
  * advances with the shim's virtual time. */
 #define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
+#include "../apps/os/board-slots.h"
 #include "a733_usb2_native.h"
 #include "gicv3_spi.h"
 #ifndef configMAX_API_CALL_INTERRUPT_PRIORITY
@@ -18,7 +19,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static struct {void *handles[8];struct a733_usb2_native host;} board;
+static struct {void *handles[BOARD_SLOT_COUNT];struct a733_usb2_native host;} board;
 #define SUNSTONE_XHCI_FIXTURE_CORE board.host.core
 #define main detach_fixture_main
 #include "a733-xhci-detach.c"
@@ -35,7 +36,7 @@ static void elapse(uint64_t us){host_advance_us(us);now+=us;}
 uint32_t __real_ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t ticks);
 uint32_t __wrap_ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t ticks)
 {
-    if(ticks&&xTaskGetCurrentTaskHandle()==board.handles[4]){assert(!host_critical_depth()&&clear==pdTRUE&&ticks==1);++waits;}
+    if(ticks&&xTaskGetCurrentTaskHandle()==board.handles[BOARD_SLOT_USB2]){assert(!host_critical_depth()&&clear==pdTRUE&&ticks==1);++waits;}
     return __real_ulTaskGenericNotifyTake(index,clear,ticks);
 }
 int gicv3_spi_mask(const struct gicv3_spi *s)
@@ -137,7 +138,7 @@ static void test_return(void)
 static void test(void *unused)
 {
     (void)unused;
-    assert(board.handles[4]==xTaskGetCurrentTaskHandle());
+    assert(board.handles[BOARD_SLOT_USB2]==xTaskGetCurrentTaskHandle());
     uint64_t start=now;
     assert(a733_xhci_next_deadline(&x)==x.deadline);
     for(unsigned i=0;!portsc_reads&&!x.failed&&i<200;++i){
@@ -194,7 +195,7 @@ int main(int argc,char **argv)
     if(argc>1&&!strcmp(argv[1],"return-no-irq"))return_case=2;
     initialize();
     host_set_time_us(now);
-    board.handles[4]=host_rtos_prepare(test,NULL,2,1000000);
+    board.handles[BOARD_SLOT_USB2]=host_rtos_prepare(test,NULL,2,1000000);
     if(return_case){
         gic=mmap((void *)0x03400000,4096,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
         assert(gic==(void *)0x03400000);gic[0x4b8/4]=0xb0000000;

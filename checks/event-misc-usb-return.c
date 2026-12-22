@@ -1,4 +1,5 @@
 /* The production USB owner's stop wait (apps/os/client.c usb_return_wait) on the host kernel and deadline runtime. */
+#include "../apps/os/board-slots.h"
 #include "host_rtos.h"
 #include "sunstone_deadline.h"
 #include <assert.h>
@@ -9,7 +10,7 @@ static uint32_t usb_return_state;
 static void usb_fail_value(uint32_t v){(void)v;assert(0);}
 /* The Type-C owners a failed return asks to stop: the waits here end in time, so none is asked. */
 struct a733_typec_native;
-static struct {TaskHandle_t handles[4];struct a733_typec_native *typec;} board;
+static struct {TaskHandle_t handles[BOARD_SLOT_COUNT];struct a733_typec_native *typec;} board;
 static int a733_typec_native_stop_request(struct a733_typec_native **t,uint64_t d){(void)t;(void)d;assert(0);return 0;}
 int __real_sunstone_deadline_wait_until(uint64_t);
 int __wrap_sunstone_deadline_wait_until(uint64_t until)

@@ -5,6 +5,7 @@
  * state's: it waits for the interrupt and has no deadline of its own. No hardware is accessed.
  *
  * TYPEC_WAIT_MUTANT makes every busy answer of the pin manager count as a pending distributor. */
+#include "../apps/os/board-slots.h"
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -32,7 +33,7 @@ enum { BOARD_SERVICE_PMIC, BOARD_SERVICE_USB0, BOARD_SERVICE_TYPEC, BOARD_SERVIC
 enum { A733_TWI_IDLE, A733_TWI_BEGIN, A733_TWI_WAIT };
 struct a733_typec { uint64_t wait_until; unsigned wait_irq; struct { uint64_t provider; } published; atomic_uint revoked; };
 struct a733_typec_native { struct a733_typec provider; struct { unsigned state; } bus; uint32_t rate_hz; };
-static struct { struct a733_typec_native typec; TaskHandle_t handles[5]; } board;
+static struct { struct a733_typec_native typec; TaskHandle_t handles[BOARD_SLOT_COUNT]; } board;
 static void a733_typec_revoke(struct a733_typec *s) { atomic_store(&s->revoked, 1); }
 
 static uint64_t now_us = 1000;

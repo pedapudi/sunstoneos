@@ -92,7 +92,7 @@ int bt_h4_irq_ready(const struct bt_h4 *t){assert(t==&bt.hci.transport);return c
 static void interrupt_waits(void)
 {
     struct ss_bluetooth_irq_wait wait,expected={0};
-    board.handles[5]=&notifications;
+    board.handles[BOARD_SLOT_RADIO]=&notifications;
     bt.phase=OPEN;
     os_classic_notify();
     assert(notifications==1&&bluetooth_due());
@@ -158,7 +158,7 @@ static void interrupt_waits(void)
     now+=1000;
     os_bluetooth_poll();
     assert(ss_bluetooth_irq_wait(&wait)&&!memcmp(&wait,&expected,sizeof wait));
-    board.handles[5]=NULL;
+    board.handles[BOARD_SLOT_RADIO]=NULL;
     puts("UART waits exclude task posts and survive coalesced notifications and delayed rearm.");
 }
 

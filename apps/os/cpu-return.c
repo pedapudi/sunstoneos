@@ -82,8 +82,8 @@ int os_stop_request(enum os_stop_target t)
         if(t==OS_STOP_HALT||
            !atomic_compare_exchange_strong_explicit(&target,&halt,t,memory_order_acq_rel,memory_order_acquire))return 0;
     }
-    /* The supervisor (board.handles[7]) takes the stop at its next wake: this notification, not its 20 ms period. */
-    if(board.handles[7])xTaskNotifyGive(board.handles[7]);
+    /* Wake the supervisor for the stop before its next 20 ms check. */
+    if(board.handles[BOARD_SLOT_SUPERVISOR])xTaskNotifyGive(board.handles[BOARD_SLOT_SUPERVISOR]);
     return 1;
 }
 int os_cpu_return_devices_ready(void)
@@ -107,7 +107,7 @@ static void terminal(void *argument)
 static enum os_quiesce_result pmic_quiesce_step(struct os_quiesce *q)
 {
     if(atomic_load_explicit(&pmic_done,memory_order_acquire))return OS_QUIESCE_DONE;
-    xTaskNotifyGive(board.handles[0]);return os_quiesce_result(q);
+    xTaskNotifyGive(board.handles[BOARD_SLOT_PMIC]);return os_quiesce_result(q);
 }
 static struct os_quiesce pmic_quiesce={.owner=OS_QUIESCE_PMIC_OWNER,
     .order=OS_QUIESCE_PMIC,.step=pmic_quiesce_step};

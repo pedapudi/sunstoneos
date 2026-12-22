@@ -82,7 +82,7 @@ static void typec_host_notify(void)
     static unsigned told;
     const struct a733_typec *s=&board.typec.provider;
     const unsigned now=(s->published.provider?1u:0u)|(atomic_load_explicit(&s->revoked,memory_order_acquire)?2u:0u);
-    if(now&~told&&board.handles[4])xTaskNotifyGive(board.handles[4]);
+    if(now&~told&&board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
     told=now;
 }
 void os_typec_irq(void)
@@ -91,7 +91,7 @@ void os_typec_irq(void)
     typec_wait.masked=1;
     if(!gicv3_spi_mask(&typec_line))typec_wait.fault=1;
     BaseType_t woken=pdFALSE;
-    if(board.handles[2])vTaskNotifyGiveFromISR(board.handles[2],&woken);
+    if(board.handles[BOARD_SLOT_TYPEC])vTaskNotifyGiveFromISR(board.handles[BOARD_SLOT_TYPEC],&woken);
     taskEXIT_CRITICAL_FROM_ISR(saved);
     portYIELD_FROM_ISR(woken);
 }

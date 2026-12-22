@@ -52,14 +52,14 @@ static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *q)
         if(a733_typec_native_stop_request(&board.typec,deadline)!=1){(void)usb_stop_fault(0x804,1);return os_quiesce_result(q);}
         const int typec=a733_typec_native_stop_result(&board.typec);
         if(!typec){
-            if(board.handles[2])xTaskNotifyGive(board.handles[2]);
-            if(board.handles[3])xTaskNotifyGive(board.handles[3]);
+            if(board.handles[BOARD_SLOT_TYPEC])xTaskNotifyGive(board.handles[BOARD_SLOT_TYPEC]);
+            if(board.handles[BOARD_SLOT_POWER])xTaskNotifyGive(board.handles[BOARD_SLOT_POWER]);
             return OS_QUIESCE_PENDING;
         }
         if(typec<0){(void)usb_stop_fault(0x804,2);return os_quiesce_result(q);}
         os_quiesce_complete(q);return OS_QUIESCE_DONE;
     }
-    if(board.handles[4])xTaskNotifyGive(board.handles[4]);
+    if(board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
     return os_quiesce_result(q);
 }
 /* Both of the USB host's blocks are off: the host stopped (native stop phase 3) or failed with its own gates and reset
@@ -234,7 +234,7 @@ static struct {
 void os_usb_inventory_request(void)
 {
     atomic_store_explicit(&inventory_state,1,memory_order_release);
-    if(board.handles[4])xTaskNotifyGive(board.handles[4]);
+    if(board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
 }
 int os_usb_inventory_ready(void)
 {return atomic_load_explicit(&inventory_state,memory_order_acquire)==2;}
@@ -384,11 +384,11 @@ static void usb_changed(void *unused)
 static void usb_request_wake(void *unused)
 {
     (void)unused;
-    if(board.handles[4]){
+    if(board.handles[BOARD_SLOT_USB2]){
         /* During a stop, usb_quiesce_step() calls os_usb_service_retire() from board-watchdog (priority 6) as a
          * non-blocking retirement wake; client calls are already refused by os_stop_requested(). */
         if(!os_stop_requested())os_owner_priority_check(OS_PRIORITY_BOARD_USB2);
-        xTaskNotifyGive(board.handles[4]);
+        xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
     }
 }
 static void usb_release(void *unused,unsigned device,uint64_t token)
@@ -455,7 +455,7 @@ int ss_storage_read(uint64_t sector,uint8_t data[512])
     /* No mass-storage device is attached: the answer is immediate, and nothing is posted to the host. */
     if(!state&&!(os_usb_service_attached()&OS_USB_STORAGE))return SS_USB_NO_DEVICE;
     if(!state){storage.sector=sector;atomic_store_explicit(&storage.state,1,memory_order_release);
-        if(board.handles[4])xTaskNotifyGive(board.handles[4]);return 0;}
+        if(board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);return 0;}
     if(storage.sector!=sector)return -1;
     if(state==4)return -1;if(state!=3)return 0;
     memcpy(data,storage.data,512);atomic_store_explicit(&storage.state,0,memory_order_release);return 1;
@@ -468,7 +468,7 @@ int ss_key_report(struct ss_key_report *report)
     if(!atomic_compare_exchange_strong_explicit(&keyboard.ready,&ready,2,
         memory_order_acq_rel,memory_order_acquire))return os_usb_service_attached()&OS_USB_KEYBOARD?0:os_usb_service_no_device();
     *report=keyboard.report;atomic_store_explicit(&keyboard.ready,0,memory_order_release);
-    if(board.handles[4])xTaskNotifyGive(board.handles[4]);return 1;
+    if(board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);return 1;
 }
 static void usb_input(void *unused,const struct sunstone_hid_event *e)
 {
@@ -588,8 +588,8 @@ static int usb_host_fault(unsigned detail,unsigned value,uint64_t deadline)
     if(!usb_held_detail){
         usb_held_detail=detail;usb_held_value=value;
         if(a733_typec_native_stop_request(&board.typec,deadline)!=1)return usb_stop_fault(detail,value);
-        if(board.handles[2])xTaskNotifyGive(board.handles[2]);
-        if(board.handles[3])xTaskNotifyGive(board.handles[3]);
+        if(board.handles[BOARD_SLOT_TYPEC])xTaskNotifyGive(board.handles[BOARD_SLOT_TYPEC]);
+        if(board.handles[BOARD_SLOT_POWER])xTaskNotifyGive(board.handles[BOARD_SLOT_POWER]);
     }
     if(a733_smp_counter()/24<deadline&&!a733_typec_native_stop_result(&board.typec))
         return usb_return_waits(7,usb_held_detail&0xfffu);
@@ -627,8 +627,8 @@ static int usb_return_poll(uint64_t deadline)
     if(result<0)return usb_host_fault(0x803,board.host.platform.stop_phase,deadline);
     if(!result)return usb_return_waits(5,board.host.platform.stop_phase);
     if(a733_typec_native_stop_request(&board.typec,deadline)!=1)return usb_stop_fault(0x804,1);
-    if(board.handles[2])xTaskNotifyGive(board.handles[2]);
-    if(board.handles[3])xTaskNotifyGive(board.handles[3]);
+    if(board.handles[BOARD_SLOT_TYPEC])xTaskNotifyGive(board.handles[BOARD_SLOT_TYPEC]);
+    if(board.handles[BOARD_SLOT_POWER])xTaskNotifyGive(board.handles[BOARD_SLOT_POWER]);
     result=a733_typec_native_stop_result(&board.typec);
     if(result<0)return usb_stop_fault(0x804,2);
     /* The Type-C provider's and power task's stop flags (bits 1:0 and 3:2), the provider's state (8:4), the native
@@ -667,8 +667,8 @@ static void usb_return_wait(uint64_t deadline)
         /* This task stops serving the return: the Type-C owners are asked to stop and woken first, so their transfer
          * still ends with a STOP before the reset. */
         if(a733_typec_native_stop_request(&board.typec,deadline?deadline:now+1)==1){
-            if(board.handles[2])xTaskNotifyGive(board.handles[2]);
-            if(board.handles[3])xTaskNotifyGive(board.handles[3]);
+            if(board.handles[BOARD_SLOT_TYPEC])xTaskNotifyGive(board.handles[BOARD_SLOT_TYPEC]);
+            if(board.handles[BOARD_SLOT_POWER])xTaskNotifyGive(board.handles[BOARD_SLOT_POWER]);
         }
         usb_fail_value(usb_return_state);for(;;)vTaskSuspend(NULL);
     }

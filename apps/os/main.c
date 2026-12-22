@@ -177,15 +177,17 @@ static void pmic(void *unused)
             if(os_sd_pmic_ready)os_sd_pmic_ready();
             /* The USB0 owner's startup waits on PMIC readiness and on request results, which publish no completion
              * of their own (apps/os/usb0-wait.h). The handle exists before scheduling. */
-            if(board.handles[1]&&!atomic_load_explicit(&providers.shared.usb_prepared,memory_order_acquire))
-                xTaskNotifyGive(board.handles[1]);
+            if(board.handles[BOARD_SLOT_USB0]&&!atomic_load_explicit(&providers.shared.usb_prepared,memory_order_acquire))
+                xTaskNotifyGive(board.handles[BOARD_SLOT_USB0]);
             /* The Type-C provider starts on PMIC readiness (apps/os/typec-wait.h); its handle exists before scheduling,
              * and the notification survives a publication before the provider first waits. */
-            if(!typec_ready_notified&&board.handles[2]){typec_ready_notified=1;xTaskNotifyGive(board.handles[2]);}
+            if(!typec_ready_notified&&board.handles[BOARD_SLOT_TYPEC]){
+                typec_ready_notified=1;xTaskNotifyGive(board.handles[BOARD_SLOT_TYPEC]);
+            }
             /* The handle exists before scheduling; the notification survives
              * a readiness publication before the radio starts waiting. */
-            if(!radio_ready_notified&&board.handles[5]){
-                radio_ready_notified=1;xTaskNotifyGive(board.handles[5]);
+            if(!radio_ready_notified&&board.handles[BOARD_SLOT_RADIO]){
+                radio_ready_notified=1;xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);
             }
         }
         else if(ready<0){
@@ -209,7 +211,8 @@ static void typec(void *unused)
         if(a733_typec_native_stop_requested(&board.typec)){
             TYPEC_WHERE(5);typec_irq_retire();
             if(a733_typec_native_provider_stop_poll(&board.typec)){
-                if(board.handles[4])xTaskNotifyGive(board.handles[4]);PARK((uint32_t)board.typec.provider.state);
+                if(board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
+                PARK((uint32_t)board.typec.provider.state);
             }
             BOARD_PROGRESS(BOARD_SERVICE_TYPEC);TYPEC_WHERE(6);
             if(board.typec.bus.state>=A733_TWI_BEGIN&&board.typec.bus.state<=A733_TWI_COMPLETE)taskYIELD();
@@ -240,7 +243,8 @@ static void power(void *unused)
     for(;;){
         if(a733_typec_native_stop_requested(&board.typec)){
             if(a733_typec_native_power_stop_poll(&board.typec)){
-                if(board.handles[4])xTaskNotifyGive(board.handles[4]);PARK((uint32_t)board.typec.provider.state);
+                if(board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
+                PARK((uint32_t)board.typec.provider.state);
             }
             BOARD_PROGRESS(BOARD_SERVICE_POWER);vTaskDelay(1);continue;
         }
@@ -260,10 +264,10 @@ static void radio_owner(void *unused)
      * started; a module that fails before that (absent, or not answering on SDIO) fails the open the same way, so a
      * caller sees "no device" rather than a radio that never comes up. Either way the OS runs on. */
     os_service_await(OS_SERVICE_RADIO);
-    if(os_radio_bring_up(&radio,board.handles[5],board.handles[6],&board.watchdog_state)!=1){
+    if(os_radio_bring_up(&radio,board.handles[BOARD_SLOT_RADIO],board.handles[BOARD_SLOT_NETWORK],&board.watchdog_state)!=1){
         atomic_store_explicit(&board.radio_result,3,memory_order_release);
         os_service_absent(OS_SERVICE_RADIO);
-        if(board.handles[6])xTaskNotifyGive(board.handles[6]);
+        if(board.handles[BOARD_SLOT_NETWORK])xTaskNotifyGive(board.handles[BOARD_SLOT_NETWORK]);
         /* This task is also the controller service's: an open now or later fails, and a stop finds it closed. */
         for(;;){
             if(os_bluetooth_poll)os_bluetooth_poll();
@@ -271,7 +275,7 @@ static void radio_owner(void *unused)
         }
     }
     atomic_store_explicit(&board.radio_result,1,memory_order_release);
-    if(board.handles[6])xTaskNotifyGive(board.handles[6]);
+    if(board.handles[BOARD_SLOT_NETWORK])xTaskNotifyGive(board.handles[BOARD_SLOT_NETWORK]);
     unsigned opened=0;
     for(;;){
         if(!opened){
@@ -327,7 +331,7 @@ radio_return_wait:
                 atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
                 a733_typec_revoke(&board.typec.provider);
             }
-            if(board.handles[6])xTaskNotifyGive(board.handles[6]);
+            if(board.handles[BOARD_SLOT_NETWORK])xTaskNotifyGive(board.handles[BOARD_SLOT_NETWORK]);
             if(recorded)park();
             PARK(trail);
         }
@@ -378,7 +382,7 @@ radio_client_wait:
                 atomic_fetch_or_explicit(&board.watchdog_state,4,memory_order_release);
                 a733_typec_revoke(&board.typec.provider);
             }
-            if(board.handles[5])xTaskNotifyGive(board.handles[5]);
+            if(board.handles[BOARD_SLOT_RADIO])xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);
             if(recorded)park();
             PARK(trail);
         }
@@ -401,8 +405,8 @@ static void supervise(void *unused)
         /* Device faults recorded since the last pass, lowest number first (apps/os/quiesce.c); a fault whose cause has
          * not been recorded yet waits for it. */
         os_quiesce_note_recorded(board_fail_note,0);
-        if(os_stop_requested()?!os_stop_supervise(board.handles[7]):(!board_live(NULL)||
-           board_resident_renew(board.handles[7],os_boot_first_expiry())!=1)){
+        if(os_stop_requested()?!os_stop_supervise(board.handles[BOARD_SLOT_SUPERVISOR]):(!board_live(NULL)||
+           board_resident_renew(board.handles[BOARD_SLOT_SUPERVISOR],os_boot_first_expiry())!=1)){
             /* The boot ends here: every recorded fault is noted, in number order, before the stop's own record. */
             os_quiesce_note_recorded(board_fail_note,1);
             const uint64_t w=board_resident_stop_record();
@@ -417,10 +421,30 @@ static void supervise(void *unused)
         }
     }
 }
+static const struct board_task {
+    const char *name;
+    void (*entry)(void *);
+    uint32_t words;
+    uint32_t priority;
+} board_tasks[BOARD_SLOT_COUNT] = {
+    [BOARD_SLOT_PMIC]       = {"board-pmic",     pmic,            4096, OS_PRIORITY_BOARD_PMIC},
+    [BOARD_SLOT_USB0]       = {"board-usb0",     board_usb0_task, 2048, OS_PRIORITY_BOARD_USB0},
+    [BOARD_SLOT_TYPEC]      = {"board-typec",    typec,           4096, OS_PRIORITY_BOARD_TYPEC},
+    [BOARD_SLOT_POWER]      = {"board-power",    power,           2048, OS_PRIORITY_BOARD_POWER},
+    [BOARD_SLOT_USB2]       = {"board-usb2",     board_host_task, 8192, OS_PRIORITY_BOARD_USB2},
+    [BOARD_SLOT_RADIO]      = {"board-radio",    radio_owner,     8192, OS_PRIORITY_BOARD_RADIO},
+    [BOARD_SLOT_NETWORK]    = {"board-net",      radio_client,    2048, OS_PRIORITY_BOARD_NET},
+    [BOARD_SLOT_SUPERVISOR] = {"board-watchdog", supervise,       4096, OS_PRIORITY_BOARD_WATCHDOG},
+};
+
 int a733_storage_native_task_privileged(void (*entry)(void *),void *context)
 {
     if(board_application_task_privileged(entry,context)==1)return 1;
-return !context&&(entry==pmic||entry==typec||entry==power||entry==board_host_task||entry==board_usb0_task||entry==radio_owner||entry==radio_client||entry==supervise);}
+    if(context)return 0;
+    for(enum board_task_slot i=0;i<BOARD_SLOT_COUNT;++i)
+        if(entry==board_tasks[i].entry)return 1;
+    return 0;
+}
 void a733_smp_diagnostic_start(void)
 {
     if(!a733_smp_device_preparation_admitted())platform_panic("board bootstrap",1);
@@ -461,52 +485,45 @@ void a733_smp_diagnostic_start(void)
     if(!os_board_providers_init(&b,board_usb0_provider_fail,
          A733_RAIL_HOLDERS(board_rail_holders),A733_CLOCK_HOLDERS(board_clock_holders)))platform_panic("board shared providers",4);
     if(!os_usb_quiesce_start||!os_usb_quiesce_start())platform_panic("USB stop registration",5);
-    static const struct { void (*entry)(void *); uint32_t words; uint32_t priority; } functions[] = {
-        {pmic, 4096, OS_PRIORITY_BOARD_PMIC}, {board_usb0_task, 2048, OS_PRIORITY_BOARD_USB0},
-        {typec, 4096, OS_PRIORITY_BOARD_TYPEC}, {power, 2048, OS_PRIORITY_BOARD_POWER},
-        {board_host_task, 8192, OS_PRIORITY_BOARD_USB2}, {radio_owner, 8192, OS_PRIORITY_BOARD_RADIO},
-        {radio_client, 2048, OS_PRIORITY_BOARD_NET}, {supervise, 4096, OS_PRIORITY_BOARD_WATCHDOG},
-    };
-    const char *names[]={"board-pmic","board-usb0","board-typec","board-power","board-usb2","board-radio","board-net","board-watchdog"};
-    for(unsigned i=0;i<8;++i){
-        /* Priorities follow apps/os/os-services.h (OS_OWNER_PRIORITY_ROWS): PMIC below USB0, board-net strictly below
-         * board-radio, and board-watchdog above every service it watches. */
-        const uint32_t stack_words = functions[i].words;
-        board.stacks[i]=os_guarded_task_stack(stack_words);
+    for(enum board_task_slot i=0;i<BOARD_SLOT_COUNT;++i){
+        const struct board_task *task=&board_tasks[i];
+        board.stacks[i]=os_guarded_task_stack(task->words);
         if(!board.stacks[i])platform_panic("board stacks",5);
-        board.handles[i]=xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,functions[i].priority,board.stacks[i],&board.tasks[i]);
+        board.handles[i]=xTaskCreateStatic(task->entry,task->name,task->words,NULL,task->priority,
+                                           board.stacks[i],&board.tasks[i]);
         if(!board.handles[i])platform_panic("board tasks",5);
 #if configNUMBER_OF_CORES > 1
-        /* Core 0 keeps the supervisor, which publishes the EL3 stop record (apps/os/cpu-return.c), the PMIC owner, and
-         * the USB0, Type-C and power owners with their core-0 interrupt routes. USB2 (4) runs on the elastic A55 pool,
-         * woken from its core-0 handler. In elastic pool mode the radio owner (5) shares the elastic A55 pool with
-         * INTID 194 and INTID 35 routed statically to core 0; otherwise it stays on A733_SMP_NETWORK_CORE. The network
-         * client (board-net, 6) runs at priority 2 (strictly below board-radio at 4) on the A55 application cores. */
-        if(i==4){
-            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());
-            os_elastic_track(board.handles[i]);
-        }else if(i==5){
-#ifdef A733_SMP_ELASTIC_POOL
-            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());
-            os_elastic_track(board.handles[i]);
-#else
+        /* Core 0 keeps the supervisor for the EL3 stop record and the PMIC, USB0, Type-C and power owners
+         * for their interrupt routes. USB2 and the elastic radio owner wake from interrupts on core 0. */
+        switch(i){
+        case BOARD_SLOT_RADIO:
+#ifndef A733_SMP_ELASTIC_POOL
             vTaskCoreAffinitySet(board.handles[i],1u<<A733_SMP_NETWORK_CORE);
+            break;
 #endif
-        }else if(i==6){
+        case BOARD_SLOT_USB2:
+            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());
+            os_elastic_track(board.handles[i]);
+            break;
+        case BOARD_SLOT_NETWORK:
             vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());
-        }else{
+            break;
+        default:
             vTaskCoreAffinitySet(board.handles[i],1u);
         }
 #endif
     }
     /* The optional services' tasks wait for the first open. */
-    for(unsigned i=2;i<=4;++i)os_service_owner(OS_SERVICE_USB_HOST,board.handles[i]);
-    os_service_owner(OS_SERVICE_RADIO,board.handles[5]);
-    if(!a733_native_usb_bind(&providers.shared,board.handles[0],board.handles[1]))platform_panic("board bind",6);
+    os_service_owner(OS_SERVICE_USB_HOST,board.handles[BOARD_SLOT_TYPEC]);
+    os_service_owner(OS_SERVICE_USB_HOST,board.handles[BOARD_SLOT_POWER]);
+    os_service_owner(OS_SERVICE_USB_HOST,board.handles[BOARD_SLOT_USB2]);
+    os_service_owner(OS_SERVICE_RADIO,board.handles[BOARD_SLOT_RADIO]);
+    if(!a733_native_usb_bind(&providers.shared,board.handles[BOARD_SLOT_PMIC],board.handles[BOARD_SLOT_USB0]))
+        platform_panic("board bind",6);
     /* The USB host's owners are constructed here and touch the port only once their tasks run, after the first open. */
     struct a733_typec_native_config tc={.clocks=&providers.shared.clocks,.pins=&providers.shared.pins,
         .rails=&providers.shared.rails,.pmic=&providers.shared.pmic,.locks=&providers.shared.locks,
-        .provider_task=board.handles[2],.power_task=board.handles[3]};
+        .provider_task=board.handles[BOARD_SLOT_TYPEC],.power_task=board.handles[BOARD_SLOT_POWER]};
     tc.electrical=(struct a733_typec_config){.owner=A733_BOARD_TYPEC_OWNER,.generation=boot->generation,
         .source_min_mv=A733_BOARD_SOURCE_MIN_MV,
         .source_max_mv=A733_BOARD_SOURCE_MAX_MV,.source_ma=A733_BOARD_SOURCE_MA,
@@ -517,13 +534,13 @@ void a733_smp_diagnostic_start(void)
         .pck_client=A733_BOARD_USB2_PCK_CLIENT,.revision=A733_BOARD_USB2_REVISION};
     memcpy(hc->fabric,fabric,sizeof(hc->fabric));memcpy(hc->fabric_hz,fabric_hz,sizeof(hc->fabric_hz));
     struct device_memory_pool *pool=a733_memory_uncached_init();
-    if(!pool||!a733_usb2_native_init(&board.host,hc,&providers.shared.locks,board.handles[4],pool,
+    if(!pool||!a733_usb2_native_init(&board.host,hc,&providers.shared.locks,board.handles[BOARD_SLOT_USB2],pool,
        &providers.shared.clocks,&providers.shared.rails,&providers.shared.pmic,&providers.shared.gpu,
        &board.typec.provider))platform_panic("board usb2",8);
     if(!board_host_irq_bind())platform_panic("board usb2 irq",8);
     /* The PMIC service reports progress to the supervisor (1 s window). */
     const struct a733_power_service_config service={A733_BOARD_PMIC_OWNER,1000000u/configTICK_RATE_HZ,500000u};
-    if(!a733_power_domains_native_init(&providers.domains_native,board.handles[0])||
+    if(!a733_power_domains_native_init(&providers.domains_native,board.handles[BOARD_SLOT_PMIC])||
        !a733_power_domains_init(&providers.domains,&providers.shared.pmic,&providers.domains_native.operations,
            &providers.domains_native,&service))platform_panic("board power domains",12);
     if(board_application_start()!=1)platform_panic("board application startup",11);
