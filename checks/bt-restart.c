@@ -6,6 +6,8 @@
 #include <string.h>
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include "../apps/bluetooth-check/cases.h"
 #include "a733_mmio.h"
 static inline void a733_mmio_dsb_sy(void){}
 static inline uint32_t a733_mmio_read32_dsb_sy_both(uintptr_t a){(void)a;assert(!"no register of a closed port");return 0;}
@@ -13,9 +15,8 @@ static inline void a733_mmio_write32_dsb_sy_both(uintptr_t a,uint32_t v){(void)a
 static void (*meanwhile)(void);
 static void *copied(void *to,const void *from,size_t n)
 {
-    memcpy(to,from,n);
     if(meanwhile){void (*other)(void)=meanwhile;meanwhile=0;other();}
-    return to;
+    return memcpy(to,from,n);
 }
 #define memcpy(to,from,n) copied(to,from,n)
 #include "../apps/os/bluetooth.c"
@@ -64,7 +65,23 @@ int bt_hci_step(struct bt_hci *h,unsigned budget,uint64_t deadline)
     if(interrupt_during_step){interrupt_during_step=0;os_bluetooth_irq();}
     return !hci_fails;
 }
-const struct bt_h4_record *bt_hci_next(const struct bt_hci *h){assert(h==&bt.hci);return NULL;}
+static struct bt_h4_record completion;
+const struct bt_h4_record *bt_hci_next(const struct bt_hci *h)
+{
+    assert(h==&bt.hci);
+    return completion.owner==BT_H4_COMPLETE?&completion:NULL;
+}
+int bt_hci_release(struct bt_hci *h,uint64_t serial)
+{
+    assert(h==&bt.hci&&serial==completion.serial);
+    completion.owner=BT_H4_FREE;
+    return 1;
+}
+void bt_measure_interrupt(void){}
+unsigned ss_account_core0_generation(void){return 0;}
+uint64_t bt_measure_ticks(void){return now*24;}
+void bt_measure_record(struct bt_measure_start s,unsigned type,size_t bytes,int owner)
+{(void)s;assert(type==4&&bytes==6&&owner);}
 int bt_h4_irq_ready(const struct bt_h4 *t){assert(t==&bt.hci.transport);return can_rearm;}
 
 static void interrupt_waits(void)
@@ -210,10 +227,33 @@ static void late_requests(void)
     controller_fails();
     restart();
 }
+/* A controller-only application can still read status. The owner fails
+ * between the state load and the identity copy, then needs a wake to restart. */
+static void status_meets_restart(void)
+{
+    struct ss_bluetooth_status s;
+    ble.declared=0;
+    bt.status.ready_us=now;
+    publish(SS_BLUETOOTH_READY);
+    count(&bt.counts.reports_received);
+    atomic_store(&bt.pending,0);
+    meanwhile=controller_fails;
+    assert(ss_bluetooth_status(&s)&&!meanwhile&&!ended&&s.state==SS_BLUETOOTH_READY);
+    assert(!s.restarts&&!s.fault&&s.ready_us==now&&s.reports_received==1);
+    assert(!atomic_load(&bt.callers)&&atomic_exchange(&bt.pending,0)==TASK_PENDING);
+    assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_STARTING&&!atomic_load(&bt.pending));
+    assert(links_ended());
+    forget_controller();
+    now+=RESTART_US;
+    serving();
+    assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_READY&&s.restarts==1);
+    assert(s.ready_us==now&&s.fault==F_LINK&&s.reports_received==1);
+}
 static unsigned scan_commands;
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
-    assert(h==&bt.hci&&op==0x200b&&p&&n==7&&deadline>now);
+    assert(h==&bt.hci&&p&&deadline>now);
+    assert((op==0x200b&&n==7&&!p[0])||(op==0x200c&&n==2&&p[0]==(scan.step==SC_ENABLE)));
     h->command_tag=++scan_commands;
     return 1;
 }
@@ -249,6 +289,12 @@ static void adv_disable_raced(void)
 /* An HCI fault can consume the owner's last wake when Wi-Fi is idle. */
 static void idle_restart(void)
 {
+    bt.status.hci_version=13;
+    bt.status.address_present=1;
+    bt.status.firmware_us=bt.status.open_us=now;
+    ble.le.acl_length=251;
+    ble.le.acl_capacity=14;
+    publish(SS_BLUETOOTH_READY);
     os_classic_notify();
     hci_fails=1;
     os_bluetooth_poll();
@@ -261,6 +307,13 @@ static void idle_restart(void)
     ++now;
     os_bluetooth_poll();
     assert(bt.phase==WAITING&&!ble.declared);
+    /* A failed reopen can still retry because the controller once served. */
+    bt.status.open_us=now;
+    fail(F_BEGIN,7);
+    assert(bt.phase==ENDING&&bt.status.fault==F_BEGIN&&bt.status.fault_detail==7);
+    now+=RESTART_US;
+    os_bluetooth_poll();
+    assert(bt.phase==WAITING);
 }
 /* The radio's bring-up failed, so there is no radio to ask: the service fails at once, and a stop finds it closed. */
 static void no_radio(void)
@@ -272,14 +325,57 @@ static void no_radio(void)
     radio_absent=1;
     os_bluetooth_poll();
     assert(ss_bluetooth_status(&status)==1&&status.state==SS_BLUETOOTH_FAILED&&absent==1&&os_bluetooth_closed()==1);
+    assert(status.fault==F_RADIO&&status.restarts==bt.ready.restarts+2);
+    assert(!status.firmware_us&&!status.open_us&&!status.ready_us&&!status.address_present);
+    assert(!status.hci_version&&!status.le_acl_length&&!status.le_acl_packets);
 }
-int main(void)
+/* Run the board case through the owner, replacing the UART and identification.
+ * Each scan command completes on a later poll. No Wi-Fi activity wakes the owner. */
+void ss_radio_status(struct ss_radio_status *out){*out=(struct ss_radio_status){.stage=5,.done=1};}
+void ss_progress(void){}
+uint64_t ss_counter_ticks(void){return now*24;}
+void ss_wait_until(uint64_t until)
+{
+    uint8_t cc[]={0x0e,4,1,(uint8_t)scan.op,(uint8_t)(scan.op>>8),0};
+    if(scan.awaiting){
+        now+=50;
+        completion=(struct bt_h4_record){.storage={cc,sizeof(cc)},.type=4,.length=sizeof(cc),.tag=scan.tag,.owner=BT_H4_COMPLETE};
+        os_classic_notify();
+    }else if(!atomic_load(&bt.pending)){
+        now=os_bluetooth_next_deadline(until);
+        assert(now<until);
+    }
+    os_bluetooth_poll();
+    if(bt.phase==ENDING){
+        assert(completion.owner==BT_H4_COMPLETE&&bt.status.fault==F_LINK&&!atomic_load(&bt.pending));
+        completion.owner=BT_H4_FREE;
+    }else if(bt.phase==WAITING){
+        bt.status.firmware_us=bt.status.open_us=now;
+        now+=WAKE_GAP_US;
+        serving();
+        ble.le.state=BT_LE_IDLE;
+    }
+}
+void ss_fail(uint32_t detail){fprintf(stderr,"case failed at %u\n",detail);abort();}
+void ss_finish(const void *out,size_t bytes)
+{
+    assert(scan_commands==6&&bt.status.restarts==1&&!atomic_load(&scan.running));
+    assert(fwrite(out,1,bytes,stdout)==bytes);
+    exit(0);
+}
+int main(int argc,char **argv)
 {
     atomic_store(&wanted_flag,1);
+    if(argc==2&&!strcmp(argv[1],"restart")){
+        serving();
+        ble.le.state=BT_LE_IDLE;
+        bt_check_le_restart();
+    }
     interrupt_waits();
     serving();
     stop_scan_during_setup();
     adv_disable_raced();
+    status_meets_restart();
     connect_meets_restart();
     packet_under_way();
     late_requests();

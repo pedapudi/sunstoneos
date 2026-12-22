@@ -4,7 +4,7 @@ Build `sunstone-a733-os-bluetooth-check` with `SUNSTONE_APPLICATION=bluetooth-ch
 and `SUNSTONE_A733_BLUETOOTH_MEASURE=ON`. The radio owner runs on core 0
 so the throughput cases can collect their interrupt timings.
 
-Start the peer tool first: it writes the run's fixture record, which the board reads as `/input/peer`.
+For cases 1 to 7, start the peer tool first. It writes the run's fixture record, which the board reads as `/input/peer`.
 The board reads the case from `/input/case`: ASCII `B`, ASCII `T`, version 1 and the case number below.
 `python3 apps/bluetooth-check/host.py case NAME FILE` writes it (`host.py` lists the names and the
 tool that writes each case's record). Submit the run with
@@ -22,6 +22,34 @@ decoder with `--decoder`. The application declares the largest case result, 960 
 | 5 | A2DP source or sink, or AVRCP media control, with `tools/bluetooth_audio_peer.py` | `classic_audio_host.py` | 80 |
 | 6 | HFP gateway and SCO tone capture with `tools/bluetooth_hfp_peer.py` | `classic_hfp_host.py` | 128 |
 | 7 | LE timing and stream measurement with the LE peer tools | `host.py` for central, `peripheral_exact_host.py` for the exact-interval peripheral | 712 measured central, 776 streamed central, 872 exact-interval central, 400 exact-interval peripheral |
+| 8 | Passive LE scan, controller restart and another scan with Wi-Fi idle. No peer required. | `host.py` | 256 |
+
+## Controller restart with Wi-Fi idle
+
+Use `host.py case le-restart FILE` and pass only `--input case=FILE`,
+`--radio-stage-limit 3` and `--decoder apps/bluetooth-check/host.py` as
+case options. The [firmware stage](designs/radio-service-stages.md)
+leaves SDIO idle after loading the module. The
+[controller](designs/bluetooth-bringup.md) uses UART1 at 3.125 Mbaud.
+A 100 ms passive scan spans several 11.25 ms windows. The case needs no
+advertisements and reports no peer addresses.
+
+The measurement build injects one host dispatch failure after the controller
+acknowledges LE Set Scan Enable with scanning disabled (opcode `0x200c`).
+The application leaves the scan events queued until Bluetooth reports ready
+again. Reading a terminal event during restart could wake the owner and
+hide a missing deadline.
+
+The owner closes UART1, waits one second, reopens it and repeats HCI Reset,
+identification and LE setup. The decoder checks one restart, the injected
+fault, the old scan’s error (`0x1f`) and successful completion of a fresh
+100 ms scan. The elapsed time from the first request to reopening includes
+command and teardown time. Only the [host model](../checks/bt-restart.py)
+isolates the delay. This case covers recovery from a host fault with a
+responsive controller. A silent controller and simultaneous Wi-Fi traffic
+need separate tests.
+
+## Application lifetime
 
 A case runs until it completes or the OS stops; its waits have no deadline of their own beyond each
 operation's. One declaration sets the controller host and queue capacities for

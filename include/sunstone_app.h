@@ -181,7 +181,8 @@ void ss_radio_status(struct ss_radio_status *status);
  * ss_bluetooth_status call, with or without the Wi-Fi station, once the radio firmware runs:
  * UART1 H4 at 1,500,000 baud, HCI Reset, the controller's identification and its event mask, then, for an application
  * that declares Bluetooth LE use (include/sunstone_ble.h), the LE buffers and event mask. The identification fields
- * are fixed once state leaves STARTING. The counters run from the start. state is SS_BLUETOOTH_FAILED when the module or
+ * and restart count describe the same controller start. Traffic counters are sampled independently.
+ * The counters run from the start. state is SS_BLUETOOTH_FAILED when the module or
  * its firmware files are absent or its first start failed. A controller that fails later is started again: every link ends
  * with its ordinary last event, state returns to STARTING and then to READY, restarts counts it, and fault and detail
  * keep the latest reason.
