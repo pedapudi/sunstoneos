@@ -173,7 +173,7 @@ int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *j, stru
 
 static int sample(const uint8_t *plane, int stride, int x, int y, int chroma)
 {
-    const int luma[4] = {17, 30, 17, 0}, uvx[4] = {1, 22, 34, 7}, uvy[4] = {2, 22, 29, 11};
+    const int luma[4] = {17, 30, 17, 0}, uvx[4] = {1, 22, 34, 7}, uvy[4] = {0, 16, 48, 0};
     int h = 32;
     for (int i = 0; i < 4; ++i) {
         int col = (chroma ? 2*x-2 : 4*x-1) + i, v = 32;

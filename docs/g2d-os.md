@@ -255,7 +255,17 @@ the bench volume contains `/input/yu12`. Two flat patches with opposite
 chroma offsets check the two channels and the write extent. Use varying
 chroma to check sampling positions separately.
 
-A packed source differs from NV16 in five words or groups: one plane, with pitch 1 and address 1 zero (`g2d_byte_cal` gives 2 bytes a pixel, g2d.c 368-370); no coarse decimation; control word 0x101, since `filter_type` is 1 only for codes above 0x23 (g2d_scal.c 287-290); and the vertical luma bank, `linearcoefftab32` (g2d_scal.c 19-26, phase p with taps 64 - 2p and 2p) instead of the Lanczos bank (g2d_scal.c 339-360). The chroma steps, sizes and horizontal bank are NV16's. The scaler has banks for the luma horizontal, chroma horizontal and luma vertical filters only, so the chroma's vertical filter uses the luma's bank.
+A packed source differs from NV16 in five words or groups: one plane, with pitch 1 and address 1 zero (`g2d_byte_cal` gives 2 bytes a pixel, g2d.c 368-370); no coarse decimation; control word 0x101, since `filter_type` is 1 only for codes above 0x23 (g2d_scal.c 287-290); and the vertical luma bank, `linearcoefftab32` (g2d_scal.c 19-26, phase p with taps 64 - 2p and 2p) instead of the Lanczos bank (g2d_scal.c 339-360). The chroma steps, sizes and horizontal bank are NV16's.
+
+The [scaler registers](../drivers/g2d/g2d_mixer_type.h) provide coefficients
+for horizontal luma and chroma and vertical luma. There is no separate
+vertical chroma bank. The host models vertical chroma as linear interpolation
+for packed 4:2:2 and for the [YU12 replay](#jpeg-replay). The packed path
+uses the luma step and phase for chroma vertically. The replay uses half
+the luma step and a chroma phase of −1/4 sample. At output row `j`,
+the source coordinate is `2j − 1/4`, or phase 24 of 32 after row `2j − 1`.
+The linear weights are 16 and 48 divided by 64. Repeat the first row at
+the top edge. This prediction leaves other YU12 phases untested.
 
 In the vendor driver the csc0 path never runs for a real frame: g2d_mixer.c 202 reads `if (src->resize.w == 0 || src->resize.h)`, which refuses every job with a nonzero height. The builder takes only its conversion order; the scaler words come from g2d_scal.c, which the vendor's bitblt path reaches.
 

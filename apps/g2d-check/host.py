@@ -163,8 +163,9 @@ def jpeg_reference(jpeg):
 def scaled_bgra(y, u, v):
     """g2d_scal.c lan2coefftab32_full. Y step 4 uses bank 14 at phase 0.
     Chroma step 2 starts at -1/4, hence sample -1 at phase 24. Vertical
-    filtering shares bank 14, horizontal chroma uses bank 9. The packed
-    check predicts vertical first, rounding each pass and repeating edges.
+    chroma uses linear interpolation (16 and 48 at phase 24), horizontal
+    chroma uses bank 9. Round each pass, vertical first. These phases
+    have nonnegative taps summing to 64, so neither pass can overflow.
     """
     import numpy as np
 
@@ -173,7 +174,7 @@ def scaled_bgra(y, u, v):
         return (sum(k * a[np.clip(at + i, 0, len(a) - 1)] for i, k in enumerate(taps)) + 32) >> 6
 
     def chroma(a):
-        rows = filt(a, 2, -2, (2, 22, 29, 11))
+        rows = filt(a, 2, -1, (16, 48))
         return filt(rows.T, 2, -2, (1, 22, 34, 7)).T - 128
 
     kernel = (17, 30, 17)
