@@ -32,7 +32,10 @@ void npu_graphs_init(void);
 void npu_graphs_main(void);
 /* The OS preserves explicit placement. Only the IRQ core may open the ring. */
 static uint32_t main_affinity;
-uint32_t ss_npu_core(void) { return 1; }
+#ifndef OS_NPU_CORE
+#define OS_NPU_CORE 1u
+#endif
+uint32_t ss_npu_core(void) { return OS_NPU_CORE; }
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity)
 {
     (void)priority;

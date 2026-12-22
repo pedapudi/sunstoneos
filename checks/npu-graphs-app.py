@@ -162,8 +162,10 @@ run([sys.executable, str(APP / 'queue-aliases.py'), '--graph', 'graph-relu', '--
 long_names = json.loads((long / 'list.json').read_text())['npu_models']
 long_model = json.loads((long / 'models.json').read_text())['models'][0]['model']
 kinds[long_model['sha256']] = 2   # the repeated operation writes the same ReLU of its immutable input
+# Use the alternate IRQ route here so hard-coding the normal core 1 also fails the placement check.
 status, text, raw = image('joined-long', long_names, long / 'models.json', long / 'npu.json', True,
-                          defines=['NPU_GRAPHS_JOINED=1', 'QUEUE_JOBS=1', 'QUEUE_KMAX=1', 'JOINED_ROUNDS=2'])
+                          defines=['NPU_GRAPHS_JOINED=1', 'QUEUE_JOBS=1', 'QUEUE_KMAX=1', 'JOINED_ROUNDS=2',
+                                   'OS_NPU_CORE=0u'])
 assert status == 0 and raw and 'IDLE_STARTS 3\n' in text, text
 assert not matches(raw, host.queue_expectation([1], 1, joined=2))
 assert host.decode(raw, queue=True)['queue'][-1]['status'] == 'match'
