@@ -68,7 +68,8 @@ as `registers` and checks `cpu7_register_batches` each second. The stream
 mask and bandwidth cover cores 2–5 only. Omit the file for version 12
 with all five streams. Compare both runs’ chase latency and device rates
 alongside wake timing because removing a stream also changes shared memory
-traffic. The historical five-stream decision applies only to the baseline.
+traffic. The decoder omits the five-stream predictions, `in_range` and `decision`
+for version 13. It still checks device outputs, clocks and progress.
 
 The small sweep times each wake with the 24 MHz physical counter.
 `control.segments` reports means and maxima for paired releases.

@@ -177,9 +177,9 @@ def decode_sweep(raw, result, registers):
         if len(raw) == SUSTAINED_BYTES:
             result['control']['competitor'] = 'registers' if registers else 'stream'
     result['sweep'] = sweep_ratios(result['phases'])
-    result['checks'] = sweep_checks(result)
-    result['in_range'] = all(c['ok'] for c in result['checks'])
+    result['checks'] = sweep_checks(result, predictions=not registers)
     if not registers:  # Stage 1b compares against five streams.
+        result['in_range'] = all(c['ok'] for c in result['checks'])
         result['decision'] = sweep_decision(result)
     return result
 
@@ -401,15 +401,8 @@ def sweep_ratios(p):
     return out
 
 
-def sweep_checks(r):
-    """The ranges of the stage-1b hypothesis (docs/designs/concurrent-accel.md, "Stage 1b")."""
-    out = []
-
-    def check(name, value, low=None, high=None):
-        ok = value is not None and (low is None or value >= low) and (high is None or value <= high)
-        out.append({'name': name, 'value': value, 'low': low, 'high': high, 'ok': ok})
-
-    p, s = r['phases'], r['sweep']
+def sweep_predictions(p, s, check):
+    """Rate and latency predictions for the five-stream sweep only."""
     for i, low, high in ((1, 3, 5), (2, 5, 7), (3, 6.0, 7.0), (4, 7, 10)):
         check('stream gb/s %s' % p[i]['name'], p[i]['stream_gb_per_second'], low, high)
     for i, low, high in ((1, 10, 30), (2, 35, 55), (3, 48, 60), (4, 40, 65)):
@@ -424,6 +417,18 @@ def sweep_checks(r):
           int(all(a < b for a, b in zip(medians, medians[1:]))), 1, 1)
     for i in range(1, PHASES):
         check('npu job time over chase ratio %s' % p[i]['name'], s[i]['npu_over_chase'], -0.25, 0.25)
+
+
+def sweep_checks(r, predictions):
+    out = []
+
+    def check(name, value, low=None, high=None):
+        ok = value is not None and (low is None or value >= low) and (high is None or value <= high)
+        out.append({'name': name, 'value': value, 'low': low, 'high': high, 'ok': ok})
+
+    p, s = r['phases'], r['sweep']
+    if predictions:
+        sweep_predictions(p, s, check)
     for i in range(PHASES):
         check('chase samples %s' % p[i]['name'], p[i]['chase']['samples'], 1000)
         check('chase overflow %s' % p[i]['name'], p[i]['chase']['overflow'], 0, 0)

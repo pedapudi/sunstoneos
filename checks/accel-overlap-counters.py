@@ -200,7 +200,10 @@ def main():
     subprocess.run([str(writer), str(path), 'registers'], check=True)
     raw = path.read_bytes()
     trial = host.decode(raw)
-    assert not host.failures(trial) and 'decision' not in trial
+    assert not host.failures(trial) and 'decision' not in trial and 'in_range' not in trial
+    names = {c['name'] for c in trial['checks']}
+    assert 'mismatches' in names and 'chase median rises with bandwidth' not in names
+    assert not any(name.startswith('stream gb/s') for name in names)
     assert trial['phases'][3]['name'] == 'cores-2-5' and trial['phases'][3]['stream_sweeps'] == 60 * 406
     assert trial['phases'][4]['stream_mask'] == 16
     assert trial['control']['competitor'] == 'registers' and control['competitor'] == 'stream'

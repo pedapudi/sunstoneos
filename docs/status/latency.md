@@ -77,8 +77,8 @@ latency remain open. [Workload and masks](../designs/scheduler-latency-measureme
 On port 3-1 the [mixed workload](../designs/concurrent-accel.md#sustained-progress)
 ran one periodic ADC reader alongside both accelerator queues and five
 memory streams. The reader shared its CPU with a stream in each run.
-All 60,000 releases per run met the 1 ms read deadline. The 10 µs p99.99
-wake target remains open.
+All 60,000 releases per run met the 1 ms read deadline. With streaming on the
+reader’s core, wake p99.99 exceeded 10 µs on both CPUs.
 
 | Reader | Wake p99.99 | Wakes over 10 µs | Read completion p99.99 / max | GPU / NPU jobs per second | CPU traffic |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -189,6 +189,29 @@ wakes over 10 µs. All seven slowest wakes had already taken
 10.167–13.625 µs by the switch request. The longest read took 186.750 µs.
 [CPU7 record](../evidence/latency.jsonl) `1797957697760851557-23076b17`.
 
+### CPU7 met the wake target with a register workload on the same core
+
+Two one-minute runs used the same audited image, models and vectors.
+The same lower-priority task on CPU7 either streamed through 4 MiB or
+incremented a register. CPUs 2–5 streamed in both runs. With register
+arithmetic, CPU7 wake p99.99 fell from 17.875 to 5.292 µs and the longest
+wake took 5.625 µs. All 60,000 reads per run met 1 ms. Both accelerators
+advanced in every interval and retired with correct outputs.
+[Matched records](../evidence/latency.jsonl) `1797967812139299268-eaa3f7e0`
+and `1797967919489347944-14b0d719`.
+
+The 5.292 µs result applies to this workload. Aggregate streaming rose
+from 6.36 to 6.60 GB/s, while mean dependent-load latency on CPU0 fell
+from 1,275.3 to 1,132.7 ns. The comparison cannot separate private cache
+effects from changes in shared memory traffic.
+
+To keep memory streams off a reader’s core, exclude that core from bulk
+workers’ affinity masks in `ss_task_create_static_affinity_set`. Workers
+can migrate among the remaining eligible cores. Applications that also
+need a dedicated real-time core set can declare `ss_rt_cores` and use
+`ss_bulk_core_mask()` for bulk tasks. That declaration also partitions L3.
+[Placement guide](../application-guide.md#separating-real-time-tasks-from-bulk-memory-work)
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
@@ -233,7 +256,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-29 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+31 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -266,4 +289,6 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1797956104386745897-a2d4f677` | 2026-12-22 | 3-1 | `6ee191faf10e` | returned | failed | run_total 82.979 s, paired 60000 wakes, missed 0 reads, mean_cleanup 1.427 µs, mean_prologue 3.848 µs, mean_restore 0.42 µs, mean_save 1.503 µs, mean_select 1.842 µs, mean_service 3.611 µs, mean_to_vector 0.447 µs, tail_over_10us_at_irq_exit 6 wakes, wake_p50 13.042 µs, wake_p99 18.958 µs, wake_p999 21.208 µs, wake_p9999 23.042 µs, wake_max 24.875 µs, wake_over_10us 54677 wakes, read_p9999 407.875 µs, read_max 421.292 µs, streams 6.31 GB/s, gpu 3625.8 jobs/s, npu 79216.9 jobs/s, thermal_rows 481, old_prediction_misses 7 |
 | `1797956542928095085-0e3bdc18` | 2026-12-22 | 3-1 | `648e862f1cb1` | returned | failed | run_total 82.89 s, paired 60000 wakes, missed 0 reads, mean_to_vector 0.43 µs, mean_prologue 2.011 µs, mean_service 3.691 µs, mean_save 1.087 µs, mean_select 1.769 µs, mean_restore 0.393 µs, mean_cleanup 0.673 µs, tail_over_10us_at_irq_exit 6 wakes, wake_p50 9.958 µs, wake_p9999 19.292 µs, wake_max 21.625 µs, wake_over_10us 29293 wakes, read_p9999 139.792 µs, read_max 170.917 µs, streams 6.33 GB/s, gpu 3626.1 jobs/s, npu 79767.4 jobs/s, thermal_rows 481, old_prediction_misses 7 |
 | `1797957697760851557-23076b17` | 2026-12-22 | 3-1 | `0a93bc25b110` | returned | failed | run_total 82.906 s, paired 60000 wakes, missed 0 reads, mean_to_vector 0.43 µs, mean_prologue 1.994 µs, mean_service 3.681 µs, mean_save 1.054 µs, mean_select 1.855 µs, mean_restore 0.306 µs, mean_cleanup 0.682 µs, tail_over_10us_at_irq_exit 7 wakes, tail_at_irq_exit_min 10.167 µs, tail_at_irq_exit_max 13.625 µs, wake_p50 9.875 µs, wake_p9999 18.792 µs, wake_max 19.458 µs, wake_over_10us 28477 wakes, read_p9999 151.625 µs, read_max 186.75 µs, streams 6.35 GB/s, gpu 3628.8 jobs/s, npu 80397.1 jobs/s, thermal_rows 481, old_prediction_misses 7 |
+| `1797967812139299268-eaa3f7e0` | 2026-12-22 | 3-1 | `7f7e2bae5d78` | returned | passed | run_total 83.016 s, paired 60000 wakes, missed 0 reads, mean_cleanup 0.2 µs, mean_prologue 1.98 µs, mean_restore 0.346 µs, mean_save 0.848 µs, mean_select 1.913 µs, mean_service 3.411 µs, mean_to_vector 0.423 µs, wake_p50 9.042 µs, wake_p9999 17.875 µs, wake_max 19.292 µs, read_p50 60.625 µs, read_p9999 396.125 µs, read_max 449.542 µs, wake_over_10us 18733 wakes, intervals 60, min_cpu7_sweeps 182, streams 6.36 GB/s, chase_p50 1150.4 ns, chase_mean 1275.3 ns, chase_p99 3065.8 ns, gpu 3630.1 jobs/s, npu 80306.2 jobs/s, thermal_rows 481, cpub_peak 59.21 °C, ddr_peak 54.436 °C, npu_peak 53.382 °C, cpul_peak 58.838 °C, gpu_peak 55.428 °C |
+| `1797967919489347944-14b0d719` | 2026-12-22 | 3-1 | `7f7e2bae5d78` | returned | passed | run_total 82.969 s, paired 60000 wakes, missed 0 reads, mean_cleanup 0.088 µs, mean_prologue 0.151 µs, mean_restore 0.25 µs, mean_save 0.13 µs, mean_select 0.139 µs, mean_service 0.66 µs, mean_to_vector 0.125 µs, wake_p50 1.375 µs, wake_p9999 5.292 µs, wake_max 5.625 µs, read_p50 30.958 µs, read_p9999 107.542 µs, read_max 134.958 µs, wake_over_10us 0 wakes, intervals 60, min_cpu7_register_batches 3725, streams 6.6 GB/s, chase_p50 1055.3 ns, chase_mean 1132.7 ns, chase_p99 2127 ns, gpu 3665.6 jobs/s, npu 86194.8 jobs/s, thermal_rows 481, cpub_peak 64.17 °C, ddr_peak 59.086 °C, npu_peak 57.474 °C, cpul_peak 63.86 °C, gpu_peak 60.512 °C |
 <!-- evidence-table:end -->
