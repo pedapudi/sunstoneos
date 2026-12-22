@@ -12,6 +12,9 @@ alpha-0xff pixel. Two mutants follow, and the decoder must name each:
 - -DEXACT_TRANSPARENT, an engine that copies alpha-0 pixels exactly: the output equals the exact-transparent reference,
   and each operation's alpha-0 sample fails, so the samples alone catch it.
 
+The planar mode converts two flat YU12 frames, one unscaled and one at half size.
+The decoder must detect swapped chroma planes and a write into the final padding byte.
+
 Usage: g2d-check-host.py --output DIR"""
 import argparse
 import importlib.util
@@ -68,6 +71,21 @@ def main():
     for k, o in enumerate(ops):
         if o['result'] != 1 or not o['samples_match']:
             problems.append(f'operation {k + 1}: result {o["result"]}, samples {o["samples"]}')
+    for mode in ('yu12', 'swap', 'overrun', 'refuse'):
+        path = a.output / (mode + '.bin')
+        subprocess.run([str(a.output / 'converting'), str(path), mode], check=True)
+        planar = host.decode(path.read_bytes())
+        if mode == 'refuse':
+            if (planar['passed'] or planar['status'] != 'run failed' or planar['close_result'] != 1 or
+                    not planar['ops'][0]['passed'] or planar['ops'][1]['result'] != -1):
+                problems.append(f'failed second conversion: {planar}')
+            continue
+        if planar['stage'] != 11 or planar['passed'] != (mode == 'yu12') or not planar['source_unchanged']:
+            problems.append(f'{mode}: unexpected planar result {planar}')
+        if mode == 'yu12':
+            yu12 = planar
+        elif planar['output_matches'] or any(op['passed'] for op in planar['ops']):
+            problems.append(f'{mode}: each operation should fail its output comparison')
     mutant = host.decode(build_and_run(a.output, 'unconverting', ['-DNO_CONVERT']))['crc']
     if mutant['output_matches'] or not mutant['output_unconverted']:
         problems.append(f'the unconverting engine was not named: {mutant}')
@@ -80,13 +98,14 @@ def main():
                 s['alpha_ff']['board'] != s['alpha_ff']['expected']:
             problems.append(f'exact-transparent operation {k + 1}: the alpha-0 sample alone must fail: {s}')
     (a.output / 'result.json').write_text(json.dumps({'passed': not problems, 'problems': problems, 'record': record,
-                                                      'mutant_crc': mutant, 'exact_transparent': exact},
+                                                      'yu12': yu12, 'mutant_crc': mutant, 'exact_transparent': exact},
                                                      indent=2) + '\n')
     if problems:
         sys.exit('FAIL ' + '; '.join(problems))
     print(f"PASS g2d-check plan and decoder agree: output {crc['output']}, source {crc['source']} unchanged, "
           f"{sum(len(o['samples']) for o in ops)} samples; the unconverting engine is named ({mutant['output']}); "
-          f"the exact-transparent engine is named ({exact['crc']['output']}) and fails both alpha-0 samples")
+          f"the exact-transparent engine is named ({exact['crc']['output']}) and fails both alpha-0 samples. "
+          "YU12 matches both colours and rejects swapped chroma and a guard overwrite.")
 
 
 if __name__ == '__main__':
