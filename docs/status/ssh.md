@@ -17,6 +17,12 @@ partial saves under one port lock.
 [Discovery](../../checks/sunstone-discovery.py) ·
 [Setup handler](../../checks/ssh-info.py)
 
+When the network reports a failed socket, the SSH task ends the connection
+even if both incoming data and a reply are waiting. A normal TCP FIN still
+lets the engine consume the last input bytes. The [host check](../../checks/ssh-admission.c)
+uses the OS service loop, socket rings and a simulated engine with pending
+output. Reconnection after an external access-point outage needs a board test.
+
 ## Capabilities
 
 | Capability | Board-demonstrated scope | Evidence |

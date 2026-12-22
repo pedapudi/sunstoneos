@@ -541,6 +541,53 @@ static void test_wifi_probe(void)
     wifi_built=false;
     current_task=0;
 }
+/* The engine cannot consume more input until its pending output leaves.
+ * The socket rings and service loop are the ones used on the board. */
+size_t ssh_conn_input(struct ssh_conn *c,const uint8_t *p,size_t n,uint64_t now)
+{
+    assert(c->phase!=PH_DONE);
+    return c->out_len?0:n;
+}
+uint64_t ssh_conn_poll(struct ssh_conn *c,uint64_t now){return UINT64_MAX;}
+size_t ssh_conn_output(struct ssh_conn *c,const uint8_t **p){*p=c->out;return c->out_len;}
+void ssh_conn_sent(struct ssh_conn *c,size_t n){assert(n<=c->out_len);c->out_len-=n;}
+void ssh_conn_eof(struct ssh_conn *c,uint64_t now){assert(c->phase!=PH_DONE);c->phase=PH_DONE;}
+
+static void test_connection_end(void)
+{
+    const unsigned ends[]={SS_ST_EOF,SS_ST_ERROR};
+    for(unsigned i=0;i<2;++i){
+        struct ss_shared shared={0};
+        struct ss_kernel net;
+        uint8_t tx[8]={0},rx[8]={0},pending=1;
+        struct ssh_conn engine={.phase=PH_PACKETS,.out=&pending,.out_len=1};
+        struct conn k={.ssh=&engine};
+        ss_kernel_init(&net,&shared,tx,sizeof tx,rx,sizeof rx);
+        ss_sock_attach(&k.ring,&shared,tx,rx,NULL,NULL);
+        assert(ss_sock_send(&k.ring,rx,sizeof rx)==sizeof tx);
+        assert(ss_kernel_read(&net));
+        net.rx_prod=1;
+        ss_kernel_publish(&net);
+        service(&k);
+        assert(k.held&&!k.eof&&ss_sock_wait_prepare(&k.ring,SS_WAIT_TX));
+        net.status=ends[i];
+        assert(ss_kernel_publish(&net));
+        ss_sock_wait_done(&k.ring);
+        service(&k);
+        if(ends[i]==SS_ST_ERROR){
+            assert(k.eof&&engine.phase==PH_DONE&&!k.held);
+            assert(!k.ring.rx_cons&&engine.out_len==1);
+        }else{
+            /* FIN preserves outstanding input until the peer takes output. */
+            assert(!k.eof&&k.held);
+            net.tx_cons=sizeof tx;
+            ss_kernel_publish(&net);
+            service(&k);
+            assert(k.eof&&engine.phase==PH_DONE&&k.ring.rx_cons==1&&!engine.out_len);
+        }
+    }
+}
+
 static void test_listener_close(void)
 {
     struct net_sock *const sock=(struct net_sock *)&posted;
@@ -595,6 +642,7 @@ int main(void)
     test_restart();
     test_board_name();
     test_listener_close();
+    test_connection_end();
     test_wifi_probe();
     test_ring_memory();
     ssh.app_count=ssh.board_first=1;ssh.answer=1;ssh.requested=2;
@@ -608,6 +656,6 @@ int main(void)
     test_cancel();
     test_internal_stages();
     assert(loans&&!lending);
-    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, stop commands, board name, listener close, cancellation and the board settings commands pass");
+    puts("SSH app pipeline admission, timeout, direct transfer, watch, EOF, stop commands, board name, listener close, link loss, cancellation and the board settings commands pass");
     return 0;
 }
