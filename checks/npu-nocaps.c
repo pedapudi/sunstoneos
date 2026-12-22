@@ -109,7 +109,7 @@ static int queue_open(void *c, unsigned depth) { (void)c; (void)depth; return 0;
 static struct ss_npu_queue ring;
 static void queue(void)
 {
-    const struct ss_npu_queue_backend b = {identity, backend_i, backend_v, queue_open, backend_i, start, finish, cache, backend_i, notify, backend_v};
+    const struct ss_npu_queue_backend b = {identity, backend_i, backend_v, queue_open, backend_i, start, finish, cache, backend_v, backend_i, notify, backend_v};
     assert(ss_npu_queue_service_bind(&ring, &b, NULL));
     const size_t tensors = (size_t)HANDLES * (INPUTS + OUTPUTS), links = 100;
     const unsigned depth = 4;

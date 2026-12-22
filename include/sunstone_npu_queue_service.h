@@ -16,7 +16,10 @@ struct ss_npu_queue_backend {
     int (*close)(void *);
     int (*start)(void *, unsigned, uint64_t, uint64_t, uint64_t);
     int (*finish)(void *, uint64_t);
+    /* The producer issues all cache ranges for a group, then completes
+     * them once before changing ownership. Empty transfers call neither. */
     void (*cache)(void *, uintptr_t, size_t);
+    void (*cache_complete)(void *);
     int (*doorbell)(void *);
     void (*notify)(void *, uintptr_t, int);
     void (*wait)(void *);

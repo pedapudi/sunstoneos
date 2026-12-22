@@ -12,7 +12,7 @@ static int ready(struct ss_npu_queue *q)
 int ss_npu_queue_service_bind(struct ss_npu_queue *q,const struct ss_npu_queue_backend *b,void *ctx)
 {
     if(bound||!q||!b||!b->identity||!b->on_core||!b->request||!b->open||!b->close||
-       !b->start||!b->finish||!b->cache||!b->doorbell||!b->notify||!b->wait)return 0;
+       !b->start||!b->finish||!b->cache||!b->cache_complete||!b->doorbell||!b->notify||!b->wait)return 0;
     q->backend=*b;q->context=ctx;q->job_limit=UINT64_MAX;bound=q;atomic_store(&q->state,IDLE);return 1;
 }
 int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_npu_queue_edge *links,size_t count,
@@ -213,8 +213,9 @@ int ss_npu_queue_dirty(struct ss_npu_queue *q,ss_npu_handle handle,
     if(offset+bytes>d->end)d->end=offset+bytes;
     return 1;
 }
-static void clean_dirty(struct ss_npu_queue *q,struct ss_npu_queue_handle *h,unsigned kind)
+static unsigned clean_dirty(struct ss_npu_queue *q,struct ss_npu_queue_handle *h,unsigned kind)
 {
+    unsigned pending=0;
     unsigned count=kind==SS_NPU_INPUT?h->inputs:h->outputs;
     struct ss_npu_tensor *t=kind==SS_NPU_INPUT?h->input:h->output;
     for(unsigned i=0;i<count;++i){
@@ -222,27 +223,32 @@ static void clean_dirty(struct ss_npu_queue *q,struct ss_npu_queue_handle *h,uns
         if(!d->end)continue;
         size_t first=d->first&~(size_t)63,end=(d->end+63)&~(size_t)63;
         q->backend.cache(q->context,(uintptr_t)t[i].data+first,end-first);
+        pending=1;
         d->first=d->end=0;
     }
+    return pending;
 }
 /* Membership is fixed before the first job. Skip empty bitmap words and
  * visit only the handles sharing this lease, in ascending handle order. */
 static void transfer_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsigned to_device)
 {
+    unsigned pending=0;
     const unsigned words=ss_npu_queue_member_words(q->handles);
     for(unsigned w=0;w<words;++w){
         for(uint32_t bits=g->members[w];bits;bits&=bits-1){
             struct ss_npu_queue_handle *h=&q->handle[32u*w+__builtin_ctz(bits)];
             if(to_device){
-                clean_dirty(q,h,SS_NPU_INPUT);
-                clean_dirty(q,h,SS_NPU_OUTPUT);
+                pending|=clean_dirty(q,h,SS_NPU_INPUT);
+                pending|=clean_dirty(q,h,SS_NPU_OUTPUT);
             }else{
+                pending|=h->outputs;
                 for(unsigned i=0;i<h->outputs;++i)
                     q->backend.cache(q->context,(uintptr_t)h->output[i].data,
                         (h->output[i].bytes+63)&~(size_t)63);
             }
         }
     }
+    if(pending)q->backend.cache_complete(q->context);
     g->device_owned=to_device;
 }
 int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,

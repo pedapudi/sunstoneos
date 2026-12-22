@@ -86,7 +86,8 @@ static struct npu_runtime_queue direct;
 SS_LINKED_TASKS(npu_idle_power, direct.power_task_state);
 static struct npu_queue_job job;
 static struct npu_queue_fence hardware_fence;
-static unsigned opened,closed,cache_stride;
+static unsigned opened,closed;
+enum { QUEUE_CACHE_LINE_BYTES = 64 };
 static uint64_t original_sctlr;
 static BaseType_t *irq_woken;
 static unsigned masked_dispatch;
@@ -243,7 +244,7 @@ static int open_queue(void *unused,unsigned depth)
         if(!os_npu_queue_prepare_edges(rt))return QFAIL(0x704);
     }
     if(!rt||!edges_prepared||
-       (cache_stride=aarch64_device_cache_stride())!=64)return QFAIL(0x705);
+       aarch64_device_cache_stride()!=QUEUE_CACHE_LINE_BYTES)return QFAIL(0x705);
     if(!link_requested(rt))return QFAIL(0x706);
     for(unsigned i=0;i<rt->slots;++i){
         struct npu_runtime_slot *s=&rt->slot[i];
@@ -341,8 +342,14 @@ static void cache(void *unused,uintptr_t address,size_t bytes)
     /* UCI permits CIVAC at EL0. Outputs have no dirty CPU lines during the
      * device lease, so CIVAC after completion cannot overwrite device data.
      * IVAC is deliberately avoided: it is undefined at EL0. */
-    for(size_t offset=0;offset<bytes;offset+=cache_stride)
+    for(size_t offset=0;offset<bytes;offset+=QUEUE_CACHE_LINE_BYTES)
         CPU_CLEAN_INVALIDATE(address+offset);
+}
+static void cache_complete(void *unused)
+{
+    (void)unused;
+    /* All ranges share one handoff. Complete every CIVAC before the
+     * producer publishes a job or regains access to the outputs. */
     CPU_DSB();
 }
 /* FreeRTOS task notifications can unmask interrupts. Defer the wake until
@@ -415,6 +422,7 @@ int os_npu_queue_sdk_bind(void)
         start,
         finish,
         cache,
+        cache_complete,
         doorbell,
         notify,
         wait_event,

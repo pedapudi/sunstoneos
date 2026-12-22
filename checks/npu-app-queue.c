@@ -12,6 +12,7 @@ static struct ss_npu_queue q;
 enum { PACK = 145 };
 static _Alignas(64) unsigned char input[PACK][64],output[PACK][64];
 static unsigned sparse;
+static unsigned cache_batches,completed_ranges;
 static unsigned starts,finishes,bells,cache_calls,requests,notifications,waits;
 static unsigned running,race,fault,inside,closed,linked,admission_failure;
 /* The joined sequence (mode 10): the backend's registrations, its answer (1 joins, 0 refuses, -1 retains), the hardware
@@ -66,6 +67,7 @@ static int complete_native(void *c){(void)c;return fault==2||timed_out?-1:1;}
 static void notify_native(void *c){(void)c;}
 static int start(void *c,unsigned h,uint64_t seq,uint64_t after,uint64_t timeout)
 {
+    assert(completed_ranges==cache_calls);
     (void)c;assert(!running&&h&&h<=2+(native_command[2].owner!=NULL)&&seq==starts+1&&after<seq&&timeout==100);
     struct npu_queue_fence dep=after?(struct npu_queue_fence){&native_queue,after}:(struct npu_queue_fence){0};
     return npu_queue_submit(&native_queue,&native_job,&native_command[h-1],dep,timeout,&native_fence);
@@ -85,6 +87,21 @@ static void cache(void *c,uintptr_t addr,size_t bytes)
         assert(addr==(uintptr_t)(cache_calls<4?initial[cache_calls]:repeat[cache_calls%4]));
     }
     ++cache_calls;
+}
+static void cache_complete(void *c)
+{
+    (void)c;
+    assert(cache_calls>completed_ranges);
+    if(sparse){
+        /* Each pass first lends the group, then takes it back. At completion
+         * the old owner still holds it and this submit is not yet published. */
+        const unsigned acquire=cache_batches%2;
+        assert(q.group[q.handle[0].group].device_owned==acquire);
+        assert(atomic_load(&q.published)==cache_batches/2+acquire);
+        assert(cache_calls-completed_ranges==(acquire?3u:cache_batches?1u:4u));
+    }
+    completed_ranges=cache_calls;
+    ++cache_batches;
 }
 static int doorbell(void *c)
 {
@@ -128,7 +145,7 @@ static void linked_case(void)
     memset(input[0],71,64);
     struct ss_npu_fence f1,f2,f3,f4;
     assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f1)==1);
-    assert(cache_calls==3); /* Two outputs and the external input, each once. */
+    assert(cache_calls==3&&cache_batches==1); /* Two outputs and the external input, each once. */
     assert(ss_npu_queue_submit(&q,b,f1,100,&f2)==1&&starts==1&&bells==1&&cache_calls==3);
     assert(!ss_npu_queue_tensor(&q,b,SS_NPU_OUTPUT,0,&t));
     assert(!ss_npu_queue_dirty(&q,a,SS_NPU_INPUT,0,0,1));
@@ -138,7 +155,7 @@ static void linked_case(void)
     assert(ss_npu_queue_acquire(&q,f1)==0&&ss_npu_queue_acquire_handle(&q,a)==0);
     complete();
     assert(ss_npu_queue_acquire(&q,f1)==1&&cache_calls==5&&output[1][0]==71);
-    assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==5);
+    assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==5&&cache_batches==2&&completed_ranges==5);
     assert(ss_npu_queue_release(&q,f1)&&ss_npu_queue_release(&q,f2));
     /* Writing the aliased input marks the owning producer output. */
     assert(ss_npu_queue_tensor(&q,b,SS_NPU_INPUT,0,&t));((unsigned char *)t.data)[0]=33;
@@ -149,7 +166,7 @@ static void linked_case(void)
     assert(ss_npu_queue_submit(&q,a,f3,100,&f4)==1&&cache_calls==6);
     complete();assert(ss_npu_queue_release(&q,f4));
     assert(ss_npu_queue_acquire(&q,f1)==-1);
-    assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==8);
+    assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==8&&cache_batches==4&&completed_ranges==8);
     assert(ss_npu_queue_tensor(&q,a,SS_NPU_OUTPUT,0,&t));
     assert(ss_npu_queue_close(&q)==0&&ss_npu_queue_service_step(&q)==1&&closed);
     puts("PASS declared alias, connected lease, dependency refill, dirty ownership and released receipt recovery");
@@ -184,12 +201,13 @@ static int sequence_case(const char *name)
          * from registration on: the first submit cleans all four, and neither part's output is the CPU's until it ends. */
         const ss_npu_handle s=register_pair();
         assert(ss_npu_queue_tensor(&q,s,SS_NPU_INPUT,0,&t)==0);   /* no tensors of its own */
-        assert(ss_npu_queue_submit(&q,s,(struct ss_npu_fence){0},100,&f)==1&&starts==1&&running==3&&cache_calls==4);
+        assert(ss_npu_queue_submit(&q,s,(struct ss_npu_fence){0},100,&f)==1&&starts==1&&running==3&&cache_calls==4&&cache_batches==1);
         assert(ss_npu_queue_acquire_handle(&q,b)==0&&ss_npu_queue_acquire_handle(&q,a)==0);
         assert(!ss_npu_queue_tensor(&q,b,SS_NPU_OUTPUT,0,&t));
         complete();
         assert(events==1&&finishes==1&&ss_npu_queue_status(&q,f)==1);
         assert(ss_npu_queue_acquire_handle(&q,b)==1&&cache_calls==6&&output[0][0]==41&&output[1][0]==43);
+        assert(cache_batches==2&&completed_ranges==6);
         assert(ss_npu_queue_release(&q,f)==1);
         puts("PASS a joined sequence runs its parts as one job with one completion and one tensor group");return 0;
     }
@@ -272,7 +290,7 @@ int main(int argc,char **argv)
     if(mode>=3&&mode<=7)linked=1;
     if(mode>=4&&mode<=7)admission_failure=(unsigned)mode;
     const struct ss_npu_queue_backend b={identity,on_core,request,open_backend,close_backend,
-        start,finish,cache,doorbell,notify,wait,sequence};
+        start,finish,cache,cache_complete,doorbell,notify,wait,sequence};
     const struct npu_queue_ops ops={validate_native,start_native,complete_native,notify_native};
     assert(npu_queue_init(&native_queue,&ops,&q));
     for(unsigned i=0;i<2;++i){
@@ -326,7 +344,7 @@ int main(int argc,char **argv)
             assert(ss_npu_queue_release(&q,f)&&ss_npu_queue_acquire_handle(&q,PACK)==1);
             /* First use cleans the external input and all three outputs.
              * Later submits clean one dirty alias. Every acquire touches three outputs. */
-            assert(cache_calls==7+i*4);
+            assert(cache_calls==7+i*4&&completed_ranges==cache_calls&&cache_batches==2*(i+1));
         }
         assert(ss_npu_queue_close(&q)==0&&ss_npu_queue_service_step(&q)==1&&closed);
         puts("PASS repeated sparse group handoff across empty bitmap words and ring wraps");return 0;
@@ -377,10 +395,13 @@ int main(int argc,char **argv)
     assert(ss_npu_queue_release(&q,f5)&&ss_npu_queue_release(&q,injected));
     task=2;assert(ss_npu_queue_status(&q,f5)==-1);task=1;
     struct ss_npu_fence f7,f8;
+    /* Both groups return to the device without any new CPU writes. */
+    const unsigned batches=cache_batches;
     assert(ss_npu_queue_submit(&q,a,injected,100,&f7)==1);
     complete();assert(ss_npu_queue_release(&q,f7));
     assert(ss_npu_queue_submit(&q,bh,f7,100,&f8)==1);
     complete();assert(ss_npu_queue_release(&q,f8));
+    assert(cache_batches==batches&&cache_calls==8);
     /* Recycled receipts cannot strand independent handle leases either. */
     assert(ss_npu_queue_acquire(&q,f1)==-1);
     assert(ss_npu_queue_acquire_handle(&q,a)==1&&ss_npu_queue_acquire_handle(&q,bh)==1);
