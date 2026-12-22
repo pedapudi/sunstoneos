@@ -84,6 +84,26 @@ static void publish_time(void *unused)
     ++time_generation;
     os_time_changed();
 }
+static void publish_usb(void *unused)
+{(void)unused;os_application_usb_changed();}
+static void usb_worker(void *unused)
+{
+    (void)unused;
+    const uint64_t seen=ss_usb_generation();
+    host_run_now(publish_usb,NULL);
+    ss_usb_wait_since(seen,5000000);
+    assert(!host_time_us()&&!waiters);
+
+    host_run_at(1000,publish_time,NULL);
+    host_run_at(2000,publish_usb,NULL);
+    ss_usb_wait_since(ss_usb_generation(),5000000);
+    assert(host_time_us()==2000&&!waiters&&!certificates);
+    assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+
+    host_run_at(3000,publish_usb,NULL);
+    assert(application_wait_until(4000)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(host_time_us()>=4000&&!waiters);
+}
 static void time_owner(void *unused)
 {
     (void)unused;
@@ -183,6 +203,11 @@ static void sleeper(void *unused)
 int main(int argc,char **argv)
 {
     host_timer_handler(sunstone_deadline_irq);
+    if(argc>1&&!strcmp(argv[1],"usb")){
+        host_rtos_run(usb_worker,NULL,4,6000000);
+        puts("PASS USB changes before and after worker registration leave other waits alone");
+        return 0;
+    }
     if(argc>1&&!strcmp(argv[1],"sleep")){
         past=1;
         host_rtos_run(sleeper,NULL,4,6000000);
