@@ -528,9 +528,12 @@ static void fail(enum fault f,uint32_t detail)
     note(f,detail);
     teardown();
     if(bt.phase==CLOSED)ble.le.sending=0; /* the closed port reads no packet: each link can be freed */
-    if(bt.phase==CLOSED&&bt.status.ready_us&&!atomic_load_explicit(&bt.close_wanted,memory_order_acquire)){
+    if(bt.phase==CLOSED&&bt.ready.ready_us&&!atomic_load_explicit(&bt.close_wanted,memory_order_acquire)){
         bt.phase=ENDING;bt.restart_at=now_us()+RESTART_US;
-        if(bt.status.restarts<UINT8_MAX)++bt.status.restarts;
+        /* A restart may fail before identification, or end during the delay.
+         * Keep the reason for retrying but no identity or timing from the last start. */
+        bt.status=(struct ss_bluetooth_status){.fault=bt.status.fault,.fault_detail=bt.status.fault_detail,
+            .restarts=bt.status.restarts<UINT8_MAX?bt.status.restarts+1:UINT8_MAX};
         publish(SS_BLUETOOTH_STARTING);
         return;
     }

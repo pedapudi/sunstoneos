@@ -289,6 +289,12 @@ static void adv_disable_raced(void)
 /* An HCI fault can consume the owner's last wake when Wi-Fi is idle. */
 static void idle_restart(void)
 {
+    bt.status.hci_version=13;
+    bt.status.address_present=1;
+    bt.status.firmware_us=bt.status.open_us=now;
+    ble.le.acl_length=251;
+    ble.le.acl_capacity=14;
+    publish(SS_BLUETOOTH_READY);
     os_classic_notify();
     hci_fails=1;
     os_bluetooth_poll();
@@ -301,6 +307,13 @@ static void idle_restart(void)
     ++now;
     os_bluetooth_poll();
     assert(bt.phase==WAITING&&!ble.declared);
+    /* A failed reopen can still retry because the controller once served. */
+    bt.status.open_us=now;
+    fail(F_BEGIN,7);
+    assert(bt.phase==ENDING&&bt.status.fault==F_BEGIN&&bt.status.fault_detail==7);
+    now+=RESTART_US;
+    os_bluetooth_poll();
+    assert(bt.phase==WAITING);
 }
 /* The radio's bring-up failed, so there is no radio to ask: the service fails at once, and a stop finds it closed. */
 static void no_radio(void)
@@ -312,6 +325,9 @@ static void no_radio(void)
     radio_absent=1;
     os_bluetooth_poll();
     assert(ss_bluetooth_status(&status)==1&&status.state==SS_BLUETOOTH_FAILED&&absent==1&&os_bluetooth_closed()==1);
+    assert(status.fault==F_RADIO&&status.restarts==bt.ready.restarts+2);
+    assert(!status.firmware_us&&!status.open_us&&!status.ready_us&&!status.address_present);
+    assert(!status.hci_version&&!status.le_acl_length&&!status.le_acl_packets);
 }
 /* Run the board case through the owner, replacing the UART and identification.
  * Each scan command completes on a later poll. No Wi-Fi activity wakes the owner. */
