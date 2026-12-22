@@ -18,7 +18,7 @@ if(SUNSTONE_GPU_NSI_PMU AND NOT SUNSTONE_GPU_TIMING)
   message(FATAL_ERROR "SUNSTONE_GPU_NSI_PMU requires SUNSTONE_GPU_TIMING")
 endif()
 option(SUNSTONE_A733_OS_GPU_RECOVERY_TEST
-  "Withhold one completion until the ordinary job deadline in a qualification image" OFF)
+  "Inject an owner timeout after peer submission in the GPU lifecycle image" OFF)
 set(SUNSTONE_A733_OS_GPU_BISECT "" CACHE STRING
   "GPU diagnostic limit: constructor, firmware, jobs:N or layer:K")
 # The render path beside the compute queue (include/gpu_render.h).

@@ -54,7 +54,7 @@ SunstoneOS differs from the PowerVR driver in two respects. Jobs lost to the res
 
 A recovered hang is recorded in breadcrumbs, and the recovery stop breadcrumb carries the guilty serial. A recovery that cannot start fails the service, which writes the board failure record.
 
-The recovery qualification image (`SUNSTONE_A733_OS_GPU_RECOVERY_TEST`) makes the interrupt snapshot observe no completion until the first one, so the owner's first job reaches its deadline on the caller-side path while the peer's job is in flight behind it. Board run `1796896618589387531-fc82b0f4` returned normally. The owner's first job failed with `GPU_QUEUE_HANG` and one recovery followed. The peer's job failed with `GPU_QUEUE_RESET`, and its resubmission, with new inputs, produced all 65 sums. The owner's next job completed with checksum 8,840.
+The [recovery qualification image](../../apps/gpu-lifecycle/README.md) withholds completion observations and wakes the worker on the peer's submission. If the firmware timeline still precedes the peer's serial, the worker injects the owner's timeout. Otherwise it waits for the ordinary deadline. Board run `1796896618589387531-fc82b0f4` returned normally after an ordinary deadline expiry. The owner's first job failed with `GPU_QUEUE_HANG` and one recovery followed. The peer's job failed with `GPU_QUEUE_RESET`, and its resubmission, with new inputs, produced all 65 sums. The owner's next job completed with checksum 8,840.
 
 ## Mapping and cache
 

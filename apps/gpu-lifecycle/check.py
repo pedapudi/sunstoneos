@@ -87,6 +87,7 @@ int gpu_queue_wait(struct gpu_queue_context ctx,struct gpu_queue_record *r,uint3
  if(mode==5 && waits==fail_at)return GPU_QUEUE_TIMEOUT;
  if(mode==13 && waits==fail_at)++r->sequence;
  if(GPU_LIFECYCLE_RECOVERY && waits==1){r->result=GPU_QUEUE_FAULT;r->detail=GPU_QUEUE_HANG;
+  if(!mode)r->reserved=18;
   if(mode==9)r->detail=GPU_QUEUE_RESET;return GPU_QUEUE_FAULT;}
  r->result=GPU_QUEUE_OK;return GPU_QUEUE_OK;
 }
@@ -109,7 +110,7 @@ _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
  const uint32_t *r=data;assert(bytes==88 && r[0]==0x314c5047 && r[6]==8840 && r[10]==1 && r[11]==65);
- if(GPU_LIFECYCLE_RECOVERY){assert(r[1]==2 && r[2]==2 && r[3]==1 && r[4]==1 && r[5]==2 && r[7]==GPU_QUEUE_FAULT && r[8]==GPU_QUEUE_HANG && r[9]==1);assert(r[12]==102);for(unsigned i=13;i<22;++i)assert(!r[i]);}
+ if(GPU_LIFECYCLE_RECOVERY){assert(r[1]==(mode?2u:3u) && r[2]==2 && r[3]==1 && r[4]==1 && r[5]==2 && r[7]==GPU_QUEUE_FAULT && r[8]==GPU_QUEUE_HANG && r[9]==1);assert(r[12]==102 && r[13]==(mode?0u:17u));for(unsigned i=14;i<22;++i)assert(!r[i]);}
  else{assert(r[1]==1 && r[2]==10 && r[3]==10 && r[4]==10 && r[5]==10 && !r[7] && !r[8] && !r[9]);for(unsigned i=0;i<10;++i)assert(r[12+i]==101+i);}
  terminal=0;longjmp(done,1);
 }
@@ -169,17 +170,18 @@ for mode in (0,2,4,14):
 spec=importlib.util.spec_from_file_location('lifecycle_host',ROOT/'apps/gpu-lifecycle/host.py')
 host=importlib.util.module_from_spec(spec);spec.loader.exec_module(host)
 decoder_cases=0
-for mode in (1,2):
+for mode in (1,2,3):
     words=([0x314c5047,1,10,10,10,10,8840,0,0,0,1,65]+[100]*10 if mode==1 else
-           [0x314c5047,2,2,1,1,2,8840,4,11,1,1,65]+[100]+[0]*9)
-    raw=struct.pack('<22I',*words);host.decode(raw);decoder_cases+=1
+           [0x314c5047,mode,2,1,1,2,8840,4,11,1,1,65,100,17 if mode==3 else 0]+[0]*8)
+    raw=struct.pack('<22I',*words);decoded=host.decode(raw);decoder_cases+=1
+    assert decoded.get("pending_peer_us")== (17 if mode==3 else None)
     for index in range(12):
         changed=words.copy();changed[index]^=0x100
         try:host.decode(struct.pack('<22I',*changed))
         except ValueError:decoder_cases+=1
         else:raise AssertionError(('accepted changed field',mode,index))
     for index in range(12,22):
-        changed=words.copy();changed[index]=200000 if mode==1 or index==12 else 1
+        changed=words.copy();changed[index]=200000 if mode==1 or index==12 or (mode==3 and index==13) else 1
         try:host.decode(struct.pack('<22I',*changed))
         except ValueError:decoder_cases+=1
         else:raise AssertionError(('accepted changed timing',mode,index))

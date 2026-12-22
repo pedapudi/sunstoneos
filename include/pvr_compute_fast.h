@@ -37,6 +37,9 @@ struct pvr_compute_fast {
     /* The serial whose deadline expired, or 0. Recovery fails this job with the
      * latched error and every other job in flight with GPU_QUEUE_RESET. */
     uint32_t guilty;
+#ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
+    uint32_t peer_pending_us; /* Peer submission to timeout injection, plus one. */
+#endif
     struct pvr_compute_fast_entry *entry;
     unsigned capacity, head, used;
     uint64_t last_now;

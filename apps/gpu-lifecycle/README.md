@@ -1,8 +1,8 @@
 # Reopen and recover the GPU queue
 
 This application exercises two retained-context operations through the native
-GPU queue. Its application control flow and result decoder are host-verified;
-physical execution remains unqualified. It uses the vector-add program and source record in
+GPU queue. The [GPU status](../../docs/status/gpu.md) lists the qualified
+workloads. The application uses the vector-add program and source record in
 [queue-add](../queue-add/README.md). Every successful job adds 65 unsigned
 32-bit elements, checks every output and requires checksum 8,840. Rotating the
 vectors between jobs rejects output left by an earlier job.
@@ -20,19 +20,25 @@ leases and rising job sequence across the nine explicit reopen calls. A fixed
 peer application shares the first cycle, uses separate ranges in the same
 GPU allocations and completes before the owner closes the GPU.
 
-The recovery image withholds completion observations for the owner's first
-normal vector job until its ordinary 200,000-microsecond deadline expires. On
-the caller-side path the interrupt snapshot observes no completion until the
-first one; on the queued path the service withholds it. The image requires
-that job's `FAULT` record with detail `HANG`, waits for recovery to restart the
-GPU, then checks a second job with a new sequence. The peer submits its own
-job during the owner's first job and acknowledges accepted submission within
-50 scheduler ticks, before the owner waits for its fault. That job is in
-flight at the reset, so it fails with detail `RESET`. The peer resubmits it
-once with new inputs and verifies the new sums. The owner fails the run with
-detail 14 unless the peer saw exactly that reset. The rule that recovery
-fails only the timed-out job is in
-[gpu-fast-path.md](../../docs/designs/gpu-fast-path.md#recovery-fails-the-timed-out-job-and-resets-the-others).
+The recovery image withholds completion records until isolation. The peer
+submits a job after the owner and acknowledges submission within 50 scheduler
+ticks. Its KICK wakes the worker. The worker reads the firmware timeline
+independently of the interrupt handler. If the timeline is below the peer's
+serial of 2 before the owner's deadline, the worker injects a timeout for
+the owner. Mode 3 records the interval from the peer's submission timestamp
+to the worker poll. The pending UPDATE proves that firmware had yet to
+publish completion at the sample. The GPU may finish before reset.
+
+If the peer UPDATE is already visible, the worker waits for the ordinary
+200,000 µs deadline. This gives mode 2, which also applies to the queued
+worker path. Only mode 3 qualifies a timeout with a peer UPDATE pending.
+
+Both modes require the owner's `FAULT` record with detail `HANG` and the
+peer's `FAULT` with detail `RESET`. Each client resubmits once with new
+inputs and verifies all 65 sums. The owner fails the run with
+detail 14 unless the peer saw one reset. The
+[recovery rules](../../docs/designs/gpu-fast-path.md#recovery-preserves-timely-completions-and-reports-missed-deadlines)
+distinguish missed deadlines from work lost during reset.
 This test requires the qualification-only
 `SUNSTONE_A733_OS_GPU_RECOVERY_TEST` build option. It does not establish
 recovery from a GPU that never becomes idle; uncertain idle state retains the
@@ -59,7 +65,7 @@ The result contains 22 little-endian 32-bit words (88 bytes):
 | Word | Field | Ten-cycle image | Recovery image |
 | --- | --- | --- | --- |
 | 0 | Format magic | `0x314c5047` | `0x314c5047` |
-| 1 | Mode | 1 | 2 |
+| 1 | Mode | 1 | 2 or 3 |
 | 2 | Successful opens, including recovery | 10 | 2 |
 | 3 | Successful closes | 10 | 1 |
 | 4 | Owner's successful jobs | 10 | 1 |
@@ -70,7 +76,9 @@ The result contains 22 little-endian 32-bit words (88 bytes):
 | 9 | Successful recoveries | 0 | 1 |
 | 10 | Successful peer jobs | 1 | 1 |
 | 11 | Elements per successful job | 65 | 65 |
-| 12–21 | Successful owner job times in microseconds | Ten times | One time, nine zero words |
+| 12 | First successful owner job time in µs | First time | Only time |
+| 13 | Second time in µs | Second job | Mode 3 peer interval, otherwise zero |
+| 14–21 | Remaining owner job times in µs | Eight times | Zero |
 
 [host.py](host.py) validates the complete payload, exact lifecycle counts and
 completion times below the job deadline. The runner's GPU receipt and retained
