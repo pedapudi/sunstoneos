@@ -432,7 +432,16 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     fd = ss_open(&fs, "/logs/cfg.tmp", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL);
     stream_fill(buf, 7, 0, 900); T(ss_write(&fs, fd, buf, 900) == 900, "tmp write");
     T(ss_fsync(&fs, fd) == 0 && ss_close(&fs, fd) == 0, "tmp fsync");
+    const char *path = "/logs/Run-0001.log";
+    uint64_t resolves = v.wear.read_resolves;
+    int a = ss_open(&fs, path, SS_O_RDONLY), b = ss_open(&fs, path, SS_O_RDONLY);
+    uint8_t byte;
+    T(a >= 3 && b >= 3 && ss_lseek(&fs, a, -1, SS_SEEK_END) == 699 &&
+      ss_fstat(&fs, b, &st) == 0 && st.size == 700 && ss_read(&fs, b, &byte, 1) == 1 &&
+      v.wear.read_resolves == resolves + 2, "one lookup per reader across open, seek, stat and read");
     T(ss_rename(&fs, "/logs/cfg.tmp", "/logs/Run-0001.log") == 0, "rename over");
+    T(ss_fstat(&fs, a, &st) == 0 && st.size == 900 && ss_read(&fs, a, &byte, 1) == 1 && byte == buf[699] &&
+      ss_read(&fs, b, &byte, 1) == 1 && byte == buf[1], "readers keep independent offsets across replacement");
     T(file_equals(&v, "/logs/Run-0001.log", 7, 900), "renamed content");
     T(ss_open(&fs, "/logs/cfg.tmp", SS_O_RDONLY) == -ENOENT, "source gone");
     T(ss_rename(&fs, "/logs/Run-0001.log", "/other/x") < 0, "missing directory");
@@ -449,6 +458,10 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     T(ss_close(&fs, fd) == 0, "close fallocate");
     T(ss_unlink(&fs, "/logs/Run-0001.log") == 0, "unlink");
     T(ss_stat(&fs, "/logs/Run-0001.log", &(struct ss_stat){0}) == -ENOENT, "stat after unlink");
+    T(ss_lseek(&fs, a, 0, SS_SEEK_END) == -ENOENT && ss_read(&fs, b, &byte, 1) == -ENOENT, "reader after unlink");
+    T(ss_mkdir(&fs, path) == 0 && ss_read(&fs, a, &byte, 1) == -EISDIR &&
+      ss_fstat(&fs, b, &st) == -EISDIR && ss_rmdir(&fs, path) == 0, "directory in place of file");
+    T(!ss_close(&fs, a) && !ss_close(&fs, b), "close both readers");
     enum { OPEN_COUNT = 12 };
     int handles[OPEN_COUNT];
     for (int i = 0; i < OPEN_COUNT; ++i) {

@@ -28,7 +28,8 @@ enum fwr_status {
     FWR_FAILED = -13,          /* an earlier error latched on the file */
     FWR_NOMEM = -14,           /* unable to allocate reservation metadata */
     FWR_TOO_LARGE = -15,       /* exceeds the directory entry's file-size field */
-    FWR_NAME_TOO_LONG = -16
+    FWR_NAME_TOO_LONG = -16,
+    FWR_IS_DIR = -17
 };
 
 #define FWR_SECTOR 512u
@@ -236,7 +237,7 @@ int fwr_read(struct fwr_volume *, const char *path, uint64_t offset, void *out, 
  * size (so the path is not resolved and the directory not scanned again) and the cluster that holds the last byte read (so
  * the chain is walked forward from there, from the start only for a read behind it). Zero-initialise it, use one cursor for
  * one path, and discard it (or zero it) when switching paths. Any directory write on the volume (a sync, create, unlink,
- * rename, truncate or replace of any file) makes the cursor re-resolve on its next read, so it never serves a stale size
+ * rename, truncate or replace of any file) makes the cursor re-resolve on its next read or refresh, so it never serves a stale size
  * or chain. */
 struct fwr_cursor {
     uint64_t stamp;                        /* volume dir_generation + 1 when valid, 0 when not */
@@ -244,6 +245,8 @@ struct fwr_cursor {
     uint64_t index;                        /* cluster index within the file of `cluster` */
     uint32_t first, cluster;
 };
+/* Resolve the file if needed, leaving its current size in the cursor. A directory returns FWR_IS_DIR. */
+int fwr_cursor_refresh(struct fwr_volume *, struct fwr_cursor *, const char *path);
 int fwr_read_cursor(struct fwr_volume *, struct fwr_cursor *, const char *path, uint64_t offset, void *out, size_t n, size_t *got);
 
 /* Directory listings: include/fat32_dir.h. */

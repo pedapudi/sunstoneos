@@ -953,7 +953,7 @@ static int entry_delete(struct fwr_volume *v, const struct fwr_loc *loc)
     }
 }
 
-int fwr_exists(struct fwr_volume *v, const char *path, uint64_t *size, int *is_dir)
+static int lookup(struct fwr_volume *v, const char *path, uint64_t *size, int *is_dir, uint32_t *first)
 {
     uint32_t dir; char leaf[FWR_NAME_MAX + 1];
     const char *p = path;
@@ -968,8 +968,28 @@ int fwr_exists(struct fwr_volume *v, const char *path, uint64_t *size, int *is_d
     struct scan sc = {.name = leaf};
     if ((r = scan_dir(v, dir, &sc))) return r;
     if (!sc.found) return FWR_NOT_FOUND;
+    if (first) *first = entry_cluster(sc.loc.entry);
     if (size) *size = le32(sc.loc.entry + 28);
     if (is_dir) *is_dir = (sc.loc.entry[11] & 0x10) != 0;
+    return FWR_OK;
+}
+
+int fwr_exists(struct fwr_volume *v, const char *path, uint64_t *size, int *is_dir)
+{
+    return lookup(v, path, size, is_dir, NULL);
+}
+
+int fwr_cursor_refresh(struct fwr_volume *v, struct fwr_cursor *cur, const char *path)
+{
+    if (cur->stamp == v->dir_generation + 1) return FWR_OK;
+    uint64_t size;
+    uint32_t first;
+    int is_dir;
+    int r = lookup(v, path, &size, &is_dir, &first);
+    if (r) return r;
+    if (is_dir) return FWR_IS_DIR;
+    *cur = (struct fwr_cursor){.stamp = v->dir_generation + 1, .size = size, .first = first, .cluster = first};
+    ++v->wear.read_resolves;
     return FWR_OK;
 }
 
@@ -1462,19 +1482,8 @@ int fwr_read(struct fwr_volume *v, const char *path, uint64_t offset, void *out,
 
 int fwr_read_cursor(struct fwr_volume *v, struct fwr_cursor *cur, const char *path, uint64_t offset, void *out, size_t n, size_t *got)
 {
-    int r;
-    if (cur->stamp != v->dir_generation + 1) {
-        uint32_t dir; char leaf[FWR_NAME_MAX + 1];
-        if ((r = resolve(v, path, &dir, leaf))) return r;
-        struct scan sc = {.name = leaf};
-        if ((r = scan_dir(v, dir, &sc))) return r;
-        if (!sc.found) return FWR_NOT_FOUND;
-        cur->size = le32(sc.loc.entry + 28);
-        cur->first = cur->cluster = entry_cluster(sc.loc.entry);
-        cur->index = 0;
-        cur->stamp = v->dir_generation + 1;
-        ++v->wear.read_resolves;
-    }
+    int r = fwr_cursor_refresh(v, cur, path);
+    if (r) return r;
     *got = 0;
     if (offset >= cur->size) return FWR_OK;
     if (n > cur->size - offset) n = (size_t)(cur->size - offset);

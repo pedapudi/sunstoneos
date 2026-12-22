@@ -19,6 +19,7 @@ int ss_errno(int s)
 {
     switch (s) {
     case FWR_OK: return 0;
+    case FWR_IS_DIR: return EISDIR;
     case FWR_NOT_FOUND: return ENOENT;
     case FWR_EXISTS: return EEXIST;
     case FWR_FULL: return ENOSPC;
@@ -84,16 +85,19 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
     int access = flags & 3;
     if (access == 3) return -EINVAL;
     int writable = access != SS_O_RDONLY;
-    uint64_t size = 0;
-    int is_dir = 0;
-    int r = fwr_exists(fs->volume, path, &size, &is_dir);
-    if (r != FWR_OK && r != FWR_NOT_FOUND) return FAIL(r);
-    int exists = r == FWR_OK;
-    if (is_dir) return -EISDIR;
+    struct fwr_cursor cursor = {0};
     unsigned mode = 0;
+    int r;
     if (!writable) {
-        if (!exists) return -ENOENT;
+        r = fwr_cursor_refresh(fs->volume, &cursor, path);
+        if (r) return FAIL(r);
     } else {
+        uint64_t size = 0;
+        int is_dir = 0;
+        r = fwr_exists(fs->volume, path, &size, &is_dir);
+        if (r != FWR_OK && r != FWR_NOT_FOUND) return FAIL(r);
+        int exists = r == FWR_OK;
+        if (is_dir) return -EISDIR;
         if (exists && (flags & SS_O_CREAT) && (flags & SS_O_EXCL)) return -EEXIST;
         if (flags & SS_O_TRUNC) {
             if (!(flags & SS_O_CREAT) && !exists) return -ENOENT;
@@ -112,6 +116,7 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
     if (len >= SIZE_MAX - sizeof(struct ss_fs_file)) return -ENOMEM;
     struct ss_fs_file *f = calloc(1, sizeof *f + len + 1);
     if (!f) return -ENOMEM;
+    f->cursor = cursor;
     f->writable = writable;
     f->readable = access != SS_O_WRONLY;
     memcpy(f->path, path, len + 1);
@@ -281,17 +286,17 @@ int64_t ss_lseek(struct ss_fs *fs, int fd, int64_t offset, int whence)
 {
     struct ss_fs_file *f = get(fs, fd);
     if (!f) return -EBADF;
-    int64_t size = f->writable ? (int64_t)f->file.size : 0;
-    if (!f->writable && whence == SS_SEEK_END) {           /* only SEEK_END needs a read descriptor's size */
-        uint64_t s = 0;
-        if (fwr_exists(fs->volume, f->path, &s, NULL)) return -EIO;
-        size = (int64_t)s;
-    }
     int64_t base;
     switch (whence) {
     case SS_SEEK_SET: base = 0; break;
     case SS_SEEK_CUR: base = (int64_t)f->position; break;
-    case SS_SEEK_END: base = size; break;
+    case SS_SEEK_END: {
+        struct ss_stat st;
+        int r = ss_fstat(fs, fd, &st);
+        if (r) return r;
+        base = (int64_t)st.size;
+        break;
+    }
     default: return -EINVAL;
     }
     if (offset > INT64_MAX - base) return -EOVERFLOW;
@@ -381,6 +386,9 @@ int ss_fstat(struct ss_fs *fs, int fd, struct ss_stat *st)
     struct ss_fs_file *f = get(fs, fd);
     if (!f) return -EBADF;
     if (f->writable) { st->size = f->file.size; st->is_directory = 0; return 0; }
-    return ss_stat(fs, f->path, st);
+    int r = fwr_cursor_refresh(fs->volume, &f->cursor, f->path);
+    if (r) return FAIL(r);
+    *st = (struct ss_stat){.size = f->cursor.size};
+    return 0;
 }
 const struct fwr_wear *ss_wear(const struct ss_fs *fs) { return fwr_wear(fs->volume); }
