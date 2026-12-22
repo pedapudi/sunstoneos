@@ -11,25 +11,28 @@ for the tested scope.
 
 ## Finite output
 
-One application task chooses capture or playback for a boot. To request
-output, call [ss_i2s_play](../include/sunstone_app.h) with the sample rate,
-channel count and a 4,096-byte buffer of signed 16-bit PCM. The first
-accepted request binds that buffer and format for all runs. Keep it
-allocated and wait for `ss_i2s_play_done()` to return 1 before refilling
-it. Each request transmits one period on DMA0 channel 0. RAM copies
-continue on channel 1. Runs have gaps between them.
+One application task selects capture or playback for the boot. Pass
+[ss_i2s_play](../include/sunstone_app.h) one or more whole frames of signed
+16-bit PCM, up to 4,096 bytes. The first request sets the rate and channel
+count. A stereo frame holds a left sample followed by a right sample.
+The call copies the samples directly into the reserved DMA pages, so the
+caller can reuse its source on return. Wait for `ss_i2s_play_done()` to
+return 1 before submitting another clip. Completion and faults wake the
+waiting task. Use a finite deadline on worker tasks, which can miss a hint
+before entering the wait. Runs have gaps between them.
 
-The [owner](../apps/os/audio.c) appends eight silent samples so the last
-data frame precedes the end of the FIFO. DMA queue end confirms transfer
-of the descriptor (A733 User Manual §13.1.4.3). The owner checks for
-transmit progress and rejects underrun or overrun through that observation.
-A delayed interrupt can therefore fail a run.
+The [owner](../apps/os/audio.c) sends whole eight-word bursts on DMA0
+channel 0, leaving channel 1 available for RAM copies. The driver pads the
+last burst with zeros and adds a silent burst so the last data frame clears
+the serializer. Both the DMA byte count and the expected frame count include
+this silence. DMA queue end confirms descriptor transfer (A733 User Manual
+§13.1.4.3). A short clip can fit in the FIFO before the first clock. The
+owner rejects underrun or overrun through queue end, even on a delayed IRQ.
 
 The manual describes TXCNT as a count of writes into the FIFO (§17.1.8.11).
 [Internal loopback measurements](evidence/audio.jsonl) indicate that TXCNT
 advances once per frame, even after the FIFO empties. Each stereo frame
-takes two FIFO words. The 2,056 words including silence therefore require
-1,028 stereo frames or 2,056 mono frames.
+takes two FIFO words.
 
 At queue end, the remaining frames must fit in the 128-word FIFO and
 one frame in flight. The owner allows time for this maximum of 65 stereo
@@ -42,11 +45,11 @@ still need a logic analyzer.
 
 ## Internal playback check
 
-The [loopback application](../apps/i2s-loopback/main.c) sends 2,048 signed
-16-bit samples at 16 kHz through the finite output service. The diagnostic
+The [loopback application](../apps/i2s-loopback/main.c) sends signed 16-bit
+samples at 16 kHz through the finite output service. The diagnostic
 image leases PB5, PB6 and PB7 with their muxes disabled. It connects DOUT0
 to DIN0 inside I2S0 using LOOP (A733 User Manual §17.1.8.1). DMA0 channel 2
-captures 2,056 words, including the silent tail, in the unused half of the
+captures the complete padded transfer in the unused half of the
 playback allocation. The owner arms receive before transmit and enables
 both directions together. It stops receive at queue end, checks the usual
 transmit drain and retires both channels before publishing the capture.
@@ -54,14 +57,15 @@ transmit drain and retires both channels before publishing the capture.
 Build [the OS image](os-image.md#build-an-os-image) with
 `-DSUNSTONE_APPLICATION=i2s-loopback` and target
 `sunstone-a733-os-i2s-loopback`. Without inputs the application sends
-128 ms of mono PCM. Supply `--input stereo=PATH` with a one-byte file
-to select 64 ms of stereo PCM. The application checks for the file by
+2,048 mono samples. Supply `--input stereo=PATH` with a one-byte file
+to select 257 stereo frames. The application checks for the file by
 name. Confirm that [the decoder](../apps/i2s-loopback/host.py) reports
 `channels` as 2 for a stereo run. The 24 MHz counter measures request
 through completion, including setup, drain and task wake.
 
-The stereo check compares 1,024 frames in FIFO order, then four silent
-frames. Positive left samples and negative right samples advance by
+The stereo request ends one frame into a new DMA burst. The check compares
+514 sample words in FIFO order, then six padding words and eight silent
+words (528 words, 264 frames). Positive left samples and negative right samples advance by
 different steps. Any swapped slots, initial idle words or missing tail
 words fail the stereo check. Mono permits initial idle words if at least
 one silent word follows the final sample.

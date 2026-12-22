@@ -4,8 +4,8 @@
  *
  * One client opens the stream once, before the scheduler starts, with a
  * format, a period size and, optionally, a ring of periods in a buffer that it
- * supplies. The DMA descriptors fix the sample container (bits) and the period
- * size for the image lifetime. A client that opened the stream without a ring
+ * supplies. The binding fixes the sample container (bits) and period capacity.
+ * A client that opened the stream without a ring
  * gives it the rate, channels and ring once, at run time before the first run
  * (os_audio_stream_configure). The client then starts and stops runs and reads
  * and releases periods. Each run restarts the frame count at zero.
@@ -53,10 +53,9 @@ struct os_audio_stream_config {
      * Physical cyclic use requires measured DMA completion/reuse ordering (docs/i2s.md). */
     unsigned cyclic;
     size_t buffer_bytes; /* Complete span, including the period records. */
-    /* Configure only. In place of the RX ring, supply one period of PCM
-     * kept valid for the stream lifetime and immutable through each run.
-     * A run ends automatically after one period plus one silent DMA burst. */
-    const void *playback;
+    /* Configure only. In place of a receive ring, ss_i2s_play supplies
+     * up to period_bytes of PCM per request. */
+    unsigned playback;
 };
 /* One delivered period. data lies in the client's buffer and stays valid
  * until the client releases it. The two counter-clock times bracket the

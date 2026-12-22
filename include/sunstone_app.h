@@ -249,11 +249,13 @@ int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
 /* Experimental I2S0 output on header pins 12 (BCLK), 35 (LRCK) and 40 (DOUT).
- * One task selects I2S0 playback or microphone capture per boot. A first
- * playback request binds the same 4096-byte buffer, rate and channel count
- * for all runs. Keep the buffer allocated and edit it only between runs.
- * Supply signed 16-bit PCM, mono or interleaved stereo, at an exact I2S rate
- * (e.g. 16000 or 48000 Hz). Each run appends eight silent samples.
+ * One task selects I2S0 playback or microphone capture per boot. The first
+ * playback binds the rate and channel count. Supply one or more complete
+ * signed 16-bit frames, mono or interleaved stereo, up to 4096 bytes.
+ * The caller can reuse pcm on return. The OS pads with silence to eight
+ * sample words and adds eight more silent words before draining the FIFO.
+ * Completion or failure wakes a waiting caller. Recheck play_done after
+ * ss_wait_until, using a finite deadline on worker tasks.
  * play returns 1 queued, 0 previous run busy, -1 refused or failed.
  * play_done returns 0 pending, 1 DMA retired and FIFO drained, -1 failed or
  * no run. Completion does not certify the signal at the external pins. */

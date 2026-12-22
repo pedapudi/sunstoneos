@@ -28,19 +28,23 @@ void i2s_loopback_main(void)
     int directory;
     const int stereo = ss_file_stat("/input/stereo", NULL, &directory) == 0 && !directory;
     result.channels = stereo ? 2 : 1;
+    /* The stereo request ends one frame into a new cache line and DMA
+     * burst. Its six padding words precede the final silent burst. */
+    const unsigned words = stereo ? 2u * 257u : LOOP_SAMPLES;
+    const unsigned tail = stereo ? 14u : LOOP_TAIL;
     if (stereo) {
         /* Disjoint signs identify swapped slots. Different strides identify
          * a repeated or dropped frame independently on either channel. */
-        for (int i = 0; i < LOOP_SAMPLES / 2; ++i) {
+        for (int i = 0; i < (int)words / 2; ++i) {
             pattern[2 * i] = (int16_t)(1 + 17 * i);
             pattern[2 * i + 1] = (int16_t)(-2048 - 29 * i);
         }
     } else {
-        for (unsigned i = 0; i < LOOP_SAMPLES; ++i)
+        for (unsigned i = 0; i < words; ++i)
             pattern[i] = (int16_t)(0x5a35u + 197u * i);
     }
     const uint64_t start = ss_counter_ticks();
-    result.queued = ss_i2s_play(16000, result.channels, pattern, sizeof(pattern));
+    result.queued = ss_i2s_play(16000, result.channels, pattern, words * sizeof(*pattern));
     if (result.queued == 1) {
         /* The owner wakes this task on retirement or fault. Allow the
          * one-second DMA timeout and 500 ms for setup and teardown. */
@@ -54,16 +58,16 @@ void i2s_loopback_main(void)
         result.drain = i2s_drain;
         /* Count initial idle words. Require the whole pattern followed
          * by at least one silent word inside the finite RX window. */
-        while (result.leading < LOOP_TAIL && !i2s_received[result.leading]) ++result.leading;
+        while (result.leading < tail && !i2s_received[result.leading]) ++result.leading;
         const int16_t *pcm = i2s_received + result.leading;
         result.first = pcm[0];
-        result.last = pcm[LOOP_SAMPLES - 1u];
-        for (unsigned i = 0; i < LOOP_SAMPLES; ++i)
+        result.last = pcm[words - 1u];
+        for (unsigned i = 0; i < words; ++i)
             if (pcm[i] != pattern[i]) {
                 if (!result.mismatches) result.first_mismatch = i;
                 ++result.mismatches;
             }
-        for (unsigned i = LOOP_SAMPLES + result.leading; i < LOOP_SAMPLES + LOOP_TAIL; ++i)
+        for (unsigned i = words + result.leading; i < words + tail; ++i)
             if (!i2s_received[i]) ++result.silent;
     }
     ss_finish(&result, sizeof(result));
