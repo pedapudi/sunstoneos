@@ -117,14 +117,14 @@ against the CPU. Our settings already equal the vendor's for all three masters.
 
 ### Sustained progress
 
-The small sweep runs both accelerators under five CPU streams for a minute.
+The small sweep runs both accelerators with five CPU workers for a minute.
 The four controls still run for one second each. The application keeps the same power
 sequence, requested clocks and queue depths. Each phase rotates the GPU inputs and invalidates
 the first NPU output byte before submission. After drain the application
 checks all four GPU slots and the final NPU tensor.
 
 At each one-second boundary the GPU caller records elapsed ticks, both
-completion counts and five independent stream counts. The final observation
+completion counts and five independent worker counts. The final observation
 follows both drains and all five stop acknowledgements. Require progress from
 all seven sources in each interval, matching final counts and a complete
 thermal report from the OS. Compare rates with the no-stream phase in the same
@@ -150,6 +150,14 @@ after the first result. The task reads the latest code through the owner
 on core 0. Close reasserts reset and gates the bus before releasing the
 lease. No GPIO or external sensor is required. These observations measure
 scheduling and service time. They cannot give sample age or actuator timing.
+
+The [small sweep](../../apps/accel-overlap/README.md) can keep the
+lower-priority task on CPU7 busy with register arithmetic while CPUs 2–5
+stream. The `reg7` input times ADC return. The `pi7` input keeps that load
+and adds a proportional–integral command at each valid release. It times
+completion of the command store in RAM with a store barrier followed by
+the serialized counter read. The host replays the recorded ADC codes and
+checks every command. No pin carries the output.
 
 ### Passive cooling with live queues
 
