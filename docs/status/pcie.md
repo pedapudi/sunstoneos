@@ -60,12 +60,11 @@ both allocations reserved even when only the rail lease remains.
    Use one checked calculation for supported ready times, command counts and
    cleanup. For logging or model loads that need predictable blocking, start
    with one-command requests bounded by `max_blocks` and expose completed
-   blocks if retaining an API that accepts larger requests. The read probe
-   should also fail if an enumerated NVMe endpoint vanishes on the second
-   open. It currently accepts a zero result on that open.
+   blocks if retaining an API that accepts larger requests.
 3. When a carrier and endpoint are available, validate the current empty-port
    path, measure its rail and reset sequence, then compare a read of up to
-   eight blocks from namespace 1 with an independent digest. Record
+   eight blocks from namespace 1 with an independent digest. Supply the
+   `/input/nvme-read` marker for that read. The default probe only enumerates. Record
    negotiated speed and fallback, INTx completion, DMA visibility, normal
    and failed shutdown, USB continuity, and return to FEL. Use a device the
    owner designates as scratch for any write testing. The block API checks

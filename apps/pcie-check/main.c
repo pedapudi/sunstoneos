@@ -1,11 +1,10 @@
-/* PCIe check: open the PCIe port through the OS service (include/sunstone_pcie.h) and report whether a device is
- * attached, with its identity and the negotiated link. When the device is an NVMe controller, open namespace 1
- * (include/sunstone_nvme.h), read its first blocks and report their digest; nothing is written to the drive. Then close.
- * A board with nothing on the FPC connector passes with attached 0. The report is the record below, which the host
- * decodes by its layout. */
+/* Train the link and report the endpoint identity and PCIe capability. Only /input/nvme-read requests
+ * a read of namespace 1. Without that file the probe never enables endpoint bus mastering.
+ * No link can mean an empty connector or a device that failed to train. */
 #include "sunstone_app.h"
 #include "sunstone_nvme.h"
 #include "sunstone_pcie.h"
+#include <errno.h>
 
 void pcie_check_main(void);
 void pcie_check_init(void);
@@ -74,6 +73,10 @@ static void nvme(void)
 }
 void pcie_check_main(void)
 {
+    int directory = 0;
+    const int marker = ss_file_stat("/input/nvme-read", NULL, &directory);
+    if((marker && marker!=-ENOENT) || directory)ss_fail(0x9c20);
+    const int read_requested = !marker;
     report.magic=UINT64_C(0x4b48435f45494350);
     uint64_t t=ss_counter_ticks();
     report.open_status=ss_pcie_open();
@@ -81,13 +84,14 @@ void pcie_check_main(void)
     (void)ss_pcie_info(&report.info);
     if(report.open_status==1)express();
     ss_progress();
-    if(report.open_status==1&&report.info.class_revision>>8==UINT32_C(0x010802))nvme();
+    if(read_requested && report.open_status==1 && (report.info.class_revision>>8)==UINT32_C(0x010802))
+        nvme();
     t=ss_counter_ticks();
     report.close_status=ss_pcie_close();
     report.close_ticks=ss_counter_ticks()-t;
     if(report.open_status<0||report.close_status!=1)
         ss_fail_value(0x9c1e,report.info.fault|report.info.fault_detail<<8);
-    if(report.nvme_open_status<0||(report.nvme_open_status==1&&report.nvme_read_status!=1))
+    if(read_requested && (report.nvme_open_status!=1 || report.nvme_read_status!=1))
         ss_fail_value(0x9c1f,report.nvme.fault|report.nvme.fault_detail<<8);
     ss_finish(&report,sizeof(report));
 }
