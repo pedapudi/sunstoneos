@@ -109,7 +109,8 @@ static struct {
 } di;
 
 static void note(unsigned step,uint32_t detail){if(!di.fault){di.fault=step;di.fault_detail=detail;}}
-/* Refuse jobs and opens while cleanup is incomplete. Close can still retry the outstanding steps. */
+/* os_owner_open_for checks service availability before enqueue. An OPEN already admitted can reach
+ * dispatch after a successful cleanup. Keep the fault latched across CLOSE, as services.c does. */
 static void faulted(void){di.faulted=1;os_owner_fault(&owner,di.fault,di.fault_detail);}
 
 /* INTID 84: acknowledge the finish (write one to clear, as di_dev_query_state_with_clear) and wake the owner if a run
@@ -223,9 +224,7 @@ static int release(void)
         if(di.flags[i]&&!os_owner_private_memory_release(di.flags[i])){note(F_CLOSE,20+i);return -1;}
         di.flags[i]=NULL;
     }
-    if(!release_clocks())return -1;
-    di.faulted=0;
-    return 1;
+    return release_clocks()?1:-1;
 }
 static int close_op(void *unused)
 {
