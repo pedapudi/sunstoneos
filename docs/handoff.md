@@ -89,8 +89,10 @@ passed all of them. Host models check software behavior. Only the
 Pin an NPU queue producer to `ss_npu_core()` before opening the queue. On
 3-1 the [two-fetch ReLU pair](npu.md#prepare-the-two-fetch-relu-pair)
 returned to ROM with both outputs correct after gated idle and replay.
-The long pair showed no speedup. The next accelerator checks cover
-[GPU recovery](status/gpu.md) and [thermal admission](designs/thermal-owner-events.md)
+The long pair showed no speedup. A separate [GPU run](status/gpu.md)
+on 3-1 completed 40,056 jobs and verified all 520 vector output words.
+The queue shut down cleanly. The serial p99 reached 109.167 µs against
+a 50 µs goal. Next check GPU recovery and [thermal admission](designs/thermal-owner-events.md)
 under load. Compare cooling requests in `sensors` with actual rates in `clocks`.
 
 **Integration.** All 318 selected steps passed at `5a85f0d61`. Host and
@@ -132,8 +134,10 @@ explains coverage and reuse.
 loopback. [Tickless idle](https://github.com/pedapudi/sunstoneos/issues/16)
 needs qualification with one-shot timers enabled by default.
 [Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) pass the
-controller and owner models. Compare the 2,040-sector default with 8,192
-sectors on the same read-only extent, checking every byte and the deadline.
+controller and owner models. Bench file reads use the uploaded DRAM
+volume. A physical comparison needs a read-only card path. Verify the
+card and extent first, then check every byte, the actual command sizes
+and the deadline at 2,040 and 8,192 sectors.
 
 Follow the [landing workflow](landing.md) for integration. The
 [development flow review](reviews/development-flow.md) explains how to
