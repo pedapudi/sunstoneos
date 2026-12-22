@@ -104,6 +104,15 @@ The one-queue llvmpipe reference omits the reverse dependency. The decoder
 distinguishes discrepancies near edges from discrepancies in the interior.
 [Cube inputs and result format](../../apps/vulkan-cube/README.md)
 
+The optional inference workload submits one resident ShuffleNetV2 job on
+CPU1 before each draw pair. Both fences were observed before the NPU
+interrupt in all 30 pairs. The median overlap was 1.941 ms from draw
+submission to fence observation inside the NPU acceptance-to-IRQ interval.
+Both intervals include software delays. The two output bytes check the
+graph submission path only. They cannot establish model accuracy or
+simultaneous hardware execution.
+[Board record](../evidence/gpu-vulkan-on-board.jsonl) `1797954021670157014-fc942137`.
+
 ## Vulkan compute throughput
 
 An application can pass consecutive compute command buffers to one

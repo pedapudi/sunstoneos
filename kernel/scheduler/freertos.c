@@ -1828,9 +1828,16 @@ static __attribute__((noinline)) void ssKernelTimerRequest(unsigned c, struct ss
 SS_WAKE_HOT void ss_kernel_local_timer_irq(void)
 {
     const unsigned c = ssKernelCPUId();
+    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    /* Overlap cache refills with the epoch check, timer stop and EOI.
+     * Only the timer shadow needs a write here. IRQ exit still reads the
+     * current task, gate and deadline under its usual exclusion. */
+    __builtin_prefetch(&cpu->timer_armed, 1);
+    __builtin_prefetch(&cpu->run.current);
+    __builtin_prefetch(&cpu->run.inbox);
+    __builtin_prefetch(&cpu->deadlines.root);
     configASSERT(ssKernelUsesLocalTimer(c) && ssKernelIrqsDisabled() &&
                  atomic_load_explicit(&ssKernelTimebase.epoch, memory_order_relaxed));
-    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
     __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
     cpu->timer_armed = UINT64_MAX;
     if (__builtin_expect(cpu->preempt, 0)) {

@@ -225,18 +225,9 @@ int sunstone_deadline_wait_until(uint64_t until)
     struct sunstone_deadline_slot *s=own(&self);
     return s?wait_recorded(s,until,s->own_index?s->own_index-1:sunstone_deadline_notify_index()):SUNSTONE_DEADLINE_ERROR;
 }
-int sunstone_deadline_task_wait_until(uint64_t until,unsigned index)
+/* Keep the tick loop's saved registers out of the precise wait's stack frame. */
+static __attribute__((noinline)) int wait_ticks(uint64_t until,unsigned index)
 {
-    TaskHandle_t self;
-    struct sunstone_deadline_slot *s=own(&self);
-    if(!self||!until||until==UINT64_MAX||index>=configTASK_NOTIFICATION_ARRAY_ENTRIES)
-        return SUNSTONE_DEADLINE_ERROR;
-    if(s)return wait_recorded(s,until,index);
-    if(sunstone_deadline_now_us()>=until)return SUNSTONE_DEADLINE_EXPIRED;
-    const uint64_t key=sunstone_deadline_counter(until);
-    if(!key)return SUNSTONE_DEADLINE_ERROR;
-    const int outcome=precise_take(index,key);
-    if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
     /* Round past the next tick boundary. Recheck a long deadline after each
      * finite wait because portMAX_DELAY is the wait-forever value. */
     const TickType_t limit=portMAX_DELAY-1u;
@@ -251,6 +242,20 @@ int sunstone_deadline_task_wait_until(uint64_t until,unsigned index)
         if(ulTaskNotifyTakeIndexed(index,pdTRUE,wait))return SUNSTONE_DEADLINE_NOTIFIED;
     }
     return SUNSTONE_DEADLINE_EXPIRED;
+}
+int sunstone_deadline_task_wait_until(uint64_t until,unsigned index)
+{
+    TaskHandle_t self;
+    struct sunstone_deadline_slot *s=own(&self);
+    if(!self||!until||until==UINT64_MAX||index>=configTASK_NOTIFICATION_ARRAY_ENTRIES)
+        return SUNSTONE_DEADLINE_ERROR;
+    if(s)return wait_recorded(s,until,index);
+    if(sunstone_deadline_now_us()>=until)return SUNSTONE_DEADLINE_EXPIRED;
+    const uint64_t key=sunstone_deadline_counter(until);
+    if(!key)return SUNSTONE_DEADLINE_ERROR;
+    const int outcome=precise_take(index,key);
+    if(outcome)return outcome==2?SUNSTONE_DEADLINE_EXPIRED:SUNSTONE_DEADLINE_NOTIFIED;
+    return wait_ticks(until,index);
 }
 void sunstone_deadline_irq(void)
 {

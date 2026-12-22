@@ -13,6 +13,7 @@ CACHE = Path.home() / '.cache/sunstoneos'
 FRAMES, SIZE = 60, 64
 HEADER = struct.Struct('<4Ii2I256s')
 FRAME = struct.Struct('<6I')
+PAIR = struct.Struct('<4Q')
 
 
 def transform(frame):
@@ -96,10 +97,11 @@ def prepare(out, mesa, icd):
 
 def decode(payload):
     end = HEADER.size + FRAMES * FRAME.size
-    if len(payload) not in (end, end + 8):
+    versions = {end: (1,), end + 8: (2, 3), end + 20 + PAIR.size * (FRAMES // 2): (4,)}
+    if len(payload) not in versions:
         raise ValueError('Cube result length differs.')
     magic, version, count, line, status, compile_us, driver_version, device = HEADER.unpack_from(payload)
-    if magic != 0x45425543 or version not in ((1,) if len(payload) == end else (2, 3)) or count > FRAMES:
+    if magic != 0x45425543 or version not in versions[len(payload)] or count > FRAMES:
         raise ValueError('Invalid cube result header.')
     records = list(FRAME.iter_unpack(payload[HEADER.size:end]))[:count]
     inside = sum(r[1] for r in records)
@@ -114,8 +116,30 @@ def decode(payload):
         if queues != 2 or count % 2 or pending > min(FRAMES // 2, count // 2 + bool(line)):
             raise ValueError('Invalid paired cube result.')
         out.update(queues=queues, first_fence_pending=pending)
-        if version == 3:
+        if version >= 3:
             out['wait_before_signal'] = pending == FRAMES // 2 and count == FRAMES and not (status or line)
+    if version == 4:
+        jobs, = struct.unpack_from('<I', payload, end + 8)
+        mismatches, core = struct.unpack_from('<2I', payload, len(payload) - 8)
+        pairs = list(PAIR.iter_unpack(payload[end + 12:-8]))
+        if (core >= 8 or core == 6 or jobs > len(pairs) or mismatches >> jobs or
+                not count // 2 <= jobs <= count // 2 + bool(line) or any(any(p) for p in pairs[jobs:])):
+            raise ValueError('Invalid cube inference result.')
+        windows = []
+        previous = 0
+        for i, (accepted, begin, finish, irq) in enumerate(pairs[:jobs]):
+            if not (previous < accepted <= begin and (finish >= begin or (not finish and i == count // 2))
+                    and (not irq or accepted < irq)):
+                raise ValueError('Invalid cube inference timing.')
+            previous = max(finish, irq)
+            windows.append(max(0, min(finish, irq) - begin) / 24)
+        out.update(npu_core=core, npu_jobs=jobs, npu_mismatch_mask=mismatches,
+                   npu_reference_match=jobs == FRAMES // 2 and not mismatches,
+                   npu_irq_stamps=sum(bool(p[3]) for p in pairs[:jobs]),
+                   npu_overlap_us=windows, npu_overlapping_pairs=sum(w > 0 for w in windows),
+                   npu_full_pairs=sum(bool(finish) and irq >= finish for _, _, finish, irq in pairs[:jobs]),
+                   npu_accept_to_irq_us=[(irq - accepted) / 24 if irq else None
+                                         for accepted, _, _, irq in pairs[:jobs]])
     for f, (_, interior, boundary, pixel, expected, actual) in enumerate(records):
         if interior or boundary:
             out['first_difference'] = {'frame': f, 'x': pixel % SIZE, 'y': pixel // SIZE,
@@ -123,6 +147,22 @@ def decode(payload):
                                        'actual_bgra': actual.to_bytes(4, 'little').hex()}
             break
     return out
+
+
+def failures(decoded):
+    errors = []
+    if not decoded['byte_identical']:
+        errors.append('Vulkan did not complete all 60 frames with identical pixels.')
+    if not decoded.get('wait_before_signal', True):
+        errors.append('The first fence was not confirmed pending before every signal.')
+    if 'npu_jobs' in decoded:
+        if not decoded['npu_reference_match']:
+            errors.append('The NPU did not return 30 matching outputs.')
+        if decoded['npu_irq_stamps'] != decoded['npu_jobs']:
+            errors.append('An NPU interrupt timestamp is missing.')
+        if not decoded['npu_overlapping_pairs']:
+            errors.append('No draw interval overlapped an NPU job.')
+    return errors
 
 
 if __name__ == '__main__':

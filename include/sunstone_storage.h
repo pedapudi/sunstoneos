@@ -78,6 +78,18 @@ int ss_dir_close(int dir);
  * it stops, after the application has unmounted what it mounted. */
 struct fwr_device;
 int ss_card_open(void *region, size_t bytes, struct fwr_device *device);
+/* On a bench boot without card write approval, open the physical card for
+ * reads only. Include fat32_ro.h for the device. The call sets *limit to
+ * the maximum sectors per read command and refuses before opening if the
+ * limit is below minimum. A successful open reads sector zero, returns
+ * the four CID words (most significant first) and fills the device with
+ * the capacity in 512-byte sectors and a synchronous read callback.
+ * Supply a writable buffer of count * 512 bytes for each in-range read.
+ * The owner splits reads above the command limit. One client until OS
+ * shutdown, mutually exclusive with ss_card_open. Returns 1 on success,
+ * 0 on refusal or failure. */
+struct fat32_device;
+int ss_card_open_read_only(struct fat32_device *device, uint32_t cid[4], uint32_t minimum, uint32_t *limit);
 /* A boot update, after ss_card_open: begin opens one target's window, SS_CARD_SLOT_A, SS_CARD_SLOT_B or SS_CARD_MONITOR (the
  * TOC1 package with stage 2): its header sector (8192, 16384 or 32800) and the payload extent [first, first + sectors),
  * which must lie in the slots' area 40960..139263 or, for the monitor, 32801..40959. write writes whole sectors inside that

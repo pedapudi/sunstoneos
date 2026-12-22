@@ -10,6 +10,7 @@ struct cube_scene {
     size_t shader_bytes[2];
     const float (*matrix)[16];
     uint32_t queues;
+    void (*draw_window)(unsigned pair, int begin);
 };
 struct cube_frame {
     uint32_t submit_us, interior_differences, edge_differences;

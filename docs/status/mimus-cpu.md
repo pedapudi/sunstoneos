@@ -7,6 +7,15 @@ worker weights for integer kernels and log-mel frames.
 
 ## Capabilities
 
+On 3-1 the external application at `84f1301cf` loaded the model once for
+32 recordings. WAV parsing through formatting took 6,456.270 ms for
+260.504 s of audio, including 6,454.989 ms of compute. Each output
+matched the reference. Case 1 uses a recovered reference from the archived
+USB log, cross-checked against two CPU controls. The original host JSON
+and its split between formatting and final flush were unavailable. Only
+the combined formatted output can be compared for this case.
+[Board record](../evidence/mimus.jsonl) `1797953518701985775-39156f2d`.
+
 The recorded bringup image uses application `647aeb636` and engine
 `bcaf39ff5`, with eight workers at 1794 MHz on Cortex-A55, 2002 MHz on
 Cortex-A76 and 1274 MHz on the DSU. All 32 development recordings match the
@@ -35,10 +44,8 @@ and sustained thermal behavior for the current default image remain open.
 
 ## Open work
 
-Run the current CPU-only build on the same development corpus at vendor
-operating points. Record full warm PCM-to-format latency alongside
-recognition compute and confirm reference parity. Reuse the bounded worker
-stress fixture for sustained physical sessions and collect per-core timing
+Reconcile the companion application with the [pinned build](../mimus.md).
+Reuse the bounded worker stress fixture for sustained physical sessions and collect per-core timing
 and thermal records under representative contention.
 
 ## Evidence

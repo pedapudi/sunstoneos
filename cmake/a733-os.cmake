@@ -265,7 +265,8 @@ elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
   # decode check (drivers/dram/a733_dram_decode_probe.c). The test reads /input/read-test into it (apps/large-region-test/main.c).
   option(SUNSTONE_LARGE_REGION_SHORT_READ "Report the SD owner's counters across an idle second after the read (a card boot)" OFF)
   add_sunstone_application(large-region
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/main.c"
+            "${SUNSTONE_SOURCE_ROOT}/apps/large-region-test/sd-read.c")
   if(SUNSTONE_LARGE_REGION_SHORT_READ)
     target_compile_definitions(large-region PRIVATE SUNSTONE_LARGE_REGION_SD_COUNTERS=1)
   endif()
