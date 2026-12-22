@@ -104,6 +104,7 @@ static uint32_t ccu_at_reset[4];
 static int ccu_dead;
 static char trace[64];
 static void event(char c){if(!strchr(trace,c)){assert(events<sizeof trace-1);trace[events++]=c;}}
+static int dma_stuck, vipp_stuck, scan_result=1;
 static int gic_dma, gic_i2c, clock_held, attached, held_memory, vipp_off_pending;
 enum sensor_model_kind { MODEL_NONE, MODEL_OV5640, MODEL_OV5647, MODEL_OV5647_RPI, MODEL_BAD_ID };
 static enum sensor_model_kind sensor_model=MODEL_OV5640;
@@ -142,6 +143,7 @@ void os_owner_wr(uintptr_t a,uint32_t v)
         return;
     }
     if(!csic_clocked(a))return;
+    if(dma_stuck&&a==DMA+0x200&&(get(a)&1u)&&!(v&1u))return;
     if(a==DMA_STATUS||a==VIPP+0x30||a==PORT(0)+0x118||a==PARSER(0)+0x44){put(a,get(a)&~v);return;}
     if(a==VIPP+0x40&&(get(a)&1u)&&!(v&1u)&&sensor_streaming)vipp_off_pending=1;
     if(a==TOP&&(v&15u)>(get(TOP)&15u)){
@@ -203,7 +205,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 }
 uint64_t os_owner_now_us(void){return now_us;}
 uint64_t sunstone_deadline_now_us(void){return now_us;}
-void os_owner_sleep_us(uint64_t us){now_us+=us;if(us>=cam.frame_us&&cam.frame_us)vipp_off_pending=0;}
+void os_owner_sleep_us(uint64_t us){now_us+=us;if(!vipp_stuck&&us>=cam.frame_us&&cam.frame_us)vipp_off_pending=0;}
 int os_owner_settle(int (*ready)(void *),void *context,uint64_t until,uint64_t step_us)
 {while(!ready(context)){if(os_owner_now_us()>=until)return 0;os_owner_sleep_us(step_us);}return 1;}
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
@@ -234,6 +236,7 @@ int os_owner_pins_release(struct a733_pin_lease_banked *l){if(l->id){assert(pins
 uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared){*shared=A733_CLOCK_FABRIC|A733_CLOCK_OSC|A733_CLOCK_REF;return 24000000u;}
 int os_owner_gic_enable(const struct gicv3_spi *g)
 {
+    if(g->intid==DMA_INTID&&dma_stuck)return 0;
     if(g->intid==DMA_INTID)gic_dma=1;else{assert(g->intid==54);gic_i2c=1;event('i');}
     return 1;
 }
@@ -328,7 +331,12 @@ int os_iommu_detach(uint16_t masters)
     attached=0;cam.frame_range=(struct os_iommu_iova){0};cam.parameter_range=(struct os_iommu_iova){0};return 1;
 }
 int os_iommu_release(struct os_iommu_iova *r){*r=(struct os_iommu_iova){0};return 1;}
-int os_iommu_scan(unsigned master,struct a733_iommu_owner_fault *f){assert(master==1);*f=(struct a733_iommu_owner_fault){0};return 1;}
+int os_iommu_scan(unsigned master,struct a733_iommu_owner_fault *f)
+{
+    assert(master==1&&attached);
+    *f=(struct a733_iommu_owner_fault){.micro_status=scan_result==0?2u:0u};
+    return scan_result;
+}
 static uint8_t *physical(uint64_t iova,uint64_t bytes)
 {
     for(unsigned i=0;i<2;++i)
@@ -583,9 +591,32 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(!clock_held&&!pins_held&&!gic_i2c&&!engine_on);
 }
 
-int main(void)
+/* Each retained owner needs its own process. DMA can be enabled with CAP_STA still clear before the first frame. */
+static void test_retained(const char *failure)
+{
+    boot_state(PLL_ON,1);
+    assert(ss_csi_camera_open(0,&camera)==1);
+    if(!strcmp(failure,"partial-start")){
+        dma_stuck=1; /* Refuse IRQ routing after arming DMA, then ignore the channel disable. */
+        assert(cstart(640,480)==-1&&fault_step==F_GIC&&(get(DMA+0x200)&1u));
+    }else{
+        assert(cstart(640,480)==1);
+        if(!strcmp(failure,"vipp"))vipp_stuck=1;
+        else if(!strcmp(failure,"translation"))scan_result=0;
+        else {assert(!strcmp(failure,"scan"));scan_result=-1;}
+        assert(camera.ops->stop(camera.context,0)==-1);
+        if(vipp_stuck)assert(vipp_off_pending&&fault_step==F_STOP&&cam.info.fault_detail==4);
+        else assert(fault_step==F_IOMMU&&cam.info.iommu_fault==(scan_result==0?2u:0u));
+    }
+    assert(!get(DMA_ACTIVE)&&held_memory&&attached&&cam.phase==RETAINED&&clock_held&&pins_held);
+    assert(ss_csi_camera_close()==-1&&ss_csi_camera_open(0,&camera)==-1);
+    printf("PASS retained camera after %s failure\n",failure);
+}
+
+int main(int argc,char **argv)
 {
     assert(os_camera_start()==1&&owner.bound_us>=OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US);
+    if(argc==2){test_retained(argv[1]);return 0;}
     /* An open that fails starts the service and does not make it ready; a refusal that left nothing held is no fault. */
     boot_state(PLL_OFF,1);pll_locks=0;
     assert(ss_csi_camera_open(0,&camera)==-1&&started&&!readied&&!faults);

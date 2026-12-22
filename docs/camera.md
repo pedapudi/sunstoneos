@@ -237,12 +237,13 @@ release or stop.
 
 Stop masks the DMA interrupt, disables the route, stops the sensor and
 asserts power-down. The service checks the DMA active bit, scans the IOMMU
-and detaches the master before returning the memory to the allocator. Active
-DMA or a failed detach keeps the mapping and memory retained. A route or
-sensor shutdown error can still return backing after detach. The stop and
-release operations use owner and driver time bounds and currently disregard
-the deadlines supplied by callers. Close gates
-the module clocks and releases the pin and clock leases. The VI power owner
+and detaches the master before returning the memory to the allocator.
+Both stop and failed start retain the buffers and provider leases if the
+route fails to disable, DMA remains active, the fault scan fails or reports
+a translation fault, or detach fails. A sensor shutdown error alone can
+still return backing after detach. Stop and release use owner and driver
+time bounds and currently disregard the deadlines supplied by callers.
+Close gates the module clocks and releases the pin and clock leases. The VI power owner
 keeps the domain on. The physical stop condition, including retirement of
 in-flight transactions, remains unqualified.
 
