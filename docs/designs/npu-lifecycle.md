@@ -68,9 +68,12 @@ measured with a job that needs no LOAD.
 ## Compare NPU clocks between local stops
 
 The [lifecycle diagnostic](../../apps/npu-lifecycle/README.md) can request
-two NPU clock changes in one bench boot. Host checks cover the command
-sequence. Physical rate changes and inference after each change need board
-evidence. The [vendor stop and reopen sequence](../npu-startup.md) and
+two NPU clock changes in one bench boot. On port 3-1 the synchronous
+service completed both changes under eight-core CPU load. The
+[control and comparison records](../evidence/npu.jsonl)
+(`1797969361635467658-68ec863e` and `1797969411794069859-7a1f7c57`)
+cover the same image with different rate inputs.
+The [vendor stop and reopen sequence](../npu-startup.md) and
 [PLL sequence](../npu-pll.md#two-profiles-and-the-rate-change) require local
 stop before the bootstrap changes the clock. Domain 4 and the shared DCDC2
 rail stay on. Both rates use 800 mV on bin 4.
@@ -96,6 +99,20 @@ Each accepted record requires the matching command and boot identity,
 successful readback, fresh NORMAL policy and the expected NPU gate state.
 A stopped clock still reports its PLL rate. These readings establish programmed
 rates and voltages. They cannot measure the analog signals.
+
+The live readings after restart confirmed 492 MHz and then 852 MHz at
+800 mV. Each run produced 40 exact outputs across 20 starts and local
+stops. Excluding the cold first cycle, the two inference calls and CLOSE
+per cycle totaled 138.484 ms for the control and 144.653 ms for the
+comparison. These sums exclude performance commands and output checks.
+
+In cycles 7–14, median ShuffleNetV2 time including restart was 6.522 ms
+at 852 MHz and 7.302 ms at 492 MHz. With graph load instead of restart
+the medians were 4.514 and 5.287 ms. After restoration both runs were
+within 0.002 ms of each other for each ShuffleNetV2 call type.
+The corresponding conv8 medians differed by less than 0.004 ms in both
+intervals. One pair of runs establishes operation at the two rates.
+It leaves repeated switching, thermal interruption and energy use open.
 
 `checks/perf-mode.py` runs both selections against the OS owner with modeled
 providers. It checks that only the comparison makes two retunes, both cases
