@@ -7,12 +7,9 @@
   requires the pack to hold exactly graph-relu.
 - The placement. The board image (ret-latency-npu) routes INTID 97 to CPU0 and the bar image without the load
   (ret-latency-bar) keeps it on CPU1: OS_NPU_CORE reaches the route table (apps/os/image-tables.c) only under the option.
-- The owner's core. The OS builds apps/os/npu*.c in their own object library (sunstone-a733-os-npu), so the route table
-  and the owner can be compiled for different cores. From each linked image's code the check reads the affinity that
-  os_npu_start passes to every task it creates and the GICD_IROUTER value that os_npu_irq_bind requires for INTID 97.
-  Both must name the routed core. The first board run of this image (queue entry 1794766775350069931-da297888) had the
-  route on CPU0 and the owner on CPU1, and the bind refused at startup. A mutant relinks the NPU image with the
-  sunstone-a733-os-npu objects compiled without OS_NPU_CORE=0u, as that run's image was, and the check must refuse it.
+- The owner's core. The linked task affinities in os_npu_start and the GICD_IROUTER value that os_npu_irq_bind
+  requires must agree with the INTID 97 route. The check must reject an image relinked with those two functions
+  compiled for CPU1 while the route still names CPU0.
 - The model. latency-npu-model runs the load on QEMU's multi-threaded TCG. The emulated device completes jobs through CPU0's
   virtual timer interrupt while the other vCPUs run the CPU workload. The host kill bound uses the measured limit for the
   multi-threaded latency model. The model must print its NPU and latency PASS lines. It then prints its result, which the board
@@ -52,12 +49,12 @@ GATE_RUNS = [['--model', '{build:latency-npu-model}', '--image', '{elf:ret-laten
 CHECK_INPUTS = ('drivers/npu', 'platform/a733/npu_irq.c',
                 'apps/latency/host.py', 'apps/latency/npu-judge.py', 'apps/latency/npu.c', 'apps/latency/npu.h',
                 'apps/accel-overlap/pack.py', 'tools/npu-app-image.py', 'tools/npu-external-pack.py', 'tools/npu_graph_layout.py',
-                'apps/os/npu.c', 'apps/os/os-task.h', 'checks/service-placement.py')
+                'apps/os/npu.c', 'apps/os/npu-irq.c', 'apps/os/os-task.h', 'checks/service-placement.py')
 TARGET = 'latency-partitioned-pmu-model'
 NPU_INTID = 97
 OBJDUMP = '/usr/lib/llvm-21/bin/llvm-objdump'
 IROUTER_97 = 0x03400000 + 0x6000 + 8 * NPU_INTID  # GICD (platform/a733/npu_irq.c) + GICD_IROUTER<n>
-NPU_LIBRARY = 'sunstone-a733-os-npu.dir/'
+NPU_OWNER_SOURCES = ('/apps/os/npu.c', '/apps/os/npu-irq.c')
 NPU_DEFINE = '-DOS_NPU_CORE=0u'
 WINDOW, RUN, HEADER = 176, 64, 96  # struct latency_npu_window, latency_npu_run and the report header (apps/latency/npu.h)
 
@@ -184,7 +181,7 @@ def placement_refusal(found):
 
 
 def mutant_without_define(build, elf, out):
-    """The NPU image relinked with every sunstone-a733-os-npu object compiled without OS_NPU_CORE=0u."""
+    """Rebuild the NPU task creation and IRQ binding for the default core, keeping the CPU0 route."""
     links = [p for p in (build / 'CMakeFiles').glob('*.dir/link.txt')
              if any(' -o ' in l and shlex.split(l)[shlex.split(l).index('-o') + 1] == elf.name for l in p.read_text().splitlines())]
     assert len(links) == 1, 'no single link command writes %s' % elf.name
@@ -196,23 +193,23 @@ def mutant_without_define(build, elf, out):
     work.mkdir()
     replaced = 0
     for entry in json.loads((build / 'compile_commands.json').read_text()):
+        if not entry['file'].endswith(NPU_OWNER_SOURCES):
+            continue
         command = shlex.split(entry['command'])
         obj = command[command.index('-o') + 1]
-        if NPU_LIBRARY not in obj:
-            continue
-        assert NPU_DEFINE in command, ('%s is compiled without %s; the mutant expects the fixed build' % (entry['file'], NPU_DEFINE))
         named = [i for i, a in enumerate(link) if a.endswith(obj)]
         if not named:
             continue
         assert len(named) == 1, 'the link command names %s more than once' % obj
-        command = [a for a in command if a != NPU_DEFINE]
+        assert NPU_DEFINE in command, (entry['file'], 'missing', NPU_DEFINE)
+        command.remove(NPU_DEFINE)
         target = work / ('%d.o' % replaced)
         command[command.index('-o') + 1] = str(target)
         done = subprocess.run(command, cwd=entry['directory'], capture_output=True, text=True)
         assert done.returncode == 0, 'the mutant %s does not compile:\n%s' % (entry['file'], done.stderr[-2000:])
         link[named[0]] = str(target)
         replaced += 1
-    assert replaced >= 2, 'the NPU image links %d sunstone-a733-os-npu objects; the mutant expects apps/os/npu*.c' % replaced
+    assert replaced == len(NPU_OWNER_SOURCES), ('expected both NPU owner objects', replaced)
     link[link.index('-o') + 1] = str(work / elf.name)
     link = [a for a in link if not a.startswith('-Wl,-Map,')]
     done = subprocess.run(link, cwd=build, capture_output=True, text=True)
@@ -226,11 +223,11 @@ def check_owner(image, build, default, out):
     assert found['bar']['route'] == 1 and not placement_refusal(found['bar']), ('the bar image', placement_refusal(found['bar']), found['bar'])
     mutant = placement(mutant_without_define(build, image, out))
     refusal = placement_refusal(mutant)
-    assert refusal, ('the mutant without the sunstone-a733-os-npu define passed', mutant)
+    assert refusal, ('the image with mismatched NPU placement passed', mutant)
     found['mutant'] = dict(mutant, refusal=refusal)
     (out / 'placement.json').write_text(json.dumps(found, indent=1))
     print('PASS owner: os_npu_start and os_npu_irq_bind name CPU0 in the NPU image and CPU1 in the bar image; the mutant '
-          'without the sunstone-a733-os-npu define is refused: ' + refusal)
+          'with mismatched placement is refused: ' + refusal)
 
 
 def run_model(qemu, image, out):

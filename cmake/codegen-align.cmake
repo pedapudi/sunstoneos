@@ -106,7 +106,7 @@ endfunction()
 # Runs once, after every target and source of the directory is known (the OS image adds sources in several files).
 function(sunstone_apply_alignment)
   set(targets sunstone-a733-os-core sunstone-a733-os-sd)
-  foreach(candidate IN ITEMS audio gpu npu radio ssh storage video-core video-decode video-encode)
+  foreach(candidate IN ITEMS ssh storage video-core video-decode video-encode)
     if(TARGET sunstone-a733-os-${candidate})
       list(APPEND targets sunstone-a733-os-${candidate})
     endif()

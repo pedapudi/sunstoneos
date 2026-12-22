@@ -190,7 +190,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/dram-
   apps/os/usb-service.c apps/os/large.c apps/os/memory.c apps/os/pools.c apps/os/shared-heap.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/umem/umem.c apps/os/application.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
   runtime/deadline.c runtime/deadline-a733.c
   runtime/newlib.c runtime/newlib_smp.c runtime/newlib_syscalls_smp.c runtime/new_delete.cc runtime/cxx_terminate.cc
-  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/ce.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/video_decode.c apps/os/video_encode.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
+  apps/os/thermal.c apps/os/i2c.c drivers/i2c/a733_i2c_bus.c apps/os/serial.c apps/os/hio.c drivers/uart/a733_uart.c drivers/uart/a733_uart_bus.c drivers/uart/a733_uart_stream.c apps/os/rtc.c drivers/rtc/a733_rtc.c apps/os/ce.c apps/os/g2d.c drivers/g2d/a733_g2d.c drivers/g2d/a733_g2d_rotate.c drivers/g2d/a733_g2d_convert.c apps/os/iommu.c apps/os/iommu-space.c drivers/iommu/a733_iommu_owner.c apps/os/watchdog.c platform/a733-smp-cached/irq_table.c drivers/thermal/a733_thermal.c
   drivers/gpu/gicv3_spi.c platform/a733/fault.S platform/a733/fault.c
   # The shell (docs/designs/ssh.md 7, 8): its sessions, parser, built-ins and pipes, the OS's command table
   # (apps/os/ssh-info.c) and the USB0 console that runs it with no network (apps/os/console.c). The SSH service
@@ -505,13 +505,8 @@ file(GLOB os_gpu_headers "${os_root}/include/pvr_*.h" "${os_root}/include/a733_g
 list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers}
   "${os_root}/drivers/gpu/pvr_compute_usc.inc")
 list(APPEND os_include_dirs "${os_build}")
-# The video unit core is shared by the decoder and encoder services: its own library, linked once whichever of them an
-# image carries (cmake/sunstone-image.cmake).
-list(APPEND os_added drivers/video/a733_video_unit.c apps/os/video-unit.c)
 list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c)
 list(APPEND os_include_dirs "${os_build}")
-# The video decoder service (apps/os/video_decode.c) runs the decoder platform binding. Both are an object library
-# that an image links only when its application declares the video-decode device (cmake/sunstone-image.cmake).
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   list(APPEND os_added kernel/scheduler/topology.c platform/a733/cpu_topology.c
     platform/a733/cpu_observation.c drivers/board/orangepi_zero3w.c
@@ -577,67 +572,26 @@ if(SUNSTONE_LATENCY)
 endif()
 list(APPEND os_sources ${os_added} ${os_network_task})
 list(REMOVE_DUPLICATES os_sources)
-# Device implementations are separate object libraries. Each selected owner
-# receives the same OS configuration; the core itself holds shared services.
-set(os_service_targets)
-foreach(service audio gpu npu radio video-core video-decode video-encode)
-  set(service_sources)
-  foreach(source IN LISTS os_sources)
-    set(selected FALSE)
-    if(service STREQUAL "audio" AND source MATCHES "/(apps/os/audio\\.c|drivers/audio/|drivers/dma/|platform/a733/dma[^/]*)")
-      set(selected TRUE)
-    elseif(service STREQUAL "gpu" AND source MATCHES "/(apps/os/gpu\\.c|drivers/gpu/pvr_|drivers/gpu/a733_gpu_(power|platform|performance)|platform/a733/gpu_(reserved|mimus|memory|vm_memory|backend)|gpu-firmware\\.S)")
-      set(selected TRUE)
-    elseif(service STREQUAL "npu" AND source MATCHES "/(apps/os/npu[^/]*|drivers/npu/|platform/a733/npu_native\\.c|npu-models\\.c|npu_admitted_models\\.c)")
-      set(selected TRUE)
-    elseif(service STREQUAL "radio" AND source MATCHES "/apps/os/radio[^/]*\\.c$")
-      set(selected TRUE)
-    elseif(service STREQUAL "video-decode" AND source MATCHES "/apps/os/video_decode\\.c$")
-      set(selected TRUE)
-    elseif(service STREQUAL "video-encode" AND source MATCHES "/apps/os/video_encode\\.c$")
-      set(selected TRUE)
-    elseif(service STREQUAL "video-core" AND source MATCHES "/(drivers/video/a733_video_unit|apps/os/video-unit)\\.c$")
-      set(selected TRUE)
-    endif()
-    if(selected)
-      list(APPEND service_sources "${source}")
-    endif()
-  endforeach()
-  if(service_sources)
-    list(REMOVE_ITEM os_sources ${service_sources})
-    add_library(sunstone-a733-os-${service} OBJECT EXCLUDE_FROM_ALL ${service_sources})
-    target_link_libraries(sunstone-a733-os-${service} PRIVATE sunstone-os-settings)
-    list(APPEND os_external_inputs ${service_sources})
-    if(service STREQUAL "video-core")
-      # Linked with the decoder or the encoder service, whichever the image has.
-    elseif(service STREQUAL "video-decode")
-      # Linked into an image whose application lists it in LIBRARIES, with the decoder binding unless the core already has
-      # it. The image's tables take its start entry from the definition.
-      set(video_decode_binding drivers/video/a733_video_platform.c
-        drivers/video/a733_video_jpeg.c drivers/video/a733_video_jpeg_run.c)
-      list(TRANSFORM video_decode_binding PREPEND "${os_root}/")
-      target_sources(sunstone-a733-os-video-decode PRIVATE ${video_decode_binding})
-      list(APPEND os_external_inputs ${video_decode_binding})
-      target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_A733_OS_VIDEO_DECODE=1
-        INTERFACE SUNSTONE_A733_OS_VIDEO_DECODE=1)
-    elseif(service STREQUAL "video-encode")
-      # Linked into an image whose application lists it in LIBRARIES, with the encoder binding and its JPEG executor.
-      set(video_encode_binding drivers/video/a733_video_encode_platform.c drivers/video/a733_video_jpeg_encode.c
-        drivers/video/a733_video_jpeg_encode_tables.c drivers/video/a733_video_h264_encode.c)
-      list(TRANSFORM video_encode_binding PREPEND "${os_root}/")
-      target_sources(sunstone-a733-os-video-encode PRIVATE ${video_encode_binding})
-      list(APPEND os_external_inputs ${video_encode_binding})
-      target_compile_definitions(sunstone-a733-os-video-encode PRIVATE SUNSTONE_A733_OS_VIDEO_ENCODE=1
-        INTERFACE SUNSTONE_A733_OS_VIDEO_ENCODE=1)
-    else()
-      list(APPEND os_service_targets sunstone-a733-os-${service})
-    endif()
-  endif()
-endforeach()
 add_library(sunstone-a733-os-core OBJECT EXCLUDE_FROM_ALL ${os_sources})
-if(SUNSTONE_ACCEL_NSI_COUNTERS)
-  target_compile_definitions(sunstone-a733-os-gpu PRIVATE SUNSTONE_ACCEL_NSI_COUNTERS=1)
-endif()
+
+# Either codec needs the shared video unit. Each codec publishes its startup entry to the image tables.
+add_library(sunstone-a733-os-video-core OBJECT EXCLUDE_FROM_ALL
+  "${os_root}/drivers/video/a733_video_unit.c" "${os_root}/apps/os/video-unit.c")
+add_library(sunstone-a733-os-video-decode OBJECT EXCLUDE_FROM_ALL
+  "${os_root}/apps/os/video_decode.c" "${os_root}/drivers/video/a733_video_platform.c"
+  "${os_root}/drivers/video/a733_video_jpeg.c" "${os_root}/drivers/video/a733_video_jpeg_run.c")
+add_library(sunstone-a733-os-video-encode OBJECT EXCLUDE_FROM_ALL
+  "${os_root}/apps/os/video_encode.c" "${os_root}/drivers/video/a733_video_encode_platform.c"
+  "${os_root}/drivers/video/a733_video_jpeg_encode.c" "${os_root}/drivers/video/a733_video_jpeg_encode_tables.c"
+  "${os_root}/drivers/video/a733_video_h264_encode.c")
+foreach(video IN ITEMS sunstone-a733-os-video-core sunstone-a733-os-video-decode sunstone-a733-os-video-encode)
+  target_link_libraries(${video} PRIVATE sunstone-os-settings)
+  get_target_property(video_sources ${video} SOURCES)
+  list(APPEND os_external_inputs ${video_sources})
+endforeach()
+target_compile_definitions(sunstone-a733-os-video-decode PUBLIC SUNSTONE_A733_OS_VIDEO_DECODE=1)
+target_compile_definitions(sunstone-a733-os-video-encode PUBLIC SUNSTONE_A733_OS_VIDEO_ENCODE=1)
+
 # The SD0 binding of the owner task and the loader (apps/os/large_sd.c), which every OS image links (add_sunstone_image).
 add_library(sunstone-a733-os-sd OBJECT EXCLUDE_FROM_ALL "${os_root}/apps/os/large_sd.c")
 target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
@@ -754,9 +708,6 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/npu_app_queue.c" "${os_root}/apps/os/npu-queue.c")
 # The memory routines of the relaxed units (cmake/codegen-align.cmake); runtime/memory.c and memmove.c stay for the rest.
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/memory_unaligned.c")
-target_compile_definitions(sunstone-a733-os-gpu PRIVATE
-  SUNSTONE_GPU_FW_CONFIG_FLAGS=${SUNSTONE_GPU_FW_CONFIG_FLAGS}
-  SUNSTONE_GPU_APM_LATENCY_MS=${SUNSTONE_GPU_APM_LATENCY_MS})
 target_compile_definitions(sunstone-a733-os-core PRIVATE INCLUDE_eTaskGetState=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE ${os_gpu_bisect_definitions}
   SUNSTONE_GPU_FW_CONFIG_FLAGS=${SUNSTONE_GPU_FW_CONFIG_FLAGS}
@@ -958,15 +909,13 @@ list(REMOVE_DUPLICATES os_inputs)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${os_inputs})
 set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_INPUTS "${os_inputs}")
 set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_LINK_SCRIPT "${os_build}/link-os.ld")
-list(APPEND os_service_targets a733-os-usb2-host sunstone-a733-os-sd sunstone-a733-os-storage)
-set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_DEVICE_OBJECTS "${os_service_targets}")
+set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_DEVICE_OBJECTS
+  a733-os-usb2-host sunstone-a733-os-sd sunstone-a733-os-storage)
 
 if(SUNSTONE_GPU_TIMING)
   target_compile_definitions(sunstone-a733-os-core PUBLIC SUNSTONE_GPU_TIMING=1)
-  target_compile_definitions(sunstone-a733-os-gpu PRIVATE SUNSTONE_GPU_TIMING=1)
   if(SUNSTONE_GPU_NSI_PMU)
     target_compile_definitions(sunstone-a733-os-core PUBLIC SUNSTONE_GPU_NSI_PMU=1)
-    target_compile_definitions(sunstone-a733-os-gpu PRIVATE SUNSTONE_GPU_NSI_PMU=1)
   endif()
   foreach(symbol gpu_queue_submit gpu_queue_wait pvr_cccb_begin pvr_cccb_poll pvr_ccb_submit aarch64_device_cache xQueueReceive)
     target_link_options(sunstone-a733-os-core INTERFACE "-Wl,--wrap=${symbol}")
