@@ -82,7 +82,7 @@ _Static_assert(sizeof(struct accel_overlap_sweep) == 56 && sizeof(struct accel_o
 /* The small-job sweep with a minute of both accelerators and all five CPU streams.
  * Each row records cumulative completions at the first GPU collection at or after
  * that second. The last row includes the drain. Stream order is cores 2, 3, 4, 5, 7. */
-#define ACCEL_OVERLAP_SUSTAINED_VERSION 10u
+#define ACCEL_OVERLAP_SUSTAINED_VERSION 11u
 #define ACCEL_OVERLAP_SECONDS 60u
 struct accel_overlap_progress {
     uint32_t ticks, gpu, npu, sweeps[5];
@@ -99,10 +99,10 @@ struct accel_overlap_control {
  * Preserve the actual intervals for each tail wake, including ties. */
 #define ACCEL_WAKE_TAIL (1u + ACCEL_OVERLAP_RELEASES / 10000u)
 struct accel_wake_sample {
-    uint32_t release, wake, dispatch, resumed; /* one-based slot and ticks since due */
+    uint32_t release, wake, boundary[5]; /* one-based slot and ticks since due */
 };
 struct accel_wake_trace {
-    uint32_t paired, total[3], maximum[3], reserved;
+    uint32_t paired, total[6], maximum[6], reserved[2];
     struct accel_wake_sample tail[ACCEL_WAKE_TAIL];
 };
 struct accel_overlap_sustained_result {
@@ -111,7 +111,7 @@ struct accel_overlap_sustained_result {
     struct accel_overlap_control control;
     struct accel_wake_trace trace;
 };
-_Static_assert(sizeof(struct accel_overlap_progress) == 32 && sizeof(struct accel_overlap_sustained_result) == 3648,
+_Static_assert(sizeof(struct accel_overlap_progress) == 32 && sizeof(struct accel_overlap_sustained_result) == 3760,
                "host.py decodes the sustained sweep");
 /* Two phases use the base layout: heat with all five streams and replay with none.
  * The other three phase slots stay zero. Clock words use the base layout, including

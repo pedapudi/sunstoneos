@@ -9,13 +9,14 @@ VERSION = 1
 BYTES = 1200
 SWEEP_VERSION = 2
 SWEEP_BYTES = 1488
-SUSTAINED_VERSION = 10
+SUSTAINED_VERSION = 11
 SUSTAINED_PHASE = 3  # both accelerators with all five streaming workers
 SUSTAINED_SECONDS = 60
 PROGRESS = struct.Struct('<8I')
 V7_BYTES = SWEEP_BYTES + SUSTAINED_SECONDS * PROGRESS.size
 V9_BYTES = V7_BYTES + 96
-SUSTAINED_BYTES = V9_BYTES + 144
+V10_BYTES = V9_BYTES + 144
+SUSTAINED_BYTES = V9_BYTES + 256
 CONTROL_RELEASES = SUSTAINED_SECONDS * 1000
 HISTOGRAM_TICKS = 16384 * 2  # two ticks per bucket in main.c
 THERMAL_VERSION = 8
@@ -92,13 +93,13 @@ def decode(raw):
     if len(raw) == COUNTERS_BYTES:
         return decode_counters(raw)
     versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, V7_BYTES: 7, V9_BYTES: 9,
-                SUSTAINED_BYTES: SUSTAINED_VERSION,
+                V10_BYTES: 10, SUSTAINED_BYTES: SUSTAINED_VERSION,
                 THERMAL_BYTES: THERMAL_VERSION}
     if len(raw) not in versions:
         raise ValueError(f'Unexpected result length of {len(raw)} bytes.')
     magic, version, size, phases, clock0, clock1 = struct.unpack_from('<4I2Q', raw, 0)
     thermal = version == THERMAL_VERSION
-    sustained = version in (7, 9, SUSTAINED_VERSION)
+    sustained = version in (7, 9, 10, SUSTAINED_VERSION)
     sweep = sustained or version == SWEEP_VERSION
     names, devices_by_phase = NAMES, DEVICES
     if thermal:
@@ -241,7 +242,7 @@ def decode_control(raw):
     if any(end < start for start, end in zip(starts, ends)):
         errors.append('control response precedes wake')
     trace = {}
-    if len(raw) == SUSTAINED_BYTES:
+    if len(raw) >= V10_BYTES:
         trace['segments'] = wake_segments(raw, samples, starts, errors)
     return dict(**trace, scheduled=CONTROL_RELEASES, samples=samples, skipped=skipped, late=late, wake_over_10us=over,
                 min_code=low, max_code=high, core=core, wake=wake, response=response,
@@ -249,20 +250,26 @@ def decode_control(raw):
 
 
 def wake_segments(raw, samples, starts, errors):
-    """Preserve the three intervals of each slow wake together."""
-    paired, *fields, reserved = struct.unpack_from('<8I', raw, V9_BYTES)
-    totals, maxima = fields[:3], fields[3:]
+    """Preserve the intervals of each slow wake together."""
+    if len(raw) == V10_BYTES:
+        names = ('dispatch', 'reschedule', 'cleanup')
+        header, slot = struct.Struct('<8I'), struct.Struct('<4I')
+    else:
+        names = ('dispatch', 'service', 'save', 'select', 'restore', 'cleanup')
+        header, slot = struct.Struct('<15I'), struct.Struct('<7I')
+    n = len(names)
+    paired, *fields = header.unpack_from(raw, V9_BYTES)
+    totals, maxima, reserved = fields[:n], fields[n:2*n], fields[2*n:]
     first, last = starts[0], starts[-1]
-    if (reserved or not 0 < paired <= samples or not first * paired <= sum(totals) <= last * paired
+    if (any(reserved) or not 0 < paired <= samples or not first * paired <= sum(totals) <= last * paired
             or any(m > last or not m <= t <= m * paired for m, t in zip(maxima, totals))):
         errors.append('invalid wake segment counts or totals')
-    names = ('dispatch', 'reschedule', 'cleanup')
     tail = []
     seen = set()
     previous = last
-    for i, (release, wake, entry, resume) in enumerate(struct.iter_unpack('<4I', raw[V9_BYTES + 32:])):
+    for i, (release, wake, *bounds) in enumerate(slot.iter_unpack(raw[V9_BYTES + header.size:])):
         if i >= samples:
-            if any((release, wake, entry, resume)):
+            if release or wake or any(bounds):
                 errors.append('unexpected wake tail sample')
             continue
         if not 1 <= release <= CONTROL_RELEASES or release in seen or not first <= wake <= previous or (not i and wake != last):
@@ -272,8 +279,8 @@ def wake_segments(raw, samples, starts, errors):
             errors.append('inconsistent wake tail percentile')
         previous = wake
         row = dict(release=release, wake_us=us(wake))
-        if (entry, resume) != (0xffffffff, 0xffffffff):
-            parts = (entry, resume - entry, wake - resume)
+        if bounds != [0xffffffff] * (n - 1):
+            parts = [end - start for start, end in zip([0] + bounds, bounds + [wake])]
             if any(not 0 <= v <= m for v, m in zip(parts, maxima)):
                 errors.append('invalid wake tail intervals')
             row['segments_us'] = {k: us(v) for k, v in zip(names, parts)}

@@ -285,6 +285,8 @@ static void control_worker(void *arg)
     c->core = portGET_CORE_ID();
     if (c->core != CONTROL_CORE || !due) fail(0x0a1, c->core);
     control_stamps.task = xTaskGetCurrentTaskHandle();
+    for (unsigned w = 0; w < STREAM_WORKERS; ++w)
+        if (stream_core[w] == CONTROL_CORE) control_stamps.stream = stream_task[w];
     c->min_code = UINT32_MAX;
     const uint64_t stop = due + (uint64_t)ACCEL_OVERLAP_SECONDS * 1000000u;
     const uint32_t period = ACCEL_OVERLAP_PERIOD_US * TICKS_US;
@@ -292,6 +294,9 @@ static void control_worker(void *arg)
     for (; due < stop; due += ACCEL_OVERLAP_PERIOD_US) {
         ++release;
         control_stamps.dispatch = 0;
+        control_stamps.serviced = 0;
+        control_stamps.saved = 0;
+        control_stamps.selected = 0;
         control_stamps.resumed = 0;
         control_stamps.due = due * TICKS_US;
         if (!ss_sleep_until(due)) fail(0x0a6, release);
@@ -310,7 +315,7 @@ static void control_worker(void *arg)
         if (code[0] > c->max_code) c->max_code = code[0];
         c->wake_over_10us += wake > 10u * TICKS_US;
         c->late += response >= period;
-        record_wake(&sustained.trace, release, due * TICKS_US, control_stamps.dispatch, control_stamps.resumed, woke);
+        record_wake(&sustained.trace, release, due * TICKS_US, &control_stamps, woke);
         record(&c->wake, interval_histogram[0], wake);
         record(&c->response, interval_histogram[1], response);
     }

@@ -39,20 +39,30 @@ The small streaming sweep above runs both accelerators with zero, one, three,
 five and one CPU streams, in order. The five-stream phase lasts about a minute.
 The four controls last one second each. A dependent-load chase on core 0
 measures memory latency. Allow 120 seconds of runner time for setup, work
-and shutdown. Version 10 records 60,000 scheduled GPADC0 reads on core 7.
-The decoder also reads versions 2, 7 and 9.
+and shutdown. Version 11 records 60,000 scheduled GPADC0 reads on core 7.
+The decoder also reads versions 2, 7, 9 and 10.
 
 The small sweep times each wake with the 24 MHz physical counter.
-`control.segments` reports means and maxima for releases with both timestamps.
+`control.segments` reports means and maxima for paired releases.
 It preserves the seven slowest wakes together with their release numbers.
 With 60,000 wakes the seventh slowest sets the p99.99 bucket.
 
 - Dispatch runs from the release to entry into the local timer handler,
   including interrupt masking and the vector prologue.
-- Rescheduling runs from there until the reader returns from the kernel
-  notification wait. It includes timer service, task selection and restore.
+- Service ends when the scheduler requests a switch on interrupt exit.
+  It includes timer handling, interrupt completion and deadline expiry.
+- Save ends when the port has saved the outgoing task and calls
+  `vTaskSwitchContext`. Selection ends when that call returns.
+- Restore includes restoring the reader and returning from its kernel
+  notification wait. Together, service, save, selection and restore cover
+  the rescheduling interval in version 10.
 - Cleanup ends at the first counter read after `ss_sleep_until` returns.
   The worker sleeps to its release without subscribing to device events.
+
+Version 11 pairs a wake only when the timer interrupted the core 7 stream,
+the scheduler requested a switch on that interrupt exit and a single
+selection resumed the reader. These intervals include cache stalls and
+any nested interrupts. They cannot identify time spent waiting on a lock.
 
 An unmatched wake contributes to the wake distribution and the tail but
 has no segment times. Check the unpaired count and compare throughput
