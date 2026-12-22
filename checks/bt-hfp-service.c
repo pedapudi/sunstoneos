@@ -15,6 +15,7 @@ static struct bt_sco_link audio_link;
 static struct hfp_worker worker;
 static struct bt_sco_packet received;
 static char sent[64];
+static struct ss_classic_event marker;
 static unsigned room, voices, configurations, losses, frames, opens, closes;
 
 int bt_rfcomm_pump(struct bt_rfcomm *r) { assert(r == &serial); return 1; }
@@ -92,13 +93,15 @@ int bt_h4_receive_disjoint(const struct bt_h4 *h, const void *p, size_t n)
 
 static int publish_event(enum ss_classic_event_type type, unsigned status, unsigned count, const void *data, size_t bytes)
 {
-    (void)data;
     if (!room) return 0;
     --room;
     if (type == SS_CLASSIC_HFP_VOICE) ++voices;
     else if (type == SS_CLASSIC_AUDIO_CONFIG) ++configurations;
-    else if (type == SS_CLASSIC_HFP_PCM && status == HFP_LOST) { assert(count == 1 && !bytes); ++losses; }
-    else if (type == SS_CLASSIC_HFP_PCM && bytes) ++frames;
+    else if (type == SS_CLASSIC_HFP_PCM && count) {
+        assert((status & 3u) == HFP_LOST && !bytes && !data);
+        marker = (struct ss_classic_event){type, status, count, bytes, data};
+        ++losses;
+    } else if (type == SS_CLASSIC_HFP_PCM && bytes) ++frames;
     else assert(!"unexpected event");
     return 1;
 }
@@ -111,10 +114,10 @@ static void wake(void)
         assert(os_classic_hfp_pump(&serial) >= 0);
     } while (os_classic_hfp_progress() != before);
 }
-static void packet(void)
+static void packet(unsigned length, unsigned status)
 {
     received = (struct bt_sco_packet){.serial = received.serial + 1, .link = audio_link.generation,
-                                      .length = 48, .state = BT_SCO_RECEIVED};
+                                      .length = length, .status = status, .state = BT_SCO_RECEIVED};
     wake();
     assert(received.state == BT_SCO_FREE);
 }
@@ -141,7 +144,7 @@ int main(void)
     wake();
     assert(opens == 1);
     audio_link.phase = BT_SCO_OPEN;
-    packet();
+    packet(48, 0);
     assert(configurations == 1 && frames == 1 && !voices && !losses && !closes);
 
     setup(1);
@@ -178,19 +181,27 @@ int main(void)
     /* The application takes no events: the audio is dropped and counted, and no packet stays in the controller's
      * receive records, first without an announced rate and then when the recognition ends. */
     audio_link.phase = BT_SCO_OPEN;
-    packet();
+    packet(48, 0);
     assert(!configurations && worker.dropped == 1);
-    room = 3;
-    packet();
-    assert(configurations == 1 && losses == 1 && frames == 1 && !worker.dropped);
+    packet(31, 0);
+    room = 2; /* CONFIG and the marker fill the queue again. */
+    packet(17, 0);
+    assert(configurations == 1 && losses == 1 && !frames && worker.dropped == 1);
+    assert(marker.restored == 2 && ss_classic_hfp_dropped_cvsd_bytes(&marker) == 79);
+    packet(13, 3); /* Partial loss invalidates the gap even with a known payload length. */
+    packet(48, 0);
+    room = 2;
+    packet(48, 0);
+    assert(losses == 2 && frames == 1 && !worker.dropped);
+    assert(marker.restored == 3 && marker.status == HFP_LOST && !ss_classic_hfp_dropped_cvsd_bytes(&marker));
     worker.ag.recognition = 0;
-    packet();
+    packet(48, 0);
     assert(voices == 1 && worker.dropped == 1 && !closes);
 
     /* A packet waiting when VOICE off reaches the application must retire without publishing audio. */
     room = 3;
-    packet();
-    assert(voices == 2 && closes == 1 && losses == 1 && frames == 1);
+    packet(48, 0);
+    assert(voices == 2 && closes == 1 && losses == 2 && frames == 1);
 
     /* The next activation starts a clean recording even though the previous one ended with a full queue. */
     audio_link.phase = BT_SCO_CLOSED;
@@ -199,8 +210,8 @@ int main(void)
     wake();
     assert(voices == 3 && audio_link.phase == BT_SCO_FEATURE_QUEUED);
     audio_link.phase = BT_SCO_OPEN;
-    packet();
-    assert(configurations == 2 && losses == 1 && frames == 2);
+    packet(48, 0);
+    assert(configurations == 2 && losses == 2 && frames == 2 && !worker.dropped_cvsd_bytes);
 
     /* Even with broken L2CAP, os_classic_hfp_end closes open SCO audio first and skips RFCOMM wire close. */
     struct bt_acl_link acl_link = {.generation = 5, .state = BT_ACL_CONNECTED};
@@ -225,12 +236,13 @@ int main(void)
     audio_link.codec = 2;
     audio_link.phase = BT_SCO_OPEN;
     worker.next_silence = 1500;
-    packet();
-    packet();
+    packet(48, 0);
+    packet(48, 0);
     room = 3;
-    packet();
+    packet(48, 0);
     assert(configurations == 1 && losses == 1 && frames == 1);
 
+    assert(marker.restored == 1 && marker.status == HFP_LOST && !ss_classic_hfp_dropped_cvsd_bytes(&marker));
     puts("PASS headset service: CVSD, repeated recognition and mSBC framing across a full queue");
     return 0;
 }
