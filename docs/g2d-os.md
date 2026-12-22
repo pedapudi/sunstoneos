@@ -326,6 +326,30 @@ software check with simulated device owners. The decoder model averages
 the chroma pairs. The reported handoff time on the board includes decoder
 close, a source checksum and G2D open. It measures a single replay.
 
+### Reusing both surfaces across a decoder restart
+
+Stage 13 takes two files from the same 1080p webcam capture. Use
+`--input jpeg=seq1.jpg --input jpeg2=seq32.jpg` in that order with the
+stage 12 image target and decoder. The [host check](../checks/g2d-check-host.py)
+pins the two JPEG hashes. Pass `--jpeg FIRST/output.bin --jpeg SECOND/output.bin`
+to that check to verify the [reference captures](../apps/g2d-check/host.py)
+and their guarded CRCs before testing the sequence.
+
+The application alternates the inputs for two sessions of 30 frames each.
+Each session represents one second of work at the camera's nominal rate.
+The decoder closes after each session. G2D stays open across the restart.
+The [IOMMU owner](iommu.md) removes the decoder mappings after drain and
+retains the G2D mappings. Each conversion completes before the decoder
+reuses the YU12 allocation. The application checksums the compressed input,
+the YU12 planes with both guards and the uncached RGB surface with its border.
+
+Require stage 13, all 60 frames, matching CRCs, one G2D attach, unchanged
+disjoint device addresses, ordered completions and successful opens and
+closes. The pipeline interval runs from decoder submission through the
+return of the G2D call. The elapsed rate includes checksums and device opens
+and closes. This is serial, unpaced replay from memory. It excludes input
+file reads and camera capture.
+
 ### First conversion stage
 
 The source byte order for hardware code 0x24 is NV16. The board comparison
