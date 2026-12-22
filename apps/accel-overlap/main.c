@@ -151,7 +151,7 @@ static struct accel_overlap_counter_result counter_result;
 static struct accel_overlap_sustained_result sustained;
 static uint64_t epoch;
 static unsigned sampled;
-enum { CONTROL_CORE = 4, CONTROL_PRIORITY = 5, TICKS_US = 24 };
+enum { CONTROL_CORE = 7, CONTROL_PRIORITY = 5, TICKS_US = 24 };
 static StaticTask_t control_tcb;
 SS_LINKED_TASKS(control, control_tcb);
 static StackType_t control_stack[1024];

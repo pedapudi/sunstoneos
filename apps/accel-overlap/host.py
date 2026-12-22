@@ -211,7 +211,7 @@ def decode_control(raw):
     skipped, late, over, low, high, wake_tail, response_tail, core = struct.unpack_from('<8I', raw, V7_BYTES)
     samples = CONTROL_RELEASES - skipped
     errors = []
-    if core != 4 or not low <= high <= 4095:
+    if core not in (4, 7) or not low <= high <= 4095:
         errors.append('invalid control core or ADC range')
     if samples <= 0 or max(late, over) > samples:
         errors.append('invalid control release counts')

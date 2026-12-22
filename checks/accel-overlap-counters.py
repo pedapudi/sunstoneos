@@ -144,6 +144,9 @@ def main():
         assert host.failures(decoded) == evidence['errors']
         assert not evidence['ok'] and any(reason in error for error in evidence['errors']), evidence
 
+    big = bytearray(raw)
+    struct.pack_into('<I', big, start + 28, 7)
+    assert host.decode(big)['control']['core'] == 7 and not host.failures(host.decode(big))
     reject(start + 28, 5, 'core')
     reject(start + 16, 4096, 'ADC')
     reject(start + 4, 60001, 'release counts')

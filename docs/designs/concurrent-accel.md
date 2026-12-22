@@ -132,8 +132,10 @@ boot. A queued GPU job at NPU completion measures outstanding work. Neither
 the queue count nor these samples can establish cycle-level overlap or rule
 out subsecond stalls.
 
-Version 9 adds a 1 kHz task at priority 5 on core 4, sharing the core with
-its priority 2 stream. The extra millisecond before the first release keeps
+Version 9 adds a 1 kHz task at priority 5, sharing a core with its priority
+2 stream. Compare the A55 on CPU4 with the A76 on CPU7 using the same five
+streams, local physical timer and unpartitioned cache. Both CPUs avoid
+the accelerator interrupts. The result records the actual CPU. The extra millisecond before the first release keeps
 all 60,000 response deadlines inside the load window. Use the normal local
 timer and absolute releases. Count expired slots without replay. Measure
 wake and read completion from each release, with separate counts for wakes

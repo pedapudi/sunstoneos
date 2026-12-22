@@ -40,7 +40,7 @@ five and one CPU streams, in order. The five-stream phase lasts about a minute.
 The four controls last one second each. A dependent-load chase on core 0
 measures memory latency. Allow 120 seconds of runner time for setup, work
 and shutdown. Version 9 appends 96 bytes of timing for 60,000 GPADC0 reads
-on core 4 to the version 7 progress rows. The decoder still reads versions
+on core 7 (originally core 4) to the version 7 progress rows. The decoder still reads versions
 2 and 7. Check `control.deadlines_met` separately. Skipped slots or late
 reads are valid observations. Malformed results fail decoding.
 Check phase outputs, the thermal report and device retirement separately.
