@@ -59,7 +59,7 @@ passed all of them. Host models check software behavior. Only the
 | [PCIe and NVMe](status/pcie.md) | Earlier empty-port probe reached PHY lock and returned | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On the pinned 20.46 s clip, CPU recognition took 537.503 ms and NPU-assisted recognition took 249.051 ms with identical text. | Repeat across the corpus and measure live end-of-speech latency. GPU verification adds substantial CPU work |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On 20.46 s of speech the pinned application took 537.503 ms on CPU, 249.051 ms with NPU assistance and 4,834.654 ms with checked GPU execution. All three produced identical text. | Measure live end-of-speech latency, corpus timing and the cost of GPU verification. |
 
 ## Decisions for the owner
 

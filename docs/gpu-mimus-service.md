@@ -1,8 +1,9 @@
 # Mimus on the generic GPU compute queue
 
-**Status: implemented and host-modeled.** Complete recognition through the
-current GPU queue remains physically unqualified. [GPU status](status/gpu.md)
-identifies the scoped standalone results and remaining lifecycle work.
+The pinned Mimus application ran a 512-frame recording on port 3-1 with
+eight workers. The GPU completed 336 jobs and powered off cleanly. This
+[matched comparison](status/mimus.md) includes CPU verification. The
+application can fall back to CPU execution during a call.
 
 SunstoneOS provides a generic compute queue through the
 [application kit](designs/app-abi.md). Mimus owns its exact-sum shader, tensor
@@ -31,9 +32,10 @@ defines admission, memory ownership and the public lifecycle.
 
 ## One job
 
-1. Mimus opens its queue context after model hashes match. Its adapter admits
-   tensor extents against the returned leases and bounds each job by output
-   capacity, workgroup count and the arithmetic budget.
+1. Mimus opens its queue context with the two model buffers, activation
+   arena and output block. Its adapter checks tensor extents against the
+   returned leases and bounds each job by output capacity, workgroup count
+   and the arithmetic budget.
 2. The engine hook builds a generic job with a sequence, buffer bindings and
    kernel arguments. The worker copies the submitted slot before validating
    and using it. The OS performs the declared cache maintenance and encodes
@@ -65,13 +67,10 @@ The shared controller selects the vendor's 1008 MHz/960 mV GPU operating point.
 Healthy close powers off while retaining memory for reopen. Timeout recovery
 requires idle, reset completion, OFF and firmware-memory reclamation before the
 queue resumes; failed isolation retains buffers and owed records. Final return
-requires both callers to quiesce. Physical thermal response, repeated queue
-startup and fault recovery remain unqualified.
+requires all callers to quiesce. A [passive CPU trip](status/power-thermal.md)
+under mixed load allowed accepted jobs to drain. Repeated recognition
+startup and recovery from a fault during inference remain open.
 
 [checks/gpu-queue.py](../checks/gpu-queue.py) exercises the queue and service
-model; no host check covers native
-second-caller construction. The mimus repository owns shader, readout and
-recognition checks. Host evidence includes 204 exact-sum jobs and ten modeled
-open/close cycles, with queued-peer recovery and final quiescence. These results
-establish no physical queue execution. [GPU status](status/gpu.md) records the
-evidence paths and current qualification blockers.
+model. The Mimus repository owns shader, readout and recognition checks.
+[GPU status](status/gpu.md) distinguishes the physical workloads.
