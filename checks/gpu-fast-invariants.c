@@ -351,8 +351,31 @@ static void late_batch(int isolated)
     assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK && rec.sequence == 50);
 }
 
+static void last_fence(void)
+{
+    setup_queue(GPU_QUEUE_ABI_GRID, 7);
+    q.fast.capacity = 1;
+    q.timeline_serial = timeline_word = UINT32_MAX - 1;
+    pvr_compute_fast_ready(&q);
+    struct gpu_queue_job job = make_job(1, 0);
+    uint32_t serial;
+    assert(pvr_compute_fast_submit(&q, 0, &job, &serial) == GPU_QUEUE_OK && serial == UINT32_MAX);
+    assert(pvr_compute_fast_poll(&q) == 0 && q.owed && q.deadline == mock_now + q.job_us);
+    timeline_word = serial;
+    ++mock_now;
+    pvr_compute_fast_snapshot(&q, NULL);
+    struct gpu_queue_record rec;
+    assert(pvr_compute_fast_collect(&q, 0, serial, 1, &rec) == GPU_QUEUE_OK);
+    job.sequence++;
+    assert(pvr_compute_fast_submit(&q, 0, &job, &serial) == GPU_QUEUE_REFUSED);
+    /* The empty slot still contains the last job's deadline. */
+    mock_now += q.job_us;
+    assert(pvr_compute_fast_poll(&q) == 0 && q.phase == PVR_COMPUTE_QUEUE_READY && !q.owed);
+}
+
 int main(void)
 {
+    last_fence();
     wait_during_restart();
     late_batch(0);
     late_batch(1);

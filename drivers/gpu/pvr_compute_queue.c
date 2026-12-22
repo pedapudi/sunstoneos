@@ -909,24 +909,7 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
     uint64_t now;
     if (!queue_now(q, 1, &now)) { FAST_FAIL(q, GPU_QUEUE_SERVICE, q->timeline_serial); return -1; }
     const uint32_t submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
-    struct pvr_compute_fast_entry *first = NULL;
-    if (q->fast.capacity) {
-        /* Consecutive serials 1, 2, ... occupy slot (serial - 1) % capacity with
-         * non-decreasing deadlines, so slot (completed % capacity) is the earliest
-         * uncompleted job in O(1) whenever it has not been faulted by recovery. */
-        struct pvr_compute_fast_entry *next = &q->fast.entry[completed % q->fast.capacity];
-        if (next->serial == completed + 1 && !next->fault) {
-            first = next;
-        } else if (submitted > completed) {
-            uint32_t span = submitted - completed;
-            if (span > q->fast.capacity) span = q->fast.capacity;
-            for (uint32_t k = 0; k < span; ++k) {
-                struct pvr_compute_fast_entry *e = &q->fast.entry[(completed + k) % q->fast.capacity];
-                if (e->serial > completed && !e->fault && (!first || e->serial < first->serial))
-                    first = e;
-            }
-        }
-    }
+    const struct pvr_compute_fast_entry *first = pvr_compute_fast_first_pending(&q->fast, completed, submitted);
     if (!first) { q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0; return 0; }
     q->phase = PVR_COMPUTE_QUEUE_IN_FLIGHT; q->deadline = first->deadline; q->kicked = first->kicked; q->owed = 1;
 #ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
