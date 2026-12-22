@@ -812,7 +812,7 @@ int os_display_start(void)
 static int call(unsigned op,void *arg)
 {
     if(op!=CALL_OFF&&op!=CALL_INFO&&!os_owner_start(&owner))return -1;
-    return op==CALL_SET_MODE?os_owner_open(&owner,op,arg):os_owner_call(&owner,op,arg);
+    return os_owner_call(&owner,op,arg);
 }
 int ss_display_outputs(struct ss_display_output out[SS_DISPLAY_OUTPUTS])
 {
@@ -829,7 +829,7 @@ int ss_display_set_mode(unsigned output,const struct sunstone_display_mode *mode
 {
     if(!mode)return -1;
     struct port_args a={.output=output,.mode=mode,.format=format};
-    return call(CALL_SET_MODE,&a);
+    return os_owner_open(&owner,CALL_SET_MODE,&a);
 }
 int ss_display_show(unsigned output,const void *pixels,uint32_t stride)
 {
