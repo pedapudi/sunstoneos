@@ -15,9 +15,8 @@ static inline void a733_mmio_write32_dsb_sy_both(uintptr_t a,uint32_t v){(void)a
 static void (*meanwhile)(void);
 static void *copied(void *to,const void *from,size_t n)
 {
-    memcpy(to,from,n);
     if(meanwhile){void (*other)(void)=meanwhile;meanwhile=0;other();}
-    return to;
+    return memcpy(to,from,n);
 }
 #define memcpy(to,from,n) copied(to,from,n)
 #include "../apps/os/bluetooth.c"
@@ -228,6 +227,28 @@ static void late_requests(void)
     controller_fails();
     restart();
 }
+/* A controller-only application can still read status. The owner fails
+ * between the state load and the identity copy, then needs a wake to restart. */
+static void status_meets_restart(void)
+{
+    struct ss_bluetooth_status s;
+    ble.declared=0;
+    bt.status.ready_us=now;
+    publish(SS_BLUETOOTH_READY);
+    count(&bt.counts.reports_received);
+    atomic_store(&bt.pending,0);
+    meanwhile=controller_fails;
+    assert(ss_bluetooth_status(&s)&&!meanwhile&&!ended&&s.state==SS_BLUETOOTH_READY);
+    assert(!s.restarts&&!s.fault&&s.ready_us==now&&s.reports_received==1);
+    assert(!atomic_load(&bt.callers)&&atomic_exchange(&bt.pending,0)==TASK_PENDING);
+    assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_STARTING&&!atomic_load(&bt.pending));
+    assert(links_ended());
+    forget_controller();
+    now+=RESTART_US;
+    serving();
+    assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_READY&&s.restarts==1);
+    assert(s.ready_us==now&&s.fault==F_LINK&&s.reports_received==1);
+}
 static unsigned scan_commands;
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
@@ -338,6 +359,7 @@ int main(int argc,char **argv)
     serving();
     stop_scan_during_setup();
     adv_disable_raced();
+    status_meets_restart();
     connect_meets_restart();
     packet_under_way();
     late_requests();

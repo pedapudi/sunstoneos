@@ -105,6 +105,18 @@ struct irq_wait_counts {
     _Atomic uint32_t bins[SS_BLUETOOTH_IRQ_WAIT_BINS],max_us;
 };
 
+/* Only the owner updates counters. Each is sampled independently while the
+ * controller is running, without a lock or a read-modify-write instruction. */
+#define BT_LINK_TOTALS(X) \
+    X(frames_in) X(frames_out) X(frames_dropped) X(frames_overflow) X(signal_replies) X(smp_replies)
+#define TOTAL(name) uint32_t name;
+struct link_counts { BT_LINK_TOTALS(TOTAL) };
+#undef TOTAL
+#define BT_COUNTERS(X) \
+    X(unsolicited) X(events_max) X(connections) X(encryption_changes) X(encryption_refreshes) \
+    X(reports_received) X(reports_filtered) X(reports_dropped) X(reports_repeated) X(reports_unfiltered) X(reports_queued) \
+    X(att_served) X(att_unexpected) X(notifications) X(indications) \
+    BT_LINK_TOTALS(X)
 static struct {
     enum phase phase;
     enum stage stage;
@@ -134,9 +146,14 @@ static struct {
     uint32_t inherited_parent, selected_parent;
     unsigned rearm;               /* Owner only, set on open or when taking an interrupt. */
     atomic_uint pending, live, closed, close_wanted;
-    atomic_uint callers;           /* the application's LE calls under way: a restart ends the links once there are none */
+    atomic_uint callers;           /* LE requests and readers of the current controller identity */
     _Atomic uint32_t state;
-    struct ss_bluetooth_status status;
+    /* The owner prepares status. Once published, ready stays immutable
+     * until the previous controller's callers have left. */
+    struct ss_bluetooth_status status,ready;
+#define COUNTER(name) _Atomic uint32_t name;
+    struct { BT_COUNTERS(COUNTER) } counts;
+#undef COUNTER
     struct irq_wait_counts irq_wait,hfp_wait;
 } bt={.gic={GICD,35}};
 
@@ -215,7 +232,7 @@ static struct {
     uint32_t dropped;
     unsigned deferred, pushed;
     /* Owner only: counts of links already freed. */
-    struct ss_bluetooth_status totals;
+    struct link_counts totals;
     struct bt_gatts_result response;
     struct server_request set;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -367,8 +384,17 @@ static int gic_masked(void)
     }
     return r==1;
 }
+static void count(_Atomic uint32_t *counter)
+{
+    atomic_store_explicit(counter,atomic_load_explicit(counter,memory_order_relaxed)+1,memory_order_relaxed);
+}
 static void publish(uint32_t state)
 {
+    if(state==SS_BLUETOOTH_READY){
+        bt.status.le_acl_length=ble.le.acl_length;
+        bt.status.le_acl_packets=(uint16_t)ble.le.acl_capacity;
+        bt.ready=bt.status;
+    }
     atomic_store_explicit(&bt.state,state,memory_order_seq_cst);
     if(state==SS_BLUETOOTH_READY)os_service_ready(OS_SERVICE_BLUETOOTH);
     else if(state==SS_BLUETOOTH_FAILED)os_service_absent(OS_SERVICE_BLUETOOTH);
@@ -701,7 +727,8 @@ static void push(void)
     if(e->type==SS_BLE_EVENT_SCAN_REPORT||e->type==SS_BLE_EVENT_SCAN_DONE){e->dropped=ble.dropped;ble.dropped=0;}
     if(data_kind(e->type))++ble.data_pushed;
     atomic_store_explicit(&ble.head,head+1,memory_order_release);
-    if(used+1>bt.status.events_max)bt.status.events_max=used+1;
+    if(used+1>atomic_load_explicit(&bt.counts.events_max,memory_order_relaxed))
+        atomic_store_explicit(&bt.counts.events_max,used+1,memory_order_relaxed);
     ble.pushed=1;
 }
 static void wake_reader(void)
@@ -803,15 +830,15 @@ static void report(const struct bt_h4_record *rec,unsigned event_type,unsigned a
 {
     (void)rec;
     const struct ss_ble_scan *s=&scan.request;
-    ++bt.status.reports_received;
+    count(&bt.counts.reports_received);
     if((s->min_rssi!=-128&&rssi<s->min_rssi)||(s->match_address&&(address_type!=s->address_type||memcmp(address,s->address,6)))||
-       (s->uuid_length&&!lists_uuid(data,length,s->uuid,s->uuid_length))){++bt.status.reports_filtered;return;}
-    if(!data_free()){++ble.dropped;++bt.status.reports_dropped;return;}
+       (s->uuid_length&&!lists_uuid(data,length,s->uuid,s->uuid_length))){count(&bt.counts.reports_filtered);return;}
+    if(!data_free()){++ble.dropped;count(&bt.counts.reports_dropped);return;}
     if(s->unique){
         /* A scan response is keyed apart from its advertiser's advertisement: address type bit 2. */
         const int added=bt_unique_add(&scan.unique,(uint8_t)(address_type|(event_type==4?4u:0u)),address);
-        if(!added){++bt.status.reports_repeated;return;}
-        if(added<0)++bt.status.reports_unfiltered;
+        if(!added){count(&bt.counts.reports_repeated);return;}
+        if(added<0)count(&bt.counts.reports_unfiltered);
     }
     struct ss_ble_event *e=slot(SS_BLE_EVENT_SCAN_REPORT,0);
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
@@ -819,7 +846,7 @@ static void report(const struct bt_h4_record *rec,unsigned event_type,unsigned a
 #endif
     e->event_type=(uint8_t)event_type;e->address_type=(uint8_t)address_type;memcpy(e->address,address,6);
     e->rssi=rssi;e->length=(uint16_t)length;memcpy(e->data,data,length);
-    push();++bt.status.reports_queued;
+    push();count(&bt.counts.reports_queued);
 }
 /* LE Advertising Report (LE Meta 0x3e, subevent 0x02): Num_Reports reports of event type, address type, address, data
  * length, data and RSSI, in sequence; data is 0 to 31 bytes (Vol 4 Part E 7.7.65.2). Malformed: -1. */
@@ -879,7 +906,7 @@ static void adv_event(unsigned type,unsigned status)
     e->status=(uint16_t)status;
     push();
 }
-static void link_totals(const struct bt_le_link *l,struct ss_bluetooth_status *s);
+static void link_totals(const struct bt_le_link *l,struct link_counts *s);
 static int link_prepare(unsigned i)
 {
     struct link *k=link_at(i);
@@ -1138,7 +1165,7 @@ static int server_response(unsigned i,const uint8_t *p,size_t n)
 {
     if(!n)return 1;
     const int sent=bt_le_send(&ble.le,i,BT_LE_CID_ATT,1,p,n);
-    if(sent==1)++bt.status.att_served;
+    if(sent==1)count(&bt.counts.att_served);
     return sent==1;
 }
 /* Pipeline ATT client commands and server notifications across slots 0, 2 and
@@ -1303,7 +1330,7 @@ static int att_in(unsigned i,const uint8_t *p,size_t n)
     if(!n)return 1;
     const unsigned op=p[0];
     if(op==0x1b||op==0x1d){
-        if(n<3){++bt.status.att_unexpected;return 1;}
+        if(n<3){count(&bt.counts.att_unexpected);return 1;}
         if(!data_room())return 0;
         if(op==0x1d){
             const uint8_t confirm=0x1e;
@@ -1318,17 +1345,17 @@ static int att_in(unsigned i,const uint8_t *p,size_t n)
 #endif
         if(op==0x1b){e->dropped=k->le.overflow-k->overflow_reported;k->overflow_reported=k->le.overflow;}
         push();
-        if(op==0x1b)++bt.status.notifications;else ++bt.status.indications;
+        if(op==0x1b)count(&bt.counts.notifications);else count(&bt.counts.indications);
         return 1;
     }
     if(!(op&1u))return att_server(i,p,n);
     /* A response: the GATT client's, one event at a time while entries are free. */
-    if(k->gatt.state!=BT_GATT_WAIT&&k->gatt.state!=BT_GATT_PARSE){++bt.status.att_unexpected;return 1;}
+    if(k->gatt.state!=BT_GATT_WAIT&&k->gatt.state!=BT_GATT_PARSE){count(&bt.counts.att_unexpected);return 1;}
     for(;;){
         if(!data_room())return 0;
         struct ss_ble_event *e=slot(0,i);
         const int r=bt_gatt_response(&k->gatt,p,n,e);
-        if(r<0){++bt.status.att_unexpected;return 1;}
+        if(r<0){count(&bt.counts.att_unexpected);return 1;}
         if(!r)break;
         e->link=(uint8_t)i;push();
     }
@@ -1357,7 +1384,7 @@ static void link_end(unsigned i)
     if(k->connected_queued)--ble.open_links;
 }
 /* Add a freed link's counts to the totals. */
-static void link_totals(const struct bt_le_link *l,struct ss_bluetooth_status *s)
+static void link_totals(const struct bt_le_link *l,struct link_counts *s)
 {
     s->frames_in+=l->frames_in;s->frames_out+=l->frames_out;s->frames_dropped+=l->dropped;
     s->frames_overflow+=l->overflow;s->signal_replies+=l->signal_replies;s->smp_replies+=l->smp_replies;
@@ -1377,7 +1404,7 @@ static void link_connected(unsigned i)
     e->mtu=(uint16_t)k->gatt.mtu;
     atomic_store_explicit(&k->mtu,k->gatt.mtu,memory_order_release);
     atomic_store_explicit(&k->phase,L_OPEN,memory_order_release);
-    push();k->connected_queued=1;l->params_changed=0;++bt.status.connections;++ble.open_links;
+    push();k->connected_queued=1;l->params_changed=0;count(&bt.counts.connections);++ble.open_links;
 }
 static int link_update_event(unsigned i,const struct bt_le_params *params,unsigned status,unsigned command,
                              unsigned method,uint32_t generation)
@@ -1505,12 +1532,11 @@ static void links_advance(void)
 }
 static void publish_counts(void)
 {
-    struct ss_bluetooth_status *s=&bt.status;
-    const struct ss_bluetooth_status *t=&ble.totals;
-    s->frames_in=t->frames_in;s->frames_out=t->frames_out;s->frames_dropped=t->frames_dropped;
-    s->frames_overflow=t->frames_overflow;s->signal_replies=t->signal_replies;s->smp_replies=t->smp_replies;
-    for(unsigned i=0;i<ble.le.count;++i)link_totals(&link_at(i)->le,s);
-    s->le_acl_length=ble.le.acl_length;s->le_acl_packets=(uint16_t)ble.le.acl_capacity;
+    struct link_counts totals=ble.totals;
+    for(unsigned i=0;i<ble.le.count;++i)link_totals(&link_at(i)->le,&totals);
+#define TOTAL(name) atomic_store_explicit(&bt.counts.name,totals.name,memory_order_relaxed);
+    BT_LINK_TOTALS(TOTAL)
+#undef TOTAL
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
     atomic_store_explicit(&ble.pacing_nocp_events,ble.le.nocp_events,memory_order_relaxed);
     atomic_store_explicit(&ble.pacing_nocp_packets,ble.le.nocp_packets,memory_order_relaxed);
@@ -1615,7 +1641,10 @@ static void serve(void)
              * lost, not the port's: close the port as any failure does (fail), and the radio's power-off ends the
              * controller's links. */
             const int stepped=os_classic_step(BT_H4_BUDGET,bound);
-            os_classic_encryption_counts(&bt.status.encryption_changes,&bt.status.encryption_refreshes);
+            uint16_t changes,refreshes;
+            os_classic_encryption_counts(&changes,&refreshes);
+            atomic_store_explicit(&bt.counts.encryption_changes,changes,memory_order_relaxed);
+            atomic_store_explicit(&bt.counts.encryption_refreshes,refreshes,memory_order_relaxed);
             if(stepped!=1)ABANDON(F_LINK,os_classic_fault_detail());
         }else{
             if(bt_hci_step(&bt.hci,BT_H4_BUDGET,bound)!=1)
@@ -1625,7 +1654,7 @@ static void serve(void)
                 int taken=bt.phase==CONFIGURING?configure_record(r):0;
                 if(!active())return;
                 if(taken<=0&&(taken=le_take(NULL,r))<0)ABANDON(F_LINK,0);
-                if(!taken)++bt.status.unsolicited;
+                if(!taken)count(&bt.counts.unsolicited);
                 if(bt_hci_release(&bt.hci,r->serial)!=1)ABANDON(F_RELEASE,0);
                 bt_measure_record(measure,r->type,r->length,1);
             }
@@ -1682,9 +1711,9 @@ static void serve(void)
 /* ENDING: end the scan, the advertising and every link towards the application. 1 once it has taken each link's last event. */
 static int links_ended(void)
 {
-    if(!ble.declared)return 1;
-    /* A call that found the controller ready still writes its request; its end wakes the owner (ble_leave). */
+    /* A status reader may hold the previous identity even without an LE declaration. */
     if(atomic_load_explicit(&bt.callers,memory_order_seq_cst))return 0;
+    if(!ble.declared)return 1;
     atomic_store_explicit(&ble.blocked,1,memory_order_seq_cst); /* the reader's next take wakes the owner */
     if(atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel)||scan.step!=SC_NONE)scan_done(0x1f);
     if(atomic_exchange_explicit(&adv.wanted,0,memory_order_acq_rel)){adv.step=ADV_PARAMS;adv_finish(0x1f);}
@@ -1912,9 +1941,24 @@ int ss_bluetooth_status(struct ss_bluetooth_status *status)
 {
     if(!status)return 0;
     bluetooth_open();
-    const uint32_t state=atomic_load_explicit(&bt.state,memory_order_acquire);
-    if(state==SS_BLUETOOTH_STARTING){*status=(struct ss_bluetooth_status){0};return 1;}
-    *status=bt.status;status->state=state;
+    /* Reading STARTING must not post work to the idle owner. Otherwise pin
+     * the ready identity just like a request (ble_enter). After FAILED
+     * the owner no longer writes status. */
+    if(atomic_load_explicit(&bt.state,memory_order_acquire)==SS_BLUETOOTH_STARTING){
+        *status=(struct ss_bluetooth_status){0};return 1;
+    }
+    atomic_fetch_add_explicit(&bt.callers,1,memory_order_seq_cst);
+    const uint32_t state=atomic_load_explicit(&bt.state,memory_order_seq_cst);
+    if(state==SS_BLUETOOTH_STARTING)*status=(struct ss_bluetooth_status){0};
+    else{
+        memcpy(status,state==SS_BLUETOOTH_READY?&bt.ready:&bt.status,sizeof(*status));
+        status->state=state;
+#define SAMPLE(name) status->name=atomic_load_explicit(&bt.counts.name,memory_order_relaxed);
+        BT_COUNTERS(SAMPLE)
+#undef SAMPLE
+    }
+    atomic_fetch_sub_explicit(&bt.callers,1,memory_order_seq_cst);
+    if(atomic_load_explicit(&bt.state,memory_order_seq_cst)==SS_BLUETOOTH_STARTING)wake_owner();
     return 1;
 }
 int ss_bluetooth_irq_wait(struct ss_bluetooth_irq_wait *wait)
