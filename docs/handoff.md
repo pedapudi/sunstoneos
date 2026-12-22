@@ -43,8 +43,8 @@ passed all of them. Host models check software behavior. Only the
 | [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Movable workers can share an affinity mask covering both A76 cores. | Repeated startup, longer application workloads and fault containment |
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | CPU7 exceeded 10 µs p99.99 with a local memory stream. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
-| [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Production trips, combined clock changes and management firmware handoff |
-| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA and switching under mixed load |
+| [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Critical shutdown, production trips and management firmware handoff |
+| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA and lower job latency |
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
@@ -130,21 +130,32 @@ stopped locally before each switch and restarted at 492 MHz and then
 queue at its supported operating point. The clock comparison used the
 synchronous service’s reopen path.
 
-**Clock faults.** The [performance owner](designs/performance-modes.md#os-integration)
-rejects further commands after a terminal step. A report can still be
-available. Host checks cover this behavior. Combined switching and physical
-recovery from a failed switch remain open.
+**Power and recovery.** Keep High as the default, Low on request, idle
+clock gating and automatic thermal protection. The [performance owner](designs/performance-modes.md#os-integration)
+rejects further commands after a terminal fault. A critical trip during
+halt still requires sensor shutdown after DMA and CPU retirement.
+Prioritize physical containment and recovery. Defer coordinated clock
+switching during recognition until an application needs it.
 
-**Integration.** Host and emulator checks cover notification release, GPU and NPU submissions,
-JPEG output metadata, camera frame loss, HDMI shutdown retries, a second
-Wi-Fi loss before resume, channel changes, SSH shutdown with queued
-data, DHCP withdrawal, I²C interrupt order and SD
-transfer bounds. The cable-enabled `usb-webcam` image links. Rebuild
-applications against the updated camera frame structure. Check control
-timing and physical recovery separately. The [development review](reviews/development-flow.md)
-explains coverage and reuse.
+**Integration.** Host checks cover rediscovery after allocation failure,
+headset audio boundaries between recognitions, rejection of invalid SD
+reads before the first transfer and GPU deadlines during interrupt delivery
+and at the final serial number. The cable-enabled `usb-webcam` image links.
+Rebuild applications against the updated camera frame structure.
 
-1. **Prepare the runner before any bench card write.** The daemon and client
+1. **Recover SSH after Wi-Fi loss.** Use a controlled access point and
+   an image with `SUNSTONE_MANAGEMENT=ssh` and an existing login. Observe
+   `wifi status` and `net` over USB during loss and return. Run a fresh
+   SSH command at the reacquired address. A listener can outlive the
+   lease. This test remains open until a controlled access point is available.
+2. **Check speech capture and recognition.** [Named headset discovery](designs/bluetooth-classic-api.md)
+   works in host tests. Check repeated recognition on a real headset.
+   Mimus `4999f1032` inserts 7.5 ms of silence per loss. A 48-byte CVSD
+   packet carries 3 ms at 8 kHz. The current queue-loss event counts
+   packets without their lengths. Resolve that timing gap across both
+   projects. Investigate the [five transcript differences](status/mimus.md#transcript-differences)
+   in quantized inference. Offline replay reproduced all five.
+3. **Prepare the runner before any bench card write.** The daemon and client
    need the same [admission policy](board-runner.md). The host scratch
    registry needs the exact capacity in 512-byte sectors. Two independent
    read-only captures match the registered card IDs. Port 3-1 reported
@@ -152,7 +163,7 @@ explains coverage and reuse.
    61,067,264 in `1793677614855993008-f7a06712`. The saved CSD fields
    decode to those counts. [Storage records](evidence/storage.jsonl) ·
    [Backup and approval rules](goal.md)
-2. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
+4. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
    and an undriven header pin 36. Use the idle case without a camera.
    With a webcam, run `camera` and then `decode`. The [saved frame checks](status/display-g2d.md#g2d)
    cover decoded planes, every scaled pixel and 60 conversions across a
@@ -162,13 +173,6 @@ explains coverage and reuse.
    Measure missed deadlines and physical GPIO timing. Keep submitted HDMI
    frames immutable through shutdown. Verify DMA retirement and the
    [halted readback rules](designs/failure-return.md) before trusting a snapshot.
-3. **Test network recovery.** Set `SUNSTONE_MANAGEMENT=ssh` for a workload
-   with cable setup and card-backed login. Use `usb` for cable setup alone.
-   Both profiles are opt-in. Use USB `net` to distinguish address loss,
-   a pending SSH listener and startup failure. Exercise AP loss and return.
-   Named [headset discovery](designs/bluetooth-classic-api.md) works with
-   the paired Mimus picker at `1d1b5624a` in host tests. Existing Mimus
-   builds retain automatic connection. A real headset is still required.
 
 [Precise waits](https://github.com/pedapudi/sunstoneos/issues/13) and
 [joined NPU jobs](https://github.com/pedapudi/sunstoneos/issues/15) are closed.

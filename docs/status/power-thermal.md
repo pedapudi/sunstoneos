@@ -39,7 +39,10 @@ on managed bin-4 chips. At 100 °C on those channels, at 85 °C on the DDR
 channel, or with readings older than one second, the policy selects the floor.
 The floor stays active until all passive and stale conditions clear. A
 critical sample or loss of a channel for more than five seconds requests a
-stop to FEL. GPU queue admission is reduced during throttling. An open NPU
+stop to FEL. During halt the CPU clocks have already closed. The
+[linked OS check](../../checks/os-cpu-return-services.py) exercises sensor
+loss in that state and verifies the reading survives through orderly
+sensor shutdown. GPU queue admission is reduced during throttling. An open NPU
 can continue with fresh readings at THROTTLE. Its admission expires with
 the readings and a critical stop requests terminal local stop.
 [Thermal policy](../thermal.md), [OS owner](../../apps/os/thermal.c)
@@ -49,10 +52,8 @@ the readings and a critical stop requests terminal local stop.
 1. Qualify sensor accuracy and IRQ71 delivery, then use a reviewed lower
    critical trip to demonstrate bounded workload retirement and board return.
    Floor transitions, thermal equilibrium and production thresholds remain open.
-2. Qualify combined switches and recovery with fixed CPU, GPU and
-   NPU workloads. Record clock and selector readbacks, output parity and
-   device retirement. Physical rail voltage and settling need independent
-   measurements.
+2. Verify safe retirement and recovery after faults under application load.
+   Physical rail voltage and settling need independent measurements.
 3. Observe fitted PMIC identity and BLDO5, and verify radio supply routing.
    Resolve DCDC8 and DCDC9 selectors 88–127, which stay raw because the
    pinned Linux and U-Boot sources disagree.
