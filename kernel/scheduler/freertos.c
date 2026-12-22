@@ -630,8 +630,12 @@ static struct ssKernelTask *ssKernelCurrent(void)
 }
 static bool ssKernelNeedsFrame(const struct ssKernelCPU *cpu)
 {
-    if (!cpu->run.current) return true;
-    struct ssKernelTask *s = &ssKernelTasks[cpu->run.current->slot];
+    const struct ss_owner_task *current = cpu->run.current;
+    if (!current) return true;
+    /* Bootstrap and queue selection both install the embedded ready link.
+     * Use it directly so the execution load need not wait for a slot lookup. */
+    const struct ssKernelTask *s = (const struct ssKernelTask *)
+        ((const char *)current - offsetof(struct ssKernelTask, ready));
     unsigned state = atomic_load_explicit(&s->execution, memory_order_acquire);
     return (state != SS_K_RUNNING && state != SS_K_READY) || s->detach_pending;
 }
