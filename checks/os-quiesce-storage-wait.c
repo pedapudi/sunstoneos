@@ -344,10 +344,10 @@ int main(int argc,char **argv)
         assert(!sd_read(NULL,8,OS_SD_READ_SECTORS+1u,out));
         assert(!starts);
         memset(out,0xa5,sizeof out);
+        const uint32_t identity[4]={1,2,3,4};
+        struct os_sd_hw reader={.cid=identity,.sectors=card.sectors,.sector_addressed=scenario==20,.write_admitted=admitted};
+        hw=&reader;
         if(scenario==20||scenario==21){
-            const uint32_t identity[4]={1,2,3,4};
-            struct os_sd_hw reader={.cid=identity,.sectors=card.sectors,.sector_addressed=scenario==20,.write_admitted=admitted};
-            hw=&reader;
             uint32_t cid[4],limit;
             struct fat32_device device;
             test_boot.boot_source=A733_BOOT_SOURCE_CARD;
@@ -361,7 +361,14 @@ int main(int argc,char **argv)
             /* Even a card refused after identification has a collected read for close_ready. */
             int ok=ss_card_open_read_only(&device,cid,OS_SD_READ_SECTORS,&limit);
             assert(ok==(scenario==20) && card_client==1 && reader_starts==1 && starts==1 && takes==1 && result.received==512);
-            if(ok)assert(!memcmp(cid,identity,sizeof cid) && device.sectors==card.sectors && device.read==writer_read);
+            if(ok){
+                assert(!memcmp(cid,identity,sizeof cid) && device.sectors==card.sectors && device.read==writer_read);
+                /* post() permits only the sector-zero read in this case. */
+                assert(!device.read(NULL,device.sectors-limit,limit+1,out));
+                assert(!device.read(NULL,UINT64_MAX,2,out));
+                assert(!device.read(NULL,0,0,out));
+                assert(!device.read(NULL,0,1,NULL));
+            }
             assert(!ss_card_open_read_only(&device,cid,1,&limit) && reader_starts==1);
             puts("PASS bench reader preflight and collected sector zero before card checks");
             return 0;

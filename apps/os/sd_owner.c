@@ -574,6 +574,8 @@ static int start(void)
 static int writer_read(void *c, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)c;
+    /* Reject an invalid tail before the first command can modify the output buffer. */
+    if (!out || !count || sector >= hw->sectors || count > hw->sectors - sector) return 0;
     for (uint32_t done = 0; done < count;) {
         uint32_t n = count - done < OS_SD_READ_SECTORS ? count - done : OS_SD_READ_SECTORS;
         struct request r = {.kind = K_READ, .sector = sector + done, .count = n, .buffer = out + (size_t)done * 512u};
