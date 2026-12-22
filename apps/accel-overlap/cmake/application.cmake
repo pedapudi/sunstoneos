@@ -46,6 +46,11 @@ elseif(SUNSTONE_ACCEL_OVERLAP_WIDTH)
 elseif(SUNSTONE_ACCEL_OVERLAP_LARGE)
   target_compile_definitions(accel-overlap PRIVATE ACCEL_OVERLAP_SWEEP=1 ACCEL_OVERLAP_LARGE=1)
 elseif(SUNSTONE_ACCEL_OVERLAP_SWEEP)
+  # The audit includes address-taken worker entries in its indirect call
+  # set. Keep these integer workloads inside that proof without exceptions.
+  if(SUNSTONE_IRQ_FP_UNSAVED)
+    target_compile_options(accel-overlap PRIVATE -mgeneral-regs-only)
+  endif()
   # Instrument only the small sweep. IRQ code must preserve interrupted FP state.
   set(wake_source "${CMAKE_CURRENT_LIST_DIR}/../wake.c")
   set(wake_vector "${CMAKE_CURRENT_LIST_DIR}/../wake-vector.S")
