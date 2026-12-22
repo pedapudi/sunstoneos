@@ -114,6 +114,7 @@ def cooling(raw):
     if not 0 < accepted < irq < begin < end:
         errors.append('The paired inference did not finish before rendering resumed.')
     trial.update(accept_to_irq_us=(irq - accepted) / 24, accept_to_draw_us=(begin - accepted) / 24)
+    sid, transitions = None, -1
     for name in ('before', 'step', 'restored', 'completed'):
         cause, level, seen, passive, stale, sequence, us, deadline, start, *mc = SENSOR.unpack_from(raw, at)
         at += SENSOR.size
@@ -134,6 +135,15 @@ def cooling(raw):
             point = (1196, 1404, 800, 800, 910) if step else (1794, 2002, 1000, 1050, 1274)
             if tuple(values.get(k) for k in keys) != tuple(map(str, point)):
                 errors.append(f'{name} has incorrect CPU clock or rail settings.')
+            word = int(values.get('sid', '0'), 16)
+            # a733_cpu_clock_bin uses bits 23:16 first, then 15:8 if zero.
+            code = (word >> 16) & 255 or (word >> 8) & 255
+            if values.get('bin') != '4' or code != 4 or (sid is not None and word != sid):
+                errors.append(f'{name} lacks a consistent bin-4 CPU speed word.')
+            count = int(values.get('transitions', '-1'))
+            if count <= transitions:
+                errors.append(f'{name} lacks an advancing CPU transition count.')
+            sid, transitions = word, count
             sample['clock'] = line.strip()
     before, step, done, restored = (trial[k] for k in ('before', 'step', 'completed', 'restored'))
     if not (before['us'] < step['us'] < done['us'] < restored['us'] and
