@@ -56,8 +56,9 @@ void ss_finish(const void *result, size_t bytes)
     exit(0);
 }
 void ss_fail(uint32_t detail) { fprintf(stderr, "ss_fail %u\n", detail); exit(3); }
-int ss_g2d_open(struct ss_g2d_info *info)
+int ss_g2d_open_until(struct ss_g2d_info *info, uint64_t deadline_us)
 {
+    if (deadline_us <= ticks / 24) return -1;
     memset(info, 0, sizeof(*info));
     info->magic = SS_G2D_INFO_MAGIC; info->bytes = sizeof(*info);
     return 1;

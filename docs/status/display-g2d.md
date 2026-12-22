@@ -53,6 +53,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 | Blit | Two jobs in one session, including ARGB8888 to BGRA8888. The blender zeroes fully transparent pixels. With rectangle cache maintenance the measured owner times were 1,031 µs for the first blit, including 359 µs for IOMMU attach, and 106 µs for the warm blit. |
 | Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. Flips and mixed mixer/rotator use have host coverage. |
 | NV16 conversion | All four BT.601/BT.709 range tables matched the model for 640 by 480 NV16 to ARGB8888 at about 1,050 µs. Downscales to 320 by 240 and 224 by 224 matched on a frame with identical rows. |
+| Planar 4:2:0 conversion | YU12 to ARGB8888 matched both BT.601 full-range colours and all guard bytes at 128 by 128 and 64 by 64. The first job took 336.583 µs including 117 µs for attach. The second took 134.667 µs. See `1797918681502834857-ac16a83e`. |
 | Packed 4:2:2 conversion | Unscaled YUYV and UYVY matched the model. A 640 by 480 YUYV frame with row-varying data scaled to 224 by 250 using the linear vertical filter. The diagnostic packed Lanczos job timed out and the image returned after close. The subsequent random-frame scales did not run. |
 
 [Board records](../evidence/display-g2d.jsonl)
@@ -67,7 +68,7 @@ packed conversion image run the random-frame linear scale before testing
 decimation and real camera input still require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
 accepts the JPEG decoder's YU12 (I420) output with an even height and
 suitable pitch. Tightly packed rows require a width divisible by eight.
-Check chroma order, phase and RGB values on the board with a known image.
+Check chroma phase with a spatially varying pattern and an actual JPEG frame.
 NV12 input and YUV rotation remain unsupported.
 
 ## Evidence
@@ -77,7 +78,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-19 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+20 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -100,4 +101,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797259092521154405-97b538b4` | 2026-12-14 | 3-3 | `0aca74a2da9e` | returned | passed | run_total 34.462 s |
 | `1797259233716568780-09fd7ce7` | 2026-12-14 | 3-3 | `ed6f39670b92` | returned | failed | run_total 34.862 s, outputs 3, connected 0, flips 0 |
 | `1797918538653446155-82739fd4` | 2026-12-21 | 3-1 | `4db240d29553` | returned | failed | run_total 18.073 s, jobs 2 |
+| `1797918681502834857-ac16a83e` | 2026-12-21 | 3-1 | `f191d432116a` | returned | passed | run_total 18.059 s, jobs 2, full_owner 336.583 µs, half_owner 134.667 µs, first_attach 117 µs |
 <!-- evidence-table:end -->

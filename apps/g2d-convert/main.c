@@ -257,14 +257,17 @@ void g2d_convert_main(void)
     result.source_crc_before = source_crc(source);
     /* The CPU clock owner finishes the boot's raise (CPU-B to its top point) before any timing; the line it
      * reports is recorded, not required. */
+    /* A missing clock transition must not keep the supervisor alive indefinitely. */
+    const uint64_t ready_limit = ss_counter_ticks() / 24 + 2000000;
     while (!ss_clock_ready()) {
+        if (ss_counter_ticks() / 24 >= ready_limit) ss_fail(0x2d01);
         ss_progress();
         ss_wait_until(ss_counter_ticks() / 24 + 1000);
     }
     result.clock_ready = 1;
     result.clock_ready_ticks = ss_counter_ticks();
     (void)ss_clock_info(result.clock_line, sizeof(result.clock_line));
-    result.open_result = (uint32_t)ss_g2d_open(&result.info);
+    result.open_result = (uint32_t)ss_g2d_open_until(&result.info, ss_counter_ticks() / 24 + 100000);
     if ((int)result.open_result != 1) {
         result.status = REFUSED;
         (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
