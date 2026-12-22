@@ -4,8 +4,8 @@
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. The CPU and both accelerators ran
 together for a minute and stopped cleanly. Both queues also stayed open
-through CPU cooling. A periodic reader met all 1 ms deadlines
-under load. Task wake latency and fault recovery still need work.
+through CPU cooling. A 1 kHz controller met all 60,000 deadlines through the
+command store in RAM. Task wake latency and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
@@ -44,8 +44,8 @@ passed all of them. Host models check software behavior. Only the
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | CPU7 exceeded 10 µs p99.99 with a local memory stream. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Production trips, live accelerator transitions and management firmware handoff |
-| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA, admission during cooling and live power transitions |
-| [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure and idle clock gating | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
+| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA and live power transitions |
+| [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover selection of identical serial devices. | Concurrent camera and control timing, removal under load and additional devices |
@@ -103,26 +103,32 @@ a 50 µs goal. The injected timeout
 caught a peer completion pending. Recovery from a stalled GPU with active
 DMA still needs proof.
 
-**Sustained concurrency.** In [two matched runs](status/latency.md#cpu7-met-the-wake-target-with-a-register-workload-on-the-same-core)
-on 3-1, the 1 kHz reader met all 60,000 read deadlines per run while
-both accelerators worked. CPU7 wake p99.99 was 17.875 µs when the
-lower-priority task streamed memory and 5.292 µs when it executed
-register arithmetic. CPUs 2–5 streamed in both runs. Keep bulk memory
-traffic off the reader’s core. Recheck the application’s actual load and
-GPIO timing. Keep the default IRQ save without a linked exception audit.
+**Sustained concurrency.** On 3-1 the [1 kHz controller](status/latency.md)
+read the ADC and wrote 60,000 commands to RAM while both accelerators
+and four memory streams ran. All commands matched independent replay.
+Wake p99.99 was 5.542 µs. The longest release-to-store time was 135.833 µs.
+A separate comparison found that a memory stream on the reader’s own
+core raised wake p99.99 above 10 µs. Keep bulk memory workers off that
+core when timing matters. Measure sensor age and actuator timing on
+the actual application. Keep the default IRQ save unless the linked
+image passes the exception audit.
 
-**Cooling under load.** On 3-3 a [44 °C CPU test trip](designs/gpu-vulkan-on-board.md)
-lowered both CPU cluster clocks while Vulkan and NPU queues stayed open.
-The NPU completed a matching inference during cooling. After the CPU
-clocks recovered, rendering resumed. All 2,400 frames and 1,200 speech
-outputs matched. The application paused between draws. A blocked Vulkan
-call, accelerator clock transitions and production protection still need
-physical tests.
+**Cooling under load.** On 3-3 the [Vulkan admission call](designs/gpu-vulkan-on-board.md)
+started during a 44 °C CPU test trip and returned successfully at NORMAL
+168.597 ms later. The NPU finished an inference during cooling. All 2,040
+frames and 1,020 inference outputs matched. The call interval includes
+scheduling delays. Production trips and thermal equilibrium remain open.
 
-**Integration.** Host and
-emulator checks cover notification release, GPU and NPU submissions,
+**NPU clock changes.** On 3-1 the [synchronous NPU service](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+stopped locally before each switch and restarted at 492 MHz and then
+852 MHz. All 40 outputs matched under eight-core load. Keep the resident
+queue at its supported operating point. The clock comparison used the
+synchronous service’s reopen path.
+
+**Integration.** Host and emulator checks cover notification release, GPU and NPU submissions,
 JPEG output metadata, camera frame loss, HDMI shutdown retries, a second
-Wi-Fi loss before resume, DHCP withdrawal, I²C interrupt order and SD
+Wi-Fi loss before resume, channel changes, SSH shutdown with queued
+data, DHCP withdrawal, I²C interrupt order and SD
 transfer bounds. The cable-enabled `usb-webcam` image links. Rebuild
 applications against the updated camera frame structure. Check control
 timing and physical recovery separately. The [development review](reviews/development-flow.md)
