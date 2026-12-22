@@ -99,6 +99,8 @@ def run(image_path, case):
             set_field(fast, 'pvr_compute_fast', 'entry', entry)
         set_field(entry, 'pvr_compute_fast_entry', 'serial', 1, 4)
         set_field(entry, 'pvr_compute_fast_entry', 'deadline', 12345)
+        set_field(fast, 'pvr_compute_fast', 'submitted', 1, 4)
+        set_field(fast, 'pvr_compute_fast', 'used', 1, 4)
         if case == 'completed-job':
             set_field(fast, 'pvr_compute_fast', 'completed', 1, 4)
     if case in ('close-performance-busy', 'shutdown-lock-expiry', 'owner-lock'):
@@ -110,8 +112,6 @@ def run(image_path, case):
         set_field(config, 'pvr_gpu_service_config', 'park', SCRATCH + 0x210)
         set_field(queue, 'pvr_compute_queue', 'phase', enums['PVR_COMPUTE_QUEUE_IN_FLIGHT'], 4)
         set_field(queue, 'pvr_compute_queue', 'owed', 1, 4)
-        set_field(fast, 'pvr_compute_fast', 'submitted', 1, 4)
-        set_field(fast, 'pvr_compute_fast', 'used', 1, 4)
         state['notified'] = 0
     if closing_locked or case == 'owner-lock':
         set_field(fast, 'pvr_compute_fast', 'locked', 1, 4)
