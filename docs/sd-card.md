@@ -195,6 +195,16 @@ with the bench input outside the timed interval. Use `decode` and
 `failures` in the same host module to check the result, including the
 clock, interrupts and recovery status.
 
+A stop during recovery closes admission to further reads. If the stop arrives
+while the owner re-identifies the card, the owner retires the media and
+returns an I/O error without copying the staging buffer. The [owner
+model](../checks/os-quiesce-storage-wait.c) covers that boundary for a
+4 MiB request. Controller retention has a separate lifetime. Identification
+may continue to its own deadline so that the platform can reset the
+controller safely. Account for that deadline when budgeting shutdown.
+[Platform retention](../drivers/storage/a733_mmc_platform.c) ·
+[Owner cleanup](../apps/os/large_sd.c)
+
 `sunxi_mmc_read` checks the card range and command size. DMA requires a
 64-byte-aligned buffer outside the controller state and descriptor list.
 A 4 MiB read uses 1,024 data descriptors and one zero slot in the owner's

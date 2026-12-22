@@ -156,7 +156,9 @@ needs hardware residency and sustained timing evidence after the [matched timer 
 a read-only comparison on 3-1. Keep the 2,040-sector default. The
 8,192-sector limit gained 2.5% throughput but required 3 MiB plus 4 KiB
 more staging memory and raised the longest request from 11.936 to
-46.039 ms. Test stop during recovery separately.
+46.039 ms. A [modeled stop](status/storage.md) during re-identification
+retired the media with zero bytes returned. Hardware retention may still
+wait for identification to finish. Verify that bound separately.
 
 Follow the [landing workflow](landing.md) for integration. The
 [development flow review](reviews/development-flow.md) explains how to

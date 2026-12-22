@@ -86,11 +86,11 @@ pipeline delivered 9,611 jobs/s against a goal of 10,000.
 
 ## Open work
 
-1. Separate scalar verification time from queue waits and engine work.
-   Count consumed results and fallback rows in the external application.
-   Qualify sustained recognition and recovery with the cooperative program.
+1. Reduce queue wait time without bypassing any output checks. Qualify
+   sustained recognition and recovery with the cooperative program.
 2. [Passive CPU cooling](power-thermal.md) preserves the GPU context and
-   drains accepted work. Exercise real graphics and inference together.
+   drains accepted work. Exercise the paired rendering and inference
+   workload through a cooling transition.
    Qualify GPU clock changes, critical shutdown and recovery from a GPU
    that cannot advance while traffic is outstanding. The forced timeout
    exercises a controlled missing-completion case. The code's retained failure

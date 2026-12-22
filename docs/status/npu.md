@@ -115,8 +115,8 @@ boundary. The two rounds give no evidence of a throughput gain.
 4. [Passive CPU cooling](power-thermal.md) allows NPU work to continue.
    Qualify thermal STOP, stale readings and sustained inference under load,
    then card-booted NPU use with an admitted graph pack. [Resident NPU](../designs/resident-npu.md)
-5. Qualify the warm corpus and paced NPU replay with the same model and
-   reference checks.
+5. Resolve the [warm corpus differences](mimus.md#transcript-differences)
+   and qualify paced NPU replay with the same model and reference checks.
    Qualify live input and representative concurrent radio or headset use
    when peripherals are available. The external compiler remains the graph
    generation dependency. [Compiler record](../npu-compiler.md)
