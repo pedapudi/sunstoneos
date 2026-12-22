@@ -143,7 +143,7 @@ def os_model(out, npu):
     import runpy
     decoder = 'npu-lifecycle' if npu else 'gpu-lifecycle'
     decode_rates = runpy.run_path(str(ROOT / 'apps' / decoder / 'host.py'))['decode_rates']
-    scenarios = ('H', 'L', 'bad-rail', 'incomplete', 'gated', 'late', 'absent')
+    scenarios = ('H', 'L', 'bad-rail', 'incomplete', 'gated', 'late', 'absent', 'clock-fault')
     for case in scenarios + (() if npu else ('unowned', 'reopened')):
         answer = run(out, name + '-' + case, [exe, case])
         if case in ('H', 'L'):

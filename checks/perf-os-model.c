@@ -237,6 +237,11 @@ void __wrap_os_perf_usb(unsigned, uint32_t, uint64_t, uint8_t *);
 uint64_t ss_counter_ticks(void){return m.now*24;}
 int ss_throttled(void){return m.level!=A733_THERMAL_NORMAL;}
 static void work(void){assert(tick()==1);}
+static void fault_before_pickup(void)
+{
+    assert(atomic_load(&mailbox) && !perf.accepted);
+    assert(os_perf_step(&cpu,&policy,A733_CPU_CLOCK_RETAINED)==-1);
+}
 static void expire(void){m.now+=REQUEST_LIMIT_US;}
 static int lifecycle(const char *scenario)
 {
@@ -269,6 +274,11 @@ static int lifecycle(const char *scenario)
     if(!strcmp(scenario,"incomplete"))m.mv[G]=0;
     if(!strcmp(scenario,"gated"))m.npu_stopped=1;
 #endif
+    if(!strcmp(scenario,"clock-fault")) {
+        assert(accel_perf_sample(0,samples,fault_before_pickup)==(0x10|A733_PERF_STEP_FAILED));
+        assert(thermal_wakes==1 && !perf.completed && m.snapshots==snapshots && m.requests==requests);
+        return 0;
+    }
     if(!strcmp(scenario,"late")) {
         assert(accel_perf_sample(0,samples,expire)==4 && thermal_wakes==1 && !m.retunes);
         return 0;
@@ -442,6 +452,24 @@ int main(int argc,char **argv)
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);
     assert(!perf.failed && !m.outstanding && !m.leases && r.read_ok==0x1f && m.snapshots==snapshots+4);
     ++cases;
+    /* After an idle clock fault the OS can still serve USB0. A successful
+     * post would strand a command because this owner never runs again. */
+    const int terminal_bursts[]={A733_CPU_CLOCK_RETAINED,A733_CPU_CLOCK_INVALID};
+    for(unsigned i=0;i<2;++i) {
+        const __typeof__(perf) saved=perf;
+        const unsigned wakes=thermal_wakes;
+        assert(os_perf_step(&cpu,&policy,terminal_bursts[i])==-1);
+        r=usb(OS_PERF_REPORT,0,0);
+        assert(usb(OS_PERF_READ,0,0).answer==OS_PERF_ANSWER_BUSY);
+        assert(usb(OS_PERF_SWITCH,0x201,boot.epoch).answer==OS_PERF_ANSWER_BUSY && thermal_wakes==wakes);
+        assert(r.answer==OS_PERF_ANSWER_REPORT && r.state && !r.read_ok && r.mode==A733_PERF_UNKNOWN &&
+            r.result==A733_PERF_RESULT_STOPPED && r.reason==A733_PERF_STEP_FAILED && r.completed==saved.completed);
+        assert(!(os_perf_fault_word(terminal_bursts[i])&8u));
+        /* USB0 could have copied the earlier idle report before the fault. */
+        uint64_t empty=0;
+        assert(!atomic_compare_exchange_strong(&mailbox,&empty,UINT64_C(1)<<32|OS_PERF_READ<<12));
+        perf=saved;atomic_store(&mailbox,0);publish(0);++cases;
+    }
     /* Provider lifecycle failures use the owner's terminal return. Each
      * independent fixture restores host state; no native recovery is tried. */
     uint32_t words[5]={0};
@@ -460,18 +488,19 @@ int main(int argc,char **argv)
         /* A lease or a submit refused until the deadline ends that read with its lease returned, and the service goes on. */
         if(failure<2)assert(status>=0 && !perf.failed && !m.leases && !m.outstanding);
         else assert(status==-1 && m.leases && (failure==4 ? !m.outstanding : m.outstanding) &&
-            r.reason==A733_PERF_STEP_FAILED && r.state);
+            r.reason==A733_PERF_STEP_FAILED && r.state && !r.read_ok &&
+            usb(OS_PERF_READ,0,0).answer==OS_PERF_ANSWER_BUSY);
         /* The refusal's state word names the statement: an unanswered snapshot at its deadline, a busy reap at the reap;
          * a release that stays busy is the engine's own end of the read. Each on DCDC5, the first snapshot. */
         words[failure]=os_perf_fault_word(A733_CPU_CLOCK_READY);
         static const unsigned point[5]={0,0,2,4,0},pmic[5]={A733_PMIC_COMPLETE,A733_PMIC_BUSY,A733_PMIC_BUSY,A733_PMIC_BUSY,A733_PMIC_COMPLETE};
         assert(words[failure]>>31 && (words[failure]>>24&15u)==point[failure] && (words[failure]>>18&7u)==pmic[failure] &&
             (words[failure]>>3&1u)==(failure==2 || failure==3) && (failure<2 || ((words[failure]>>4&31u)==1u && !(words[failure]>>28&3u))));
-        perf=saved_perf;m=saved_m;atomic_store(&mailbox,0);publish();++cases;
+        perf=saved_perf;m=saved_m;atomic_store(&mailbox,0);publish(0);++cases;
     }
 #ifdef PERF_MODEL_NPU
     /* An unanswered retune is unknown, even if the bootstrap did not
-     * publish its own failure. The CPU owner fails, which stops the OS. */
+     * publish its own failure. The CPU clock owner stops advancing. */
     r=usb(OS_PERF_READ,0,0);r=wait(r.number,100);assert(r.read_ok==0x1f);
     m.retune_stuck=1;
     r=usb(OS_PERF_SWITCH,0x100|16u,boot.epoch);assert(r.answer==OS_PERF_ANSWER_ACCEPTED);
@@ -481,12 +510,6 @@ int main(int argc,char **argv)
     assert(terminal && perf.failed && r.reason==A733_PERF_STEP_FAILED && m.npu_stopped);
     ++cases;
 #endif
-    /* A retained driver: the report records the stop before the OS stops. */
-    const unsigned completed=usb(OS_PERF_REPORT,0,0).completed;
-    (void)os_perf_step(&cpu,&policy,A733_CPU_CLOCK_RETAINED);
-    r=usb(OS_PERF_REPORT,0,0);
-    assert(r.result==A733_PERF_RESULT_STOPPED && r.reason==A733_PERF_STEP_FAILED && r.completed==completed);
-    ++cases;
     printf("{\"cases\":%u,\"boot_ticks\":%u,\"requests\":%u,\"busy_answers\":%u,\"snapshots\":%u,\"words\":[%u,%u,%u,%u,%u]}\n",
         cases,boot_ticks,m.requests,m.busy_answers,m.snapshots,words[0],words[1],words[2],words[3],words[4]);
     puts("PASS OS performance-mode owner: boot switch, USB0 answers and numbers, NPU hold, driver attribution, refusals and the report");

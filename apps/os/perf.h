@@ -18,7 +18,7 @@ enum { OS_PERF_ANSWER_REPORT, OS_PERF_ANSWER_ACCEPTED, OS_PERF_ANSWER_BUSY, OS_P
 /* Little-endian, 192 bytes. answer and number are USB0's; every other field
  * is the thermal task's last publication. accepted and completed are command
  * numbers, which USB0 assigns from 1; the boot switch carries none. state is
- * 1 while a command or the boot switch runs. Each block's mhz and mv are the
+ * 1 during boot, an active command or terminal failure. Each block's mhz and mv are the
  * last read-back programmed values; stopped marks a gated clock. */
 struct os_perf_block { uint32_t target_mhz, target_mv, mhz, mv; };
 struct os_perf_report {
@@ -45,7 +45,7 @@ struct a733_thermal_policy;
 /* Thermal task, in os_cpu_clock_step after each driver burst, with that
  * burst's result: one bounded service step. Returns 1 once the boot switch
  * has finished, 0 before, and -1 after publishing a terminal failure. The
- * caller must fail the board on -1, preserving retained ownership. */
+ * caller records the clock fault and stops stepping on -1. Ownership stays retained. */
 int os_perf_step(struct a733_cpu_clock *, const struct a733_thermal_policy *, int burst);
 /* The failure record's value word after os_perf_step returned -1 (apps/os/cpu.c): bit 31 set, 2:0 the burst's driver
  * result, 3 the service's failed flag, 8:4 the engine's retained blocks, 11:9 its failed block (5 none), 13:12 the

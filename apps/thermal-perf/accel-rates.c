@@ -66,6 +66,10 @@ int accel_perf_sample(unsigned mode, struct accel_perf_sample *sample, void (*wo
         __real_os_perf_usb(OS_PERF_REPORT, 0, 0, (uint8_t *)&r);
         us = (ss_counter_ticks() - start + 23) / 24;
         if (us >= REQUEST_LIMIT_US) return 4;
+        /* A terminal fault can precede acceptance by the owner. No
+         * matching completion will follow, even for a posted request. */
+        if (r.answer == OS_PERF_ANSWER_REPORT && r.state && r.result == A733_PERF_RESULT_STOPPED &&
+            r.reason == A733_PERF_STEP_FAILED) return 0x10 | r.reason;
         /* Until the thermal task takes the mailbox a stable report can still
          * describe the previous command. Never resubmit while waiting. */
     } while (r.answer == OS_PERF_ANSWER_BUSY || r.state || r.completed != number);

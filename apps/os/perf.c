@@ -54,6 +54,7 @@ static struct {
 } perf;
 /* USB0's command: number<<32 | command<<12 | selection; 0 when empty. */
 static atomic_uint_fast64_t mailbox;
+#define MAILBOX_CLOSED UINT64_C(1) /* No command number. */
 int os_perf_busy(void)
 {
     return perf.phase!=SERVE || perf.engine.phase!=0 || atomic_load_explicit(&mailbox,memory_order_acquire)!=0;
@@ -265,14 +266,14 @@ static enum a733_perf_reason admit(void *v,unsigned blocks)
 static const struct a733_perf_ops ops={now,admit,act};
 
 static void put(unsigned word,uint32_t value){atomic_store_explicit(&report[word],value,memory_order_relaxed);}
-static void publish(void)
+static void publish(int terminal)
 {
     const struct a733_perf_record *r=&perf.engine.record;
     const unsigned s=atomic_load_explicit(&report_sequence,memory_order_relaxed)+1u;
     atomic_store_explicit(&report_sequence,s,memory_order_relaxed);
     atomic_thread_fence(memory_order_release);
     const struct os_perf_report head={OS_PERF_REPORT_MAGIC,1,OS_PERF_REPORT_BYTES,0,0,0,0,0,
-        perf.accepted,perf.completed,perf.engine.phase!=0 || perf.phase!=SERVE || perf.failed || perf.engine.retained,r->command,r->result,r->reason,
+        perf.accepted,perf.completed,terminal || perf.engine.phase!=0 || perf.phase!=SERVE,r->command,r->result,r->reason,
         r->failed_block,os_perf_boot_mode(),r->mode,perf.engine.entry ? perf.engine.entry->name : 0u,
         0,r->owned,r->read_ok,perf.stopped,{{0}},r->blocks,r->mode_requested,
         (uint32_t)(r->finished_us>r->started_us ? r->finished_us-r->started_us : 0),0};
@@ -285,6 +286,16 @@ static void publish(void)
     for(unsigned i=10;i<OS_PERF_REPORT_BYTES/4;++i)put(i,words[i]);
     put(0,words[0]);put(1,words[1]);put(2,words[2]);
     atomic_store_explicit(&report_sequence,s+1u,memory_order_release);
+}
+/* The CPU clock owner records a device fault and stops stepping. USB0
+ * can still be live. Close the slot even to a sender that copied an idle
+ * report before the fault. An earlier post must never count as completed. */
+static int terminal_fault(void)
+{
+    atomic_store_explicit(&mailbox,MAILBOX_CLOSED,memory_order_release);
+    perf.engine.record.read_ok=0;perf.engine.record.mode=A733_PERF_UNKNOWN;
+    perf.engine.record.result=A733_PERF_RESULT_STOPPED;perf.engine.record.reason=A733_PERF_STEP_FAILED;
+    publish(1);return -1;
 }
 static unsigned cpu_owned(void)
 {
@@ -308,11 +319,12 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
     /* A closing driver counts as busy for good: a readback pass then releases its shared rail lease at once and
      * admission refuses every command, so the close's exclusive rail lease is never held off by this service. */
     perf.cpu_busy=cpu->closing || burst==A733_CPU_CLOCK_PENDING || burst==A733_CPU_CLOCK_BUSY;
+    if(burst==A733_CPU_CLOCK_RETAINED || burst==A733_CPU_CLOCK_INVALID)return terminal_fault();
     if((level!=perf.thermal_level || (!perf.cpu_pending && burst!=A733_CPU_CLOCK_READY)) &&
        (perf.engine.record.read_ok || (perf.engine.phase && !perf.cancelled))) {
         perf.engine.record.read_ok=0;perf.engine.record.mode=A733_PERF_UNKNOWN;
         if(perf.engine.phase)perf.cancelled=1;
-        publish();
+        publish(0);
     }
     perf.thermal_level=level;
     /* A terminal driver result belongs to the engine only when its own
@@ -320,18 +332,12 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
     if(perf.cpu_pending && burst!=A733_CPU_CLOCK_PENDING && burst!=A733_CPU_CLOCK_READY && burst!=A733_CPU_CLOCK_BUSY) {
         perf.cpu_pending=0;perf.cpu_done=1;perf.cpu_result=(unsigned)burst;
     }
-    const int retained=burst==A733_CPU_CLOCK_RETAINED || burst==A733_CPU_CLOCK_INVALID;
-    if(retained) {
-        /* The thermal task fails the board next; the report stays in RAM. */
-        perf.engine.record.result=A733_PERF_RESULT_STOPPED;perf.engine.record.reason=A733_PERF_STEP_FAILED;
-        publish();return -1;
-    }
     unsigned changed=0,taken=0;
     if(perf.engine.phase==0) {
         if(perf.phase==BOOT_WAIT) {
             if(!now(&perf,&t))return 1;
             if(admit(&perf,A733_PERF_CPU)==A733_PERF_OK){perf.phase=BOOT_READ;(void)a733_perf_request(&perf.engine,A733_PERF_COMMAND_READ,0,0);}
-            else if(t>=perf.boot_until){perf.phase=SERVE;publish();return 1;}
+            else if(t>=perf.boot_until){perf.phase=SERVE;publish(0);return 1;}
             else return 0;
         } else if(perf.phase==BOOT_READ) {
             perf.phase=BOOT_SWITCH;
@@ -339,10 +345,11 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
                 cpu_owned());
             changed=1;
         } else if(perf.phase==BOOT_SWITCH) {
-            perf.phase=SERVE;publish();return 1;
+            perf.phase=SERVE;publish(0);return 1;
         } else {
             const uint64_t word=atomic_load_explicit(&mailbox,memory_order_acquire);
             if(!word)return 1;
+            if(word==MAILBOX_CLOSED)return -1;
             perf.number=(uint32_t)(word>>32);perf.accepted=perf.number;
             const unsigned command=(unsigned)(word>>12)&15u,selection=(unsigned)word&0xfffu;
             if(command==OS_PERF_READ)perf.cancelled=0;
@@ -361,12 +368,9 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
         perf.engine.record.result=A733_PERF_RESULT_STOPPED;perf.engine.record.reason=A733_PERF_THERMAL;
         perf.cancelled=0;changed=1;
     }
-    if(perf.failed || perf.engine.retained) {
-        perf.engine.record.result=A733_PERF_RESULT_STOPPED;perf.engine.record.reason=A733_PERF_STEP_FAILED;
-        publish();return -1;
-    }
+    if(perf.failed || perf.engine.retained)return terminal_fault();
     if(perf.engine.phase==0 && perf.phase==SERVE && perf.number && perf.completed!=perf.number){perf.completed=perf.number;changed=1;}
-    if(changed)publish();
+    if(changed)publish(0);
     /* After the publication that shows the command, so USB0 answers busy
      * rather than queueing a second one. */
     if(taken)atomic_store_explicit(&mailbox,0,memory_order_release);
