@@ -1375,6 +1375,40 @@ static void test_link_loss_frees_connections(void)
         arp_reply(at + 6000);
         net_pass(net, at + 6000);
     }
+    /* The app published a send just before link loss. The owner sees its notification
+     * only after the link returns. Keep the failed socket open across recovery. */
+    struct net_sock *udp = net_udp_open(net, 5050, NULL);
+    struct ss_sock client;
+    CHECK(udp);
+    attach(&client, udp);
+    net_pass(net, 21000000);
+    CHECK(ss_sock_sendto(&client, GW, 5051, "old", 3) == 3);
+    net_link_down(net, 21000001);
+    net_link_up(net, 21000002);
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    arp_reply(21000003);
+    nframes = 0;
+    uint8_t packet[16], frame[64], data[3];
+    size_t bytes, len = udp_dgram(packet, GW, ADDR, 5051, 5050, "new", 3);
+    ip_frame(frame, &bytes, GW, ADDR, 17, 0, packet, len);
+    net_rx(net, frame, bytes, 21000004);
+    net_pass(net, 21000004);
+    CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806);
+    CHECK(ss_sock_recvfrom(&client, data, sizeof data, NULL, NULL) == -1);
+    CHECK((ss_sock_status(&client) >> SS_ST_ERROR_SHIFT) == STCP_ERR_LINK_LOST);
+    CHECK(!net_udp_open(net, 5050, NULL));
+    net_sock_close(udp);
+    net_pass(net, 21000005);
+    nframes = 0;
+    udp = net_udp_open(net, 5050, NULL);
+    CHECK(udp);
+    attach(&client, udp);
+    net_rx(net, frame, bytes, 21000006);
+    CHECK(ss_sock_sendto(&client, GW, 5051, "new", 3) == 3);
+    net_pass(net, 21000006);
+    CHECK(nframes == 1 && rd16(frames[0] + 36) == 5051 && !memcmp(frames[0] + 42, "new", 3));
+    CHECK(ss_sock_recvfrom(&client, data, sizeof data, NULL, NULL) == 3 && !memcmp(data, "new", 3));
+    net_sock_close(udp);
     net_destroy(net);
     CHECK(memory.bytes == 0);
     nframes = 0;

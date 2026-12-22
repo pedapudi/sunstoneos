@@ -340,6 +340,7 @@ static void drop_connections(struct net *n, bool link_down)
                 stcp_drop(s->c, STCP_ERR_LINK_LOST);
             mark_dirty(s);
         } else if (link_down && s->kind == SK_UDP) {
+            s->faulted = true; /* A queued notification must not restart this flow after reassociation. */
             s->udp_tx.offset = 0;
             flow_remove(s);
             if (!(s->k.status & SS_ST_ERROR))
@@ -695,6 +696,8 @@ bool net_udp_input(struct net *n, uint32_t src, uint32_t dst, const uint8_t *d, 
     struct net_sock *s = udp_find(n, dport);
     if (!s || (s->raddr && (s->raddr != src || s->rport != sport)))
         return false; /* lwIP's own clients, or ICMP port unreachable from lwIP. */
+    if (s->faulted)
+        return true; /* The port stays bound until close. */
     len = rd16(d + 4);
     size_t plen = len - UDP;
     struct ss_kernel *k = &s->k;
