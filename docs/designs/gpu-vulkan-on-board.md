@@ -135,16 +135,23 @@ equilibrium remains open.
 
 The [cooling check](../../apps/vulkan-cube/README.md#observe-cpu-cooling-between-draw-pairs)
 keeps both Vulkan queues and the resident graph open across a 44 °C
-CPU test trip. On 3-3 the application paused before pair 1,158, counting
-from zero. CPU-L reached 44.082 °C. The CPU owner reported the intermediate
-rates with both CPU rails set to 800 mV. The NPU interrupt arrived 5.269 ms after
-the queue accepted the paired job. Its output matched, and the worker still saw
-CPU-L throttling after acquiring the output. The application began the draw submission
-98.973 ms after NPU acceptance, once the CPU owner reported top rates
-and voltage settings. All 2,400 frames and 1,200 speech outputs matched.
-The pause occurred in the application. A Vulkan call waiting inside the
-driver for admission still needs a separate test.
-[Cooling record](../evidence/gpu-vulkan-on-board.jsonl) `1797967938495681619-e7e0ee5b`
+CPU test trip. On 3-3 the application can pause between pairs while the
+NPU finishes a job and resume drawing at the restored CPU rates.
+[Application pause](../evidence/gpu-vulkan-on-board.jsonl) `1797967938495681619-e7e0ee5b`
+
+To test submission during cooling, the main task starts drawing as
+soon as the NPU accepts the paired job. The bench image samples the
+thermal policy immediately before and after the first successful
+`os_gpu_vulkan_admit` call in the selected pair. On 3-3 the entry
+sample showed CPU-L throttling at 44.144 °C. The NPU interrupt arrived
+during the interval. The worker still observed throttling after acquiring
+the matching output. The return sample showed NORMAL at 41.168 °C,
+168.597 ms after the entry sample. Both fences signaled and the CPU
+owner reported top rates. All 2,040 frames and 1,020 speech outputs
+matched, including a further rotation on the same queues.
+The interval can include scheduling delays. Establishing whether the
+driver actually blocked the task requires observing its wait and wake.
+[Admission record](../evidence/gpu-vulkan-on-board.jsonl) `1797969251142204379-9dc42682`
 
 On port 3-1 both draw fences completed before the corresponding NPU
 interrupt in all 30 pairs. The median NPU acceptance-to-IRQ interval
