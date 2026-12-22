@@ -143,14 +143,40 @@ static void sd_sleep(uint32_t us)
     if(now_us()<until)(void)sunstone_deadline_wait_until(until);
 }
 static void sd_pause(void){sd_sleep(1000u);}
-/* A failure retains the platform, which resets and gates the controller. An open that has reached card identification
- * finishes first (composition item 3): the platform answers BUSY while it runs and before the open's deadline, so the
- * wait ends by that deadline; each poll here advances the open. The 1 ms yield between polls is not shortened by a
- * stop's deadline, so the PMIC task can still answer the identification. */
-static void retain_platform(void)
+
+/* Keep the earliest observed deadline. The supervisor may advance to a
+ * later class while a platform call or timer wait is still outstanding. */
+static int cleanup_time_left(uint64_t *until)
 {
-    while(a733_mmc_platform_retain(&platform)==A733_MMC_BUSY){
-        (void)a733_mmc_platform_poll(&platform);(void)sunstone_deadline_wait_until(now_us()+1000u);
+    const uint64_t stop = os_stop_deadline_us();
+    if ((stop && stop < *until) || (!stop && sd_closing())) *until = stop;
+    return now_us() < *until;
+}
+static void cleanup_pause(uint64_t *until)
+{
+    if (!cleanup_time_left(until)) return;
+    const uint64_t now = now_us();
+    if (now < *until)
+        (void)sunstone_deadline_wait_until(*until - now < 1000u ? *until : now + 1000u);
+}
+
+/* The platform refuses reset during identification. Allow the outstanding
+ * identification to finish and one close allowance for fault bookkeeping.
+ * Stop earlier at the owner's deadline, even on persistent BUSY. No exit
+ * proves DMA idle: the failed open or close keeps the buffers and lease. */
+static void retain_platform(uint64_t until)
+{
+    uint64_t base = now_us();
+    if (base >= until) return;
+    if (platform.core.state == SUNXI_MMC_IDENTIFY && platform.deadline > base)
+        base = platform.deadline;
+    if (base < until && until - base > OS_SD_CLOSE_WORST_US)
+        until = base + OS_SD_CLOSE_WORST_US;
+    while (cleanup_time_left(&until)) {
+        if (a733_mmc_platform_retain(&platform) != A733_MMC_BUSY) return;
+        if (!cleanup_time_left(&until)) return;
+        (void)a733_mmc_platform_poll(&platform);
+        cleanup_pause(&until);
     }
 }
 static int memory_ok(uintptr_t a, size_t bytes, uint8_t attributes, uint8_t shareability)
@@ -535,7 +561,7 @@ const struct os_sd_device *os_sd_open_owner_device(void)
             if (sd_admission() && sd_time_left(config.deadline_us)) r = a733_mmc_platform_poll(&platform);
             if (r == A733_MMC_READY) break;
             if ((r != A733_MMC_PENDING && r != A733_MMC_BUSY) || !board_live(NULL)) {
-                retain_platform();
+                retain_platform(OS_NO_DEADLINE_US);
                 if (!reopened) memcpy(os_sd_bank_first, platform.bank_raw, sizeof os_sd_bank_first);
                 memcpy(os_sd_bank_reopen, reopened ? platform.bank_raw : (const uint32_t[3]){0}, sizeof os_sd_bank_reopen);
                 return DIAGP(7, PLAT(r) | (uint64_t)platform.enter_obs << 40);   /* bits 47:40: what stage ENTER_1V8 found (a733_mmc_platform.h) */
@@ -555,13 +581,13 @@ const struct os_sd_device *os_sd_open_owner_device(void)
             r=a733_mmc_platform_card(&platform,&card,sd_deadline(config.deadline_us));
             if(r==A733_MMC_BUSY)sd_pause();
         } while(r==A733_MMC_BUSY&&board_live(NULL));
-        if (r != A733_MMC_READY || !card.sectors) { retain_platform(); return DIAGP(8, PLAT(r)); }
+        if (r != A733_MMC_READY || !card.sectors) { retain_platform(OS_NO_DEADLINE_US); return DIAGP(8, PLAT(r)); }
         if (start18 || !found_at_1v8()) break;
         open_milestone("card reopening at 1.8 V");
         /* The card was identified at 3.3 V but already signals 1.8 V (the rule above): one read so that the platform may close, close it with the bank at 3.3 V,
          * and open it again with the bank moved to 1.8 V first and the card re-entered with no CMD11, the lifetime proven on 3-3. */
         static uint8_t scratch[512];
-        if (!sd_read(NULL, 0, 1, scratch)) { retain_platform(); return DIAGP(41, 0); }
+        if (!sd_read(NULL, 0, 1, scratch)) { retain_platform(OS_NO_DEADLINE_US); return DIAGP(41, 0); }
         enum a733_mmc_platform_result c;
         uint64_t close_deadline=sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
         do {
@@ -569,7 +595,7 @@ const struct os_sd_device *os_sd_open_owner_device(void)
             c=a733_mmc_platform_close(&platform,close_deadline);
             if(c==A733_MMC_BUSY||c==A733_MMC_PENDING)sd_pause();
         } while(c==A733_MMC_BUSY||c==A733_MMC_PENDING);
-        if (c != A733_MMC_CLOSED) { retain_platform(); return DIAGP(42, PLAT(c)); }
+        if (c != A733_MMC_CLOSED) { retain_platform(OS_NO_DEADLINE_US); return DIAGP(42, PLAT(c)); }
         memcpy(os_sd_bank_first, platform.bank_raw, sizeof os_sd_bank_first);   /* the bank as the first open found it, kept across the reopen */
         memset(&platform, 0, sizeof platform); memset(&native, 0, sizeof native); memset(&card, 0, sizeof card);
         opened = 0; reopened = 1;
@@ -587,18 +613,20 @@ const struct os_sd_device *os_sd_open_owner_device(void)
 }
 
 /* Restore the clock, the pins and the rail when the last region has loaded. */
-void os_sd_close_owner_device(void)
+static void close_device(uint64_t until)
 {
-    if (!opened) return;
+    if (!opened || !cleanup_time_left(&until)) return;
     enum a733_mmc_platform_result r=A733_MMC_ERROR;
-    uint64_t deadline=sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
+    uint64_t deadline = sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
+    if (until < deadline) deadline = until;
     do {
-        if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}
+        /* Close must use the same absolute deadline on every call. */
+        if(!cleanup_time_left(&until)||deadline>until||now_us()>=deadline){r=A733_MMC_ERROR;break;}
         r=a733_mmc_platform_close(&platform,deadline);
-        if(r==A733_MMC_BUSY||r==A733_MMC_PENDING)sd_pause();
+        if(r==A733_MMC_BUSY||r==A733_MMC_PENDING)cleanup_pause(&until);
     } while(r==A733_MMC_BUSY||r==A733_MMC_PENDING);
     if (r != A733_MMC_CLOSED) {
-        retain_platform();
+        retain_platform(until);
         return;                             /* uncertain DMA retains its descriptors */
     }
     if (descriptor_lease.pool && device_memory_release(&descriptor_pool, descriptor_lease)!=1) {
@@ -881,7 +909,8 @@ const struct os_sd_hw *os_sd_open_owner(void)
 void os_sd_close_owner(void)
 {
     irq_live = 0; irq_owner_on = 0;
-    if(!sd_time_left(OS_NO_DEADLINE_US))return;
+    uint64_t until=sd_deadline(OS_NO_DEADLINE_US);
+    if(!sd_time_left(until))return;
     if(!sd_irq_mask_settled()||!a733_mmc_platform_irq(&platform,0))return;
-    os_sd_close_owner_device();
+    close_device(until);
 }

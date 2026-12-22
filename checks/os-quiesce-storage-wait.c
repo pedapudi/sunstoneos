@@ -123,14 +123,21 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
         p->core.result.submitted=SUNXI_MMC_BLOCK_BYTES;
         return A733_MMC_COMPLETE;
     }
-    if(scenario==22){
+    if(scenario>=22 && close_calls){
+        /* Only the platform's identification drain can still be polled.
+         * The next class publishes a later deadline while the poll runs. */
+        if(scenario==24)closing+=5000;
+        if(scenario==26){p->core.state=SUNXI_MMC_READY;return A733_MMC_READY;}
+        return A733_MMC_PENDING;
+    }
+    if(scenario>=22){
         /* Fail the DMA read, then publish a stop during the first identification poll.
          * Time remains for cleanup, but the owner must admit no more recovery work. */
         if(!recoveries)return A733_MMC_ERROR;
         assert(!requested);
         clock_us+=200;
         requested=1;
-        closing=clock_us+1000;
+        closing=clock_us+1250;
         return A733_MMC_PENDING;
     }
     if(scenario>=18)return A733_MMC_COMPLETE;
@@ -175,15 +182,31 @@ enum a733_mmc_platform_result a733_mmc_platform_take(struct a733_mmc_platform *p
 enum a733_mmc_platform_result a733_mmc_platform_recover(struct a733_mmc_platform *p,uint64_t d)
 {
     (void)p;before_hardware(d);++recoveries;
-    if(scenario!=15&&scenario!=22){requested=1;closing=1000;}
+    if(scenario>=22){p->core.state=SUNXI_MMC_IDENTIFY;p->deadline=d;}
+    else if(scenario!=15){requested=1;closing=1000;}
     return A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_card(struct a733_mmc_platform *p,struct sunxi_mmc_card *c,uint64_t d)
 {(void)p;(void)c;before_hardware(d);return A733_MMC_READY;}
 enum a733_mmc_platform_result a733_mmc_platform_close(struct a733_mmc_platform *p,uint64_t d)
-{(void)p;before_hardware(d);++close_calls;if(scenario==12){requested=1;closing=1000;}return scenario==7?A733_MMC_CLOSED:A733_MMC_PENDING;}
+{
+    (void)p;before_hardware(d);++close_calls;
+    if(scenario==12){requested=1;closing=1000;}
+    if(scenario==23)closing+=5000;
+    if(scenario>=22)return A733_MMC_INVALID;
+    return scenario==7?A733_MMC_CLOSED:A733_MMC_PENDING;
+}
 enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform *p)
-{(void)p;++retained;return A733_MMC_RETAINED;}
+{
+    (void)p;++retained;
+    if(scenario==24 && retained==1)closing=clock_us+350;
+    if(scenario==26 && p->core.state==SUNXI_MMC_READY)return A733_MMC_RETAINED;
+    if(scenario>=23){
+        assert(clock_us<OS_SD_CLOSE_WORST_US);
+        return A733_MMC_BUSY;
+    }
+    return A733_MMC_RETAINED;
+}
 int device_memory_release(struct device_memory_pool *p,struct device_memory_lease l)
 {(void)p;(void)l;++released;return 1;}
 enum sunxi_mmc_wait sunxi_mmc_wait_hint(const struct sunxi_mmc *p,uint32_t *us)
@@ -247,7 +270,14 @@ int main(int argc,char **argv)
     assert(argc==2);scenario=atoi(argv[1]);
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
-    if(scenario>=18){
+    if(scenario==25){
+        /* Metadata can stay BUSY even without a supervisor deadline. */
+        buffers=payload;
+        descriptor_lease.pool=(uintptr_t)&descriptor_pool;
+        close_device(OS_NO_DEADLINE_US);
+        assert(clock_us==OS_SD_CLOSE_WORST_US && retained && retained==polls);
+        assert(!released && opened && !close_proven && buffers==payload && descriptor_lease.pool);
+    } else if(scenario>=18){
         static _Alignas(64) uint8_t area[4096u+OS_SD_STAGING_BYTES];
         static uint8_t out[FILE_SECTORS*512u+2u];
         write_region=area;
@@ -300,11 +330,22 @@ int main(int argc,char **argv)
         struct fwr_cursor cursor={.stamp=1,.first=2,.cluster=2,.size=sizeof out-2};
         size_t got;
         int rc=fwr_read_cursor(&volume,&cursor,"/data",0,out+1,sizeof out-2,&got);
-        if(scenario==19||scenario==22){
+        if(scenario==19||scenario>=22){
             assert(rc==FWR_IO && !got && starts==1);
-            if(scenario==22){
+            if(scenario>=22){
                 assert(last_count==8192 && irq_suspends==1 && recoveries==1 && restarts==1 && polls==2 && !takes);
                 assert(requested && clock_us<closing && media_retired() && bounds.state==A733_BOUNDS_CLOSED);
+                if(scenario>=23){
+                    descriptor_lease.pool=(uintptr_t)&descriptor_pool;
+                    const uint64_t original=closing;
+                    close_device(closing);
+                    if(scenario==23)assert(clock_us==original && retained==2 && polls==4);
+                    if(scenario==24)assert(clock_us==550 && retained==1 && polls==3);
+                    /* Identification can also finish in time for containment. */
+                    if(scenario==26)assert(clock_us<original && retained==2 && polls==3);
+                    assert(close_calls==1 && starts==1 && !takes && !released);
+                    assert(opened && !close_proven && buffers==last_dma && descriptor_lease.pool);
+                }
             } else assert(takes==1);
             for(size_t i=0;i<sizeof out;++i)assert(out[i]==0xa5);
         } else {
@@ -338,13 +379,13 @@ int main(int argc,char **argv)
         assert(polls==8&&sleeps==2&&slept_us==1000+700&&yields==2+3&&milestones==1&&!retained);
         assert(clock_us==3*400+1000+5*30+700);
     }
-    else if(scenario==12){assert(!reentry_close());assert(close_calls==1&&retained==1&&clock_us==1000);}
+    else if(scenario==12){assert(!reentry_close());assert(close_calls==1&&!retained&&clock_us==1000);}
     else if(scenario==13){assert(!pmic_wait());assert(!polls&&sleeps==1);}
     else if(scenario==6||scenario==7){
         /* A close that the controller did not prove keeps the buffers and descriptors that DMA may still use. */
         static uint8_t buffer;
-        buffers=&buffer;descriptor_lease.pool=(uintptr_t)&descriptor_pool;close_owner();
-        if(scenario==6){assert(retained==1&&!released&&opened&&!close_proven&&clock_us==1000&&buffers==&buffer&&descriptor_lease.pool);}
+        buffers=&buffer;descriptor_lease.pool=(uintptr_t)&descriptor_pool;close_device(sd_deadline(OS_NO_DEADLINE_US));
+        if(scenario==6){assert(!retained&&!released&&opened&&!close_proven&&clock_us==1000&&buffers==&buffer&&descriptor_lease.pool);}
         else {assert(!retained&&released==1&&!opened&&close_proven&&!buffers&&!descriptor_lease.pool);}
     } else if(scenario==10){assert(!recover_blocking());assert(recoveries==1&&polls==0);}
     else {

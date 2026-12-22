@@ -136,7 +136,6 @@ const struct os_sd_hw *os_sd_open_owner(void);
 void os_sd_close_owner(void);
 /* Owner-only update after a write advances or enters bounded recovery. */
 void os_sd_write_progress(uint64_t allowance_us);
-/* The binding's open and close, which the owner runs (large_sd.c). */
+/* The binding's open, which the owner runs (large_sd.c). */
 const struct os_sd_device *os_sd_open_owner_device(void);
-void os_sd_close_owner_device(void);
 #endif
