@@ -4,10 +4,19 @@ This returning application runs GPU vector-add jobs, NPU relu jobs and five CPU 
 records the completion latency and job rate of each accelerator. The design, the placement and the predictions are in
 [concurrent-accel.md](../../docs/designs/concurrent-accel.md).
 
-The image needs `SUNSTONE_GPU_FAST_TIMING`, `SUNSTONE_NPU_WAKE_TIMING` and `SUNSTONE_ACCEL_PLL_WATCH`; [cmake/application.cmake](cmake/application.cmake) refuses a build without them.
+Build the returning image from the repository root in a dedicated build directory.
+Set the last option to `OFF` for the serial and pipelined latency test.
 
-Build the image with `SUNSTONE_A733_OS=ON`, `SUNSTONE_APPLICATION=accel-overlap` and those three options; the target is
-`sunstone-a733-os-accel-overlap`. The application reads two input files:
+```sh
+python3 -B tools/configure.py "$PWD" "$B" -DSUNSTONE_A733_OS=ON \
+    -DSUNSTONE_APPLICATION=accel-overlap \
+    "-DSUNSTONE_APPLICATION_accel-overlap_ROOT=$PWD/apps/accel-overlap" \
+    -DSUNSTONE_GPU_FAST_TIMING=ON -DSUNSTONE_NPU_WAKE_TIMING=ON \
+    -DSUNSTONE_ACCEL_PLL_WATCH=ON -DSUNSTONE_ACCEL_OVERLAP_SWEEP=ON
+cmake --build "$B" --target sunstone-a733-os
+```
+
+Both variants consume two input files.
 
 - `/input/models`: the compiled relu graphs as a graph pack, an index and then the graphs
   (`tools/npu-external-pack.py --artifacts $B/graphs/artifacts.json --models $B/graphs/list.json ... --output $B/data`
@@ -22,14 +31,20 @@ tools/board.py submit ... --kind npu \
     --input models=$B/data/models.region --input vectors=$B/data/vectors.region --decoder apps/accel-overlap/host.py
 ```
 
-The runner's pre-launch rail helper restores the CPU rails whatever an earlier run left. Each build declares its result size (`ss_result_bytes`). [host.py](host.py) decodes the 1,200-byte result: per phase, the wake and round-trip
+The runner's pre-launch rail helper restores the CPU rails whatever an earlier run left. Each build declares its result size (`ss_result_bytes`). [host.py](host.py) decodes the default 1,200-byte result, including per phase, the wake and round-trip
 distributions of both devices, their pipelined job rates, the NPU completions seen while a GPU job was in flight, the
 streaming sweeps, and the PLL_NPU watch. It also lists each predicted range and whether the value fell inside it.
 
-Adding `-DSUNSTONE_ACCEL_OVERLAP_SWEEP=ON` builds the streaming sweep instead: five one-second phases of both
-devices pipelined under five sets of streaming workers, with a dependent-load chase on core 0 timing the loaded memory
-latency. Its result is 1,488 bytes (version 2), and host.py applies the stage-1b predictions and decision rule to it
-([design](../../docs/designs/concurrent-accel.md#stage-1b-the-loss-follows-the-number-of-cpu-streams)).
+The small streaming sweep above runs both accelerators with zero, one, three,
+five and one CPU streams, in order. The five-stream phase lasts 60 seconds.
+The four controls last one second each. A dependent-load chase on core 0
+measures memory latency. Allow 120 seconds of runner time for setup, work
+and shutdown. Version 7 adds 60 progress rows to the version 2 layout for a
+total of 3,408 bytes. The decoder still reads the original one-second sweep.
+Check `progress.ok`, phase outputs, the thermal report and device retirement.
+The separate `in_range` field compares rates with
+[historical predictions](../../docs/designs/concurrent-accel.md#stage-1b-the-loss-follows-the-number-of-cpu-streams).
+See the [measurement limits](../../docs/designs/concurrent-accel.md#sustained-progress).
 
 Adding `-DSUNSTONE_ACCEL_OVERLAP_LARGE=ON` builds the larger-job sweep:
 262,144-element GPU adds in four 1 MiB output slots and a 1024x176 relu (the graphs directory names the `relu-large`

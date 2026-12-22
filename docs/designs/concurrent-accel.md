@@ -1,46 +1,23 @@
 # Concurrent GPU, NPU and CPU work in one OS image
 
-Status: stage 1 implemented, not yet board-qualified. Stage 2 (DMA) is planned.
+The board runs GPU and NPU queues together with five CPU streams. The
+[application](../../apps/accel-overlap/README.md) measures how much work each
+device finishes when the CPU competes for memory bandwidth. This matters for
+robotics workloads that process sensors while running inference. The separate
+serial test measures the delay from a completion interrupt to the waiting task
+running again. See [application status](../status/application.md) and
+[completion timing](../status/latency.md) for the scope of those results.
 
-The robotics target runs camera and lidar processing on the CPU while models run on the GPU and the NPU. This design
-qualifies the GPU and the NPU running jobs at the same time inside the one OS image, under a CPU streaming load, and
-measures the completion latency of each accelerator: the time from its completion interrupt to the waiting task running
-again. The status rows it serves are "Concurrent CPU, GPU and NPU operation" in [application.md](../status/application.md)
-and "DMA, GPU and NPU completion timing" in [latency.md](../status/latency.md). The latency budgets are 250 µs for DMA and
-1,000 µs each for the GPU and the NPU.
+## Shared hardware
 
-## Parts that had never run together on the board
-
-Before stage 1, every board record exercised the GPU and the NPU in separate images:
-
-- **The returning lifetime refused the NPU beside the GPU.** The OS's grant table (`apps/os/grants.c`) carried a refusal row for
-  that combination, because no host check composed the two retirements. The runner then launched only the returning and the
-  resident lifetimes, and a resident run returned no DRAM output, so no measured combined run was possible.
-- **Shared clock gates and the power-domain controller.** Both devices need the PCK-600 power-domain controller clock
-  (R_CCU `+0x1ac` bit 0) and sit behind CCU bus gates in the same words: the NPU AHB gate (`+0x5c0` bit 6) beside the GPU
-  AHB gate (bit 7), and the NPU MBUS gate (`+0x5e0` bit 18) beside the GPU MBUS gate (bit 16). The shared-resource manager
-  ([a733_gpu_resources.c](../../drivers/gpu/a733_gpu_resources.c)) leases the PCK clock to each client and never clears a
-  shared gate on release. Only the host check
-  [accelerator-shared-owner.c](../../checks/accelerator-shared-owner.c) had composed the two owners.
-- **The GPU PLL beside a running NPU.** Powering the GPU off and on stops and restarts PLL_GPU0 (CCU `+0x0e0`) while
-  PLL_NPU (CCU `+0x2a0`) clocks the NPU. No run had read PLL_NPU across such a transition.
-- **Two completion interrupts on two cores.** The GPU interrupt (IRQ95) and the NPU interrupt (IRQ97) had never been
-  delivered in the same image, and their timing stamps read different counters: the GPU stamped CNTVCT and the NPU
-  timing application CNTPCT.
-
-## What the host models assume about each other
-
-- The GPU power model and the NPU startup model each own the shared gate words alone. Neither writes the other's bit, and
-  each update is a read-modify-write under its own driver's register lock. The CCU gate words take a key field on write
-  (`0x010000ff` for `+0x5c0`); a write with that broad mask clears every bit the mask covers that the writer did not read.
-- Each model treats the PCK-600 clock as on for as long as any lease holds it. A GPU retirement that dropped the clock
-  while an NPU job held its lease would stop the NPU's power domain mid-job.
-- The GPU host checks model one task per device. They do not model the NPU interrupt on another core preempting the GPU
-  retirement between two steps.
-
-The extended host check models each core as its own thread, takes the real platform register lock, and fails on two
-mutants: a GPU release that drops the PCK gate, and a GPU retirement that clears NPU AHB bit 6 through the broad key mask.
-The grants row is removed in the same commit as that check.
+Both devices use the PCK-600 clock (R_CCU `+0x1ac` bit 0). Their AHB gates
+share CCU `+0x5c0` bits 6 and 7 and their MBUS gates share `+0x5e0` bits 18
+and 16 respectively, in NPU then GPU order. The
+[resource manager](../../drivers/gpu/a733_gpu_resources.c) keeps the shared
+clock on across releases. The register lock protects both drivers from
+losing the other device's update when writing a keyed gate word. The
+[shared-owner check](../../checks/accelerator-shared-owner.c) exercises both
+retirements and rejects dropping PCK or clearing the NPU AHB gate on GPU release.
 
 ## The combined order follows the vendor sequence
 
@@ -81,10 +58,10 @@ start. Stage 1 accepts the warning for its run and measures its effect:
 
 ## Stage 1: GPU, NPU and streaming in one OS image
 
-The application [accel-overlap](../../apps/accel-overlap/README.md) runs on the A76 cluster with seven workers:
+The application [accel-overlap](../../apps/accel-overlap/README.md) uses both CPU clusters.
 
-- Core 6 runs the main task, which owns the GPU queue and waits for its completions. IRQ95 is routed to core 6.
-- Core 1 runs the NPU producer, which owns the EL0 ring and waits for its completions. IRQ97 is routed to core 1.
+- Core 6 runs the main task, which owns the GPU queue and waits for its completions. Core 0 handles IRQ95 and runs the GPU service.
+- Core 1 runs the NPU producer, which owns the NPU queue and waits for its completions. IRQ97 is routed to core 1.
 - Cores 2, 3, 4, 5 and 7 each run a streaming worker that reads, checks and rewrites 4 MiB of DRAM per sweep.
 
 Five phases run in order: the GPU alone, the NPU alone, both, both with streaming, and three GPU close-and-reopen cycles
@@ -137,9 +114,26 @@ GPU (port 6), the NPU (port 18) or the CPU ports (19 and 20). CPU traffic reache
 0x0a030000 and 0x0a040000 and does not pass through the NSI, so an NSI priority can rank the GPU against the NPU but not
 against the CPU. Our settings already equal the vendor's for all three masters.
 
+### Sustained progress
+
+The current small sweep (version 7) extends the five-stream phase to 60 seconds.
+The four controls still run for one second each. The clocks, power sequence
+and queue depths stay fixed. Each phase rotates the GPU inputs and invalidates
+the first NPU output byte before submission. After drain the application
+checks all four GPU slots and the final NPU tensor.
+
+At each one-second boundary the GPU caller records elapsed ticks, both
+completion counts and five independent stream counts. The final observation
+follows both drains and all five stop acknowledgements. Require progress from
+all seven sources in each interval, matching final counts and a complete
+thermal report from the OS. Compare rates with the no-stream phase in the same
+boot. A queued GPU job at NPU completion measures outstanding work. Neither
+the queue count nor these samples can establish cycle-level overlap or rule
+out subsecond stalls.
+
 ### Method
 
-The streaming sweep build of accel-overlap (`SUNSTONE_ACCEL_OVERLAP_SWEEP`) runs five one-second phases. In each, the GPU
+The original streaming sweep (version 2) ran five one-second phases. In each, the GPU
 (four jobs in flight) and the NPU (eight in flight) run pipelined together, and the last output of each GPU slot and the
 last NPU output are checked. The phases differ in the streaming workers: none, core 2, cores 2-4, cores 2-5 and 7 (the
 stage-1 set), and core 7 alone. Cores 2-5 are Cortex-A55 cores and core 7 is a Cortex-A76. A chase task on core 0 (an A55)

@@ -1,6 +1,6 @@
 /* Concurrent GPU, NPU and CPU streaming work in the one OS image, with the completion latency of each accelerator.
  *
- * The main task on core 6 owns the GPU queue and waits for its completions (IRQ95 on core 6). The NPU producer on core 1
+ * The main task on core 6 owns the GPU queue and waits for its completions (IRQ95 on core 0). The NPU producer on core 1
  * owns the EL0 ring and waits for its completions (IRQ97 on core 1). Streaming workers on cores 2-5 and 7 read and rewrite
  * 4 MiB each of the stream region. Five phases run in order: the GPU alone, the NPU alone, both, both with streaming, and
  * GPU close and reopen cycles while NPU jobs stay in flight under streaming. Each accelerator phase has a serial segment
@@ -9,9 +9,9 @@
  * its arithmetic result; every NPU output of the serial segment and the last of the pipelined one is compared with the
  * simulator reference. The first difference ends the run with a failure record.
  *
- * Built with ACCEL_OVERLAP_SWEEP, the five phases instead run both accelerators pipelined together for one second each, with
- * outputs checked as above, under a different set of streaming workers: none, core 2, cores 2-4, cores 2-5 and 7, and core 7
- * alone. A chase task on core 0 times dependent loads through the chase region during every phase, so each phase gives the
+ * The small-job streaming sweep runs both accelerators and varies the CPU streams. The phase with all five
+ * streams lasts one minute. The other phases (none, core 2, cores 2-4 and core 7 alone) last one second each.
+ * Each pipeline checks its final outputs. A chase task on core 0 times dependent loads through the chase region during every phase, so each phase gives the
  * loaded DRAM latency beside the accelerators' job rates and the streaming bandwidth (docs/designs/concurrent-accel.md,
  * "Stage 1b").
  *
@@ -59,7 +59,8 @@ const uint32_t ss_result_bytes = sizeof(struct accel_overlap_counter_result);
 #elif defined(ACCEL_OVERLAP_LARGE)
 const uint32_t ss_result_bytes = sizeof(struct accel_overlap_large_result);
 #elif defined(ACCEL_OVERLAP_SWEEP)
-const uint32_t ss_result_bytes = sizeof(struct accel_overlap_sweep_result);
+#define SUSTAINED_SWEEP
+const uint32_t ss_result_bytes = sizeof(struct accel_overlap_sustained_result);
 #else
 const uint32_t ss_result_bytes = sizeof(struct accel_overlap_result);
 #endif
@@ -141,9 +142,11 @@ static struct accel_overlap_counter_result counter_result;
 #endif
 #define CHASE_LINES_FIELD large_result.chase_lines
 #else
-static struct accel_overlap_sweep_result sweep_result;  /* its base is copied from result at the end */
+static struct accel_overlap_sustained_result sustained;
+static uint64_t epoch;
+static unsigned sampled;
 #define SWEEP_PHASES ACCEL_OVERLAP_PHASES
-#define CHASE_LINES_FIELD sweep_result.chase_lines
+#define CHASE_LINES_FIELD sustained.sweep.chase_lines
 #endif
 static uint32_t chase_histogram[HISTOGRAM];
 static atomic_uint chase_run, chase_done, chase_ready;
@@ -183,7 +186,9 @@ static uint32_t npu_histogram[2][HISTOGRAM];
 /* Commands from the main task to the NPU producer and the streaming workers. */
 enum { NPU_IDLE, NPU_SERIAL, NPU_PIPELINED, NPU_CONTINUOUS, NPU_EXIT };
 static atomic_uint npu_command, npu_done, npu_stop, stream_run, stream_stopped, stream_mask, stream_interleaved;
-static atomic_uint_fast64_t pipeline_end, stream_sweeps;
+static atomic_uint_fast64_t pipeline_end;
+/* One writer per counter. A single total would hide a stalled worker. */
+static atomic_uint stream_sweeps[STREAM_WORKERS];
 static atomic_uint gpu_outstanding;     /* GPU jobs submitted and not yet collected */
 static atomic_uint npu_ready;
 static StaticTask_t npu_tcb, stream_tcb[STREAM_WORKERS];
@@ -235,9 +240,9 @@ static void summarise(struct accel_overlap_distribution *d, const uint32_t *hist
     d->p50 = percentile(histogram, total, 500000);
     d->p99 = percentile(histogram, total, 990000);
     d->p999 = percentile(histogram, total, 999000);
-    if (d->p50 > d->max) d->p50 = d->max;
-    if (d->p99 > d->max) d->p99 = d->max;
-    if (d->p999 > d->max) d->p999 = d->max;
+    if (d->p50 != UINT32_MAX && d->p50 > d->max) d->p50 = d->max;
+    if (d->p99 != UINT32_MAX && d->p99 > d->max) d->p99 = d->max;
+    if (d->p999 != UINT32_MAX && d->p999 > d->max) d->p999 = d->max;
 }
 static void record(struct accel_overlap_distribution *d, uint32_t *histogram, uint64_t ticks)
 {
@@ -278,6 +283,7 @@ static void stream_worker(void *argument)
         if (atomic_load_explicit(&npu_command, memory_order_acquire) == NPU_EXIT) break;
         /* Only the workers of the phase's set run and report their stop. */
         if (!(atomic_load_explicit(&stream_mask, memory_order_acquire) >> w & 1u)) continue;
+        unsigned completed = 0;
         while (atomic_load_explicit(&stream_run, memory_order_acquire)) {
             if (portGET_CORE_ID() != stream_core[w]) fail(0x010, portGET_CORE_ID());
 #ifdef ACCEL_OVERLAP_LARGE
@@ -290,7 +296,8 @@ static void stream_worker(void *argument)
                     words[i] = sweep + 1; extra[0][i] = extra_sweep + 1; extra[1][i] = extra_sweep + 1;
                 }
                 ++sweep; ++extra_sweep;
-                atomic_fetch_add_explicit(&stream_sweeps, 3, memory_order_relaxed);
+                completed += 3;
+                atomic_store_explicit(&stream_sweeps[w], completed, memory_order_relaxed);
                 continue;
             }
 #endif
@@ -300,7 +307,8 @@ static void stream_worker(void *argument)
                 words[i] = sweep + 1;
             }
             ++sweep;
-            atomic_fetch_add_explicit(&stream_sweeps, 1, memory_order_relaxed);
+            ++completed;
+            atomic_store_explicit(&stream_sweeps[w], completed, memory_order_relaxed);
         }
         atomic_fetch_add_explicit(&stream_stopped, 1, memory_order_release);
         xTaskNotifyGive(main_task);
@@ -311,7 +319,8 @@ static void stream_start(uint32_t mask)
 {
     atomic_store_explicit(&stream_interleaved, mask >> 8 & 1u, memory_order_relaxed);
     mask &= 0xffu;
-    atomic_store_explicit(&stream_sweeps, 0, memory_order_relaxed);
+    for (unsigned w = 0; w < STREAM_WORKERS; ++w)
+        atomic_store_explicit(&stream_sweeps[w], 0, memory_order_relaxed);
     atomic_store_explicit(&stream_stopped, 0, memory_order_relaxed);
     atomic_store_explicit(&stream_mask, mask, memory_order_relaxed);
     atomic_store_explicit(&stream_run, 1, memory_order_release);
@@ -328,7 +337,8 @@ static void stream_stop(void)
         if (now() - began > 24000000u) fail(0x012, atomic_load(&stream_stopped));
         (void)ulTaskNotifyTake(pdTRUE, 10);
     }
-    current->sweeps = atomic_load_explicit(&stream_sweeps, memory_order_relaxed);
+    for (unsigned w = 0; w < STREAM_WORKERS; ++w)
+        current->sweeps += atomic_load_explicit(&stream_sweeps[w], memory_order_relaxed);
 }
 
 #ifdef ACCEL_OVERLAP_SWEEP
@@ -474,7 +484,6 @@ static void npu_pipelined(struct accel_overlap_device *d, int continuous)
     if (!ss_npu_queue_dirty(queue, relu, SS_NPU_OUTPUT, 0, 0, 1)) fail(0x03b, 0);
     unsigned submitted = 0, completed = 0;
     const uint64_t began = now();
-    atomic_store_explicit(&npu_completions, 0, memory_order_relaxed);
     d->depth = ACCEL_OVERLAP_NPU_IN_FLIGHT;
     for (;;) {
         const int more = continuous ? !atomic_load_explicit(&npu_stop, memory_order_acquire)
@@ -757,7 +766,6 @@ static uint32_t gpu_output_differs(uint32_t rotation)
 static void gpu_submit(void)
 {
     gpu_job.sequence = ++gpu_sequence;
-    atomic_fetch_add_explicit(&gpu_outstanding, 1, memory_order_release);
     const TickType_t began = xTaskGetTickCount();
     int r;
     while ((r = gpu_queue_submit(context, &gpu_job)) == GPU_QUEUE_PARKED) {
@@ -765,6 +773,8 @@ static void gpu_submit(void)
         ss_progress(); vTaskDelay(1);
     }
     if (r != GPU_QUEUE_OK) fail(0x040, (uint32_t)r);
+    /* Count only accepted work, excluding thermal parking and submission retries. */
+    atomic_fetch_add_explicit(&gpu_outstanding, 1, memory_order_release);
 }
 static void gpu_collect(uint32_t sequence)
 {
@@ -814,9 +824,8 @@ static void gpu_slot(unsigned slot)
 }
 /* Progress at most every 100 ms of the pipelined segment, whatever the job length. */
 static uint64_t last_live;
-static void live_paced(void)
+static void live_paced(uint64_t t)
 {
-    const uint64_t t = now();
     if (t - last_live >= 2400000u) { live(); last_live = t; }
 }
 #ifdef ACCEL_OVERLAP_COUNTERS
@@ -825,7 +834,7 @@ static void counters_idle(void)
 {
     last_live = now();
     while (now() < atomic_load_explicit(&pipeline_end, memory_order_acquire)) {
-        live_paced();
+        live_paced(now());
         counters_poll();
         vTaskDelay(1);
     }
@@ -869,9 +878,28 @@ static void gpu_mode(uint32_t mode)
     for (unsigned i = 0; i < sizeof(uint32_t); ++i) gpu_job.arguments[4u + i] = (unsigned char)(mode >> (8u * i));
 }
 #endif
+#ifdef SUSTAINED_SWEEP
+/* The last row follows drain, when all seven counts are stable. Use absolute
+ * boundaries so a delayed observation cannot shift later samples. */
+static void progress_row(uint64_t ticks, unsigned collected)
+{
+    if (ticks > UINT32_MAX) fail(0x083, sampled);
+    struct accel_overlap_progress *row = &sustained.progress[sampled++];
+    row->ticks = (uint32_t)ticks;
+    row->gpu = collected;
+    row->npu = atomic_load_explicit(&npu_completions, memory_order_relaxed);
+    for (unsigned w = 0; w < STREAM_WORKERS; ++w)
+        row->sweeps[w] = atomic_load_explicit(&stream_sweeps[w], memory_order_relaxed);
+}
+#endif
 static void gpu_pipelined(struct accel_overlap_device *d)
 {
+#ifdef SUSTAINED_SWEEP
+    /* A phase must never accept the last phase's output, even after a multiple of GPU_ELEMENTS jobs. */
+    const uint32_t rotation = phase_index + 1u;
+#else
     const uint32_t rotation = gpu_sequence + 1u;
+#endif
     gpu_inputs(rotation);
 #ifdef ACCEL_OVERLAP_LARGE
     gpu_job.binding[1].sync_bytes = GPU_INPUT_SYNC;
@@ -892,10 +920,17 @@ static void gpu_pipelined(struct accel_overlap_device *d)
         if (collected == submitted) break;
         gpu_collect(first + collected);
         ++collected;
+        const uint64_t t = now();
+#ifdef SUSTAINED_SWEEP
+        if (epoch && sampled < ACCEL_OVERLAP_SECONDS - 1u) {
+            const uint64_t ticks = t - epoch;
+            if (ticks >= (sampled + 1u) * PIPELINE_TICKS) progress_row(ticks, collected);
+        }
+#endif
 #ifdef ACCEL_OVERLAP_COUNTERS
         gpu_completions = collected;
 #endif
-        live_paced();
+        live_paced(t);
         counters_poll();
     }
     d->pipelined_ticks = now() - began;
@@ -937,9 +972,7 @@ static void gpu_cycle(void)
     gpu_collect(gpu_sequence);
     if (gpu_output_differs(rotation)) { ++result.pll.cycle_mismatches; fail(0x052, result.pll.cycles); }
     ++result.pll.cycles;
-    /* PLL_NPU kept its word and its lock through the GPU PLL's stop and start (EL1 copies the watch at each NPU completion). */
-    const struct ss_npu_queue_pll_watch w = queue->pll;
-    if (w.unlocked || w.first_site) fail(0x053, w.first_site << 28 | (w.first_word & 0x0fffffffu));
+    /* The producer still updates the PLL record. Inspect it only after npu_end. */
 }
 #endif
 
@@ -1066,7 +1099,6 @@ void accel_overlap_main(void)
         const uint32_t phase_ticks = PHASE_LIMIT;
         struct accel_overlap_period_phase *k = &counter_result.phase[phase_index];
         gpu_completions = 0;
-        atomic_store_explicit(&npu_completions, 0, memory_order_relaxed);   /* before the phase's first sample */
         if (devices & ACCEL_OVERLAP_GPU) gpu_mode(counter_modes[phase_index]);
         if (devices & ACCEL_OVERLAP_NPU) atomic_store_explicit(&npu_graph, counter_modes[phase_index], memory_order_release);
 #else
@@ -1076,10 +1108,14 @@ void accel_overlap_main(void)
 #endif
 #else
         struct accel_overlap_phase *p = &result.phase[phase_index];
-        struct accel_overlap_sweep *c = &sweep_result.sweep[phase_index];
+        struct accel_overlap_sweep *c = &sustained.sweep.sweep[phase_index];
         const uint32_t devices = ACCEL_OVERLAP_GPU | ACCEL_OVERLAP_NPU, mode = phase_streams[phase_index];
-        const uint32_t phase_ticks = PIPELINE_TICKS;
+        const int mixed = mode == ALL_STREAMS;
+        const uint64_t phase_ticks = (uint64_t)PIPELINE_TICKS * (mixed ? ACCEL_OVERLAP_SECONDS : 1u);
+        if (mixed) ss_activity_begin();
 #endif
+        /* The previous phase has drained. Reset before sampling, even in an idle phase. */
+        atomic_store_explicit(&npu_completions, 0, memory_order_relaxed);
         current = p;
         c->stream_mask = mode & 0xffu;
         p->devices = devices | (c->stream_mask ? ACCEL_OVERLAP_STREAM : 0u);
@@ -1091,14 +1127,28 @@ void accel_overlap_main(void)
         chase_begin(c);
         if (c->stream_mask) stream_start(mode);
         atomic_store_explicit(&npu_stop, 1, memory_order_release);
-        atomic_store_explicit(&pipeline_end, now() + phase_ticks, memory_order_release);
+        const uint64_t pipeline_start = now();
+#ifdef SUSTAINED_SWEEP
+        epoch = mixed ? pipeline_start : 0;
+#endif
+        atomic_store_explicit(&pipeline_end, pipeline_start + phase_ticks, memory_order_release);
         if (npu) npu_begin(NPU_PIPELINED);
         if (gpu) gpu_pipelined(&p->gpu);
         if (npu) npu_end(NPU_PIPELINED);
 #ifdef ACCEL_OVERLAP_COUNTERS
         if (!gpu && !npu) counters_idle();
 #endif
-        if (c->stream_mask) { stream_stop(); p->stream_ticks = now() - start; }
+        if (c->stream_mask) {
+            stream_stop();
+#ifdef SUSTAINED_SWEEP
+            if (mixed) {
+                if (sampled != ACCEL_OVERLAP_SECONDS - 1u) fail(0x083, sampled);
+                progress_row(now() - epoch, p->gpu.pipelined_jobs);
+                ss_activity_end(1);
+            }
+#endif
+            p->stream_ticks = now() - start;
+        }
         chase_end();
 #ifdef ACCEL_OVERLAP_COUNTERS
         counters_end(k);
@@ -1186,10 +1236,10 @@ void accel_overlap_main(void)
     ss_finish(r, sizeof(*r));
 #endif
 #elif defined(ACCEL_OVERLAP_SWEEP)
-    result.version = ACCEL_OVERLAP_SWEEP_VERSION;
-    sweep_result.base = result;
-    sweep_result.base.bytes = sizeof(sweep_result);
-    ss_finish(&sweep_result, sizeof(sweep_result));
+    result.version = ACCEL_OVERLAP_SUSTAINED_VERSION;
+    result.bytes = sizeof(sustained);
+    sustained.sweep.base = result;
+    ss_finish(&sustained, sizeof(sustained));
 #else
     ss_finish(&result, sizeof(result));
 #endif
