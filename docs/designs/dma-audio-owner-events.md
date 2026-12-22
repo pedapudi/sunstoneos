@@ -9,8 +9,9 @@ Physical interrupt and idle-core qualification remains open.
 DMA0 (`0x04601000`, GIC INTID 143) and I2S0 (`0x02532000`, DMA0 channel 0) share
 one straight-line core-0 device owner task (`os-dma` in [apps/os/dma.c](../../apps/os/dma.c)
 and [apps/os/audio.c](../../apps/os/audio.c)). Channel 1 serves the RAM-copy
-service (`ss_dma_*`) and channel 0 serves I2S0 capture (`ss_capture_*` and
-`os_audio_stream_*`).
+service (`ss_dma_*`). Channel 0 serves I2S0 capture or finite playback.
+The [internal loopback image](../i2s.md#internal-playback-check) also
+uses channel 2 to receive the transmitted samples.
 
 The owner blocks in `sunstone_deadline_wait_until()` with `OS_NO_DEADLINE_US`
 while idle (zero idle timer wakes) and with the earliest active channel transfer

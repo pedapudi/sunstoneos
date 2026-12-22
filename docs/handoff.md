@@ -139,8 +139,12 @@ switching during recognition until an application needs it.
 
 **OS services.** Applications can copy 1 to 4,096 bytes between reserved
 pages with `ss_dma_submit_bytes`. The full-page call still works.
-[DMA copies](evidence/memory-dma.jsonl) and [short I2S playback](status/audio.md)
-passed separately on 3-3. Callers can reuse the playback buffer immediately.
+On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md)
+through internal loopback. Callers can reuse their source immediately.
+The host model covers `ss_i2s_play_stop` and restart. The [layering audit](layering-audit.md)
+describes the storage boundary, board task slots and shared allocation
+rules. The next USB change is independent progress for serial devices
+when another port holds a buffer or has a stalled write.
 The [application guide](application-guide.md) covers querying open files with
 `ss_file_fstat` and discovering the port assigned to a UDP socket with
 `ss_udp_local_port`. Host checks cover those calls, USB serial reattachment

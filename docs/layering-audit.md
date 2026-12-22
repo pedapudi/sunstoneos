@@ -36,6 +36,22 @@ headroom for the application's container header. Bluetooth headset PCM is a
 separate Classic event source. [GPU queue](designs/gpu-compute-queue.md),
 [NPU interface](../include/sunstone_npu_service.h) and [capture interface](../include/sunstone_app.h)
 
+[Storage](../apps/os/storage.c) owns the request queue, the FAT32 mount
+and the [volume access rules](../apps/os/volume.c). SSH translates SFTP
+operations to [file requests](../include/sunstone_file_request.h) and
+releases card login keys after each check. Storage, SSH and the console
+use [zeroed owner memory](../apps/os/owner-memory.h) and wipe private
+buffers before release.
+
+[Board tasks](../apps/os/main.c) have named [slots](../apps/os/board-slots.h)
+for creation, notification and shutdown. The [supervisor](../apps/os/os-services.h)
+uses distinct IDs. Keep the two sets separate when adding a task.
+
+The [image selector](../cmake/a733-os.cmake) groups single-source
+applications and specifies hardware test exceptions. External applications
+can register independently. The [image build](../cmake/sunstone-image.cmake)
+links each common service once, even if a registration names it explicitly.
+
 ## Remaining integration work
 
 ### Management alongside a workload
@@ -49,44 +65,36 @@ image links the local handler.
 Verify setup, diagnostics and file upload while a board runs a
 workload. Test cable recovery, halt and reboot with Wi-Fi unavailable.
 
-### Application-neutral startup and build inputs
+### Independent USB serial devices
 
-The OS image selector contains individual branches for in-tree tests and
-some application-name conditions in the OS core build. Ordinary applications
-can register from their own checkout. Move probe-specific build choices into
-their own registration where they can be expressed as target inputs, and
-keep deliberate hardware test exceptions explicit.
-[Application selection](../cmake/a733-os.cmake) and
-[OS core composition](../cmake/sunstone-os-core.cmake)
+The [native driver](../drivers/usb/host/serial-native.c) polls multiple
+ports but lends one receive buffer at a time. The [OS service](../apps/os/usb-service.c)
+also shares one write and one configuration request across devices. A
+held sensor buffer can delay another sensor, and a stalled output can
+block commands to a different device. [USB waits](../include/sunstone_app.h)
+currently serve the main task.
 
-The [image build](../cmake/sunstone-image.cmake) links SD and FAT32 once
-for every application. External registrations can still list those services
-explicitly. The image build discards the duplicate entries.
+Give each open port its own receive loan, write, configuration and waiting
+task. Keep the attachment ID on every request so a replacement device
+cannot inherit it. Register the waiter before checking readiness, as in
+[application waits](../apps/os/application.c). Extend the [USB service
+check](../checks/app-usb-service.c) to hold a receive buffer and block a
+write on one device while a second device makes progress. Disconnect
+the first and check that the second continues.
 
-### Storage ownership and shell dependencies
+### Service composition and media buffers
 
-Storage owns the FAT32 mount and file descriptors. Its request dispatch and
-volume state still use types with SSH names, and the SSH file binding is built
-into every image through the storage object library. Put the shared request
-and file types with their storage owner and keep the SFTP adaptation in SSH.
-Preserve file policy, cancellation, write fencing and the single worker.
-[Storage owner](../apps/os/storage.c) and
-[storage object sources](../cmake/sunstone-os-core.cmake)
+The [core build](../cmake/sunstone-os-core.cmake) groups audio, GPU, NPU and
+radio sources by filename. All four groups link into every OS image. Before
+combining them, check which compile options must remain local. In particular,
+keep the [linked NPU interrupt route](../checks/latency-npu.py) consistent
+with the task that services it. SSH and the video codecs remain optional.
 
-### Board tasks and allocation
-
-[Startup](../apps/os/main.c) assigns board task slots by position.
-[Radio](../apps/os/radio.c) and [shutdown](../apps/os/cpu-return.c)
-refer to those slots by number. Name each slot alongside its entry point,
-priority and stack before changing task placement. Keep the separate
-[supervision IDs](../apps/os/os-services.h). Index 5 selects the radio
-task in the board table and the application in the supervision table.
-
-The [storage](../apps/os/storage.c), [shell](../apps/os/ssh.c) and
-[console](../apps/os/console.c) allocation callbacks each zero memory
-that the [OS allocator](../apps/os/owner-memory.h) already clears. Share
-the allocation contract before removing clears. Standalone allocators
-may return uninitialized bytes. Preserve the wipes on release.
+The [JPEG decoder](../apps/os/video_decode.c) packs output rows into
+application memory. Measure the copy separately in a full-size frame
+pipeline before adding a second layout. Direct output would need verified
+alignment, explicit plane offsets and a memory hold through device stop
+and unmapping. Keep the input stable after header validation.
 
 ## Completion test
 

@@ -68,12 +68,12 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 | DMA0 I2S0 capture and retirement | Board, port 3-3 | Internal cyclic loopback covers cancel, drain, reopen and a held capture copy across overrun. A separate returning OS image captured 8,192 zero samples from biased I2S0 and restored pin, interrupt, clock and Secure DMA state. [Audio records](../evidence/audio.jsonl) |
 | High physical addresses | Board, port 3-1 | A ledger-backed workload completed 22,932 DMA0 copies with zero mismatches at data address `0x300600000`, with concurrent GPU and NPU work and normal return. G2D translation and SD read staging also passed at selected high addresses. This evidence applies to those images and placements. `1797229136034569685-8c043b82`. [Unified memory records](../evidence/unified-memory.jsonl) |
 | IOMMU remap and retirement | Board | G2D master 10 reused I/O addresses over alternating physical buffers with correct output and clean scans. Returning media fixtures cover VE0 masters 6 and 7 and DI301 master 9. [IOMMU records](../evidence/iommu.jsonl) · [Video](video.md) |
-| DMA0 RAM copies | Board, port 3-3 | The current owner completed 4,096- and 1,025-byte copies by interrupt, preserved the short copy’s destination suffix and retired before return to FEL. [Memory and DMA records](../evidence/memory-dma.jsonl) |
+| DMA0 RAM copies | Board, port 3-3 | The current owner completed 4,096- and 1,025-byte copies by interrupt, preserved the short copy’s destination suffix and retired before return to FEL. A 1,028-byte copy also completed during [stereo loopback](../evidence/audio.jsonl) (`1797978113374110375-4289bbcf`). [Memory and DMA records](../evidence/memory-dma.jsonl) |
 | DMA1 | Unimplemented | CPUS request routing, DRAM request encoding and controller ownership remain unresolved. [DMA1](../dma.md#dma1-request-routing-remains-unresolved) |
 
 ## Open work
 
-1. Verify concurrent I2S0 and RAM transfers, fault containment and the DMA
+1. Verify fault containment during concurrent I2S0 and RAM transfers and the DMA
    address limits with placements on both boards. The memory probe currently
    refuses its DMA test bits.
 2. Confirm the card restore decision in the boot log, exercise corrupt-record
