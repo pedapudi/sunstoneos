@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "sunstone_app.h"
 #include "gpu_queue.h"
+#include "gpu_queue_dispatch_probe.h"
 #include "../queue-add/program.h"
 #include "FreeRTOS.h"
 #include "task.h"

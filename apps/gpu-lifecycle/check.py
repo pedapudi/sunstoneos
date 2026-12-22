@@ -24,6 +24,7 @@ fixture = r'''
 #include "sunstone_app.h"
 void gpu_lifecycle_main(void);
 #include "gpu_queue.h"
+#include "gpu_queue_dispatch_probe.h"
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>

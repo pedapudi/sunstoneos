@@ -3,6 +3,11 @@
 
 #include "gpu_queue.h"
 
+/* Only the lifecycle recovery diagnostic uses reserved. Its low 31 bits
+ * encode the peer delay in microseconds plus one. Bit 31 marks a firmware
+ * UPDATE first visible after sealing and sampled before restart. */
+#define GPU_QUEUE_PEER_UPDATE_AFTER_SEAL UINT32_C(0x80000000)
+
 /* Optional gpu-fast diagnostics. CPU times are 24 MHz CNTVCT ticks.
  * The firmware clock correlation maps a 48-bit device timer to OS ns.
  * The two state samples bracket a serial dispatch on retained mappings. */

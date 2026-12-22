@@ -18,6 +18,7 @@
 #undef irq_read
 #undef irq_write
 #include "pvr_compute_queue.h"
+#include "gpu_queue_dispatch_probe.h"
 #include "a733_gpu_queue.h"
 #include "a733_gpu_backend.h"
 #include "gicv3_spi.h"
