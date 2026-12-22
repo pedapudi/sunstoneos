@@ -7,10 +7,8 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "sunstone_app.h"
-#include "sunstone_deadline.h"
-#include "sunstone_notify.h"
 
-/* ss_counter_ticks() and ss_wait_until() share the A733 24 MHz counter. */
+/* ss_counter_ticks() and ss_sleep_until() share the A733 24 MHz counter. */
 #define COUNTER_HZ UINT64_C(24000000)
 #define NS_PER_SEC UINT64_C(1000000000)
 
@@ -33,20 +31,7 @@ int nanosleep(const struct timespec *request, struct timespec *remaining)
     if (end == now) return 0;
     if (xTaskGetSchedulerState() != taskSCHEDULER_RUNNING) { errno = EAGAIN; return -1; }
     const uint64_t until_us = end / 24 + (end % 24 != 0);
-    if (sunstone_deadline_registered()) {
-        /* The main task's precise OS wait also publishes its supervision deadline.
-         * A device completion may return early. */
-        do { ss_wait_until(until_us); } while (ss_counter_ticks() < end);
-    } else {
-        /* A worker task has no reserved deadline slot. Its wait ends at the local deadline timer, to the microsecond, on
-         * the application task's wait index; a wake hint ends it early. */
-        do {
-            if (sunstone_deadline_task_wait_until(until_us, SS_NOTIFY_DEADLINE) == SUNSTONE_DEADLINE_ERROR) {
-                errno = EINVAL;
-                return -1;
-            }
-        } while (ss_counter_ticks() < end);
-    }
+    if (!ss_sleep_until(until_us)) { errno = EINVAL; return -1; }
     return 0;
 }
 

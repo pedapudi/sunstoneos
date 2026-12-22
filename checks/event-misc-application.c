@@ -14,11 +14,12 @@ static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
 static uint64_t os_application_window_us=1000000;
 enum {OS_TASK_APPLICATION};
-static unsigned complete,progresses,waits,race,past,certificates;
+static unsigned complete,progresses,waits,race,past,certificates,refuse;
 static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {
     /* As apps/os/services.c: no certificate for a wait whose end and window have passed. */
+    if(refuse)return 0;
     if(past)return until>host_time_us();
     /* An application wait without a deadline of its own: the far deadline plus the application's window. */
     assert(service==OS_TASK_APPLICATION&&until==OS_NO_DEADLINE_US+os_application_window_us);
@@ -115,9 +116,49 @@ static void overdue_owner(void *unused)
     (void)os_application_wait_overdue(finished,NULL);
     assert(complete&&certificates==before&&host_time_us()==1000000&&!waiters);
 }
+static void sleep_hint(void *task)
+{
+    assert(eTaskGetState(task)==eBlocked);
+    assert((waiters!=NULL)==(task==main_task));
+    os_wake(task);
+    if(task!=main_task)xTaskNotifyGiveIndexed(task,SS_NOTIFY_DEADLINE);
+}
+static void sleeper(void *unused)
+{
+    (void)unused;
+    TaskHandle_t self=xTaskGetCurrentTaskHandle();
+    assert(!ss_sleep_until(OS_NO_DEADLINE_US)&&!ss_sleep_until(UINT64_MAX));
+    assert(ss_sleep_until(0)&&!host_time_us());
+    for(unsigned main=0;main<2;++main){
+        if(main){
+            main_task=self;
+            assert(sunstone_deadline_register());
+            os_wake(self); /* A hint before registration and one while blocked. */
+        }
+        xTaskNotifyGive(self);
+        const uint64_t until=host_time_us()+3500;
+        host_run_at(until-2500,sleep_hint,self);
+        assert(ss_sleep_until(until));
+        const uint64_t now=host_time_us();
+        assert(now>=until&&!waiters&&!main_wake_pending);
+        assert(ulTaskNotifyTake(pdTRUE,0)==1);
+        assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+        if(main)assert(now==until&&certificates==3&&waits==2);
+        else assert(!certificates&&!waits);
+        assert(ss_sleep_until(1)&&host_time_us()==now);
+    }
+    refuse=1;
+    assert(!ss_sleep_until(host_time_us()+1000)&&!waiters);
+}
 int main(int argc,char **argv)
 {
     host_timer_handler(sunstone_deadline_irq);
+    if(argc>1&&!strcmp(argv[1],"sleep")){
+        past=1;
+        host_rtos_run(sleeper,NULL,4,6000000);
+        puts("PASS timer sleeps ignore hints and only the main task registers and certifies");
+        return 0;
+    }
     if(argc>1&&!strcmp(argv[1],"overdue")){
         host_rtos_run(overdue_owner,NULL,4,6000000);
         puts("PASS an overdue wait carries no certificate and still ends with the call");

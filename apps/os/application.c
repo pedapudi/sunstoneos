@@ -442,6 +442,20 @@ void ss_wait_until(uint64_t until)
 {
     if(application_wait_until(until)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
 }
+int ss_sleep_until(uint64_t until)
+{
+    if(until>=OS_NO_DEADLINE_US)return 0;
+    if(!until)return 1;
+    /* The main task needs its supervision certificate. A worker can sleep
+     * without joining the OS event list or taking its locks on return. */
+    const int is_main=xTaskGetCurrentTaskHandle()==main_task;
+    do{
+        const int result=is_main?application_wait_until(until):
+            sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
+        if(result!=SUNSTONE_DEADLINE_NOTIFIED)return result==SUNSTONE_DEADLINE_EXPIRED;
+    }while(sunstone_deadline_now_us()<until);
+    return 1;
+}
 void ss_usb_wait(uint32_t wait_us)
 {
     uint64_t now=a733_smp_counter()/24;

@@ -37,9 +37,9 @@ static void sample_phase(struct control_phase *phase)
     for (unsigned i = 0; i < CONTROL_PERIODS; ++i) {
         const uint64_t due = start + (uint64_t)i * CONTROL_PERIOD_US * COUNTER_PER_US;
         const uint64_t deadline = due + CONTROL_PERIOD_US * COUNTER_PER_US;
-        uint64_t woke;
-        while ((woke = ss_counter_ticks()) < due)
-            ss_wait_until(due / COUNTER_PER_US);
+        /* Round up so a fractional microsecond never advances a release. */
+        if (!ss_sleep_until(due / COUNTER_PER_US + (due % COUNTER_PER_US != 0))) ss_fail(12);
+        const uint64_t woke = ss_counter_ticks();
         if (woke >= deadline) {
             /* Skip all releases whose deadline has passed. Do not catch up by
              * sending obsolete outputs back to back. */

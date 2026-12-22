@@ -51,8 +51,8 @@ With 60,000 wakes the seventh slowest sets the p99.99 bucket.
   including interrupt masking and the vector prologue.
 - Rescheduling runs from there until the reader returns from the kernel
   notification wait. It includes timer service, task selection and restore.
-- Cleanup ends at the first counter read after `ss_wait_until` returns.
-  It includes removing the waiter under the application lock.
+- Cleanup ends at the first counter read after `ss_sleep_until` returns.
+  The worker sleeps to its release without subscribing to device events.
 
 An unmatched wake contributes to the wake distribution and the tail but
 has no segment times. Check the unpaired count and compare throughput
