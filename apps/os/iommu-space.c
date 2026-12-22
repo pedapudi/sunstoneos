@@ -106,12 +106,15 @@ int os_iommu_space_map(struct os_iommu_space *s, uint16_t masters, const struct 
     return install(s, masters, spans, count, 0);
 }
 
-int os_iommu_space_detach(struct os_iommu_space *s, uint16_t masters)
+int os_iommu_space_detach(struct os_iommu_space *s, uint16_t masters, int require_clean)
 {
     if(!real(masters)) return -1;
     for(const struct os_iommu_iova *r = s->ranges; r; r = r->next)
         if((r->masters & masters) && r->masters != masters) return -1;
-    if((s->owner.attached & masters) && a733_iommu_owner_detach(&s->owner, masters) != 1) return -1;
+    if(require_clean || (s->owner.attached & masters)) {
+        const int result = a733_iommu_owner_detach(&s->owner, masters, require_clean);
+        if(result != 1) return result;
+    }
     /* An incomplete update can leave entries even for a master whose attach failed. A fault retires
      * the address space for this IOMMU lifetime, including ranges left linked after partial detach. */
     if(s->owner.state == A733_IOMMU_OWNER_FAULT && (s->owner.directory || s->owner.clock_held)) return 1;

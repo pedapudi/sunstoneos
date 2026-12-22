@@ -37,6 +37,33 @@ equivalence by itself. [Initialization provenance](../drivers/camera/isp0-source
 [replay provenance](../drivers/camera/isp0-replay-sources.json) and
 [CPU reference provenance](../drivers/camera/isp0-reference-sources.json)
 
+## Replay lacks a safe release condition
+
+The privileged [camera owner](../apps/os/camera.c) would have to exclude
+live CSI capture for the entire replay. Both routes use VIPP0, capture
+DMA0 and the same clock and reset controls. The OS allocates device
+addresses in a [shared directory](iommu.md). Replay still programs fixed
+addresses without reserving them there. It also reads ISP and VIPP state
+before it opens their local clocks. The owner needs to open those clocks
+before checking for inherited capture enables (manual §§16.1.8.3–4).
+
+The [A733 manual](../sources.lock.json) and the pinned VIN sources above
+distinguish local completion from the conditions needed to return memory.
+
+| Block | Available observation | Remaining uncertainty |
+| --- | --- | --- |
+| TOP | With zero extra cycles, hardware clears `PTN_START` after one pattern (manual §16.1.9.2). | The manual gives no completion signal for outstanding prefetch reads. |
+| ISP0 | The driver checks parameter save and load. The vendor's `sunxi_isp.c` checks internal processing and SDRAM write states at shutdown only in offline mode (lines 1020–1039). | Replay uses online mode. The offline wait can expire with a warning and gives no guarantee for pending writes. |
+| VIPP0 | Parameter load completes on bit 8. Capture disable can wait for a frame boundary ([scaler source](../drivers/camera/sensor-sources.json), `sunxi_scaler.c` lines 904–912). | A one-shot input need not supply another boundary. Load completion alone cannot establish capture shutdown. |
+| Capture DMA0 | Capture done and capture in progress are distinct flags (manual §§16.1.14.35–37). | Neither flag specifies when the last write response arrives. |
+| IOMMU | Scan master 1 for TOP, VIPP and output and master 2 for ISP parameters. The [owner](../drivers/iommu/a733_iommu_owner.c) records faults before switching to bypass. | A clean scan cannot establish that all transactions and page walks have finished. Detach requires drained masters. |
+
+The next diagnostic needs to preserve the failing configuration step
+alongside the address and value. The same register controls capture and
+DMA feedback. The pinned `bsp_isp_capture_start` sets both feedback bits.
+The source gives no basis for ignoring either bit on A733. See
+[replay record `1793564843562209133-fdcb38e3`](evidence/camera-isp.jsonl).
+
 ## Physical processing requires an OS replay caller
 
 A standalone idle control on port 3-3 configured 324 MHz from PLL_VIDEO0

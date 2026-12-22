@@ -22,6 +22,9 @@ int os_iommu_unmap(struct os_iommu_iova *);
 /* Cancel an unpublished reservation, or unmap and release a published one once its masters have drained. */
 int os_iommu_release(struct os_iommu_iova *);
 int os_iommu_detach(uint16_t masters);
+/* Detach one drained master only if the detach scan is clean. Returns 1 on success, 0 with the recorded
+ * fault and mappings still attached, or -1 on error. Keep the backing unless the call succeeds. */
+int os_iommu_detach_clean(unsigned master, struct a733_iommu_owner_fault *out);
 /* Collect and acknowledge faults. Returns 1 if this master is clean, 0 with its recorded fault, or -1 on error. */
 int os_iommu_scan(unsigned master, struct a733_iommu_owner_fault *out);
 /* Read both banks' prefetch words (offset 0x2c of each bank) while the IOMMU is active: 1 read, -1 refused. */

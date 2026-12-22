@@ -83,8 +83,9 @@ int a733_iommu_owner_unmap(struct a733_iommu_owner *, uint16_t masters, const st
 /* Detach drained masters: each master's fault words are scanned into faults[master], then it is bypassed again. After
  * the last one, both banks and the masters it detaches are flushed, the banks are disabled, the tables are released
  * and the clock lease is given back. Detach also runs after a fault, so the quiesce path can still disable the
- * banks. A bank that does not read back disabled keeps its tables and the lease. 1 done, -1 failed. */
-int a733_iommu_owner_detach(struct a733_iommu_owner *, uint16_t masters);
+ * banks. A bank that does not read back disabled keeps its tables and the lease.
+ * With require_clean, a recorded fault on any requested master returns 0 before bypass. 1 done, -1 failed. */
+int a733_iommu_owner_detach(struct a733_iommu_owner *, uint16_t masters, int require_clean);
 /* Record and acknowledge outstanding faults by master. Returns 1 if the requested master is clean, 0 if it has
  * faulted since its last attach, or -1 if the scan failed. Each snapshot stays in faults[] until a new attach. */
 int a733_iommu_owner_scan(struct a733_iommu_owner *, unsigned master);

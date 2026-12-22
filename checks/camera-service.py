@@ -24,10 +24,12 @@ def main():
                     '-Iinclude', '-Ichecks/usb-diagnostic-protocol/include', 'checks/camera-service.c',
                     'drivers/camera/ov5640.c', 'drivers/camera/ov5647.c', 'drivers/board/orangepi_zero3w.c', '-o', str(exe)],
                    cwd=ROOT, check=True)
-    done = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    (args.output / 'check.log').write_text(done.stdout)
-    print(done.stdout, end='')
-    done.check_returncode()
+    with (args.output / 'check.log').open('w') as log:
+        for case in ([], ['partial-start'], ['vipp'], ['ready'], ['translation'], ['scan']):
+            done = subprocess.run([str(exe), *case], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            log.write(done.stdout)
+            print(done.stdout, end='')
+            done.check_returncode()
 
 
 if __name__ == '__main__':

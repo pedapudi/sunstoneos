@@ -322,7 +322,7 @@ static void drain(void)
     OUT->copied_ticks = counter();
     if (memcmp((const void *)(image[0].cpu + PAGE), sunstone_probe_input, FRAME))
         sunstone_probe_fail(DI_PROBE_DRAIN, 1);
-    if (a733_iommu_owner_detach(&iommu, DI_MASTER_MASK) != 1 || iommu.faulted || iommu.directory)
+    if (a733_iommu_owner_detach(&iommu, DI_MASTER_MASK, 0) != 1 || iommu.faulted || iommu.directory)
         sunstone_probe_fail(DI_PROBE_RESTORE, iommu.fault_word);
     for (size_t i = 0; i < sizeof(saved_offsets) / sizeof(saved_offsets[0]); ++i)
         set_word(A733_IOMMU_BASE + saved_offsets[i], saved_iommu[i], DI_PROBE_RESTORE);

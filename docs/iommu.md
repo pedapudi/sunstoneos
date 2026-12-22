@@ -180,8 +180,13 @@ drain.
   the old backing pages after unmap and install a longer prefix at the same
   device address. Second-level tables stay allocated until the last detach.
 - **Detach.** The owner reads each detached master's fault words into its
-  fault record, then returns the master to bypass. If another master remains
-  attached, the OS unmaps the detached masters' spans and releases their
+  fault record, then returns the master to bypass. The camera requires a clean
+  scan. Under the same mutex, the owner checks for faults since attach before
+  the first bypass write. This includes camera faults that another master's
+  scan has already acknowledged. On a fault the camera keeps its mappings.
+  Ordinary detach still permits teardown of drained, faulted masters.
+  If another master remains attached, the OS unmaps the detached masters' spans
+  and releases their
   reservations. After the last master, the owner flushes every master whose micro
   registers it wrote in the lifetime, including masters detached earlier and
   USB, then disables both banks,

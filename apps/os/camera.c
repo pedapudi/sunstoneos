@@ -752,9 +752,10 @@ static unsigned path_disable(void)
     if(!set(DMA,1,0))bad|=2;
     if(!is_raw(&cam.mode)){
         wr(VIPP+0x40,rd(VIPP+0x40)&~5u);
-        /* Capture-off completes at the next frame boundary: within one frame period, so two periods bound it. */
-        for(unsigned i=0;i<2&&(rd(VIPP+0x40)&1u);++i)os_owner_sleep_us(cam.frame_us);
-        if(rd(VIPP+0x40)&1u)bad|=4;
+        /* vipp_chn_cap_disable_para_notready clears CAP and PARA_READY together. CAP can lag until a
+         * frame boundary. Allow two frame periods and check both requests before accepting shutdown. */
+        for(unsigned i=0;i<2&&(rd(VIPP+0x40)&5u);++i)os_owner_sleep_us(cam.frame_us);
+        if(rd(VIPP+0x40)&5u)bad|=4;
         if(!set(VIPP,3,0))bad|=8;
     }
     const unsigned p=cam.bus->port;
@@ -819,6 +820,25 @@ void os_camera_irq(void)
     }
 }
 
+/* CAP_STA reports capture in progress (manual 16.1.14.35). It stays clear before the first frame even if DMA is
+ * still enabled, and says nothing about VIPP parameter loads. Never switch the master to bypass after a failed
+ * path disable or an uncertain translation. The same rule applies to partial starts that already armed DMA. */
+static int detach_capture(unsigned disable_errors)
+{
+    if(disable_errors)return 0;
+    const uint32_t active=rd(DMA_ACTIVE);
+    if(active&1u){note(F_DRAIN,active);return 0;}
+    if(!cam.attached)return 1;
+    struct a733_iommu_owner_fault f;
+    const int detached=os_iommu_detach_clean(A733_IOMMU_CSI_MASTER,&f);
+    if(detached!=1){
+        if(detached==0)cam.info.iommu_fault=f.micro_status?f.micro_status:1;
+        note(F_IOMMU,detached==0?4:3);return 0;
+    }
+    cam.attached=0;
+    return 1;
+}
+
 struct start_args { enum sensor_kind kind; unsigned size; uint8_t *frames; uint64_t frame_bytes, deadline; int keep_memory; };
 static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
 {
@@ -826,7 +846,7 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
     atomic_store_explicit(&cam.live,0,memory_order_release);
     wr(DMA_INT_EN,0);
     (void)os_owner_gic_disable(&cam.dma_line);
-    (void)path_disable();
+    const unsigned bad=path_disable();
     if(cam.sensor_on){
         if(cam.active_sensor==SENSOR_OV5647){
             if(cam.sensor.ov5647.state==OV5647_STREAMING&&
@@ -836,10 +856,7 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
         if(!pwdn(1))note(F_SENSOR,0xfe);
         cam.sensor_on=0;
     }
-    /* Retained mappings, or a DMA that still writes, keep the memory the application must not get back. */
-    if(rd(DMA_ACTIVE)&1u){note(F_DRAIN,rd(DMA_ACTIVE));a->keep_memory=1;retain();return -1;}
-    if(cam.attached&&os_iommu_detach(CAMERA_MASTERS)!=1){a->keep_memory=1;retain();return -1;}
-    cam.attached=0;
+    if(!detach_capture(bad)){a->keep_memory=1;retain();return -1;}
     if(cam.frame_range.masters&&os_iommu_release(&cam.frame_range)!=1)a->keep_memory=1;
     if(cam.parameter_range.masters&&os_iommu_release(&cam.parameter_range)!=1)a->keep_memory=1;
     cam.frames=NULL;
@@ -1017,7 +1034,7 @@ static int stop_op(void *p)
     cam.token_base+=cam.info.starts;
     int ok=os_owner_gic_disable(&cam.dma_line);
     const unsigned bad=path_disable();
-    if(bad){note(F_STOP,bad);ok=0;}
+    if(bad)note(F_STOP,bad);
     const int stopped=cam.active_sensor==SENSOR_OV5647?
         (ov5647_stop(&cam.sensor.ov5647,os_owner_now_us()+sensor_stop_us())==1&&sensor_run()==1&&
          ov5647_close(&cam.sensor.ov5647,os_owner_now_us()+PIN_UPDATE_US)==1&&sensor_run()==1):
@@ -1028,11 +1045,7 @@ static int stop_op(void *p)
         if(!pwdn(1))note(F_SENSOR,0xfe);  /* the driver faulted before its release: power the sensor down here */
     }
     cam.sensor_on=0;
-    if(rd(DMA_ACTIVE)&1u){note(F_DRAIN,rd(DMA_ACTIVE));retain();return -1;}
-    struct a733_iommu_owner_fault f;
-    if(os_iommu_scan(A733_IOMMU_CSI_MASTER,&f)==0)cam.info.iommu_fault=f.micro_status?f.micro_status:1;
-    if(os_iommu_detach(CAMERA_MASTERS)!=1){note(F_IOMMU,3);retain();return -1;}
-    cam.attached=0;
+    if(!detach_capture(bad)){retain();return -1;}
     a->release=cam.frames;cam.frames=NULL;
     cam.phase=OPEN;
     cam.info.stop_us=(uint32_t)(os_owner_now_us()-t0);
