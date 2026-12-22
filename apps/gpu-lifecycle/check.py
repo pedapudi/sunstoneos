@@ -54,9 +54,16 @@ int ss_file_open(const char *name,unsigned flags)
 long ss_file_read(int fd,uint64_t off,void *data,size_t size)
 {assert(fd==7 && !off && size==2);*(char *)data=mode==23?'H':mode==25?'X':'L';return 1;}
 int ss_file_close(int fd){assert(fd==7);return 0;}
-void ss_activity_begin(void){assert(!active && (mode>=23)==!handoff);active=1;}
+int ss_clock_ready(void)
+{return mode!=32 && !(mode==34 && waits==4) && (mode!=24 || ticks>=3);}
+int ss_throttled(void)
+{return mode==33 || (mode==23 && ticks<3) || (mode==30 && waits==4);}
+void ss_activity_begin(void)
+{
+ assert(ss_clock_ready() && !ss_throttled() && !idle_waits && !submits);
+ assert(!active && (mode>=23)==!handoff);active=1;
+}
 void ss_activity_end(int success){assert(active && success && closes);active=0;}
-int ss_throttled(void){return mode==30 && waits==4;}
 int accel_perf_sample(unsigned request,struct accel_perf_sample *r,void (*work)(void))
 {
  if(!r){assert(!request && !work && mode<23 && !handoff);++handoff;return 1;}
@@ -131,7 +138,11 @@ uint64_t xTaskGetTickCount(void){return ticks;}
 void vTaskDelay(uint64_t n){assert(n==1);ticks+=n;++delays;}
 uint64_t ss_counter_ticks(void){return mode==21 && idle_waits?2376:counter_ticks;}
 void ss_usb_wait(uint32_t us)
-{assert(creates==1 && !submits && us==(idle_waits?750000:1000000));
+{
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+ assert(active);
+#endif
+ assert(creates==1 && !submits && us==(idle_waits?750000:1000000));
  counter_ticks+=(uint64_t)(idle_waits?us:250000)*24;++idle_waits;}
 void ss_progress(void) {}
 _Noreturn void ss_fail(uint32_t detail){terminal=detail;longjmp(done,1);}
@@ -170,7 +181,12 @@ int main(int argc,char **argv)
 #endif
 #ifdef SUNSTONE_GPU_LIFECYCLE_RATES
  if(mode>=23){
-  assert(!opens && !recovers && attempts==submits && !delays);
+  assert(!opens && !recovers && attempts==submits);
+  if(mode==32 || mode==33){
+   assert(terminal==16 && delays==500 && !active && !idle_waits && !submits && !samples);
+   return 0;
+  }
+  assert(delays==(mode==23 || mode==24?3u:0u));
   if(mode==23 || mode==24)assert(!terminal && closes==1);
   else{
    assert(!closes);
@@ -180,7 +196,7 @@ int main(int argc,char **argv)
    if(mode==27 || mode==29)assert(terminal==15 && samples==fail_at && submits==after[samples-1]);
    if(mode==28)assert(terminal==4 && submits==fail_at && waits==submits-1);
    if(mode==31)assert(terminal==5 && submits==4 && samples==1);
-   if(mode==30)assert(terminal==4 && submits==4 && samples==2);
+   if(mode==30 || mode==34)assert(terminal==4 && submits==4 && samples==2);
   }
   return 0;
  }
@@ -217,7 +233,7 @@ for recovery in (0, 1):
     selected=[(mode,1) for mode in ((0,2,3,4,5,6,7,8,11,13,15,17,18,20,21) if not recovery else (0,2,3,4,5,7,9,10,11,13,14,15,17,18,20,21,22))]
     selected += ([(mode,10) for mode in (4,5,6,7,12,13,15,17,18)] + [(8,9)] if not recovery else [(mode,2) for mode in (4,5,6,13,15,17,18)])
     if not recovery:
-        selected += [(23,1),(24,1),(25,1),(26,1),(28,5),(30,1),(31,4)]
+        selected += [(23,1),(24,1),(25,1),(26,1),(28,5),(30,1),(31,4),(32,1),(33,1),(34,1)]
         selected += [(mode,at) for mode in (27,29) for at in range(1,6)]
     for mode,at in selected:
         run=subprocess.run([str(binary),str(mode),str(at)],check=True,stdout=subprocess.PIPE,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

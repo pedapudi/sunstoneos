@@ -58,7 +58,7 @@ static int submit_ready(struct gpu_queue_context context, const struct gpu_queue
 {
 #ifdef SUNSTONE_GPU_LIFECYCLE_RATES
     /* PARKED can precede a thermal reopen. A clock comparison needs one uninterrupted session. */
-    if (measuring) return ss_throttled() ? GPU_QUEUE_PARKED : gpu_queue_submit(context, job);
+    if (measuring) return !ss_clock_ready() || ss_throttled() ? GPU_QUEUE_PARKED : gpu_queue_submit(context, job);
 #else
     (void)measuring;
 #endif
@@ -121,11 +121,18 @@ void gpu_lifecycle_main(void)
     struct gpu_queue_lease_info info[2];
     if (gpu_queue_context_create(&config, WAIT_TICKS, &context, info) != GPU_QUEUE_OK) ss_fail(2);
     if (info[0].address != (uintptr_t)output || info[1].address != (uintptr_t)input) ss_fail(3);
-    /* The receipt samples a quiet open owner before the first submission.
-     * Early task notifications cannot shorten the declared one-second hold. */
 #ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+    /* The thermal owner records its first complete row before publishing fresh NORMAL.
+     * Use the same startup budget as submit_ready, outside the measured idle interval. */
+    const TickType_t startup = xTaskGetTickCount();
+    while (!ss_clock_ready() || ss_throttled()) {
+        vTaskDelay(1);
+        if (xTaskGetTickCount() - startup >= SUBMIT_WAIT_TICKS) ss_fail(16);
+    }
     ss_activity_begin();
 #endif
+    /* The receipt samples a quiet open owner before the first submission.
+     * Early task notifications cannot shorten the declared one-second hold. */
     const uint64_t began = ss_counter_ticks();
     if (began > UINT64_MAX - 24 * IDLE_SAMPLE_US) ss_fail(13);
     const uint64_t idle_until = began + 24 * IDLE_SAMPLE_US;
