@@ -55,7 +55,6 @@
 #include "a733_pins.h"
 #include "a733_platform_locks.h"
 #include "aarch64_device_memory.h"
-#define A733_SMP_COUNTER_HZ UINT64_C(24000000)
 #include "sunstone_accel_obs.h"
 #include "sunstone_deadline.h"
 #include "sunstone_dma.h"
@@ -80,7 +79,6 @@ static int os_service_open(enum os_service s);
 static void os_service_ready(enum os_service s);
 static int os_service_started(enum os_service s);
 static int os_service_running(enum os_service s);
-static uint64_t a733_smp_counter(void);
 static void *os_guarded_task_stack(uint32_t words);
 static TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_t entry, const char *name,
     uint32_t words, void *arg, UBaseType_t priority, StackType_t *stack, StaticTask_t *task, UBaseType_t affinity);
@@ -175,8 +173,6 @@ static int stop_requested_flag;
 int os_stop_requested(void) { return stop_requested_flag; }
 void os_service_absent(enum os_service s) { assert(s < OS_SERVICE_COUNT); svc_absent[s] = 1; }
 void board_fail_note(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; }
-
-static uint64_t a733_smp_counter(void) { return sim_now_us * 24u; }
 
 /* --- Memory & RTOS stubs -------------------------------------------------------------------------------------------- */
 static void *arena_alloc(size_t bytes, size_t align)
@@ -682,7 +678,6 @@ static void reset_all(void)
     audio_quiesce.step = audio_quiesce_step;
     audio_quiesce.device = OS_QUIESCE_DEVICE(OS_SERVICE_AUDIO);
     memset(&opened, 0, sizeof(opened));
-    memset(&replay, 0, sizeof(replay));
     capture_bound = 0;
 
     /* Reset hardware registers to valid EL3-adopted state (apps/os/dma-open.c). */

@@ -466,7 +466,7 @@ define each call.
 | System information and logs | `ss_obs_*`, `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire`; `ss_log_batch`, `ss_log_next` | [sunstone_obs.h](../include/sunstone_obs.h), [sunstone_log.h](../include/sunstone_log.h) |
 | Host channel over USB0 | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
 | USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h) |
-| Audio | `ss_capture_open`, `ss_capture`, `ss_capture_replay_open`, experimental [I2S playback](i2s.md) with `ss_i2s_play` and `ss_i2s_play_done` | [sunstone_app.h](../include/sunstone_app.h) |
+| Audio | `ss_capture_open`, `ss_capture`, [PCM replay](../include/sunstone_replay.h), experimental [I2S playback](i2s.md) with `ss_i2s_play` and `ss_i2s_play_done` | [sunstone_app.h](../include/sunstone_app.h) |
 | NPU | `ss_npu_open`, `ss_npu_model_*`, `ss_npu_run`, `ss_npu_register_graph`, `ss_npu_close`; the queue `ss_npu_queue_*` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_npu_queue.h](../include/sunstone_npu_queue.h) |
 | GPU compute | `gpu_queue_*` | [gpu_queue.h](../include/gpu_queue.h) |
 | G2D | `ss_g2d_*` | [sunstone_g2d.h](../include/sunstone_g2d.h) |
@@ -515,7 +515,9 @@ USB HID queue reports overflow through `ss_input_dropped`, and capture buffers
 and GPU/NPU submissions have their own lifetime rules. [Scheduler measurements](status/scheduler.md)
 
 For inference, make the first run reproducible with files on the bench volume.
-`ss_capture_replay_open` can turn recorded PCM into paced capture. Compare model
+To simulate microphone timing, open a [PCM reader](designs/app-abi.md#replay-recorded-pcm-independently-of-i2s-capture)
+with `ss_replay_open` and `paced=1`. Each `ss_replay_next` sleeps until the
+window is due and returns a read-only view of the recording. Compare model
 outputs with the CPU reference before using GPU or NPU queues, then time compute
 and end-to-end completion separately. For image and audio pipelines, keep
 buffers until the API's completion or release point and measure the combined
