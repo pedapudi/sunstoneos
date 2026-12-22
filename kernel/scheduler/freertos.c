@@ -228,10 +228,9 @@ struct ssKernelTask {
     uint8_t hot_flags; /* bit 0: has_deadline; bit 1: preemption_disabled */
     _Alignas(SS_CACHE_LINE) struct ss_deadline_entry deadline;
     /* A timed notification wait whose deadline expires before a notification
-     * wins is finished by its expiry (ssKernelExpired) under the notification
-     * gate, which leaves the notification value here and sets notify_finished;
-     * the woken task returns them without masking again. notify_finished is
-     * cleared at each block and set only under the gate. */
+     * wins is finished by its expiry (ssKernelExpired). The owner clears
+     * notify_finished at each block and sets it with the timeout value
+     * before making the task ready. The task returns without masking again. */
     uint32_t notify_value;
     bool notify_finished;
     bool indefinite, unordered, cleanup_queued, resources_destroyed, cleanup_control_deferred;
@@ -2000,18 +1999,16 @@ static SS_WAKE_HOT void ssKernelInspect(void *context, unsigned slot, unsigned h
 }
 static SS_WAKE_COLD void ssKernelExpiredNotify(struct ssKernelTask *s)
 {
+    struct ss_notification *n = &s->notification[s->notify_index];
     struct ss_notification_guard guard;
-    ss_notification_gate_begin(&s->notification[s->notify_index], NULL, &guard);
-    bool won = ss_notification_wait_observe(&guard, &s->notify_wait, s->generation);
+    const bool empty = ss_notification_expire_empty(n, &s->notify_wait, s->generation);
+    if (!empty) ss_notification_gate_begin(n, NULL, &guard);
+    bool won = !empty && ss_notification_wait_observe(&guard, &s->notify_wait, s->generation);
     if (!won) {
-        /* The timeout is finished here, under the gate a notifier must
-         * also take, so a notify that races this expiry either won above
-         * or finds the wait closed and stays pending for the next wait:
-         * one outcome per wait generation. Every accepted notification
-         * of a waiting task sets the completion latch, so a wait that did
-         * not win has no condition to consume, and the exit arguments
-         * (clear on exit, decrement) have nothing to act on. */
-        const struct ss_notification_finish f =
+        /* The timeout is finished here. A waiting task's first accepted
+         * notification would have set the latch, so a timeout has no
+         * condition to consume and needs no clear or decrement arguments. */
+        const struct ss_notification_finish f = empty ? (struct ss_notification_finish){.matched = true} :
             ss_notification_wait_finish(&guard, &s->notify_wait, s->generation, 0, false, true);
         configASSERT(f.matched && !f.condition);
         s->notify_value = f.value;
@@ -2021,7 +2018,7 @@ static SS_WAKE_COLD void ssKernelExpiredNotify(struct ssKernelTask *s)
                            memory_order_release);
     if (!won) tracePOST_MOVED_TASK_TO_READY_STATE(s->ready.context);
     ssKernelMakeReady(s);
-    ss_notification_gate_end(&guard);
+    if (!empty) ss_notification_gate_end(&guard);
 }
 static SS_WAKE_COLD void ssKernelExpiredEvent(struct ssKernelTask *s)
 {

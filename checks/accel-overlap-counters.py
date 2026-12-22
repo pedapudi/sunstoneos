@@ -87,7 +87,7 @@ def main():
     print('short: refused')
     # A minute of progress can be valid even when the old performance
     # predictions miss. The earlier sweep retains its three-second check.
-    for mode in ('sweep', 'v7', 'sustained'):
+    for mode in ('sweep', 'v7', 'v9', 'sustained'):
         path = args.output / (mode + '.bin')
         subprocess.run([str(writer), str(path), mode], check=True)
         raw = path.read_bytes()
@@ -99,6 +99,12 @@ def main():
             assert 'progress' not in r and duration['value'] == 1002.083
         elif mode == 'v7':
             assert 'control' not in r and r['progress']['ok'] and r['progress']['intervals'] == 60
+        elif mode == 'v9':
+            assert 'segments' not in r['control'] and r['control']['deadlines_met']
+            assert r['control']['core'] == 4
+            big = bytearray(raw)
+            struct.pack_into('<I', big, host.V7_BYTES + 28, 7)
+            assert host.decode(big)['control']['core'] == 7 and not host.failures(host.decode(big))
     progress = r['progress']
     assert progress['ok'] and not r['in_range'] and progress['intervals'] == 60
     assert progress['minimum_per_interval'] == dict(ticks=23999760, gpu_jobs=20000, npu_jobs=30000,
@@ -108,6 +114,12 @@ def main():
     assert control['ok'] and control['deadlines_met'] and control['samples'] == 60000
     assert (control['wake_over_10us'], control['min_code'], control['max_code']) == (3, 112, 4095)
     assert control['wake']['p9999_us'] == 8.375 and control['response']['p9999_us'] == 25.625
+    segments = control['segments']
+    assert segments['paired'] == 59998 and segments['unpaired'] == 2
+    assert segments['max_us'] == dict(dispatch=0.5, reschedule=1.0, cleanup=8.542)
+    assert [row['release'] for row in segments['tail']] == [3, 5, 6, 2, 8, 7, 1]
+    assert 'segments_us' not in segments['tail'][3]
+    assert segments['tail'][0]['segments_us'] == segments['max_us']
     results.append({'case': 'sustained', 'progress': progress, 'control': control})
 
     # Late reads and skipped releases independently miss the deadline.
@@ -119,7 +131,7 @@ def main():
     late = host.decode(missed)
     assert not host.failures(late) and not late['control']['deadlines_met']
     missed = bytearray(raw)
-    for offset, value in ((start, 1), (wake, 59999), (response, 59999)):
+    for offset, value in ((start, 1), (wake, 59999), (response, 59999), (start + 20, 221)):
         struct.pack_into('<I', missed, offset, value)
     skipped = host.decode(missed)
     assert not host.failures(skipped) and not skipped['control']['deadlines_met']
@@ -144,9 +156,13 @@ def main():
         assert host.failures(decoded) == evidence['errors']
         assert not evidence['ok'] and any(reason in error for error in evidence['errors']), evidence
 
-    big = bytearray(raw)
-    struct.pack_into('<I', big, start + 28, 7)
-    assert host.decode(big)['control']['core'] == 7 and not host.failures(host.decode(big))
+    assert control['core'] == 7
+    reject(start + 28, 4, 'core')
+    reject(host.V9_BYTES, 60000, 'pairing')
+    reject(host.V9_BYTES + 4, 1, 'totals')
+    reject(host.V9_BYTES + 32, 5, 'slot')
+    reject(host.V9_BYTES + 40, 40, 'intervals')
+    reject(host.V9_BYTES + 36 + 6 * 16, 198, 'percentile')
     reject(start + 28, 5, 'core')
     reject(start + 16, 4096, 'ADC')
     reject(start + 4, 60001, 'release counts')

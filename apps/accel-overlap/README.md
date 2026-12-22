@@ -39,9 +39,26 @@ The small streaming sweep above runs both accelerators with zero, one, three,
 five and one CPU streams, in order. The five-stream phase lasts about a minute.
 The four controls last one second each. A dependent-load chase on core 0
 measures memory latency. Allow 120 seconds of runner time for setup, work
-and shutdown. Version 9 appends 96 bytes of timing for 60,000 GPADC0 reads
-on core 7 (originally core 4) to the version 7 progress rows. The decoder still reads versions
-2 and 7. Check `control.deadlines_met` separately. Skipped slots or late
+and shutdown. Version 10 records 60,000 scheduled GPADC0 reads on core 7.
+The decoder also reads versions 2, 7 and 9.
+
+The small sweep times each wake with the 24 MHz physical counter.
+`control.segments` reports means and maxima for releases with both timestamps.
+It preserves the seven slowest wakes together with their release numbers.
+With 60,000 wakes the seventh slowest sets the p99.99 bucket.
+
+- Dispatch runs from the release to entry into the local timer handler,
+  including interrupt masking and the vector prologue.
+- Rescheduling runs from there until the reader returns from the kernel
+  notification wait. It includes timer service, task selection and restore.
+- Cleanup ends at the first counter read after `ss_wait_until` returns.
+  It includes removing the waiter under the application lock.
+
+An unmatched wake contributes to the wake distribution and the tail but
+has no segment times. Check the unpaired count and compare throughput
+with an uninstrumented run. The timestamps add work to the wake path.
+
+Check `control.deadlines_met` separately. Skipped slots or late
 reads are valid observations. Malformed results fail decoding.
 Check phase outputs, the thermal report and device retirement separately.
 The separate `in_range` field compares rates with

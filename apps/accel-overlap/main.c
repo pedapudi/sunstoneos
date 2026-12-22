@@ -151,7 +151,9 @@ static struct accel_overlap_counter_result counter_result;
 static struct accel_overlap_sustained_result sustained;
 static uint64_t epoch;
 static unsigned sampled;
-enum { CONTROL_CORE = 7, CONTROL_PRIORITY = 5, TICKS_US = 24 };
+#include "wake.h"
+struct wake_stamps control_stamps;
+enum { CONTROL_PRIORITY = 5, TICKS_US = 24 };
 static StaticTask_t control_tcb;
 SS_LINKED_TASKS(control, control_tcb);
 static StackType_t control_stack[1024];
@@ -282,12 +284,19 @@ static void control_worker(void *arg)
     struct accel_overlap_control *c = &sustained.control;
     c->core = portGET_CORE_ID();
     if (c->core != CONTROL_CORE || !due) fail(0x0a1, c->core);
+    control_stamps.task = xTaskGetCurrentTaskHandle();
     c->min_code = UINT32_MAX;
     const uint64_t stop = due + (uint64_t)ACCEL_OVERLAP_SECONDS * 1000000u;
     const uint32_t period = ACCEL_OVERLAP_PERIOD_US * TICKS_US;
+    unsigned release = 0;
     for (; due < stop; due += ACCEL_OVERLAP_PERIOD_US) {
+        ++release;
+        control_stamps.dispatch = 0;
+        control_stamps.resumed = 0;
+        control_stamps.due = due * TICKS_US;
         uint64_t woke;
         while ((woke = ss_counter_ticks()) < due * TICKS_US) ss_wait_until(due);
+        control_stamps.due = 0;
         const uint64_t wake = woke - due * TICKS_US;
         if (wake >= period) {
             ++c->skipped;
@@ -301,6 +310,7 @@ static void control_worker(void *arg)
         if (code[0] > c->max_code) c->max_code = code[0];
         c->wake_over_10us += wake > 10u * TICKS_US;
         c->late += response >= period;
+        record_wake(&sustained.trace, release, due * TICKS_US, control_stamps.dispatch, control_stamps.resumed, woke);
         record(&c->wake, interval_histogram[0], wake);
         record(&c->response, interval_histogram[1], response);
     }

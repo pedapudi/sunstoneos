@@ -38,7 +38,7 @@ void ss_notification_init(struct ss_notification *, uint32_t);
  * completed_wait requests owner inspection; it never authorizes remote links. */
 struct ss_notification_result ss_notification_apply(struct ss_notification *,
     enum ss_notification_action, uint32_t, const struct ss_owner_backend *);
-/* Every compound wait/timeout and stable observer uses this gate. Register
+/* Every compound wait operation and stable observer uses this gate. Register
  * before taking a ticket. Only payload may change while held; reserved bits
  * stay zero. Commit owner intent/hints before end; end releases count then
  * ticket and signals SEV. No intermediate payload may be observed outside it. */
@@ -63,6 +63,24 @@ struct ss_notification_wait {
     uint8_t kind;
     bool active, blocked;
 };
+/* Only the masked owner expires its current wait. One full-word CAS
+ * closes an empty wait before a later give can mark it complete. A give
+ * that won earlier leaves a completion latch, even after a clear. A FIFO
+ * registration changes the same word. A try-begin that reserved its ticket
+ * but has yet to register takes its payload snapshot after registration,
+ * so it sees this transition too. Failure uses the normal gate. */
+static inline bool ss_notification_expire_empty(struct ss_notification *n,
+    struct ss_notification_wait *w, uint64_t generation)
+{
+    if (!w->active || !w->blocked || w->generation != generation) return false;
+    uint64_t waiting = (uint64_t)SS_NOTIFY_WAITING << 32;
+    if (!atomic_compare_exchange_strong_explicit(&n->word, &waiting, 0,
+                                                  memory_order_acq_rel, memory_order_relaxed))
+        return false;
+    w->blocked = false;
+    w->active = false;
+    return true;
+}
 /* These helpers require an already-held guard. The owner commits its task
  * state/deadline before releasing it. Enter returns true when blocking is
  * required. Observe consumes only scheduler completion, retaining the latch.

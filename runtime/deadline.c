@@ -188,8 +188,8 @@ static int wait_recorded(struct sunstone_deadline_slot *s,uint64_t until,unsigne
     if(!own)publish(s);
     taskEXIT_CRITICAL();
     const int outcome=own?precise_take(index,key):0;
-    /* Only this task writes its slot on the kernel's path, and the kernel decided timeout against notification under
-     * the notification's own gate, so no timer hint can follow and the end takes no global lock. A device hint given
+    /* Only this task writes its slot on the kernel's path, and the kernel decided timeout against notification on
+     * the notification word, so no timer hint can follow and the end takes no global lock. A device hint given
      * after the wait returned stays for the next wait, which the public recheck rule admits. An expired wait woke when
      * the counter reached its key, the first counter value at which now_us reaches until, so it woke at until; only a
      * notified wait reads the counter. woken_us is stored before the release that disarms the slot, so a record that

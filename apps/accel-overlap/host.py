@@ -9,12 +9,13 @@ VERSION = 1
 BYTES = 1200
 SWEEP_VERSION = 2
 SWEEP_BYTES = 1488
-SUSTAINED_VERSION = 9
+SUSTAINED_VERSION = 10
 SUSTAINED_PHASE = 3  # both accelerators with all five streaming workers
 SUSTAINED_SECONDS = 60
 PROGRESS = struct.Struct('<8I')
 V7_BYTES = SWEEP_BYTES + SUSTAINED_SECONDS * PROGRESS.size
-SUSTAINED_BYTES = V7_BYTES + 96
+V9_BYTES = V7_BYTES + 96
+SUSTAINED_BYTES = V9_BYTES + 144
 CONTROL_RELEASES = SUSTAINED_SECONDS * 1000
 HISTOGRAM_TICKS = 16384 * 2  # two ticks per bucket in main.c
 THERMAL_VERSION = 8
@@ -90,14 +91,14 @@ def decode(raw):
         return decode_large(raw)
     if len(raw) == COUNTERS_BYTES:
         return decode_counters(raw)
-    versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, V7_BYTES: 7,
+    versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, V7_BYTES: 7, V9_BYTES: 9,
                 SUSTAINED_BYTES: SUSTAINED_VERSION,
                 THERMAL_BYTES: THERMAL_VERSION}
     if len(raw) not in versions:
         raise ValueError(f'Unexpected result length of {len(raw)} bytes.')
     magic, version, size, phases, clock0, clock1 = struct.unpack_from('<4I2Q', raw, 0)
     thermal = version == THERMAL_VERSION
-    sustained = version in (7, SUSTAINED_VERSION)
+    sustained = version in (7, 9, SUSTAINED_VERSION)
     sweep = sustained or version == SWEEP_VERSION
     names, devices_by_phase = NAMES, DEVICES
     if thermal:
@@ -161,7 +162,7 @@ def decode_sweep(raw, result):
             phase['stream_gb_per_second'] = 0.0
     if len(raw) >= V7_BYTES:
         result['progress'] = sustained_progress(raw, result)
-    if len(raw) == SUSTAINED_BYTES:
+    if len(raw) >= V9_BYTES:
         result['control'] = decode_control(raw)
     result['sweep'] = sweep_ratios(result['phases'])
     result['checks'] = sweep_checks(result)
@@ -211,7 +212,8 @@ def decode_control(raw):
     skipped, late, over, low, high, wake_tail, response_tail, core = struct.unpack_from('<8I', raw, V7_BYTES)
     samples = CONTROL_RELEASES - skipped
     errors = []
-    if core not in (4, 7) or not low <= high <= 4095:
+    allowed_cores = (4, 7) if len(raw) == V9_BYTES else (7,)
+    if core not in allowed_cores or not low <= high <= 4095:
         errors.append('invalid control core or ADC range')
     if samples <= 0 or max(late, over) > samples:
         errors.append('invalid control release counts')
@@ -238,9 +240,50 @@ def decode_control(raw):
     response, ends = timing('response', V7_BYTES + 64, response_tail, late, 1000 * TICKS_PER_US)
     if any(end < start for start, end in zip(starts, ends)):
         errors.append('control response precedes wake')
-    return dict(scheduled=CONTROL_RELEASES, samples=samples, skipped=skipped, late=late, wake_over_10us=over,
+    trace = {}
+    if len(raw) == SUSTAINED_BYTES:
+        trace['segments'] = wake_segments(raw, samples, starts, errors)
+    return dict(**trace, scheduled=CONTROL_RELEASES, samples=samples, skipped=skipped, late=late, wake_over_10us=over,
                 min_code=low, max_code=high, core=core, wake=wake, response=response,
                 deadlines_met=not (errors or skipped or late), ok=not errors, errors=errors)
+
+
+def wake_segments(raw, samples, starts, errors):
+    """Preserve the three intervals of each slow wake together."""
+    paired, *fields, reserved = struct.unpack_from('<8I', raw, V9_BYTES)
+    totals, maxima = fields[:3], fields[3:]
+    first, last = starts[0], starts[-1]
+    if (reserved or not 0 < paired <= samples or not first * paired <= sum(totals) <= last * paired
+            or any(m > last or not m <= t <= m * paired for m, t in zip(maxima, totals))):
+        errors.append('invalid wake segment counts or totals')
+    names = ('dispatch', 'reschedule', 'cleanup')
+    tail = []
+    seen = set()
+    previous = last
+    for i, (release, wake, entry, resume) in enumerate(struct.iter_unpack('<4I', raw[V9_BYTES + 32:])):
+        if i >= samples:
+            if any((release, wake, entry, resume)):
+                errors.append('unexpected wake tail sample')
+            continue
+        if not 1 <= release <= CONTROL_RELEASES or release in seen or not first <= wake <= previous or (not i and wake != last):
+            errors.append('invalid wake tail slot or order')
+        seen.add(release)
+        if i == samples // 10000 and min(last, wake | 1) != starts[-2]:
+            errors.append('inconsistent wake tail percentile')
+        previous = wake
+        row = dict(release=release, wake_us=us(wake))
+        if (entry, resume) != (0xffffffff, 0xffffffff):
+            parts = (entry, resume - entry, wake - resume)
+            if any(not 0 <= v <= m for v, m in zip(parts, maxima)):
+                errors.append('invalid wake tail intervals')
+            row['segments_us'] = {k: us(v) for k, v in zip(names, parts)}
+        tail.append(row)
+    matched = sum('segments_us' in row for row in tail)
+    if matched > paired or len(tail) - matched > samples - paired:
+        errors.append('inconsistent wake tail pairing')
+    return dict(paired=paired, unpaired=samples - paired, tail=tail,
+                mean_us={k: us(t / paired) if paired else None for k, t in zip(names, totals)},
+                max_us={k: us(m) for k, m in zip(names, maxima)})
 
 
 def decode_thermal(raw, result):
