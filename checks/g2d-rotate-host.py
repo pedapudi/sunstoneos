@@ -45,14 +45,14 @@ def main():
         subprocess.run([str(binary), str(result), name], check=True)
         decoded = host.decode(result.read_bytes())
         errors = host.failures(decoded)
-        if bool(errors) != (name != 'predicted'):
+        if bool(errors) != (name not in ('predicted', 'input-axes')):
             problems.append(f'{name} gave unexpected verdict {errors}')
         return decoded
 
     record = run('predicted')
     crc, ops = record['crc'], record['ops']
     reference = host.predicted()
-    if record['status'] != 'done' or record['stage'] != 14 or not record['plan']['matches']:
+    if record['status'] != 'done' or record['stage'] != 16 or not record['plan']['matches']:
         problems.append(f"status {record['status']}, stage {record['stage']}, plan {record['plan']}")
     if not (record['predicted'] and record['exact'] and record['inverse_90_270']) or not crc.get('output_matches') or \
             not crc['source_unchanged'] or not crc['before_match'] or crc['output'] != reference['output_crc']:
@@ -60,8 +60,17 @@ def main():
     for k, (o, want) in enumerate(zip(ops, reference['ops'])):
         if o['rect_crc'] != want['rect_crc'] or o['samples']['corners'] != want['corners'] or not o['samples_match']:
             problems.append(f'rotate {k + 1}: {o["rect_crc"]} {o["samples"]}, reference {want}')
+    before = run('input-axes')
+    if record['flip_axes'] != 'output' or before['flip_axes'] != 'input':
+        problems.append('Failed to distinguish the flip coordinate systems')
+    if [o['model'] for o in before['ops'][-2:]] != ['antitranspose/exact', 'transpose/exact']:
+        problems.append('Incorrect input-axis prediction')
+    if host.flip_axes([dict(o) for o in ops[-2:]], [0, 0]) is not None:
+        problems.append('Accepted an ambiguous pair')
+    if run('inconsistent')['flip_axes'] is not None:
+        problems.append('Accepted different conventions for the two quarter turns')
     zeroed = run('zeroed')
-    if [o.get('model') for o in zeroed['ops']] != [job.model.replace('/exact', '/zeroed') for job in host.MIXED]:
+    if [o.get('model') for o in zeroed['ops']] != [job.model.replace('/exact', '/zeroed') for job in host.QUARTER]:
         problems.append('Transparent pixel loss went undetected')
     swapped = run('swap-turn')
     if [o.get('model') for o in swapped['ops'][2:4]] != ['ccw/exact', 'cw/exact'] or not swapped['inverse_90_270']:
@@ -88,7 +97,7 @@ def main():
         if not host.failures(dict(record, ops=altered)):
             problems.append(f'Accepted bad completion {changes}')
     (a.output / 'result.json').write_text(json.dumps({'passed': not problems, 'problems': problems, 'record': record,
-                                                      'reference': reference, 'zeroed': zeroed, 'swap_turn': swapped,
+                                                      'input_axes': before, 'reference': reference, 'zeroed': zeroed, 'swap_turn': swapped,
                                                       'timeout_90': failed, 'one_pixel': unmatched}, indent=2) + '\n')
     if problems:
         sys.exit('FAIL ' + '; '.join(problems))
