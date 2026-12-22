@@ -149,6 +149,22 @@ def decode(payload):
     return out
 
 
+def failures(decoded):
+    errors = []
+    if not decoded['byte_identical']:
+        errors.append('Vulkan did not complete all 60 frames with identical pixels.')
+    if not decoded.get('wait_before_signal', True):
+        errors.append('The first fence was not confirmed pending before every signal.')
+    if 'npu_jobs' in decoded:
+        if not decoded['npu_reference_match']:
+            errors.append('The NPU did not return 30 matching outputs.')
+        if decoded['npu_irq_stamps'] != decoded['npu_jobs']:
+            errors.append('An NPU interrupt timestamp is missing.')
+        if not decoded['npu_overlapping_pairs']:
+            errors.append('No draw interval overlapped an NPU job.')
+    return errors
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', required=True, type=Path)
