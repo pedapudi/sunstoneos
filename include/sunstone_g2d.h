@@ -150,9 +150,11 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
  *   mapping. A source pixel whose alpha byte is 0 is written as 0x00000000: use a blit where alpha is coverage. What a
  *   conversion writes to an X byte (formats 4 to 7) is not yet established on the board.
  * - Rotate copies the w by h rectangle at sx, sy of the source to dx, dy of the output through the rotate module
- *   (docs/g2d-os.md#rotate-module), turned by degrees (0, 90, 180 or 270) and flipped by flip (SS_G2D_FLIP_H,
- *   SS_G2D_FLIP_V), without the blender and without converting: the source and the output have the same format, and
- *   each its own width, height and stride. The output rectangle is h by w for 90 and 270 degrees. The output stride
+ *   (docs/g2d-os.md#rotate-module). Rotate clockwise by degrees (0, 90, 180 or 270), then apply flip in the
+ *   output rectangle. SS_G2D_FLIP_H reverses columns and SS_G2D_FLIP_V reverses rows. For a 90-degree turn
+ *   with SS_G2D_FLIP_H, source pixel (x, y) maps to (y, x) relative to the rectangle origins.
+ *   The source and output share a format but each has its own width, height and stride.
+ *   The output rectangle is h by w for 90 and 270 degrees. The output stride
  *   is a multiple of 8 bytes. color is zero, and the result is undefined where the two rectangles share memory.
  *   Every pixel is copied exactly, its alpha byte included: a rotate at 0 degrees is the exact copy, for camera
  *   frames and packed sensor data.

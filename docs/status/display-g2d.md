@@ -58,6 +58,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 | Open, close and fill | Returning open and close. ARGB8888 fill matched the expected CRC and completed 11.5 µs after launch. |
 | Blit | Two jobs in one session, including ARGB8888 to BGRA8888. The blender zeroes fully transparent pixels. With rectangle cache maintenance the measured owner times were 1,031 µs for the first blit, including 359 µs for IOMMU attach, and 106 µs for the warm blit. |
 | Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. On 3-3, [horizontal, vertical and combined flips](../g2d-os.md#first-rotate-stage) at zero degrees preserved every byte. A blit between flips cleared transparent pixels. The application released both allocations after close. |
+| Flips after a 90-degree clockwise turn | On 3-3, [horizontal and vertical flips](../g2d-os.md#flips-after-a-clockwise-quarter-turn) reversed output columns and rows respectively. Both 40 by 96 ARGB8888 images matched every pixel. |
 | NV16 conversion | All four BT.601/BT.709 range tables matched the model for 640 by 480 NV16 to ARGB8888 at about 1,050 µs. Downscales to 320 by 240 and 224 by 224 matched on a frame with identical rows. |
 | Planar 4:2:0 conversion | YU12 to ARGB8888 matched both BT.601 full-range colours and all guard bytes at 128 by 128 and 64 by 64. The first job took 336.583 µs including 117 µs for attach. The second took 134.667 µs. See `1797918681502834857-ac16a83e`. |
 | Packed 4:2:2 conversion | Only the requested YUYV, UYVY, YVYU or VYUY order matched every even pixel and the sampled rows at 640 by 480. The ramp and scaled YUYV output matched. On 3-3, each [generated YUYV frame](../g2d-os.md#packed-conversion-stage) (640 by 480 and 1920 by 1080) matched all 50,176 output words at 224 by 224. The 1080p job took 7.183 ms from submission to completion. |
@@ -88,7 +89,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-30 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+31 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -122,4 +123,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797927718463229219-f34fc304` | 2026-12-22 | 3-1 | `3ad0480d5961` | returned | passed | run_total 18.506 s, formats 4 formats, jobs 6 jobs, yvyu 1048.12 µs, vyuy 1048.67 µs, scaled_words 50176 words, interrupts 6 IRQs, stray 0 IRQs |
 | `1797953051433210161-f7230e9b` | 2026-12-22 | 3-3 | `ade02874e35f` | returned | passed | run_total 18.804 s, jobs 8 jobs, interrupts 8 IRQs, stray 0 IRQs, attachments 1 attach, mismatches 0 pixels, released 2 allocations |
 | `1797953276779642505-2f8538c8` | 2026-12-22 | 3-3 | `fcad218390bc` | returned | passed | run_total 19.316 s, jobs 7 jobs, interrupts 7 IRQs, stray 0 IRQs, hd_output 50176 words, hd_mismatches 0 words, hd_launch_to_irq 6911.42 µs, hd_submit_to_done 7183.29 µs |
+| `1797956143671677583-b61356af` | 2026-12-22 | 3-3 | `e0976fe57af5` | returned | passed | run_total 18.274 s, jobs 10, interrupts 10 IRQs, stray 0 IRQs, horizontal_output_errors 0 pixels, vertical_output_errors 0 pixels, horizontal_input_errors 3840 pixels, vertical_input_errors 3840 pixels, horizontal_launch_to_irq 16.667 µs, vertical_launch_to_irq 16.833 µs |
 <!-- evidence-table:end -->

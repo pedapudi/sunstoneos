@@ -45,7 +45,7 @@ def main():
         subprocess.run([str(binary), str(result), name], check=True)
         decoded = host.decode(result.read_bytes())
         errors = host.failures(decoded)
-        if bool(errors) != (name not in ('predicted', 'input-axes')):
+        if bool(errors) != (name != 'predicted'):
             problems.append(f'{name} gave unexpected verdict {errors}')
         return decoded
 
@@ -63,8 +63,9 @@ def main():
     before = run('input-axes')
     if record['flip_axes'] != 'output' or before['flip_axes'] != 'input':
         problems.append('Failed to distinguish the flip coordinate systems')
-    if [o['model'] for o in before['ops'][-2:]] != ['antitranspose/exact', 'transpose/exact']:
-        problems.append('Incorrect input-axis prediction')
+    if (before['predicted'] or [o['model'] for o in before['ops'][-2:]] != ['antitranspose/exact', 'transpose/exact']
+            or any(o['mismatches'] != host.W * host.H for o in before['ops'][-2:])):
+        problems.append('Expected every pixel to disagree when flipping the input')
     if host.flip_axes([dict(o) for o in ops[-2:]], [0, 0]) is not None:
         problems.append('Accepted an ambiguous pair')
     if run('inconsistent')['flip_axes'] is not None:

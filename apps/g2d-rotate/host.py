@@ -5,8 +5,8 @@ The mixer clears transparent pixels. The rotator preserves their colour.
 Each model maps output coordinates back to the source crop. Check the
 rectangle CRC and samples after each job and the entire padded output
 after the last job. Stages 14 and 16 also compare every pixel on the board.
-Stage 16 requires both quarter-turn flips to identify the same coordinate
-system. A transpose exchanges x and y. An antitranspose also reverses both.
+Stage 16 requires both quarter-turn flips to use output coordinates.
+A transpose exchanges x and y. An antitranspose also reverses both.
 """
 from typing import NamedTuple
 import struct
@@ -181,11 +181,8 @@ def flip_axes(pair, input_counts):
         expected = QUARTER[-2:]
     else:
         return None
-    for o, job in zip(pair, expected):
-        o['predicted_model'] = job.model
-        o['mismatches'] = o['axis_mismatches'][axes]
-    return axes if all(o['plan_matches'] and o['samples_match'] and o['model'] == o['predicted_model']
-                       for o in pair) else None
+    return axes if all(o['plan_matches'] and o['samples_match'] and o['model'] == job.model
+                       for o, job in zip(pair, expected)) else None
 
 
 def runs(payload, at, plan, trailer):
@@ -244,7 +241,7 @@ def runs(payload, at, plan, trailer):
         if plan is QUARTER:
             out['flip_axes'] = flip_axes(ops[-2:], counts[-2:])
     out['predicted'] = done and all(o.get('model') == o.get('predicted_model') for o in ops)
-    if plan is QUARTER and not out['flip_axes']:
+    if plan is QUARTER and out['flip_axes'] != 'output':
         out['predicted'] = False
     return out
 
