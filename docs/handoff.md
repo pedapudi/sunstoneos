@@ -44,8 +44,8 @@ passed all of them. Host models check software behavior. Only the
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU stepped down and recovered at a 44 °C test trip with both accelerator queues open. | Production trips, live accelerator transitions and management firmware handoff |
-| [GPU](status/gpu.md) | Compute, offscreen triangle replay, 60 exact Vulkan frames with timeline waits across two queues, two-client restart after an injected timeout and recognition parity | Graphics under load, bounded recovery and live power transitions |
-| [NPU](status/npu.md) | Numerical inference, Swish and multiply across two fetches, backpressure and idle clock gating | Production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
+| [GPU](status/gpu.md) | 60 exact Vulkan frames on two queues alongside 30 matching ShuffleNetV2 results, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA, sustained rendering and live power transitions |
+| [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure and idle clock gating | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover selection of identical serial devices. | Concurrent camera and control timing, removal under load and additional devices |
@@ -54,12 +54,12 @@ passed all of them. Host models check software behavior. Only the
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified mono and stereo playback at 16 kHz. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
-| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, shared VE0 to G2D conversion of a saved 1080p JPEG, and all four packed 4:2:2 byte orders on generated input | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
+| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, mixed transforms and exact 1080p YUYV scaling to 224 × 224 on generated input | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On 20.46 s of speech the pinned application took 537.503 ms on CPU, 249.164 ms with NPU assistance and 4,834.654 ms with checked GPU execution. All three produced identical text. | Measure live end-of-speech latency, corpus timing and the cost of GPU verification. |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On a separate application branch, 260.504 s of speech took 6.456 s on CPU and 3.428 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | Resolve the five differences, qualify live end-of-speech latency and improve GPU throughput |
 
 ## Decisions for the owner
 
@@ -101,13 +101,10 @@ DMA still needs proof.
 
 **Sustained concurrency.** The [one-minute comparisons](status/latency.md#control-work-under-sustained-load)
 on 3-1 met every GPADC0 read deadline with five streams and both queues
-advancing. The CPU7 timer-only wait with saved-frame prefetch had 24.542 µs
-p99.99 wake latency.
-With three more timestamps, IRQ service and task selection together
-exceeded frame save and restore on all seven slowest wakes. Reading the
-task from its queue link reduced mean IRQ service from 5.387 to 5.067 µs
-and wake p99.99 from 26.042 to 25.208 µs in this comparison. The 10 µs
-goal, isolation of lock delays and physical GPIO timing remain open.
+advancing. Across 60,000 CPU7 wakes, p99.99 was 23.042 µs. IRQ service
+averaged 3.884 µs, but cleanup grew to 1.521 µs and 57,300 wakes
+exceeded 10 µs. Investigate lock delays and task selection before
+changing the saved frame again. Physical GPIO timing remains open.
 
 **Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
 the GPU drained three jobs, the NPU kept working and both queues resumed
@@ -155,11 +152,11 @@ explains coverage and reuse.
 [UART](https://github.com/pedapudi/sunstoneos/issues/14) still needs an external
 loopback. [Tickless idle](https://github.com/pedapudi/sunstoneos/issues/16)
 needs hardware residency and sustained timing evidence after the [matched timer comparison](status/latency.md#cpu0-one-shot-timer-wakes).
-[Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) pass the
-controller and owner models. Bench file reads use the uploaded DRAM
-volume. A physical comparison needs a read-only card path. Verify the
-card and extent first, then check every byte, the actual command sizes
-and the deadline at 2,040 and 8,192 sectors.
+[Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) passed
+a read-only comparison on 3-1. Keep the 2,040-sector default. The
+8,192-sector limit gained 2.5% throughput but required 3 MiB plus 4 KiB
+more staging memory and raised the longest request from 11.936 to
+46.039 ms. Test stop during recovery separately.
 
 Follow the [landing workflow](landing.md) for integration. The
 [development flow review](reviews/development-flow.md) explains how to

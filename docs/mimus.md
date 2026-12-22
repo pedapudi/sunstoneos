@@ -53,6 +53,23 @@ compute queue and takes a model directory for tensor placement. Select at
 most one accelerator per build. The GPU path checks every device sum with a
 scalar CPU sum before accepting the output.
 
+### Companion application measurements
+
+The [warm corpus and GPU comparison](status/mimus.md) use separate Mimus
+revisions based on the pinned application. At `84f1301cf`, enable
+`SUNSTONE_MIMUS_CORPUS` and eight workers. Pack 32 recordings using
+`MIMUSC01` and the record layout below. Select CPU or NPU once per batch.
+Compare each recording ID, frame count, feature checksum and transcript.
+Use the matching backend for log-probability checks. Sum `TIMING total_us`
+and count model preparation separately. Mimus `451983b09` adds the warm
+timing summary to `sunstoneos/tools/corpus-qualification.py`.
+
+On the 512-frame GPU input, `10d8d48df` reports CPU verification, queue
+wait and kick-to-completion intervals. Revision `9f2c6df58` vectorizes the
+verification. The existing `scalar_us` field measures the full verifier in
+both builds. Device work overlaps the CPU wait, so the intervals do not add
+up to recognition time.
+
 ## Checks
 
 The external gate declares recognition and NPU checks in

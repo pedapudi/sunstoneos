@@ -34,6 +34,12 @@ controller and a late interrupt produces no second reply.
 ## Capabilities
 
 The following board results use finite returning images on ports 3-1 and 3-3.
+In the [paired graphics run](gpu.md), 30 resident ShuffleNetV2 jobs on
+CPU1 overlapped Vulkan draw windows. All 30 IRQ timestamps were present.
+The [warm speech corpus](mimus.md) used 9,858 jobs for 32 recordings.
+Feature checksums matched on every recording. Five transcripts differed
+from the CPU reference.
+
 The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
 [board results](../evidence/npu.jsonl) below.
 
