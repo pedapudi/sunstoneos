@@ -56,7 +56,7 @@ passed all of them. Host models check software behavior. Only the
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
 | [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, shared VE0 to G2D conversion of a saved 1080p JPEG, and packed YUYV scaling on the board | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
-| [PCIe and NVMe](status/pcie.md) | Earlier empty-port probe reached PHY lock and returned | Link training with an endpoint, NVMe transfers and containment on failure |
+| [PCIe and NVMe](status/pcie.md) | An empty port reached PHY lock and returned. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
 | [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On 20.46 s of speech the pinned application took 537.503 ms on CPU, 249.164 ms with NPU assistance and 4,834.654 ms with checked GPU execution. All three produced identical text. | Measure live end-of-speech latency, corpus timing and the cost of GPU verification. |
@@ -136,7 +136,8 @@ explains coverage and reuse.
    and an undriven header pin 36. Use the idle case without a camera.
    With a webcam, run `camera` and then `decode`. The [saved frame checks](status/display-g2d.md#g2d)
    cover decoded planes, every scaled pixel and 60 conversions across a
-   VE0 restart with G2D open. Measure frame age and drops on the
+   VE0 restart with G2D open. The decoder also rejected an incomplete
+   frame without changing either output surface. Measure frame age and drops on the
    [live pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
    Measure missed deadlines and physical GPIO timing. Keep submitted HDMI
    frames immutable through shutdown. Verify DMA retirement and the

@@ -73,6 +73,11 @@ Prove allocation retirement and mixed mixer/rotate operation, then check
 decimation and real camera input still require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
 accepts the JPEG decoder's YU12 (I420) output with an even height and
 suitable pitch. Tightly packed rows require a width divisible by eight.
+On 3-1 the owner rejected an incomplete JPEG in 529.333 µs before
+submission. The previous answer and both guarded surfaces were unchanged.
+The full second frame succeeded and all 60 frames passed across two
+decoder sessions at 32.95 frames/s including checks and restart.
+[Record](../evidence/display-g2d.jsonl) `1797925536772434134-8b7f96a0`.
 Qualify additional scale ratios and sustained live input.
 NV12 input and YUV rotation remain unsupported.
 
@@ -83,7 +88,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-26 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+27 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -113,4 +118,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797920665544171161-e695ac3f` | 2026-12-21 | 3-1 | `96bcf22b8278` | returned | passed | run_total 22.127 s, pixels 129600 pixels, wrong_pixels 0 pixels, max_y_error 1 code, decode 13667.2 µs, convert 7405.75 µs, handoff_with_crc 12084.2 µs, total 33157.2 µs |
 | `1797923082580537391-cb1b6dcd` | 2026-12-21 | 3-1 | `d4f08e3ac886` | watchdog-reset | failed | run_total 23.27 s, completed 30 frames, sessions 1, failed_frame 31, decoder_fault 21, request 250041 µs |
 | `1797923489883984439-f3efc280` | 2026-12-21 | 3-1 | `57a4379145dd` | returned | passed | run_total 23.741 s, verified 60 frames, sessions 2, elapsed 1.81136e+06 µs, rate 33.124 fps, pipeline_mean 20454 µs, pipeline_max 21646.2 µs, over_period 0 frames |
+| `1797925536772434134-8b7f96a0` | 2026-12-22 | 3-1 | `655f533ca50f` | returned | passed | run_total 23.739 s, completed 60 frames, refusal 529.333 µs, pipeline_mean 20445.4 µs, pipeline_max 21634.7 µs, rate 32.95 fps |
 <!-- evidence-table:end -->

@@ -337,7 +337,11 @@ and their guarded CRCs before testing the sequence.
 
 The application alternates the inputs for two sessions of 30 frames each.
 Each session represents one second of work at the camera's nominal rate.
-The decoder closes after each session. G2D stays open across the restart.
+After the first frame, the application offers the second JPEG once
+without its final byte. The parser must report step 11, detail 1 within
+250 ms. The answer and both guarded surfaces must remain intact, and the
+next full frame must clear the refusal. The decoder closes after each
+session. G2D stays open across the restart.
 The [IOMMU owner](iommu.md) removes the decoder mappings after drain and
 retains the G2D mappings. Each conversion completes before the decoder
 reuses the YU12 allocation. The application checksums the compressed input,
