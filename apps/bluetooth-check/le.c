@@ -520,6 +520,59 @@ static void connect_and_exchange(uint64_t until)
             if (d->type == SS_BLE_EVENT_DISCONNECTED) { disconnected(d); break; }
     l->close_us = now() - c;
 }
+static void ready_controller(struct ss_radio_status *radio, struct ss_bluetooth_status *bluetooth)
+{
+    for (;;) {
+        ss_radio_status(radio);
+        if (radio->failed || !ss_bluetooth_status(bluetooth) ||
+            bluetooth->state == SS_BLUETOOTH_FAILED) ss_fail(3);
+        if (radio->done && bluetooth->state == SS_BLUETOOTH_READY) break;
+        wait(UINT64_MAX);
+    }
+    if (bluetooth->fault || bluetooth->restarts) ss_fail(9);
+}
+
+static const struct ss_ble_scan request = {.interval = SCAN_SLOTS, .window = SCAN_SLOTS,
+                                           .min_rssi = -128, .duration_ms = 100};
+
+static uint64_t transmitted(void)
+{
+    struct ss_bluetooth_measurement sample;
+    if (!ss_bluetooth_measurement(&sample)) ss_fail(8);
+    return sample.tx_bytes;
+}
+
+void bt_check_le_credit(void)
+{
+    struct {
+        struct ss_radio_status radio;
+        struct ss_bluetooth_status bluetooth;
+        uint64_t elapsed_us[2], tx_bytes[2];
+        uint32_t status[2];
+    } out = {0};
+    ready_controller(&out.radio, &out.bluetooth);
+    uint64_t before = transmitted();
+    for (unsigned i = 0; i < 2; ++i) {
+        if (ss_ble_measure_filtered_scan(i == 0) != (i == 1)) ss_fail(15);
+        const uint64_t start = now();
+        if (ss_ble_scan(&request) != 1) ss_fail(10);
+        /* Allow 2 s per command plus scheduling and the second scan's 100 ms. */
+        const uint64_t until = start + (i ? 7000000 : 5000000);
+        while (!ss_ble_event(&event)) wait(until);
+        if (event.type != SS_BLE_EVENT_SCAN_DONE) ss_fail(12);
+        out.elapsed_us[i] = now() - start;
+        out.status[i] = event.status;
+        const uint64_t after = transmitted();
+        out.tx_bytes[i] = after - before;
+        before = after;
+        if (!ss_bluetooth_status(&out.bluetooth) || out.bluetooth.state != SS_BLUETOOTH_READY ||
+            out.bluetooth.fault || out.bluetooth.restarts) ss_fail(11);
+        /* H4 command type, opcode, length and seven parameters. */
+        if (!i && (event.status != 0x1f || out.tx_bytes[i] != 11)) ss_fail(13);
+    }
+    ss_finish(&out, sizeof(out));
+}
+
 /* Keep the first scan's terminal event queued until the owner restarts.
  * Taking it earlier could wake the owner and hide a missing deadline. */
 void bt_check_le_restart(void)
@@ -530,16 +583,7 @@ void bt_check_le_restart(void)
         uint64_t start_us, rescan_us;
         uint32_t failed_scan, fresh_scan;
     } out = {0};
-    const struct ss_ble_scan request = {.interval = SCAN_SLOTS, .window = SCAN_SLOTS,
-                                        .min_rssi = -128, .duration_ms = 100};
-    for (;;) {
-        ss_radio_status(&out.radio);
-        if (out.radio.failed || !ss_bluetooth_status(&out.bluetooth) ||
-            out.bluetooth.state == SS_BLUETOOTH_FAILED) ss_fail(3);
-        if (out.radio.done && out.bluetooth.state == SS_BLUETOOTH_READY) break;
-        wait(UINT64_MAX);
-    }
-    if (out.bluetooth.fault || out.bluetooth.restarts) ss_fail(9);
+    ready_controller(&out.radio, &out.bluetooth);
     ss_ble_fail_scan_disable_once();
     out.start_us = now();
     if (ss_ble_scan(&request) != 1) ss_fail(10);

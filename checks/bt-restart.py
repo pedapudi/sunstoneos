@@ -65,6 +65,14 @@ def main():
     print('A retained UART ends pending and active scans once without restarting.')
     print('Shutdown reports closed or retained hardware with a suspended scan caller.')
     decoder = runpy.run_path(str(ROOT / 'apps/bluetooth-check/host.py'))
+    values = decoder['decode'](subprocess.check_output([model, 'credit'], timeout=60))
+    assert not decoder['failures'](values), values
+    print('Host credit withheld on scan enable:', values['credit'])
+    for key, bad in [('first_tx_bytes', 17), ('second_tx_bytes', 17), ('setup_us', 1999999),
+                     ('setup_us', 5000000), ('rescan_us', 99999), ('second_status', 31)]:
+        assert decoder['failures']({**values, 'credit': {**values['credit'], key: bad}})
+    values['reports']['received'] = 1
+    assert decoder['failures'](values)
     payload = subprocess.check_output([model, 'restart'], timeout=60)
     values = decoder['decode'](payload)
     assert not decoder['failures'](values), values

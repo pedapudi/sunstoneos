@@ -295,6 +295,10 @@ struct ss_bluetooth_measurement {
 int ss_bluetooth_measurement(struct ss_bluetooth_measurement *result);
 /* Measurement image only. Fail dispatch of the next successful LE scan disable completion. */
 void ss_ble_fail_scan_disable_once(void);
+/* Use the controller's empty Filter Accept List for the next scan.
+ * Optionally hide HCI credits from its enable request until timeout.
+ * Return whether the previous scan hid an available credit. */
+int ss_ble_measure_filtered_scan(unsigned withhold_enable_credit);
 struct ss_ble_tx_pacing {
     uint32_t nocp_events, nocp_packets;
     uint32_t credit_stalls, slot_stalls;
