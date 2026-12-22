@@ -1928,7 +1928,9 @@ static const uint8_t *mdns_announced(unsigned from, uint64_t *now, uint64_t *nex
  * joins and a withdrawal leaves the other announced again, and a stop says goodbye to what is left. */
 static void test_mdns_application(void)
 {
-    struct net_env env = {.alloc = xalloc, .release = xfree, .secret = {7, 0, 0, 0, 0, 0, 0, 0, 31}};
+    struct memory_budget memory = {.limit = SIZE_MAX};
+    struct net_env env = {.alloc = budget_alloc, .release = budget_release, .ctx = &memory,
+                          .secret = {7, 0, 0, 0, 0, 0, 0, 0, 31}};
     struct net_dev dev = {.ops = &ops, .mtu = 1500, .rx_burst = 57344};
     memcpy(dev.mac, mac, sizeof mac);
     net = net_create(&env, &dev, NULL);
@@ -1976,6 +1978,40 @@ static void test_mdns_application(void)
         mdns_find(announcement, bytes, 12, "_ssh._tcp.local", &ssh_ptr);
         CHECK(demo_ptr.found && ssh_ptr.found && !strcmp(ssh_ptr.target, "bench._ssh._tcp.local"));
     }
+    /* The responder cannot allocate its interface after link recovery. Both publishers
+     * keep their registrations and rely on the network task to probe the new address. */
+    net_link_down(net, ++now);
+    net_link_up(net, ++now);
+    memory.limit = 0;
+    net_set_address(net, ADDR + 1, 0xffffff00u, GW);
+    next = net_pass(net, now);
+    CHECK(memory.refused && next == now + 1000000);
+    unsigned refused = memory.refused;
+    CHECK(net_pass(net, now + 999999) == next && memory.refused == refused);
+    CHECK(net_ssh_hostname(net, NULL, name) && !strcmp(name, "bench"));
+    memory.limit = SIZE_MAX;
+    /* Let the interface attach, then deny the first probe its next timer. */
+    now += 1000000;
+    net_pass(net, now);
+    memory.limit = 0;
+    now += 250000;
+    next = net_pass(net, now);
+    CHECK(memory.refused > refused && next == now + 1000000);
+    memory.limit = SIZE_MAX;
+    if (next == UINT64_MAX) {
+        net_destroy(net);
+        return;
+    }
+    announcement = mdns_announced(nframes, &now, &next, &bytes);
+    CHECK(announcement != NULL);
+    if (announcement) {
+        struct mdns_record a, demo_ptr, ssh_srv;
+        mdns_find(announcement, bytes, 1, "bench.local", &a);
+        mdns_find(announcement, bytes, 12, "_demo._tcp.local", &demo_ptr);
+        mdns_find(announcement, bytes, 33, "bench._ssh._tcp.local", &ssh_srv);
+        CHECK(a.found && a.bytes == 4 && rd32(a.data) == ADDR + 1 && demo_ptr.found);
+        CHECK(ssh_srv.found && ssh_srv.bytes >= 6 && rd16(ssh_srv.data + 4) == 2222);
+    }
     /* The application's service goes: every record gets its goodbye, and the SSH listener is announced again. */
     unsigned before = nframes;
     net_mdns_unpublish(net, demo);
@@ -2010,6 +2046,7 @@ static void test_mdns_application(void)
     CHECK(mdns_frame(before, true, &bytes) != NULL);
     CHECK(!net_control_pending(net));
     net_destroy(net);
+    CHECK(memory.bytes == 0);
     nframes = 0;
 }
 

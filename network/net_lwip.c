@@ -75,7 +75,7 @@ static struct sntp g_sntp;
 static struct mdns_host {
     char base[NET_SSH_NAME_MAX + 1], name[NET_SSH_NAME_MAX + 1];
     char fingerprint[SS_MDNS_FINGERPRINT_TEXT + 1];
-    uint64_t run;
+    uint64_t run, retry;
     uint32_t addr;
     unsigned suffix;
     bool claimed;
@@ -422,7 +422,6 @@ bool net_ssh_hostname(struct net *n, const char *requested, char name[NET_SSH_NA
     return true;
 }
 
-static void mdns_close(void);
 /* Register a service with lwIP on the live interface. lwIP then probes and announces again. */
 static bool service_register(struct mdns_service *service)
 {
@@ -433,19 +432,40 @@ static bool service_register(struct mdns_service *service)
     return service->slot >= 0;
 }
 
-static void discovery_sync(void)
+/* Publishers retain their handles across address changes and allocation failures.
+ * Only the interface, its timers and its copies of the services belong to lwIP. */
+static void discovery_detach(void)
 {
-    if (!g_mdns)
-        return;
-    const uint32_t addr = netif_is_link_up(&g_netif) ? g_net->addr : 0;
-    if (g_mdns->addr == addr)
-        return;
-    g_mdns->addr = addr;
+    g_timeout_failed = false;
     g_mdns->claimed = false;
     if (mdns_resp_netif_active(&g_netif))
         mdns_resp_remove_netif(&g_netif);
     for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
         g_mdns->service[i].slot = -1;
+}
+
+static void discovery_retry(void)
+{
+    if (!g_mdns->retry)
+        discovery_log("mDNS allocation failed, retrying");
+    discovery_detach();
+    /* Limit retries under memory pressure to the initial announcement interval.
+     * The deadline itself must not require a timer allocation. */
+    g_mdns->retry = g_net->now + 1000000u;
+}
+
+static void discovery_sync(void)
+{
+    if (!g_mdns)
+        return;
+    const uint32_t addr = netif_is_link_up(&g_netif) ? g_net->addr : 0;
+    if (g_mdns->addr != addr) {
+        discovery_detach();
+        g_mdns->addr = addr;
+        g_mdns->retry = 0;
+    } else if (!g_mdns->retry || g_net->now < g_mdns->retry) {
+        return;
+    }
     if (!addr)
         return;
     if (mdns_resp_add_netif(&g_netif, g_mdns->name) == ERR_OK) {
@@ -453,11 +473,12 @@ static void discovery_sync(void)
         for (unsigned i = 0; i < MDNS_MAX_SERVICES; ++i)
             if (g_mdns->service[i].used)
                 all = service_register(&g_mdns->service[i]) && all;
-        if (all)
+        if (all && !g_timeout_failed) {
+            g_mdns->retry = 0;
             return;
+        }
     }
-    discovery_log("mDNS could not start on the interface");
-    mdns_close();
+    discovery_retry();
 }
 
 /* The responder starts with its first service or hold, with the board's name then given. */
@@ -500,14 +521,12 @@ static void mdns_close(void)
         return;
     if (g_mdns->claimed && netif_is_link_up(&g_netif) && g_net->addr)
         sunstone_mdns_goodbye(&g_netif);
-    if (mdns_resp_netif_active(&g_netif))
-        mdns_resp_remove_netif(&g_netif);
+    discovery_detach();
     sunstone_mdns_fini();
     igmp_stop(&g_netif);
     g_netif.flags &= (uint8_t)~NETIF_FLAG_IGMP;
     net_lwip_free(g_mdns);
     g_mdns = NULL;
-    g_timeout_failed = false;
 }
 
 static struct mdns_service *service_take(void)
@@ -711,10 +730,11 @@ uint64_t net_lwip_timers(struct net *n, uint64_t now)
     discovery_sync();
     uint64_t next = run_timeouts(now);
     if (g_timeout_failed) {
-        discovery_log("mDNS timer allocation failed");
-        mdns_close();
+        discovery_retry();
         next = UINT64_MAX;
     }
+    if (g_mdns && g_mdns->retry && g_mdns->retry < next)
+        next = g_mdns->retry;
     const uint64_t restart = dhcp_restart(now);
     if (restart < next)
         next = restart;

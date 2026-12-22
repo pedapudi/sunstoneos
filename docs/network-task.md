@@ -47,7 +47,10 @@ for one probe or announcement, delayed multicast and unicast replies, and
 replies to the responder's declared maximum of retained questions.
 Confirmed records receive a TTL-zero goodbye before a clean interface stop.
 Link loss cancels pending replies. The owner probes again when it acquires an
-address after link recovery or when its address changes.
+address after link recovery or when its address changes. If lwIP cannot
+allocate the responder, a service or a timer during recovery, the owner
+keeps the registered services and retries once a second. The retry
+deadline needs no allocation. Losing the address cancels that deadline.
 The host model exercises these wire records through the same Ethernet receive
 and transmit entry points as the radio driver.
 
