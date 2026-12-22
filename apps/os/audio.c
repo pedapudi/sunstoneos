@@ -76,6 +76,7 @@ enum audio_fault_step {
     AUD_F_NONE, AUD_F_MAP, AUD_F_DMA, AUD_F_ALLOC, AUD_F_PARENT_CLK, AUD_F_PARENT_HW,
     AUD_F_PARENT_LOCK, AUD_F_PARENT_GATE, AUD_F_LOCAL_CLK, AUD_F_PINS, AUD_F_LOCAL_HW,
     AUD_F_I2S_CFG, AUD_F_FIFO, AUD_F_DMA_CH, AUD_F_TIMEOUT, AUD_F_CYCLIC, AUD_F_CLOSE,
+    AUD_F_TX_QUEUE_COUNT, AUD_F_TX_DRAIN_COUNT,
 };
 
 /* State allocated from the unified ledger on os_audio_stream_open; static BSS holds only the pointer. */
@@ -812,8 +813,10 @@ static void step_finite(int irq_event)
         if (SUNSTONE_I2S_LOOPBACK) i2s_drain = end;
         /* Only now can underrun mean the silent tail ran out. The counter
          * can advance beyond it, so require a lower bound and an empty FIFO. */
-        if (end.txcnt < tx_words || (end.ista & BIT(5)) || ((end.fsta >> 16) & 255u) != TX_FIFO_WORDS)
+        if ((end.ista & BIT(5)) || ((end.fsta >> 16) & 255u) != TX_FIFO_WORDS)
             (void)audio_fault(AUD_F_FIFO, 5);
+        else if (end.txcnt < tx_words)
+            (void)audio_fault(AUD_F_TX_DRAIN_COUNT, end.txcnt);
         else if (SUNSTONE_I2S_LOOPBACK && !loop_rx.complete)
             (void)audio_fault(AUD_F_TIMEOUT, 20);
         else finish_run();
@@ -833,8 +836,9 @@ static void step_finite(int irq_event)
          * can still hold samples. Reject underrun even on delayed delivery. */
         const struct i2s_tx_observation queued = observe_tx();
         if (SUNSTONE_I2S_LOOPBACK) i2s_queue_end = queued;
-        if (!queued.txcnt || queued.txcnt > tx_words || (queued.ista & 0x60u)) {
-            (void)audio_fault(AUD_F_FIFO, 6);
+        if (queued.ista & 0x60u) { (void)audio_fault(AUD_F_FIFO, 6); return; }
+        if (!queued.txcnt || queued.txcnt > tx_words) {
+            (void)audio_fault(AUD_F_TX_QUEUE_COUNT, queued.txcnt);
             return;
         }
         /* Allow a full FIFO plus a frame in flight. The time source rounds

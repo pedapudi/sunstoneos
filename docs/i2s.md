@@ -48,16 +48,26 @@ transmit drain and retires both channels before publishing the capture.
 
 Build [the OS image](os-image.md#build-an-os-image) with
 `-DSUNSTONE_APPLICATION=i2s-loopback` and target
-`sunstone-a733-os-i2s-loopback`. The bench run takes no inputs. Use
-[the decoder](../apps/i2s-loopback/host.py) to check completion, every
-sample and at least one silent word after the final sample. Initial idle
-words reduce the remaining space for silence. The 24 MHz counter measures
-request through completion, including setup, drain and task wake. The
-nominal payload lasts 128 ms.
+`sunstone-a733-os-i2s-loopback`. Without inputs the application sends
+128 ms of mono PCM. Supply `--input stereo=PATH` with a one-byte file
+to select 64 ms of stereo PCM. The application checks for the file by
+name. Confirm that [the decoder](../apps/i2s-loopback/host.py) reports
+`channels` as 2 for a stereo run. The 24 MHz counter measures request
+through completion, including setup, drain and task wake.
+
+The stereo check compares 1,024 frames in FIFO order, then four silent
+frames. Positive left samples and negative right samples advance by
+different steps. Any swapped slots, initial idle words or missing tail
+words fail the stereo check. Mono permits initial idle words if at least
+one silent word follows the final sample.
 
 The diagnostic runs the same transmit checks as ordinary playback.
 It records TXCNT, ISTA and FSTA at queue end and drain. The registers
-can change between reads. The [owner model](../checks/dma-audio-owner.py)
+can change between reads. The decoder subtracts free FIFO words from
+128 to report occupancy in sample words. If the transmit count fails a
+driver check, the high byte of the audio fault value identifies queue end
+(`0x11`) or drain (`0x12`). The low 24 bits hold the observed TXCNT.
+The [owner model](../checks/dma-audio-owner.py)
 covers delayed interrupts, short counts, underrun, corrupted data or
 silence and missing receive completion.
 
