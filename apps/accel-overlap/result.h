@@ -93,6 +93,26 @@ struct accel_overlap_sustained_result {
 };
 _Static_assert(sizeof(struct accel_overlap_progress) == 32 && sizeof(struct accel_overlap_sustained_result) == 3408,
                "host.py decodes the sustained sweep");
+/* Two phases use the base layout: heat with all five streams and replay with none.
+ * The other three phase slots stay zero. Clock words use the base layout, including
+ * the transition count in clock[0] bits 40 and above. Times are boot microseconds. */
+#define ACCEL_OVERLAP_THERMAL_VERSION 8u
+enum thermal_mark { BEFORE_HEAT, GPU_REFUSED, CPU_STEP, CPU_RECOVERED, THERMAL_MARKS };
+struct accel_overlap_thermal_sample {
+    uint64_t us, clock[2];
+    uint32_t sequence, level, seen, passive, stale, cause;
+    int32_t cpu_b_mc, cpu_l_mc;
+    uint32_t npu_jobs, reserved;
+};
+struct accel_overlap_thermal_result {
+    struct accel_overlap_result base;
+    struct accel_overlap_thermal_sample mark[THERMAL_MARKS];
+    uint64_t refused_us;
+    uint32_t trip_mc, gpu_accepted, gpu_pending, sweeps[5];
+};
+_Static_assert(sizeof(struct accel_overlap_thermal_sample) == 64 && sizeof(struct accel_overlap_thermal_result) == 1496,
+               "host.py decodes the thermal trial by version");
+
 /* The larger-job sweep build (ACCEL_OVERLAP_LARGE): nine phases, each with its devices, streaming set and chase. A phase's
  * stream_mode names the worker (bits 7:0, as in stream_mask) that streams over three interleaved 4 MiB areas in one loop,
  * with ACCEL_OVERLAP_INTERLEAVED set. After the pipelined second, every GPU slot runs one serial job with a one-line sync

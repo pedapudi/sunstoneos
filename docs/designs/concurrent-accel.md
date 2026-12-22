@@ -132,6 +132,42 @@ boot. A queued GPU job at NPU completion measures outstanding work. Neither
 the queue count nor these samples can establish cycle-level overlap or rule
 out subsecond stalls.
 
+### Passive cooling with live queues
+
+The optional small-job trial lowers the CPU software trip to 44 °C. It
+uses the [thermal owner's existing sensor sequence](../thermal.md) and
+the [bin-4 CPU clock and rail sequence](../cpu-clock.md#the-thermal-policy-selects-operating-points).
+The critical limit stays at 110 °C. No change to hardware alarm thresholds,
+accelerator clocks or power domains is requested. This exercises the
+polled policy and queue admission. IRQ71 and critical shutdown need separate
+evidence.
+
+Start at the top CPU points with all five sensors fresh and both CPU readings
+below 42 °C. Keep the same small vector add, ReLU, dependent-load chase and
+five streams as the sustained run. Allow 20 s to observe a trip. On the
+first GPU admission refusal, stop refilling and collect every accepted job.
+The direct queue checks thermal admission only on submission. Collection
+still works. A fresh passive reading allows NPU work. Keep the CPU streams
+and NPU active until the intermediate CPU point is visible and more than
+one queue depth has completed since refusal. Then stop refilling, drain
+and check the final outputs. A refused job consumes no sequence number.
+
+Sample the CPU owner's clock and programmed voltage report at transitions.
+During waits, a 5 ms check interval resolves the thermal owner's 25 ms
+sampling period. The usual 125 ms history can miss the transition itself.
+Allow 2 s for the three-domain step, covering 500 ms plus 100 ms per
+domain with scheduling margin. Keep the existing per-job limits of 200 ms
+for GPU execution and 1 s for the NPU. The NPU producer has 5 s to join,
+including output acquisition. Stream and chase joins each have 1 s.
+
+Allow 20 s for natural cooling and restoration, as in
+[thermal-perf](../../apps/thermal-perf/main.c). Each tripped CPU sensor
+must clear its 2 °C hysteresis. Require fresh NORMAL readings and top
+points before replaying for 100 ms with the original queues and new
+output markers. This gives many jobs at the measured rates with little
+additional heating. The [runner](../board-runner.md) checks the full
+thermal window, device retirement and rail restoration independently.
+
 ### Placement and measurement limits
 
 The five phases use no streams, CPU2, CPUs 2–4, CPUs 2–5 and 7, then CPU7.
