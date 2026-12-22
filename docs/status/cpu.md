@@ -2,8 +2,11 @@
 
 **Status.** All eight cores start in the native FreeRTOS image. Board evidence
 covers finite coherent workloads, interrupt delivery and task context on both
-core types. Startup repeatability, sustained execution and fault recovery
-remain open.
+core types. The [one-minute mixed workload](latency.md#capabilities) ran
+on both clusters, with the GPU service and dependent loads on CPU0, NPU
+work on CPU1, GPU submissions on CPU6 and checked memory streams on the
+other five cores. Repeated startup, longer application runs and fault
+recovery remain open.
 
 ## CPU startup, interrupt delivery and stop
 

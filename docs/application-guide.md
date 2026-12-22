@@ -478,7 +478,11 @@ For inference, make the first run reproducible with files on the bench volume.
 outputs with the CPU reference before using GPU or NPU queues, then time compute
 and end-to-end completion separately. For image and audio pipelines, keep
 buffers until the API's completion or release point and measure the combined
-load. Shared DDR traffic can reduce both accelerator rates.
+load. When the work is mostly copying, start with one worker and reuse
+resident buffers. In the [small sweep](designs/concurrent-accel.md#sustained-progress),
+one A76 stream moved more data and left both accelerators faster than five
+streams. Compare end-to-end time and control deadlines with the actual model
+before committing a fast core to copies.
 [Capture API](../include/sunstone_app.h) ·
 [Concurrent accelerator evidence](designs/concurrent-accel.md)
 

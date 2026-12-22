@@ -54,6 +54,10 @@ An implementation or a host model alone establishes no physical operation.
 | Always-on processors and mailboxes | E902 management-core ownership, existing firmware/mailbox services and sleep/wake coordination | Resolve firmware/shared-resource ownership and cold-start remote-writer exclusion; no physical control or drain qualification; [State](status/power-thermal.md#management-processor) |
 | Remaining SoC/board functions | Audit LEDs, buttons, infrared, Ethernet, debug and other blocks | Distinguish routed devices, internal functions, and unavailable pins; [State](status/buses-rtc.md#remaining-functions) |
 
+The [one-minute mixed test](designs/concurrent-accel.md#sustained-progress)
+covers CPU streaming, both compute queues and thermal observation together.
+Live power transitions and fault recovery during that load remain open.
+
 Missing peripherals block their physical qualification. Shared-resource
 constraints and mutually exclusive configurations belong with each subsystem.
 All required rows need physical qualification before hardware support is complete.

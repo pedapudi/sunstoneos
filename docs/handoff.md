@@ -2,8 +2,9 @@
 
 **21 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
-system, a USB development image or a host model. The useful next step is to
-run the services together under load and prove that they stop safely.
+system, a USB development image or a host model. The CPU and both accelerators ran
+together for a minute and stopped cleanly. Next, measure deadlines and
+recovery when a real application shares those resources.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
@@ -38,12 +39,12 @@ passed all of them. Host models check software behavior. Only the
 
 | Subsystem | What the evidence supports | What remains |
 | --- | --- | --- |
-| [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Explicit affinities can use the two A76 cores. | Sustained mixed loads, fault containment and orderly retirement |
+| [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Explicit affinities can use the two A76 cores. | Repeated startup, longer application workloads and fault containment |
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | Local precise waits and one-shot timers are integrated. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Recheck CPU0 idle timing and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
-| [Power and thermal](status/power-thermal.md) | The CPU reduced its frequency and recovered with a lowered thermal trip. | Production trips, live accelerator transitions, sustained load and management firmware handoff |
-| [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, bounded restart and recognition parity | Qualify longer graphics and compute workloads, contention, recovery and power transitions |
-| [NPU](status/npu.md) | Numerical inference, joined jobs spanning two fetches, queue backpressure and idle clock gating | Distinct operations across fetches, concurrent load and recovery. Clock gating leaves the power domain on |
+| [Power and thermal](status/power-thermal.md) | The CPU reduced its frequency and recovered with a lowered thermal trip. | Production trips, live accelerator transitions and management firmware handoff |
+| [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, bounded restart and recognition parity | Graphics under load, bounded recovery and live power transitions |
+| [NPU](status/npu.md) | Numerical inference, joined jobs spanning two fetches, queue backpressure and idle clock gating | Distinct operations across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture | Concurrent camera and control timing, removal under load and additional devices |
@@ -95,7 +96,16 @@ The queue shut down cleanly. The serial p99 reached 109.167 µs against
 a 50 µs goal. Next check GPU recovery and [thermal admission](designs/thermal-owner-events.md)
 under load. Compare cooling requests in `sensors` with actual rates in `clocks`.
 
-**Integration.** All 318 selected steps passed at `5a85f0d61`. Host and
+**Sustained concurrency.** On 3-1 the [small sweep](designs/concurrent-accel.md#sustained-progress)
+showed progress from both accelerators and all five streaming workers in
+each of 60 intervals. All five temperature channels stayed fresh at NORMAL.
+The runner verified retirement and return. The [record](evidence/latency.jsonl)
+(`1797899990885859274-de5a7821`) includes four same-boot controls. Reuse it
+for placement decisions. No clock change under active accelerator load or
+thermal trip was exercised. For the next application, measure deadlines
+with a single copy worker before distributing memory traffic across cores.
+
+**Integration.** Host and
 emulator checks cover notification release, GPU and NPU submissions,
 JPEG output metadata, camera frame loss, HDMI shutdown retries, a second
 Wi-Fi loss before resume, DHCP withdrawal, I²C interrupt order and SD

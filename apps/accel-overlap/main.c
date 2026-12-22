@@ -1,7 +1,7 @@
 /* Concurrent GPU, NPU and CPU streaming work in the one OS image, with the completion latency of each accelerator.
  *
  * The main task on core 6 owns the GPU queue and waits for its completions (IRQ95 on core 0). The NPU producer on core 1
- * owns the EL0 ring and waits for its completions (IRQ97 on core 1). Streaming workers on cores 2-5 and 7 read and rewrite
+ * owns its queue and waits for completions (IRQ97 on core 1). Streaming workers on cores 2-5 and 7 read and rewrite
  * 4 MiB each of the stream region. Five phases run in order: the GPU alone, the NPU alone, both, both with streaming, and
  * GPU close and reopen cycles while NPU jobs stay in flight under streaming. Each accelerator phase has a serial segment
  * (one job at a time, a blocking wait, the completion latency of every job) and a pipelined segment of one second (the job

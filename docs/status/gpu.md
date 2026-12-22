@@ -15,7 +15,7 @@ and optionally links recorded-frame replay or the Mesa Vulkan service.
 | Recorded Vulkan frame replay | A persistent 64 × 64 triangle target rendered 100 identical frames. The reported image matched llvmpipe byte for byte. Median kick to completion read was 400 µs and median call to return was 592 µs. | [Replay evidence](../evidence/gpu-graphics.jsonl) |
 | Native Mesa Vulkan graphics | Port 3-1 compiled the cube pipeline on a Cortex-A76 in 12.728 ms and rendered all 60 offscreen frames. All 245,760 pixels matched llvmpipe byte for byte. Median submit to fence was 704.5 µs, with an 833 µs maximum. A cached-buffer run also matched all 60 frames. | [Cube evidence](../evidence/gpu-vulkan-on-board.jsonl), [Cached buffers](../evidence/gpu-slc-coherence.jsonl) |
 | Native Mesa Vulkan compute and transfer | Port 3-1 ran one compute dispatch followed by a semaphore-ordered transfer. Both fences completed and all 100 reference words matched, including the 24-word copy and guards. The batched filter and a binary16 computation also produced exact results. | [Vulkan evidence](../evidence/gpu-vulkan-on-board.jsonl), [Binary16 evidence](../evidence/gpu.jsonl) |
-| GPU, NPU and CPU concurrency | Port 3-1 ran exact GPU vector add and NPU ReLU alongside five CPU streaming workers and verified retirement for both accelerators. The larger vector/ReLU sweep also returned with exact outputs. The concurrent tests held the top operating point without throttling. | [Concurrent workload evidence](../evidence/latency.jsonl) |
+| GPU, NPU and CPU concurrency | The GPU completed 217,322 small vector adds in one minute with five CPU streams and NPU ReLU. Each of the four final GPU slots matched. The service parked and powered off the GPU. The test kept both accelerator leases throughout the load. | [Record](../evidence/latency.jsonl) `1797899990885859274-de5a7821` |
 | Recognition compatibility | On port 3-1 an opt-in Mimus build completed 189 cooperative queue jobs and preserved the 90-frame CPU feature and probability CRCs and transcript. Its 802.015 ms compute interval includes exhaustive CPU arithmetic for verification. | [Mimus GPU evidence](../evidence/gpu-recognition.jsonl) |
 | GPU power | The default point uses 1008 MHz and 960 mV. Port 3-1 verified the startup rail increase from 800 mV to 960 mV. Board receipts establish GPU shutdown and rail restoration for the named returning runs. | [Vendor point evidence](../evidence/gpu-vendor-default.jsonl), [Owner lifecycle](../evidence/gpu-owner-events.jsonl) |
 
@@ -86,8 +86,8 @@ pipeline delivered 9,611 jobs/s against a goal of 10,000.
    placement. Verify exact sums separately from production timing and
    measure the PCM-to-formatted-transcript interval required by the
    [application objective](../goal.md).
-2. Extend the finite lifecycle tests to sustained concurrent GPU, NPU and CPU
-   work. Qualify live transitions, throttling, critical shutdown and recovery
+2. Exercise real graphics and inference together. Qualify live transitions,
+   throttling, critical shutdown and recovery
    from a GPU that cannot advance while traffic is outstanding. The forced timeout
    exercises a controlled missing-completion case. The code's retained failure
    path does not establish that all hardware faults can be isolated.

@@ -41,7 +41,8 @@ The four controls last one second each. A dependent-load chase on core 0
 measures memory latency. Allow 120 seconds of runner time for setup, work
 and shutdown. Version 7 adds 60 progress rows to the version 2 layout for a
 total of 3,408 bytes. The decoder still reads the original one-second sweep.
-Check `progress.ok`, phase outputs, the thermal report and device retirement.
+`board.py submit --wait` reports any progress errors as decoder failures.
+Check phase outputs, the thermal report and device retirement separately.
 The separate `in_range` field compares rates with
 [historical predictions](../../docs/designs/concurrent-accel.md#stage-1b-the-loss-follows-the-number-of-cpu-streams).
 See the [measurement limits](../../docs/designs/concurrent-accel.md#sustained-progress).

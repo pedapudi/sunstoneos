@@ -103,9 +103,10 @@ producer blocks, and such a job has no wake to measure. The decoder
 
 ## Stage 1b: the loss follows the number of CPU streams
 
-In stage 1, five CPU workers streaming 6.5 GB/s cut the GPU job rate by 63% and the NPU relu rate by 54%. Stage 1b
-separates two causes: DRAM saturation, where every master waits longer for DRAM, and arbitration, where a bus setting ranks
-the accelerators behind the CPU.
+The small sweep compares the loss in accelerator throughput with the cost
+of dependent CPU loads. A shared bandwidth limit and unequal access to the
+bus can both hurt throughput. The controls test whether either simple model
+explains the observed rates.
 
 ### The vendor sets no quality-of-service value for these masters
 
@@ -117,8 +118,8 @@ against the CPU. Our settings already equal the vendor's for all three masters.
 ### Sustained progress
 
 The current small sweep (version 7) extends the five-stream phase to 60 seconds.
-The four controls still run for one second each. The clocks, power sequence
-and queue depths stay fixed. Each phase rotates the GPU inputs and invalidates
+The four controls still run for one second each. The application keeps the same power
+sequence, requested clocks and queue depths. Each phase rotates the GPU inputs and invalidates
 the first NPU output byte before submission. After drain the application
 checks all four GPU slots and the final NPU tensor.
 
@@ -131,44 +132,23 @@ boot. A queued GPU job at NPU completion measures outstanding work. Neither
 the queue count nor these samples can establish cycle-level overlap or rule
 out subsecond stalls.
 
-### Method
+### Placement and measurement limits
 
-The original streaming sweep (version 2) ran five one-second phases. In each, the GPU
-(four jobs in flight) and the NPU (eight in flight) run pipelined together, and the last output of each GPU slot and the
-last NPU output are checked. The phases differ in the streaming workers: none, core 2, cores 2-4, cores 2-5 and 7 (the
-stage-1 set), and core 7 alone. Cores 2-5 are Cortex-A55 cores and core 7 is a Cortex-A76. A chase task on core 0 (an A55)
-follows one random cycle through the 262,144 64-byte lines of a 16 MiB region, so each load waits for the one before. It
-times 64 such loads per sample, which gives the loaded CPU memory latency in every phase.
+The five phases use no streams, CPU2, CPUs 2–4, CPUs 2–5 and 7, then CPU7.
+CPU0 follows a random cycle through a 16 MiB region, timing 64 dependent
+loads per sample. Each stream checks and rewrites 4 MiB per sweep. The
+reported GB/s counts application reads and writes. Cache hits, line fills
+and writebacks can make physical DDR traffic differ from that count.
 
-### Results
-
-One returning run on port 3-1 at the approved points (entry `1794709286170370328-b5d81897`). Losses are against the phase
-without streaming, which reproduced stage 1 within 1% (GPU 7,317 and NPU 174,098 jobs/s).
-
-| Streaming | Bandwidth | Chase median | GPU loss | NPU loss |
-|---|---|---|---|---|
-| none | 0 | 184 ns | 0 | 0 |
-| core 2 | 5.40 GB/s | 338 ns (1.8×) | 25.4% | 11.4% |
-| core 7 | 7.64 GB/s | 416 ns (2.3×) | 32.5% | 29.3% |
-| cores 2-4 | 6.95 GB/s | 854 ns (4.6×) | 51.1% | 48.1% |
-| cores 2-5 and 7 | 6.26 GB/s | 1,135 ns (6.2×) | 51.1% | 53.0% |
-
-Every output matched its reference, PLL_NPU kept its word and lock, and no phase throttled. Four predictions missed. Core 2
-streamed 5.4 GB/s against 3-5 GB/s predicted. Core 7 alone cost the NPU 29% against 40-65%. The chase median did not rise
-with bandwidth. Each NPU job-time ratio fell 37-66% below the chase ratio, against a predicted agreement within 25%.
-
-The decision rule chose neither cause. The cores 2-4 and stage-1 totals are within 15% of each other, as saturation
-predicts, but the accelerators slow far less than the CPU chase. The arbitration criterion, an accelerator slowing more
-than 1.5 times as much as the chase, holds in no phase.
-
-The loss follows the number of concurrent CPU streams more than the bytes they move. One A76 stream moved 7.64 GB/s and
-cost the NPU 29%; three A55 streams moved 6.95 GB/s and cost it 48%. Adding cores 5 and 7 lowered the total to 6.26 GB/s
-and raised the NPU loss to 53%. More streams keep more requests waiting in the DRAM controller, and the extra rows they
-open lower the total that DRAM delivers.
-
-**At 1-2 GB/s of CPU traffic** the loss is estimated, not measured. The lowest measured point is one stream at 5.4 GB/s.
-A straight line from no streaming through that point gives an NPU loss of 2-4% and a GPU loss of 5-9%. Queueing delay
-grows faster than linearly with load, so the straight line is an upper estimate for one paced stream at that rate.
+Use the [small sweep records](../evidence/latency.jsonl)
+(`1797899990885859274-de5a7821` and the original one-second sweep
+`1794709286170370328-b5d81897`) to choose a starting placement. One A76
+stream moved more bytes with less accelerator interference than three A55
+streams in both runs. The controls differ in worker count, core type and
+working set. They cannot identify a single hardware cause. The five-worker
+minute also differs in duration. A one-second control cannot predict how a
+single worker will perform after heating up. Measure the actual application's
+deadline and copy volume before increasing parallelism.
 
 ### Deeper pipelining cannot recover the loss
 

@@ -44,6 +44,7 @@ The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
 | Joined submissions ([issue 15](https://github.com/pedapudi/sunstoneos/issues/15)) | Two linked ReLU graphs produce exact outputs through the public API with one fence per joined pair. A joined pair averages 10.365 µs, against 12.184 µs as two dependent jobs, and the first joined pair after gated idle takes 22.625 µs. This meets the public join milestone for one hardware fetch. The 524,280-byte limit is per fetch. [Joined sequences](../designs/npu-resources.md#joined-command-sequences) · `1796954447746298538-647795e8` |
 | [Two-fetch ReLU pair](../npu.md#prepare-the-two-fetch-relu-pair) | On port 3-1 the 524,520-byte sequence crossed the fetch boundary under one fence. Both cleared outputs matched after gated idle and on replay. Three gates and resumes completed with a longest resume of 7 µs. The NPU stopped with no retained work. `1797897496365777912-fafaa229` |
 | Resident queue idle clocks | At the 10 ms gate threshold, the idle test reports 34 gates and resumes, with none in 5 ms gaps. The longest ungate is 7 µs. First-job median latency is 16.67 µs after 20 ms idle and 6.88 µs after 5 ms. The joined-job image gates and resumes in each of three 20 ms gaps, with exact outputs. Energy savings and break-even idle time are unmeasured. [Power owner](../designs/npu-idle-power-owner.md) · `1796895505999593045-3607f364` · `1796896511913674791-f6838835` |
+| Sustained ReLU with CPU and GPU load | The queue completed 4,814,631 jobs in one minute with at least 79,711 per observed interval. The application checked the final tensor of each phase and the runner verified retirement. This covers one small graph. [Record](../evidence/latency.jsonl) `1797899990885859274-de5a7821` |
 | Concurrent work and failure return | Four NPU jobs match with eight CPU workers active and overlap confirmed for every job. A separate application failure with an open queue returns to ROM within the 3 s limit and reports the NPU stopped with no retained resources. `1793592717914134756-b95efca0` · `1794129852115418766-3f09a1ed` · [Failure return](../designs/failure-return.md) |
 
 ### Recognition
@@ -87,7 +88,7 @@ word error rate (8 errors in 142 words). The board evidence covers the
    diagnostic provides no return or retained first failure. Its frozen
    queue entry is `1793514996007883230-40e64d60`.
 4. Qualify thermal STOP and stale-reading behavior on the board under load,
-   then sustained operation and card-booted NPU use with an admitted graph
+   then sustained inference and card-booted NPU use with an admitted graph
    pack. [Resident NPU](../designs/resident-npu.md)
 5. Run recognition on the board below and above 512 frames, followed by
    repeated and paced replay with the same model and reference checks.
