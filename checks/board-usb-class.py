@@ -38,7 +38,7 @@ def passed(name):
     print('PASS', name)
 
 
-def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class_service=False,
+def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class_service=None,
             extra=None, pool_input=False, result_bytes=104, bss_payload=False):
     source = out/'fixture.S'
     functions = ['_start', *('sunstone_probe_'+n for n in
@@ -46,7 +46,7 @@ def fixture(out, flags=1, host=True, weak=False, generic=False, pool=None, class
     if host:
         functions.append('a733_usb2_native_poll')
     if class_service:
-        functions.append('ss_storage_read')   # a class entry point (board_images.USB_HOST_ENTRY_POINTS)
+        functions.append(class_service)
     text = '.section .text,"ax"\n'
     for name in functions:
         text += ('.weak ' if weak and name == 'sunstone_probe_quiesce' else '.global ') + name + '\n'
@@ -237,10 +237,12 @@ def wrappers(out):
         assert info['payload_zeroed_by_image'] == bss
         assert any(path.name == 'payload-zero.bin' for _, path in plan['uploads']) != bss
     passed('payload-zeroed-by-image-has-no-zero-upload')
-    for name, selected in [('CPU-control', False), ('generic-class', True)]:
+    for name, entry in [('CPU-control', None), ('generic-class', 'ss_storage_read'),
+                        ('serial-discovery', 'ss_usb_serial_next'), ('serial-send', 'ss_usb_serial_write_to')]:
+        selected = entry is not None
         folder = out/name
         folder.mkdir()
-        target = fixture(folder, generic=True, class_service=selected)
+        target = fixture(folder, generic=True, class_service=entry)
         info = images.inspect(target, 'cpu-return')
         assert info['usb_class'] == selected
         try:

@@ -203,7 +203,14 @@ def enters_image(args):
 
 # The application entry points of the USB host classes (include/sunstone_app.h): storage, keyboard, keyboard and mouse
 # events, serial and camera. The linker drops every one the application does not call.
-USB_HOST_ENTRY_POINTS = ('ss_storage_read', 'ss_key_report', 'ss_input_open', 'ss_usb_serial_open', 'ss_usb_camera_open')
+# Serial open only selects queue depth. Discovery, receive and commands can
+# start the host themselves. Exclude the always-linked backend symbols.
+USB_HOST_ENTRY_POINTS = (
+    'ss_storage_read', 'ss_key_report', 'ss_input_open', 'ss_usb_camera_open',
+    'ss_usb_serial_open', 'ss_usb_serial_next', 'ss_usb_serial_identity', 'ss_usb_serial_acquire',
+    'ss_usb_serial_write', 'ss_usb_serial_write_to', 'ss_usb_serial_configure', 'ss_usb_serial_configure_on',
+    'ss_usb_serial_control', 'ss_usb_serial_control_on',
+)
 
 
 def inspect(image, kind, descriptor=None, host_tree=None, enters=True, *, pinned=False):
