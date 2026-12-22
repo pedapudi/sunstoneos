@@ -89,8 +89,11 @@ The pinned driver treats this BVNC as experimental. The fixtures set Mesa's
 (`imagination/vulkan/pvr_physical_device.c:1252-1261`).
 
 The cube waits until the CPU clock is ready (`ss_clock_ready()`) and not throttled, then times `vkCreateGraphicsPipelines`
-with an empty pipeline cache. It alternates HWRT data and waits on each
-frame's fence before comparing all BGRA pixels to llvmpipe. The decoder
+with an empty pipeline cache. It keeps two framebuffers live and waits
+on each fence before submitting another draw. It checks each image after
+drawing to the other target, then checks the last frame. All 60 frames
+matched llvmpipe on [port 3-1](../evidence/gpu-vulkan-on-board.jsonl)
+in run `1797927148189098040-2effcf8d`. The decoder
 distinguishes discrepancies near edges from discrepancies in the interior.
 [Cube inputs and result format](../../apps/vulkan-cube/README.md)
 

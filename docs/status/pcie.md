@@ -1,9 +1,9 @@
 # PCIe and NVMe
 
 The PCIe and NVMe services are implemented in the common OS image. The current
-service has host model and PHY reference coverage. An earlier OS image reached
-PHY lock and returned to FEL with an empty connector. Physical endpoint and NVMe
-operation remain unqualified.
+service passed the DC1SW2 supply check, reached PHY lock and returned to FEL
+after a link timeout on 3-3. Physical endpoint and NVMe operation remain
+unqualified.
 
 ## The OS exposes one directly attached device
 
@@ -61,8 +61,8 @@ both allocations reserved even when only the rail lease remains.
    cleanup. For logging or model loads that need predictable blocking, start
    with one-command requests bounded by `max_blocks` and expose completed
    blocks if retaining an API that accepts larger requests.
-3. When a carrier and endpoint are available, validate the current empty-port
-   path, measure its rail and reset sequence, then compare a read of up to
+3. When a carrier and endpoint are available, measure the rail and reset
+   sequence, then compare a read of up to
    eight blocks from namespace 1 with an independent digest. Supply the
    `/input/nvme-read` marker for that read. The default probe only enumerates. Record
    negotiated speed and fallback, INTx completion, DMA visibility, normal
@@ -82,6 +82,10 @@ both allocations reserved even when only the rail lease remains.
   release. It checks lease and allocation retention across queued opens
   and repeated closes. Scheduler and GIC behavior need native validation.
   [PHY reference comparison](../../checks/a733-pcie-reference.py)
+- Run `1797926480718474396-ec97b147` on 3-3 used revision `8172b6dde`.
+  The PHY locked in 1,523 µs. Open took 1.105 s including the link timeout.
+  The owner closed without a fault, the NVMe fields stayed zero and the
+  runner verified retirement and fresh FEL. No rail waveform was measured.
 - Run `1797256041174670136-b2d50fa6` on port 3-3 used image revision
   `7ca112914` with no endpoint. Its output reports open status 0, close
   status 1 and PLL lock observed at 753 µs. The runner validated native
@@ -91,9 +95,10 @@ both allocations reserved even when only the rail lease remains.
   and images.
 
 <!-- evidence-table:begin -->
-1 records in `docs/evidence/pcie.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+2 records in `docs/evidence/pcie.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
 | `1797256041174670136-b2d50fa6` | 2026-12-14 | 3-3 | `288c8192ee24` | returned | failed | run_total 35.022 s, pll_lock 753 µs, open_status 0, attached 0, close_status 1 |
+| `1797926480718474396-ec97b147` | 2026-12-22 | 3-3 | `97b67bde53a3` | returned | passed | run_total 18.964 s, pll_lock 1523 µs, open 1105.12 ms, open_status 0, close_status 1, attached 0 |
 <!-- evidence-table:end -->

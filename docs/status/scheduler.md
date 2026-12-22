@@ -60,20 +60,17 @@ timeout return and a precise wait routed through CPU0.
 
 ## Known limits
 
-- With `top` on CPU0, memory streams on CPUs 4–7, unpartitioned L3 and
-  IRQ FP saves enabled, the secondary-core local timer comparison met
-  the 1 µs allowance on all seven secondary cores. CPU5's maximum fell
-  from 41.625 to 37.667 µs. This comparison excludes CPU0 from acceptance.
-  The separate CPU0 one-shot comparison missed the allowance, and one
-  run skipped four sample periods. [Latency status](latency.md) ·
-  [Scheduler board records](../evidence/scheduler.jsonl)
+- With `top` on CPU0, four unpaced streams on CPUs 4–7, unpartitioned
+  L3 and IRQ FP saves enabled, three interleaved timer comparisons had
+  consecutive samples on all cores. CPU0 one-shot kept all seven secondary
+  maxima within the 1 µs allowance and reduced quiet timer interrupts from
+  100 to 11–13 per 100 ms. [Timer measurements](latency.md#cpu0-one-shot-timer-wakes)
 - Idle pull scans at most eight queued tasks per priority. Eligible work
   can remain queued while another core is idle. The cost of missed pulls
   remains unmeasured. [Selection code](../../kernel/scheduler/freertos.c)
-- CPU0 one-shot operation is enabled in production. A board timing series
-  with the current idle-entry and timer-reconciliation code is still
-  required. Full tickless qualification also needs hardware idle residency
-  and sustained wake measurements.
+- CPU0 one-shot operation is enabled in production. The quiet interval
+  measures scheduler accounting. Hardware idle residency and sustained
+  wake timing need separate measurements.
 - Above-mask control interrupt measurements occupy PPI30 on secondary
   cores. Qualifying control jitter alongside local scheduler timers
   requires a diagnostic that keeps those timers available.
@@ -88,9 +85,8 @@ Scheduler compatibility sections retain global exclusion.
 
 ## Open work
 
-1. Repeat the CPU0 one-shot comparison with the current default image and
-   IRQ FP saves enabled. Require consecutive periods on every core, capture
-   deadline-to-dispatch time and measure quiet-state hardware residency.
+1. Measure hardware idle residency and sustained CPU0 wake timing.
+   Separate USB0 interrupt time from scheduler work during long wakes.
 2. Measure masked work through the full owner dispatch and restore path
    against the 25 µs budget. The sixteen-record maintenance limit bounds
    work per pass. The complete elapsed time remains unqualified.
@@ -119,7 +115,7 @@ Scheduler compatibility sections retain global exclusion.
 Board results are records in `docs/evidence/scheduler.jsonl` (runs and their summaries); host results and unrun predictions of the design are in `docs/evidence/scheduler-partitioned.jsonl` and `docs/evidence/scheduler-realtime.jsonl`.
 
 <!-- evidence-table:begin -->
-258 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+270 records in `docs/evidence/scheduler.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -378,7 +374,19 @@ Board results are records in `docs/evidence/scheduler.jsonl` (runs and their sum
 | `1796985146339575136-e9239f48` | 2026-12-11 | 3-1 | `d918871b2408` | returned | passed | run_total 23.916 s, cpu0_busy_max 49.958 µs, cpu1_busy_max 10.583 µs, cpu2_busy_max 10.458 µs, cpu3_busy_max 8.75 µs, cpu4_busy_max 34.125 µs, cpu5_busy_max 39.417 µs, cpu6_busy_max 11.375 µs, cpu7_busy_max 12.5 µs, cpu0_quiet_idle 99.5305 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 16.333 µs, cpu6_stream_bandwidth 2.2995 GB/s, cpu7_stream_bandwidth 2.6647 GB/s |
 | `1796985176332107401-a48891bd` | 2026-12-11 | 3-1 | `d918871b2408` | returned | passed | run_total 23.883 s, cpu0_busy_max 32.083 µs, cpu1_busy_max 9.208 µs, cpu2_busy_max 10.792 µs, cpu3_busy_max 9.375 µs, cpu4_busy_max 34.917 µs, cpu5_busy_max 36.208 µs, cpu6_busy_max 12.75 µs, cpu7_busy_max 12.542 µs, cpu0_quiet_idle 99.5293 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 16.917 µs, cpu6_stream_bandwidth 2.3048 GB/s, cpu7_stream_bandwidth 2.6722 GB/s |
 | `1796985206317140485-55b6bd88` | 2026-12-11 | 3-1 | `5b2ce6174aad` | host-error | failed | run_total 23.913 s, cpu0_diagnostic_busy_max 4426.29 µs, cpu0_diagnostic_deadline_to_dispatch 4362.46 µs, cpu0_missed_sample_periods 4 periods |
+| `1796986076883587088-8b7ed9b1` | 2026-12-11 | 3-1 | `8831108eb74e` | returned | passed | run_total 24.317 s, cpu0_busy_max 61.625 µs, cpu1_busy_max 9.542 µs, cpu2_busy_max 9.958 µs, cpu3_busy_max 10.125 µs, cpu4_busy_max 36.333 µs, cpu5_busy_max 40.708 µs, cpu6_busy_max 14.75 µs, cpu7_busy_max 12.75 µs, cpu0_peak_wake_deadline_to_dispatch 9.083 µs, cpu0_quiet_idle 99.5272 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 15.917 µs, cpu6_stream_bandwidth 2.2502 GB/s, cpu7_stream_bandwidth 2.5515 GB/s |
+| `1796986107378806371-5a441f2b` | 2026-12-11 | 3-1 | `b025f9046da3` | returned | passed | run_total 23.801 s, cpu0_busy_max 34.792 µs, cpu1_busy_max 9.417 µs, cpu2_busy_max 8.875 µs, cpu3_busy_max 9.625 µs, cpu4_busy_max 37.167 µs, cpu5_busy_max 38.25 µs, cpu6_busy_max 12.292 µs, cpu7_busy_max 12.333 µs, cpu0_peak_wake_deadline_to_dispatch 4.625 µs, cpu0_quiet_idle 99.7247 %, cpu0_quiet_timer_irqs 10 IRQs, secondary_startup_mask_max 16.125 µs, cpu6_stream_bandwidth 2.3363 GB/s, cpu7_stream_bandwidth 2.7009 GB/s |
+| `1796986136961895590-faa60c98` | 2026-12-11 | 3-1 | `b025f9046da3` | returned | passed | run_total 24.563 s, cpu0_busy_max 33.417 µs, cpu1_busy_max 9.792 µs, cpu2_busy_max 9.458 µs, cpu3_busy_max 9.125 µs, cpu4_busy_max 38.792 µs, cpu5_busy_max 40.875 µs, cpu6_busy_max 12.458 µs, cpu7_busy_max 12.667 µs, cpu0_peak_wake_deadline_to_dispatch 3.625 µs, cpu0_quiet_idle 99.7228 %, cpu0_quiet_timer_irqs 10 IRQs, secondary_startup_mask_max 16.167 µs, cpu6_stream_bandwidth 2.3615 GB/s, cpu7_stream_bandwidth 2.6245 GB/s |
+| `1796986167903729355-1e5d02a9` | 2026-12-11 | 3-1 | `8831108eb74e` | returned | passed | run_total 25.538 s, cpu0_busy_max 33.667 µs, cpu1_busy_max 8.792 µs, cpu2_busy_max 9 µs, cpu3_busy_max 9.583 µs, cpu4_busy_max 35.958 µs, cpu5_busy_max 35.708 µs, cpu6_busy_max 12.792 µs, cpu7_busy_max 11.958 µs, cpu0_peak_wake_deadline_to_dispatch 4.083 µs, cpu0_quiet_idle 99.5313 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 16.208 µs, cpu6_stream_bandwidth 2.3164 GB/s, cpu7_stream_bandwidth 2.6998 GB/s |
+| `1796986201979399323-6b2145fb` | 2026-12-11 | 3-1 | `8831108eb74e` | returned | passed | run_total 25.378 s, cpu0_busy_max 47.542 µs, cpu1_busy_max 9.458 µs, cpu2_busy_max 9.542 µs, cpu3_busy_max 9.542 µs, cpu4_busy_max 39.542 µs, cpu5_busy_max 42.083 µs, cpu6_busy_max 16 µs, cpu7_busy_max 13 µs, cpu0_peak_wake_deadline_to_dispatch 3.792 µs, cpu0_quiet_idle 99.5384 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 16.833 µs, cpu6_stream_bandwidth 2.2552 GB/s, cpu7_stream_bandwidth 2.5736 GB/s |
+| `1796986234431680881-e4f83898` | 2026-12-11 | 3-1 | `b025f9046da3` | returned | passed | run_total 24.467 s, cpu0_busy_max 35.125 µs, cpu1_busy_max 9.583 µs, cpu2_busy_max 10 µs, cpu3_busy_max 10.083 µs, cpu4_busy_max 36.792 µs, cpu5_busy_max 38.958 µs, cpu6_busy_max 12.083 µs, cpu7_busy_max 13.125 µs, cpu0_peak_wake_deadline_to_dispatch 4.333 µs, cpu0_quiet_idle 99.721 %, cpu0_quiet_timer_irqs 10 IRQs, secondary_startup_mask_max 15.75 µs, cpu6_stream_bandwidth 2.3024 GB/s, cpu7_stream_bandwidth 2.6556 GB/s |
 | `1797046871931850230-d710340b` | 2026-12-12 | 3-1 | `bd775a4a068b` | returned | passed | run_total 24.772 s, a55_max 37 µs, a76_max 21.2 µs, core0_max 244.8 µs, stream_total_cores2to5 181 MiB |
 | `1797046922769993617-a2ed0bf9` | 2026-12-12 | 3-1 | `7e737e824f46` | returned | passed | run_total 24.819 s, quiet_a55_max 7.2 µs, quiet_a76_max 6.4 µs, streaming_a55_max 24.5 µs, core0_max 20.6 µs, stream_total 475 MiB |
 | `1797046963470619506-79061007` | 2026-12-12 | 3-1 | `c1e16cb90658` | returned | passed | run_total 24.938 s, quiet_a55_max 7.8 µs, quiet_a76_max 6.8 µs, streaming_a55_max 26.7 µs, core0_max 29.5 µs, stream_total 497 MiB |
+| `1797926938997415444-5968c589` | 2026-12-22 | 3-1 | `e0416d219545` | returned | passed | run_total 19.082 s, cpu0_busy_max 52.375 µs, cpu1_busy_max 8.208 µs, cpu2_busy_max 8.542 µs, cpu3_busy_max 10.417 µs, cpu4_busy_max 27.417 µs, cpu5_busy_max 32.833 µs, cpu6_busy_max 12.25 µs, cpu7_busy_max 10.458 µs, cpu0_peak_wake_deadline_to_dispatch 4.583 µs, cpu0_quiet_idle 97.9267 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 21.167 µs, cpu6_stream_bandwidth 2.2959 GB/s, cpu7_stream_bandwidth 2.5697 GB/s |
+| `1797926989492554113-9fcb5a6a` | 2026-12-22 | 3-1 | `a65ab475c40c` | returned | passed | run_total 19.199 s, cpu0_busy_max 57.333 µs, cpu1_busy_max 8.75 µs, cpu2_busy_max 8 µs, cpu3_busy_max 9.667 µs, cpu4_busy_max 29.583 µs, cpu5_busy_max 28.417 µs, cpu6_busy_max 11.708 µs, cpu7_busy_max 9.125 µs, cpu0_peak_wake_deadline_to_dispatch 4.958 µs, cpu0_quiet_idle 98.0787 %, cpu0_quiet_timer_irqs 11 IRQs, secondary_startup_mask_max 23.125 µs, cpu6_stream_bandwidth 2.3129 GB/s, cpu7_stream_bandwidth 2.6626 GB/s |
+| `1797927018324131298-a4bace98` | 2026-12-22 | 3-1 | `a65ab475c40c` | returned | passed | run_total 19.231 s, cpu0_busy_max 46.417 µs, cpu1_busy_max 7.875 µs, cpu2_busy_max 9.208 µs, cpu3_busy_max 8.167 µs, cpu4_busy_max 27.333 µs, cpu5_busy_max 30.917 µs, cpu6_busy_max 12.875 µs, cpu7_busy_max 9.292 µs, cpu0_peak_wake_deadline_to_dispatch 3.375 µs, cpu0_quiet_idle 98.6516 %, cpu0_quiet_timer_irqs 13 IRQs, secondary_startup_mask_max 19.833 µs, cpu6_stream_bandwidth 2.2555 GB/s, cpu7_stream_bandwidth 2.5717 GB/s |
+| `1797927072261503995-21f63cc6` | 2026-12-22 | 3-1 | `e0416d219545` | returned | passed | run_total 19.198 s, cpu0_busy_max 62.042 µs, cpu1_busy_max 8.042 µs, cpu2_busy_max 9.5 µs, cpu3_busy_max 8.125 µs, cpu4_busy_max 28.792 µs, cpu5_busy_max 29.458 µs, cpu6_busy_max 12.458 µs, cpu7_busy_max 11.083 µs, cpu0_peak_wake_deadline_to_dispatch 4.583 µs, cpu0_quiet_idle 98.5029 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 21.75 µs, cpu6_stream_bandwidth 2.2554 GB/s, cpu7_stream_bandwidth 2.5452 GB/s |
+| `1797927095417839395-ca75e7bd` | 2026-12-22 | 3-1 | `e0416d219545` | returned | passed | run_total 19.288 s, cpu0_busy_max 130.792 µs, cpu1_busy_max 7.917 µs, cpu2_busy_max 8.292 µs, cpu3_busy_max 8.875 µs, cpu4_busy_max 28.708 µs, cpu5_busy_max 30.792 µs, cpu6_busy_max 11.542 µs, cpu7_busy_max 10.458 µs, cpu0_peak_wake_deadline_to_dispatch 3.708 µs, cpu0_quiet_idle 98.1996 %, cpu0_quiet_timer_irqs 100 IRQs, secondary_startup_mask_max 19.667 µs, cpu6_stream_bandwidth 2.3152 GB/s, cpu7_stream_bandwidth 2.5886 GB/s, cpu0_usb0_dispatch 64.583 µs |
+| `1797927118587206803-f6357283` | 2026-12-22 | 3-1 | `a65ab475c40c` | returned | passed | run_total 19.209 s, cpu0_busy_max 52.167 µs, cpu1_busy_max 8.917 µs, cpu2_busy_max 8.292 µs, cpu3_busy_max 7.708 µs, cpu4_busy_max 28.833 µs, cpu5_busy_max 29.792 µs, cpu6_busy_max 12.25 µs, cpu7_busy_max 11.583 µs, cpu0_peak_wake_deadline_to_dispatch 3.5 µs, cpu0_quiet_idle 98.6676 %, cpu0_quiet_timer_irqs 12 IRQs, secondary_startup_mask_max 19.125 µs, cpu6_stream_bandwidth 2.2847 GB/s, cpu7_stream_bandwidth 2.6249 GB/s |
 <!-- evidence-table:end -->

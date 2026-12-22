@@ -1,6 +1,6 @@
 # SunstoneOS handoff
 
-**21 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
+**22 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. The CPU and both accelerators ran
 together for a minute and stopped cleanly. Both queues also stayed open
@@ -41,10 +41,10 @@ passed all of them. Host models check software behavior. Only the
 | Subsystem | What the evidence supports | What remains |
 | --- | --- | --- |
 | [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Movable workers can share an affinity mask covering both A76 cores. | Repeated startup, longer application workloads and fault containment |
-| [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | Local precise waits and one-shot timers are integrated. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Recheck CPU0 idle timing and lock delays under load |
+| [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU stepped down and recovered at a 44 °C test trip with both accelerator queues open. | Production trips, live accelerator transitions and management firmware handoff |
-| [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, two-client restart after an injected timeout and recognition parity | Graphics under load, bounded recovery and live power transitions |
+| [GPU](status/gpu.md) | Compute, offscreen triangle replay, 60 exact Vulkan cube frames across two live targets, two-client restart after an injected timeout and recognition parity | Graphics under load, bounded recovery and live power transitions |
 | [NPU](status/npu.md) | Numerical inference, Swish and multiply across two fetches, backpressure and idle clock gating | Production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
@@ -56,7 +56,7 @@ passed all of them. Host models check software behavior. Only the
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
 | [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, shared VE0 to G2D conversion of a saved 1080p JPEG, and packed YUYV scaling on the board | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
-| [PCIe and NVMe](status/pcie.md) | An empty port reached PHY lock and returned. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
+| [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
 | [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On 20.46 s of speech the pinned application took 537.503 ms on CPU, 249.164 ms with NPU assistance and 4,834.654 ms with checked GPU execution. All three produced identical text. | Measure live end-of-speech latency, corpus timing and the cost of GPU verification. |
@@ -154,7 +154,7 @@ explains coverage and reuse.
 [joined NPU jobs](https://github.com/pedapudi/sunstoneos/issues/15) are closed.
 [UART](https://github.com/pedapudi/sunstoneos/issues/14) still needs an external
 loopback. [Tickless idle](https://github.com/pedapudi/sunstoneos/issues/16)
-needs qualification with one-shot timers enabled by default.
+needs hardware residency and sustained timing evidence after the [matched timer comparison](status/latency.md#cpu0-one-shot-timer-wakes).
 [Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) pass the
 controller and owner models. Bench file reads use the uploaded DRAM
 volume. A physical comparison needs a read-only card path. Verify the

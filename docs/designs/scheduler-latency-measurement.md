@@ -30,13 +30,17 @@ and samples CPU0's scheduler-accounted idle time over 100 ms. The evidence
 records name the timer mode and build configuration for each result.
 [Scheduler board records](../evidence/scheduler.jsonl)
 
-The `top` run's little-endian input can append two 64-bit target
-byte rates for CPUs 6 and 7. A zero rate leaves that core unpaced. Each
-4 KiB block contributes 8 KiB of logical traffic from reads and writes.
-The worker sets the next block time on the architectural counter with
-a fractional period. This allows the same linked image to run with
-or without pacing. The result records both the requested byte rates
-and the rates achieved across complete sweeps.
+For the CPU0 comparison, use the `latency` application with
+`SUNSTONE_LATENCY`, `SUNSTONE_SCHED_LATENCY_TRACE` and
+`SUNSTONE_LATENCY_SYSINFO_TOP` enabled. Set
+`SUNSTONE_LATENCY_TOP_PERIOD_US=10000` and
+`SUNSTONE_LATENCY_A76_BYTES_PER_SECOND=0,0` for unpaced streams. Both
+values are compiled into the image. Supply no input file. Change only
+`SUNSTONE_CPU0_PERIODIC_TICK` between the two builds. Interleave the
+pairs in periodic/one-shot, one-shot/periodic, periodic/one-shot order.
+Keep all samples, including the first wake after load starts. Compare
+each secondary core's largest busy wake across the three runs with its
+periodic maximum plus 24 counter ticks at 24 MHz.
 
 ## The reference sequence preserves task ownership and interrupt ordering
 

@@ -52,21 +52,24 @@ sweeps, so it did not hold the entire memory traffic mix constant.
 
 ## CPU0 one-shot timer wakes
 
-In the board comparison of CPU0 timer modes, one-shot reduced quiet PPI30
-interrupts from 100 to 10 per 100 ms. Three periodic runs passed the
-measurement checks. Across the two accepted one-shot runs, CPU3
-rose from 9.375 to 10.917 µs and CPU4 rose from 34.917 to 35.958 µs.
-Both exceeded the +1 µs allowance. The third one-shot run returned
-normally after a 4.426 ms CPU0 wake. The decoder rejected the four
-missing sample periods. The trace places 4.362 ms of that wake
-before timer dispatch. [Scheduler board records](../evidence/scheduler.jsonl)
+Port 3-1 compared periodic and one-shot CPU0 timers in three interleaved
+pairs at `881c4205a`. All eight cores recorded 64 consecutive idle wakes
+and 128 consecutive busy wakes per run. Each secondary core met the
+1 µs allowance. CPU4 had the largest increase at 19 counter ticks
+(0.792 µs). The maxima include the first wake after the load step.
 
+| CPU0 measurement | Periodic | One-shot |
+| --- | --- | --- |
+| Timer interrupts in each 100 ms quiet window | 100, 100, 100 | 11, 13, 12 |
+| Scheduler-accounted idle time | 97.93–98.50% | 98.08–98.67% |
+| Maximum busy wake | 130.792 µs | 57.333 µs |
 
-CPU0 one-shot is the default in native OS builds. The board comparison
-above predates the current timer reconciliation and idle-entry code.
-QEMU checks cover overdue and desynchronized timers and publication
-before idle. The current production build still needs a matched board
-comparison. [Current build selection](../../cmake/sunstone-os-core.cmake) ·
+The largest periodic wake included 64.583 µs in [USB0 interrupt
+dispatch](../../apps/os/usb0-wait.h). The timer comparison alone cannot
+explain the difference in CPU0 maxima. These short windows measure time
+assigned to the idle task. Hardware idle residency and sustained tail
+latency remain open. [Workload and masks](../designs/scheduler-latency-measurement.md#real-time-wake-qualification-uses-local-timers) ·
+[Scheduler records](../evidence/scheduler.jsonl) ·
 [QEMU idle timer case](../../checks/scheduler-idle-timer-qemu.c)
 
 ## Control work under sustained load
