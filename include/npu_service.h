@@ -137,6 +137,7 @@ struct npu_service_runtime_state {
     struct npu_service_runtime hooks;
     void *context;
     void (*loop)(struct npu_service *);
+    TaskHandle_t resident_owner; /* Retries a queue OPEN deferred by bootstrap. */
     unsigned failed, idle_hints;
     volatile uint32_t marks;   /* npu_service_mark bits of the last fault */
     unsigned recoveries;       /* MMU exceptions recovered from */

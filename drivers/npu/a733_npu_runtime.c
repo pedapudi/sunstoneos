@@ -1221,6 +1221,7 @@ static int bind(struct npu_runtime *rt, struct a733_npu_startup *startup, const 
             !(resident ? npu_service_bind_range(&rt->service, i, task, 1, rt->slots) :
                          npu_service_bind_range(&rt->service, i, task, i + 1, 1))) return fault(rt);
     }
+    rt->service.runtime->resident_owner = owner;
     rt->resident = resident; rt->bound = 1;
     return 1;
 }
