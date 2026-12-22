@@ -13,6 +13,8 @@
  * returned). The owner's calls run in line here; the queue itself is apps/os/device-owner.c. */
 #include <assert.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,7 +72,7 @@ enum { ATTACHED, ABSENT };
 static int device=ATTACHED;
 static uint64_t ready_after_us;   /* the device answers CRS until this long after PERST# release */
 static int lock_fails;
-static uint32_t dbi[0x400],atu_regs[2][8],app_ltssm,phy_written,top0,top100,pipe;
+static uint32_t dbi[0x400],atu_regs[2][8],app_ltssm,phy_written,top0,top100,comb1_pipe;
 static uint64_t lock_at,training_at,link_at,speed_at;
 static int link_speed,speed_target;
 static unsigned config_reads,reset_pulses,crs_answers;
@@ -341,7 +343,7 @@ void os_owner_wr(uintptr_t a,uint32_t v)
         if(v&1&&!(app_ltssm&1)){assert(perst_high);assert((v&0xf0)==0x40);training_at=now_us;}
         app_ltssm=v;return;
     }
-    if(a==COMB1_PIPE){assert(comb1_live());pipe=v;return;}
+    if(a==COMB1_PIPE){assert(comb1_live());comb1_pipe=v;return;}
     if(a==SII_STATUS){assert(controller_live());sii_status&=~v;return;}
     if(a==SII_MASK){assert(controller_live());sii_mask=v;return;}
     if(in_bar(a)){controller_wr((unsigned)(a-(bar_lo&~15u)),v);return;}
@@ -355,7 +357,7 @@ void os_owner_wr(uintptr_t a,uint32_t v)
         /* The table in order: every entry of the sequence, then (after the lock) the finishing ones. */
         if(table_index<a733_pcie_phy_sequence_count){
             assert(a==a733_pcie_phy_sequence[table_index].address&&a733_pcie_phy_sequence[table_index].width==4);
-            assert(pipe==1);
+            assert(comb1_pipe==1);
             /* The lock as the board measured it (0.3 to 0.75 ms; apps/os/pcie.c). */
             if(++table_index==a733_pcie_phy_sequence_count&&!lock_fails)lock_at=now_us+600;
         }else{
@@ -398,6 +400,15 @@ void os_owner_wr16(uintptr_t a,uint16_t v)
     }
     ++phy_written;
 }
+/* A one-shot failure exposes any retry within the same close or on a later call. */
+enum stop_error { NO_ERROR, DISABLE_IRQ, ASSERT_PERST, RESET_PORT, RELEASE_PINS, RELEASE_CLOCK, RELEASE_RAIL };
+static enum stop_error pending;
+static int inject(enum stop_error error)
+{
+    if(pending!=error)return 0;
+    pending=NO_ERROR;
+    return 1;
+}
 int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 {
     assert(known(a));
@@ -407,6 +418,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
         if(a==SERDES_CFG&&(next&B(31)))assert((*word(SERDES_RESET)&B(16))&&(next&SERDES_MASK)==SERDES_100M);
     }
     if(a==PCIE_BGR){
+        if(!value&&inject(RESET_PORT))return 0;
         if((*w&PCIE_RESETS)==PCIE_RESETS&&(next&PCIE_RESETS)!=PCIE_RESETS){++reset_pulses;controller_reset();}
         if(!(*w&B(17))&&(next&B(17)))assert(!(*w&B(16)));     /* PCIE0 first, then PWRUP */
     }
@@ -449,7 +461,12 @@ int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclus
     held_shared=shared;held_exclusive=exclusive;clock_held=1;t->id=1;return 1;
 }
 int os_owner_clock_release(struct a733_clock_token *t)
-{if(t->id){assert(clock_held);clock_held=0;held_shared=held_exclusive=0;t->id=0;}return 1;}
+{
+    if(!t->id)return 1;
+    assert(clock_held&&!perst_leased&&rail_held);
+    if(inject(RELEASE_CLOCK))return 0;
+    clock_held=0;held_shared=held_exclusive=0;t->id=0;return 1;
+}
 int os_owner_pins(uint64_t id,const struct a733_pin_request_banked *r,unsigned n,struct a733_pin_lease_banked *l,int *retained)
 {
     assert(id==OWNER_ID&&n==2&&!perst_leased&&clock_held&&rail_held);
@@ -458,7 +475,12 @@ int os_owner_pins(uint64_t id,const struct a733_pin_request_banked *r,unsigned n
     *retained=0;perst_leased=1;perst_high=pwren_high=0;perst_low_at=now_us;l->id=7;return 1;
 }
 int os_owner_pins_release(struct a733_pin_lease_banked *l)
-{if(l->id){assert(perst_leased&&!perst_high&&!pwren_high);perst_leased=0;l->id=0;}return 1;}
+{
+    if(!l->id)return 1;
+    assert(perst_leased&&!perst_high&&!pwren_high&&clock_held&&rail_held);
+    if(inject(RELEASE_PINS))return 0;
+    perst_leased=0;l->id=0;return 1;
+}
 int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint32_t mask,uint32_t levels)
 {
     assert(l->id==7&&perst_leased&&bank==A733_PIN_D&&(mask==B(22)||mask==B(23))&&!(levels&~mask));
@@ -475,6 +497,7 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint
         assert(!(app_ltssm&1)&&(dbi[0x18/4]&0xffffff)==0x010100);
         perst_high=1;perst_high_at=now_us;
     }else{
+        if(perst_high&&inject(ASSERT_PERST))return 0;
         if(perst_high)perst_low_at=now_us;
         perst_high=0;training_at=link_at=0;nvme_reset();
     }
@@ -485,11 +508,15 @@ int os_owner_rail(uint64_t id,unsigned rail,struct a733_rail_token *lease,unsign
     assert(id==OWNER_ID&&rail==A733_RAIL_DC1SW2&&!lease->id&&!rail_held&&!clock_held&&!perst_leased);
     rail_held=1;lease->id=3;*enabled=rail_enabled;*uv=rail_uv;return 1;
 }
-static int rail_release_fails;
 int os_owner_rail_release(struct a733_rail_token *lease)
-{if(lease->id&&rail_release_fails)return 0;if(lease->id){assert(rail_held&&!perst_leased&&!clock_held);rail_held=0;lease->id=0;}return 1;}
+{
+    if(!lease->id)return 1;
+    assert(rail_held&&!perst_leased&&!clock_held);
+    if(inject(RELEASE_RAIL))return 0;
+    rail_held=0;lease->id=0;return 1;
+}
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==184&&g->distributor==0x03400000);gic_on=1;return 1;}
-int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==184);gic_on=0;return 1;}
+int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==184);if(inject(DISABLE_IRQ))return 0;gic_on=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&os_pcie_owner&&o->task);return dispatch(op,arg);}
 /* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
@@ -506,7 +533,7 @@ int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
     return r;
 }
 int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
-void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
+void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;++faults;fault_step=step;}
 void os_owner_begin(struct os_owner *o){(void)o;}
 /* The owner task itself never runs in the model: the calls run in line. */
 struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
@@ -538,7 +565,7 @@ static void assert_up(const struct ss_pcie_info *i)
         (atu_regs[1][1]&ATU_ENABLE));
     /* The slot powered before the PHY started, and held 100 ms after both before PERST# rose. */
     assert(pwren_high&&rail_held&&powered_at<lock_at&&perst_high_at>=lock_at+100000);
-    assert(clock_held&&perst_high&&(*word(SERDES_CFG)&SERDES_MASK)==SERDES_100M&&(*word(SUBSYS_DBG)&B(29))&&pipe==1);
+    assert(clock_held&&perst_high&&(*word(SERDES_CFG)&SERDES_MASK)==SERDES_100M&&(*word(SUBSYS_DBG)&B(29))&&comb1_pipe==1);
 }
 
 static void nvme_closed(void){assert_closed();assert(!live_allocations&&!gic_on&&!drive.open);}
@@ -631,6 +658,48 @@ static void nvme_checks(void)
     assert(ss_nvme_open(1)==1&&ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512)&&ss_nvme_close()==1);nvme_closed();
 }
 
+/* Each terminal fault starts with the same closed service. A child keeps its
+ * leases and mappings until exit, just as the owner keeps them until reboot. */
+enum session { PORT_ONLY, DRIVE, EMPTY_SLOT };
+static void failed_stop(enum session session,enum stop_error error,unsigned step,uint32_t detail)
+{
+    const pid_t child=fork();
+    assert(child>=0);
+    if(child){
+        int status;
+        assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
+        return;
+    }
+    nvme_closed();
+    assert(!faults&&!pending);
+    if(session==EMPTY_SLOT)device=ABSENT;
+    else if(session==DRIVE)assert(ss_nvme_open(1)==1);
+    else assert(ss_pcie_open()==1);
+    uint8_t *control=drive.control,*data=drive.data;
+    pending=error;
+    assert((session==EMPTY_SLOT?ss_pcie_open():ss_pcie_close())==-1);
+    assert(!pending&&faults==1&&fault_step==step&&port.info.fault_detail==detail);
+    assert(!port.open&&!drive.open);
+    assert(perst_high==(error==DISABLE_IRQ||error==ASSERT_PERST));
+    assert(pwren_high==perst_high);
+    if(session==DRIVE){
+        assert(drive.info.fault==N_PORT&&drive.retained&&control&&data);
+        assert(!ep_command&&gic_on==(error==DISABLE_IRQ));
+        assert(atomic_load(&port.live)==(unsigned)gic_on&&!!(sii_mask&B(5))==gic_on);
+    }
+
+    /* Both opens may have passed owner admission before the fault. */
+    uint32_t nsid=1,value;
+    assert(dispatch(CALL_OPEN,NULL)==-1&&dispatch(OS_NVME_OPEN,&nsid)==-1);
+    assert(ss_pcie_open()==-1&&ss_nvme_open(1)==-1&&ss_pcie_config_read(0,0,&value)==-1);
+    assert(ss_pcie_close()==-1&&ss_nvme_close()==-1&&close_op(NULL)==-1);
+    assert(faults==1&&rail_held&&port.rail.id);
+    assert(clock_held==(error!=RELEASE_RAIL)&&!!port.clock.id==clock_held);
+    assert(perst_leased==(error!=RELEASE_CLOCK&&error!=RELEASE_RAIL)&&!!port.perst.id==perst_leased);
+    assert(live_allocations==(session==DRIVE?2u:0u)&&drive.control==control&&drive.data==data);
+    _exit(0);
+}
+
 int main(void)
 {
     assert(os_pcie_start()==1&&os_pcie_owner.bound_us>=2u*READY_US+2u*PERST_HOLD_US);
@@ -713,21 +782,14 @@ int main(void)
     assert(ss_nvme_close()==-1&&live_allocations==1&&drive.data&&!drive.control);
     data_release_fails=0;
     assert(ss_nvme_close()==1);nvme_closed();
-    /* A port whose power cannot be given back is this device's fault: reported once, and the service then offers no
-     * port. */
-    assert(!faults&&ss_nvme_open(1)==1);
-    uint8_t *control=drive.control,*data=drive.data;
-    rail_release_fails=1;
-    assert(ss_pcie_close()==-1&&faults==1&&fault_step==F_CLOSE);
-    assert(ss_nvme_close()==-1&&drive.info.fault==N_PORT&&live_allocations==2);
-    rail_release_fails=0;
-    /* An open queued before the owner reported the fault must still leave the port closed. */
-    assert(dispatch(CALL_OPEN,NULL)==-1&&!port.open&&rail_held&&!clock_held);
-    assert(ss_pcie_open()==-1&&ss_nvme_open(1)==-1);
-    assert(!drive.open&&live_allocations==2&&drive.control==control&&drive.data==data);
-    /* A later port close can release the remaining lease without ever running hold_reset again. */
-    assert(ss_pcie_close()==-1&&ss_nvme_close()==-1&&close_op(NULL)==-1);
-    assert(live_allocations==2&&drive.control==control&&drive.data==data);
+    failed_stop(PORT_ONLY,DISABLE_IRQ,F_GIC,0);
+    failed_stop(DRIVE,DISABLE_IRQ,F_GIC,0);
+    failed_stop(DRIVE,ASSERT_PERST,F_PINS,1);
+    failed_stop(DRIVE,RESET_PORT,F_RESET,PCIE_BGR);
+    failed_stop(DRIVE,RELEASE_PINS,F_CLOSE,1);
+    failed_stop(DRIVE,RELEASE_CLOCK,F_CLOSE,2);
+    failed_stop(DRIVE,RELEASE_RAIL,F_CLOSE,3);
+    failed_stop(EMPTY_SLOT,ASSERT_PERST,F_PINS,1);
     puts("PASS pcie-service");
     return 0;
 }

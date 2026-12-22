@@ -10,7 +10,7 @@
  * and once the link is up the port directs one speed change to its target speed. The first configuration request waits
  * the 100 ms the PCIe Base Specification (6.6.1) requires after link training of a port faster than 5 GT/s, and a device
  * that answers "not ready yet" is asked again until 1 s after PERST# release, the same section's readiness allowance.
- * A link that is not up by then means nothing is attached: the open puts everything back in reset and returns 0.
+ * If the link stays down, open returns 0 after successful cleanup or -1 if cleanup fails.
  *
  * Every wait here has no interrupt to end it (the PLL lock, the link, the speed change, readiness), so each checks its
  * condition at doubling intervals on the precise timer (settled), which ends within twice the time the condition took.
@@ -140,7 +140,7 @@ static struct {
     struct a733_rail_token rail;
     uint64_t powered_at, locked_at;
     struct ss_pcie_info info;
-    unsigned open, cfg_function;
+    unsigned open, cfg_function, stop_failed;
     uint32_t next_bar, intx;
     uint8_t root_cap;
     atomic_uint live;
@@ -236,14 +236,18 @@ static int hold_reset(void)
 }
 static int stop(void)
 {
-    int ok=1;
-    if(port.clock.id&&!hold_reset())ok=0;
-    if(!os_owner_pins_release(&port.perst)){note(F_CLOSE,1);ok=0;}
-    if(!os_owner_clock_release(&port.clock)){note(F_CLOSE,2);ok=0;}
-    if(!os_owner_rail_release(&port.rail)){note(F_CLOSE,3);ok=0;}
-    /* The port may still be powered, in reset or holding a lease: this device is unavailable (os_owner_fault). */
-    if(!ok)os_owner_fault(&os_pcie_owner,port.info.fault,port.info.fault_detail);
-    return ok;
+    /* An NVMe close can call stop twice, and opens queued before os_owner_fault
+     * still reach this task. Keep every remaining lease until reboot. */
+    if(port.stop_failed)return 0;
+    if(port.clock.id&&!hold_reset())goto failed;
+    if(!os_owner_pins_release(&port.perst)){note(F_CLOSE,1);goto failed;}
+    if(!os_owner_clock_release(&port.clock)){note(F_CLOSE,2);goto failed;}
+    if(!os_owner_rail_release(&port.rail)){note(F_CLOSE,3);goto failed;}
+    return 1;
+failed:
+    port.stop_failed=1;
+    os_owner_fault(&os_pcie_owner,port.info.fault,port.info.fault_detail);
+    return 0;
 }
 
 /* One table entry: the bits of mask replaced by value, a plain write when mask covers the width. */
@@ -358,7 +362,7 @@ int os_pcie_port_open(void)
     if(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),B(PERST))){note(F_PINS,2);(void)stop();return -1;}
     const uint64_t released=os_owner_now_us();
     os_owner_wr(LTSSM,os_owner_rd(LTSSM)|1u);
-    if(!os_pcie_settled(LINK,3,3,released+READY_US)){(void)stop();return 0;}
+    if(!os_pcie_settled(LINK,3,3,released+READY_US))return stop()?0:-1;
     port.info.link_up_us=(uint32_t)(os_owner_now_us()-released);
     /* Directed speed change to the target (vendor sunxi_pcie_host_speed_change): bit 17 of DBI+0x80c from 0 to 1, which
      * the controller clears when the change is done. A change that does not finish leaves the link at the speed it

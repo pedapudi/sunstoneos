@@ -10,7 +10,8 @@ operation remain unqualified.
 The [PCIe API](../../include/sunstone_pcie.h) opens PCIE0 on one COMB1 lane at
 the sixteen-pin FPC connector. Open targets Gen3 at 8 GT/s and reports negotiated
 speed and width. It returns zero when the link stays down through the training
-deadline. This result can also occur with an attached device that fails to train.
+deadline and cleanup succeeds. An attached device can also fail to train.
+Open returns −1 if cleanup fails.
 The API reads configuration dwords for function 0 and, on a multifunction device,
 functions 1 through 7. Bridges, switches, root-port DMA and endpoint power
 management have no service path.
@@ -39,18 +40,18 @@ The owner allocates the queues, PRP list, Identify page and bounce buffer
 below 4 GiB. NVMe uses identity physical addresses. The driver programs no
 inbound translation or IOMMU confinement, so the allocation limit governs the
 addresses the driver supplies. Physical address reach and retirement after
-DMA remain unverified. The [NVMe owner](../../apps/os/nvme.c) keeps both
-allocations until reboot if the port fails to close. The
-[host model](../../checks/pcie-service.c) injects a rail lease release
-failure and checks that repeated closes keep both allocations reserved.
+DMA remain unverified.
+
+If reset or lease release fails during shutdown, the [PCIe owner](../../apps/os/pcie.c)
+keeps the remaining leases until reboot. It rejects queued opens and reports
+failure on subsequent closes. The [NVMe owner](../../apps/os/nvme.c) keeps
+both allocations reserved even when only the rail lease remains.
 
 ## Open work
 
-1. Retain any leases needed for recovery after a failed teardown.
-   `hold_reset` can return before asserting PERST# and `stop` still releases
-   leases. Also verify that restoring the inherited GPIO configuration at
-   lease release keeps the endpoint quiescent. Exercise these cases through
-   the native owner before relying on a returning test with an endpoint.
+1. Verify that restoring the inherited GPIO configuration at pin release
+   keeps the endpoint quiescent. Exercise shutdown failures through the
+   native owner before relying on a returning test with an endpoint.
 2. Reconcile controller deadlines with the owner and probe watchdog. The
    NVMe 2.x ready timeout register can exceed the older CAP.TO bound. The
    enable interval can overflow its 32-bit microsecond calculation and
@@ -77,7 +78,10 @@ failure and checks that repeated closes keep both allocations reserved.
   sources with modeled registers, interrupt delivery, time, owner calls and
   memory. It covers link and configuration readiness, rail refusals, split
   reads and writes with 512-byte and 4 KiB blocks, flush, and command and
-  shutdown timeouts. Scheduler and GIC behavior need native validation.
+  shutdown timeouts. The [model](../../checks/pcie-service.c) injects failures
+  during interrupt disable, endpoint and controller reset, and each lease
+  release. It checks lease and allocation retention across queued opens
+  and repeated closes. Scheduler and GIC behavior need native validation.
   [PHY reference comparison](../../checks/a733-pcie-reference.py)
 - Run `1797256041174670136-b2d50fa6` on port 3-3 used image revision
   `7ca112914` with no endpoint. Its output reports open status 0, close
