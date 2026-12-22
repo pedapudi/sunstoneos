@@ -484,6 +484,9 @@ static int recover_blocking(void)
         if(r==A733_MMC_BUSY)sd_pause();
     } while(r==A733_MMC_BUSY&&board_live(NULL));
     if (r != A733_MMC_READY) return recover_fail(39, r);
+    /* A stop can arrive while the platform checks presence and takes the
+     * register lock. Recheck before publishing the mode or resuming IRQs. */
+    if (!sd_admission() || !sd_time_left(deadline)) return recover_fail(39, A733_MMC_ERROR);
     if (!card.sectors || card.sectors != expected.sectors || card.sector_addressed != sector_addressed ||
         memcmp(expected.cid, card.cid, sizeof expected.cid)) return recover_fail(39, A733_MMC_INVALID);
     record_mode();
