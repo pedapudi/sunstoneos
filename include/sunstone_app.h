@@ -85,11 +85,12 @@ extern const struct ss_gpu_share ss_gpu_share;
  * synchronization. Task notifications enter the RTOS through its existing
  * privilege-safe port. Device MMIO stays in the OS-owned EL1 tasks.
  * Applications are trusted code. */
-/* Where the application's tasks run, from its init hook's placement (ss_main_task). ss_main_core: the main task's core,
- * or SS_MAIN_CORE_ANY when it may run on several. ss_worker_cores: one bit for each core the application's other tasks
- * may use: with the main task on one Cortex-A55 core the other A55 cores, on one A76 core every other core, and none
- * when the main task may run on several cores. ss_npu_core reports the configured NPU interrupt core, including during init.
- * GPU peers get SS_NPU_CORE_NONE. The route alone does not establish that a queue is available. */
+/* ss_main_core reports the main task's placement, or SS_MAIN_CORE_ANY for a multi-core mask.
+ * ss_worker_cores is a hint for a pinned main task. It lists the other A55 cores (all other cores
+ * for an A76 main task), excluding declared real-time cores and any GPU peers already assigned.
+ * A multi-core main mask gives no hint (0). Workers still choose their own masks.
+ * ss_npu_core reports the configured interrupt core even during init. The route alone does not
+ * establish queue availability. GPU peers see their own core, 0 and SS_NPU_CORE_NONE respectively. */
 uint32_t ss_main_core(void);
 uint32_t ss_worker_cores(void);
 uint32_t ss_npu_core(void);
@@ -565,37 +566,23 @@ int ss_usb_camera_modes(struct ss_usb_camera_mode *modes, unsigned max);
 int ss_usb_camera_select(const struct ss_usb_camera_mode *want, struct ss_usb_camera_mode *chosen);
 int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame);
 int ss_usb_camera_release(uint64_t token);
-/* Create a task of the application: it runs in the application's address space, from its first instruction, whichever
- * task or hook creates it. Same arguments as FreeRTOS xTaskCreateStaticAffinitySet (the stack is a StackType_t array, the
- * control block a StaticTask_t, the priority and affinity UBaseType_t); returns the TaskHandle_t, or null when the creation
- * is refused. The init hook of the application, which runs before the scheduler, must use this call: a task made there by a
- * direct FreeRTOS call has no space to take, and the OS fails the application with detail 0x7a1 at the creation. A task that a
- * running application task creates with a direct FreeRTOS call still takes its creator's space. */
+/* Create an application task in the init hook or from an application task. The stack is an array
+ * of stack_words StackType_t elements and the control block is a StaticTask_t. Returns a TaskHandle_t
+ * or null on refusal. One bit pins the task. Several bits let it migrate within the mask.
+ * FreeRTOS creation calls also inherit the application tag in both contexts. */
 void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name, uint32_t stack_words, void *arg,
                                          unsigned long priority, void *stack, void *tcb, unsigned long affinity);
 /* Cores for affinities: the six Cortex-A55 cores are 0 to 5, the two Cortex-A76 cores 6 and 7. */
 #define SS_CORE(n) (1u << (n))
 #define SS_CORES_A55 0x3fu
 #define SS_CORES_A76 0xc0u
-/* The main task's placement, from the init hook only. Without the call the main task has priority 1, below every OS task,
- * a 64 KiB guarded stack and the A55 cores but the service core 0 (SS_CORES_A55 less SS_CORE(0)), as every task the
- * application creates without an affinity. priority is 1 to configMAX_PRIORITIES - 1 (0 to 7 in the standard build), and every task
- * of the application runs at the priority it is given, at, between or above the OS's own levels: 2 the network client
- * and console, 3 compute services, 4 device owners (USB, storage, radio, I2C and the others), 5 audio DMA, 6 the board
- * watchdog, 7 the stop's core terminals. A task that computes without blocking delays every OS task below it on its
- * core: at 4 or above the device owners placed there, at 6 or 7 the watchdog and the stop (docs/designs/
- * scheduler-realtime.md, "Priorities"). An OS call that waits for the owner serving it, made from a task above that
- * owner, is served at the caller's priority (include/os_priority_order.h). affinity is a mask of cores 0 to 7.
- * One core places the main task there, and ss_worker_cores()
- * then names every other core the application may use (the other Cortex-A55 cores, and on an A76 core every other core);
- * the application's own task creations choose their affinity. Several cores let the main task run on any of them, with
- * main_core SS_MAIN_CORE_ANY and no worker cores. A main task on a Cortex-A76 core, or any task the application creates there,
- * needs the A76 boot point, which the OS checks before the scheduler starts; after that, a creation on an A76 core is refused
- * unless the check ran. stack_bytes is a multiple of 8 and at least 4096 bytes. Admission allocates the stack from free
- * memory and maps it above a guard page. The OS preserves the requested affinity. Pin the NPU queue producer
- * (main task or worker) to the core returned by ss_npu_core() before opening the queue.
- * Returns 0, or -1 outside the init hook or for a value it refuses; a refusal in the hook also refuses the application's
- * start. */
+/* Set main task placement in the init hook. Defaults are priority 1, a 64 KiB guarded stack and
+ * the effective application A55 mask (normally cores 1–5), also used for workers without an affinity.
+ * priority is 1 through configMAX_PRIORITIES - 1. stack_bytes is a multiple of 8 and at least 4096.
+ * Both placement calls accept nonempty masks of cores 0–7, wholly inside or outside the declared
+ * real-time set. Explicit masks can include A76 cores. Pin the NPU queue producer to ss_npu_core().
+ * Returns 0 on success or -1 on refusal. A refusal in the init hook prevents application startup.
+ * See docs/application-guide.md for priority trade-offs and examples. */
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity);
 /* The longest gap between ss_progress calls that supervision allows, in microseconds; 1 s without the call. Init hook only.
  * Returns 0, or -1 outside the init hook or for 0, which also refuses the application's start. */
@@ -621,7 +608,7 @@ SS_NORETURN void ss_fail_value(uint32_t detail,uint32_t value);
  * and before the OS creates the main task; it may place the main task
  * (ss_main_task), set the supervision window (ss_progress_window) and create
  * tasks (ss_task_create_static_affinity_set). <name>_main runs in the main
- * task, at EL0, after the OS has authenticated every input. Returning from
+ * task after the OS has authenticated every input. Returning from
  * <name>_main is a failure. */
 
 #ifdef __cplusplus
