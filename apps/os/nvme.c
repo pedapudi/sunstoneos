@@ -30,6 +30,8 @@
 
 #define PAGE 4096u
 #define CLASS_NVME UINT32_C(0x010802)  /* mass storage, non-volatile memory, NVM Express */
+#define PCI_MEMORY 0x0002u
+#define PCI_MASTER 0x0004u
 #define CAP 0x00u                       /* controller registers in BAR0 (NVMe Base 3.1) */
 #define VS 0x08u
 #define CC 0x14u
@@ -62,7 +64,7 @@
 /* The control pages: admin SQ and CQ, I/O SQ and CQ, identify, PRP list. */
 enum { P_ASQ, P_ACQ, P_IOSQ, P_IOCQ, P_IDENTIFY, P_LIST, P_COUNT };
 enum nvme_fault { N_NONE, N_PORT, N_CLASS, N_BAR, N_CAP, N_MEMORY, N_DISABLE, N_ENABLE, N_INTX, N_IDENTIFY, N_NAMESPACE,
-    N_FORMAT, N_QUEUES, N_COMMAND, N_TIMEOUT, N_SHUTDOWN, N_RELEASE };
+    N_FORMAT, N_QUEUES, N_COMMAND, N_TIMEOUT, N_SHUTDOWN, N_RELEASE, N_PCI_COMMAND };
 
 struct queue { volatile uint32_t *sq, *cq; uint16_t tail, head; uint32_t phase; };
 static struct {
@@ -155,12 +157,23 @@ int os_nvme_running(void){return drive.open||drive.retained;}
 
 /* Class or BAR refusal can precede acquisition of any NVMe resources. Close the port in that case too. */
 static int fail(unsigned step,uint32_t detail){nvme_note(step,detail);(void)os_nvme_stop();(void)os_pcie_port_close();return -1;}
+/* Only the low half of the PCI command/status dword is the command. Compare the full
+ * command so that a missing device (all ones) cannot appear to grant bus mastering. */
+static int set_command(uint16_t command)
+{
+    os_pcie_command(command);
+    const uint16_t actual=(uint16_t)os_pcie_config_read(0x04);
+    if(actual==command)return 1;
+    drive.bar=0;  /* Decode is uncertain. Cleanup must not read CSTS through this BAR. */
+    if(!drive.control)os_pcie_command(0);  /* Otherwise os_nvme_stop clears it before returning the queues. */
+    return fail(N_PCI_COMMAND,actual);
+}
 static int start(uint32_t nsid)
 {
     uint32_t bytes=0;
     if(os_pcie_config_read(0x08)>>8!=CLASS_NVME)return fail(N_CLASS,os_pcie_config_read(0x08));
     if(!os_pcie_bar(0,&drive.bar,&bytes))return fail(N_BAR,0);
-    os_pcie_command(0x0006);           /* memory space and bus mastering; INTx stays enabled (bit 10 clear) */
+    if(set_command(PCI_MEMORY)!=1)return -1;
     const uint64_t cap=rd(CAP)|(uint64_t)rd(CAP+4)<<32;
     const uint32_t mqes=(uint32_t)(cap&0xffffu),to=(uint32_t)(cap>>24&0xffu);
     drive.stride=4u<<(cap>>32&15u);
@@ -184,6 +197,8 @@ static int start(uint32_t nsid)
     wr(AQA,(ENTRIES-1u)<<16|(ENTRIES-1u));
     wr(ASQ,physical(page(P_ASQ)));wr(ASQ+4,0);
     wr(ACQ,physical(page(P_ACQ)));wr(ACQ+4,0);
+    /* The first DMA the controller needs is access to the admin queues. */
+    if(set_command(PCI_MEMORY|PCI_MASTER)!=1)return -1;
     wr(CC,CC_QUEUE_ENTRIES|CC_EN);
     if(!settled(CSTS,CSTS_RDY,CSTS_RDY,enable_us))return fail(N_ENABLE,rd(CSTS));
     if(!os_pcie_intx(1))return fail(N_INTX,0);
