@@ -446,11 +446,15 @@ int ss_sleep_until(uint64_t until)
 {
     if(until>=OS_NO_DEADLINE_US)return 0;
     if(!until)return 1;
-    /* The main task needs its supervision certificate. A worker can sleep
-     * without joining the OS event list or taking its locks on return. */
+    /* Keep device hints pending for the next event wait. Each main task
+     * certificate must be followed by its matching recorded deadline wait. */
     const int is_main=xTaskGetCurrentTaskHandle()==main_task;
     do{
-        const int result=is_main?application_wait_until(until):
+        if(is_main){
+            if(sunstone_deadline_now_us()>=until)return 1;
+            if(!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))return 0;
+        }
+        const int result=is_main?sunstone_deadline_wait_until(until):
             sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
         if(result!=SUNSTONE_DEADLINE_NOTIFIED)return result==SUNSTONE_DEADLINE_EXPIRED;
     }while(sunstone_deadline_now_us()<until);

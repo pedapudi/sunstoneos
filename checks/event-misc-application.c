@@ -15,12 +15,18 @@ static atomic_uint main_wake_pending;
 static uint64_t os_application_window_us=1000000;
 enum {OS_TASK_APPLICATION};
 static unsigned complete,progresses,waits,race,past,certificates,refuse;
+static uint64_t expected_sequence;
 static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {
     /* As apps/os/services.c: no certificate for a wait whose end and window have passed. */
     if(refuse)return 0;
-    if(past)return until>host_time_us();
+    if(past){
+        struct sunstone_deadline_record r;
+        assert(sunstone_deadline_owner_record(main_task,&r)&&!r.failed&&!r.armed);
+        expected_sequence=r.sequence+1;
+        return until>host_time_us();
+    }
     /* An application wait without a deadline of its own: the far deadline plus the application's window. */
     assert(service==OS_TASK_APPLICATION&&until==OS_NO_DEADLINE_US+os_application_window_us);
     if(race){complete=1;os_wake(main_task);}
@@ -119,7 +125,12 @@ static void overdue_owner(void *unused)
 static void sleep_hint(void *task)
 {
     assert(eTaskGetState(task)==eBlocked);
-    assert((waiters!=NULL)==(task==main_task));
+    assert(!waiters);
+    if(task==main_task){
+        struct sunstone_deadline_record r;
+        assert(main_wake_pending&&sunstone_deadline_owner_record(task,&r));
+        assert(r.armed&&r.sequence==expected_sequence);
+    }
     os_wake(task);
     if(task!=main_task)xTaskNotifyGiveIndexed(task,SS_NOTIFY_DEADLINE);
 }
@@ -136,16 +147,22 @@ static void sleeper(void *unused)
             os_wake(self); /* A hint before registration and one while blocked. */
         }
         xTaskNotifyGive(self);
-        const uint64_t until=host_time_us()+3500;
+        const uint64_t until=host_time_us()+3500+(main?os_application_window_us:0);
         host_run_at(until-2500,sleep_hint,self);
         assert(ss_sleep_until(until));
         const uint64_t now=host_time_us();
-        assert(now>=until&&!waiters&&!main_wake_pending);
+        assert(now>=until&&!waiters&&main_wake_pending==main);
         assert(ulTaskNotifyTake(pdTRUE,0)==1);
         assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
-        if(main)assert(now==until&&certificates==3&&waits==2);
-        else assert(!certificates&&!waits);
         assert(ss_sleep_until(1)&&host_time_us()==now);
+        if(main){
+            struct sunstone_deadline_record r;
+            assert(now==until&&certificates==1&&waits==1);
+            assert(sunstone_deadline_owner_record(self,&r)&&!r.armed&&!r.failed);
+            assert(r.sequence==expected_sequence&&r.deadline_us==until&&r.woken_us==until);
+            assert(application_wait_until(now+1000)==SUNSTONE_DEADLINE_NOTIFIED);
+            assert(!main_wake_pending&&!waiters&&waits==1&&host_time_us()==now);
+        }else assert(!certificates&&!waits);
     }
     refuse=1;
     assert(!ss_sleep_until(host_time_us()+1000)&&!waiters);
@@ -156,7 +173,7 @@ int main(int argc,char **argv)
     if(argc>1&&!strcmp(argv[1],"sleep")){
         past=1;
         host_rtos_run(sleeper,NULL,4,6000000);
-        puts("PASS timer sleeps ignore hints and only the main task registers and certifies");
+        puts("PASS timer sleeps preserve main task hints and match supervision records");
         return 0;
     }
     if(argc>1&&!strcmp(argv[1],"overdue")){
