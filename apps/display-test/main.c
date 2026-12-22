@@ -19,6 +19,7 @@ struct report {
     int32_t show_status[FLIPS];
     uint64_t show_ticks[FLIPS], set_ticks, off_ticks;
     struct ss_display_info info;
+    int32_t release_status;                          /* 1 unattempted, else ss_memory_status */
 };
 static struct report report;
 const uint32_t ss_result_bytes = sizeof(struct report);
@@ -43,6 +44,7 @@ void display_test_main(void)
 {
     report.magic = UINT64_C(0x3159414c50534944);
     report.output = -1;
+    report.release_status = 1;
     report.outputs_status = ss_display_outputs(report.outputs);
     for(int i = 0; i < report.outputs_status && report.output < 0; ++i)
         if(report.outputs[i].state == SS_DISPLAY_CONNECTED) report.output = i;
@@ -78,10 +80,10 @@ void display_test_main(void)
         report.show_ticks[i] = ss_counter_ticks() - t;
         ss_progress();
     }
-    report.info_status = ss_display_info(output, &report.info);
     t = ss_counter_ticks();
     report.off_status = ss_display_off(output);
     report.off_ticks = ss_counter_ticks() - t;
-    (void)ss_memory_release(memory);
+    report.info_status = ss_display_info(output, &report.info);
+    if(report.off_status == 1) report.release_status = ss_memory_release(memory);
     ss_finish(&report, sizeof(report));
 }
