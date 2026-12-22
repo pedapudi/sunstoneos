@@ -16,6 +16,10 @@
  * and pins release, capture waiters wake, OS_SERVICE_AUDIO becomes unavailable, and
  * DMA0 channel 1 (RAM copy) and the board continue running. */
 #include "os.h"
+#include "../i2s-loopback/loopback.h"
+#ifndef SUNSTONE_I2S_LOOPBACK
+#define SUNSTONE_I2S_LOOPBACK 0
+#endif
 #include "dma-internal.h"
 #include "application.h"
 #include "board.h"
@@ -115,6 +119,15 @@ static struct os_audio_state {
         uint64_t first_written;
     } capture;
 } *audio;
+
+/* The diagnostic image wires DOUT0 to DIN0 inside I2S0 (manual §17.1.8.1).
+ * Channel 2 receives into the unused second half of the four-period buffer.
+ * The first half holds the TX period and its trailing burst. */
+enum { LOOP_RX = 2, LOOP_CACHE_BYTES = (sizeof(i2s_received) + 63u) & ~63u };
+static struct {
+    uint32_t saved;
+    unsigned claimed, complete;
+} loop_rx;
 
 static enum os_quiesce_result audio_quiesce_step(struct os_quiesce *q);
 static struct os_quiesce audio_quiesce = {
@@ -235,6 +248,12 @@ static int local_close(void)
             if (!os_dma0_ch_stop(DMA0_CH_AUDIO, audio->saved_desc)) ok = 0;
             audio->running = 0;
         }
+        if (SUNSTONE_I2S_LOOPBACK && loop_rx.claimed) {
+            if (!i2s_wr(I2S_ICTL, 0)) ok = 0;
+            if (!os_dma0_ch_stop(LOOP_RX, loop_rx.saved) ||
+                !os_dma0_ch_release(LOOP_RX, loop_rx.saved)) ok = 0;
+            loop_rx.claimed = 0;
+        }
         if (!i2s_ctl(0)) ok = 0;
         if (audio->ch_claimed) {
             if (ok && !os_dma0_ch_release(DMA0_CH_AUDIO, audio->saved_desc)) ok = 0;
@@ -314,6 +333,7 @@ static int audio_fault(unsigned step, uint32_t detail)
                 SUNSTONE_CRUMB_FAIL_RETURN | (SUNSTONE_CRUMB_FAIL_BOARD << 12) | 0x907u,
                 (step << 24) | (detail & 0xffffffu), SUNSTONE_CRUMB_HERE());
         capture_wake();
+        if (SUNSTONE_I2S_LOOPBACK) os_application_wake_main();
     }
     return 0;
 }
@@ -426,10 +446,13 @@ static int local_open_and_start(void)
 
     /* PB5 BCLK, PB6 LRCK, PB7 DOUT or PB8 DIN. Both data pins also serve TWI1. */
     const unsigned tx = audio->client.playback != NULL;
+    const unsigned loop = SUNSTONE_I2S_LOOPBACK && tx;
+    /* Keep the pads disconnected even if a boot stage selected I2S. */
+    const unsigned mux = loop ? 15u : 3u;
     const struct a733_pin_request_banked i2s_pins[3] = {
-        {A733_PIN_B, 5, {0}, {3, 0, 0}, 0, 0, 0},
-        {A733_PIN_B, 6, {0}, {3, 0, 0}, 0, 0, 0},
-        {A733_PIN_B, tx ? 7u : 8u, {0}, {3, 0, 0}, 0, 0, 0},
+        {A733_PIN_B, 5, {0}, {mux, 0, 0}, 0, 0, 0},
+        {A733_PIN_B, 6, {0}, {mux, 0, 0}, 0, 0, 0},
+        {A733_PIN_B, tx ? 7u : 8u, {0}, {mux, 0, 0}, 0, 0, 0},
     };
     int retained = 0;
     if (!os_owner_pins(A733_BOARD_AUDIO_OWNER, i2s_pins, 3, &audio->pins, &retained))
@@ -454,23 +477,28 @@ static int local_open_and_start(void)
     if ((i2s_rd(I2S_CTL) & 7u) || i2s_rd(I2S_ICTL) || (fc & ((UINT32_C(1) << 31) | (3u << 24))))
         return audio_fault(AUD_F_I2S_CFG, 2);
     const unsigned channels = audio->wire.channels;
-    if (!i2s_wr(I2S_CTL, audio->plan.ctl | (tx ? BIT(8) : 0u)) || !i2s_wr(I2S_FMT0, audio->plan.fmt0) ||
+    const unsigned rx_enabled = !tx || loop;
+    if (!i2s_wr(I2S_CTL, audio->plan.ctl | (tx ? BIT(8) : 0u) | (loop ? BIT(3) : 0u)) ||
+        !i2s_wr(I2S_FMT0, audio->plan.fmt0) ||
         !i2s_wr(I2S_FMT1, 0) || !i2s_wr(I2S_CLK, audio->plan.clkdiv) ||
-        !i2s_wr(I2S_CHCFG, tx ? channels - 1u : audio->plan.chcfg))
+        !i2s_wr(I2S_CHCFG, (tx ? channels - 1u : 0u) | (rx_enabled ? audio->plan.chcfg : 0u)))
         return audio_fault(AUD_F_I2S_CFG, 3);
     if (tx) {
         /* DOUT0, one-bit I2S delay, slot 0 for mono or slots 0 and 1 in FIFO order. */
         if (!i2s_wr(I2S_TXSEL, BIT(20) | ((channels - 1u) << 16) | (BIT(channels) - 1u)) ||
             !i2s_wr(I2S_TXMAP0, 0) || !i2s_wr(I2S_TXMAP1, channels == 2 ? 0x10u : 0u))
             return audio_fault(AUD_F_I2S_CFG, 3);
-    } else if (!i2s_wr(I2S_RXSEL, audio->plan.rxchsel) || !i2s_wr(I2S_RXMAP0, 0) ||
-               !i2s_wr(I2S_RXMAP1, 0) || !i2s_wr(I2S_RXMAP2, 0) || !i2s_wr(I2S_RXMAP3, audio->plan.rxmap3))
+    }
+    if (rx_enabled && (!i2s_wr(I2S_RXSEL, audio->plan.rxchsel) || !i2s_wr(I2S_RXMAP0, 0) ||
+               !i2s_wr(I2S_RXMAP1, 0) || !i2s_wr(I2S_RXMAP2, 0) || !i2s_wr(I2S_RXMAP3, audio->plan.rxmap3)))
         return audio_fault(AUD_F_I2S_CFG, 3);
     if (!i2s_wr(I2S_FCTL, (fc & ~UINT32_C(0x7f3f7)) | (64u << 12) | (7u << 4) | 5u))
         return audio_fault(AUD_F_I2S_CFG, 3);
 
     /* Enable bit clocks, flush FIFO, zero counter, clear error status. */
-    if (!i2s_ctl(1u) || !i2s_wr(I2S_FCTL, i2s_rd(I2S_FCTL) | (tx ? BIT(25) : BIT(24))) ||
+    const uint32_t flush = loop ? 3u << 24 : tx ? BIT(25) : BIT(24);
+    if (!i2s_ctl(1u) || !i2s_wr(I2S_FCTL, i2s_rd(I2S_FCTL) | flush) ||
+        (loop && (!i2s_wr(I2S_RXCNT, 0) || !i2s_wr(I2S_ISTA, 6u))) ||
         !i2s_wr(tx ? I2S_TXCNT : I2S_RXCNT, 0) || !i2s_wr(I2S_ISTA, tx ? 0x60u : 6u) ||
         !os_owner_settle(flush_cleared, NULL, os_owner_now_us() + OPERATION_US, 10))
         return audio_fault(AUD_F_FIFO, 1);
@@ -533,6 +561,24 @@ static int local_open_and_start(void)
             !os_dma0_cache(tx ? AARCH64_CACHE_CLEAN : AARCH64_CACHE_CLEAN_INVALIDATE, audio->period_bufs, cache_bytes) ||
             !os_dma0_cache(AARCH64_CACHE_CLEAN, &audio->descs[0], A733_DMA_DESCRIPTOR_BYTES))
             return audio_fault(AUD_F_DMA_CH, 6);
+        if (loop) {
+            const uint64_t desc = audio->descs_pa + A733_DMA_DESCRIPTOR_BYTES;
+            const size_t offset = 2u * audio->period_stride;
+            struct a733_dma_segment rx = {
+                {A733_I2S0_RXFIFO, A733_I2S0_DMA_REQUEST, width, 8},
+                {audio->bufs_pa + offset, 0, width, 8}, sizeof(i2s_received),
+            };
+            if (seg.bytes != sizeof(i2s_received) ||
+                a733_dma_build(&audio->descs[1], 1, desc, &rx, 1) != A733_DMA_OK ||
+                !os_dma0_cache(AARCH64_CACHE_CLEAN_INVALIDATE, audio->period_bufs + offset, LOOP_CACHE_BYTES) ||
+                !os_dma0_cache(AARCH64_CACHE_CLEAN, &audio->descs[1], A733_DMA_DESCRIPTOR_BYTES) ||
+                !os_dma0_ch_claim(LOOP_RX, &loop_rx.saved))
+                return audio_fault(AUD_F_DMA_CH, 20);
+            loop_rx.claimed = 1;
+            loop_rx.complete = 0;
+            if (!os_dma0_ch_submit(LOOP_RX, desc, DMA0_IRQ_FINITE, 0) || !i2s_wr(I2S_ICTL, BIT(3)))
+                return audio_fault(AUD_F_DMA_CH, 21);
+        }
         audio->running = 1;
         if (!os_dma0_ch_submit(DMA0_CH_AUDIO, audio->descs_pa, DMA0_IRQ_FINITE, 0))
             return audio_fault(AUD_F_DMA_CH, 6);
@@ -540,7 +586,7 @@ static int local_open_and_start(void)
     }
 
     if (!i2s_drq(1) || (tx && !os_owner_settle(tx_primed, NULL, os_owner_now_us() + OPERATION_US, 10)) ||
-        !i2s_ctl(tx ? 5u : 3u))
+        !i2s_ctl(loop ? 7u : tx ? 5u : 3u))
         return audio_fault(AUD_F_I2S_CFG, 4);
     return 1;
 }
@@ -592,7 +638,16 @@ static void finish_run(void)
         (void)audio_fault(AUD_F_CLOSE, 1);
         return;
     }
+    if (SUNSTONE_I2S_LOOPBACK && audio->client.playback && loop_rx.complete) {
+        uint8_t *rx = audio->period_bufs + 2u * audio->period_stride;
+        if (!os_dma0_cache(AARCH64_CACHE_INVALIDATE, rx, LOOP_CACHE_BYTES)) {
+            (void)audio_fault(AUD_F_DMA_CH, 22);
+            return;
+        }
+        memcpy(i2s_received, rx, sizeof(i2s_received));
+    }
     atomic_store_explicit(&audio->stopped, audio->run, memory_order_release);
+    if (SUNSTONE_I2S_LOOPBACK) os_application_wake_main();
     if (audio->capture.active) {
         audio->capture.active = 0;
         atomic_store_explicit(&audio->capture.done, audio->capture.sequence, memory_order_release);
@@ -715,12 +770,35 @@ static void step_finite(int irq_event)
     if (!irq_event && !timed_out) return;
 
     const int tx = audio->client.playback != NULL;
+    if (SUNSTONE_I2S_LOOPBACK && loop_rx.claimed && !loop_rx.complete) {
+        uint32_t rx;
+        if (!os_dma0_ch_check_active(LOOP_RX, &rx) || (rx & 8u)) {
+            (void)audio_fault(AUD_F_DMA_CH, 23);
+            return;
+        }
+        if (i2s_rd(I2S_ISTA) & 6u) {
+            (void)audio_fault(AUD_F_FIFO, 20);
+            return;
+        }
+        os_dma0_ch_ack(LOOP_RX, rx);
+        if (rx & 4u) {
+            /* Stop reception before the free-running frame clock overfills
+             * RXFIFO. TX stays enabled through the normal drain deadline. */
+            if (!i2s_wr(I2S_ICTL, i2s_rd(I2S_ICTL) & ~BIT(3)) || !i2s_ctl(5u)) {
+                (void)audio_fault(AUD_F_FIFO, 21);
+                return;
+            }
+            loop_rx.complete = 1;
+        }
+    }
     if (tx && audio->tx_draining) {
         if (!timed_out) return;
         /* After a clean queue end, underrun only means the FIFO ran out
          * of silence. Overrun or a nonempty FIFO still fails the run. */
         if ((i2s_rd(I2S_ISTA) & BIT(5)) || ((i2s_rd(I2S_FSTA) >> 16) & 255u) != 128u)
             (void)audio_fault(AUD_F_FIFO, 5);
+        else if (SUNSTONE_I2S_LOOPBACK && !loop_rx.complete)
+            (void)audio_fault(AUD_F_TIMEOUT, 20);
         else finish_run();
         return;
     }

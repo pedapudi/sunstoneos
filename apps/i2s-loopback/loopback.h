@@ -1,0 +1,10 @@
+#ifndef SUNSTONE_I2S_LOOPBACK_H
+#define SUNSTONE_I2S_LOOPBACK_H
+#include <stdint.h>
+
+/* Only the internal loopback image receives the transmitted period and
+ * its silent burst. Read after ss_i2s_play_done reports retirement. */
+enum { LOOP_SAMPLES = 2048, LOOP_TAIL = 8 };
+extern int16_t i2s_received[LOOP_SAMPLES + LOOP_TAIL];
+
+#endif

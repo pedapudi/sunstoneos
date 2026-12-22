@@ -28,6 +28,27 @@ that first observes underrun at DMA completion fails the run. The
 `ss_i2s_play_done` result covers these checks. Physical output timing
 and the last data frame still need a logic analyzer.
 
+## Internal playback check
+
+The [loopback application](../apps/i2s-loopback/main.c) sends 2,048 signed
+16-bit samples at 16 kHz through the finite output service. The diagnostic
+image leases PB5, PB6 and PB7 with their muxes disabled. It connects DOUT0
+to DIN0 inside I2S0 using LOOP (A733 User Manual §17.1.8.1). DMA0 channel 2
+captures 2,056 words, including the silent tail, in the unused half of the
+playback allocation. The owner arms receive before transmit and enables
+both directions together. It stops receive at queue end, checks the usual
+transmit drain and retires both channels before publishing the capture.
+
+Build [the OS image](os-image.md#build-an-os-image) with
+`-DSUNSTONE_APPLICATION=i2s-loopback` and target
+`sunstone-a733-os-i2s-loopback`. The bench run takes no inputs. Use
+[the decoder](../apps/i2s-loopback/host.py) to check completion, every
+sample and at least one silent word after the final sample. Initial idle
+words reduce the remaining space for silence. The 24 MHz counter measures
+request through completion, including setup, drain and task wake. The
+nominal payload lasts 128 ms. The [owner model](../checks/dma-audio-owner.py)
+also checks a corrupted final word and a missing receive completion.
+
 ## Internal loopback measures DMA period handling
 
 A733 User Manual §17.1.8.1 defines the I2S control word's LOOP bit, which
