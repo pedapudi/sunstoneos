@@ -100,7 +100,6 @@ enum {VE_WORK_SLOTS=2};
 struct ve_slot {
     struct ss_video_encode_job job;
     struct ss_video_encode_done done;
-    int result;                     /* 1 encoded, -1 refused or failed */
     unsigned prepared;              /* 0 not yet, 1 prepared, 2 refused */
     uint64_t ticket;                /* nonzero, names the loaded submission */
     uint8_t *src,*dst;
@@ -452,7 +451,6 @@ static struct ve_slot *load_work(uint64_t n)
     }
     return work;
 }
-static void fill_geometry(struct ve_slot *f){f->done.width=f->job.width;f->done.height=f->job.height;}
 /* The plane addresses use the active height, but VE reads complete 16-row
  * macroblocks. Cover the last byte of luma and of the final chroma plane. */
 static uint32_t input_pages(const struct ss_video_encode_job *j,uint32_t format)
@@ -512,16 +510,17 @@ static int prepare_buffers(const struct ve_slot *f,int jpeg)
     return refuse(step,detail);
 }
 
-/* Judge and prepare the picture: its parameters against the part, its regions against the application's ledger and the
- * regions already mapped, then the CPU's header and the caches by range. 1 prepared, -1 refused (the slot says why; nothing
- * has touched the device). */
+/* load_work clears the slot. A picture cancelled before preparation has no result header. */
+static uint64_t begin_prepare(struct ve_slot *f)
+{
+    f->done.magic=SS_VIDEO_ENCODE_DONE_MAGIC;f->done.bytes=sizeof(f->done);
+    f->begin_ticks=ss_counter_ticks();
+    return f->begin_ticks;
+}
 static int frame_prepare(struct ve_slot *f,unsigned seq)
 {
     const struct ss_video_encode_job *j=&f->job;
-    memset(&f->done,0,sizeof(f->done));
-    f->done.magic=SS_VIDEO_ENCODE_DONE_MAGIC;f->done.bytes=sizeof(f->done);
-    const uint64_t from=ss_counter_ticks();
-    f->begin_ticks=from;
+    const uint64_t from=begin_prepare(f);
     RECORD(if(seq==0)ve.info.encode.begin_ticks=from;)
     int r;
     /* A picture outside the part's parameters is refused, never approximated. */
@@ -666,7 +665,7 @@ static int frame_wait(struct ve_slot *f)
 }
 /* After the interrupt: the status, its acknowledgment, the bit count and the fault scan. 1 finished; fills the slot's bytes
  * and status. */
-static int frame_finish(struct ve_slot *f,unsigned seq,uint32_t *bytes)
+static int frame_finish(struct ve_slot *f,uint32_t *bytes)
 {
     struct a733_jpeg_encode_run *r=&ve.run;
     if(!ve.primed){
@@ -689,25 +688,31 @@ static int frame_finish(struct ve_slot *f,unsigned seq,uint32_t *bytes)
         *bytes=(uint32_t)n;f->done.status=status;
     }
     os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_COMPLETE, 0);
-    (void)seq;
     return 1;
 }
-/* Picture f's remaining work, after the next one has started: the output's stale lines dropped by range, the end-of-image
- * marker, the hash and the answer. */
-static void frame_publish(struct ve_slot *f,unsigned seq,uint32_t n,uint64_t finish_from)
+/* Hashing is part of the result deadline, even with a timely interrupt. */
+static int finish_output(struct ve_slot *f,uint32_t bytes,uint64_t finish_from,uint32_t flags)
 {
-    int ok=n<=f->out_cap&&aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)f->dst,((size_t)n+4095u)&~(size_t)4095u);
-    if(!ok){f->result=encode_fault(VE_STEP_ENCODE_SMALL,n);return;}
+    struct ss_video_encode_done *d=&f->done;
+    if(f->job.flags&SS_VIDEO_ENCODE_HASH)storage_digest_bytes(f->dst,bytes,d->sha256);
+    if(now_us()>=f->until)return refuse(VE_STEP_ENCODE_RESULT_LATE,0);
+    d->width=f->job.width;d->height=f->job.height;
+    d->output_bytes=bytes;d->flags=flags;
+    d->submit_ticks=f->begin_ticks;d->done_ticks=ss_counter_ticks();
+    d->busy_ticks=f->prepare_ticks+(d->done_ticks-finish_from);
+    return 1;
+}
+/* The next JPEG may already be running when the CPU takes back this output. */
+static int jpeg_output(struct ve_slot *f,unsigned seq,uint32_t n,uint64_t finish_from)
+{
+    if(n>f->out_cap||!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)f->dst,((size_t)n+4095u)&~(size_t)4095u))
+        return encode_fault(VE_STEP_ENCODE_SMALL,n);
     f->needs_handback=0;
     f->dst[n-2]=0xff;f->dst[n-1]=0xd9;
-    if(f->job.flags&SS_VIDEO_ENCODE_HASH)storage_digest_bytes(f->dst,n,f->done.sha256);
-    if(now_us()>=f->until){f->result=refuse(VE_STEP_ENCODE_RESULT_LATE,0);return;}
-    fill_geometry(f);f->done.output_bytes=n;f->done.done_ticks=ss_counter_ticks();
-    f->done.sequence=seq;f->done.submit_ticks=f->begin_ticks;
-    f->done.busy_ticks=f->prepare_ticks+(f->done.done_ticks-finish_from);
-    f->result=1;
+    if(finish_output(f,n,finish_from,0)!=1)return -1;
     RECORD(if(seq==0){ve.info.encode.output_bytes=n;ve.info.encode.done_ticks=f->done.done_ticks;
         ve.info.encode.jpeg_bytes=n;memcpy(ve.info.encode.output_sha256,f->done.sha256,32);encode_record();})
+    return 1;
 }
 static void frame_done(uint64_t n,int result)
 {
@@ -810,14 +815,11 @@ static int h264_copied(void *cookie,uint64_t token,unsigned ordinal,size_t first
     f->au_bytes=(uint32_t)(hl+n);
     return 1;
 }
-static int h264_prepare(struct ve_slot *f,unsigned seq)
+static int h264_prepare(struct ve_slot *f)
 {
     struct ve_h264 *h=&ve.h264;
     const struct ss_video_encode_job *j=&f->job;
-    memset(&f->done,0,sizeof(f->done));
-    f->done.magic=SS_VIDEO_ENCODE_DONE_MAGIC;f->done.bytes=sizeof(f->done);
-    const uint64_t from=ss_counter_ticks();
-    f->begin_ticks=from;
+    const uint64_t from=begin_prepare(f);
     int r;
     struct a733_h264_encode_sizes z;
     const uint32_t fmt=j->format<sizeof(format_of)/sizeof(*format_of)?format_of[j->format]:0;
@@ -861,7 +863,6 @@ static int h264_prepare(struct ve_slot *f,unsigned seq)
             else{f->prepared=1;f->prepare_ticks=ss_counter_ticks()-from;return 1;}
         }
     }
-    (void)seq;
     f->prepared=2;return r;
 }
 static uint32_t h264_at(void){return (uint32_t)ve.h264.run.state<<16|ve.h264.run.index;}
@@ -927,18 +928,6 @@ static int h264_finish(struct ve_slot *f)
     os_accel_event(OS_ACCEL_ENCODER, OS_ACCEL_COMPLETE, 0);
     return 1;
 }
-static void h264_publish(struct ve_slot *f,unsigned seq,uint64_t finish_from)
-{
-    if(ve.h264.overflow){f->result=refuse(VE_STEP_ENCODE_SMALL,ve.h264.overflow);return;}
-    if(f->job.flags&SS_VIDEO_ENCODE_HASH)storage_digest_bytes(f->dst,f->au_bytes,f->done.sha256);
-    if(now_us()>=f->until){f->result=refuse(VE_STEP_ENCODE_RESULT_LATE,0);return;}
-    fill_geometry(f);f->done.output_bytes=f->au_bytes;f->done.done_ticks=ss_counter_ticks();
-    f->done.sequence=seq;f->done.submit_ticks=f->begin_ticks;
-    f->done.flags=ve.h264.ordinal?0u:SS_VIDEO_ENCODE_DONE_KEY;
-    f->done.busy_ticks=f->prepare_ticks+(f->done.done_ticks-finish_from);
-    f->result=1;
-    RECORD(encode_record();)
-}
 /* One picture, from its preparation to its answer: 1 to go on, 0 when the service faulted. The device encodes it alone: the
  * ring is copied out before the next picture starts. A picture the caller does not get ends its sequence: the next one is an
  * IDR, because a predicted picture would refer to the missing one. */
@@ -946,8 +935,8 @@ static int h264_one(uint64_t n)
 {
     struct ve_slot *f=load_work(n);
     video_unit_clear(&ve.u);
-    if(!f->prepared)(void)h264_prepare(f,n);
-    if(f->prepared!=1){if(phase()!=VU_OPEN)return 0;f->done.sequence=n;frame_done(n,-1);return 1;}
+    if(!f->prepared)(void)h264_prepare(f);
+    if(f->prepared!=1){if(phase()!=VU_OPEN)return 0;frame_done(n,-1);return 1;}
     if(h264_start(f)!=1){
         if(phase()==VU_OPEN){ve.h264.started=0;frame_done(n,-1);return 1;}
         return 0;
@@ -955,9 +944,11 @@ static int h264_one(uint64_t n)
     if(frame_wait(f)!=1)return 0;
     const uint64_t finish_from=ss_counter_ticks();
     if(h264_finish(f)!=1)return 0;
-    h264_publish(f,n,finish_from);
-    if(f->result!=1)ve.h264.started=0;
-    frame_done(n,f->result);
+    const int result=ve.h264.overflow?refuse(VE_STEP_ENCODE_SMALL,ve.h264.overflow):
+        finish_output(f,f->au_bytes,finish_from,ve.h264.ordinal?0u:SS_VIDEO_ENCODE_DONE_KEY);
+    if(result!=1)ve.h264.started=0;
+    RECORD(if(result==1)encode_record();)
+    frame_done(n,result);
     return 1;
 }
 static void h264_stream_run(void)
@@ -992,7 +983,7 @@ static void stream_run(void)
             f=load_work(n);
             video_unit_clear(&ve.u);
             if(!f->prepared)(void)frame_prepare(f,n);
-            if(f->prepared!=1){if(phase()!=VU_OPEN)return;f->done.sequence=n;frame_done(n,-1);continue;}
+            if(f->prepared!=1){if(phase()!=VU_OPEN)return;frame_done(n,-1);continue;}
             if(frame_start(f,n)!=1){
                 if(phase()==VU_OPEN){frame_done(n,-1);continue;}
                 return;
@@ -1009,21 +1000,14 @@ static void stream_run(void)
         if(frame_wait(f)!=1)return;
         const uint64_t finish_from=ss_counter_ticks();
         uint32_t bytes=0;
-        if(frame_finish(f,n,&bytes)!=1)return;
-        unsigned chained=0;
-        if(g&&g->prepared==1&&!stopping()){
-            if(frame_start(g,m)!=1){
-                frame_publish(f,n,bytes,finish_from);
-                if(!f->needs_handback)frame_done(n,f->result);
-                if(phase()==VU_OPEN){g->done.sequence=m;frame_done(m,-1);inflight=0;continue;}
-                return;
-            }
-            chained=1;
-        }
-        frame_publish(f,n,bytes,finish_from);
+        if(frame_finish(f,&bytes)!=1)return;
+        const int chained=g&&g->prepared==1&&!stopping()?frame_start(g,m):0;
+        const int result=jpeg_output(f,n,bytes,finish_from);
         if(f->needs_handback)return;
-        frame_done(n,f->result);
-        if(chained){n=m;f=g;}else inflight=0;
+        frame_done(n,result);
+        inflight=chained==1;
+        if(inflight){n=m;f=g;}
+        else if(chained<0&&phase()==VU_OPEN)frame_done(m,-1);
     }
 }
 /* The close of an open service, and the one close of a FAULT service (docs/designs/failure-return-audit.md, "A faulted
