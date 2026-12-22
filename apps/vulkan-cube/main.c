@@ -13,13 +13,24 @@
 #include <string.h>
 
 static const unsigned char *reference, *edge_masks;
-enum { PAIRS = CUBE_FRAMES / 2 };
+enum { PAIRS = CUBE_FRAMES / 2, ROTATIONS = 360 };
+static unsigned pairs = PAIRS;
 struct pair_time { uint64_t accepted, begin, end, irq; };
-static struct {
+struct summary {
+    uint32_t core, mismatches, irqs, overlapping, full, first_mismatch;
+    uint64_t elapsed, max_npu, max_draw, overlap;
+};
+static struct pair_time current;
+static struct report {
     struct cube_result graphics;
     uint32_t jobs;
-    struct pair_time pair[PAIRS];
-    uint32_t mismatches, core;
+    union {
+        struct {
+            struct pair_time pair[PAIRS];
+            uint32_t mismatches, core;
+        };
+        struct summary totals;
+    };
 } result;
 
 uint64_t cube_now_us(void) { return ss_counter_ticks() / 24; }
@@ -112,6 +123,35 @@ static int pending(int rc, unsigned site, uint64_t deadline)
     return 1;
 }
 
+/* On receipt of the next command both tasks have finished updating the
+ * previous interval. An early Vulkan failure can leave its end unset. */
+static void record_pair(void)
+{
+    if (pairs == PAIRS) {
+        result.pair[result.jobs - 1] = current;
+        return;
+    }
+    static uint64_t previous;
+    if (current.accepted <= previous || current.begin < current.accepted ||
+        (current.end && current.end <= current.begin)) ss_fail_value(21, result.jobs - 1);
+    previous = current.end > current.irq ? current.end : current.irq;
+    struct summary *s = &result.totals;
+    if (current.irq) {
+        ++s->irqs;
+        uint64_t npu = current.irq - current.accepted;
+        if (npu > s->max_npu) s->max_npu = npu;
+    }
+    if (!current.end) return;
+    uint64_t draw = current.end - current.begin;
+    if (draw > s->max_draw) s->max_draw = draw;
+    if (current.irq >= current.end) ++s->full;
+    uint64_t end = current.irq < current.end ? current.irq : current.end;
+    if (end > current.begin) {
+        ++s->overlapping;
+        s->overlap += end - current.begin;
+    }
+}
+
 static void infer(void *arg)
 {
     TaskHandle_t main = arg;
@@ -137,14 +177,15 @@ static void infer(void *arg)
     const uint8_t *base = vectors.base;
     /* Two inputs require two distinct answers. A truncated file must
      * never turn the alternating check into a repeat of the first job. */
-    if (vectors.bytes != inputs * stride ||
+    if ((pairs > PAIRS && inputs != 2) || vectors.bytes != inputs * stride ||
         (inputs == 2 && !memcmp(base + offset, base + stride + offset, out.bytes))) ss_fail(5);
     xTaskNotifyGive(main);
     for (;;) {
         uint32_t pair;
         if (!xTaskNotifyWait(0, UINT32_MAX, &pair, portMAX_DELAY)) ss_fail(14);
-        if (pair == PAIRS) break;
-        if (pair != result.jobs || pair >= PAIRS) ss_fail_value(15, pair);
+        if (result.jobs) record_pair();
+        if (pair == pairs) break;
+        if (pair != result.jobs || pair >= pairs) ss_fail_value(15, pair);
         const uint8_t *record = base + (pair % inputs) * stride;
         const uint8_t *expected = record + offset;
         if (!pair || inputs == 2) {
@@ -162,13 +203,19 @@ static void infer(void *arg)
         struct ss_npu_fence fence;
         int rc = ss_npu_queue_submit(q, graph, (struct ss_npu_fence){0}, 100000, &fence);
         if (rc != 1) ss_fail_value(17, (uint32_t)rc);
-        result.pair[pair].accepted = ticks();
+        current = (struct pair_time){.accepted = ticks()};
         xTaskNotifyGive(main);
         if (ss_npu_queue_wait(q, fence) != 1 || ss_npu_queue_acquire(q, fence) != 1 ||
             ss_npu_queue_release(q, fence) != 1) ss_fail_value(18, pair);
-        if (q->wake.resumed && q->wake.irq > result.pair[pair].accepted && q->wake.irq <= q->wake.resumed)
-            result.pair[pair].irq = q->wake.irq;
-        if (memcmp(out.data, expected, out.bytes)) result.mismatches |= 1u << pair;
+        if (q->wake.resumed && q->wake.irq > current.accepted && q->wake.irq <= q->wake.resumed)
+            current.irq = q->wake.irq;
+        if (memcmp(out.data, expected, out.bytes)) {
+            if (pairs == PAIRS) result.mismatches |= 1u << pair;
+            else {
+                if (!result.totals.mismatches) result.totals.first_mismatch = pair;
+                ++result.totals.mismatches;
+            }
+        }
         ++result.jobs;
     }
     deadline = cube_now_us() + 1000000;
@@ -191,8 +238,8 @@ static void draw_window(unsigned pair, int begin)
 {
     if (begin) {
         request(pair);
-        result.pair[pair].begin = ticks();
-    } else result.pair[pair].end = ticks();
+        current.begin = ticks();
+    } else current.end = ticks();
 }
 
 void vulkan_cube_main(void)
@@ -212,24 +259,39 @@ void vulkan_cube_main(void)
         ss_progress();
         ss_wait_until(cube_now_us() + 1000);
     }
-    struct cube_scene scene = {{s[0].base, s[1].base}, {s[0].bytes, s[1].bytes}, s[2].base, 2, NULL};
+    struct cube_scene scene = {{s[0].base, s[1].base}, {s[0].bytes, s[1].bytes}, s[2].base, 2, 1, NULL};
+    struct ss_span rotations;
+    int mode = load("/input/rotations", &rotations);
+    if (mode != -ENOENT) {
+        if (mode || rotations.bytes != 4 || memcmp(rotations.base, "360\n", 4)) ss_fail(5);
+        scene.rotations = ROTATIONS;
+        pairs = PAIRS * ROTATIONS;
+    }
     int model = load("/input/models", &models), vector = load("/input/vectors", &vectors);
-    if (model != -ENOENT || vector != -ENOENT) {
+    if (pairs > PAIRS || model != -ENOENT || vector != -ENOENT) {
         if (model || vector) ss_fail(5);
-        result.core = ss_npu_core();
-        if (result.core >= 8 || !(ss_worker_cores() & SS_CORE(result.core))) ss_fail(6);
+        unsigned core = ss_npu_core();
+        if (pairs == PAIRS) result.core = core;
+        else result.totals.core = core;
+        if (core >= 8 || !(ss_worker_cores() & SS_CORE(core))) ss_fail(6);
         ss_progress();
         producer = ss_task_create_static_affinity_set(infer, "cube-npu", 4096, xTaskGetCurrentTaskHandle(),
-                                                       2, producer_stack, &producer_tcb, SS_CORE(result.core));
+                                                       2, producer_stack, &producer_tcb, SS_CORE(core));
         if (!producer || ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ACK_MS)) != 1) ss_fail_value(7, opening_site);
         ss_progress();
         scene.draw_window = draw_window;
     }
     reference = s[3].base;
     edge_masks = s[4].base;
+    uint64_t start = ticks();
     cube_run(vk_icdGetInstanceProcAddr, &scene, &result.graphics);
     if (!producer) ss_finish(&result.graphics, sizeof(result.graphics));
-    request(PAIRS);
+    request(pairs);
+    if (pairs > PAIRS) {
+        result.totals.elapsed = ticks() - start;
+        result.graphics.version = 5;
+        ss_finish(&result, offsetof(struct report, totals) + sizeof(result.totals));
+    }
     result.graphics.version = 4;
     ss_finish(&result, sizeof(result));
 }

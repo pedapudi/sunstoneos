@@ -14,6 +14,8 @@ FRAMES, SIZE = 60, 64
 HEADER = struct.Struct('<4Ii2I256s')
 FRAME = struct.Struct('<6I')
 PAIR = struct.Struct('<4Q')
+SUMMARY = struct.Struct('<6I4Q')
+ROTATIONS = 360
 
 
 def transform(frame):
@@ -97,27 +99,46 @@ def prepare(out, mesa, icd):
 
 def decode(payload):
     end = HEADER.size + FRAMES * FRAME.size
-    versions = {end: (1,), end + 8: (2, 3), end + 20 + PAIR.size * (FRAMES // 2): (4,)}
+    versions = {end: (1,), end + 8: (2, 3), end + 20 + PAIR.size * (FRAMES // 2): (4,),
+                end + 12 + SUMMARY.size: (5,)}
     if len(payload) not in versions:
         raise ValueError('Cube result length differs.')
     magic, version, count, line, status, compile_us, driver_version, device = HEADER.unpack_from(payload)
-    if magic != 0x45425543 or version not in versions[len(payload)] or count > FRAMES:
+    target = FRAMES * ROTATIONS if version == 5 else FRAMES
+    if magic != 0x45425543 or version not in versions[len(payload)] or count > target:
         raise ValueError('Invalid cube result header.')
-    records = list(FRAME.iter_unpack(payload[HEADER.size:end]))[:count]
+    records = list(FRAME.iter_unpack(payload[HEADER.size:end]))[:min(count, FRAMES)]
     inside = sum(r[1] for r in records)
     edge = sum(r[2] for r in records)
     out = {'device': device.split(b'\0', 1)[0].decode(), 'driver_version': driver_version,
            'vk_result': status, 'failure_line': line, 'pipeline_compile_us': compile_us, 'frames': count,
            'pixels_compared': count * SIZE * SIZE, 'interior_differences': inside, 'edge_differences': edge,
-           'byte_identical': count == FRAMES and not (status or line or inside or edge),
+           'byte_identical': count == target and not (status or line or inside or edge),
            'frame_submit_to_fence_us': [r[0] for r in records]}
     if version >= 2:
         queues, pending = struct.unpack_from('<2I', payload, end)
-        if queues != 2 or count % 2 or pending > min(FRAMES // 2, count // 2 + bool(line)):
+        if queues != 2 or count % 2 or pending > min(target // 2, count // 2 + bool(line)):
             raise ValueError('Invalid paired cube result.')
         out.update(queues=queues, first_fence_pending=pending)
         if version >= 3:
-            out['wait_before_signal'] = pending == FRAMES // 2 and count == FRAMES and not (status or line)
+            out['wait_before_signal'] = pending == target // 2 and count == target and not (status or line)
+    if version == 5:
+        jobs, = struct.unpack_from('<I', payload, end + 8)
+        (core, mismatches, irqs, overlapping, full, first, elapsed,
+         max_npu, max_draw, overlap) = SUMMARY.unpack_from(payload, end + 12)
+        if (core >= 8 or core == 6 or not count // 2 <= jobs <= min(target // 2, count // 2 + bool(line))
+                or mismatches > jobs or (first >= jobs if mismatches else first != 0)
+                or not full <= overlapping <= irqs <= jobs or bool(irqs) != bool(max_npu)
+                or bool(overlap) != bool(overlapping) or not elapsed or max(max_draw, max_npu, overlap) > elapsed
+                or overlap > overlapping * min(max_draw, max_npu) or (count and not max_draw)):
+            raise ValueError('Invalid sustained cube inference result.')
+        out['max_frame_submit_to_fence_us_by_angle'] = out.pop('frame_submit_to_fence_us')
+        out.update(elapsed_us=elapsed / 24, npu_core=core, npu_jobs=jobs, npu_mismatches=mismatches,
+                   npu_reference_match=jobs == target // 2 and not mismatches, npu_irq_stamps=irqs,
+                   npu_overlapping_pairs=overlapping, npu_full_pairs=full, npu_total_overlap_us=overlap / 24,
+                   npu_max_accept_to_irq_us=max_npu / 24, max_draw_pair_us=max_draw / 24)
+        if mismatches:
+            out['npu_first_mismatch_pair'] = first
     if version == 4:
         jobs, = struct.unpack_from('<I', payload, end + 8)
         mismatches, core = struct.unpack_from('<2I', payload, len(payload) - 8)
@@ -142,9 +163,10 @@ def decode(payload):
                                          for accepted, _, _, irq in pairs[:jobs]])
     for f, (_, interior, boundary, pixel, expected, actual) in enumerate(records):
         if interior or boundary:
-            out['first_difference'] = {'frame': f, 'x': pixel % SIZE, 'y': pixel // SIZE,
-                                       'expected_bgra': expected.to_bytes(4, 'little').hex(),
-                                       'actual_bgra': actual.to_bytes(4, 'little').hex()}
+            key, index = ('difference_by_angle', 'matrix_index') if version == 5 else ('first_difference', 'frame')
+            out[key] = {index: f, 'x': pixel % SIZE, 'y': pixel // SIZE,
+                        'expected_bgra': expected.to_bytes(4, 'little').hex(),
+                        'actual_bgra': actual.to_bytes(4, 'little').hex()}
             break
     return out
 
@@ -152,12 +174,12 @@ def decode(payload):
 def failures(decoded):
     errors = []
     if not decoded['byte_identical']:
-        errors.append('Vulkan did not complete all 60 frames with identical pixels.')
+        errors.append('Vulkan did not complete all frames with identical pixels.')
     if not decoded.get('wait_before_signal', True):
         errors.append('The first fence was not confirmed pending before every signal.')
     if 'npu_jobs' in decoded:
         if not decoded['npu_reference_match']:
-            errors.append('The NPU did not return 30 matching outputs.')
+            errors.append('The NPU did not match every reference output.')
         if decoded['npu_irq_stamps'] != decoded['npu_jobs']:
             errors.append('An NPU interrupt timestamp is missing.')
         if not decoded['npu_overlapping_pairs']:

@@ -235,9 +235,11 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     CHECK(v.AllocateCommandBuffers(v.d, &ca, commands));
     VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     for (unsigned i = 0; i < 2; ++i) CHECK(v.CreateFence(v.d, &fi, NULL, &fences[i]));
+    /* Cross 2^32 when the sustained run reuses its first matrix pair. */
+    const uint64_t initial = scene->rotations > 1 ? UINT32_MAX - CUBE_FRAMES / 2 : 0;
     if (scene->queues == 2) {
         const VkSemaphoreTypeCreateInfo type = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = initial};
         const VkSemaphoreCreateInfo create = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &type};
         CHECK(v.CreateSemaphore(v.d, &create, NULL, &timeline));
     }
@@ -248,7 +250,8 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
         .renderArea = rect, .clearValueCount = 2, .pClearValues = clear};
     VkDeviceSize offset = 0;
     _Static_assert(CUBE_FRAMES % 2 == 0, "the cube submits complete pairs");
-    for (unsigned f = 0; f < CUBE_FRAMES; f += 2) {
+    for (unsigned f = 0; f < scene->rotations * CUBE_FRAMES; f += 2) {
+        unsigned frame = f % CUBE_FRAMES;
         if (f) {
             CHECK(v.ResetCommandPool(v.d, pool, 0));
             CHECK(v.ResetFences(v.d, 2, fences));
@@ -259,7 +262,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
             CHECK(v.BeginCommandBuffer(cmd, &begin));
             v.CmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
             v.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-            v.CmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, matrix.size, scene->matrix[f + i]);
+            v.CmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, matrix.size, scene->matrix[frame + i]);
             v.CmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer, &offset);
             v.CmdDraw(cmd, 36, 1, 0, 0);
             v.CmdEndRenderPass(cmd);
@@ -267,7 +270,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
         }
         /* The first draw waits for the second queue. A single-queue software
          * reference must omit that dependency to avoid waiting on itself. */
-        const uint64_t value = f / 2 + 1;
+        const uint64_t value = initial + f / 2 + 1;
         const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
         const VkTimelineSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
             .waitSemaphoreValueCount = 1, .pWaitSemaphoreValues = &value};
@@ -301,7 +304,9 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
         CHECK(v.QueueSubmit(queues[scene->queues - 1], 1, &second, fences[1]));
         for (unsigned i = 0; i < 2; ++i) {
             CHECK(v.WaitForFences(v.d, 1, &fences[i], VK_TRUE, UINT64_C(200000000)));
-            out->frame[f + i].submit_us = (uint32_t)(cube_now_us() - submitted[i]);
+            struct cube_frame *record = &out->frame[frame + i];
+            uint32_t us = (uint32_t)(cube_now_us() - submitted[i]);
+            if (us > record->submit_us) record->submit_us = us;
         }
         if (scene->draw_window) scene->draw_window(f / 2, 0);
         pending = 0;
@@ -312,7 +317,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
         }
         for (unsigned i = 0; i < 2; ++i) {
             struct target *t = &targets[i];
-            cube_pixels(f + i, &out->frame[f + i], (const unsigned char *)t->pixels + t->rows.offset, t->rows.rowPitch);
+            cube_pixels(frame + i, &out->frame[frame + i], (const unsigned char *)t->pixels + t->rows.offset, t->rows.rowPitch);
             ++out->frames;
         }
     }
