@@ -36,8 +36,13 @@ static uint32_t a733_rt_effective_service_mask(void) { return 1; }
 #define os_guarded_task_create_affinity(entry, name, words, arg, priority, tcb, affinity) \
     ((void)(entry), (void)(name), (void)(words), (void)(arg), (void)(priority), (void)(tcb), (void)(affinity), \
      ++created, (TaskHandle_t)(tcb))
-void *sunstone_net_memory(size_t bytes) { return malloc(bytes); }
-void sunstone_net_memory_release(void *memory) { free(memory); }
+#include "../apps/os/owner-memory.h"
+void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes)
+{
+    assert(!align && attributes == OS_MEMORY_CACHED);
+    return calloc(1, bytes);
+}
+int os_owner_private_memory_release(void *memory) { free(memory); return 1; }
 
 /* The command table: "big" prints more than the engine queue and the ring hold, then exits 3; "stream" prints one
  * line per second until stopped. */

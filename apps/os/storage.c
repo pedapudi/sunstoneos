@@ -53,9 +53,6 @@
 #include "os-boot.h"
 #include "owner-memory.h"
 
-void *sunstone_net_memory(size_t bytes);
-void sunstone_net_memory_release(void *memory);
-
 _Static_assert(SS_FILE_READ == SSH_FS_READ && SS_FILE_WRITE == SSH_FS_WRITE && SS_FILE_CREATE == SSH_FS_CREATE &&
                SS_FILE_TRUNCATE == SSH_FS_TRUNCATE && SS_FILE_EXCLUSIVE == SSH_FS_EXCLUSIVE &&
                SS_FILE_APPEND == SSH_FS_APPEND, "the application's open flags are the volume adapter's");
@@ -80,7 +77,7 @@ struct job {
 
 static void release_job(struct job *j)
 {
-    if (j->owns_extent) sunstone_net_memory_release(j);
+    if (j->owns_extent) (void)os_owner_private_memory_release(j);
     else vPortFree(j);
 }
 
@@ -294,7 +291,7 @@ static int post(const struct ssh_file_request *r, bool borrowed, bool settings, 
     /* Copied paths and stream buffers share a kernel-owned extent with their ticket. Synchronous calls
      * borrow their operands, so only their small ticket needs space on the RTOS heap. */
     bool staged = a || b || data;
-    struct job *j = staged ? sunstone_net_memory(sizeof *j + a + b + data) : pvPortMalloc(sizeof *j);
+    struct job *j = staged ? os_owner_zalloc(NULL, sizeof *j + a + b + data) : pvPortMalloc(sizeof *j);
     if (!j) return -ENOMEM;
     *j = (struct job){ .request = *r, .waiter = waiter, .notify_index = index, .owns_extent = staged, .settings = settings };
     if (opens(r->op)) {
@@ -435,23 +432,8 @@ static void serve(struct job *j)
     if (discard) release_job(j);
 }
 
-static void *zalloc(void *ctx, size_t bytes)
-{
-    (void)ctx;
-    void *p = sunstone_net_memory(bytes);
-    if (p) memset(p, 0, bytes);
-    return p;
-}
-static void release(void *ctx, void *p, size_t bytes)
-{
-    (void)ctx;
-    if (!p) return;
-    volatile uint8_t *v = p;
-    for (size_t i = 0; i < bytes; ++i) v[i] = 0;   /* login keys and listings leave nothing behind */
-    sunstone_net_memory_release(p);
-}
 /* The adapter's directory listings and login keys come from the kernel-owned allocator. */
-static const struct ssh_env environment = { .alloc = zalloc, .release = release };
+static const struct ssh_env environment = { .alloc = os_owner_zalloc, .release = os_owner_wipe_release };
 
 static void wipe(void *p, size_t bytes)
 {
@@ -463,7 +445,7 @@ static void wipe(void *p, size_t bytes)
 static void release_recovery_bitmap(void)
 {
     struct fwr_config *c = &card.config;
-    if (c->recovery_bitmap) release(NULL, c->recovery_bitmap, c->recovery_bitmap_bytes);
+    os_owner_wipe_release(NULL, c->recovery_bitmap, c->recovery_bitmap_bytes);
     c->recovery_bitmap = card.volume.cfg.recovery_bitmap = NULL;
 }
 
@@ -478,8 +460,8 @@ static int release_card(void)
         card.mounted = false;
     }
     struct fwr_config *c = &card.config;
-    if (c->cluster_buffer) release(NULL, c->cluster_buffer, c->cluster_buffer_bytes);
-    if (c->fat_window) release(NULL, c->fat_window, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
+    os_owner_wipe_release(NULL, c->cluster_buffer, c->cluster_buffer_bytes);
+    os_owner_wipe_release(NULL, c->fat_window, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
     release_recovery_bitmap();
     *c = (struct fwr_config){0};
     return ok;
@@ -535,9 +517,9 @@ static int mount_card(void)
     uint8_t sector[FWR_SECTOR];
     int rc = fwr_probe(&c->device, sector, &c->base, &c->sectors, &c->cluster_buffer_bytes, &c->recovery_bitmap_bytes);
     if (rc) return mount_failed(4, rc);
-    c->cluster_buffer = zalloc(NULL, c->cluster_buffer_bytes);
-    c->fat_window = zalloc(NULL, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
-    if (writable) c->recovery_bitmap = zalloc(NULL, c->recovery_bitmap_bytes);
+    c->cluster_buffer = os_owner_zalloc(NULL, c->cluster_buffer_bytes);
+    c->fat_window = os_owner_zalloc(NULL, 2u * FWR_FAT_WINDOW_SECTORS * FWR_SECTOR);
+    if (writable) c->recovery_bitmap = os_owner_zalloc(NULL, c->recovery_bitmap_bytes);
     if (!c->cluster_buffer || !c->fat_window || (writable && !c->recovery_bitmap))
         return mount_failed(1, 0);
     /* The boot log dates the mount alone, which recovers a dirty volume (docs/designs/card-boot.md). */
@@ -800,7 +782,7 @@ int os_storage_file_replace_detached(const char *path, const char *temp, const v
 {
     if (!rooted(path) || !rooted(temp) || !strcmp(path, temp) || !data || !bytes) return -EINVAL;
     if (atomic_load_explicit(&state, memory_order_acquire) != MOUNTED) return -ENODEV;
-    struct job *j = sunstone_net_memory(sizeof *j + sizeof(struct replace_request) + bytes);
+    struct job *j = os_owner_zalloc(NULL, sizeof *j + sizeof(struct replace_request) + bytes);
     if (!j) return -ENOMEM;
     struct replace_request *r = (struct replace_request *)(j + 1);
     void *copy = r + 1;

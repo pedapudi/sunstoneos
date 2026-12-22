@@ -193,8 +193,9 @@ void os_last_join_load(const uint8_t file[OS_LAST_JOIN_BYTES], size_t bytes)
 
 /* --- memory and tasks ------------------------------------------------------------------------------------------ */
 struct extent_header { _Alignas(64) size_t bytes; };
-void *sunstone_net_memory(size_t bytes)
+void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes)
 {
+    assert(bytes && !align && attributes == OS_MEMORY_CACHED);
     struct extent_header *h = aligned_alloc(64, (sizeof *h + bytes + 63u) & ~(size_t)63u);
     assert(h);
     h->bytes = bytes;
@@ -205,22 +206,17 @@ void *sunstone_net_memory(size_t bytes)
         interrupt_open = NULL;
         host_run_now(cancel_open, ticket);
     }
-    return h + 1;
+    return memset(h + 1, 0, bytes);
 }
 /* The deadline clock, which dates the startup pass's settlement (os_storage_settled_us). */
 uint64_t sunstone_deadline_now_us(void) { return host_time_us(); }
-/* The ledger memory os_storage_read_files places a file in when its caller gives no destination. */
-void *os_owner_memory(uint64_t bytes, uint64_t align, unsigned attributes)
-{
-    assert(bytes && !align && attributes == OS_MEMORY_CACHED);
-    return calloc(1, (size_t)bytes);
-}
-void sunstone_net_memory_release(void *memory)
+int os_owner_private_memory_release(void *memory)
 {
     struct extent_header *h = (struct extent_header *)memory - 1;
     assert(owner_bytes >= h->bytes);
     owner_bytes -= h->bytes;
     free(h);
+    return 1;
 }
 
 /* The boot milestones of a mount (apps/os/storage.c): "volume probed" once the boot sector is read, then "volume
@@ -697,7 +693,7 @@ static void card_config(void *mode)
         assert(os_storage_read_files(list, 4) == 2 && list[0].bytes == sizeof fixture && !memcmp(fixture, "fixture bytes", sizeof fixture));
         assert(list[1].data && list[1].bytes == sizeof label - 1 && !memcmp(list[1].data, label, sizeof label - 1));
         assert(!list[2].data && !list[2].bytes && !list[3].bytes);
-        free(list[1].data);
+        assert(os_owner_private_memory_release(list[1].data));
         list[0] = (struct os_storage_file_read){path, fixture, sizeof fixture - 1, 0};
         assert(os_storage_read_files(list, 1) == 0 && !list[0].bytes);
         assert(os_storage_open_files() == 0);
