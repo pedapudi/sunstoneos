@@ -22,13 +22,15 @@ struct summary {
 };
 #ifdef CUBE_COOLING
 #include "cooling.h"
+#include "admission.h"
 struct trial {
     uint32_t pair, rotations;
     struct pair_time timing;
     struct observation before, step, restored;
     struct ss_thermal_status completed;
+    struct cube_admission admission;
 };
-_Static_assert(sizeof(struct trial) == 904, "cooling result layout");
+_Static_assert(sizeof(struct trial) == 1048, "cooling result layout");
 static struct cube_scene *trial_scene;
 #endif
 static struct pair_time current;
@@ -267,24 +269,35 @@ static void request(unsigned pair)
 
 static void draw_window(unsigned pair, int begin)
 {
+#ifdef CUBE_COOLING
+    struct trial *t = &result.cooling;
+#endif
     if (begin) {
 #ifdef CUBE_COOLING
-        /* The previous draws have retired. Keep the worker free to collect
-         * its fence while the main task observes both clock transitions. */
-        struct trial *t = &result.cooling;
         if (!t->rotations && pair && pair + PAIRS < pairs && ss_throttled() &&
             observe(&t->step, 1, 2000000)) t->pair = pair;
 #endif
         request(pair);
 #ifdef CUBE_COOLING
         if (pair && pair == t->pair) {
-            if (!observe(&t->restored, 0, 20000000)) ss_fail_value(23, pair);
+            cube_measure_admission(&t->admission);
             /* Finish this rotation and replay all 60 matrices at least once. */
             trial_scene->rotations = t->rotations = pair / PAIRS + 2;
         }
 #endif
         current.begin = ticks();
-    } else current.end = ticks();
+    } else {
+        current.end = ticks();
+#ifdef CUBE_COOLING
+        if (pair && pair == t->pair) {
+            cube_measure_admission(NULL);
+            /* The time in Vulkan counts against the restoration budget. */
+            uint64_t elapsed = (current.end - current.begin) / 24;
+            if (elapsed >= 20000000 || !observe(&t->restored, 0, 20000000 - elapsed))
+                ss_fail_value(23, pair);
+        }
+#endif
+    }
 }
 
 void vulkan_cube_main(void)
@@ -354,7 +367,7 @@ void vulkan_cube_main(void)
     ss_activity_end(!result.graphics.failure_line && result.graphics.frames == 2 * expected &&
                     (!producer || result.jobs == expected));
 #ifdef CUBE_COOLING
-    result.graphics.version = 6;
+    result.graphics.version = 7;
     ss_finish(&result, offsetof(struct report, cooling) + sizeof(result.cooling));
 #endif
     if (!producer) ss_finish(&result.graphics, sizeof(result.graphics));

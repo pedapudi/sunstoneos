@@ -19,6 +19,7 @@ ROTATIONS = 360
 SENSOR = struct.Struct('<6I3Q5i4x')
 CLOCK_BYTES = 192
 TRIAL_BYTES = 8 + PAIR.size + 4 * SENSOR.size + 3 * CLOCK_BYTES
+ADMISSION_BYTES = TRIAL_BYTES + 2 * SENSOR.size
 
 
 def transform(frame):
@@ -111,23 +112,25 @@ def cooling(raw):
         return trial
     if not pair or rotations != pair // (FRAMES // 2) + 2 or rotations > ROTATIONS:
         raise ValueError('Invalid cooling replay length.')
-    if not 0 < accepted < irq < begin < end:
+    admission = len(raw) == ADMISSION_BYTES
+    if not admission and not 0 < accepted < irq < begin < end:
         errors.append('The paired inference did not finish before rendering resumed.')
     trial.update(accept_to_irq_us=(irq - accepted) / 24, accept_to_draw_us=(begin - accepted) / 24)
     sid, transitions = None, -1
-    for name in ('before', 'step', 'restored', 'completed'):
+    clocks = ('before', 'step', 'restored')
+    for name in clocks + ('completed',) + (('entering', 'admitted') if admission else ()):
         cause, level, seen, passive, stale, sequence, us, deadline, start, *mc = SENSOR.unpack_from(raw, at)
         at += SENSOR.size
         sample = trial[name] = dict(sequence=sequence, us=us, level=level, passive=passive,
                                     seen=seen, stale=stale, cause=cause, millicelsius=mc)
-        step = name in ('step', 'completed')
+        step = name in ('step', 'completed', 'entering')
         if (not sequence or not start <= us <= deadline or seen != 31 or stale or
                 level != step or cause != step or passive not in ((1, 8, 9) if step else (0,))):
             errors.append(f'{name} lacks the expected fresh CPU policy reading.')
         for i in (0, 3):
             if (mc[i] < 42000 if passive & (1 << i) else mc[i] >= (42000 if name == 'before' else 44000)):
                 errors.append(f'{name} has inconsistent CPU temperatures.')
-        if name != 'completed':
+        if name in clocks:
             line = raw[at:at + CLOCK_BYTES].split(b'\0', 1)[0].decode('ascii')
             at += CLOCK_BYTES
             values = dict(field.split('=') for field in line.split()[1:])
@@ -149,19 +152,34 @@ def cooling(raw):
     if not (before['us'] < step['us'] < done['us'] < restored['us'] and
             before['sequence'] < step['sequence'] <= done['sequence'] < restored['sequence']):
         errors.append('Cooling observations are out of order.')
+    if admission:
+        entering, admitted = trial['entering'], trial['admitted']
+        # apps/os/continue.S sets CNTVOFF_EL2 to zero. The thermal owner
+        # reports whole microseconds and the paired timestamps use 24 MHz.
+        if not entering['level']:
+            errors.append('No Vulkan admission observed under CPU throttling.')
+        if not (step['us'] <= accepted // 24 <= begin // 24 <= entering['us'] < irq // 24
+                <= done['us'] < admitted['us'] <= end // 24 <= restored['us']
+                and 0 < accepted <= begin < irq < end
+                and step['sequence'] <= entering['sequence'] <= done['sequence']
+                < admitted['sequence'] <= restored['sequence']):
+            errors.append('Vulkan admission did not span the paired NPU completion and recovery.')
+        if admitted['us'] >= entering['us'] > 0:
+            trial['admission_us'] = admitted['us'] - entering['us']
     return trial
 
 
 def decode(payload):
     end = HEADER.size + FRAMES * FRAME.size
     versions = {end: (1,), end + 8: (2, 3), end + 20 + PAIR.size * (FRAMES // 2): (4,),
-                end + 12 + SUMMARY.size: (5,), end + 12 + SUMMARY.size + TRIAL_BYTES: (6,)}
+                end + 12 + SUMMARY.size: (5,), end + 12 + SUMMARY.size + TRIAL_BYTES: (6,),
+                end + 12 + SUMMARY.size + ADMISSION_BYTES: (7,)}
     if len(payload) not in versions:
         raise ValueError('Cube result length differs.')
     magic, version, count, line, status, compile_us, driver_version, device = HEADER.unpack_from(payload)
     if magic != 0x45425543 or version not in versions[len(payload)]:
         raise ValueError('Invalid cube result header.')
-    trial = cooling(payload[-TRIAL_BYTES:]) if version == 6 else None
+    trial = cooling(payload[end + 12 + SUMMARY.size:]) if version >= 6 else None
     target = FRAMES * ((trial and trial['rotations']) or ROTATIONS) if version >= 5 else FRAMES
     if count > target:
         raise ValueError('Invalid cube result header.')

@@ -170,31 +170,37 @@ uses the same 44 °C software trip. The hardware alarms, critical limit and
 accelerator operating points keep their normal settings.
 
 Start with both CPU sensors below 42 °C, all five sensors fresh and both
-CPU clusters at their top rates. After each draw pair the application
-checks for throttling before it requests the next inference. It allows
-2 s to observe the intermediate CPU clocks. At that point the worker
-submits one inference and records the thermal state after acquiring its
-output. The main task allows 20 s for natural cooling and restoration of
-the top CPU clocks before it submits the paired draws. It finishes the
-current rotation and one more full rotation on the same queues.
+CPU clusters at their top rates. Between draw pairs the application
+checks for throttling and allows 2 s to observe the intermediate CPU
+clocks. Once the worker submits the paired inference, the main task
+immediately submits the draws. The worker waits for its own fence and
+records the thermal state after acquiring the output.
 
-The thermal owner wakes the application on policy changes. During a
-transition the application also checks the clock report every 5 ms because
-the clock change can finish after the policy notification. A trip during
-a Vulkan submission can delay either draw inside the driver. The driver
-waits for fresh NORMAL readings before admission. The application never
-repeats a submitted draw. The worker allows 25 s between commands to
-cover cooling and the clock transitions. The 750 ms acknowledgment limit
-applies only after the main task sends a command.
+Only the cooling image wraps `os_gpu_vulkan_admit`. During the selected
+pair the wrapper samples thermal policy on entry to the first admission
+call and on its successful return. This covers either queue submitting
+first to the GPU service. The driver waits for fresh NORMAL readings
+before admitting the render. The application checks for restored CPU
+clocks after both fences signal, then finishes the rotation and renders
+another full rotation on the same queues.
 
-Version 6 uses 2,696 bytes. It adds the zero-based pair index, rotation
-count, pair timing and four thermal observations to the sustained report.
-The decoder requires the stepped CPU clocks and programmed voltages,
-a fresh CPU passive reading after inference, an NPU interrupt before
-rendering resumes and restored top settings. All pixel, timeline and
-inference checks apply to the completed rotations. A run that reaches
-360 rotations without observing a step fails the cooling check.
-A trip that clears inside a Vulkan call can escape these observations.
-Check the separate thermal window, device retirement and final rail
-readbacks. This trial cannot establish driver refusal during a draw,
-hardware alarm delivery or protection at the production trip.
+The 20 s restoration budget includes time in Vulkan. The main task checks
+elapsed time after both fences. It cannot interrupt a blocked submission. Each
+fence wait retains its 200 ms limit. The worker allows 25 s between
+commands. Each acknowledgment has a 750 ms limit. During clock changes
+the application checks every 5 ms because a clock change can finish
+after the thermal policy notification.
+
+Version 7 uses 2,840 bytes. The decoder requires CPU throttling at
+admission entry and after NPU output acquisition, with the NPU interrupt
+between those readings. A later NORMAL sample must accompany successful
+admission. The report includes the interval between the two admission
+observations, which can include scheduling delays. It cannot establish
+how long the task slept. All clock, voltage, pixel, timeline and inference
+checks apply. A run without a step in 360 rotations or without admission
+during throttling fails to establish coverage. Check the separate thermal
+window, device retirement and final rail readbacks. Hardware alarms and
+production trips need separate tests.
+
+Version 6 uses 2,696 bytes. It checks an application pause with the NPU
+interrupt before drawing resumes and contains no admission observations.
