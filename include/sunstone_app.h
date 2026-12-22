@@ -489,6 +489,20 @@ int ss_input_dropped(uint64_t *events);
 /* Main application task: sleep until a class completion or wait_us expires.
  * Call the class operation again after waking; notifications may coalesce. */
 void ss_usb_wait(uint32_t wait_us);
+/* Main and worker tasks can wait for USB changes to an absolute deadline
+ * as in ss_wait_until. Take a snapshot before each attempt so a completion
+ * between the attempt and the wait ends the wait immediately. Any USB class
+ * can wake the task. Recheck the operation and keep the original deadline.
+ *
+ *     for (;;) {
+ *         uint64_t seen = ss_usb_generation();
+ *         result = ss_usb_serial_config_result(sequence);
+ *         if (result || ss_counter_ticks()/24 >= until_us) break;
+ *         ss_usb_wait_since(seen, until_us);
+ *     }
+ * A timeout leaves pending requests active. */
+uint64_t ss_usb_generation(void);
+void ss_usb_wait_since(uint64_t generation, uint64_t until_us);
 /* Application tasks: wait to an absolute microsecond deadline in the
  * ss_counter_ticks()/24 epoch. A deadline at or before the current time
  * returns at once; UINT64_MAX waits without one. The main task and workers on
