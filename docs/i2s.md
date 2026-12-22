@@ -4,27 +4,28 @@ I2S0 is the digital-audio controller routed to the 40-pin header.
 The integrated OS configures capture and finite output through the [shared DMA0/I2S0
 owner](i2s-stream.md). The pure format planner in
 [a733_i2s.c](../drivers/audio/a733_i2s.c) computes receive register settings,
-clock divisors, pin choices and DMA access width. Applications can capture audio. Playback remains internal pending a wire
-capture. External clock input, wider TDM frames and device power transitions
-remain open. See [audio status](status/audio.md)
+clock divisors, pin choices and DMA access width. Applications can capture
+audio or request experimental playback. External clock input, wider TDM
+frames and device power transitions remain open. See [audio status](status/audio.md)
 for the tested scope.
 
 ## Finite output
 
-One EL1 client can bind a PCM period through the `playback` field in
-[os_audio_stream_configure](../apps/os/audio-stream.h) before starting the
-stream. That choice reserves the stream for output. The ordinary boot binding
-uses 4,096 bytes of 16-bit PCM. The client keeps the source valid for the
-stream lifetime and may change it between runs. Each start transmits one
-period on DMA0 channel 0. RAM copies continue on channel 1.
+One application task chooses capture or playback for a boot. To request
+output, call [ss_i2s_play](../include/sunstone_app.h) with the sample rate,
+channel count and a 4,096-byte buffer of signed 16-bit PCM. The first
+accepted request binds that buffer and format for all runs. Keep it
+allocated and wait for `ss_i2s_play_done()` to return 1 before refilling
+it. Each request transmits one period on DMA0 channel 0. RAM copies
+continue on channel 1. Runs have gaps between them.
 
 The [owner](../apps/os/audio.c) appends eight silent samples so the last
 data frame precedes the end of the FIFO. The A733 manual §17.1.8.11 defines
 TXCNT as writes into that FIFO. After a clean DMA completion with the full
 sample count, the owner allows time for a full FIFO and one more frame,
 then checks for an empty FIFO and retires the channel. A late interrupt
-that first observes underrun at DMA completion fails the run. The internal
-`os_audio_stream_played` result covers these checks. Physical output timing
+that first observes underrun at DMA completion fails the run. The
+`ss_i2s_play_done` result covers these checks. Physical output timing
 and the last data frame still need a logic analyzer.
 
 ## Internal loopback measures DMA period handling

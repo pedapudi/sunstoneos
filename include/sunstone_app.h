@@ -246,6 +246,17 @@ void ss_activity_end(int success);
 int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
+/* Experimental I2S0 output on header pins 12 (BCLK), 35 (LRCK) and 40 (DOUT).
+ * One task selects I2S0 playback or microphone capture per boot. A first
+ * playback request binds the same 4096-byte buffer, rate and channel count
+ * for all runs. Keep the buffer allocated and edit it only between runs.
+ * Supply signed 16-bit PCM, mono or interleaved stereo, at an exact I2S rate
+ * (e.g. 16000 or 48000 Hz). Each run appends eight silent samples.
+ * play returns 1 queued, 0 previous run busy, -1 refused or failed.
+ * play_done returns 0 pending, 1 DMA retired and FIFO drained, -1 failed or
+ * no run. Completion does not certify the signal at the external pins. */
+int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes);
+int ss_i2s_play_done(void);
 /* Capture has two sources, and the open names one; the first open of a boot fixes the source and the format.
  * rate_hz 8000 to 192000, channels 1 or 2, 1 <= min_frames <= max_frames. Either open takes a PCM buffer for
  * max_frames frames from the ledger, with SS_CAPTURE_HEADROOM before it; the application's tasks can read and write the

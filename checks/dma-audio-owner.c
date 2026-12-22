@@ -364,7 +364,12 @@ int aarch64_device_translate(uintptr_t va, int write, struct aarch64_translation
 
 int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t base, size_t bytes)
 {
-    assert((base & 63u) == 0 && bytes > 0);
+    /* Mirror aarch64_device_cache on the board with its 64-byte cache stride. */
+    if (!base || !bytes || ((base | bytes) & 63u) || base > UINTPTR_MAX - bytes ||
+        (op != AARCH64_CACHE_CLEAN && op != AARCH64_CACHE_CLEAN_INVALIDATE && op != AARCH64_CACHE_INVALIDATE))
+        return 0;
+    if (audio && audio->client.playback && base == (uintptr_t)audio->period_bufs)
+        assert(op == AARCH64_CACHE_CLEAN && bytes == 4160);
     if (op == AARCH64_CACHE_CLEAN || op == AARCH64_CACHE_CLEAN_INVALIDATE) ++cache_cleans;
     if (op == AARCH64_CACHE_INVALIDATE || op == AARCH64_CACHE_CLEAN_INVALIDATE) ++cache_invalidates;
     return 1;
@@ -1223,8 +1228,8 @@ static void test_dma_faults_and_stats_distinction(void)
 
 static void test_output(void)
 {
-    uint16_t samples[2048];
-    for (unsigned i = 0; i < 2048; ++i) samples[i] = (uint16_t)(i + 1u);
+    int16_t samples[2048];
+    for (unsigned i = 0; i < 2048; ++i) samples[i] = (int16_t)(i + 1u);
     struct os_audio_stream_config cfg = {
         .format = {48000u, 2u, 16u, {0}}, .period_bytes = sizeof(samples), .playback = samples,
     };
@@ -1234,18 +1239,21 @@ static void test_output(void)
         boot_services(1);
         cfg.periods = 1;
         assert(!os_audio_stream_configure(&cfg));
-        cfg.periods = 0;
-        assert(os_audio_stream_configure(&cfg) && !os_audio_stream_configure(&cfg));
+        assert(ss_i2s_play_done() == -1);
+        assert(ss_i2s_play(44100, 2, samples, sizeof(samples)) == -1);
+        assert(ss_i2s_play(48000, 2, samples, sizeof(samples) - 2u) == -1);
+        assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
+        assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 0);
+        assert(ss_i2s_play(48000, 1, samples, sizeof(samples)) == -1);
         const struct ss_audio_format mic = {16000, 1, 16, 2048, 2048};
         assert(os_audio_capture_open(&mic, (uint8_t *)samples, sizeof(samples)) == -1);
         inject_pin_fail = mode == PIN_BUSY;
-        assert(os_audio_stream_start() == 1);
         pump_owner(4);
         if (mode == PIN_BUSY) {
             assert(os_audio_failed() && !active_pin_leases && !hw_dma.ch[0].enable);
             continue;
         }
-        assert(!os_audio_stream_played() && active_pin_leases == 1);
+        assert(!ss_i2s_play_done() && active_pin_leases == 1);
         assert((reg_i2s[I2S_CTL / 4u] & 0x107u) == 0x105u && reg_i2s[I2S_ICTL / 4u] == 128u);
         assert(reg_i2s[0x34 / 4] == 0x110003u && reg_i2s[0x48 / 4] == 0x10u);
         const struct a733_dma_descriptor *d = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*d));
@@ -1258,7 +1266,7 @@ static void test_output(void)
             reject_disable = mode == STOP_FAILED;
             assert(!os_audio_stream_stop());
             pump_owner(4);
-            assert(os_audio_stream_played() == -1 && os_audio_failed() == reject_disable);
+            assert(ss_i2s_play_done() == -1 && os_audio_failed() == reject_disable);
             trigger_os_stop();
             assert(active_pin_leases == (mode == STOP_FAILED));
             continue;
@@ -1270,18 +1278,22 @@ static void test_output(void)
         if (mode == UNDERRUN) reg_i2s[I2S_ISTA / 4u] = BIT(6);
         pump_owner(4);
         if (mode == GOOD || mode == STUCK) {
-            assert(!os_audio_stream_played() && active_pin_leases && !reg_i2s[I2S_ICTL / 4u]);
+            assert(!ss_i2s_play_done() && active_pin_leases && !reg_i2s[I2S_ICTL / 4u]);
             if (mode == GOOD) {
                 reg_i2s[I2S_FSTA / 4u] = 128u << 16;
                 reg_i2s[I2S_ISTA / 4u] = BIT(6);
             }
             sim_now_us += 1354; /* 65 frames at 48 kHz need 1354.17 us */
             pump_owner(4);
-            assert(!os_audio_stream_played() && active_pin_leases);
+            assert(!ss_i2s_play_done() && active_pin_leases);
             ++sim_now_us;
             pump_owner(4);
         }
-        assert(os_audio_stream_played() == (mode == GOOD ? 1 : -1));
+        assert(ss_i2s_play_done() == (mode == GOOD ? 1 : -1));
+        if (mode == GOOD) {
+            assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
+            assert(!ss_i2s_play_done());
+        }
         assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[0].irq_en);
         trigger_os_stop();
     }

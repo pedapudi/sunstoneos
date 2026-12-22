@@ -526,8 +526,11 @@ static int local_open_and_start(void)
             memset(audio->period_bufs + seg.bytes, 0, width * 8u);
             seg.bytes += width * 8u;
         }
+        /* Maintain whole cache lines within the private four-slot allocation.
+         * Only seg.bytes, including the silent burst, go to the FIFO. */
+        const size_t cache_bytes = (seg.bytes + 63u) & ~(size_t)63u;
         if (a733_dma_build(&audio->descs[0], 1, audio->descs_pa, &seg, 1) != A733_DMA_OK ||
-            !os_dma0_cache(tx ? AARCH64_CACHE_CLEAN : AARCH64_CACHE_CLEAN_INVALIDATE, audio->period_bufs, seg.bytes) ||
+            !os_dma0_cache(tx ? AARCH64_CACHE_CLEAN : AARCH64_CACHE_CLEAN_INVALIDATE, audio->period_bufs, cache_bytes) ||
             !os_dma0_cache(AARCH64_CACHE_CLEAN, &audio->descs[0], A733_DMA_DESCRIPTOR_BYTES))
             return audio_fault(AUD_F_DMA_CH, 6);
         audio->running = 1;
@@ -983,9 +986,29 @@ int os_audio_stream_start(void)
     return os_audio_failed() ? -1 : 1;
 }
 
-int os_audio_stream_played(void)
+int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes)
 {
-    if (!audio || !audio->client.playback || os_audio_failed() || os_audio_quiesce_requested()) return -1;
+    if (!audio || os_application_live() != 1 || !pcm || bytes != OS_AUDIO_CAPTURE_PERIOD_BYTES ||
+        channels < 1u || channels > 2u || os_audio_failed() || os_audio_quiesce_requested()) return -1;
+    if (!audio->client.playback) {
+        const struct os_audio_stream_config config = {
+            .format = {rate_hz, (uint8_t)channels, 16u, {0}},
+            .period_bytes = OS_AUDIO_CAPTURE_PERIOD_BYTES, .playback = pcm,
+        };
+        if (!os_audio_stream_configure(&config)) return -1;
+    } else {
+        if (audio->client.playback != pcm || audio->wire.rate_hz != rate_hz || audio->wire.channels != channels)
+            return -1;
+        const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
+        if (atomic_load_explicit(&audio->stopped, memory_order_acquire) != run) return 0;
+    }
+    return os_audio_stream_start();
+}
+
+int ss_i2s_play_done(void)
+{
+    if (!audio || os_application_live() != 1 || !audio->client.playback ||
+        os_audio_failed() || os_audio_quiesce_requested()) return -1;
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     if (!run || atomic_load_explicit(&audio->halted, memory_order_relaxed) == run) return -1;
     return atomic_load_explicit(&audio->stopped, memory_order_acquire) == run;

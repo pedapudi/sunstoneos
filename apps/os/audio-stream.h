@@ -92,9 +92,6 @@ int os_audio_stream_configure(const struct os_audio_stream_config *);
  * previous run are released. 1 started or already running, 0 the previous
  * run is still stopping, -1 failed or no ring. */
 int os_audio_stream_start(void);
-/* Internal TX check. 1 DMA retired and FIFO drained, 0 pending, -1 failed,
- * canceled or no playback run. Wire timing still needs physical validation. */
-int os_audio_stream_played(void);
 /* The next period of the current run, in order: 1 delivered, 0 none yet,
  * -1 failed. */
 int os_audio_stream_read(struct os_audio_period *);
