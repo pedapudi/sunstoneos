@@ -195,6 +195,13 @@ conditions that could invalidate the result, including delayed completion
 and concurrent access where relevant. Check the image, configuration and
 fixture against the claim before citing an earlier result.
 
+To check reopen, run a real operation after the second open. Trace both
+the OS owner's DMA attachment and any mapping state cached by the driver.
+A repeated device address can hide a detached master. In the same host
+fixture, refuse reattachment and confirm the hardware cannot start.
+[VE0 and G2D](../../../docs/g2d-os.md#reusing-both-surfaces-across-a-decoder-restart)
+exercise this with another master still using the directory.
+
 Prevent recurring fixture failures at setup:
 
 - Select the real application feature flags before building. A headset-only

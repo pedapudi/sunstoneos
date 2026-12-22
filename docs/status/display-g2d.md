@@ -54,6 +54,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 | Operation | Board-demonstrated scope on port 3-1 |
 | --- | --- |
 | JPEG decode to scaled colour | A saved 1920 × 1080 4:2:2 frame passed directly from VE0 to G2D in a shared YU12 allocation. All 129,600 ARGB words matched the CPU calculation from the returned planes. [Frame 32](../evidence/display-g2d.jsonl) `1797920665544171161-e695ac3f`. |
+| VE0 restart with G2D active | [Alternating 1080p replay](../g2d-os.md#reusing-both-surfaces-across-a-decoder-restart) verified 60 frames over two opens. Decode through conversion averaged 20.454 ms and peaked at 21.646 ms. Including CRCs and restart, replay took 1.811 s (33.12 frames/s). [Record](../evidence/display-g2d.jsonl) `1797923489883984439-f3efc280`. |
 | Open, close and fill | Returning open and close. ARGB8888 fill matched the expected CRC and completed 11.5 µs after launch. |
 | Blit | Two jobs in one session, including ARGB8888 to BGRA8888. The blender zeroes fully transparent pixels. With rectangle cache maintenance the measured owner times were 1,031 µs for the first blit, including 359 µs for IOMMU attach, and 106 µs for the warm blit. |
 | Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. Flips and mixed mixer/rotator use have host coverage. |
@@ -82,7 +83,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-24 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+26 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -110,4 +111,6 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797919171817707322-e774e994` | 2026-12-21 | 3-1 | `11efcf283e8a` | returned | passed | run_total 18.476 s, jobs 4, checked_pixels 50176, mismatches 0, random_owner 1112.92 µs, random_launch_to_irq 1036.38 µs |
 | `1797920440697655134-ae2e65e2` | 2026-12-21 | 3-1 | `96bcf22b8278` | returned | failed | run_total 22.377 s, width 1920 px, height 1080 px, wrong_pixels 5642 pixels, decode 14043.9 µs, convert 7407.67 µs |
 | `1797920665544171161-e695ac3f` | 2026-12-21 | 3-1 | `96bcf22b8278` | returned | passed | run_total 22.127 s, pixels 129600 pixels, wrong_pixels 0 pixels, max_y_error 1 code, decode 13667.2 µs, convert 7405.75 µs, handoff_with_crc 12084.2 µs, total 33157.2 µs |
+| `1797923082580537391-cb1b6dcd` | 2026-12-21 | 3-1 | `d4f08e3ac886` | watchdog-reset | failed | run_total 23.27 s, completed 30 frames, sessions 1, failed_frame 31, decoder_fault 21, request 250041 µs |
+| `1797923489883984439-f3efc280` | 2026-12-21 | 3-1 | `57a4379145dd` | returned | passed | run_total 23.741 s, verified 60 frames, sessions 2, elapsed 1.81136e+06 µs, rate 33.124 fps, pipeline_mean 20454 µs, pipeline_max 21646.2 µs, over_period 0 frames |
 <!-- evidence-table:end -->

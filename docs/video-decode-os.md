@@ -86,6 +86,11 @@ refusals leave the decoder open for later requests. An uncertain mapping
 change or a failure once programming starts puts the service in FAULT.
 Close checks that INTID 81 is masked. It detaches the masters before stopping
 a drained decoder and after reset when a fault may have left it running.
+The first picture after reopening must attach both masters again, even
+when the backing pages and device addresses match the previous session.
+The owner refuses to issue the JPEG trigger without an attachment.
+[Two-session replay](status/display-g2d.md#g2d) keeps G2D in the shared
+directory across the decoder restart.
 
 The diagnostic image also checks poisoned guards and hashes every frame.
 Ordinary images skip those checks and rely on the IOMMU, device status and

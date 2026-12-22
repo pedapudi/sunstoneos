@@ -50,7 +50,7 @@ passed all of them. Host models check software behavior. Only the
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover selection of identical serial devices. | Concurrent camera and control timing, removal under load and additional devices |
 | [Storage](status/storage.md) | 200 MHz SDR104 reads on both ports, scoped writes, remount, recovery after two resets and card boot | Interrupted installation, updated filesystem behavior and longer service operation |
-| [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and voice with emulated peers | External access-point loss, profile coexistence, real headset capture and long sessions |
+| [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and emulated voice during Wi-Fi uploads | External access-point loss, scan recovery under load, real headset capture and long sessions |
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified mono and stereo playback at 16 kHz. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
@@ -132,9 +132,10 @@ explains coverage and reuse.
    [Backup and approval rules](goal.md)
 2. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
    and an undriven header pin 36. Use the idle case without a camera.
-   With a webcam, run `camera` and then `decode`. The [saved frame check](status/display-g2d.md#g2d)
-   covers decoded planes and every scaled pixel. Check buffer reuse and
-   sustained rate on the [live pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
+   With a webcam, run `camera` and then `decode`. The [saved frame checks](status/display-g2d.md#g2d)
+   cover decoded planes, every scaled pixel and 60 conversions across a
+   VE0 restart with G2D open. Measure frame age and drops on the
+   [live pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
    Measure missed deadlines and physical GPIO timing. Keep submitted HDMI
    frames immutable through shutdown. Verify DMA retirement and the
    [halted readback rules](designs/failure-return.md) before trusting a snapshot.

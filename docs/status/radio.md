@@ -59,15 +59,23 @@ Wi-Fi runs include shutdown readbacks for the fitted module.
 | SDIO at 200 MHz SDR104 | board-qualified | sustained traffic after CMD19 tuning | [Platform](../radio-platform.md), [Data](../radio-data.md) |
 | WPA3 SAE association and headset interoperability | open | | open work 5 and 6 |
 
-A host model covers cancelling a Bluetooth LE scan before parameter setup
-and while a command is pending. The controller owner keeps a single request
-until the application takes the completion. After a controller failure
-it sets the restart deadline in the same poll, even when Wi-Fi is idle.
+Each LE scan command has a two-second deadline including time spent
+waiting for a command credit. If disable cannot complete, the owner starts
+controller recovery. This can interrupt other Bluetooth links. If teardown
+retains the port, the service fails and leaves the hardware alone. The
+[host model](../../checks/bt-restart.py) checks cancellation, credit loss,
+a scan posted during failure and shutdown with a suspended caller.
 With Wi-Fi idle on 3-3, a host dispatch fault injected after scan disable
 caused one controller reopen. The first scan request through reopen took
 1.110 s including the first scan. A second passive scan succeeded in
 100.475 ms. [Record](../evidence/radio.jsonl) `1797920399230839474-6037ddf3`.
 Loss of the HCI link and cancellation during Wi-Fi traffic remain open.
+
+During a separate 600 s HFP check on 3-3 with an emulated peer, two 30 s
+Wi-Fi uploads overlapped voice activations. The link stayed up. The owner
+reported 14 loss markers, zero lost or dropped frames and a longest frame
+gap of 142.6 ms. [Record](../evidence/one-os-image.jsonl)
+`1797215213982103829-768eeafd`. This leaves real headset behavior open.
 
 ## Provisioning and status
 

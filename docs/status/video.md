@@ -9,7 +9,8 @@ codec-specific OS diagnostic images.
 | Capability | Board-demonstrated scope | Measurement or limit |
 | --- | --- | --- |
 | JPEG to G2D | [Frame 32](display-g2d.md#g2d) from a saved 1080p USB capture. Luma was within one code of the software decode. Chroma was within one code of the paired source row range. | Decode 13.667 ms, scale to 480 × 270 in 7.406 ms, handoff and CRC 12.084 ms. This single frame gives no sustained rate. |
-| VE0 cold start | Port 3-1 at the vendor 624 MHz operating point | Open configures PLL_VE0 with N=78 and P0=3. A clean close permits a new JPEG open in the host model. [PLL design](../designs/video-pll.md) |
+| VE0 restart with G2D open | Port 3-1 converted 60 alternating 1080p JPEGs across two decoder sessions. G2D reused the same YU12 and RGB surfaces. All guards and checksums matched. | [Replay](display-g2d.md#g2d) measured 33.12 frames/s including validation. |
+| VE0 cold start | Port 3-1 at the vendor 624 MHz operating point | Open configures PLL_VE0 with N=78 and P0=3. A clean close permits a new JPEG open on the board. [PLL design](../designs/video-pll.md) |
 | Baseline JPEG decode | 64 exact 48-by-32 frames under one public API open on port 3-1 | The first owner request took 642.0 µs. Warm application requests took a median of 343.8 µs through pixel publication, with a median of 12.8 µs from trigger to IRQ. The API admits up to 1920 by 1080. [Decoder service](../video-decode-os.md#board-stages) |
 | H.264 decode | OS diagnostic on port 3-1 with an exact 48-by-32 Baseline IDR/P pair in packed YU12 | Trigger to IRQ took 8.25 and 6.88 µs. The diagnostic wrapper admits the small profile. Wider executor profiles have host coverage. [Codec inventory](../video-codecs.md#full-codec-support-remains-required) |
 | HEVC decode | OS diagnostic on port 3-1 with an exact 640-by-480 Main 8-bit IDR/P pair in packed NV12 | Trigger to IRQ took 414.21 and 390.25 µs. [Video evidence](../evidence/video.jsonl) |
@@ -44,8 +45,8 @@ has stopped DMA and returned the output to the CPU.
 
 ## Open work
 
-1. Qualify repeated JPEG open and close, sustained decode at larger JPEG
-   sizes, and decoder fault recovery on the board.
+1. Qualify sustained live JPEG decoding with varying lengths, dimensions
+   and buffer growth. Check fault recovery on the board.
 2. Add a public H.264 and HEVC stream interface and qualify sustained decode,
    broader codec profiles and modes, and recovery under load.
 3. Establish the MOTION output's field timing and behavior for both field
