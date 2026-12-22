@@ -84,19 +84,6 @@ static uint32_t crc32(const uint8_t *p, size_t n)
     for (size_t i = 0; i < n; ++i) c = table[(c ^ p[i]) & 255] ^ (c >> 8);
     return c ^ 0xffffffffu;
 }
-static int finish_call(int (*call)(void *), void *arg)
-{
-    for (;;) {
-        const int r = call(arg);
-        if (r) return r;
-        ss_progress();
-        ss_g2d_wait(100000);
-    }
-}
-static int open_call(void *info) { return ss_g2d_open(info); }
-static int close_call(void *closed) { return ss_g2d_close(closed); }
-static struct ss_g2d_job job;
-static int run_call(void *done) { return ss_g2d_run(&job, done); }
 
 /* Geometry and both rectangles from the seed (host.py repeats this sequence). The surfaces' rows carry 64 bytes of
  * padding, which the copies must leave alone. Operation 1 converts ARGB8888 (0) to BGRA8888 (3); operation 2 copies
@@ -394,7 +381,7 @@ void g2d_check_main(void)
     }
     result.plan.source_before_crc = crc32(source, bytes);
     result.plan.output_before_crc = crc32(surface, bytes);
-    result.open_result = (uint32_t)finish_call(open_call, &result.info);
+    result.open_result = (uint32_t)ss_g2d_open(&result.info);
     if ((int)result.open_result != 1) {
         result.status = G2D_CHECK_REFUSED;
         (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
@@ -405,7 +392,7 @@ void g2d_check_main(void)
     int failed = 0;
     for (unsigned k = 0; k < G2D_CHECK_OPS && !failed; ++k) {
         struct g2d_check_op *o = &result.op[k];
-        job = (struct ss_g2d_job){.op = SS_G2D_BLIT,
+        struct ss_g2d_job job = {.op = SS_G2D_BLIT,
             .source = {.base = (uintptr_t)source, .format = o->format, .width = width, .height = height,
                        .stride = stride},
             .output = {.base = (uintptr_t)surface, .format = o->output_format, .width = width, .height = height,
@@ -421,7 +408,7 @@ void g2d_check_main(void)
             job.w = job.h = SIDE;
             job.csc = SS_G2D_CSC_BT601_FULL;
         }
-        o->result = (uint32_t)finish_call(run_call, &o->done);
+        o->result = (uint32_t)ss_g2d_run(&job, &o->done);
         if ((int)o->result != 1) {
             failed = 1;
             (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
@@ -451,7 +438,7 @@ void g2d_check_main(void)
         result.plan.output_crc = crc32(surface, bytes);
         result.plan.source_crc = crc32(source, bytes);
     }
-    result.close_result = (uint32_t)finish_call(close_call, &result.closed);
+    result.close_result = (uint32_t)ss_g2d_close(&result.closed);
     result.status = failed ? G2D_CHECK_RUN_FAILED :
                     (int)result.close_result == 1 ? G2D_CHECK_OPENED : G2D_CHECK_CLOSE_FAILED;
     if (!failed) (void)ss_g2d_fault(&result.fault_step, &result.fault_value);

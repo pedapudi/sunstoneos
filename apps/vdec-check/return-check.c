@@ -10,16 +10,6 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-static int finish_call(int (*fn)(void))
-{
-    for (;;) {
-        const int result = fn();
-        if (result) return result;
-        ss_progress();
-        ss_video_decode_wait(100000);
-    }
-}
-
 #if SUNSTONE_VDEC_CODEC == 264
 #include "a733_video_h264.h"
 #define CHECK_MAIN h264_decode_main
@@ -43,14 +33,10 @@ void CHECK_INIT(void)
     ss_main_task(2, 65536, SS_CORE(2));
 }
 
-static const void *stream;
-static uint64_t stream_bytes;
-static struct vdec_sequence_report *report;
-static int decode_sequence(void) { return vdec_check_sequence(stream, (size_t)stream_bytes, report, REPORT_BYTES); }
-
 void CHECK_MAIN(void)
 {
     /* The stream, /input/stream, and the report the service fills: memory the decoder service reads and writes. */
+    uint64_t stream_bytes;
     int directory = 0;
     void *in = NULL, *out = NULL;
     if (ss_file_stat("/input/stream", &stream_bytes, &directory) || directory ||
@@ -60,8 +46,7 @@ void CHECK_MAIN(void)
     const int fd = ss_file_open("/input/stream", SS_FILE_READ);
     if (fd < 0 || ss_file_read(fd, 0, in, (size_t)stream_bytes) != (long)stream_bytes) ss_fail(2);
     (void)ss_file_close(fd);
-    stream = in;
-    report = out;
+    struct vdec_sequence_report *report = out;
     *report=(struct vdec_sequence_report){.magic=VDEC_SEQUENCE_MAGIC,.codec=SUNSTONE_VDEC_CODEC};
     /* The clock owner reports ready before the device is opened. */
     const uint64_t ready_deadline = ss_counter_ticks() + UINT64_C(48000000);
@@ -70,9 +55,10 @@ void CHECK_MAIN(void)
         ss_progress();
         vTaskDelay(1);
     }
-    report->opened = finish_call(ss_video_decode_open);
-    report->decoded = report->opened == 1 ? finish_call(decode_sequence) : -1;
-    report->closed = finish_call(ss_video_decode_close);
+    report->opened = ss_video_decode_open();
+    report->decoded = report->opened == 1 ?
+        vdec_check_sequence(in, (size_t)stream_bytes, report, REPORT_BYTES) : -1;
+    report->closed = ss_video_decode_close();
     (void)ss_video_decode_fault(&report->fault,&report->fault_value);
     const uint64_t bytes = sizeof(*report) + (uint64_t)report->pictures * report->picture_bytes;
     if (bytes > REPORT_BYTES) ss_fail(4);

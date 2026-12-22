@@ -773,6 +773,3 @@ int ss_video_decode_fault(uint32_t *step,uint32_t *value)
     if(value)*value=video_unit_fault_value(&vd.u);
     return video_unit_fault_step(&vd.u)?1:0;
 }
-/* Every call blocks until it is answered, so nothing is in flight when a caller can wait for it. Kept for callers that
- * loop on a call's 0, which no call returns now. */
-void ss_video_decode_wait(uint32_t wait_us){(void)wait_us;}

@@ -1,9 +1,8 @@
 #ifndef SUNSTONE_G2D_H
 #define SUNSTONE_G2D_H
-/* G2D 2D engine class: memory-to-memory 2D operations. The first ss_g2d_open powers the engine. One OS device owner
- * task does every register access (apps/os/g2d.c, docs/g2d-os.md). A call returns when the owner has done it: 1 done,
- * -1 refused or failed. Calls from several tasks queue and run one at a time. A call never returns 0; a caller that
- * repeats a call until it is nonzero, with ss_g2d_wait between, works as before. */
+/* The first ss_g2d_open powers the 2D engine. One OS task handles register access
+ * and serializes requests from all callers. Open, run and close block until the
+ * owner replies with 1 on success or -1 on refusal or failure. */
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
@@ -223,10 +222,8 @@ int ss_g2d_open_until(struct ss_g2d_info *,uint64_t deadline_us);
 /* Gate and reset the engine (the vendor's g2d_release order). The DE_SYS reset is asserted only when the DE and DI
  * gates read closed. The power domain stays on. */
 int ss_g2d_close(struct ss_g2d_closed *closed);
-/* Fault record of a failed call: the owner's step number and the word that failed it. */
+/* Return 1 with the fault step and value, 0 if none, or -1 without the service. */
 int ss_g2d_fault(uint32_t *step, uint32_t *value);
-/* Every call has finished when it returns, so nothing is pending: this returns at once, and runs from any task. */
-void ss_g2d_wait(uint32_t wait_us);
 #ifdef __cplusplus
 }
 #endif
