@@ -43,8 +43,11 @@ at the programmed stride before the handler runs.
 - decode-runs: a short destination leaves the reply untouched. Two requests receive separate replies, which must
   survive the next submission. A third requests the latest answer separately. Each picture must match the pinned
   reference and its digest. The check covers mapping growth, cache operations, fault scans, interrupt masking,
-  register writes and detach before clock shutdown.
+  register writes and detach before clock shutdown. The fourth picture needs a fresh attach after a clean close
+  and a modeled clock and power restart, even when the same IOVAs and pages are reused.
 - decode-attach-retained: an IOMMU attachment failure leaves both masters attached until fault close resets VE0.
+- decode-reattach-retained: the same failure on the second attach must prevent the next trigger.
+- decode-unattached: a stale binding mapping flag cannot authorize a trigger without an owner attachment.
 One more case starts from a CLOSED service whose open the application has requested, with the CCU at the port 3-3 FEL
 words and the published nonsecure boot ROM mapped:
 - row-wait: the open runs its read-only entry hold and requests domain 2, which the owner never answers. Before
@@ -417,9 +420,9 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     assert state['translations'] == MAPPED_PAGES, (name, 'the init must check the pages', state['translations'])
     if exercise:
         return exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field, post, answer)
-    if decode in ('run', 'attach-retained'):
+    if decode in ('run', 'attach-retained', 'reattach-retained', 'unattached'):
         return decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder,
-                               unit_field, post, answer, attach_result=-2 if decode == 'attach-retained' else 1)
+                               unit_field, post, answer, decode)
     if row_wait:
         return row_wait_case(uc, image, layout, enums, state, put, get, ret, post, answer, task_call=lambda: call(
             image.address('os_video_decode_task', UNIT), 0, stack=STACKS + 0x40000), ccu=ccu, others=others, vd=vd,
@@ -525,7 +528,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
 
 
 def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field,
-                    post, answer, attach_result=1):
+                    post, answer, mode):
     """The service's decode, from an OPEN service whose decoder is started (as after run 6b3ec3f5's open), through
     the image's own do_decode, executor, binding and INTID 81 handler, then the application's close. The IOMMU owner
     and the allocator are answered by hooks; the decoder model completes at the trigger, and the planes are filled
@@ -556,8 +559,14 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     uc.mem_write(REGIONS, jpeg)
     uc.mem_write(REGIONS + 0x100000, b'\x5a' * host.PIXELS)
     put(unit_field('failed'), 0); put(unit_field('token'), VD_OWNER, 8)
-    for field, value in (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1)):
-        put(decoder + L['a733_video_decoder'][field], value)
+    def started():
+        ccu.words.update(HOLD_B)
+        for field, value in (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1)):
+            put(decoder + L['a733_video_decoder'][field], value)
+
+    started()
+    if mode == 'unattached':
+        put(decoder + L['a733_video_decoder']['mapped'], 1)
     put(decoder + L['a733_video_decoder']['version'], VERSION_E0 << 32 | VERSION_E4, 8)
     put(vd + layout['initialized'], 1)
     put(vd + layout['u.phase'], enums['VU_OPEN'])
@@ -581,14 +590,18 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         put(out, at, 8)
         ret(m, 1)
 
+    fail_at = {'attach-retained': 1, 'reattach-retained': 4, 'unattached': 1}.get(mode)
+    attaches = []
+
     def attach(m):
+        attaches.append(frame)
         masters, spans, count = (m.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         alloc['spans'] = [(masters, *(get(spans + 32 * i + 8 * k, 8) for k in range(3)), get(spans + 32 * i + 24))
                           for i in range(count)]
         apertures = dict(reserved.values())
         assert {span[1] for span in alloc['spans']} == apertures.keys()
         assert all(0 < span[3] <= apertures[span[1]] for span in alloc['spans'])
-        ret(m, attach_result)
+        ret(m, -2 if frame == fail_at else 1)
 
     def span_arg(m):
         address = m.reg_read(UC_ARM64_REG_X0)
@@ -640,7 +653,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     problems = []
     replies = extents[1] + 4096
     untouched = b'\xa5' * host.DONE_SIZE
-    uc.mem_write(replies, untouched * 3)
+    uc.mem_write(replies, untouched * 4)
     set_job(output_bytes=1)
     post('CALL_DECODE', state['time'] + 240_000, JOB, replies)
     state['slice_done'] = False
@@ -655,25 +668,64 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     ve, gic = others['ve'], others['gic']
     records = []
     expected_replies = bytearray()
-    for frame, source in enumerate((jpeg, expanded, jpeg), 1):
+    def close():
+        before = len(ccu.writes)
+        prior = len(state['detaches'])
+        post('CALL_CLOSE')
+        state['slice_done'] = False
+        call(task, 0, stack=STACKS + 0x40000)
+        if answer() != (1, 1) or get(vd + layout['u.phase']) != enums['VU_CLOSED']:
+            problems.append('the close after the decode must be answered 1 and end CLOSED')
+        if state['detaches'][prior:] != [(0xc0, before)] or len(ccu.writes) == before:
+            problems.append(f'the close must detach both masters before clock shutdown: {state["detaches"]}')
+        reserved.clear()
+        alloc['spans'].clear()
+        alloc['iova'] = IOVA_BASE
+
+    def restart(m):
+        # Model the same started hardware as the first open. Leave the binding's mapping state untouched.
+        started()
+        ret(m, 1)
+
+    for frame, source in enumerate((jpeg, expanded, jpeg, jpeg), 1):
+        if frame == 4:
+            close()
+            hook_addresses(uc, {image.address('video_unit_owner_us')}, lambda m, a, s, u: ret(m, state['time']))
+            hook_addresses(uc, {image.address('video_unit_leases')}, lambda m, a, s, u: ret(m, 1))
+            hook_addresses(uc, {image.address('video_unit_open_pass')}, lambda m, a, s, u: restart(m))
+            post('CALL_OPEN', state['time'] + OPEN_ALLOWANCE_US)
+            state['slice_done'] = False
+            call(task, 0, stack=STACKS + 0x40000)
+            assert answer() == (1, 1), fault_words()
+        ve.triggered = False
+        gic_start = len(gic.writes)
+        before, prior = len(ccu.writes), len(state["detaches"])
         uc.mem_write(REGIONS, source)
         uc.mem_write(REGIONS + 0x100000, b'\x5a' * host.PIXELS)
         set_job(input_bytes=len(source))
         deadline = state['time'] + 240_000
         # Two callers keep their own replies. The third uses the separate latest-answer query.
         reply = replies + len(expected_replies)
-        post('CALL_DECODE', deadline, JOB, reply if frame < 3 else 0)
+        post('CALL_DECODE', deadline, JOB, reply if frame != 3 else 0)
         state['slice_done'] = False
         call(task, 0, stack=STACKS + 0x40000)
-        if attach_result == -2:
-            if not alloc['spans'] or getattr(ve, 'triggered', False) or answer() != (1, -1):
-                problems.append('an attach that retains ownership must fault before starting the decoder')
+        expected = [] if mode == 'unattached' else [1, 4] if frame == 4 else [1]
+        if attaches != expected:
+            problems.append(f'frame {frame} expected attaches on {expected}, got {attaches}')
+            return {'case': mode, 'passed': False, 'problems': problems}
+        if frame == fail_at:
+            step = 'VD_STEP_DECODE_UNATTACHED' if mode == 'unattached' else 'VD_STEP_DECODE_RUN'
+            if ve.triggered or answer() != (1, -1) or get(vd + layout['u.fault'], 8) >> 32 != enums[step]:
+                problems.append(f'frame {frame} must fault before starting the decoder: {fault_words()}')
+            if (0x108, 1 << 17) in gic.writes[gic_start:] or uc.mem_read(reply, host.DONE_SIZE) != untouched:
+                problems.append('a failed attachment must neither arm INTID 81 nor publish completion')
             post('CALL_CLOSE')
             state['slice_done'] = False
             call(task, 0, stack=STACKS + 0x40000)
-            if not (len(state['detaches']) == 1 and state['detaches'][0][0] == 0xc0 and state['detaches'][0][1] > 0):
-                problems.append(f'fault close must retire both retained masters after closing VE0: {state["detaches"]}')
-            return {'case': 'decode-attach-retained', 'passed': not problems, 'problems': problems}
+            detaches = state['detaches'][prior:]
+            if len(detaches) != 1 or detaches[0][0] != 0xc0 or detaches[0][1] <= before:
+                problems.append(f'fault close must retire both masters after closing VE0: {detaches}')
+            return {'case': 'decode-' + mode, 'passed': not problems, 'problems': problems, 'attaches': attaches}
         if not getattr(ve, 'triggered', False) or answer()[0]:
             problems.append(f'frame {frame} must block for INTID 81 after the trigger; {fault_words()}')
             return {'case': 'decode-runs', 'passed': False, 'problems': problems}
@@ -743,17 +795,9 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
                         b''.join(struct.pack('<2I', o, v) for o, v in log)).hexdigest()})
     if alloc['events'] != ['unmap', 'release', 'map']:
         problems.append(f'the second request must retire and replace only the input mapping: {alloc["events"]}')
-    # Then the application's close: the masters detached before the binding's close.
-    detaches = state['detaches']
-    post('CALL_CLOSE')
-    state['slice_done'] = False
-    call(task, 0, stack=STACKS + 0x40000)
-    if answer() != (1, 1) or get(vd + layout['u.phase']) != enums['VU_CLOSED']:
-        problems.append('the close after the decode must be answered 1 and end CLOSED')
-    if [m_ for m_, _ in detaches] != [0xc0] or detaches[0][1] != 0:
-        problems.append(f'the close must detach masters 6 and 7 before any CCU write: {detaches}')
+    close()
     return {'case': 'decode-runs', 'passed': not problems, 'problems': problems, 'frames': records,
-            'output_sha256': hashlib.sha256(output).hexdigest(), 'ccu_writes': [(hex(a), hex(v)) for a, v in ccu.writes]}
+            'attaches': attaches, 'output_sha256': hashlib.sha256(output).hexdigest(), 'ccu_writes': [(hex(a), hex(v)) for a, v in ccu.writes]}
 
 
 
@@ -922,10 +966,11 @@ def main():
     rows.append(row)
     if not row['passed']:
         failures.append('decode-runs')
-    row = run_case(image, layout, enums, 'decode-attach-retained', decode='attach-retained')
-    rows.append(row)
-    if not row['passed']:
-        failures.append('decode-attach-retained')
+    for mode in ('attach-retained', 'reattach-retained', 'unattached'):
+        row = run_case(image, layout, enums, 'decode-' + mode, decode=mode)
+        rows.append(row)
+        if not row['passed']:
+            failures.append(row['case'])
     for name, how in (('row-wait', True), ('row-wait-deadline', 'deadline')):
         row = run_case(image, layout, enums, name, row_wait=how)
         rows.append(row)
