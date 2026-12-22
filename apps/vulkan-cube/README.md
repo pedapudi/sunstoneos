@@ -98,7 +98,11 @@ the 24 MHz virtual counter.
   after the second fence wait returns.
 
 `npu_full_pairs` counts draw intervals inside the corresponding NPU intervals.
-A missing interrupt timestamp contributes zero overlap. Check
-`npu_irq_stamps` alongside `npu_reference_match`, `byte_identical` and
-`wait_before_signal`. These intervals include queue delays and CPU work.
-They cannot establish simultaneous execution inside the two devices.
+These intervals include queue delays and CPU work. They cannot establish
+simultaneous execution inside the two devices.
+
+The runner requires 60 completed frames with byte-identical pixels. For
+versions 3 and 4 it also requires all 30 first fences to be pending before
+the corresponding signal submissions. Version 4 must report 30 matching NPU
+outputs, an interrupt timestamp for every job and positive overlap for at
+least one pair. Partial overlap counts.
