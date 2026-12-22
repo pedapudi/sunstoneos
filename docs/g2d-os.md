@@ -74,18 +74,16 @@ The verifier reads each rail's enable bit and voltage selector, and passes only 
   The blit therefore treats alpha as coverage: a fully transparent pixel loses its colour. It suits composition and display, not data in which the alpha byte is a channel, such as camera frames or packed sensor words. No blender configuration tried copies such data exactly ([Copy paths](#copy-paths)). The rotate operation at 0 degrees does (run `1794743298175050163-4ed14c80`, [First rotate stage](#first-rotate-stage)).
 - **Rotate** (`SS_G2D_ROTATE`) copies a rectangle of a source surface into the output, rotated by 0, 90, 180 or 270 degrees and optionally flipped (`SS_G2D_FLIP_H`, `SS_G2D_FLIP_V`), through the rotate module ([Rotate module](#rotate-module)), not the mixer. The source has its own width, height and stride, and the output has the source's format; the rotated rectangle (w and h swapped for 90 and 270) must lie inside the output. A fill or blit that names a degree or flip, and a rotate with a colour, a format change, another degree or a flip above 3, is refused before any mapping. Every pixel is copied exactly, alpha-0 pixels included, at all four tested degrees. A 90-degree turn is clockwise.
   [Rotation evidence](#first-rotate-stage)
-- **Convert** (`SS_G2D_CONVERT`) converts a rectangle of an NV16 or packed 4:2:2 frame to RGB, scaling it to the output rectangle's size, through the mixer's video layer and scaler ([Camera-frame conversion](#camera-frame-conversion)). The job names one of four YUV-to-RGB tables in `csc`. The output has one of the eight RGB formats and alpha 0xff.
+- **Convert** (`SS_G2D_CONVERT`) converts a rectangle of a YU12, NV16 or packed 4:2:2 frame to RGB, scaling it to the output rectangle's size, through the mixer's video layer and scaler ([Camera-frame conversion](#camera-frame-conversion)). The job names one of four YUV-to-RGB tables in `csc`. The output uses one of the eight 32-bit RGB orders. Use ARGB8888 for an opaque alpha byte. X bytes remain unqualified.
 
 Choose the copy by what the alpha byte means:
 - **Exact copy.** Use a rotate at 0 degrees for data whose alpha byte is a channel, such as camera frames or packed sensor words. It copies every byte. No separate copy operation exists. The rotate module adds three rules: the output stride is a multiple of 8 bytes, both rectangles start 4-byte aligned (every surface offset and stride is), and the output has the source's format. A job that breaks the stride rule is refused at step 50 with value 3, before any engine register write.
 - **Blit.** Use a blit where alpha is coverage, as in composition and display. It writes an alpha-0 pixel as 0x00000000, and it converts between the RGB formats.
 
 Before launch the owner cleans and invalidates the lines intersecting the output rectangle and cleans the lines intersecting each source plane's rectangle. The output is maintained again after completion. Each plane uses one barrier pair across all rows. Cleaning the output before launch preserves bytes that share a line with the rectangle. The application leaves those lines unwritten until completion or fault drain.
-It must also keep both allocations live. `surface_slot` reads an extent snapshot
-and `map_regions` installs IOMMU mappings outside the application's allocation
-ledger. Another task can release and reuse the memory while DMA still has the
-address. Mapping reuse checks the base, size and device access, so it handles a
-changed extent size but does not pin the allocation. [The linked operation check](../checks/os-g2d-operation.py) compares the executed cache instructions with the exact line addresses for fill, blit, rotate and conversion, including offset surfaces and partial edge lines.
+Keep both allocations live throughout the call. The owner pins both in the allocation ledger through completion and
+cache maintenance. If the engine faults, the owner retains the holds until
+close can stop DMA and finish cache maintenance. [The linked operation check](../checks/os-g2d-operation.py) compares the executed cache instructions with the exact line addresses for fill, blit, rotate and conversion, including offset surfaces and partial edge lines.
 
 | Vendor step | Reference | OS image |
 | --- | --- | --- |
@@ -176,9 +174,29 @@ board record establishes exact copies for those rectangles, with a clockwise
 
 ## Camera-frame conversion
 
-A camera delivers YUV frames, and a model takes RGB input at a fixed size. The convert operation does both steps in one G2D job: it reads a 4:2:2 semi-planar or packed frame, scales it with the video scaler and converts it to RGB in the blender. USB cameras deliver packed 4:2:2 (YUYV) or MJPEG, not NV16.
+The mixer can scale a decoded JPEG or a camera frame and convert it to RGB
+in one job. The result contains four bytes per pixel. For example, output
+format 1 (ABGR8888) puts R, G, B and alpha in that byte order in memory.
+A consumer that needs three bytes per pixel or normalized samples still
+needs to prepare those values.
 
 ### Source format and the job
+
+A planar 4:2:0 surface (`SS_G2D_FORMAT_YU12`, also called I420) stores
+Y, Cb and Cr in one allocation. The surface width and height must be even.
+Y starts at `offset`. Cb starts at `chroma_offset` after all the Y rows.
+Cr starts `chroma_stride * (height / 2)` bytes after Cb. Each chroma plane
+has one byte per two-by-two group of pixels. For padded frames, set
+`height` to the stored row count and `h` to the active height.
+
+After [JPEG decode](../include/sunstone_video_decode.h) succeeds, use the
+returned width and height and the job's output base and offset. The decoder
+exports active rows in Y, Cb, Cr order. Its padded device buffers are private.
+For a 1920 by 1080 picture, set `stride` to 1920, `chroma_offset` to
+`offset + 1920 * 1080` and `chroma_stride` to 960. G2D reads this allocation
+directly. The pitch alignment requires a multiple of eight pixels per row
+for this tightly packed layout. Select `SS_G2D_CSC_BT601_FULL` for full-range
+BT.601 input. Plane layout alone does not identify the colour space.
 
 An NV16 surface (`SS_G2D_FORMAT_NV16`) has two planes in the same memory:
 - the luma plane at `offset`, one byte a pixel, `stride` bytes a row (at least `width`);
@@ -186,10 +204,19 @@ An NV16 surface (`SS_G2D_FORMAT_NV16`) has two planes in the same memory:
 
 A packed surface (`SS_G2D_FORMAT_YUYV`, `SS_G2D_FORMAT_UYVY`, `SS_G2D_FORMAT_YVYU` or `SS_G2D_FORMAT_VYUY`, codes 0x20 to 0x23) has one plane at `offset`, 2 bytes a pixel, `stride` bytes a row (at least twice `width`): each 4 bytes hold two pixels' luma and their chroma pair, in the order the name gives.
 
-Both planes start 4-byte aligned, and both strides are multiples of 4. An RGB or packed surface leaves `chroma_offset` and `chroma_stride` 0. The convert reads the `w` by `h` rectangle at (`sx`, `sy`) and writes the `ow` by `oh` rectangle at (`dx`, `dy`); `sx` is even, so no chroma pair is split. Every size is 1 to 8192. The service refuses before any mapping:
-- at step 48: a table outside 1 to 4, an odd `sx`, a source other than NV16 or packed, a packed rectangle whose `w` is odd or above 2048, a degree, flip or colour, `ow`, `oh` or `csc` set on any other operation, and a nonzero `reserved` word in the production image;
-- at step 49: an NV16 or packed output, chroma fields on an RGB or packed surface, a chroma plane outside its memory or narrower than the frame, and a packed stride below 2 bytes a pixel;
-- at step 50: a rectangle that leaves its surface.
+All plane offsets and strides are multiples of four bytes. An RGB or packed surface leaves `chroma_offset` and `chroma_stride` 0. The convert reads the `w` by `h` rectangle at (`sx`, `sy`) and writes the `ow` by `oh` rectangle at (`dx`, `dy`); `sx` is even, so no chroma pair is split. The size fields encode 1 to 8192 pixels. The mixer limits below also apply to YU12.
+
+The service checks these conditions before mapping.
+- **Step 48** checks the source format, the colour table (1 through 4)
+  and the even crop origin (`sx` for every format and `sy` for YU12).
+  A packed crop must have even width at most 2048. Conversion requires
+  zero degrees, flip and colour. Other operations leave `ow`, `oh` and
+  `csc` zero. The production image requires a zero `reserved` word.
+- **Step 49** requires an RGB output and validates every plane against
+  the allocation and row size. It rejects odd YU12 surface dimensions,
+  Cb overlapping Y and chroma fields on an RGB or packed surface.
+- **Step 50** checks that each rectangle fits its surface and the output
+  does not overlap the YU12 source span.
 
 The vendor's format code 0x24, G2D_FORMAT_YUV422UVC_V1U1V0U0, names the bytes of a chroma word from the most significant, as its NV24 code 0x31 (V1U1V0U0) does. In memory the pairs are then U0 V0 U1 V1, which is NV16; code 0x25 is NV61. The first conversion stage measured that order. Read the same way, the packed codes 0x20 to 0x23 (G2D_FORMAT_IYUV422_V0Y1U0Y0, \_Y1V0Y0U0, \_U0Y1V0Y0 and \_Y1U0Y0V0, sunxi-g2d.h) hold Y0 U0 Y1 V0 (YUYV), U0 Y0 V0 Y1 (UYVY), Y0 V0 Y1 U0 (YVYU) and V0 Y0 U0 Y1 (VYUY) in memory. Mainline Linux numbers the display engine's video-layer formats in the same order (sun8i_mixer.h: YUYV 0, UYVY 1, YVYU 2, VYUY 3, NV16 4, NV61 5). The vendor's newer display BSP names code 0 VYUY (de_channel.h, de_ovl.c 315-331), which agrees if its names also read from the most significant byte. The [packed conversion stage](#packed-conversion-stage) measures the order.
 
@@ -207,11 +234,22 @@ The converter computes each channel as (cy Y + cu U + cv V + k) >> 10, clamped t
 ### Vendor conversion path and the native diff
 
 The reference is `g2d_bsp_bitblt` with flag G2D_BLT_NONE (g2d_mixer.c 304-371 in linux-orangepi 2ac08e8c, bsp/drivers/g2d/g2d_rcq) for a YUV source and an RGB output. [a733_g2d_convert_commands](../drivers/g2d/a733_g2d_convert.c) writes the same register images into the mixer's command page, with the block headers and their order of `a733_g2d_commands_at`:
-- **Video layer V0** (`g2d_vlayer_set`, g2d_ovl_v.c 244-335): the format code, both plane addresses and pitches, and the rectangle.
+- **Video layer V0** (`g2d_vlayer_set`, g2d_ovl_v.c 244-335): the format code, each plane address and pitch, and the rectangle.
 - **Coarse decimation** (`g2d_ovl_v_calc_coarse`): applied when `w` is at least 8 times `ow` or `h` at least 4 times `oh`, with the scaler's input width capped at 2048. The packed case (g2d_ovl_v.c 88-95) decimates nothing, so a packed rectangle is at most 2048 pixels wide.
-- **Video scaler** (`g2d_vsu_para_set`, g2d_scal.c), enabled for every YUV source, also unscaled: control word 0x10101; luma steps at full rate; the chroma horizontal step half the luma's and the chroma vertical step the luma's. The filter banks come from `lan2coefftab32_full` through `fir_coef` (g2d_scal.c 248-268) for the luma horizontal, chroma horizontal and luma vertical steps, and every phase starts at 0.
+- **Video scaler** (`g2d_vsu_para_set`, g2d_scal.c), enabled for every YUV source, also unscaled: NV16 uses control word 0x10101, luma steps at full rate, a chroma horizontal step half the luma's and the same vertical step as luma. The filter banks come from `lan2coefftab32_full` through `fir_coef` (g2d_scal.c 248-268) for the luma horizontal, chroma horizontal and luma vertical steps, and every NV16 phase starts at 0.
 - **Blender**: source-over (0x03010301), ROP 0xf0, `ch3_index0` 0x41000, pipe 0 on (0x101). The colour conversion follows the vendor's other path, `g2d_bsp_bld` (g2d_mixer.c 216-220 and 287): `bld_csc_reg_set(0, ...)` loads the pipe-0 input converter csc0 (control 1, fill colours 0x00108080, the table's 12 words at blender + 0x110), and `bld_cs_set` with an RGB format sets `out_color` 0, so the blender works in RGB. When the blender works in YUV and csc2 converts its output, as `g2d_bsp_bitblt` sets it, luma below 16 reaches the table as 16 ([second conversion stage](#second-conversion-stage)).
 - **Write-back** (`g2d_wb_set`): the output's format, address, pitch and size.
+
+For YU12, the A733 User Manual section 14.5 limits each input axis to
+7680 pixels, each output axis to 2048 and the resize ratio to 1/16 through
+32. The vendor driver selects format 0x2a (`G2D_FORMAT_YUV420_PLANAR`).
+It assigns Cr to video layer address 1 and Cb to address 2
+(`g2d.c` lines 334–337). Both chroma planes use half the horizontal and
+vertical crop offsets. The scaler also halves the vertical chroma step
+and sets both chroma phases to 0xfffc0000 (`g2d_scal.c` lines 384–404
+and 453–463). The host checks cover the programmed order and phases.
+A board comparison with distinct Cb and Cr patterns still needs to verify
+the output colours and sampling positions.
 
 A packed source differs from NV16 in five words or groups: one plane, with pitch 1 and address 1 zero (`g2d_byte_cal` gives 2 bytes a pixel, g2d.c 368-370); no coarse decimation; control word 0x101, since `filter_type` is 1 only for codes above 0x23 (g2d_scal.c 287-290); and the vertical luma bank, `linearcoefftab32` (g2d_scal.c 19-26, phase p with taps 64 - 2p and 2p) instead of the Lanczos bank (g2d_scal.c 339-360). The chroma steps, sizes and horizontal bank are NV16's. The scaler has banks for the luma horizontal, chroma horizontal and luma vertical filters only, so the chroma's vertical filter uses the luma's bank.
 
@@ -229,16 +267,23 @@ The vendor's YUV-to-RGB blocks (`Ycbcr2rgb_601` and `Ycbcr2rgb_709`, g2d_bld.c 3
 The vendor's BT.709 full block subtracts 16 from luma: its constants are 16 times 1024 lower than its chroma coefficients cancel, so full-range BT.709 frames lose luma 0 to 16 and every value above 239. Its other blocks have no rounding term, so the truncating shift lowers most outputs by up to 1; the BT.601 full block's constant is also 1 lower than its chroma coefficients cancel, so grey Y becomes Y - 1. The derived and vendor tables differ in the constants of all four tables and in the BT.601 full table's G coefficients (-352 and -731 against the vendor's -353 and -732).
 
 The builder writes nothing for a job that the vendor refuses or that the registers cannot hold:
-- a format other than 0x20 to 0x25, an output format above 7, or an unknown table;
+- a source format other than 0x20 through 0x25 or 0x2a, an output format above 7, or an unknown table;
 - a size of 0 or above 8192, or an odd `sx`;
 - a packed source with an odd `w`, a `w` above 2048, or a chroma address or stride;
 - a stride narrower than its rectangle, or an address that is not 4-byte aligned;
 - a scaler step of 16 or more after any coarse decimation. Packed input lacks coarse decimation, so this limits its raw downscale ratio;
 - a rectangle whose first byte is at or above 2^32.
 
-[g2d-convert-words.py](../checks/g2d-convert-words.py) compares the builder with a Python transcription of the vendor functions and the derived tables, word for word, over 87 jobs: the stage's geometries, both coarse-decimation boundaries, the 2048 limit, odd widths, offsets, both semi-planar codes, 41 packed jobs over the four packed codes, the eight output formats and the four tables. It also checks 30 refusals, that the Lanczos bank equals a733_g2d.c's and the linear bank g2d_scal.c's, and that every phase's four taps sum to 64. It builds the builder a second time as the stage image does, with `SUNSTONE_G2D_CONVERT_VARIANTS`: there every job gives the same words, and each packed job with the Lanczos vertical variant gives the vendor's words with control word 0x10101 and the Lanczos bank of the vertical step.
+[The command check](../checks/g2d-convert-words.py) compares the command
+page with a transcription of the vendor functions and the derived tables.
+It includes 1920 by 1080 YU12 scaled to 224 by 224, an odd-sized crop,
+coarse decimation, the ratio limits and invalid plane addresses.
 
-The service runs a convert as a blit. It maps the output read-write and the source read-only, builds the page at the planes' device addresses, cleans and invalidates the output's lines, and cleans the luma plane's and then the chroma plane's lines (a packed source has only the one plane). It launches the mixer with the blit's sequence and, after the interrupt, cleans and invalidates the output's lines again. A builder refusal after the mapping fails at step 50 with value 3, and a plane at or above 4 GiB in device space at step 50 with value 4. [os-g2d-operation.py](../checks/os-g2d-operation.py) runs the image's convert path with three converts in one run (unscaled, 224 by 224, and an offset window scaled 2:1 into a BGRA output). Each command page must equal the transcription's words at the device addresses the service used, with the plane maintenance in that order. It runs the same three jobs from packed sources in the YUYV, UYVY and YVYU orders, and a 2048 by 64 VYUY frame scaled to 224 by 64. It also runs 29 refusals of jobs with their own surfaces, each of which must touch nothing, among them a convert and a blit with a nonzero `reserved` word, and for a packed source an odd width or `sx`, a width above 2048, the Lanczos vertical variant, a chroma plane, a narrow stride and a packed output.
+[The linked operation check](../checks/os-g2d-operation.py) checks launch,
+mapping reuse and cache maintenance for each source format. For YU12 it
+checks the decoder's active layout and a cropped padded frame, including
+the last cache lines in both chroma planes. A job that extends Cr past
+the allocation must fail before mapping or cache maintenance.
 
 ### First conversion stage
 
@@ -285,4 +330,4 @@ The next diagnostic image needs to run the linear random-frame job without the
 timeout variant. The current [g2d-convert build](../cmake/a733-os.cmake) requires
 `SUNSTONE_G2D_CONVERT_VARIANTS` because the fixture still submits that variant.
 Actual UVC conversion also needs a contiguous input surface and colour metadata
-from the camera. NV12 and I420 are outside the accepted source formats.
+from the camera. NV12 is unsupported.

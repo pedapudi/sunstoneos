@@ -103,7 +103,7 @@ struct ss_g2d_closed {
  * (sunstone_app.h); base is the address that call returned. Rows are stride bytes apart. The output's memory must be
  * writable.
  * format is one of the eight 32-bit RGB orders (0 ARGB8888 to 7 BGRX8888, the vendor's codes), 4 bytes a pixel, or a
- * YUV 4:2:2 format, a source of SS_G2D_CONVERT only. SS_G2D_FORMAT_NV16 has one byte of luma a pixel at offset, and a
+ * YUV format, a source of SS_G2D_CONVERT only. SS_G2D_FORMAT_NV16 has one byte of luma a pixel at offset, and a
  * second plane of interleaved chroma pairs, one pair for two pixels, chroma_stride bytes a row, at chroma_offset in
  * the same memory. The packed formats (SS_G2D_FORMAT_YUYV to SS_G2D_FORMAT_VYUY) have one plane of 2 bytes a pixel,
  * each 4 bytes holding two pixels' luma and their chroma pair. chroma_offset and chroma_stride are zero for an RGB or
@@ -121,6 +121,11 @@ struct ss_g2d_surface {
  * chroma plane holds U0, V0, U1, V1 in memory, the NV16 order. Board stage 7 measures the order
  * (docs/g2d-os.md#camera-frame-conversion). */
 #define SS_G2D_FORMAT_NV16 UINT32_C(0x24)
+/* Planar 4:2:0 with even width and height. Y starts at offset. Cb starts at chroma_offset after Y.
+ * Cr immediately follows Cb. Both chroma planes have height/2 rows of width/2 bytes at chroma_stride.
+ * For packed active JPEG output set stride = width, chroma_offset = offset + width * height and
+ * chroma_stride = width / 2. The four-byte pitch rule then requires a multiple of eight pixels per row. */
+#define SS_G2D_FORMAT_YU12 UINT32_C(0x2a)
 /* The packed 4:2:2 formats of USB cameras, named by their bytes in memory: the vendor's IYUV422_V0Y1U0Y0 to
  * IYUV422_Y1U0Y0V0 (sunxi-g2d.h), read from the most significant byte as above. Board stage 10 measures the order
  * (docs/g2d-os.md#packed-conversion-stage). */
@@ -151,11 +156,12 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
  *   is a multiple of 8 bytes. color is zero, and the result is undefined where the two rectangles share memory.
  *   Every pixel is copied exactly, its alpha byte included: a rotate at 0 degrees is the exact copy, for camera
  *   frames and packed sensor data.
- * - Convert reads the w by h rectangle at sx, sy of a YUV 4:2:2 source, converts it from the colour space csc
+ * - Convert reads the w by h rectangle at sx, sy of a YUV source, converts it from the colour space csc
  *   (SS_G2D_CSC_*) to the output's RGB order, and scales it to the ow by oh rectangle at dx, dy of the output
  *   (docs/g2d-os.md#camera-frame-conversion). sx is even. A packed source's w is even and at most 2048, and its
- *   downscale ratio must be below 16 in both directions. color, degrees
- *   and flip are zero.
+ *   downscale ratio must be below 16 in both directions. YU12 also requires even sy, disjoint source and output
+ *   surfaces, input up to 7680 and output up to 2048 pixels per axis and output/input ratios from 1/16 to 32.
+ *   color, degrees and flip are zero.
  * degrees and flip are zero for a fill and a blit; ow, oh and csc are zero for every operation but a convert. */
 struct ss_g2d_job {
     uint32_t op, color;
