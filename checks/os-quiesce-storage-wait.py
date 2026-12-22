@@ -24,20 +24,13 @@ def main():
     drive=source.index('struct drive {')
     helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
     helpers+='static volatile enum sunxi_mmc_wait last_hint;\nstatic _Atomic uint64_t recheck_count,sleep_us,sleep_count;\n'
-    helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','read_blocking','hw_write_piece','hw_allocation_unit','retain_platform'])
+    helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','read_blocking','hw_write_piece','hw_allocation_unit','cleanup_time_left','cleanup_pause','retain_platform','close_platform','sd_irq_mask_settled','os_sd_close_owner'])
     helpers+='\n'+owner_check.function(source,'sd_read')
     helpers+='\n'+owner_check.function((ROOT/'apps/os/sd_owner.c').read_text(),'writer_read')
     helpers+='\n'+owner_check.function((ROOT/'apps/os/sd_owner.c').read_text(),'ss_card_open_read_only')
-    start=source.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')
-    start=source.index('void os_sd_close_owner_device(void)\n{',start)+len('void os_sd_close_owner_device(void)\n');depth,end=1,start+1
-    while depth:depth+=(source[end]=='{')-(source[end]=='}');end+=1
-    helpers+='\nstatic void close_owner(void)\n'+source[start:end]
     a=source.index('/* Identification waits for what ends each step')
     a=source.index('        for (uint64_t wake',a); b=source.index('        if (start18 || !found_at_1v8())',a)
-    helpers+='\nstatic const void *identify_owner(void) {\n'+source[a:b]+'return (const void *)1;}\n'
-    a=source.index('        enum a733_mmc_platform_result c;',b)
-    b=source.index('        memset(&platform, 0, sizeof platform);',a)
-    helpers+='\nstatic const void *reentry_close(void) {\n'+source[a:b]+'return (const void *)1;}\n'
+    helpers+='\nstatic const void *identify_owner(void) {\nuint64_t until=OS_NO_DEADLINE_US;\n'+source[a:b]+'return (const void *)1;}\n'
     pauses=source.index('#define PMIC_PAUSES ');helpers+='\n'+source[pauses:source.index('\n',pauses)]+'\n'
     a=source.index('    for (unsigned waited = 0;');b=source.index('    struct device_memory_extent extent;',a)
     helpers+='\nstatic const void *pmic_wait(void) {\n'+source[a:b]+'return (const void *)1;}\n'
@@ -57,7 +50,7 @@ def main():
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr
         log=''
-        for case in (range(18,23) if name=='wide' else range(22 if name=='current' else 18)):
+        for case in (range(18,30) if name=='wide' else range(22 if name=='current' else 18)):
             result=subprocess.run([str(out/'check'),str(case)],capture_output=True,text=True)
             log+=result.stdout+result.stderr
             if result.returncode:break
@@ -71,7 +64,7 @@ def main():
         'poll-after-expiry':helpers.replace('if(!sd_time_left(OS_NO_DEADLINE_US)){d->r=A733_MMC_ERROR;return 1;}',''),
         'unknown-deadline':helpers.replace('if(sd_closing()&&!os_stop_deadline_us())return 0;',''),
         # The close polls past its deadline, or frees the buffers before the controller proved them closed.
-        'close-poll-after-deadline':helpers.replace('if(!sd_time_left(deadline)){r=A733_MMC_ERROR;break;}',''),
+        'close-poll-after-deadline':helpers.replace('if(!cleanup_time_left(&until)||deadline>until||now_us()>=deadline){r=A733_MMC_ERROR;break;}',''),
         'close-clears-unproven-buffer':helpers.replace('if (r != A733_MMC_CLOSED) {','if (r != A733_MMC_CLOSED) {buffers=NULL;'),
         # Identification sleeps a millisecond while a command is on the bus, or polls through the core's timed hold.
         'identify-tick-per-command':helpers.replace('else { taskYIELD(); continue; }','else sd_pause();'),
