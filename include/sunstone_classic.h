@@ -157,6 +157,9 @@ struct ss_classic_inquiry_trace {
  * event boundaries. For mSBC the owner decodes: each event is one 7.5 ms frame
  * of 120 samples (240 bytes); a frame that was lost or does not decode is an
  * event with nonzero status and no data, in its place in the stream.
+ * When the event queue fills, an empty PCM event with nonzero status
+ * precedes the next audio. Its restored field counts dropped CVSD packets
+ * (duration unknown) or mSBC frames (7.5 ms each).
  * SS_CLASSIC_HFP_VOICE reports voice recognition: status 1 when it turns on
  * (the Hands-Free unit's AT+BVRA=1 or the application's request), 0 when it
  * turns off. With voice recognition the audio connection is open exactly while

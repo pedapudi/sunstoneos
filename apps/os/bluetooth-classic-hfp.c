@@ -30,10 +30,6 @@ static struct hfp_worker {
     /* Audio the application's full event queue could not take, as packets
      * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
     unsigned dropped;
-    /* The receive position in the packet being decoded and the decoded frame
-     * not yet published (bt_msbc_receive: bit 0 PCM, bit 1 a loss before it). */
-    size_t offset;
-    unsigned decoded;
     uint8_t pcm[BT_MSBC_PCM];
     /* The silence unit being sent; offset 0 starts a new one. */
     uint8_t silence[BT_MSBC_FRAME];
@@ -142,9 +138,9 @@ static int publish(enum ss_classic_event_type type, unsigned status, const void 
  * them the service level connection. 1 taken, 0 dropped, -1 fault. */
 static int audio(unsigned status, const void *data, size_t bytes)
 {
+    if (!hfp->announced) return ++hfp->dropped, 0;
     if (hfp->dropped) {
-        const int marked = hfp->publish(SS_CLASSIC_HFP_PCM, HFP_LOST,
-                                                                            hfp->dropped, NULL, 0);
+        const int marked = hfp->publish(SS_CLASSIC_HFP_PCM, HFP_LOST, hfp->dropped, NULL, 0);
         if (marked < 0) return -1;
         if (!marked) return ++hfp->dropped, 0;
         hfp->dropped = 0;
@@ -176,29 +172,23 @@ static int receive(void)
     if (!link) return -1;
     /* VOICE off can precede the controller's disconnect. Retire queued packets without publishing more PCM. */
     const int capture = !hfp->closing && !hfp->ending && link->phase == BT_SCO_OPEN && audio_wanted();
-    if (capture && !hfp->announced) {
-        /* The rate of the PCM that follows, before the first of this audio connection. With no room for it the
-         * packet is dropped, as audio() does. */
-        const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
-        if (sent < 0) return -1;
-        if (sent) hfp->announced = 1;
-        else ++hfp->dropped;
-    }
-    if (capture && hfp->announced) {
+    if (capture) {
+        if (!hfp->announced) {
+            const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
+            if (sent < 0) return -1;
+            hfp->announced = sent;
+        }
         if (link->codec != 2) {
             if (audio(packet->status, packet->bytes, packet->length) < 0) return -1;
         } else {
-            for (;;) {
-                if (hfp->decoded & 2u && audio(HFP_LOST, NULL, 0) < 0) return -1;
-                if (hfp->decoded & 1u && audio(0, hfp->pcm, BT_MSBC_PCM) < 0) return -1;
-                hfp->decoded = 0;
-                if (hfp->offset == packet->length) break;
-                hfp->decoded = (unsigned)bt_msbc_receive(hfp->msbc, packet->bytes[hfp->offset++],
-                                                         packet->status, hfp->pcm);
+            /* Keep framing even while the rate event waits for room. One packet can end a frame and start another. */
+            for (size_t i = 0; i < packet->length; ++i) {
+                const int decoded = bt_msbc_receive(hfp->msbc, packet->bytes[i], packet->status, hfp->pcm);
+                if (decoded & 2u && audio(HFP_LOST, NULL, 0) < 0) return -1;
+                if (decoded & 1u && audio(0, hfp->pcm, BT_MSBC_PCM) < 0) return -1;
             }
         }
     }
-    hfp->offset = 0;
     if (bt_sco_release_receive(&hfp->sco, packet->serial) != 1) return -1;
     ++hfp->progress;
     return 1;
@@ -288,7 +278,7 @@ static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
         }
     }
     hfp->announced = hfp->dropped = 0;
-    hfp->offset = hfp->decoded = hfp->silence_offset = 0;
+    hfp->silence_offset = 0;
     hfp->next_silence = 0;
     if (hfp->msbc) bt_msbc_resync(hfp->msbc);
     /* An activation has two response intervals for the setup and its fallback;
@@ -525,7 +515,7 @@ int os_classic_hfp_recover(void)
     }
     hfp->stream = hfp->ending = hfp->next_silence = 0;
     hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->rearmed = hfp->broken = hfp->dropped = 0;
-    hfp->offset = hfp->decoded = hfp->silence_offset = 0;
+    hfp->silence_offset = 0;
     atomic_store_explicit(&hfp->voice_request, 0, memory_order_release);
     ++hfp->progress;
     return 1;
