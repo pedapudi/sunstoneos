@@ -457,9 +457,10 @@ number and notice that it reset and enumerated again. A device with no serial
 number, or one that refuses US English (language 0x0409), reads as an empty
 string.
 
-Class calls return one for a result, zero while pending and minus one on
-refusal or disconnect. `ss_usb_wait` sleeps until a class completion or
-timeout. Disconnect retires queued unread leases and input events; held leases
+The main task can use `ss_usb_wait` with a relative timeout. A worker
+or the main task can [wait for a change](../application-guide.md) with
+`ss_usb_generation` and `ss_usb_wait_since`. Recheck the operation after
+any wake. Disconnect retires unread leases and input events. Held leases
 remain readable until explicit release. The demos `usb-input`, `usb-serial`
 and `usb-camera` each build without external application sources. The software
 ownership contract does not establish physical DMA drain or hotplug
