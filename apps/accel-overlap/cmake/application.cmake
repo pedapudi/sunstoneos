@@ -46,5 +46,12 @@ elseif(SUNSTONE_ACCEL_OVERLAP_WIDTH)
 elseif(SUNSTONE_ACCEL_OVERLAP_LARGE)
   target_compile_definitions(accel-overlap PRIVATE ACCEL_OVERLAP_SWEEP=1 ACCEL_OVERLAP_LARGE=1)
 elseif(SUNSTONE_ACCEL_OVERLAP_SWEEP)
+  # Instrument only the small sweep. IRQ code must preserve interrupted FP state.
+  set(wake_source "${CMAKE_CURRENT_LIST_DIR}/../wake.c")
+  target_sources(sunstone-a733-os-core PRIVATE "${wake_source}")
+  set_source_files_properties("${wake_source}" PROPERTIES COMPILE_OPTIONS -mgeneral-regs-only)
+  target_link_options(sunstone-a733-os-core INTERFACE -Wl,--wrap=ss_kernel_local_timer_irq -Wl,--wrap=ss_kernel_notify_take_until)
+  set_property(TARGET accel-overlap APPEND PROPERTY SUNSTONE_APPLICATION_INPUTS
+               "${wake_source}" "${CMAKE_CURRENT_LIST_DIR}/../wake.h")
   target_compile_definitions(accel-overlap PRIVATE ACCEL_OVERLAP_SWEEP=1)
 endif()

@@ -6,7 +6,7 @@
  * output path, argv[2] the outcome of the relu at 144 values per row with a 320-byte output stride ("a125", "beats",
  * "tile", or "none" for counts that fit no outcome), argv[3] the factor on the 176 control's write units (1 repeats run
  * 3bc9fbc0). */
-#include "result.h"
+#include "wake.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -88,12 +88,24 @@ static int sweep(const char *path, const char *mode)
         base->version = 7;
         base->bytes = offsetof(struct accel_overlap_sustained_result, control);
     }
+    if (!strcmp(mode, "v9")) {
+        base->version = 9;
+        base->bytes = offsetof(struct accel_overlap_sustained_result, trace);
+    }
     run.control = (struct accel_overlap_control){
         .core = 4, .min_code = 112, .max_code = 4095, .wake_over_10us = 3,
         .wake_p9999 = 201, .response_p9999 = 615,
         .wake = {ACCEL_OVERLAP_RELEASES, 0, 0, 24, 49, 97, 151, 241},
         .response = {ACCEL_OVERLAP_RELEASES, 0, 0, 280, 305, 421, 505, 23999},
     };
+    /* Exercise the reader's actual accumulation with ties, unsorted
+     * outliers, a stale timer and a missing dispatch. */
+    const unsigned wakes[] = {200, 240, 241, 200, 241, 241, 220, 221};
+    for (unsigned i = 0; i < ACCEL_OVERLAP_RELEASES; ++i) {
+        const uint64_t due = (uint64_t)(i + 1u) * 24000u;
+        unsigned wake = i < sizeof(wakes) / sizeof(*wakes) ? wakes[i] : 48;
+        record_wake(&run.trace, i + 1u, due, i == 1 ? due - 1 : due + 12, i == 8 ? 0 : due + 36, due + wake);
+    }
     FILE *f = fopen(path, "wb");
     return !f || fwrite(&run, base->bytes, 1, f) != 1 || fclose(f);
 }
