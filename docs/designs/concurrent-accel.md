@@ -1071,15 +1071,12 @@ board in three runs.
 The `ret-latency-npu` recipe of `tools/gate_images.py` is the cores 1-7 bar image (CPU0's tick releases CPUs 0 and 5,
 CPUs 4-7 stream, the cause, wake-segment and scheduler traces) with `SUNSTONE_LATENCY_NPU`:
 
-- **Placement.** The option compiles the OS with `OS_NPU_CORE=0` (`cmake/a733-os.cmake`). The route table then sends
-  INTID 97 to CPU0, and the NPU's boot, client and runtime tasks take the interrupt core's affinity
-  (`apps/os/npu.c`). Without the option the core stays 1 and the OS object code is unchanged except for line numbers.
-  The definition goes to three targets: the OS core, the application and `sunstone-a733-os-npu`, the object library
-  that builds `apps/os/npu*.c`. The first board run of the image (queue entry `1794766775350069931-da297888`) left out
-  the third. The route table sent INTID 97 to CPU0 while the owner tasks ran on CPU1, and `os_npu_irq_bind` refused
-  at startup (value `0xb09`, wrong route); the board returned through the failure return. `checks/latency-npu.py` now
-  reads, from the linked image, the affinity that `os_npu_start` passes and the route that `os_npu_irq_bind` requires,
-  and refuses a mutant relinked without that definition.
+- **Placement.** The [image selector](../../cmake/a733-os.cmake) sets `OS_NPU_CORE=0u` for
+  the OS core and the image tables. The tables route INTID 97 to CPU0. The NPU boot,
+  client and runtime tasks run on that core. Without the option they use CPU1.
+  The [placement check](../../checks/latency-npu.py) compares the linked interrupt route
+  with the task affinities in `os_npu_start` and the route required by `os_npu_irq_bind`.
+  It must reject an image that routes the interrupt to CPU0 with the owner on CPU1.
 - **Graph.** Stage 1b's relu: 16 rows of 176 int16 values (`tools/npu-fixtures.json`), 5,632 bytes in and out per job, eight jobs in flight. The input
   regions are those of the stage 1b run, byte for byte; the latency application's session pins their addresses and
   SHA-256 digests, and `checks/latency-npu.py` repacks them from the `npu-graphs` fixture and compares.

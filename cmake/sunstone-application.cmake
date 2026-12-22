@@ -27,6 +27,8 @@ function(add_sunstone_application name)
      (DEFINED APP_TASK_COUNT AND NOT APP_TASK_COUNT MATCHES "^(0|[1-9][0-9]*)$"))
     message(FATAL_ERROR "TASK_COUNT requires the maximum concurrent tasks outside the linked task contributions")
   endif()
+  # Older registrations explicitly request services that the OS core now provides.
+  list(REMOVE_ITEM APP_LIBRARIES sunstone-a733-os-audio sunstone-a733-os-gpu sunstone-a733-os-npu sunstone-a733-os-radio)
   add_library(${name} OBJECT EXCLUDE_FROM_ALL ${APP_SOURCES})
   target_link_libraries(${name} PRIVATE sunstone-os-settings ${APP_LIBRARIES} ${APP_AREA_LIBRARIES}
     ${APP_RUNTIME_LIBRARIES})
