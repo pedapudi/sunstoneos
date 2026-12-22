@@ -19,7 +19,7 @@ struct serial_storage {
 };
 static struct native_port *ports;
 static struct sunstone_usb_transport *transport;
-static struct { unsigned port; uint64_t token, core_token; const uint8_t *data; size_t bytes; bool deferred; } loan;
+static struct { unsigned port; uint64_t token, core_token; const uint8_t *data; size_t bytes; } loan;
 static uint64_t sequence;
 static bool stopping;
 static struct { bool busy; unsigned port; uint64_t sequence; uint64_t token; bool borrowed; } tx;
@@ -149,7 +149,7 @@ static void publish(void) {
   /* Data that arrives before the port is identified waits in the class ring until it connects. */
   if(ports[n].identify!=3 || !ss_usb_serial_peek(n,&v)) continue;
   if(sequence==UINT64_MAX) { ss_usb_serial_rx_release(n,v.token); return; }
-  loan.port=n; loan.core_token=v.token; loan.token=++sequence; loan.data=v.data; loan.bytes=v.size; loan.deferred=false;
+  loan.port=n; loan.core_token=v.token; loan.token=++sequence; loan.data=v.data; loan.bytes=v.size;
   next_rx=n+1;
   struct ss_usb_serial_buffer b={loan.token,sequence,v.data,v.size,ids[n].attachment};
   if(os_usb_service_serial(&b)!=1) {
@@ -160,20 +160,27 @@ static void publish(void) {
 }
 void ss_usb_serial_ready(unsigned n) { (void)n; publish(); }
 unsigned os_usb_serial_native_state(void) { return ports ? (ports[0].attached ? 1u : 0u) | (ports[0].identify & 3u) << 1 : 0u; }
+static void release_view(unsigned n,uint64_t token) {
+ ss_usb_serial_rx_release(n,token);
+ if(!stopping) { (void)sunstone_cdch_rx_start((uint8_t)n); publish(); }
+}
 void os_usb_serial_native_release(uint64_t token) {
  if(!loan.token || loan.token!=token) return;
- if(tx.busy && tx.borrowed) { loan.deferred=true; return; }
- unsigned n=loan.port;
- ss_usb_serial_rx_release(n,loan.core_token); loan.token=0;
- if(!stopping) { (void)sunstone_cdch_rx_start((uint8_t)n); publish(); }
+ loan.token=0;
+ /* Transfer the retained class lease to the pending echo. A leased page
+  * blocks later views on that port only, so peers can publish immediately. */
+ if(tx.busy && tx.borrowed && tx.port==loan.port) {
+  tx.token=loan.core_token;
+  publish();
+ } else release_view(loan.port,loan.core_token);
 }
 static void write_done(void *ctx,unsigned status,size_t bytes) {
  (void)ctx;
  if(!tx.busy) return;
  if(!tx.borrowed) (void)transport->ops->release(transport,ports[tx.port].address,ports[tx.port].out,tx.token);
+ else if(tx.token) release_view(tx.port,tx.token);
  uint64_t seq=tx.sequence; tx.busy=false;
  os_usb_service_write_complete(seq,status==0?1:status==3?2:-1,bytes);
- if(loan.deferred) os_usb_serial_native_release(loan.token);
 }
 int os_usb_serial_native_write(uint64_t seq,const void *data,size_t bytes) {
  if(stopping || !transport || !data || !bytes || bytes>SS_USB_SERIAL_BUFFER) return -1;
@@ -184,7 +191,8 @@ int os_usb_serial_native_write(uint64_t seq,const void *data,size_t bytes) {
      (uintptr_t)data-(uintptr_t)loan.data<=loan.bytes && bytes<=loan.bytes-((uintptr_t)data-(uintptr_t)loan.data);
  uint8_t *buffer=(uint8_t *)(uintptr_t)data;
  size_t capacity;
- if(!borrowed) {
+ if(borrowed) tx.token=0; /* No deferred release until the caller returns its view. */
+ else {
   if(transport->ops->acquire(transport,ports[n].address,ports[n].out,&buffer,&capacity,&tx.token)!=1) return -1;
   if(bytes>capacity) { transport->ops->release(transport,ports[n].address,ports[n].out,tx.token); return -1; }
   memcpy(buffer,data,bytes);

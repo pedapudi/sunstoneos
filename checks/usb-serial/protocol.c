@@ -2,21 +2,20 @@
 #include <assert.h>
 #include <stdio.h>
 #include "cdc-native.c"
+#include "sunstone_usb_service.h"
+#include "sunstone_usb_transport.h"
+#include "os.h"
 static tusb_control_request_t captured;
 static uint8_t payload[32];
 static tuh_xfer_t pending;
 static unsigned completions,failures;
 static void failed(tuh_xfer_t *x) { assert(x->result==XFER_RESULT_FAILED); failures++; }
-bool usbh_edpt_claim(uint8_t a,uint8_t e) { (void)a;(void)e; return true; }
-bool usbh_edpt_release(uint8_t a,uint8_t e) { (void)a;(void)e; return true; }
-bool usbh_edpt_xfer_with_callback(uint8_t a,uint8_t e,uint8_t *b,uint16_t l,tuh_xfer_cb_t cb,uintptr_t u) { (void)a;(void)e;(void)b;(void)l;(void)cb;(void)u; return true; }
 static uint8_t config_address, config_interface;
 void usbh_driver_set_config_complete(uint8_t a,uint8_t i) { config_address=a; config_interface=i; }
-bool sunstone_serial_prepare(unsigned n,uint8_t a,uint8_t i,uint8_t o) { (void)n;(void)a;(void)i;(void)o; return false; }
 static uint16_t vid,pid; static unsigned opened;
 bool tuh_vid_pid_get(uint8_t addr,uint16_t *v,uint16_t *p) { (void)addr; *v=vid; *p=pid; return true; }
 bool tuh_edpt_open(uint8_t addr,const tusb_desc_endpoint_t *ep) { (void)addr; assert(ep->wMaxPacketSize); opened++; return true; }
-bool tuh_descriptor_get_device_local(uint8_t addr,tusb_desc_device_t *d) { (void)addr; memset(d,0,sizeof(*d)); d->bcdDevice=0x600; return true; }
+bool tuh_descriptor_get_device_local(uint8_t addr,tusb_desc_device_t *d) { (void)addr; memset(d,0,sizeof(*d)); d->bcdDevice=0x600; d->idVendor=vid; d->idProduct=pid; return true; }
 static void recorded_descriptors(void) {
  const struct { uint16_t vid,pid; uint8_t subclass,protocol,count,in,out,packet; } facts[]={
   {0x10c4,0xea60,0,0,2,0x81,0x01,64},
@@ -40,6 +39,165 @@ bool tuh_control_xfer(tuh_xfer_t *x) {
  pending=*x; captured=*x->setup; assert(captured.wLength<=sizeof(payload));
  if(captured.wLength && x->buffer) memcpy(payload,x->buffer,captured.wLength);
  return true;
+}
+/* Four identical ACM functions. Keep the TinyUSB class, native page broker and
+ * application service in the path. Model the endpoints below the class. */
+enum { PORTS=4, IN=0x81, OUT=2 };
+static struct {
+ _Alignas(64) uint8_t page[2][SS_USB_SERIAL_BUFFER];
+ bool used[2];
+ uint8_t *armed;
+ uint64_t attachment;
+} device[PORTS+1];
+static struct {
+ uint8_t address,*data;
+ sunstone_usb_complete done;
+ void *context;
+ bool cancelled;
+} transfer;
+int os_application_live(void) { return 1; }
+int os_stop_requested(void) { return 0; }
+int os_service_open(enum os_service s) { assert(s==OS_SERVICE_USB_HOST);return 1; }
+int os_service_failed(enum os_service s) { assert(s==OS_SERVICE_USB_HOST);return 0; }
+
+bool usbh_edpt_claim(uint8_t a,uint8_t e) {
+ assert(a&&a<=PORTS&&e==IN);return !device[a].armed;
+}
+bool usbh_edpt_release(uint8_t a,uint8_t e) {
+ assert(a&&a<=PORTS&&e==IN&&!device[a].armed);return true;
+}
+bool usbh_edpt_xfer_with_callback(uint8_t a,uint8_t e,uint8_t *b,uint16_t l,tuh_xfer_cb_t cb,uintptr_t u) {
+ assert(a&&a<=PORTS&&e==IN&&l==SS_USB_SERIAL_BUFFER&&!cb&&!u);
+ assert(!device[a].armed&&b!=transfer.data);device[a].armed=b;return true;
+}
+bool tuh_bus_info_get(uint8_t a,tuh_bus_info_t *bus) {
+ *bus=(tuh_bus_info_t){0};
+ if(a<=PORTS){bus->hub_addr=PORTS+1;bus->hub_port=(uint8_t)(PORTS+1-a);}
+ return true;
+}
+bool tuh_descriptor_get_string(uint8_t a,uint8_t i,uint16_t l,void *b,uint16_t n,tuh_xfer_cb_t cb,uintptr_t u) {
+ (void)a;(void)i;(void)l;(void)b;(void)n;(void)cb;(void)u;assert(0);return false;
+}
+static int acquire(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint8_t **data,size_t *size,uint64_t *token) {
+ (void)t;assert(a&&a<=PORTS&&e==IN); /* Every echo must borrow the original IN page. */
+ for(unsigned i=0;i<2;i++)if(!device[a].used[i]){
+  device[a].used[i]=true;*data=device[a].page[i];*size=SS_USB_SERIAL_BUFFER;*token=i+1;return 1;
+ }
+ return 0;
+}
+static int release(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint64_t token) {
+ (void)t;assert(e==IN&&token&&token<=2&&device[a].used[token-1]);
+ uint8_t *page=device[a].page[token-1];
+ assert(page!=transfer.data&&page!=device[a].armed);device[a].used[token-1]=false;return 1;
+}
+static int submit(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint8_t *data,size_t bytes,sunstone_usb_complete cb,void *ctx) {
+ (void)t;assert(!transfer.done&&e==OUT&&bytes==2&&data[0]==a);
+ transfer.address=a;transfer.data=data;transfer.done=cb;transfer.context=ctx;transfer.cancelled=false;return 1;
+}
+static int cancel(struct sunstone_usb_transport *t,uint8_t a,uint8_t e) {
+ (void)t;assert(transfer.done&&a==transfer.address&&e==OUT);transfer.cancelled=true;return 1;
+}
+static void service_release(void *ctx,unsigned type,uint64_t token) {
+ (void)ctx;assert(type==OS_USB_SERIAL);os_usb_serial_native_release(token);
+}
+static int service_write(void *ctx,uint64_t seq,const void *data,size_t bytes) {
+ (void)ctx;return os_usb_serial_native_write(seq,data,bytes);
+}
+static void service_cancel(void *ctx,unsigned config) { (void)ctx;os_usb_serial_native_cancel(config); }
+static uint64_t last;
+static void attach(uint8_t a) {
+ static const uint8_t desc[]={
+  9,4,0,0,0,2,2,1,0, 4,0x24,2,2, 9,4,1,0,2,10,0,0,0,
+  7,5,OUT,2,64,0,0, 7,5,IN,2,64,0,0
+ };
+ assert(cdch_open(0,a,(const tusb_desc_interface_t *)desc,sizeof(desc))==sizeof(desc));
+ assert(cdch_set_config(a,0)&&config_address==a&&config_interface==1&&device[a].armed);
+ os_usb_serial_native_poll();
+ struct ss_usb_serial_identity id;
+ assert(ss_usb_serial_next(last,&id)==1&&id.attachment>last&&!id.serial[0]);
+ assert(id.vid==vid&&id.pid==pid&&id.hub_ports[0]==PORTS+1-a&&!id.hub_ports[1]);
+ device[a].attachment=last=id.attachment;
+}
+static void receive(uint8_t a,uint8_t mark) {
+ uint8_t *p=device[a].armed;assert(p);
+ p[0]=a;p[1]=mark;device[a].armed=NULL;
+ assert(cdch_xfer_cb(a,IN,XFER_RESULT_SUCCESS,2));
+}
+static void read_view(uint8_t a,uint8_t mark,uint64_t seq) {
+ struct ss_usb_serial_buffer v;
+ assert(ss_usb_serial_acquire(&v)==1&&v.attachment==device[a].attachment);
+ assert(v.bytes==2&&v.data[0]==a&&v.data[1]==mark);
+ if(seq)assert(ss_usb_serial_write_to(v.attachment,seq,v.data,v.bytes)==1);
+ assert(ss_usb_serial_release(v.token)==1);
+ os_usb_service_dispatch();
+ if(seq)assert(transfer.done&&transfer.address==a&&transfer.data==v.data);
+}
+static void finish(uint64_t seq,unsigned status) {
+ sunstone_usb_complete cb=transfer.done;
+ assert(cb&&transfer.cancelled==(status==3));
+ transfer.done=NULL;transfer.data=NULL;cb(transfer.context,status,status?0:2);
+ size_t bytes;
+ assert(ss_usb_serial_write_result(seq,&bytes)==(status?2:1)&&bytes==(status?0:2));
+}
+static void drain(uint8_t a) {
+ device[a].armed=NULL;
+ os_usb_serial_native_quiesce(a);
+ assert(!device[a].used[0]&&!device[a].used[1]);
+}
+static void streams(void) {
+ const struct sunstone_usb_transport_ops ops={.acquire=acquire,.release=release,.submit=submit,.cancel=cancel};
+ struct sunstone_usb_transport t={.ops=&ops,.generation=1};
+ const struct os_usb_service_ops service={.release=service_release,.write=service_write,.cancel=service_cancel};
+ os_usb_service_init(&service,NULL);
+ assert(cdch_init()&&os_usb_serial_native_start(&t)==1);
+ vid=0x303a;pid=0x1001;
+ const uint8_t order[]={3,1,4,2};
+ for(unsigned i=0;i<PORTS;i++)attach(order[i]);
+ receive(3,1);receive(3,2);
+ for(unsigned i=1;i<PORTS;i++)receive(order[i],1);
+ for(unsigned i=0;i<PORTS;i++){
+  read_view(order[i],1,i+1);finish(i+1,0);
+ }
+ /* A delayed echo holds its page. The other three streams remain readable
+  * through cancellation, including a release while the stop is pending. */
+ read_view(3,2,5);
+ receive(3,3);
+ receive(1,2);receive(4,2);receive(2,2);
+ read_view(1,2,0);read_view(4,2,0);
+ assert(ss_usb_serial_write_cancel(5)==1);os_usb_service_dispatch();
+ read_view(2,2,0);
+ assert(transfer.cancelled&&transfer.data[0]==3&&transfer.data[1]==2);
+ finish(5,3);
+ read_view(3,3,6);
+ /* The device leaves before the controller acknowledges a second cancel.
+  * Keep both the OUT loan and its result pending until the slot drains. */
+ assert(ss_usb_serial_write_cancel(6)==1);os_usb_service_dispatch();
+ assert(transfer.cancelled);
+ uint64_t old=device[3].attachment;
+ cdch_close(3);
+ size_t bytes;
+ assert(ss_usb_serial_write_result(6,&bytes)==0);
+ receive(1,3);read_view(1,3,0);
+ assert(transfer.data[0]==3&&transfer.data[1]==3);
+ transfer.done=NULL;transfer.data=NULL;drain(3);
+ assert(ss_usb_serial_write_result(6,&bytes)==-1&&bytes==0);
+ receive(4,3);receive(2,3);
+ attach(3);
+ assert(ss_usb_serial_write_to(old,7,order,1)==-1);
+ receive(3,4);
+ read_view(4,3,7);finish(7,0);
+ read_view(2,3,8);finish(8,0);
+ read_view(3,4,9);finish(9,0);
+ for(uint8_t a=1;a<=PORTS;a++){cdch_close(a);drain(a);}
+ /* Reuse the same addresses with class slots allocated in reverse order. */
+ for(unsigned i=PORTS;i;i--)attach(order[i-1]);
+ for(unsigned i=0;i<PORTS;i++){
+  receive(order[i],5);
+  read_view(order[i],5,10+i);finish(10+i,0);
+ }
+ for(uint8_t a=1;a<=PORTS;a++){cdch_close(a);drain(a);}
+ assert(cdch_deinit());
+ puts("PASS four ACM streams, delayed echo, cancellation and address reuse");
 }
 int main(void) {
  recorded_descriptors();
@@ -80,5 +238,6 @@ int main(void) {
  set_config_complete(p,false);
  assert(!p->daddr && !p->bInterfaceNumber);
  assert(config_address==1 && config_interface==2);
+ streams();
  puts("serial upstream baud, bridge flow wire values and failed enumeration progress: PASS");
 }

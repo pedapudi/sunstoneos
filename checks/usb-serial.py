@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from host_rtos import KERNEL
 from harness import CLANG, SANITIZE, environment
 
 def main():
@@ -28,14 +29,21 @@ def main():
     run([sys.executable,root/'drivers/usb/host/serial-source.py','--source',a.tinyusb/'class/cdc/cdc_host.c','--output',out/'cdc-native.c'])
     run(flags+[root/'drivers/usb/host/serial.c',root/'checks/usb-serial/lifetime.c','-o',out/'lifetime'])
     run([out/'lifetime'])
-    run(flags+['-ffunction-sections','-fdata-sections',root/'checks/usb-serial/protocol.c',root/'drivers/usb/host/serial.c',a.tinyusb/'common/tusb_fifo.c','-Wl,--gc-sections','-o',out/'protocol'])
+    service=(a.services or root)/'apps/os/usb-service.c'
+    os_headers=[root/'apps/os',root/'platform/a733-smp-cached',root/'checks/host',KERNEL/'include']
+    run(flags+['-I'+str(d) for d in os_headers]+['-ffunction-sections','-fdata-sections',
+        root/'checks/usb-serial/protocol.c',root/'drivers/usb/host/serial.c',root/'drivers/usb/host/serial-native.c',
+        service,a.tinyusb/'tusb.c',a.tinyusb/'common/tusb_fifo.c','-Wl,--gc-sections','-o',out/'protocol'])
     run([out/'protocol'])
     run(flags+[root/'checks/usb-serial/native.c',root/'drivers/usb/host/serial.c',root/'drivers/usb/host/serial-native.c','-o',out/'native'])
     run([out/'native'])
     inputs={str(f.relative_to(root)):hashlib.sha256(f.read_bytes()).hexdigest() for folder in ['checks/usb-serial','drivers/usb/host'] for f in (root/folder).glob('*') if f.is_file() and (folder.startswith('checks') or f.name.startswith('serial'))}
     inputs['include/sunstone_usb_serial.h']=hashlib.sha256((root/'include/sunstone_usb_serial.h').read_bytes()).hexdigest()
-    for f in [Path(__file__),root/'docs/usb-serial-sources.json',a.tinyusb/'class/cdc/cdc_host.c',*[d/'sunstone_usb_service.h' for d in includes if (d/'sunstone_usb_service.h').exists()],*[d/'sunstone_usb_transport.h' for d in includes if (d/'sunstone_usb_transport.h').exists()]]:
+    headers=['sunstone_app.h','sunstone_usb_service.h','sunstone_usb_transport.h']
+    for f in [Path(__file__),service,root/'docs/usb-serial-sources.json',a.tinyusb/'class/cdc/cdc_host.c',
+              a.tinyusb/'tusb.c',a.tinyusb/'common/tusb_fifo.c',
+              *(d/h for d in includes for h in headers if (d/h).exists())]:
         inputs[str(f)]=hashlib.sha256(f.read_bytes()).hexdigest()
-    result={'result':'PASS','hardware_access':False,'inputs':inputs,'checks':['upstream descriptor open, baud and flow wire values','packet views and lifetime','native broker borrowed echo and quiescence']}
+    result={'result':'PASS','hardware_access':False,'inputs':inputs,'checks':['upstream descriptor open, baud and flow wire values','four ACM streams through the application service','packet views and lifetime','native broker borrowed echo and quiescence']}
     (out/'result.json').write_text(json.dumps(result,indent=2)+'\n'); print(json.dumps(result,indent=2))
 if __name__=='__main__': main()
