@@ -73,9 +73,10 @@ previous packet cannot release a subsequent packet in the same buffer.
 Disconnect invalidates ready data and retains both outstanding DMA and held
 application views. A proven controller drain calls
 `os_usb_serial_native_quiesce(address)` before retiring DMA slots and control
-state. A held application view continues to prevent reuse of its attachment
-index until release. The transport must drain old completion events before
-reusing that index. Timeouts alone do not establish quiescence.
+state. A replacement device can enumerate at the same index while the
+application holds a view. Reception resumes on the current interface after
+the application releases the view and the transport drains old completions.
+Timeouts alone do not establish quiescence.
 
 The counters record raw received and released USB bytes, including FTDI status;
 dropped counts unread ready bytes discarded on disconnect. Errors count failed

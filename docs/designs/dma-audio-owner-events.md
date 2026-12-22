@@ -37,9 +37,9 @@ once to close a refresh racing its counter read. The
 interleavings and rejects missing or periodic hints.
 
 Secure EL3 opens DMA0 before EL1 starts ([apps/os/dma-open.c](../../apps/os/dma-open.c)),
-setting every channel Non-secure and routed to the CPU. Software wait evidence
-does not replace a physical copy; a card boot of `dma-events` or `all-services`
-exercises DMA0 on hardware.
+setting every channel Non-secure and routed to the CPU. The returning
+[`dma-events` image](../../apps/dma-events/README.md) exercises physical
+DMA0 copies and interrupt delivery without a card boot.
 
 ## The headset segment client blocks on publication
 

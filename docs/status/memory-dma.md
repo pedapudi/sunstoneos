@@ -38,7 +38,7 @@ Secure EL3 resets and configures DMA0 before EL1 starts. It checks that E902
 is held, writes and verifies all channel security bits for Non-secure access,
 routes interrupts to the CPU and checks the controller is quiet. The core-0
 owner adopts that state on first use. Channel 0 serves I2S0 and channel 1
-serves the fixed 4 KiB `ss_dma_*` copy API. Data spans use up to 35 address
+copies 1 to 4,096 bytes between two reserved pages. Data spans use up to 35 address
 bits. Linked descriptors must end at or below `0xfffff800`, the
 end-of-chain marker. [EL3 startup](../../apps/os/dma-open.c) ·
 [DMA0 owner](../../apps/os/dma.c) · [Address widths](../dma-address-width.md)
@@ -68,15 +68,14 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 | DMA0 I2S0 capture and retirement | Board, port 3-3 | Internal cyclic loopback covers cancel, drain, reopen and a held capture copy across overrun. A separate returning OS image captured 8,192 zero samples from biased I2S0 and restored pin, interrupt, clock and Secure DMA state. [Audio records](../evidence/audio.jsonl) |
 | High physical addresses | Board, port 3-1 | A ledger-backed workload completed 22,932 DMA0 copies with zero mismatches at data address `0x300600000`, with concurrent GPU and NPU work and normal return. G2D translation and SD read staging also passed at selected high addresses. This evidence applies to those images and placements. `1797229136034569685-8c043b82`. [Unified memory records](../evidence/unified-memory.jsonl) |
 | IOMMU remap and retirement | Board | G2D master 10 reused I/O addresses over alternating physical buffers with correct output and clean scans. Returning media fixtures cover VE0 masters 6 and 7 and DI301 master 9. [IOMMU records](../evidence/iommu.jsonl) · [Video](video.md) |
-| Current DMA0 copy and capture owner | Host | Physical transfer, IRQ completion and retirement under the current startup and combined owner remain open. |
+| DMA0 RAM copies | Board, port 3-3 | The current owner completed 4,096- and 1,025-byte copies by interrupt, preserved the short copy’s destination suffix and retired before return to FEL. [Memory and DMA records](../evidence/memory-dma.jsonl) |
 | DMA1 | Unimplemented | CPUS request routing, DRAM request encoding and controller ownership remain unresolved. [DMA1](../dma.md#dma1-request-routing-remains-unresolved) |
 
 ## Open work
 
-1. Run `dma-events` on a board with current EL3 startup. Verify copied bytes,
-   interrupt-driven completion, close, controller retirement and reboot
-   recovery. Then qualify I2S0 with the same owner and confirm the DMA address limits with placements
-   on both boards. The memory probe currently refuses its DMA test bits.
+1. Verify concurrent I2S0 and RAM transfers, fault containment and the DMA
+   address limits with placements on both boards. The memory probe currently
+   refuses its DMA test bits.
 2. Confirm the card restore decision in the boot log, exercise corrupt-record
    fallback and forced `card_stop` recovery to FEL, and run March C- after
    card restore. Temperature-stamped records across the operating range and
@@ -95,7 +94,7 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 [DRAM bus priority](../evidence/dram-bus-priority.jsonl)
 
 <!-- evidence-table:begin -->
-28 records in `docs/evidence/memory-dma.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+29 records in `docs/evidence/memory-dma.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -127,4 +126,5 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 | `1793638933466934204-4dc4152d` | 2026-11-02 | 3-1 | `5f7f9f84fd74` | result-mismatch | passed | run_total 50.985 s, fault_status 0 x0d, fault_address 0 x200000000 |
 | `1793638990638144080-9a9aad2d` | 2026-11-02 | 3-1 | `42a609c0698d` | result-mismatch | passed | run_total 18.73 s, fault_status 0 x0d, fault_address 0 x80000000 |
 | `1794491111774670751-4e0e6e46` | 2026-11-12 | 3-3 | `a8e2fce081bd` | returned | passed | run_total 22.835 s |
+| `1797974350935192502-37147f9f` | 2026-12-22 | 3-3 | `fb89b08299f8` | returned | passed | run_total 20.688 s, copied 5121 bytes, suffix_unchanged 3071 bytes, job_irqs 2, idle_wakes 0, idle_window 1e+06 us, deadline_expiries 0 |
 <!-- evidence-table:end -->

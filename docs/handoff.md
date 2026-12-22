@@ -137,6 +137,14 @@ halt still requires sensor shutdown after DMA and CPU retirement.
 Prioritize physical containment and recovery. Defer coordinated clock
 switching during recognition until an application needs it.
 
+**OS services.** Applications can copy 1 to 4,096 bytes between reserved
+pages with `ss_dma_submit_bytes`. The full-page call still works.
+[Board evidence](evidence/memory-dma.jsonl) covers full and short transfers,
+interrupt completion and retirement on 3-3. Host checks cover USB serial
+reattachment with a held receive view, UDP close and reopen after link loss,
+FAT32 cursor reuse across reads and seeks, and mSBC framing under queue
+pressure. Physical hotplug, access point loss and headset audio remain open.
+
 **Integration.** Host checks cover rediscovery after allocation failure,
 headset audio boundaries between recognitions, rejection of invalid SD
 reads before the first transfer and GPU deadlines during interrupt delivery
@@ -148,13 +156,11 @@ Rebuild applications against the updated camera frame structure.
    `wifi status` and `net` over USB during loss and return. Run a fresh
    SSH command at the reacquired address. A listener can outlive the
    lease. This test remains open until a controlled access point is available.
-2. **Check speech capture and recognition.** [Named headset discovery](designs/bluetooth-classic-api.md)
-   works in host tests. Check repeated recognition on a real headset.
-   Mimus `4999f1032` inserts 7.5 ms of silence per loss. A 48-byte CVSD
-   packet carries 3 ms at 8 kHz. The current queue-loss event counts
-   packets without their lengths. Resolve that timing gap across both
-   projects. Investigate the [five transcript differences](status/mimus.md#transcript-differences)
-   in quantized inference. Offline replay reproduced all five.
+2. **Check Bluetooth audio on a headset.** Exercise discovery, capture,
+   disconnect and reopen through the [Classic API](designs/bluetooth-classic-api.md).
+   Queue loss counts 7.5 ms frames for mSBC. CVSD packet counts alone
+   cannot tell applications how much audio was lost. Keep [transcript
+   differences](status/mimus.md#transcript-differences) separate from capture.
 3. **Prepare the runner before any bench card write.** The daemon and client
    need the same [admission policy](board-runner.md). The host scratch
    registry needs the exact capacity in 512-byte sectors. Two independent
