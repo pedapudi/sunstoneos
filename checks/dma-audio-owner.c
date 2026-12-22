@@ -132,6 +132,8 @@ uint64_t os_dma0_pa(const void *p) { return host_to_pa(p); }
 void os_dma0_barrier(void) {}
 
 #include "../apps/os/dma.c"
+static int loopback, underrun_at_drq_disable;
+#define SUNSTONE_I2S_LOOPBACK loopback
 #include "../apps/os/audio.c"
 #include "../apps/os/capture.c"
 #include "../apps/os/quiesce.c"
@@ -313,7 +315,7 @@ int os_owner_pins(uint64_t owner, const struct a733_pin_request_banked *reqs, un
     assert(owner == A733_BOARD_AUDIO_OWNER && count == 3);
     assert(reqs[0].pin == 5 && reqs[1].pin == 6 && reqs[2].pin == (audio->client.playback ? 7u : 8u));
     for (unsigned i = 0; i < count; ++i)
-        assert(reqs[i].bank == A733_PIN_B && reqs[i].desired.function == 3);
+        assert(reqs[i].bank == A733_PIN_B && reqs[i].desired.function == (loopback ? 15 : 3));
     if (retained) *retained = 0;
     if (inject_pin_fail) return 0;
     out->id = ++pin_lease_count;
@@ -505,11 +507,13 @@ void os_owner_wr(uintptr_t a, uint32_t v)
             reg_i2s[off / 4u] = v & ~(UINT32_C(3) << 24);
             return;
         }
+        if (off == I2S_ICTL && !(v & BIT(7)) && (reg_i2s[off / 4u] & BIT(7)) && underrun_at_drq_disable)
+            reg_i2s[I2S_ISTA / 4u] |= BIT(6);
         if (off == I2S_ICTL && (v & BIT(7))) {
             assert(hw_dma.ch[0].enable && !(reg_i2s[I2S_CTL / 4u] & BIT(2)));
             reg_i2s[I2S_FSTA / 4u] = 120u << 16; /* first burst before TXEN */
         }
-        if (off == I2S_CTL && (v & BIT(2))) assert(reg_i2s[I2S_FSTA / 4u] == (120u << 16));
+        if (off == I2S_CTL && (v & BIT(2)) && !(reg_i2s[off / 4u] & BIT(2))) assert(reg_i2s[I2S_FSTA / 4u] == (120u << 16));
         reg_i2s[off / 4u] = v;
         return;
     }
@@ -642,6 +646,7 @@ static void reset_all(void)
     inject_pin_fail = inject_pll_no_lock = inject_gate_timeout = inject_i2s_overrun = 0;
     inject_copy_stall = inject_cyclic_postcheck_fail = inject_deadline_error = 0;
     sim_wait_result = 0;
+    underrun_at_drq_disable = 0;
     fail_local_update = local_updates = 0;
     inject_irq_readback = inject_initial_package = reject_disable = 0;
     last_wait_until = 0;
@@ -1233,7 +1238,7 @@ static void test_output(void)
     struct os_audio_stream_config cfg = {
         .format = {48000u, 2u, 16u, {0}}, .period_bytes = sizeof(samples), .playback = samples,
     };
-    enum { GOOD, UNDERRUN, SHORT, STUCK, CANCEL, PIN_BUSY, STOP_FAILED };
+    enum { GOOD, DELAYED, SHORT, STUCK, NO_PROGRESS, UNDERRUN, LATE_UNDERRUN, CANCEL, PIN_BUSY, STOP_FAILED };
     for (unsigned mode = GOOD; mode <= STOP_FAILED; ++mode) {
         reset_all();
         boot_services(1);
@@ -1247,6 +1252,9 @@ static void test_output(void)
         assert(ss_i2s_play(48000, 1, samples, sizeof(samples)) == -1);
         const struct ss_audio_format mic = {16000, 1, 16, 2048, 2048};
         assert(os_audio_capture_open(&mic, (uint8_t *)samples, sizeof(samples)) == -1);
+        /* Simulate stale count and errors inherited at open. */
+        reg_i2s[I2S_TXCNT / 4u] = 4096;
+        reg_i2s[I2S_ISTA / 4u] = 0x60;
         inject_pin_fail = mode == PIN_BUSY;
         pump_owner(4);
         if (mode == PIN_BUSY) {
@@ -1254,6 +1262,7 @@ static void test_output(void)
             continue;
         }
         assert(!ss_i2s_play_done() && active_pin_leases == 1);
+        assert(!reg_i2s[I2S_TXCNT / 4u] && !reg_i2s[I2S_ISTA / 4u]);
         assert((reg_i2s[I2S_CTL / 4u] & 0x107u) == 0x105u && reg_i2s[I2S_ICTL / 4u] == 128u);
         assert(reg_i2s[0x34 / 4] == 0x110003u && reg_i2s[0x48 / 4] == 0x10u);
         const struct a733_dma_descriptor *d = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*d));
@@ -1274,23 +1283,28 @@ static void test_output(void)
         if (mode == GOOD) verify_copy_still_works();
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending |= 4u;
-        reg_i2s[I2S_TXCNT / 4u] = mode == SHORT ? 2048u : 2056u;
+        /* Queue end with 64 words buffered and a stereo frame in flight.
+         * A delayed IRQ can instead see the last frame or even underrun. */
+        const int delayed = mode == DELAYED || mode == UNDERRUN || mode == LATE_UNDERRUN;
+        reg_i2s[I2S_TXCNT / 4u] = mode == NO_PROGRESS ? 0 : 2056u - (delayed ? 2u : 66u);
+        reg_i2s[I2S_FSTA / 4u] = (delayed ? 128u : 64u) << 16;
+        underrun_at_drq_disable = mode == LATE_UNDERRUN;
         if (mode == UNDERRUN) reg_i2s[I2S_ISTA / 4u] = BIT(6);
         pump_owner(4);
-        if (mode == GOOD || mode == STUCK) {
+        const int good = mode == GOOD || mode == DELAYED;
+        if (good || mode == STUCK || mode == SHORT) {
             assert(!ss_i2s_play_done() && active_pin_leases && !reg_i2s[I2S_ICTL / 4u]);
-            if (mode == GOOD) {
-                reg_i2s[I2S_FSTA / 4u] = 128u << 16;
-                reg_i2s[I2S_ISTA / 4u] = BIT(6);
-            }
-            sim_now_us += 1354; /* 65 frames at 48 kHz need 1354.17 us */
+            if (mode != STUCK) reg_i2s[I2S_FSTA / 4u] = 128u << 16;
+            reg_i2s[I2S_TXCNT / 4u] = mode == SHORT ? 2048u : 2056u + (delayed ? 128u : 64u);
+            reg_i2s[I2S_ISTA / 4u] = BIT(6);
+            sim_now_us += 1355; /* 65 frames take 1354.17 us, plus clock truncation. */
             pump_owner(4);
             assert(!ss_i2s_play_done() && active_pin_leases);
             ++sim_now_us;
             pump_owner(4);
         }
-        assert(ss_i2s_play_done() == (mode == GOOD ? 1 : -1));
-        if (mode == GOOD) {
+        assert(ss_i2s_play_done() == (good ? 1 : -1));
+        if (good) {
             assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
             assert(!ss_i2s_play_done());
         }
@@ -1300,8 +1314,93 @@ static void test_output(void)
     puts("PASS test 9: TX PCM and silence, shared DMA, tail drain, cancellation and fault retention");
 }
 
-int main(void)
+#include <setjmp.h>
+#include "../apps/i2s-loopback/main.c"
+static FILE *reports;
+static jmp_buf finished;
+static enum { ECHO, BAD_LAST, BAD_TAIL, RX_STALL } scenario;
+static unsigned phase;
+static uint64_t tx_start_us;
+uint64_t ss_counter_ticks(void) { return sim_now_us * 24u; }
+int ss_main_task(unsigned priority, uint32_t stack, uint32_t affinity) { return 1; }
+int ss_progress_window(uint64_t us) { return 1; }
+void ss_finish(const void *record, size_t bytes)
 {
+    assert(record == &result && bytes == 48);
+    if (reports) assert(fwrite(record, bytes, 1, reports) == 1);
+    longjmp(finished, 1);
+}
+
+void ss_wait_until(uint64_t until)
+{
+    assert(sim_now_us < until);
+    if (!phase++) {
+        pump_owner(4);
+        assert((reg_i2s[I2S_CTL / 4u] & 0x10fu) == 0x10fu && reg_i2s[I2S_ICTL / 4u] == 0x88u);
+        assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable && hw_dma.ch[2].irq_en == 12);
+        const struct a733_dma_descriptor *tx = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*tx));
+        const struct a733_dma_descriptor *rx = (const void *)pa_to_host(hw_dma.ch[2].active_desc, sizeof(*rx));
+        assert(desc_word(rx, 1) == 0x02532010u && desc_word(tx, 2) == 0x02532020u);
+        assert(desc_word(tx, 3) == 4112 && desc_word(rx, 3) == 4112 && desc_word(rx, 5) == DMA_LINK_END);
+        int16_t *dst = (void *)pa_to_host(desc_word(rx, 2), 4112);
+        memcpy(dst, pa_to_host(desc_word(tx, 1), 4112), 4112);
+        if (scenario == BAD_LAST) dst[2047] ^= 1;
+        if (scenario == BAD_TAIL) dst[2055] ^= 1;
+        tx_start_us = sim_now_us;
+        /* Model the queue interrupt with 64 sample periods still to go,
+         * one sample in flight and the rest buffered. */
+        sim_now_us += (2056u - 64u) * 1000000u / 16000u;
+        hw_dma.ch[0].enable = 0;
+        hw_dma.ch[0].pending = 4;
+        reg_i2s[I2S_FSTA / 4u] = (128u - 63u) << 16;
+    } else if (phase == 2) {
+        assert(reg_i2s[I2S_ICTL / 4u] == 8u && active_pin_leases);
+        sim_now_us += 4000;
+        reg_i2s[I2S_FSTA / 4u] = 128u << 16;
+        if (scenario != RX_STALL) {
+            hw_dma.ch[2].enable = 0;
+            hw_dma.ch[2].pending = 4;
+        }
+    } else {
+        assert(phase == 3);
+        sim_now_us = audio->period_deadline_us;
+        reg_i2s[I2S_ISTA / 4u] = BIT(6);
+    }
+    reg_i2s[I2S_TXCNT / 4u] = (uint32_t)((sim_now_us - tx_start_us) * 16000u / 1000000u);
+    pump_owner(4);
+}
+
+static void test_loopback(void)
+{
+    loopback = 1;
+    for (scenario = ECHO; scenario <= RX_STALL; ++scenario) {
+        reset_all();
+        boot_services(1);
+        memset(&result, 0, sizeof(result));
+        phase = 0;
+        if (!setjmp(finished)) i2s_loopback_main();
+        assert(main_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
+        if (scenario != RX_STALL) {
+            assert(result.queue_end.txcnt == 2056u - 64u && !result.queue_end.ista);
+            assert(result.drain.txcnt > 2056 && result.drain.ista == BIT(6));
+            assert(result.drain.fsta == (128u << 16));
+            assert(!result.leading && result.silent == 8u - (scenario == BAD_TAIL));
+            assert(result.mismatches == (scenario == BAD_LAST));
+            assert(result.first == 0x5a35 && result.last == (pattern[2047] ^ (scenario == BAD_LAST)));
+            if (scenario == BAD_LAST) assert(result.first_mismatch == 2047);
+        }
+        assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[2].enable);
+        assert(!hw_dma.ch[2].irq_en && !hw_dma.ch[2].desc && !reg_i2s[I2S_ICTL / 4u]);
+        trigger_os_stop();
+        assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE);
+    }
+    loopback = 0;
+    puts("PASS test 10: internal loopback application, corrupted PCM or silence and missing RX completion");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) assert((reports = fopen(argv[1], "wb")));
     test_untouched_and_idle_stop();
     test_ram_copy_lifecycle();
     test_scalar_capture();
@@ -1311,6 +1410,8 @@ int main(void)
     test_audio_fault_containment();
     test_dma_faults_and_stats_distinction();
     test_output();
-    puts("PASS dma-audio-owner: all 9 real-owner test suites passed");
+    test_loopback();
+    if (reports) assert(!fclose(reports));
+    puts("PASS dma-audio-owner: all 10 real-owner test suites passed");
     return 0;
 }

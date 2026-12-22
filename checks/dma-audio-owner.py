@@ -2,6 +2,7 @@
 """Exercise the real DMA0 and I2S0 straight-line device owner on the host under ASan/UBSan."""
 import argparse
 import json
+import runpy
 import subprocess
 from pathlib import Path
 
@@ -9,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = [
     'apps/os/dma.c', 'apps/os/dma-internal.h', 'apps/os/audio.c', 'apps/os/audio-stream.h',
+    'apps/i2s-loopback/main.c', 'apps/i2s-loopback/loopback.h', 'apps/i2s-loopback/host.py',
     'apps/os/capture.c', 'apps/os/capture.h', 'apps/os/quiesce.c', 'apps/os/device-owner.h',
     'drivers/dma/a733_dma.c', 'drivers/audio/a733_i2s.c', 'drivers/clock/a733_clock_leases.c',
     'include/a733_dma.h', 'include/a733_dma_regs.h', 'include/a733_i2s.h', 'include/sunstone_dma.h',
@@ -43,17 +45,24 @@ def main():
         '-o', str(binary),
     ]
     subprocess.run(cmd, check=True)
-    res = subprocess.run([str(binary)], capture_output=True, text=True)
+    reports = out / 'loopback.bin'
+    res = subprocess.run([str(binary), str(reports)], capture_output=True, text=True)
     (out / 'run.log').write_text(res.stdout + res.stderr)
     if res.returncode != 0:
         print(res.stdout)
         print(res.stderr)
         raise SystemExit(res.returncode)
+    decoder = runpy.run_path(str(ROOT / 'apps/i2s-loopback/host.py'))
+    data = reports.read_bytes()
+    assert len(data) == 4 * 48
+    for i in range(4):
+        record = decoder['decode'](data[i * 48:(i + 1) * 48])
+        assert bool(decoder['failures'](record)) == (i != 0), record
     print(res.stdout.strip())
     (out / 'result.json').write_text(json.dumps({
         'passed': True,
         'physical_access': False,
-        'suites': 9,
+        'suites': 10,
     }, indent=2) + '\n')
 
 

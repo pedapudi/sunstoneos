@@ -20,13 +20,46 @@ it. Each request transmits one period on DMA0 channel 0. RAM copies
 continue on channel 1. Runs have gaps between them.
 
 The [owner](../apps/os/audio.c) appends eight silent samples so the last
-data frame precedes the end of the FIFO. The A733 manual §17.1.8.11 defines
-TXCNT as writes into that FIFO. After a clean DMA completion with the full
-sample count, the owner allows time for a full FIFO and one more frame,
-then checks for an empty FIFO and retires the channel. A late interrupt
-that first observes underrun at DMA completion fails the run. The
-`ss_i2s_play_done` result covers these checks. Physical output timing
-and the last data frame still need a logic analyzer.
+data frame precedes the end of the FIFO. DMA queue end confirms transfer
+of the descriptor (A733 User Manual §13.1.4.3). The owner checks for
+transmit progress and rejects underrun or overrun through that observation.
+A delayed interrupt can therefore fail a run.
+
+The manual describes TXCNT as a count of writes into the FIFO (§17.1.8.11).
+[Internal loopback measurements](evidence/audio.jsonl) show a count below
+the submitted length at queue end and above it after the FIFO emptied.
+The owner allows time for a full FIFO and one frame in flight. It then
+requires 128 free FIFO words, a count at least as large as the submitted
+sample count including silence, and no overrun. Underrun during this drain
+can indicate the end of silence. A successful `ss_i2s_play_done` also
+requires DMA retirement. External timing and the last data frame on PB7
+still need a logic analyzer.
+
+## Internal playback check
+
+The [loopback application](../apps/i2s-loopback/main.c) sends 2,048 signed
+16-bit samples at 16 kHz through the finite output service. The diagnostic
+image leases PB5, PB6 and PB7 with their muxes disabled. It connects DOUT0
+to DIN0 inside I2S0 using LOOP (A733 User Manual §17.1.8.1). DMA0 channel 2
+captures 2,056 words, including the silent tail, in the unused half of the
+playback allocation. The owner arms receive before transmit and enables
+both directions together. It stops receive at queue end, checks the usual
+transmit drain and retires both channels before publishing the capture.
+
+Build [the OS image](os-image.md#build-an-os-image) with
+`-DSUNSTONE_APPLICATION=i2s-loopback` and target
+`sunstone-a733-os-i2s-loopback`. The bench run takes no inputs. Use
+[the decoder](../apps/i2s-loopback/host.py) to check completion, every
+sample and at least one silent word after the final sample. Initial idle
+words reduce the remaining space for silence. The 24 MHz counter measures
+request through completion, including setup, drain and task wake. The
+nominal payload lasts 128 ms.
+
+The diagnostic runs the same transmit checks as ordinary playback.
+It records TXCNT, ISTA and FSTA at queue end and drain. The registers
+can change between reads. The [owner model](../checks/dma-audio-owner.py)
+covers delayed interrupts, short counts, underrun, corrupted data or
+silence and missing receive completion.
 
 ## Internal loopback measures DMA period handling
 
