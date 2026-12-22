@@ -257,6 +257,14 @@ struct ss_udp *ss_udp_open_on(uint16_t port, uint32_t buffer_bytes)
     return NULL;
 }
 
+int ss_udp_local_port(struct ss_udp *u)
+{
+    struct ss_tcp *t = &u->t;
+    const int open = opened(t);
+    if (open != 1) return open;
+    return ss_sock_status(&t->ring) & SS_ST_ERROR ? -1 : t->call.handle;
+}
+
 int ss_udp_send(struct ss_udp *u, uint32_t address, uint16_t port, const void *data, size_t bytes)
 {
     if (!bytes || bytes > SS_UDP_MAX_PAYLOAD_BYTES) return -1;

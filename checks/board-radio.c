@@ -457,7 +457,7 @@ static uint16_t udp_call_port,udp_call_taken;
 struct net_sock *net_udp_open(struct net *n,uint16_t port,const struct net_sock_opts *o)
 {
     assert(n==&fake_net);
-    if(o){udp_call_port=port;return port==udp_call_taken?NULL:&udp_call_socket;}
+    if(o){udp_call_port=port;return port&&port==udp_call_taken?NULL:&udp_call_socket;}
     assert(!port);
     return sock_open(PEER_DISCOVERY,1u<<20,1u<<20);
 }
@@ -472,6 +472,7 @@ struct net_sock *net_tcp_connect(struct net *n,uint32_t addr,uint16_t port,const
 struct net_sock *net_tcp_listen(struct net *n,uint16_t port,const struct net_sock_opts *o,unsigned backlog)
 {(void)n;(void)port;(void)o;(void)backlog;assert(0);return NULL;}
 struct net_sock *net_tcp_accept(struct net_sock *listener){(void)listener;assert(0);return NULL;}
+uint16_t net_sock_port(const struct net_sock *s){assert(s==&udp_call_socket);return udp_call_port?udp_call_port:54321;}
 void net_sock_set_app(struct net_sock *s,void *app){(void)app;assert(s==&udp_call_socket);}
 struct ss_shared *net_sock_shared(struct net_sock *s,uint8_t **tx,uint8_t **rx)
 {assert(s&&(s==net_open||s==&udp_call_socket));if(s==&udp_call_socket){*tx=*rx=NULL;return &s->sh;}*tx=s->tx;*rx=s->rx;return &s->sh;}
@@ -667,6 +668,11 @@ static void udp_calls(void)
     assert(sunstone_net_call_post(&open));
     owner_calls(&app,1);
     assert(atomic_load(&open.state)==SUNSTONE_NET_CALL_DONE&&open.result==1&&open.sock==&udp_call_socket&&udp_call_port==5000);
+    assert(open.handle==5000);
+    struct sunstone_net_call automatic={.op=SUNSTONE_NET_CALL_UDP,.task=client_task,.ring_bytes=4096};
+    assert(sunstone_net_call_post(&automatic));
+    owner_calls(&app,1);
+    assert(atomic_load(&automatic.state)==SUNSTONE_NET_CALL_DONE&&automatic.result==1&&!automatic.port&&automatic.handle==54321);
     udp_call_taken=5001;
     struct sunstone_net_call taken={.op=SUNSTONE_NET_CALL_UDP,.task=client_task,.port=5001,.ring_bytes=4096};
     assert(sunstone_net_call_post(&taken));

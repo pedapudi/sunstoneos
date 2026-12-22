@@ -114,7 +114,11 @@ static void serve(void)
         if (!offline) { remote = (struct net_sock){0}; give(c, &remote); }
     } else if (c->op == SUNSTONE_NET_CALL_UDP) {
         assert(c->ring_bytes == udp_ring && c->port == udp_port);
-        if (!udp_taken) { remote = (struct net_sock){0}; give(c, &remote); }
+        if (!udp_taken) {
+            c->handle = c->port ? c->port : 54321;
+            remote = (struct net_sock){0};
+            give(c, &remote);
+        }
     } else if (c->op == SUNSTONE_NET_CALL_MDNS_PUBLISH) {
         assert(!strcmp(c->name, mdns_name));
         assert(c->type ? !strcmp(c->type, "_demo._tcp") && c->port == 8080 && c->txt_bytes == 9 &&
@@ -305,8 +309,10 @@ int main(void)
     assert(!ss_udp_open(0));
     (void)woken();      /* the last close left a notification */
     struct ss_udp *u = ss_udp_open(DATAGRAMS);
+    assert(u && ss_udp_local_port(u) == 0);
     assert(u && !ss_udp_send(u, 0xe00000fb, 5353, "query", 5) && !ss_udp_receive(u, data, sizeof(data), NULL, NULL) && !woken());
     serve();
+    assert(ss_udp_local_port(u) == 54321 && !posted);
     assert(woken() && ss_udp_send(u, 0xe00000fb, 5353, "query", 0) == -1 && ss_udp_send(u, 0xe00000fb, 5353, data, DATAGRAMS - 7) == -1);
     static const char third[] = "third message";
     assert(ss_udp_send(u, 0xe00000fb, 5353, "query", 5) == 1 && ss_udp_send(u, 0xe00000fb, 5353, "again", 5) == 1);
@@ -343,14 +349,16 @@ int main(void)
     assert(!woken() && !ss_udp_send(u, 0xe00000fb, 5353, third, sizeof(third) - 1));
     remote.kernel.status |= SS_ST_ERROR;
     publish(&remote);
+    assert(ss_udp_local_port(u) == -1);
     assert(woken() && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1 && ss_udp_send(u, 1, 1, "x", 1) == -1);
     ss_udp_close(u);
     assert(remote.closed && !posted && !live);
     /* A port the application chooses reaches the network task; one that is taken fails the socket as a failed open. */
     udp_port = 5000;
     u = ss_udp_open_on(5000, DATAGRAMS);
-    assert(u);
+    assert(u && ss_udp_local_port(u) == 0);
     serve();
+    assert(ss_udp_local_port(u) == 5000);
     assert(woken() && ss_udp_send(u, 0xe00000fb, 5353, "query", 5) == 1);
     ss_udp_close(u);
     assert(remote.closed && !posted && !live);
@@ -358,6 +366,7 @@ int main(void)
     u = ss_udp_open_on(5000, DATAGRAMS);
     assert(u);
     serve();
+    assert(ss_udp_local_port(u) == -1);
     assert(woken() && ss_udp_send(u, 1, 1, "x", 1) == -1 && ss_udp_receive(u, data, sizeof(data), NULL, NULL) == -1);
     ss_udp_close(u);
     assert(!posted && !live);
