@@ -58,6 +58,12 @@ ends these renewals, and WDT0 then resets the board within the remaining
 interval. A stop that the OS asks for renews while it is inside its bound and
 ends the OS itself (`os_stop_supervise`).
 
+If the supervisor records the first failure, the [decoder](../tools/a733-crumbs.py)
+uses the dedicated `SUNSTONE_CRUMB_BOARD_STOP` site to read the reason,
+one-based task number and age in milliseconds from the caller word.
+Other sites retain address decoding. An older unmarked record requires
+the matching source to distinguish a supervisor report from an address.
+
 When an OS contract was staged, the [EL3 stop](../apps/os/boot.c)
 (`a733_smp_stop`) records `EL3_STOP` and the stop status/detail in LAST. It
 never feeds or disarms WDT0: the watchdog armed before the OS owns the reset.

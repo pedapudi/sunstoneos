@@ -199,9 +199,12 @@ A stop during recovery closes admission to further reads. If the stop arrives
 while the owner re-identifies the card, the owner retires the media and
 returns an I/O error without copying the staging buffer. The [owner
 model](../checks/os-quiesce-storage-wait.c) covers that boundary for a
-4 MiB request. Controller retention has a separate lifetime. Identification
-may continue to its own deadline so that the platform can reset the
-controller safely. Account for that deadline when budgeting shutdown.
+4 MiB request. Masking the interrupt, closing the card and handling a
+failed close share the earliest observed stop deadline. Moving to another
+shutdown class cannot extend that deadline. While identification is active,
+the platform can refuse a reset. If time runs out, shutdown reports a
+failure and keeps the DMA buffers and descriptors reserved. A failed read
+alone provides no evidence that DMA stopped.
 [Platform retention](../drivers/storage/a733_mmc_platform.c) ·
 [Owner cleanup](../apps/os/large_sd.c)
 

@@ -54,7 +54,7 @@ passed all of them. Host models check software behavior. Only the
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified mono and stereo playback at 16 kHz. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
-| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, mixed transforms and exact 1080p YUYV scaling to 224 × 224 on generated input | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
+| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, output-axis flips after a 90° rotation and exact 1080p YUYV scaling to 224 × 224 on generated input | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
@@ -105,10 +105,11 @@ DMA still needs proof.
 
 **Sustained concurrency.** The [one-minute comparisons](status/latency.md#control-work-under-sustained-load)
 on 3-1 met every GPADC0 read deadline with five streams and both queues
-advancing. Across 60,000 CPU7 wakes, p99.99 was 23.042 µs. IRQ service
-averaged 3.884 µs, but cleanup grew to 1.521 µs and 57,300 wakes
-exceeded 10 µs. Investigate lock delays and task selection before
-changing the saved frame again. Physical GPIO timing remains open.
+advancing. The [instrumented sweep](status/latency.md#control-work-under-sustained-load)
+paired 60,000 CPU7 wakes. The early IRQ timestamp came within 0.417 µs
+on the seven slowest wakes. Six were already over 10 µs by the switch
+request. Wake p99.99 was 23.042 µs. Read completion p99.99 was 407.875 µs.
+Physical GPIO timing remains open.
 
 **Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
 the GPU drained three jobs, the NPU kept working and both queues resumed
@@ -161,8 +162,9 @@ a read-only comparison on 3-1. Keep the 2,040-sector default. The
 8,192-sector limit gained 2.5% throughput but required 3 MiB plus 4 KiB
 more staging memory and raised the longest request from 11.936 to
 46.039 ms. A [modeled stop](status/storage.md) during re-identification
-retired the media with zero bytes returned. Hardware retention may still
-wait for identification to finish. Verify that bound separately.
+retired the media with zero bytes returned. The owner keeps the earliest
+observed stop deadline through interrupt masking, close and retention.
+Verify physical DMA containment separately.
 
 Follow the [landing workflow](landing.md) for integration. The
 [development flow review](reviews/development-flow.md) explains how to
