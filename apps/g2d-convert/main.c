@@ -1,5 +1,5 @@
 /* Packed 4:2:2 conversion to ARGB8888 with BT.601 limited range (docs/g2d-os.md#packed-conversion-stage).
- * Frame P tests both byte orders at the original size. Frame R isolates the linear vertical filter.
+ * Frame P tests all four byte orders at the original size. Frame R isolates the linear vertical filter.
  * Frame Q exercises both passes on random pixels. The host compares every scaled Q pixel.
  *
  * Frame P is stage 9's luma-sweep frame from a new seed: random luma, except every fourth row, which steps through
@@ -40,19 +40,23 @@ void g2d_convert_init(void);
 #define RH 250u                                 /* frame R's output height */
 #define SCALE_STRIDE (SW * 4u + 64u)
 #define COLUMN 112u
-#define OPS 4u
+#define ORDERS 4u
+#define OPS (ORDERS + 2u)
 #define BACKGROUND 0x5au
 enum {DONE = 1, REFUSED = 2, CLOSE_FAILED = 3, RUN_FAILED = 4, NO_SURFACE = 5};
 enum {UNSCALED = 0, RAMP = 1, RANDOM = 2};
 static const struct {uint32_t format; uint64_t frame; uint32_t kind, ow, oh, stride, offset;} plan[OPS] = {
     {SS_G2D_FORMAT_YUYV, FRAME_P, UNSCALED, FW, FH, CONV_STRIDE, 0},
     {SS_G2D_FORMAT_UYVY, FRAME_PU, UNSCALED, FW, FH, CONV_STRIDE, 0},
+    /* Keep the source bytes fixed. These orders exchange U and V. */
+    {SS_G2D_FORMAT_YVYU, FRAME_P, UNSCALED, FW, FH, CONV_STRIDE, 0},
+    {SS_G2D_FORMAT_VYUY, FRAME_PU, UNSCALED, FW, FH, CONV_STRIDE, 0},
     {SS_G2D_FORMAT_YUYV, FRAME_R, RAMP, SW, RH, SCALE_STRIDE, 0x140000},
     {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, SW, SH, SCALE_STRIDE, 0x1c0000}};
 static const uint32_t conv_rows[2] = {100, 333};
 /* The byte positions of Y0, U, Y1 and V in a 4-byte pair for each packed order, the order of the format codes: YUYV,
  * UYVY, YVYU, VYUY. */
-static const uint8_t order_bytes[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {0, 3, 2, 1}, {1, 2, 3, 0}};
+static const uint8_t order_bytes[ORDERS][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {0, 3, 2, 1}, {1, 2, 3, 0}};
 /* One operation's record. Unscaled conversions: mismatch[k] counts the even pixels whose R, G and B bytes differ from
  * the table applied to their pair's bytes read in packed order k (YUYV, UYVY, YVYU, VYUY), and order is the first
  * order with none plus one, 0 for none. Frame-R scales: nonconstant_rows counts output rows whose words are
@@ -61,7 +65,7 @@ static const uint8_t order_bytes[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {0, 3, 2, 
 struct g2d_convert_op {
     uint32_t result, csc, format, reserved0, w, h, ow, oh, out_offset, out_stride;
     uint32_t rect_crc, exact_crc, interior_crc, padding_crc, alpha_ff, alpha_other;
-    uint32_t mismatch[4], order, nonconstant_rows, kind, reserved;
+    uint32_t mismatch[ORDERS], order, nonconstant_rows, kind, reserved;
     struct ss_g2d_done done;
 };
 struct g2d_convert_result {
@@ -73,7 +77,7 @@ struct g2d_convert_result {
     struct ss_g2d_info info;
     struct ss_g2d_closed closed;
     struct g2d_convert_op op[OPS];
-    uint8_t conv_row[2][2][FW * 4];
+    uint8_t conv_row[ORDERS][2][FW * 4];
     uint32_t column[RH];
     uint8_t scaled[SW * SH * 4];
 };
@@ -83,7 +87,7 @@ _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_conve
 const uint32_t ss_result_bytes = sizeof(struct g2d_convert_result);
 _Static_assert(offsetof(struct g2d_convert_result, clock_line) == 96 && offsetof(struct g2d_convert_result, info) == 224 &&
                offsetof(struct g2d_convert_result, closed) == 616 && offsetof(struct g2d_convert_result, op) == 648 &&
-               offsetof(struct g2d_convert_result, conv_row) == 2024 && sizeof(struct g2d_convert_result) == 213968,
+               offsetof(struct g2d_convert_result, conv_row) == 2712 && sizeof(struct g2d_convert_result) == 224896,
                "apps/g2d-convert/host.py decodes this layout");
 
 static uint32_t next(uint32_t *x)
@@ -202,12 +206,12 @@ static void order_counts(struct g2d_convert_op *o, const uint8_t *out, const uin
         for (uint32_t x = 0; x < FW; x += 2) {
             const uint8_t *p = frame + (size_t)y * PACKED_STRIDE + 2 * x;
             const uint32_t got = word(out + (size_t)y * o->out_stride + x * 4) & 0xffffffu;
-            for (unsigned k = 0; k < 4; ++k) {
+            for (unsigned k = 0; k < ORDERS; ++k) {
                 const uint8_t *b = order_bytes[k];
                 o->mismatch[k] += (csc(t, p[b[0]], p[b[1]], p[b[3]]) & 0xffffffu) != got;
             }
         }
-    for (unsigned k = 0; k < 4 && !o->order; ++k)
+    for (unsigned k = 0; k < ORDERS && !o->order; ++k)
         if (!o->mismatch[k]) o->order = k + 1;
 }
 static void measure(struct g2d_convert_op *o, const uint8_t *out, const uint8_t *frame)
@@ -242,7 +246,7 @@ void g2d_convert_main(void)
 {
     static struct g2d_convert_result result;
     result.magic = G2D_CONVERT_MAGIC;
-    result.stage = 10;
+    result.stage = 11;
     result.seed = G2D_CONVERT_SEED;
     result.main_core = ss_main_core();
     result.start_ticks = ss_counter_ticks();
