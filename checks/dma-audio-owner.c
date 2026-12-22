@@ -236,7 +236,7 @@ static TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFu
 {
     (void)stack;
     assert(!space && entry == dma_task && !strcmp(name, "os-dma") && words == 2048 && !arg && priority == 5 &&
-           task == &dma_tcb && affinity == 1);
+           priority == os_dma_owner.priority && task == &dma_tcb && affinity == 1);
     return (TaskHandle_t)task;
 }
 

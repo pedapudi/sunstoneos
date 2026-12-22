@@ -489,7 +489,8 @@ int os_pcie_pins(struct a733_pin_handoff *pins)
 int os_pcie_start(void)
 {
     if(!os_owner_register(&os_pcie_owner,OS_QUIESCE_PCIE,OS_SERVICE_PCIE))return 0;
-    os_pcie_owner.task=os_guarded_task_create_affinity(pcie_task,"os-pcie",4096,NULL,OS_PRIORITY_PCIE,&owner_tcb,1);
+    os_pcie_owner.priority=OS_PRIORITY_PCIE;
+    os_pcie_owner.task=os_guarded_task_create_affinity(pcie_task,"os-pcie",4096,NULL,os_pcie_owner.priority,&owner_tcb,1);
     return os_pcie_owner.task!=NULL;
 }
 

@@ -514,7 +514,8 @@ int os_deinterlace_start(void)
     /* The row is registered before the power service first runs; the owner's first open requests it. */
     if(!os_owner_domain_register(&di.domain,&owner,1,OWNER_ID))return 0;
     if(!os_owner_register(&owner,OS_QUIESCE_DEINTERLACE,OS_SERVICE_DEINTERLACE))return 0;
-    owner.task=os_guarded_task_create_affinity(deinterlace_task,"os-deinterlace",4096,NULL,OS_PRIORITY_DEINTERLACE,&owner_tcb,os_elastic_affinity());
+    owner.priority=OS_PRIORITY_DEINTERLACE;
+    owner.task=os_guarded_task_create_affinity(deinterlace_task,"os-deinterlace",4096,NULL,owner.priority,&owner_tcb,os_elastic_affinity());
     os_elastic_track(owner.task);
     return owner.task!=NULL;
 }

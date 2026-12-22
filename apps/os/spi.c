@@ -269,7 +269,8 @@ int os_spi_pins(struct a733_pin_handoff *pins)
 int os_spi_start(void)
 {
     if(!os_owner_register(&owner,OS_QUIESCE_SPI,OS_SERVICE_SPI))return 0;
-    owner.task=os_guarded_task_create_affinity(spi_task,"os-spi",4096,NULL,OS_PRIORITY_SPI,&owner_tcb,1);
+    owner.priority=OS_PRIORITY_SPI;
+    owner.task=os_guarded_task_create_affinity(spi_task,"os-spi",4096,NULL,owner.priority,&owner_tcb,1);
     return owner.task!=NULL;
 }
 

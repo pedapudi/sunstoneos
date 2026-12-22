@@ -742,7 +742,8 @@ int os_ce_start(void)
 {
     if (!os_owner_register(&ce_owner, OS_QUIESCE_CE, OS_SERVICE_CE)) return 0;
     /* Bound to the service core (core 0), where INTID 200 is routed (apps/os/image-tables.c) and bring_up checks portGET_CORE_ID(). */
-    ce_owner.task = os_guarded_task_create_affinity(ce_task, "os-ce", 2048, NULL, OS_PRIORITY_CE, &ce_tcb,
+    ce_owner.priority = OS_PRIORITY_CE;
+    ce_owner.task = os_guarded_task_create_affinity(ce_task, "os-ce", 2048, NULL, ce_owner.priority, &ce_tcb,
                                                     (UBaseType_t)(1u << A733_SMP_SERVICE_CORE));
     return ce_owner.task != NULL;
 }

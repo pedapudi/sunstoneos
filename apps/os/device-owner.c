@@ -148,30 +148,8 @@ static enum os_quiesce_result owner_quiesce_step(struct os_quiesce *q)
     else if(os_quiesce_result(q)==OS_QUIESCE_PENDING)xTaskNotifyGive(o->task);
     return os_quiesce_result(q);
 }
-static unsigned owner_priority(enum os_service service)
-{
-    switch(service){
-    case OS_SERVICE_VIDEO_DECODE: return OS_PRIORITY_VIDEO_DECODE;
-    case OS_SERVICE_VIDEO_ENCODE: return OS_PRIORITY_VIDEO_ENCODE;
-    case OS_SERVICE_DMA: return OS_PRIORITY_DMA;
-    case OS_SERVICE_CE: return OS_PRIORITY_CE;
-    case OS_SERVICE_I2C: return OS_PRIORITY_I2C;
-    case OS_SERVICE_SERIAL: return OS_PRIORITY_SERIAL;
-    case OS_SERVICE_HIO: return OS_PRIORITY_HIO;
-    case OS_SERVICE_RTC: return OS_PRIORITY_RTC;
-    case OS_SERVICE_G2D: return OS_PRIORITY_G2D;
-    case OS_SERVICE_ADC: return OS_PRIORITY_ADC;
-    case OS_SERVICE_SPI: return OS_PRIORITY_SPI;
-    case OS_SERVICE_DEINTERLACE: return OS_PRIORITY_DEINTERLACE;
-    case OS_SERVICE_PCIE: return OS_PRIORITY_PCIE;
-    case OS_SERVICE_CAMERA: return OS_PRIORITY_CAMERA;
-    case OS_SERVICE_DISPLAY: return OS_PRIORITY_DISPLAY;
-    default: return OS_PRIORITY_APPLICATION;
-    }
-}
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
 {
-    o->priority=owner_priority(service);
     o->quiesce.owner=who;o->quiesce.order=OS_QUIESCE_DEVICES;o->quiesce.device=OS_QUIESCE_DEVICE(service);
     o->quiesce.step=owner_quiesce_step;
     return os_quiesce_register(&o->quiesce);
