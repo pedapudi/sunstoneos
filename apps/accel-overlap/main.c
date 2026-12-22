@@ -416,16 +416,24 @@ static uint32_t npu_output_differs(void)
         if (r < 0 || now() - began > 48000000u) fail(0x020, (uint32_t)r);
         taskYIELD();
     }
-    struct ss_npu_tensor t;
+    struct ss_npu_tensor t = {0};
     /* The tensor may be longer than the simulator's output (alignment); its first bytes are the output. */
     if (!ss_npu_queue_tensor(queue, relu, SS_NPU_OUTPUT, 0, &t) || t.bytes < npu_reference_bytes) fail(0x021, (uint32_t)t.bytes);
     return memcmp(t.data, npu_reference, npu_reference_bytes) != 0;
 }
 static void npu_submit(struct ss_npu_fence *fence)
 {
-    int r;
-    while ((r = ss_npu_queue_submit(queue, relu, (struct ss_npu_fence){0}, NPU_TIMEOUT_US, fence)) == 0) taskYIELD();
-    if (r < 0) fail(0x022, (uint32_t)r);
+    /* Zero can mean either backpressure or a refused request. Start the retry
+     * budget only on a stall so a normal submit needs no counter read. */
+    uint64_t stalled = 0;
+    for (;;) {
+        const int r = ss_npu_queue_submit(queue, relu, (struct ss_npu_fence){0}, NPU_TIMEOUT_US, fence);
+        if (r == 1) return;
+        if (r < 0) fail(0x022, (uint32_t)r);
+        if (!stalled) stalled = now();
+        else if (now() - stalled >= 24u * NPU_TIMEOUT_US) fail(0x022, 0);
+        taskYIELD();
+    }
 }
 static void npu_finish(struct ss_npu_fence fence)
 {
@@ -457,6 +465,13 @@ static void npu_serial(struct accel_overlap_device *d)
 /* Pipelined jobs at the declared depth until the end time (or, continuous, until the main task stops them). */
 static void npu_pipelined(struct accel_overlap_device *d, int continuous)
 {
+    /* Registration or the preceding segment's final acquire gives us the output.
+     * Invalidate the previous answer at the first ReLU value, outside row padding.
+     * The first submit cleans its cache line. A wholly stale phase must fail. */
+    struct ss_npu_tensor output;
+    if (!ss_npu_queue_tensor(queue, relu, SS_NPU_OUTPUT, 0, &output)) fail(0x021, 0);
+    ((uint8_t *)output.data)[0] = (uint8_t)~npu_reference[0];
+    if (!ss_npu_queue_dirty(queue, relu, SS_NPU_OUTPUT, 0, 0, 1)) fail(0x03b, 0);
     unsigned submitted = 0, completed = 0;
     const uint64_t began = now();
     atomic_store_explicit(&npu_completions, 0, memory_order_relaxed);
@@ -475,7 +490,7 @@ static void npu_pipelined(struct accel_overlap_device *d, int continuous)
     }
     d->pipelined_ticks = now() - began;
     d->pipelined_jobs = completed;
-    if (npu_output_differs()) { ++d->mismatches; fail(0x026, completed); }
+    if (!completed || npu_output_differs()) { ++d->mismatches; fail(0x026, completed); }
 }
 /* Read the whole file at path into CPU memory from the ledger: 0, or a nonzero step. */
 static unsigned load(const char *path, struct ss_span *span)
@@ -496,6 +511,7 @@ static unsigned load(const char *path, struct ss_span *span)
 static void npu_producer(void *unused)
 {
     (void)unused;
+    (void)await_area(&stream_area); /* main_task is published with the stream allocation. */
     /* The graph pack (tools/npu-external-pack.py: "NMDL", version, a 64-bit count, then the index) and the vectors
      * (pack.py), the files /input/models and /input/vectors. */
     struct ss_span models, vectors_span;
@@ -512,27 +528,36 @@ static void npu_producer(void *unused)
     memcpy(pack_head, models.base, sizeof(pack_head));
     memcpy(&pack_count, (const uint8_t *)models.base + 8, sizeof(pack_count));
     if (pack_head[0] != 0x4c444d4eu || !pack_count || pack_count > ACCEL_OVERLAP_NPU_GRAPHS) fail(0x03d, pack_head[0]);
+    /* Both versions start with magic and version. Check the complete header
+     * before reading any offsets or copying the graph table. */
+    if (vectors_bytes < sizeof(*v2) || v->magic != ACCEL_OVERLAP_VECTORS_MAGIC) fail(0x030, (uint32_t)vectors_bytes);
+    size_t end;
+    if (v->version == 1 && pack_count == 1 && vectors_bytes >= sizeof(*v)) {
+        end = sizeof(*v);
+        graph_vectors[0] = (struct accel_overlap_vectors_graph){v->input_offset, v->input_bytes, v->reference_offset,
+                                                                v->reference_bytes};
+    } else if (v->version == 2 && v2->count == pack_count) {
+        end = sizeof(*v2) + pack_count * sizeof(v2->graph[0]);
+        if (end > vectors_bytes) fail(0x030, (uint32_t)vectors_bytes);
+        memcpy(graph_vectors, v2->graph, pack_count * sizeof(v2->graph[0]));
+    } else fail(0x030, v->version);
+    graph_count = (unsigned)pack_count;
+    /* pack.py writes each input and its reference in graph order, with optional gaps. */
+    for (unsigned g = 0; g < graph_count; ++g) {
+        const struct accel_overlap_vectors_graph *e = &graph_vectors[g];
+        if (!e->input_bytes || e->input_offset < end || e->input_offset > vectors_bytes ||
+            e->input_bytes > vectors_bytes - e->input_offset) fail(0x038, g);
+        end = (size_t)e->input_offset + e->input_bytes;
+        if (!e->reference_bytes || e->reference_offset < end || e->reference_offset > vectors_bytes ||
+            e->reference_bytes > vectors_bytes - e->reference_offset) fail(0x038, g);
+        end = (size_t)e->reference_offset + e->reference_bytes;
+    }
     /* One slot per graph of the pack, each sized from its graph, and the ring's depth in flight. */
     const struct ss_npu_config config = {.slots = (uint32_t)pack_count, .in_flight = ACCEL_OVERLAP_NPU_IN_FLIGHT,
         .graphs = (uint32_t)pack_count, .pack = models.base, .pack_bytes = models.bytes};
     int npu_opened;
     while ((npu_opened = ss_npu_open(&config)) == 0) { live(); vTaskDelay(1); }
     if (npu_opened != 1) fail(0x03e, (uint32_t)npu_opened);
-    if (v->magic != ACCEL_OVERLAP_VECTORS_MAGIC) fail(0x030, v->magic);
-    if (v->version == 1) {
-        graph_count = 1;
-        graph_vectors[0] = (struct accel_overlap_vectors_graph){v->input_offset, v->input_bytes, v->reference_offset,
-                                                                v->reference_bytes};
-    } else if (v->version == 2 && v2->count && v2->count <= ACCEL_OVERLAP_NPU_GRAPHS &&
-               sizeof(*v2) + v2->count * sizeof(v2->graph[0]) <= vectors_bytes) {
-        graph_count = v2->count;
-        memcpy(graph_vectors, v2->graph, graph_count * sizeof(v2->graph[0]));
-    } else fail(0x030, v->version);
-    for (unsigned g = 0; g < graph_count; ++g) {
-        const struct accel_overlap_vectors_graph *e = &graph_vectors[g];
-        if (e->input_offset > vectors_bytes || e->input_bytes > vectors_bytes - e->input_offset ||
-            e->reference_offset > vectors_bytes || e->reference_bytes > vectors_bytes - e->reference_offset) fail(0x038, g);
-    }
     const uint64_t began = now();
     int opened;
     while ((opened = ss_npu_queue_open(ACCEL_OVERLAP_NPU_IN_FLIGHT, 0, &queue)) != 1) {
@@ -552,8 +577,9 @@ static void npu_producer(void *unused)
          * write, so the output starts with that pattern. The queue cleans the dirty range to the point of coherency
          * before the graph's first job and cleans and invalidates the output before the CPU reads it
          * (runtime/npu_app_queue.c, clean_dirty and ss_npu_queue_acquire_handle). */
+        if (ss_npu_queue_tensor(queue, graphs[g], SS_NPU_OUTPUT, 1, &t) ||
+            !ss_npu_queue_tensor(queue, graphs[g], SS_NPU_OUTPUT, 0, &t) || t.bytes < e->reference_bytes) fail(0x03a, g);
         if (e->reference_bytes > e->input_bytes) {
-            if (!ss_npu_queue_tensor(queue, graphs[g], SS_NPU_OUTPUT, 0, &t) || t.bytes < e->reference_bytes) fail(0x03a, g);
             memset(t.data, ACCEL_OVERLAP_ROW_PADDING, t.bytes);
             if (!ss_npu_queue_dirty(queue, graphs[g], SS_NPU_OUTPUT, 0, 0, t.bytes)) fail(0x03b, g);
         }
