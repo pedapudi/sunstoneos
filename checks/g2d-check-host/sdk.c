@@ -66,7 +66,6 @@ static uint8_t *buffer(uint64_t base)
     return NULL;
 }
 void ss_progress(void) {}
-void ss_g2d_wait(uint32_t wait_us) { (void)wait_us; }
 void ss_finish(const void *result, size_t bytes)
 {
     FILE *f = fopen(path, "wb");

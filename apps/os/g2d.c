@@ -960,9 +960,6 @@ int ss_g2d_run_until(const struct ss_g2d_job *job,struct ss_g2d_done *done,uint6
 }
 int ss_g2d_run(const struct ss_g2d_job *job,struct ss_g2d_done *done)
 {return ss_g2d_run_until(job,done,0);}
-/* Every call returns when it is done, so nothing is pending to wait for; kept so that a caller that waits between
- * repeats of a call that answered 0 builds and runs as before. */
-void ss_g2d_wait(uint32_t wait_us){(void)wait_us;}
 
 #ifdef SUNSTONE_SYSINFO
 int os_g2d_obs_start(void)

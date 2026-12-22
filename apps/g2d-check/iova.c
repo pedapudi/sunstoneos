@@ -31,20 +31,6 @@ _Static_assert(sizeof(struct result) == 248, "g2d-check/iova.py decodes this lay
 const uint32_t ss_result_bytes = sizeof(struct result);
 
 static struct result report = {.magic = MAGIC, .bytes = sizeof(report)};
-static struct ss_g2d_job job;
-static int run_call(void *record) { return ss_g2d_run(&job, record); }
-static int open_call(void *record) { return ss_g2d_open(record); }
-static int close_call(void *record) { return ss_g2d_close(record); }
-
-static int finish_call(int (*call)(void *), void *result)
-{
-    for (;;) {
-        const int r = call(result);
-        if(r) return r;
-        ss_progress();
-        ss_g2d_wait(100000);
-    }
-}
 
 /* One 2 MiB block, which the CPU fills and checks and the engine reads or writes; null when none is free. */
 static uint32_t *region(void)
@@ -99,7 +85,7 @@ void g2d_check_main(void)
     }
 
     struct ss_g2d_info info;
-    report.open_result = finish_call(open_call, &info);
+    report.open_result = ss_g2d_open(&info);
     if(report.open_result == 1) {
         report.module_hz = info.module_hz;
         for(unsigned i = 0; i < OPS; ++i) {
@@ -109,12 +95,12 @@ void g2d_check_main(void)
             fill(regions[src], src, generation[pair]);
             const struct ss_g2d_surface in = {.base = (uintptr_t)regions[src], .offset = FIRST * sizeof(uint32_t),
                 .width = WIDTH, .height = HEIGHT, .stride = STRIDE * sizeof(uint32_t)};
-            job = (struct ss_g2d_job){.op = SS_G2D_BLIT, .source = in, .output = in,
+            struct ss_g2d_job job = {.op = SS_G2D_BLIT, .source = in, .output = in,
                 .sx = SX, .sy = SY, .dx = DX, .dy = DY, .w = COPY_W, .h = COPY_H};
             job.output.base = (uintptr_t)regions[dest];
             struct ss_g2d_done done = {0};
             struct operation *op = &report.ops[i];
-            op->result = finish_call(run_call, &done);
+            op->result = ss_g2d_run(&job, &done);
             op->source_iova = done.source_iova;
             op->output_iova = done.output_iova;
             op->irq_count = done.irq_count;
@@ -134,7 +120,7 @@ void g2d_check_main(void)
             if(errors) break;
         }
         struct ss_g2d_closed closed;
-        report.close_result = finish_call(close_call, &closed);
+        report.close_result = ss_g2d_close(&closed);
     }
     (void)ss_g2d_fault(&report.fault_step, &report.fault_value);
     ss_finish(&report, sizeof(report));
