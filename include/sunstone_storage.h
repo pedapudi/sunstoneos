@@ -47,7 +47,10 @@ int ss_file_close(int fd);
  * wears the card. Sync only where losing what was written since the last sync would matter, and leave the records in between to
  * the file's buffer, which reaches the card in whole allocation units; a close makes the rest durable. */
 int ss_file_sync(int fd);
+/* Both calls fill the requested outputs on success (0). Either output may be NULL.
+ * ss_file_fstat takes a descriptor from ss_file_open. A writer's size includes buffered bytes. */
 int ss_file_stat(const char *path, uint64_t *size, int *directory);
+int ss_file_fstat(int fd, uint64_t *size, int *directory);
 int ss_file_mkdir(const char *path);
 /* Removes a file (-EISDIR for a directory); ss_file_rmdir removes an empty directory (-ENOTEMPTY, -ENOTDIR). */
 int ss_file_remove(const char *path);

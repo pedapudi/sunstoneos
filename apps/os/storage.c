@@ -963,14 +963,23 @@ int ss_file_open(const char *path, unsigned flags) { return sync_open(NULL, path
 long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes) { return sync_read(NULL, fd, offset, data, bytes); }
 long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes) { return sync_write(NULL, fd, offset, data, bytes); }
 int ss_file_close(int fd) { return sync_close(NULL, fd); }
+static void copy_metadata(const struct ssh_fs_stat *st, uint64_t *size, int *directory)
+{
+    if (size) *size = st->size;
+    if (directory) *directory = st->directory;
+}
 int ss_file_stat(const char *path, uint64_t *size, int *directory)
 {
     struct ssh_fs_stat st;
     int rc = sync_stat(NULL, path, &st);
-    if (!rc) {
-        if (size) *size = st.size;
-        if (directory) *directory = st.directory;
-    }
+    if (!rc) copy_metadata(&st, size, directory);
+    return rc;
+}
+int ss_file_fstat(int fd, uint64_t *size, int *directory)
+{
+    struct ssh_fs_stat st;
+    int rc = sync_fstat(NULL, fd, &st);
+    if (!rc) copy_metadata(&st, size, directory);
     return rc;
 }
 int ss_file_sync(int fd) { return (int)os_storage_file_call(&(struct ssh_file_request){.op = SSH_FILE_SYNC, .fd = fd}); }
@@ -979,10 +988,7 @@ int ss_dir_read(int dir, char *name, size_t cap, uint64_t *size, int *directory)
 {
     struct ssh_fs_stat st;
     int rc = sync_readdir(NULL, dir, name, cap, &st);
-    if (rc == 1) {
-        if (size) *size = st.size;
-        if (directory) *directory = st.directory;
-    }
+    if (rc == 1) copy_metadata(&st, size, directory);
     return rc;
 }
 int ss_dir_close(int dir) { return sync_closedir(NULL, dir); }

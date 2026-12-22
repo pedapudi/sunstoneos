@@ -18,13 +18,11 @@ void wifi_udp_check_init(void)
 
 static void read_peer(uint8_t input[INPUT_BYTES])
 {
-    uint64_t size = 0;
-    int directory = 0;
-    if (ss_file_stat("/input/peer", &size, &directory) || directory || size != INPUT_BYTES)
-        ss_fail(0xa61);
     const int fd = ss_file_open("/input/peer", SS_FILE_READ);
     if (fd < 0) ss_fail(0xa61);
-    const long got = ss_file_read(fd, 0, input, INPUT_BYTES);
+    uint64_t size;
+    const long got = !ss_file_fstat(fd, &size, NULL) && size == INPUT_BYTES
+        ? ss_file_read(fd, 0, input, INPUT_BYTES) : -1;
     (void)ss_file_close(fd);
     if (got != INPUT_BYTES) ss_fail(0xa61);
 }
