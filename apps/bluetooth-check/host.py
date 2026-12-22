@@ -7,7 +7,7 @@ peripheral result pairs with the BlueZ central record for end-to-end validation.
 The board reads its inputs as files under /input (apps/bluetooth-check/main.c), passed as
 `tools/board.py run IMAGE --input NAME=FILE`:
   case      the case selector: `host.py case NAME FILE` writes it (CASES);
-  peer      omitted for le-restart. Otherwise the peer fixture's record, which the fixture tool writes to its --input: tools/bluetooth_peer.py (le,
+  peer      omitted for le-restart and le-credit. Otherwise the peer fixture's record, which the fixture tool writes to its --input: tools/bluetooth_peer.py (le,
             le-measurement), tools/bluetooth_central.py (le and le-measurement as the peripheral),
             tools/bluetooth_hid_peer.py (le-hid; with --restore-input the 49-byte records of the two boots that keep the
             bond on the volume), tools/bluetooth_classic_peer.py (classic), tools/bluetooth_audio_peer.py (classic-audio),
@@ -22,6 +22,7 @@ import sys
 RADIO = struct.Struct('<4I')
 BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q2H6I7I5I4x')
 RESTART = struct.Struct('<2Q2I')
+CREDIT = struct.Struct('<4Q2I')
 SCAN = struct.Struct('<4I')
 LINK = struct.Struct('<22I4H7Q')
 PERIPHERAL = struct.Struct('<16I3Q')
@@ -74,7 +75,7 @@ def inputs():
 
 # enum bluetooth_check_case of main.c.
 CASES = {'le': 1, 'le-hid': 2, 'le-links': 3, 'classic': 4, 'classic-audio': 5, 'classic-hfp': 6, 'le-measurement': 7,
-         'le-restart': 8}
+         'le-restart': 8, 'le-credit': 9}
 
 
 def case_input(case):
@@ -226,6 +227,11 @@ def pacing(values):
 
 def decode(payload):
     """Decode the result based on the native mode's structure size."""
+    if len(payload) == CONTROLLER_BYTES + CREDIT.size:
+        elapsed, rescan, first_tx, second_tx, first, second = CREDIT.unpack_from(payload, CONTROLLER_BYTES)
+        return {**controller(payload), 'credit': {'first_status': first, 'second_status': second,
+                                                  'first_tx_bytes': first_tx, 'second_tx_bytes': second_tx,
+                                                  'setup_us': elapsed, 'rescan_us': rescan}}
     if len(payload) == CONTROLLER_BYTES + RESTART.size:
         result = controller(payload, restart=True)
         start, rescan, first, second = RESTART.unpack_from(payload, CONTROLLER_BYTES)
@@ -240,7 +246,8 @@ def decode(payload):
     exact_size = stream_size + EXACT.size
     pacing_size = exact_size + PACING.size
     if len(payload) not in (size, measured_size, stream_size, exact_size, pacing_size):
-        raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {CONTROLLER_BYTES + RESTART.size}, {size}, '
+        raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {CONTROLLER_BYTES + RESTART.size}, '
+                         f'{CONTROLLER_BYTES + CREDIT.size}, {size}, '
                          f'{measured_size}, {stream_size}, {exact_size}, {pacing_size} or '
                          f'{CONTROLLER_BYTES + PERIPHERAL.size}.')
     reports, found, address_type, done_status = SCAN.unpack_from(payload, CONTROLLER_BYTES)
@@ -262,6 +269,11 @@ def decode(payload):
 
 
 def expected(values):
+    if 'credit' in values:
+        return {'radio': {'stage': 5, 'failed': False},
+                'bluetooth': {'state': 'ready', 'restarts': 0, 'fault': 'none'},
+                'reports': {'received': 0},
+                'credit': {'first_status': 0x1f, 'second_status': 0, 'first_tx_bytes': 11, 'second_tx_bytes': 23}}
     if 'restart' in values:
         return {'radio': {'stage': 5, 'failed': False},
                 'bluetooth': {'state': 'ready', 'restarts': 1, 'fault': 'link', 'fault_detail': 0x200c},
@@ -287,7 +299,7 @@ def expected(values):
 
 def failures(values):
     stream = values.get('stream')
-    if not stream and 'restart' not in values:
+    if not stream and 'restart' not in values and 'credit' not in values:
         return []
     result = []
     checks = expected(values)
@@ -296,6 +308,11 @@ def failures(values):
             got = values[group][name]
             if got != want:
                 result.append(f'{group}.{name} was {got}, expected {want}.')
+    if 'credit' in values:
+        scan = values['credit']
+        if not 2000000 <= scan['setup_us'] < 5000000 or not 100000 <= scan['rescan_us'] < 7000000:
+            result.append('Scan setup or passive rescan fell outside the case deadline bounds.')
+        return result
     if 'restart' in values:
         bt, scan = values['bluetooth'], values['restart']
         if not bt['firmware_us'] or not bt['firmware_us'] <= bt['open_us'] < bt['ready_us']:

@@ -23,6 +23,29 @@ decoder with `--decoder`. The application declares the largest case result, 960 
 | 6 | HFP gateway and SCO tone capture with `tools/bluetooth_hfp_peer.py` | `classic_hfp_host.py` | 128 |
 | 7 | LE timing and stream measurement with the LE peer tools | `host.py` for central, `peripheral_exact_host.py` for the exact-interval peripheral | 712 measured central, 776 streamed central, 872 exact-interval central, 400 exact-interval peripheral |
 | 8 | Passive LE scan, controller restart and another scan with Wi-Fi idle. No peer required. | `host.py` | 256 |
+| 9 | Host command credit withheld during LE scan setup, then a passive scan. No peer required. | `host.py` | 272 |
+
+## Scan setup timeout with Wi-Fi idle
+
+Use `host.py case le-credit FILE` with `--input case=FILE`,
+`--radio-stage-limit 3` and `--decoder apps/bluetooth-check/host.py`.
+Both requests use passive scanning and the controller's empty Filter Accept
+List (Bluetooth Core 5.4, Vol 6 Part B §§4.3.1 and 4.3.3, Vol 4 Part E
+§7.8.10). The controller should send no scan requests or advertising reports.
+
+After the controller accepts LE Set Scan Parameters, the host hides available
+command credit from the first scan's enable command. The owner restores the
+credit after each admission check. The application verifies that the owner
+withheld a credit, then starts a fresh scan on the same controller. The
+second scan runs for 100 ms with normal command admission.
+
+The first request should expire after two seconds with status 0x1f.
+Its UART transmit count should include only the 11-byte H4 parameter
+command. The second request should succeed with 23 bytes, including six
+each for enable and disable. Neither request should restart the controller.
+The elapsed times include scheduling and command processing. The host
+supplies the fault, so this case cannot establish how a controller that
+stops returning credits recovers.
 
 ## Controller restart with Wi-Fi idle
 

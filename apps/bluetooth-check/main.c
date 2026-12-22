@@ -7,7 +7,7 @@
 #include <stdlib.h>
 
 enum bluetooth_check_case {
-    LE = 1, LE_HID, LE_LINKS, CLASSIC, CLASSIC_AUDIO, CLASSIC_HFP, LE_MEASUREMENT, LE_RESTART,
+    LE = 1, LE_HID, LE_LINKS, CLASSIC, CLASSIC_AUDIO, CLASSIC_HFP, LE_MEASUREMENT, LE_RESTART, LE_CREDIT,
 };
 
 const unsigned ss_bluetooth_runtime_declaration = 1;
@@ -57,6 +57,7 @@ void bluetooth_check_main(void)
     const struct ss_ble *le = NULL;
     const struct ss_bluetooth_classic *classic = NULL;
     switch (selected) {
+    case LE_CREDIT:
     case LE_RESTART:
     case LE: le = &bt_check_le_declaration; break;
     case LE_MEASUREMENT: le = &bt_check_le_measured_declaration; break;
@@ -70,6 +71,7 @@ void bluetooth_check_main(void)
     if (ss_bluetooth_declare(le, classic) != 1)
         ss_fail(0x101);
     switch (selected) {
+    case LE_CREDIT: bt_check_le_credit();
     case LE_RESTART: bt_check_le_restart();
     case LE:
     case LE_MEASUREMENT: bt_check_le_run(&in, selected == LE_MEASUREMENT);

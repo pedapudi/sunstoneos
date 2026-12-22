@@ -250,6 +250,9 @@ static struct {
     _Atomic uint32_t running, wanted, stop;
     struct ss_ble_scan request;
     /* Owner only. */
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    unsigned measurement;
+#endif
     enum scan_step step;
     unsigned awaiting;
     uint16_t op;
@@ -769,6 +772,14 @@ static int security_event(unsigned link,const struct bt_le_security_event *event
 
 /* --- scan ---------------------------------------------------------------------------------------------------------- */
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+enum { SC_FILTERED=1, SC_WITHHOLD };
+static atomic_uint next_scan_measurement;
+static atomic_bool scan_credit_hidden;
+int ss_ble_measure_filtered_scan(unsigned withhold_enable_credit)
+{
+    atomic_store_explicit(&next_scan_measurement,withhold_enable_credit?SC_WITHHOLD:SC_FILTERED,memory_order_relaxed);
+    return atomic_exchange_explicit(&scan_credit_hidden,false,memory_order_relaxed);
+}
 static atomic_bool fail_scan_disable;
 void ss_ble_fail_scan_disable_once(void)
 {
@@ -793,7 +804,13 @@ static void scan_issue(void)
     case SC_PARAMS:
         op=0x200b;p[0]=s->active?1:0;
         p[1]=(uint8_t)s->interval;p[2]=(uint8_t)(s->interval>>8);p[3]=(uint8_t)s->window;
-        p[4]=(uint8_t)(s->window>>8);n=7;break;  /* own public address, no accept list */
+        p[4]=(uint8_t)(s->window>>8);n=7;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        /* Basic filtered scanning (Core Vol 4 Part E 7.8.10). Reset empties
+         * the Filter Accept List and the fixture never adds a peer. */
+        if(scan.measurement)p[6]=1;
+#endif
+        break;
     /* The controller's own duplicate filter thins a unique scan's reports; the host filter catches what it forgets. */
     case SC_ENABLE:op=0x200c;p[0]=1;p[1]=s->unique?1:0;n=2;break;
     case SC_DISABLE:op=0x200c;p[0]=0;p[1]=0;n=2;break;
@@ -805,7 +822,20 @@ static void scan_issue(void)
     const uint64_t now=now_us();
     if(!scan.end)scan.end=now+COMMAND_US;
     const int expired=now>=scan.end;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    /* Only the owner touches credits. Hide them for this synchronous
+     * admission check alone. Never withhold a disable command. */
+    const unsigned credits=bt.hci.credits;
+    const int withhold=!expired&&scan.measurement==SC_WITHHOLD&&scan.step==SC_ENABLE;
+    if(withhold)bt.hci.credits=0;
+#endif
     const int r=expired?-1:bt_hci_request(&bt.hci,op,p,n,scan.end);
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if(withhold){
+        bt.hci.credits=credits;
+        if(credits&&!r)atomic_store_explicit(&scan_credit_hidden,true,memory_order_relaxed);
+    }
+#endif
     if(r<0){
         if(scan.step==SC_DISABLE)ABANDON(expired?F_DEADLINE:F_LINK,op);
         scan_done(0x1f);
@@ -815,6 +845,9 @@ static void scan_advance(void)
 {
     if(scan.step==SC_NONE){
         if(!atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel))return;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        scan.measurement=atomic_exchange_explicit(&next_scan_measurement,0,memory_order_relaxed);
+#endif
         if(scan.request.unique)bt_unique_init(&scan.unique,ble_config->unique_storage,(size_t)ble_config->scan_unique*8u);
         scan.step=SC_PARAMS;
     }

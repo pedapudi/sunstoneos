@@ -254,13 +254,27 @@ static void status_meets_restart(void)
     assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_READY&&s.restarts==1);
     assert(s.ready_us==now&&s.fault==F_LINK&&s.reports_received==1);
 }
-static unsigned scan_commands,scan_attempts;
+static unsigned scan_commands,scan_attempts,credit_case,withheld;
+static uint64_t sent;
+int bt_measure_snapshot(struct ss_bluetooth_measurement *out)
+{
+    *out=(struct ss_bluetooth_measurement){.tx_bytes=sent};
+    return 1;
+}
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
     assert(h==&bt.hci&&p&&deadline>now);
     assert((op==0x200b&&n==7&&!p[0])||(op==0x200c&&n==2&&p[0]==(scan.step==SC_ENABLE)));
+    if(op==0x200b)assert(p[6]==credit_case);
     ++scan_attempts;
-    if(!h->credits)return 0;
+    if(!h->credits){
+        if(credit_case){
+            assert(scan_commands==1&&op==0x200c&&p[0]);
+            ++withheld;
+        }
+        return 0;
+    }
+    sent+=4+n;
     h->command_deadline=deadline;
     h->command_tag=++scan_commands;
     return 1;
@@ -504,16 +518,20 @@ static void retained_scan(const char *when)
 void ss_fail(uint32_t detail){fprintf(stderr,"case failed at %u\n",detail);abort();}
 void ss_finish(const void *out,size_t bytes)
 {
-    assert(scan_commands==6&&bt.status.restarts==1&&!atomic_load(&scan.running));
+    assert(!atomic_load(&scan.running)&&bt.hci.credits==1);
+    if(credit_case)assert(withheld&&scan_commands==4&&!bt.status.restarts);
+    else assert(scan_commands==6&&bt.status.restarts==1);
     assert(fwrite(out,1,bytes,stdout)==bytes);
     exit(0);
 }
 int main(int argc,char **argv)
 {
     atomic_store(&wanted_flag,1);
-    if(argc==2&&!strcmp(argv[1],"restart")){
+    credit_case=argc==2&&!strcmp(argv[1],"credit");
+    if(credit_case||(argc==2&&!strcmp(argv[1],"restart"))){
         serving();
         ble.le.state=BT_LE_IDLE;
+        if(credit_case)bt_check_le_credit();
         bt_check_le_restart();
     }
     if(argc==2){
