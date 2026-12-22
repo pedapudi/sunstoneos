@@ -447,12 +447,12 @@ The internal pipeline order remains undocumented.
 [640 by 480 record `1797919171817707322-e774e994`](evidence/display-g2d.jsonl) ·
 [Both sizes `1797953276779642505-2f8538c8`](evidence/display-g2d.jsonl)
 
-The host check covers enlargement on both axes. The model clamps each
-sample position to the last input sample before filtering. This rule
-reproduces the final chroma pair observed at the original size.
-At 160 by 120, clamping only the tap indices would change the last two
-output columns. The decoder compares every output word and reports
-edge mismatches separately. The enlargement still needs board evidence.
+On port 3-3, [enlargement from 160 by 120 to 224 by 224](evidence/display-g2d.jsonl)
+matched all 50,176 words in run `1797957580594210160-3e6f74bb`.
+The model clamps the sample position to the final input sample before
+filtering. Clamping only the filter tap indices would change 441 words
+in the last two columns. The generated frame took 224.708 µs from
+submission to completion.
 
 Actual UVC conversion also needs a contiguous input surface and colour metadata
 from the camera. NV12 is unsupported.

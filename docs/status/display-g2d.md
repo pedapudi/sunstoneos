@@ -61,7 +61,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 | Flips after a 90-degree clockwise turn | On 3-3, [horizontal and vertical flips](../g2d-os.md#flips-after-a-clockwise-quarter-turn) reversed output columns and rows respectively. Both 40 by 96 ARGB8888 images matched every pixel. |
 | NV16 conversion | All four BT.601/BT.709 range tables matched the model for 640 by 480 NV16 to ARGB8888 at about 1,050 µs. Downscales to 320 by 240 and 224 by 224 matched on a frame with identical rows. |
 | Planar 4:2:0 conversion | YU12 to ARGB8888 matched both BT.601 full-range colours and all guard bytes at 128 by 128 and 64 by 64. The first job took 336.583 µs including 117 µs for attach. The second took 134.667 µs. See `1797918681502834857-ac16a83e`. |
-| Packed 4:2:2 conversion | Only the requested YUYV, UYVY, YVYU or VYUY order matched every even pixel and the sampled rows at 640 by 480. The ramp and scaled YUYV output matched. On 3-3, each [generated YUYV frame](../g2d-os.md#packed-conversion-stage) (640 by 480 and 1920 by 1080) matched all 50,176 output words at 224 by 224. The 1080p job took 7.183 ms from submission to completion. |
+| Packed 4:2:2 conversion | At 640 by 480, only the requested YUYV, UYVY, YVYU or VYUY order matched every even pixel and both sampled rows. On 3-3, [generated YUYV frames](../g2d-os.md#packed-conversion-stage) from 640 by 480, 1920 by 1080 and 160 by 120 matched every word at 224 by 224. The 160 by 120 enlargement took 224.708 µs from submission to completion. |
 
 [Board records](../evidence/display-g2d.jsonl)
 
@@ -70,7 +70,7 @@ mixer/rotator interrupts. The owner holds each source and destination
 allocation in the ledger through completion and cache handback. A failed
 stop retains the holds while the hardware may still access the buffers.
 Recovery from a fault during mixed operation, more RGB byte orders,
-upscaling, NV16 coarse decimation and live packed camera input still
+NV16 coarse decimation and live packed camera input still
 require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
 accepts the JPEG decoder's YU12 (I420) output with an even height and
 suitable pitch. Tightly packed rows require a width divisible by eight.
@@ -89,7 +89,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-31 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+32 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -124,4 +124,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797953051433210161-f7230e9b` | 2026-12-22 | 3-3 | `ade02874e35f` | returned | passed | run_total 18.804 s, jobs 8 jobs, interrupts 8 IRQs, stray 0 IRQs, attachments 1 attach, mismatches 0 pixels, released 2 allocations |
 | `1797953276779642505-2f8538c8` | 2026-12-22 | 3-3 | `fcad218390bc` | returned | passed | run_total 19.316 s, jobs 7 jobs, interrupts 7 IRQs, stray 0 IRQs, hd_output 50176 words, hd_mismatches 0 words, hd_launch_to_irq 6911.42 µs, hd_submit_to_done 7183.29 µs |
 | `1797956143671677583-b61356af` | 2026-12-22 | 3-3 | `e0976fe57af5` | returned | passed | run_total 18.274 s, jobs 10, interrupts 10 IRQs, stray 0 IRQs, horizontal_output_errors 0 pixels, vertical_output_errors 0 pixels, horizontal_input_errors 3840 pixels, vertical_input_errors 3840 pixels, horizontal_launch_to_irq 16.667 µs, vertical_launch_to_irq 16.833 µs |
+| `1797957580594210160-3e6f74bb` | 2026-12-22 | 3-3 | `4e291547c0cf` | returned | passed | run_total 19.344 s, jobs 8, interrupts 8 IRQs, stray 0 IRQs, attachments 1, upscale_output 50176 words, upscale_mismatches 0 words, upscale_launch_to_irq 177.667 µs, upscale_submit_to_done 224.708 µs |
 <!-- evidence-table:end -->
