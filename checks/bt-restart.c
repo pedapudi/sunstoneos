@@ -57,11 +57,12 @@ int gicv3_spi_rearm(const struct gicv3_spi *line)
     ++rearms;
     return 1;
 }
+static int hci_fails;
 int bt_hci_step(struct bt_hci *h,unsigned budget,uint64_t deadline)
 {
     assert(h==&bt.hci&&budget&&deadline>now);
     if(interrupt_during_step){interrupt_during_step=0;os_bluetooth_irq();}
-    return 1;
+    return !hci_fails;
 }
 const struct bt_h4_record *bt_hci_next(const struct bt_hci *h){assert(h==&bt.hci);return NULL;}
 int bt_h4_irq_ready(const struct bt_h4 *t){assert(t==&bt.hci.transport);return can_rearm;}
@@ -245,6 +246,22 @@ static void adv_disable_raced(void)
     adv.step=ADV_DISABLE;adv.awaiting=1;adv.op=0x200a;adv.tag=7;adv.link=ADV_NO_LINK;
     assert(adv_record(&rec)==1&&adv.step==ADV_IDLE&&!adv.awaiting&&bt.phase==OPEN&&!bt.status.fault);
 }
+/* An HCI fault can consume the owner's last wake when Wi-Fi is idle. */
+static void idle_restart(void)
+{
+    os_classic_notify();
+    hci_fails=1;
+    os_bluetooth_poll();
+    hci_fails=0;
+    assert(bt.phase==ENDING&&!atomic_load(&bt.pending));
+    assert(os_bluetooth_next_deadline(UINT64_MAX)==now+RESTART_US);
+    now+=RESTART_US-1;
+    os_bluetooth_poll();
+    assert(bt.phase==ENDING&&os_bluetooth_next_deadline(UINT64_MAX)==now+1);
+    ++now;
+    os_bluetooth_poll();
+    assert(bt.phase==WAITING&&!ble.declared);
+}
 /* The radio's bring-up failed, so there is no radio to ask: the service fails at once, and a stop finds it closed. */
 static void no_radio(void)
 {
@@ -267,7 +284,7 @@ int main(void)
     packet_under_way();
     late_requests();
     assert(ss_ble_disconnect(0)==-1&&!atomic_load(&bt.callers));
-    publish(SS_BLUETOOTH_STARTING);
+    idle_restart();
     no_radio();
     puts("A Bluetooth restart waits for the application's calls, ends each link once and leaves no request behind.");
     return 0;
