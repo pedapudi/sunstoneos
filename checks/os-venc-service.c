@@ -304,7 +304,8 @@ static void stream(unsigned n,unsigned w,unsigned h,unsigned codec,unsigned key_
     while(rea<n){
         while(sub<n){
             fill(sub,w,h,(uint8_t)(10+sub));
-            const struct ss_video_encode_job j=job(sub,w,h,codec,sub==key_at?SS_VIDEO_ENCODE_KEY:0);
+            const unsigned flags=(sub==key_at?SS_VIDEO_ENCODE_KEY:0)|(sub==0?SS_VIDEO_ENCODE_HASH:0);
+            const struct ss_video_encode_job j=job(sub,w,h,codec,flags);
             const int r=ss_video_encode_submit(&j);if(r!=1){CHECK(r==0);break;}
             ++sub;
         }
@@ -312,7 +313,16 @@ static void stream(unsigned n,unsigned w,unsigned h,unsigned codec,unsigned key_
         if(r==0){ss_video_encode_wait(10000);continue;}
         results[rea]=r;
         if(r!=1){uint32_t st=0,v=0;(void)ss_video_encode_fault(&st,&v);fprintf(stderr,"picture %u answered %d, fault step %u value %#x\n",rea,r,st,v);}
-        if(r==1){CHECK(answers[rea].sequence==rea);if(verify)verify(rea,&answers[rea],out_of(rea));}
+        if(r==1){
+            const struct ss_video_encode_done *d=&answers[rea];
+            CHECK(d->sequence==rea&&d->width==w&&d->height==h);
+            CHECK(d->submit_ticks<=d->trigger_ticks&&d->trigger_ticks<=d->irq_ticks&&d->irq_ticks<=d->done_ticks);
+            CHECK(d->output_bytes&&d->output_bytes<=SLOT_OUT);
+            uint8_t digest[32]={0};
+            if(!rea)storage_digest_bytes(out_of(rea),d->output_bytes,digest);
+            CHECK(!memcmp(digest,d->sha256,sizeof digest));
+            if(verify)verify(rea,d,out_of(rea));
+        }
         ++rea;
     }
 }
@@ -460,7 +470,7 @@ static void test(void *arg){
             CHECK(d.sequence==i&&q==(i==1?-1:1));
             if(i==1){
                 uint32_t step=0;
-                CHECK(d.irq_ticks&&d.irq_ticks<cutoff*24);
+                CHECK(d.irq_ticks&&d.irq_ticks<cutoff*24&&!d.done_ticks&&!d.output_bytes);
                 CHECK(ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_RESULT_LATE);
             }
         }
