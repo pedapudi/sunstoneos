@@ -706,6 +706,8 @@ static uint32_t last_join_hint(const struct board_radio *r)
  * as it was: only a full scan refreshes it. The write is queued and not waited for. */
 static void last_join_save(struct board_radio *r)
 {
+    /* A survey can delay a requested profile change past the current link's lease. */
+    if(r->wifi_changed)return;
     const uint32_t address=net_address(r->station.netdev.net);
     const char *name=os_wifi_card_name(os_wifi_card_selected());
     if(!address||!name||!r->cand_found)return;
@@ -1865,6 +1867,8 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
             return publish(r,BOARD_RADIO_PENDING);
         }
         r->recover=RECOVER_NONE;r->recover_attempts=0;r->recover_rescan=0;r->recover_step_deadline=0;
+        /* The resumed interface starts DHCP afresh. Compare the next lease and scan with the remembered join. */
+        r->join_saved=0;
         if(r->recover_count<UINT32_MAX)++r->recover_count;
         r->stage=ONLINE;
         if(r->config.network.clients[0])xTaskNotifyGive(r->config.network.clients[0]);

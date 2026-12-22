@@ -1685,7 +1685,8 @@ int main(void)
         app.station.dispatcher.initialized=1;app.station.deadline=25000000;
         app.stage=ONLINE;app.operation_deadline=20000000;app.address_started=1;
         atomic_store(&app.network_started,1);
-        app.cand_found=1;app.cand_frequency=2437;memcpy(app.cand_bssid,"\x02\x00\x00\x00\x00\x01",6);
+        app.cand_found=1;app.cand_frequency=2412;app.cand_rssi=-30;app.join_saved=1;
+        app.seen_full=1;app.seen_mask=1;memcpy(app.cand_bssid,"\x02\x00\x00\x00\x00\x01",6);
         memcpy(app.cand_rsn,rsn_psk_ccmp,sizeof(rsn_psk_ccmp));app.cand_rsn_bytes=sizeof(rsn_psk_ccmp);
         app.station.netdev.initialized=1;app.station.netdev.net=&fake_net;
         app.station.supplicant.initialized=1;app.station.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
@@ -1709,16 +1710,27 @@ int main(void)
         /* At backoff expiry: direct reconnect to stored AP. */
         time_us+=1;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns0+1);
+        assert(assoc_target.channel_index==0);
         /* Direct reconnect refused (AP moved channel): a connection failure, so wpas_connection_failed's first wait,
          * 100 ms, and a rescan. */
         app.station.wifi.link=AIC8800_WIFI_LINK_DOWN;app.station.wifi.state=AIC8800_WIFI_READY;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&app.recover_rescan==1);
         assert(app.recover_backoff_until==time_us+100000u&&app.retry_kind==RETRY_CONNECT&&app.conn_failures==1);
         time_us=app.recover_backoff_until;
-        /* Starts passive scan, hears AP, connects, rearms security (wiping PMK), authorizes and resumes network. */
+        /* The first full scan misses the network. A stale candidate must not trigger another connect. */
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans0+1);
-        scan_events_left=3;scan_finished=1;
+        assert(!app.cand_found&&!app.seen_mask&&!app.seen_full);
+        scan_finished=1;
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_BACKOFF&&connects==conns0+1);
+        assert(app.retry_kind==RETRY_LINK&&app.recover_backoff_until==time_us+4*RECOVER_BEACON_US);
+        assert(app.station.netdev.parked&&!resume_net_calls);
+        time_us=app.recover_backoff_until;
+        /* The same access point returns on channel 6 with a weaker signal. */
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans0+2);
+        scan_events_left=3;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns0+2);
+        assert(app.seen_full&&app.cand_frequency==2437&&app.cand_rssi==-41&&assoc_target.channel_index==1);
+        assert(!memcmp(assoc_target.bssid,"\x02\x00\x00\x00\x00\x01",6));
         app.station.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SECURITY&&rearm_sec_calls==1);
         uint8_t z32[32]={0};assert(!memcmp(app.config.security.pmk,z32,32));
@@ -1732,9 +1744,9 @@ int main(void)
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&retire_sec_calls==2);
         app.station.supplicant.state=AIC8800_SUPPLICANT_RETIRED;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&finish_sec_calls==2&&app.recover==RECOVER_BACKOFF);
-        assert(app.retry_kind==RETRY_LINK&&!app.auth_failures&&app.recover_backoff_until==time_us+4*RECOVER_BEACON_US);
+        assert(app.retry_kind==RETRY_LINK&&!app.auth_failures&&app.recover_backoff_until==time_us+8*RECOVER_BEACON_US);
         time_us=app.recover_backoff_until;
-        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans0+2);
+        assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_SCAN&&scan_calls==scans0+3);
         scan_events_left=3;scan_finished=1;
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_CONNECT&&connects==conns0+3);
         app.station.wifi.link=AIC8800_WIFI_SECURITY_PENDING;
@@ -1743,6 +1755,7 @@ int main(void)
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RESUME);
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_NONE&&app.stage==ONLINE);
         assert(resume_net_calls==1&&app.recover_count==1&&!app.station.netdev.link_lost);
+        assert(assoc_target.channel_index==1&&!app.join_saved);
         {
             /* Run bbd48ecd: `wifi join` with a changed credential re-associates through this recovery. The shell's own
              * connection is lost with the link, the service finishes with its last connection, and its end reaches the
