@@ -808,7 +808,10 @@ static int acquire(uint64_t bytes, unsigned access, unsigned held, uint32_t devi
         (held && gpu) || (cpu_only && (held || gpu))) return UMEM_INVALID;
     struct umem_buf b;
     const uint64_t unit = gpu ? APP_REGION_BLOCK : UMEM_PAGE;
-    struct umem_request r = {.bytes = (bytes + unit - 1) & ~(unit - 1), .align = unit,
+    /* npu_runtime_prepare maps whole groups. For a pool below 16 MiB the
+     * ledger's device alignment alone can place it halfway into a group. */
+    const uint64_t align = (devices & UMEM_DEV_NPU) ? NPU_RUNTIME_GROUP_BYTES : unit;
+    struct umem_request r = {.bytes = (bytes + unit - 1) & ~(unit - 1), .align = align,
                              .owner = application_owner,
                              .access = (uint8_t)((access & ~cpu_only) | (heap_end ? HEAP_GROWTH : held ? HELD : 0)),
                              .base = heap_end, .phys_min = heap_end, .flags = cpu_only ? UMEM_CPU_ONLY : 0,
