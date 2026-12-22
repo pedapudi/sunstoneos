@@ -15,7 +15,7 @@ application pin remains unchanged.
 | CPU, boot core only | The 3.59 s recording (90 frames) matches the reference and returns normally. WAV parsing through final formatting takes 135.715 ms (0.03780× audio duration), including 135.673 ms of recognition compute. Model loading and packing take 92.095 ms separately. | `1793516356151336408-cac6790a` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | CPU, eight workers | The 20.46 s recording (512 frames) matches the CPU reference checksums and formatted text. WAV parsing through final formatting takes 537.503 ms (0.02627×), including 537.444 ms of compute. Model load took 184.639 ms separately. | `1797902255518035161-46867fda` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | CPU, 32 warm recordings | One model load took 184.694 ms. All 32 recordings matched. WAV parsing through formatting took 6,456.270 ms (0.024784×), with a worst clip of 0.029134×. | [CPU qualification](mimus-cpu.md) · [Record](../evidence/mimus.jsonl) `1797953518701985775-39156f2d` |
-| NPU, 32 warm recordings | One model load took 184.651 ms. Recognition took 3,428.204 ms (0.013160×), with a worst clip of 0.017867×. All feature checksums and 27 transcripts matched CPU recognition. | [Record](../evidence/mimus.jsonl) `1797953611418798776-2e61db15` |
+| NPU, 32 warm recordings | One model load took 184.638 ms. Recognition took 3,417.007 ms (0.013117×), with a worst clip of 0.017829×. All feature checksums and 27 transcripts matched CPU recognition. | [Record](../evidence/mimus.jsonl) `1797957574363338335-91fe3ed6` |
 | CPU, paced replay | Six fresh sessions replay the 3.59 s clip with exact segmented output and normal return. Compute ranges from 92.585 to 92.719 ms. | `mimus-acceptance-summary` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | NPU subsampling and encoder, CPU front end and decoding | The same 512-frame clip takes 249.164 ms from WAV parsing through formatting (0.01218×), including 249.102 ms of compute. The 145-graph pack completes 772 jobs. Formatted text and feature checksum match the CPU reference, and the log-probability checksum matches the NPU simulator chain. Model load and graph preparation took 184.593 ms and 43.684 ms respectively, outside the recognition interval. | `1797917407238779442-fcf738b1` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | NPU, 1,024 frames | After a 90-frame warmup, 40.92 s of audio took 737.111 ms from WAV parsing through formatting (0.01801×). One model load took 184.553 ms separately. The clip repeats the 512-frame recording twice. Text, punctuation, capitalization and both checksums matched. | [Record](../evidence/mimus.jsonl) `1797922275709117299-090b2107` |
@@ -26,6 +26,15 @@ and NPU met it on each clip in the 260.504 s batch. The NPU missed the
 0.01× stretch target. The batch excludes model and graph preparation.
 Paced replay reports compute only. None of these measurements includes
 live end-of-speech latency.
+
+### Reusing attention queries
+
+Mimus `c6337f812` kept two query blocks in their graph slots across key
+tiles. All 32 clips matched the prior NPU checksums, saturation counts and
+formatted outputs. Step copies fell from 525.842 to 468.591 ms. Copying
+overlaps device work, and time waiting for jobs rose by 61.553 ms. The
+whole batch fell from 3,428.204 to 3,417.007 ms (0.33%) in one comparison.
+The [record](../evidence/mimus.jsonl) retains the failed CPU parity verdict.
 
 ### Transcript differences
 
@@ -86,7 +95,7 @@ The table indexes retained board results. The acceptance summary reports
 92.670 ms as the upper median of six pacing runs.
 
 <!-- evidence-table:begin -->
-22 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+23 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -112,4 +121,5 @@ The table indexes retained board results. The acceptance summary reports
 | `1797953518701985775-39156f2d` | 2026-12-22 | 3-1 | `e962e4e0427f` | returned | passed | run_total 71.807 s, clips 32, audio 260.504 s, load 184.694 ms, total 6456.27 ms, compute 6454.99 ms, warm_rtf 0.024784, max_clip_rtf 0.029134, formatted_matches 32 |
 | `1797953611418798776-2e61db15` | 2026-12-22 | 3-1 | `39a8de55d388` | returned | failed | run_total 100.04 s, clips 32, audio 260.504 s, load 184.651 ms, total 3428.2 ms, compute 3426.95 ms, warm_rtf 0.01316, max_clip_rtf 0.017867, npu_jobs 9858, subsample_values 1.14963e+06, formatted_matches 27 |
 | `1797953739886818932-393459e1` | 2026-12-22 | 3-1 | `05b7e6b5e8df` | returned | passed | run_total 53.493 s, audio 20.46 s, total 2662.68 ms, load 184.613 ms, cpu_check 656.125 ms, queue_wait 1529.3 ms, kick_to_done 1663.62 ms, consumed_jobs 336, consumed_rows 109552, fallback_rows 0 |
+| `1797957574363338335-91fe3ed6` | 2026-12-22 | 3-1 | `339b01de840f` | returned | failed | run_total 100.722 s, clips 32, audio 260.504 s, load 184.638 ms, total 3417.01 ms, compute 3415.75 ms, warm_rtf 0.013117, max_clip_rtf 0.017829, npu_jobs 9858, subsample_values 1.14963e+06, formatted_matches 27, npu_matches 32, step_copy 468.591 ms |
 <!-- evidence-table:end -->

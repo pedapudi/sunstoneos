@@ -64,6 +64,11 @@ Use the matching backend for log-probability checks. Sum `TIMING total_us`
 and count model preparation separately. Mimus `451983b09` adds the warm
 timing summary to `sunstoneos/tools/corpus-qualification.py`.
 
+At `c6337f812`, the NPU encoder reuses each 64-row attention query
+until the next query tile. Compare all 32 log-probability checksums,
+saturation counts and formatted outputs with the previous NPU batch.
+Score CPU transcript parity separately.
+
 On the 512-frame GPU input, `10d8d48df` reports CPU verification, queue
 wait and kick-to-completion intervals. Revision `9f2c6df58` vectorizes the
 verification. The existing `scalar_us` field measures the full verifier in
