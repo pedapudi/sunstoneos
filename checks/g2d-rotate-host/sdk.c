@@ -83,19 +83,23 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
     if(inject("swap-turn")) degrees = degrees == 90 ? 270 : degrees == 270 ? 90 : degrees;
     const int swap = degrees == 90 || degrees == 270;
     const uint32_t w = j->w, h = j->h, ow = swap ? h : w, oh = swap ? w : h;
+    const int input_axes = inject("input-axes") || (inject("inconsistent") && j->flip == SS_G2D_FLIP_H);
     const uint8_t *src = buffer(j->source.base) + j->source.offset;
     uint8_t *out = buffer(j->output.base) + j->output.offset;
     for(uint32_t r = 0; r < oh; ++r)
         for(uint32_t c = 0; c < ow; ++c) {
             uint32_t y, x;
+            uint32_t row = r, col = c;
+            if(!input_axes && (j->flip & SS_G2D_FLIP_H)) col = ow - 1 - col;
+            if(!input_axes && (j->flip & SS_G2D_FLIP_V)) row = oh - 1 - row;
             switch(degrees) {
-            case 0: y = r; x = c; break;
-            case 180: y = h - 1 - r; x = w - 1 - c; break;
-            case 90: y = h - 1 - c; x = r; break;                   /* clockwise */
-            default: y = c; x = w - 1 - r; break;                   /* counter-clockwise */
+            case 0: y = row; x = col; break;
+            case 180: y = h - 1 - row; x = w - 1 - col; break;
+            case 90: y = h - 1 - col; x = row; break;
+            default: y = col; x = w - 1 - row; break;
             }
-            if(j->flip & SS_G2D_FLIP_H) x = w - 1 - x;
-            if(j->flip & SS_G2D_FLIP_V) y = h - 1 - y;
+            if(input_axes && (j->flip & SS_G2D_FLIP_H)) x = w - 1 - x;
+            if(input_axes && (j->flip & SS_G2D_FLIP_V)) y = h - 1 - y;
             uint32_t v;
             memcpy(&v, src + (size_t)(j->sy + y) * j->source.stride + (size_t)(j->sx + x) * 4, 4);
             if(!(v >> 24) && (j->op == SS_G2D_BLIT || inject("zeroed"))) v = 0;

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Decode the four rotations in stage 6 and the extended sequence in stage 14.
+"""Decode rotation, blit and flip results from stages 6, 14 and 16.
 
 The mixer clears transparent pixels. The rotator preserves their colour.
 Each model maps output coordinates back to the source crop. Check the
 rectangle CRC and samples after each job and the entire padded output
-after the last job. Stage 14 also compares every pixel on the board.
+after the last job. Stages 14 and 16 also compare every pixel on the board.
+Stage 16 requires both quarter-turn flips to use output coordinates.
+A transpose exchanges x and y. An antitranspose also reverses both.
 """
 from typing import NamedTuple
 import struct
@@ -23,7 +25,6 @@ CLOSED = struct.Struct('<6IQ')
 PLAN = struct.Struct('<8I')
 OP = struct.Struct('<16I')
 DONE = struct.Struct('<9I8I2I10I5I6I7Q8I')
-TRAILER = struct.Struct('<8I2i')
 CHECK_MAGIC, INFO_MAGIC, DONE_MAGIC = 0x52543247, 0x54443247, 0x44443247
 EARLIER_INFO_MAGIC = 0x49443247  # "G2DI": the record of images before the transition record
 STATUS = {1: 'done', 2: 'refused', 3: 'close failed', 4: 'run failed', 5: 'no surface'}
@@ -56,6 +57,11 @@ MIXED = BASE + (Job(ROTATE, 0, 1, 150, 150, 'mirror_h/exact'),
                 Job(BLIT, 0, 0, 150, 200, 'identity/zeroed'),
                 Job(ROTATE, 0, 2, 260, 150, 'mirror_v/exact'),
                 Job(ROTATE, 0, 3, 260, 200, 'rot180/exact'))
+# In output coordinates H cancels the clockwise turn's column reversal.
+# In input coordinates H reverses the other dimension, just as output V does.
+QUARTER = MIXED + (Job(ROTATE, 90, 1, 24, 52, 'transpose/exact'),
+                   Job(ROTATE, 90, 2, 80, 52, 'antitranspose/exact'))
+LAYOUT = {6: (BASE, struct.Struct('<')), 14: (MIXED, struct.Struct('<8I2i')), 16: (QUARTER, struct.Struct('<10I2I2i'))}
 SAME_SHAPE = ('identity', 'rot180', 'mirror_h', 'mirror_v')
 SWAPPED = ('cw', 'ccw', 'transpose', 'antitranspose')
 RULES = ('exact', 'zeroed', 'opaque')
@@ -146,7 +152,7 @@ def output(seed, names, plan):
     return source, bytes(out)
 
 
-def predicted(seed=SEED, plan=MIXED):
+def predicted(seed=SEED, plan=QUARTER):
     """The predicted rectangle CRC-32 and corner samples of each job, and the whole-surface CRC-32 values."""
     source, background = surfaces(seed)
     ops = []
@@ -160,7 +166,26 @@ def predicted(seed=SEED, plan=MIXED):
             'output_before_crc': f'0x{zlib.crc32(bytes(background)):08x}'}
 
 
-def runs(payload, at, plan):
+def flip_axes(pair, input_counts):
+    """Require both quarter turns to identify the same flip axes."""
+    # The even crop has no fixed point under a half turn. Each source word
+    # is distinct, so the other interpretation must miss every pixel.
+    for o, count in zip(pair, input_counts):
+        o['axis_mismatches'] = {'output': o['mismatches'], 'input': count if o['result'] == 1 else None}
+    if all(o['axis_mismatches'] == {'input': 0, 'output': W * H} for o in pair):
+        axes = 'input'
+        # A horizontal flip of the input equals a vertical flip of the output.
+        expected = QUARTER[-2:][::-1]
+    elif all(o['axis_mismatches'] == {'input': W * H, 'output': 0} for o in pair):
+        axes = 'output'
+        expected = QUARTER[-2:]
+    else:
+        return None
+    return axes if all(o['plan_matches'] and o['samples_match'] and o['model'] == job.model
+                       for o, job in zip(pair, expected)) else None
+
+
+def runs(payload, at, plan, trailer):
     """The plan record, each job's record and the model its rectangle matched, and both surfaces' CRC-32 values."""
     seed, width, height, stride, output_crc, source_crc, output_before, source_before = PLAN.unpack_from(payload, at)
     source, background = surfaces(seed)
@@ -208,12 +233,16 @@ def runs(payload, at, plan):
     placements = [(o.get('model') or '/').split('/')[0] for o in ops]
     out['exact'] = done and all((o.get('model') or '').endswith('/exact') for o in ops if o['op'] == ROTATE)
     out['inverse_90_270'] = done and INVERSE.get(placements[2]) == placements[3]
-    out['predicted'] = done and all(o.get('model') == o.get('predicted_model') for o in ops)
-    if plan is MIXED:
-        *mismatches, src, dst = TRAILER.unpack_from(payload, at)
+    if plan is not BASE:
+        *counts, src, dst = trailer.unpack_from(payload, at)
         out['release'] = {'source': src, 'output': dst}
-        for o, count in zip(ops, mismatches):
+        for o, count in zip(ops, counts):
             o['mismatches'] = count if o['result'] == 1 else None
+        if plan is QUARTER:
+            out['flip_axes'] = flip_axes(ops[-2:], counts[-2:])
+    out['predicted'] = done and all(o.get('model') == o.get('predicted_model') for o in ops)
+    if plan is QUARTER and out['flip_axes'] != 'output':
+        out['predicted'] = False
     return out
 
 
@@ -222,11 +251,11 @@ def decode(payload):
     if len(payload) < HEAD.size:
         raise ValueError('Truncated G2D rotation header.')
     magic, stage, status, open_result, close_result, fault_step, fault_value, reserved = HEAD.unpack_from(payload)
-    plan = {6: BASE, 14: MIXED}.get(stage)
-    if not plan:
+    if stage not in LAYOUT:
         raise ValueError(f'Unknown rotation stage {stage}.')
+    plan, trailer = LAYOUT[stage]
     size = HEAD.size + INFO.size + CLOSED.size + PLAN.size + len(plan) * (OP.size + DONE.size)
-    if len(payload) != size + (TRAILER.size if plan is MIXED else 0):
+    if len(payload) != size + trailer.size:
         raise ValueError('Wrong G2D rotation payload size.')
     if magic != CHECK_MAGIC or reserved:
         raise ValueError('g2d-rotate result has a wrong magic or a nonzero reserved word.')
@@ -279,7 +308,7 @@ def decode(payload):
     record['closed'] = {'g2d_clk': f'0x{c[0]:08x}', 'g2d_bgr': f'0x{c[1]:08x}', 'de_sys_bgr': f'0x{c[2]:08x}',
                         'pck1_status': f'0x{c[3]:08x}', 'de_di_open': c[4],
                         'closed_us': (c[6] - requested) / TICKS_PER_US if c[6] else None}
-    record.update(runs(payload, HEAD.size + INFO.size + CLOSED.size, plan))
+    record.update(runs(payload, HEAD.size + INFO.size + CLOSED.size, plan, trailer))
     previous = opened
     for op in record['ops']:
         if op['done']:
@@ -334,7 +363,7 @@ def failures(record):
     problems = []
     closed = record['closed']
     if (not closed['closed_us'] or int(closed['g2d_clk'], 16) & (1 << 31) or int(closed['g2d_bgr'], 16) & 0x10001
-            or (record['stage'] == 14 and record['release'] != {'source': 0, 'output': 0})):
+            or (record['stage'] != 6 and record['release'] != {'source': 0, 'output': 0})):
         problems.append('G2D clocks, reset or surface release failed')
     crc = record['crc']
     if (not record['plan']['matches'] or record['plan']['seed'] != f'0x{SEED:08x}' or not record['predicted']

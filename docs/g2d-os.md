@@ -72,7 +72,16 @@ The verifier reads each rail's enable bit and voltage selector, and passes only 
   The blend function is the only difference: the vendor's SRCOVER (0x03010301) against the native COPY (0x00010001). With per-pixel alpha (layer alpha mode 0, as both drivers program it), pipe 1 is off in both, so neither blends with the destination. What a conversion writes to an X byte (formats 4 to 7) is not established on the board yet.
 
   The blit therefore treats alpha as coverage: a fully transparent pixel loses its colour. It suits composition and display, not data in which the alpha byte is a channel, such as camera frames or packed sensor words. No blender configuration tried copies such data exactly ([Copy paths](#copy-paths)). The rotate operation at 0 degrees does (run `1794743298175050163-4ed14c80`, [First rotate stage](#first-rotate-stage)).
-- **Rotate** (`SS_G2D_ROTATE`) copies a rectangle of a source surface into the output, rotated by 0, 90, 180 or 270 degrees and optionally flipped (`SS_G2D_FLIP_H`, `SS_G2D_FLIP_V`), through the rotate module ([Rotate module](#rotate-module)), not the mixer. The source has its own width, height and stride, and the output has the source's format; the rotated rectangle (w and h swapped for 90 and 270) must lie inside the output. A fill or blit that names a degree or flip, and a rotate with a colour, a format change, another degree or a flip above 3, is refused before any mapping. Every pixel is copied exactly, alpha-0 pixels included, at all four tested degrees. A 90-degree turn is clockwise.
+- **Rotate** (`SS_G2D_ROTATE`) copies a rectangle through the [rotate module](#rotate-module).
+  It turns clockwise by 0, 90, 180 or 270 degrees, then applies any
+  [flips in output coordinates](#flips-after-a-clockwise-quarter-turn)
+  (`SS_G2D_FLIP_H`, `SS_G2D_FLIP_V`). The module preserves every byte,
+  including the colour of transparent pixels. The surfaces share a format
+  and can have separate sizes and strides. The rotated rectangle must fit
+  the output, with width and height exchanged for 90 and 270 degrees.
+  Before mapping, the owner rejects any rotation or flip on a fill or blit.
+  It rejects a rotate with a colour, format change, unsupported angle or
+  flip mask above 3.
   [Rotation evidence](#first-rotate-stage)
 - **Convert** (`SS_G2D_CONVERT`) converts a rectangle of a YU12, NV16 or packed 4:2:2 frame to RGB, scaling it to the output rectangle's size, through the mixer's video layer and scaler ([Camera-frame conversion](#camera-frame-conversion)). The job names one of four YUV-to-RGB tables in `csc`. The output uses one of the eight 32-bit RGB orders. Use ARGB8888 for an opaque alpha byte. X bytes remain unqualified.
 
@@ -178,8 +187,23 @@ and back. Only the blit clears the colour of
 fully transparent pixels. The application checks every pixel and releases
 both allocations after close. The [decoder](../apps/g2d-rotate/host.py)
 checks the padded output, source, interrupt order and mapping reuse.
-Flips combined with a nonzero turn remain unqualified.
 [Mixed operation record `1797953051433210161-f7230e9b`](evidence/display-g2d.jsonl)
+
+### Flips after a clockwise quarter turn
+
+Apply flips in the rotated rectangle. For a source pixel `(x, y)` in a
+`w` by `h` crop, a clockwise 90-degree turn gives `(h − 1 − y, x)`.
+Coordinates start at zero in each rectangle. A horizontal flip reverses
+the output columns, giving `(y, x)`. A vertical flip instead reverses
+the output rows, giving `(h − 1 − y, w − 1 − x)`.
+
+On port 3-3 both 40 by 96 ARGB8888 outputs matched every pixel.
+The horizontal flip gave CRC-32 `616454fd` and the vertical flip gave
+`df75d94e`. Applying the flips to the input would exchange the two
+results. The [decoder](../apps/g2d-rotate/host.py) requires output axes
+for both jobs. Flips at 180 and 270 degrees and a two-axis flip at
+90 degrees remain unqualified.
+[Quarter-turn record `1797956143671677583-b61356af`](evidence/display-g2d.jsonl)
 
 ## Camera-frame conversion
 

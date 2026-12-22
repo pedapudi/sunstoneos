@@ -9,7 +9,7 @@ void g2d_rotate_init(void);
 
 #define G2D_ROTATE_MAGIC UINT32_C(0x52543247) /* "G2TR" */
 #define G2D_ROTATE_SEED UINT32_C(0x3c6ef372)
-#define G2D_ROTATE_OPS 8u
+#define G2D_ROTATE_OPS 10u
 #define G2D_ROTATE_WIDTH 400u
 #define G2D_ROTATE_HEIGHT 260u
 /* A multiple of 8 bytes, as the rotate module's output pitch must be. */
@@ -32,6 +32,9 @@ static const struct { uint32_t op, degrees, flip, dx, dy; } plan[G2D_ROTATE_OPS]
     {SS_G2D_BLIT, 0, 0, 150, 200},
     {SS_G2D_ROTATE, 0, SS_G2D_FLIP_V, 260, 150},
     {SS_G2D_ROTATE, 0, SS_G2D_FLIP_H | SS_G2D_FLIP_V, 260, 200},
+    /* G2D_ROT_90_H and G2D_ROT_90_V in sunxi-g2d.h. */
+    {SS_G2D_ROTATE, 90, SS_G2D_FLIP_H, 24, 52},
+    {SS_G2D_ROTATE, 90, SS_G2D_FLIP_V, 80, 52},
 };
 struct g2d_rotate_op {
     uint32_t result, degrees, flip, sx, sy, dx, dy, w, h, rect_crc;
@@ -48,7 +51,8 @@ struct g2d_rotate_result {
     struct ss_g2d_closed closed;
     struct g2d_rotate_plan plan;
     struct g2d_rotate_op op[G2D_ROTATE_OPS];
-    uint32_t mismatches[G2D_ROTATE_OPS];
+    uint32_t mismatches[G2D_ROTATE_OPS]; /* Flip in output coordinates. */
+    uint32_t input_axis_mismatches[2];   /* Flip before the final two turns. */
     int32_t source_release, output_release;
 };
 /* The result is larger than the OS's fixed 48-byte record. */
@@ -96,7 +100,7 @@ void g2d_rotate_main(void)
 {
     static struct g2d_rotate_result result;
     result.magic = G2D_ROTATE_MAGIC;
-    result.stage = 14;
+    result.stage = 16;
     result.source_release = result.output_release = INT32_MIN;
     result.plan = (struct g2d_rotate_plan){.seed = G2D_ROTATE_SEED, .width = G2D_ROTATE_WIDTH,
                                            .height = G2D_ROTATE_HEIGHT, .stride = G2D_ROTATE_STRIDE};
@@ -149,15 +153,23 @@ void g2d_rotate_main(void)
         uint32_t c = 0;
         for (uint32_t y = 0; y < oh; ++y) c = crc32(c, first + (size_t)y * G2D_ROTATE_STRIDE, (size_t)ow * 4);
         o->rect_crc = c;
-        /* Map source pixels forward, independently of the host decoder. */
+        /* A clockwise quarter turn maps (x,y) to (h-1-y,x). A horizontal
+         * flip in output coordinates then cancels the column reversal.
+         * Flipping the input instead reverses the row as well. Vertical
+         * flips exchange these two cases. Compare both on every pixel. */
+        const int reverse_x = (o->degrees == 90 || o->degrees == 180) != !!(o->flip & SS_G2D_FLIP_H);
+        const int reverse_y = (o->degrees == 270 || o->degrees == 180) != !!(o->flip & SS_G2D_FLIP_V);
         for (uint32_t y = 0; y < o->h; ++y)
             for (uint32_t x = 0; x < o->w; ++x) {
                 uint32_t v = word(source, o->sx + x, o->sy + y);
                 if (o->op == SS_G2D_BLIT && !(v >> 24)) v = 0;
                 uint32_t col = swap ? y : x, row = swap ? x : y;
-                if (o->degrees == 90 || o->degrees == 180 || (o->flip & SS_G2D_FLIP_H)) col = ow - 1 - col;
-                if (o->degrees == 270 || o->degrees == 180 || (o->flip & SS_G2D_FLIP_V)) row = oh - 1 - row;
+                if (reverse_x) col = ow - 1 - col;
+                if (reverse_y) row = oh - 1 - row;
                 result.mismatches[k] += word(surface, o->dx + col, o->dy + row) != v;
+                if (k >= G2D_ROTATE_OPS - 2)
+                    result.input_axis_mismatches[k - (G2D_ROTATE_OPS - 2)] +=
+                        word(surface, o->dx + ow - 1 - col, o->dy + oh - 1 - row) != v;
             }
         o->sample[0] = word(surface, o->dx, o->dy);
         o->sample[1] = word(surface, o->dx + ow - 1, o->dy);
