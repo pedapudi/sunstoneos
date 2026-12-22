@@ -497,8 +497,9 @@ int a733_gpu_backend_timing_state(struct gpu_queue_timing_state *s)
     s->pmic_programmed_uv=pm->snapshot.programmed_uv;
     s->pmic_retained=s->pmic_observed && pm->self==pm && !pm->failed && pm->rail.id && pm->request.id &&
         pm->rail.owner==pm->config.owner && pm->request.owner==pm->config.owner &&
-        pm->config.provider==pm->sealed.provider && pm->config.owner==pm->sealed.owner &&
+        pm->request.lifetime.provider==pm->config.provider &&
         pm->request.lifetime.provider==pm->config.lifetime.provider &&
+        pm->request.lifetime.owner==pm->config.lifetime.owner &&
         pm->request.lifetime.identity==pm->config.lifetime.identity &&
         ((pm->rail.shared|pm->rail.exclusive)&A733_RAIL_BIT(A733_RAIL_DCDC4)) &&
         pm->snapshot.rail==A733_RAIL_DCDC4 && !pm->snapshot.page_before && !pm->snapshot.page_after &&
