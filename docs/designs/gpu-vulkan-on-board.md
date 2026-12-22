@@ -97,9 +97,8 @@ queues lets the second draw supply a dependency for the first.
 
 The first draw waits at the vertex shader for the next timeline value.
 The application checks its fence before submitting the second draw,
-which signals that value. The first fence was pending in all 30 pairs
-on 3-1. Both waits completed and every counter read matched the pair
-number. The application compares pixels only after both fences signal.
+which signals that value. After both fences signal, the application checks
+that the timeline advanced by one and compares the pixels.
 The one-queue llvmpipe reference omits the reverse dependency. The decoder
 distinguishes discrepancies near edges from discrepancies in the interior.
 [Cube inputs and result format](../../apps/vulkan-cube/README.md)
@@ -111,12 +110,27 @@ the first and last subsampling tiles of recording 30. The two simulator
 references differ at 22,518 of 22,528 elements. Each submission must
 overwrite the output and match all 45,056 bytes, including padding.
 
+The sustained run keeps both queues, framebuffers and the resident graph
+open for 360 rotations. Its first rotation ends at timeline value 2³² − 1.
+The next pair waits for 2³². On port 3-3 every first fence was pending
+before the second submit and every counter read matched. All 88,473,600
+pixels across 21,600 frames and all 10,800 speech outputs matched.
+
+Vulkan initialization through NPU queue close took 94.659 s. In every
+pair the application submitted the first draw after NPU acceptance and
+observed both fences by the NPU interrupt. The overlapping requests
+accounted for 19.743 s. The longest draw interval was 2.099 ms and
+the longest NPU acceptance-to-interrupt interval was 5.304 ms.
+These intervals include software delays and cannot isolate simultaneous
+hardware execution. The run recorded no temperatures, so throttling
+remains unverified.
+[Sustained run](../evidence/gpu-vulkan-on-board.jsonl) `1797957654246664993-b95cc29b`
+
 On port 3-1 both draw fences completed before the corresponding NPU
 interrupt in all 30 pairs. The median NPU acceptance-to-IRQ interval
 was 5.294 ms. Draw submission through fence observation occupied a median
-1.832 ms inside that interval. These windows include software delays.
-The counters cannot isolate simultaneous hardware execution. The
-single-input ShuffleNetV2 case checks two saturated bytes, so use the
+1.832 ms inside that interval. The single-input ShuffleNetV2 case
+checks two saturated bytes, so use the
 alternating inputs to check output freshness.
 [Board records](../evidence/gpu-vulkan-on-board.jsonl) `1797955774100901580-bb9fcec5`
 and `1797954021670157014-fc942137`.
