@@ -10,7 +10,6 @@
 #include "ssh-info.h"
 #include "storage.h"
 #include "sunstone_board_name.h"
-#include "sunstone_net.h"
 #include "sunstone_net_memory.h"
 #include "wifi-card.h"
 #include "os-locale.h"
@@ -31,21 +30,10 @@ static int directory(const char *path)
 
 static int network(const char *name, const char *ssid, const char *pmk)
 {
-    char path[sizeof "/sunstone/wifi/" + OS_WIFI_NAME_BYTES];
     if (!os_wifi_name_valid(name) || strlen(pmk) != 64) return -EINVAL;
     uint8_t record[OS_WIFI_CARD_BYTES];
     if (!os_wifi_card_record(record, ssid, pmk, 0)) return -EINVAL;
-    int rc = directory("/sunstone/wifi");
-    strcat(strcpy(path, "/sunstone/wifi/"), name);
-    if (!rc) rc = os_storage_file_replace(path, "/sunstone/wifi/.new", record, sizeof record);
-    if (rc) return rc;
-    struct os_wifi_update update = {name, record};
-    struct sunstone_net_call call = {.op = SUNSTONE_NET_CALL_WIFI_UPDATE, .task = xTaskGetCurrentTaskHandle(),
-        .wifi_update = &update};
-    if (!sunstone_net_call_post(&call)) return -ENETDOWN;
-    while (atomic_load_explicit(&call.state, memory_order_acquire) != SUNSTONE_NET_CALL_DONE)
-        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    return call.result ? 0 : -ENETDOWN;
+    return os_wifi_apply(&(struct os_wifi_update){name, record});
 }
 
 static int login_key(const char *type, const char *key)
@@ -83,14 +71,17 @@ int os_console_setup(struct ssh_cmd *cmd)
 {
     const int argc = ssh_cmd_argc(cmd);
     const char *what = argc > 1 ? ssh_cmd_arg(cmd, 1) : "", *text, *saved = "saved\n";
-    int rc = -EINVAL;
+    int rc = -EINVAL, deferred = 0;
     if (!os_console_server(ssh_cmd_server(cmd))) rc = -EPERM;
-    else if ((rc = directory("/sunstone"))) {}
-    else if (argc == 5 && !strcmp(what, "wifi")) rc = network(ssh_cmd_arg(cmd, 2), ssh_cmd_arg(cmd, 3), ssh_cmd_arg(cmd, 4));
+    else if (argc == 5 && !strcmp(what, "wifi")) {
+        rc = network(ssh_cmd_arg(cmd, 2), ssh_cmd_arg(cmd, 3), ssh_cmd_arg(cmd, 4));
+        deferred = rc == OS_WIFI_DEFERRED;
+    } else if ((rc = directory("/sunstone"))) {}
     else if (argc == 4 && !strcmp(what, "key")) rc = login_key(ssh_cmd_arg(cmd, 2), ssh_cmd_arg(cmd, 3));
     else if (argc == 3 && !strcmp(what, "name")) {
         char name[SS_BOARD_NAME_MAX + 1];
         rc = os_ssh_hostname(name, ssh_cmd_arg(cmd, 2));
+        deferred = rc == -ENETDOWN;
     } else if (argc == 3 && !strcmp(what, "locale")) {
         rc = !strcmp(ssh_cmd_arg(cmd, 2), "none") ? os_locale_clear() : os_locale_set(ssh_cmd_arg(cmd, 2));
         if (rc == -EINVAL) return ssh_cmd_usage(cmd);
@@ -100,10 +91,10 @@ int os_console_setup(struct ssh_cmd *cmd)
             "saved; it names no listed territory, so Wi-Fi stays listen-only\n";
     } else rc = -EINVAL;
     if (rc == -EINVAL) return ssh_cmd_usage(cmd);
-    text = !rc ? saved : rc == -ENETDOWN ? "saved; it applies when the network starts\n" :
+    text = !rc ? saved : deferred ? "saved; it applies when the network starts\n" :
         rc == -EPERM ? "only over the USB cable\n" : rc == -ENODEV ? "no card\n" :
         rc == -EROFS ? "the card is read-only\n" : "the card could not be written\n";
-    const int failed = rc && rc != -ENETDOWN;
+    const int failed = rc && !deferred;
     (void)(failed ? ssh_cmd_write_err(cmd, text, strlen(text)) : ssh_cmd_write(cmd, text, strlen(text)));
     return failed;
 }

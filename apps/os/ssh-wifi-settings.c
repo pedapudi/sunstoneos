@@ -4,14 +4,12 @@
 #include "obs-text.h"
 #include "storage.h"
 #include "sunstone_app.h"
-#include "sunstone_net.h"
 #include "sunstone_deadline.h"
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
 static const char wifi_directory[] = "/sunstone/wifi";
-static const char wifi_temp[] = "/sunstone/wifi/.new";
 #define WIFI_PATH_BYTES (sizeof wifi_directory + OS_WIFI_NAME_BYTES)
 
 int shell_write(struct ss_ssh_run *run, const char *s, uint64_t until)
@@ -33,24 +31,9 @@ static void wipe(void *buffer, size_t bytes)
     while (bytes--) *p++ = 0;
 }
 
-static long path_op(enum ssh_file_op op, const char *path)
-{
-    return os_storage_settings_file_call(&(struct ssh_file_request){.op=op, .path=path});
-}
-
-static int radio_call(struct sunstone_net_call *call)
-{
-    call->task = xTaskGetCurrentTaskHandle();
-    if (!sunstone_net_call_post(call)) return 0;
-    /* The caller lends these buffers until the owner completes or closes the queue. */
-    while (atomic_load_explicit(&call->state, memory_order_acquire) != SUNSTONE_NET_CALL_DONE)
-        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    return call->result;
-}
-
 static int list(struct ss_ssh_run *run, uint64_t until)
 {
-    long fd = path_op(SSH_FILE_OPENDIR, wifi_directory);
+    long fd = os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPENDIR, .path=wifi_directory});
     if (fd < 0) return fd == -ENOENT ? 0 : (int)fd;
     char name[256], path[WIFI_PATH_BYTES], line[OS_WIFI_NAME_BYTES + 16];
     long rc;
@@ -84,7 +67,7 @@ static int survey(struct ss_ssh_run *run, uint64_t until)
     struct os_wifi_scan *scan = memory;
     scan->count = 0;
     scan->overflow = 0;
-    int ok = radio_call(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_SCAN, .wifi_scan=scan});
+    int ok = os_wifi_survey(scan);
     for (unsigned i = 0; ok && i < scan->count; ++i) {
         const struct os_wifi_scan_row *row = &scan->rows[i];
         char line[4 * sizeof row->ssid + 32], *p = line;
@@ -137,21 +120,14 @@ static int read_secret(struct ss_ssh_run *run, char value[65], uint64_t until)
     return !overflow && !invalid && used >= 8;
 }
 
-static int join(struct ss_ssh_run *run, const char *name, const char *ssid, const char *path, uint64_t until)
+static int join(struct ss_ssh_run *run, const char *name, const char *ssid, uint64_t until)
 {
     if (!*ssid || strlen(ssid) > 32) return -EINVAL;
     char secret[65];
     uint8_t record[OS_WIFI_CARD_BYTES];
     int valid = read_secret(run, secret, until) && os_wifi_card_record(record, ssid, secret, 0);
     wipe(secret, sizeof secret);
-    int rc = -EINVAL;
-    if (valid) {
-        rc = (int)path_op(SSH_FILE_MKDIR, "/sunstone");
-        if (!rc || rc == -EEXIST) rc = (int)path_op(SSH_FILE_MKDIR, wifi_directory);
-        if (!rc || rc == -EEXIST) rc = os_storage_file_replace(path, wifi_temp, record, sizeof record);
-        if (!rc && !radio_call(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_UPDATE,
-                .wifi_update=&(struct os_wifi_update){name, record}})) rc = -EAGAIN;
-    }
+    int rc = valid ? os_wifi_apply(&(struct os_wifi_update){name, record}) : -EINVAL;
     wipe(record, sizeof record);
     return rc;
 }
@@ -175,18 +151,14 @@ int shell_wifi(struct ss_ssh_run *run, int argc, const char *const *argv, uint64
     int rc;
     if (argc == 2 && !strcmp(argv[1], "list")) rc = list(run, until);
     else if (argc >= 3 && os_wifi_name_valid(argv[2])) {
-        char path[WIFI_PATH_BYTES];
-        snprintf(path, sizeof path, "%s/%s", wifi_directory, argv[2]);
         if ((argc == 3 || argc == 4) && !strcmp(argv[1], "join"))
-            rc = join(run, argv[2], argc == 4 ? argv[3] : argv[2], path, until);
-        else if (argc == 3 && !strcmp(argv[1], "forget")) {
-            rc = (int)path_op(SSH_FILE_REMOVE, path);
-            if (!rc && !radio_call(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_UPDATE,
-                    .wifi_update=&(struct os_wifi_update){.name=argv[2]}})) rc = -EAGAIN;
-        } else goto usage;
+            rc = join(run, argv[2], argc == 4 ? argv[3] : argv[2], until);
+        else if (argc == 3 && !strcmp(argv[1], "forget"))
+            rc = os_wifi_apply(&(struct os_wifi_update){.name=argv[2]});
+        else goto usage;
     } else goto usage;
 
-    if (rc == -EAGAIN) shell_write(run, "Card updated. Wi-Fi could not apply the change.\n", until);
+    if (rc == OS_WIFI_DEFERRED) shell_write(run, "Card updated. Wi-Fi could not apply the change.\n", until);
     else if (rc) shell_write(run, "Wi-Fi settings operation failed.\n", until);
     return rc ? 1 : 0;
 
