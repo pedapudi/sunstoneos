@@ -23,7 +23,8 @@ GATE_RUNS = [['--output', '{output}', '--graphs', '{fixture:npu-graphs}']]
 CACHE = Path.home() / '.cache/sunstoneos'
 CHECK_INPUTS = ('tools/npu-fixtures.json', 'checks/os-npu-unopened-traps.c', 'apps/os/npu.c', 'apps/os/npu-declaration.c', 'apps/os/npu-graph-index.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'apps/os/npu-queue.c', 'tools/npu-test-models.py', 'drivers/npu/a733_npu_runtime.c',
                 'drivers/npu/npu_service.c', 'drivers/npu/nbg_assembly.c', 'runtime/npu_app_queue.c', 'drivers/npu/npu_runtime_sequence.c',
-                'checks/os-npu-service.c', 'checks/os-npu-service.py', 'tools/nbg_fixture.py', 'include/npu_runtime.h')
+                'checks/os-npu-service.c', 'checks/os-npu-service.py', 'tools/nbg_fixture.py', 'include/npu_runtime.h',
+                'apps/npu-graphs/queue-aliases.py', 'apps/npu-graphs/npu-joined.json', 'tools/npu_graph_layout.py')
 sys.path.insert(0, str(ROOT / "tools"))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
@@ -170,18 +171,25 @@ if not args.artifacts:
     assert 'PASS a joined sequence' in done.stdout, done.stdout[-800:]
     print('sequence:', done.stdout.strip().splitlines()[-1])
 
-    long_graph = out / 'long-relu.nb'
-    long_graph.write_bytes(nbg_fixture.long_relu(Path(artifacts['graph-relu']['model']).read_bytes()))
-    for case, extra, expected in (('long', {}, 'PASS a joined sequence'),
-                                  ('stale', {'STALE_QUEUE': '1'}, 'PASS stale queue'),
-                                  ('stop-open', {'STALE_QUEUE': '1', 'STOP_OPEN': '1'}, 'PASS thermal stop cancels'),
-                                  ('lost-irq', {'LOST_IRQ': '1'}, 'PASS timeout retains')):
-        done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=60,
-                              env={**environment(), 'REGISTER_LATER': '2', 'LONG_RELU': str(long_graph),
-                                   'NPU_BOUNDS': f'2,{long_graph.stat().st_size},8192', 'NPU_SEQUENCES': '1', **extra})
-        (out / f'case33-{case}.log').write_text(done.stdout + done.stderr)
-        assert done.returncode == 0 and expected in done.stdout, (case, done.stdout[-800:], done.stderr[-2500:])
-        print(case, done.stdout.strip().splitlines()[-1])
+    for graph in ('graph-relu', 'graph-swish'):
+        stage = out / graph
+        subprocess.run([sys.executable, str(ROOT / 'apps/npu-graphs/queue-aliases.py'), '--graph', graph, '--long-join',
+                        '--artifacts', str(args.graphs / 'artifacts.json'), '--output', str(stage)], check=True)
+        first, second = (m['model'] for m in json.loads((stage / 'artifacts.json').read_text()).values())
+        bounds = json.loads((stage / 'npu.json').read_text())
+        cases = [('long', {}, 'PASS a joined sequence')]
+        if graph == 'graph-relu':
+            cases += [('stale', {'STALE_QUEUE': '1'}, 'PASS stale queue'),
+                      ('stop-open', {'STALE_QUEUE': '1', 'STOP_OPEN': '1'}, 'PASS thermal stop cancels'),
+                      ('lost-irq', {'LOST_IRQ': '1'}, 'PASS timeout retains')]
+        for case, extra, expected in cases:
+            done = subprocess.run([str(qexe), '33', str(out)], capture_output=True, text=True, timeout=60,
+                                  env={**environment(), 'REGISTER_LATER': '2', 'LONG_FIRST': first, 'LONG_SECOND': second,
+                                       'NPU_BOUNDS': '2,{graph_bytes},{tensor_bytes}'.format(**bounds),
+                                       'NPU_SEQUENCES': '1', **extra})
+            (stage / f'case33-{case}.log').write_text(done.stdout + done.stderr)
+            assert done.returncode == 0 and expected in done.stdout, (case, done.stdout[-800:], done.stderr[-2500:])
+            print(graph, case, done.stdout.strip().splitlines()[-1])
 
 # Case 33 with a stop while the application's queue is open and has a job in the NPU: the queue gives the device back to the
 # parked service worker, which then closes it.

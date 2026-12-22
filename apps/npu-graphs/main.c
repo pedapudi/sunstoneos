@@ -106,16 +106,18 @@ static void register_graphs(void)
         if (registered != 1 || index != npu_graph_count + i) queue_fault(20, (uint32_t)registered);
     }
 }
-/* Write the inputs of a handle from the vectors of its graph. */
-static void write_inputs(struct ss_npu_queue *q, ss_npu_handle h, const struct npu_graph_vector *v)
+/* The linked consumer takes input zero from the device. Only copy its other inputs. */
+static void write_inputs(struct ss_npu_queue *q, ss_npu_handle h, const struct npu_graph_vector *v, unsigned first)
 {
     size_t offset = 0;
     for (unsigned i = 0;; ++i) {
         struct ss_npu_tensor t;
         if (!ss_npu_queue_tensor(q, h, SS_NPU_INPUT, i, &t)) break;
         if (offset + t.bytes > v->input_bytes) queue_fault(3, i);
-        memcpy(t.data, v->input + offset, t.bytes);
-        if (!ss_npu_queue_dirty(q, h, SS_NPU_INPUT, i, 0, t.bytes)) queue_fault(4, i);
+        if (i >= first) {
+            memcpy(t.data, v->input + offset, t.bytes);
+            if (!ss_npu_queue_dirty(q, h, SS_NPU_INPUT, i, 0, t.bytes)) queue_fault(4, i);
+        }
         offset += t.bytes;
     }
     if (offset != v->input_bytes) queue_fault(5, (uint32_t)offset);
@@ -173,8 +175,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
     int opened;
     register_graphs();
     uint64_t begin = ss_counter_ticks();
-    /* One tensor link chosen now, after the scheduler started: the output of the first resident graph feeds the input of the
-     * second (the graph is the same one under two names, and it maps its input to an output of the same representation). */
+    /* Output zero of the first resident graph feeds input zero of the second. */
     static const struct ss_npu_queue_edge link = {0, 0, 1, 0};
 #ifdef NPU_GRAPHS_QUEUE_NO_LINK
     const size_t links = 0;   /* an image with one resident graph has nothing to link */
@@ -192,11 +193,16 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
     }
     ss_npu_handle h;
     if (!ss_npu_queue_register(q, 0, &h)) queue_fault(2, 0);
+#ifndef NPU_GRAPHS_QUEUE_NO_LINK
+    ss_npu_handle h2;
+    if (!ss_npu_queue_register(q, 1, &h2)) queue_fault(12, 0);
+    const struct npu_graph_vector *consumer = vector_of(1);
+    write_inputs(q, h2, consumer, 1);
+#endif
 #ifdef NPU_GRAPHS_JOINED
     /* The linked pair as one joined sequence: handle 1's stream, its flush and stall, then handle 2's, with one completion.
      * The direct queue registers commands only before its first job, so the sequence is registered before the sweep. */
-    ss_npu_handle joined, joined_parts[2] = {h, 0};
-    if (!ss_npu_queue_register(q, 1, &joined_parts[1])) queue_fault(21, 0);
+    ss_npu_handle joined, joined_parts[2] = {h, h2};
     {
         int r;
         const uint64_t t = ss_counter_ticks();
@@ -207,7 +213,7 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         if (r != 1) queue_fault(23, (uint32_t)r);
     }
 #endif
-    write_inputs(q, h, v);
+    write_inputs(q, h, v, 0);
     size_t offset = 0;
     static struct ss_npu_fence fences[QUEUE_DEPTH];
     unsigned records = 0;
@@ -357,13 +363,10 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
     memcpy(receipt.padding, gap_words, sizeof(gap_words));
 #endif
 #ifndef NPU_GRAPHS_QUEUE_NO_LINK
-    /* The link: only handle 1 has its input written. Handle 2 runs after it and reads handle 1's output as its input, so its
-     * output equals the reference only if the link was made (its own input was never written and is zero). Record i holds
+    /* The control pair runs as two jobs with a fence dependency. Record i holds
      * 1 link (input_bytes), 1 pair (output_bytes), the ticks of the pair (first_difference) and the wrong bytes of handle
      * 2's output (differing_bytes). */
     {
-        ss_npu_handle h2;
-        if (!ss_npu_queue_register(q, 1, &h2)) queue_fault(12, 0);
         struct npu_graph_record *r = &receipt.graph[records];
         r->index = records; r->input_bytes = 1; r->output_bytes = 1; r->status = NPU_GRAPH_NOT_RUN;
         struct ss_npu_fence f1, f2;
@@ -385,11 +388,12 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
         for (unsigned i = 0;; ++i) {
             struct ss_npu_tensor t;
             if (!ss_npu_queue_tensor(q, h2, SS_NPU_OUTPUT, i, &t)) break;
-            for (size_t b = 0; b < t.bytes && at + b < v->reference_bytes; ++b) bad += ((const uint8_t *)t.data)[b] != v->reference[at + b];
+            for (size_t b = 0; b < t.bytes && at + b < consumer->reference_bytes; ++b)
+                bad += ((const uint8_t *)t.data)[b] != consumer->reference[at + b];
             at += t.bytes;
         }
         r->ticks = r->first_difference;
-        r->status = (bad == 0 && at == v->reference_bytes) ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH;
+        r->status = (bad == 0 && at == consumer->reference_bytes) ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH;
         receipt.differing_bytes[records] = bad;
         if (r->status == NPU_GRAPH_MATCH) ++receipt.completed;
         ++records;
@@ -437,11 +441,11 @@ static __attribute__((unused)) _Noreturn void npu_graphs_queue_main(void)
                 if (ss_npu_queue_acquire_handle(q, h2) != 1) queue_fault(29, round);
                 struct ss_npu_tensor first, last;
                 if (!ss_npu_queue_tensor(q, h, SS_NPU_OUTPUT, 0, &first) || !ss_npu_queue_tensor(q, h2, SS_NPU_OUTPUT, 0, &last) ||
-                    first.bytes != v->reference_bytes || last.bytes != v->reference_bytes) queue_fault(30, round);
-                for (size_t b = 0; b < first.bytes; ++b) {
+                    first.bytes != v->reference_bytes || last.bytes != consumer->reference_bytes) queue_fault(30, round);
+                for (size_t b = 0; b < first.bytes; ++b)
                     j->expected += ((const uint8_t *)first.data)[b] != v->reference[b];
-                    receipt.differing_bytes[records] += ((const uint8_t *)last.data)[b] != v->reference[b];
-                }
+                for (size_t b = 0; b < last.bytes; ++b)
+                    receipt.differing_bytes[records] += ((const uint8_t *)last.data)[b] != consumer->reference[b];
             }
         }
         j->status = !j->expected && !receipt.differing_bytes[records] ? NPU_GRAPH_MATCH : NPU_GRAPH_MISMATCH;
