@@ -227,16 +227,15 @@ static struct {
 static struct link *link_at(unsigned i)
 {return (struct link *)(void *)((uint8_t *)ble_config->link_storage+(size_t)i*ble_config->link_bytes);}
 
-/* The scan. The application writes request and sets wanted; running stays set until it takes SCAN_DONE. */
+/* The application publishes request with wanted. It cannot replace request until it takes SCAN_DONE. */
 enum scan_step { SC_NONE, SC_PARAMS, SC_ENABLE, SC_SCANNING, SC_DISABLE };
 static struct {
     _Atomic uint32_t running, wanted, stop;
     struct ss_ble_scan request;
     /* Owner only. */
-    struct ss_ble_scan s;
     enum scan_step step;
-    unsigned awaiting, stopping;
-    uint16_t op, status;
+    unsigned awaiting;
+    uint16_t op;
     uint64_t tag, end;
     struct bt_unique unique;
 } scan;
@@ -750,17 +749,17 @@ static void scan_done(unsigned status)
 static void scan_issue(void)
 {
     uint8_t p[7]={0};size_t n=0;uint16_t op;
+    const struct ss_ble_scan *s=&scan.request;
     switch(scan.step){
     case SC_PARAMS:
-        op=0x200b;p[0]=scan.s.active?1:0;
-        p[1]=(uint8_t)scan.s.interval;p[2]=(uint8_t)(scan.s.interval>>8);p[3]=(uint8_t)scan.s.window;
-        p[4]=(uint8_t)(scan.s.window>>8);p[5]=0;p[6]=0;n=7;break;  /* own public address, no accept list */
+        op=0x200b;p[0]=s->active?1:0;
+        p[1]=(uint8_t)s->interval;p[2]=(uint8_t)(s->interval>>8);p[3]=(uint8_t)s->window;
+        p[4]=(uint8_t)(s->window>>8);n=7;break;  /* own public address, no accept list */
     /* The controller's own duplicate filter thins a unique scan's reports; the host filter catches what it forgets. */
-    case SC_ENABLE:op=0x200c;p[0]=1;p[1]=scan.s.unique?1:0;n=2;break;
+    case SC_ENABLE:op=0x200c;p[0]=1;p[1]=s->unique?1:0;n=2;break;
     case SC_DISABLE:op=0x200c;p[0]=0;p[1]=0;n=2;break;
     default:return;
     }
-    if(scan.awaiting)return;
     const int r=bt_hci_request(&bt.hci,op,p,n,now_us()+COMMAND_US);
     if(r<0){scan_done(0x1f);return;} /* Unspecified Error: the worker refused the command */
     if(r==1){scan.awaiting=1;scan.op=op;scan.tag=bt.hci.command_tag;}
@@ -769,14 +768,13 @@ static void scan_advance(void)
 {
     if(scan.step==SC_NONE){
         if(!atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel))return;
-        scan.s=scan.request;scan.stopping=0;scan.status=0;
-        if(scan.s.unique)bt_unique_init(&scan.unique,ble_config->unique_storage,(size_t)ble_config->scan_unique*8u);
-        atomic_store_explicit(&scan.stop,0,memory_order_relaxed);
+        if(scan.request.unique)bt_unique_init(&scan.unique,ble_config->unique_storage,(size_t)ble_config->scan_unique*8u);
         scan.step=SC_PARAMS;
     }
-    if(atomic_exchange_explicit(&scan.stop,0,memory_order_acq_rel))scan.stopping=1;
-    if(scan.stopping&&scan.step==SC_PARAMS&&!scan.awaiting){scan_done(0);return;}
-    if(scan.step==SC_SCANNING&&(scan.stopping||now_us()>=scan.end))scan.step=SC_DISABLE;
+    if(scan.awaiting)return;
+    const unsigned stop=atomic_load_explicit(&scan.stop,memory_order_acquire);
+    if(stop&&scan.step<=SC_ENABLE){scan_done(0);return;}
+    if(scan.step==SC_SCANNING&&(stop||now_us()>=scan.end))scan.step=SC_DISABLE;
     scan_issue();
 }
 /* Whether advertising data lists the UUID: AD structures of length, type and data; types 0x02 and 0x03 list 16-bit
@@ -797,7 +795,7 @@ static void report(const struct bt_h4_record *rec,unsigned event_type,unsigned a
                    const uint8_t *data,unsigned length,int8_t rssi)
 {
     (void)rec;
-    const struct ss_ble_scan *s=&scan.s;
+    const struct ss_ble_scan *s=&scan.request;
     ++bt.status.reports_received;
     if((s->min_rssi!=-128&&rssi<s->min_rssi)||(s->match_address&&(address_type!=s->address_type||memcmp(address,s->address,6)))||
        (s->uuid_length&&!lists_uuid(data,length,s->uuid,s->uuid_length))){++bt.status.reports_filtered;return;}
@@ -850,8 +848,8 @@ static int scan_record(const struct bt_h4_record *rec)
         const unsigned status=event==0x0e?p[5]:p[2];
         scan.awaiting=0;
         if(status||scan.step==SC_DISABLE){scan_done(status);return 1;}
-        if(scan.step==SC_PARAMS){scan.step=scan.stopping?SC_NONE:SC_ENABLE;if(scan.step==SC_NONE)scan_done(0);}
-        else if(scan.step==SC_ENABLE){scan.end=now_us()+(uint64_t)scan.s.duration_ms*1000u;scan.step=SC_SCANNING;}
+        if(scan.step==SC_PARAMS)scan.step=SC_ENABLE;
+        else if(scan.step==SC_ENABLE){scan.end=now_us()+(uint64_t)scan.request.duration_ms*1000u;scan.step=SC_SCANNING;}
         return 1;
     }
     if(scan.step!=SC_NONE&&event==0x3e&&n>=1&&p[2]==0x02)return le_reports(rec,n);
@@ -1986,6 +1984,7 @@ int ss_ble_scan(const struct ss_ble_scan *s)
     uint32_t idle=0;
     if(!atomic_compare_exchange_strong_explicit(&scan.running,&idle,1,memory_order_acq_rel,memory_order_acquire))return 0;
     scan.request=*s;
+    atomic_store_explicit(&scan.stop,0,memory_order_relaxed);
     atomic_store_explicit(&scan.wanted,1,memory_order_release);
     wake_owner();
     return 1;
