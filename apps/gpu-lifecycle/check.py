@@ -25,6 +25,7 @@ void gpu_lifecycle_main(void);
 #include "gpu_queue.h"
 #include <assert.h>
 #include <setjmp.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 static jmp_buf done;
@@ -88,6 +89,7 @@ int gpu_queue_wait(struct gpu_queue_context ctx,struct gpu_queue_record *r,uint3
  if(mode==13 && waits==fail_at)++r->sequence;
  if(GPU_LIFECYCLE_RECOVERY && waits==1){r->result=GPU_QUEUE_FAULT;r->detail=GPU_QUEUE_HANG;
   if(!mode)r->reserved=18;
+  if(mode==22)r->reserved=GPU_QUEUE_PEER_UPDATE_AFTER_SEAL|18;
   if(mode==9)r->detail=GPU_QUEUE_RESET;return GPU_QUEUE_FAULT;}
  r->result=GPU_QUEUE_OK;return GPU_QUEUE_OK;
 }
@@ -110,8 +112,14 @@ _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
  const uint32_t *r=data;assert(bytes==88 && r[0]==0x314c5047 && r[6]==8840 && r[10]==1 && r[11]==65);
- if(GPU_LIFECYCLE_RECOVERY){assert(r[1]==(mode?2u:3u) && r[2]==2 && r[3]==1 && r[4]==1 && r[5]==2 && r[7]==GPU_QUEUE_FAULT && r[8]==GPU_QUEUE_HANG && r[9]==1);assert(r[12]==102 && r[13]==(mode?0u:17u));for(unsigned i=14;i<22;++i)assert(!r[i]);}
+ if(GPU_LIFECYCLE_RECOVERY){
+  assert(r[1]==(mode==22?4u:mode?2u:3u) && r[2]==2 && r[3]==1 && r[4]==1 && r[5]==2);
+  assert(r[7]==GPU_QUEUE_FAULT && r[8]==GPU_QUEUE_HANG && r[9]==1);
+  assert(r[12]==102 && r[13]==(r[1]>=3?17u:0u));
+  for(unsigned i=14;i<22;++i)assert(!r[i]);
+ }
  else{assert(r[1]==1 && r[2]==10 && r[3]==10 && r[4]==10 && r[5]==10 && !r[7] && !r[8] && !r[9]);for(unsigned i=0;i<10;++i)assert(r[12+i]==101+i);}
+ assert(fwrite(data,1,bytes,stdout)==bytes);
  terminal=0;longjmp(done,1);
 }
 int main(int argc,char **argv)
@@ -126,14 +134,14 @@ int main(int argc,char **argv)
   submits==1 && accepted==1 && releases==1 && !waits && !closes && !opens && !recovers);
   return 0;}
 #endif
- unsigned expected=mode>=20?13:mode==15?0:mode>=17?4:mode;
+ unsigned expected=mode==22?0:mode>=20?13:mode==15?0:mode>=17?4:mode;
  if(mode==5)expected=GPU_LIFECYCLE_RECOVERY && fail_at==1?9:5;
  if(mode==12)expected=6;if(mode==13)expected=GPU_LIFECYCLE_RECOVERY && fail_at==1?9:5;
  if(mode==14)expected=12;
  assert(terminal==expected && creates==1);
- if(!mode || mode==15){assert(submits==(GPU_LIFECYCLE_RECOVERY?2:10) && waits==submits);assert(closes==(GPU_LIFECYCLE_RECOVERY?1:10));assert(opens==(GPU_LIFECYCLE_RECOVERY?0:9));assert(recovers==GPU_LIFECYCLE_RECOVERY && releases==1 && peers==1);}
+ if(!mode || mode==15 || mode==22){assert(submits==(GPU_LIFECYCLE_RECOVERY?2:10) && waits==submits);assert(closes==(GPU_LIFECYCLE_RECOVERY?1:10));assert(opens==(GPU_LIFECYCLE_RECOVERY?0:9));assert(recovers==GPU_LIFECYCLE_RECOVERY && releases==1 && peers==1);}
  if(mode==4 || mode==17 || mode==18)assert(submits==fail_at && waits==submits-1);
- if(mode>=20)assert(!submits && !waits && idle_waits==(mode==20?0:1));
+ if(mode==20 || mode==21)assert(!submits && !waits && idle_waits==(mode==20?0:1));
  if(mode==5 || mode==6 || mode==12 || mode==13)assert(submits==fail_at && waits==fail_at);
  if(mode==7)assert(closes==fail_at);
  if(mode==8)assert(opens==fail_at && submits==fail_at);
@@ -148,15 +156,18 @@ int main(int argc,char **argv)
 flags=['-std=c11', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT/'include'),
        '-I'+str(generated), '-I'+str(ROOT/'apps/gpu-queue-peer'), '-DGPU_LIFECYCLE_PEER=1']
 cases=[]
+payloads={}
 for recovery in (0, 1):
     definitions=['-DGPU_LIFECYCLE_RECOVERY='+str(recovery)]
     binary=a.build/('lifecycle-'+str(recovery))
     subprocess.run([a.cc,*flags,*definitions,'-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     str(a.build/'fixture.c'),str(ROOT/'apps/gpu-lifecycle/main.c'),'-o',str(binary)],check=True)
-    selected=[(mode,1) for mode in ((0,2,3,4,5,6,7,8,11,13,15,17,18,20,21) if not recovery else (0,2,3,4,5,7,9,10,11,13,14,15,17,18,20,21))]
+    selected=[(mode,1) for mode in ((0,2,3,4,5,6,7,8,11,13,15,17,18,20,21) if not recovery else (0,2,3,4,5,7,9,10,11,13,14,15,17,18,20,21,22))]
     selected += ([(mode,10) for mode in (4,5,6,7,12,13,15,17,18)] + [(8,9)] if not recovery else [(mode,2) for mode in (4,5,6,13,15,17,18)])
     for mode,at in selected:
-        subprocess.run([str(binary),str(mode),str(at)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
+        run=subprocess.run([str(binary),str(mode),str(at)],check=True,stdout=subprocess.PIPE,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
+        if run.stdout:
+            payloads[struct.unpack_from('<I',run.stdout,4)[0]]=run.stdout
         cases.append({'recovery':bool(recovery),'injected_failure':mode,'at':at})
     subprocess.run([a.cc,*flags,*definitions,'--target=aarch64-none-elf','-ffreestanding','-mgeneral-regs-only',
                     '-c',str(ROOT/'apps/gpu-lifecycle/main.c'),'-o',str(a.build/('lifecycle-'+str(recovery)+'.o'))],check=True)
@@ -170,18 +181,19 @@ for mode in (0,2,4,14):
 spec=importlib.util.spec_from_file_location('lifecycle_host',ROOT/'apps/gpu-lifecycle/host.py')
 host=importlib.util.module_from_spec(spec);spec.loader.exec_module(host)
 decoder_cases=0
-for mode in (1,2,3):
-    words=([0x314c5047,1,10,10,10,10,8840,0,0,0,1,65]+[100]*10 if mode==1 else
-           [0x314c5047,mode,2,1,1,2,8840,4,11,1,1,65,100,17 if mode==3 else 0]+[0]*8)
-    raw=struct.pack('<22I',*words);decoded=host.decode(raw);decoder_cases+=1
-    assert decoded.get("pending_peer_us")== (17 if mode==3 else None)
+assert set(payloads)=={1,2,3,4}
+for mode,raw in payloads.items():
+    words=list(struct.unpack('<22I',raw))
+    decoded=host.decode(raw);decoder_cases+=1
+    assert decoded['mode']==mode and decoded.get("pending_peer_us")== (17 if mode>=3 else None)
+    assert decoded.get("peer_update_after_seal")== (True if mode==4 else None)
     for index in range(12):
         changed=words.copy();changed[index]^=0x100
         try:host.decode(struct.pack('<22I',*changed))
         except ValueError:decoder_cases+=1
         else:raise AssertionError(('accepted changed field',mode,index))
     for index in range(12,22):
-        changed=words.copy();changed[index]=200000 if mode==1 or index==12 or (mode==3 and index==13) else 1
+        changed=words.copy();changed[index]=200000 if mode==1 or index==12 or (mode>=3 and index==13) else 1
         try:host.decode(struct.pack('<22I',*changed))
         except ValueError:decoder_cases+=1
         else:raise AssertionError(('accepted changed timing',mode,index))

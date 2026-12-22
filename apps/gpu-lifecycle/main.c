@@ -130,8 +130,8 @@ void gpu_lifecycle_main(void)
         fault.result != GPU_QUEUE_FAULT || fault.detail != GPU_QUEUE_HANG || fault.sequence != 1)
         ss_fail(9);
     if (fault.reserved) {
-        result.mode = 3;
-        result.kick_to_done_us[1] = fault.reserved - 1;
+        result.mode = (fault.reserved & GPU_QUEUE_PEER_UPDATE_AFTER_SEAL) ? 4 : 3;
+        result.kick_to_done_us[1] = (fault.reserved & ~GPU_QUEUE_PEER_UPDATE_AFTER_SEAL) - 1;
     }
     result.fault_result = fault.result;
     result.fault_detail = fault.detail;

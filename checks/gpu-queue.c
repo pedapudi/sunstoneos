@@ -88,7 +88,9 @@ static int lease_of(const void *context, uint64_t address,uint64_t *bytes,unsign
 static StaticTask_t queue_tasks[3];
 static StackType_t queue_stacks[3][4096];
 static atomic_uint peer_release,peer_submitted,peer_finished;
-static unsigned reset_readbacks, fault_records;
+static unsigned reset_readbacks, fault_records, external_read_polls;
+static atomic_uint fast_consumed;
+static int direct_recovery(void) { return gpu_queue_case>=83 && gpu_queue_case<=85; }
 static const struct gicv3_spi spi = {0x08000000, 95};
 #define GICD 0x08000000u
 static int fast_kick(void *,unsigned,unsigned,unsigned char *);
@@ -201,6 +203,18 @@ static int recovery_read(void *ctx,uint32_t off,uint32_t width,uint64_t *out)
     if (!read_reg(ctx,off,width,out)) return 0;
     if (service.phase==PVR_GPU_SERVICE_RECOVERING) {
         if (gpu_queue_case==44 && off==0x3c8) *out=0;
+        if (direct_recovery() && off==0x3c8) {
+            /* The model writes both outputs and UPDATEs only after the
+             * service has closed admission and started the idle checks. */
+            configASSERT(service.irq_masked && !atomic_load(&compute->fast.enabled));
+            atomic_store(&hold_completion,0);
+            if (atomic_load(&fast_consumed)!=2) *out=0;
+        }
+        if (direct_recovery() && off==0x1338) {
+            configASSERT(get(compute->firmware[5].storage.cpu)==(gpu_queue_case==85 ? 1u : 2u) &&
+                !atomic_load(&compute->fast.completed));
+            if (++external_read_polls==1 || gpu_queue_case==84) *out=1;
+        }
         if (off==0x100) {
             if (gpu_queue_case==45) return 0;
             configASSERT(*out==UINT64_C(0xffeffffffffffc3d));
@@ -460,7 +474,7 @@ static int sums_equal(unsigned job, uint32_t sequence)
 }
 static void shared_peer(void *unused)
 {
-    if (gpu_queue_case==59) fast_peer();
+    if (gpu_queue_case==59 || direct_recovery()) fast_peer();
     (void)unused;
     while (!atomic_load(&peer_release)) vTaskDelay(1);
     struct gpu_queue_context handle;
@@ -790,12 +804,12 @@ static void client(void *unused)
     if(c==72)failure_return_client(c);
     if(c==76)render_open_client();
 #endif
-    struct gpu_queue_context_config creation={.job_us=(c>=41&&c<=49)||c==52?200000:1000000,.program=&program,.lease_count=4};
+    struct gpu_queue_context_config creation={.job_us=(c>=41&&c<=49)||c==52||direct_recovery()?200000:1000000,.program=&program,.lease_count=4};
     if (c>=53 && c<=68) creation.outstanding_jobs=4;
     if (c==77) creation.outstanding_jobs=CASE77_JOBS;
     if (c==81) creation.outstanding_jobs=FAST_MODEL_JOBS;
     if (c==82) creation.outstanding_jobs=8;
-    if (c==80) creation.outstanding_jobs=2;
+    if (c==80 || direct_recovery()) creation.outstanding_jobs=2;
     if (c == 78) {
         /* The PDS terminator occupies the next page at 0xda001f0000. */
         creation.outstanding_jobs = (UINT64_C(0xda001f0000) - A733_GPU_QUEUE_JOB_GPU) / 512u + 1;
@@ -1178,7 +1192,7 @@ void kernel_main(void)
     __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
     ss_latency_init(frequency);
 #endif
-    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 82);
+    configASSERT(gpu_queue_case >= 1 && gpu_queue_case <= 85);
     /* Synthetic weights over both 8 MiB model regions. */
     uint64_t *weights = (uint64_t *)(uintptr_t)0x44000000u;
     if (gpu_queue_case == 1) for (size_t i = 0; i < (16u << 20) / 8; ++i) weights[i] = next_random();
@@ -1241,7 +1255,7 @@ void kernel_main(void)
     TaskHandle_t a = xTaskCreateStaticAffinitySet(client, "client", 4096, NULL, 3, queue_stacks[0], &queue_tasks[0], 1);
     TaskHandle_t m = xTaskCreateStaticAffinitySet(model, "model", 4096, NULL, 6, queue_stacks[1], &queue_tasks[1], 2);
     configASSERT(a && m && pvr_gpu_service_bind(&service, 0, a));
-    const int has_peer = gpu_queue_case >= 40 && gpu_queue_case < 68;
+    const int has_peer = (gpu_queue_case >= 40 && gpu_queue_case < 68) || direct_recovery();
     static struct pvr_compute_queue_client submitters[2];
     configASSERT(pvr_compute_queue_client_bind(compute, submitters, 1 + has_peer));
     if(has_peer) {

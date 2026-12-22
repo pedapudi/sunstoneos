@@ -9,7 +9,7 @@ struct fast_model_job {
     uint64_t doorbell;
 };
 static struct fast_model_job fast_jobs[FAST_MODEL_JOBS];
-static atomic_uint fast_produced,fast_consumed;
+static atomic_uint fast_produced;
 static atomic_uint fast_unlock_request;
 static unsigned fast_recovery_contention, fast_doorbells;
 static unsigned fast_recovery_interleave;
@@ -138,7 +138,7 @@ static void fast_model(void *unused)
         uint32_t argument=(uint32_t)word(j->page+PVR_COMPUTE_QUEUE_ARGUMENTS+8,4);
         configASSERT(output>=FIXTURE_OUTPUT && output+4<=FIXTURE_OUTPUT+FIXTURE_OUTPUT_BYTES);
         put((void *)(uintptr_t)output,4,argument);
-        if (!j->last_in_chain) {
+        if (!j->last_in_chain || (gpu_queue_case==85 && j->serial==2)) {
             atomic_store_explicit(&fast_consumed,consumed+1,memory_order_release);
             continue;
         }
@@ -148,7 +148,7 @@ static void fast_model(void *unused)
         uint64_t published=now_us();
         while (now_us()<published+2) {}
         atomic_store_explicit(&fast_consumed,consumed+1,memory_order_release);
-        if ((gpu_queue_case==56 && j->serial==1) || (gpu_queue_case==62 && !j->last_in_kick)) continue;
+        if (direct_recovery() || (gpu_queue_case==56 && j->serial==1) || (gpu_queue_case==62 && !j->last_in_kick)) continue;
         set(&gpu_status,1);
         *(volatile uint32_t *)(uintptr_t)(GICD+0x200+4*(95/32))=1u<<(95%32);
         __asm__ volatile("dsb sy" ::: "memory");
@@ -246,8 +246,72 @@ static void independent_recovery(const struct gpu_queue_context_config *creation
     platform_exit(0);
 }
 
+static void direct_recovery_client(struct gpu_queue_context handle)
+{
+    if (!handle.client) atomic_store(&hold_completion,1);
+    struct gpu_queue_job job=fast_job(1,handle.client);
+    configASSERT(gpu_queue_submit(handle,&job)==GPU_QUEUE_OK);
+    if (!handle.client) xTaskNotifyGiveIndexed(compute->clients[1].task,0);
+    struct gpu_queue_record record={.sequence=0xfeed}, before=record;
+    configASSERT(gpu_queue_wait(handle,&record,3000)==GPU_QUEUE_FAULT);
+    if (gpu_queue_case==84) {
+        configASSERT(!memcmp(&record,&before,sizeof(record)) && atomic_load(&compute->lost));
+        job.sequence=2;
+        configASSERT(gpu_queue_submit(handle,&job)==GPU_QUEUE_FAULT);
+    } else {
+        configASSERT(record.sequence==1 && record.result==GPU_QUEUE_FAULT &&
+            record.detail==(handle.client ? GPU_QUEUE_RESET : GPU_QUEUE_HANG));
+        if (!handle.client) {
+            uint32_t delay=record.reserved & ~GPU_QUEUE_PEER_UPDATE_AFTER_SEAL;
+            configASSERT(delay && delay<=200000 &&
+                !!(record.reserved & GPU_QUEUE_PEER_UPDATE_AFTER_SEAL)==(gpu_queue_case==83));
+        }
+    }
+    if (handle.client) {
+        atomic_store(&peer_finished,1);
+        vTaskSuspend(NULL);
+    }
+    for (unsigned i=0; !atomic_load(&peer_finished); ++i) {configASSERT(i<3000);vTaskDelay(1);}
+    configASSERT(external_read_polls>=2 && fast_doorbells==2 &&
+        word((void *)(uintptr_t)FIXTURE_OUTPUT,4)==1 && word((void *)(uintptr_t)(FIXTURE_OUTPUT+128),4)==1);
+    if (gpu_queue_case==84) {
+        configASSERT(service.phase==PVR_GPU_SERVICE_FAILED && service.error==PVR_GPU_SERVICE_STOP &&
+            now_us()>=service.recovery_stop_deadline && service.epoch==1 && service.irq_masked &&
+            service.stop.steps[service.stop.index].offset==0x1338 && service.stop.last_read==1 &&
+            !word(registers+0x100,8) && !reset_readbacks && !isolated && !service.stop.isolation_started);
+        configASSERT(compute->fast.guilty==1 && !atomic_load(&compute->fast.enabled) &&
+            compute->fast.used==2 && atomic_load(&compute->clients[0].client_owed)==1 &&
+            atomic_load(&compute->clients[1].client_owed)==1 && !service.queue.direct.doorbell &&
+            memory.phase==A733_GPU_MEMORY_PUBLISHED && session.vm.phase==A733_GPU_VM_MEMORY_PUBLISHED &&
+            compute->lease_count==4);
+        struct umem_extent extent;
+        int state;
+        configASSERT(umem_describe(&live_ledger,&session.payload_memory,&extent,&state)==UMEM_OK &&
+            extent.base==session.payload_extent.cpu);
+        configASSERT(umem_describe(&live_ledger,&session.table_memory,&extent,&state)==UMEM_OK &&
+            extent.base==session.table_extent.cpu);
+        struct device_memory_extent nc;
+        enum device_memory_state nc_state;
+        configASSERT(device_memory_describe(firmware.nc_pool,session.firmware_lease,&nc,&nc_state) &&
+            nc_state==DEVICE_MEMORY_DEVICE && nc.cpu==session.firmware_extent.cpu);
+    } else {
+        configASSERT(!compute->fast.used && reset_readbacks==1 && isolated==1 &&
+            gpu_queue_recover(handle,3000)==GPU_QUEUE_OK && service.epoch==2 &&
+            get(compute->firmware[5].storage.cpu)==2);
+    }
+    metric("external-read-polls",external_read_polls);
+    metric("reset-readbacks",reset_readbacks);
+    metric("outstanding-jobs",compute->fast.used);
+    platform_puts("PASS GPU queue case ");platform_hex(gpu_queue_case);
+    platform_puts(gpu_queue_case==85 ? "; CPU timeline initialization cannot supply the peer UPDATE observation\n" :
+        gpu_queue_case==84 ? "; busy external reads retain both jobs after late writes\n" :
+        "; peer UPDATE during drain leaves HANG and RESET gated on isolation\n");
+    platform_exit(0);
+}
+
 static void fast_cases(unsigned c)
 {
+    if (direct_recovery()) direct_recovery_client(context);
     configASSERT(((c>=54 && c<=68) || c==77 || c==81 || c==82) && level()==CLIENT_LEVEL);
     while (service.irq_masked) vTaskDelay(1);
     const UBaseType_t client_priority = uxTaskPriorityGet(NULL);
@@ -646,6 +710,7 @@ static void fast_peer(void)
     struct gpu_queue_context peer;
     struct gpu_queue_lease_info leases[GPU_QUEUE_INLINE_LEASES];
     configASSERT(gpu_queue_context_join(&peer,leases)==GPU_QUEUE_OK);
+    if (direct_recovery()) direct_recovery_client(peer);
     for (unsigned i=1;i<=2;++i) {
         struct gpu_queue_job job=fast_job(i,i+1);
         configASSERT(gpu_queue_submit(peer,&job)==GPU_QUEUE_OK);

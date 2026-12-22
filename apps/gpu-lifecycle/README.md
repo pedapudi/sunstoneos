@@ -25,17 +25,23 @@ submits a job after the owner and acknowledges submission within 50 scheduler
 ticks. Its KICK wakes the worker. The worker reads the firmware timeline
 independently of the interrupt handler. If the timeline is below the peer's
 serial of 2 before the owner's deadline, the worker injects a timeout for
-the owner. Mode 3 records the interval from the peer's submission timestamp
-to the worker poll. The pending UPDATE proves that firmware had yet to
-publish completion at the sample. The GPU may finish before reset.
+the owner. The receipt distinguishes three outcomes.
 
-If the peer UPDATE is already visible, the worker waits for the ordinary
-200,000 µs deadline. This gives mode 2, which also applies to the queued
-worker path. Only mode 3 qualifies a timeout with a peer UPDATE pending.
-The host field `withheld_completions` marks injection as enabled. Use the
-receipt mode to distinguish the observed recovery cases.
+- **Mode 2.** The peer UPDATE was already visible at the worker poll, or
+  the queued worker path ran. The ordinary 200,000 µs deadline applies.
+- **Mode 3.** The timeline was below 2 at injection. The observation
+  leaves the timing of the peer UPDATE during recovery unknown.
+- **Mode 4.** The timeline was below 2 when the worker closed admission
+  and reached 2 by the check after verified isolation. The worker reads
+  the uncached word before the CPU initializes it for restart. The host
+  reports `peer_update_after_seal` for this outcome.
 
-Both modes require the owner's `FAULT` record with detail `HANG` and the
+Modes 3 and 4 report `pending_peer_us`, the interval from the peer's
+submission timestamp to the worker poll. Mode 4 establishes that a
+firmware write became visible during recovery. The sample cannot locate
+that write relative to reset or establish outstanding DMA at isolation.
+
+All recovery modes require the owner's `FAULT` record with detail `HANG` and the
 peer's `FAULT` with detail `RESET`. Each client resubmits once with new
 inputs and verifies all 65 sums. The owner fails the run with
 detail 14 unless the peer saw one reset. The
@@ -67,7 +73,7 @@ The result contains 22 little-endian 32-bit words (88 bytes):
 | Word | Field | Ten-cycle image | Recovery image |
 | --- | --- | --- | --- |
 | 0 | Format magic | `0x314c5047` | `0x314c5047` |
-| 1 | Mode | 1 | 2 or 3 |
+| 1 | Mode | 1 | 2, 3 or 4 |
 | 2 | Successful opens, including recovery | 10 | 2 |
 | 3 | Successful closes | 10 | 1 |
 | 4 | Owner's successful jobs | 10 | 1 |
@@ -79,7 +85,7 @@ The result contains 22 little-endian 32-bit words (88 bytes):
 | 10 | Successful peer jobs | 1 | 1 |
 | 11 | Elements per successful job | 65 | 65 |
 | 12 | First successful owner job time in µs | First time | Only time |
-| 13 | Second time in µs | Second job | Mode 3 peer interval, otherwise zero |
+| 13 | Second time in µs | Second job | Mode 3 or 4 peer interval, otherwise zero |
 | 14–21 | Remaining owner job times in µs | Eight times | Zero |
 
 [host.py](host.py) validates the complete payload, exact lifecycle counts and
