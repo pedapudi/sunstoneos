@@ -405,7 +405,8 @@ static void supervise(void *unused)
            board_resident_renew(board.handles[7],os_boot_first_expiry())!=1)){
             /* The boot ends here: every recorded fault is noted, in number order, before the stop's own record. */
             os_quiesce_note_recorded(board_fail_note,1);
-            {const uint64_t w=board_resident_stop_record();board_fail_at(SUNSTONE_CRUMB_FAIL_SITE(BOARD),(uint32_t)w,(const void *)(uintptr_t)(w>>32));}
+            const uint64_t w=board_resident_stop_record();
+            board_fail_at(SUNSTONE_CRUMB_BOARD_STOP,(uint32_t)w,(const void *)(uintptr_t)(w>>32));
             a733_typec_revoke(&board.typec.provider);
             /* Status 5: renewal stopped. The reason reaches this core's retained slot, and on core 0 the result. */
             a733_smp_exit_privileged(5,board_resident_stop_detail());

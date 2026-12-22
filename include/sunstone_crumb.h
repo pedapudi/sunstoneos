@@ -44,7 +44,8 @@
  *         bit 31 set when ELR is a return address
  *   ELR   caller: the failing statement (SUNSTONE_CRUMB_HERE) or, with ESR
  *         bit 31, the return address of the failing call (symbolize ELR - 4);
- *         a caller that tail-calls board_fail shows its own caller instead
+ *         a caller that tail-calls board_fail shows its own caller instead.
+ *         SUNSTONE_CRUMB_BOARD_STOP stores the supervisor record here instead of a PC.
  *   FAR   value given by the site */
 #include <stdint.h>
 
@@ -74,6 +75,10 @@
 #define SUNSTONE_CRUMB_FAIL_LEVEL 0xbu
 /* Board failure site groups (ESR bits 15:12). */
 #define SUNSTONE_CRUMB_FAIL_BOARD 0x1u      /* board_fail(context) or a board site; value: context or site detail */
+/* Exact ESR for board_resident_stop_record (apps/os/services.c). Reserve the whole site because board USB
+ * diagnostics use all 15 aux bits with a source line. aux "ST", group BOARD, detail zero. ELR carries
+ * reason[31:28], task index plus one (zero for none)[27:24], saturated age in ms[23:0]. FAR holds task state. */
+#define SUNSTONE_CRUMB_BOARD_STOP 0x53541000u
 #define SUNSTONE_CRUMB_FAIL_THERMAL 0x2u    /* thermal owner cancel/fault; value: driver fault_site (0 if none) */
 #define SUNSTONE_CRUMB_FAIL_CPU_RETURN 0x3u /* cpu-return fail(detail); low 12 bits: detail */
 #define SUNSTONE_CRUMB_FAIL_APPLICATION 0x4u /* ss_fail(detail); low 12 bits: detail, value: detail */
