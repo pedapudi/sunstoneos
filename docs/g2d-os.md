@@ -456,3 +456,23 @@ submission to completion.
 
 Actual UVC conversion also needs a contiguous input surface and colour metadata
 from the camera. NV12 is unsupported.
+
+### NV16 scaling with varying rows
+
+The [conversion diagnostic](../apps/g2d-convert/main.c) reads the first
+614,400 bytes of the random YUYV source again as 640 by 480 NV16.
+This matches the [OV5640 capture layout](../apps/os/camera.c) at VGA.
+Both planes have 640 bytes per row. Interleaved U and V start 307,200
+bytes after the first luma sample. The diagnostic uses generated data
+and does not exercise camera DMA.
+
+For 224 by 224 output, both input dimensions fall below the coarse
+decimation thresholds in `g2d_ovl_v.c` lines 97–125. The
+[command builder](../drivers/g2d/a733_g2d_convert.c) follows
+`g2d_scal.c` lines 361–383 and 453–475. It selects a Lanczos vertical
+luma bank and starts both planes at phase zero. The scaler has no
+separate vertical chroma coefficient registers. The
+[host model](../apps/g2d-convert/host.py) uses linear vertical chroma
+interpolation as in the YU12 replay. The [host check](../checks/g2d-convert-host.py)
+also tests whether the comparison rejects chroma filtered with the luma
+bank. It compares every ARGB8888 word after limited-range BT.601 conversion.

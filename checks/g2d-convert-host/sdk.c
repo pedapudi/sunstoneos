@@ -1,8 +1,8 @@
 /* A host SDK for apps/g2d-convert/main.c (checks/g2d-convert-host.py). The surfaces' memory is host buffers, the clock
- * is ready with the approved points, and ss_g2d_run_until performs each convert of a packed source on the CPU with the
+ * is ready with the approved points, and ss_g2d_run_until performs each 4:2:2 conversion on the CPU with the
  * engine's model: the bytes of each 4-byte pair read in the order of the format code (0x20 YUYV, 0x21 UYVY, 0x22 YVYU,
  * 0x23 VYUY), then the scaler model (the job's steps and banks, as drivers/g2d/a733_g2d_convert.c programs them: the
- * Lanczos horizontal banks and the linear vertical bank, nearest of 32 phases, taps at -1 to +2, the edge
+ * Lanczos horizontal banks and a linear vertical bank except for NV16 luma, nearest of 32 phases, taps at -1 to +2, the edge
  * samples repeated, the vertical pass and then the horizontal, each rounded to nearest and clamped; positions stop at the
  * last sample), then the programmed table (tools/g2d-csc-tables.py) with luma kept, clamped
  * to 0..255. Mutants:
@@ -120,9 +120,12 @@ static void scale_plane(const int32_t *in, int32_t w, int32_t h, int32_t *out, u
 static const uint8_t positions[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {0, 3, 2, 1}, {1, 2, 3, 0}};
 int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint64_t until)
 {
+    const int nv16 = j->source.format == SS_G2D_FORMAT_NV16;
     if (j->op != SS_G2D_CONVERT || j->source.base != (uintptr_t)source || j->output.base != (uintptr_t)surface ||
-        j->source.format - SS_G2D_FORMAT_YUYV > 3u || j->output.format || j->sx || j->sy || j->dx || j->dy ||
-        j->source.width != j->w || j->source.height != j->h || j->source.stride != 2 * j->w ||
+        j->source.format - SS_G2D_FORMAT_YUYV > 4u || j->output.format || j->sx || j->sy || j->dx || j->dy ||
+        j->source.width != j->w || j->source.height != j->h || j->source.stride != (nv16 ? j->w : 2 * j->w) ||
+        j->source.chroma_stride != (nv16 ? j->w : 0) ||
+        j->source.chroma_offset != (nv16 ? j->source.offset + j->w * j->h : 0) ||
         j->reserved || until != ticks / 24 + 100000)
         return -1;
     memset(done, 0, sizeof(*done));
@@ -140,17 +143,30 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
 #ifdef ORDER_SWAP
     order ^= order < 2 ? 1u : 2u;
 #endif
-    const uint8_t *b = positions[order];
+    const uint8_t *b = nv16 ? NULL : positions[order];
     const int32_t *t = a733_g2d_csc_table(j->csc);
     const uint32_t w = j->w, h = j->h, ow = j->ow, oh = j->oh, cw = w / 2;
     const uint32_t hstep = (w << 19) / ow, vstep = (h << 19) / oh;
-    const uint32_t *vbank = linearcoefftab32;
+    const uint32_t *vbank = nv16 ? lan2coefftab32_full + fir_coef(vstep) : linearcoefftab32;
+#ifdef SHARED_VERTICAL
+    const uint32_t *cvbank = vbank;
+#else
+    const uint32_t *cvbank = linearcoefftab32;
+#endif
     int32_t *luma = malloc(sizeof(int32_t) * w * h), *cu = malloc(sizeof(int32_t) * cw * h);
     int32_t *cv = malloc(sizeof(int32_t) * cw * h);
     int32_t *y = malloc(sizeof(int32_t) * ow * oh), *u = malloc(sizeof(int32_t) * ow * oh);
     int32_t *v = malloc(sizeof(int32_t) * ow * oh);
     for (uint32_t r = 0; r < h; ++r)
         for (uint32_t k = 0; k < cw; ++k) {
+            if (nv16) {
+                const size_t i = (size_t)r * w + k * 2;
+                luma[i] = source[j->source.offset + i];
+                luma[i + 1] = source[j->source.offset + i + 1];
+                cu[i / 2] = source[j->source.chroma_offset + i];
+                cv[i / 2] = source[j->source.chroma_offset + i + 1];
+                continue;
+            }
             const uint8_t *p = source + j->source.offset + (size_t)r * j->source.stride + 4 * k;
             luma[(size_t)r * w + 2 * k] = p[b[0]]; luma[(size_t)r * w + 2 * k + 1] = p[b[2]];
             cu[(size_t)r * cw + k] = p[b[1]]; cv[(size_t)r * cw + k] = p[b[3]];
@@ -158,6 +174,7 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
     scale_plane(luma, (int32_t)w, (int32_t)h, y, ow, oh, hstep << 1, lan2coefftab32_full + fir_coef(hstep),
                 vstep << 1, vbank);
 #ifdef NEAREST_CHROMA
+    (void)cvbank;
     for (uint32_t r = 0; r < oh; ++r)
         for (uint32_t x = 0; x < ow; ++x) {
             u[(size_t)r * ow + x] = cu[(size_t)(r * h / oh) * cw + x * cw / ow];
@@ -165,9 +182,9 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
         }
 #else
     scale_plane(cu, (int32_t)cw, (int32_t)h, u, ow, oh, hstep, lan2coefftab32_full + fir_coef(hstep >> 1), vstep << 1,
-                vbank);
+                cvbank);
     scale_plane(cv, (int32_t)cw, (int32_t)h, v, ow, oh, hstep, lan2coefftab32_full + fir_coef(hstep >> 1), vstep << 1,
-                vbank);
+                cvbank);
 #endif
     for (uint32_t r = 0; r < oh; ++r)
         for (uint32_t x = 0; x < ow; ++x) {

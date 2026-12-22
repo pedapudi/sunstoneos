@@ -1,8 +1,9 @@
-/* Packed 4:2:2 conversion to ARGB8888 with BT.601 limited range (docs/g2d-os.md#packed-conversion-stage).
+/* Packed and NV16 4:2:2 conversion to ARGB8888 with BT.601 limited range (docs/g2d-os.md#packed-conversion-stage).
  * Frame P tests all four byte orders at the original size. Frame R isolates the linear vertical filter.
  * The host checks every scaled pixel of three YUYV images. Each reads
  * a contiguous prefix of the random 1920 by 1080 image at FRAME_Q
- * with a stride of two bytes per input pixel.
+ * with a stride of two bytes per input pixel. The NV16 job reads
+ * the same VGA prefix as adjacent Y and interleaved UV planes.
  *
  * Frame P is stage 9's luma-sweep frame from a new seed: random luma, except every fourth row, which steps through
  * every value from 0 to 255 across the exact region; chroma constant along each row in the left half and random pair
@@ -46,7 +47,7 @@ void g2d_convert_init(void);
 #define SCALE_STRIDE (SW * 4u + 64u)
 #define COLUMN 112u
 #define ORDERS 4u
-#define SCALES 3u
+#define SCALES 4u
 #define OPS (ORDERS + 1u + SCALES)
 #define BACKGROUND 0x5au
 enum {DONE = 1, REFUSED = 2, CLOSE_FAILED = 3, RUN_FAILED = 4, NO_SURFACE = 5};
@@ -61,7 +62,8 @@ static const struct {uint32_t format; uint64_t frame; uint32_t kind, w, h, ow, o
     {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, FW, FH, SW, SH, SCALE_STRIDE, 0x1c0000},
     /* Packed 4:2:2 bypasses coarse decimation (g2d_ovl_v.c 88-95). */
     {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, HD_WIDTH, HD_HEIGHT, SW, SH, SCALE_STRIDE, 0x1c0000},
-    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, 160, 120, SW, SH, SCALE_STRIDE, 0x1c0000}};
+    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, 160, 120, SW, SH, SCALE_STRIDE, 0x1c0000},
+    {SS_G2D_FORMAT_NV16, FRAME_Q, RANDOM, FW, FH, SW, SH, SCALE_STRIDE, 0x1c0000}};
 static const uint32_t conv_rows[2] = {100, 333};
 /* The byte positions of Y0, U, Y1 and V in a 4-byte pair for each packed order, the order of the format codes: YUYV,
  * UYVY, YVYU, VYUY. */
@@ -72,7 +74,7 @@ static const uint8_t order_bytes[ORDERS][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {0, 3
  * not all equal. alpha_ff counts the output rectangle's words with alpha 0xff and alpha_other is the first other word.
  */
 struct g2d_convert_op {
-    uint32_t result, csc, format, reserved0, w, h, ow, oh, out_offset, out_stride;
+    uint32_t result, csc, format, vertical_lanczos, w, h, ow, oh, out_offset, out_stride;
     uint32_t rect_crc, exact_crc, interior_crc, padding_crc, alpha_ff, alpha_other;
     uint32_t mismatch[ORDERS], order, nonconstant_rows, kind, reserved;
     struct ss_g2d_done done;
@@ -96,7 +98,7 @@ _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_conve
 const uint32_t ss_result_bytes = sizeof(struct g2d_convert_result);
 _Static_assert(offsetof(struct g2d_convert_result, clock_line) == 96 && offsetof(struct g2d_convert_result, info) == 224 &&
                offsetof(struct g2d_convert_result, closed) == 616 && offsetof(struct g2d_convert_result, op) == 648 &&
-               offsetof(struct g2d_convert_result, conv_row) == 3400 && sizeof(struct g2d_convert_result) == 626992,
+               offsetof(struct g2d_convert_result, conv_row) == 3744 && sizeof(struct g2d_convert_result) == 828040,
                "apps/g2d-convert/host.py decodes this layout");
 
 static uint32_t next(uint32_t *x)
@@ -255,7 +257,7 @@ void g2d_convert_main(void)
 {
     static struct g2d_convert_result result;
     result.magic = G2D_CONVERT_MAGIC;
-    result.stage = 16;
+    result.stage = 17;
     result.seed = G2D_CONVERT_SEED;
     result.main_core = ss_main_core();
     result.start_ticks = ss_counter_ticks();
@@ -290,12 +292,16 @@ void g2d_convert_main(void)
     for (unsigned k = 0; k < OPS; ++k) {
         struct g2d_convert_op *o = &result.op[k];
         memset(surface + plan[k].offset, BACKGROUND, (size_t)plan[k].stride * plan[k].oh);
+        const int nv16 = plan[k].format == SS_G2D_FORMAT_NV16;
         *o = (struct g2d_convert_op){.csc = SS_G2D_CSC_BT601_LIMITED, .format = plan[k].format,
+                                     .vertical_lanczos = nv16,
                                      .w = plan[k].w, .h = plan[k].h, .ow = plan[k].ow, .oh = plan[k].oh,
                                      .out_offset = plan[k].offset, .out_stride = plan[k].stride, .kind = plan[k].kind};
         const struct ss_g2d_job job = {.op = SS_G2D_CONVERT,
             .source = {.base = (uintptr_t)source, .format = plan[k].format, .offset = plan[k].frame,
-                       .width = o->w, .height = o->h, .stride = 2 * o->w},
+                       .width = o->w, .height = o->h, .stride = nv16 ? o->w : 2 * o->w,
+                       .chroma_offset = nv16 ? plan[k].frame + o->w * o->h : 0,
+                       .chroma_stride = nv16 ? o->w : 0},
             .output = {.base = (uintptr_t)surface, .format = 0, .offset = plan[k].offset, .width = plan[k].ow,
                        .height = plan[k].oh, .stride = plan[k].stride},
             .w = o->w, .h = o->h, .ow = o->ow, .oh = o->oh, .csc = o->csc};
