@@ -242,7 +242,7 @@ def decode(payload):
             raise ValueError('GPU batched benchmark or output verification is incomplete')
         result.update(
             version=5,
-            priority=('low', 'normal', 'high')[priority],
+            priority=('normal', 'low', 'high')[priority],
             busy_retries=busy_retries,
             last_phase=last_phase,
             last_completed=last_completed,
