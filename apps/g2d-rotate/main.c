@@ -1,11 +1,5 @@
-/* g2d-rotate: the first rotate-module stage (docs/g2d-os.md#rotate-module). It opens the engine and rotates one 96 by
- * 40 ARGB8888 rectangle of the memory "source" into four disjoint rectangles of the memory "surface", by
- * 0, 180, 90 and 270 degrees in that order, with no flip. After each rotate it takes the CRC-32 of the output
- * rectangle (its rotated width times 4 bytes of each of its rows, top to bottom) and the output words at the
- * rectangle's four corners and just before its first pixel, also after a rotate that fails. It stops at the first
- * rotate that fails, so the record names that rotate and its degrees, then closes the engine and returns the open, rotate and close records with the
- * CRC-32 of both surfaces before and after. Both surfaces' contents come from one seed, from which
- * apps/g2d-rotate/host.py computes every candidate output and decodes the result. */
+/* Compare rotations and flips with a mixer blit of the same ARGB8888 crop.
+ * The decoder reconstructs both padded surfaces from the seed. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
 #include <string.h>
@@ -15,7 +9,7 @@ void g2d_rotate_init(void);
 
 #define G2D_ROTATE_MAGIC UINT32_C(0x52543247) /* "G2TR" */
 #define G2D_ROTATE_SEED UINT32_C(0x3c6ef372)
-#define G2D_ROTATE_OPS 4u
+#define G2D_ROTATE_OPS 8u
 #define G2D_ROTATE_WIDTH 400u
 #define G2D_ROTATE_HEIGHT 260u
 /* A multiple of 8 bytes, as the rotate module's output pitch must be. */
@@ -26,15 +20,23 @@ void g2d_rotate_init(void);
 #define G2D_ROTATE_H 40u
 enum {G2D_ROTATE_DONE = 1, G2D_ROTATE_REFUSED = 2, G2D_ROTATE_CLOSE_FAILED = 3, G2D_ROTATE_RUN_FAILED = 4,
       G2D_ROTATE_NO_SURFACE = 5};
-/* The degrees and output origin of each rotate. 0 and 180 give 96 by 40 rectangles at (150, 52) and (150, 100); 90 and
- * 270 give 40 by 96 rectangles at (260, 52) and (310, 52). */
-static const uint32_t plan[G2D_ROTATE_OPS][3] = {{0, 150, 52}, {180, 150, 100}, {90, 260, 52}, {270, 310, 52}};
-/* One rotate: its job, its result, the CRC-32 of its output rectangle, and five output words: the rectangle's top-left,
- * top-right, bottom-left and bottom-right pixels and the pixel before its first. */
+/* Keep the four baseline rectangles. At zero degrees the flip axes
+ * are unambiguous. The blit switches the shared interrupt to the mixer
+ * and the next flip switches it back to the rotator. */
+static const struct { uint32_t op, degrees, flip, dx, dy; } plan[G2D_ROTATE_OPS] = {
+    {SS_G2D_ROTATE, 0, 0, 150, 52},
+    {SS_G2D_ROTATE, 180, 0, 150, 100},
+    {SS_G2D_ROTATE, 90, 0, 260, 52},
+    {SS_G2D_ROTATE, 270, 0, 310, 52},
+    {SS_G2D_ROTATE, 0, SS_G2D_FLIP_H, 150, 150},
+    {SS_G2D_BLIT, 0, 0, 150, 200},
+    {SS_G2D_ROTATE, 0, SS_G2D_FLIP_V, 260, 150},
+    {SS_G2D_ROTATE, 0, SS_G2D_FLIP_H | SS_G2D_FLIP_V, 260, 200},
+};
 struct g2d_rotate_op {
     uint32_t result, degrees, flip, sx, sy, dx, dy, w, h, rect_crc;
     uint32_t sample[5];
-    uint32_t reserved;
+    uint32_t op;
     struct ss_g2d_done done;
 };
 struct g2d_rotate_plan {
@@ -46,6 +48,8 @@ struct g2d_rotate_result {
     struct ss_g2d_closed closed;
     struct g2d_rotate_plan plan;
     struct g2d_rotate_op op[G2D_ROTATE_OPS];
+    uint32_t mismatches[G2D_ROTATE_OPS];
+    int32_t source_release, output_release;
 };
 /* The result is larger than the OS's fixed 48-byte record. */
 const uint32_t ss_result_bytes = sizeof(struct g2d_rotate_result);
@@ -71,19 +75,6 @@ static uint32_t crc32(uint32_t crc, const uint8_t *p, size_t n)
     for (size_t i = 0; i < n; ++i) c = table[(c ^ p[i]) & 255] ^ (c >> 8);
     return c ^ 0xffffffffu;
 }
-static int finish_call(int (*call)(void *), void *arg)
-{
-    for (;;) {
-        const int r = call(arg);
-        if (r) return r;
-        ss_progress();
-        ss_g2d_wait(100000);
-    }
-}
-static int open_call(void *info) { return ss_g2d_open(info); }
-static int close_call(void *closed) { return ss_g2d_close(closed); }
-static struct ss_g2d_job job;
-static int run_call(void *done) { return ss_g2d_run(&job, done); }
 /* Memory the CPU fills and reads and the engine reads or writes, taken with ss_memory_acquire; null when none is free. */
 static uint8_t *surface_memory(size_t bytes)
 {
@@ -105,72 +96,87 @@ void g2d_rotate_main(void)
 {
     static struct g2d_rotate_result result;
     result.magic = G2D_ROTATE_MAGIC;
-    result.stage = 6;
+    result.stage = 14;
+    result.source_release = result.output_release = INT32_MIN;
     result.plan = (struct g2d_rotate_plan){.seed = G2D_ROTATE_SEED, .width = G2D_ROTATE_WIDTH,
                                            .height = G2D_ROTATE_HEIGHT, .stride = G2D_ROTATE_STRIDE};
     const size_t bytes = (size_t)G2D_ROTATE_STRIDE * G2D_ROTATE_HEIGHT;
     uint8_t *source = surface_memory(bytes), *surface = surface_memory(bytes);
     if (!source || !surface) {
         result.status = G2D_ROTATE_NO_SURFACE;
-        ss_finish(&result, sizeof(result));
-        return;
+        goto release;
     }
     /* The source, then the output's background: the seed's sequence, one word per 4 bytes, padding included. */
-    uint32_t x = G2D_ROTATE_SEED;
+    uint32_t state = G2D_ROTATE_SEED;
     for (unsigned k = 0; k < 2; ++k) {
         uint8_t *p = k ? surface : source;
         for (size_t i = 0; i < bytes; i += 4) {
-            const uint32_t v = next(&x);
+            const uint32_t v = next(&state);
             memcpy(p + i, &v, 4);
         }
     }
     result.plan.source_before_crc = crc32(0, source, bytes);
     result.plan.output_before_crc = crc32(0, surface, bytes);
-    result.open_result = (uint32_t)finish_call(open_call, &result.info);
+    result.open_result = (uint32_t)ss_g2d_open(&result.info);
     if ((int)result.open_result != 1) {
         result.status = G2D_ROTATE_REFUSED;
         (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
-        ss_finish(&result, sizeof(result));
-        return;
+        goto release;
     }
     int failed = 0;
-    for (unsigned k = 0; k < G2D_ROTATE_OPS && !failed; ++k) {
+    for (unsigned k = 0; k < G2D_ROTATE_OPS; ++k) {
         struct g2d_rotate_op *o = &result.op[k];
-        *o = (struct g2d_rotate_op){.degrees = plan[k][0], .sx = G2D_ROTATE_SX, .sy = G2D_ROTATE_SY,
-            .dx = plan[k][1], .dy = plan[k][2], .w = G2D_ROTATE_W, .h = G2D_ROTATE_H};
-        job = (struct ss_g2d_job){.op = SS_G2D_ROTATE,
+        *o = (struct g2d_rotate_op){.op = plan[k].op, .degrees = plan[k].degrees, .flip = plan[k].flip,
+            .sx = G2D_ROTATE_SX, .sy = G2D_ROTATE_SY,
+            .dx = plan[k].dx, .dy = plan[k].dy, .w = G2D_ROTATE_W, .h = G2D_ROTATE_H};
+        const struct ss_g2d_job job = {.op = o->op,
             .source = {.base = (uintptr_t)source, .width = G2D_ROTATE_WIDTH, .height = G2D_ROTATE_HEIGHT,
                        .stride = G2D_ROTATE_STRIDE},
             .output = {.base = (uintptr_t)surface, .width = G2D_ROTATE_WIDTH, .height = G2D_ROTATE_HEIGHT,
                        .stride = G2D_ROTATE_STRIDE},
             .sx = o->sx, .sy = o->sy, .dx = o->dx, .dy = o->dy, .w = o->w, .h = o->h, .degrees = o->degrees,
             .flip = o->flip};
-        o->result = (uint32_t)finish_call(run_call, &o->done);
-        /* Measured after a failed rotate too: the output lines were invalidated before the launch, so the rectangle
-         * shows whether the engine wrote it. */
+        /* g2d_wait_cmd_finish allows 100 ms per job. The counter runs at 24 MHz. */
+        o->result = (uint32_t)ss_g2d_run_until(&job, &o->done, ss_counter_ticks() / 24 + 100000);
+        if ((int)o->result != 1) {
+            failed = 1;
+            (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
+            break; /* A failed call does not prove DMA has stopped. */
+        }
         const int swap = o->degrees == 90 || o->degrees == 270;
         const uint32_t ow = swap ? o->h : o->w, oh = swap ? o->w : o->h;
         const uint8_t *first = surface + (size_t)o->dy * G2D_ROTATE_STRIDE + (size_t)o->dx * 4;
         uint32_t c = 0;
         for (uint32_t y = 0; y < oh; ++y) c = crc32(c, first + (size_t)y * G2D_ROTATE_STRIDE, (size_t)ow * 4);
         o->rect_crc = c;
+        /* Map source pixels forward, independently of the host decoder. */
+        for (uint32_t y = 0; y < o->h; ++y)
+            for (uint32_t x = 0; x < o->w; ++x) {
+                uint32_t v = word(source, o->sx + x, o->sy + y);
+                if (o->op == SS_G2D_BLIT && !(v >> 24)) v = 0;
+                uint32_t col = swap ? y : x, row = swap ? x : y;
+                if (o->degrees == 90 || o->degrees == 180 || (o->flip & SS_G2D_FLIP_H)) col = ow - 1 - col;
+                if (o->degrees == 270 || o->degrees == 180 || (o->flip & SS_G2D_FLIP_V)) row = oh - 1 - row;
+                result.mismatches[k] += word(surface, o->dx + col, o->dy + row) != v;
+            }
         o->sample[0] = word(surface, o->dx, o->dy);
         o->sample[1] = word(surface, o->dx + ow - 1, o->dy);
         o->sample[2] = word(surface, o->dx, o->dy + oh - 1);
         o->sample[3] = word(surface, o->dx + ow - 1, o->dy + oh - 1);
         o->sample[4] = word(surface, o->dx - 1, o->dy);
-        if ((int)o->result != 1) {
-            failed = 1;
-            (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
-        }
     }
     if (!failed) {
         result.plan.output_crc = crc32(0, surface, bytes);
         result.plan.source_crc = crc32(0, source, bytes);
     }
-    result.close_result = (uint32_t)finish_call(close_call, &result.closed);
+    result.close_result = (uint32_t)ss_g2d_close(&result.closed);
     result.status = failed ? G2D_ROTATE_RUN_FAILED :
                     (int)result.close_result == 1 ? G2D_ROTATE_DONE : G2D_ROTATE_CLOSE_FAILED;
     if (!failed) (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
+    if ((int)result.close_result != 1) goto finish;
+release:
+    if (source) result.source_release = ss_memory_release(source);
+    if (surface) result.output_release = ss_memory_release(surface);
+finish:
     ss_finish(&result, sizeof(result));
 }

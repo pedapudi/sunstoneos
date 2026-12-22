@@ -1,29 +1,12 @@
 #!/usr/bin/env python3
-"""Host side of g2d-rotate: the decoder of its result and the reference of its four rotates
-(docs/g2d-os.md#rotate-module).
+"""Decode the four rotations in stage 6 and the extended sequence in stage 14.
 
-tools/board.py loads this module with --decoder. decode() reads the result that ss_finish returns (struct
-g2d_rotate_result in apps/g2d-rotate/main.c, which embeds struct ss_g2d_info, struct ss_g2d_closed and four struct
-ss_g2d_done from include/sunstone_g2d.h) and names every recorded word.
-
-Every rotate reads the same 96 by 40 ARGB8888 rectangle of the source, at 0, 180, 90 and 270 degrees, with no flip.
-For each rotate the decoder names the output model its rectangle CRC-32 equals. A model is a placement and a pixel
-rule. The placements give output pixel (row r, column c) from source pixel S[y][x] of the h-row, w-column rectangle:
-- identity S[r][c], rot180 S[h-1-r][w-1-c], mirror_h S[r][w-1-c] and mirror_v S[h-1-r][c], for a w by h output;
-- cw S[h-1-c][r] (clockwise), ccw S[c][w-1-r] (counter-clockwise), transpose S[c][r] and antitranspose
-  S[h-1-c][w-1-r], for an h by w output.
-The pixel rules are exact (every byte of the source), zeroed (a source pixel with alpha 0 written as 0x00000000, as the
-blender's copy does, board run 1794723622887180087-445859c1) and opaque (every alpha byte 0xff). The model untouched is
-the background left unchanged.
-
-The prediction is exact at every degree, because the rotate module does not pass through the blender. The placements
-predicted are identity for 0 and rot180 for 180. The vendor source does not say which way degree field 1 (90) turns:
-the prediction is cw for 90 and ccw for 270, and the stage passes on the four exact models with 90 and 270 inverse to
-each other. The decoder also checks the five sampled words of each rectangle (its corners and the pixel before its
-first) against the matched model, and gives the whole-surface CRC-32 that follows from the matched models. A rotate
-that failed is measured and matched as well, so its record shows whether the engine wrote the rectangle (untouched
-means it did not). A rectangle that matches no model has model None.
+The mixer clears transparent pixels. The rotator preserves their colour.
+Each model maps output coordinates back to the source crop. Check the
+rectangle CRC and samples after each job and the entire padded output
+after the last job. Stage 14 also compares every pixel on the board.
 """
+from typing import NamedTuple
 import struct
 import zlib
 
@@ -40,8 +23,7 @@ CLOSED = struct.Struct('<6IQ')
 PLAN = struct.Struct('<8I')
 OP = struct.Struct('<16I')
 DONE = struct.Struct('<9I8I2I10I5I6I7Q8I')
-OPS = 4
-SIZE = HEAD.size + INFO.size + CLOSED.size + PLAN.size + OPS * (OP.size + DONE.size)
+TRAILER = struct.Struct('<8I2i')
 CHECK_MAGIC, INFO_MAGIC, DONE_MAGIC = 0x52543247, 0x54443247, 0x44443247
 EARLIER_INFO_MAGIC = 0x49443247  # "G2DI": the record of images before the transition record
 STATUS = {1: 'done', 2: 'refused', 3: 'close failed', 4: 'run failed', 5: 'no surface'}
@@ -54,12 +36,29 @@ SEED = 0x3c6ef372
 WIDTH, HEIGHT = 400, 260
 STRIDE = WIDTH * 4 + 64
 SX, SY, W, H = 24, 16, 96, 40
-# Each rotate's degrees and output origin (apps/g2d-rotate/main.c plan).
-PLAN_OPS = ((0, 150, 52), (180, 150, 100), (90, 260, 52), (270, 310, 52))
+BLIT, ROTATE = 2, 3
+
+
+class Job(NamedTuple):
+    op: int
+    degrees: int
+    flip: int
+    dx: int
+    dy: int
+    model: str
+
+
+BASE = (Job(ROTATE, 0, 0, 150, 52, 'identity/exact'),
+        Job(ROTATE, 180, 0, 150, 100, 'rot180/exact'),
+        Job(ROTATE, 90, 0, 260, 52, 'cw/exact'),
+        Job(ROTATE, 270, 0, 310, 52, 'ccw/exact'))
+MIXED = BASE + (Job(ROTATE, 0, 1, 150, 150, 'mirror_h/exact'),
+                Job(BLIT, 0, 0, 150, 200, 'identity/zeroed'),
+                Job(ROTATE, 0, 2, 260, 150, 'mirror_v/exact'),
+                Job(ROTATE, 0, 3, 260, 200, 'rot180/exact'))
 SAME_SHAPE = ('identity', 'rot180', 'mirror_h', 'mirror_v')
 SWAPPED = ('cw', 'ccw', 'transpose', 'antitranspose')
 RULES = ('exact', 'zeroed', 'opaque')
-PREDICTED = {0: 'identity/exact', 180: 'rot180/exact', 90: 'cw/exact', 270: 'ccw/exact'}
 INVERSE = {'cw': 'ccw', 'ccw': 'cw', 'transpose': 'transpose', 'antitranspose': 'antitranspose'}
 
 
@@ -94,7 +93,7 @@ def source_rows(source):
 
 
 def place(rows, placement):
-    """The output rectangle's rows under a placement (see the module text)."""
+    """Map each destination coordinate back to the source crop."""
     h, w = len(rows), len(rows[0])
     if placement in SAME_SHAPE:
         at = {'identity': lambda r, c: rows[r][c], 'rot180': lambda r, c: rows[h - 1 - r][w - 1 - c],
@@ -136,53 +135,56 @@ def corners(rows):
     return [rows[0][0], rows[0][-1], rows[-1][0], rows[-1][-1]]
 
 
-def output(seed, names):
-    """The whole output surface after the rotates, rotate k under model names[k]."""
+def output(seed, names, plan):
+    """Reconstruct the padded output using the model matched by each job."""
     source, out = surfaces(seed)
     background = bytes(out)
-    for (degrees, dx, dy), name in zip(PLAN_OPS, names):
+    for job, name in zip(plan, names):
+        degrees, dx, dy = job.degrees, job.dx, job.dy
         for r, row in enumerate(models(source, background, degrees, dx, dy)[name]):
             struct.pack_into(f'<{len(row)}I', out, (dy + r) * STRIDE + dx * 4, *row)
     return source, bytes(out)
 
 
-def predicted(seed=SEED):
-    """The predicted rectangle CRC-32 and corner samples of each rotate, and the whole-surface CRC-32 values."""
+def predicted(seed=SEED, plan=MIXED):
+    """The predicted rectangle CRC-32 and corner samples of each job, and the whole-surface CRC-32 values."""
     source, background = surfaces(seed)
     ops = []
-    for degrees, dx, dy in PLAN_OPS:
-        rows = models(source, bytes(background), degrees, dx, dy)[PREDICTED[degrees]]
-        ops.append({'degrees': degrees, 'model': PREDICTED[degrees], 'rect_crc': f'0x{rect_crc(rows):08x}',
+    for job in plan:
+        degrees, dx, dy = job.degrees, job.dx, job.dy
+        rows = models(source, bytes(background), degrees, dx, dy)[job.model]
+        ops.append({'degrees': degrees, 'model': job.model, 'rect_crc': f'0x{rect_crc(rows):08x}',
                     'corners': [f'0x{v:08x}' for v in corners(rows)]})
-    _, out = output(seed, [PREDICTED[d] for d, _, _ in PLAN_OPS])
+    _, out = output(seed, [job.model for job in plan], plan)
     return {'ops': ops, 'output_crc': f'0x{zlib.crc32(out):08x}', 'source_crc': f'0x{zlib.crc32(source):08x}',
             'output_before_crc': f'0x{zlib.crc32(bytes(background)):08x}'}
 
 
-def runs(payload, at):
-    """The plan record, each rotate's record and the model its rectangle matched, and both surfaces' CRC-32 values."""
+def runs(payload, at, plan):
+    """The plan record, each job's record and the model its rectangle matched, and both surfaces' CRC-32 values."""
     seed, width, height, stride, output_crc, source_crc, output_before, source_before = PLAN.unpack_from(payload, at)
     source, background = surfaces(seed)
     background = bytes(background)
     ops, at = [], at + PLAN.size
-    for k in range(OPS):
+    for k, job in enumerate(plan):
         r = OP.unpack_from(payload, at)
         result, degrees, flip, sx, sy, dx, dy, w, h, crc = r[:10]
-        sample, reserved = r[10:15], r[15]
-        if reserved:
-            raise ValueError(f'rotate {k + 1} has a nonzero reserved word.')
+        sample, kind = r[10:15], r[15]
+        if plan is BASE:
+            if kind:
+                raise ValueError(f'rotate {k + 1} has a nonzero reserved word.')
+            kind = ROTATE
         signed = result - (1 << 32) if result & 0x80000000 else result
-        planned = PLAN_OPS[k]
+        expected = (job.op, job.degrees, job.flip, SX, SY, job.dx, job.dy, W, H)
         o = {'result': signed, 'run': bool(result), 'degrees': degrees if result else None,
-             'plan_matches': (degrees, flip, sx, sy, dx, dy, w, h) == (planned[0], 0, SX, SY, planned[1], planned[2], W, H)
-             or not result,
-             'rect_crc': f'0x{crc:08x}'}
-        if result:
-            # Measured for a failed rotate too (apps/g2d-rotate/main.c): untouched shows the engine never wrote.
-            candidates = models(source, background, planned[0], planned[1], planned[2])
+             'op': kind, 'flip': flip,
+             'plan_matches': not result or (kind, degrees, flip, sx, sy, dx, dy, w, h) == expected}
+        if signed == 1 or (result and plan is BASE):
+            o['rect_crc'] = f'0x{crc:08x}'
+            candidates = models(source, background, job.degrees, job.dx, job.dy)
             o['model'] = next((n for n, rows in candidates.items() if rect_crc(rows) == crc), None)
-            o['predicted_model'] = PREDICTED[planned[0]]
-            before = struct.unpack_from('<I', background, planned[2] * STRIDE + planned[1] * 4 - 4)[0]
+            o['predicted_model'] = job.model
+            before = struct.unpack_from('<I', background, job.dy * STRIDE + job.dx * 4 - 4)[0]
             o['samples'] = {'corners': [f'0x{v:08x}' for v in sample[:4]],
                             'before': {'board': f'0x{sample[4]:08x}', 'expected': f'0x{before:08x}'}}
             o['samples_models'] = [n for n, rows in candidates.items() if corners(rows) == list(sample[:4])]
@@ -200,21 +202,32 @@ def runs(payload, at):
                    'before_match': output_before == zlib.crc32(background) and source_before == zlib.crc32(source),
                    'source_unchanged': source_crc == zlib.crc32(source) if done else None}}
     if done and None not in names:
-        expected = zlib.crc32(output(seed, names)[1])
+        expected = zlib.crc32(output(seed, names, plan)[1])
         out['crc']['expected_output'] = f'0x{expected:08x}'
         out['crc']['output_matches'] = output_crc == expected
-    placements = {o.get('degrees'): (o.get('model') or '/').split('/') for o in ops}
-    out['exact'] = done and all((o.get('model') or '').endswith('/exact') for o in ops)
-    out['inverse_90_270'] = done and INVERSE.get(placements[90][0]) == placements[270][0]
+    placements = [(o.get('model') or '/').split('/')[0] for o in ops]
+    out['exact'] = done and all((o.get('model') or '').endswith('/exact') for o in ops if o['op'] == ROTATE)
+    out['inverse_90_270'] = done and INVERSE.get(placements[2]) == placements[3]
     out['predicted'] = done and all(o.get('model') == o.get('predicted_model') for o in ops)
+    if plan is MIXED:
+        *mismatches, src, dst = TRAILER.unpack_from(payload, at)
+        out['release'] = {'source': src, 'output': dst}
+        for o, count in zip(ops, mismatches):
+            o['mismatches'] = count if o['result'] == 1 else None
     return out
 
 
 def decode(payload):
     """A dict of the g2d-rotate record; ValueError if the payload is malformed."""
-    if len(payload) != SIZE:
-        raise ValueError(f'g2d-rotate result is {len(payload)} bytes, not {SIZE}.')
+    if len(payload) < HEAD.size:
+        raise ValueError('Truncated G2D rotation header.')
     magic, stage, status, open_result, close_result, fault_step, fault_value, reserved = HEAD.unpack_from(payload)
+    plan = {6: BASE, 14: MIXED}.get(stage)
+    if not plan:
+        raise ValueError(f'Unknown rotation stage {stage}.')
+    size = HEAD.size + INFO.size + CLOSED.size + PLAN.size + len(plan) * (OP.size + DONE.size)
+    if len(payload) != size + (TRAILER.size if plan is MIXED else 0):
+        raise ValueError('Wrong G2D rotation payload size.')
     if magic != CHECK_MAGIC or reserved:
         raise ValueError('g2d-rotate result has a wrong magic or a nonzero reserved word.')
     v = INFO.unpack_from(payload, HEAD.size)
@@ -266,10 +279,14 @@ def decode(payload):
     record['closed'] = {'g2d_clk': f'0x{c[0]:08x}', 'g2d_bgr': f'0x{c[1]:08x}', 'de_sys_bgr': f'0x{c[2]:08x}',
                         'pck1_status': f'0x{c[3]:08x}', 'de_di_open': c[4],
                         'closed_us': (c[6] - requested) / TICKS_PER_US if c[6] else None}
-    record.update(runs(payload, HEAD.size + INFO.size + CLOSED.size))
+    record.update(runs(payload, HEAD.size + INFO.size + CLOSED.size, plan))
+    previous = opened
+    for op in record['ops']:
+        if op['done']:
+            submit, launch, irq, done = op['done']['ticks']
+            op['ordered'] = 0 < previous <= submit <= launch <= irq <= done <= c[6]
+            previous = done
     return record
-
-
 
 
 def done_record(payload, at):
@@ -288,6 +305,7 @@ def done_record(payload, at):
     if reserved:
         raise ValueError('ss_g2d_done has a nonzero reserved word.')
     return {
+        'ticks': [submit, launch, irq, done],
         'rcq_status': f'0x{rcq_status:08x}', 'frame_cnt': rcq_status >> 8 & 255, 'reset_word': f'0x{reset_word:08x}',
         'status_after': f'0x{status_after:08x}', 'status_launch': f'0x{status_launch:08x}', 'update_after': f'0x{update_after:08x}',
         'mixer_after': f'0x{mixer_after:08x}', 'irq_count': irq_count, 'iommu_scan': scan,
@@ -307,3 +325,44 @@ def done_record(payload, at):
         'irq_to_done_us': (done - irq) / TICKS_PER_US if done and irq else None,
         'submit_to_done_us': (done - submit) / TICKS_PER_US if done else None,
     }
+
+
+def failures(record):
+    if (record['status'] != 'done' or record['open_result'] != 1 or record['close_result'] != 1
+            or record['fault_step'] or not record['info']):
+        return ['G2D session failed']
+    problems = []
+    closed = record['closed']
+    if (not closed['closed_us'] or int(closed['g2d_clk'], 16) & (1 << 31) or int(closed['g2d_bgr'], 16) & 0x10001
+            or (record['stage'] == 14 and record['release'] != {'source': 0, 'output': 0})):
+        problems.append('G2D clocks, reset or surface release failed')
+    crc = record['crc']
+    if (not record['plan']['matches'] or record['plan']['seed'] != f'0x{SEED:08x}' or not record['predicted']
+            or not crc['before_match'] or not crc['source_unchanged'] or not crc.get('output_matches')):
+        problems.append('G2D plan, source, pixels or guards differ from the reference')
+    mapping = None
+    for k, op in enumerate(record['ops'], 1):
+        if op.get('mismatches', 0) != 0 or not op.get('samples_match'):
+            problems.append(f'Pixel or sample mismatch in job {k}')
+        d = op['done']
+        if not d:
+            problems.append(f'Missing completion for job {k}')
+            continue
+        addresses = (int(d['source_iova'], 16), int(d['output_iova'], 16))
+        if k == 1:
+            mapping = addresses
+        if (d['iommu_scan'] != 1 or d['iommu_attached'] != int(k == 1) or addresses != mapping
+                or not all(addresses) or abs(addresses[0] - addresses[1]) < HEIGHT * STRIDE):
+            problems.append(f'Invalid G2D mapping in job {k}')
+        rot = d['rotate']
+        if op['op'] == ROTATE:
+            ctl = 1 | (op['degrees'] // 90 << 4) | ((op['flip'] & 1) << 7) | ((op['flip'] & 2) << 5)
+            finish = (int(rot['ctl'], 16) == ctl and int(rot['int'], 16) == 0x10001
+                      and int(rot['int_after'], 16) == 0x10000 and not int(d['rcq_status'], 16))
+        else:
+            finish = (int(d['rcq_status'], 16) & 1 and int(d['reset_word'], 16) & 1
+                      and not int(rot['int'], 16))
+        if (not finish or int(d['status_after'], 16) & 1 or not op['ordered'] or d['irq_count'] != k
+                or d['stray_interrupts'] or d['stray_finishes']):
+            problems.append(f'Invalid G2D completion for job {k}')
+    return problems
