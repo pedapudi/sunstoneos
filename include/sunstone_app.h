@@ -480,6 +480,7 @@ struct ss_usb_serial_buffer {
     uint64_t token, sequence;
     const uint8_t *data;
     size_t bytes;
+    uint64_t attachment; /* Source of this view, valid as an identifier even after detach. */
 };
 /* Declare the retained receive pages, including the application's held view
  * and completed pages queued behind it. The active USB transfer has a separate
@@ -531,7 +532,18 @@ struct ss_usb_serial_identity {
     uint16_t vid, pid;
     char serial[64];
     uint32_t halts, halt_code, halt_endpoint, halt_state, clears;
+    /* USB hub ports from the root outwards, zero padded. A direct device has no hub ports. */
+    uint8_t hub_ports[5], interface_number;
 };
+/* Enumerate by increasing attachment number. Start with after=0, then pass the last
+ * number returned. 1 copied, 0 retry, SS_USB_NO_DEVICE at the end. */
+int ss_usb_serial_next(uint64_t after,struct ss_usb_serial_identity *identity);
+/* Identity and untargeted commands require one identified function. They return
+ * -1 if several are present. Targeted commands require a live nonzero attachment.
+ * Both forms share the same sequence, completion and cancellation rules. */
+int ss_usb_serial_write_to(uint64_t attachment,uint64_t sequence,const void *data,size_t bytes);
+int ss_usb_serial_configure_on(uint64_t attachment,uint64_t sequence,const struct ss_usb_serial_line *line);
+int ss_usb_serial_control_on(uint64_t attachment,uint64_t sequence,unsigned lines);
 int ss_usb_serial_identity(struct ss_usb_serial_identity *identity);
 struct ss_usb_frame_slice { const uint8_t *data; size_t bytes; };
 enum { SS_USB_FRAME_MJPEG = 1, SS_USB_FRAME_YUYV = 2 };

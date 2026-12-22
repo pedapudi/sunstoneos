@@ -16,7 +16,15 @@ int main(void) {
  assert(ss_usb_serial_rx_release(0,first));
  assert(ss_usb_serial_peek(0,&view) && view.data==p+66 && view.size==62);
  assert(!ss_usb_serial_rx_release(0,first)); assert(ss_usb_serial_rx_release(0,view.token));
- assert(!ss_usb_serial_peek(0,&view)); /* final packet contains only FTDI status */
+ /* No application peek while a different port holds the single view. */
+ for(unsigned i=0;i<4;i++) {
+  assert(ss_usb_serial_rx_buffer(0,&cookie,&size));
+  assert(ss_usb_serial_rx_complete(0,cookie,2,true));
+ }
+ assert(ss_usb_serial_rx_buffer(0,&cookie,&size));
+ assert(ss_usb_serial_rx_complete(0,cookie,3,true));
+ assert(ss_usb_serial_peek(0,&view)&&view.size==1);
+ assert(ss_usb_serial_rx_release(0,view.token));
  for(unsigned i=0;i<4;i++) { assert(ss_usb_serial_rx_buffer(0,&cookie,&size)); assert(ss_usb_serial_rx_complete(0,cookie,64,true)); }
  assert(!ss_usb_serial_rx_buffer(0,&cookie,&size));
  assert(ss_usb_serial_peek(0,&view));

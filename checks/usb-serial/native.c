@@ -11,6 +11,7 @@ enum { PAGES=8, RETAINED=6 };
 static _Alignas(64) uint8_t pages[PAGES][4096];
 static bool used[PAGES],shared_pool_busy; static unsigned releases, writes, connected, disconnected,refills;
 static sunstone_usb_complete completion; static void *completion_ctx;
+static unsigned target,submitted_to,cancelled;
 static uint8_t *submitted; static struct ss_usb_serial_buffer published;
 static int acquire(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint8_t **p,size_t *c,uint64_t *token) {
  (void)t;(void)a;(void)e; if(shared_pool_busy)return 0;
@@ -20,7 +21,7 @@ static int release(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint64_t
  (void)t;(void)a;(void)e; assert(token && token<=PAGES && used[token-1]); used[token-1]=false; releases++; return 1;
 }
 static int submit(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,uint8_t *p,size_t c,sunstone_usb_complete cb,void *ctx) {
- (void)t;(void)a;(void)e; assert(c); submitted=p; completion=cb; completion_ctx=ctx; return 1;
+ (void)t;assert(e==2&&c);submitted_to=a;submitted=p; completion=cb; completion_ctx=ctx; return 1;
 }
 bool sunstone_cdch_rx_start(uint8_t n) { (void)n; ++refills;return true; }
 void sunstone_cdch_control_quiesced(uint8_t n) { (void)n; }
@@ -31,7 +32,7 @@ static unsigned serial_index=3,control_busy,string_calls,identities;
 static uint16_t lines_sent=0xffff; static tuh_xfer_cb_t pending_cb; static uintptr_t pending_user; static uint8_t *string_buffer;
 static struct ss_usb_serial_identity published_identity;
 bool tuh_descriptor_get_device_local(uint8_t a,tusb_desc_device_t *d) {
- assert(a==1); memset(d,0,sizeof(*d)); d->idVendor=0x303a; d->idProduct=0x1001; d->iSerialNumber=(uint8_t)serial_index; return true;
+ assert(a>=1&&a<=4); memset(d,0,sizeof(*d)); d->idVendor=0x303a; d->idProduct=0x1001; d->iSerialNumber=(uint8_t)serial_index; return true;
 }
 bool tuh_descriptor_get_string(uint8_t a,uint8_t index,uint16_t language,void *buffer,uint16_t len,tuh_xfer_cb_t cb,uintptr_t u) {
  assert(a==1 && index==serial_index && language==0x0409 && len>=64); ++string_calls;
@@ -39,19 +40,36 @@ bool tuh_descriptor_get_string(uint8_t a,uint8_t index,uint16_t language,void *b
  string_buffer=buffer; pending_cb=cb; pending_user=u; return true;
 }
 bool tuh_cdc_set_control_line_state(uint8_t n,uint16_t l,tuh_xfer_cb_t cb,uintptr_t u) {
- assert(n==0); if(control_busy) return false; lines_sent=l; pending_cb=cb; pending_user=u; return true;
+ assert(n==target); if(control_busy) return false; lines_sent=l; pending_cb=cb; pending_user=u; return true;
 }
 static void complete(xfer_result_t result) {
  tuh_xfer_t x={.result=result,.user_data=pending_user}; tuh_xfer_cb_t cb=pending_cb; pending_cb=NULL; cb(&x);
 }
-void os_usb_service_serial_identity(const struct ss_usb_serial_identity *v) {
- ++identities; if(v) published_identity=*v; else memset(&published_identity,0,sizeof(published_identity));
+static struct ss_usb_serial_identity ids[SS_USB_SERIAL_PORTS];
+const struct ss_usb_serial_identity *os_usb_service_serial_ports(void){return ids;}
+unsigned os_usb_service_serial_port(unsigned config){(void)config;return target;}
+void os_usb_service_serial_identity(unsigned n,const struct ss_usb_serial_identity *v) {
+ ++identities; ids[n]=v?*v:(struct ss_usb_serial_identity){0};
+ if(!n)published_identity=ids[n];
+}
+bool tuh_cdc_itf_get_info(uint8_t n,tuh_itf_info_t *itf) {
+ *itf=(tuh_itf_info_t){.daddr=(uint8_t)(n+1),.desc.bInterfaceNumber=2};return true;
+}
+bool tuh_bus_info_get(uint8_t a,tuh_bus_info_t *bus) {
+ *bus=(tuh_bus_info_t){0};
+ if(a<=4){bus->hub_addr=5;bus->hub_port=(uint8_t)(5-a);}
+ if(a==5){bus->hub_addr=6;bus->hub_port=3;}
+ return true;
+}
+static int cancel(struct sunstone_usb_transport *t,uint8_t a,uint8_t e) {
+ (void)t;assert(e==2);cancelled=a;return 1;
 }
 void os_usb_service_connected(unsigned d) { assert(d==OS_USB_SERIAL); connected++; }
 void os_usb_service_disconnected(unsigned d) { assert(d==OS_USB_SERIAL); disconnected++; }
 int os_usb_service_serial(const struct ss_usb_serial_buffer *b) { published=*b; return 1; }
 void os_usb_service_write_complete(uint64_t seq,int result,size_t actual) {
- assert((seq==7 && result==1 && actual==62)||(seq==8 && result==-1 && actual==0)); writes++;
+ assert((seq==7 && result==1 && actual==62)||(seq==8 && result==-1 && actual==0)||
+        (seq>=9&&seq<=12&&result==(seq==11?2:1)&&actual==(seq==11?0:1))); writes++;
 }
 /* Identity, then control lines, on the first attachment: the port connects only after its serial number is read; a read
  * refused for a busy control pipe is tried again; UTF-16 becomes UTF-8; SET_CONTROL_LINE_STATE carries the lines alone. */
@@ -72,8 +90,41 @@ static void identity_and_lines(void) {
  assert(os_usb_serial_native_control(0)==1 && lines_sent==0); complete(XFER_RESULT_STALLED);
  assert(os_usb_serial_native_configured()==-1);
 }
+static void receive(unsigned n,uint8_t mark) {
+ uint64_t cookie;size_t bytes;
+ uint8_t *p=ss_usb_serial_rx_buffer(n,&cookie,&bytes);assert(p);
+ p[0]=mark;assert(ss_usb_serial_rx_complete(n,cookie,1,true));
+}
+static void four_ports(void) {
+ const unsigned order[]={2,3,1};
+ for(unsigned i=0;i<3;i++){
+  const unsigned n=order[i];
+  assert(sunstone_serial_prepare(n,(uint8_t)(n+1),0x81,2)&&ss_usb_serial_attach(n,1,64,false));
+  os_usb_serial_native_poll();
+  assert(ids[n].attachment==3+i&&ids[n].interface_number==2&&!ids[n].serial[0]);
+  assert(ids[n].hub_ports[0]==3&&ids[n].hub_ports[1]==4-n&&!ids[n].hub_ports[2]);
+ }
+ receive(0,10);receive(0,20);
+ for(unsigned n=1;n<4;n++)receive(n,(uint8_t)(10+n));
+ for(unsigned n=0;n<4;n++){
+  assert(published.attachment==ids[n].attachment&&published.data[0]==10+n);
+  target=n;
+  assert(os_usb_serial_native_control(1)==1);complete(XFER_RESULT_SUCCESS);
+  assert(os_usb_serial_native_write(9+n,published.data,1)==1&&submitted_to==n+1&&submitted==published.data);
+  os_usb_serial_native_release(published.token);
+  if(n==2){
+   os_usb_serial_native_cancel(0);assert(cancelled==3);
+   completion(completion_ctx,3,0);
+  }else completion(completion_ctx,0,1);
+ }
+ assert(published.attachment==ids[0].attachment&&published.data[0]==20);
+ os_usb_serial_native_release(published.token);
+ target=0;
+ for(unsigned n=1;n<4;n++){ss_usb_serial_detach(n);os_usb_serial_native_quiesce((uint8_t)(n+1));}
+ assert(disconnected==1&&ids[0].attachment==2);
+}
 int main(void) {
- const struct sunstone_usb_transport_ops ops={.acquire=acquire,.release=release,.submit=submit};
+ const struct sunstone_usb_transport_ops ops={.acquire=acquire,.release=release,.submit=submit,.cancel=cancel};
  struct sunstone_usb_transport t={.ops=&ops,.generation=1};
  assert(os_usb_serial_native_start(&t)==1); assert(sunstone_serial_prepare(0,1,0x81,2));
  assert(ss_usb_serial_attach(0,1,64,true)); identity_and_lines();
@@ -118,15 +169,17 @@ int main(void) {
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p); assert(ss_usb_serial_rx_complete(0,cookie,4,true));
  assert(published.token>old); os_usb_serial_native_release(old); assert(releases==prior+1);
  os_usb_serial_native_release(published.token); assert(releases==prior+2);
+ four_ports();
+ unsigned after_multi=releases;
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap);assert(p);
  assert(ss_usb_serial_rx_complete(0,cookie,4,true));
  assert(os_usb_serial_native_write(8,published.data,published.bytes)==1);
- os_usb_serial_native_release(published.token);assert(releases==prior+2); /* OUT still borrows RX. */
+ os_usb_serial_native_release(published.token);assert(releases==after_multi); /* OUT still borrows RX. */
  unsigned before=refills;
  os_usb_serial_native_stopped(); /* The host supplies its controller halt proof. */
- assert(writes==2&&releases==prior+3&&refills==before);
+ assert(writes==6&&releases==after_multi+1&&refills==before);
  assert(!sunstone_serial_prepare(0,1,0x81,2));
  assert(os_usb_serial_native_write(9,published.data,published.bytes)<0);
- os_usb_serial_native_stopped();assert(releases==prior+3&&refills==before);
+ os_usb_serial_native_stopped();assert(releases==after_multi+1&&refills==before);
  puts("serial native NC lease broker, borrowed echo, deferred release and quiescence: PASS");
 }

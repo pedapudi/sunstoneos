@@ -15,6 +15,36 @@ for the CP210x flow-control structure. The generated file retains the upstream
 MIT notice. The [source record](usb-serial-sources.json) gives URLs, revisions,
 hashes, licenses and execution locations.
 
+## Addressing serial functions
+
+Call `ss_usb_serial_next(0, &id)` to find the first identified serial
+function. Pass the returned `id.attachment` as the first argument on the
+next call. A result of 1 supplies a record, 0 means retry and
+`SS_USB_NO_DEVICE` ends the scan. Restart at zero to refresh the list.
+Attachment numbers identify one enumeration of one interface. A reset
+can change the number even when the USB address stays the same.
+The owner allocates the catalog when preparing the first serial function.
+Its application-readable mapping occupies one 2 MiB ledger block for
+the host lifetime.
+
+For devices with identical descriptors, use `id.hub_ports` and
+`id.interface_number` to assign roles. The first nonzero port is on the
+hub connected to the board. Each subsequent port belongs to the next hub
+downstream. A directly connected device has an all-zero path.
+
+Use the attachment number as the first argument to
+`ss_usb_serial_write_to`, `ss_usb_serial_configure_on` and
+`ss_usb_serial_control_on`. A stale number returns -1. If the function
+leaves after queuing but before submission, the result call reports
+failure. The untargeted calls and `ss_usb_serial_identity` return -1
+when several functions are identified. All functions share one outstanding
+write and one outstanding configuration or control request.
+
+Each receive view identifies its source in `attachment`. The owner serves
+ready functions in round-robin order. A held view remains valid through
+detach. Rebuild applications that use the serial buffer or identity
+structures to include the added fields.
+
 ## Receive ownership prevents reuse during application access
 
 The USB task is the only caller of the [serial adapter](../include/sunstone_usb_serial.h).
@@ -158,7 +188,10 @@ The lifetime check exercises multiple FTDI packets, duplicate releases, pool
 backpressure, disconnect retention and stale completions after attachment
 reuse. The native service check verifies pointer identity for borrowed echo,
 deferred receive release, transport result conventions and quiescence before
-reattachment. These checks do not model electrical signaling, UART timing or
+reattachment. It also models four functions behind two hubs, a sender with
+queued data and a cancelled write. The [application service check](../checks/app-usb-service.c)
+exercises discovery, ambiguous commands and replacement before dispatch.
+These checks do not model electrical signaling, UART timing or
 physical DMA visibility.
 
 `checks/usb-serial-capture.py` also replays 1,401 public FT2232H transfers
