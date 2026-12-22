@@ -91,6 +91,16 @@ CPU0 owner. It gives neither ADC sample age nor an output-pin deadline.
 [Records](../evidence/latency.jsonl) `1797917593975903211-fa5a2b85`
 and `1797917863081268288-a16e8124`.
 
+With a timer-only `ss_sleep_until()` on CPU7, 60,000 instrumented wakes
+at 1 kHz had a p99.99 of 25.542 µs. Of these, 58,455 exceeded 10 µs.
+All reads finished within their period, with a maximum of 187.042 µs.
+Mean dispatch, rescheduling and cleanup took 3.642, 11.198 and 0.183 µs.
+The scheduler interval includes preemption and timestamp overhead. It
+dominated each of the seven slowest wakes. Five CPU streams moved
+6.33 GB/s while GPU and NPU completed 3,628 and 80,271 jobs/s.
+[Matched measurements](../evidence/latency.jsonl) `1797920185063072586-09734030`,
+`1797920500408334606-e1ae1bb7` and `1797921193921865053-16afb927`.
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |

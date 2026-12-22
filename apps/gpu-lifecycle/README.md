@@ -32,6 +32,8 @@ publish completion at the sample. The GPU may finish before reset.
 If the peer UPDATE is already visible, the worker waits for the ordinary
 200,000 µs deadline. This gives mode 2, which also applies to the queued
 worker path. Only mode 3 qualifies a timeout with a peer UPDATE pending.
+The host field `withheld_completions` marks injection as enabled. Use the
+receipt mode to distinguish the observed recovery cases.
 
 Both modes require the owner's `FAULT` record with detail `HANG` and the
 peer's `FAULT` with detail `RESET`. Each client resubmits once with new

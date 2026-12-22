@@ -9,8 +9,8 @@
 #include "os.h"
 #include "application.h"
 #include "cpu-return.h"
-/* The serial class publishes one view at a time, including a view borrowed
- * by TX. The camera publishes up to its client's declared frame count. */
+/* The application can hold one serial view. Echo can keep another class
+ * lease until OUT completes or drains. The camera uses its client's limit. */
 #define serial_SLOTS 1u
 /* State values are free, ready, held and release. The camera also pins at 4. */
 static struct { atomic_uint state; struct ss_usb_serial_buffer value; } serial[serial_SLOTS];

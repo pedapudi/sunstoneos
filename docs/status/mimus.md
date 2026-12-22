@@ -28,13 +28,17 @@ preparation, upload and return.
 
 NPU host/simulator checks span 90, 300, 512 and 1024 encoder frames. On the
 12 held-out utterances used for the host comparison, CPU and NPU each
-produce eight word errors in 142 reference words. Physical NPU recognition
-evidence covers one 512-frame input. See [NPU status](npu.md) for its per-stage
+produce eight word errors in 142 reference words. On port 3-1 the NPU path alternated 90- and
+512-frame inputs for 210 transcriptions across eight CPU workers. The first
+pair took 42.006 and 249.046 ms after one 184.613 ms model load. All 104
+repeat pairs agreed with their references over 30.218 s with 3,860 injected
+worker delays. Only the first pair has per-clip timings.
+[Record](../evidence/mimus.jsonl) `1797920291857289479-556b2ffc`. See [NPU status](npu.md) for its per-stage
 results and graph accuracy scope.
 
 ## Open work
 
-1. Run repeated warm corpus recognition with the current pins. Compare
+1. Measure the full warm corpus with the current pins. Compare
    output parity and `TIMING total_us` per clip, with model loading and
    accelerator preparation reported separately.
 2. Extend physical NPU coverage to other recording lengths and repeated

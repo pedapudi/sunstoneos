@@ -35,8 +35,8 @@ The OS uses one TinyUSB host stack. Its APIs in
 events, read-only Bulk-Only Transport (BOT) storage with 512-byte sectors,
 [serial control by attachment](../usb-serial.md#addressing-serial-functions)
 and UVC mode selection and frame acquisition. Host checks cover four
-identical serial functions, addressed writes and refusal of stale handles
-after replacement. Rebuild clients for the new identity and receive
+identical serial functions, peer reads during delayed echo, cancellation,
+detach during transmit and rejection of stale handles after address reuse. Rebuild clients for the new identity and receive
 structures. Physical testing with multiple devices remains open. Device discovery is
 independent of which class opens the host. A class call without its device
 returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A

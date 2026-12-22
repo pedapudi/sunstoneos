@@ -330,5 +330,5 @@ and rejects −32768 because its negation would overflow.
 After idle and on replay, the application compares the intermediate tensor
 with the pinned Swish simulator output and the final tensor with its
 precomputed negation. The [host queue check](../checks/os-npu-service.py)
-loads both graphs and models completion. Only a board run can establish
-that the NPU computes both results across the LINK.
+loads both graphs and models completion. See [NPU status](status/npu.md)
+for the measured scope across the LINK.

@@ -103,8 +103,9 @@ mode and supports ordinary DTR/RTS control.
 The native application service can submit a retained receive view for transmit.
 The transport validates that the outgoing range belongs to a completed,
 retained page from the same device. The controller holds that page through the
-OUT completion. An application release arriving earlier is deferred until
-transmit completion. This serial echo path copies no payload bytes.
+OUT completion. Releasing the application view immediately frees its slot
+for a peer. The echo retains its own lease on the page until OUT completes
+or drains. Only one write may be in flight. No payload bytes are copied.
 
 Other caller buffers use one bounded copy into an acquired noncacheable OUT
 page. The caller still retains its buffer until the asynchronous write result.

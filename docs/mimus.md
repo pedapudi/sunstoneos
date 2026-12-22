@@ -72,5 +72,16 @@ models and WAV. Compare `TIMING total_us` and the two transcripts, require
 For this graph pack also check 772 jobs and 90,112 subsampling values.
 The transcript alone cannot establish whether the NPU ran.
 
+To reproduce the two-length stress check, also enable
+`SUNSTONE_MIMUS_CORPUS` and `SUNSTONE_MIMUS_RACE_STRESS` with
+`SUNSTONE_MIMUS_WORKERS=8`. Use the same model and graph packs.
+For `recording.wav`, pack a little-endian `<8sIII` header
+(`MIMUSR01`, 2, 30000000, 1101). Append each `<II` pair of encoder
+frames and WAV byte length followed by the complete WAV. Use the 90-frame
+input from `1793516356151336408-cac6790a` then the 512-frame input from
+`1797917407238779442-fcf738b1`. Check both transcripts and formatted text,
+then require `RACE` parity and worker mask `ff`. The single-result decoder
+reports only the last clip's accelerator totals.
+
 Headset pairing and capture, keyboard delivery and network fallback still
 require board qualification.

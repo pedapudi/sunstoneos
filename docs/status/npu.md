@@ -74,14 +74,20 @@ keeps up to two step jobs in flight, with one tensor link per layer.
 
 Host simulator runs yield the CPU transcript at 90, 300, 512 and 1024 frames.
 On 12 held-out utterances the simulator chain and CPU both produce 5.63%
-word error rate (8 errors in 142 words). The board evidence covers the
-512-frame recording. [Recognition status](mimus.md)
+word error rate (8 errors in 142 words). The board reproduced the 90- and 512-frame transcripts with
+the same model loaded across 210 transcriptions. [Recognition status](mimus.md)
+
+The [Swish and multiply pair](../npu.md#prepare-swish-and-multiplication-across-two-fetches)
+spans two fetches. The intermediate and final tensors matched byte for byte
+after idle and on replay. The joined path took 94.391 ms per round against
+94.395 ms for the paired path. This establishes the dependency across the
+boundary. The two rounds give no evidence of a throughput gain.
+[Record](../evidence/npu.jsonl) `1797921040770381976-cdcac335`.
 
 ## Open work
 
-1. Run a model with distinct operations on both sides of a fetch boundary.
-   The ReLU pair verifies the final outputs and the dependency between graphs.
-   Identical writes within each graph leave individual repetitions unobservable.
+1. Qualify a production graph split across the fetch boundary. Repeating
+   identical operations leaves individual writes within a graph unobservable.
 2. Qualify active-job timeout, missing IRQ, startup refusal and recovery
    under concurrent load. The synchronous service has a precise deadline
    wait. The resident queue has its own IRQ and busy-owner timeout checks.
@@ -97,8 +103,8 @@ word error rate (8 errors in 142 words). The board evidence covers the
 4. [Passive CPU cooling](power-thermal.md) allows NPU work to continue.
    Qualify thermal STOP, stale readings and sustained inference under load,
    then card-booted NPU use with an admitted graph pack. [Resident NPU](../designs/resident-npu.md)
-5. Run recognition on the board below and above 512 frames, followed by
-   repeated and paced replay with the same model and reference checks.
+5. Extend recognition beyond 512 frames and qualify paced replay with
+   the same model and reference checks.
    Qualify live input and representative concurrent radio or headset use
    when peripherals are available. The external compiler remains the graph
    generation dependency. [Compiler record](../npu-compiler.md)
