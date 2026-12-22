@@ -40,13 +40,15 @@ def decode(raw, epoch, generation, require, allow_untouched=False, allow_failure
 def decode_proof(raw, epoch, generation, require, allow_untouched=False, allow_failure=False):
     require(len(raw) == BYTES, 'Incomplete GPU retirement report.')
     magic, version, size, actual, gen, jobs, flags, uv = struct.unpack('<8Q', raw)
+    # Versions 1 and 4 carry a fixed ABI marker even after a low-power
+    # shutdown. Only the performance owner's live readback reports DCDC4.
     if version == 4:
-        voltage, abandoned = uv >> 32, uv & 0xffffffff
-        require(allow_failure and (magic, size, actual, gen, flags, voltage) ==
+        marker, abandoned = uv >> 32, uv & 0xffffffff
+        require(allow_failure and (magic, size, actual, gen, flags, marker) ==
                 (MAGIC, BYTES, epoch, generation, 63, 960000) and abandoned <= jobs < 0xffffffff,
                 'GPU failure retirement is incomplete or belongs to another boot.')
         return {'jobs': jobs, 'gpu_off': True, 'worker_parked': True,
-                'pmic_sample_retired': True, 'dcdc4_uv': voltage,
+                'pmic_sample_retired': True,
                 'failure_return': True, 'abandoned_outputs': abandoned}
     if version == 2:
         require(allow_untouched and (magic, size, actual, gen, jobs, flags) ==
@@ -73,7 +75,7 @@ def decode_proof(raw, epoch, generation, require, allow_untouched=False, allow_f
             (MAGIC, 1, BYTES, epoch, generation, 63, 960000) and 0 <= jobs < 0xffffffff,
             'GPU retirement is incomplete or belongs to another boot.')
     return {'jobs': jobs, 'gpu_off': True, 'worker_parked': True,
-            'pmic_sample_retired': True, 'dcdc4_uv': uv}
+            'pmic_sample_retired': True}
 
 
 def geometry(image):

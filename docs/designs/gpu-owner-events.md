@@ -97,6 +97,12 @@ wake does not read a firmware timeline or turn a missing interrupt into successf
 completion. The service's existing recovery and retained-fault paths decide the
 outcome. An unretired queue cannot release the return terminals.
 
+Versions 1 and 4 of the GPU retirement record contain the constant
+`960000` even when the GPU parks at the lower operating point. The decoder
+checks that marker and reports retirement of the PMIC sample. To determine
+the programmed DCDC4 voltage, read the [performance owner](../performance-modes.md)
+while the GPU is live.
+
 During shutdown a producer can stop while it owns the transport lock.
 The worker waits for unlock or the shutdown deadline. It cannot complete
 a pending clock request until it owns the lock, so an expired clock request
