@@ -11,8 +11,12 @@ struct native_port { uint8_t address,in,out; bool attached; unsigned identify; u
 static uint64_t attachments;
 static const struct ss_usb_serial_identity *ids;
 static unsigned port_count,next_rx;
-/* One record per device address the host can hold (SS_USB_SERIAL_PORTS): taken from the host's owner memory, the OS's ledger,
- * when the host starts the serial path, not kept static (apps/os/owner-memory.h). Null until then. */
+/* One host-lifetime allocation. Stop retires the attachments but keeps
+ * both arrays valid for readers and outstanding receive leases. */
+struct serial_storage {
+ struct native_port ports[SS_USB_SERIAL_PORTS];
+ struct ss_usb_serial_identity ids[SS_USB_SERIAL_PORTS];
+};
 static struct native_port *ports;
 static struct sunstone_usb_transport *transport;
 static struct { unsigned port; uint64_t token, core_token; const uint8_t *data; size_t bytes; bool deferred; } loan;
@@ -33,8 +37,13 @@ static void release(void *ctx,unsigned n,uint64_t token) {
 }
 static const struct ss_usb_serial_buffer_ops buffer_ops={acquire,release};
 int os_usb_serial_native_start(struct sunstone_usb_transport *t) {
- if(!t || !t->ops || !t->ops->acquire || !t->ops->release || !t->ops->submit) return -1;
- if(!ports && !(ports=usb_host_zalloc(SS_USB_SERIAL_PORTS*sizeof(*ports)))) return -1;
+ if(stopping || !t || !t->ops || !t->ops->acquire || !t->ops->release || !t->ops->submit) return -1;
+ if(!ports) {
+  struct serial_storage *storage=usb_host_zalloc(sizeof(*storage));
+  if(!storage) return -1;
+  ports=storage->ports; ids=storage->ids;
+  os_usb_service_serial_ports(storage->ids);
+ }
  transport=t; return 1;
 }
 int os_usb_serial_native_depth(unsigned retained) {
@@ -46,7 +55,6 @@ int os_usb_serial_native_depth(unsigned retained) {
 bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out) {
  if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || (tx.busy && tx.port==n) || configs[n].busy || !transport->ops->acquire || !transport->ops->release) return false;
  /* Retired callbacks retain the old address until quiescence and release. */
- if(!ids && !(ids=os_usb_service_serial_ports())) return false;
  if(!ss_usb_serial_backend(n,&buffer_ops,NULL)) return false;
  if(port_count<=n) port_count=n+1;
  ports[n]=(struct native_port){.address=address,.in=in,.out=out}; return true;

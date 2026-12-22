@@ -20,8 +20,6 @@ static unsigned refuse_camera_state,camera_rollbacks;
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 {
     assert(base);
-    static struct ss_usb_serial_identity ids[SS_USB_SERIAL_PORTS];
-    if(bytes==sizeof(ids)){assert(access==SS_MEMORY_READ);*base=ids;return SS_MEMORY_OK;}
     if(bytes!=sizeof(queue)){
         const unsigned write=SS_MEMORY_READ|SS_MEMORY_WRITE;
         assert(access==SS_MEMORY_READ||access==write);
@@ -133,7 +131,8 @@ int main(void)
     assert(ss_usb_serial_open(0)==-1&&ss_usb_serial_open(UINT32_MAX)==-1);
     assert(ss_usb_serial_open(7)==0&&ss_usb_serial_open(6)==-1&&!declares);
     os_usb_service_dispatch();assert(ss_usb_serial_open(7)==1&&declares==1);
-    assert(os_usb_service_serial_ports());
+    static struct ss_usb_serial_identity ids[SS_USB_SERIAL_PORTS];
+    os_usb_service_serial_ports(ids);
     struct ss_usb_serial_identity esp={.attachment=4,.vid=0x303a,.pid=0x1001};memcpy(esp.serial,"F4:12",6);
     os_usb_service_serial_identity(0,&esp);
     os_usb_service_connected(OS_USB_SERIAL);

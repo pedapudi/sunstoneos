@@ -23,9 +23,9 @@ next call. A result of 1 supplies a record, 0 means retry and
 `SS_USB_NO_DEVICE` ends the scan. Restart at zero to refresh the list.
 Attachment numbers identify one enumeration of one interface. A reset
 can change the number even when the USB address stays the same.
-The owner allocates the catalog when preparing the first serial function.
-Its application-readable mapping occupies one 2 MiB ledger block for
-the host lifetime.
+The USB owner stores the catalog beside its native port records in one
+allocation. It retains the allocation through shutdown. Applications
+receive copies of the identities.
 
 For devices with identical descriptors, use `id.hub_ports` and
 `id.interface_number` to assign roles. The first nonzero port is on the

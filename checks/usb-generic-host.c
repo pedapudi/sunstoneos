@@ -48,7 +48,7 @@ void usb2_source_reference(uint32_t *p){(void)p;assert(0);}
 /* No input queue is opened: the classes reach this fixture's own input callback. */
 static unsigned camera_opened;
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
-{assert(camera_opened||(access==SS_MEMORY_READ&&bytes==SS_USB_SERIAL_PORTS*sizeof(struct ss_usb_serial_identity)));*base=calloc(1,bytes);assert(*base);return 0;}
+{(void)access;assert(camera_opened);*base=calloc(1,bytes);assert(*base);return 0;}
 int os_memory_held_release(void *base){(void)base;assert(0);return -1;}
 void *os_owner_memory(uint64_t bytes,uint64_t align,unsigned attributes){(void)align;(void)attributes;return camera_opened?calloc(1,bytes):0;}
 int ss_live(void){return 1;}

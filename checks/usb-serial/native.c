@@ -45,8 +45,12 @@ bool tuh_cdc_set_control_line_state(uint8_t n,uint16_t l,tuh_xfer_cb_t cb,uintpt
 static void complete(xfer_result_t result) {
  tuh_xfer_t x={.result=result,.user_data=pending_user}; tuh_xfer_cb_t cb=pending_cb; pending_cb=NULL; cb(&x);
 }
-static struct ss_usb_serial_identity ids[SS_USB_SERIAL_PORTS];
-const struct ss_usb_serial_identity *os_usb_service_serial_ports(void){return ids;}
+static struct ss_usb_serial_identity *ids;
+void os_usb_service_serial_ports(struct ss_usb_serial_identity *ports) {
+ assert(ports&&!ids);
+ for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++)assert(!ports[n].attachment);
+ ids=ports;
+}
 unsigned os_usb_service_serial_port(unsigned config){(void)config;return target;}
 void os_usb_service_serial_identity(unsigned n,const struct ss_usb_serial_identity *v) {
  ++identities; ids[n]=v?*v:(struct ss_usb_serial_identity){0};
@@ -126,7 +130,9 @@ static void four_ports(void) {
 int main(void) {
  const struct sunstone_usb_transport_ops ops={.acquire=acquire,.release=release,.submit=submit,.cancel=cancel};
  struct sunstone_usb_transport t={.ops=&ops,.generation=1};
- assert(os_usb_serial_native_start(&t)==1); assert(sunstone_serial_prepare(0,1,0x81,2));
+ assert(os_usb_serial_native_start(&t)==1&&ids);
+ assert(os_usb_serial_native_start(&t)==1); /* The same owner keeps the catalog. */
+ assert(sunstone_serial_prepare(0,1,0x81,2));
  assert(ss_usb_serial_attach(0,1,64,true)); identity_and_lines();
  uint64_t cookie; size_t cap; uint8_t *p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p==pages[0]);
  /* The declaration arrives with a transfer in flight. Its cookie survives
@@ -178,6 +184,7 @@ int main(void) {
  unsigned before=refills;
  os_usb_serial_native_stopped(); /* The host supplies its controller halt proof. */
  assert(writes==6&&releases==after_multi+1&&refills==before);
+ assert(!ids[0].attachment&&os_usb_serial_native_start(&t)==-1);
  assert(!sunstone_serial_prepare(0,1,0x81,2));
  assert(os_usb_serial_native_write(9,published.data,published.bytes)<0);
  os_usb_serial_native_stopped();assert(releases==after_multi+1&&refills==before);

@@ -343,16 +343,8 @@ void os_usb_service_camera_unpin(uint64_t token)
     }
     camera_pinned=0;
 }
-const struct ss_usb_serial_identity *os_usb_service_serial_ports(void)
-{
-    if(!identity.ports){
-        void *memory;
-        const size_t bytes=SS_USB_SERIAL_PORTS*sizeof(*identity.ports);
-        if(os_memory_held_acquire(bytes,SS_MEMORY_READ,&memory)!=SS_MEMORY_OK)return NULL;
-        identity.ports=memory;
-    }
-    return identity.ports;
-}
+void os_usb_service_serial_ports(struct ss_usb_serial_identity *ports)
+{identity.ports=ports;}
 void os_usb_service_serial_identity(unsigned port,const struct ss_usb_serial_identity *v)
 {
     struct ss_usb_serial_identity *id=&identity.ports[port];
