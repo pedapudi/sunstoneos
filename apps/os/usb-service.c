@@ -579,13 +579,10 @@ void os_usb_service_dispatch(void)
             }
         }
     }
-    for(unsigned i=0;i<serial_SLOTS;++i){
-        if(atomic_load_explicit(&serial[i].state,memory_order_acquire)==3){
-            const uint64_t token=serial[i].value.token;
-            /* Releasing the native view may immediately publish the next one. */
-            atomic_store_explicit(&serial[i].state,0,memory_order_release);
-            if(ops.release)ops.release(context,OS_USB_SERIAL,token);}
-    }
+    /* A caller can queue an echo and release its view before this dispatch.
+     * Observe the release before claiming TX so that the preceding write
+     * borrows the page before the owner can rearm it. */
+    const int release_serial=atomic_load_explicit(&serial[0].state,memory_order_acquire)==3;
     const int drain_camera=atomic_load_explicit(&retiring,memory_order_acquire)&&
         atomic_load_explicit(&tx.state,memory_order_acquire)!=2;
     for(unsigned i=0;i<camera_SLOTS;++i){
@@ -626,6 +623,12 @@ void os_usb_service_dispatch(void)
                 ops.write(context,sequence,tx.data,tx.bytes)!=1)
             os_usb_service_write_complete(sequence,-1,0);
     }else if(w==2&&tx_cancel==atomic_load_explicit(&tx.sequence,memory_order_relaxed)&&ops.cancel)ops.cancel(context,0);
+    if(release_serial){
+        const uint64_t token=serial[0].value.token;
+        /* Releasing the native view may immediately publish the next one. */
+        atomic_store_explicit(&serial[0].state,0,memory_order_release);
+        if(ops.release)ops.release(context,OS_USB_SERIAL,token);
+    }
     /* Lease release completes before the application observes retirement. */
     if(retirement_drained()&&!atomic_exchange_explicit(&retirement_published,1,memory_order_acq_rel))changed();
 }

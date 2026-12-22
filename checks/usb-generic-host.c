@@ -392,6 +392,8 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
         /* The device NAKs the OUT for 5 s, as the ESP32 ROM does while it erases flash, then takes it. */
         const uint64_t start=m.now;tx_ready_at=start+5000000;
         assert(ss_usb_serial_write(1,b->data,b->bytes)==1);
+        /* Return the view before dispatch. The OUT must still use the IN page. */
+        assert(ss_usb_serial_release(b->token)==1);
         while(!r&&!n.failed&&m.now<tx_ready_at+100000){m.now+=9900;serial_step();r=ss_usb_serial_write_result(1,&actual);}
         assert(r==1&&actual==64&&serial_echoes==1&&!n.failed&&m.now>=start+5000000);
         puts("PASS bulk OUT NAKed for 5 s completes without a host deadline");return 0;
