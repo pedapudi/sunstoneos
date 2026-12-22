@@ -6,8 +6,8 @@ fixtures. A stop to a reset (here `reboot usb`) steps the registered owners up
 to the PMIC class (os_quiesce_step_to, as apps/os/cpu-return.c os_stop_supervise
 does): the actual thermal owner masks its SPI before its stop and publishes
 completion, and only then is the PMIC owner woken, whose idle predicate
-executes. A halt stops at the CPU clock class and leaves both running. An
-owner that cannot stop faults its class and the stop goes on. RTOS wake-ups
+executes. A halt leaves both running until a critical reading requests a reset.
+An owner that cannot stop faults its class and the stop goes on. RTOS wake-ups
 and task-local pointers are modeled; this is not physical qualification.
 """
 import argparse
@@ -68,7 +68,7 @@ class Model(prior.Model):
         self.shared = layout.address('providers') + layout.layouts['board_provider']['shared']
         self.pmic = self.shared + layout.layouts['a733_native_usb']['pmic']
         self.thermal = layout.address('thermal', 'apps/os/thermal.c')
-        self.flags = {'closing': layout.address('closing', 'cpu-return.c')}
+        self.stop_target = layout.address('target', 'cpu-return.c')
         self.quiesce = {name: layout.address(name + '_quiesce') for name in ('clock', 'thermal', 'pmic', 'npu')}
         self.put32(layout.address('return_done', 'apps/os/cpu.c'), 1)
         board_fields = layout.layouts['board_application']
@@ -213,7 +213,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
-    names = {'board_application', 'board_provider', 'a733_native_usb',
+    names = {'os_thermal_window', 'board_application', 'board_provider', 'a733_native_usb',
              'a733_pmic', 'a733_pmic_slot', 'a733_platform_locks', 'os_thermal_service', 'os_quiesce'}
     layout = Image(args.elf, names)
     image = prior.fault.Image(args.elf)
@@ -223,7 +223,7 @@ def main():
 
     def stop(model):
         """`reboot usb`: the stop starts; each call is one supervisor pass of its owner steps."""
-        assert model.call(0, 'os_stop_request', (reset_usb,)) == 1 and model.u32(model.flags['closing']) == 1
+        assert model.call(0, 'os_stop_request', (reset_usb,)) == 1 and model.u32(model.stop_target) == reset_usb
         return lambda: model.call(0, 'os_quiesce_step_to', (0, pmic, 0)) & 0xffffffff
 
     # The order: thermal is woken first, and the PMIC owner only once thermal has stopped.
@@ -249,6 +249,23 @@ def main():
     assert model.call(0, 'os_quiesce_step_to', (0, halt_ceiling(), 0)) & 0xffffffff == done
     assert not model.q('thermal', 'requested') and not model.q('pmic', 'requested') and not model.events
     rows.append({'name': 'halt-leaves-thermal-and-pmic-running', 'passed': True})
+    # Hold off the next conversion past the loss deadline during halt. The CPU close is already done.
+    counter = model.shared + layout.layouts['a733_native_usb']['counter']
+    assert model.call(0, 'a733_counter_clock_init', (counter, 24000000)) == 1
+    policy = model.thermal + layout.layouts['os_thermal_service']['policy']
+    notify = layout.address('policy', 'apps/os/thermal.c')
+    assert model.call(0, 'a733_thermal_policy_init', (policy, 0, notify, model.thermal)) == 1
+    model.put32(layout.address('window', 'apps/os/thermal.c') + layout.layouts['os_thermal_window']['ready'], 1)
+    model.time = 6 * 24000000
+    outcome = model.thermal_pass()
+    assert model.u32(model.stop_target) == 5  # OS_STOP_THERMAL
+    assert not model.u32(model.board + layout.layouts['board_application']['fatal'])
+    assert outcome == 'yield', (outcome, model.events)
+    assert model.u32(0x0709011c) == 0xc0000000  # CRITICAL, stale, first channel
+    assert model.thermal_pass() == 'yield' and model.q('thermal', 'result') == pending
+    assert model.call(0, 'os_quiesce_step_to', (0, pmic, 0)) == pending
+    model.close_thermal()
+    rows.append({'name': 'critical-after-halt-closes-thermal', 'passed': True})
     # An owner that cannot stop faults its class; the stop goes on to the next class (apps/os/quiesce.c) and ends FAULT.
     for case in ('pmic-retained', 'pmic-slot-owned', 'mutex-held', 'thermal-stop-failed', 'ths-rwp-deadline'):
         model = Model(image, layout)

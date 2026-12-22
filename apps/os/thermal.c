@@ -54,7 +54,7 @@ static struct os_thermal_service {
     uint64_t next_read, rearm_deadline;
     uint32_t cpu_critical_millicelsius;
     uint32_t critical_word;               /* reading behind a CRITICAL stop, for the failure record (critical_reading) */
-    unsigned critical_close;              /* CRITICAL began a stop; this task steps the CPU clock's close before retaining */
+    unsigned critical_close;              /* CRITICAL began a stop; keep servicing the CPU close */
 } thermal;
 SS_LINKED_TASKS(thermal, thermal.task);
 
@@ -552,7 +552,7 @@ static int fault_from(uint32_t site, const void *here)
 #define fault() fault_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL), SUNSTONE_CRUMB_HERE())
 
 /* A CRITICAL reading stops the OS (reset to FEL). This task is the CPU clock owner's only caller, so it keeps
- * stepping the CPU clock close until it finishes, then retains its token. */
+ * stepping the CPU clock close until the supervisor authorizes THS shutdown. */
 static int critical_from(uint32_t site, const void *here)
 {
     thermal.critical_word = critical_reading();
@@ -586,8 +586,7 @@ static uint64_t policy_deadline(void)
 static int step(void)
 {
     if (thermal.critical_close) {
-        (void)mask();
-        if (os_cpu_clock_step(&thermal.policy) < 0 || !os_cpu_clock_busy()) return fault();
+        if (!mask() || !live() || os_cpu_clock_step(&thermal.policy) < 0) return fault();
         return 1;
     }
     if (!owner() && !thermal.retaining) {

@@ -189,7 +189,7 @@ if not a.late_isr_only:
  # PMIC. The fault is the stop's record, not a board failure.
  for failure in [None,'before-halt','after-halt','runtime-before-halt','runtime-after-halt']:
   m=Model(image,layout);m.stopped();m.register()
-  m.call(6,'ss_finish',(0x41f00000,16));assert m.stop=='suspended' and m.u32(m.flags['closing'])==0
+  m.call(6,'ss_finish',(0x41f00000,16));assert m.stop=='suspended' and m.u32(m.stop_target)==0
   assert m.call(0,'os_stop_request',(6,))==1      # halt
   def inject():
    if failure.startswith('runtime-'):
@@ -252,10 +252,10 @@ if not a.late_isr_only:
   record=m.result;finished=layout.address('finished','apps/os/application.c')
   if variant=='complete':
    assert m.stop=='suspended' and m.u32(finished)==1 and m.u64(record)==0x31544c5553455241,(m.stop,m.u32(finished),hex(m.u64(record)),m.failures)
-   assert m.u32(m.flags['closing'])==0 and not m.failures    # the finish requests no stop
+   assert m.u32(m.stop_target)==0 and not m.failures    # the finish requests no stop
    (a.out/'native-result.bin').write_bytes(bytes(m.uc.mem_read(record,56+len(payload))))
   else:
-   assert m.stop=='failure' and m.u32(finished)==0 and not m.u32(m.flags['closing']),(variant,m.stop,m.failures)
+   assert m.stop=='failure' and m.u32(finished)==0 and not m.u32(m.stop_target),(variant,m.stop,m.failures)
   results.append(dict(case='finish-'+variant,passed=True,failures=m.failures))
 # A finish whose NPU retirement does not complete within the application's window (os_application_window_us,
 # ss_progress_window) must end with the named failure of ss_finish (site group 4, detail 0x75f, value the unmet NPU

@@ -22,7 +22,7 @@
 __attribute__((used,retain)) const uint64_t os_cpu_return_watchdog[4]={
     UINT64_C(0x31544457534f5243),4,SUNSTONE_CRUMB_WATCHDOG_MODE,SUNSTONE_CRUMB_RTC
 };
-static atomic_uint closing,pmic_done;
+static atomic_uint pmic_done;
 /* The stop: its target (os_stop_request), the deadline of the class being stepped (0 in a halt's quiet state), the
  * secondary cores parked (1 << core) and the halt's quiet state. */
 static atomic_uint target,parked,halted;
@@ -44,22 +44,17 @@ static int return_pin_now(void *context,uint64_t *now)
     uint64_t deadline=os_stop_deadline_us();
     return !deadline||*now<deadline;
 }
-int os_stop_requested(void){return atomic_load_explicit(&closing,memory_order_acquire);}
+/* Publishing the target closes admission in the same atomic operation. */
+int os_stop_requested(void){return os_stop_target()!=OS_STOP_NONE;}
 enum os_stop_target os_stop_target(void)
-{
-    if(!os_stop_requested())return OS_STOP_NONE;
-    return (enum os_stop_target)atomic_load_explicit(&target,memory_order_acquire);
-}
-/* The thermal owner at a CRITICAL reading (apps/os/thermal.c): the reading starts the THERMAL stop, and 1 means the
- * thermal task, the CPU clock owner's only caller, is to keep stepping that owner until its close is done. 0 with no CPU
- * close already done, or no stop running: the thermal fault then fails the board. */
+{return (enum os_stop_target)atomic_load_explicit(&target,memory_order_acquire);}
+int os_stop_resident(void){return os_stop_requested();}
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
 {
-    (void)site;(void)value;(void)caller;
-    const int stopping=os_stop_request(OS_STOP_THERMAL);
-    return !os_cpu_return_clock_done()&&(stopping||os_stop_requested());
+    /* Preserve the reading before waking the supervisor. A halt has already closed the CPU clocks. */
+    board_fail_note(site,value,caller);
+    return os_stop_request(OS_STOP_THERMAL)||os_stop_requested();
 }
-int os_stop_resident(void){return atomic_load_explicit(&target,memory_order_acquire)!=OS_STOP_NONE;}
 int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
 int os_stop_snapshot_ready(void)
 {
@@ -73,17 +68,14 @@ int os_stop_snapshot_ready(void)
 int os_stop_acceptable(enum os_stop_target t)
 {
     if(t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
-    const unsigned now=atomic_load_explicit(&target,memory_order_acquire);
+    const enum os_stop_target now=os_stop_target();
     return now==OS_STOP_NONE||(now==OS_STOP_HALT&&(t==OS_STOP_REBOOT||t==OS_STOP_REBOOT_USB||t==OS_STOP_THERMAL));
 }
 int os_stop_request(enum os_stop_target t)
 {
     if(t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
-    /* The target first, then the stop: a reader that sees closing (os_stop_target) sees its target. */
     unsigned none=OS_STOP_NONE;
-    if(atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
-        atomic_store_explicit(&closing,1,memory_order_release);
-    }else{
+    if(!atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
         /* A halt takes a later reboot or a CRITICAL reading; the classes it has already stopped stay done
          * (apps/os/quiesce.h). */
         unsigned halt=OS_STOP_HALT;

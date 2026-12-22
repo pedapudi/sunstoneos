@@ -121,7 +121,7 @@ def run_image(path,output):
         success=case=='never-constructed'
         result_address=published;receipt=bytes(u.mem_read(image.address('os_gpu_return_report'),64))
         finished=get(image.address('finished','/apps/os/application.c'))
-        closing=get(image.address('closing','/apps/os/cpu-return.c'))
+        closing=int(get(image.address('target','/apps/os/cpu-return.c'))!=0)
         passed=not state['worker_callbacks'] and state['retire_entries']<=1 and state['quiesce_entries']<=1
         if success:
             # The finish publishes and suspends its task; it requests no stop (closing stays 0).
