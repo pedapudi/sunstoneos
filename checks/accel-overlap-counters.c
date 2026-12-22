@@ -7,6 +7,7 @@
  * "tile", or "none" for counts that fit no outcome), argv[3] the factor on the 176 control's write units (1 repeats run
  * 3bc9fbc0). */
 #include "result.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,8 +52,9 @@ static void phase(unsigned i, uint32_t devices, uint32_t stream, uint32_t mode, 
 
 /* Both sweep formats use the same phase layout. Vary the sample delay
  * and the worker rates so the decoder must distinguish every column. */
-static int sweep(const char *path, int sustained)
+static int sweep(const char *path, const char *mode)
 {
+    const int sustained = strcmp(mode, "sweep") != 0;
     const uint32_t second = 24000000u, masks[] = {0, 1, 7, 31, 16};
     struct accel_overlap_sustained_result run = {0};
     struct accel_overlap_result *base = &run.sweep.base;
@@ -82,6 +84,16 @@ static int sweep(const char *path, int sustained)
     p->npu.pipelined_jobs = seconds * 30000;
     p->sweeps = seconds * 510;
     p->stream_ticks = p->ticks = seconds * second + 50000;
+    if (!strcmp(mode, "v7")) {
+        base->version = 7;
+        base->bytes = offsetof(struct accel_overlap_sustained_result, control);
+    }
+    run.control = (struct accel_overlap_control){
+        .core = 4, .min_code = 112, .max_code = 4095, .wake_over_10us = 3,
+        .wake_p9999 = 201, .response_p9999 = 615,
+        .wake = {ACCEL_OVERLAP_RELEASES, 0, 0, 24, 49, 97, 151, 241},
+        .response = {ACCEL_OVERLAP_RELEASES, 0, 0, 280, 305, 421, 505, 23999},
+    };
     FILE *f = fopen(path, "wb");
     return !f || fwrite(&run, base->bytes, 1, f) != 1 || fclose(f);
 }
@@ -127,7 +139,7 @@ static int thermal(const char *path)
 int main(int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[2], "thermal")) return thermal(argv[1]);
-    if (argc == 3) return sweep(argv[1], !strcmp(argv[2], "sustained"));
+    if (argc == 3) return sweep(argv[1], argv[2]);
     if (argc != 4) return 2;
     const char *form = argv[2];
     const double control = atof(argv[3]);

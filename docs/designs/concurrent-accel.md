@@ -117,7 +117,7 @@ against the CPU. Our settings already equal the vendor's for all three masters.
 
 ### Sustained progress
 
-The current small sweep (version 7) extends the five-stream phase to 60 seconds.
+The small sweep runs both accelerators under five CPU streams for a minute.
 The four controls still run for one second each. The application keeps the same power
 sequence, requested clocks and queue depths. Each phase rotates the GPU inputs and invalidates
 the first NPU output byte before submission. After drain the application
@@ -131,6 +131,23 @@ thermal report from the OS. Compare rates with the no-stream phase in the same
 boot. A queued GPU job at NPU completion measures outstanding work. Neither
 the queue count nor these samples can establish cycle-level overlap or rule
 out subsecond stalls.
+
+Version 9 adds a 1 kHz task at priority 5 on core 4, sharing the core with
+its priority 2 stream. The extra millisecond before the first release keeps
+all 60,000 response deadlines inside the load window. Use the normal local
+timer and absolute releases. Count expired slots without replay. Measure
+wake and read completion from each release, with separate counts for wakes
+over 10 µs and reads finishing at or after the next release. The p99.99
+estimate uses two-tick buckets. Use the exact count at the 10 µs boundary.
+
+The [GPADC0 service](../os-device-services.md#gpadc0) follows A733 manual
+§18.12.6.1. It shares the thermal reference, holds reset with the bus gated,
+releases reset, enables the gate and configures continuous sampling of the
+onboard divider. It enables conversion last and masks the data interrupt
+after the first result. The task reads the latest code through the owner
+on core 0. Close reasserts reset and gates the bus before releasing the
+lease. No GPIO or external sensor is required. These observations measure
+scheduling and service time. They cannot give sample age or actuator timing.
 
 ### Passive cooling with live queues
 

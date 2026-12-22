@@ -36,12 +36,13 @@ distributions of both devices, their pipelined job rates, the NPU completions se
 streaming sweeps, and the PLL_NPU watch. It also lists each predicted range and whether the value fell inside it.
 
 The small streaming sweep above runs both accelerators with zero, one, three,
-five and one CPU streams, in order. The five-stream phase lasts 60 seconds.
+five and one CPU streams, in order. The five-stream phase lasts about a minute.
 The four controls last one second each. A dependent-load chase on core 0
 measures memory latency. Allow 120 seconds of runner time for setup, work
-and shutdown. Version 7 adds 60 progress rows to the version 2 layout for a
-total of 3,408 bytes. The decoder still reads the original one-second sweep.
-`board.py submit --wait` reports any progress errors as decoder failures.
+and shutdown. Version 9 appends 96 bytes of timing for 60,000 GPADC0 reads
+on core 4 to the version 7 progress rows. The decoder still reads versions
+2 and 7. Check `control.deadlines_met` separately. Skipped slots or late
+reads are valid observations. Malformed results fail decoding.
 Check phase outputs, the thermal report and device retirement separately.
 The separate `in_range` field compares rates with
 [historical predictions](../../docs/designs/concurrent-accel.md#stage-1b-the-loss-follows-the-number-of-cpu-streams).

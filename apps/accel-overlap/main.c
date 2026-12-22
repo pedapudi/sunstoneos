@@ -22,6 +22,7 @@
  * 100 ms period. The counts latch at each period end, so both banks are sampled 3 ms before and 2 ms after each of five
  * period ends, with the jobs collected so far, and the devices stop after the last sample. */
 #include "sunstone_app.h"
+#include "sunstone_adc.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_npu_queue.h"
 #include "sunstone_npu_queue_service.h"
@@ -150,6 +151,12 @@ static struct accel_overlap_counter_result counter_result;
 static struct accel_overlap_sustained_result sustained;
 static uint64_t epoch;
 static unsigned sampled;
+enum { CONTROL_CORE = 4, CONTROL_PRIORITY = 5, TICKS_US = 24 };
+static StaticTask_t control_tcb;
+SS_LINKED_TASKS(control, control_tcb);
+static StackType_t control_stack[1024];
+static TaskHandle_t control_task;
+static atomic_uint_fast64_t first_release_us;
 #define SWEEP_PHASES ACCEL_OVERLAP_PHASES
 #define CHASE_LINES_FIELD sustained.sweep.chase_lines
 #endif
@@ -186,7 +193,9 @@ static uint8_t *await_area(_Atomic(uint8_t *) *area)
 #ifndef ACCEL_OVERLAP_SWEEP
 static uint32_t gpu_histogram[2][HISTOGRAM];
 #endif
-static uint32_t npu_histogram[2][HISTOGRAM];
+/* The sweep uses pipelined NPU jobs only. Its control task can use the
+ * two histograms that the serial NPU benchmark would otherwise occupy. */
+static uint32_t interval_histogram[2][HISTOGRAM];
 
 /* Commands from the main task to the NPU producer and the streaming workers. */
 enum { NPU_IDLE, NPU_SERIAL, NPU_PIPELINED, NPU_CONTINUOUS, NPU_EXIT };
@@ -205,7 +214,7 @@ static struct accel_overlap_phase *current;
 static atomic_uint npu_completions;    /* NPU jobs completed in the current pipelined segment, for the counter samples */
 static atomic_uint npu_sequence;        /* commands given; the producer runs each once, whatever notifications it finds */
 
-/* Every time is CNTVCT, the counter of both interrupt stamps (gpu_queue_last_irq_counter, struct ss_npu_queue_wake). */
+/* Accelerator intervals use CNTVCT, the counter of both interrupt stamps (gpu_queue_last_irq_counter, struct ss_npu_queue_wake). */
 static uint64_t now(void)
 { uint64_t v; __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(v)::"memory"); return v; }
 
@@ -227,14 +236,18 @@ static void sample(uint32_t *histogram, uint32_t *overflow, uint32_t *min, uint3
     if ((t >> HISTOGRAM_SHIFT) >= HISTOGRAM) ++*overflow;
     else ++histogram[t >> HISTOGRAM_SHIFT];
 }
-static uint32_t percentile(const uint32_t *histogram, uint32_t count, uint64_t per_million)
+static uint32_t percentile(const struct accel_overlap_distribution *d, const uint32_t *histogram, uint64_t per_million)
 {
     /* The smallest bucket at or above which per_million of the samples lie; its upper edge in ticks. */
+    const uint32_t count = d->count + d->overflow;
     const uint64_t rank = (count * per_million + 999999u) / 1000000u;
     uint64_t seen = 0;
     for (unsigned b = 0; b < HISTOGRAM; ++b) {
         seen += histogram[b];
-        if (seen >= rank && rank) return ((b + 1u) << HISTOGRAM_SHIFT) - 1u;
+        if (seen >= rank && rank) {
+            const uint32_t edge = ((b + 1u) << HISTOGRAM_SHIFT) - 1u;
+            return edge < d->max ? edge : d->max;
+        }
     }
     return UINT32_MAX;
 }
@@ -242,12 +255,9 @@ static void summarise(struct accel_overlap_distribution *d, const uint32_t *hist
 {
     const uint32_t total = d->count + d->overflow;
     if (!total) { d->min = 0; return; }
-    d->p50 = percentile(histogram, total, 500000);
-    d->p99 = percentile(histogram, total, 990000);
-    d->p999 = percentile(histogram, total, 999000);
-    if (d->p50 != UINT32_MAX && d->p50 > d->max) d->p50 = d->max;
-    if (d->p99 != UINT32_MAX && d->p99 > d->max) d->p99 = d->max;
-    if (d->p999 != UINT32_MAX && d->p999 > d->max) d->p999 = d->max;
+    d->p50 = percentile(d, histogram, 500000);
+    d->p99 = percentile(d, histogram, 990000);
+    d->p999 = percentile(d, histogram, 999000);
 }
 static void record(struct accel_overlap_distribution *d, uint32_t *histogram, uint64_t ticks)
 {
@@ -260,6 +270,49 @@ static void reset(struct accel_overlap_distribution *d, uint32_t *histogram)
     memset(histogram, 0, HISTOGRAM * sizeof(*histogram));
     *d = (struct accel_overlap_distribution){.min = UINT32_MAX};
 }
+
+#ifdef SUSTAINED_SWEEP
+/* Read the onboard divider at absolute 1 ms releases. Never replay stale
+ * samples after preemption. Use the physical counter epoch of ss_wait_until. */
+static void control_worker(void *arg)
+{
+    (void)arg;
+    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    uint64_t due = atomic_load_explicit(&first_release_us, memory_order_acquire);
+    struct accel_overlap_control *c = &sustained.control;
+    c->core = portGET_CORE_ID();
+    if (c->core != CONTROL_CORE || !due) fail(0x0a1, c->core);
+    c->min_code = UINT32_MAX;
+    const uint64_t stop = due + (uint64_t)ACCEL_OVERLAP_SECONDS * 1000000u;
+    const uint32_t period = ACCEL_OVERLAP_PERIOD_US * TICKS_US;
+    for (; due < stop; due += ACCEL_OVERLAP_PERIOD_US) {
+        uint64_t woke;
+        while ((woke = ss_counter_ticks()) < due * TICKS_US) ss_wait_until(due);
+        const uint64_t wake = woke - due * TICKS_US;
+        if (wake >= period) {
+            ++c->skipped;
+            continue;
+        }
+        uint16_t code[SS_ADC_CHANNELS];
+        const int read = ss_adc_read(1, code);
+        const uint64_t response = ss_counter_ticks() - due * TICKS_US;
+        if (read != 1 || code[0] > 4095u) fail(0x0a2, read == 1 ? code[0] : (uint32_t)read);
+        if (code[0] < c->min_code) c->min_code = code[0];
+        if (code[0] > c->max_code) c->max_code = code[0];
+        c->wake_over_10us += wake > 10u * TICKS_US;
+        c->late += response >= period;
+        record(&c->wake, interval_histogram[0], wake);
+        record(&c->response, interval_histogram[1], response);
+    }
+    summarise(&c->wake, interval_histogram[0]);
+    summarise(&c->response, interval_histogram[1]);
+    c->wake_p9999 = percentile(&c->wake, interval_histogram[0], 999900);
+    c->response_p9999 = percentile(&c->response, interval_histogram[1], 999900);
+    atomic_store_explicit(&first_release_us, 0, memory_order_release);
+    xTaskNotifyGive(main_task);
+    vTaskSuspend(NULL);
+}
+#endif
 
 /* CPU streaming: every sweep reads and rewrites each word of the worker's 4 MiB, and checks the word it reads. */
 static void stream_worker(void *argument)
@@ -461,8 +514,8 @@ static void npu_finish(struct ss_npu_fence fence)
 }
 static void npu_serial(struct accel_overlap_device *d)
 {
-    reset(&d->wake, npu_histogram[0]);
-    reset(&d->trip, npu_histogram[1]);
+    reset(&d->wake, interval_histogram[0]);
+    reset(&d->trip, interval_histogram[1]);
     while (d->serial_jobs < NPU_SERIAL_JOBS || !atomic_load_explicit(&npu_stop, memory_order_acquire)) {
         struct ss_npu_fence f;
         const uint64_t began = now();
@@ -470,14 +523,14 @@ static void npu_serial(struct accel_overlap_device *d)
         npu_finish(f);
         const uint64_t end = now();
         const struct ss_npu_queue_wake w = queue->wake;
-        if (w.resumed && w.irq && w.resumed >= w.irq && w.resumed <= end) record(&d->wake, npu_histogram[0], w.resumed - w.irq);
+        if (w.resumed && w.irq && w.resumed >= w.irq && w.resumed <= end) record(&d->wake, interval_histogram[0], w.resumed - w.irq);
         else ++d->wake.missing;
-        record(&d->trip, npu_histogram[1], end - began);
+        record(&d->trip, interval_histogram[1], end - began);
         if (npu_output_differs()) { ++d->mismatches; fail(0x025, d->serial_jobs); }
         ++d->serial_jobs;
     }
-    summarise(&d->wake, npu_histogram[0]);
-    summarise(&d->trip, npu_histogram[1]);
+    summarise(&d->wake, interval_histogram[0]);
+    summarise(&d->trip, interval_histogram[1]);
 }
 /* Pipelined jobs at the declared depth until the end time (or, continuous, until the main task stops them). */
 static void npu_pipelined(struct accel_overlap_device *d, int continuous)
@@ -1130,6 +1183,11 @@ void accel_overlap_init(void)
     chase_task = ss_task_create_static_affinity_set(chase_task_entry, "chase", sizeof(chase_stack) / sizeof(chase_stack[0]),
         NULL, 2, chase_stack, &chase_tcb, 1ul << CHASE_CORE);
     if (!chase_task) ss_fail(0x066);
+#ifdef SUSTAINED_SWEEP
+    control_task = ss_task_create_static_affinity_set(control_worker, "control", 1024, NULL, CONTROL_PRIORITY,
+        control_stack, &control_tcb, SS_CORE(CONTROL_CORE));
+    if (!control_task) ss_fail(0x0a0);
+#endif
 #endif
 }
 
@@ -1225,8 +1283,15 @@ void accel_overlap_main(void)
         struct accel_overlap_sweep *c = &sustained.sweep.sweep[phase_index];
         const uint32_t devices = ACCEL_OVERLAP_GPU | ACCEL_OVERLAP_NPU, mode = phase_streams[phase_index];
         const int mixed = mode == ALL_STREAMS;
-        const uint64_t phase_ticks = (uint64_t)PIPELINE_TICKS * (mixed ? ACCEL_OVERLAP_SECONDS : 1u);
-        if (mixed) ss_activity_begin();
+        /* Allow one period before the first release and keep its last deadline inside the load window. */
+        const uint64_t phase_ticks = mixed ? (uint64_t)PIPELINE_TICKS * ACCEL_OVERLAP_SECONDS
+                                             + ACCEL_OVERLAP_PERIOD_US * TICKS_US : PIPELINE_TICKS;
+        if (mixed) {
+            reset(&sustained.control.wake, interval_histogram[0]);
+            reset(&sustained.control.response, interval_histogram[1]);
+            if (ss_adc_open(1, 10100) != 1) fail(0x0a3, 0); /* GPADC0 board divider, ohms */
+            ss_activity_begin();
+        }
 #endif
         /* The previous phase has drained. Reset before sampling, even in an idle phase. */
         atomic_store_explicit(&npu_completions, 0, memory_order_relaxed);
@@ -1241,9 +1306,14 @@ void accel_overlap_main(void)
         chase_begin(c);
         if (c->stream_mask) stream_start(mode);
         atomic_store_explicit(&npu_stop, 1, memory_order_release);
+#ifdef SUSTAINED_SWEEP
+        if (mixed) atomic_store_explicit(&first_release_us, ss_counter_ticks() / TICKS_US + ACCEL_OVERLAP_PERIOD_US,
+                                         memory_order_release);
+#endif
         const uint64_t pipeline_start = now();
 #ifdef SUSTAINED_SWEEP
         epoch = mixed ? pipeline_start : 0;
+        if (mixed) xTaskNotifyGive(control_task);
 #endif
         atomic_store_explicit(&pipeline_end, pipeline_start + phase_ticks, memory_order_release);
         if (npu) npu_begin(NPU_PIPELINED);
@@ -1254,14 +1324,22 @@ void accel_overlap_main(void)
 #endif
         if (c->stream_mask) {
             stream_stop();
+            const uint64_t stopped = now();
+            p->stream_ticks = stopped - start;
 #ifdef SUSTAINED_SWEEP
             if (mixed) {
                 if (sampled != ACCEL_OVERLAP_SECONDS - 1u) fail(0x083, sampled);
-                progress_row(now() - epoch, p->gpu.pipelined_jobs);
+                progress_row(stopped - epoch, p->gpu.pipelined_jobs);
+                const uint64_t limit = now() + PIPELINE_TICKS;
+                while (atomic_load_explicit(&first_release_us, memory_order_acquire)) {
+                    if (now() >= limit) fail(0x0a4, 0);
+                    live();
+                    (void)ulTaskNotifyTake(pdTRUE, 10);
+                }
+                if (ss_adc_close() != 1) fail(0x0a5, 0);
                 ss_activity_end(1);
             }
 #endif
-            p->stream_ticks = now() - start;
         }
         chase_end();
 #ifdef ACCEL_OVERLAP_COUNTERS

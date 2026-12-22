@@ -9,11 +9,14 @@ VERSION = 1
 BYTES = 1200
 SWEEP_VERSION = 2
 SWEEP_BYTES = 1488
-SUSTAINED_VERSION = 7
+SUSTAINED_VERSION = 9
 SUSTAINED_PHASE = 3  # both accelerators with all five streaming workers
 SUSTAINED_SECONDS = 60
 PROGRESS = struct.Struct('<8I')
-SUSTAINED_BYTES = SWEEP_BYTES + SUSTAINED_SECONDS * PROGRESS.size
+V7_BYTES = SWEEP_BYTES + SUSTAINED_SECONDS * PROGRESS.size
+SUSTAINED_BYTES = V7_BYTES + 96
+CONTROL_RELEASES = SUSTAINED_SECONDS * 1000
+HISTOGRAM_TICKS = 16384 * 2  # two ticks per bucket in main.c
 THERMAL_VERSION = 8
 THERMAL_BYTES = 1496
 THERMAL_MARK = struct.Struct('<3Q6I2i2I')
@@ -61,7 +64,10 @@ def us(ticks):
 
 
 def distribution(raw, at):
-    count, missing, overflow, low, p50, p99, p999, high = struct.unpack_from('<8I', raw, at)
+    return distribution_us(*struct.unpack_from('<8I', raw, at))
+
+
+def distribution_us(count, missing, overflow, low, p50, p99, p999, high):
     return {'count': count, 'missing': missing, 'overflow': overflow, 'min_us': us(low) if count + overflow else None,
             'p50_us': us(p50), 'p99_us': us(p99), 'p999_us': us(p999), 'max_us': us(high)}
 
@@ -84,13 +90,14 @@ def decode(raw):
         return decode_large(raw)
     if len(raw) == COUNTERS_BYTES:
         return decode_counters(raw)
-    versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, SUSTAINED_BYTES: SUSTAINED_VERSION,
+    versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, V7_BYTES: 7,
+                SUSTAINED_BYTES: SUSTAINED_VERSION,
                 THERMAL_BYTES: THERMAL_VERSION}
     if len(raw) not in versions:
         raise ValueError(f'Unexpected result length of {len(raw)} bytes.')
     magic, version, size, phases, clock0, clock1 = struct.unpack_from('<4I2Q', raw, 0)
     thermal = version == THERMAL_VERSION
-    sustained = version == SUSTAINED_VERSION
+    sustained = version in (7, SUSTAINED_VERSION)
     sweep = sustained or version == SWEEP_VERSION
     names, devices_by_phase = NAMES, DEVICES
     if thermal:
@@ -152,8 +159,10 @@ def decode_sweep(raw, result):
                           'mean_ns': round(ticks * 1000 / TICKS_PER_US / loads, 1) if loads else None}
         if not mask:
             phase['stream_gb_per_second'] = 0.0
-    if len(raw) == SUSTAINED_BYTES:
+    if len(raw) >= V7_BYTES:
         result['progress'] = sustained_progress(raw, result)
+    if len(raw) == SUSTAINED_BYTES:
+        result['control'] = decode_control(raw)
     result['sweep'] = sweep_ratios(result['phases'])
     result['checks'] = sweep_checks(result)
     result['in_range'] = all(c['ok'] for c in result['checks'])
@@ -165,7 +174,7 @@ def sustained_progress(raw, result):
     """Check the observed work independently of the stage-1b performance predictions."""
     second = TICKS_PER_US * 1_000_000
     phase = result['phases'][SUSTAINED_PHASE]
-    samples = list(PROGRESS.iter_unpack(raw[SWEEP_BYTES:]))
+    samples = list(PROGRESS.iter_unpack(raw[SWEEP_BYTES:V7_BYTES]))
     errors = []
     if result['stream_workers'] != 5 or result['stream_bytes_per_worker'] != 4 << 20:
         errors.append('unexpected streaming configuration')
@@ -195,6 +204,43 @@ def sustained_progress(raw, result):
             errors.append(f'{name} did not advance at sample {k}')
     return {'ok': not errors, 'errors': errors, 'intervals': len(samples), 'ticks': ticks,
             'minimum_per_interval': minimum}
+
+
+def decode_control(raw):
+    """Check the 1 kHz ADC measurements separately from the deadlines they measure."""
+    skipped, late, over, low, high, wake_tail, response_tail, core = struct.unpack_from('<8I', raw, V7_BYTES)
+    samples = CONTROL_RELEASES - skipped
+    errors = []
+    if core != 4 or not low <= high <= 4095:
+        errors.append('invalid control core or ADC range')
+    if samples <= 0 or max(late, over) > samples:
+        errors.append('invalid control release counts')
+
+    def timing(name, offset, tail, exceeded, threshold):
+        fields = struct.unpack_from('<8I', raw, offset)
+        count, missing, overflow, first, median, p99, p999, last = fields
+        if missing or count + overflow != samples:
+            errors.append(f'incomplete {name} samples')
+        # Percentiles are upper edges of two-tick buckets, capped at the maximum.
+        # A rank beyond the histogram has no finite percentile.
+        ranks = (median, p99, p999, tail)
+        if any((value == 0xffffffff) != (samples - samples // divisor > count)
+               for value, divisor in zip(ranks, (2, 100, 1000, 10000))):
+            errors.append(f'inconsistent {name} overflow')
+        values = [first, *(v for v in ranks if v != 0xffffffff), last]
+        if values != sorted(values) or bool(overflow) != (last >= HISTOGRAM_TICKS):
+            errors.append(f'invalid {name} distribution')
+        if (last >= threshold) != bool(exceeded) or (first >= threshold) != (exceeded == samples) or overflow > exceeded:
+            errors.append(f'inconsistent {name} threshold count')
+        return dict(distribution_us(*fields), p9999_us=us(tail)), (first, *ranks, last)
+
+    wake, starts = timing('wake', V7_BYTES + 32, wake_tail, over, 10 * TICKS_PER_US + 1)
+    response, ends = timing('response', V7_BYTES + 64, response_tail, late, 1000 * TICKS_PER_US)
+    if any(end < start for start, end in zip(starts, ends)):
+        errors.append('control response precedes wake')
+    return dict(scheduled=CONTROL_RELEASES, samples=samples, skipped=skipped, late=late, wake_over_10us=over,
+                min_code=low, max_code=high, core=core, wake=wake, response=response,
+                deadlines_met=not (errors or skipped or late), ok=not errors, errors=errors)
 
 
 def decode_thermal(raw, result):
@@ -264,9 +310,7 @@ def decode_thermal(raw, result):
 
 def failures(result):
     """Report trial errors independently of historical rate predictions."""
-    if 'thermal' in result:
-        return result['thermal']['errors']
-    return result['progress']['errors'] if 'progress' in result else []
+    return [error for key in ('thermal', 'progress', 'control') if key in result for error in result[key]['errors']]
 
 
 def sweep_ratios(p):
