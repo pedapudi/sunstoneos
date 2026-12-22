@@ -69,6 +69,28 @@ before idle. The current production build still needs a matched board
 comparison. [Current build selection](../../cmake/sunstone-os-core.cmake) ·
 [QEMU idle timer case](../../checks/scheduler-idle-timer-qemu.c)
 
+## Control work under sustained load
+
+On port 3-1 the [mixed workload](../designs/concurrent-accel.md#sustained-progress)
+ran one periodic ADC reader alongside both accelerator queues and five
+memory streams. The reader shared its CPU with a stream in each run.
+All 60,000 releases per run met the 1 ms read deadline. The 10 µs p99.99
+wake target remains open.
+
+| Reader | Wake p99.99 | Wakes over 10 µs | Read completion p99.99 / max | GPU / NPU jobs per second | CPU traffic |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CPU4 (A55) | 52.792 µs | 60,000 | 208.375 / 238.250 µs | 3,629 / 80,191 | 6.35 GB/s |
+| CPU7 (A76) | 29.625 µs | 59,852 | 146.375 / 174.583 µs | 3,621 / 79,960 | 6.30 GB/s |
+
+The seven counters advanced in every one-second interval. Each run captured
+481 rows with five fresh temperature channels at NORMAL. Both devices
+retired with correct final outputs. Historical single-stream and memory
+latency predictions missed in both runs. Each percentile describes one
+minute. Read completion measures the latest available code from the
+CPU0 owner. It gives neither ADC sample age nor an output-pin deadline.
+[Records](../evidence/latency.jsonl) `1797917593975903211-fa5a2b85`
+and `1797917863081268288-a16e8124`.
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
@@ -113,7 +135,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-16 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+18 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -132,5 +154,7 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1794768349005512237-d9663a1e` | 2026-11-15 | 3-1 | `9e1db0391c1b` | returned | passed | run_total 26.178 s, cpu1_on_minus_off_mean -0.67 us, cpu2_on_minus_off_mean -0.37 us, cpu3_on_minus_off_mean -0.37 us, cpu4_on_minus_off_mean 0.8 us, cpu6_on_minus_off_mean -0.59 us, cpu7_on_minus_off_mean -0.6 us, npu_rate_alone 142975 jobs/s, npu_rate_on 78377 jobs/s, npu_loss 45.2 %, cpu0_busy_wake_max_on 44.96 us, cpu0_busy_wake_max_off 45.96 us |
 | `1794768381004364085-1649bff4` | 2026-11-15 | 3-1 | `9e1db0391c1b` | returned | passed | run_total 25.002 s, cpu1_on_minus_off_mean -1 us, cpu2_on_minus_off_mean -0.87 us, cpu3_on_minus_off_mean -0.66 us, cpu4_on_minus_off_mean 0.62 us, cpu6_on_minus_off_mean -0.06 us, cpu7_on_minus_off_mean -0.25 us, npu_rate_alone 143000 jobs/s, npu_rate_on 77228 jobs/s, npu_loss 46 %, cpu0_busy_wake_max_on 42.42 us, cpu0_busy_wake_max_off 43.17 us |
 | `1794768411282102304-ff080e61` | 2026-11-15 | 3-1 | `9e1db0391c1b` | returned | passed | run_total 24.913 s, cpu1_on_minus_off_mean -0.85 us, cpu2_on_minus_off_mean -0.73 us, cpu3_on_minus_off_mean -0.56 us, cpu4_on_minus_off_mean 0.88 us, cpu6_on_minus_off_mean 0.35 us, cpu7_on_minus_off_mean -0.22 us, npu_rate_alone 143020 jobs/s, npu_rate_on 77253 jobs/s, npu_loss 46 %, cpu0_busy_wake_max_on 42.33 us, cpu0_busy_wake_max_off 50.79 us |
+| `1797917593975903211-fa5a2b85` | 2026-12-21 | 3-1 | `bd0e4654c44d` | returned | passed | run_total 82.804 s, releases 60000, skipped 0, late 0, wake_over_10us 60000, wake_p9999 52.792 µs, wake_max 54.417 µs, response_p9999 208.375 µs, response_max 238.25 µs, gpu_rate 3629.3 jobs/s, npu_rate 80190.5 jobs/s, bandwidth 6.35 GB/s, peak 56.482 °C |
+| `1797917863081268288-a16e8124` | 2026-12-21 | 3-1 | `ffe828b89f6e` | returned | passed | run_total 82.779 s, releases 60000, skipped 0, late 0, wake_over_10us 59852, wake_p9999 29.625 µs, wake_max 30.292 µs, response_p9999 146.375 µs, response_max 174.583 µs, gpu_rate 3621.4 jobs/s, npu_rate 79959.6 jobs/s, bandwidth 6.3 GB/s, peak 58.652 °C |
 | `1797899990885859274-de5a7821` | 2026-12-22 | 3-1 | `8bdb560c33ae` | returned | passed | run_total 83.181 s, mixed 60.0042 s, progress_intervals 60, gpu_jobs 217322, npu_jobs 4.81463e+06, stream_sweeps 45349, gpu_min_per_interval 3613, npu_min_per_interval 79711, stream_min_per_worker_interval 135, gpu_none 7448.8 jobs/s, npu_none 167335 jobs/s, gpu_mixed 3622 jobs/s, npu_mixed 80243.8 jobs/s, stream_mixed 6.34 GB/s, gpu_loss 51.37 %, npu_loss 52.05 %, stream_cpu7 9.07 GB/s, gpu_cpu7 4860.2 jobs/s, npu_cpu7 117007 jobs/s, thermal_rows 481, peak_cpub 54.064 °C, peak_ddr 50.902 °C, peak_npu 49.166 °C, peak_cpul 54.374 °C, peak_gpu 51.026 °C, stale 0, mismatches 0, old_prediction_misses 7 |
 <!-- evidence-table:end -->

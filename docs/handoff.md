@@ -4,8 +4,8 @@
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. The CPU and both accelerators ran
 together for a minute and stopped cleanly. Both queues also stayed open
-through CPU cooling. Next, measure control deadlines and fault recovery
-during sustained inference.
+through CPU cooling. A periodic reader met all 1 ms deadlines
+under load. Task wake latency and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
@@ -54,12 +54,12 @@ passed all of them. Host models check software behavior. Only the
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM, earlier I2S fixtures and Bluetooth voice captures | Current shared DMA owner, external microphone, physical headset and routed playback |
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
-| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection and several G2D pixel operations | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
+| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, several G2D pixel operations and host checks for planar JPEG conversion | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | Earlier empty-port probe reached PHY lock and returned | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On 20.46 s of speech the pinned application took 537.503 ms on CPU, 249.051 ms with NPU assistance and 4,834.654 ms with checked GPU execution. All three produced identical text. | Measure live end-of-speech latency, corpus timing and the cost of GPU verification. |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On 20.46 s of speech the pinned application took 537.503 ms on CPU, 249.164 ms with NPU assistance and 4,834.654 ms with checked GPU execution. All three produced identical text. | Measure live end-of-speech latency, corpus timing and the cost of GPU verification. |
 
 ## Decisions for the owner
 
@@ -96,13 +96,13 @@ on 3-1 completed 40,056 jobs and verified all 520 vector output words.
 The queue shut down cleanly. The serial p99 reached 109.167 µs against
 a 50 µs goal. Next check GPU fault recovery with traffic outstanding.
 
-**Sustained concurrency.** On 3-1 the [small sweep](designs/concurrent-accel.md#sustained-progress)
-showed progress from both accelerators and all five streaming workers in
-each of 60 intervals. All five temperature channels stayed fresh at NORMAL.
-The runner verified retirement and return. The [record](evidence/latency.jsonl)
-(`1797899990885859274-de5a7821`) includes four same-boot controls. Reuse it
-for placement decisions. Measure control deadlines with a single copy
-worker before distributing memory traffic across cores.
+**Sustained concurrency.** The [one-minute comparisons](status/latency.md#control-work-under-sustained-load)
+on 3-1 met every GPADC0 read deadline with five streams and both queues
+advancing. Moving the reader from CPU4 to CPU7 lowered p99.99 wake time
+from 52.792 to 29.625 µs. Keep CPU7 for the shared-core diagnostic.
+For the 10 µs goal, separate timer dispatch, rescheduling and wait cleanup
+before changing the scheduler. Test a quiet core separately and account
+for any displaced memory traffic. Physical GPIO response remains open.
 
 **Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
 the GPU drained three jobs, the NPU kept working and both queues resumed

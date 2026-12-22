@@ -87,8 +87,9 @@ The host model exercises startup, reads, close and failure paths. The
 for channels 0–4 on both boards. Channels 0–3 are the board selection inputs.
 Channel 4 reaches the display connector, and channels 5–6 have no board
 route. Accuracy, independent reference measurement and fault recovery
-remain open. If gate enable fails after reset deassertion, the current ADC
-cleanup can skip reasserting reset. The separate LRADC input awaits an
+remain open. On a failed gate enable the owner reasserts reset and verifies
+the gate before releasing the shared clock lease. Host checks cover failure
+at both steps. The separate LRADC input awaits an
 overrange assessment. R23 pulls it toward nominal 1.8 V AVCC, above the
 manual's 1.35 V input range.
 [GPADC service](../os-device-services.md#gpadc0),
@@ -102,9 +103,10 @@ for SPI0–4 and S_SPI, with DMA for controllers with known request lines.
 The [OS SPI class](../../include/sunstone_spi.h) binds only SPI3, the header
 route on PE0–PE4. It uses the controller interrupt for FIFO progress and
 completion. The owner finishes chip-select hold and returns the result.
-Timeout attempts an interrupt mask and reset. If that cleanup fails, the
-current stop path can still release pin and clock leases, so recovery needs
-correction before fault qualification. SPI0 has potential storage and boot
+On timeout or partial open, the owner verifies interrupt masking and reset
+before releasing pins and clock. Failed cleanup retains both leases and blocks
+reuse. Host checks cover late interrupts and failed recovery. Physical fault
+injection remains open. SPI0 has potential storage and boot
 ownership. SPI4 lacks proven package pins and a documented DMA request.
 
 The SPI3 fixture demonstrated FIFO completion and close on port 3-3 with

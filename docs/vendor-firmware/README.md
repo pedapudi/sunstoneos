@@ -1,6 +1,6 @@
 # Vendor firmware and closed binaries
 
-The Allwinner A733 boots and runs through a chain of vendor binaries: two boot
+The vendor Linux image for the A733 uses two boot
 ROMs, the first-stage loader boot0, the Trusted Firmware-A secure monitor
 BL31, the firmware of the system control processor (SCP), the GPU firmware
 and the NPU runtime libraries. SunstoneOS replaces some of them, calls into
@@ -54,21 +54,36 @@ SunstoneOS takes this position for each binary:
 
 | Binary | Runs on | SunstoneOS | Analysis |
 | --- | --- | --- | --- |
-| Boot ROM (FIXS-BROM and NS-BROM) | Cortex-A55 core 0 | Relies on it. Every image is loaded over FEL, and images return to the ROM through its forced-FEL entry | [Boot ROM and boot0](boot-rom-and-boot0.md) |
-| boot0 | Cortex-A55 core 0, AArch32 | Calls its board-setup and DRAM-training routines from a RAM wrapper. Reimplements its package parser and BL31 handoff. The microSD package carries it unmodified | [Boot ROM and boot0](boot-rom-and-boot0.md) |
+| Boot ROM (FIXS-BROM and NS-BROM) | Cortex-A55 core 0 | Uses ROM USB loading for bench images and the ROM card loader for autonomous boot | [Boot ROM and boot0](boot-rom-and-boot0.md) |
+| boot0 | Cortex-A55 core 0, AArch32 | Calls its board-setup and DRAM-training routines from a RAM wrapper. Reimplements its package parser and BL31 handoff. The [card first stage](../designs/card-boot.md) changes the entry branch, length and checksum to include a recovery gate | [Boot ROM and boot0](boot-rom-and-boot0.md) |
 | BL31 | Every Cortex-A55 and Cortex-A76 core, EL3 | Replaces it with the SunstoneOS EL3 monitor, which reproduces the CPU_ON register sequence | [TF-A monitor](tf-a-monitor.md) |
-| SCP firmware | E902 RISC-V core | Never starts it. Core power-on, power-domain and PMIC control are reimplemented on the application cores; system suspend is not implemented | [SCP firmware](scp-firmware.md) |
+| SCP firmware | E902 RISC-V core | The native package leaves it stopped. Application cores handle CPU power, domains and the PMIC. [Suspend and ownership transfer](../status/power-thermal.md) remain open | [SCP firmware](scp-firmware.md) |
 | GPU firmware | GPU's internal MIPS processor | Loads the published image unmodified and reimplements the host side from the open driver | [GPU and NPU binaries](gpu-and-npu-binaries.md) |
 | NPU runtime libraries | Linux user space | Does not load them. The native NPU driver and model loader reimplement the kernel driver and the libraries; the libraries serve as format and loader references | [GPU and NPU binaries](gpu-and-npu-binaries.md) |
-| Radio firmware | AIC8800D80 radio | Loads it unmodified over SDIO | [Radio firmware](../radio-firmware.md) |
+| Radio firmware | AIC8800D80 radio | Uploads the firmware and board-specific patches over SDIO. The native services handle network and Bluetooth requests | [Radio firmware](../radio-firmware.md) |
 
-Two differences from the vendor chain follow from loading every image over
-FEL. U-Boot never runs, so the shared SRAM stays routed to the CPU; the NPU
-backsolve ties this routing to the input-independent output of an earlier NPU
-run. BL31 never runs either, so its security setup is absent. A SunstoneOS
-image that made BL31's security writes and applied the vendor's GPU supply
-voltage and PLL rate read the GPU core identity
-([TF-A monitor](tf-a-monitor.md#cold-boot-register-writes)).
+## Which drivers belong in SunstoneOS?
+
+Keep register programming, DMA ownership, interrupts, timeouts and recovery
+in the OS. Reuse open implementations where they fit. Keep the existing
+GPU and radio firmware on their processors and retain boot0 DRAM training.
+The [NPU compiler](../npu-compiler.md) runs on the development host.
+The board runs precompiled graphs with the native loader. Replacing the
+compiler is [deferred](https://github.com/pedapudi/sunstoneos/issues/12).
+
+The next useful native work connects hardware to applications.
+
+1. Check [G2D conversion](../g2d-os.md#camera-frame-conversion) against known
+   JPEG colours. Integrate [ISP0 and VIPP](../status/camera-isp.md) with the
+   buffer owner using replay before qualifying live sensor input.
+2. Add [I2S0 transmit and I2S3 HDMI audio](../status/audio.md) to the audio
+   service. Test underrun recovery and shared DMA retirement.
+3. Complete the [DSI and DisplayPort services](../status/display-g2d.md)
+   and coordinate the shared USB and DisplayPort PHY before switching modes.
+
+The native boot path omits U-Boot and BL31. The OS must explicitly select
+the [NPU SRAM route](../reference-backsolve-npu.md) and establish the
+[EL3 access settings](tf-a-monitor.md#cold-boot-register-writes).
 
 ## Reading guide
 

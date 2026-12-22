@@ -52,14 +52,19 @@ The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
 On port 3-1, the NPU-assisted Mimus image processes one 20.46 s recording with
 512 encoder frames. It runs subsampling and all 16 encoder layers on the
 NPU and keeps the front end and CTC head on the CPU. WAV parsing through
-formatting takes 249.051 ms across 772 jobs, compared with 537.503 ms on
+formatting takes 249.164 ms across 772 jobs, compared with 537.503 ms on
 eight CPU workers. These intervals exclude model load, graph preparation
-and runner transfer. Preparing 145 graphs takes 43.352 ms, including 2.054 ms
+and runner transfer. Preparing 145 graphs takes 43.684 ms, including 2.053 ms
 of native setup. The text, formatted text and feature checksum match the
 CPU reference. The log-probability checksum matches the quantized host
-simulator chain. [Mimus records](../evidence/mimus.jsonl) `1797902540945539507-da3233bb`
-and `1797902432757661475-e1094001` cover grouped and per-range cache
-completion. One pair cannot resolve a small timing difference.
+simulator chain.
+
+The queue walks ordered members of a DMA lease. The [host fixture](../../checks/npu-app-queue.c)
+with 145 handles and 290 tensors reserves 28,864 bytes for tables, down
+from 49,288 bytes. This calculation covers queue metadata only.
+[Mimus records](../evidence/mimus.jsonl) `1797917407238779442-fcf738b1`
+and `1797902540945539507-da3233bb` differ by 113 µs on the board. A
+single pair cannot establish a speed change.
 [CPU comparison](mimus.md)
 
 The encoder-only image opens a 96-graph pack in 33.719 ms and runs 768 jobs

@@ -14,7 +14,7 @@ and checked GPU configurations. The corpus and paced replay cover earlier revisi
 | CPU, eight workers | The 20.46 s recording (512 frames) matches the CPU reference checksums and formatted text. WAV parsing through final formatting takes 537.503 ms (0.02627×), including 537.444 ms of compute. Model load took 184.639 ms separately. | `1797902255518035161-46867fda` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | CPU, development corpus | All 32 recordings match their references. Aggregate compute is 0.027510× audio duration and the largest clip-level factor is 0.032972×. | [CPU qualification](mimus-cpu.md) |
 | CPU, paced replay | Six fresh sessions replay the 3.59 s clip with exact segmented output and normal return. Compute ranges from 92.585 to 92.719 ms. | `mimus-acceptance-summary` in [mimus.jsonl](../evidence/mimus.jsonl) |
-| NPU subsampling and encoder, CPU front end and decoding | The same 512-frame clip takes 249.051 ms from WAV parsing through formatting (0.01217×), including 248.991 ms of compute. The 145-graph pack completes 772 jobs. Formatted text and feature checksum match the CPU reference, and the log-probability checksum matches the NPU simulator chain. Model load and graph preparation took 184.586 ms and 43.352 ms respectively, outside the recognition interval. | `1797902540945539507-da3233bb` in [mimus.jsonl](../evidence/mimus.jsonl) |
+| NPU subsampling and encoder, CPU front end and decoding | The same 512-frame clip takes 249.164 ms from WAV parsing through formatting (0.01218×), including 249.102 ms of compute. The 145-graph pack completes 772 jobs. Formatted text and feature checksum match the CPU reference, and the log-probability checksum matches the NPU simulator chain. Model load and graph preparation took 184.593 ms and 43.684 ms respectively, outside the recognition interval. | `1797917407238779442-fcf738b1` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | GPU linear layers | The same 512-frame recording took 4,834.654 ms (0.23630×) with 336 GPU jobs and scalar CPU verification. Model load took 184.670 ms separately. Text and both checksums match CPU recognition. | `1797902839046937469-d62f16fa` in [mimus.jsonl](../evidence/mimus.jsonl) |
 
 The [0.05× performance goal](../goal.md)
@@ -51,7 +51,7 @@ The table indexes retained board results. The acceptance summary reports
 92.670 ms as the upper median of six pacing runs.
 
 <!-- evidence-table:begin -->
-15 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+16 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -70,4 +70,5 @@ The table indexes retained board results. The acceptance summary reports
 | `1797902432757661475-e1094001` | 2026-12-21 | 3-1 | `7dd440ba2754` | returned | passed | run_total 82.767 s, audio 20.46 s, frames 512 frames, total 249680 µs, compute_time 249619 µs, load 184693 µs, npu_prepare 43661 µs, native_setup 2055 µs, jobs 772 jobs, copy_step 58004 µs, copy 72405 µs, tables 41741 µs, job_time 144163 µs, realtime_factor 0.012203 x |
 | `1797902540945539507-da3233bb` | 2026-12-21 | 3-1 | `dfcda9f69b9b` | returned | passed | run_total 82.943 s, audio 20.46 s, frames 512 frames, total 249051 µs, compute_time 248991 µs, load 184586 µs, npu_prepare 43352 µs, native_setup 2054 µs, jobs 772 jobs, copy_step 58038 µs, copy 72197 µs, tables 36124 µs, job_time 148807 µs, realtime_factor 0.012173 x |
 | `1797902839046937469-d62f16fa` | 2026-12-21 | 3-1 | `bd708822f279` | returned | passed | run_total 55.379 s, audio 20.46 s, frames 512 frames, total 4.83465e+06 µs, compute_time 4.83459e+06 µs, load 184670 µs, realtime_factor 0.236298 x, gpu_jobs 336 jobs |
+| `1797917407238779442-fcf738b1` | 2026-12-21 | 3-1 | `21b458a7565b` | returned | passed | run_total 82.632 s, audio 20.46 s, frames 512 frames, total 249164 µs, compute_time 249102 µs, load 184593 µs, npu_prepare 43684 µs, native_setup 2053 µs, jobs 772, copy_step 57895 µs |
 <!-- evidence-table:end -->

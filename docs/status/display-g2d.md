@@ -64,9 +64,11 @@ stop retains the holds while the hardware may still access the buffers.
 Prove allocation retirement and mixed mixer/rotate operation, then make the
 packed conversion image run the random-frame linear scale before testing
 1920 by 1080 input. YVYU, VYUY, more RGB byte orders, upscaling, NV16 coarse
-decimation and real camera input still require physical evidence. NV12 and
-I420 input and YUV-format rotation are outside the public service's accepted
-formats.
+decimation and real camera input still require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
+accepts the JPEG decoder's YU12 (I420) output with an even height and
+suitable pitch. Tightly packed rows require a width divisible by eight.
+Check chroma order, phase and RGB values on the board with a known image.
+NV12 input and YUV rotation remain unsupported.
 
 ## Evidence
 

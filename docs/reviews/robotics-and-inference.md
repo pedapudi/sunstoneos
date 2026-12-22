@@ -62,6 +62,11 @@ timer and omitted the streaming load. In separate 1, 2 and 4 kHz task tests,
 p99.99 was 19.7–24.5 µs against a 10 µs target. A task can meet the
 [regression allowance](../status/latency.md) and still miss that target.
 
+The [ADC-only comparison](../status/latency.md#control-work-under-sustained-load)
+met every 1 ms deadline under simultaneous GPU, NPU and streaming traffic.
+On a shared A76 the p99.99 wake took 29.625 µs. Check timer entry and
+return from the OS wait separately before changing the scheduler.
+
 1. Run the [1 kHz ADC-to-GPIO task](../status/usb.md#measuring-control-during-usb-camera-capture)
    on CPU4, first alone and then with USB camera traffic. Measure pin 36
    externally to distinguish the physical transition from API return.

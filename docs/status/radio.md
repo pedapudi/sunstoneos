@@ -59,6 +59,11 @@ Wi-Fi runs include shutdown readbacks for the fitted module.
 | SDIO at 200 MHz SDR104 | board-qualified | sustained traffic after CMD19 tuning | [Platform](../radio-platform.md), [Data](../radio-data.md) |
 | WPA3 SAE association and headset interoperability | open | | open work 5 and 6 |
 
+A host model covers cancelling a Bluetooth LE scan before parameter setup
+and while a command is pending. The controller owner keeps a single request
+until the application takes the completion. Physical cancellation during
+simultaneous Wi-Fi traffic remains open.
+
 ## Provisioning and status
 
 A provisioned card can join on boot for SSH. If the station has no saved
