@@ -16,6 +16,9 @@ FRAME = struct.Struct('<6I')
 PAIR = struct.Struct('<4Q')
 SUMMARY = struct.Struct('<6I4Q')
 ROTATIONS = 360
+SENSOR = struct.Struct('<6I3Q5i4x')
+CLOCK_BYTES = 192
+TRIAL_BYTES = 8 + PAIR.size + 4 * SENSOR.size + 3 * CLOCK_BYTES
 
 
 def transform(frame):
@@ -97,15 +100,60 @@ def prepare(out, mesa, icd):
         print(hashlib.sha256(path.read_bytes()).hexdigest(), path)
 
 
+def cooling(raw):
+    pair, rotations = struct.unpack_from('<2I', raw)
+    accepted, begin, end, irq = PAIR.unpack_from(raw, 8)
+    at = 8 + PAIR.size
+    trial = dict(pair=pair, rotations=rotations, errors=[])
+    errors = trial['errors']
+    if not rotations:
+        errors.append('No CPU clock step observed between draw pairs.')
+        return trial
+    if not pair or rotations != pair // (FRAMES // 2) + 2 or rotations > ROTATIONS:
+        raise ValueError('Invalid cooling replay length.')
+    if not 0 < accepted < irq < begin < end:
+        errors.append('The paired inference did not finish before rendering resumed.')
+    trial.update(accept_to_irq_us=(irq - accepted) / 24, accept_to_draw_us=(begin - accepted) / 24)
+    for name in ('before', 'step', 'restored', 'completed'):
+        cause, level, seen, passive, stale, sequence, us, deadline, start, *mc = SENSOR.unpack_from(raw, at)
+        at += SENSOR.size
+        sample = trial[name] = dict(sequence=sequence, us=us, level=level, passive=passive,
+                                    seen=seen, stale=stale, cause=cause, millicelsius=mc)
+        step = name in ('step', 'completed')
+        if (not sequence or not start <= us <= deadline or seen != 31 or stale or
+                level != step or cause != step or passive not in ((1, 8, 9) if step else (0,))):
+            errors.append(f'{name} lacks the expected fresh CPU policy reading.')
+        for i in (0, 3):
+            if (mc[i] < 42000 if passive & (1 << i) else mc[i] >= (42000 if name == 'before' else 44000)):
+                errors.append(f'{name} has inconsistent CPU temperatures.')
+        if name != 'completed':
+            line = raw[at:at + CLOCK_BYTES].split(b'\0', 1)[0].decode('ascii')
+            at += CLOCK_BYTES
+            values = dict(field.split('=') for field in line.split()[1:])
+            keys = ('cpu_l_mhz', 'cpu_b_mhz', 'cpu_l_mv', 'cpu_b_mv', 'dsu_mhz')
+            point = (1196, 1404, 800, 800, 910) if step else (1794, 2002, 1000, 1050, 1274)
+            if tuple(values.get(k) for k in keys) != tuple(map(str, point)):
+                errors.append(f'{name} has incorrect CPU clock or rail settings.')
+            sample['clock'] = line.strip()
+    before, step, done, restored = (trial[k] for k in ('before', 'step', 'completed', 'restored'))
+    if not (before['us'] < step['us'] < done['us'] < restored['us'] and
+            before['sequence'] < step['sequence'] <= done['sequence'] < restored['sequence']):
+        errors.append('Cooling observations are out of order.')
+    return trial
+
+
 def decode(payload):
     end = HEADER.size + FRAMES * FRAME.size
     versions = {end: (1,), end + 8: (2, 3), end + 20 + PAIR.size * (FRAMES // 2): (4,),
-                end + 12 + SUMMARY.size: (5,)}
+                end + 12 + SUMMARY.size: (5,), end + 12 + SUMMARY.size + TRIAL_BYTES: (6,)}
     if len(payload) not in versions:
         raise ValueError('Cube result length differs.')
     magic, version, count, line, status, compile_us, driver_version, device = HEADER.unpack_from(payload)
-    target = FRAMES * ROTATIONS if version == 5 else FRAMES
-    if magic != 0x45425543 or version not in versions[len(payload)] or count > target:
+    if magic != 0x45425543 or version not in versions[len(payload)]:
+        raise ValueError('Invalid cube result header.')
+    trial = cooling(payload[-TRIAL_BYTES:]) if version == 6 else None
+    target = FRAMES * ((trial and trial['rotations']) or ROTATIONS) if version >= 5 else FRAMES
+    if count > target:
         raise ValueError('Invalid cube result header.')
     records = list(FRAME.iter_unpack(payload[HEADER.size:end]))[:min(count, FRAMES)]
     inside = sum(r[1] for r in records)
@@ -122,7 +170,9 @@ def decode(payload):
         out.update(queues=queues, first_fence_pending=pending)
         if version >= 3:
             out['wait_before_signal'] = pending == target // 2 and count == target and not (status or line)
-    if version == 5:
+    if trial:
+        out['cooling'] = trial
+    if version >= 5:
         jobs, = struct.unpack_from('<I', payload, end + 8)
         (core, mismatches, irqs, overlapping, full, first, elapsed,
          max_npu, max_draw, overlap) = SUMMARY.unpack_from(payload, end + 12)
@@ -163,7 +213,7 @@ def decode(payload):
                                          for accepted, _, _, irq in pairs[:jobs]])
     for f, (_, interior, boundary, pixel, expected, actual) in enumerate(records):
         if interior or boundary:
-            key, index = ('difference_by_angle', 'matrix_index') if version == 5 else ('first_difference', 'frame')
+            key, index = ('difference_by_angle', 'matrix_index') if version >= 5 else ('first_difference', 'frame')
             out[key] = {index: f, 'x': pixel % SIZE, 'y': pixel // SIZE,
                         'expected_bgra': expected.to_bytes(4, 'little').hex(),
                         'actual_bgra': actual.to_bytes(4, 'little').hex()}
@@ -173,6 +223,8 @@ def decode(payload):
 
 def failures(decoded):
     errors = []
+    if 'cooling' in decoded:
+        errors.extend(decoded['cooling']['errors'])
     if not decoded['byte_identical']:
         errors.append('Vulkan did not complete all frames with identical pixels.')
     if not decoded.get('wait_before_signal', True):

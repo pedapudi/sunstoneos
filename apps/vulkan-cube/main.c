@@ -20,6 +20,17 @@ struct summary {
     uint32_t core, mismatches, irqs, overlapping, full, first_mismatch;
     uint64_t elapsed, max_npu, max_draw, overlap;
 };
+#ifdef CUBE_COOLING
+#include "cooling.h"
+struct trial {
+    uint32_t pair, rotations;
+    struct pair_time timing;
+    struct observation before, step, restored;
+    struct ss_thermal_status completed;
+};
+_Static_assert(sizeof(struct trial) == 904, "cooling result layout");
+static struct cube_scene *trial_scene;
+#endif
 static struct pair_time current;
 static struct report {
     struct cube_result graphics;
@@ -29,7 +40,12 @@ static struct report {
             struct pair_time pair[PAIRS];
             uint32_t mismatches, core;
         };
-        struct summary totals;
+        struct {
+            struct summary totals;
+#ifdef CUBE_COOLING
+            struct trial cooling;
+#endif
+        };
     };
 } result;
 
@@ -131,6 +147,9 @@ static void record_pair(void)
         result.pair[result.jobs - 1] = current;
         return;
     }
+#ifdef CUBE_COOLING
+    if (result.cooling.pair && result.cooling.pair == result.jobs - 1) result.cooling.timing = current;
+#endif
     static uint64_t previous;
     if (current.accepted <= previous || current.begin < current.accepted ||
         (current.end && current.end <= current.begin)) ss_fail_value(21, result.jobs - 1);
@@ -182,10 +201,19 @@ static void infer(void *arg)
     xTaskNotifyGive(main);
     for (;;) {
         uint32_t pair;
-        if (!xTaskNotifyWait(0, UINT32_MAX, &pair, portMAX_DELAY)) ss_fail(14);
+#ifdef CUBE_COOLING
+        /* A command can follow 20 seconds of cooling plus the clock step. */
+        const TickType_t wait = pdMS_TO_TICKS(25000);
+#else
+        const TickType_t wait = portMAX_DELAY;
+#endif
+        if (!xTaskNotifyWait(0, UINT32_MAX, &pair, wait)) ss_fail(14);
         if (result.jobs) record_pair();
         if (pair == pairs) break;
         if (pair != result.jobs || pair >= pairs) ss_fail_value(15, pair);
+#ifdef CUBE_COOLING
+        const int cooling_pair = pair && pair == result.cooling.pair;
+#endif
         const uint8_t *record = base + (pair % inputs) * stride;
         const uint8_t *expected = record + offset;
         if (!pair || inputs == 2) {
@@ -207,6 +235,9 @@ static void infer(void *arg)
         xTaskNotifyGive(main);
         if (ss_npu_queue_wait(q, fence) != 1 || ss_npu_queue_acquire(q, fence) != 1 ||
             ss_npu_queue_release(q, fence) != 1) ss_fail_value(18, pair);
+#ifdef CUBE_COOLING
+        if (cooling_pair) ss_thermal_status(&result.cooling.completed);
+#endif
         if (q->wake.resumed && q->wake.irq > current.accepted && q->wake.irq <= q->wake.resumed)
             current.irq = q->wake.irq;
         if (memcmp(out.data, expected, out.bytes)) {
@@ -237,7 +268,21 @@ static void request(unsigned pair)
 static void draw_window(unsigned pair, int begin)
 {
     if (begin) {
+#ifdef CUBE_COOLING
+        /* The previous draws have retired. Keep the worker free to collect
+         * its fence while the main task observes both clock transitions. */
+        struct trial *t = &result.cooling;
+        if (!t->rotations && pair && pair + PAIRS < pairs && ss_throttled() &&
+            observe(&t->step, 1, 2000000)) t->pair = pair;
+#endif
         request(pair);
+#ifdef CUBE_COOLING
+        if (pair && pair == t->pair) {
+            if (!observe(&t->restored, 0, 20000000)) ss_fail_value(23, pair);
+            /* Finish this rotation and replay all 60 matrices at least once. */
+            trial_scene->rotations = t->rotations = pair / PAIRS + 2;
+        }
+#endif
         current.begin = ticks();
     } else current.end = ticks();
 }
@@ -255,7 +300,13 @@ void vulkan_cube_main(void)
     for (unsigned i = 0; i < 2; ++i)
         if (s[i].bytes < 20 || (s[i].bytes & 3)) ss_fail(2);
     if (setenv("PVR_I_WANT_A_BROKEN_VULKAN_DRIVER", "1", 1)) ss_fail(4);
+#ifdef CUBE_COOLING
+    const uint64_t startup = cube_now_us() + 5000000;
+#endif
     while (!ss_clock_ready() || ss_throttled()) {
+#ifdef CUBE_COOLING
+        if (cube_now_us() >= startup) ss_fail(22);
+#endif
         ss_progress();
         ss_wait_until(cube_now_us() + 1000);
     }
@@ -267,6 +318,10 @@ void vulkan_cube_main(void)
         scene.rotations = ROTATIONS;
         pairs = PAIRS * ROTATIONS;
     }
+#ifdef CUBE_COOLING
+    trial_scene = &scene;
+    if (pairs == PAIRS) ss_fail(5);
+#endif
     int model = load("/input/models", &models), vector = load("/input/vectors", &vectors);
     if (pairs > PAIRS || model != -ENOENT || vector != -ENOENT) {
         if (model || vector) ss_fail(5);
@@ -285,13 +340,23 @@ void vulkan_cube_main(void)
     edge_masks = s[4].base;
     /* The runner detects the thermal producer at link time. Every input
      * mode of this image must publish a window, including graphics alone. */
+#ifdef CUBE_COOLING
+    if (!observe(&result.cooling.before, 0, 5000000) ||
+        result.cooling.before.sensor.millicelsius[0] >= 42000 ||
+        result.cooling.before.sensor.millicelsius[3] >= 42000) ss_fail(22);
+#endif
     ss_activity_begin();
     uint64_t start = ticks();
     cube_run(vk_icdGetInstanceProcAddr, &scene, &result.graphics);
     if (producer) request(pairs);
     if (pairs > PAIRS) result.totals.elapsed = ticks() - start;
-    ss_activity_end(!result.graphics.failure_line && result.graphics.frames == 2 * pairs &&
-                    (!producer || result.jobs == pairs));
+    unsigned expected = scene.rotations * PAIRS;
+    ss_activity_end(!result.graphics.failure_line && result.graphics.frames == 2 * expected &&
+                    (!producer || result.jobs == expected));
+#ifdef CUBE_COOLING
+    result.graphics.version = 6;
+    ss_finish(&result, offsetof(struct report, cooling) + sizeof(result.cooling));
+#endif
     if (!producer) ss_finish(&result.graphics, sizeof(result.graphics));
     if (pairs > PAIRS) {
         result.graphics.version = 5;

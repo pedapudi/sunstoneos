@@ -159,3 +159,42 @@ total overlap and the longest draw and inference intervals. Elapsed time
 starts before Vulkan initialization and ends after the NPU queue closes.
 It includes command recording, comparisons, cleanup and any delays during
 the run. Failure 21 identifies the pair with inconsistent timestamps.
+
+## Observe CPU cooling between draw pairs
+
+For a returning bench image, build the alternating inference run with
+`-DSUNSTONE_THERMAL_PERF_PASSIVE_MC=44000 -DSUNSTONE_NPU_WAKE_TIMING=ON`.
+Use the same eight inputs as the sustained run. The [mixed accelerator
+trial](../../docs/designs/concurrent-accel.md#passive-cooling-with-live-queues)
+uses the same 44 °C software trip. The hardware alarms, critical limit and
+accelerator operating points keep their normal settings.
+
+Start with both CPU sensors below 42 °C, all five sensors fresh and both
+CPU clusters at their top rates. After each draw pair the application
+checks for throttling before it requests the next inference. It allows
+2 s to observe the intermediate CPU clocks. At that point the worker
+submits one inference and records the thermal state after acquiring its
+output. The main task allows 20 s for natural cooling and restoration of
+the top CPU clocks before it submits the paired draws. It finishes the
+current rotation and one more full rotation on the same queues.
+
+The thermal owner wakes the application on policy changes. During a
+transition the application also checks the clock report every 5 ms because
+the clock change can finish after the policy notification. A trip during
+a Vulkan submission can delay either draw inside the driver. The driver
+waits for fresh NORMAL readings before admission. The application never
+repeats a submitted draw. The worker allows 25 s between commands to
+cover cooling and the clock transitions. The 750 ms acknowledgment limit
+applies only after the main task sends a command.
+
+Version 6 uses 2,696 bytes. It adds the zero-based pair index, rotation
+count, pair timing and four thermal observations to the sustained report.
+The decoder requires the stepped CPU clocks and programmed voltages,
+a fresh CPU passive reading after inference, an NPU interrupt before
+rendering resumes and restored top settings. All pixel, timeline and
+inference checks apply to the completed rotations. A run that reaches
+360 rotations without observing a step fails the cooling check.
+A trip that clears inside a Vulkan call can escape these observations.
+Check the separate thermal window, device retirement and final rail
+readbacks. This trial cannot establish driver refusal during a draw,
+hardware alarm delivery or protection at the production trip.
