@@ -89,9 +89,9 @@ pipeline delivered 9,611 jobs/s against a goal of 10,000.
 1. Reduce queue wait time without bypassing any output checks. Qualify
    sustained recognition and recovery with the cooperative program.
 2. [Passive CPU cooling](power-thermal.md) preserves the GPU context and
-   drains accepted work. The sustained rendering and inference run lacked
-   temperature measurements. Exercise this workload through a measured
-   cooling transition.
+   drains accepted work. [Rendering with inference](power-thermal.md)
+   ran for 94.654 s with fresh readings at NORMAL. Exercise this workload
+   through a measured cooling transition.
    Qualify GPU clock changes, critical shutdown and recovery from a GPU
    that cannot advance while traffic is outstanding. The forced timeout
    exercises a controlled missing-completion case. The code's retained failure

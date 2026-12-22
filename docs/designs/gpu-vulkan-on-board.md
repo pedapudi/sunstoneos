@@ -122,9 +122,17 @@ observed both fences by the NPU interrupt. The overlapping requests
 accounted for 19.743 s. The longest draw interval was 2.099 ms and
 the longest NPU acceptance-to-interrupt interval was 5.304 ms.
 These intervals include software delays and cannot isolate simultaneous
-hardware execution. The run recorded no temperatures, so throttling
-remains unverified.
+hardware execution.
 [Sustained run](../evidence/gpu-vulkan-on-board.jsonl) `1797957654246664993-b95cc29b`
+
+The [thermal comparison](../evidence/gpu-vulkan-on-board.jsonl)
+`1797958268248691137-d95583cd` reused all eight inputs on 3-3. The OS
+records the last reading before Vulkan initialization and then samples
+every 125 ms through queue close. All 758 readings covered five fresh
+channels at NORMAL. In 94.654 s the application matched all frames and
+speech outputs again. Requests overlapped for 19.739 s. This measures
+one workload below the cooling thresholds. It leaves thermal equilibrium
+and transitions during rendering open.
 
 On port 3-1 both draw fences completed before the corresponding NPU
 interrupt in all 30 pairs. The median NPU acceptance-to-IRQ interval
