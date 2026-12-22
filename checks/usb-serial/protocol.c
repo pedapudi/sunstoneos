@@ -105,19 +105,24 @@ static int service_write(void *ctx,uint64_t seq,const void *data,size_t bytes) {
 }
 static void service_cancel(void *ctx,unsigned config) { (void)ctx;os_usb_serial_native_cancel(config); }
 static uint64_t last;
-static void attach(uint8_t a) {
+static void enumerate(uint8_t a) {
  static const uint8_t desc[]={
   9,4,0,0,0,2,2,1,0, 4,0x24,2,2, 9,4,1,0,2,10,0,0,0,
   7,5,OUT,2,64,0,0, 7,5,IN,2,64,0,0
  };
  assert(cdch_open(0,a,(const tusb_desc_interface_t *)desc,sizeof(desc))==sizeof(desc));
- assert(cdch_set_config(a,0)&&config_address==a&&config_interface==1&&device[a].armed);
+ config_address=0;
+ assert(cdch_set_config(a,0)&&config_address==a&&config_interface==1);
+}
+static void identify(uint8_t a) {
+ assert(device[a].armed);
  os_usb_serial_native_poll();
  struct ss_usb_serial_identity id;
  assert(ss_usb_serial_next(last,&id)==1&&id.attachment>last&&!id.serial[0]);
  assert(id.vid==vid&&id.pid==pid&&id.hub_ports[0]==PORTS+1-a&&!id.hub_ports[1]);
  device[a].attachment=last=id.attachment;
 }
+static void attach(uint8_t a) { enumerate(a);identify(a); }
 static void receive(uint8_t a,uint8_t mark) {
  uint8_t *p=device[a].armed;assert(p);
  p[0]=a;p[1]=mark;device[a].armed=NULL;
@@ -196,6 +201,21 @@ static void streams(void) {
   read_view(order[i],5,10+i);finish(10+i,0);
  }
  for(uint8_t a=1;a<=PORTS;a++){cdch_close(a);drain(a);}
+ /* The next hub child reuses the class index while the application
+  * still reads its predecessor. Only the last mounted child may resume. */
+ attach(3);receive(3,6);
+ struct ss_usb_serial_buffer held;
+ assert(ss_usb_serial_acquire(&held)==1&&held.attachment==device[3].attachment);
+ cdch_close(3);device[3].armed=NULL;os_usb_serial_native_quiesce(3);
+ enumerate(1);assert(!device[1].armed);cdch_close(1);
+ enumerate(4);assert(!device[4].armed);
+ assert(held.data[0]==3&&held.data[1]==6&&ss_usb_serial_release(held.token)==1);
+ os_usb_service_dispatch();
+ assert(!device[3].used[0]&&!device[3].used[1]&&!device[1].armed);
+ identify(4);
+ assert(ss_usb_serial_write_to(held.attachment,14,order,1)==-1);
+ receive(4,7);read_view(4,7,14);finish(14,0);
+ cdch_close(4);drain(4);
  assert(cdch_deinit());
  puts("PASS four ACM streams, delayed echo, cancellation and address reuse");
 }
