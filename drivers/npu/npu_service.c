@@ -662,6 +662,7 @@ static void runtime_thermal_stop(struct npu_service *s)
 #endif
 static void runtime_worker(struct npu_service *s)
 {
+    TaskHandle_t opening = NULL;
     for (int timed_out = 0;;) {
         if (s->direct_request) {
             /* This is the only direct handoff point. After acknowledgment
@@ -712,6 +713,13 @@ static void runtime_worker(struct npu_service *s)
 #endif
         if (s->controller.state == A733_NPU_FAULT) s->runtime->marks |= NPU_MARK_PROGRESS_DONE;
         runtime_settle(s);
+        /* OPEN can reply while the controller is still booting. The resident
+         * owner has no held ticket to wake it if its first load must wait.
+         * Publish READY or the settled fault before waking it once. */
+        if (opening && s->controller.state != A733_NPU_BOOTING) {
+            xTaskNotifyGive(opening);
+            opening = NULL;
+        }
         if (timed_out && idle_hint(s)) { timed_out = 0; continue; }
         timed_out = 0;
         struct npu_service_message message;
@@ -723,6 +731,8 @@ static void runtime_worker(struct npu_service *s)
             unsigned closed = 0;
             enum npu_service_result result = valid_request(&message.request, NPU_SERVICE_LOAD) ?
                 execute_runtime(s, &message, &closed) : NPU_SERVICE_INVALID;
+            if (message.request.operation == NPU_SERVICE_OPEN && result == NPU_SERVICE_OK &&
+                s->controller.state == A733_NPU_BOOTING) opening = s->runtime->resident_owner;
             s->has_deferred = (unsigned)result == SERVICE_DEFERRED;
             if (s->has_deferred) s->deferred = message;
             else if ((unsigned)result != SERVICE_HELD) respond_shared(s, &message, result, 0, closed);

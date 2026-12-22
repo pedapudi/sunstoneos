@@ -7,6 +7,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <vulkan/vk_icd.h>
 #include <string.h>
@@ -84,6 +85,10 @@ static StaticTask_t producer_tcb;
 SS_LINKED_TASKS(inference, producer_tcb);
 static StackType_t producer_stack[4096];
 static TaskHandle_t producer;
+/* The main task has a one-second supervision window. Leave a quarter
+ * for reporting a stalled handshake, including the producer's last site. */
+enum { ACK_MS = 750 };
+static atomic_uint opening_site;
 
 /* The NPU IRQ stamp uses the virtual counter. */
 static uint64_t ticks(void)
@@ -103,7 +108,6 @@ static int pending(int rc, unsigned site, uint64_t deadline)
 {
     if (rc == 1) return 0;
     if (rc || cube_now_us() >= deadline) ss_fail_value(site, (uint32_t)rc);
-    ss_progress();
     vTaskDelay(1);
     return 1;
 }
@@ -117,8 +121,11 @@ static void infer(void *arg)
     const struct ss_npu_config config = {.slots = 1, .graphs = 1, .in_flight = 2,
                                          .pack = models.base, .pack_bytes = models.bytes};
     uint64_t deadline = cube_now_us() + 2000000;
+    opening_site = 10;
     while (pending(ss_npu_open(&config), 10, deadline)) {}
+    opening_site = 11;
     while (pending(ss_npu_queue_open(2, 0, &q), 11, deadline)) {}
+    opening_site = 12;
     if (!ss_npu_queue_register(q, 0, &graph) ||
         !ss_npu_queue_tensor(q, graph, SS_NPU_INPUT, 0, &in[0]) ||
         !ss_npu_queue_tensor(q, graph, SS_NPU_OUTPUT, 0, &out) ||
@@ -175,8 +182,9 @@ static void infer(void *arg)
  * for its fence. Only the producer acknowledges a submit or completed close. */
 static void request(unsigned pair)
 {
+    ss_progress();
     if (xTaskNotify(producer, pair, eSetValueWithoutOverwrite) != pdPASS ||
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000)) != 1) ss_fail_value(20, pair);
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ACK_MS)) != 1) ss_fail_value(20, pair);
 }
 
 static void draw_window(unsigned pair, int begin)
@@ -210,9 +218,11 @@ void vulkan_cube_main(void)
         if (model || vector) ss_fail(5);
         result.core = ss_npu_core();
         if (result.core >= 8 || !(ss_worker_cores() & SS_CORE(result.core))) ss_fail(6);
+        ss_progress();
         producer = ss_task_create_static_affinity_set(infer, "cube-npu", 4096, xTaskGetCurrentTaskHandle(),
                                                        2, producer_stack, &producer_tcb, SS_CORE(result.core));
-        if (!producer || ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000)) != 1) ss_fail(7);
+        if (!producer || ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ACK_MS)) != 1) ss_fail_value(7, opening_site);
+        ss_progress();
         scene.draw_window = draw_window;
     }
     reference = s[3].base;
