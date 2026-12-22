@@ -68,11 +68,14 @@ int bt_sco_reopen(struct bt_sco *q, uint64_t old, uint64_t deadline, uint64_t *i
     return 1;
 }
 
-/* Linked, and not reached here. */
 void bt_msbc_resync(struct bt_msbc *c) { (void)c; }
 void bt_msbc_silence(struct bt_msbc *c, uint8_t frame[BT_MSBC_FRAME]) { (void)c; (void)frame; assert(!"silence"); }
 int bt_msbc_receive(struct bt_msbc *c, uint8_t byte, unsigned damaged, uint8_t pcm[BT_MSBC_PCM])
-{ (void)c; (void)byte; (void)damaged; (void)pcm; assert(!"bt_msbc_receive"); return -1; }
+{
+    static unsigned bytes;
+    (void)c; (void)byte; (void)damaged; (void)pcm;
+    return ++bytes % BT_MSBC_FRAME == 0;
+}
 int bt_sco_retry_cvsd(struct bt_sco *q, uint64_t old, uint64_t deadline, uint64_t *id)
 { (void)q; (void)old; (void)deadline; (void)id; assert(!"bt_sco_retry_cvsd"); return -1; }
 int bt_rfcomm_release_receive(struct bt_rfcomm *r, uint64_t id)
@@ -89,12 +92,12 @@ int bt_h4_receive_disjoint(const struct bt_h4 *h, const void *p, size_t n)
 
 static int publish_event(enum ss_classic_event_type type, unsigned status, unsigned count, const void *data, size_t bytes)
 {
-    (void)count; (void)data;
+    (void)data;
     if (!room) return 0;
     --room;
     if (type == SS_CLASSIC_HFP_VOICE) ++voices;
     else if (type == SS_CLASSIC_AUDIO_CONFIG) ++configurations;
-    else if (type == SS_CLASSIC_HFP_PCM && status == HFP_LOST) ++losses;
+    else if (type == SS_CLASSIC_HFP_PCM && status == HFP_LOST) { assert(count == 1 && !bytes); ++losses; }
     else if (type == SS_CLASSIC_HFP_PCM && bytes) ++frames;
     else assert(!"unexpected event");
     return 1;
@@ -213,6 +216,21 @@ int main(void)
     assert(os_classic_hfp_end(&serial, controller.transport.now + 4000) == 1);
     l2cap_broken = 0;
 
-    puts("PASS headset service: continuous CVSD and repeated recognition isolate audio and loss events");
+    /* Two 48-byte packets while CONFIG is blocked lose one 60-byte frame.
+     * The next packet completes the frame that began in the second packet. */
+    setup(0);
+    worker.deadline = 5000000;
+    room = configurations = frames = losses = 0;
+    wake();
+    audio_link.codec = 2;
+    audio_link.phase = BT_SCO_OPEN;
+    worker.next_silence = 1500;
+    packet();
+    packet();
+    room = 3;
+    packet();
+    assert(configurations == 1 && losses == 1 && frames == 1);
+
+    puts("PASS headset service: CVSD, repeated recognition and mSBC framing across a full queue");
     return 0;
 }
