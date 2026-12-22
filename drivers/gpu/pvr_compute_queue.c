@@ -365,10 +365,8 @@ uint32_t pvr_compute_fast_snapshot_locked(struct pvr_compute_queue *q
     uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_relaxed);
     if (value < completed || value > submitted) { latch_fault(q, GPU_QUEUE_TIMELINE, value, __LINE__); return 0; }
 #ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
-    /* Qualification image only: until the boot's first completion is
-     * observed, observe none, so the owner's first job reaches its deadline on
-     * the path applications use and jobs submitted behind it are in flight at
-     * the reset. The firmware still executes every job. */
+    /* Hold both records until isolation, even if firmware finishes before
+     * the worker seals the queue. Restart sets completed to the last serial. */
     if (!completed) value = 0;
 #endif
     if (value > completed) {
@@ -760,6 +758,9 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
 #ifdef SUNSTONE_A733_OS
     uint64_t armed = atomic_load_explicit(&q->fast.armed_deadline, memory_order_relaxed);
     if (!armed || deadline < armed) arm_owner = 1;
+#ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
+    if (last_serial == 2) arm_owner = 1;
+#endif
 #endif
     if (sent != PVR_CCCB_OK) result = FAST_FAIL(q, GPU_QUEUE_SERVICE, last_sequence);
     goto out;
@@ -847,6 +848,9 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     }
     result = e->fault ? GPU_QUEUE_FAULT : GPU_QUEUE_OK;
     *out = (struct gpu_queue_record){e->sequence, (uint16_t)result, (uint16_t)e->fault, duration, 0};
+#ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
+    if (e->serial == 1 && e->fault == GPU_QUEUE_HANG) out->reserved = q->fast.peer_pending_us;
+#endif
 #ifdef SUNSTONE_GPU_FAST_TIMING
     atomic_store_explicit(&q->clients[client].last_irq, e->fault ? 0 :
         atomic_load_explicit(&e->irq_counter, memory_order_relaxed),
@@ -918,6 +922,18 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
     }
     if (!first) { q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0; return 0; }
     q->phase = PVR_COMPUTE_QUEUE_IN_FLIGHT; q->deadline = first->deadline; q->kicked = first->kicked; q->owed = 1;
+#ifdef SUNSTONE_A733_OS_GPU_RECOVERY_TEST
+    /* Sample the firmware UPDATE itself, independent of the withheld IRQ.
+     * If the peer already finished, keep the ordinary deadline test and
+     * leave its result distinguishable from an injection under load. */
+    if (first->serial == 1 && submitted == 2 && q->fast.capacity >= 2 &&
+        q->fast.entry[1].client == 1 && now < first->deadline &&
+        read_nc32_acquire(q->firmware[TIMELINE].storage.cpu) < submitted) {
+        q->fast.peer_pending_us = (uint32_t)(now - q->fast.entry[1].kicked) + 1;
+        missed_deadline(q, first->serial, __LINE__);
+        return -1;
+    }
+#endif
     if (now >= first->deadline) {
         missed_deadline(q, first->serial, __LINE__);
         return -1;
