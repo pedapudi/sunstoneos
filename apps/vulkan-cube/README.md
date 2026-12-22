@@ -97,7 +97,7 @@ another pair. It drains the last job and closes the queue even if Vulkan
 returns an error. The main task allows 750 ms for each acknowledgment.
 Failure 7 reports the last startup site. Values 10, 11 and 12 identify
 service open, queue open and tensor registration. Failure 20 reports
-the draw pair, or 30 for shutdown.
+the zero-based draw pair, or the requested pair count for shutdown.
 
 Version 4 uses 2,704 bytes. It adds a job count, 30 sets of timestamps, a
 mismatch mask and the worker core. Bit zero marks a mismatch on the first
@@ -118,8 +118,37 @@ the 24 MHz virtual counter.
 These intervals include queue delays and CPU work. They cannot establish
 simultaneous execution inside the two devices.
 
-The runner requires 60 completed frames with byte-identical pixels. For
+By default the runner requires 60 completed frames with byte-identical pixels. For
 versions 3 and 4 it also requires all 30 first fences to be pending before
 the corresponding signal submissions. Version 4 must report 30 matching NPU
 outputs, an interrupt timestamp for every job and positive overlap for at
 least one pair. Partial overlap counts.
+
+## Sustain rendering and alternating inference
+
+To reuse the same graph, queues, pipeline and framebuffers for 360 rotations,
+add an eighth input to the two-input graph run.
+
+```sh
+printf '360\n' > "$B/rotations"
+```
+
+Pass `--input "$B/rotations"`. Only these four bytes select the long run.
+A malformed file, a missing graph or a single-input graph fails the run.
+Allow for setup, shutdown and 10,800 inferences in the runner deadline.
+Each pair retains the same acknowledgment, NPU job and Vulkan fence limits.
+
+The first rotation ends at timeline value 2³² − 1. The next pair waits for
+2³², so truncating the wait to 32 bits could release the first draw early.
+Every pair checks the pending fence and reads back the signalled value.
+The runner requires all 21,600 frames and 10,800 outputs to match, every
+first fence to be pending, an interrupt timestamp per job and positive
+overlap on at least one pair.
+
+Version 5 uses 1,792 bytes. Each matrix record accumulates pixel differences
+and the longest submit-to-fence time across rotations. The result includes
+the first mismatching inference index when applicable, overlap counts,
+total overlap and the longest draw and inference intervals. Elapsed time
+starts before Vulkan initialization and ends after the NPU queue closes.
+It includes command recording, comparisons, cleanup and any delays during
+the run. Failure 21 identifies the pair with inconsistent timestamps.
