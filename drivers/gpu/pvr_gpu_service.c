@@ -1202,6 +1202,19 @@ unsigned pvr_gpu_service_quiesce(struct pvr_gpu_service *s,uint64_t end)
     (void)request_send(s,&wake,0);
     return 1;
 }
+static void quiesce_fault(struct pvr_gpu_service *s, enum pvr_gpu_service_error error)
+{
+    /* A producer can have failed while holding its transport lock. Preserve
+     * that owner's state instead of aborting its queue concurrently. */
+    struct pvr_compute_queue *q = s->config.compute_queue;
+    const int direct = s->config.job_irq_ack != NULL;
+    if (!direct || pvr_compute_fast_lock(q)) {
+        if (s->phase != PVR_GPU_SERVICE_FAILED) fail(s, error);
+        if (direct) pvr_compute_fast_unlock(q);
+    }
+    atomic_store_explicit(&s->quiesce.state, 3, memory_order_release);
+    vTaskSuspend(NULL);
+}
 /* The worker retains its authority over firmware, interrupts and power. A
  * fault stops this owner only; the OS collects it while other owners retire. */
 static void quiesce_step(struct pvr_gpu_service *s)
@@ -1233,18 +1246,7 @@ static void quiesce_step(struct pvr_gpu_service *s)
     enum pvr_gpu_service_result result=execute(s,&message);
     if (result==PVR_GPU_SERVICE_OK || result==PVR_GPU_SERVICE_BUSY) return;
 fault:
-    /* A producer can have failed while holding its transport lock. Preserve
-     * that owner's state instead of aborting its queue concurrently. */
-    {
-        struct pvr_compute_queue *q=s->config.compute_queue;
-        const int direct=s->config.job_irq_ack!=NULL;
-        if(!direct||pvr_compute_fast_lock(q)){
-            if(s->phase!=PVR_GPU_SERVICE_FAILED)fail(s,PVR_GPU_SERVICE_STOP);
-            if(direct)pvr_compute_fast_unlock(q);
-        }
-    }
-    atomic_store_explicit(&s->quiesce.state,3,memory_order_release);
-    vTaskSuspend(NULL);
+    quiesce_fault(s, PVR_GPU_SERVICE_STOP);
 }
 static int is_idle_phase(enum pvr_gpu_service_phase phase)
 {
@@ -1333,9 +1335,13 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
     if (compute_context(s) && s->config.job_irq_ack) {
         struct pvr_compute_queue *q = s->config.compute_queue;
         if (!pvr_compute_fast_lock(q)) {
-            atomic_store_explicit(&q->owner_waiting, 1, memory_order_release);
-            if (!atomic_load_explicit(&q->fast.locked, memory_order_acquire)) xTaskNotifyGive(s->worker);
-            return PVR_GPU_SERVICE_WAIT_CONTENTION;
+            /* Pair with unlock's clear and exchange so neither side misses
+             * the other. A failed producer may never unlock during shutdown. */
+            atomic_store_explicit(&q->owner_waiting, 1, memory_order_seq_cst);
+            if (!atomic_load_explicit(&q->fast.locked, memory_order_seq_cst)) xTaskNotifyGive(s->worker);
+            /* The worker cannot retire an expired performance ticket until
+             * it acquires the lock. Only shutdown can finish without it. */
+            return closing ? s->quiesce.deadline : PVR_GPU_SERVICE_WAIT_CONTENTION;
         }
         if (atomic_load_explicit(&q->fast.irq_error, memory_order_acquire)) {
             atomic_store_explicit(&q->fast.armed_deadline, 0, memory_order_release);
@@ -1407,7 +1413,12 @@ static __attribute__((noinline)) int wait_request(struct pvr_gpu_service *s, str
         else s->idle_wait_us += ended - began;
         result = SUNSTONE_DEADLINE_NOTIFIED;
     }
-    if (result == SUNSTONE_DEADLINE_ERROR) { fail(s, PVR_GPU_SERVICE_CLOCK); return 0; }
+    if (result == SUNSTONE_DEADLINE_ERROR) {
+        if (atomic_load_explicit(&s->quiesce.state, memory_order_acquire) == 1)
+            quiesce_fault(s, PVR_GPU_SERVICE_CLOCK);
+        else fail(s, PVR_GPU_SERVICE_CLOCK);
+        return 0;
+    }
     if (result == SUNSTONE_DEADLINE_EXPIRED) ++s->deadline_wakes;
     else ++s->event_wakes;
     if (!until && !uxQueueMessagesWaiting(s->requests)) ++s->idle_wakes;
