@@ -50,7 +50,7 @@ struct ss_span {
     void *base;
     size_t bytes;
 };
-/* ss_npu_core when the image links no NPU queue. */
+/* ss_npu_core when the task has no assigned NPU interrupt core. */
 #define SS_NPU_CORE_NONE 0xffffffffu
 /* ss_main_core when the main task may run on any of several cores (ss_main_task). */
 #define SS_MAIN_CORE_ANY 0xffffffffu
@@ -88,8 +88,8 @@ extern const struct ss_gpu_share ss_gpu_share;
 /* Where the application's tasks run, from its init hook's placement (ss_main_task). ss_main_core: the main task's core,
  * or SS_MAIN_CORE_ANY when it may run on several. ss_worker_cores: one bit for each core the application's other tasks
  * may use: with the main task on one Cortex-A55 core the other A55 cores, on one A76 core every other core, and none
- * when the main task may run on several cores. ss_npu_core: the core whose task may use the NPU queue, the NPU
- * interrupt's (the main task's core, or a worker core on which the application creates its producer task). */
+ * when the main task may run on several cores. ss_npu_core reports the configured NPU interrupt core, including during init.
+ * GPU peers get SS_NPU_CORE_NONE. The route alone does not establish that a queue is available. */
 uint32_t ss_main_core(void);
 uint32_t ss_worker_cores(void);
 uint32_t ss_npu_core(void);
@@ -592,8 +592,8 @@ void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name
  * main_core SS_MAIN_CORE_ANY and no worker cores. A main task on a Cortex-A76 core, or any task the application creates there,
  * needs the A76 boot point, which the OS checks before the scheduler starts; after that, a creation on an A76 core is refused
  * unless the check ran. stack_bytes is a multiple of 8 and at least 4096 bytes. Admission allocates the stack from free
- * memory and maps it above a guard page. When the application has opened an NPU queue, a main task on Cortex-A55 cores runs on the
- * queue's core (ss_npu_core()).
+ * memory and maps it above a guard page. The OS preserves the requested affinity. Pin the NPU queue producer
+ * (main task or worker) to the core returned by ss_npu_core() before opening the queue.
  * Returns 0, or -1 outside the init hook or for a value it refuses; a refusal in the hook also refuses the application's
  * start. */
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity);

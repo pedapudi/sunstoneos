@@ -43,7 +43,7 @@ passed all of them. Host models check software behavior. Only the
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU reduced its frequency and recovered with a lowered thermal trip. | Production trips, live accelerator transitions, sustained load and management firmware handoff |
 | [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, bounded restart and recognition parity | Qualify longer graphics and compute workloads, contention, recovery and power transitions |
-| [NPU](status/npu.md) | Numerical inference, joined jobs, queue backpressure and idle clock gating | Check sequences that cross a command fetch, repeated use and concurrent load. Clock gating leaves the power domain on |
+| [NPU](status/npu.md) | Numerical inference, joined jobs spanning two fetches, queue backpressure and idle clock gating | Distinct operations across fetches, concurrent load and recovery. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture | Concurrent camera and control timing, removal under load and additional devices |
@@ -85,25 +85,22 @@ passed all of them. Host models check software behavior. Only the
 
 ## Development follow-ups
 
-**Host validation on December 21.** The landing at `99feb7484` passed all
-479 selected steps, including 58 modeled boot cases. Its gate record is
-`gate-land-codex-flow-1221-1221-140620`. See the [development review](reviews/development-flow.md)
-for reuse, scratch space and validation costs.
+**Application placement.** The OS preserves the affinity requested at init.
+Pin an NPU queue producer to `ss_npu_core()` before opening the queue. On
+3-1 the [two-fetch ReLU pair](npu.md#prepare-the-two-fetch-relu-pair)
+returned to ROM with both outputs correct after gated idle and replay.
+The long pair showed no speedup. The next accelerator checks cover
+[GPU recovery](status/gpu.md) and [thermal admission](designs/thermal-owner-events.md)
+under load. Compare cooling requests in `sensors` with actual rates in `clocks`.
 
-The device changes at `27e26d83d` passed all 408 selected steps in
-`gate-land-codex-flow-1221-1221-143119`. A separate build linked
-`usb-webcam` with cable setup. These results cover host and QEMU behavior.
-Use the same runner policy on the daemon and client before resuming board
-work. A successful `@leave` preserves earlier command failures.
-The [scheduler check](reviews/development-flow.md#linked-scheduler-checks)
-at `3e806dd55` retained all 90 cases. Its landing passed 33 selected steps.
-
-The next physical checks cover [GPU recovery](status/gpu.md), the
-[two-fetch ReLU pair](npu.md#prepare-the-two-fetch-relu-pair) and
-[thermal admission](designs/thermal-owner-events.md). Host models cover
-mixed GPU deadlines, missing NPU interrupts, stale sensor readings and
-resumption of deferred work. They cannot establish device timing or
-thermal behavior under a sustained mixed workload.
+**Integration.** All 318 selected steps passed at `5a85f0d61`. Host and
+emulator checks cover notification release, GPU and NPU submissions,
+JPEG output metadata, camera frame loss, HDMI shutdown retries, a second
+Wi-Fi loss before resume, DHCP withdrawal, I²C interrupt order and SD
+transfer bounds. The cable-enabled `usb-webcam` image links. Rebuild
+applications against the updated camera frame structure. Check control
+timing and physical recovery separately. The [development review](reviews/development-flow.md)
+explains coverage and reuse.
 
 1. **Prepare the runner before any bench card write.** The daemon and client
    need the same [admission policy](board-runner.md). The host scratch
@@ -134,8 +131,9 @@ thermal behavior under a sustained mixed workload.
 [UART](https://github.com/pedapudi/sunstoneos/issues/14) still needs an external
 loopback. [Tickless idle](https://github.com/pedapudi/sunstoneos/issues/16)
 needs qualification with one-shot timers enabled by default.
-[Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) remain
-a performance follow-up.
+[Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) pass the
+controller and owner models. Compare the 2,040-sector default with 8,192
+sectors on the same read-only extent, checking every byte and the deadline.
 
 Follow the [landing workflow](landing.md) for integration. The
 [development flow review](reviews/development-flow.md) explains how to

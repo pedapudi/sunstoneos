@@ -590,22 +590,16 @@ static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
 static uint32_t main_affinity;
 static StaticTask_t main_task_state;
 SS_LINKED_TASKS(application_main, main_task_state);
-/* The application's cores from the placement. One core: the main task runs there, and the worker cores are every other core the
- * application may use (os_worker_cores). Several cores: the main task runs on any of them, with no worker cores. With an NPU
- * queue the EL0 ring's producer runs on the NPU interrupt's core, a Cortex-A55 (os_npu_queue_core): a main task on A55 cores
- * runs there and submits itself; one on an A76 core keeps it, and the queue's core must be a worker core, where the
- * application creates its producer task in its init hook. */
-static int place(void)
+/* A single main core leaves the other eligible cores for application workers. The application pins
+ * its NPU producer to the interrupt core, either as the main task or as a worker. */
+static void place(void)
 {
     uint32_t affinity=placement.affinity;
-    /* The NPU queue's producer runs on the NPU interrupt's core (os_npu_queue_core), a Cortex-A55: a main task on one
-     * A55 core that is not that core has it among its worker cores, and one placed on several cores may run there. */
     npu_core=os_npu_queue_core();
     const int one=!(affinity&(affinity-1u));
     main_core=one?(uint32_t)__builtin_ctz(affinity):SS_MAIN_CORE_ANY;
     worker_cores=one?os_worker_cores(main_core):0;
     main_affinity=affinity;
-    return 1;
 }
 /* Set when the init hook makes a placement call that is refused: the application then does not start, so a hook that
  * ignores the return still cannot run its main task where it did not ask. */
@@ -618,9 +612,8 @@ int ss_main_task(unsigned priority,uint32_t stack_bytes,uint32_t affinity)
        !os_space_affinity_allowed(affinity,a733_rt_effective_rt_mask())){
         hook_refused=1;return -1;
     }
-    const __typeof__(placement) before=placement;
     placement.priority=priority;placement.stack_bytes=stack_bytes;placement.affinity=affinity;
-    if(!place()){placement=before;(void)place();hook_refused=1;return -1;}
+    place();
     return 0;
 }
 int ss_progress_window(uint64_t window_us)
@@ -650,7 +643,7 @@ int os_application_prepare(void)
 #endif
         return 1;
     }
-    if(!place())return 0;
+    place();
     /* The application's memory comes from the ledger before any task exists; a refusal stops the application. */
     if(!os_large_prepare())return 0;
     atomic_store_explicit(&prepared,1,memory_order_release);

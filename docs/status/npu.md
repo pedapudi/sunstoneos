@@ -41,7 +41,8 @@ The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
 | Synchronous recovery and restart | Injected descriptor and command address MMU faults recover in about 32 ms. Under eight-core CPU load, 20 local stop and restart cycles produce 40 exact ShuffleNetV2 and conv8 outputs. The run with a declared 520 KiB command budget and 1.5 s caller timeout uses single-fetch jobs, with a slowest call of 6.615 ms and a maximum CLOSE plus local stop of 101.125 µs. [Lifecycle](../designs/npu-lifecycle.md) · `1796954556489889631-9102f56e` |
 | Resident queue | A ring with 31 resident slots and depth 64 shows backpressure. The ReLU sweep averages 5.45 µs per job (183,400 jobs/s), and the add sweep averages 10.4 µs per job. This depth belongs to the test configuration. The queue depth is bounded by the application's declared `in_flight` and available memory. [Resources](../designs/npu-resources.md) · `npu-status-runs-and-queue` |
 | Graph supply and tensor links | An application registers 31 graphs in 12.5 ms with no graphs linked into the OS. A separate image loads 18 graphs from a runner input region and runs them in 22.75 ms per pass. Compatible resident tensors are linked at queue open. `1793935520100554658-94afd2bd` · [Model-pack evidence](../evidence/npu-resources.jsonl) |
-| Joined submissions ([issue 15](https://github.com/pedapudi/sunstoneos/issues/15)) | Two linked ReLU graphs produce exact outputs through the public API with one fence per joined pair. A joined pair averages 10.365 µs, against 12.184 µs as two dependent jobs, and the first joined pair after gated idle takes 22.625 µs. This meets the public join milestone for one hardware fetch. The 524,280-byte limit is per fetch. The multi-fetch builder has host evidence and awaits a board run. [Joined sequences](../designs/npu-resources.md#joined-command-sequences) · `1796954447746298538-647795e8` |
+| Joined submissions ([issue 15](https://github.com/pedapudi/sunstoneos/issues/15)) | Two linked ReLU graphs produce exact outputs through the public API with one fence per joined pair. A joined pair averages 10.365 µs, against 12.184 µs as two dependent jobs, and the first joined pair after gated idle takes 22.625 µs. This meets the public join milestone for one hardware fetch. The 524,280-byte limit is per fetch. [Joined sequences](../designs/npu-resources.md#joined-command-sequences) · `1796954447746298538-647795e8` |
+| [Two-fetch ReLU pair](../npu.md#prepare-the-two-fetch-relu-pair) | On port 3-1 the 524,520-byte sequence crossed the fetch boundary under one fence. Both cleared outputs matched after gated idle and on replay. Three gates and resumes completed with a longest resume of 7 µs. The NPU stopped with no retained work. `1797897496365777912-fafaa229` |
 | Resident queue idle clocks | At the 10 ms gate threshold, the idle test reports 34 gates and resumes, with none in 5 ms gaps. The longest ungate is 7 µs. First-job median latency is 16.67 µs after 20 ms idle and 6.88 µs after 5 ms. The joined-job image gates and resumes in each of three 20 ms gaps, with exact outputs. Energy savings and break-even idle time are unmeasured. [Power owner](../designs/npu-idle-power-owner.md) · `1796895505999593045-3607f364` · `1796896511913674791-f6838835` |
 | Concurrent work and failure return | Four NPU jobs match with eight CPU workers active and overlap confirmed for every job. A separate application failure with an open queue returns to ROM within the 3 s limit and reports the NPU stopped with no retained resources. `1793592717914134756-b95efca0` · `1794129852115418766-3f09a1ed` · [Failure return](../designs/failure-return.md) |
 
@@ -70,9 +71,9 @@ word error rate (8 errors in 142 words). The board evidence covers the
 
 ## Open work
 
-1. Run the two-fetch ReLU pair on the board across the 524,280-byte boundary.
-   Check both outputs and one completion fence, including when the first
-   doorbell resumes from gated idle.
+1. Run a model with distinct operations on both sides of a fetch boundary.
+   The ReLU pair verifies the final outputs and the dependency between graphs.
+   Identical writes within each graph leave individual repetitions unobservable.
 2. Qualify active-job timeout, missing IRQ, startup refusal and recovery
    under concurrent load. The synchronous service has a precise deadline
    wait. The resident queue has its own IRQ and busy-owner timeout checks.
@@ -109,7 +110,7 @@ word error rate (8 errors in 142 words). The board evidence covers the
 Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl).
 
 <!-- evidence-table:begin -->
-120 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+122 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -233,4 +234,6 @@ Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl)
 | `1796968711412482714-9f4004cc` | 2026-12-11 | 3-3 | `ee4c7c190aa8` | returned | passed | run_total 66.897 s, queue_open 99.131 ms, timed_pass 233.374 ms, native_setup 12.693 ms, decode 6.181 ms, jobs 768, wrong_job_crcs 0 |
 | `1796968809383531182-4974dfe6` | 2026-12-11 | 3-3 | `b87179799dac` | returned | passed | run_total 64.471 s, queue_open 33.719 ms, open_saved 65.412 ms, timed_pass 233.524 ms, native_setup 4.328 ms, decode 3.142 ms, jobs 768, wrong_job_crcs 0 |
 | `1796968885579385349-5949127f` | 2026-12-11 | 3-3 | `7e0a9e6f96ae` | returned | passed | run_total 82.209 s, compute 250.701 ms, native_setup 7.36 ms, decode 3.117 ms, prepare 62.899 ms, jobs 772, idle_resumes 2, longest_resume 10 us |
+| `1797897086865254850-1ed8e15c` | 2026-12-21 | 3-1 | `ef18508d35cd` | watchdog-reset | failed | run_total 27.724 s, producer_core 2, irq_core 1 |
+| `1797897496365777912-fafaa229` | 2026-12-21 | 3-1 | `87d6130f5f6f` | returned | passed | run_total 29.138 s, producer_core 1, idle_gates 3, idle_resumes 3, idle_resume_max 7 us, wrong_first_output_bytes 0, wrong_output_bytes 0, first_joined_job 60907.3 us, joined_job 60926.1 us, dependent_pair 60883.7 us, retained 0 |
 <!-- evidence-table:end -->

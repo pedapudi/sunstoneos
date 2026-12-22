@@ -45,7 +45,10 @@ catalogue. See [declarations and allocation](designs/npu-resources.md) and
   and use the retained graph registration and loaded slot.
   [Lifecycle](designs/npu-lifecycle.md)
 - **Resident queue.** At `in_flight > 1`, one trusted producer pinned to the
-  IRQ core opens the [public ring](../include/sunstone_npu_queue.h). It can
+  IRQ core opens the [public ring](../include/sunstone_npu_queue.h). The
+  init hook can call `ss_npu_core()` before selecting the main task's
+  affinity. A main task that submits jobs must request this core explicitly.
+  Opening the queue preserves the task's placement. The producer can
   alias compatible producer outputs to consumer inputs at queue open.
   The ring depth may be smaller than the declared in-flight limit. Submitting
   to an idle queue issues `svc #120` to [kick the queue](../apps/os/npu-queue.c).
@@ -73,9 +76,9 @@ The hardware fetch field holds up to 65,535 eight-byte units, or 524,280
 bytes per fetch. The current builder supports larger streams with aligned
 forward LINK commands, subject to the reserved command space and device
 address range. Host checks exercise the LINKs across fetch boundaries.
-Board results cover joins that fit one fetch, including a joined job that
-resumes from gated idle. This is the public joined submission covered by
-[issue 15](https://github.com/pedapudi/sunstoneos/issues/15).
+Board runs cover the [single-fetch join](https://github.com/pedapudi/sunstoneos/issues/15)
+and the [two-fetch ReLU pair](#prepare-the-two-fetch-relu-pair).
+Both resumed after idle with one completion fence per pair.
 [Sequence builder](../drivers/npu/a733_npu_sequence.c) ·
 [Host checks](../checks/npu-queue.c) · [Board evidence](evidence/npu.jsonl)
 
@@ -271,10 +274,19 @@ execution from the fault, power, operator and workload coverage still
 needed. The [public queue check](../checks/os-npu-service.py) exercises the
 native loader and ring through two submissions of a 524,520-byte sequence
 with modeled completion interrupts. The [application check](../checks/npu-graphs-app.py)
-computes the ReLU outputs on the host. Hardware execution across the fetch
-boundary still needs a returning board run.
+runs the init hook with both supported IRQ routes and computes the ReLU
+outputs on the host. A fixed producer core would fail one of these cases.
 
 ### Prepare the two-fetch ReLU pair
+
+On port 3-1 the first image requested core 2. The queue refused to open
+because the interrupt ran on core 1. After the producer selected
+`ss_npu_core()`, both outputs matched after gated idle and on replay.
+The first joined job after idle took 60.907 ms. Over two rounds, a joined
+pair averaged 60.926 ms and two dependent jobs averaged 60.884 ms.
+This run establishes correctness across the fetch boundary. It shows
+no speedup for this workload. [Board records](evidence/npu.jsonl)
+`1797897086865254850-1ed8e15c` and `1797897496365777912-fafaa229`.
 
 Run [queue-aliases.py](../apps/npu-graphs/queue-aliases.py) with
 `--long-join --artifacts PATH --output DIR` using the reviewed graph artifacts.
@@ -283,8 +295,10 @@ same input and writing the same output. The loader assembles 262,248 bytes
 per slot. Each graph fits in one fetch. Joining the two graphs requires a
 LINK between them. ReLU applied twice gives the same reference output.
 
-Use the existing `npu-graphs` queue image with `SUNSTONE_NPU_MODEL_DB` set
-to `DIR/models.json`. Set `SUNSTONE_NPU_GRAPHS_ARTIFACTS`,
+Export `SUNSTONE_NPU_MODEL_DB=DIR/models.json` before configuring the
+image. From the source root, select `-DSUNSTONE_APPLICATION=npu-graphs`
+and pass `"-DSUNSTONE_APPLICATION_npu-graphs_ROOT=$PWD/apps/npu-graphs"`
+to [configure.py](../tools/configure.py). Set `SUNSTONE_NPU_GRAPHS_ARTIFACTS`,
 `SUNSTONE_NPU_GRAPHS_MODELS` and `SUNSTONE_NPU_DECLARATION` to
 `DIR/artifacts.json`, `DIR/list.json` and `DIR/npu.json`, respectively.
 Enable `SUNSTONE_NPU_GRAPHS_QUEUE` and set `SUNSTONE_NPU_GRAPHS_QUEUE_DEFS`

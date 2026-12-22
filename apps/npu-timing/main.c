@@ -27,7 +27,8 @@ static unsigned current;
 static _Noreturn void fault(unsigned site, uint32_t value) { ss_fail_value((0xe0u << 8) | site, current << 24 | (value & 0xffffffu)); }
 void npu_timing_init(void)
 {
-    ss_main_task(2, 16384, SS_CORE(2));
+    const uint32_t core = ss_npu_core();
+    ss_main_task(2, 16384, core == SS_NPU_CORE_NONE ? 0 : SS_CORE(core));
 }
 
 static void write_inputs(unsigned g, const uint8_t *data, uint64_t bytes)

@@ -38,12 +38,13 @@ static uint8_t output[1024 * 1024 / 16];
 static _Noreturn void fault(unsigned stage, unsigned graph, uint32_t value)
 { ss_fail_value((stage << 8) | graph, value); }
 
-/* The one-run-each loop runs on a Cortex-A76 core. The queue study runs on a Cortex-A55 core, where the EL0 ring's producer
- * is (apps/os/npu.c), so the main task submits itself. */
+/* The main task submits directly. A missing queue core gives an empty
+ * affinity so the OS refuses startup before loading any graphs. */
 void npu_graphs_init(void)
 {
 #ifdef NPU_GRAPHS_QUEUE
-    ss_main_task(2, 16384, SS_CORE(2));
+    const uint32_t core = ss_npu_core();
+    ss_main_task(2, 16384, core == SS_NPU_CORE_NONE ? 0 : SS_CORE(core));
 #else
     ss_main_task(2, 16384, SS_CORE(6));
 #endif
