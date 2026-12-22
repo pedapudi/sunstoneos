@@ -16,7 +16,7 @@ import harness
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
-GATE_RUNS = [['--output', '{output}', '--ledger-usb-elf', '{elf:os-usb-ledger}']]
+GATE_RUNS = [['--output', '{output}', '--ledger-usb-elf', '{elf:card-profile}']]
 CHECK_INPUTS = ['tools/check-a733-smp.py', 'apps/os/usb-memory.c',
                 'apps/os/link.ld',
                 'include/a733_usb_memory.h', 'apps/os/usb-service.c']

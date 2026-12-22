@@ -35,13 +35,6 @@ IMAGES = {
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',
     ], 'target': 'sunstone-a733-os-venc-check', 'elf': 'sunstone-a733-os-venc-check.elf'},
-    # The OS image with the hello-compute application. Every OS image links the USB host's class services and takes
-    # their memory from the ledger, 127 device records here as by default (cmake/usb-host-devices.cmake).
-    'os-usb-ledger': {'configure': [
-        '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
-        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
-        '-DSUNSTONE_USB_HOST_DEVICES=127',
-    ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     # The OS image with the all-services application (apps/all-services), whose application reads the CPU clock line.
     # Its NPU worker needs the shufflenet artifacts map, the same host file as ret-npu-load's (see there); without it
     # apps/all-services/cmake/application.cmake refuses to configure.
@@ -53,9 +46,11 @@ IMAGES = {
     'card-fel-recovery': {'configure': [
         '-DSUNSTONE_A733_CARD_FEL_RECOVERY=ON',
     ], 'target': 'a733-card-fel-recovery', 'elf': 'a733-card-fel-recovery.elf'},
+    # Card boot and USB ledger checks share the hello-compute image with all 127 USB addresses.
     'card-profile': {'configure': [
         '-DSUNSTONE_IRQ_FP_UNSAVED=ON',
         '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=hello-compute',
+        '-DSUNSTONE_USB_HOST_DEVICES=127',
     ], 'target': 'sunstone-a733-os-hello', 'elf': 'sunstone-a733-os-hello.elf'},
     # the NPU image of apps/cpu-npu-concurrency (apps/cpu-npu-concurrency/README.md). Its artifacts map
     # (name -> model, inputs, references of the catalogue models) is a host file made by hand on 2026-10-24; no tool in
