@@ -193,7 +193,7 @@ REPLAY_FRAMES = (
     (150702, 0x9e121a5e, 0x19eb3132, 0xfcf96194),  # 1797920440697655134-ae2e65e2
     (133587, 0x61aaca9c, 0x2d0e0907, 0x17a6d187),  # 1797920665544171161-e695ac3f
 )
-REPLAY_HEAD = struct.Struct('<IIQQ')
+REPLAY_HEAD = struct.Struct('<IIQQQQIi4I')
 REPLAY_TAIL = struct.Struct('<QII')
 SESSION = 30
 
@@ -204,7 +204,7 @@ def replay_sequence(payload):
     stride = JPEG_FIXED + REPLAY_TAIL.size
     if len(payload) != REPLAY_HEAD.size + count * stride:
         raise ValueError('invalid replay sequence extent')
-    _, completed, start, end = REPLAY_HEAD.unpack_from(payload)
+    (_, completed, start, end, sent, returned, truncated_bytes, status, step, value, yu12, rgb) = REPLAY_HEAD.unpack_from(payload)
     result = dict(stage=13, passed=False, completed=completed)
     previous = start
     durations = []
@@ -218,6 +218,15 @@ def replay_sequence(payload):
         checksums = size, jpeg_crc, planar_crc, rgb_crc
         began = header[14]
         done = DONE.unpack_from(raw, JPEG_HEADER.size)[43]
+        if i == 1:
+            # VD_STEP_DECODE_INPUT, detail 1 is the parser refusal in apps/os/video_decode.c.
+            result['truncated'] = dict(bytes=truncated_bytes, status=status, fault=[step, value],
+                                       unchanged=(yu12, rgb) == REPLAY_FRAMES[0][2:], us=(returned - sent) / 24)
+            if not (truncated_bytes == REPLAY_FRAMES[1][0] - 1 and (status, step, value) == (-1, 11, 1)
+                    and result['truncated']['unchanged'] and previous <= sent < returned <= began
+                    and returned - sent <= 250000 * 24):
+                result.update(failed_frame=2, record=row)
+                return result
         if not (row['completion'] and not reserved and previous <= began < done <= converted <= end
                 and checksums == REPLAY_FRAMES[i % 2]):
             result.update(failed_frame=i + 1, record=row, checksums=checksums)
@@ -312,7 +321,7 @@ def jpeg_run(payload):
 
 def decode(payload):
     """Decode the copy or YU12 record. Reject an invalid layout."""
-    if payload[:4] == b'G2J2':
+    if payload[:4] == b'G2J3':
         return replay_sequence(payload)
     if payload[:4] == struct.pack('<I', JPEG_MAGIC):
         return jpeg_run(payload)

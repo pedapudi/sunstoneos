@@ -176,9 +176,15 @@ struct replay_item {
 struct replay_result {
     uint32_t magic, completed;
     uint64_t start, end;
+    struct {
+        uint64_t start, end;
+        uint32_t bytes;
+        int32_t status;
+        uint32_t step, value, yu12_crc, rgb_crc;
+    } truncated;
     struct replay_item item[FRAMES];
 };
-_Static_assert(sizeof(struct replay_item) == 416 && offsetof(struct replay_result, item) == 24,
+_Static_assert(sizeof(struct replay_item) == 416 && offsetof(struct replay_result, item) == 64,
                "host.py replay layout");
 
 /* Both guarded spans start and end on cache lines. Consume a word at a
@@ -202,8 +208,10 @@ static void repeat_frames(struct jpeg_frame *f, uint8_t *out, struct ss_video_de
                           uint32_t second, const struct ss_g2d_job *convert)
 {
     static struct replay_result result;
-    result.magic = UINT32_C(0x324a3247);
+    result.magic = UINT32_C(0x334a3247);
     const uint32_t first = frame.input_bytes;
+    const uint8_t *planes = (const uint8_t *)f + offsetof(struct jpeg_frame, before);
+    const size_t guarded = sizeof(f->before) + sizeof(f->yu12) + sizeof(f->after);
     struct ss_g2d_info info;
     struct ss_g2d_closed closed;
     struct jpeg_report *r = &result.item[0].job;
@@ -220,15 +228,33 @@ static void repeat_frames(struct jpeg_frame *f, uint8_t *out, struct ss_video_de
             const uint32_t offset = (i & 1) ? first : 0;
             frame.input_offset = offsetof(struct jpeg_frame, jpeg) + offset;
             frame.input_bytes = r->jpeg_bytes = (i & 1) ? second : first;
+            if (i == 1) {
+                /* Leave a lone FF at the end of the second scan. The parser
+                 * must refuse it before VE0 starts, with both engines open. */
+                if (second < 2 || f->jpeg[first + second - 2] != 0xff || f->jpeg[first + second - 1] != 0xd9) break;
+                struct ss_video_decode_done answer = result.item[0].job.picture;
+                result.truncated.bytes = --frame.input_bytes;
+                result.truncated.start = ss_counter_ticks();
+                result.truncated.status = ss_video_decode_jpeg_result_until(&frame, &answer, deadline());
+                result.truncated.end = ss_counter_ticks();
+                if (result.truncated.status != -1 ||
+                    ss_video_decode_fault(&result.truncated.step, &result.truncated.value) != 1 ||
+                    memcmp(&answer, &result.item[0].job.picture, sizeof(answer))) break;
+                result.truncated.yu12_crc = frame_crc(planes, guarded);
+                result.truncated.rgb_crc = frame_crc(out, RGB_SIZE);
+                if (result.truncated.yu12_crc != result.item[0].job.yu12_crc ||
+                    result.truncated.rgb_crc != result.item[0].rgb_crc) break;
+                frame.input_bytes = second;
+            }
             if (!decode_picture(&frame, r)) break;
+            if (i == 1 && ss_video_decode_fault(&r->fault, &r->value) != 0) break;
             r->converted = ss_g2d_run_until(convert, &r->done, deadline());
             item->converted_at = ss_counter_ticks();
             if (r->converted != 1) break;
             /* Both services have published completion. Include both YU12
              * guards and every RGB border byte before recycling the spans. */
             r->jpeg_crc = crc32(f->jpeg + offset, frame.input_bytes);
-            r->yu12_crc = frame_crc((const uint8_t *)f + offsetof(struct jpeg_frame, before),
-                                    sizeof(f->before) + sizeof(f->yu12) + sizeof(f->after));
+            r->yu12_crc = frame_crc(planes, guarded);
             item->rgb_crc = frame_crc(out, RGB_SIZE);
             ++result.completed;
             if (result.completed % SESSION == 0) {

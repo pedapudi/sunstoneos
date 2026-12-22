@@ -156,17 +156,25 @@ int ss_video_decode_close(void)
     if (++closes != opens) exit(8);
     return 1;
 }
-int ss_video_decode_fault(uint32_t *step, uint32_t *value) { *step = *value = 0; return 0; }
+static int refused;
+int ss_video_decode_fault(uint32_t *step, uint32_t *value)
+{
+    *step = refused ? 11 : 0;
+    *value = refused;
+    return refused;
+}
 int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *j, struct ss_video_decode_done *p,
                                       uint64_t until)
 {
     struct a733_video_jpeg jpeg;
     struct a733_video_jpeg_tables tables;
     const unsigned source = interrupts & 1;
-    if (j->input_bytes != (source ? second_size : jpeg_size) || j->output_bytes != 3110400 ||
-        opens != 1 + interrupts / 30 || closes != opens - 1 || until <= ticks / 24 ||
-        !a733_video_jpeg_parse(buffer(j->input_base) + j->input_offset, j->input_bytes, &jpeg) ||
-        !a733_video_jpeg_prepare(&jpeg, &tables) || jpeg.mcu_height != 8) exit(8);
+    const unsigned bytes = source ? second_size : jpeg_size;
+    if (j->input_bytes > bytes || j->output_bytes != 3110400 ||
+        opens != 1 + interrupts / 30 || closes != opens - 1 || until <= ticks / 24) exit(8);
+    refused = !a733_video_jpeg_parse(buffer(j->input_base) + j->input_offset, j->input_bytes, &jpeg);
+    if (refused) return -1;
+    if (j->input_bytes != bytes || !a733_video_jpeg_prepare(&jpeg, &tables) || jpeg.mcu_height != 8) exit(8);
     uint8_t *dst = buffer(j->output_base) + j->output_offset;
     if (second_size) {
         /* Use the archived VE0 outputs to check C scaling and every
