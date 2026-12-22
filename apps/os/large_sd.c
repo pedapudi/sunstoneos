@@ -179,6 +179,27 @@ static void retain_platform(uint64_t until)
         cleanup_pause(&until);
     }
 }
+
+/* Reopening at 1.8 V and final shutdown use the same close. The platform
+ * requires a fixed operation deadline. A shorter stop cuts off retries
+ * and also limits retention if close fails. */
+static enum a733_mmc_platform_result close_platform(uint64_t until)
+{
+    if (!cleanup_time_left(&until)) return A733_MMC_ERROR;
+    const uint64_t now = now_us();
+    if (now >= until) return A733_MMC_ERROR;
+    const uint64_t deadline = until - now < OS_SD_CLOSE_WORST_US ? until : now + OS_SD_CLOSE_WORST_US;
+    enum a733_mmc_platform_result r;
+    do {
+        if(!cleanup_time_left(&until)||deadline>until||now_us()>=deadline){r=A733_MMC_ERROR;break;}
+        r = a733_mmc_platform_close(&platform, deadline);
+        if (r == A733_MMC_BUSY || r == A733_MMC_PENDING) cleanup_pause(&until);
+    } while (r == A733_MMC_BUSY || r == A733_MMC_PENDING);
+    if (r != A733_MMC_CLOSED) {
+        retain_platform(until);
+    }
+    return r;
+}
 static int memory_ok(uintptr_t a, size_t bytes, uint8_t attributes, uint8_t shareability)
 {
     if (!bytes || bytes > UINTPTR_MAX - a || shareability > 3) return 0;
@@ -362,17 +383,18 @@ static uint32_t sd_irq_state(void)
     uint32_t e = *(volatile uint32_t *)(gicd + 0x118), p = *(volatile uint32_t *)(gicd + 0x218), a = *(volatile uint32_t *)(gicd + 0x318);
     return (e >> 1 & 1u) | (p >> 1 & 1u) << 1 | (a >> 1 & 1u) << 2;
 }
-static int sd_irq_mask_settled(void)
+static int sd_irq_mask_settled(uint64_t *until)
 {
-    if(!sd_time_left(UINT64_MAX))return 0;
+    if(!cleanup_time_left(until))return 0;
     if (!os_sd_diag[0]) os_sd_diag[2] = sd_irq_state() | (uint64_t)atomic_load_explicit(&irq_stray_count, memory_order_relaxed) << 8;     /* before the mask */
     if (!gicv3_spi_mask(&sd_gic)) return 0;
     for (unsigned tries = 0; tries < GIC_TRIES; ++tries) {
-        if(!sd_time_left(UINT64_MAX))return 0;
+        if(!cleanup_time_left(until))return 0;
         int r = gicv3_spi_masked(&sd_gic);
         /* gicv3_spi_masked answers 1 only when no handler is still active: the owner may run on another core than the
          * handler (A733_SMP_SERVICE_MASK) and reconfigures the controller only after the handler has returned. */
         if (r) {
+            if (!cleanup_time_left(until)) return 0;
             /* A level interrupt that fired while the source was unserved leaves its pending bit set; the platform wants none it cannot
              * explain. With the source masked the owner may clear a stale one (GICD_ICPENDR, word 6); a line still asserted stays pending
              * and the platform's baseline then refuses, which the note shows. */
@@ -380,7 +402,7 @@ static int sd_irq_mask_settled(void)
             if (!os_sd_diag[0]) os_sd_diag[3] = sd_irq_state();                                 /* after the mask has settled */
             return r > 0;
         }
-        sd_pause();
+        cleanup_pause(until);
     }
     return 0;
 }
@@ -391,7 +413,8 @@ static int irq_suspend(void)
 {
     if (!irq_owner_on) return 1;
     irq_live = 0;
-    return sd_irq_mask_settled() && a733_mmc_platform_irq(&platform, 0);
+    uint64_t until = OS_NO_DEADLINE_US;
+    return sd_irq_mask_settled(&until) && a733_mmc_platform_irq(&platform, 0);
 }
 static int irq_resume(void)
 {
@@ -470,7 +493,6 @@ static int recover_blocking(void)
 }
 /* One request at a time into dma, to completion or failure. */
 static enum a733_mmc_platform_result drive_platform(uint64_t deadline, uint32_t recheck_us, uint32_t write_blocks);
-static int sd_irq_mask_settled(void);
 static uint32_t recheck_for(uint32_t blocks, int write);
 static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
 {
@@ -539,7 +561,8 @@ const struct os_sd_device *os_sd_open_owner_device(void)
         if (device_memory_release(&descriptor_pool, descriptor_lease) == 1) descriptor_lease = (struct device_memory_lease){0};
         return DIAGP(3, 1);
     }
-    if (!sd_irq_mask_settled()) return DIAGP(12, 0);        /* the platform baseline requires INTID 193 masked */
+    uint64_t until = OS_NO_DEADLINE_US;
+    if (!sd_irq_mask_settled(&until)) return DIAGP(12, 0);        /* the platform baseline requires INTID 193 masked */
     for (unsigned start18 = 0;; start18 = 1) {
         if(!sd_admission())return DIAGP(4,0);
         if (!configure(start18)) return DIAGP(4, 0);
@@ -561,7 +584,7 @@ const struct os_sd_device *os_sd_open_owner_device(void)
             if (sd_admission() && sd_time_left(config.deadline_us)) r = a733_mmc_platform_poll(&platform);
             if (r == A733_MMC_READY) break;
             if ((r != A733_MMC_PENDING && r != A733_MMC_BUSY) || !board_live(NULL)) {
-                retain_platform(OS_NO_DEADLINE_US);
+                retain_platform(until);
                 if (!reopened) memcpy(os_sd_bank_first, platform.bank_raw, sizeof os_sd_bank_first);
                 memcpy(os_sd_bank_reopen, reopened ? platform.bank_raw : (const uint32_t[3]){0}, sizeof os_sd_bank_reopen);
                 return DIAGP(7, PLAT(r) | (uint64_t)platform.enter_obs << 40);   /* bits 47:40: what stage ENTER_1V8 found (a733_mmc_platform.h) */
@@ -581,21 +604,15 @@ const struct os_sd_device *os_sd_open_owner_device(void)
             r=a733_mmc_platform_card(&platform,&card,sd_deadline(config.deadline_us));
             if(r==A733_MMC_BUSY)sd_pause();
         } while(r==A733_MMC_BUSY&&board_live(NULL));
-        if (r != A733_MMC_READY || !card.sectors) { retain_platform(OS_NO_DEADLINE_US); return DIAGP(8, PLAT(r)); }
+        if (r != A733_MMC_READY || !card.sectors) { retain_platform(until); return DIAGP(8, PLAT(r)); }
         if (start18 || !found_at_1v8()) break;
         open_milestone("card reopening at 1.8 V");
         /* The card was identified at 3.3 V but already signals 1.8 V (the rule above): one read so that the platform may close, close it with the bank at 3.3 V,
          * and open it again with the bank moved to 1.8 V first and the card re-entered with no CMD11, the lifetime proven on 3-3. */
         static uint8_t scratch[512];
-        if (!sd_read(NULL, 0, 1, scratch)) { retain_platform(OS_NO_DEADLINE_US); return DIAGP(41, 0); }
-        enum a733_mmc_platform_result c;
-        uint64_t close_deadline=sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
-        do {
-            if(!sd_time_left(close_deadline)){c=A733_MMC_ERROR;break;}
-            c=a733_mmc_platform_close(&platform,close_deadline);
-            if(c==A733_MMC_BUSY||c==A733_MMC_PENDING)sd_pause();
-        } while(c==A733_MMC_BUSY||c==A733_MMC_PENDING);
-        if (c != A733_MMC_CLOSED) { retain_platform(OS_NO_DEADLINE_US); return DIAGP(42, PLAT(c)); }
+        if (!sd_read(NULL, 0, 1, scratch)) { retain_platform(until); return DIAGP(41, 0); }
+        enum a733_mmc_platform_result c = close_platform(until);
+        if (c != A733_MMC_CLOSED) return DIAGP(42, PLAT(c));
         memcpy(os_sd_bank_first, platform.bank_raw, sizeof os_sd_bank_first);   /* the bank as the first open found it, kept across the reopen */
         memset(&platform, 0, sizeof platform); memset(&native, 0, sizeof native); memset(&card, 0, sizeof card);
         opened = 0; reopened = 1;
@@ -611,33 +628,6 @@ const struct os_sd_device *os_sd_open_owner_device(void)
     };
     return &device;
 }
-
-/* Restore the clock, the pins and the rail when the last region has loaded. */
-static void close_device(uint64_t until)
-{
-    if (!opened || !cleanup_time_left(&until)) return;
-    enum a733_mmc_platform_result r=A733_MMC_ERROR;
-    uint64_t deadline = sd_attempt_deadline(OS_SD_CLOSE_WORST_US);
-    if (until < deadline) deadline = until;
-    do {
-        /* Close must use the same absolute deadline on every call. */
-        if(!cleanup_time_left(&until)||deadline>until||now_us()>=deadline){r=A733_MMC_ERROR;break;}
-        r=a733_mmc_platform_close(&platform,deadline);
-        if(r==A733_MMC_BUSY||r==A733_MMC_PENDING)cleanup_pause(&until);
-    } while(r==A733_MMC_BUSY||r==A733_MMC_PENDING);
-    if (r != A733_MMC_CLOSED) {
-        retain_platform(until);
-        return;                             /* uncertain DMA retains its descriptors */
-    }
-    if (descriptor_lease.pool && device_memory_release(&descriptor_pool, descriptor_lease)!=1) {
-        return;
-    }
-    descriptor_lease=(struct device_memory_lease){0};opened=0;
-    buffers = NULL;
-    os_sd_pf_closed = (uint8_t)(8u | platform.pf_found);
-    atomic_store_explicit(&close_proven,1,memory_order_release);
-}
-
 
 _Static_assert(OS_SD_RECOVERIES == A733_MMC_RECOVERIES,
                "the request terms in sd_hw.h are this file's constants");
@@ -909,8 +899,14 @@ const struct os_sd_hw *os_sd_open_owner(void)
 void os_sd_close_owner(void)
 {
     irq_live = 0; irq_owner_on = 0;
-    uint64_t until=sd_deadline(OS_NO_DEADLINE_US);
-    if(!sd_time_left(until))return;
-    if(!sd_irq_mask_settled()||!a733_mmc_platform_irq(&platform,0))return;
-    close_device(until);
+    uint64_t until = OS_NO_DEADLINE_US;
+    if (!sd_irq_mask_settled(&until) || !a733_mmc_platform_irq(&platform, 0)) return;
+    if (!opened || close_platform(until) != A733_MMC_CLOSED) return;
+    if (descriptor_lease.pool && device_memory_release(&descriptor_pool, descriptor_lease)!=1) {
+        return;
+    }
+    descriptor_lease=(struct device_memory_lease){0};opened=0;
+    buffers = NULL;
+    os_sd_pf_closed = (uint8_t)(8u | platform.pf_found);
+    atomic_store_explicit(&close_proven,1,memory_order_release);
 }

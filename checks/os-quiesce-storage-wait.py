@@ -24,16 +24,13 @@ def main():
     drive=source.index('struct drive {')
     helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
     helpers+='static volatile enum sunxi_mmc_wait last_hint;\nstatic _Atomic uint64_t recheck_count,sleep_us,sleep_count;\n'
-    helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','read_blocking','hw_write_piece','hw_allocation_unit','cleanup_time_left','cleanup_pause','retain_platform','close_device'])
+    helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','read_blocking','hw_write_piece','hw_allocation_unit','cleanup_time_left','cleanup_pause','retain_platform','close_platform','sd_irq_mask_settled','os_sd_close_owner'])
     helpers+='\n'+owner_check.function(source,'sd_read')
     helpers+='\n'+owner_check.function((ROOT/'apps/os/sd_owner.c').read_text(),'writer_read')
     helpers+='\n'+owner_check.function((ROOT/'apps/os/sd_owner.c').read_text(),'ss_card_open_read_only')
     a=source.index('/* Identification waits for what ends each step')
     a=source.index('        for (uint64_t wake',a); b=source.index('        if (start18 || !found_at_1v8())',a)
-    helpers+='\nstatic const void *identify_owner(void) {\n'+source[a:b]+'return (const void *)1;}\n'
-    a=source.index('        enum a733_mmc_platform_result c;',b)
-    b=source.index('        memset(&platform, 0, sizeof platform);',a)
-    helpers+='\nstatic const void *reentry_close(void) {\n'+source[a:b]+'return (const void *)1;}\n'
+    helpers+='\nstatic const void *identify_owner(void) {\nuint64_t until=OS_NO_DEADLINE_US;\n'+source[a:b]+'return (const void *)1;}\n'
     pauses=source.index('#define PMIC_PAUSES ');helpers+='\n'+source[pauses:source.index('\n',pauses)]+'\n'
     a=source.index('    for (unsigned waited = 0;');b=source.index('    struct device_memory_extent extent;',a)
     helpers+='\nstatic const void *pmic_wait(void) {\n'+source[a:b]+'return (const void *)1;}\n'
@@ -53,7 +50,7 @@ def main():
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr
         log=''
-        for case in (range(18,27) if name=='wide' else range(22 if name=='current' else 18)):
+        for case in (range(18,30) if name=='wide' else range(22 if name=='current' else 18)):
             result=subprocess.run([str(out/'check'),str(case)],capture_output=True,text=True)
             log+=result.stdout+result.stderr
             if result.returncode:break

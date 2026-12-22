@@ -76,6 +76,28 @@ static int in_region(const uint8_t *p,size_t n){(void)p;(void)n;return 1;}
 static int write_fail(unsigned s,enum a733_mmc_platform_result r,uint64_t b,uint32_t n)
 {(void)s;(void)r;(void)b;(void)n;return 0;}
 static uint64_t os_sd_diag[4];
+#define GIC_TRIES OS_SD_GIC_TRIES
+static int sd_gic,irq_live,irq_owner_on,mask_polls;
+static atomic_uint irq_stray_count;
+static uint32_t sd_irq_state(void){return 0;}
+static int gicv3_spi_mask(int *gic){assert(gic==&sd_gic);return 1;}
+static int gicv3_spi_masked(int *gic)
+{
+    assert(gic==&sd_gic);
+    ++mask_polls;
+    if(scenario==27 || scenario==29){
+        /* Change classes before a pending or delayed mask check returns. */
+        closing=5000;
+        if(scenario==29){clock_us=300;return 1;}
+        return 0;
+    }
+    return 1;
+}
+int a733_mmc_platform_irq(struct a733_mmc_platform *p,int enable)
+{
+    assert(p==&platform && !enable && scenario!=27 && scenario!=29);
+    return 1;
+}
 static unsigned board_live_refusal(void){return 0;}
 void os_sd_write_progress(uint64_t allowance_us)
 {
@@ -192,6 +214,7 @@ enum a733_mmc_platform_result a733_mmc_platform_close(struct a733_mmc_platform *
 {
     (void)p;before_hardware(d);++close_calls;
     if(scenario==12){requested=1;closing=1000;}
+    if(scenario==28){assert(d==250);clock_us=d;closing=5000;return A733_MMC_INVALID;}
     if(scenario==23)closing+=5000;
     if(scenario>=22)return A733_MMC_INVALID;
     return scenario==7?A733_MMC_CLOSED:A733_MMC_PENDING;
@@ -270,11 +293,23 @@ int main(int argc,char **argv)
     assert(argc==2);scenario=atoi(argv[1]);
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
-    if(scenario==25){
+    if(scenario>=27){
+        requested=1;closing=250;
+        buffers=payload;
+        descriptor_lease.pool=(uintptr_t)&descriptor_pool;
+        if(scenario==28){
+            /* The 1.8 V reopen uses the same close and retention interval. */
+            assert(close_platform(OS_NO_DEADLINE_US)==A733_MMC_INVALID && close_calls==1 && clock_us==250);
+        } else {
+            os_sd_close_owner();
+            assert(mask_polls==1 && !close_calls && clock_us==(scenario==27?250u:300u));
+        }
+        assert(!retained && !released && opened && !close_proven && buffers==payload && descriptor_lease.pool);
+    } else if(scenario==25){
         /* Metadata can stay BUSY even without a supervisor deadline. */
         buffers=payload;
         descriptor_lease.pool=(uintptr_t)&descriptor_pool;
-        close_device(OS_NO_DEADLINE_US);
+        os_sd_close_owner();
         assert(clock_us==OS_SD_CLOSE_WORST_US && retained && retained==polls);
         assert(!released && opened && !close_proven && buffers==payload && descriptor_lease.pool);
     } else if(scenario>=18){
@@ -338,7 +373,7 @@ int main(int argc,char **argv)
                 if(scenario>=23){
                     descriptor_lease.pool=(uintptr_t)&descriptor_pool;
                     const uint64_t original=closing;
-                    close_device(closing);
+                    os_sd_close_owner();
                     if(scenario==23)assert(clock_us==original && retained==2 && polls==4);
                     if(scenario==24)assert(clock_us==550 && retained==1 && polls==3);
                     /* Identification can also finish in time for containment. */
@@ -379,12 +414,12 @@ int main(int argc,char **argv)
         assert(polls==8&&sleeps==2&&slept_us==1000+700&&yields==2+3&&milestones==1&&!retained);
         assert(clock_us==3*400+1000+5*30+700);
     }
-    else if(scenario==12){assert(!reentry_close());assert(close_calls==1&&!retained&&clock_us==1000);}
+    else if(scenario==12){assert(close_platform(OS_NO_DEADLINE_US)==A733_MMC_ERROR);assert(close_calls==1&&!retained&&clock_us==1000);}
     else if(scenario==13){assert(!pmic_wait());assert(!polls&&sleeps==1);}
     else if(scenario==6||scenario==7){
         /* A close that the controller did not prove keeps the buffers and descriptors that DMA may still use. */
         static uint8_t buffer;
-        buffers=&buffer;descriptor_lease.pool=(uintptr_t)&descriptor_pool;close_device(sd_deadline(OS_NO_DEADLINE_US));
+        buffers=&buffer;descriptor_lease.pool=(uintptr_t)&descriptor_pool;os_sd_close_owner();
         if(scenario==6){assert(!retained&&!released&&opened&&!close_proven&&clock_us==1000&&buffers==&buffer&&descriptor_lease.pool);}
         else {assert(!retained&&released==1&&!opened&&close_proven&&!buffers&&!descriptor_lease.pool);}
     } else if(scenario==10){assert(!recover_blocking());assert(recoveries==1&&polls==0);}
