@@ -3,17 +3,23 @@ import struct
 
 
 def decode(payload):
-    fields = ('ticks', 'queued', 'done', 'leading', 'mismatches', 'first_mismatch', 'silent', 'first', 'last',
+    fields = ('ticks', 'queued', 'done', 'leading', 'channels', 'mismatches', 'first_mismatch', 'silent', 'first', 'last',
               'queue_txcnt', 'queue_ista', 'queue_fsta', 'drain_txcnt', 'drain_ista', 'drain_fsta')
-    return dict(zip(fields, struct.unpack('<QhhHHHHhh6I', payload)))
+    record = dict(zip(fields, struct.unpack('<QhhBBHHHhh6I', payload)))
+    for phase in ('queue', 'drain'):
+        free = (record[phase + '_fsta'] >> 16) & 255
+        record[phase + '_buffered_words'] = 128 - free
+    return record
 
 
 def failures(record):
     if record['queued'] != 1 or record['done'] != 1:
         return ['Playback and loopback capture did not complete.']
     errors = []
-    if record['mismatches'] or record['first'] != 23093 or record['last'] != -32400:
+    endpoints = {1: (23093, -32400), 2: (1, -2048 - 29 * 1023)}
+    if record['mismatches'] or (record['first'], record['last']) != endpoints.get(record['channels']):
         errors.append('The received period differs from the 2048 transmitted samples.')
-    if not record['silent'] or record['leading'] + record['silent'] != 8:
+    if (not record['silent'] or record['leading'] + record['silent'] != 8 or
+            (record['channels'] == 2 and record['leading'])):
         errors.append('The capture did not end with the expected silence.')
     return errors

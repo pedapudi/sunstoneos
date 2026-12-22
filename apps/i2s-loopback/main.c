@@ -8,7 +8,8 @@ static int16_t pattern[LOOP_SAMPLES];
 static struct {
     uint64_t ticks;
     int16_t queued, done;
-    uint16_t leading, mismatches, first_mismatch, silent;
+    uint8_t leading, channels;
+    uint16_t mismatches, first_mismatch, silent;
     int16_t first, last;
     struct i2s_tx_observation queue_end, drain;
 } result;
@@ -24,11 +25,22 @@ void i2s_loopback_init(void)
 
 void i2s_loopback_main(void)
 {
-    /* An odd stride on 16-bit words gives distinct signed samples. */
-    for (unsigned i = 0; i < LOOP_SAMPLES; ++i)
-        pattern[i] = (int16_t)(0x5a35u + 197u * i);
+    int directory;
+    const int stereo = ss_file_stat("/input/stereo", NULL, &directory) == 0 && !directory;
+    result.channels = stereo ? 2 : 1;
+    if (stereo) {
+        /* Disjoint signs identify swapped slots. Different strides identify
+         * a repeated or dropped frame independently on either channel. */
+        for (int i = 0; i < LOOP_SAMPLES / 2; ++i) {
+            pattern[2 * i] = (int16_t)(1 + 17 * i);
+            pattern[2 * i + 1] = (int16_t)(-2048 - 29 * i);
+        }
+    } else {
+        for (unsigned i = 0; i < LOOP_SAMPLES; ++i)
+            pattern[i] = (int16_t)(0x5a35u + 197u * i);
+    }
     const uint64_t start = ss_counter_ticks();
-    result.queued = ss_i2s_play(16000, 1, pattern, sizeof(pattern));
+    result.queued = ss_i2s_play(16000, result.channels, pattern, sizeof(pattern));
     if (result.queued == 1) {
         /* The owner wakes this task on retirement or fault. Allow the
          * one-second DMA timeout and 500 ms for setup and teardown. */

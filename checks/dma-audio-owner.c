@@ -1304,6 +1304,8 @@ static void test_output(void)
             pump_owner(4);
         }
         assert(ss_i2s_play_done() == (good ? 1 : -1));
+        if (mode == SHORT) assert(audio_quiesce.value == ((AUD_F_TX_DRAIN_COUNT << 24) | 2048u));
+        if (mode == NO_PROGRESS) assert(audio_quiesce.value == (AUD_F_TX_QUEUE_COUNT << 24));
         if (good) {
             assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
             assert(!ss_i2s_play_done());
@@ -1318,7 +1320,13 @@ static void test_output(void)
 #include "../apps/i2s-loopback/main.c"
 static FILE *reports;
 static jmp_buf finished;
-static enum { ECHO, BAD_LAST, BAD_TAIL, RX_STALL } scenario;
+static enum { MONO, STEREO, SWAPPED, BAD_LAST, BAD_TAIL, RX_STALL } scenario;
+int ss_file_stat(const char *path, uint64_t *size, int *directory)
+{
+    assert(!strcmp(path, "/input/stereo"));
+    *directory = 0;
+    return scenario == MONO ? -1 : 0;
+}
 static unsigned phase;
 static uint64_t tx_start_us;
 uint64_t ss_counter_ticks(void) { return sim_now_us * 24u; }
@@ -1334,28 +1342,38 @@ void ss_finish(const void *record, size_t bytes)
 void ss_wait_until(uint64_t until)
 {
     assert(sim_now_us < until);
+    const unsigned channels = scenario == MONO ? 1u : 2u;
     if (!phase++) {
         pump_owner(4);
         assert((reg_i2s[I2S_CTL / 4u] & 0x10fu) == 0x10fu && reg_i2s[I2S_ICTL / 4u] == 0x88u);
         assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable && hw_dma.ch[2].irq_en == 12);
+        assert(reg_i2s[I2S_CHCFG / 4u] == (channels == 2 ? 0x11u : 0u));
+        assert(reg_i2s[I2S_TXSEL / 4u] == (channels == 2 ? 0x110003u : 0x100001u));
+        assert(reg_i2s[I2S_RXSEL / 4u] == (channels == 2 ? 0x110000u : 0x100000u));
+        assert(reg_i2s[I2S_TXMAP1 / 4u] == (channels == 2 ? 0x10u : 0u));
+        assert(reg_i2s[I2S_RXMAP3 / 4u] == (channels == 2 ? 0x100u : 0u));
         const struct a733_dma_descriptor *tx = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*tx));
         const struct a733_dma_descriptor *rx = (const void *)pa_to_host(hw_dma.ch[2].active_desc, sizeof(*rx));
         assert(desc_word(rx, 1) == 0x02532010u && desc_word(tx, 2) == 0x02532020u);
         assert(desc_word(tx, 3) == 4112 && desc_word(rx, 3) == 4112 && desc_word(rx, 5) == DMA_LINK_END);
         int16_t *dst = (void *)pa_to_host(desc_word(rx, 2), 4112);
-        memcpy(dst, pa_to_host(desc_word(tx, 1), 4112), 4112);
+        const int16_t *src = (const void *)pa_to_host(desc_word(tx, 1), 4112);
+        for (unsigned i = 0; i < 2056; ++i) {
+            if (i >= 2048) assert(!src[i]);
+            else if (channels == 2) assert((i & 1u) ? src[i] < 0 : src[i] > 0);
+            dst[i] = src[scenario == SWAPPED ? i ^ 1u : i];
+        }
         if (scenario == BAD_LAST) dst[2047] ^= 1;
         if (scenario == BAD_TAIL) dst[2055] ^= 1;
         tx_start_us = sim_now_us;
-        /* Model the queue interrupt with 64 sample periods still to go,
-         * one sample in flight and the rest buffered. */
-        sim_now_us += (2056u - 64u) * 1000000u / 16000u;
+        /* A frame is in flight and the FIFO holds the remaining words. */
+        sim_now_us += (2056u - 64u) * 1000000u / (16000u * channels);
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending = 4;
-        reg_i2s[I2S_FSTA / 4u] = (128u - 63u) << 16;
+        reg_i2s[I2S_FSTA / 4u] = (128u - (64u - channels)) << 16;
     } else if (phase == 2) {
         assert(reg_i2s[I2S_ICTL / 4u] == 8u && active_pin_leases);
-        sim_now_us += 4000;
+        sim_now_us += 4000u / channels;
         reg_i2s[I2S_FSTA / 4u] = 128u << 16;
         if (scenario != RX_STALL) {
             hw_dma.ch[2].enable = 0;
@@ -1366,14 +1384,14 @@ void ss_wait_until(uint64_t until)
         sim_now_us = audio->period_deadline_us;
         reg_i2s[I2S_ISTA / 4u] = BIT(6);
     }
-    reg_i2s[I2S_TXCNT / 4u] = (uint32_t)((sim_now_us - tx_start_us) * 16000u / 1000000u);
+    reg_i2s[I2S_TXCNT / 4u] = (uint32_t)((sim_now_us - tx_start_us) * 16000u / 1000000u) * channels;
     pump_owner(4);
 }
 
 static void test_loopback(void)
 {
     loopback = 1;
-    for (scenario = ECHO; scenario <= RX_STALL; ++scenario) {
+    for (scenario = MONO; scenario <= RX_STALL; ++scenario) {
         reset_all();
         boot_services(1);
         memset(&result, 0, sizeof(result));
@@ -1381,12 +1399,14 @@ static void test_loopback(void)
         if (!setjmp(finished)) i2s_loopback_main();
         assert(main_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario != RX_STALL) {
+            assert(result.channels == (scenario == MONO ? 1 : 2));
             assert(result.queue_end.txcnt == 2056u - 64u && !result.queue_end.ista);
+            assert(result.queue_end.txcnt + result.channels + 128u - (result.queue_end.fsta >> 16) == 2056);
             assert(result.drain.txcnt > 2056 && result.drain.ista == BIT(6));
             assert(result.drain.fsta == (128u << 16));
             assert(!result.leading && result.silent == 8u - (scenario == BAD_TAIL));
-            assert(result.mismatches == (scenario == BAD_LAST));
-            assert(result.first == 0x5a35 && result.last == (pattern[2047] ^ (scenario == BAD_LAST)));
+            assert(result.mismatches == (scenario == SWAPPED ? 2048 : scenario == BAD_LAST));
+            if (scenario == SWAPPED) assert(result.first == -2048 && result.last == 1 + 17 * 1023);
             if (scenario == BAD_LAST) assert(result.first_mismatch == 2047);
         }
         assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[2].enable);
@@ -1395,7 +1415,7 @@ static void test_loopback(void)
         assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE);
     }
     loopback = 0;
-    puts("PASS test 10: internal loopback application, corrupted PCM or silence and missing RX completion");
+    puts("PASS test 10: internal loopback application, mono, stereo, swapped slots, corruption and missing RX completion");
 }
 
 int main(int argc, char **argv)
