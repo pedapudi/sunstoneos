@@ -139,9 +139,17 @@ switching during recognition until an application needs it.
 
 **OS services.** Applications can copy 1 to 4,096 bytes between reserved
 pages with `ss_dma_submit_bytes`. The full-page call still works.
-On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md)
-through internal loopback. Callers can reuse their source immediately.
-The host model covers `ss_i2s_play_stop` and restart. The [layering audit](layering-audit.md)
+On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md).
+The main task cancelled playback, waited for retirement and started a
+second clip. Every sample matched in internal loopback. The submitting
+task can use `ss_i2s_wait_until` for capture, playback or cancellation.
+[PCM readers](designs/app-abi.md#replay-recorded-pcm-independently-of-i2s-capture)
+borrow recorded samples without reserving the capture device.
+
+Device owners use one base priority for task creation and priority lending.
+USB camera frames stay borrowed until release, including across detach.
+G2D and video decode calls wait for completion internally.
+The [layering audit](layering-audit.md)
 describes the storage boundary, board task slots and shared allocation
 rules. In the host model a held receive buffer and stalled write on one
 [USB serial port](usb-serial.md#addressing-serial-functions) leave other

@@ -65,8 +65,8 @@ Build [the OS image](os-image.md#build-an-os-image) with
 `-DSUNSTONE_APPLICATION=i2s-loopback` and target
 `sunstone-a733-os-i2s-loopback`. Without inputs the application sends
 2,048 mono samples. Supply `--input stereo=PATH` with a one-byte file
-to select a cancellation and restart with 257 stereo frames per clip. The application checks for the file by
-name. Confirm that [the decoder](../apps/i2s-loopback/host.py) reports
+to cancel and restart with 257 stereo frames per clip. The application
+checks for the file by name. Confirm that [the decoder](../apps/i2s-loopback/host.py) reports
 `channels` as 2 for a stereo run. The 24 MHz counter measures request
 through completion, including setup, drain and task wake.
 
