@@ -99,12 +99,14 @@ static int sweep(const char *path, const char *mode)
         .response = {ACCEL_OVERLAP_RELEASES, 0, 0, 280, 305, 421, 505, 23999},
     };
     /* Exercise the reader's actual accumulation with ties, unsorted
-     * outliers, a stale timer, a missing return and a second selection. */
+     * outliers, a stale timer, a missing return, a second selection and
+     * vector stamps outside the release-to-dispatch interval. */
     const unsigned wakes[] = {200, 240, 241, 200, 241, 241, 220, 221};
     for (unsigned i = 0; i < ACCEL_OVERLAP_RELEASES; ++i) {
         const uint64_t due = (uint64_t)(i + 1u) * 24000u;
         unsigned wake = i < sizeof(wakes) / sizeof(*wakes) ? wakes[i] : 48;
         const struct wake_stamps stamps = {
+            .vector = i == 10 ? due - 1 : i == 11 ? due + 13 : due + 5,
             .dispatch = i == 1 ? due - 1 : due + 12, .serviced = due + 15,
             .saved = i == 9 ? UINT64_MAX : due + 21, .selected = due + 30,
             .resumed = i == 8 ? 0 : due + 36,

@@ -115,9 +115,9 @@ def main():
     assert (control['wake_over_10us'], control['min_code'], control['max_code']) == (3, 112, 4095)
     assert control['wake']['p9999_us'] == 8.375 and control['response']['p9999_us'] == 25.625
     segments = control['segments']
-    assert segments['paired'] == 59997 and segments['unpaired'] == 3
-    assert segments['max_us'] == dict(dispatch=0.5, service=0.125, save=0.25, select=0.375,
-                                      restore=0.25, cleanup=8.542)
+    assert segments['paired'] == 59995 and segments['unpaired'] == 5
+    assert segments['max_us'] == dict(to_vector=0.208, prologue=0.292, service=0.125, save=0.25,
+                                      select=0.375, restore=0.25, cleanup=8.542)
     assert [row['release'] for row in segments['tail']] == [3, 5, 6, 2, 8, 7, 1]
     assert 'segments_us' not in segments['tail'][3]
     assert segments['tail'][0]['segments_us'] == segments['max_us']
@@ -161,10 +161,11 @@ def main():
     reject(start + 28, 4, 'core')
     reject(host.V9_BYTES, 60000, 'pairing')
     reject(host.V9_BYTES + 4, 1, 'totals')
-    tail = host.V9_BYTES + 60
+    tail = host.V9_BYTES + 64
     reject(tail, 5, 'slot')
-    reject(tail + 16, 14, 'intervals')
-    reject(tail + 4 + 6 * 28, 198, 'percentile')
+    reject(tail + 8, 13, 'intervals')
+    reject(tail + 12, 4, 'intervals')
+    reject(tail + 4 + 6 * 32, 198, 'percentile')
     reject(start + 28, 5, 'core')
     reject(start + 16, 4096, 'ADC')
     reject(start + 4, 60001, 'release counts')
