@@ -6,9 +6,9 @@ mode. It drives channels 0 to 4 on the header pads
 PD0 to PD4, and channel 5 on the fan's PD5. The board description lists PD5 at
 position 0, which applications name as `SS_PWM_FAN` (include/sunstone_pwm.h);
 `apps/fan-pwm` runs it at 40 kHz, the 600-tick period that the retired
-standalone fan image chose. The status LED on PL7 still has no owner: that image
-drove it as an active-high GPIO and was deleted on 2026-12-13 with the board
-session, without having run on the board. No thermal policy drives the fan.
+standalone fan image chose. The [halt supervisor](../apps/os/cpu-return.c) requests PL7 as an
+active-high GPIO and alternates its level once a second. It leaves the pin
+alone if the inherited state prevents a lease. No thermal policy drives the fan.
 Waveform, gate voltage, discharge time, off-current and visible LED behavior
 need physical qualification.
 

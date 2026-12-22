@@ -4,7 +4,7 @@
 recognition by default and can build with either NPU or GPU assistance.
 Port 3-1 ran the [pinned application](../../apps/mimus/source.json) and
 engine on the same 512-frame recording with eight workers in CPU, NPU
-and checked GPU configurations. The corpus and paced replay cover earlier revisions.
+and checked GPU configurations. The 32-recording corpus and paced replay cover earlier revisions.
 
 ## Recorded speech on the board
 
@@ -15,6 +15,7 @@ and checked GPU configurations. The corpus and paced replay cover earlier revisi
 | CPU, development corpus | All 32 recordings match their references. Aggregate compute is 0.027510× audio duration and the largest clip-level factor is 0.032972×. | [CPU qualification](mimus-cpu.md) |
 | CPU, paced replay | Six fresh sessions replay the 3.59 s clip with exact segmented output and normal return. Compute ranges from 92.585 to 92.719 ms. | `mimus-acceptance-summary` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | NPU subsampling and encoder, CPU front end and decoding | The same 512-frame clip takes 249.164 ms from WAV parsing through formatting (0.01218×), including 249.102 ms of compute. The 145-graph pack completes 772 jobs. Formatted text and feature checksum match the CPU reference, and the log-probability checksum matches the NPU simulator chain. Model load and graph preparation took 184.593 ms and 43.684 ms respectively, outside the recognition interval. | `1797917407238779442-fcf738b1` in [mimus.jsonl](../evidence/mimus.jsonl) |
+| NPU, 1,024 frames | After a 90-frame warmup, 40.92 s of audio took 737.111 ms from WAV parsing through formatting (0.01801×). One model load took 184.553 ms separately. The clip repeats the 512-frame recording twice. Text, punctuation, capitalization and both checksums matched. | [Record](../evidence/mimus.jsonl) `1797922275709117299-090b2107` |
 | GPU linear layers | The same 512-frame recording took 4,834.654 ms (0.23630×) with 336 GPU jobs and scalar CPU verification. Model load took 184.670 ms separately. Text and both checksums match CPU recognition. | `1797902839046937469-d62f16fa` in [mimus.jsonl](../evidence/mimus.jsonl) |
 
 The [0.05× performance goal](../goal.md)
@@ -55,7 +56,7 @@ The table indexes retained board results. The acceptance summary reports
 92.670 ms as the upper median of six pacing runs.
 
 <!-- evidence-table:begin -->
-17 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+18 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -76,4 +77,5 @@ The table indexes retained board results. The acceptance summary reports
 | `1797902839046937469-d62f16fa` | 2026-12-21 | 3-1 | `bd708822f279` | returned | passed | run_total 55.379 s, audio 20.46 s, frames 512 frames, total 4.83465e+06 µs, compute_time 4.83459e+06 µs, load 184670 µs, realtime_factor 0.236298 x, gpu_jobs 336 jobs |
 | `1797917407238779442-fcf738b1` | 2026-12-21 | 3-1 | `21b458a7565b` | returned | passed | run_total 82.632 s, audio 20.46 s, frames 512 frames, total 249164 µs, compute_time 249102 µs, load 184593 µs, npu_prepare 43684 µs, native_setup 2053 µs, jobs 772, copy_step 57895 µs |
 | `1797920291857289479-556b2ffc` | 2026-12-21 | 3-1 | `64d5a0425d2f` | returned | passed | run_total 113.831 s, load 184613 µs, short 42006 µs, long 249046 µs, elapsed 30.2184 s, short_repeats 104, long_repeats 104, worker_jobs 124384, delays 3860, last_npu_jobs 772 |
+| `1797922275709117299-090b2107` | 2026-12-21 | 3-1 | `64d5a0425d2f` | returned | passed | run_total 84.827 s, load 184553 µs, warmup 42016 µs, total 737111 µs, compute 737037 µs, samples 654720, frames 1024, jobs 2568, sub_values 180224, arena 1.02565e+07 bytes, step_copy 274745 µs |
 <!-- evidence-table:end -->

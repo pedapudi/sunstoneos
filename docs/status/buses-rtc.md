@@ -151,7 +151,8 @@ peripheral stalls remains open.
 
 The V1.2 schematic shows the power and run LEDs, the PWRON test point and
 reset net on sheet 5. BOOT is a dedicated ROM FEL input on a test pad.
-PL7 is a software-controllable status LED route with no current owner.
+The [halt supervisor](../../apps/os/cpu-return.c) can lease PL7 as a status
+LED if the pin is in its reset state. Visible flashing remains unverified.
 The PF JTAG alternative shares pins with microSD, so any debug fixture
 must account for storage ownership. The board manual's wired Ethernet
 test uses a USB adapter. An onboard Ethernet or infrared route still needs

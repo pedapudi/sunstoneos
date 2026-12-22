@@ -91,15 +91,17 @@ CPU0 owner. It gives neither ADC sample age nor an output-pin deadline.
 [Records](../evidence/latency.jsonl) `1797917593975903211-fa5a2b85`
 and `1797917863081268288-a16e8124`.
 
-With a timer-only `ss_sleep_until()` on CPU7, 60,000 instrumented wakes
-at 1 kHz had a p99.99 of 25.542 µs. Of these, 58,455 exceeded 10 µs.
-All reads finished within their period, with a maximum of 187.042 µs.
-Mean dispatch, rescheduling and cleanup took 3.642, 11.198 and 0.183 µs.
+On CPU7 the timer-only `ss_sleep_until()` and saved-frame prefetch gave a
+p99.99 of 24.542 µs across 60,000 instrumented wakes at 1 kHz. Of these,
+53,370 exceeded 10 µs. All reads finished within their period, with a
+maximum of 185.125 µs. Mean dispatch, rescheduling and cleanup took
+3.343, 9.750 and 0.203 µs.
 The scheduler interval includes preemption and timestamp overhead. It
 dominated each of the seven slowest wakes. Five CPU streams moved
-6.33 GB/s while GPU and NPU completed 3,628 and 80,271 jobs/s.
+6.33 GB/s while GPU and NPU completed 3,628 and 80,167 jobs/s.
 [Matched measurements](../evidence/latency.jsonl) `1797920185063072586-09734030`,
-`1797920500408334606-e1ae1bb7` and `1797921193921865053-16afb927`.
+`1797920500408334606-e1ae1bb7`, `1797921193921865053-16afb927` and
+`1797922412875372559-f45ea416`.
 
 ## Capabilities
 
@@ -145,7 +147,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-21 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+22 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -169,5 +171,6 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1797920185063072586-09734030` | 2026-12-21 | 3-1 | `7d910d64e8d4` | returned | passed | run_total 82.819 s, paired 60000 wakes, missed 0 reads, mean_dispatch 3.649 µs, mean_reschedule 11.451 µs, mean_cleanup 3.54 µs, wake_p9999 31.208 µs, wake_over_10us 59916 wakes, read_max 188.542 µs, gpu 3629.3 jobs/s, npu 80162.3 jobs/s, traffic 6.33 GB/s, peak 55.242 °C |
 | `1797920500408334606-e1ae1bb7` | 2026-12-21 | 3-1 | `2a781ed01421` | returned | passed | run_total 82.904 s, paired 60000 wakes, missed 0 reads, mean_dispatch 3.683 µs, mean_reschedule 11.184 µs, mean_cleanup 3.424 µs, wake_p9999 30.875 µs, wake_over_10us 59929 wakes, read_max 212.792 µs, gpu 3628.6 jobs/s, npu 80251.8 jobs/s, traffic 6.33 GB/s, peak 59.458 °C |
 | `1797921193921865053-16afb927` | 2026-12-21 | 3-1 | `ff3a83baf903` | returned | passed | run_total 82.937 s, paired 60000 wakes, missed 0 reads, mean_dispatch 3.642 µs, mean_reschedule 11.198 µs, mean_cleanup 0.183 µs, wake_p9999 25.542 µs, wake_over_10us 58455 wakes, read_max 187.042 µs, gpu 3628 jobs/s, npu 80271 jobs/s, traffic 6.33 GB/s, peak 56.792 °C |
+| `1797922412875372559-f45ea416` | 2026-12-21 | 3-1 | `490c1c44c403` | returned | passed | run_total 82.945 s, paired 60000 wakes, missed 0 reads, mean_dispatch 3.343 µs, mean_reschedule 9.75 µs, mean_cleanup 0.203 µs, wake_p9999 24.542 µs, wake_over_10us 53370 wakes, read_max 185.125 µs, gpu 3628 jobs/s, npu 80167.3 jobs/s, traffic 6.33 GB/s, peak 56.73 °C |
 | `1797899990885859274-de5a7821` | 2026-12-22 | 3-1 | `8bdb560c33ae` | returned | passed | run_total 83.181 s, mixed 60.0042 s, progress_intervals 60, gpu_jobs 217322, npu_jobs 4.81463e+06, stream_sweeps 45349, gpu_min_per_interval 3613, npu_min_per_interval 79711, stream_min_per_worker_interval 135, gpu_none 7448.8 jobs/s, npu_none 167335 jobs/s, gpu_mixed 3622 jobs/s, npu_mixed 80243.8 jobs/s, stream_mixed 6.34 GB/s, gpu_loss 51.37 %, npu_loss 52.05 %, stream_cpu7 9.07 GB/s, gpu_cpu7 4860.2 jobs/s, npu_cpu7 117007 jobs/s, thermal_rows 481, peak_cpub 54.064 °C, peak_ddr 50.902 °C, peak_npu 49.166 °C, peak_cpul 54.374 °C, peak_gpu 51.026 °C, stale 0, mismatches 0, old_prediction_misses 7 |
 <!-- evidence-table:end -->

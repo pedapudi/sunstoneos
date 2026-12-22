@@ -1109,7 +1109,11 @@ span, and whether any span contains a Device or non-cacheable access is open. A 
 33 000 cycles, 0.5 µs per refill if the refills serialize behind a saturated DRAM,
 whereas the barrier drain alone would need about 8 µs per `DSB`; the refill reading
 fits better. Spans therefore shorten with fewer distinct lines per entry or
-overlapped fetches (prefetch, not implemented). The values are in the records
+overlapped fetches. On the native non-MPU port with a full FP frame,
+notification expiry prefetches the saved context of a queued higher-priority
+task before the outgoing frame save on IRQ exit. The hint changes no
+selection or synchronization rule. [Mixed-load timing](../status/latency.md#control-work-under-sustained-load)
+covers a shared A76 core. The masked-span values are in the records
 `scheduler-partitioned-masked-span-instruction-mix`, `1793591168258054823-33d41fe5`
 and `1793593624607852116-12606140`. PMU instrumentation compiles out when disabled.
 

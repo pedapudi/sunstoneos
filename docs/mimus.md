@@ -83,5 +83,15 @@ input from `1793516356151336408-cac6790a` then the 512-frame input from
 then require `RACE` parity and worker mask `ff`. The single-result decoder
 reports only the last clip's accelerator totals.
 
+For the 1,024-frame check, use `<8sI` with `MIMUSC01` and count 2,
+then the same record layout. Warm up with the 90-frame clip. For the
+second record, duplicate the 512-frame PCM inside one WAV header with
+the updated length. The 654,720 samples reproduce the pinned `s1024`
+features. Check feature CRC `80c3655f` and the NPU log-probability CRC
+`a6749170` from the application's `mimus-cpu-stages.py`. The frozen
+decoder extends the two standard references with the host transcript
+for this clip. Verify its marks and capitals separately.
+[Board record](evidence/mimus.jsonl) `1797922275709117299-090b2107`.
+
 Headset pairing and capture, keyboard delivery and network fallback still
 require board qualification.

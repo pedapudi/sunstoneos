@@ -128,6 +128,7 @@ executes; it does not show that a physical core wakes from `WFI`. A board
 run must show EL0 `WFI` with `nTWI` on all eight cores under the
 scheduler, woken by SGI0 and by PPI30, with no time-slice SGIs to idle cores.
 
-Core power-off and power-on through EL3, core retention, cluster or DSU
-power-down and tickless idle are not implemented. The design records why and
-the conditions under which core power-off returns.
+The OS does not yet support EL3 core power cycling, core retention or
+cluster and DSU power-down. Native OS images use one-shot timers on
+all eight cores. The [idle measurements](status/latency.md#cpu0-one-shot-timer-wakes)
+do not yet establish wake bounds or energy savings for the current scheduler.

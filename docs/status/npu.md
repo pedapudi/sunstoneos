@@ -74,8 +74,11 @@ keeps up to two step jobs in flight, with one tensor link per layer.
 
 Host simulator runs yield the CPU transcript at 90, 300, 512 and 1024 frames.
 On 12 held-out utterances the simulator chain and CPU both produce 5.63%
-word error rate (8 errors in 142 words). The board reproduced the 90- and 512-frame transcripts with
-the same model loaded across 210 transcriptions. [Recognition status](mimus.md)
+word error rate (8 errors in 142 words). The board reproduced the 90- and
+512-frame transcripts across 210 transcriptions with one model load.
+The 1,024-frame clip used
+2,568 NPU jobs with no reported saturation and 10,256,544 bytes of arena
+space. Step copies occupied 274.745 ms of CPU time and can overlap NPU work. [Recognition status](mimus.md)
 
 The [Swish and multiply pair](../npu.md#prepare-swish-and-multiplication-across-two-fetches)
 spans two fetches. The intermediate and final tensors matched byte for byte
@@ -103,8 +106,8 @@ boundary. The two rounds give no evidence of a throughput gain.
 4. [Passive CPU cooling](power-thermal.md) allows NPU work to continue.
    Qualify thermal STOP, stale readings and sustained inference under load,
    then card-booted NPU use with an admitted graph pack. [Resident NPU](../designs/resident-npu.md)
-5. Extend recognition beyond 512 frames and qualify paced replay with
-   the same model and reference checks.
+5. Qualify the warm corpus and paced NPU replay with the same model and
+   reference checks.
    Qualify live input and representative concurrent radio or headset use
    when peripherals are available. The external compiler remains the graph
    generation dependency. [Compiler record](../npu-compiler.md)

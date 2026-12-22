@@ -92,7 +92,7 @@ Pin an NPU queue producer to `ss_npu_core()` before opening the queue. On
 3-1 the [two-fetch Swish and multiply pair](npu.md#prepare-swish-and-multiplication-across-two-fetches)
 verified both outputs after gated idle and replay. The [speech workload](status/mimus.md)
 alternated 90 and 512 frames for 210 transcriptions on eight CPU workers with
-NPU assistance. A separate [GPU run](status/gpu.md)
+NPU assistance. A 1,024-frame clip took 0.01801× audio duration after warmup. A separate [GPU run](status/gpu.md)
 on 3-1 completed 40,056 jobs and verified all 520 vector output words.
 The queue shut down cleanly. The serial p99 reached 109.167 µs against
 a 50 µs goal. The injected timeout
@@ -101,7 +101,8 @@ DMA still needs proof.
 
 **Sustained concurrency.** The [one-minute comparisons](status/latency.md#control-work-under-sustained-load)
 on 3-1 met every GPADC0 read deadline with five streams and both queues
-advancing. The timer-only wait on CPU7 had 25.542 µs p99.99 wake latency.
+advancing. The CPU7 timer-only wait with saved-frame prefetch had 24.542 µs
+p99.99 wake latency.
 Rescheduling dominated the seven slowest wakes. For the 10 µs goal,
 distinguish preemption from kernel lock contention before changing the
 scheduler. Check a quiet core and account for displaced memory traffic. Physical GPIO response remains open.
