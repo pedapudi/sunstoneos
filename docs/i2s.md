@@ -1,13 +1,32 @@
-# I2S0 receive on the 40-pin header
+# I2S0 on the 40-pin header
 
 I2S0 is the digital-audio controller routed to the 40-pin header.
-The integrated OS configures receive through the [shared DMA0/I2S0
+The integrated OS configures capture and finite output through the [shared DMA0/I2S0
 owner](i2s-stream.md). The pure format planner in
 [a733_i2s.c](../drivers/audio/a733_i2s.c) computes receive register settings,
-clock divisors, pin choices and DMA access width. The supported OS path is
-controller-clocked receive. Header playback, external clock input, wider TDM
+clock divisors, pin choices and DMA access width. Applications can capture
+audio or request experimental playback. External clock input, wider TDM
 frames and device power transitions remain open. See [audio status](status/audio.md)
 for the tested scope.
+
+## Finite output
+
+One application task chooses capture or playback for a boot. To request
+output, call [ss_i2s_play](../include/sunstone_app.h) with the sample rate,
+channel count and a 4,096-byte buffer of signed 16-bit PCM. The first
+accepted request binds that buffer and format for all runs. Keep it
+allocated and wait for `ss_i2s_play_done()` to return 1 before refilling
+it. Each request transmits one period on DMA0 channel 0. RAM copies
+continue on channel 1. Runs have gaps between them.
+
+The [owner](../apps/os/audio.c) appends eight silent samples so the last
+data frame precedes the end of the FIFO. The A733 manual §17.1.8.11 defines
+TXCNT as writes into that FIFO. After a clean DMA completion with the full
+sample count, the owner allows time for a full FIFO and one more frame,
+then checks for an empty FIFO and retires the channel. A late interrupt
+that first observes underrun at DMA completion fails the run. The
+`ss_i2s_play_done` result covers these checks. Physical output timing
+and the last data frame still need a logic analyzer.
 
 ## Internal loopback measures DMA period handling
 
@@ -24,8 +43,8 @@ leave external signal fidelity open. [Board evidence](evidence/audio.jsonl).
 
 The [board wiring record](board-wiring.md) identifies schematic sheets 14 and 18.
 The pinned device tree assigns I2S0 registers at `0x02532000`, a `0xa0`-byte
-window, and DMA0 request 3 for receive and transmit. The RX FIFO is at offset
-`0x10`. The pin controller assigns function 3 to each selected pin below.
+window, and DMA0 request 3 for receive and transmit. The RX and TX FIFOs are at offsets
+`0x10` and `0x20`. The pin controller assigns function 3 to each selected pin below.
 The schematic establishes the routes. Electrical operation remains unqualified.
 
 | Signal | Header pin | SoC pin | Ownership |
@@ -101,7 +120,7 @@ and stop are described in [I2S0 receive stream](i2s-stream.md).
 ## Focused evidence
 
 The [shared owner check](../checks/dma-audio-owner.py) models the current finite
-and cyclic receive paths, DMA contention, cache operations, drain and fault
+and cyclic receive paths, finite output, DMA contention, cache operations, drain and fault
 handling. The [image check](../checks/os-image-audio.py) compares the admitted
 rate family with the pinned source and checks the linked state allocation.
 The [archived check record](evidence/i2s.jsonl) preserves measurements for

@@ -1,8 +1,8 @@
 #ifndef SUNSTONE_OS_DMA_INTERNAL_H
 #define SUNSTONE_OS_DMA_INTERNAL_H
 /* Internal direct interface between the shared DMA0 owner (apps/os/dma.c) and
- * the I2S0 capture path (apps/os/audio.c), which run on the same core-0 task
- * so channel 0 (I2S0 RX) and channel 1 (RAM copy) share DMA0 INTID 143 with
+ * the I2S0 audio path (apps/os/audio.c), which run on the same core-0 task
+ * so channel 0 (I2S0 RX or TX) and channel 1 (RAM copy) share DMA0 INTID 143 with
  * zero cross-task IPC and no callback tables. */
 #include <stddef.h>
 #include <stdint.h>

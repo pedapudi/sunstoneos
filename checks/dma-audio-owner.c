@@ -1,6 +1,6 @@
 /* Exercise the real DMA0 and I2S0 straight-line device owner (apps/os/dma.c, apps/os/audio.c,
  * apps/os/capture.c) and pure encoders (drivers/dma/a733_dma.c, drivers/audio/a733_i2s.c) against a
- * hardware model of the sun60iw2 DMA0 (0x04601000, INTID 143), I2S0 (0x02032000), CCU (0x02002000),
+ * hardware model of the sun60iw2 DMA0 (0x04601000, INTID 143), I2S0 (0x02532000), CCU (0x02002000),
  * GIC-600 (0x03400000), cache and unified memory.
  *
  * Covers:
@@ -310,8 +310,10 @@ int os_owner_clock_release(struct a733_clock_token *token)
 int os_owner_pins(uint64_t owner, const struct a733_pin_request_banked *reqs, unsigned count,
     struct a733_pin_lease_banked *out, int *retained)
 {
-    (void)owner; (void)reqs;
-    assert(count == 3);
+    assert(owner == A733_BOARD_AUDIO_OWNER && count == 3);
+    assert(reqs[0].pin == 5 && reqs[1].pin == 6 && reqs[2].pin == (audio->client.playback ? 7u : 8u));
+    for (unsigned i = 0; i < count; ++i)
+        assert(reqs[i].bank == A733_PIN_B && reqs[i].desired.function == 3);
     if (retained) *retained = 0;
     if (inject_pin_fail) return 0;
     out->id = ++pin_lease_count;
@@ -362,7 +364,12 @@ int aarch64_device_translate(uintptr_t va, int write, struct aarch64_translation
 
 int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t base, size_t bytes)
 {
-    assert((base & 63u) == 0 && bytes > 0);
+    /* Mirror aarch64_device_cache on the board with its 64-byte cache stride. */
+    if (!base || !bytes || ((base | bytes) & 63u) || base > UINTPTR_MAX - bytes ||
+        (op != AARCH64_CACHE_CLEAN && op != AARCH64_CACHE_CLEAN_INVALIDATE && op != AARCH64_CACHE_INVALIDATE))
+        return 0;
+    if (audio && audio->client.playback && base == (uintptr_t)audio->period_bufs)
+        assert(op == AARCH64_CACHE_CLEAN && bytes == 4160);
     if (op == AARCH64_CACHE_CLEAN || op == AARCH64_CACHE_CLEAN_INVALIDATE) ++cache_cleans;
     if (op == AARCH64_CACHE_INVALIDATE || op == AARCH64_CACHE_CLEAN_INVALIDATE) ++cache_invalidates;
     return 1;
@@ -493,10 +500,16 @@ void os_owner_wr(uintptr_t a, uint32_t v)
             return;
         }
         if (off == I2S_FCTL) {
+            if (v & BIT(25)) reg_i2s[I2S_FSTA / 4u] = 128u << 16;
             /* RX/TX flush bits (24, 25) self-clear immediately. */
             reg_i2s[off / 4u] = v & ~(UINT32_C(3) << 24);
             return;
         }
+        if (off == I2S_ICTL && (v & BIT(7))) {
+            assert(hw_dma.ch[0].enable && !(reg_i2s[I2S_CTL / 4u] & BIT(2)));
+            reg_i2s[I2S_FSTA / 4u] = 120u << 16; /* first burst before TXEN */
+        }
+        if (off == I2S_CTL && (v & BIT(2))) assert(reg_i2s[I2S_FSTA / 4u] == (120u << 16));
         reg_i2s[off / 4u] = v;
         return;
     }
@@ -1213,6 +1226,80 @@ static void test_dma_faults_and_stats_distinction(void)
     puts("PASS test 8: DMA0 adoption refusal (unadmitted) and ch1 timeout containment (admitted)");
 }
 
+static void test_output(void)
+{
+    int16_t samples[2048];
+    for (unsigned i = 0; i < 2048; ++i) samples[i] = (int16_t)(i + 1u);
+    struct os_audio_stream_config cfg = {
+        .format = {48000u, 2u, 16u, {0}}, .period_bytes = sizeof(samples), .playback = samples,
+    };
+    enum { GOOD, UNDERRUN, SHORT, STUCK, CANCEL, PIN_BUSY, STOP_FAILED };
+    for (unsigned mode = GOOD; mode <= STOP_FAILED; ++mode) {
+        reset_all();
+        boot_services(1);
+        cfg.periods = 1;
+        assert(!os_audio_stream_configure(&cfg));
+        assert(ss_i2s_play_done() == -1);
+        assert(ss_i2s_play(44100, 2, samples, sizeof(samples)) == -1);
+        assert(ss_i2s_play(48000, 2, samples, sizeof(samples) - 2u) == -1);
+        assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
+        assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 0);
+        assert(ss_i2s_play(48000, 1, samples, sizeof(samples)) == -1);
+        const struct ss_audio_format mic = {16000, 1, 16, 2048, 2048};
+        assert(os_audio_capture_open(&mic, (uint8_t *)samples, sizeof(samples)) == -1);
+        inject_pin_fail = mode == PIN_BUSY;
+        pump_owner(4);
+        if (mode == PIN_BUSY) {
+            assert(os_audio_failed() && !active_pin_leases && !hw_dma.ch[0].enable);
+            continue;
+        }
+        assert(!ss_i2s_play_done() && active_pin_leases == 1);
+        assert((reg_i2s[I2S_CTL / 4u] & 0x107u) == 0x105u && reg_i2s[I2S_ICTL / 4u] == 128u);
+        assert(reg_i2s[0x34 / 4] == 0x110003u && reg_i2s[0x48 / 4] == 0x10u);
+        const struct a733_dma_descriptor *d = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*d));
+        assert(((desc_word(d, 0) >> 16) & 0x13fu) == 0x103u && desc_word(d, 2) == 0x02532020u);
+        assert(desc_word(d, 3) == sizeof(samples) + 16u && desc_word(d, 5) == DMA_LINK_END);
+        const uint16_t *src = (const void *)pa_to_host(desc_word(d, 1), desc_word(d, 3));
+        assert(!memcmp(src, samples, sizeof(samples)));
+        for (unsigned i = 2048; i < 2056; ++i) assert(!src[i]);
+        if (mode == CANCEL || mode == STOP_FAILED) {
+            reject_disable = mode == STOP_FAILED;
+            assert(!os_audio_stream_stop());
+            pump_owner(4);
+            assert(ss_i2s_play_done() == -1 && os_audio_failed() == reject_disable);
+            trigger_os_stop();
+            assert(active_pin_leases == (mode == STOP_FAILED));
+            continue;
+        }
+        if (mode == GOOD) verify_copy_still_works();
+        hw_dma.ch[0].enable = 0;
+        hw_dma.ch[0].pending |= 4u;
+        reg_i2s[I2S_TXCNT / 4u] = mode == SHORT ? 2048u : 2056u;
+        if (mode == UNDERRUN) reg_i2s[I2S_ISTA / 4u] = BIT(6);
+        pump_owner(4);
+        if (mode == GOOD || mode == STUCK) {
+            assert(!ss_i2s_play_done() && active_pin_leases && !reg_i2s[I2S_ICTL / 4u]);
+            if (mode == GOOD) {
+                reg_i2s[I2S_FSTA / 4u] = 128u << 16;
+                reg_i2s[I2S_ISTA / 4u] = BIT(6);
+            }
+            sim_now_us += 1354; /* 65 frames at 48 kHz need 1354.17 us */
+            pump_owner(4);
+            assert(!ss_i2s_play_done() && active_pin_leases);
+            ++sim_now_us;
+            pump_owner(4);
+        }
+        assert(ss_i2s_play_done() == (mode == GOOD ? 1 : -1));
+        if (mode == GOOD) {
+            assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
+            assert(!ss_i2s_play_done());
+        }
+        assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[0].irq_en);
+        trigger_os_stop();
+    }
+    puts("PASS test 9: TX PCM and silence, shared DMA, tail drain, cancellation and fault retention");
+}
+
 int main(void)
 {
     test_untouched_and_idle_stop();
@@ -1223,6 +1310,7 @@ int main(void)
     test_concurrent_i2s_and_copy();
     test_audio_fault_containment();
     test_dma_faults_and_stats_distinction();
-    puts("PASS dma-audio-owner: all 8 real-owner test suites passed");
+    test_output();
+    puts("PASS dma-audio-owner: all 9 real-owner test suites passed");
     return 0;
 }
