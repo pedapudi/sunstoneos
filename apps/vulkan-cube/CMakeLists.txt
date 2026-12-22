@@ -13,5 +13,8 @@ if(SUNSTONE_THERMAL_PERF_PASSIVE_MC)
   set_property(SOURCE "${SUNSTONE_SOURCE_ROOT}/apps/os/thermal.c" TARGET_DIRECTORY sunstone-a733-os-core
                APPEND PROPERTY COMPILE_DEFINITIONS SUNSTONE_THERMAL_PERF_PASSIVE_MC=44000)
   target_compile_definitions(vulkan-cube PRIVATE CUBE_COOLING=1)
+  set(observer "${CMAKE_CURRENT_SOURCE_DIR}/admission.c")
+  target_sources(sunstone-a733-os-core PRIVATE "${observer}")
+  set_property(TARGET vulkan-cube APPEND PROPERTY SUNSTONE_APPLICATION_INPUTS "${observer}")
   target_link_options(sunstone-a733-os-core INTERFACE -Wl,--wrap=os_gpu_vulkan_admit)
 endif()

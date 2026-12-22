@@ -22,32 +22,16 @@ struct summary {
 };
 #ifdef CUBE_COOLING
 #include "cooling.h"
-#include "sunstone_gpu_vulkan.h"
+#include "admission.h"
 struct trial {
     uint32_t pair, rotations;
     struct pair_time timing;
     struct observation before, step, restored;
-    struct ss_thermal_status completed, entering, admitted;
+    struct ss_thermal_status completed;
+    struct cube_admission admission;
 };
 _Static_assert(sizeof(struct trial) == 1048, "cooling result layout");
 static struct cube_scene *trial_scene;
-static struct trial *armed;
-
-/* ss_gpu_vk_call checks the owner task before admission. During a draw
- * pair only RENDER uses this path. Capture its first admission even if
- * Mesa defers the timeline waiter until the second submit. */
-int __real_os_gpu_vulkan_admit(void);
-int __wrap_os_gpu_vulkan_admit(void);
-int __wrap_os_gpu_vulkan_admit(void)
-{
-    struct trial *t = armed;
-    if (!t) return __real_os_gpu_vulkan_admit();
-    armed = NULL;
-    ss_thermal_status(&t->entering);
-    int status = __real_os_gpu_vulkan_admit();
-    if (status == SS_GPU_VK_OK) ss_thermal_status(&t->admitted);
-    return status;
-}
 #endif
 static struct pair_time current;
 static struct report {
@@ -296,7 +280,7 @@ static void draw_window(unsigned pair, int begin)
         request(pair);
 #ifdef CUBE_COOLING
         if (pair && pair == t->pair) {
-            armed = t;
+            cube_measure_admission(&t->admission);
             /* Finish this rotation and replay all 60 matrices at least once. */
             trial_scene->rotations = t->rotations = pair / PAIRS + 2;
         }
@@ -306,7 +290,7 @@ static void draw_window(unsigned pair, int begin)
         current.end = ticks();
 #ifdef CUBE_COOLING
         if (pair && pair == t->pair) {
-            armed = NULL;
+            cube_measure_admission(NULL);
             /* The time in Vulkan counts against the restoration budget. */
             uint64_t elapsed = (current.end - current.begin) / 24;
             if (elapsed >= 20000000 || !observe(&t->restored, 0, 20000000 - elapsed))

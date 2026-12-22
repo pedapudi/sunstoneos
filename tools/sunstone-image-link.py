@@ -230,6 +230,9 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     for library in ('fat32_rw.h', 'a733_storage_digest.h'):
         text = re.sub(r'/\*.*?\*/|//[^\n]*', '', (kit / library).read_text(), flags=re.S)
         public_calls |= set(re.findall(r'\b((?:fwr|storage_digest)_[a-z0-9_]+)\s*\([^;{}]*\)\s*;', text))
+    # Only the cube cooling image records policy around Vulkan admission.
+    if '__wrap_os_gpu_vulkan_admit' in linked:
+        public_calls.add('cube_measure_admission')
     # A measurement call, not part of the application kit: an image built with SUNSTONE_TLBI_ISSUER links the issuer's
     # sample copy (include/sunstone_tlbi.h), which the scheduler measurement application reads.
     public_calls.add('sunstone_tlbi_sample')
