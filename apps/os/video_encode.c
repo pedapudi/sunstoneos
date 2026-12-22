@@ -100,7 +100,7 @@ enum {VE_WORK_SLOTS=2};
 struct ve_slot {
     struct ss_video_encode_job job;
     struct ss_video_encode_done done;
-    unsigned prepared;              /* 0 not yet, 1 prepared, 2 refused */
+    unsigned prepared;              /* JPEG lookahead only: 0 pending, 1 prepared, 2 refused */
     uint64_t ticket;                /* nonzero, names the loaded submission */
     uint8_t *src,*dst;
     uint32_t in_pages,out_cap;
@@ -820,50 +820,44 @@ static int h264_prepare(struct ve_slot *f)
     struct ve_h264 *h=&ve.h264;
     const struct ss_video_encode_job *j=&f->job;
     const uint64_t from=begin_prepare(f);
-    int r;
     struct a733_h264_encode_sizes z;
     const uint32_t fmt=j->format<sizeof(format_of)/sizeof(*format_of)?format_of[j->format]:0;
-    if(now_us()>=f->until)r=refuse(VE_STEP_ENCODE_TIMEOUT,0);
-    else if(j->codec!=SS_VIDEO_CODEC_H264||!fmt||!a733_h264_encode_sizes(j->width,j->height,j->stride,fmt-1u,&z)||j->quality||(j->flags&~(SS_VIDEO_ENCODE_HASH|SS_VIDEO_ENCODE_KEY)))
-        r=refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->width);
-    else if(h->allocated&&(j->width!=h->width||j->height!=h->height||j->stride!=h->stride||fmt-1u!=h->format))
-        r=refuse(VE_STEP_ENCODE_PARAMS,0x100u|j->width); /* one picture size per open */
-    else if(j->input_bytes<z.input)r=refuse(VE_STEP_ENCODE_INPUT,2);
-    else if((j->input_offset&4095)||(j->output_offset&4095)||(j->output_bytes&4095)||!j->output_bytes||j->input_base==j->output_base)
-        r=refuse(VE_STEP_ENCODE_OUTPUT,3);
-    else{
-        f->in_pages=input_pages(j,fmt-1u);
-        f->out_cap=j->output_bytes;
-        if(j->output_bytes>A733_H264_ENCODE_MAX_RING_BYTES||
-           (ve.stream.h264_picture_bytes&&j->output_bytes>ve.stream.h264_picture_bytes))
-            r=refuse(VE_STEP_ENCODE_OUTPUT,j->output_bytes);
-        else r=prepare_buffers(f,0);
-        if(r==1){
-            if(!h->allocated){
-                uint32_t picture_bytes=ve.stream.h264_picture_bytes;
-                const uint64_t capacity=ve.buffers[1].buffer.bytes;
-                if(!picture_bytes)
-                    picture_bytes=capacity>A733_H264_ENCODE_MAX_RING_BYTES?A733_H264_ENCODE_MAX_RING_BYTES:(uint32_t)capacity;
-                const int e=h264_scratch(&z,picture_bytes);
-                if(e){
-                    r=refuse_scratch((uint32_t)e);f->prepared=2;return r;
-                }
-                h->picture_bytes=picture_bytes;h->width=j->width;h->height=j->height;h->stride=j->stride;h->format=fmt-1u;
-                h->hlen=(unsigned)a733_h264_encode_headers(j->width,j->height,h->headers);
-                static const struct a733_h264_encode_platform_ops ops={0,0,0,h264_prime,h264_copied,0,0,0,0};
-                if(!h->hlen||!a733_h264_encode_platform_attach(&h->plat,&ve.platform.encoder,&ops,NULL)){
-                    r=refuse_scratch(0x20);f->prepared=2;return r;
-                }
-                h->allocated=1;
-            }
-            f->src=(uint8_t *)(uintptr_t)(j->input_base+j->input_offset);
-            f->dst=(uint8_t *)(uintptr_t)(j->output_base+j->output_offset);
-            f->in_iova=ve.buffer[0].iova+j->input_offset;f->out_iova=0;
-            if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)f->src,f->in_pages))r=refuse(VE_STEP_ENCODE_MEMORY,1);
-            else{f->prepared=1;f->prepare_ticks=ss_counter_ticks()-from;return 1;}
-        }
+    if(now_us()>=f->until)return refuse(VE_STEP_ENCODE_TIMEOUT,0);
+    if(j->codec!=SS_VIDEO_CODEC_H264||!fmt||!a733_h264_encode_sizes(j->width,j->height,j->stride,fmt-1u,&z)||
+       j->quality||(j->flags&~(SS_VIDEO_ENCODE_HASH|SS_VIDEO_ENCODE_KEY)))
+        return refuse(VE_STEP_ENCODE_PARAMS,j->format<<24|j->width);
+    if(h->allocated&&(j->width!=h->width||j->height!=h->height||j->stride!=h->stride||fmt-1u!=h->format))
+        return refuse(VE_STEP_ENCODE_PARAMS,0x100u|j->width); /* one picture size per open */
+    if(j->input_bytes<z.input)return refuse(VE_STEP_ENCODE_INPUT,2);
+    if(((j->input_offset|j->output_offset|j->output_bytes)&4095)||!j->output_bytes||j->input_base==j->output_base)
+        return refuse(VE_STEP_ENCODE_OUTPUT,3);
+    if(j->output_bytes>A733_H264_ENCODE_MAX_RING_BYTES||
+       (ve.stream.h264_picture_bytes&&j->output_bytes>ve.stream.h264_picture_bytes))
+        return refuse(VE_STEP_ENCODE_OUTPUT,j->output_bytes);
+
+    f->in_pages=input_pages(j,fmt-1u);
+    f->out_cap=j->output_bytes;
+    if(prepare_buffers(f,0)!=1)return -1;
+    if(!h->allocated){
+        uint32_t picture_bytes=ve.stream.h264_picture_bytes;
+        const uint64_t capacity=ve.buffers[1].buffer.bytes;
+        if(!picture_bytes)
+            picture_bytes=capacity>A733_H264_ENCODE_MAX_RING_BYTES?A733_H264_ENCODE_MAX_RING_BYTES:(uint32_t)capacity;
+        const int e=h264_scratch(&z,picture_bytes);
+        if(e)return refuse_scratch((uint32_t)e);
+        h->picture_bytes=picture_bytes;h->width=j->width;h->height=j->height;h->stride=j->stride;h->format=fmt-1u;
+        h->hlen=(unsigned)a733_h264_encode_headers(j->width,j->height,h->headers);
+        static const struct a733_h264_encode_platform_ops ops={0,0,0,h264_prime,h264_copied,0,0,0,0};
+        if(!h->hlen||!a733_h264_encode_platform_attach(&h->plat,&ve.platform.encoder,&ops,NULL))
+            return refuse_scratch(0x20);
+        h->allocated=1;
     }
-    f->prepared=2;return r;
+    f->src=(uint8_t *)(uintptr_t)(j->input_base+j->input_offset);
+    f->dst=(uint8_t *)(uintptr_t)(j->output_base+j->output_offset);
+    f->in_iova=ve.buffer[0].iova+j->input_offset;
+    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)f->src,f->in_pages))return refuse(VE_STEP_ENCODE_MEMORY,1);
+    f->prepare_ticks=ss_counter_ticks()-from;
+    return 1;
 }
 static uint32_t h264_at(void){return (uint32_t)ve.h264.run.state<<16|ve.h264.run.index;}
 /* Poll the executor to state; a poll that changes nothing (a busy lock, or the part's header-ready bit not yet set) blocks 10 us. */
@@ -931,12 +925,13 @@ static int h264_finish(struct ve_slot *f)
 /* One picture, from its preparation to its answer: 1 to go on, 0 when the service faulted. The device encodes it alone: the
  * ring is copied out before the next picture starts. A picture the caller does not get ends its sequence: the next one is an
  * IDR, because a predicted picture would refer to the missing one. */
-static int h264_one(uint64_t n)
+static int h264_one(struct ve_slot *f,uint64_t n)
 {
-    struct ve_slot *f=load_work(n);
-    video_unit_clear(&ve.u);
-    if(!f->prepared)(void)h264_prepare(f);
-    if(f->prepared!=1){if(phase()!=VU_OPEN)return 0;frame_done(n,-1);return 1;}
+    if(h264_prepare(f)!=1){
+        if(phase()!=VU_OPEN)return 0;
+        frame_done(n,-1);
+        return 1;
+    }
     if(h264_start(f)!=1){
         if(phase()==VU_OPEN){ve.h264.started=0;frame_done(n,-1);return 1;}
         return 0;
@@ -951,14 +946,6 @@ static int h264_one(uint64_t n)
     frame_done(n,result);
     return 1;
 }
-static void h264_stream_run(void)
-{
-    while(phase()==VU_OPEN&&!stopping()){
-        const uint64_t n=atomic_load_explicit(&ve.finished,memory_order_relaxed);
-        if(n>=atomic_load_explicit(&ve.submitted,memory_order_acquire))return;
-        if(!h264_one(n))return;
-    }
-}
 /* The next JPEG header and cache maintenance must stay outside the current
  * picture's output span while the device can still write to it. */
 static int jpeg_lookahead(const struct ve_slot *current,const struct ss_video_encode_job *next)
@@ -970,9 +957,6 @@ static int jpeg_lookahead(const struct ve_slot *current,const struct ss_video_en
 /* Work the queue until it is empty or the service faults. */
 static void stream_run(void)
 {
-    if(atomic_load_explicit(&ve.finished,memory_order_relaxed)>=atomic_load_explicit(&ve.submitted,memory_order_acquire))return;
-    if(!ve.codec)ve.codec=ve.requested_codec;
-    if(ve.codec==SS_VIDEO_CODEC_H264+1u){h264_stream_run();return;}
     uint64_t n=0;
     unsigned inflight=0;
     struct ve_slot *f=NULL;
@@ -980,15 +964,19 @@ static void stream_run(void)
         if(!inflight){
             n=atomic_load_explicit(&ve.finished,memory_order_relaxed);
             if(n>=atomic_load_explicit(&ve.submitted,memory_order_acquire))return;
+            if(!ve.codec)ve.codec=ve.requested_codec;
             f=load_work(n);
             video_unit_clear(&ve.u);
+            if(ve.codec==SS_VIDEO_CODEC_H264+1u){
+                if(!h264_one(f,n))return;
+                continue;
+            }
             if(!f->prepared)(void)frame_prepare(f,n);
             if(f->prepared!=1){if(phase()!=VU_OPEN)return;frame_done(n,-1);continue;}
             if(frame_start(f,n)!=1){
                 if(phase()==VU_OPEN){frame_done(n,-1);continue;}
                 return;
             }
-            inflight=1;
         }
         /* The device encodes picture n: prepare the next while it does. */
         struct ve_slot *g=NULL;
