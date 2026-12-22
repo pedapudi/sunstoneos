@@ -105,4 +105,7 @@ clock owner reports actual rate changes separately through `clocks`.
 
 The [host check](../../checks/obs-devices.c) exercises both cooling stages
 within one 125 ms report interval, loss of a GPU reading and recovery.
-Board timing under concurrent load remains unqualified.
+On 3-1, [passive samples 142 and 143](../status/power-thermal.md) fell
+between two NORMAL reports 125 ms apart. The mixed test recorded the
+GPU refusal, lower CPU rates and recovery directly. Periodic reports alone
+cannot rule out a brief cooling request.

@@ -1,8 +1,9 @@
 # Thermal transitions and E902 management need separate ownership proofs
 
 Finite thermal acquisition and the bin-4 intermediate clock step and recovery
-are board-qualified. The clock result covers real CPU heating with the fixture's
-44 °C passive threshold and the run's 70 °C critical limit.
+are board-qualified at a 44 °C test threshold. The CPU-only fixture on 3-3
+used a 70 °C critical limit. The [mixed test](concurrent-accel.md#passive-cooling-with-live-queues)
+on 3-1 kept the 110 °C critical limit and both accelerator queues open.
 Production trip, floor and critical shutdown qualification remain open.
 [Board status and records](../status/power-thermal.md)
 

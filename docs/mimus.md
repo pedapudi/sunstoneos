@@ -64,5 +64,13 @@ modeled device paths.
 ## Physical evidence and remaining work
 
 [Application acceptance](status/mimus.md) records the board results and their
-timing boundaries. Current-pin recognition, headset pairing and capture,
-keyboard delivery and network fallback still require board qualification.
+timing boundaries. With the pinned sources, eight CPU workers and the
+NPU-assisted path both transcribe the 512-frame recording on 3-1. The NPU
+run needs `npu_graphs.region` and `npu_layers.region` alongside the same
+models and WAV. Compare `TIMING total_us` and the two transcripts, require
+`verify_crc=1`, and check the log-probability CRC for the selected backend.
+For this graph pack also check 772 jobs and 90,112 subsampling values.
+The transcript alone cannot establish whether the NPU ran.
+
+Headset pairing and capture, keyboard delivery and network fallback still
+require board qualification.

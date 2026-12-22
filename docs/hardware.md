@@ -56,7 +56,9 @@ An implementation or a host model alone establishes no physical operation.
 
 The [one-minute mixed test](designs/concurrent-accel.md#sustained-progress)
 covers CPU streaming, both compute queues and thermal observation together.
-Live power transitions and fault recovery during that load remain open.
+The [mixed cooling test](designs/concurrent-accel.md#passive-cooling-with-live-queues)
+shows a CPU clock step and recovery while both queues stay open. Live
+accelerator clock changes and fault recovery under load remain open.
 
 Missing peripherals block their physical qualification. Shared-resource
 constraints and mutually exclusive configurations belong with each subsystem.

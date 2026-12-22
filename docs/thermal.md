@@ -179,6 +179,13 @@ at 60.8 °C. The run never came within 25 °C of the passive trip, so the
 board demonstration of the throttle path uses the 44 °C fixture trip. Board queue
 entry `1797210438139215892-8153d0fa`, image `apps/thermal-perf`, 2026-12-13.
 
+The [mixed test](designs/concurrent-accel.md#passive-cooling-with-live-queues)
+lowers only the CPU passive threshold. The CPU clock owner lowers the DSU
+and cluster rates before reducing the rail selectors. Recovery restores
+the selectors before the top rates. The GPU can refuse new jobs before the
+clock change becomes visible. The [board record](status/power-thermal.md)
+separates these events. Accelerator clocks and the critical limit stay fixed.
+
 The zones that refer to sensors 5–7 describe no hardware and are
 omitted. The 1 s staleness bound equals the zones' 1000 ms polling delay. The
 5 s bound limits how long throttled work continues without temperature data.

@@ -14,6 +14,7 @@ runtime performance-mode switching still need board qualification.
 | Finite thermal acquisition and normal return | Board-demonstrated | Both boards return from finite acquisition. The thermal owner samples all five factory-calibrated channels every 25 ms and on alarm or critical IRQ notification. Data-ready IRQ remains disabled. | [Thermal monitoring](../thermal.md), [thermal owner records](../evidence/thermal-owner-events.jsonl) |
 | One minute of mixed CPU, GPU and NPU load | Board-demonstrated at NORMAL | All five channels stayed fresh in 481 records including one immediately before the window. CPU-L peaked at 54.374 °C. The CPU owner reported top points at application entry and exit and boot rates at return. | [Record](../evidence/latency.jsonl) `1797899990885859274-de5a7821` |
 | Bin-4 CPU thermal step and recovery | Board-demonstrated with a lowered trip | Six workers trigger the 44 °C test trip on port 3-3. CPU-L, CPU-B and DSU reach 1196, 1404 and 910 MHz with both rails at programmed 800 mV in 25.001 ms after the trip sample. Cooling restores the top clocks in 24.999 ms after the trip clears. | [Power and thermal records](../evidence/power-thermal.jsonl), [clock order](../cpu-clock.md#the-thermal-policy-selects-operating-points) |
+| CPU cooling with both accelerator queues open | Board-demonstrated at a 44 °C test trip | On port 3-1 the GPU refused new submissions and drained its three accepted jobs. The NPU continued through the CPU step. Both queues produced correct fresh outputs after recovery. [Protocol](../designs/concurrent-accel.md#passive-cooling-with-live-queues) · `1797901869964017559-fc9069d8` |
 | Cooling requests | Host-checked | The `thermal/policy` row in `sensors` reports sensor freshness and time spent requesting each cooling stage. Use `clocks` to check actual rates. | [Observation guide](../designs/thermal-owner-events.md#observing-cooling-during-a-workload) |
 | Thermal floor and critical stop | Host-checked | The bin-4 floor is 1014 MHz per CPU cluster and 598 MHz for the DSU. The OS uses 90 °C CPU passive and 110 °C critical trips. The bare-board CPU soak on port 3-1 used the top points for 608 s, reached 65.2 °C and triggered no trip. | [Thermal qualification](../designs/thermal-management-qualification.md), [soak](../thermal.md) |
 | CPU top points and rail normalization | Board-demonstrated | DCDC5 reads 1000 mV at 1794 MHz for CPU-L and 1274 MHz for the DSU. DCDC3 reads 1050 mV at 2002 MHz for CPU-B. Guarded development runs normalize both selectors to 800 mV at verified boot clocks before launch and after validated normal return. | [Top points](../designs/cpu-top-opp.md), [top-point records](../evidence/cpu-top-opp.jsonl) |
@@ -43,8 +44,7 @@ the readings and a critical stop requests terminal local stop.
 
 1. Qualify sensor accuracy and IRQ71 delivery, then use a reviewed lower
    critical trip to demonstrate bounded workload retirement and board return.
-   Floor transitions, thermal equilibrium and trips during concurrent CPU,
-   GPU and NPU work remain open.
+   Floor transitions, thermal equilibrium and production thresholds remain open.
 2. Qualify live high/low/high switches and recovery with fixed CPU, GPU and
    NPU workloads. Record clock and selector readbacks, output parity and
    device retirement. Physical rail voltage and settling need independent

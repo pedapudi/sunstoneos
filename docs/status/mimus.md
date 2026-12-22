@@ -2,19 +2,19 @@
 
 **Status: implemented.** The [external application](../mimus.md) selects CPU
 recognition by default and can build with either NPU or GPU assistance.
-Host checks exercise recognition, pacing and device adapters. The physical
-results below cover earlier application and engine revisions. Qualification
-of the [current pins](../../apps/mimus/source.json) remains open.
+Port 3-1 ran the [pinned application](../../apps/mimus/source.json) and
+engine on the same 512-frame recording with eight workers, with and without
+NPU assistance. The corpus and paced replay cover earlier revisions.
 
 ## Recorded speech on the board
 
 | Path | Demonstrated scope | Evidence |
 | --- | --- | --- |
 | CPU, boot core only | The 3.59 s recording (90 frames) matches the reference and returns normally. WAV parsing through final formatting takes 135.715 ms (0.03780× audio duration), including 135.673 ms of recognition compute. Model loading and packing take 92.095 ms separately. | `1793516356151336408-cac6790a` in [mimus.jsonl](../evidence/mimus.jsonl) |
-| CPU, eight workers | The 20.46 s recording (512 frames) matches the CPU reference checksums and formatted text. WAV parsing through final formatting takes 596.074 ms (0.02913×), including 595.937 ms of compute. | `1796900479423934850-1cde1487` in [mimus.jsonl](../evidence/mimus.jsonl) and its decoded result |
+| CPU, eight workers | The 20.46 s recording (512 frames) matches the CPU reference checksums and formatted text. WAV parsing through final formatting takes 537.503 ms (0.02627×), including 537.444 ms of compute. Model load took 184.639 ms separately. | `1797902255518035161-46867fda` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | CPU, development corpus | All 32 recordings match their references. Aggregate compute is 0.027510× audio duration and the largest clip-level factor is 0.032972×. | [CPU qualification](mimus-cpu.md) |
 | CPU, paced replay | Six fresh sessions replay the 3.59 s clip with exact segmented output and normal return. Compute ranges from 92.585 to 92.719 ms. | `mimus-acceptance-summary` in [mimus.jsonl](../evidence/mimus.jsonl) |
-| NPU subsampling and encoder, CPU front end and decoding | The same 512-frame clip takes 250.843 ms from WAV parsing through formatting (0.01226×), including 250.701 ms of compute. The 145-graph pack completes 772 jobs. Formatted text and feature checksum match the CPU reference, and the log-probability checksum matches the NPU simulator chain. Preparation takes 62.899 ms separately from recognition and model load. | `1796968885579385349-5949127f` in [npu.jsonl](../evidence/npu.jsonl) and its decoded result |
+| NPU subsampling and encoder, CPU front end and decoding | The same 512-frame clip takes 249.051 ms from WAV parsing through formatting (0.01217×), including 248.991 ms of compute. The 145-graph pack completes 772 jobs. Formatted text and feature checksum match the CPU reference, and the log-probability checksum matches the NPU simulator chain. Model load and graph preparation took 184.586 ms and 43.352 ms respectively, outside the recognition interval. | `1797902540945539507-da3233bb` in [mimus.jsonl](../evidence/mimus.jsonl) |
 | GPU linear layers | An earlier placement runs in 327.476 ms against 135.474 ms CPU-only. Two later paths verify every sum on the CPU. The rewritten driver took 1,235.034 ms and the cooperative producer took 802.015 ms for 189 jobs. Both preserved reference output. These verification timings include the CPU recomputation. | `gpu-recognition-vs-cpu-only` and `1796895985250656318-68eed584` in [gpu.jsonl](../evidence/gpu.jsonl) and [the cooperative run](../evidence/gpu-recognition.jsonl) |
 
 The [0.05× performance goal](../goal.md)
@@ -33,9 +33,9 @@ results and graph accuracy scope.
 
 ## Open work
 
-1. Run recorded control and repeated warm corpus recognition with the
-   current pins. Compare output parity and `TIMING total_us` per clip, with
-   model loading and accelerator preparation reported separately.
+1. Run repeated warm corpus recognition with the current pins. Compare
+   output parity and `TIMING total_us` per clip, with model loading and
+   accelerator preparation reported separately.
 2. Extend physical NPU coverage to other recording lengths and repeated
    utterances under concurrent CPU, radio and sensor workloads. Capture
    thermal and fault recovery for sustained use.
@@ -50,7 +50,7 @@ The table indexes retained board results. The acceptance summary reports
 92.670 ms as the upper median of six pacing runs.
 
 <!-- evidence-table:begin -->
-12 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+14 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -66,4 +66,6 @@ The table indexes retained board results. The acceptance summary reports
 | `1796900382122344860-b31aa1b4` | 2026-12-10 | 3-3 | `ecabefbb633d` | returned | passed | run_total 49.231 s, a76_us_per_frame 6.72, a55_us_per_frame 29.4, integer_split_a55_range 4831 µs, integer_split_a76_range 3588 µs, log_mel_split_longest 4095 µs, log_mel_split_shortest 4059 µs, front_end_frames 4149 µs, compute_time 594757 µs |
 | `1796900479423934850-1cde1487` | 2026-12-10 | 3-1 | `9f2c3a353580` | returned | passed | run_total 49.016 s, front_end_frames 4120 µs, front_end_time 5550 µs, compute_time 595937 µs |
 | `1797902255518035161-46867fda` | 2026-12-21 | 3-1 | `447c39ae8b85` | returned | passed | run_total 51.106 s, audio 20.46 s, frames 512 frames, total 537503 µs, compute_time 537444 µs, load 184639 µs, realtime_factor 0.026271 x |
+| `1797902432757661475-e1094001` | 2026-12-21 | 3-1 | `7dd440ba2754` | returned | passed | run_total 82.767 s, audio 20.46 s, frames 512 frames, total 249680 µs, compute_time 249619 µs, load 184693 µs, npu_prepare 43661 µs, native_setup 2055 µs, jobs 772 jobs, copy_step 58004 µs, copy 72405 µs, tables 41741 µs, job_time 144163 µs, realtime_factor 0.012203 x |
+| `1797902540945539507-da3233bb` | 2026-12-21 | 3-1 | `dfcda9f69b9b` | returned | passed | run_total 82.943 s, audio 20.46 s, frames 512 frames, total 249051 µs, compute_time 248991 µs, load 184586 µs, npu_prepare 43352 µs, native_setup 2054 µs, jobs 772 jobs, copy_step 58038 µs, copy 72197 µs, tables 36124 µs, job_time 148807 µs, realtime_factor 0.012173 x |
 <!-- evidence-table:end -->

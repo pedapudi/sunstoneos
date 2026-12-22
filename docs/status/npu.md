@@ -49,16 +49,18 @@ The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
 
 ### Recognition
 
-On port 3-3, the NPU-assisted mimus image processes one 20.46 s recording with
+On port 3-1, the NPU-assisted Mimus image processes one 20.46 s recording with
 512 encoder frames. It runs subsampling and all 16 encoder layers on the
-NPU and keeps the front end and CTC head on the CPU. Compute takes 250.701 ms
-across 772 NPU jobs, compared with 599.4 ms in the recorded CPU baseline.
-This figure excludes model and graph preparation and runner transfer.
-Graph preparation for the 145-entry pack takes 62.899 ms, including 7.360 ms
+NPU and keeps the front end and CTC head on the CPU. WAV parsing through
+formatting takes 249.051 ms across 772 jobs, compared with 537.503 ms on
+eight CPU workers. These intervals exclude model load, graph preparation
+and runner transfer. Preparing 145 graphs takes 43.352 ms, including 2.054 ms
 of native setup. The text, formatted text and feature checksum match the
 CPU reference. The log-probability checksum matches the quantized host
-simulator chain. `1796968885579385349-5949127f` ·
-[CPU baseline](mimus.md)
+simulator chain. [Mimus records](../evidence/mimus.jsonl) `1797902540945539507-da3233bb`
+and `1797902432757661475-e1094001` cover grouped and per-range cache
+completion. One pair cannot resolve a small timing difference.
+[CPU comparison](mimus.md)
 
 The encoder-only image opens a 96-graph pack in 33.719 ms and runs 768 jobs
 in 233.524 ms with every output CRC matching the reference. The workload
@@ -87,9 +89,9 @@ word error rate (8 errors in 142 words). The board evidence covers the
    unsupported because the ROM depends on shared SRAM. The physical-OFF
    diagnostic provides no return or retained first failure. Its frozen
    queue entry is `1793514996007883230-40e64d60`.
-4. Qualify thermal STOP and stale-reading behavior on the board under load,
-   then sustained inference and card-booted NPU use with an admitted graph
-   pack. [Resident NPU](../designs/resident-npu.md)
+4. [Passive CPU cooling](power-thermal.md) allows NPU work to continue.
+   Qualify thermal STOP, stale readings and sustained inference under load,
+   then card-booted NPU use with an admitted graph pack. [Resident NPU](../designs/resident-npu.md)
 5. Run recognition on the board below and above 512 frames, followed by
    repeated and paced replay with the same model and reference checks.
    Qualify live input and representative concurrent radio or headset use

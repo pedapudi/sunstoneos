@@ -3,8 +3,9 @@
 **21 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. The CPU and both accelerators ran
-together for a minute and stopped cleanly. Next, measure deadlines and
-recovery when a real application shares those resources.
+together for a minute and stopped cleanly. Both queues also stayed open
+through CPU cooling. Next, measure control deadlines and fault recovery
+during sustained inference.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
@@ -42,7 +43,7 @@ passed all of them. Host models check software behavior. Only the
 | [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Explicit affinities can use the two A76 cores. | Repeated startup, longer application workloads and fault containment |
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | Local precise waits and one-shot timers are integrated. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Recheck CPU0 idle timing and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
-| [Power and thermal](status/power-thermal.md) | The CPU reduced its frequency and recovered with a lowered thermal trip. | Production trips, live accelerator transitions and management firmware handoff |
+| [Power and thermal](status/power-thermal.md) | The CPU stepped down and recovered at a 44 °C test trip with both accelerator queues open. | Production trips, live accelerator transitions and management firmware handoff |
 | [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, bounded restart and recognition parity | Graphics under load, bounded recovery and live power transitions |
 | [NPU](status/npu.md) | Numerical inference, joined jobs spanning two fetches, queue backpressure and idle clock gating | Distinct operations across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
@@ -58,7 +59,7 @@ passed all of them. Host models check software behavior. Only the
 | [PCIe and NVMe](status/pcie.md) | Earlier empty-port probe reached PHY lock and returned | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | Exact CPU results on 32 recordings. An earlier NPU-assisted path took 250.843 ms on 20.46 s of speech. | Recheck current source pins and live end-of-speech latency. GPU verification adds substantial CPU work |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On the pinned 20.46 s clip, CPU recognition took 537.503 ms and NPU-assisted recognition took 249.051 ms with identical text. | Repeat across the corpus and measure live end-of-speech latency. GPU verification adds substantial CPU work |
 
 ## Decisions for the owner
 
@@ -93,17 +94,21 @@ returned to ROM with both outputs correct after gated idle and replay.
 The long pair showed no speedup. A separate [GPU run](status/gpu.md)
 on 3-1 completed 40,056 jobs and verified all 520 vector output words.
 The queue shut down cleanly. The serial p99 reached 109.167 µs against
-a 50 µs goal. Next check GPU recovery and [thermal admission](designs/thermal-owner-events.md)
-under load. Compare cooling requests in `sensors` with actual rates in `clocks`.
+a 50 µs goal. Next check GPU fault recovery with traffic outstanding.
 
 **Sustained concurrency.** On 3-1 the [small sweep](designs/concurrent-accel.md#sustained-progress)
 showed progress from both accelerators and all five streaming workers in
 each of 60 intervals. All five temperature channels stayed fresh at NORMAL.
 The runner verified retirement and return. The [record](evidence/latency.jsonl)
 (`1797899990885859274-de5a7821`) includes four same-boot controls. Reuse it
-for placement decisions. No clock change under active accelerator load or
-thermal trip was exercised. For the next application, measure deadlines
-with a single copy worker before distributing memory traffic across cores.
+for placement decisions. Measure control deadlines with a single copy
+worker before distributing memory traffic across cores.
+
+**Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
+the GPU drained three jobs, the NPU kept working and both queues resumed
+normal operation after the CPU recovered. The 125 ms log missed the trip.
+Compare [cooling counters](designs/thermal-owner-events.md) with clock
+readings. Production trips and critical retirement remain open.
 
 **Integration.** Host and
 emulator checks cover notification release, GPU and NPU submissions,

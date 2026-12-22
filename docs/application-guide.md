@@ -483,6 +483,14 @@ resident buffers. In the [small sweep](designs/concurrent-accel.md#sustained-pro
 one A76 stream moved more data and left both accelerators faster than five
 streams. Compare end-to-end time and control deadlines with the actual model
 before committing a fast core to copies.
+
+When `gpu_queue_submit` returns `GPU_QUEUE_PARKED`, keep the unsubmitted
+job separate and collect each earlier job. A passive thermal trip can leave
+the context open while the NPU keeps running. Check `ss_thermal_status`
+for context, respect shutdown and retry only within the job’s deadline.
+The [mixed test](designs/concurrent-accel.md#passive-cooling-with-live-queues)
+shows how to verify fresh output after recovery.
+
 [Capture API](../include/sunstone_app.h) ·
 [Concurrent accelerator evidence](designs/concurrent-accel.md)
 

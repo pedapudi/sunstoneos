@@ -86,9 +86,10 @@ pipeline delivered 9,611 jobs/s against a goal of 10,000.
    placement. Verify exact sums separately from production timing and
    measure the PCM-to-formatted-transcript interval required by the
    [application objective](../goal.md).
-2. Exercise real graphics and inference together. Qualify live transitions,
-   throttling, critical shutdown and recovery
-   from a GPU that cannot advance while traffic is outstanding. The forced timeout
+2. [Passive CPU cooling](power-thermal.md) preserves the GPU context and
+   drains accepted work. Exercise real graphics and inference together.
+   Qualify GPU clock changes, critical shutdown and recovery from a GPU
+   that cannot advance while traffic is outstanding. The forced timeout
    exercises a controlled missing-completion case. The code's retained failure
    path does not establish that all hardware faults can be isolated.
 3. Exercise multiple live Vulkan targets, free-list growth and fault routing
