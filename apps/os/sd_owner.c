@@ -708,15 +708,21 @@ _Static_assert(SS_CARD_SLOT_A == A733_STORAGE_FENCE_SLOT_A && SS_CARD_SLOT_B == 
 static atomic_int card_client;
 /* Reserve the bench client for reads until shutdown. Only ss_card_open publishes
  * state 2, which permits boot updates. This path never posts K_FENCE or K_UNIT. */
-uint32_t os_sd_bench_reader(struct fat32_device *device, uint32_t cid[4])
+int os_sd_bench_reader(struct fat32_device *device, uint32_t cid[4], uint32_t minimum, uint32_t *limit)
 {
     int none = 0;
-    if (!device || !cid || os_boot()->boot_source != A733_BOOT_SOURCE_BENCH ||
-        !atomic_compare_exchange_strong(&card_client, &none, 1)) return 0;
-    if (!start() || !hw->cid || !hw->sector_addressed || hw->write_admitted()) return 0;
+    if (!limit) return 0;
+    *limit = OS_SD_READ_SECTORS;
+    if (!device || !cid || minimum > *limit || os_boot()->boot_source != A733_BOOT_SOURCE_BENCH ||
+        os_boot()->bench_sd_write.sectors || !atomic_compare_exchange_strong(&card_client, &none, 1)) return 0;
+    /* Identification alone leaves close_ready false. Collect one untimed
+     * sector before any refusal based on the identified card or counters. */
+    uint8_t scratch[512];
+    if (!start() || !writer_read(NULL, 0, 1, scratch)) return 0;
+    if (!hw->cid || !hw->sector_addressed || hw->write_admitted()) return 0;
     memcpy(cid, hw->cid, sizeof(uint32_t) * 4);
     *device = (struct fat32_device){.read = writer_read, .sectors = hw->sectors};
-    return OS_SD_READ_SECTORS;
+    return 1;
 }
 
 int ss_card_open(void *region, size_t bytes, struct fwr_device *device)

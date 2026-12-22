@@ -141,14 +141,17 @@ static int read_card(void *unused, uint64_t sector, uint32_t count, uint8_t *out
     return 1;
 }
 
-uint32_t os_sd_bench_reader(struct fat32_device *card, uint32_t cid[4])
+int os_sd_bench_reader(struct fat32_device *card, uint32_t cid[4], uint32_t minimum, uint32_t *limit)
 {
     assert(!open_files && file_at == 8u << 20);
+    assert(minimum == 8192);
+    *limit = scenario == 11 ? 2040 : 8192;
+    if (*limit < minimum) return 0;
     *card = (struct fat32_device){.sectors=122138624, .read=read_card};
     const uint32_t actual[] = {0x27504853, 0x44363447, 0x606832ea, 0x2f01a61d};
     memcpy(cid, actual, sizeof actual);
     if (scenario == 10) ++cid[0];
-    return scenario == 11 ? 2040 : 8192;
+    return 1;
 }
 
 _Noreturn void ss_fail(uint32_t code){terminal=code;longjmp(ending,1);}

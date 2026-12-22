@@ -173,9 +173,11 @@ write approval. Use [host.py](../apps/large-region-test/host.py)
 the retained `input-0/install` of run `1797510258933197280-94062a16`.
 The helper checks the extent and the digest of the full payload.
 
-[The diagnostic](../apps/large-region-test/sd-read.c) checks the card ID
-and capacity before reading 16,384 sectors from LBA 90,112 through the SD
-owner. It opens no write fence. Each pair of passes compares the two
+[The diagnostic](../apps/large-region-test/sd-read.c) rejects write approval
+or an insufficient command limit before opening the card. The SD owner
+reads sector zero once outside the timed interval so the platform can
+close even if the card ID or capacity differs. On a match the diagnostic
+reads 16,384 sectors from LBA 90,112. It opens no write fence. Each pair of passes compares the two
 command sizes, reversing the order for the second pair. The 2,040-sector
 passes end with a 64-sector command. Times include the owner wait and the
 copy into application memory. The controller deadline covers only the

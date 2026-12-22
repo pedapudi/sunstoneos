@@ -51,13 +51,10 @@ _Noreturn void compare_sd_reads(uint64_t bytes)
     ss_progress();
 
     struct fat32_device card;
-    report.limit = os_sd_bench_reader(&card, report.cid);
-    if (!report.limit) finish(OPEN);
+    /* writer_read splits only above this limit. Require one command per timed request. */
+    if (!os_sd_bench_reader(&card, report.cid, LARGE, &report.limit)) finish(report.limit < LARGE ? LIMIT : OPEN);
     report.capacity = card.sectors;
     if (card.sectors != 122138624 || memcmp(cid, report.cid, sizeof cid)) finish(CARD);
-    /* writer_read splits only above this limit. Each timed request must
-     * reach the owner as one command, including the small pass's tail. */
-    if (report.limit < LARGE) finish(LIMIT);
     if (!ss_storage_owner_stats(&report.before)) finish(STATS);
     const unsigned limits[] = {SMALL, LARGE, LARGE, SMALL};
     for (unsigned pass = 0; pass < sizeof limits / sizeof *limits; ++pass) {

@@ -57,7 +57,7 @@ def main():
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr
         log=''
-        for case in (range(18,20) if name=='wide' else range(20 if name=='current' else 18)):
+        for case in (range(18,22) if name=='wide' else range(22 if name=='current' else 18)):
             result=subprocess.run([str(out/'check'),str(case)],capture_output=True,text=True)
             log+=result.stdout+result.stderr
             if result.returncode:break

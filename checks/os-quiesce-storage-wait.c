@@ -192,7 +192,8 @@ enum { K_READ, FILE_SECTORS = 8193 };
 struct request { unsigned kind; uint64_t sector; uint32_t count; uint8_t *buffer; };
 static int writer_slot;
 static atomic_int card_client;
-static int start(void) {return 1;}
+static int reader_starts;
+static int start(void) {++reader_starts; return 1;}
 static int admitted(void) {return atomic_load(&write_policy) == SD_WRITE_BENCH;}
 static const struct os_sd_hw *hw;
 static int post(int *,struct request *,int);
@@ -200,6 +201,13 @@ static int post(int *,struct request *,int);
 static int post(int *slot,struct request *r,int wait)
 {
     assert(slot==&writer_slot && wait && r->kind==K_READ);
+    if (scenario >= 20) {
+        assert(reader_starts == 1 && !starts);
+        last_sector=0;
+        last_count=1;
+        last_dma=buffers;
+        return sd_read(NULL,r->sector,r->count,r->buffer);
+    }
     last_sector=8u+(uint64_t)starts*OS_SD_READ_SECTORS;
     last_count=FILE_SECTORS-(uint32_t)starts*OS_SD_READ_SECTORS;
     if(last_count>OS_SD_READ_SECTORS)last_count=OS_SD_READ_SECTORS;
@@ -250,29 +258,32 @@ int main(int argc,char **argv)
         assert(!sd_read(NULL,8,OS_SD_READ_SECTORS+1u,out));
         assert(!starts);
         memset(out,0xa5,sizeof out);
-        /* Only a bench boot without write access can take the diagnostic client.
-         * The returned callback must submit only K_READ and obey the reported limit. */
-        const uint32_t identity[4] = {1, 2, 3, 4};
-        struct os_sd_hw reader = {.cid=identity, .sectors=card.sectors, .sector_addressed=1, .write_admitted=admitted};
-        hw=&reader;
-        uint32_t cid[4];
-        struct fat32_device device;
-        test_boot.boot_source=A733_BOOT_SOURCE_CARD;
-        assert(!os_sd_bench_reader(&device,cid) && !card_client);
-        test_boot.boot_source=A733_BOOT_SOURCE_BENCH;
-        if(scenario==19){
-            write_policy=SD_WRITE_BENCH;
-            assert(!os_sd_bench_reader(&device,cid) && !starts);
-            write_policy=SD_WRITE_DENIED;
-            card_client=0;
+        if(scenario>=20){
+            const uint32_t identity[4]={1,2,3,4};
+            struct os_sd_hw reader={.cid=identity,.sectors=card.sectors,.sector_addressed=scenario==20,.write_admitted=admitted};
+            hw=&reader;
+            uint32_t cid[4],limit;
+            struct fat32_device device;
+            test_boot.boot_source=A733_BOOT_SOURCE_CARD;
+            assert(!os_sd_bench_reader(&device,cid,1,&limit));
+            test_boot.boot_source=A733_BOOT_SOURCE_BENCH;
+            test_boot.bench_sd_write.sectors=card.sectors;
+            assert(!os_sd_bench_reader(&device,cid,1,&limit));
+            test_boot.bench_sd_write.sectors=0;
+            assert(!os_sd_bench_reader(&device,cid,OS_SD_READ_SECTORS+1,&limit));
+            assert(limit==OS_SD_READ_SECTORS && !card_client && !reader_starts && !starts);
+            /* Even a card refused after identification has a collected read for close_ready. */
+            int ok=os_sd_bench_reader(&device,cid,OS_SD_READ_SECTORS,&limit);
+            assert(ok==(scenario==20) && card_client==1 && reader_starts==1 && starts==1 && takes==1 && result.received==512);
+            if(ok)assert(!memcmp(cid,identity,sizeof cid) && device.sectors==card.sectors && device.read==writer_read);
+            assert(!os_sd_bench_reader(&device,cid,1,&limit) && reader_starts==1);
+            puts("PASS bench reader preflight and collected sector zero before card checks");
+            return 0;
         }
-        assert(os_sd_bench_reader(&device,cid)==OS_SD_READ_SECTORS);
-        assert(card_client==1 && !memcmp(cid,identity,sizeof cid) && device.sectors==card.sectors);
-        assert(!os_sd_bench_reader(&device,cid));
         /* A resolved file with 65 adjacent 64 KiB clusters in the cached FAT sector. */
         uint8_t fat[512]={0};
         for(unsigned c=2;c<66;++c)fat[c*4]=(uint8_t)(c+1);
-        struct fwr_volume volume={.cfg={.device={.read=device.read,.context=device.context},.fat_window=fat},
+        struct fwr_volume volume={.cfg={.device={.read=writer_read},.fat_window=fat},
             .data_start=8,.total_end=card.sectors,.spc=128,.csize=65536,.fat_sectors=1,.window_valid_sectors=1};
         struct fwr_cursor cursor={.stamp=1,.first=2,.cluster=2,.size=sizeof out-2};
         size_t got;
