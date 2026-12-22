@@ -682,7 +682,11 @@ static void failed_stop(enum session session,enum stop_error error,unsigned step
     assert(!port.open&&!drive.open);
     assert(perst_high==(error==DISABLE_IRQ||error==ASSERT_PERST));
     assert(pwren_high==perst_high);
-    if(session==DRIVE)assert(drive.info.fault==N_PORT&&drive.retained&&control&&data);
+    if(session==DRIVE){
+        assert(drive.info.fault==N_PORT&&drive.retained&&control&&data);
+        assert(!ep_command&&gic_on==(error==DISABLE_IRQ));
+        assert(atomic_load(&port.live)==(unsigned)gic_on&&!!(sii_mask&B(5))==gic_on);
+    }
 
     /* Both opens may have passed owner admission before the fault. */
     uint32_t nsid=1,value;
@@ -779,6 +783,7 @@ int main(void)
     data_release_fails=0;
     assert(ss_nvme_close()==1);nvme_closed();
     failed_stop(PORT_ONLY,DISABLE_IRQ,F_GIC,0);
+    failed_stop(DRIVE,DISABLE_IRQ,F_GIC,0);
     failed_stop(DRIVE,ASSERT_PERST,F_PINS,1);
     failed_stop(DRIVE,RESET_PORT,F_RESET,PCIE_BGR);
     failed_stop(DRIVE,RELEASE_PINS,F_CLOSE,1);

@@ -132,7 +132,8 @@ int os_nvme_stop(void)
         wr(CC,(rd(CC)&~(3u<<14))|CC_SHN_NORMAL);
         if(!settled(CSTS,CSTS_SHST,CSTS_SHST_DONE,drive.shutdown_us)){nvme_note(N_SHUTDOWN,rd(CSTS));ok=0;}
     }
-    if(os_pcie_port_up()){os_pcie_command(0);(void)os_pcie_intx(0);}
+    /* Port close disables INTx and checks the result before asserting reset. */
+    if(os_pcie_port_up())os_pcie_command(0);
     drive.open=0;drive.hung=0;drive.bar=0;
     /* A failed port close can leave DMA active. Keep both allocations until reboot
      * even if the failure occurred after reset during lease release. */
