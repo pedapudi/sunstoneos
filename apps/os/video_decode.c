@@ -71,7 +71,7 @@ enum {
     VD_STEP_WRITES=16, VD_STEP_COLD, VD_STEP_STARTED_WORDS,
     /* A decode that failed once the executor started (value: its state << 16 | index, or the word named). */
     VD_STEP_DECODE_RUN, VD_STEP_DECODE_GIC, VD_STEP_DECODE_TIMEOUT, VD_STEP_DECODE_STATUS, VD_STEP_DECODE_DRAIN,
-    VD_STEP_DECODE_IOMMU_FAULT, VD_STEP_DECODE_GUARD,
+    VD_STEP_DECODE_IOMMU_FAULT, VD_STEP_DECODE_GUARD, VD_STEP_DECODE_UNATTACHED,
     VD_STEP_CLOSE=32, VD_STEP_CLOSED_WORDS, VD_STEP_CLOSE_GIC, VD_STEP_CLOSE_DETACH
 };
 /* One decoder buffer: an allocation of a guard page, the mapped pages and a guard page, and its device addresses,
@@ -540,6 +540,7 @@ static int do_decode(const struct ss_video_decode_jpeg *request,uint64_t deadlin
     struct a733_video_jpeg_run *r=&vd.run;
     /* Everything up to the trigger, the last programming write. */
     if(advance_to(A733_VIDEO_JPEG_PROGRAM,658)!=1)return decode_fault(VD_STEP_DECODE_RUN,at(r));
+    if(!vd.attached)return decode_fault(VD_STEP_DECODE_UNATTACHED,at(r));
     /* INTID 81 enabled for the trigger only: the handler masks it again on its first interrupt. */
     atomic_store(&vd.irq_seen,0);
     atomic_store_explicit(&vd.armed,1,memory_order_release);

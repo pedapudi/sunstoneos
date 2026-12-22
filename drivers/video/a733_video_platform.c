@@ -275,7 +275,8 @@ int a733_video_decoder_close(struct a733_video_decoder *p,uint64_t d,unsigned fa
     if(!close_steps(u))return fail(u);
     if(unlock(u)!=1)return -1;
     p->cold.closed_at=u->last_now;
-    p->checked=p->prepared=0;u->failed=faulted;
+    /* The owner detaches the decoder masters on close, even when it retains the backing pages. */
+    p->checked=p->mapped=p->prepared=0;u->failed=faulted;
     /* The close leaves the entry state (domain 2 ON, the PLL disabled, reset asserted, the gates closed), which the next
      * start admits as the first did: a closed decoder opens again. After a fault the unit stays failed and closed for the
      * rest of the power lifetime. */
