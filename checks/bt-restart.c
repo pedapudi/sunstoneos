@@ -35,7 +35,7 @@ const struct a733_uart_port_data *a733_uart_port_data(unsigned port){(void)port;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &now;}
 void os_service_ready(enum os_service s){(void)s;}
 static unsigned radio_absent,absent;
-void os_service_absent(enum os_service s){assert(radio_absent&&s==OS_SERVICE_BLUETOOTH);++absent;} /* one that served starts again */
+void os_service_absent(enum os_service s){assert((radio_absent||bt.phase==RETAINED)&&s==OS_SERVICE_BLUETOOTH);++absent;}
 int os_service_failed(enum os_service s){assert(s==OS_SERVICE_RADIO);return (int)radio_absent;}
 static struct board_radio *module;
 struct board_radio *os_board_radio(void){return module;}
@@ -43,14 +43,14 @@ int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=now;return 1;}
 /* Exercise the radio owner's real wake, drain and rearm paths with an empty
  * HCI queue. A UART interrupt can arrive during a software request. */
 struct board_application board;
-static unsigned masks,rearms,interrupt_during_step,can_rearm=1,notifications;
+static unsigned refuse_mask,masks,rearms,interrupt_during_step,can_rearm=1,notifications;
 void radio_notify(TaskHandle_t task){assert(task==&notifications);++notifications;}
 uint64_t bt_h4_deadline(const struct bt_h4 *t,uint64_t until){assert(t==&bt.hci.transport);return until;}
 int gicv3_spi_mask(const struct gicv3_spi *line)
 {
     assert(line==&bt.gic&&masks==rearms);
     ++masks;
-    return 1;
+    return !refuse_mask;
 }
 int gicv3_spi_rearm(const struct gicv3_spi *line)
 {
@@ -63,7 +63,7 @@ int bt_hci_step(struct bt_hci *h,unsigned budget,uint64_t deadline)
 {
     assert(h==&bt.hci&&budget&&deadline>now);
     if(interrupt_during_step){interrupt_during_step=0;os_bluetooth_irq();}
-    return !hci_fails;
+    return !hci_fails&&(h->command==BT_HCI_IDLE||now<h->command_deadline);
 }
 static struct bt_h4_record completion;
 const struct bt_h4_record *bt_hci_next(const struct bt_hci *h)
@@ -426,6 +426,34 @@ static void scan_credit_waits(void)
     restart();
     puts("Scan setup expires without a command. Missing credits or a refused disable trigger recovery.");
 }
+/* Refuse the first teardown step with a disable either waiting for
+ * credit or already submitted. Neither terminal path can reopen UART1. */
+static void retained_scan(int submitted)
+{
+    serving();
+    const uint64_t deadline=disable_without_credit(1);
+    if(submitted){
+        bt.hci.credits=1;
+        os_classic_notify();
+        os_bluetooth_poll();
+        assert(scan.awaiting&&bt.hci.command_deadline==deadline);
+        bt.hci.command=BT_HCI_WAITING;
+    }
+    bt.stage=S_IRQ;
+    refuse_mask=1;
+    now=deadline;
+    os_bluetooth_poll();
+    struct ss_bluetooth_status s;
+    assert(masks==1&&absent==1&&bt.phase==RETAINED&&os_bluetooth_closed()==-1);
+    assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_FAILED&&!s.restarts);
+    assert(s.fault==(submitted?F_HCI:F_DEADLINE));
+    struct ss_ble_event e;
+    assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x1f);
+    assert(!atomic_load(&scan.running)&&ss_ble_scan(&passive)==-1);
+    now+=RESTART_US;
+    os_bluetooth_poll();
+    assert(bt.phase==RETAINED&&masks==1&&!ss_ble_event(&e)&&os_bluetooth_next_deadline(UINT64_MAX)==UINT64_MAX);
+}
 void ss_fail(uint32_t detail){fprintf(stderr,"case failed at %u\n",detail);abort();}
 void ss_finish(const void *out,size_t bytes)
 {
@@ -440,6 +468,10 @@ int main(int argc,char **argv)
         serving();
         ble.le.state=BT_LE_IDLE;
         bt_check_le_restart();
+    }
+    if(argc==2){
+        retained_scan(!strcmp(argv[1],"submitted"));
+        return 0;
     }
     interrupt_waits();
     serving();

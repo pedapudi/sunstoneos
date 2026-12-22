@@ -521,6 +521,7 @@ static void teardown(void)
     bt.stage=S_NONE;bt.phase=CLOSED;
 }
 static void wake_reader(void);
+static void scan_done(unsigned status);
 /* A controller that has served is started again: its Reset ends whatever state the fault left. One that never started, or
  * whose port cannot be closed, ends the service: the application sees SS_BLUETOOTH_FAILED and takes what is queued. */
 static void fail(enum fault f,uint32_t detail)
@@ -537,6 +538,9 @@ static void fail(enum fault f,uint32_t detail)
         publish(SS_BLUETOOTH_STARTING);
         return;
     }
+    /* Terminal failure skips links_ended(). Finish the request even
+     * when the controller may still be scanning on a retained port. */
+    if(scan.step!=SC_NONE)scan_done(0x1f);
     publish(SS_BLUETOOTH_FAILED);
     if(ble.declared)wake_reader();
 }
