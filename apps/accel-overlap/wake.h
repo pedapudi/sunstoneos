@@ -9,10 +9,22 @@ struct wake_stamps {
     _Alignas(64) volatile uint64_t due;
     volatile uint64_t vector, dispatch, serviced, saved, selected, resumed;
     _Alignas(64) void *task;
-    void *stream;
+    void *competitor;
 };
 _Static_assert(__builtin_offsetof(struct wake_stamps, resumed) < 64, "keep interrupt and switch stamps on one cache line");
 extern struct wake_stamps control_stamps;
+
+/* Keep the competitor runnable without walking its array. The compiler
+ * must keep each increment in a register across the empty assembly. */
+static inline unsigned register_batch(unsigned count)
+{
+    unsigned sum = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        ++sum;
+        __asm__ volatile("" : "+r"(sum));
+    }
+    return sum;
+}
 
 /* Called after the ADC response stamp. A direct return, a notification or
  * another interrupt can end the wait without a matching timer dispatch. */

@@ -79,13 +79,16 @@ struct accel_overlap_sweep_result {
 };
 _Static_assert(sizeof(struct accel_overlap_sweep) == 56 && sizeof(struct accel_overlap_sweep_result) == 1488,
                "host.py decodes this layout");
-/* The small-job sweep with a minute of both accelerators and all five CPU streams.
+/* The small-job sweep with a minute of both accelerators and all five CPU workers.
  * Each row records cumulative completions at the first GPU collection at or after
- * that second. The last row includes the drain. Stream order is cores 2, 3, 4, 5, 7. */
+ * that second. The last row includes the drain. Workers run on cores 2, 3, 4, 5, 7.
+ * Counts are memory sweeps except for core 7 in version 13, which counts
+ * batches of register increments. Only memory sweeps enter the phase total. */
 #define ACCEL_OVERLAP_SUSTAINED_VERSION 12u
+#define ACCEL_OVERLAP_REGISTER_VERSION 13u
 #define ACCEL_OVERLAP_SECONDS 60u
 struct accel_overlap_progress {
-    uint32_t ticks, gpu, npu, sweeps[5];
+    uint32_t ticks, gpu, npu, completed[5];
 };
 /* Wake and response are relative to the same 1 ms release, in counter ticks.
  * An expired slot is skipped. A read ending at or after the next release is late. */

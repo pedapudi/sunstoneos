@@ -194,6 +194,25 @@ def main():
     else:
         raise SystemExit('FAIL truncated sustained result decoded as an ordinary sweep')
     print('Sustained sweeps passed progress, ADC sample, deadline and overflow checks.')
+    # Same release stream and preempted task. CPU7 batches make progress
+    # but contribute no memory traffic to the sustained phase.
+    path = args.output / 'registers.bin'
+    subprocess.run([str(writer), str(path), 'registers'], check=True)
+    raw = path.read_bytes()
+    trial = host.decode(raw)
+    assert not host.failures(trial) and 'decision' not in trial
+    assert trial['phases'][3]['name'] == 'cores-2-5' and trial['phases'][3]['stream_sweeps'] == 60 * 406
+    assert trial['phases'][4]['stream_mask'] == 16
+    assert trial['control']['competitor'] == 'registers' and control['competitor'] == 'stream'
+    assert trial['control']['segments'] == segments
+    minimum = trial['progress']['minimum_per_interval']
+    assert minimum['cpu7_register_batches'] == 104 and 'cpu7_sweeps' not in minimum
+    reject(middle + 28, 29 * 104, 'did not advance')
+    reject(phase + 200, 60 * 510, 'final counts')
+    bad = bytearray(raw)
+    struct.pack_into('<I', bad, 4, host.SUSTAINED_VERSION)
+    harness.refused(lambda: host.decode(bad), 'streamed with set')
+    results.append({'case': 'registers', 'progress': trial['progress'], 'control': trial['control']})
     path = args.output / 'thermal.bin'
     subprocess.run([str(writer), str(path), 'thermal'], check=True)
     raw = path.read_bytes()
