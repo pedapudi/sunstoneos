@@ -1085,8 +1085,20 @@ static void test_dhcp_schedule(void)
     net_dhcp_start(net, 125001);
     CHECK(net_pass(net, 125001) == 250001 && memory.refused == 2);
     memory.limit = SIZE_MAX;
-    net_set_address(net, ADDR, 0xffffff00u, GW);
-    CHECK(net_pass(net, 250001) == UINT64_MAX && !dhcp_sent_type() && net_address(net) == ADDR);
+    net_set_address(net, ADDR + 1, 0xffffff00u, GW);
+    CHECK(net_pass(net, 250001) == UINT64_MAX && !dhcp_sent_type() && net_address(net) == ADDR + 1);
+
+    /* Switching back leaves the static address usable until the lease arrives. */
+    memory.limit = 0;
+    net_dhcp_start(net, 250002);
+    CHECK(net_pass(net, 250002) == 375002 && memory.refused == 3 && net_address(net) == ADDR + 1);
+    memory.limit = SIZE_MAX;
+    CHECK(net_pass(net, 375002) == 500002 && dhcp_sent_type() == 1);
+    dhcp_answer(2, NULL, 0, 376002);
+    net_pass(net, 376002);
+    CHECK(net_address(net) == ADDR + 1);
+    dhcp_answer(5, NULL, 0, 377002);
+    CHECK(net_pass(net, 377002) == 60375002 && net_address(net) == ADDR);
     net_destroy(net);
     CHECK(memory.bytes == 0);
 

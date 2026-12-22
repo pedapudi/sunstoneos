@@ -688,7 +688,8 @@ static bool start_discovery(uint64_t now)
 static uint64_t dhcp_restart(uint64_t now)
 {
     const struct dhcp *d = netif_dhcp_data(&g_netif);
-    if (!g_dhcp_requested || g_net->addr || g_netif.mtu < 576 || (d && d->state != DHCP_STATE_OFF))
+    /* The interface can still hold a static address while DHCP starts. */
+    if (!g_dhcp_requested || g_netif.mtu < 576 || (d && d->state != DHCP_STATE_OFF))
         return UINT64_MAX;
     if (g_dhcp_failures) {
         if (now < g_dhcp_retry)
