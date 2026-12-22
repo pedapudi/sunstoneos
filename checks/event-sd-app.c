@@ -6,7 +6,6 @@
  * unavailable (a bench boot); 7 the file is absent; 8 the file is larger than the memory. 6 was a stop during the idle
  * second, which the application no longer polls (the OS's stop parks it). */
 #include "../apps/large-region-test/sd-read.h"
-#include "../apps/os/sd-file-region.h"
 #include "fat32_ro.h"
 #include "sunstone_app.h"
 #include "sunstone_storage.h"
@@ -141,7 +140,7 @@ static int read_card(void *unused, uint64_t sector, uint32_t count, uint8_t *out
     return 1;
 }
 
-int os_sd_bench_reader(struct fat32_device *card, uint32_t cid[4], uint32_t minimum, uint32_t *limit)
+int ss_card_open_read_only(struct fat32_device *card, uint32_t cid[4], uint32_t minimum, uint32_t *limit)
 {
     assert(!open_files && file_at == 8u << 20);
     assert(minimum == 8192);

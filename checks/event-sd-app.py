@@ -11,7 +11,7 @@ from harness import environment
 ROOT=Path(__file__).resolve().parents[1]
 CHECK_INPUTS=['apps/large-region-test/main.c','apps/large-region-test/host.py',
               'apps/large-region-test/sd-read.c','apps/large-region-test/sd-read.h',
-              'apps/os/sd-file-region.h','include/fat32_ro.h','include/sunstone_storage.h','tools/region_test_file.py','checks/event-sd-app.c','checks/event-sd-app.py']
+              'include/fat32_ro.h','include/sunstone_storage.h','tools/region_test_file.py','checks/event-sd-app.c','checks/event-sd-app.py']
 
 
 def load(name,path):

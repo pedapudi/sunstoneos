@@ -708,7 +708,7 @@ _Static_assert(SS_CARD_SLOT_A == A733_STORAGE_FENCE_SLOT_A && SS_CARD_SLOT_B == 
 static atomic_int card_client;
 /* Reserve the bench client for reads until shutdown. Only ss_card_open publishes
  * state 2, which permits boot updates. This path never posts K_FENCE or K_UNIT. */
-int os_sd_bench_reader(struct fat32_device *device, uint32_t cid[4], uint32_t minimum, uint32_t *limit)
+int ss_card_open_read_only(struct fat32_device *device, uint32_t cid[4], uint32_t minimum, uint32_t *limit)
 {
     int none = 0;
     if (!limit) return 0;

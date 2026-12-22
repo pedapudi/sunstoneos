@@ -1,7 +1,6 @@
 /* Compare CMD18 sizes on the same card in both orders. The bench file
  * contains the first 8 MiB of slot B on port 3-1 (host.py). */
 #include "sd-read.h"
-#include "../os/sd-file-region.h"
 #include "fat32_ro.h"
 #include "sunstone_app.h"
 #include <string.h>
@@ -52,7 +51,7 @@ _Noreturn void compare_sd_reads(uint64_t bytes)
 
     struct fat32_device card;
     /* writer_read splits only above this limit. Require one command per timed request. */
-    if (!os_sd_bench_reader(&card, report.cid, LARGE, &report.limit)) finish(report.limit < LARGE ? LIMIT : OPEN);
+    if (!ss_card_open_read_only(&card, report.cid, LARGE, &report.limit)) finish(report.limit < LARGE ? LIMIT : OPEN);
     report.capacity = card.sectors;
     if (card.sectors != 122138624 || memcmp(cid, report.cid, sizeof cid)) finish(CARD);
     if (!ss_storage_owner_stats(&report.before)) finish(STATS);

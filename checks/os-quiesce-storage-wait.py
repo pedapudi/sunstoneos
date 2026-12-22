@@ -27,7 +27,7 @@ def main():
     helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','read_blocking','hw_write_piece','hw_allocation_unit','retain_platform'])
     helpers+='\n'+owner_check.function(source,'sd_read')
     helpers+='\n'+owner_check.function((ROOT/'apps/os/sd_owner.c').read_text(),'writer_read')
-    helpers+='\n'+owner_check.function((ROOT/'apps/os/sd_owner.c').read_text(),'os_sd_bench_reader')
+    helpers+='\n'+owner_check.function((ROOT/'apps/os/sd_owner.c').read_text(),'ss_card_open_read_only')
     start=source.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')
     start=source.index('void os_sd_close_owner_device(void)\n{',start)+len('void os_sd_close_owner_device(void)\n');depth,end=1,start+1
     while depth:depth+=(source[end]=='{')-(source[end]=='}');end+=1

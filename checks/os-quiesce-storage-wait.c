@@ -265,18 +265,18 @@ int main(int argc,char **argv)
             uint32_t cid[4],limit;
             struct fat32_device device;
             test_boot.boot_source=A733_BOOT_SOURCE_CARD;
-            assert(!os_sd_bench_reader(&device,cid,1,&limit));
+            assert(!ss_card_open_read_only(&device,cid,1,&limit));
             test_boot.boot_source=A733_BOOT_SOURCE_BENCH;
             test_boot.bench_sd_write.sectors=card.sectors;
-            assert(!os_sd_bench_reader(&device,cid,1,&limit));
+            assert(!ss_card_open_read_only(&device,cid,1,&limit));
             test_boot.bench_sd_write.sectors=0;
-            assert(!os_sd_bench_reader(&device,cid,OS_SD_READ_SECTORS+1,&limit));
+            assert(!ss_card_open_read_only(&device,cid,OS_SD_READ_SECTORS+1,&limit));
             assert(limit==OS_SD_READ_SECTORS && !card_client && !reader_starts && !starts);
             /* Even a card refused after identification has a collected read for close_ready. */
-            int ok=os_sd_bench_reader(&device,cid,OS_SD_READ_SECTORS,&limit);
+            int ok=ss_card_open_read_only(&device,cid,OS_SD_READ_SECTORS,&limit);
             assert(ok==(scenario==20) && card_client==1 && reader_starts==1 && starts==1 && takes==1 && result.received==512);
             if(ok)assert(!memcmp(cid,identity,sizeof cid) && device.sectors==card.sectors && device.read==writer_read);
-            assert(!os_sd_bench_reader(&device,cid,1,&limit) && reader_starts==1);
+            assert(!ss_card_open_read_only(&device,cid,1,&limit) && reader_starts==1);
             puts("PASS bench reader preflight and collected sector zero before card checks");
             return 0;
         }
