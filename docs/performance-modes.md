@@ -45,9 +45,8 @@ at boot. Low is available through a runtime request. [CPU clocks](cpu-clock.md#t
 
 ## Switching from the host
 
-No host command sends operation 8. The running image switches only at boot,
-to its boot mode, and the thermal policy lowers and restores clusters on its
-own. A host switch needs a sender written against the report layout in
+No host command sends operation 8. The [NPU lifecycle diagnostic](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+can submit NPU commands directly to the same owner between jobs. A host switch needs a sender written against the report layout in
 `apps/os/perf.h` and the request rules in
 [the OS service](os-image.md#performance-mode-service-usb0-operation-8).
 

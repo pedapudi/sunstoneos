@@ -2,8 +2,9 @@
 
 Status: **blocked**. Nothing here has run. The switches need a host sender
 for USB0 operation 8, and none exists ([performance modes](../performance-modes.md#switching-from-the-host)).
-Until one is written, only the boot row below can run: an OS image on a chip
-whose speed bin has performance modes boots in high.
+Only the boot row below can run without the sender. The separate
+[NPU clock comparison](../designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+uses the same owner without a host command.
 
 ## What the run tests
 
@@ -79,7 +80,6 @@ earlier lifetime.
 
 ## NPU work at low
 
-The OS NPU service opens once per lifetime, before the first switch, so
-image A runs NPU jobs only at 852 MHz. Every OS boot is in high, and the NPU
-starts at the boot mode's rate when its service opens (`apps/os/perf.c`), so
-this runbook has no run of NPU work at 492 MHz.
+The synchronous service can restart after CLOSE. The resident queue closes
+permanently. Image A runs its two jobs before the first switch. Use the
+[lifecycle diagnostic](../../apps/npu-lifecycle/README.md) for jobs at both rates.

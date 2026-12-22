@@ -65,10 +65,11 @@ implemented in [performance modes](performance-modes.md):
 | GPU | 1008 MHz, 960 mV | 600 MHz, 800 mV |
 | NPU | 852 MHz, 800 mV | 492 MHz, 800 mV |
 
-After each processor's repeated start/job/stop path passes, run the existing
-high/low/high mode sequence with fixed inputs and exact output parity. Capture
-selected clock words, programmed voltages, thermal rows, completion and drain
-for each interval. Then compare fixed CPU, GPU and NPU jobs individually and
+The [synchronous NPU test](npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+uses fixed inputs at high, low and high rates. The CPU heat test exercises
+thermal policy. The GPU still needs a live switch after acknowledged firmware
+idle. Each case needs verified outputs, clock and voltage readbacks, thermal
+rows, completion and drain for each interval. Then compare fixed CPU, GPU and NPU jobs individually and
 concurrently. Concurrency requires the shared clock/rail registry and each
 owner's accepted fault behavior; CPU fallback cannot satisfy either accelerator.
 

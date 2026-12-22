@@ -24,13 +24,31 @@ core's product count and digest, the CPU clock points before and after, and the 
 lists what fails: a wrong byte, a missing run, a core that stopped or computed a wrong digest, the main task idle in a cycle,
 or a clock change. The OS record `npu_register` gives the NPU's starts and stops, which must both be 20.
 
-Build and run:
+## Run the high control and the clock comparison
 
-```text
-cfg.sh <source> <build> -DSUNSTONE_A733_OS=ON -DSUNSTONE_IRQ_FP_UNSAVED=ON
-    -DSUNSTONE_APPLICATION=npu-lifecycle -DSUNSTONE_APPLICATION_npu-lifecycle_ROOT=<source>/apps/npu-lifecycle
-    -DSUNSTONE_NPU_LIFECYCLE_ARTIFACTS=<artifact-map.json>
-cmake --build <build> --target sunstone-a733-os
-tools/board.py submit <build>/sunstone-a733-os.elf --kind cpu-return --decoder apps/npu-lifecycle/host.py
-    --hypothesis TEXT --wait
+Build once from the repository root with the [cross toolchain](../../docs/build.md).
+Set `BUILD` to the build directory and `ARTIFACTS` to the authenticated model map.
+
+```sh
+python3 -B tools/configure.py . "$BUILD" -DSUNSTONE_A733_OS=ON \
+    -DSUNSTONE_APPLICATION=npu-lifecycle -DSUNSTONE_APPLICATION_npu-lifecycle_ROOT="$PWD/apps/npu-lifecycle" \
+    -DSUNSTONE_NPU_LIFECYCLE_ARTIFACTS="$ARTIFACTS"
+cmake --build "$BUILD" --target sunstone-a733-os
 ```
+
+Use the [runner](../../docs/board-runner.md) with `--kind cpu-return`,
+`--decoder apps/npu-lifecycle/host.py` and `--input rates=FILE`. Give the
+control a single ASCII `H` byte and the comparison a single `L` byte.
+Omit the file for the original restart test without performance commands.
+
+Check `middle_mode` against the input. The [five readbacks](../../docs/designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+occupy the final 80 bytes of the version 2 receipt. Require a complete
+thermal report, normal retirement, 20 starts and 20 stops. Compare each
+graph's restart and load times separately across cycles 7–14 and check
+recovery in cycles 15–20. The command times exclude the job and CLOSE.
+
+A rate failure uses stage `0x617`. A command failure records the command
+number in bits 31–24, detail in 23–16 and the observed MHz when available
+in 15–0. Details 2 through 6 mean admission, posting, timeout, identity
+and readback failures. Detail 1 means the completed record disagrees with
+the sequence. Details starting at 16 add the owner's reason code to 16.

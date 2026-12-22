@@ -25,11 +25,13 @@
 #define a733_thermal_policy_seen fake_policy_seen
 #define a733_counter_clock_now fake_counter_now
 #include "perf.c"
+#include "boot.h"
+#include "receipt.h"
 #include <assert.h>
 #include <stdio.h>
 
 /* This boot's record: its epoch and generation name the report and a switch's freshness. */
-static const struct os_boot boot={.epoch=UINT64_C(0x1122334455667788),.generation=7};
+static const struct os_boot boot={.boot_source=A733_BOOT_SOURCE_BENCH,.epoch=UINT64_C(0x1122334455667788),.generation=7};
 const struct os_boot *os_boot(void){return &boot;}
 struct providers_shim providers;
 static unsigned thermal_wakes;
@@ -215,7 +217,54 @@ static struct os_perf_report wait(uint32_t number,unsigned limit)
 /* Every image's owner owns CPU-L, CPU-B, the DSU, the GPU and the NPU. The GPU is not open here, so it reads stopped
  * at 0 MHz; a stopped block runs at no point and does not make the board's mode mixed (a733_perf_mode_of). */
 #define ALL_OWNED 0x1fu
-int main(void)
+/* Drive the lifecycle adapter with the real OS mailbox. In this translation
+ * unit os_perf_usb is the owner itself, so use the USB entry explicitly. */
+void __wrap_os_perf_usb(unsigned, uint32_t, uint64_t, uint8_t *);
+uint64_t ss_counter_ticks(void){return m.now*24;}
+int ss_throttled(void){return m.level!=A733_THERMAL_NORMAL;}
+static void work(void){assert(tick()==1);}
+static void expire(void){m.now+=REQUEST_LIMIT_US;}
+static int lifecycle(const char *scenario)
+{
+    struct os_perf_report external;
+    struct accel_perf_sample samples[5]={0};
+    unsigned snapshots=m.snapshots,requests=m.requests;
+    __wrap_os_perf_usb(OS_PERF_REPORT,0,0,(uint8_t *)&external);
+    assert(external.answer==OS_PERF_ANSWER_REPORT);
+    __wrap_os_perf_usb(OS_PERF_SWITCH,0x210,boot.epoch,(uint8_t *)&external);
+    assert(external.answer==OS_PERF_ANSWER_BUSY && !thermal_wakes);
+    if(!strcmp(scenario,"absent")) {
+        assert(accel_perf_sample(0,NULL,NULL));
+        __wrap_os_perf_usb(OS_PERF_READ,0,0,(uint8_t *)&external);
+        assert(external.answer==OS_PERF_ANSWER_ACCEPTED && thermal_wakes==1);
+        assert(accel_perf_sample(0,samples,work)==2);
+        return 0;
+    }
+    if(!strcmp(scenario,"late")) {
+        assert(accel_perf_sample(0,samples,expire)==4 && thermal_wakes==1 && !m.retunes);
+        return 0;
+    }
+    if(!strcmp(scenario,"bad-rail"))m.mv[N]=790;
+    if(!strcmp(scenario,"incomplete"))m.mv[G]=0;
+    if(!strcmp(scenario,"gated"))m.npu_stopped=1;
+    if(strcmp(scenario,"H") && strcmp(scenario,"L")) {
+        assert(accel_perf_sample(0,samples,work)==(m.mv[G] ? 6 : (0x10 | A733_PERF_READ_FAILED)) && thermal_wakes==1 && !m.retunes);
+        return 0;
+    }
+    const unsigned middle=*scenario=='L' ? A733_PERF_LOW : A733_PERF_HIGH;
+    const unsigned mode[]={0,middle,0,A733_PERF_HIGH,0};
+    for(unsigned i=0;i<5;++i) {
+        m.npu_stopped=i%2;
+        assert(accel_perf_sample(mode[i],samples+i,work)==1);
+        assert(samples[i].number==i+1 && !os_perf_busy() && !m.leases);
+    }
+    assert(m.requests==requests && m.snapshots==snapshots+20 && thermal_wakes==5 &&
+           m.retunes==(middle==A733_PERF_LOW ? 2u : 0u));
+    for(size_t i=0;i<sizeof(samples);++i)printf("%02x",((uint8_t *)samples)[i]);
+    puts("");
+    return 0;
+}
+int main(int argc,char **argv)
 {
     unsigned cases=0;
     /* boot0's state: CPU-L and the DSU at 494 MHz, CPU-B at 1014 MHz, every
@@ -242,6 +291,7 @@ int main(void)
         r.read_ok==0x1f && !r.reserved0 && r.block[L].mhz==1794 && r.block[B].mv==1050 &&
         r.block[G].mhz==0 && (r.stopped&8u) && r.accepted==0 && r.completed==0 && !m.leases);
     ++cases;
+    if(argc==2)return lifecycle(argv[1]);
     /* Idle service overhead includes no register reads, snapshots or
      * requests. The mailbox and policy publication are the only inputs. */
     const unsigned idle_reads=m.mmio_reads,idle_snapshots=m.snapshots,idle_requests=m.requests;

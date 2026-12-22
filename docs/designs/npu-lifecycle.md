@@ -64,3 +64,41 @@ a record and run nothing.
 `apps/npu-lifecycle` runs the same cycles on the board with two graphs, ShuffleNetV2 and an eight-channel convolution, while
 every CPU core runs checked float32 matrix products. Each cycle runs the graph the slot kept first, so each restart is
 measured with a job that needs no LOAD.
+
+## Compare NPU clocks between local stops
+
+The [lifecycle diagnostic](../../apps/npu-lifecycle/README.md) can request
+two NPU clock changes in one bench boot. Host checks cover the command
+sequence. Physical rate changes and inference after each change need board
+evidence. The [vendor stop and reopen sequence](../npu-startup.md) and
+[PLL sequence](../npu-pll.md#two-profiles-and-the-rate-change) require local
+stop before the bootstrap changes the clock. Domain 4 and the shared DCDC2
+rail stay on. Both rates use 800 mV on bin 4.
+
+| Completed cycles | Before CLOSE | After local stop |
+| --- | --- | --- |
+| 6 | Read 852 MHz | Select 852 MHz for the control or 492 MHz for the comparison |
+| 14 | Read the selected rate | Select 852 MHz |
+| 20 | Read 852 MHz | Retire normally |
+
+The diagnostic reserves the [performance mailbox](performance-modes.md)
+from boot. USB0 can read published reports. Other USB0 performance commands
+receive BUSY. Without a rate input the application hands command submission
+back to USB0 permanently. A switch selects only the NPU. The control requests
+the current point, so the planner skips the hold and PLL change. The owner
+still reads all five blocks and takes four PMIC snapshots per command.
+
+The main task checks a matrix product repeatedly between report reads at
+the owner's 1 ms cadence. Each command retains the 5 s application request
+bound. The owner allows 150 ms per block read, 1.5 s for hold and 50 ms each
+for rate and release. A failure ends the trial without another switch.
+Each accepted record requires the matching command and boot identity,
+successful readback, fresh NORMAL policy and the expected NPU gate state.
+A stopped clock still reports its PLL rate. These readings establish programmed
+rates and voltages. They cannot measure the analog signals.
+
+`checks/perf-mode.py` runs both selections against the OS owner with modeled
+providers. It checks that only the comparison makes two retunes, both cases
+take 20 snapshots and neither makes a CPU request. It also exercises USB
+exclusion, a missing input, timeout, incomplete readback, a gated live
+clock and an incorrect voltage.
