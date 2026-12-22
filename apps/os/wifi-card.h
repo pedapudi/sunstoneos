@@ -108,6 +108,9 @@ int os_wifi_card_outranked(int index);
  * frequencies, which must be ascending, and at least one), so the caller writes it; 0 when nothing changed or the join
  * is not valid. */
 int os_last_join_update(const struct os_last_join *now, uint8_t file[OS_LAST_JOIN_BYTES]);
+/* Settings tasks only. Survey returns 1 on success. Apply takes a validated name and record or NULL to forget.
+ * It returns a negative storage error, 0 on success, or OS_WIFI_DEFERRED when only the card changed. */
+#define OS_WIFI_DEFERRED 1
 int os_wifi_survey(struct os_wifi_scan *scan);
 int os_wifi_apply(const struct os_wifi_update *update);
 #endif

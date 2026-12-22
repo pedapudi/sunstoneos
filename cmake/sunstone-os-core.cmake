@@ -665,7 +665,7 @@ target_include_directories(sunstone-a733-os-storage PRIVATE "${os_root}/network"
 target_compile_definitions(sunstone-a733-os-storage PRIVATE SUNSTONE_A733_OS_STORAGE=1 INTERFACE SUNSTONE_A733_OS_STORAGE=1)
 list(APPEND os_external_inputs ${os_storage_sources})
 # Cable provisioning uses the existing storage and network owners. It requires no SSH transport.
-set(os_setup_sources apps/os/console-setup.c apps/os/board-name.c apps/os/hostname.c apps/os/wifi-probe.c)
+set(os_setup_sources apps/os/console-setup.c apps/os/board-name.c apps/os/hostname.c apps/os/wifi-probe.c apps/os/wifi-settings.c)
 list(TRANSFORM os_setup_sources PREPEND "${os_root}/")
 add_library(sunstone-a733-os-setup OBJECT EXCLUDE_FROM_ALL ${os_setup_sources})
 target_link_libraries(sunstone-a733-os-setup PRIVATE sunstone-os-settings)

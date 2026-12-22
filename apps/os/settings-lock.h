@@ -1,7 +1,7 @@
 #ifndef SUNSTONE_OS_SETTINGS_LOCK_H
 #define SUNSTONE_OS_SETTINGS_LOCK_H
 /* One lock for changing a setting that the board keeps on the card and also in memory or on the network: the locale
- * (apps/os/os-locale.h) and the board name (os_ssh_hostname). The USB console's `setup` and the SSH settings task can
+ * (apps/os/os-locale.h), Wi-Fi profiles (os_wifi_apply) and the board name (os_ssh_hostname). USB and SSH can
  * change the same setting at once. Each card write is atomic, but without the lock the in-memory copy, or the name the
  * network owner announces, follows the order the calls finished and not the order of the writes, and the two disagree
  * with the card until the next boot. The lock covers the write and what follows it, so the last write to the card is
