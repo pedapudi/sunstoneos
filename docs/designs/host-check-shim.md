@@ -34,7 +34,7 @@ The kernel's POSIX port would run tasks in pthreads with signal-driven ticks, so
 
 ## Converted checks
 
-Each converted check links the real compilation unit of the code it tests and runs a negative control by default: the same fixture, built against the code with the guarded bug reintroduced, must fail.
+Each converted check links the real compilation unit it tests. The checks below also run negative controls. Each fixture must fail when built with the corresponding bug.
 
 | Check | Real units | Negative control (fails as required) |
 | --- | --- | --- |
@@ -43,7 +43,6 @@ Each converted check links the real compilation unit of the code it tests and ru
 | `gpu-clients.py` | `drivers/gpu/gpu_queue.c`, `apps/os/gpu-share.c` | A `gpu_queue.c` with reversible close; a foreign task joining as the peer |
 | `usb-host-deadline.py` | `runtime/deadline.c`, `apps/os/host_irq.c` | Burst bound raised by one; retry rounded up to 5 ms |
 | `usb-host-ready-work.py` (and `usb-host-irq.c`) | USB host ready-work source, host IRQ source | The original wait condition; claiming a pending IRQ without masking the source |
-| `usb-keyboard-client.py` | `apps/os/client.c` compiled whole | Dropping the reader-claim test |
 | `queue-add.py` | `apps/queue-add/main.c` | Removing the stop test in the wait loop |
 | `gpu-job-timing.py` | `apps/os/gpu-timing.c` | A receive that clears the blocked-IRQ pairing |
 | `os-gpu-thermal.py` | `apps/os/gpu.c` | A close that ignores clients |
@@ -53,6 +52,7 @@ Each converted check links the real compilation unit of the code it tests and ru
 
 Coverage notes:
 
+- `usb-keyboard-client.py` compiles `apps/os/client.c` and holds a reader claim while the USB owner receives a key release. It checks that the owner leaves the claimed report intact.
 - `deadline-host` does not reproduce the race of a stale timer notification against cancellation, because the second `ulTaskNotifyTake` after cancellation guards a timer interrupt on another core. It checks the observable (no pending notification after the wait). The simultaneous-owner case also checks the wake order of equal-priority owners.
 - `os-gpu-thermal` asserts more than one close when the model reports the queue busy, because `apps/os/gpu.c` retries the close every tick. The GPU owner reviews that expectation.
 - `apps/os/gpu-timing.c` has a host seam: on a target other than AArch64 the counter read and barriers use the shim's clock and compiler barriers. The AArch64 instructions are unchanged.
