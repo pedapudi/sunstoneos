@@ -68,6 +68,7 @@ void i2s_loopback_main(void)
             pattern[2 * i] = (int16_t)(1 + 17 * i);
             pattern[2 * i + 1] = (int16_t)(-2048 - 29 * i);
         }
+        pattern[0] = 12345; /* A stale first frame must fail the comparison after restart. */
     } else {
         for (unsigned i = 0; i < words; ++i)
             pattern[i] = (int16_t)(0x5a35u + 197u * i);
@@ -78,9 +79,19 @@ void i2s_loopback_main(void)
         /* The owner wakes this task on retirement or fault. Allow the
          * one-second DMA timeout and 500 ms for setup and teardown. */
         const uint64_t deadline = start / 24u + 1500000u;
-        if (stereo) copy_during_play(words * sizeof(*pattern), start, deadline);
-        while (!(result.done = ss_i2s_play_done()) && ss_counter_ticks() / 24u < deadline)
-            ss_wait_until(deadline);
+        if (stereo) {
+            copy_during_play(words * sizeof(*pattern), start, deadline);
+            /* The copy establishes that both audio channels started. Stop
+             * before the 528 words can fit through the FIFO, then reuse
+             * both channels with a distinct first frame. */
+            if (ss_i2s_play_stop() != 0 || ss_counter_ticks() - start >= 198u * 1500u) ss_fail(0xd27);
+            if (ss_i2s_wait_until(deadline) != 1 || ss_i2s_play_stop() != 1 || ss_i2s_play_done() != -1)
+                ss_fail(0xd28);
+            pattern[0] = 1;
+            if (ss_i2s_play(16000, 2, pattern, words * sizeof(*pattern)) != 1) ss_fail(0xd29);
+        }
+        result.done = ss_i2s_wait_until(deadline);
+        if (result.done == 1) result.done = ss_i2s_play_done();
     }
     result.ticks = (uint32_t)(ss_counter_ticks() - start);
     if (result.done == 1) {

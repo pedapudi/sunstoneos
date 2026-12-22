@@ -254,8 +254,7 @@ size_t ss_heap_peak(void);
  * signed 16-bit frames, mono or interleaved stereo, up to 4096 bytes.
  * The caller can reuse pcm on return. The OS pads with silence to eight
  * sample words and adds eight more silent words before draining the FIFO.
- * Completion or failure wakes a waiting caller. Recheck play_done after
- * ss_wait_until, using a finite deadline on worker tasks.
+ * Use ss_i2s_wait_until from the submitting task to await completion.
  * play returns 1 queued, 0 previous run busy, -1 refused or failed.
  * play_done returns 0 pending, 1 DMA retired and FIFO drained, -1 failed or
  * no run. Completion does not certify the signal at the external pins. */
@@ -266,6 +265,12 @@ int ss_i2s_play_done(void);
  * means teardown is pending. A cancelled clip never reports play_done == 1.
  * Samples already sent cannot be recalled. */
 int ss_i2s_play_stop(void);
+/* Wait for the submitting task's latest playback, stop or capture request.
+ * Use an absolute microsecond deadline as for ss_wait_until. Returns 1
+ * when the request has ended, 0 on timeout, -1 on error or no request.
+ * Recheck play_done, play_stop or ss_capture for the result. Timing out
+ * leaves the request active. */
+int ss_i2s_wait_until(uint64_t until_us);
 /* The first I2S open fixes the format for this boot. Use 16-bit samples,
  * one or two channels, a supported rate between 8000 and 192000 Hz and
  * 1 <= min_frames <= max_frames. Each capture fills max_frames frames.

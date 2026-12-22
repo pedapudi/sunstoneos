@@ -16,13 +16,17 @@ One application task selects capture or playback for the boot. Pass
 16-bit PCM, up to 4,096 bytes. The first request sets the rate and channel
 count. A stereo frame holds a left sample followed by a right sample.
 The call copies the samples directly into the reserved DMA pages, so the
-caller can reuse its source on return. Wait for `ss_i2s_play_done()` to
-return 1 to confirm playback. To cancel instead, call `ss_i2s_play_stop()`
-from the same task and repeat after each wake until it returns 1 (stopped)
-or −1 (failed). After a successful stop, the caller may submit another
-clip. Cancellation cannot recall samples already sent. Completion and
-faults wake the waiting task. Use a finite deadline on worker tasks, which can miss a hint
-before entering the wait. Runs have gaps between them.
+caller can reuse its source on return. The submitting task can call
+`ss_i2s_wait_until(deadline_us)` to wait for the owner to finish, then
+check `ss_i2s_play_done()` for success. The wait uses the same absolute
+clock as `ss_wait_until`. It returns 0 on timeout and leaves the transfer
+active. It also works for a pending capture or cancellation.
+
+To cancel, call `ss_i2s_play_stop()` from the submitting task. If it
+returns 0, wait and call it again. A return of 1 means the channels
+are available for another clip. A cancelled clip reports −1 through
+`ss_i2s_play_done()`. Samples already sent cannot be recalled. Runs
+have gaps between them.
 
 The [owner](../apps/os/audio.c) sends whole eight-word bursts on DMA0
 channel 0, leaving channel 1 available for RAM copies. The driver pads the
@@ -61,12 +65,12 @@ Build [the OS image](os-image.md#build-an-os-image) with
 `-DSUNSTONE_APPLICATION=i2s-loopback` and target
 `sunstone-a733-os-i2s-loopback`. Without inputs the application sends
 2,048 mono samples. Supply `--input stereo=PATH` with a one-byte file
-to select 257 stereo frames. The application checks for the file by
+to select a cancellation and restart with 257 stereo frames per clip. The application checks for the file by
 name. Confirm that [the decoder](../apps/i2s-loopback/host.py) reports
 `channels` as 2 for a stereo run. The 24 MHz counter measures request
 through completion, including setup, drain and task wake.
 
-The stereo request ends one frame into a new DMA burst. The check compares
+Each stereo request ends one frame into a new DMA burst. The check compares
 514 sample words in FIFO order, then six padding words and eight silent
 words (528 words, 264 frames). Positive left samples and negative right samples advance by
 different steps. Any swapped slots, initial idle words or missing tail
@@ -83,6 +87,21 @@ started. Allowing for the first frame in flight leaves 198 intervals at
 16 kHz. A copy observed within those intervals (fewer than 297,000 ticks
 from the playback request) establishes overlap. Individual bus transfers
 may still occur in sequence.
+
+The application requests cancellation within that same interval. It
+requires a pending stop, waits for retirement and checks that the clip
+did not report successful playback. The second clip changes the first
+left sample from 12,345 to 1. The reported queue, drain and received
+samples describe this second clip. The elapsed time includes both clips.
+
+The vendor I2S driver disables the transmit DMA request, flushes the FIFO
+and waits before disabling TX to limit audible pops. SunstoneOS cancels
+by disabling the request and serializer and stopping DMA, then flushes
+both FIFOs and clears the counters before the next internal transfer.
+DMA0 uses the pause, disable and resume order of `sun6i_dma_terminate_all`
+in `sunxi-dma.c`. The owner also masks each channel interrupt, checks idle
+and clears pending status before restoring the descriptor. The internal
+test cannot establish audible behavior at a speaker.
 
 The diagnostic runs the same transmit checks as ordinary playback.
 It records TXCNT, ISTA and FSTA at queue end and drain. The registers

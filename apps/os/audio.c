@@ -1145,6 +1145,31 @@ int ss_i2s_play_stop(void)
     return os_audio_stream_stop();
 }
 
+/* A capture can be queued before the owner allocates a stream run, so
+ * compare capture sequence numbers directly. Playback and cancellation
+ * both end when the owner publishes the stopped run. */
+static int i2s_finished(void)
+{
+    if (os_audio_failed() || os_audio_quiesce_requested() || os_application_live() != 1) return -1;
+    if (audio->client.playback)
+        return atomic_load_explicit(&audio->stopped, memory_order_acquire) ==
+               atomic_load_explicit(&audio->requested, memory_order_relaxed);
+    return atomic_load_explicit(&audio->capture.done, memory_order_acquire) ==
+           atomic_load_explicit(&audio->capture.request, memory_order_relaxed);
+}
+
+int ss_i2s_wait_until(uint64_t until_us)
+{
+    if (!audio || atomic_load_explicit(&audio->waiter, memory_order_acquire) != xTaskGetCurrentTaskHandle())
+        return -1;
+    int done;
+    while (!(done = i2s_finished())) {
+        if (os_owner_now_us() >= until_us) return 0;
+        if (os_application_wait_unless(until_us, i2s_finished) == SUNSTONE_DEADLINE_ERROR) return -1;
+    }
+    return done;
+}
+
 int os_audio_stream_read(struct os_audio_period *out)
 {
     if (!audio || os_audio_failed() || !out || !audio->ring) return -1;

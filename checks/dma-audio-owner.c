@@ -75,6 +75,7 @@ static TaskHandle_t os_application_main_task(void);
 static void os_application_wake_main(void);
 static void os_application_wake_task(TaskHandle_t t);
 static int os_application_live(void);
+static int os_application_wait_unless(uint64_t until, int (*ready)(void));
 static int os_service_open(enum os_service s);
 static void os_service_ready(enum os_service s);
 static int os_service_started(enum os_service s);
@@ -876,6 +877,7 @@ static void test_scalar_capture(void)
             void *pcm = NULL;
             size_t bytes = 0;
             assert(ss_capture(gen, &pcm, &bytes) == 0);
+            assert(ss_i2s_wait_until(sim_now_us) == 0);
             pump_owner(4);
             assert(hw_dma.ch[0].enable == 1u && active_pin_leases == 1u);
 
@@ -891,6 +893,7 @@ static void test_scalar_capture(void)
                     assert(at_calls == at_before && lock_enters == locks_before && shared_updates == updates_before);
                 }
             }
+            assert(ss_i2s_wait_until(sim_now_us) == 1);
             assert(ss_capture(gen, &pcm, &bytes) == 1);
             assert(pcm == opened.buffer + SS_CAPTURE_HEADROOM && bytes == total_bytes);
             assert(active_pin_leases == 0u); /* pins released between runs */
@@ -1247,7 +1250,7 @@ static void test_output(void)
         boot_services(1);
         cfg.periods = 1;
         assert(!os_audio_stream_configure(&cfg));
-        assert(ss_i2s_play_done() == -1 && ss_i2s_play_stop() == -1);
+        assert(ss_i2s_play_done() == -1 && ss_i2s_play_stop() == -1 && ss_i2s_wait_until(sim_now_us) == -1);
         assert(ss_i2s_play(44100, 2, samples, sizeof(samples)) == -1);
         assert(ss_i2s_play(48000, 2, samples, 0) == -1);
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples) + 4u) == -1);
@@ -1278,8 +1281,9 @@ static void test_output(void)
         for (unsigned i = 2048; i < 2056; ++i) assert(!src[i]);
         if (mode == CANCEL || mode == STOP_FAILED) {
             reject_disable = mode == STOP_FAILED;
+            assert(ss_i2s_wait_until(sim_now_us) == 0);
             assert(!ss_i2s_play_stop());
-            pump_owner(4);
+            assert(ss_i2s_wait_until(sim_now_us + 20000) == (reject_disable ? -1 : 1));
             assert(ss_i2s_play_stop() == (reject_disable ? -1 : 1));
             assert(ss_i2s_play_done() == -1 && os_audio_failed() == reject_disable);
             trigger_os_stop();
@@ -1376,6 +1380,17 @@ void ss_finish(const void *record, size_t bytes)
 }
 
 void ss_fail(uint32_t detail) { fprintf(stderr, "loopback failure %#x\n", detail); abort(); }
+static int os_application_wait_unless(uint64_t until, int (*ready)(void))
+{
+    /* A worker can receive completion just before it registers to wait. */
+    if (atomic_load(&audio->halted) == audio->run && audio->running) {
+        if (loopback) assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable);
+        pump_owner(4);
+        assert(ready());
+    } else if (!ready()) ss_wait_until(until);
+    return SUNSTONE_DEADLINE_NOTIFIED;
+}
+
 void ss_wait_until(uint64_t until)
 {
     assert(sim_now_us < until);

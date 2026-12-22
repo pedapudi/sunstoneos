@@ -17,6 +17,11 @@ request acquires the I2S0 clock and the PB5, PB6 and PB8 pins, then starts
 receive. The owner holds the parent lease across windows and retires the local
 clock, pins and channel after each window.
 
+A worker can call `ss_i2s_wait_until(deadline_us)` after a pending
+`ss_capture`, then repeat the same sequence to collect the samples.
+The wait checks the capture sequence after registering the caller, so it
+also sees completion that arrived before registration.
+
 A request returns pending until the owner has copied enough 4,096-byte periods
 to cover `max_frames` and stopped the channel. The reported byte length covers
 only the requested frames. Repeating a completed sequence returns its result
