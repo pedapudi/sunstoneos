@@ -24,9 +24,10 @@ static struct npu_queue_command native_command[3];
 static struct npu_queue_job native_job;
 static struct npu_queue_fence native_fence;
 static uintptr_t task=1;
+static unsigned identities,core_checks;
 static struct ss_npu_fence injected;
-static uintptr_t identity(void *c){(void)c;return task;}
-static int on_core(void *c){(void)c;return 1;}
+static uintptr_t identity(void *c){(void)c;++identities;return task;}
+static int on_core(void *c){(void)c;++core_checks;return 1;}
 static void request(void *c){(void)c;++requests;}
 static int open_backend(void *c,unsigned depth)
 {
@@ -382,7 +383,13 @@ int main(int argc,char **argv)
     struct ss_npu_fence f4;
     assert(ss_npu_queue_submit(&q,a,f3,100,&f4)==1&&bells==1&&cache_calls==4);
     /* Complete only the requested final waiter; intermediate IRQs do not wake. */
+    identities=core_checks=0;
     assert(ss_npu_queue_wait(&q,f4)==1&&waits==3&&notifications==2);
+    /* Check the caller on entry and after each wait, including early wakes. */
+    assert(identities==1+waits&&core_checks==1+waits&&!atomic_load(&q.waiter));
+#ifdef SUNSTONE_NPU_WAKE_TIMING
+    assert(q.wake.resumed&&ss_npu_queue_wait(&q,f4)==1&&!q.wake.resumed);
+#endif
     assert(ss_npu_queue_acquire(&q,f2)==1&&output[1][0]==29);
     assert(ss_npu_queue_acquire(&q,f3)==1&&output[0][0]==17&&cache_calls==6);
     assert(ss_npu_queue_release(&q,f2)&&ss_npu_queue_release(&q,f3)&&ss_npu_queue_release(&q,f4));
