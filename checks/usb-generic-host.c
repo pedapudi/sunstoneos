@@ -17,7 +17,6 @@ static void generic_wire(void);
 #include "sunstone_usb_uvc.h"
 #include "sunstone_uvc_camera.h"
 #include "../apps/os/owner-memory.h"
-#include "usb-client-write.inc"
 #if SUNSTONE_USB_OS_HOST
 #define MODEL_PHYSICAL A733_USB_MEMORY_BASE
 #else
@@ -324,23 +323,23 @@ static void os_usb_camera_native_release(uint64_t);
 #undef board
 static void released(void *context,unsigned device,uint64_t token)
 {(void)context;assert(device==OS_USB_SERIAL);os_usb_serial_native_release(token);}
-static int write_serial(void *context,uint64_t sequence,const void *data,size_t bytes)
-{if(direct_write)assert(gate_held);return usb_write(context,sequence,data,bytes);}
+static int write_serial(unsigned n,uint64_t sequence,const void *data,size_t bytes)
+{if(direct_write)assert(gate_held);return os_usb_serial_native_write(n,sequence,data,bytes);}
 extern bool model_usb_address_space(unsigned slots);
 extern uint32_t a733_tinyusb_next_timeout_ms(uint32_t);
 static int client_enter(void *context)
 {(void)context;assert(!gate_held);if(gate_busy)return 0;gate_held=1;return 1;}
 static void client_leave(void *context)
 {(void)context;assert(gate_held);gate_held=0;}
-static int serial_control(void *context,unsigned lines){(void)context;return os_usb_serial_native_control(lines);}
-static int serial_configured(void *context){(void)context;return os_usb_serial_native_configured();}
-static void serial_cancel(void *context,unsigned config){(void)context;os_usb_serial_native_cancel(config);}
 /* The host's owner loop for model time span_us, in 10 ms steps: the device answers nothing it holds meanwhile. */
 static void serial_idle(uint64_t span_us)
 {
     const uint64_t until=m.now+span_us;
     while(m.now<until&&!n.failed){m.now+=9900;poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
 }
+static unsigned successor_done;
+static void successor(tuh_xfer_t *x)
+{assert(x->result==XFER_RESULT_SUCCESS);successor_done=1;}
 static void serial_step(void){poll();os_usb_serial_native_poll();os_usb_service_dispatch();}
 /* The serial device's bulk IN TD on the ring, or 0. */
 static uint64_t serial_in_trb(void)
@@ -418,11 +417,20 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(1);}
         /* TinyUSB completes the request at its abort; the controller's stop and dequeue follow. */
         assert(r==2&&!n.failed);
-        for(unsigned k=0;k<1000&&n.core.devices[0].endpoints[0].pending&&!n.failed;++k)serial_step();
-        assert(!n.failed&&!n.core.devices[0].endpoints[0].pending&&!n.core.devices[0].control_stage);
+        assert(n.core.devices[0].endpoints[0].pending);
         hold_control=0;r=0;assert(ss_usb_serial_control(2,1)==1);
+        os_usb_service_dispatch();assert(ss_usb_serial_config_result(2)==0);
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(2);}
         assert(r==1&&!n.failed);
+        /* The serial status completes before the delayed abort runs. A
+         * queued request to the same address must survive the old cancel. */
+        hold_control=1;assert(ss_usb_serial_control(3,3)==1);serial_idle(100000);
+        uint8_t string[32];
+        assert(tuh_descriptor_get_string(1,3,0x0409,string,sizeof(string),successor,0));
+        assert(ss_usb_serial_config_cancel(3)==1);os_usb_service_dispatch();
+        hold_control=0;
+        for(unsigned k=0;k<1000&&!successor_done&&!n.failed;++k)serial_step();
+        assert(successor_done&&!n.failed&&ss_usb_serial_config_result(3)==1);
         puts("PASS cancelled bulk OUT and control requests end for their callers only; the port keeps working");return 0;
     }
     if(!strcmp(name,"serial-in-error")||!strcmp(name,"serial-in-error-return")){
@@ -506,7 +514,7 @@ int main(int argc,char **argv)
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,
         .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL,
-        .control=serial_control,.configured=serial_configured,.cancel=serial_cancel};os_usb_service_init(&ops,NULL);
+        .control=os_usb_serial_native_control,.configured=os_usb_serial_native_configured,.cancel=os_usb_serial_native_cancel};os_usb_service_init(&ops,NULL);
     strange=!strcmp(argv[1],"serial-strange-value")?1:!strcmp(argv[1],"serial-strange-class")?2:
         !strcmp(argv[1],"serial-strange-stall")?3:!strcmp(argv[1],"serial-strange-address")?4:0;
     make_configuration();device_speed=fixture_class==2?1:3;irq_model=1;setup();prepare();assert(a733_usb2_transport_init(&n));

@@ -117,8 +117,6 @@ bool model_usb_address_space(unsigned slots) {
         base = base.replace('0x79000000', 'A733_USB_MEMORY_BASE')
     (out / 'usb-generic-base.c').write_text(base)
     client = (services / 'apps/os/client.c').read_text()
-    begin, _, end = function(client, 'usb_write')
-    (out / 'usb-client-write.inc').write_text(client[begin:end] + '\n')
     begin = client.index('static int camera_started,')
     (out / 'usb-client-camera.inc').write_text(client[begin:client.index('static void usb_changed(', begin)])
     public = out / 'service-include'

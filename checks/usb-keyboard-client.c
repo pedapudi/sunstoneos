@@ -41,9 +41,9 @@ int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t data[512])
  * are not part of this check and must not run. */
 int os_usb_serial_native_start(struct sunstone_usb_transport *t){(void)t;assert(0);return 0;}
 void os_usb_serial_native_release(uint64_t t){(void)t;assert(0);}
-int os_usb_serial_native_write(uint64_t s,const void *d,size_t b){(void)s;(void)d;(void)b;assert(0);return 0;}
-int os_usb_serial_native_configure(const struct ss_usb_serial_line *l){(void)l;assert(0);return 0;}
-int os_usb_serial_native_configured(void){assert(0);return 0;}
+int os_usb_serial_native_write(unsigned n,uint64_t s,const void *d,size_t b){(void)n;(void)s;(void)d;(void)b;assert(0);return 0;}
+int os_usb_serial_native_configure(unsigned n,const struct ss_usb_serial_line *l){(void)n;(void)l;assert(0);return 0;}
+int os_usb_serial_native_configured(unsigned n){(void)n;assert(0);return 0;}
 int a733_usb2_camera_start_depth(struct a733_usb2_native *n,unsigned frames)
 {(void)n;(void)frames;assert(0);return -1;}
 int os_usb_serial_native_depth(unsigned n){(void)n;assert(0);return -1;}

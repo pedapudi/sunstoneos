@@ -54,14 +54,15 @@ struct ss_usb_serial_line;
 int os_usb_serial_native_start(struct sunstone_usb_transport *);
 int os_usb_serial_native_depth(unsigned retained);
 void os_usb_serial_native_release(uint64_t token);
-int os_usb_serial_native_write(uint64_t sequence,const void *data,size_t bytes);
-int os_usb_serial_native_configure(const struct ss_usb_serial_line *);
-int os_usb_serial_native_configured(void);
-/* SET_CONTROL_LINE_STATE on the attached port: 1 sent, -1 refused. os_usb_serial_native_configured reports it. */
-int os_usb_serial_native_control(unsigned lines);
+int os_usb_serial_native_write(unsigned port,uint64_t sequence,const void *data,size_t bytes);
+/* Control admission returns 0 while TinyUSB is busy, 1 sent, -1 refused. */
+int os_usb_serial_native_configure(unsigned port,const struct ss_usb_serial_line *);
+int os_usb_serial_native_configured(unsigned port);
+/* SET_CONTROL_LINE_STATE on the attached port. os_usb_serial_native_configured reports it. */
+int os_usb_serial_native_control(unsigned port,unsigned lines);
 /* Cancel the pending write (0) or configure/control request (1) for the application's timeout; its completion then
  * reports 2 (cancelled) or its own result if it finished first. */
-void os_usb_serial_native_cancel(unsigned config);
+void os_usb_serial_native_cancel(unsigned port,unsigned config);
 /* Host task, each pass: identify newly attached ports, then connect them (ss_usb_serial_identity). */
 void os_usb_serial_native_poll(void);
 /* Port 0's state for a failure report: attached (bit 0) and the identity step (2:1). */

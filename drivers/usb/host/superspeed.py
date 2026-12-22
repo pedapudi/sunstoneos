@@ -145,7 +145,12 @@ extern unsigned a733_tinyusb_slot_count(void);''')
         s=replace(s,'  uint8_t start;\n  uint8_t end;\n\n  if ( is_hub ) {\n    start = CFG_TUH_DEVICE_MAX;\n    end   = start + CFG_TUH_HUB;\n  }else {\n    start = 0;\n    end   = start + CFG_TUH_DEVICE_MAX;\n  }', '''  const uint8_t start=0;
   const unsigned slots=a733_tinyusb_slot_count();
   const uint8_t end=slots<TOTAL_DEVICES?slots:TOTAL_DEVICES;''')
-        s=replace(s,'bool tuh_task_event_ready(void) {','''/* Owner-serialized metadata for the native one-shot deadline waiter. */
+        s=replace(s,'bool tuh_task_event_ready(void) {','''/* The sole host task tests and submits without an intervening transfer.
+ * TinyUSB cannot abort a control request waiting in its private FIFO. */
+bool a733_tinyusb_control_idle(void) {
+  return _usbh_data.ctrl_xfer_info.stage==CONTROL_STAGE_IDLE;
+}
+/* Owner-serialized metadata for the native one-shot deadline waiter. */
 uint32_t a733_tinyusb_next_timeout_ms(uint32_t now_ms) {
   uint32_t next=UINT32_MAX;
   if (!tuh_inited()) return next;
