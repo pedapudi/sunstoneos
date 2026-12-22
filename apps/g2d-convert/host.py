@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Decode packed 4:2:2 conversion results and compare them with the reference.
+"""Decode packed and NV16 4:2:2 conversion results and compare them with the reference.
 
 Stage 15 reads the first 614,400 bytes of the random YUYV image as a
 640 by 480 frame and all 4,147,200 bytes as a 1920 by 1080 frame. Both
 jobs return every 224 by 224 ARGB8888 pixel. Stage 16 also enlarges
 the first 38,400 bytes as a 160 by 120 frame. The four byte orders and
 the vertical ramp use the same 640 by 480 inputs as stage 11.
+Stage 17 also reads the VGA prefix as NV16 with Lanczos vertical
+luma and linear vertical chroma.
 
 The packed reference filters vertically with a linear bank, then horizontally with Lanczos.
 Each pass rounds the position to one of 32 phases, repeats the edges, rounds the
@@ -45,6 +47,7 @@ OLD_SIZE = OPS_AT + 2 * UNSCALED_BYTES + PAIR_BYTES
 SIZE = OPS_AT + 4 * UNSCALED_BYTES + PAIR_BYTES
 HD_SIZE = SIZE + OP.size + DONE.size + SW * SH * 4
 UPSCALE_SIZE = HD_SIZE + OP.size + DONE.size + SW * SH * 4
+NV16_SIZE = UPSCALE_SIZE + OP.size + DONE.size + SW * SH * 4
 MAGIC, INFO_MAGIC, DONE_MAGIC = 0x56433247, 0x54443247, 0x44443247
 STATUS = {1: 'done', 2: 'refused', 3: 'close failed', 4: 'run failed', 5: 'no surface'}
 FAULT = ('bank_status0', 'bank_status1', 'l1_status0', 'l1_status1', 'l2_status0', 'l2_status1',
@@ -73,6 +76,7 @@ PLAN = LINEAR_PLAN[:2] + (
 ) + LINEAR_PLAN[2:]
 HD_PLAN = PLAN + (('YUYV 1080p to 224', 0x20, 'hd', RANDOM, SW, SH, 960, 0x1c0000, 0),)
 UPSCALE_PLAN = HD_PLAN + (('YUYV 160 by 120 to 224', 0x20, 'small', RANDOM, SW, SH, 960, 0x1c0000, 0),)
+NV16_PLAN = UPSCALE_PLAN + (('NV16 640 by 480 to 224', 0x24, 'q', RANDOM, SW, SH, 960, 0x1c0000, 1),)
 RULES = ('kept', 'raised')
 PREDICTED_RULE = 'kept'
 
@@ -244,7 +248,10 @@ def frames(seed=SEED, hd=False):
 
 
 def unpack(stored, order):
-    """A stored packed frame's planes read in an order: luma (h by w), U and V (h by w / 2), as int64 arrays."""
+    """Read a 4:2:2 frame as full-width luma and half-width U and V."""
+    if order == 'nv16':
+        y, uv = stored.reshape(2, stored.shape[0], -1)
+        return y, uv[:, ::2], uv[:, 1::2]
     b = POSITIONS[ORDERS.index(order)]
     pairs = stored.reshape(stored.shape[0], -1, 4).astype(np.int64)
     luma = np.empty((stored.shape[0], 2 * pairs.shape[1]), dtype=np.int64)
@@ -265,7 +272,7 @@ def resample(a, m, step_reg, bank):
 
 
 def convert_model(stored, fmt_order, ow, oh, c=CSC, vertical='linear'):
-    """A packed frame converted and scaled to oh by ow ARGB8888 words."""
+    """A 4:2:2 frame converted and scaled to oh by ow ARGB8888 words."""
     luma, u, v = unpack(stored, fmt_order)
     h, w = luma.shape
     hstep, vstep = (w << 19) // ow, (h << 19) // oh
@@ -273,12 +280,15 @@ def convert_model(stored, fmt_order, ow, oh, c=CSC, vertical='linear'):
     cbank = LAN2[32 * fir_bank(hstep >> 1):][:32]
     vbank = LINEAR if vertical == 'linear' else LAN2[32 * fir_bank(vstep):][:32]
 
-    def scale(plane, step, bank):
-        rows = resample(plane, oh, vstep << 1, vbank)
+    def scale(plane, step, bank, vertical_bank):
+        rows = resample(plane, oh, vstep << 1, vertical_bank)
         return resample(rows.T, ow, step, bank).T
 
-    y = scale(luma, hstep << 1, hbank)
-    cu, cv = scale(u, hstep, cbank), scale(v, hstep, cbank)
+    y = scale(luma, hstep << 1, hbank, vbank)
+    # The VSU has no programmable vertical chroma bank. Test the same
+    # linear chroma interpolation as the YU12 replay on varying NV16 rows.
+    cvbank = LINEAR if fmt_order == 'nv16' else vbank
+    cu, cv = scale(u, hstep, cbank, cvbank), scale(v, hstep, cbank, cvbank)
     return csc(c, y, cu, cv)
 
 
@@ -320,9 +330,10 @@ def predicted(stored, plan):
     out = []
     for name, fmt, frame, kind, ow, oh, stride, offset, variant in plan:
         vertical = 'lanczos' if variant else 'linear'
-        model = convert_model(stored[frame], ORDERS[fmt - 0x20], ow, oh, vertical=vertical)
+        order = 'nv16' if fmt == 0x24 else ORDERS[fmt - 0x20]
+        model = convert_model(stored[frame], order, ow, oh, vertical=vertical)
         o = {'model': model, 'rect_crc': crc(model), 'interior_crc': interior(model),
-             'padding_crc': padding_crc(oh, stride, ow), 'order': ORDERS[fmt - 0x20]}
+             'padding_crc': padding_crc(oh, stride, ow), 'order': order}
         if kind == UNSCALED:
             o['exact_crc'] = crc(model[:, EXACT[0]:EXACT[1]])
         out.append(o)
@@ -462,7 +473,7 @@ def random_frame(o, scaled, want):
 def failures(record):
     """Keep a normal USB return distinct from a valid image."""
     if not record['predicted']:
-        return ['packed G2D output or session differs from the reference']
+        return ['G2D conversion output or session differs from the reference']
     previous = 0
     for k, op in enumerate(record['ops'], 1):
         done = op['done']
@@ -493,7 +504,8 @@ def decode(payload):
     seed, main_core, clock_ready, _, start_ticks, clock_ticks = h[8:14]
     source_before, source_after, cpu0, cpu1, cpu2, cpu_crc, cpu_exact, _ = h[14:22]
     plan = {(10, OLD_SIZE + PAIR_BYTES): ARCHIVE, (10, OLD_SIZE): LINEAR_PLAN,
-            (11, SIZE): PLAN, (15, HD_SIZE): HD_PLAN, (16, UPSCALE_SIZE): UPSCALE_PLAN}.get((stage, len(payload)))
+            (11, SIZE): PLAN, (15, HD_SIZE): HD_PLAN, (16, UPSCALE_SIZE): UPSCALE_PLAN,
+            (17, NV16_SIZE): NV16_PLAN}.get((stage, len(payload)))
     if magic != MAGIC or not plan or ops_run > len(plan):
         raise ValueError('Invalid g2d-convert header.')
     record = {'stage': stage, 'status': STATUS.get(status, status), 'open_result': signed(open_result),
@@ -529,6 +541,8 @@ def decode(payload):
         o = {'run': k < ops_run, 'name': name, 'result': signed(raw['result']),
              'w': raw['w'], 'h': raw['h'], 'ow': raw['ow'], 'oh': raw['oh'],
              'format': f'0x{raw["format"]:02x}', 'vertical': 'lanczos' if raw['variant'] else 'linear'}
+        if fmt == 0x24:
+            o['vertical_chroma'] = 'linear'
         o['done'] = done_record(payload, at + OP.size)
         if o['run'] and (plan is ARCHIVE or o['result'] == 1):
             height, row_bytes = stored[frame].shape

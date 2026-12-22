@@ -2,9 +2,9 @@
 """Build apps/g2d-convert/main.c on the host and decode its result with apps/g2d-convert/host.py.
 
 checks/g2d-convert-host/sdk.c supplies the SDK: host buffers for the three memory extents, a clock at the approved
-points, and an ss_g2d_run_until that performs each packed convert on the CPU with the engine's model (each pair read in the
+points, and an ss_g2d_run_until that performs each 4:2:2 conversion on the CPU with the engine's model (each pair read in the
 format code's order, the scaler's vertical and then horizontal pass with each position rounded to the nearest phase,
-the linear vertical bank, the derived table with luma kept, an unscaled row's last
+linear vertical filtering except Lanczos on NV16 luma, the derived table with luma kept, an unscaled row's last
 pixel with its own pair). It is a second implementation of the model in host.py. The decoder must find every
 operation predicted: all four unscaled conversions with their byte order and the model's CRC-32, the frame-R column with
 the model's vertical bank and phase rounding, and the frame-Q output equal to the model under the predicted bank,
@@ -66,7 +66,7 @@ def main():
     payload = build_and_run(a.output, 'predicted', [])
     record = host.decode(payload)
     ops = record['ops']
-    if not record['predicted'] or record['status'] != 'done' or record['stage'] != 16 or record['main_core'] != 6:
+    if not record['predicted'] or record['status'] != 'done' or record['stage'] != 17 or record['main_core'] != 6:
         problems.append(f"predicted outcome not decoded: status {record['status']}, "
                         f"{[(o['name'], o.get('predicted')) for o in ops]}")
     orders = ['yuyv', 'uyvy', 'yvyu', 'vyuy']
@@ -75,10 +75,11 @@ def main():
     a_crc, b_crc, c_crc, d_crc = [o['rect_crc'] for o in ops[:4]]
     if a_crc != b_crc or c_crc != d_crc or a_crc == c_crc:
         problems.append('the two luma positions must agree and the two chroma orders must differ')
-    if (len(ops) != 8 or [(o['w'], o['h'], o['ow'], o['oh']) for o in ops[5:]]
-            != [(640, 480, 224, 224), (1920, 1080, 224, 224), (160, 120, 224, 224)]
-            or len({o['rect_crc'] for o in ops[5:]}) != 3):
-        problems.append('Expected distinct 224 by 224 results from all three source sizes')
+    if (len(ops) != 9 or [(o['w'], o['h'], o['ow'], o['oh']) for o in ops[5:]]
+            != [(640, 480, 224, 224), (1920, 1080, 224, 224), (160, 120, 224, 224), (640, 480, 224, 224)]
+            or len({o['rect_crc'] for o in ops[5:]}) != 4
+            or ops[-1]['format'] != '0x24' or ops[-1]['vertical'] != 'lanczos'):
+        problems.append('Expected distinct 224 by 224 results for each source layout and size')
     if host.failures(record):
         problems.extend(host.failures(record))
     invalid = dict(record, ops=[dict(ops[0], done=None), *ops[1:]])
@@ -87,15 +88,15 @@ def main():
     for change in ({'source_iova': '0x0'}, {'ticks': ops[-2]['done']['ticks']}, {'rcq_status': '0x0'}):
         bad = dict(ops[-1], done=dict(ops[-1]['done'], **change))
         if not host.failures(dict(record, ops=[*ops[:-1], bad])):
-            problems.append(f'Accepted invalid upscale completion {change}')
+            problems.append(f'Accepted invalid NV16 completion {change}')
     if not record['cpu']['equals_model']:
         problems.append(f"the CPU reference differs from the model: {record['cpu']}")
-    # The last word belongs only to the upscale conversion. Its corruption
+    # The last word belongs only to the NV16 conversion. Its corruption
     # leaves the board's rectangle CRC intact.
     damaged = host.decode(payload[:-1] + bytes([payload[-1] ^ 1]))
     if (not host.failures(damaged) or damaged['ops'][-1]['mismatched_words'] != 1
             or not damaged['ops'][-2]['output_equals_model']):
-        problems.append('Expected the final pixel mismatch only in the upscale output')
+        problems.append('Expected the final pixel mismatch only in the NV16 output')
     runs = {}
 
     def mutant(name, define):
@@ -118,6 +119,10 @@ def main():
         if (not host.failures(m) or any(o['output_equals_model'] for o in m['ops'][5:])
                 or not all(o['predicted'] for o in m['ops'][:5])):
             problems.append(f'the {name} scaler was not distinguished on frame Q')
+    shared = mutant('shared_vertical', '-DSHARED_VERTICAL')
+    if (not host.failures(shared) or shared['ops'][-1]['output_equals_model']
+            or not all(o['predicted'] for o in shared['ops'][:-1])):
+        problems.append('NV16 chroma filtered with the luma bank was not distinguished')
     missed = mutant('miss', '-DMISS')
     if missed['ops'][0]['board_order'] is not None or missed['ops'][0]['mismatch']['yuyv'] != 1 or \
             missed['predicted'] or not missed['ops'][1]['predicted']:
@@ -132,7 +137,7 @@ def main():
     (a.output / 'result.json').write_text(json.dumps(summary, indent=2, default=str) + '\n')
     if problems:
         sys.exit('FAIL ' + '; '.join(problems))
-    print("PASS packed conversions and negative controls:", [o['rect_crc'] for o in ops])
+    print("PASS packed and NV16 conversions and negative controls:", [o['rect_crc'] for o in ops])
 
 if __name__ == '__main__':
     main()
