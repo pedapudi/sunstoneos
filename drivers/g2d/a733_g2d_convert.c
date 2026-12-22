@@ -192,29 +192,35 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     if(!memory||!c||(uintptr_t)memory%32||capacity!=4096||(rcq_iova&4095))return 0;
     const uint32_t w=c->w,h=c->h,ow=c->ow,oh=c->oh;
     const int32_t *table=a733_g2d_csc_table(c->csc);
+    const int planar=c->format==A733_G2D_YUV420_PLANAR;
     const int packed=c->format-A733_G2D_YUV422_PACKED_FIRST<=A733_G2D_YUV422_PACKED_LAST-A733_G2D_YUV422_PACKED_FIRST;
 #ifdef SUNSTONE_G2D_CONVERT_VARIANTS
     const uint32_t variant=c->variant;
 #else
     const uint32_t variant=0;
 #endif
-    if((!packed&&c->format!=A733_G2D_YUV422_SP_A&&c->format!=A733_G2D_YUV422_SP_B)||c->out_format>7||!table||
+    if((!packed&&!planar&&c->format!=A733_G2D_YUV422_SP_A&&c->format!=A733_G2D_YUV422_SP_B)||c->out_format>7||!table||
        w-1u>=A733_G2D_CONVERT_MAX||h-1u>=A733_G2D_CONVERT_MAX||ow-1u>=A733_G2D_CONVERT_MAX||
        oh-1u>=A733_G2D_CONVERT_MAX||(c->sx&1)||(uint64_t)c->luma_stride<(uint64_t)w*(packed?2u:1u)||
-       (packed?(w&1)||w>A733_G2D_VSU_MAX_INPUT||c->chroma||c->chroma_stride:c->chroma_stride<((w+1)&~1u))||
-       (uint64_t)c->output_stride<(uint64_t)ow*4||((c->luma|c->chroma|c->output|c->luma_stride|c->chroma_stride|
+       (packed?(w&1)||w>A733_G2D_VSU_MAX_INPUT||c->chroma||c->chroma_stride:c->chroma_stride<((w+1)/2)*(planar?1u:2u))||
+       (uint64_t)c->output_stride<(uint64_t)ow*4||((c->luma|c->chroma|c->cr|c->output|c->luma_stride|c->chroma_stride|
        c->output_stride)&3))return 0;
 #ifdef SUNSTONE_G2D_CONVERT_VARIANTS
     if(variant&~A733_G2D_CONVERT_VARIANT_BITS||(variant&&!packed))return 0;
 #endif
-    /* g2d_vlayer_set (g2d_ovl_v.c 244-335): one luma byte and one chroma pair (2 bytes) for two pixels, so the chroma
-     * plane's rectangle starts at pitch1 * y + 2 * (x / 2); a packed plane has 2 bytes a pixel (g2d_byte_cal, g2d.c
-     * 368-370) and no chroma plane. */
+    /* A733 User Manual 14.5 limits the mixer layers and resize ratios. */
+    if(planar){
+        if((c->sy&1)||w>7680||h>7680||ow>2048||oh>2048||w>16*ow||h>16*oh||ow>32*w||oh>32*h)return 0;
+    }else if(c->cr)return 0;
+    /* g2d_vlayer_set (g2d_ovl_v.c 276-324) halves both coordinates for planar 4:2:0.
+     * g2d.c 334-337 assigns Cr to slot 1 and Cb to slot 2 for this format. */
     const uint64_t luma=origin(c->luma,c->luma_stride,c->sy,c->sx*(packed?2u:1u));
-    const uint64_t chroma=packed?0:origin(c->chroma,c->chroma_stride,c->sy,c->sx);
+    const uint32_t cx=planar?c->sx/2:c->sx,cy=planar?c->sy/2:c->sy;
+    const uint64_t chroma=packed?0:origin(c->chroma,c->chroma_stride,cy,cx);
+    const uint64_t cr=planar?origin(c->cr,c->chroma_stride,cy,cx):0;
     const uint64_t out=origin(c->output,c->output_stride,c->dy,c->dx*4u);
-    if((luma|chroma|out)>>32)return 0;
-    /* g2d_ovl_v_calc_coarse, the 4:2:2 semi-planar case (g2d_ovl_v.c 97-126): a source eight times wider or four
+    if((luma|chroma|cr|out)>>32)return 0;
+    /* g2d_ovl_v_calc_coarse, the semi-planar and planar cases (g2d_ovl_v.c 97-158): a source eight times wider or four
      * times taller than the output is decimated before the scaler, and the scaler reads at most 2048 columns. The
      * packed case (88-95) decimates nothing. */
     uint32_t midw=w,midh=h,hd0=0,hd1=0,vd=0;
@@ -243,9 +249,10 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     v->ovl_attr.dwval=UINT32_C(0xff000001)|(c->format<<8);
     v->ovl_mem.dwval=v->ovl_winsize.dwval=(w-1)|((h-1)<<16);
     v->ovl_mem_pitch0=c->luma_stride;v->ovl_mem_pitch1=packed?0:c->chroma_stride;
-    v->ovl_mem_low_addr0=(uint32_t)luma;v->ovl_mem_low_addr1=(uint32_t)chroma;
+    v->ovl_mem_low_addr0=(uint32_t)luma;v->ovl_mem_low_addr1=(uint32_t)(planar?cr:chroma);
+    if(planar){v->ovl_mem_pitch2=c->chroma_stride;v->ovl_mem_low_addr2=(uint32_t)chroma;}
     v->hor_down_sample0.dwval=hd0;v->hor_down_sample1.dwval=hd1;
-    v->ver_down_sample0.dwval=vd;v->ver_down_sample1.dwval=vd;
+    v->ver_down_sample0.dwval=vd;v->ver_down_sample1.dwval=planar&&vd?(midh<<15)|((h+1)>>1):vd;
     /* g2d_vsu_para_set, the 4:2:2 semi-planar case (g2d_scal.c 270-312, 361-383, 453-475): the scaler on with the
      * coefficient access and the YUV filter type, the luma steps at full rate, the chroma at half width with the
      * horizontal step register at half the luma's, Lanczos banks for both horizontal filters and the vertical one,
@@ -255,8 +262,12 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     vs->vs_ctrl.dwval=linear?0x101:0x10101;vs->out_size.dwval=size;vs->glb_alpha.dwval=255;
     vs->y_ch_size.dwval=(midw-1)|((midh-1)<<16);
     vs->y_hor_step.dwval=hstep<<1;vs->y_ver_step.dwval=vstep<<1;
-    vs->c_ch_size.dwval=(cw-1)|((midh-1)<<16);
-    vs->c_hor_step.dwval=hstep;vs->c_ver_step.dwval=vstep<<1;
+    /* For 4:2:0 g2d_scal.c 384-404 halves the vertical chroma step too.
+     * Lines 453-463 write 0xfffc0000 despite the different phase in the comment. */
+    const uint32_t ch=planar?(midh+1)/2:midh;
+    vs->c_ch_size.dwval=(cw-1)|((ch-1)<<16);
+    vs->c_hor_step.dwval=hstep;vs->c_ver_step.dwval=planar?vstep:vstep<<1;
+    if(planar)vs->c_hor_phase.dwval=vs->c_ver_phase.dwval=UINT32_C(0xfffc0000);
     memcpy(vs->vs_y_ch_hor_filter_coef,lan2coefftab32_full+fir_coef(hstep),32*4);
     memcpy(vs->vs_c_ch_hor_filter_coef,lan2coefftab32_full+fir_coef(hstep>>1),32*4);
     memcpy(vs->vs_y_ch_ver_filter_coef,linear?linearcoefftab32:lan2coefftab32_full+fir_coef(vstep),32*4);
