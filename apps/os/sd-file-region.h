@@ -16,6 +16,10 @@ int os_sd_file_region(void *base, size_t bytes);
 int os_sd_release_file_region(void *base, size_t bytes);
 int os_sd_file_device(struct fwr_device *);
 
+/* The bench read diagnostic gets the command limit in sectors, or zero on refusal. */
+struct fat32_device;
+uint32_t os_sd_bench_reader(struct fat32_device *device, uint32_t cid[4]);
+
 /* A boot update: the one way to write below the FAT32 partition. begin opens one target, A733_STORAGE_FENCE_SLOT_A, _SLOT_B
  * or _MONITOR (include/a733_storage_fence.h): its header sector and the payload extent [first_sector, first_sector +
  * sectors), which must lie inside that target's area; write writes whole sectors inside that window (anything else is

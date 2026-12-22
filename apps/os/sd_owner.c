@@ -706,6 +706,19 @@ int os_sd_boot_update_end(void)
 _Static_assert(SS_CARD_SLOT_A == A733_STORAGE_FENCE_SLOT_A && SS_CARD_SLOT_B == A733_STORAGE_FENCE_SLOT_B &&
                SS_CARD_MONITOR == A733_STORAGE_FENCE_MONITOR, "the application's boot targets are the fence's");
 static atomic_int card_client;
+/* Reserve the bench client for reads until shutdown. Only ss_card_open publishes
+ * state 2, which permits boot updates. This path never posts K_FENCE or K_UNIT. */
+uint32_t os_sd_bench_reader(struct fat32_device *device, uint32_t cid[4])
+{
+    int none = 0;
+    if (!device || !cid || os_boot()->boot_source != A733_BOOT_SOURCE_BENCH ||
+        !atomic_compare_exchange_strong(&card_client, &none, 1)) return 0;
+    if (!start() || !hw->cid || !hw->sector_addressed || hw->write_admitted()) return 0;
+    memcpy(cid, hw->cid, sizeof(uint32_t) * 4);
+    *device = (struct fat32_device){.read = writer_read, .sectors = hw->sectors};
+    return OS_SD_READ_SECTORS;
+}
+
 int ss_card_open(void *region, size_t bytes, struct fwr_device *device)
 {
     if (!device || (!region) != (!bytes)) return -EINVAL;
