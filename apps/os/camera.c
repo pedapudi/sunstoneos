@@ -752,9 +752,10 @@ static unsigned path_disable(void)
     if(!set(DMA,1,0))bad|=2;
     if(!is_raw(&cam.mode)){
         wr(VIPP+0x40,rd(VIPP+0x40)&~5u);
-        /* Capture-off completes at the next frame boundary: within one frame period, so two periods bound it. */
-        for(unsigned i=0;i<2&&(rd(VIPP+0x40)&1u);++i)os_owner_sleep_us(cam.frame_us);
-        if(rd(VIPP+0x40)&1u)bad|=4;
+        /* vipp_chn_cap_disable_para_notready clears CAP and PARA_READY together. CAP can lag until a
+         * frame boundary. Allow two frame periods and check both requests before accepting shutdown. */
+        for(unsigned i=0;i<2&&(rd(VIPP+0x40)&5u);++i)os_owner_sleep_us(cam.frame_us);
+        if(rd(VIPP+0x40)&5u)bad|=4;
         if(!set(VIPP,3,0))bad|=8;
     }
     const unsigned p=cam.bus->port;
@@ -829,12 +830,11 @@ static int detach_capture(unsigned disable_errors)
     if(active&1u){note(F_DRAIN,active);return 0;}
     if(!cam.attached)return 1;
     struct a733_iommu_owner_fault f;
-    const int clean=os_iommu_scan(A733_IOMMU_CSI_MASTER,&f);
-    if(clean!=1){
-        if(clean==0)cam.info.iommu_fault=f.micro_status?f.micro_status:1;
-        note(F_IOMMU,4);return 0;
+    const int detached=os_iommu_detach_clean(A733_IOMMU_CSI_MASTER,&f);
+    if(detached!=1){
+        if(detached==0)cam.info.iommu_fault=f.micro_status?f.micro_status:1;
+        note(F_IOMMU,detached==0?4:3);return 0;
     }
-    if(os_iommu_detach(CAMERA_MASTERS)!=1){note(F_IOMMU,3);return 0;}
     cam.attached=0;
     return 1;
 }

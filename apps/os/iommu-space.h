@@ -27,6 +27,6 @@ int os_iommu_space_unmap(struct os_iommu_space *, struct os_iommu_iova *);
 int os_iommu_space_release(struct os_iommu_space *, struct os_iommu_iova *);
 int os_iommu_space_attach(struct os_iommu_space *, uint16_t masters, const struct a733_iommu_span *, unsigned count);
 int os_iommu_space_map(struct os_iommu_space *, uint16_t masters, const struct a733_iommu_span *, unsigned count);
-int os_iommu_space_detach(struct os_iommu_space *, uint16_t masters);
+int os_iommu_space_detach(struct os_iommu_space *, uint16_t masters, int require_clean);
 
 #endif

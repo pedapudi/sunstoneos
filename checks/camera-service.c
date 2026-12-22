@@ -104,7 +104,7 @@ static uint32_t ccu_at_reset[4];
 static int ccu_dead;
 static char trace[64];
 static void event(char c){if(!strchr(trace,c)){assert(events<sizeof trace-1);trace[events++]=c;}}
-static int dma_stuck, vipp_stuck, scan_result=1;
+static int dma_stuck, vipp_stuck, ready_stuck, scan_result=1;
 static int gic_dma, gic_i2c, clock_held, attached, held_memory, vipp_off_pending;
 enum sensor_model_kind { MODEL_NONE, MODEL_OV5640, MODEL_OV5647, MODEL_OV5647_RPI, MODEL_BAD_ID };
 static enum sensor_model_kind sensor_model=MODEL_OV5640;
@@ -126,7 +126,7 @@ uint32_t os_owner_rd(uintptr_t a)
     const uint32_t v=get(a);
     if(a==PLL_VIDEO0)return (v&BIT(31))&&(v&BIT(29))&&pll_lock_at&&now_us>=pll_lock_at?v|BIT(28):v&~BIT(28);
     if(a==TOP+4)return (v&2u)?((v&0x1f7u)|((v>>4)&0x1fu)<<16|8u):v&0x1f7u;
-    if(a==VIPP+0x40)return vipp_off_pending?(v|1u)&~4u:v&~4u;
+    if(a==VIPP+0x40)return (v&~4u)|(vipp_off_pending?1u:0u)|(ready_stuck?4u:0u);
     return v;
 }
 void os_owner_wr(uintptr_t a,uint32_t v)
@@ -325,17 +325,13 @@ int os_iommu_attach(uint16_t masters,const struct a733_iommu_span *s,unsigned co
     else maps[1]=(struct a733_iommu_span){0};
     attached=1;event('I');return 1;
 }
-int os_iommu_detach(uint16_t masters)
-{
-    assert(masters==CAMERA_MASTERS&&attached&&!(get(DMA+0x200)&1u)&&!(get(VIPP+0x40)&1u));
-    attached=0;cam.frame_range=(struct os_iommu_iova){0};cam.parameter_range=(struct os_iommu_iova){0};return 1;
-}
 int os_iommu_release(struct os_iommu_iova *r){*r=(struct os_iommu_iova){0};return 1;}
-int os_iommu_scan(unsigned master,struct a733_iommu_owner_fault *f)
+int os_iommu_detach_clean(unsigned master,struct a733_iommu_owner_fault *f)
 {
-    assert(master==1&&attached);
-    *f=(struct a733_iommu_owner_fault){.micro_status=scan_result==0?2u:0u};
-    return scan_result;
+    assert(master==1&&attached&&!(get(DMA+0x200)&1u)&&!(os_owner_rd(VIPP+0x40)&5u));
+    if(scan_result==0)*f=(struct a733_iommu_owner_fault){.micro_status=2u};
+    if(scan_result!=1)return scan_result;
+    attached=0;cam.frame_range=(struct os_iommu_iova){0};cam.parameter_range=(struct os_iommu_iova){0};return 1;
 }
 static uint8_t *physical(uint64_t iova,uint64_t bytes)
 {
@@ -602,10 +598,14 @@ static void test_retained(const char *failure)
     }else{
         assert(cstart(640,480)==1);
         if(!strcmp(failure,"vipp"))vipp_stuck=1;
+        else if(!strcmp(failure,"ready"))ready_stuck=1;
         else if(!strcmp(failure,"translation"))scan_result=0;
         else {assert(!strcmp(failure,"scan"));scan_result=-1;}
         assert(camera.ops->stop(camera.context,0)==-1);
-        if(vipp_stuck)assert(vipp_off_pending&&fault_step==F_STOP&&cam.info.fault_detail==4);
+        if(vipp_stuck||ready_stuck){
+            assert((os_owner_rd(VIPP+0x40)&5u)==(ready_stuck?4u:1u));
+            assert(fault_step==F_STOP&&cam.info.fault_detail==4);
+        }
         else assert(fault_step==F_IOMMU&&cam.info.iommu_fault==(scan_result==0?2u:0u));
     }
     assert(!get(DMA_ACTIVE)&&held_memory&&attached&&cam.phase==RETAINED&&clock_held&&pins_held);

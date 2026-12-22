@@ -25,7 +25,7 @@ def main():
                     'drivers/camera/ov5640.c', 'drivers/camera/ov5647.c', 'drivers/board/orangepi_zero3w.c', '-o', str(exe)],
                    cwd=ROOT, check=True)
     with (args.output / 'check.log').open('w') as log:
-        for case in ([], ['partial-start'], ['vipp'], ['translation'], ['scan']):
+        for case in ([], ['partial-start'], ['vipp'], ['ready'], ['translation'], ['scan']):
             done = subprocess.run([str(exe), *case], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             log.write(done.stdout)
             print(done.stdout, end='')

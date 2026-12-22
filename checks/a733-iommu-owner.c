@@ -214,7 +214,7 @@ static void space_churn(void)
     CHECK(os_iommu_space_attach(&space, 1u << 6, &decode, 1) == -1 && traced == mark);
     CHECK(os_iommu_space_attach(&space, decoder_masters, &decode, 1) == 1);
     CHECK(os_iommu_space_map(&space, g2d_master, &decode, 1) == -1);
-    CHECK(os_iommu_space_detach(&space, 1u << 6) == -1);
+    CHECK(os_iommu_space_detach(&space, 1u << 6, 0) == -1);
 
     const uint64_t first = g2d[0].iova;
     uint64_t high = decoder.end, pa;
@@ -259,7 +259,7 @@ static void space_churn(void)
 
     /* A partial detach returns both its published and pending addresses. The decoder keeps its table and mapping. */
     CHECK(os_iommu_space_reserve(&space, page, page, &unused, &pending, g2d_master, 0) == 1);
-    CHECK(os_iommu_space_detach(&space, g2d_master) == 1);
+    CHECK(os_iommu_space_detach(&space, g2d_master, 0) == 1);
     CHECK(!region.masters && !command.masters && !pending.masters && space.ranges == &decoder);
     CHECK(walks(6, &decode, 1) && walk(6, first, 1, &pa) == -1);
     CHECK(os_iommu_space_reserve(&space, region_bytes, alignment, &g2d[0].iova, &region, g2d_master, 0) == 1 &&
@@ -285,9 +285,38 @@ static void space_churn(void)
     CHECK(region.masters == g2d_master && space.ranges == &region);
     CHECK(os_iommu_space_reserve(&space, page, page, &unused, &pending, g2d_master, 0) == -1);
     stuck_offset = UINT32_MAX;
-    CHECK(os_iommu_space_detach(&space, g2d_master) == 1 && region.masters == g2d_master);
+    CHECK(os_iommu_space_detach(&space, g2d_master, 1) == -1 && (space.owner.attached & g2d_master));
+    CHECK(os_iommu_space_detach(&space, g2d_master, 0) == 1 && region.masters == g2d_master);
     CHECK(walks(6, &decode, 1));
-    CHECK(os_iommu_space_detach(&space, decoder_masters) == 1 && !clock_held && releases == allocations);
+    CHECK(os_iommu_space_detach(&space, decoder_masters, 0) == 1 && !clock_held && releases == allocations);
+}
+
+/* A fault can arrive after a clean scan. The detach scan or another master scanning the shared bank
+ * can observe it first. Both must keep the camera translated and its range reserved. */
+static void camera_detach(int shared)
+{
+    struct os_iommu_space space = {0};
+    const uint16_t csi = 1u << 1;
+    struct os_iommu_iova frames = {0}, peer = {0};
+    struct a733_iommu_span camera = {0, 0x53000000, 4096, A733_IOMMU_WRITE};
+    struct a733_iommu_span g2d = {0, 0x54000000, 4096, A733_IOMMU_READ};
+    arena_used = traced = 0;
+    memset(regs, 0, sizeof(regs));
+    CHECK(a733_iommu_owner_init(&space.owner, &ops, NULL) == 1);
+    CHECK(os_iommu_space_reserve(&space, 4096, 4096, &camera.iova, &frames, csi, 4096) == 1);
+    CHECK(os_iommu_space_attach(&space, csi, &camera, 1) == 1);
+    CHECK(os_iommu_space_reserve(&space, 4096, 4096, &g2d.iova, &peer, 1u << 10, 0) == 1);
+    CHECK(os_iommu_space_attach(&space, 1u << 10, &g2d, 1) == 1);
+    CHECK(a733_iommu_owner_scan(&space.owner, 1) == 1);
+    regs[0x88 / 4] = 1u << 17;
+    regs[0xb4 / 4] = 1u << 1;
+    const unsigned mark = traced;
+    if(shared) CHECK(a733_iommu_owner_scan(&space.owner, 10) == 1 && !regs[0xb4 / 4]);
+    CHECK(os_iommu_space_detach(&space, csi, 1) == 0);
+    CHECK(space.owner.faults[1].l2_status[0] == csi && !wrote(0x604, mark));
+    CHECK((space.owner.translated & csi) && frames.masters == csi && walks(1, &camera, 1) && clock_held);
+    CHECK(os_iommu_space_detach(&space, 1u << 10, 1) == 1 && !peer.masters && clock_held);
+    CHECK(os_iommu_space_detach(&space, csi, 0) == 1 && !frames.masters && !clock_held && releases == allocations);
 }
 
 int main(void)
@@ -305,7 +334,7 @@ int main(void)
         const unsigned at = traced;
         CHECK(a733_iommu_owner_attach(&p, (uint16_t)(1u << id), one, 1) == 1);
         CHECK(wrote(master_of(id)->micro_offset + 0x30, at) && wrote(master_of(id)->micro_offset + 4, at));
-        CHECK(a733_iommu_owner_detach(&p, (uint16_t)(1u << id)) == 1);
+        CHECK(a733_iommu_owner_detach(&p, (uint16_t)(1u << id), 0) == 1);
     }
     traced = 0; arena_used = 0; allocations = releases = directories = 0; clock_takes = 0; memset(regs, 0, sizeof(regs));
     /* G2D's source, output and command spans (drivers/g2d/a733_g2d.c IOVAs), at physical pages the arena does not use. */
@@ -426,14 +455,14 @@ int main(void)
 
     /* 8, with 11: master 10's fault words are read before its bypass. */
     regs[(0x10c00 + 0x38) / 4] = 0x1; regs[(0x10c00 + 0x3c) / 4] = 0x10000456;
-    CHECK(a733_iommu_owner_detach(&o, 1u << 10) == 1);
+    CHECK(a733_iommu_owner_detach(&o, 1u << 10, 0) == 1);
     CHECK(o.faults[10].micro_status == 1 && o.faults[10].micro_low == 0x10000456);
     CHECK(regs[(0x10c00 + 0x38) / 4] == 0);
     CHECK(regs[0x14 / 4] == 1 && regs[0x10014 / 4] == 1 && regs[(0x10c00 + 4) / 4] == 1 && clock_held);
     CHECK(walks(6, &decoder[1], 1));
-    CHECK(a733_iommu_owner_detach(&o, 1u << 10) == -1);
+    CHECK(a733_iommu_owner_detach(&o, 1u << 10, 0) == -1);
     mark = traced;
-    CHECK(a733_iommu_owner_detach(&o, (1u << 6) | (1u << 7)) == 1);
+    CHECK(a733_iommu_owner_detach(&o, (1u << 6) | (1u << 7), 0) == 1);
     /* 10: the last detach's flush names 6, 7 and USB, not master 10, detached earlier. */
     CHECK(!wrote(0x10c00 + 0x18, mark) && wrote(0x10400 + 0x18, mark) && wrote(0x10600 + 0x18, mark) &&
           wrote(0x418, mark));
@@ -450,14 +479,14 @@ int main(void)
     regs[0x14 / 4] = 0;
     CHECK(a733_iommu_owner_attach(&o, 1u << 10, g2d, 3) == 1 && walks(10, g2d, 3) && clock_takes == 3);
     CHECK(a733_iommu_owner_scan(&o, 10) == 1 && !(o.faulted & (1u << 10)) && !o.faults[10].micro_status);
-    CHECK(a733_iommu_owner_detach(&o, 1u << 10) == 1 && releases == allocations);
+    CHECK(a733_iommu_owner_detach(&o, 1u << 10, 0) == 1 && releases == allocations);
 
     /* 9: bank 1's prefetch word reads back 0x7f instead of 0x3007f. Step 2 is the owner's readback step. */
     stuck_offset = 0x1002c; stuck_value = 0x7f;
     CHECK(a733_iommu_owner_attach(&o, 1u << 10, g2d, 3) == -1);
     CHECK(o.state == A733_IOMMU_OWNER_FAULT && o.fault_step == 2 && o.fault_word == 0x1002c && o.fault_read == 0x7f);
     stuck_offset = UINT32_MAX;
-    CHECK(a733_iommu_owner_detach(&o, 1u << 10) == 1);
+    CHECK(a733_iommu_owner_detach(&o, 1u << 10, 0) == 1);
     CHECK(regs[0x14 / 4] == 0 && regs[0x10014 / 4] == 0 && !clock_held && releases == allocations);
 
     /* 12: a fresh lifetime; master 7's bypass word keeps 1, so the decoder's later attach fails among its micro writes. */
@@ -470,7 +499,7 @@ int main(void)
         CHECK(a733_iommu_owner_attach(&q, (1u << 6) | (1u << 7), decoder, 2) == -1 && q.state == A733_IOMMU_OWNER_FAULT);
         stuck_offset = UINT32_MAX;
         mark = traced;
-        CHECK(a733_iommu_owner_detach(&q, (1u << 10) | (1u << 6) | (1u << 7)) == 1);
+        CHECK(a733_iommu_owner_detach(&q, (1u << 10) | (1u << 6) | (1u << 7), 0) == 1);
         CHECK(regs[(0x10400 + 4) / 4] == 1 && regs[(0x10600 + 4) / 4] == 1 && regs[(0x10c00 + 4) / 4] == 1);
         CHECK(wrote(0x10400 + 0x18, mark) && wrote(0x10600 + 0x18, mark) && wrote(0x10c00 + 0x18, mark));
         CHECK(regs[0x14 / 4] == 0 && regs[0x10014 / 4] == 0 && !clock_held && releases == allocations);
@@ -498,7 +527,7 @@ int main(void)
         CHECK(q.faults[1].l2_status[0] == ((1u << 31) | (1u << 1)) && q.faulted == (1u << 1));
         CHECK(wrote_value(0x84, 2, mark) && regs[0x88 / 4] == 0 && regs[0xb4 / 4] == 0 && !wrote(0x10010, mark));
         CHECK(!wrote(0x634, mark));
-        CHECK(a733_iommu_owner_detach(&q, cameras | 1u << 10) == 1 && !clock_held && releases == allocations);
+        CHECK(a733_iommu_owner_detach(&q, cameras | 1u << 10, 0) == 1 && !clock_held && releases == allocations);
     }
 
     /* 15 */
@@ -510,9 +539,11 @@ int main(void)
         CHECK(a733_iommu_owner_attach(&q, 1u << 10, g2d, 3) == -1);
         CHECK(q.state == A733_IOMMU_OWNER_FAULT && q.fault_step == 2 && q.fault_word == 0x2c && q.fault_read == 0x3007f);
         prefetch_shared = 0;
-        CHECK(a733_iommu_owner_detach(&q, 1u << 10) == 1 && !clock_held && releases == allocations);
+        CHECK(a733_iommu_owner_detach(&q, 1u << 10, 0) == 1 && !clock_held && releases == allocations);
     }
 
+    if(!failures) camera_detach(0);
+    if(!failures) camera_detach(1);
     if(!failures) space_churn();
 
     printf("%s: %u register accesses, %u table allocations, %u directories\n", failures ? "FAIL" : "PASS", traced,

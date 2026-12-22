@@ -236,8 +236,12 @@ cache invalidation and returns it with a token. The pointer is valid until
 release or stop.
 
 Stop masks the DMA interrupt, disables the route, stops the sensor and
-asserts power-down. The service checks the DMA active bit, scans the IOMMU
-and detaches the master before returning the memory to the allocator.
+asserts power-down. For NV16, VIPP must clear both the capture enable
+and parameter ready bits.
+The service checks the DMA active bit. The [IOMMU owner](iommu.md) scans
+for faults during detach and checks the camera fault record before
+switching the master to bypass. Only then can the service return memory
+to the allocator.
 Both stop and failed start retain the buffers and provider leases if the
 route fails to disable, DMA remains active, the fault scan fails or reports
 a translation fault, or detach fails. A sensor shutdown error alone can

@@ -157,7 +157,15 @@ int os_iommu_release(struct os_iommu_iova *range)
 int os_iommu_detach(uint16_t masters)
 {
     if(!enter()) return -1;
-    const int r = os_iommu_space_detach(&iommu.space, masters);
+    const int r = os_iommu_space_detach(&iommu.space, masters, 0);
+    leave();
+    return r;
+}
+int os_iommu_detach_clean(unsigned master, struct a733_iommu_owner_fault *out)
+{
+    if(master >= A733_IOMMU_OWNER_MASTERS || !enter()) return -1;
+    const int r = os_iommu_space_detach(&iommu.space, (uint16_t)(1u << master), 1);
+    if(!r && out) *out = iommu.space.owner.faults[master];
     leave();
     return r;
 }
