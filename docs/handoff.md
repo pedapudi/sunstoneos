@@ -41,10 +41,10 @@ passed all of them. Host models check software behavior. Only the
 | Subsystem | What the evidence supports | What remains |
 | --- | --- | --- |
 | [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Movable workers can share an affinity mask covering both A76 cores. | Repeated startup, longer application workloads and fault containment |
-| [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Measure hardware idle residency and lock delays under load |
+| [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | CPU7 exceeded 10 µs p99.99 with a local memory stream. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Production trips, live accelerator transitions and management firmware handoff |
-| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA, thermal limits under rendering load and live power transitions |
+| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA, admission during cooling and live power transitions |
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure and idle clock gating | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
@@ -54,7 +54,7 @@ passed all of them. Host models check software behavior. Only the
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified mono and stereo playback at 16 kHz. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
-| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, output-axis flips after a 90° rotation and exact YUYV scaling from 1080p and 160 × 120 to 224 × 224 on generated input | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
+| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, output-axis flips after a 90° rotation and exact 224 × 224 scaling from generated YUYV and VGA NV16 | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
@@ -103,21 +103,21 @@ a 50 µs goal. The injected timeout
 caught a peer completion pending. Recovery from a stalled GPU with active
 DMA still needs proof.
 
-**Sustained concurrency.** The [one-minute comparisons](status/latency.md#control-work-under-sustained-load)
-on 3-1 met every GPADC0 read deadline with five streams and both queues
-advancing. The [audited integer build](../apps/accel-overlap/README.md)
-reduced CPU7 wake p99.99 from 23.042 to 19.292 µs. Skipping empty owner
-queues measured 18.792 µs. The change in mean IRQ service was only
-0.010 µs. All seven slowest wakes had already exceeded the 10 µs target
-by the switch request. Compare the reader with and without its local
-memory stream before changing the context switch. Keep the default
-FP save without a linked exception audit. Physical GPIO timing remains open.
+**Sustained concurrency.** In [two matched runs](status/latency.md#cpu7-met-the-wake-target-with-a-register-workload-on-the-same-core)
+on 3-1, the 1 kHz reader met all 60,000 read deadlines per run while
+both accelerators worked. CPU7 wake p99.99 was 17.875 µs when the
+lower-priority task streamed memory and 5.292 µs when it executed
+register arithmetic. CPUs 2–5 streamed in both runs. Keep bulk memory
+traffic off the reader’s core. Recheck the application’s actual load and
+GPIO timing. Keep the default IRQ save without a linked exception audit.
 
-**Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
-the GPU drained three jobs, the NPU kept working and both queues resumed
-normal operation after the CPU recovered. The 125 ms log missed the trip.
-Compare [cooling counters](designs/thermal-owner-events.md) with clock
-readings. Production trips and critical retirement remain open.
+**Cooling under load.** On 3-3 a [44 °C CPU test trip](designs/gpu-vulkan-on-board.md)
+lowered both CPU cluster clocks while Vulkan and NPU queues stayed open.
+The NPU completed a matching inference during cooling. After the CPU
+clocks recovered, rendering resumed. All 2,400 frames and 1,200 speech
+outputs matched. The application paused between draws. A blocked Vulkan
+call, accelerator clock transitions and production protection still need
+physical tests.
 
 **Integration.** Host and
 emulator checks cover notification release, GPU and NPU submissions,

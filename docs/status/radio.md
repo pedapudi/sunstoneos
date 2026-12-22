@@ -107,6 +107,13 @@ covers this second loss and the next successful association. The
 [status check](../../checks/board-radio-status.c) covers a changed address
 after a new lease.
 
+If DHCP cannot allocate its client after reassociation, the network task
+[retries discovery](../network-task.md) until the client starts. In the
+[host model](../../checks/net-task.c), two allocation failures delayed
+the next attempts by 125 and 250 ms. The existing listener accepted a
+new connection after the lease arrived. External access-point loss and
+return under load still need a board test.
+
 [Classic discovery](../designs/bluetooth-classic-api.md) reports named
 peers and paging data. The existing automatic connection API remains
 available. Host fixtures cover multiple responders, cancellation at the

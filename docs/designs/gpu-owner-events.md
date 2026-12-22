@@ -97,6 +97,15 @@ wake does not read a firmware timeline or turn a missing interrupt into successf
 completion. The service's existing recovery and retained-fault paths decide the
 outcome. An unretired queue cannot release the return terminals.
 
+During shutdown a producer can stop while it owns the transport lock.
+The worker waits for unlock or the shutdown deadline. It cannot complete
+a pending clock request until it owns the lock, so an expired clock request
+cannot shorten this wait. If the deadline expires or the timer fails while
+the lock is held, the worker reports a fault and suspends. The producer
+retains the queue and outstanding fence. The [linked model](../../checks/event-gpu.py)
+covers this case and an intervening notification. Physical isolation of
+active DMA remains open.
+
 The service records notification wakes, deadline wakes and notifications that
 end an indefinite wait with no queued request in `event_wakes`, `deadline_wakes`
 and `idle_wakes`. It accumulates time spent in completed indefinite waits in

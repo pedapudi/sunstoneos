@@ -416,6 +416,13 @@ throughput in that test. Use these finite-run figures to choose an initial
 placement, then measure worst wakes and deadline misses with the application's
 actual sensor traffic, inference jobs and console load. [Board measurements](designs/scheduler-realtime.md#board-measurement)
 
+In a [matched CPU7 comparison](status/latency.md#cpu7-met-the-wake-target-with-a-register-workload-on-the-same-core),
+a 1 kHz reader shared its core with a lower-priority task. Wake p99.99 was
+17.875 µs with a 4 MiB memory stream and 5.292 µs with register arithmetic.
+Four other cores streamed in both runs. To separate bulk work without
+reserving L3 ways, exclude the reader’s core from the bulk workers’ affinity
+masks. They can still migrate across the remaining eligible cores.
+
 ## The application ends with ss_finish
 
 - **`ss_finish(result, bytes)`** waits for GPU peers and retires the GPU queue,
