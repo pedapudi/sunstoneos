@@ -15,7 +15,7 @@ and optionally links recorded-frame replay or the Mesa Vulkan service.
 | Recorded Vulkan frame replay | A persistent 64 × 64 triangle target rendered 100 identical frames. The reported image matched llvmpipe byte for byte. Median kick to completion read was 400 µs and median call to return was 592 µs. | [Replay evidence](../evidence/gpu-graphics.jsonl) |
 | Native Mesa Vulkan graphics | Port 3-1 alternated two live offscreen framebuffers with one draw in flight. Each image remained intact after drawing to the other. All 245,760 pixels across 60 frames matched llvmpipe. Pipeline compilation took 4.263 ms. Submit to fence took 633 µs at the median and 804 µs at most. | [Cube evidence](../evidence/gpu-vulkan-on-board.jsonl), [Cached buffers](../evidence/gpu-slc-coherence.jsonl) |
 | Vulkan queue dependencies | On 3-1 the first draw in each pair waited on a timeline semaphore. All 30 first fences were pending before the other queue submitted its draw. Both fences completed, every timeline value matched and the board rendered 60 exact frames. The owner executes one GPU job at a time. | [Two-queue run](../evidence/gpu-vulkan-on-board.jsonl) `1797928303578387728-25ad1e8e` |
-| Rendering with resident NPU inference | On 3-1 all 60 frames matched llvmpipe alongside 30 matching speech subsampler outputs of 45,056 bytes each. Both draw fences completed before the NPU interrupt in every pair. The median overlap of outstanding requests was 1.832 ms. | [Scope and timing](../designs/gpu-vulkan-on-board.md) · [Record](../evidence/gpu-vulkan-on-board.jsonl) `1797955774100901580-bb9fcec5` |
+| Rendering with resident NPU inference | On 3-3 two queues rendered 21,600 frames while the NPU alternated between two speech inputs. Every pixel and all 10,800 outputs matched. The Vulkan timeline crossed 2³². Outstanding requests overlapped for 19.743 s during the 94.659 s run. The GPU shut off and the NPU stopped cleanly. | [Scope and timing](../designs/gpu-vulkan-on-board.md) · [Record](../evidence/gpu-vulkan-on-board.jsonl) `1797957654246664993-b95cc29b` |
 | Native Mesa Vulkan compute and transfer | Port 3-1 ran one compute dispatch followed by a semaphore-ordered transfer. Both fences completed and all 100 reference words matched, including the 24-word copy and guards. The batched filter and a binary16 computation also produced exact results. | [Vulkan evidence](../evidence/gpu-vulkan-on-board.jsonl), [Binary16 evidence](../evidence/gpu.jsonl) |
 | GPU, NPU and CPU concurrency | The GPU completed 217,322 small vector adds in one minute with five CPU streams and NPU ReLU. Each of the four final GPU slots matched. The service parked and powered off the GPU. The test kept both accelerator leases throughout the load. | [Record](../evidence/latency.jsonl) `1797899990885859274-de5a7821` |
 | Recognition compatibility | On 3-1 the pinned eight-worker build completed 336 GPU jobs on 512 frames with exact CPU-reference text and checksums. WAV parsing through formatting took 4,834.654 ms with scalar CPU checks. A separate Mimus build with NEON verification took 2,662.676 ms on the 512-frame input with all rows checked and zero fallback rows. | [Matched comparison](mimus.md) · [Cooperative program](../evidence/gpu-recognition.jsonl) |
@@ -89,8 +89,9 @@ pipeline delivered 9,611 jobs/s against a goal of 10,000.
 1. Reduce queue wait time without bypassing any output checks. Qualify
    sustained recognition and recovery with the cooperative program.
 2. [Passive CPU cooling](power-thermal.md) preserves the GPU context and
-   drains accepted work. Exercise the paired rendering and inference
-   workload through a cooling transition.
+   drains accepted work. The sustained rendering and inference run lacked
+   temperature measurements. Exercise this workload through a measured
+   cooling transition.
    Qualify GPU clock changes, critical shutdown and recovery from a GPU
    that cannot advance while traffic is outstanding. The forced timeout
    exercises a controlled missing-completion case. The code's retained failure
