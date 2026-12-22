@@ -319,10 +319,15 @@ int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
     return 1;
 fail:ss_npu_queue_service_fail(q,isr);return -1;
 }
+static int fence_result(struct ss_npu_queue *q,uint64_t value)
+{
+    if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
+    return atomic_load_explicit(&q->completed,memory_order_seq_cst)>=value;
+}
 int ss_npu_queue_status(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
-    if(!ready(q)||f.queue!=q||!f.value||f.value>atomic_load_explicit(&q->published,memory_order_acquire))return -1;
-    return atomic_load_explicit(&q->completed,memory_order_seq_cst)>=f.value;
+    if(!producer(q)||f.queue!=q||!f.value||f.value>atomic_load_explicit(&q->published,memory_order_acquire))return -1;
+    return fence_result(q,f.value);
 }
 int ss_npu_queue_acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
 {
@@ -350,7 +355,10 @@ int ss_npu_queue_wait(struct ss_npu_queue *q,struct ss_npu_fence f)
 #endif
     int r=ss_npu_queue_status(q,f);if(r)return r;
     atomic_store_explicit(&q->waiter,f.value,memory_order_seq_cst);
-    while(!(r=ss_npu_queue_status(q,f))){
+    /* Publication is monotonic. Recheck failure and completion after arming
+     * the waiter, and revalidate the caller after each blocking wait. */
+    r=fence_result(q,f.value);
+    while(!r){
         q->backend.wait(q->context);
 #ifdef SUNSTONE_NPU_WAKE_TIMING
         /* The waiting task runs again: the GPU's wake definition (drivers/gpu/gpu_queue.c, direct_wait), kept only for the
@@ -361,7 +369,10 @@ int ss_npu_queue_wait(struct ss_npu_queue *q,struct ss_npu_fence f)
 #else
         resumed=1;
 #endif
-        if(ss_npu_queue_status(q,f))q->wake.resumed=resumed;
+#endif
+        r=producer(q)?fence_result(q,f.value):-1;
+#ifdef SUNSTONE_NPU_WAKE_TIMING
+        if(r)q->wake.resumed=resumed;
 #endif
     }
     atomic_store_explicit(&q->waiter,0,memory_order_release);return r;
