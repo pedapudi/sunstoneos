@@ -2542,16 +2542,23 @@ def gpu_capture_cases(out, gpu_images):
             objects=[(geo['output_address'],fixed),(PUBLISHED_AT,output),(gpu['address'],receipt)]
             if thermal:
                 w=bytearray(thermal['window']['bytes']);r=bytearray(thermal['readings']['bytes'])
-                # Native thermal.c publishes a 72-byte header plus existing rows.
-                struct.pack_into('<4I5Q4I',w,0,0x5448524d,1,128,1,
-                                 epoch+1 if variant=='foreign-thermal' else epoch,generation,1,100,200,0,100000,56,1)
+                # The image holds a table head pointing to the thermal rows in ledger DRAM.
+                report=return_host.thermal_capture.report
+                head=thermal['window']['members']['first']
+                version=2 if head==report.HEADER_BYTES else 1
+                struct.pack_into('<4I5Q4I',w,0,report.MAGIC,version,head+report.ROW_BYTES,1,
+                                 epoch+1 if variant=='foreign-thermal' else epoch,generation,1,100,200,0,100000,report.ROW_BYTES,1)
+                if version==2:struct.pack_into('<Q',w,report.LEGACY_HEADER_BYTES,100)
                 for field,value in [('first',0),('collecting',1),('ready',1)]:
                     struct.pack_into('<I',w,thermal['window']['members'][field],value)
-                struct.pack_into('<Q5i6I4B',r,0,100,*([50000]*5),*([0]*5),1,31,0,0,0)
-                struct.pack_into('<I',r,thermal['readings']['members']['count'],1)
+                rows=0x70200000
+                struct.pack_into('<Q',r,thermal['readings']['members']['rows'],rows)
+                for field,value in [('capacity',report.RING_ROWS),('count',1)]:
+                    struct.pack_into('<I',r,thermal['readings']['members'][field],value)
+                sample=101 if variant=='thermal-incomplete' else 100
+                row=struct.pack('<Q5i6I4B',sample,*([50000]*5),*([0]*5),1,31,0,0,0)
                 if variant=='thermal-unknown':struct.pack_into('<I',w,thermal['window']['members']['ready'],0)
-                if variant=='thermal-incomplete':struct.pack_into('<Q',r,0,101)
-                objects.extend([(thermal['window']['address'],w),(thermal['readings']['address'],r)])
+                objects.extend([(thermal['window']['address'],w),(thermal['readings']['address'],r),(rows,row)])
             model=Model('normal')
             for address,data in objects:model.memory.update({address+n:b for n,b in enumerate(data)})
             console=[bench_board(model,geo['output_address'],'result')[0]]
@@ -2594,7 +2601,9 @@ def gpu_capture_cases(out, gpu_images):
                 assert report['thermal_capture_status']=='malformed' and 'thermal_error' in report
             elif variant=='thermal-incomplete':
                 assert report['thermal_capture_status']=='decoded' and report['thermal']['classification']=='incomplete'
-                assert 'thermal_error' in report
+                assert report['output_capture_status']==report['gpu_capture_status']=='decoded'
+                assert report['thermal_error']=='Thermal window is incomplete'
+                assert result['first_failure']=={'site':'capture','detail':report['thermal_error']}
             else:
                 assert report['thermal']['classification']=='complete'
                 assert 'qualification_passed' not in report['thermal']

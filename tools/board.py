@@ -2332,9 +2332,14 @@ def run_image(args, backend=Live, guard=None):
                             raise owner.journal_error
                         return finish_result(result, evidence, started, stage, owner)
                     if not captured['valid']:
-                        # The image returned normally with a result record whose status or magic is not a success.
-                        # Retirement, DRAM and rails are restored, so the port stays usable.
-                        result['first_failure'] = {'site': 'capture', 'detail': 'The returned result record is not a success record.'}
+                        # A valid application payload can accompany a failed capture.
+                        # Report the first blocking decoder error. Optional publication
+                        # diagnostics do not affect validity, and probes may give only status.
+                        detail = next((message for field, message in captured['report'].items()
+                                       if field.endswith('_error') and field != 'published_error'
+                                       and isinstance(message, str) and message.strip()),
+                                      'The returned data failed capture validation.')
+                        result['first_failure'] = {'site': 'capture', 'detail': detail}
                         result['outcome'] = 'failure-return'
                         return finish_result(result, evidence, started, stage, owner)
                     if getattr(args, 'decoder', None):
