@@ -452,11 +452,17 @@ static void application_files(void)
     fd = ss_file_open("/count", SS_FILE_READ);
     /* The open handle count (the leak check's, apps/os/pools.c) holds it until its close. */
     assert(fd >= 0 && os_storage_open_files() == 1);
+    size = 0;
+    assert(!ss_file_fstat(fd, &size, NULL) && size == 1);
     assert(ss_file_read(fd, 0, &c, 1) == 1 && c == '7' && !ss_file_close(fd) && !os_storage_open_files());
+    directory = 1;
+    assert(ss_file_fstat(fd, &size, &directory) == -EBADF && size == 1 && directory == 1);
     assert(!ss_file_remove("/count"));
     /* A sync makes what is written durable with the file open: the directory entry shows it before the close. */
     fd = ss_file_open("/listed.bin", SS_FILE_WRITE | SS_FILE_CREATE);
     assert(fd >= 0 && ss_file_write(fd, UINT64_MAX, "abc", 3) == 3);
+    assert(!ss_file_fstat(fd, &size, &directory) && size == 3 && !directory);
+    size = 0;
     assert(!ss_file_sync(fd) && !ss_file_stat("/listed.bin", &size, &directory) && size == 3);
     assert(ss_file_sync(-1) < 0 && ss_file_sync(fd + 100) < 0);
     assert(!ss_file_close(fd));
