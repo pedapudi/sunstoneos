@@ -101,8 +101,11 @@ def run(image_path, case):
         set_field(entry, 'pvr_compute_fast_entry', 'deadline', 12345)
         if case == 'completed-job':
             set_field(fast, 'pvr_compute_fast', 'completed', 1, 4)
-    if case == 'close-performance-busy':
-        put(field(service, 'pvr_gpu_service', 'performance') + performance['ticket'], 1)
+    if case in ('close-performance-busy', 'shutdown-lock-expiry', 'owner-lock'):
+        # An expired performance ticket cannot retire until the producer unlocks.
+        perf = field(service, 'pvr_gpu_service', 'performance')
+        put(perf + performance['ticket'], 1)
+        put(perf + performance['deadline'], state['now'] - 1)
     if closing_locked:
         set_field(config, 'pvr_gpu_service_config', 'park', SCRATCH + 0x210)
         set_field(queue, 'pvr_compute_queue', 'phase', enums['PVR_COMPUTE_QUEUE_IN_FLIGHT'], 4)
@@ -411,6 +414,9 @@ def run(image_path, case):
     else:
         function = image.address('worker', UNIT)
     u.emu_start(function, SCRATCH, count=10000000)
+    if case in ('shutdown-lock-expiry', 'owner-lock'):
+        assert get(perf + performance['ticket']) == 1
+        assert get(field(queue, 'pvr_compute_queue', 'owner_waiting'), 4) == 1
     if closing_locked:
         assert state['waits'] == [900, 900] and state['suspended'], state
         assert get(field(service, 'pvr_gpu_service', 'quiesce'), 4) == 3

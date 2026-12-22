@@ -1339,7 +1339,9 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
              * the other. A failed producer may never unlock during shutdown. */
             atomic_store_explicit(&q->owner_waiting, 1, memory_order_seq_cst);
             if (!atomic_load_explicit(&q->fast.locked, memory_order_seq_cst)) xTaskNotifyGive(s->worker);
-            return closing ? end : PVR_GPU_SERVICE_WAIT_CONTENTION;
+            /* The worker cannot retire an expired performance ticket until
+             * it acquires the lock. Only shutdown can finish without it. */
+            return closing ? s->quiesce.deadline : PVR_GPU_SERVICE_WAIT_CONTENTION;
         }
         if (atomic_load_explicit(&q->fast.irq_error, memory_order_acquire)) {
             atomic_store_explicit(&q->fast.armed_deadline, 0, memory_order_release);
