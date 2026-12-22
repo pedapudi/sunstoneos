@@ -144,6 +144,21 @@ repeatability. [Matched CPU7 records](../evidence/latency.jsonl)
 `1797925118491074501-227d73fc`, `1797953048808459278-20a888d8` and
 `1797953352731591274-09edd7e7`.
 
+An [early IRQ timestamp](../../apps/accel-overlap/README.md) splits the
+CPU7 dispatch interval. Across 60,000 paired wakes, the mean time from
+release to the vector stamp was 0.447 µs. The prologue from that stamp
+to timer dispatch averaged 3.848 µs and IRQ service averaged 3.611 µs.
+The prologue includes register saves, interrupt acknowledgment,
+accounting and measurement overhead.
+
+Six of the seven slowest wakes exceeded 10 µs by the switch request at
+IRQ exit. The other wake reached that point in 8.917 µs and the reader in
+23.250 µs. Wake median was 13.042 µs and p99.99 was 23.042 µs, with
+54,677 wakes above 10 µs. Read completion p99.99 reached 407.875 µs,
+against 157.958 µs without the added timestamp. All reads met 1 ms.
+The measurement does not isolate the reason for the longer reads.
+[CPU7 vector record](../evidence/latency.jsonl) `1797956104386745897-a2d4f677`.
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
@@ -188,7 +203,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-26 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+27 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -218,4 +233,5 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1797925118491074501-227d73fc` | 2026-12-22 | 3-1 | `a4b0c82fb7ef` | returned | passed | run_total 82.933 s, paired 60000 wakes, missed 0 reads, mean_cleanup 0.458 µs, mean_dispatch 3.425 µs, mean_restore 0.56 µs, mean_save 2.398 µs, mean_select 2.074 µs, mean_service 5.067 µs, wake_p9999 25.208 µs, wake_over_10us 55859 wakes, read_max 183.125 µs, streams 6.33 GB/s, gpu 3628 jobs/s, npu 80235.4 jobs/s |
 | `1797953048808459278-20a888d8` | 2026-12-22 | 3-1 | `81eff0d58ea6` | returned | passed | run_total 83.442 s, paired 60000 wakes, missed 0 reads, mean_cleanup 1.477 µs, mean_dispatch 3.647 µs, mean_restore 0.52 µs, mean_save 2.52 µs, mean_select 2.027 µs, mean_service 3.97 µs, wake_p50 14.125 µs, wake_p99 19.958 µs, wake_p999 21.875 µs, wake_p9999 23.458 µs, wake_max 24.792 µs, wake_over_10us 57904 wakes, read_p9999 151.958 µs, read_max 209.125 µs, streams 6.33 GB/s, gpu 3625.9 jobs/s, npu 80451.3 jobs/s, thermal_rows 481, old_prediction_misses 7 |
 | `1797953352731591274-09edd7e7` | 2026-12-22 | 3-1 | `8651408d9a31` | returned | failed | run_total 83.03 s, paired 60000 wakes, missed 0 reads, mean_cleanup 1.521 µs, mean_dispatch 3.645 µs, mean_restore 0.529 µs, mean_save 2.432 µs, mean_select 1.75 µs, mean_service 3.884 µs, wake_p50 13.708 µs, wake_p99 19.542 µs, wake_p999 21.542 µs, wake_p9999 23.042 µs, wake_max 24.708 µs, wake_over_10us 57300 wakes, read_p9999 157.958 µs, read_max 214.958 µs, streams 6.32 GB/s, gpu 3624.2 jobs/s, npu 80002.2 jobs/s, thermal_rows 481, old_prediction_misses 7 |
+| `1797956104386745897-a2d4f677` | 2026-12-22 | 3-1 | `6ee191faf10e` | returned | failed | run_total 82.979 s, paired 60000 wakes, missed 0 reads, mean_cleanup 1.427 µs, mean_prologue 3.848 µs, mean_restore 0.42 µs, mean_save 1.503 µs, mean_select 1.842 µs, mean_service 3.611 µs, mean_to_vector 0.447 µs, tail_over_10us_at_irq_exit 6 wakes, wake_p50 13.042 µs, wake_p99 18.958 µs, wake_p999 21.208 µs, wake_p9999 23.042 µs, wake_max 24.875 µs, wake_over_10us 54677 wakes, read_p9999 407.875 µs, read_max 421.292 µs, streams 6.31 GB/s, gpu 3625.8 jobs/s, npu 79216.9 jobs/s, thermal_rows 481, old_prediction_misses 7 |
 <!-- evidence-table:end -->
