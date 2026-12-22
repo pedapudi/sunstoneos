@@ -21,7 +21,13 @@ When the network reports a failed socket, the SSH task ends the connection
 even if both incoming data and a reply are waiting. A normal TCP FIN still
 lets the engine consume the last input bytes. The [host check](../../checks/ssh-admission.c)
 uses the OS service loop, socket rings and a simulated engine with pending
-output. Reconnection after an external access-point outage needs a board test.
+output.
+
+The [network host test](../../checks/net-task.c) changes the address after
+link loss and denies memory first to the multicast DNS responder and then
+to a probe timer. Once memory returns, the board model announces SSH and
+an application service at the new address. Discovery and SSH reconnection
+after an external access-point outage still need a board test.
 
 ## Capabilities
 
