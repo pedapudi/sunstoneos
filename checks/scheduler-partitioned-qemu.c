@@ -146,7 +146,7 @@ static unsigned admission_phase[9], admission_core[9], admission_migrate;
 static TaskHandle_t admission_target;
 static TaskHandle_t shield_self_target, held_self_target, delete_self_target, local_wake_target;
 static unsigned shield_self_phase, shield_premask, shield_fulfilled, shield_remote_frame;
-static unsigned held_self_started, held_self_release, held_self_returned, held_self_armed;
+static unsigned held_self_started, held_self_release, held_self_returned, held_self_armed, held_self_direct;
 static unsigned delete_self_mode, delete_self_go, delete_self_started, delete_self_waiting, delete_self_frozen;
 static unsigned local_wake_mode, local_wake_started, local_wake_ran;
 extern void ss_kernel_test_freeze_mark(unsigned);
@@ -204,11 +204,16 @@ void ss_kernel_test_admission_resume(void)
     if (xTaskGetCurrentTaskHandle() == admission_target && __atomic_load_n(&admission_migrate, __ATOMIC_ACQUIRE))
         taskYIELD();
 }
-void ss_kernel_test_selecting(unsigned cpu, bool mandatory)
+void ss_kernel_test_selecting(unsigned cpu, bool mandatory, bool direct)
 {
     unsigned freeze = __atomic_load_n(&freeze_test, __ATOMIC_ACQUIRE);
-    if ((cpu == 0 && (freeze == 2 || freeze == 5 || freeze == 8)) ||
-        (cpu == 1 && __atomic_load_n(&held_self_armed, __ATOMIC_ACQUIRE)))
+    /* CPU0 can take a tick after publishing its suspension but before
+     * masking IRQs. The hook which marked the freeze identifies the path.
+     * CPU1 holds an object across suspension, forcing the direct path. */
+    if (cpu == 0 && freeze == 2) configASSERT(direct == !freeze_control_path);
+    bool held = cpu == 1 && __atomic_load_n(&held_self_armed, __ATOMIC_ACQUIRE);
+    if (held && direct) __atomic_store_n(&held_self_direct, 1, __ATOMIC_RELEASE);
+    if ((cpu == 0 && (freeze == 2 || freeze == 5 || freeze == 8)) || held)
         configASSERT(mandatory && ss_kernel_test_freeze_unacked(cpu));
 }
 void ss_kernel_test_self_suspend_published(void)
@@ -763,6 +768,7 @@ static void held_self_verify(void)
     __atomic_store_n(&held_self_armed, 1, __ATOMIC_RELEASE);
     vTaskSuspendAll();
     configASSERT(!held_self_returned && xTaskGetCurrentTaskHandleForCore(1) != held_self_target);
+    configASSERT(__atomic_load_n(&held_self_direct, __ATOMIC_ACQUIRE));
     __atomic_store_n(&held_self_armed, 0, __ATOMIC_RELEASE);
     (void)xTaskResumeAll();
     for (unsigned wait = 0; wait < 200 && !ss_latency_task_suspended(held_self_target); ++wait) vTaskDelay(limit(1));
@@ -931,11 +937,6 @@ static void control_races_verify(void)
     __atomic_store_n(&freeze_test, 1, __ATOMIC_RELEASE);
     vTaskSuspend(NULL);
     configASSERT(__atomic_load_n(&freeze_test, __ATOMIC_ACQUIRE) == 3);
-#ifndef SS_STORM
-    /* Without the interrupt storm and an injected delay, the step-1 freeze
-     * must be checked on the direct local transition. */
-    configASSERT(limit(1) > 1 || !freeze_control_path);
-#endif
     TaskHandle_t remote = xTaskCreateStaticAffinitySet(remote_suspend_actor, "freeze-remote", 2048,
         NULL, 6, control_race_stack[4], &control_race_state[4], 2);
     configASSERT(remote);

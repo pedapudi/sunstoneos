@@ -2298,8 +2298,8 @@ static SS_WAKE_HOT __attribute__((noinline)) void ssKernelSwitch(unsigned c)
     cpu->irq_drained = false;
     const bool mandatory = direct || ssKernelNeedsFrame(cpu);
 #ifdef SS_KERNEL_TEST_ADMIN_ENTER
-    extern void ss_kernel_test_selecting(unsigned, bool) __attribute__((weak));
-    if (ss_kernel_test_selecting) ss_kernel_test_selecting(c, mandatory);
+    extern void ss_kernel_test_selecting(unsigned, bool, bool) __attribute__((weak));
+    if (ss_kernel_test_selecting) ss_kernel_test_selecting(c, mandatory, direct);
 #endif
     if (cpu->preempt || (!mandatory && ssKernelCheckpoint(&ssKernelControl, c))) {
         cpu->reschedule = true;
