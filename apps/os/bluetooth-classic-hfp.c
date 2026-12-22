@@ -162,6 +162,11 @@ static const struct bt_sco_link *stream(void)
     return NULL;
 }
 
+static int audio_wanted(void)
+{
+    return !(hfp->features & SS_CLASSIC_HFP_VOICE_RECOGNITION) || hfp->voice;
+}
+
 static int receive(void)
 {
     const struct bt_sco_packet *packet = bt_sco_receive(&hfp->sco);
@@ -169,17 +174,17 @@ static int receive(void)
     if (packet->link != hfp->stream) return -1;
     const struct bt_sco_link *link = stream();
     if (!link) return -1;
-    if (!hfp->closing && !hfp->ending && link->phase == BT_SCO_OPEN) {
-        if (!hfp->announced) {
-            /* The rate of the PCM that follows, before the first of this audio connection. With no room for it the
-             * packet is dropped, as audio() does. */
-            const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
-            if (sent < 0) return -1;
-            if (sent) hfp->announced = 1;
-            else ++hfp->dropped;
-        }
+    /* VOICE off can precede the controller's disconnect. Retire queued packets without publishing more PCM. */
+    const int capture = !hfp->closing && !hfp->ending && link->phase == BT_SCO_OPEN && audio_wanted();
+    if (capture && !hfp->announced) {
+        /* The rate of the PCM that follows, before the first of this audio connection. With no room for it the
+         * packet is dropped, as audio() does. */
+        const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
+        if (sent < 0) return -1;
+        if (sent) hfp->announced = 1;
+        else ++hfp->dropped;
     }
-    if (hfp->announced && !hfp->closing && !hfp->ending && link->phase == BT_SCO_OPEN) {
+    if (capture && hfp->announced) {
         if (link->codec != 2) {
             if (audio(packet->status, packet->bytes, packet->length) < 0) return -1;
         } else {
@@ -282,7 +287,7 @@ static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
             return 0;
         }
     }
-    hfp->announced = 0;
+    hfp->announced = hfp->dropped = 0;
     hfp->offset = hfp->decoded = hfp->silence_offset = 0;
     hfp->next_silence = 0;
     if (hfp->msbc) bt_msbc_resync(hfp->msbc);
@@ -371,7 +376,7 @@ static int pump(struct bt_rfcomm *serial)
             ++hfp->progress;
         }
     }
-    const unsigned wanted = !voice || hfp->voice;
+    const int wanted = audio_wanted();
     if (!link || (link->phase == BT_SCO_CLOSED && (link->local_closed || link->fallback_allowed || hfp->rearmed))) {
         /* A closed slot reopens only after this owner closed it, for the
          * CVSD retry or for a new recognition, once its packets are released. */

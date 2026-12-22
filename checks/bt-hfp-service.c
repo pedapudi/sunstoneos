@@ -45,7 +45,8 @@ int bt_l2cap_link_broken(const struct bt_l2cap *q, uint64_t link)
 { (void)q; (void)link; return (int)l2cap_broken; }
 int bt_sco_close(struct bt_sco *q, uint64_t generation, uint64_t deadline)
 {
-    assert(q == &worker.sco && generation == 1 && deadline > controller.transport.now);
+    assert(q == &worker.sco && generation == audio_link.generation && deadline > controller.transport.now);
+    audio_link.local_closed = 1;
     audio_link.phase = BT_SCO_DISCONNECT_QUEUED;
     audio_link.deadline = deadline;
     ++closes;
@@ -59,13 +60,19 @@ int bt_sco_release_receive(struct bt_sco *q, uint64_t id)
 int bt_sco_send(struct bt_sco *q, uint64_t g, const uint8_t *p, size_t n, uint64_t d, uint64_t *id)
 { (void)q; (void)g; (void)p; (void)n; (void)d; *id = 1; return 1; }
 
+int bt_sco_reopen(struct bt_sco *q, uint64_t old, uint64_t deadline, uint64_t *id)
+{
+    assert(q == &worker.sco && audio_link.phase == BT_SCO_CLOSED && old == audio_link.generation);
+    assert(deadline > controller.transport.now && received.state == BT_SCO_FREE);
+    audio_link = (struct bt_sco_link){.generation = *id = old + 1, .codec = 1, .phase = BT_SCO_FEATURE_QUEUED};
+    return 1;
+}
+
 /* Linked, and not reached here. */
 void bt_msbc_resync(struct bt_msbc *c) { (void)c; }
 void bt_msbc_silence(struct bt_msbc *c, uint8_t frame[BT_MSBC_FRAME]) { (void)c; (void)frame; assert(!"silence"); }
 int bt_msbc_receive(struct bt_msbc *c, uint8_t byte, unsigned damaged, uint8_t pcm[BT_MSBC_PCM])
 { (void)c; (void)byte; (void)damaged; (void)pcm; assert(!"bt_msbc_receive"); return -1; }
-int bt_sco_reopen(struct bt_sco *q, uint64_t old, uint64_t deadline, uint64_t *id)
-{ (void)q; (void)old; (void)deadline; (void)id; assert(!"bt_sco_reopen"); return -1; }
 int bt_sco_retry_cvsd(struct bt_sco *q, uint64_t old, uint64_t deadline, uint64_t *id)
 { (void)q; (void)old; (void)deadline; (void)id; assert(!"bt_sco_retry_cvsd"); return -1; }
 int bt_rfcomm_release_receive(struct bt_rfcomm *r, uint64_t id)
@@ -103,22 +110,39 @@ static void wake(void)
 }
 static void packet(void)
 {
-    received = (struct bt_sco_packet){.serial = received.serial + 1, .link = 1, .length = 48, .state = BT_SCO_RECEIVED};
+    received = (struct bt_sco_packet){.serial = received.serial + 1, .link = audio_link.generation,
+                                      .length = 48, .state = BT_SCO_RECEIVED};
     wake();
     assert(received.state == BT_SCO_FREE);
 }
 
-int main(void)
+static void setup(unsigned voice)
 {
     controller.transport.now = 1000;
     controller.command_timeout_us = 4000000;
     serial = (struct bt_rfcomm){.registry = &registry, .l2cap = &l2cap, .link = 5, .channel = 6, .mtu = 100, .phase = BT_RFCOMM_OPEN};
-    worker = (struct hfp_worker){.publish = publish_event, .features = SS_CLASSIC_HFP_VOICE_RECOGNITION, .connected = 1,
+    worker = (struct hfp_worker){.publish = publish_event, .features = voice ? SS_CLASSIC_HFP_VOICE_RECOGNITION : 0, .connected = 1,
         .sco = {.acl = &acl, .links = &audio_link, .link_count = 1, .active_tx = BT_SCO_PACKETS, .capacity = 4, .credits = 4,
                 .mtu = 48, .binding = {.response_timeout_us = 4000000}},
         .ag = {.rfcomm = &serial, .registry = &registry, .link = 5, .channel = 6, .timeout_us = 4000000, .now = 1000,
-               .phase = BT_HFP_AG_READY, .stage = 4, .voice = 1, .hf_features = BT_HFP_AG_HF_VOICE}};
+               .phase = BT_HFP_AG_READY, .stage = 4, .voice = voice, .hf_features = BT_HFP_AG_HF_VOICE}};
     hfp = &worker;
+}
+
+int main(void)
+{
+    /* A continuous CVSD stream needs no recognition event. */
+    setup(0);
+    worker.deadline = 5000000;
+    room = 2;
+    wake();
+    assert(opens == 1);
+    audio_link.phase = BT_SCO_OPEN;
+    packet();
+    assert(configurations == 1 && frames == 1 && !voices && !losses && !closes);
+
+    setup(1);
+    opens = configurations = frames = 0;
     room = 1;
 
     /* The application opens the microphone on a quiet connection: the headset is told in the same wake, and the audio
@@ -160,10 +184,20 @@ int main(void)
     packet();
     assert(voices == 1 && worker.dropped == 1 && !closes);
 
-    /* The audio connection closes once the application can be told. */
-    room = 1;
+    /* A packet waiting when VOICE off reaches the application must retire without publishing audio. */
+    room = 3;
+    packet();
+    assert(voices == 2 && closes == 1 && losses == 1 && frames == 1);
+
+    /* The next activation starts a clean recording even though the previous one ended with a full queue. */
+    audio_link.phase = BT_SCO_CLOSED;
+    room = 4;
+    assert(os_classic_hfp_voice(1) == 1);
     wake();
-    assert(voices == 2 && closes == 1);
+    assert(voices == 3 && audio_link.phase == BT_SCO_FEATURE_QUEUED);
+    audio_link.phase = BT_SCO_OPEN;
+    packet();
+    assert(configurations == 2 && losses == 1 && frames == 2);
 
     /* Even with broken L2CAP, os_classic_hfp_end closes open SCO audio first and skips RFCOMM wire close. */
     struct bt_acl_link acl_link = {.generation = 5, .state = BT_ACL_CONNECTED};
@@ -179,6 +213,6 @@ int main(void)
     assert(os_classic_hfp_end(&serial, controller.transport.now + 4000) == 1);
     l2cap_broken = 0;
 
-    puts("PASS headset service: a queued response leaves in its own wake; a full event queue holds no audio");
+    puts("PASS headset service: continuous CVSD and repeated recognition isolate audio and loss events");
     return 0;
 }
