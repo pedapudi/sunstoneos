@@ -133,8 +133,8 @@ static unsigned *xTaskCreateStatic(void (*entry)(void *),const char *name,unsign
 {
     assert(task==&board.tasks[created++] && stack==words && words && priority && name[0]);
     assert(a733_storage_native_task_privileged(entry,arg) && !a733_storage_native_task_privileged(entry,task));
-    if(entry==pmic)assert(priority==OS_PRIORITY_BOARD_PMIC && !strcmp(name,"board-pmic"));
-    if(entry==board_usb0_task)assert(priority==OS_PRIORITY_BOARD_USB0 && !strcmp(name,"board-usb0"));
+    if(entry==pmic)assert(words==4096 && priority==OS_PRIORITY_BOARD_PMIC && !strcmp(name,"board-pmic"));
+    if(entry==board_usb0_task)assert(words==2048 && priority==OS_PRIORITY_BOARD_USB0 && !strcmp(name,"board-usb0"));
     return task;
 }
 static void vTaskCoreAffinitySet(unsigned *task,unsigned mask){*task=mask;}

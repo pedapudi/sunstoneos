@@ -579,7 +579,7 @@ static void wifi_networks(void)
     last_join();
     locale();
     os_wifi_card_loaded();
-    if (board.handles[5]) xTaskNotifyGive(board.handles[5]);   /* the radio owner, waiting for the networks */
+    if (board.handles[BOARD_SLOT_RADIO]) xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);   /* the radio owner, waiting for the networks */
 }
 
 static _Atomic uint64_t settled_us;
