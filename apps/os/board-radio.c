@@ -1276,7 +1276,7 @@ static void owner_calls(struct board_radio *r,int live)
             case SUNSTONE_NET_CALL_CLOSE:if(c->sock)net_sock_close(c->sock);result=1;break;
             case SUNSTONE_NET_CALL_UDP:
                 s=net_udp_open(d->net,c->port,&o); /* port 0: the network chooses */
-                if(s)net_sock_set_app(s,c->task);
+                if(s){net_sock_set_app(s,c->task);c->handle=net_sock_port(s);}
                 break;
             default:break;
             }

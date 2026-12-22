@@ -22,6 +22,9 @@ struct ss_udp *ss_udp_open(uint32_t buffer_bytes);
  * is taken, by another socket or by the OS's own use of it, fails the open once the network has it: the first send or
  * receive returns -1. */
 struct ss_udp *ss_udp_open_on(uint16_t port, uint32_t buffer_bytes);
+/* Returns the bound local port in host byte order, 0 while opening, or -1 if the open failed or the socket lost
+ * its link. Open completion wakes the calling task on notification index 0. */
+int ss_udp_local_port(struct ss_udp *socket);
 /* Queue one datagram. Returns 1 when queued, 0 while the socket is opening or the transmit ring lacks room for the
  * whole record, and -1 on socket failure or when the payload is empty, exceeds SS_UDP_MAX_PAYLOAD_BYTES or can never
  * fit in the ring. A return of 0 arms the task's notification (index 0) for open completion, enough room for that record
