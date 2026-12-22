@@ -49,8 +49,46 @@ static void phase(unsigned i, uint32_t devices, uint32_t stream, uint32_t mode, 
     (void)jobs_at;
 }
 
+/* Both sweep formats use the same phase layout. Vary the sample delay
+ * and the worker rates so the decoder must distinguish every column. */
+static int sweep(const char *path, int sustained)
+{
+    const uint32_t second = 24000000u, masks[] = {0, 1, 7, 31, 16};
+    struct accel_overlap_sustained_result run = {0};
+    struct accel_overlap_result *base = &run.sweep.base;
+    base->magic = ACCEL_OVERLAP_MAGIC;
+    base->version = sustained ? ACCEL_OVERLAP_SUSTAINED_VERSION : ACCEL_OVERLAP_SWEEP_VERSION;
+    base->bytes = sustained ? sizeof(run) : sizeof(run.sweep);
+    base->phases = ACCEL_OVERLAP_PHASES;
+    base->stream_workers = 5;
+    base->stream_bytes_per_worker = 4u << 20;
+    for (unsigned i = 0; i < base->phases; ++i) {
+        base->phase[i].devices = ACCEL_OVERLAP_GPU | ACCEL_OVERLAP_NPU | (masks[i] ? ACCEL_OVERLAP_STREAM : 0);
+        base->phase[i].ticks = second;
+        run.sweep.sweep[i].stream_mask = masks[i];
+    }
+    struct accel_overlap_phase *p = &base->phase[3];
+    unsigned seconds = sustained ? ACCEL_OVERLAP_SECONDS : 1;
+    for (unsigned k = 1; k <= seconds; ++k) {
+        struct accel_overlap_progress *s = &run.progress[k - 1];
+        s->ticks = second * k + (k == seconds ? 48000 : k % 2 * 240);
+        s->gpu = k * 20000;
+        s->npu = k * 30000;
+        for (unsigned w = 0; w < 5; ++w) s->sweeps[w] = k * (100 + w);
+    }
+    p->gpu.pipelined_ticks = seconds * second - 120;
+    p->npu.pipelined_ticks = seconds * second + 120;
+    p->gpu.pipelined_jobs = seconds * 20000;
+    p->npu.pipelined_jobs = seconds * 30000;
+    p->sweeps = seconds * 510;
+    p->stream_ticks = p->ticks = seconds * second + 50000;
+    FILE *f = fopen(path, "wb");
+    return !f || fwrite(&run, base->bytes, 1, f) != 1 || fclose(f);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3) return sweep(argv[1], !strcmp(argv[2], "sustained"));
     if (argc != 4) return 2;
     const char *form = argv[2];
     const double control = atof(argv[3]);

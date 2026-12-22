@@ -9,6 +9,11 @@ VERSION = 1
 BYTES = 1200
 SWEEP_VERSION = 2
 SWEEP_BYTES = 1488
+SUSTAINED_VERSION = 7
+SUSTAINED_PHASE = 3  # both accelerators with all five streaming workers
+SUSTAINED_SECONDS = 60
+PROGRESS = struct.Struct('<8I')
+SUSTAINED_BYTES = SWEEP_BYTES + SUSTAINED_SECONDS * PROGRESS.size
 LARGE_VERSION = 3
 # The four-elements-per-lane GPU run (ACCEL_OVERLAP_WIDTH): the larger-job layout with only phase 0, the GPU alone.
 WIDTH_VERSION = 4
@@ -57,9 +62,10 @@ def distribution(raw, at):
             'p50_us': us(p50), 'p99_us': us(p99), 'p999_us': us(p999), 'max_us': us(high)}
 
 
-def device(raw, at):
+def device(raw, at, *, raw_ticks=False):
     serial, pipelined, depth, mismatches, ticks = struct.unpack_from('<4IQ', raw, at + 64)
     return {'wake': distribution(raw, at), 'trip': distribution(raw, at + 32), 'serial_jobs': serial,
+            **({'pipelined_ticks': ticks} if raw_ticks else {}),
             'pipelined_jobs': pipelined, 'depth': depth, 'mismatches': mismatches,
             'jobs_per_second': round(pipelined * TICKS_PER_US * 1e6 / ticks, 1) if ticks else None}
 
@@ -69,12 +75,13 @@ def decode(raw):
         return decode_large(raw)
     if len(raw) == COUNTERS_BYTES:
         return decode_counters(raw)
-    if len(raw) not in (BYTES, SWEEP_BYTES):
-        raise ValueError('The result must hold exactly %d or %d bytes (a failure record, or another image).' %
-                         (BYTES, SWEEP_BYTES))
+    versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, SUSTAINED_BYTES: SUSTAINED_VERSION}
+    if len(raw) not in versions:
+        raise ValueError(f'Unexpected result length of {len(raw)} bytes.')
     magic, version, size, phases, clock0, clock1 = struct.unpack_from('<4I2Q', raw, 0)
-    sweep = len(raw) == SWEEP_BYTES
-    if (magic, version, size, phases) != (MAGIC, SWEEP_VERSION if sweep else VERSION, len(raw), PHASES):
+    sustained = version == SUSTAINED_VERSION
+    sweep = sustained or version == SWEEP_VERSION
+    if (magic, version, size, phases) != (MAGIC, versions[len(raw)], len(raw), PHASES):
         raise ValueError('The result header differs (a failure record, or another image).')
     initial_top, final_top, workers, worker_bytes = struct.unpack_from('<4I', raw, 32)
     (reference, diff, last, unlocked, writes, in_flight, completions, first_site, first_word, cycles, cycle_mismatches,
@@ -94,11 +101,14 @@ def decode(raw):
         expected = (3 | (4 if SWEEP_MASKS[i] else 0)) if sweep else DEVICES[i]
         if devices != expected:
             raise ValueError('Phase %d ran devices 0x%x, not 0x%x.' % (i, devices, expected))
-        phase = {'name': SWEEP_NAMES[i] if sweep else NAMES[i], 'devices': devices, 'throttled': throttled, 'gpu': device(raw, at + 8),
-                 'npu': device(raw, at + 96), 'overlap': overlap, 'ms': round(ticks / TICKS_PER_US / 1000, 3),
+        phase = {'name': SWEEP_NAMES[i] if sweep else NAMES[i], 'devices': devices, 'throttled': throttled,
+                 'gpu': device(raw, at + 8, raw_ticks=sustained), 'npu': device(raw, at + 96, raw_ticks=sustained),
+                 'overlap': overlap, 'ms': round(ticks / TICKS_PER_US / 1000, 3),
                  'stream_sweeps': sweeps,
                  'stream_gb_per_second': round(sweeps * worker_bytes * 2 * TICKS_PER_US * 1e6 / stream_ticks / 1e9, 2)
                  if stream_ticks else None}
+        if sustained:
+            phase['ticks'], phase['stream_ticks'] = ticks, stream_ticks
         result['phases'].append(phase)
     if sweep:
         return decode_sweep(raw, result)
@@ -123,11 +133,49 @@ def decode_sweep(raw, result):
                           'mean_ns': round(ticks * 1000 / TICKS_PER_US / loads, 1) if loads else None}
         if not mask:
             phase['stream_gb_per_second'] = 0.0
+    if len(raw) == SUSTAINED_BYTES:
+        result['progress'] = sustained_progress(raw, result)
     result['sweep'] = sweep_ratios(result['phases'])
     result['checks'] = sweep_checks(result)
     result['in_range'] = all(c['ok'] for c in result['checks'])
     result['decision'] = sweep_decision(result)
     return result
+
+
+def sustained_progress(raw, result):
+    """Check the observed work independently of the stage-1b performance predictions."""
+    second = TICKS_PER_US * 1_000_000
+    phase = result['phases'][SUSTAINED_PHASE]
+    samples = list(PROGRESS.iter_unpack(raw[SWEEP_BYTES:]))
+    errors = []
+    if result['stream_workers'] != 5 or result['stream_bytes_per_worker'] != 4 << 20:
+        errors.append('unexpected streaming configuration')
+    # A sample follows the first GPU completion at or after each boundary.
+    # The last sample includes the drain. Neither may skip into the next second.
+    for k, sample in enumerate(samples, 1):
+        if not k * second <= sample[0] < (k + 1) * second:
+            errors.append(f'sample {k} outside its second')
+            break
+    ticks, gpu, npu, *sweeps = samples[-1]
+    if (gpu, npu, sum(sweeps)) != (phase['gpu']['pipelined_jobs'], phase['npu']['pipelined_jobs'], phase['stream_sweeps']):
+        errors.append('final counts differ from phase totals')
+    # Both engines completed work by the first sample and drained after
+    # the common end time. Their individual start times follow the epoch.
+    for key in ('gpu', 'npu'):
+        if not SUSTAINED_SECONDS * second - samples[0][0] <= phase[key]['pipelined_ticks'] <= ticks:
+            errors.append(f'inconsistent {key} duration')
+    if not ticks <= phase['stream_ticks'] <= phase['ticks']:
+        errors.append('inconsistent stream or phase duration')
+    minimum = {}
+    for i, name in enumerate(('ticks', 'gpu_jobs', 'npu_jobs', 'cpu2_sweeps', 'cpu3_sweeps', 'cpu4_sweeps',
+                              'cpu5_sweeps', 'cpu7_sweeps')):
+        values = [0] + [sample[i] for sample in samples]
+        delta, k = min((b - a, k) for k, (a, b) in enumerate(zip(values, values[1:]), 1))
+        minimum[name] = delta
+        if delta <= 0:
+            errors.append(f'{name} did not advance at sample {k}')
+    return {'ok': not errors, 'errors': errors, 'intervals': len(samples), 'ticks': ticks,
+            'minimum_per_interval': minimum}
 
 
 def sweep_ratios(p):
@@ -181,7 +229,10 @@ def sweep_checks(r):
         for d in ('gpu', 'npu'):
             check('%s pipelined jobs %s' % (d, p[i]['name']), p[i][d]['pipelined_jobs'], 1000)
     check('chase cycle lines', r['chase_lines'], 262144, 262144)
-    check('phase longest ms', max(ph['ms'] for ph in p), None, 3000)
+    if 'progress' in r:
+        check('short phase longest ms', max(ph['ms'] for i, ph in enumerate(p) if i != SUSTAINED_PHASE), None, 3000)
+    else:
+        check('phase longest ms', max(ph['ms'] for ph in p), None, 3000)
     check('mismatches', sum(ph[d]['mismatches'] for ph in p for d in ('gpu', 'npu')), 0, 0)
     check('pll_npu unlocked reads', r['pll']['unlocked'], 0, 0)
     check('pll_npu first differing site', r['pll']['first_site'], 0, 0)

@@ -2,10 +2,11 @@
 """Check the accel-overlap counter decoder (apps/accel-overlap/host.py) against records written through the C layout of
 result.h: a modeled run of each outcome of the relu at 144 values per row with a 320-byte output stride decodes with
 every check in range and that outcome decided, counts that fit no outcome leave it open, a control that misses voids
-it, and a stale or missing sample fails a check."""
+it, and a stale or missing sample fails a check. The sustained sweep checks every worker and engine each second."""
 import argparse
 import importlib.util
 from pathlib import Path
+import struct
 import subprocess
 import sys
 
@@ -84,6 +85,49 @@ def main():
     if 'samples per phase' not in misses:
         raise SystemExit(f'FAIL nine samples decoded in range: {misses}')
     print('short: refused')
+    # A minute of progress can be valid even when the old performance
+    # predictions miss. The earlier sweep retains its three-second check.
+    for mode in ('sweep', 'sustained'):
+        path = args.output / (mode + '.bin')
+        subprocess.run([str(writer), str(path), mode], check=True)
+        raw = path.read_bytes()
+        r = host.decode(raw)
+        duration, = [c for c in r['checks'] if 'longest ms' in c['name']]
+        assert duration['ok'] and duration['high'] == 3000
+        if mode == 'sweep':
+            assert 'progress' not in r and duration['value'] == 1002.083
+    progress = r['progress']
+    assert progress['ok'] and not r['in_range'] and progress['intervals'] == 60
+    assert progress['minimum_per_interval'] == dict(ticks=23999760, gpu_jobs=20000, npu_jobs=30000,
+        cpu2_sweeps=100, cpu3_sweeps=101, cpu4_sweeps=102, cpu5_sweeps=103, cpu7_sweeps=104)
+    assert r['phases'][3]['gpu']['pipelined_ticks'] == 1440000000 - 120
+    results.append({'case': 'sustained', 'progress': progress})
+
+    def reject(offset, value, reason):
+        bad = bytearray(raw)
+        struct.pack_into('<I', bad, offset, value)
+        evidence = host.decode(bad)['progress']
+        assert not evidence['ok'] and any(reason in error for error in evidence['errors']), evidence
+
+    phase = 120 + 3 * 216
+    middle = 1488 + 29 * 32
+    for column in range(1, 8):
+        offset = middle + column * 4
+        reject(offset, struct.unpack_from('<I', raw, offset - 32)[0], 'did not advance')
+    reject(middle, 31 * 24000000, 'outside its second')
+    reject(middle + 4, 0xffffffff, 'did not advance')  # next GPU count appears to wrap
+    reject(1488 + 59 * 32, 1440000000 - 1, 'outside its second')
+    reject(phase + 200, 1, 'final counts')
+    reject(phase + 8 + 68, 1, 'final counts')
+    reject(phase + 96 + 80, 1, 'npu duration')
+    reject(phase + 208, 1, 'stream or phase duration')
+    try:
+        host.decode(raw[:1488])
+    except ValueError:
+        pass
+    else:
+        raise SystemExit('FAIL truncated sustained result decoded as an ordinary sweep')
+    print('sustained: per-worker and device progress, timing and totals checked')
     harness.save(args.output / 'result.json', {'physical_access': False, 'cases': results})
 
 
