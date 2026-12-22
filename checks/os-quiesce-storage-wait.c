@@ -75,16 +75,18 @@ static int board_live(void *p){(void)p;return 1;}
 static int in_region(const uint8_t *p,size_t n){(void)p;(void)n;return 1;}
 static int write_fail(unsigned s,enum a733_mmc_platform_result r,uint64_t b,uint32_t n)
 {(void)s;(void)r;(void)b;(void)n;return 0;}
-static int recover_fail(unsigned s,enum a733_mmc_platform_result r){(void)s;(void)r;return 0;}
+static uint64_t os_sd_diag[4];
+static unsigned board_live_refusal(void){return 0;}
 void os_sd_write_progress(uint64_t allowance_us)
 {
     if(scenario!=0)return;
     assert(write_progress_calls<sizeof write_allowances/sizeof *write_allowances);
     write_allowances[write_progress_calls++]=allowance_us;
 }
-static void record_mode(void){}
-static int irq_suspend(void){return 1;}
-static int irq_resume(void){return 1;}
+static void record_mode(void){assert(!requested);}
+static unsigned irq_suspends;
+static int irq_suspend(void){++irq_suspends;return 1;}
+static int irq_resume(void){assert(!requested);return 1;}
 void a733_storage_bounds_authority(const struct a733_storage_bounds *b,struct sunxi_mmc_write_authority *a)
 {(void)b;memset(a,0,sizeof *a);}
 static void before_hardware(uint64_t deadline)
@@ -120,6 +122,16 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
         p->core.result.transferred_bytes=SUNXI_MMC_BLOCK_BYTES;
         p->core.result.submitted=SUNXI_MMC_BLOCK_BYTES;
         return A733_MMC_COMPLETE;
+    }
+    if(scenario==22){
+        /* Fail the DMA read, then publish a stop during the first identification poll.
+         * Time remains for cleanup, but the owner must admit no more recovery work. */
+        if(!recoveries)return A733_MMC_ERROR;
+        assert(!requested);
+        clock_us+=200;
+        requested=1;
+        closing=clock_us+1000;
+        return A733_MMC_PENDING;
     }
     if(scenario>=18)return A733_MMC_COMPLETE;
     if(scenario==14)return clock_us>=105000u?A733_MMC_COMPLETE:A733_MMC_PENDING;
@@ -163,7 +175,7 @@ enum a733_mmc_platform_result a733_mmc_platform_take(struct a733_mmc_platform *p
 enum a733_mmc_platform_result a733_mmc_platform_recover(struct a733_mmc_platform *p,uint64_t d)
 {
     (void)p;before_hardware(d);++recoveries;
-    if(scenario!=15){requested=1;closing=1000;}
+    if(scenario!=15&&scenario!=22){requested=1;closing=1000;}
     return A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_card(struct a733_mmc_platform *p,struct sunxi_mmc_card *c,uint64_t d)
@@ -201,7 +213,7 @@ static int post(int *,struct request *,int);
 static int post(int *slot,struct request *r,int wait)
 {
     assert(slot==&writer_slot && wait && r->kind==K_READ);
-    if (scenario >= 20) {
+    if (scenario == 20 || scenario == 21) {
         assert(reader_starts == 1 && !starts);
         last_sector=0;
         last_count=1;
@@ -258,7 +270,7 @@ int main(int argc,char **argv)
         assert(!sd_read(NULL,8,OS_SD_READ_SECTORS+1u,out));
         assert(!starts);
         memset(out,0xa5,sizeof out);
-        if(scenario>=20){
+        if(scenario==20||scenario==21){
             const uint32_t identity[4]={1,2,3,4};
             struct os_sd_hw reader={.cid=identity,.sectors=card.sectors,.sector_addressed=scenario==20,.write_admitted=admitted};
             hw=&reader;
@@ -288,8 +300,12 @@ int main(int argc,char **argv)
         struct fwr_cursor cursor={.stamp=1,.first=2,.cluster=2,.size=sizeof out-2};
         size_t got;
         int rc=fwr_read_cursor(&volume,&cursor,"/data",0,out+1,sizeof out-2,&got);
-        if(scenario==19){
-            assert(rc==FWR_IO && !got && starts==1 && takes==1);
+        if(scenario==19||scenario==22){
+            assert(rc==FWR_IO && !got && starts==1);
+            if(scenario==22){
+                assert(last_count==8192 && irq_suspends==1 && recoveries==1 && restarts==1 && polls==2 && !takes);
+                assert(requested && clock_us<closing && media_retired() && bounds.state==A733_BOUNDS_CLOSED);
+            } else assert(takes==1);
             for(size_t i=0;i<sizeof out;++i)assert(out[i]==0xa5);
         } else {
             assert(rc==FWR_OK && got==sizeof out-2);
