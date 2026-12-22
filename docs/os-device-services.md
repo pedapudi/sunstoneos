@@ -260,7 +260,9 @@ The NVMe service runs on the PCIe port's owner task, because the drive is the po
 the port up and checks that the device is an NVMe controller (class 01 08 02). It places BAR0 in the port's memory
 window and starts the controller as NVMe Base 2.0 section 3.5.1 describes:
 
-1. It disables the controller and enables it with the admin queues.
+1. It enables memory decoding and checks the PCI command register before reading the controller
+   capabilities. It disables the controller and programs the admin queues. Only then does it enable
+   bus mastering and check the grant before starting the controller.
 2. It identifies the controller and the namespace.
 3. It creates one I/O queue pair.
 
@@ -270,8 +272,10 @@ Each command's completion wakes the owner through the drive's INTx. The root por
 in its SII status, and the SII interrupt (INTID 184) notifies the owner. Only the controller's ready and shutdown
 status have no interrupt. Those waits check at doubling intervals:
 
-- **Ready.** The disable is bounded by CAP.TO. The enable is bounded by CAP.TO, or for a revision 2.0 controller by
-  CRTO.CRWMT, which may exceed CAP.TO's 127.5 s ceiling (NVMe Base 2.0e Figures 38 and 64).
+- **Ready.** CAP.TO bounds disable. For enable the service takes the larger of CAP.TO and
+  CRTO.CRWMT on revision 2.0 or later (NVMe Base 2.0e Figures 38 and 64). It allows up to 255 units
+  of 500 ms per transition, the maximum covered by the owner's ready budget. A drive reporting
+  a longer wait is refused before the driver requests bus mastering or allocates queues.
 - **Shutdown.** The wait is RTD3E, or 1 s when the drive reports 0 (section 3.6).
 
 The sizes come from the controller and from how the owner works:

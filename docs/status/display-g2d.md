@@ -60,7 +60,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 | Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. Flips and mixed mixer/rotator use have host coverage. |
 | NV16 conversion | All four BT.601/BT.709 range tables matched the model for 640 by 480 NV16 to ARGB8888 at about 1,050 µs. Downscales to 320 by 240 and 224 by 224 matched on a frame with identical rows. |
 | Planar 4:2:0 conversion | YU12 to ARGB8888 matched both BT.601 full-range colours and all guard bytes at 128 by 128 and 64 by 64. The first job took 336.583 µs including 117 µs for attach. The second took 134.667 µs. See `1797918681502834857-ac16a83e`. |
-| Packed 4:2:2 conversion | YUYV and UYVY at 640 by 480, a 224 by 250 row ramp and every pixel of a 224 by 224 varied YUYV scale matched the reference. The last job took 1,112.917 µs from submission to completion. See `1797919171817707322-e774e994`. |
+| Packed 4:2:2 conversion | Only the requested YUYV, UYVY, YVYU or VYUY order matched every even pixel and the sampled rows at 640 by 480. The ramp and all 50,176 scaled YUYV words matched. Six interrupts, no strays. See `1797927718463229219-f34fc304`. |
 
 [Board records](../evidence/display-g2d.jsonl)
 
@@ -69,7 +69,7 @@ mixer/rotator interrupts. The owner holds each source and destination
 allocation in the ledger through completion and cache handback. A failed
 stop retains the holds while the hardware may still access the buffers.
 Prove allocation retirement and mixed mixer/rotate operation, then check
-1920 by 1080 packed input. YVYU, VYUY, more RGB byte orders, upscaling, NV16 coarse
+1920 by 1080 packed input. More RGB byte orders, upscaling, NV16 coarse
 decimation and real camera input still require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
 accepts the JPEG decoder's YU12 (I420) output with an even height and
 suitable pitch. Tightly packed rows require a width divisible by eight.
@@ -88,7 +88,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-27 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+28 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -119,4 +119,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797923082580537391-cb1b6dcd` | 2026-12-21 | 3-1 | `d4f08e3ac886` | watchdog-reset | failed | run_total 23.27 s, completed 30 frames, sessions 1, failed_frame 31, decoder_fault 21, request 250041 µs |
 | `1797923489883984439-f3efc280` | 2026-12-21 | 3-1 | `57a4379145dd` | returned | passed | run_total 23.741 s, verified 60 frames, sessions 2, elapsed 1.81136e+06 µs, rate 33.124 fps, pipeline_mean 20454 µs, pipeline_max 21646.2 µs, over_period 0 frames |
 | `1797925536772434134-8b7f96a0` | 2026-12-22 | 3-1 | `655f533ca50f` | returned | passed | run_total 23.739 s, completed 60 frames, refusal 529.333 µs, pipeline_mean 20445.4 µs, pipeline_max 21634.7 µs, rate 32.95 fps |
+| `1797927718463229219-f34fc304` | 2026-12-22 | 3-1 | `3ad0480d5961` | returned | passed | run_total 18.506 s, formats 4 formats, jobs 6 jobs, yvyu 1048.12 µs, vyuy 1048.67 µs, scaled_words 50176 words, interrupts 6 IRQs, stray 0 IRQs |
 <!-- evidence-table:end -->

@@ -47,20 +47,22 @@ keeps the remaining leases until reboot. It rejects queued opens and reports
 failure on subsequent closes. The [NVMe owner](../../apps/os/nvme.c) keeps
 both allocations reserved even when only the rail lease remains.
 
+The NVMe driver reads controller capabilities with only memory decoding
+enabled. It verifies bus mastering after programming the admin queues.
+The host model accepts a 127.5 s ready interval and refuses longer advertised
+times before requesting DMA permission. It also exercises refused PCI command
+writes and missing readbacks. These checks use modeled registers and time.
+
 ## Open work
 
 1. Verify that restoring the inherited GPIO configuration at pin release
    keeps the endpoint quiescent. Exercise shutdown failures through the
    native owner before relying on a returning test with an endpoint.
-2. Reconcile controller deadlines with the owner and probe watchdog. The
-   NVMe 2.x ready timeout register can exceed the older CAP.TO bound. The
-   enable interval can overflow its 32-bit microsecond calculation and
-   `ss_nvme_open` certifies an interval calculated from CAP.TO alone. Read and
-   write also certify one command's extra time while allowing many commands.
-   Use one checked calculation for supported ready times, command counts and
-   cleanup. For logging or model loads that need predictable blocking, start
-   with one-command requests bounded by `max_blocks` and expose completed
-   blocks if retaining an API that accepts larger requests.
+2. Account for shutdown during reopen and failure, including RTD3E. Check the
+   supervisor and bench watchdog against the complete operation. A split
+   transfer has one command's extra time in the caller budget. For predictable
+   blocking use a single command of at most `max_blocks` until the service
+   accounts for each command and reports partial progress.
 3. When a carrier and endpoint are available, measure the rail and reset
    sequence, then compare a read of up to
    eight blocks from namespace 1 with an independent digest. Supply the

@@ -89,11 +89,18 @@ The pinned driver treats this BVNC as experimental. The fixtures set Mesa's
 (`imagination/vulkan/pvr_physical_device.c:1252-1261`).
 
 The cube waits until the CPU clock is ready (`ss_clock_ready()`) and not throttled, then times `vkCreateGraphicsPipelines`
-with an empty pipeline cache. It keeps two framebuffers live and waits
-on each fence before submitting another draw. It checks each image after
-drawing to the other target, then checks the last frame. All 60 frames
-matched llvmpipe on [port 3-1](../evidence/gpu-vulkan-on-board.jsonl)
-in run `1797927148189098040-2effcf8d`. The decoder
+with an empty pipeline cache. It records two command buffers in one pool.
+Each targets a separate framebuffer and uses its own graphics queue and
+fence. Mesa clears the previous submission's syncs at the start of a
+queue submit (`pvr_arch_queue.c:957–1002,1135–1144`). Using separate
+queues lets the second draw supply a dependency for the first.
+
+The first draw waits at the vertex shader for the next timeline value.
+The application checks its fence before submitting the second draw,
+which signals that value. The first fence was pending in all 30 pairs
+on 3-1. Both waits completed and every counter read matched the pair
+number. The application compares pixels only after both fences signal.
+The one-queue llvmpipe reference omits the reverse dependency. The decoder
 distinguishes discrepancies near edges from discrepancies in the interior.
 [Cube inputs and result format](../../apps/vulkan-cube/README.md)
 
@@ -207,7 +214,11 @@ The driver gaps come first, each landing with a host check, in this order:
 
 The Mesa build for the board follows, then the stages below. Each stage ends with one board run that confirms a prediction.
 
-1. **Live off-screen rendering.** The rotating cube uses a flat colour per face, a depth buffer and a uniform matrix per frame. The A76 compiled the graphics pipeline in 12.728 ms. The median time from submit to fence was 704.5 µs, and the longest was 833 µs. All 245,760 pixels across 60 frames matched llvmpipe, and the return receipt counted 60 GPU jobs. [Cube board measurement](../evidence/gpu-vulkan-on-board.jsonl)
+1. **Live off-screen rendering.** The A76 compiled the pipeline in 4.273 ms.
+   In run `1797928303578387728-25ad1e8e`, all 245,760 pixels across 60
+   frames matched llvmpipe. The GPU receipt counted 60 jobs. The median
+   time from submit to observing the fence was 1,359.5 µs, including work
+   for the other draw. [Cube board measurement](../evidence/gpu-vulkan-on-board.jsonl)
 2. **Compute and transfer.** Vulkan dispatches and buffer copies through the compute and transfer contexts. The filter and the compute-to-transfer test match their CPU references. The latter finishes both jobs and checks both the copied range and the untouched guard words. [Board evidence](../evidence/gpu-vulkan-on-board.jsonl)
 3. **Host pipeline cache.** Application pipelines load from a `VkPipelineCache` written on the host. Proof: identical cube pixels and a start-up time without the pipeline compile.
 4. **Memory swapchain.** The SunstoneOS WSI platform with linear swapchain images and present calls. Proof: each presented image equals llvmpipe's frame, read from swapchain memory with no copy by the application.

@@ -392,7 +392,11 @@ YVYU and VYUY for those buffers exchanges U and V while preserving luma.
 The two jobs in each pair must agree, and the two pairs must give different
 colours. For each job, only the selected byte order may match every
 even-numbered pixel. The [host check](../checks/g2d-convert-host.py)
-covers all four orders. YVYU and VYUY still need board verification.
+covers all four orders. On [port 3-1](evidence/display-g2d.jsonl) in run
+`1797927718463229219-f34fc304`, both original orders produced CRC
+`cf470249` and both U/V swaps produced `eefdaea0`. The board identified
+each order uniquely. Source and row padding stayed intact through all six
+jobs. YVYU took 1,048.125 µs and VYUY took 1,048.667 µs on the engine.
 
 Two YUYV jobs scale a row ramp to 224 by 250 and a varied 640 by 480
 frame to 224 by 224. Each of the six jobs has a 100 ms deadline. On
