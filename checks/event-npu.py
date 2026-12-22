@@ -129,7 +129,7 @@ def main():
     flags = ['-ffunction-sections', '-fdata-sections']
     exe = host_rtos.build(args.output, units, 'event-npu', defines=defines,
                           flags=flags, link=['-Wl,--gc-sections'])
-    for case in ('0', '1', '2'):
+    for case in ('0', '1', '2', '3', '4'):
         done = subprocess.run([str(exe), case], capture_output=True, text=True, env=environment())
         (args.output / ('case-' + case + '.log')).write_text(done.stdout + done.stderr)
         assert done.returncode == 0, (case, done.stdout, done.stderr)
@@ -152,7 +152,7 @@ def main():
     holds(args.output)
     capture()
     (args.output / 'result.json').write_text(json.dumps({
-        'passed': True, 'physical_access': False, 'cases': 3, 'tick_mutation_refused': True,
+        'passed': True, 'physical_access': False, 'cases': 5, 'tick_mutation_refused': True,
         'idle_window_us': 2000137, 'no_event_idle_wakes_per_second': 0,
         'source_baseline_active_wakes_per_second': 1000,
         'source_baseline_ready_wakes_per_second': 1,
