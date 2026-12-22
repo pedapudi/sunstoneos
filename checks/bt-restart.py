@@ -60,9 +60,10 @@ def main():
                     '-I', ROOT / 'platform/a733-smp-cached', ROOT / 'checks/bt-restart.c', ROOT / 'apps/bluetooth-check/le.c',
                     *(ROOT / name for name in CHECK_INPUTS if name.startswith('drivers/')), '-o', model], check=True)
     subprocess.run([model], check=True, timeout=60)
-    for command in ('posted', 'late', 'blocked', 'submitted'):
+    for command in ('posted', 'late', 'blocked', 'submitted', 'shutdown', 'shutdown-retained'):
         subprocess.run([model, command], check=True, timeout=60)
     print('A retained UART ends pending and active scans once without restarting.')
+    print('Shutdown reports closed or retained hardware with a suspended scan caller.')
     decoder = runpy.run_path(str(ROOT / 'apps/bluetooth-check/host.py'))
     payload = subprocess.check_output([model, 'restart'], timeout=60)
     values = decoder['decode'](payload)

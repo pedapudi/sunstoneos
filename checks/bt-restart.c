@@ -431,6 +431,26 @@ static void scan_credit_waits(void)
     restart();
     puts("Scan setup expires without a command. Missing credits or a refused disable trigger recovery.");
 }
+/* WORK suspended the caller between posting its scan and leaving the call.
+ * DEVICES must report the hardware outcome without waiting for that task. */
+static void shutdown_during_scan(int retained)
+{
+    serving();
+    assert(ble_enter()==1);
+    atomic_store(&scan.running,1);
+    scan.request=passive;
+    atomic_store(&scan.wanted,1);
+    if(retained){bt.stage=S_IRQ;refuse_mask=1;}
+    hci_fails=1;
+    os_classic_notify();
+    os_bluetooth_poll();
+    assert(!os_bluetooth_closed()&&bt.phase==(retained?RETAINED:ENDING));
+    atomic_store(&bt.close_wanted,1);
+    os_bluetooth_poll();
+    assert(os_bluetooth_closed()==(retained?-1:1));
+    assert(atomic_load(&bt.callers)==1&&atomic_load(&scan.wanted)&&!atomic_load(&ble.head));
+    assert(os_bluetooth_next_deadline(UINT64_MAX)==UINT64_MAX);
+}
 /* Refuse teardown before the owner starts a scan or while it is disabling one. */
 static void retained_scan(const char *when)
 {
@@ -497,7 +517,9 @@ int main(int argc,char **argv)
         bt_check_le_restart();
     }
     if(argc==2){
-        retained_scan(argv[1]);
+        if(!strcmp(argv[1],"shutdown"))shutdown_during_scan(0);
+        else if(!strcmp(argv[1],"shutdown-retained"))shutdown_during_scan(1);
+        else retained_scan(argv[1]);
         return 0;
     }
     interrupt_waits();

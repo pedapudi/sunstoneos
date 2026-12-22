@@ -1874,7 +1874,9 @@ void os_bluetooth_poll(void)
         }
     }
     if(bt.phase==CLOSED||bt.phase==RETAINED){
-        if(atomic_load_explicit(&bt.state,memory_order_acquire)==SS_BLUETOOTH_STARTING){
+        /* Only DEVICES requests close. WORK may have suspended a caller
+         * inside a post, so report the port without waiting for or draining it. */
+        if(!closing&&atomic_load_explicit(&bt.state,memory_order_acquire)==SS_BLUETOOTH_STARTING){
             /* Queue the last scan event before FAILED tells the reader to drain. */
             if(atomic_load_explicit(&bt.callers,memory_order_seq_cst))return;
             end_scan();
