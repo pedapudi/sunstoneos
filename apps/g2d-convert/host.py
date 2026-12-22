@@ -3,14 +3,15 @@
 
 Stage 15 reads the first 614,400 bytes of the random YUYV image as a
 640 by 480 frame and all 4,147,200 bytes as a 1920 by 1080 frame. Both
-jobs return every 224 by 224 ARGB8888 pixel. The four byte orders and
+jobs return every 224 by 224 ARGB8888 pixel. Stage 16 also enlarges
+the first 38,400 bytes as a 160 by 120 frame. The four byte orders and
 the vertical ramp use the same 640 by 480 inputs as stage 11.
 
 The packed reference filters vertically with a linear bank, then horizontally with Lanczos.
 Each pass rounds the position to one of 32 phases, repeats the edges, rounds the
 filtered value and clips to one byte. This intermediate rounding makes pass
-order observable. The chroma planes use half the horizontal step. The last
-unscaled pixel uses its own pair. BT.601 limited conversion follows scaling.
+order observable. The chroma planes use half the horizontal step. Horizontal positions past the last
+sample use that sample. BT.601 limited conversion follows scaling.
 
 Stage 10 also supports archived jobs with a vertical Lanczos bank.
 """
@@ -43,6 +44,7 @@ UNSCALED_BYTES = OP.size + DONE.size + 2 * ROW
 OLD_SIZE = OPS_AT + 2 * UNSCALED_BYTES + PAIR_BYTES
 SIZE = OPS_AT + 4 * UNSCALED_BYTES + PAIR_BYTES
 HD_SIZE = SIZE + OP.size + DONE.size + SW * SH * 4
+UPSCALE_SIZE = HD_SIZE + OP.size + DONE.size + SW * SH * 4
 MAGIC, INFO_MAGIC, DONE_MAGIC = 0x56433247, 0x54443247, 0x44443247
 STATUS = {1: 'done', 2: 'refused', 3: 'close failed', 4: 'run failed', 5: 'no surface'}
 FAULT = ('bank_status0', 'bank_status1', 'l1_status0', 'l1_status1', 'l2_status0', 'l2_status1',
@@ -70,6 +72,7 @@ PLAN = LINEAR_PLAN[:2] + (
     ('P VYUY unscaled', 0x23, 'pu', UNSCALED, 640, 480, 2624, 0x000000, 0),
 ) + LINEAR_PLAN[2:]
 HD_PLAN = PLAN + (('YUYV 1080p to 224', 0x20, 'hd', RANDOM, SW, SH, 960, 0x1c0000, 0),)
+UPSCALE_PLAN = HD_PLAN + (('YUYV 160 by 120 to 224', 0x20, 'small', RANDOM, SW, SH, 960, 0x1c0000, 0),)
 RULES = ('kept', 'raised')
 PREDICTED_RULE = 'kept'
 
@@ -235,6 +238,7 @@ def frames(seed=SEED, hd=False):
     data = q.view(np.uint8)
     stored = {'p': yuyv, 'pu': uyvy, 'r': ramp, 'q': data[:2 * FW * FH].reshape(FH, 2 * FW)}
     if hd:
+        stored['small'] = data[:2 * 160 * 120].reshape(120, 320)
         stored['hd'] = data.reshape(HD_HEIGHT, 2 * HD_WIDTH)
     return (luma, chroma), stored
 
@@ -251,6 +255,9 @@ def unpack(stored, order):
 def resample(a, m, step_reg, bank):
     """Four signed taps at offsets -1 through 2. Positions have 20 fraction bits."""
     q = (np.arange(m, dtype=np.int64) * step_reg + (1 << 14)) >> 15
+    # Clamp the position itself at the last sample. This also explains why
+    # the final odd pixel at 1:1 takes its own chroma pair.
+    q = np.minimum(q, (a.shape[0] - 1) << 5)
     i, p = q >> 5, q & 31
     t = np.array([taps(bank[k]) for k in range(32)], dtype=np.int64)[p]
     acc = sum(t[:, k, None] * a[np.clip(i - 1 + k, 0, a.shape[0] - 1)] for k in range(4))
@@ -272,9 +279,6 @@ def convert_model(stored, fmt_order, ow, oh, c=CSC, vertical='linear'):
 
     y = scale(luma, hstep << 1, hbank)
     cu, cv = scale(u, hstep, cbank), scale(v, hstep, cbank)
-    if (ow, oh) == (w, h):
-        # An unscaled row's last pixel takes its own pair (docs/g2d-os.md, the first conversion stage).
-        cu[:, -1], cv[:, -1] = u[:, -1], v[:, -1]
     return csc(c, y, cu, cv)
 
 
@@ -465,16 +469,17 @@ def failures(record):
         if (not done or done['irq_count'] != k or done['iommu_scan'] != 1
                 or done['stray_interrupts'] or done['stray_finishes']):
             return [f'invalid G2D completion for job {k}']
-        if record['stage'] == 15:
+        if record['stage'] >= 15:
             submit, launch, irq, finish = done['ticks']
             if (not previous < submit <= launch <= irq <= finish
                     or done['iommu_attached'] != int(k == 1)
                     or not int(done['rcq_status'], 16) & 1 or int(done['status_after'], 16) & 1):
                 return [f'invalid G2D timing, mapping or task end for job {k}']
             previous = finish
-    if record['stage'] == 15:
-        small, hd = (o['done'] for o in record['ops'][-2:])
-        if any(not int(hd[key], 16) or small[key] != hd[key] for key in ('source_iova', 'output_iova')):
+    if record['stage'] >= 15:
+        scaled = [o['done'] for o in record['ops'][5:]]
+        if any(not int(d[key], 16) or d[key] != scaled[0][key]
+               for d in scaled for key in ('source_iova', 'output_iova')):
             return ['G2D did not reuse the scaled frame addresses']
     return []
 
@@ -488,7 +493,7 @@ def decode(payload):
     seed, main_core, clock_ready, _, start_ticks, clock_ticks = h[8:14]
     source_before, source_after, cpu0, cpu1, cpu2, cpu_crc, cpu_exact, _ = h[14:22]
     plan = {(10, OLD_SIZE + PAIR_BYTES): ARCHIVE, (10, OLD_SIZE): LINEAR_PLAN,
-            (11, SIZE): PLAN, (15, HD_SIZE): HD_PLAN}.get((stage, len(payload)))
+            (11, SIZE): PLAN, (15, HD_SIZE): HD_PLAN, (16, UPSCALE_SIZE): UPSCALE_PLAN}.get((stage, len(payload)))
     if magic != MAGIC or not plan or ops_run > len(plan):
         raise ValueError('Invalid g2d-convert header.')
     record = {'stage': stage, 'status': STATUS.get(status, status), 'open_result': signed(open_result),
@@ -496,10 +501,10 @@ def decode(payload):
               'ops_run': ops_run, 'seed': f'0x{seed:08x}', 'main_core': main_core,
               'clock': {'ready': bool(clock_ready), 'line': h[22].split(b'\0', 1)[0].decode('ascii', 'replace'),
                         'ready_after_us': (clock_ticks - start_ticks) / TICKS_PER_US if clock_ticks else None}}
-    frame_p, stored = frames(seed, hd=stage == 15)
+    frame_p, stored = frames(seed, hd=stage >= 15)
     want = predicted(stored, plan)
     expected_source = 0
-    for frame in ('p', 'pu', 'r', 'hd' if stage == 15 else 'q'):
+    for frame in ('p', 'pu', 'r', 'hd' if stage >= 15 else 'q'):
         expected_source = zlib.crc32(stored[frame], expected_source)
     record['source'] = {'before_matches': source_before == expected_source, 'crc': f'0x{source_before:08x}',
                         'unchanged': source_after == source_before if status == 1 else None}

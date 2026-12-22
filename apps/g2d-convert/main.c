@@ -1,8 +1,8 @@
 /* Packed 4:2:2 conversion to ARGB8888 with BT.601 limited range (docs/g2d-os.md#packed-conversion-stage).
  * Frame P tests all four byte orders at the original size. Frame R isolates the linear vertical filter.
- * The host checks every scaled pixel of two random YUYV images. Both read
- * the same bytes at FRAME_Q. The 640 by 480 image occupies the first
- * 614,400 bytes of the 1920 by 1080 image, with a shorter row stride.
+ * The host checks every scaled pixel of three YUYV images. Each reads
+ * a contiguous prefix of the random 1920 by 1080 image at FRAME_Q
+ * with a stride of two bytes per input pixel.
  *
  * Frame P is stage 9's luma-sweep frame from a new seed: random luma, except every fourth row, which steps through
  * every value from 0 to 255 across the exact region; chroma constant along each row in the left half and random pair
@@ -13,7 +13,7 @@
  * order: under the engine's order the count is 0 whatever the chroma interpolation is.
  * Frame R is constant along each row, and its luma and chroma ramp down the frame (7, 5 and 3 a row, wrapping at 256),
  * so the 250 output rows exercise fractional phase rounding. Frame Q is random in every byte.
- * The application checks padding and alpha, samples P and R, and returns both scaled images.
+ * The application checks padding and alpha, samples P and R, and returns all scaled images.
  * apps/g2d-convert/host.py rebuilds the frames from the seed and decodes the result. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
@@ -46,7 +46,8 @@ void g2d_convert_init(void);
 #define SCALE_STRIDE (SW * 4u + 64u)
 #define COLUMN 112u
 #define ORDERS 4u
-#define OPS (ORDERS + 3u)
+#define SCALES 3u
+#define OPS (ORDERS + 1u + SCALES)
 #define BACKGROUND 0x5au
 enum {DONE = 1, REFUSED = 2, CLOSE_FAILED = 3, RUN_FAILED = 4, NO_SURFACE = 5};
 enum {UNSCALED = 0, RAMP = 1, RANDOM = 2};
@@ -59,7 +60,8 @@ static const struct {uint32_t format; uint64_t frame; uint32_t kind, w, h, ow, o
     {SS_G2D_FORMAT_YUYV, FRAME_R, RAMP, FW, FH, SW, RH, SCALE_STRIDE, 0x140000},
     {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, FW, FH, SW, SH, SCALE_STRIDE, 0x1c0000},
     /* Packed 4:2:2 bypasses coarse decimation (g2d_ovl_v.c 88-95). */
-    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, HD_WIDTH, HD_HEIGHT, SW, SH, SCALE_STRIDE, 0x1c0000}};
+    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, HD_WIDTH, HD_HEIGHT, SW, SH, SCALE_STRIDE, 0x1c0000},
+    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, 160, 120, SW, SH, SCALE_STRIDE, 0x1c0000}};
 static const uint32_t conv_rows[2] = {100, 333};
 /* The byte positions of Y0, U, Y1 and V in a 4-byte pair for each packed order, the order of the format codes: YUYV,
  * UYVY, YVYU, VYUY. */
@@ -86,7 +88,7 @@ struct g2d_convert_result {
     struct g2d_convert_op op[OPS];
     uint8_t conv_row[ORDERS][2][FW * 4];
     uint32_t column[RH];
-    uint8_t scaled[2][SW * SH * 4];
+    uint8_t scaled[SCALES][SW * SH * 4];
 };
 _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_convert_op, done) == 96,
                "apps/g2d-convert/host.py decodes this layout");
@@ -94,7 +96,7 @@ _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_conve
 const uint32_t ss_result_bytes = sizeof(struct g2d_convert_result);
 _Static_assert(offsetof(struct g2d_convert_result, clock_line) == 96 && offsetof(struct g2d_convert_result, info) == 224 &&
                offsetof(struct g2d_convert_result, closed) == 616 && offsetof(struct g2d_convert_result, op) == 648 &&
-               offsetof(struct g2d_convert_result, conv_row) == 3056 && sizeof(struct g2d_convert_result) == 425944,
+               offsetof(struct g2d_convert_result, conv_row) == 3400 && sizeof(struct g2d_convert_result) == 626992,
                "apps/g2d-convert/host.py decodes this layout");
 
 static uint32_t next(uint32_t *x)
@@ -253,7 +255,7 @@ void g2d_convert_main(void)
 {
     static struct g2d_convert_result result;
     result.magic = G2D_CONVERT_MAGIC;
-    result.stage = 15;
+    result.stage = 16;
     result.seed = G2D_CONVERT_SEED;
     result.main_core = ss_main_core();
     result.start_ticks = ss_counter_ticks();

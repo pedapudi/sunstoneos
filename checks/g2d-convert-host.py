@@ -66,7 +66,7 @@ def main():
     payload = build_and_run(a.output, 'predicted', [])
     record = host.decode(payload)
     ops = record['ops']
-    if not record['predicted'] or record['status'] != 'done' or record['stage'] != 15 or record['main_core'] != 6:
+    if not record['predicted'] or record['status'] != 'done' or record['stage'] != 16 or record['main_core'] != 6:
         problems.append(f"predicted outcome not decoded: status {record['status']}, "
                         f"{[(o['name'], o.get('predicted')) for o in ops]}")
     orders = ['yuyv', 'uyvy', 'yvyu', 'vyuy']
@@ -75,10 +75,10 @@ def main():
     a_crc, b_crc, c_crc, d_crc = [o['rect_crc'] for o in ops[:4]]
     if a_crc != b_crc or c_crc != d_crc or a_crc == c_crc:
         problems.append('the two luma positions must agree and the two chroma orders must differ')
-    if (len(ops) != 7 or [(o['w'], o['h'], o['ow'], o['oh']) for o in ops[5:]]
-            != [(640, 480, 224, 224), (1920, 1080, 224, 224)]
-            or ops[5]['rect_crc'] == ops[6]['rect_crc']):
-        problems.append('Expected distinct 224 by 224 results from both source sizes')
+    if (len(ops) != 8 or [(o['w'], o['h'], o['ow'], o['oh']) for o in ops[5:]]
+            != [(640, 480, 224, 224), (1920, 1080, 224, 224), (160, 120, 224, 224)]
+            or len({o['rect_crc'] for o in ops[5:]}) != 3):
+        problems.append('Expected distinct 224 by 224 results from all three source sizes')
     if host.failures(record):
         problems.extend(host.failures(record))
     invalid = dict(record, ops=[dict(ops[0], done=None), *ops[1:]])
@@ -87,15 +87,15 @@ def main():
     for change in ({'source_iova': '0x0'}, {'ticks': ops[-2]['done']['ticks']}, {'rcq_status': '0x0'}):
         bad = dict(ops[-1], done=dict(ops[-1]['done'], **change))
         if not host.failures(dict(record, ops=[*ops[:-1], bad])):
-            problems.append(f'Accepted invalid 1080p completion {change}')
+            problems.append(f'Accepted invalid upscale completion {change}')
     if not record['cpu']['equals_model']:
         problems.append(f"the CPU reference differs from the model: {record['cpu']}")
-    # The last word belongs only to the 1080p conversion. Its corruption
+    # The last word belongs only to the upscale conversion. Its corruption
     # leaves the board's rectangle CRC intact.
     damaged = host.decode(payload[:-1] + bytes([payload[-1] ^ 1]))
     if (not host.failures(damaged) or damaged['ops'][-1]['mismatched_words'] != 1
             or not damaged['ops'][-2]['output_equals_model']):
-        problems.append('Expected the final pixel mismatch only in the 1080p output')
+        problems.append('Expected the final pixel mismatch only in the upscale output')
     runs = {}
 
     def mutant(name, define):

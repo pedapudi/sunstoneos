@@ -3,8 +3,8 @@
  * engine's model: the bytes of each 4-byte pair read in the order of the format code (0x20 YUYV, 0x21 UYVY, 0x22 YVYU,
  * 0x23 VYUY), then the scaler model (the job's steps and banks, as drivers/g2d/a733_g2d_convert.c programs them: the
  * Lanczos horizontal banks and the linear vertical bank, nearest of 32 phases, taps at -1 to +2, the edge
- * samples repeated, the vertical pass and then the horizontal, each rounded to nearest and clamped; an unscaled row's
- * last pixel takes its own chroma pair), then the programmed table (tools/g2d-csc-tables.py) with luma kept, clamped
+ * samples repeated, the vertical pass and then the horizontal, each rounded to nearest and clamped; positions stop at the
+ * last sample), then the programmed table (tools/g2d-csc-tables.py) with luma kept, clamped
  * to 0..255. Mutants:
  * - -DORDER_SWAP reads format 0x20 as UYVY and 0x21 as YUYV, and ignores the U/V swap for 0x22 and 0x23;
  * - -DNEAREST_CHROMA gives odd pixels the chroma of their own pair (no interpolation);
@@ -85,7 +85,7 @@ static void pass(const int32_t *in, int32_t n, size_t stride, int32_t *out, uint
     for (uint32_t x = 0; x < m; ++x) {
         const uint64_t q = phase_of((uint64_t)x * step_reg);
         const int32_t i = (int32_t)(q >> 5);
-        const uint32_t word = bank[q & 31];
+        const uint32_t word = bank[i >= n - 1 ? 0 : q & 31];
         int64_t acc = 0;
         for (int k = 0; k < 4; ++k) {
             int32_t at = i - 1 + k;
@@ -160,19 +160,14 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
 #ifdef NEAREST_CHROMA
     for (uint32_t r = 0; r < oh; ++r)
         for (uint32_t x = 0; x < ow; ++x) {
-            u[(size_t)r * ow + x] = cu[(size_t)r * cw + x / 2];
-            v[(size_t)r * ow + x] = cv[(size_t)r * cw + x / 2];
+            u[(size_t)r * ow + x] = cu[(size_t)(r * h / oh) * cw + x * cw / ow];
+            v[(size_t)r * ow + x] = cv[(size_t)(r * h / oh) * cw + x * cw / ow];
         }
 #else
     scale_plane(cu, (int32_t)cw, (int32_t)h, u, ow, oh, hstep, lan2coefftab32_full + fir_coef(hstep >> 1), vstep << 1,
                 vbank);
     scale_plane(cv, (int32_t)cw, (int32_t)h, v, ow, oh, hstep, lan2coefftab32_full + fir_coef(hstep >> 1), vstep << 1,
                 vbank);
-    if (ow == w && oh == h)
-        for (uint32_t r = 0; r < oh; ++r) {
-            u[(size_t)r * ow + ow - 1] = cu[(size_t)r * cw + cw - 1];
-            v[(size_t)r * ow + ow - 1] = cv[(size_t)r * cw + cw - 1];
-        }
 #endif
     for (uint32_t r = 0; r < oh; ++r)
         for (uint32_t x = 0; x < ow; ++x) {
