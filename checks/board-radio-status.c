@@ -2,22 +2,28 @@
 #include "../apps/os/board-radio.c"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static struct board_radio radio;
 static struct os_wifi_status snapshot;
 static uint32_t lease;
 static uint64_t clock_us=100;
-static unsigned publications,credentials,gateway_reads,dns_reads,rate_reads;
+static unsigned publications,gateway_reads,dns_reads,rate_reads;
 
 void os_wifi_status_publish(const struct os_wifi_status *s){snapshot=*s;++publications;}
-int os_wifi_card_profiles(void){return 1;}
-int os_wifi_card_idle(void){return 0;}
-int os_wifi_card_loading(void){return 0;}
-int ss_wifi_credential(const uint8_t **ssid,size_t *ssid_bytes,const uint8_t **pmk,const uint8_t **password,
-    size_t *password_bytes)
+void vPortEnterCritical(void){}
+void vPortExitCritical(void){}
+void *sunstone_net_memory(size_t bytes){return calloc(1,bytes);}
+void sunstone_net_memory_release(void *p){free(p);}
+static unsigned replacements;
+static int refuse;
+static uint8_t saved[OS_LAST_JOIN_BYTES];
+int os_storage_file_replace_detached(const char *path,const char *temp,const void *data,size_t bytes)
 {
-    static const uint8_t network[]="lab";
-    *ssid=network;*ssid_bytes=sizeof network-1;*pmk=*password=NULL;*password_bytes=0;++credentials;
+    assert(!strcmp(path,OS_LAST_JOIN_PATH)&&!strcmp(temp,OS_LAST_JOIN_TEMP)&&bytes==sizeof saved);
+    ++replacements;
+    if(refuse)return -1;
+    memcpy(saved,data,bytes);
     return 0;
 }
 uint32_t net_address(const struct net *n){assert(n==radio.station.netdev.net);return lease;}
@@ -27,8 +33,71 @@ void net_stats(const struct net *n,struct net_stats *out){assert(n==radio.statio
 uint64_t sunstone_deadline_now_us(void){return clock_us;}
 uint32_t aic8800_wifi_rate_kbit(uint32_t rate){assert(rate==1u);++rate_reads;return 150000;}
 
+/* The owner encodes the hint for the next boot. The storage stub captures its requests in RAM. */
+static void check_join(void)
+{
+    radio.config.network.network.dhcp=1;
+    radio.config.station.wifi.channel_count=2;
+    radio.config.station.wifi.channels[0].frequency=2412;
+    radio.config.station.wifi.channels[1].frequency=2437;
+    radio.cand_frequency=2412;radio.seen_card=os_wifi_card_selected();radio.seen_full=1;radio.seen_mask=1;
+    last_join_save(&radio);
+    assert(radio.join_saved&&replacements==1&&last_join_channels(&radio)==1);
+
+    /* The next full scan heard the network only on channel 6. Wait for DHCP even on a short flap. */
+    const uint32_t prior=lease;
+    radio.join_saved=0;lease=0;radio.cand_frequency=2437;radio.seen_mask=2;
+    last_join_save(&radio);
+    assert(!radio.join_saved&&replacements==1&&last_join_channels(&radio)==1);
+    lease=prior;
+    last_join_save(&radio);
+    assert(radio.join_saved&&replacements==2&&last_join_channels(&radio)==2);
+
+    /* Direct reconnect with the same channel and lease, then with a new lease. */
+    radio.join_saved=0;
+    last_join_save(&radio);
+    assert(radio.join_saved&&replacements==2);
+    radio.join_saved=0;++lease;
+    last_join_save(&radio);
+    assert(radio.join_saved&&replacements==3);
+    os_last_join_load(saved,sizeof saved);
+    assert(last_join_hint(&radio)==lease&&last_join_channels(&radio)==2);
+
+    /* An active survey delays the switch to a new profile. Keep the current lease out of that profile. */
+    static struct os_wifi_scan survey;
+    live_survey=&survey;radio.wifi_changed=1;radio.join_saved=0;++lease;
+    last_join_save(&radio);
+    assert(!radio.join_saved&&replacements==3);
+    live_survey=NULL;radio.wifi_changed=0;
+
+    /* A refused submission still updates the in-memory hint. An identical join does not submit again. */
+    refuse=1;
+    last_join_save(&radio);
+    assert(radio.join_saved&&replacements==4&&last_join_hint(&radio)==lease);
+    radio.join_saved=0;refuse=0;
+    last_join_save(&radio);
+    assert(radio.join_saved&&replacements==4);
+    os_last_join_load(saved,sizeof saved);
+    assert(last_join_hint(&radio)!=lease);
+
+    /* A change in catalogue order leaves the set of observed frequencies intact. */
+    radio.join_saved=0;radio.seen_mask=3;
+    last_join_save(&radio);
+    assert(radio.join_saved&&replacements==5);
+    radio.config.station.wifi.channels[0].frequency=2437;
+    radio.config.station.wifi.channels[1].frequency=2412;
+    radio.join_saved=0;
+    last_join_save(&radio);
+    assert(radio.join_saved&&replacements==5&&last_join_channels(&radio)==3);
+}
+
 int main(void)
 {
+    uint8_t profile[OS_WIFI_CARD_BYTES]="SSWIFIC1";
+    profile[8]=profile[16]=1;profile[20]=3;memcpy(profile+32,"lab",3);
+    assert(os_wifi_card_load("test",profile));
+    os_wifi_card_loaded();assert(os_wifi_card_select(0));
+    radio.cand_found=1;radio.cand_frequency=2412;
     radio.stage=ONLINE;
     radio.station.netdev.initialized=1;
     radio.station.netdev.net=(struct net *)&radio;
@@ -38,10 +107,9 @@ int main(void)
     lease=0xc0000214;clock_us=500;
     publish_status(&radio,WIFI_STATE);
     assert(snapshot.phase==OS_WIFI_ONLINE&&snapshot.address==lease&&snapshot.online_since_us==500);
-    assert(snapshot.ssid_bytes==3&&snapshot.dns==0xc0000202);
-    const unsigned before=credentials;
+    assert(snapshot.ssid_bytes==3&&!memcmp(snapshot.ssid,"lab",3)&&snapshot.dns==0xc0000202&&snapshot.frequency_mhz==2412);
     for(unsigned i=0;i<10;++i)publish_status(&radio,WIFI_STATE);
-    assert(publications==2&&credentials==before&&gateway_reads==1&&dns_reads==1);
+    assert(publications==2&&gateway_reads==1&&dns_reads==1);
 
     radio.station.wifi.answers=1;
     radio.station.wifi.answer[0].rate=1;
@@ -60,7 +128,16 @@ int main(void)
     assert(snapshot.phase==OS_WIFI_WAITING&&snapshot.cause==OS_WIFI_LINK_LOST);
     assert(!snapshot.address&&!snapshot.online_since_us&&!snapshot.measured_us);
 
-    assert(snapshot.disconnect_reason==4&&!snapshot.dns&&!snapshot.gateway);
+    assert(snapshot.disconnect_reason==4&&!snapshot.dns&&!snapshot.gateway&&!snapshot.frequency_mhz);
+
+    radio.recover=RECOVER_SCAN;
+    publish_status(&radio,WIFI_STATE);
+    assert(snapshot.phase==OS_WIFI_SEARCHING&&!snapshot.frequency_mhz&&!snapshot.address);
+    radio.recover=RECOVER_CONNECT;
+    radio.cand_frequency=2437;radio.cand_rssi=-41;
+    publish_status(&radio,WIFI_STATE);
+    assert(snapshot.phase==OS_WIFI_JOINING&&snapshot.frequency_mhz==2437&&!snapshot.address);
+    radio.recover=RECOVER_NONE;
 
     radio.station.wifi.station_event.kind=AIC8800_WIFI_ASSOCIATION;
     radio.station.wifi.station_event.status=0;
@@ -71,7 +148,9 @@ int main(void)
     lease=0xc0000220;clock_us=900;
     publish_status(&radio,WIFI_STATE);
     assert(snapshot.phase==OS_WIFI_ONLINE&&snapshot.address==lease&&snapshot.online_since_us==900);
-    assert(snapshot.disconnect_reason==4);
+    assert(snapshot.disconnect_reason==4&&snapshot.frequency_mhz==2437&&snapshot.signal_dbm==-41);
+
+    check_join();
 
     /* A beacon loss carries no reason code. */
     radio.station.wifi.station_event.kind=AIC8800_WIFI_DISCONNECTION;
@@ -99,6 +178,7 @@ int main(void)
     radio.recover=RECOVER_NONE;
     publish_status(&radio,WIFI_STATE);
     assert(snapshot.phase==OS_WIFI_STOPPED&&snapshot.cause==OS_WIFI_RADIO_FAILED&&!snapshot.address);
-    puts("PASS board radio status: lease, live sample, link loss, clean stop and fault");
+    os_wifi_card_release();
+    puts("PASS board radio status: lease, live sample, channel move, remembered join, clean stop and fault");
     return 0;
 }

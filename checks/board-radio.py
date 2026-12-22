@@ -39,7 +39,7 @@ def main():
     def preserve():
         dependencies = {Path(__file__).resolve(), ROOT / 'docs/board-radio.md'}
         dependencies.update(ROOT / path for path in [
-            'apps/os/board-radio.c', 'apps/os/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/os/identity.h',
+            'apps/os/board-radio.c', 'apps/os/wifi_card.c', 'apps/os/wifi-card-format.c', 'apps/os/radio.h', 'drivers/net/a733_radio_result.c', 'include/a733_radio_result.h', 'apps/os/identity.h',
             'checks/board-radio.c', 'checks/board-radio-security.c', 'checks/board-radio-status.c', 'network/sockring.c', 'network/sockring.h',
             'drivers/net/a733_radio.c', 'include/a733_radio.h',
             'drivers/net/aic8800_sdio_transport.c', 'include/aic8800_sdio_transport.h',
@@ -96,14 +96,19 @@ def main():
         artifacts.append(digest_object)
         # The scan events of board-radio come from the real codec, Wi-Fi scan parser and dispatcher; the event build's
         # sockets are the real rings of network/sockring.c.
-        producers = []
-        for source in ['drivers/net/aic8800_sdio_codec.c', 'drivers/net/aic8800_wifi.c', 'drivers/net/aic8800_dispatch.c',
-                       'network/sockring.c']:
+        def host_object(source):
             obj = out / ('host-' + Path(source).stem + '.o')
             run('host-' + Path(source).stem, [a.cc, *common, '-fsanitize=address,undefined', '-MMD', '-MF',
                 str(out / ('host-' + Path(source).stem + '.d')), '-c', source, '-o', str(obj)])
             artifacts.append(obj)
-            producers.append(str(obj))
+            return str(obj)
+
+        producers = {
+            'board-radio': [host_object(source) for source in (
+                'drivers/net/aic8800_sdio_codec.c', 'drivers/net/aic8800_wifi.c', 'drivers/net/aic8800_dispatch.c',
+                'network/sockring.c')],
+            'board-radio-status': [host_object('apps/os/wifi_card.c'), host_object('apps/os/wifi-card-format.c')],
+        }
         builds = {'board-radio': ('checks/board-radio.c', ['-DSUNSTONE_A733_RADIO_IRQ=1']),
                   'board-radio-security': ('checks/board-radio-security.c', []),
                   'board-radio-status': ('checks/board-radio-status.c', ['-DSUNSTONE_A733_OS=1', '-Iapps/os', '-Inetwork/ssh',
@@ -116,7 +121,7 @@ def main():
                 '-c', source, '-o', str(obj)])
             artifacts.append(obj)
             run(name + '-link', [a.cc, '-fsanitize=address,undefined', '-Wl,--gc-sections,-z,start-stop-gc',
-                str(obj), str(digest_object), *(producers if name == 'board-radio' else []), '-o', str(artifact)])
+                str(obj), str(digest_object), *producers.get(name, []), '-o', str(artifact)])
             artifacts.append(artifact)
         for index, source in enumerate(['apps/os/board-radio.c', 'apps/os/radio-bench.c', 'drivers/net/a733_radio.c',
                                         'drivers/net/aic8800_sdio_transport.c',
@@ -134,7 +139,7 @@ def main():
             'scope': 'Actual coordinator/profile admission and station busy admission/retention with modeled lower protocol '
                      'observations; the build runs the address, HTTP and local '
                      'exchanges against a network task faked at net.h over the real socket rings. The OS owner model '
-                     'checks lease and link loss publication, hot-path skips, clean stop and faults. Native source compilation.',
+                     'checks channel and lease changes, remembered joins, hot-path skips, clean stop and faults. Native source compilation.',
             'limits': 'No physical SID, CE quality, RF, firmware transfer, WPA2 or IPv4 hardware qualification.'}, indent=2) + '\n')
     finally:
         preserve()

@@ -102,10 +102,19 @@ before trying to connect.
 
 If the link drops again after authorization but before the network resumes,
 the owner keeps the interface offline, retires the keys and scans again
-after the link retry delay. The [host model](../../checks/board-radio.c)
-covers this second loss and the next successful association. The
-[status check](../../checks/board-radio-status.c) covers a changed address
-after a new lease.
+after the link retry delay. In the [host model](../../checks/board-radio.c),
+the first scan missed the access point. A later scan found it on channel 6
+after a move from channel 1. The owner recovered even after a second loss
+between authorization and network startup.
+
+After each successful reconnection the owner waits for a lease before
+refreshing the [next boot’s channel and address](../wifi-credentials.md#what-the-board-remembers-of-its-last-join).
+A change in the observed channel set, address or profile can queue one
+140-byte replacement. The [host check](../../checks/board-radio-status.c)
+covers channel and address changes and a refused storage request.
+The owner updates its copy in memory before submitting the request.
+If storage refuses it, an identical join skips the write and the card
+can retain an older value.
 
 If DHCP cannot allocate its client after reassociation, the network task
 [retries discovery](../network-task.md) until the client starts. In the
