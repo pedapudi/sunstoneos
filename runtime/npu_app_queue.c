@@ -54,8 +54,6 @@ int ss_npu_queue_service_tables(struct ss_npu_queue *q,unsigned handles,size_t t
     memset(memory,0,need);
     q->tables=memory;q->table_bytes=need;q->at=q->tables;
     q->handle=carve(q,(size_t)handles*sizeof(*q->handle));q->group=carve(q,(size_t)handles*sizeof(*q->group));
-    q->member_words=ss_npu_queue_member_words(handles);
-    for(unsigned i=0;i<handles;++i)q->group[i].members=carve(q,(size_t)q->member_words*4u);
     q->requested=carve(q,links*sizeof(*q->requested));
     q->sequence_parts=carve(q,(size_t)handles*sizeof(*q->sequence_parts));
     q->entry=carve(q,(size_t)depth*sizeof(*q->entry));q->entry_capacity=depth;
@@ -86,6 +84,25 @@ int ss_npu_queue_service_handle(struct ss_npu_queue *q,const struct ss_npu_tenso
 }
 static int overlaps(struct ss_npu_cache_span a,struct ss_npu_cache_span b)
 {return a.cpu<b.cpu+b.bytes&&b.cpu<a.cpu+a.bytes;}
+/* Only before the first submit, while both groups are idle. Insert the
+ * source members in order so each list is traversed at most once. */
+static void merge_group(struct ss_npu_queue *q,unsigned to,unsigned from)
+{
+    if(from==to)return;
+    unsigned *at=&q->group[to].first;
+    unsigned id=q->group[from].first;
+    q->group[from].first=0;
+    while(id){
+        while(*at&&*at<id)at=&q->handle[*at-1].next;
+        struct ss_npu_queue_handle *h=&q->handle[id-1];
+        unsigned next=h->next;
+        h->group=to;
+        h->next=*at;
+        *at=id;
+        at=&h->next;
+        id=next;
+    }
+}
 int ss_npu_queue_service_edges(struct ss_npu_queue *q,const struct ss_npu_queue_edge *edges,size_t count)
 {
     if(!q||atomic_load(&q->state)!=OPEN_REQUEST||q->edges_admitted||!q->handles||
@@ -98,7 +115,9 @@ int ss_npu_queue_service_edges(struct ss_npu_queue *q,const struct ss_npu_queue_
             if(overlaps(h->read,p->read)||overlaps(h->read,p->write)||
                overlaps(h->write,p->read)||overlaps(h->write,p->write))return 0;
         }
-        h->group=i;memset(q->group[i].members,0,(size_t)q->member_words*4u);q->group[i].members[i/32u]=UINT32_C(1)<<(i%32u);
+        h->group=i;
+        h->next=0;
+        q->group[i].first=i+1;
     }
     for(size_t i=0;i<count;++i){
         const struct ss_npu_queue_edge *e=&edges[i];
@@ -110,11 +129,7 @@ int ss_npu_queue_service_edges(struct ss_npu_queue *q,const struct ss_npu_queue_
         c->alias[e->input].handle=e->producer+1;c->alias[e->input].output=e->output;
         /* The output's initial dirty range owns this physical allocation. */
         c->dirty[SS_NPU_INPUT][e->input]=(struct ss_npu_dirty_range){0};
-        unsigned from=c->group,to=p->group;
-        if(from!=to){
-            for(unsigned w=0;w<q->member_words;++w){q->group[to].members[w]|=q->group[from].members[w];q->group[from].members[w]=0;}
-            for(unsigned j=0;j<q->handles;++j)if(q->handle[j].group==from)q->handle[j].group=to;
-        }
+        merge_group(q,p->group,c->group);
     }
     for(unsigned i=0;i<q->handles;++i)
         for(unsigned j=0;j<q->handle[i].inputs;++j)
@@ -126,22 +141,16 @@ void ss_npu_queue_service_fail(struct ss_npu_queue *q,int isr)
     if(q&&atomic_exchange_explicit(&q->state,FAILED,memory_order_acq_rel)!=FAILED)
         q->backend.notify(q->context,q->producer,isr);
 }
-/* Application task, once the owner has joined the parts. A registered sequence is the next handle. It has no tensors; its group is the union of its parts' groups, so that a submit
- * of the sequence cleans every part's dirty tensors and acquiring any of them waits for the sequence's last use. No job has
- * been published, so no group is owned by the device and none has a last use yet. */
+/* A sequence shares its parts' lease and has no tensors of its own. */
 static void add_sequence(struct ss_npu_queue *q)
 {
     const unsigned to=q->handle[q->sequence_parts[0]-1].group;
-    for(size_t i=1;i<q->sequence_count;++i){
-        const unsigned from=q->handle[q->sequence_parts[i]-1].group;
-        if(from==to)continue;
-        for(unsigned w=0;w<q->member_words;++w){q->group[to].members[w]|=q->group[from].members[w];q->group[from].members[w]=0;}
-        for(unsigned j=0;j<q->handles;++j)if(q->handle[j].group==from)q->handle[j].group=to;
-    }
+    for(size_t i=1;i<q->sequence_count;++i)
+        merge_group(q,to,q->handle[q->sequence_parts[i]-1].group);
     const unsigned h=q->handles;
-    q->handle[h]=(struct ss_npu_queue_handle){.group=to};
-    memset(q->group[h].members,0,(size_t)q->member_words*4u);
-    q->group[to].members[h/32u]|=UINT32_C(1)<<(h%32u);
+    q->handle[h]=(struct ss_npu_queue_handle){0};
+    q->group[h].first=h+1;
+    merge_group(q,to,h);
     q->handles=h+1;
 }
 /* The owner's half of ss_npu_queue_register_sequence: the backend joins the parts' command streams. It reads the list once
@@ -228,25 +237,21 @@ static unsigned clean_dirty(struct ss_npu_queue *q,struct ss_npu_queue_handle *h
     }
     return pending;
 }
-/* Membership is fixed before the first job. Skip empty bitmap words and
- * visit only the handles sharing this lease, in ascending handle order. */
 static void transfer_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsigned to_device)
 {
     unsigned pending=0;
-    const unsigned words=ss_npu_queue_member_words(q->handles);
-    for(unsigned w=0;w<words;++w){
-        for(uint32_t bits=g->members[w];bits;bits&=bits-1){
-            struct ss_npu_queue_handle *h=&q->handle[32u*w+__builtin_ctz(bits)];
-            if(to_device){
-                pending|=clean_dirty(q,h,SS_NPU_INPUT);
-                pending|=clean_dirty(q,h,SS_NPU_OUTPUT);
-            }else{
-                pending|=h->outputs;
-                for(unsigned i=0;i<h->outputs;++i)
-                    q->backend.cache(q->context,(uintptr_t)h->output[i].data,
-                        (h->output[i].bytes+63)&~(size_t)63);
-            }
+    for(unsigned id=g->first;id;){
+        struct ss_npu_queue_handle *h=&q->handle[id-1];
+        if(to_device){
+            pending|=clean_dirty(q,h,SS_NPU_INPUT);
+            pending|=clean_dirty(q,h,SS_NPU_OUTPUT);
+        }else{
+            pending|=h->outputs;
+            for(unsigned i=0;i<h->outputs;++i)
+                q->backend.cache(q->context,(uintptr_t)h->output[i].data,
+                    (h->output[i].bytes+63)&~(size_t)63);
         }
+        id=h->next;
     }
     if(pending)q->backend.cache_complete(q->context);
     g->device_owned=to_device;

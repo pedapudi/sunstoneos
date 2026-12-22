@@ -32,14 +32,17 @@ static int open_backend(void *c,unsigned depth)
 {
     (void)c;assert(depth==3);
     for(unsigned i=0;i<(sparse?PACK:2);++i){
-        const int alias=sparse?(i==31||i==PACK-1):linked&&i==1;
-        struct ss_npu_tensor a={alias?output[0]:input[i],admission_failure==7&&i==1?32:64},b={output[i],64};
+        unsigned char *source=input[i];
+        if((linked&&i==1)||(sparse&&i==PACK-1))source=output[0];
+        if(sparse&&i==31)source=output[PACK-1];
+        struct ss_npu_tensor a={source,admission_failure==7&&i==1?32:64},b={output[i],64};
         assert(ss_npu_queue_service_handle(&q,&a,1,&b,1,
             (struct ss_npu_cache_span){(uintptr_t)input[i],64},
             (struct ss_npu_cache_span){(uintptr_t)output[i],64}));
     }
     if(sparse){
-        const struct ss_npu_queue_edge edges[]={{0,0,31,0},{0,0,PACK-1,0}};
+        /* Admit the downstream edge first, moving both consumers into group 0. */
+        const struct ss_npu_queue_edge edges[]={{PACK-1,0,31,0},{0,0,PACK-1,0}};
         assert(ss_npu_queue_service_edges(&q,edges,2));
     }else if(linked){
         const struct ss_npu_queue_edge edges[2]={{0,0,1,0},{0,0,1,0}};
@@ -333,8 +336,10 @@ int main(int argc,char **argv)
     assert(ss_npu_queue_service_step(&q)==1&&notifications==1);
     assert(ss_npu_queue_open(3,0,&pub)==1&&pub==&q);
     if(sparse){
-        /* Bits 0 and 31 of the first word and one bit in the partial last word.
-         * Recycle the ring while reacquiring through the last alias. */
+        /* The tensor budget is full. Only output tensors left alias space unused. */
+        assert(q.at+PACK*sizeof(struct ss_npu_queue_alias)==tables+table_bytes);
+        /* Recycle the ring while reacquiring through the intermediate handle. */
+        assert(q.handle[31].group==q.handle[0].group&&q.handle[PACK-1].group==q.handle[0].group);
         struct ss_npu_fence f={0};
         for(unsigned i=0;i<1024;++i){
             assert(ss_npu_queue_dirty(&q,PACK,SS_NPU_INPUT,0,0,1));
@@ -347,7 +352,7 @@ int main(int argc,char **argv)
             assert(cache_calls==7+i*4&&completed_ranges==cache_calls&&cache_batches==2*(i+1));
         }
         assert(ss_npu_queue_close(&q)==0&&ss_npu_queue_service_step(&q)==1&&closed);
-        puts("PASS repeated sparse group handoff across empty bitmap words and ring wraps");return 0;
+        puts("PASS transitive aliases share one lease across ring wraps");return 0;
     }
     if(linked){linked_case();return 0;}
     if(mode==10)return sequence_case(argc>2?argv[2]:"");

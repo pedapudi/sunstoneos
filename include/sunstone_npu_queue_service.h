@@ -39,13 +39,13 @@ struct ss_npu_queue_handle {
     unsigned inputs, outputs;
     struct ss_npu_dirty_range *dirty[2];
     struct ss_npu_cache_span read, write;
-    unsigned group;
+    unsigned group, next;
     /* One-based producer handle for an aliased input; zero for own read. */
     struct ss_npu_queue_alias *alias;
 };
-/* A group is the set of handles that share tensors; its members are a bitmap with one bit for each handle. */
-struct ss_npu_queue_group { uint32_t *members; unsigned device_owned; uint64_t last_use; };
-static inline unsigned ss_npu_queue_member_words(unsigned handles) { return (handles + 31u) / 32u; }
+/* Each group shares a DMA lease. first and next are one-based handles in
+ * ascending order. Zero ends the list. */
+struct ss_npu_queue_group { unsigned first, device_owned; uint64_t last_use; };
 struct ss_npu_queue_entry { unsigned handle; uint64_t after, timeout; };
 struct ss_npu_queue {
     struct ss_npu_queue_backend backend;
@@ -67,7 +67,7 @@ struct ss_npu_queue {
     uint64_t consuming, job_limit;
     struct ss_npu_queue_handle *handle;      /* handle_capacity entries, in the tables */
     struct ss_npu_queue_group *group;
-    unsigned handle_capacity, tensor_capacity, tensors_used, member_words;
+    unsigned handle_capacity, tensor_capacity, tensors_used;
     uint8_t *tables, *at; size_t table_bytes; /* the tables and the cursor of the next carve */
     struct ss_npu_queue_entry *entry;        /* entry_capacity entries, in the tables: one for each job declared in flight */
     unsigned entry_capacity;
@@ -100,16 +100,15 @@ struct ss_npu_queue {
         uint32_t first_site, first_word;
     } pll;
 };
-/* The bytes of the tables for handles handles (the resident graphs and the joined sequences) holding tensors tensors in all
- * (inputs and outputs), links requested edges and a ring of depth entries. A sequence's list of parts takes a word for each
- * handle. */
+/* Every tensor has one dirty range. Reserve an alias for each because the
+ * input count is unknown until admission. Only the sequence part IDs need
+ * padding to keep the next table eight-byte aligned. */
 static inline size_t ss_npu_queue_tables_bytes(unsigned handles, size_t tensors, size_t links, unsigned depth)
 {
-    const size_t words = ss_npu_queue_member_words(handles);
-    return 64u + (size_t)handles * (sizeof(struct ss_npu_queue_handle) + sizeof(struct ss_npu_queue_group) + words * 4u + 32u +
-                                    sizeof(ss_npu_handle)) +
-           tensors * (sizeof(struct ss_npu_tensor) + 2u * sizeof(struct ss_npu_dirty_range) + sizeof(struct ss_npu_queue_alias) + 24u) +
-           links * sizeof(struct ss_npu_queue_edge) + (size_t)depth * sizeof(struct ss_npu_queue_entry) + 64u;
+    const size_t parts = ((size_t)handles * sizeof(ss_npu_handle) + 7u) & ~(size_t)7;
+    return parts + (size_t)handles * (sizeof(struct ss_npu_queue_handle) + sizeof(struct ss_npu_queue_group)) +
+           tensors * (sizeof(struct ss_npu_tensor) + sizeof(struct ss_npu_dirty_range) + sizeof(struct ss_npu_queue_alias)) +
+           links * sizeof(struct ss_npu_queue_edge) + (size_t)depth * sizeof(struct ss_npu_queue_entry);
 }
 /* What the runtime reserves for the queue of handles handles (its slots and its joined sequences) holding tensors tensors in
  * all, with image_links edges in the image's constant table and links more the application may ask for. The ring's tables,

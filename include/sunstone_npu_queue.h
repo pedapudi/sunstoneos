@@ -9,7 +9,7 @@ extern "C" {
  * (struct ss_npu_config; docs/designs/npu-resources.md): its entries are carved with its other tables when the NPU opens,
  * and a queue open deeper than that is refused. */
 /* The queue has a handle for every resident graph the application declares and as many tensors in a handle as its graph has:
- * their tables, the group bitmaps and the tables of edges are allocated when the queue opens, from the NPU pool and sized by
+ * their tables, buffer groups and edges are allocated when the queue opens, from the NPU pool and sized by
  * the declaration (docs/designs/npu-resources.md). Only the ring's depth is fixed (above): a full ring is backpressure. */
 /* Optional immutable image composition. Prepared-entry and tensor indices
  * are zero based. Every declared output/input pair has identical shape and
