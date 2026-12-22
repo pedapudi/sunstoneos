@@ -42,6 +42,7 @@
 #define BLD UINT32_C(0x2a1000)          /* and its blender */
 #define TV_VB_EN (UINT32_C(1)<<30)      /* TV_GINT0: field interrupt enable; flag bit 14, write 0 to clear (15.2.10.2) */
 #define TV_VB_FLAG (UINT32_C(1)<<14)
+#define DE_FRAME_END 1u                 /* DE352 de_top.c: DE_IRQ_STATE_FRAME_END, W1C */
 #define DE_FINISH 4u                    /* DE display 1 status (0x8144): RCQ finished (write 1 to clear); bit 4 busy */
 #define DE_BUSY 16u
 #define INTID 89u                       /* GIC SPI 57: sun60iw2p1.dtsi tcon3@5730000 (tv0) */
@@ -59,8 +60,9 @@ enum fault {
 /* The longest call is a mode set or the probe's EDID read (device-owner.h bound_us): the power domain and the supply read, the
  * leases of the clocks and DE_SYS and their return, the register-lock updates of the CCU steps, the EDID (a byte takes about
  * 1 ms, the first that fails 10 ms), the PHY's and TCON's settles (20 ms each, six), the source's 50 ms start delay and
- * the frames the owner waits for after the flip and the stop (five at 20 ms). */
-#define DISPLAY_BOUND_US (OS_OWNER_POWER_US+8u*OS_OWNER_LEASE_US+24u*OS_OWNER_LOCK_US+EDID_MAX*1000u+10000u+6u*20000u+50000u+5u*20000u)
+ * a live mode change (three frames to disable the layer, two to observe frame end and one after each stop
+ * if the new mode also fails to start). */
+#define DISPLAY_BOUND_US (OS_OWNER_POWER_US+8u*OS_OWNER_LEASE_US+24u*OS_OWNER_LOCK_US+EDID_MAX*1000u+10000u+6u*20000u+50000u+7u*20000u)
 static struct os_owner owner={.bound_us=DISPLAY_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(display, owner_tcb);
@@ -81,10 +83,10 @@ static struct {
     struct ss_display_info info;
     struct sunstone_display_mode modes[MODES];
     unsigned mode_count;
-    uint32_t bytes_per_pixel, frame_us, blank_us;
+    uint32_t bytes_per_pixel, frame_us, blank_us, command_iova;
     /* Hold every mapped allocation until the DE is reset and detached. */
     struct os_large_hold surfaces[OS_DISPLAY_MAPPINGS];
-    unsigned flip_pending;
+    enum { LAYER_OFF, LAYER_PENDING, LAYER_ON } layer;
     atomic_uint vblanks, live;
 } hd;
 
@@ -503,6 +505,66 @@ static int tv_setup(void)
     };
     return fields(TV,tv,sizeof tv/sizeof *tv);
 }
+static int finished(void *unused){(void)unused;return (rd(DE+0x8144)&DE_FINISH)!=0;}
+/* de_top_query_state_with_clear_v3xx: preserve unrelated fields and
+ * write zero to every other W1C flag. Only one RCQ can be in flight. */
+static void clear_flag(uint32_t flag)
+{
+    wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|flag);
+}
+static int load_layer(const uint32_t *c,uint64_t started)
+{
+    /* A stale finish could release the command page to the CPU while the
+     * DE still needs it, even when two flips request the same address. */
+    clear_flag(DE_FINISH);
+    wr(DE+0x8154,hd.command_iova);wr(DE+0x8158,0);wr(DE+0x815c,32);
+    /* Submit while the DE scans a frame (vendor de_top_set_rcq_update): read busy and set the update bit with nothing
+     * between. Outside a frame the DE is idle for the vertical blank, so the owner sleeps that long and tries again;
+     * busy must come within one frame. */
+    const uint64_t submit_until=started+hd.frame_us;
+    for(;;){
+        taskENTER_CRITICAL();
+        const uint32_t status=rd(DE+0x8144);
+        const int busy=(status&(DE_BUSY|DE_FINISH))==DE_BUSY;
+        if(busy)wr(DE+0x8150,rd(DE+0x8150)|1u);
+        taskEXIT_CRITICAL();
+        if(status&DE_FINISH)return note(F_SUBMIT,status);
+        if(busy)break;
+        if(os_owner_now_us()>=submit_until)return note(F_SUBMIT,rd(DE+0x8144));
+        os_owner_sleep_us(hd.blank_us);
+    }
+    /* The DE loads the queue at the end of the frame it scans, which is at most two field interrupts away; one frame
+     * more is margin for the order of the DE's frame end and the TCON's field interrupt (a choice, sure it is enough). */
+    hd.layer=LAYER_PENDING;
+    if(!os_owner_wait(finished,NULL,started+3u*hd.frame_us))
+        return note(F_FLIP,rd(DE+0x8144));
+    for(unsigned i=0;i<5;++i)
+        if(rd(DE+OVL+4u*i)!=c[8+i])return note(F_FLIP,OVL+4u*i);
+    clear_flag(DE_FINISH);
+    hd.layer=(c[8]&1)?LAYER_ON:LAYER_OFF;
+    return 1;
+}
+/* The frame that loaded the disable command can already have set FRAME_END.
+ * If another boundary races the clear, retry on the next field notification. */
+static int later_frame(void *context)
+{
+    int *armed=context;
+    if(*armed)return (rd(DE+0x8144)&DE_FRAME_END)!=0;
+    clear_flag(DE_FRAME_END);
+    *armed=!(rd(DE+0x8144)&DE_FRAME_END);
+    return 0;
+}
+static void blank_layer(void)
+{
+    /* The last flip left the mapped command page and its header in place.
+     * Never overwrite a pending queue or wait for frames after unplug. */
+    if(hd.layer!=LAYER_ON||hd.failed||!hd.mode_count||!connected())return;
+    uint32_t *c=os_display_command();
+    c[8]&=~1u;
+    if(!load_layer(c,os_owner_now_us()))return;
+    int armed=0;
+    if(!os_owner_wait(later_frame,&armed,os_owner_now_us()+2u*hd.frame_us))note(F_STOP,5);
+}
 static int hdmi_stop(void)
 {
     if(hd.link==LINK_STOPPED)return 1;
@@ -530,9 +592,12 @@ static int hdmi_stop(void)
 static int off_all(void)
 {
     if(hd.on){
+        /* Blank while the output still supplies timing. Loss of timing
+         * or an unresolved command still requires stop and local reset. */
+        blank_layer();
         const int stopped=hdmi_stop();
         if(!field(DE+0x8140,1,0))return unsafe(F_STOP,4);
-        /* The DE ends its frame and its fetches within one frame of the stop. */
+        /* Allow a frame to settle. Elapsed time alone cannot prove DMA drain. */
         os_owner_sleep_us(hd.frame_us);
         if(!stopped)return 0;
         hd.on=0;
@@ -541,7 +606,7 @@ static int off_all(void)
      * reset before detaching the master and releasing allocation holds. */
     if(!de_reset())return 0;
     if(!os_display_detach())return unsafe(F_DETACH,0);
-    hd.flip_pending=0;
+    hd.layer=LAYER_OFF;
     for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i)
         if(!os_large_drop(&hd.surfaces[i]))return unsafe(F_MEMORY,2);
     const int de=de_down_all();
@@ -629,14 +694,13 @@ static int set_mode_op(void *p)
     if(!hfield(0x1018,3,1)){off_all();return note(F_START,0x20)-1;}   /* clear AV mute */
     return 1;
 }
-static int finished(void *unused){(void)unused;return (rd(DE+0x8144)&DE_FINISH)!=0;}
 static int show_op(void *p)
 {
     const struct port_args *a=p;
     if(!is_hdmi(a->output)||!hd.on||probe(0)!=SS_DISPLAY_CONNECTED)return -1;
     const struct sunstone_display_mode *m=&p720;
     const uint64_t row=(uint64_t)m->width*hd.bytes_per_pixel,bytes=(uint64_t)a->stride*(m->height-1u)+row;
-    if(hd.flip_pending)return -1;
+    if(hd.layer==LAYER_PENDING)return -1;
     if((a->pixels&3)||(a->stride&3)||a->stride<row)return note(F_MEMORY,0)-1;
     struct os_large_hold *surface=NULL,*vacant=NULL;
     for(unsigned i=0;i<OS_DISPLAY_MAPPINGS;++i){
@@ -659,9 +723,9 @@ static int show_op(void *p)
     if(!(surface->access&SS_ACCESS_UNCACHED)&&!os_display_clean(a->pixels,(size_t)row,a->stride,m->height)){
         note(F_MEMORY,1);goto unmapped;
     }
-    uint32_t iova,command_iova;
+    uint32_t iova;
     uint32_t *c=os_display_command();
-    if(!c||!os_display_map(base,extent,&iova,&command_iova)){
+    if(!c||!os_display_map(base,extent,&iova,&hd.command_iova)){
         note(F_MAP,0);goto unmapped;
     }
     /* The command page: one block header (data address, length in bytes with the address's high byte, dirty,
@@ -670,29 +734,12 @@ static int show_op(void *p)
     const uint32_t format=hd.bytes_per_pixel==4u?4u:0x0au;
     c[8]=0xff000003u|format<<8;c[9]=(uint32_t)(m->width-1u)|(uint32_t)(m->height-1u)<<16;c[10]=0;c[11]=a->stride;
     c[12]=iova+(uint32_t)(a->pixels-base);
-    c[0]=command_iova+32u;c[1]=20;c[2]=1;c[3]=OVL;c[4]=c[5]=c[6]=c[7]=0;
-    wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|DE_FINISH);
-    wr(DE+0x8154,command_iova);wr(DE+0x8158,0);wr(DE+0x815c,32);
-    /* Submit while the DE scans a frame (vendor de_top_set_rcq_update): read busy and set the update bit with nothing
-     * between. Outside a frame the DE is idle for the vertical blank, so the owner sleeps that long and tries again;
-     * busy must come within one frame. */
-    const uint64_t started=os_owner_now_us(),submit_until=started+hd.frame_us;
-    for(;;){
-        taskENTER_CRITICAL();
-        const int busy=(rd(DE+0x8144)&DE_BUSY)!=0;
-        if(busy)wr(DE+0x8150,rd(DE+0x8150)|1u);
-        taskEXIT_CRITICAL();
-        if(busy)break;
-        if(os_owner_now_us()>=submit_until)return note(F_SUBMIT,rd(DE+0x8144))-1;
-        os_owner_sleep_us(hd.blank_us);
+    c[0]=hd.command_iova+32u;c[1]=20;c[2]=1;c[3]=OVL;c[4]=c[5]=c[6]=c[7]=0;
+    const uint64_t started=os_owner_now_us();
+    if(!load_layer(c,started)){
+        if(hd.layer==LAYER_PENDING)unsafe(F_FLIP,rd(DE+0x8144));
+        return -1;
     }
-    /* The DE loads the queue at the end of the frame it scans, which is at most two field interrupts away; one frame
-     * more is margin for the order of the DE's frame end and the TCON's field interrupt (a choice, sure it is enough). */
-    hd.flip_pending=1;
-    if(!os_owner_wait(finished,NULL,started+3u*hd.frame_us))
-        return unsafe(F_FLIP,rd(DE+0x8144))-1;
-    wr(DE+0x8144,(rd(DE+0x8144)&~0xdu)|DE_FINISH);
-    hd.flip_pending=0;
     hd.info.flip_us=(uint32_t)(os_owner_now_us()-started);++hd.info.flips;
     if(rd(TV+0xfc)&0x60000000)++hd.info.underflows;
     return 1;

@@ -447,11 +447,14 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   attributes, pitch and address to a command page, cleans the frame from the CPU caches unless the memory is uncached,
   maps the frame's extent for the DE (IOMMU master 8), and submits the queue while the DE scans a frame. The DE loads
   the queue at the end of that frame. TCON TV0's field interrupt (GIC SPI 57) wakes the owner at each vertical blank,
-  where it checks the queue's finish bit. The show returns once that bit is set.
-  Keep every submitted frame immutable through successful shutdown. A flip
-  timeout leaves the command's completion unresolved.
-- Off mutes the controller, stops TV0 and the PHY, stops the DE and waits
-  one frame. The owner verifies the DE reset and detaches the IOMMU master
+  where it checks for a fresh finish bit and verifies the new layer settings.
+  A timeout or layer mismatch blocks subsequent flips. Keep every submitted
+  frame immutable through successful shutdown.
+- Off disables a connected output's active layer through the same queue
+  and waits for a later DE frame end. An unresolved flip or unplug skips
+  this step. If timing stops, the owner records the timeout and continues
+  shutdown. It mutes the controller, stops TV0 and the PHY, stops the DE
+  and waits one frame interval. It verifies the DE reset and detaches the IOMMU master
   before releasing the mapped allocations. Domain 1 stays on, as it does for
   G2D. If shutdown fails, `ss_display_off` returns -1. Check `ss_display_info`
   for the first fault and retry off before reusing submitted frames.

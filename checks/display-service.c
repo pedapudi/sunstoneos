@@ -4,6 +4,7 @@
  * touched while it is in reset or ungated, and records the order of the bring-up and teardown. The owner's calls run in
  * line; a TCON field interrupt is delivered at every modelled frame end while the output runs. */
 #include <assert.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +77,9 @@ static uint64_t next_frame;
 static int rcq_pending,hold_rcq,fail_detach,fail_clean,hold_blank;
 static enum { STOP_OK, MUTE_STUCK, IRQ_STUCK, ROUTE_PARTIAL, PHY_STUCK } stop_fault;
 static unsigned stop_failures;
+static unsigned submissions,layer_disables,blank_frames,failed_clears;
+static int stale_finish,wrong_address,race_frame,missing_frame,lose_timing;
+static uint64_t disabled_us;
 static unsigned buffer_holds;
 static uint32_t command_page[1024] __attribute__((aligned(4096)));
 static uint8_t app_memory[8u<<20] __attribute__((aligned(1u<<21)));
@@ -140,8 +144,14 @@ void os_owner_wr(uintptr_t a,uint32_t v)
     if(a==TOP+0x20&&stop_fault==ROUTE_PARTIAL){++stop_failures;v|=1u<<20;}
     if(a==PHY+0x20&&stop_fault==PHY_STUCK){++stop_failures;return;}
     if(a==TV+0x04){*r=(v&~UINT32_C(0x5f00))|(*r&v&UINT32_C(0x5f00));return;}   /* flags 14 and 12:8 W0C */
-    if(a==DE+0x8144){*r&=~(v&0xdu);return;}                                       /* 0, 2, 3 W1C */
-    if(a==DE+0x8150&&(v&1)){assert(os_owner_rd(DE+0x8144)&DE_BUSY);rcq_pending=1;}
+    if(a==DE+0x8144){
+        if(stale_finish&&(v&4)){v&=~4u;++failed_clears;}
+        *r&=~(v&0xdu);  /* 0, 2, 3 W1C */
+        if((v&1)&&race_frame){*r|=1;race_frame=0;}
+        return;
+    }
+    if(a==DE+0x8150&&(v&1)){assert(!rcq_pending&&(os_owner_rd(DE+0x8144)&DE_BUSY));
+        ++submissions;rcq_pending=1;}
     if(a==TV+0x90&&(v>>31)&&!(*r>>31)){tv_start=++seq;next_frame=now_us+frame_period;}
     if(a==DE+0x8140&&(v&1)&&!(*r&1))de_start=++seq;
     if(a==DE+0x8140&&!(v&1)&&(*r&1)){de_stop=++seq;de_stop_us=now_us;}
@@ -221,19 +231,23 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 /* Time: frame ends while the output runs apply a submitted queue and raise TCON's field interrupt. */
 static void frame_end(void)
 {
+    if(!missing_frame)de_top[0x144/4]|=1;
+    if(disabled_us&&!(ovl_w[0]&1))++blank_frames;
     if(rcq_pending&&!hold_rcq){
         const uint32_t *h=command_page;
         const uint32_t header=de_top[0x154/4];
         assert(header==CMD_IOVA&&de_top[0x158/4]==0&&de_top[0x15c/4]==32);
         assert(h[0]==CMD_IOVA+32&&h[1]==20&&h[2]==1&&h[3]==OVL&&!h[4]&&!h[5]&&!h[6]&&!h[7]);
         for(unsigned i=0;i<5;++i)ovl_w[i]=h[8+i];
+        if(wrong_address)ovl_w[4]^=4;
+        if(!(h[8]&1)){++layer_disables;disabled_us=now_us;blank_frames=0;}
         de_top[0x144/4]|=DE_FINISH;de_top[0x150/4]&=~1u;rcq_pending=0;
     }
     if((tv_w[0x04/4]&TV_VB_EN)&&gic_enabled){tv_w[0x04/4]|=TV_VB_FLAG;os_display_irq();}
 }
 static void advance(uint64_t to)
 {
-    while((tv_w[0x90/4]>>31)&&tv_clocked()&&next_frame<=to){now_us=next_frame;next_frame+=frame_period;frame_end();}
+    while(!lose_timing&&(tv_w[0x90/4]>>31)&&tv_clocked()&&next_frame<=to){now_us=next_frame;next_frame+=frame_period;frame_end();}
     if(to>now_us)now_us=to;
 }
 uint64_t os_owner_now_us(void){return now_us;}
@@ -243,7 +257,7 @@ int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
     for(;;){
         if(ready(context))return 1;
         if(now_us>=until)return 0;
-        const uint64_t to=(tv_w[0x90/4]>>31)&&next_frame<until?next_frame:until;
+        const uint64_t to=!lose_timing&&(tv_w[0x90/4]>>31)&&next_frame<until?next_frame:until;
         advance(to);
     }
 }
@@ -474,6 +488,36 @@ static void check_down(void)
     /* No DE_SYS user left: its lease is returned. */
     assert(!hd.de_sys&&!users&&!de_sys_leased);
 }
+/* Run the board application against this owner. A failed detach must
+ * reach the report and prevent the application's release attempt. */
+#include "../apps/display-test/main.c"
+static jmp_buf app_done;
+static unsigned releases;
+uint64_t ss_counter_ticks(void){return now_us*24u;}
+void ss_progress(void){}
+int ss_memory_acquire(uint64_t bytes,unsigned access,void **base)
+{
+    assert(bytes<=sizeof app_memory&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE));
+    *base=app_memory;
+    return SS_MEMORY_OK;
+}
+int ss_memory_release(void *base)
+{
+    assert(base==app_memory&&!buffer_holds&&!attached);
+    ++releases;
+    return SS_MEMORY_OK;
+}
+_Noreturn void ss_finish(const void *result,size_t bytes)
+{
+    assert(result==&report&&bytes==ss_result_bytes);
+    longjmp(app_done,1);
+}
+static void run_app(void)
+{
+    report=(struct report){0};
+    if(!setjmp(app_done))display_test_main();
+    assert(report.outputs_status==3&&report.info_status==1);
+}
 int main(void)
 {
     /* Boot state: PLL_DE at 2400 MHz with its 3X output on, the DE AHB/MBUS gates on, the reference PLL; VO1 left
@@ -634,6 +678,51 @@ int main(void)
     check_down();
     assert(end()==1);
 
+    /* A finish that survived W1C cannot authorize the same frame again. */
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+    assert(ss_display_show(0,frames[0],2560)==1);
+    unsigned sent=submissions;
+    stale_finish=1;de_top[0x144/4]|=4;
+    assert(ss_display_show(0,frames[0],2560)==-1&&failed_clears==1&&submissions==sent);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_SUBMIT&&info.flips==1);
+    stale_finish=0;
+    assert(ss_display_show(0,frames[1],2560)==1);
+    unsigned disables=layer_disables;
+    const uint64_t stop_start=now_us;
+    assert(ss_display_off(0)==1&&layer_disables==disables+1&&blank_frames==1);
+    assert(de_stop_us>=disabled_us+frame_period&&!buffer_holds);
+    printf("Connected stop took %llu modeled us including %llu us after layer disable before DE stop\n",
+           (unsigned long long)(now_us-stop_start),(unsigned long long)(de_stop_us-disabled_us));
+    check_down();
+
+    /* A queue reporting finish with the wrong scanout address blocks
+     * all further commands, including a layer disable on shutdown. */
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+    wrong_address=1;sent=submissions;
+    assert(ss_display_show(0,frames[0],2560)==-1&&submissions==sent+1&&buffer_holds==1);
+    assert(ss_display_info(0,&info)==1&&info.fault==F_FLIP&&info.fault_detail==OVL+16&&!info.flips);
+    wrong_address=0;
+    assert(ss_display_show(0,frames[1],2560)==-1&&ss_display_off(0)==1&&submissions==sent+1);
+    check_down();
+    hd.failed=faults=0;
+
+    /* FRAME_END may race the clear or never arrive. Lost timing stops
+     * both queue progress and field interrupts even with HPD high. */
+    for(unsigned fault=0;fault<3;++fault){
+        assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+        assert(ss_display_show(0,frames[0],2560)==1);
+        race_frame=fault==0;missing_frame=fault==1;lose_timing=fault==2;
+        const uint64_t start=now_us;
+        sent=submissions;
+        assert(ss_display_off(0)==1&&submissions==sent+1&&!buffer_holds&&!rcq_pending);
+        assert(now_us-start<=6u*hd.frame_us&&ss_display_info(0,&info)==1);
+        if(fault==0)assert(!race_frame&&blank_frames==2&&!info.fault);
+        if(fault==1)assert(info.fault==F_STOP&&info.fault_detail==5);
+        if(fault==2)assert(info.fault==F_FLIP&&now_us-start==4u*hd.frame_us);
+        missing_frame=lose_timing=0;
+        check_down();
+    }
+
     /* A registry client that is not a DE_SYS user holds DE_SYS: the set is refused after VO1 came up, and everything
      * is returned. */
     foreign_de_sys=1;
@@ -674,8 +763,10 @@ int main(void)
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
     assert(ss_display_show(0,frames[0],2560)==1&&buffer_holds==1);
     const int active_maps=maps,active_cleans=cleans;
+    sent=submissions;
     hpd_level=0;
     assert(ss_display_show(0,more_memory[1],2560)==-1&&maps==active_maps&&cleans==active_cleans);
+    assert(submissions==sent);
     assert(!buffer_holds&&de_stop<detach_seq&&detach_us-de_stop_us>=frame_period);
     check_down();
     hpd_level=1;
@@ -755,7 +846,21 @@ int main(void)
     assert(ss_display_modes(0,modes,4)==-1&&ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1);
     assert(ss_display_info(0,&info)==1&&info.fault==F_DISCONNECTED);
     check_down();
+    run_app();
+    assert(report.output==-1&&!report.info.fault&&!releases);
     hpd_level=1;
+    run_app();
+    assert(report.output==0&&report.info.flips==FLIPS&&!report.info.fault&&report.off_status==1);
+    assert(report.release_status==SS_MEMORY_OK&&releases==1);
+    check_down();
+    fail_detach=1;
+    run_app();
+    assert(report.off_status==-1&&report.info.fault==F_DETACH&&report.release_status==1);
+    assert(releases==1&&buffer_holds==1);
+    fail_detach=0;
+    assert(ss_display_off(0)==1&&!buffer_holds);
+    check_down();
+    hd.failed=faults=0;
 
     /* Domain 10 stayed ON from the first bring-up: one request in all. */
     assert(domain10_on&&domain10_requests==1);

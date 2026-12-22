@@ -15,17 +15,20 @@ Their board connectors are listed as unavailable by the OS display service.
 The HDMI owner holds up to four distinct allocations for IOMMU master 8 and
 cleans each frame unless it is uncached. Multiple frames within one allocation
 share its mapping. TCON TV0 field interrupts (INTID 89) wake the owner to check
-register command queue completion. That signal establishes that the display
-engine latched the flip. The completion evidence for earlier pixel reads is
-still missing, so applications keep submitted frames immutable through
-shutdown. A submitted flip that times out blocks further submissions and
-retains its command page and every mapped allocation.
+for a fresh command queue completion and verify the layer registers.
+A timeout or mismatched register blocks further submissions and retains
+the command page and every mapped allocation. Applications keep submitted
+frames immutable through shutdown because the register updates do not
+establish that earlier pixel reads have finished.
 
-Shutdown mutes HDMI, retires the field interrupt, stops the display engine,
-waits one frame and verifies the engine's local reset. The owner then detaches
-the IOMMU master and releases the allocations. A failed reset or detach
-retains the allocations and returns a shutdown failure. Power domains 1 and 10
-stay on.
+For a connected output with a completed flip, shutdown queues a layer
+disable and waits for a later display engine frame end. Unplug or an
+unresolved flip skips this step. Even if timing stops during the wait,
+the owner proceeds to mute HDMI, retire the field interrupt and stop
+the display engine. It waits one frame interval and verifies local reset
+before detaching the IOMMU master and releasing allocations. A failed
+reset or detach retains the allocations and returns a shutdown failure.
+Power domains 1 and 10 stay on.
 
 The owner samples the hot-plug signal when listing outputs, reading modes
 and admitting a frame. A low signal clears the saved modes and triggers
@@ -33,8 +36,9 @@ shutdown if scanout is active. After reconnection the application must set
 a mode again. A disconnect between samples can go undetected.
 [HDMI owner](../../apps/os/display.c), [mapping provider](../../apps/os/display-power.c)
 
-The host model covers repeated flips, allocation capacity, a pending command
-queue, disconnect and reconnect, and failed reset and detach. Hot plug
+The host model covers repeated flips, allocation capacity, stale completion,
+incorrect layer address, missing frame interrupts, disconnect and reconnect,
+and failed reset and detach. Hot plug
 during scanout, physical pixels and buffer retirement
 remain unqualified. A connected-sink run needs a monitor advertising 720p60
 to verify the bars, flips and active-output shutdown. DSI and DisplayPort
