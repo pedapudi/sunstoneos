@@ -4,9 +4,11 @@
  * unconverted into a rectangle that overlaps the first; closes the engine; and returns the open, run and close records
  * with the CRC-32 of both surfaces before and after. The geometry, both rectangles and both surfaces' contents all
  * come from one seed, from which apps/g2d-check/host.py computes the expected CRC-32 values and decodes the result.
- * With /input/yu12 the same record carries two BT.601 full-range conversions instead. */
+ * With /input/yu12 the same record carries two BT.601 full-range conversions instead.
+ * With /input/jpeg return a webcam replay and its 480 by 270 conversion. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
+#include "sunstone_video_decode.h"
 #include <string.h>
 
 void g2d_check_main(void);
@@ -37,8 +39,29 @@ struct g2d_check_result {
     struct g2d_check_plan plan;
     struct g2d_check_op op[G2D_CHECK_OPS];
 };
-/* The result is larger than the OS's fixed 48-byte record. */
-const uint32_t ss_result_bytes = sizeof(struct g2d_check_result);
+/* Replay the 1080p webcam mode. The input limit is the camera's maximum
+ * frame buffer. Keep the decoder output in place for G2D's read-only map.
+ * Return the JPEG too so the host can decode the same frame independently. */
+enum {
+    WIDTH = 1920, HEIGHT = 1080, Y_SIZE = WIDTH * HEIGHT, JPEG_MAX = Y_SIZE * 2,
+    OW = WIDTH / 4, OH = HEIGHT / 4, PITCH = OW * 4 + 64, RGB_SIZE = (OH + 2) * PITCH
+};
+struct jpeg_report {
+    uint32_t magic, jpeg_bytes, jpeg_crc, yu12_crc;
+    int32_t opened, decoded, closed, g2d_opened, converted, g2d_closed;
+    uint32_t fault, value, g2d_fault, g2d_value;
+    uint64_t start, returned;
+    struct ss_video_decode_done picture;
+    struct ss_g2d_done done;
+};
+struct jpeg_frame {
+    struct jpeg_report report;
+    _Alignas(64) uint8_t before[64], yu12[Y_SIZE * 3 / 2], after[64], rgb[RGB_SIZE];
+    uint8_t jpeg[];
+};
+_Static_assert(sizeof(struct jpeg_report) == 400 && offsetof(struct jpeg_frame, before) == 448 &&
+               offsetof(struct jpeg_frame, jpeg) == sizeof(struct jpeg_frame), "host.py JPEG layout");
+const uint32_t ss_result_bytes = sizeof(struct jpeg_frame) + JPEG_MAX;
 
 static uint32_t next(uint32_t *x)
 {
@@ -112,6 +135,79 @@ static uint8_t *surface_memory(size_t bytes, unsigned access)
     return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE | access, &base) == SS_MEMORY_OK ? base : NULL;
 }
 
+/* The webcam's quarter-second owner bound leaves progress time even on
+ * failure. Measure the hardware stages separately from diagnostic CRCs. */
+static uint64_t deadline(void)
+{
+    ss_progress();
+    return ss_counter_ticks() / 24 + 250000;
+}
+
+static void replay(uint64_t bytes)
+{
+    if (!bytes || bytes > JPEG_MAX) ss_fail(2);
+    struct jpeg_frame *f = (void *)surface_memory(sizeof(*f) + bytes, 0);
+    uint8_t *out = surface_memory(RGB_SIZE, SS_MEMORY_UNCACHED);
+    if (!f || !out) ss_fail(3);
+    int fd = ss_file_open("/input/jpeg", SS_FILE_READ);
+    if (fd < 0) ss_fail(4);
+    long n = ss_file_read(fd, 0, f->jpeg, bytes);
+    if (ss_file_close(fd) || n != (long)bytes) ss_fail(5);
+    memset(f->before, 0xa5, sizeof(f->before));
+    memset(f->after, 0xa5, sizeof(f->after));
+    memset(out, 0x5a, RGB_SIZE);
+    struct jpeg_report r = {.magic = UINT32_C(0x314a3247), .jpeg_bytes = (uint32_t)bytes,
+                            .jpeg_crc = crc32(f->jpeg, bytes)};
+    const uint64_t ready = ss_counter_ticks() + UINT64_C(48000000);
+    while (!ss_clock_ready() || ss_throttled()) {
+        if (ss_counter_ticks() >= ready) ss_fail(6);
+        ss_progress();
+        ss_wait_until(ss_counter_ticks() / 24 + 1000);
+    }
+
+    const struct ss_video_decode_jpeg frame = {
+        .input_base = (uintptr_t)f, .input_offset = offsetof(struct jpeg_frame, jpeg), .input_bytes = r.jpeg_bytes,
+        .output_base = (uintptr_t)f, .output_offset = offsetof(struct jpeg_frame, yu12), .output_bytes = sizeof(f->yu12)};
+    r.opened = ss_video_decode_open_until(deadline());
+    if (r.opened == 1) {
+        r.start = ss_counter_ticks();
+        r.decoded = ss_video_decode_jpeg_result_until(&frame, &r.picture, deadline());
+        r.returned = ss_counter_ticks();
+    }
+    (void)ss_video_decode_fault(&r.fault, &r.value);
+    ss_progress();
+    r.closed = ss_video_decode_close();
+    const struct ss_video_decode_done *p = &r.picture;
+    if (r.decoded != 1 || r.closed != 1 || p->magic != SS_VIDEO_DECODE_DONE_MAGIC || p->bytes != sizeof(*p) ||
+        p->width != WIDTH || p->height != HEIGHT || p->output_bytes != sizeof(f->yu12) ||
+        (p->status & UINT32_C(0x18000f)) != 1 ||
+        p->trigger_ticks < r.start || p->irq_ticks < p->trigger_ticks ||
+        p->done_ticks < p->irq_ticks || p->done_ticks > r.returned)
+        ss_finish(&r, sizeof(r));
+
+    r.yu12_crc = crc32(f->yu12, sizeof(f->yu12));
+    const struct ss_g2d_job convert = {
+        .op = SS_G2D_CONVERT, .csc = SS_G2D_CSC_BT601_FULL, .w = WIDTH, .h = HEIGHT, .ow = OW, .oh = OH,
+        .source = {.base = frame.output_base, .offset = frame.output_offset, .format = SS_G2D_FORMAT_YU12,
+                   .width = WIDTH, .height = HEIGHT, .stride = WIDTH,
+                   .chroma_offset = frame.output_offset + Y_SIZE, .chroma_stride = WIDTH / 2},
+        .output = {.base = (uintptr_t)out, .width = PITCH / 4, .height = OH + 2, .stride = PITCH},
+        .dx = 8, .dy = 1};
+    struct ss_g2d_info info;
+    struct ss_g2d_closed closed;
+    r.g2d_opened = ss_g2d_open_until(&info, deadline());
+    if (r.g2d_opened == 1) r.converted = ss_g2d_run_until(&convert, &r.done, deadline());
+    (void)ss_g2d_fault(&r.g2d_fault, &r.g2d_value);
+    ss_progress();
+    r.g2d_closed = ss_g2d_close(&closed);
+    /* Do not touch either mapping on uncertain completion. The OS owns
+     * their retirement. Copy only the finished output for host readback. */
+    if (r.converted != 1 || r.g2d_closed != 1) ss_finish(&r, sizeof(r));
+    f->report = r;
+    memcpy(f->rgb, out, RGB_SIZE);
+    ss_finish(f, sizeof(*f) + bytes);
+}
+
 /* Two flat 128 by 128 frames isolate Cb/Cr order from the chroma filter.
  * Record the output dimensions in w,h. Leave a border on every side. */
 enum { SIDE = 128, Y_BYTES = SIDE * SIDE, FRAME_BYTES = Y_BYTES * 3 / 2 };
@@ -138,6 +234,8 @@ void g2d_check_main(void)
     static struct g2d_check_result result;
     result.magic = G2D_CHECK_MAGIC;
     int directory;
+    uint64_t bytes_in;
+    if (!ss_file_stat("/input/jpeg", &bytes_in, &directory) && !directory) replay(bytes_in);
     const int planar = ss_file_stat("/input/yu12", NULL, &directory) == 0 && !directory;
     result.stage = planar ? 11 : 3;
     uint32_t x = G2D_CHECK_SEED;

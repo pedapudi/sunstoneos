@@ -5,6 +5,8 @@
  * nothing would. Built with -DEXACT_TRANSPARENT, it copies alpha-0 pixels like any other. ss_finish writes the result
  * to the file named by the first argument. */
 #include "sunstone_app.h"
+#include "sunstone_video_decode.h"
+#include "a733_video_jpeg.h"
 void g2d_check_main(void);
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
@@ -14,13 +16,31 @@ int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 #include <stdlib.h>
 #include <string.h>
 
-#define REGION_BYTES 2097152u
-static uint8_t regions[2][REGION_BYTES];
+#define REGION_BYTES (8u << 20)
+_Alignas(64) static uint8_t regions[2][REGION_BYTES];
 static const char *path;
 static unsigned interrupts;
 static const char *mode;
+static unsigned jpeg_size;
+static uint64_t ticks;
+uint64_t ss_counter_ticks(void) { return ++ticks; }
+int ss_clock_ready(void) { return 1; }
+int ss_throttled(void) { return 0; }
+void ss_wait_until(uint64_t t) { (void)t; exit(7); }
+int ss_file_open(const char *name, unsigned flags)
+{
+    return !strcmp(name, "/input/jpeg") && flags == SS_FILE_READ ? 1 : -1;
+}
+long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes)
+{
+    if(fd != 1 || offset || bytes != jpeg_size) exit(7);
+    return (long)fread(data, 1, bytes, stdin);
+}
+int ss_file_close(int fd) { return fd == 1 ? 0 : -1; }
+
 int ss_file_stat(const char *name, uint64_t *size, int *directory)
 {
+    if (jpeg_size && !strcmp(name, "/input/jpeg")) { *size = jpeg_size; *directory = 0; return 0; }
     if (!mode || strcmp(name, "/input/yu12")) return -1;
     if (size) *size = 4;
     *directory = 0;
@@ -31,7 +51,7 @@ int ss_file_stat(const char *name, uint64_t *size, int *directory)
 static unsigned acquired;
 int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
 {
-    if(acquired > 1 || bytes > REGION_BYTES || access != (SS_MEMORY_READ | SS_MEMORY_WRITE | (mode ? SS_MEMORY_UNCACHED : 0))) return SS_MEMORY_INVALID;
+    if(acquired > 1 || bytes > REGION_BYTES || access != (SS_MEMORY_READ | SS_MEMORY_WRITE | (mode && (!jpeg_size || acquired) ? SS_MEMORY_UNCACHED : 0))) return SS_MEMORY_INVALID;
     memset(regions[acquired], 0, REGION_BYTES);
     *base = regions[acquired++];
     return SS_MEMORY_OK;
@@ -122,10 +142,87 @@ int ss_g2d_run(const struct ss_g2d_job *j, struct ss_g2d_done *done)
     done->irq_count = ++interrupts; done->rcq_status = 0x105; done->status_after = 4;
     return 1;
 }
+int ss_video_decode_open_until(uint64_t until) { return until > ticks ? 1 : -1; }
+int ss_video_decode_close(void) { return 1; }
+int ss_video_decode_fault(uint32_t *step, uint32_t *value) { *step = *value = 0; return 0; }
+int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *j, struct ss_video_decode_done *p,
+                                      uint64_t until)
+{
+    struct a733_video_jpeg jpeg;
+    struct a733_video_jpeg_tables tables;
+    if (j->input_bytes != jpeg_size || j->output_bytes != 3110400 || until <= ticks ||
+        !a733_video_jpeg_parse(buffer(j->input_base) + j->input_offset, jpeg_size, &jpeg) ||
+        !a733_video_jpeg_prepare(&jpeg, &tables) || jpeg.mcu_height != 8) exit(8);
+    /* The host supplies a raw 4:2:2 decode following the JPEG on stdin.
+     * Model the 4:2:0 reduction with the mean of each pair of rows. */
+    uint8_t *dst = buffer(j->output_base) + j->output_offset;
+    if (fread(dst, 1, 2073600, stdin) != 2073600) exit(8);
+    for (unsigned i = 2073600; i < j->output_bytes; i += 960) {
+        uint8_t rows[1920];
+        if (fread(rows, 1, sizeof(rows), stdin) != sizeof(rows)) exit(8);
+        for (unsigned x = 0; x < 960; ++x) dst[i+x] = (rows[x] + rows[960+x] + 1) / 2;
+    }
+    *p = (struct ss_video_decode_done){.magic = SS_VIDEO_DECODE_DONE_MAGIC, .bytes = sizeof(*p),
+        .width = jpeg.width, .height = jpeg.height, .output_bytes = j->output_bytes, .status = 1};
+    p->trigger_ticks = ++ticks;
+    p->irq_ticks = ++ticks;
+    p->done_ticks = ++ticks;
+    if (!strcmp(mode, "bad-size")) --p->width;
+    return 1;
+}
+
+static int sample(const uint8_t *plane, int stride, int x, int y, int chroma)
+{
+    const int luma[4] = {17, 30, 17, 0}, uvx[4] = {1, 22, 34, 7}, uvy[4] = {2, 22, 29, 11};
+    int h = 32;
+    for (int i = 0; i < 4; ++i) {
+        int col = (chroma ? 2*x-2 : 4*x-1) + i, v = 32;
+        for (int k = 0; k < 4; ++k) {
+            int row = (chroma ? 2*y-2 : 4*y-1) + k;
+            v += (chroma ? uvy : luma)[k] * plane[(row < 0 ? 0 : row)*stride + (col < 0 ? 0 : col)];
+        }
+        h += (chroma ? uvx : luma)[i] * (v >> 6);
+    }
+    return h >> 6;
+}
+int ss_g2d_open_until(struct ss_g2d_info *info, uint64_t until)
+{
+    if (!strcmp(mode, "bad-size") || until <= ticks) exit(9);
+    return ss_g2d_open(info);
+}
+int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint64_t until)
+{
+    const struct ss_g2d_surface *s = &j->source;
+    if (j->op != SS_G2D_CONVERT || s->format != SS_G2D_FORMAT_YU12 || j->output.format ||
+        j->csc != SS_G2D_CSC_BT601_FULL || j->w != 1920 || j->h != 1080 || j->sx || j->sy ||
+        j->ow != 480 || j->oh != 270 || until <= ticks) exit(9);
+    const uint8_t *base = buffer(s->base), *cb = base + s->chroma_offset;
+    for (unsigned y = 0; y < j->oh; ++y)
+        for (unsigned x = 0; x < j->ow; ++x) {
+            int l = sample(base + s->offset, s->stride, x, y, 0);
+            int u = sample(cb, s->chroma_stride, x, y, 1);
+            int v = sample(cb + s->chroma_stride * (s->height / 2), s->chroma_stride, x, y, 1);
+            uint8_t *dst = buffer(j->output.base) + j->output.offset + (y+j->dy)*j->output.stride + (x+j->dx)*4;
+            for (unsigned c = 0; c < 3; ++c) {
+                const int32_t *a = &a733_g2d_csc_tables[j->csc - 1][4*c];
+                int value = (a[0]*l + a[1]*u + a[2]*v + a[3]) >> 10;
+                dst[2-c] = value < 0 ? 0 : value > 255 ? 255 : value;
+            }
+            dst[3] = 255;
+        }
+    *done = (struct ss_g2d_done){.magic = SS_G2D_DONE_MAGIC, .bytes = sizeof(*done),
+        .irq_count = 1, .rcq_status = 0x105, .status_after = 4, .iommu_scan = 1, .iommu_attached = 1};
+    done->submit_ticks = ++ticks;
+    done->launch_ticks = ++ticks;
+    done->irq_ticks = ++ticks;
+    done->done_ticks = ++ticks;
+    return 1;
+}
 int main(int argc, char **argv)
 {
-    if(argc != 2 && argc != 3) return 1;
-    if(argc == 3) mode = argv[2];
+    if(argc < 2 || argc > 4) return 1;
+    if(argc >= 3) mode = argv[2];
+    if(argc == 4) jpeg_size = (unsigned)strtoul(argv[3], NULL, 10);
     path = argv[1];
     g2d_check_main();
     return 5;

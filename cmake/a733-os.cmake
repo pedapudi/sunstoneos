@@ -95,9 +95,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
     set(g2d_check_source iova.c)
   else()
     set(g2d_check_source main.c)
+    set(g2d_check_service sunstone-a733-os-video-decode)
   endif()
   add_sunstone_application(g2d-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/${g2d_check_source}")
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/${g2d_check_source}"
+    LIBRARIES ${g2d_check_service})
   add_sunstone_image(sunstone-a733-os-g2d-check APPLICATION g2d-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-rotate")
   # The first rotate-module stage: four degrees into disjoint rectangles (docs/g2d-os.md#rotate-module).

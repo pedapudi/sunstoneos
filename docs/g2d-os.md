@@ -289,6 +289,33 @@ checks the decoder's active layout and a cropped padded frame, including
 the last cache lines in both chroma planes. A job that extends Cr past
 the allocation must fail before mapping or cache maintenance.
 
+### JPEG replay
+
+Give the returning `g2d-check` image `--input jpeg=FRAME.jpg` and
+`--decoder apps/g2d-check/host.py`. Use one 1920 by 1080 horizontal 4:2:2
+frame from [webcam capture](status/usb.md). Stage 12 waits for
+[VE0 completion](video-decode-os.md#jpeg-frames-share-one-open-and-reuse-dma-mappings)
+and close. G2D then reads the same active YU12 allocation and writes
+480 by 270 ARGB8888 pixels. This size divides both axes by four,
+so each filter uses a single phase and the coarse stage drops no rows.
+The diagnostic returns the JPEG, decoded planes and framed output.
+Compare `jpeg_sha256` with the submitted file.
+
+The host uses FFmpeg to decode the original samples. It checks each Y
+sample and the range of each vertically adjacent chroma pair. A tolerance
+of two levels allows one level of inverse transform rounding in each
+decoder. This is a test prediction. The vendor specifies no vertical
+reduction kernel. The host reports differences from the rounded pair
+mean separately. It predicts every G2D word from the returned planes
+using the [vendor coefficients](#vendor-conversion-path-and-the-native-diff)
+and vertical filtering first. Require exact agreement, intact guards,
+unchanged inputs, ordered completion times and successful closes.
+
+Run `checks/g2d-check-host.py --output DIR --jpeg FRAME.jpg` for a
+software check with simulated device owners. The decoder model averages
+the chroma pairs. The reported handoff time on the board includes decoder
+close, a source checksum and G2D open. It measures a single replay.
+
 ### First conversion stage
 
 The source byte order for hardware code 0x24 is NV16. The board comparison
