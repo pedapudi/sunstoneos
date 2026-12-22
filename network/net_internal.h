@@ -33,7 +33,7 @@ struct net_sock {
     struct ss_kernel k;
     bool mapped;                /* The application has the page: accepted, connected or opened. */
     bool polled, dirty, app_closed, freed_conn, shutdown_sent;
-    bool faulted;               /* The application published an impossible index: its indices are read no more. */
+    bool faulted;               /* Stop polling the rings after invalid indices or terminal UDP link loss. */
     struct net_sock *poll_next, *dirty_next, *grave_next, *acc_next;
     struct net_sock *all_next, *all_prev;   /* Every socket, for net_destroy. */
     struct net_sock *_Atomic notify_next;
