@@ -16,10 +16,11 @@ core 6, a Cortex-A76. It times the call to `vkCreateGraphicsPipelines` with an
 empty pipeline cache. For each frame it records the time from `vkQueueSubmit`
 through the successful return of `vkWaitForFences`. These intervals include
 host work and observation of the other submission. The board submits a pair
-of draws to two graphics queues before waiting for either fence. It checks
-the first fence once after the second submit returns. An unsignaled fence
-shows outstanding work at the API boundary. The GPU service runs one job at
-a time. The llvmpipe reference uses one queue for both images.
+of draws to two graphics queues. The first draw waits at the vertex shader
+for the next timeline value. The application checks the first fence before
+the second queue submits the draw that signals that value. It then waits for
+both fences and reads back the counter. The GPU service runs one job at a
+time. The llvmpipe reference uses one queue and omits this dependency.
 
 After both fences signal the application checks all four bytes of each pixel.
 The result counts discrepancies within
@@ -49,9 +50,9 @@ each to the runner as `--input PATH`.
 5. `edge-mask.bin` contains one bit per pixel in frame and row order, least significant bit first. A set bit means the pixel centre is less than one pixel from a visible face edge.
 
 The application declares its 1,732-byte result (`ss_result_bytes`); `host.py`
-decodes it. Version 2 appends the requested queue count and the number of
-pairs whose first fence was still pending. The decoder also accepts version 1
-records from the serial check. Each of the 60 waits has a 200 ms limit, and the first Vulkan call starts the
+decodes it. Version 3 appends the requested queue count and the number of
+first fences pending before the producer submit. Version 2 sampled that
+fence after an independent second submit. Version 1 used serial draws. Each of the 60 waits has a 200 ms limit, and the first Vulkan call starts the
 GPU. The decoder reports the first differing
 pixel with its frame number, coordinates and both BGRA values. A Vulkan error
 records its result code, the source line in `cube.c` and the number of frames compared.

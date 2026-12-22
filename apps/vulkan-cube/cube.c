@@ -12,7 +12,7 @@
     X(CmdDraw) X(CreateFence) X(GetFenceStatus) X(QueueSubmit) X(WaitForFences) X(ResetFences) X(ResetCommandPool) \
     X(GetImageSubresourceLayout) X(DestroyFence) X(DestroyCommandPool) X(DestroyBuffer) X(FreeMemory) \
     X(DestroyPipeline) X(DestroyPipelineLayout) X(DestroyShaderModule) X(DestroyFramebuffer) X(DestroyRenderPass) \
-    X(DestroyImageView) X(DestroyImage) X(DestroyDevice)
+    X(DestroyImageView) X(DestroyImage) X(CreateSemaphore) X(DestroySemaphore) X(GetSemaphoreCounterValue) X(DestroyDevice)
 
 struct driver {
 #define MEMBER(name) PFN_vk##name name;
@@ -82,7 +82,7 @@ static void vertices(struct vertex *out)
 
 void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, struct cube_result *out)
 {
-    *out = (struct cube_result){.magic = CUBE_MAGIC, .version = 2, .queues = scene->queues};
+    *out = (struct cube_result){.magic = CUBE_MAGIC, .version = 3, .queues = scene->queues};
     VkInstance instance = VK_NULL_HANDLE;
     struct driver v = {0};
     struct target targets[2] = {0};
@@ -94,6 +94,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     VkDeviceMemory vertex_memory = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkFence fences[2] = {0};
+    VkSemaphore timeline = VK_NULL_HANDLE;
     int pending = 0;
     PFN_vkDestroyInstance destroy_instance = NULL;
 #define CHECK(call) do { VkResult status = (call); if (status != VK_SUCCESS) { \
@@ -131,7 +132,10 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     const float priority[2] = {1, 1};
     const VkDeviceQueueCreateInfo qci = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
         .queueFamilyIndex = family, .queueCount = scene->queues, .pQueuePriorities = priority};
+    const VkPhysicalDeviceTimelineSemaphoreFeatures feature = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, .timelineSemaphore = VK_TRUE};
     const VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .pNext = scene->queues == 2 ? &feature : NULL,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci};
     CHECK(CreateDevice(physical, &di, NULL, &v.d));
 #define LOAD(name) v.name = (PFN_vk##name)GetDeviceProcAddr(v.d, "vk" #name);
@@ -231,6 +235,12 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     CHECK(v.AllocateCommandBuffers(v.d, &ca, commands));
     VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     for (unsigned i = 0; i < 2; ++i) CHECK(v.CreateFence(v.d, &fi, NULL, &fences[i]));
+    if (scene->queues == 2) {
+        const VkSemaphoreTypeCreateInfo type = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+            .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+        const VkSemaphoreCreateInfo create = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &type};
+        CHECK(v.CreateSemaphore(v.d, &create, NULL, &timeline));
+    }
     VkClearValue clear[2] = {{.color.float32 = {0, 0, 0, 1}}, {.depthStencil = {1, 0}}};
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
@@ -255,25 +265,49 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
             v.CmdEndRenderPass(cmd);
             CHECK(v.EndCommandBuffer(cmd));
         }
-        /* Use separate queues on the board. Mesa waits for a queue's preceding
-         * submission before accepting the next one on that queue. */
+        /* The first draw waits for the second queue. A single-queue software
+         * reference must omit that dependency to avoid waiting on itself. */
+        const uint64_t value = f / 2 + 1;
+        const VkPipelineStageFlags stage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+        const VkTimelineSemaphoreSubmitInfo wait = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+            .waitSemaphoreValueCount = 1, .pWaitSemaphoreValues = &value};
+        const VkTimelineSemaphoreSubmitInfo signal = {.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+            .signalSemaphoreValueCount = 1, .pSignalSemaphoreValues = &value};
+        VkSubmitInfo first = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1, .pCommandBuffers = &commands[0]};
+        VkSubmitInfo second = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            .commandBufferCount = 1, .pCommandBuffers = &commands[1]};
+        if (timeline) {
+            first.pNext = &wait;
+            first.waitSemaphoreCount = 1;
+            first.pWaitSemaphores = &timeline;
+            first.pWaitDstStageMask = &stage;
+            second.pNext = &signal;
+            second.signalSemaphoreCount = 1;
+            second.pSignalSemaphores = &timeline;
+        }
         uint64_t submitted[2];
         /* Even a failed submit can have issued a draw before installing its fence. */
         pending = 1;
-        for (unsigned i = 0; i < 2; ++i) {
-            VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                .commandBufferCount = 1, .pCommandBuffers = &commands[i]};
-            submitted[i] = cube_now_us();
-            CHECK(v.QueueSubmit(queues[i % scene->queues], 1, &submit, fences[i]));
+        submitted[0] = cube_now_us();
+        CHECK(v.QueueSubmit(queues[0], 1, &first, fences[0]));
+        if (timeline) {
+            VkResult observed = v.GetFenceStatus(v.d, fences[0]);
+            if (observed == VK_NOT_READY) ++out->first_pending;
+            else CHECK(observed);
         }
-        VkResult observed = v.GetFenceStatus(v.d, fences[0]);
-        if (observed == VK_NOT_READY) ++out->first_pending;
-        else CHECK(observed);
+        submitted[1] = cube_now_us();
+        CHECK(v.QueueSubmit(queues[scene->queues - 1], 1, &second, fences[1]));
         for (unsigned i = 0; i < 2; ++i) {
             CHECK(v.WaitForFences(v.d, 1, &fences[i], VK_TRUE, UINT64_C(200000000)));
             out->frame[f + i].submit_us = (uint32_t)(cube_now_us() - submitted[i]);
         }
         pending = 0;
+        if (timeline) {
+            uint64_t reached;
+            CHECK(v.GetSemaphoreCounterValue(v.d, timeline, &reached));
+            if (reached != value) CHECK(VK_ERROR_UNKNOWN);
+        }
         for (unsigned i = 0; i < 2; ++i) {
             struct target *t = &targets[i];
             cube_pixels(f + i, &out->frame[f + i], (const unsigned char *)t->pixels + t->rows.offset, t->rows.rowPitch);
@@ -284,6 +318,7 @@ cleanup:
     /* On failure the service retains resources while a submitted job may
      * still reference them. This includes failure of the second submit. */
     if (pending) return;
+    if (timeline) v.DestroySemaphore(v.d, timeline, NULL);
     for (unsigned i = 0; i < 2; ++i) if (fences[i]) v.DestroyFence(v.d, fences[i], NULL);
     if (pool) v.DestroyCommandPool(v.d, pool, NULL);
     if (vertex_buffer) v.DestroyBuffer(v.d, vertex_buffer, NULL);
