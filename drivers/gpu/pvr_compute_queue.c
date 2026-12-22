@@ -905,9 +905,11 @@ int pvr_compute_fast_poll(struct pvr_compute_queue *q)
 {
     unsigned error = atomic_load_explicit(&q->fast.irq_error, memory_order_acquire);
     if (error) { q->error = error; return -1; }
-    uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
     uint64_t now;
     if (!queue_now(q, 1, &now)) { FAST_FAIL(q, GPU_QUEUE_SERVICE, q->timeline_serial); return -1; }
+    /* The IRQ can publish a timely completion during the clock read.
+     * Collection checks its timestamp against the deadline. */
+    const uint32_t completed = atomic_load_explicit(&q->fast.completed, memory_order_acquire);
     const uint32_t submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
     const struct pvr_compute_fast_entry *first = pvr_compute_fast_first_pending(&q->fast, completed, submitted);
     if (!first) { q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0; return 0; }
