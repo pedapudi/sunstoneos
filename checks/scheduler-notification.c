@@ -8,7 +8,7 @@
 static void host_wait(void *unused) { (void)unused; sched_yield(); }
 static const struct ss_owner_backend backend = {.wait=host_wait};
 static struct ss_notification note;
-static _Atomic unsigned start, gated;
+static _Atomic unsigned start, gated, completed;
 static void *increment(void *unused)
 {
     (void)unused;
@@ -16,6 +16,7 @@ static void *increment(void *unused)
     for (unsigned i=0; i<10000; ++i) {
         struct ss_notification_result r = ss_notification_apply(&note,SS_NOTIFY_INCREMENT,0,&backend);
         assert(r.accepted);
+        if (r.completed_wait) atomic_fetch_add(&completed,1);
         if (r.used_gate) atomic_fetch_add(&gated,1);
     }
     return NULL;
@@ -42,6 +43,7 @@ int main(void)
     ss_notification_apply(&note,SS_NOTIFY_CLEAR_STATE,0,&backend);
     ss_notification_apply(&note,SS_NOTIFY_CLEAR_BITS,UINT32_MAX,&backend);
     assert(atomic_load(&note.word)&SS_NOTIFICATION_COMPLETED);
+    assert(!ss_notification_expire_empty(&note,&w,1));
     ss_notification_gate_begin(&note,&backend,&g);
     assert(ss_notification_wait_observe(&g,&w,1));
     assert(!ss_notification_wait_observe(&g,&w,1));
@@ -90,12 +92,38 @@ int main(void)
     ss_notification_gate_end(&g); assert(!pthread_join(observer,NULL));
     assert(atomic_load(&note.next_ticket)==atomic_load(&note.serving));
     assert(atomic_load(&note.word)==1234);
+    /* An active gate and a stale generation each prevent the fast expiry.
+     * A notification after expiry is pending for the next wait. */
     ss_notification_init(&note,0);
+    ss_notification_gate_begin(&note,&backend,&g);
+    assert(ss_notification_wait_enter(&g,&w,5,SS_NOTIFY_WAIT_COUNT,0,true));
+    ss_notification_gate_end(&g);
+    assert(!ss_notification_expire_empty(&note,&w,4));
+    assert(ss_notification_gate_try_begin(&note,&backend,&g));
+    assert(!ss_notification_expire_empty(&note,&w,5));
+    ss_notification_gate_end(&g);
+    uint64_t tickets = atomic_load(&note.next_ticket);
+    assert(ss_notification_expire_empty(&note,&w,5));
+    assert(!w.active && !w.blocked && !atomic_load(&note.word));
+    assert(atomic_load(&note.next_ticket)==tickets);
+    r=ss_notification_apply(&note,SS_NOTIFY_INCREMENT,0,&backend);
+    assert(!r.completed_wait && r.previous_state==SS_NOTIFY_NOT_WAITING);
+    assert((uint32_t)atomic_load(&note.word)==1);
+
+    /* Race expiry against the first producer. All increments survive,
+     * and only a producer that beat expiry requests a wake. */
+    ss_notification_init(&note,0);
+    ss_notification_gate_begin(&note,&backend,&g);
+    assert(ss_notification_wait_enter(&g,&w,6,SS_NOTIFY_WAIT_COUNT,0,true));
+    ss_notification_gate_end(&g);
     pthread_t workers[8];
     for (unsigned i=0;i<8;++i) assert(!pthread_create(&workers[i],NULL,increment,NULL));
     atomic_store(&start,1);
+    bool expired=ss_notification_expire_empty(&note,&w,6);
     for (unsigned i=0;i<8;++i) assert(!pthread_join(workers[i],NULL));
     assert((uint32_t)atomic_load(&note.word)==80000);
+    assert(atomic_load(&completed)==!expired);
+    assert(w.active==!expired && w.blocked==!expired);
     assert(!(atomic_load(&note.word)&SS_NOTIFICATION_GATE));
     assert(atomic_load(&note.next_ticket)==atomic_load(&note.serving));
     printf("scheduler notification: transforms, sticky wait, gated observer, 8-thread increments pass (%u gated)\n",atomic_load(&gated));

@@ -1042,17 +1042,22 @@ fixtures (`SUNSTONE_CONTROL_IRQ`, `SUNSTONE_LATENCY_CONTROL`) can also reserve
 the secondary timers for measurement. The partitioned scheduler rejects
 `configUSE_TICKLESS_IDLE`.
 
-The expiry of any timed notification wait, the precise wait's and a tick timeout's
-(`ulTaskNotifyTake`, `xTaskNotifyWait`) alike, finishes the wait under the notification
-gate it already holds (`ssKernelExpired`). It leaves the notification value in the task
-and sets a flag, so the woken task returns without masking interrupts again. A
-notification that takes the gate first wins the wait and keeps its outcome; one that
-comes after the expiry stays pending for the next wait. Every accepted notification of
-a waiting task sets the gate's completion latch, so a wait that did not win has nothing
-to clear on exit or decrement, and the expiry's finish needs none of the wait's exit
-arguments. A suspension or an abort cancels the deadline, and the task finishes the
-wait itself, under the mask, when it runs again; a deletion cancels the deadline with
-the task.
+On a notification timeout the owner finishes the wait before it makes the
+task ready. This applies to precise deadlines and the tick timeouts of
+`ulTaskNotifyTake` and `xTaskNotifyWait`. The task returns the saved result
+without masking interrupts again.
+
+For a blocked wait of the current generation, the owner tries one atomic
+compare-and-swap on the notification word. It changes WAITING to
+NOT_WAITING only if the value, completion latch and gate count are all zero.
+A successful timeout takes no ticket and needs no event to release other
+ticket holders. A later notification stays pending for the next wait.
+
+On a mismatch the owner takes the FIFO gate. A notification that won before
+expiry leaves its completion latch set even if another caller clears the
+value. The gated path also preserves any retained bits of a state wait.
+Suspension and abort cancel the deadline. The task then finishes its wait
+under the mask when it resumes. Deletion cancels the deadline with the task.
 
 
 ## Primitive bounds include waiting, copying and holder progress
