@@ -14,10 +14,15 @@ modules.
 The board links Mesa through `sunstone-mesa-vulkan`. Its application runs on
 core 6, a Cortex-A76. It times the call to `vkCreateGraphicsPipelines` with an
 empty pipeline cache. For each frame it records the time from `vkQueueSubmit`
-through the successful return of `vkWaitForFences`. Only one submission is in flight.
-The application reads each frame after the other framebuffer has rendered,
-then reads the final frame at the end. This delay exposes writes to the
-previous target. It compares all four bytes of each pixel with the reference. The result counts discrepancies within
+through the successful return of `vkWaitForFences`. These intervals include
+host work and observation of the other submission. The board submits a pair
+of draws to two graphics queues before waiting for either fence. It checks
+the first fence once after the second submit returns. An unsignaled fence
+shows outstanding work at the API boundary. The GPU service runs one job at
+a time. The llvmpipe reference uses one queue for both images.
+
+After both fences signal the application checks all four bytes of each pixel.
+The result counts discrepancies within
 one pixel of a projected visible face edge and discrepancies everywhere else.
 A byte-identical run has zero in both counts across 245,760 pixels. Check the
 separate GPU receipt for 60 completed frames.
@@ -43,8 +48,10 @@ each to the runner as `--input PATH`.
 4. `reference.bgra` contains the 60 reference frames in row order without padding.
 5. `edge-mask.bin` contains one bit per pixel in frame and row order, least significant bit first. A set bit means the pixel centre is less than one pixel from a visible face edge.
 
-The application declares its 1,724-byte result (`ss_result_bytes`); `host.py`
-decodes it. The 60 fences have 200 ms each, and the first Vulkan call starts the
+The application declares its 1,732-byte result (`ss_result_bytes`); `host.py`
+decodes it. Version 2 appends the requested queue count and the number of
+pairs whose first fence was still pending. The decoder also accepts version 1
+records from the serial check. Each of the 60 waits has a 200 ms limit, and the first Vulkan call starts the
 GPU. The decoder reports the first differing
 pixel with its frame number, coordinates and both BGRA values. A Vulkan error
 records its result code, the source line in `cube.c` and the number of frames compared.

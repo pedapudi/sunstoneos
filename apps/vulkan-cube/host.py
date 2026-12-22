@@ -95,12 +95,13 @@ def prepare(out, mesa, icd):
 
 
 def decode(payload):
-    if len(payload) != HEADER.size + FRAMES * FRAME.size:
+    end = HEADER.size + FRAMES * FRAME.size
+    if len(payload) not in (end, end + 8):
         raise ValueError('Cube result length differs.')
     magic, version, count, line, status, compile_us, driver_version, device = HEADER.unpack_from(payload)
-    if (magic, version) != (0x45425543, 1) or count > FRAMES:
+    if magic != 0x45425543 or version != (1 if len(payload) == end else 2) or count > FRAMES:
         raise ValueError('Invalid cube result header.')
-    records = list(FRAME.iter_unpack(payload[HEADER.size:]))[:count]
+    records = list(FRAME.iter_unpack(payload[HEADER.size:end]))[:count]
     inside = sum(r[1] for r in records)
     edge = sum(r[2] for r in records)
     out = {'device': device.split(b'\0', 1)[0].decode(), 'driver_version': driver_version,
@@ -108,6 +109,11 @@ def decode(payload):
            'pixels_compared': count * SIZE * SIZE, 'interior_differences': inside, 'edge_differences': edge,
            'byte_identical': count == FRAMES and not (status or line or inside or edge),
            'frame_submit_to_fence_us': [r[0] for r in records]}
+    if version == 2:
+        queues, pending = struct.unpack_from('<2I', payload, end)
+        if queues != 2 or count % 2 or pending > min(FRAMES // 2, count // 2 + bool(line)):
+            raise ValueError('Invalid paired cube result.')
+        out.update(queues=queues, first_fence_pending=pending)
     for f, (_, interior, boundary, pixel, expected, actual) in enumerate(records):
         if interior or boundary:
             out['first_difference'] = {'frame': f, 'x': pixel % SIZE, 'y': pixel // SIZE,

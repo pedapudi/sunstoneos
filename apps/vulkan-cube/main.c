@@ -80,7 +80,7 @@ void vulkan_cube_main(void)
         ss_progress();
         ss_wait_until(cube_now_us() + 1000);
     }
-    const struct cube_scene scene = {{s[0].base, s[1].base}, {s[0].bytes, s[1].bytes}, s[2].base};
+    const struct cube_scene scene = {{s[0].base, s[1].base}, {s[0].bytes, s[1].bytes}, s[2].base, 2};
     reference = s[3].base;
     edge_masks = s[4].base;
     cube_run(vk_icdGetInstanceProcAddr, &scene, &result);

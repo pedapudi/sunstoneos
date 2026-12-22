@@ -45,7 +45,7 @@ int main(int argc, char **argv)
     if (!icd) { fprintf(stderr, "%s\n", dlerror()); return 1; }
     PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)dlsym(icd, "vk_icdGetInstanceProcAddr");
     if (!gipa) return 1;
-    struct cube_scene scene;
+    struct cube_scene scene = {.queues = 1};
     for (unsigned i = 0; i < 2; ++i) scene.shaders[i] = load(argv[i + 2], &scene.shader_bytes[i]);
     size_t bytes;
     scene.matrix = load(argv[4], &bytes);

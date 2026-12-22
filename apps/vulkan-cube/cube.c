@@ -9,7 +9,7 @@
     X(CreateGraphicsPipelines) X(CreateBuffer) X(GetBufferMemoryRequirements) X(BindBufferMemory) X(MapMemory) \
     X(UnmapMemory) X(CreateCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) \
     X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CmdBindPipeline) X(CmdBindVertexBuffers) X(CmdPushConstants) \
-    X(CmdDraw) X(CreateFence) X(QueueSubmit) X(WaitForFences) X(ResetFences) X(ResetCommandPool) \
+    X(CmdDraw) X(CreateFence) X(GetFenceStatus) X(QueueSubmit) X(WaitForFences) X(ResetFences) X(ResetCommandPool) \
     X(GetImageSubresourceLayout) X(DestroyFence) X(DestroyCommandPool) X(DestroyBuffer) X(FreeMemory) \
     X(DestroyPipeline) X(DestroyPipelineLayout) X(DestroyShaderModule) X(DestroyFramebuffer) X(DestroyRenderPass) \
     X(DestroyImageView) X(DestroyImage) X(DestroyDevice)
@@ -82,7 +82,7 @@ static void vertices(struct vertex *out)
 
 void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, struct cube_result *out)
 {
-    *out = (struct cube_result){.magic = CUBE_MAGIC, .version = 1};
+    *out = (struct cube_result){.magic = CUBE_MAGIC, .version = 2, .queues = scene->queues};
     VkInstance instance = VK_NULL_HANDLE;
     struct driver v = {0};
     struct target targets[2] = {0};
@@ -93,7 +93,8 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     VkBuffer vertex_buffer = VK_NULL_HANDLE;
     VkDeviceMemory vertex_memory = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
+    VkFence fences[2] = {0};
+    int pending = 0;
     PFN_vkDestroyInstance destroy_instance = NULL;
 #define CHECK(call) do { VkResult status = (call); if (status != VK_SUCCESS) { \
     out->vk_result = status; out->failure_line = __LINE__; goto cleanup; } } while (0)
@@ -124,11 +125,12 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     GetPhysicalDeviceQueueFamilyProperties(physical, &n, families);
     uint32_t family = 0;
     while (family < n && !(families[family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) ++family;
+    uint32_t available = family < n ? families[family].queueCount : 0;
     free(families);
-    if (family == n) CHECK(VK_ERROR_FEATURE_NOT_PRESENT);
-    float priority = 1;
+    if (!scene->queues || scene->queues > 2 || available < scene->queues) CHECK(VK_ERROR_FEATURE_NOT_PRESENT);
+    const float priority[2] = {1, 1};
     const VkDeviceQueueCreateInfo qci = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-        .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
+        .queueFamilyIndex = family, .queueCount = scene->queues, .pQueuePriorities = priority};
     const VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
         .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci};
     CHECK(CreateDevice(physical, &di, NULL, &v.d));
@@ -138,8 +140,8 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
 #define REQUIRE(name) if (!v.name) { CHECK(VK_ERROR_INITIALIZATION_FAILED); }
     DEVICE_API(REQUIRE)
 #undef REQUIRE
-    VkQueue queue;
-    v.GetDeviceQueue(v.d, family, 0, &queue);
+    VkQueue queues[2];
+    for (unsigned i = 0; i < scene->queues; ++i) v.GetDeviceQueue(v.d, family, i, &queues[i]);
     VkAttachmentDescription attachments[2] = {
         {.format = VK_FORMAT_B8G8R8A8_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT, .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
          .storeOp = VK_ATTACHMENT_STORE_OP_STORE, .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -224,50 +226,65 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
     VkCommandPoolCreateInfo cp = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family};
     CHECK(v.CreateCommandPool(v.d, &cp, NULL, &pool));
     VkCommandBufferAllocateInfo ca = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool,
-        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
-    VkCommandBuffer cmd;
-    CHECK(v.AllocateCommandBuffers(v.d, &ca, &cmd));
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 2};
+    VkCommandBuffer commands[2];
+    CHECK(v.AllocateCommandBuffers(v.d, &ca, commands));
     VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    CHECK(v.CreateFence(v.d, &fi, NULL, &fence));
+    for (unsigned i = 0; i < 2; ++i) CHECK(v.CreateFence(v.d, &fi, NULL, &fences[i]));
     VkClearValue clear[2] = {{.color.float32 = {0, 0, 0, 1}}, {.depthStencil = {1, 0}}};
     VkCommandBufferBeginInfo begin = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     VkRenderPassBeginInfo rb = {.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = pass,
         .renderArea = rect, .clearValueCount = 2, .pClearValues = clear};
     VkDeviceSize offset = 0;
-    VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd};
-    for (unsigned f = 0; f < CUBE_FRAMES; ++f) {
+    _Static_assert(CUBE_FRAMES % 2 == 0, "the cube submits complete pairs");
+    for (unsigned f = 0; f < CUBE_FRAMES; f += 2) {
         if (f) {
             CHECK(v.ResetCommandPool(v.d, pool, 0));
-            CHECK(v.ResetFences(v.d, 1, &fence));
+            CHECK(v.ResetFences(v.d, 2, fences));
         }
-        rb.framebuffer = targets[f % 2].framebuffer;
-        CHECK(v.BeginCommandBuffer(cmd, &begin));
-        v.CmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
-        v.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        v.CmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, matrix.size, scene->matrix[f]);
-        v.CmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer, &offset);
-        v.CmdDraw(cmd, 36, 1, 0, 0);
-        v.CmdEndRenderPass(cmd);
-        CHECK(v.EndCommandBuffer(cmd));
-        start = cube_now_us();
-        CHECK(v.QueueSubmit(queue, 1, &submit, fence));
-        /* The render budgets 200 ms per job. If its fence
-         * is still pending, the service must retain the submitted objects. */
-        VkResult done = v.WaitForFences(v.d, 1, &fence, VK_TRUE, UINT64_C(200000000));
-        if (done != VK_SUCCESS) { out->vk_result = done; out->failure_line = __LINE__; return; }
-        out->frame[f].submit_us = (uint32_t)(cube_now_us() - start);
-        /* Leave each result unread until the other target has rendered.
-         * A write to the wrong target must be visible before we reuse it. */
-        unsigned readable = f + 1 == CUBE_FRAMES ? CUBE_FRAMES : f;
-        while (out->frames < readable) {
-            unsigned ready = out->frames++;
-            struct target *t = &targets[ready % 2];
-            cube_pixels(ready, out->frame + ready, (const unsigned char *)t->pixels + t->rows.offset, t->rows.rowPitch);
+        for (unsigned i = 0; i < 2; ++i) {
+            VkCommandBuffer cmd = commands[i];
+            rb.framebuffer = targets[i].framebuffer;
+            CHECK(v.BeginCommandBuffer(cmd, &begin));
+            v.CmdBeginRenderPass(cmd, &rb, VK_SUBPASS_CONTENTS_INLINE);
+            v.CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            v.CmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, matrix.size, scene->matrix[f + i]);
+            v.CmdBindVertexBuffers(cmd, 0, 1, &vertex_buffer, &offset);
+            v.CmdDraw(cmd, 36, 1, 0, 0);
+            v.CmdEndRenderPass(cmd);
+            CHECK(v.EndCommandBuffer(cmd));
+        }
+        /* Use separate queues on the board. Mesa waits for a queue's preceding
+         * submission before accepting the next one on that queue. */
+        uint64_t submitted[2];
+        /* Even a failed submit can have issued a draw before installing its fence. */
+        pending = 1;
+        for (unsigned i = 0; i < 2; ++i) {
+            VkSubmitInfo submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .commandBufferCount = 1, .pCommandBuffers = &commands[i]};
+            submitted[i] = cube_now_us();
+            CHECK(v.QueueSubmit(queues[i % scene->queues], 1, &submit, fences[i]));
+        }
+        VkResult observed = v.GetFenceStatus(v.d, fences[0]);
+        if (observed == VK_NOT_READY) ++out->first_pending;
+        else CHECK(observed);
+        for (unsigned i = 0; i < 2; ++i) {
+            CHECK(v.WaitForFences(v.d, 1, &fences[i], VK_TRUE, UINT64_C(200000000)));
+            out->frame[f + i].submit_us = (uint32_t)(cube_now_us() - submitted[i]);
+        }
+        pending = 0;
+        for (unsigned i = 0; i < 2; ++i) {
+            struct target *t = &targets[i];
+            cube_pixels(f + i, &out->frame[f + i], (const unsigned char *)t->pixels + t->rows.offset, t->rows.rowPitch);
+            ++out->frames;
         }
     }
 cleanup:
-    if (fence) v.DestroyFence(v.d, fence, NULL);
+    /* On failure the service retains resources while a submitted job may
+     * still reference them. This includes failure of the second submit. */
+    if (pending) return;
+    for (unsigned i = 0; i < 2; ++i) if (fences[i]) v.DestroyFence(v.d, fences[i], NULL);
     if (pool) v.DestroyCommandPool(v.d, pool, NULL);
     if (vertex_buffer) v.DestroyBuffer(v.d, vertex_buffer, NULL);
     if (vertex_memory) v.FreeMemory(v.d, vertex_memory, NULL);
