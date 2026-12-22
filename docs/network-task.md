@@ -258,6 +258,10 @@ running one k times in a row has the effect of k periods passing. So:
   restarts its phase, so the retransmission waits 125 ms, 250 ms, ... 4 s, 8 s ... 60 s after the n-th transmission
   (`SUNSTONE_DHCP_RETRY_MSECS`, with its reason in `network/lwip/sunstone_lwip_port.h`). The task logs each DHCP
   message it sends and each reply it receives as a milestone with the counter.
+  If allocation fails when the DHCP client starts or restarts, lwIP can leave
+  it stopped without a deadline. The network task retries discovery on the
+  same schedule until the client starts. Link loss or a switch to a static
+  address cancels the retry.
 - DNS retries outstanding queries on one-second deadlines. A cached answer expires at its
   arrival time plus the resource record's TTL. Lookup checks the monotonic expiry time
   directly. A zero TTL or a TTL with the high bit set permits only the current answer.
