@@ -145,8 +145,7 @@ function(add_sunstone_image target)
     endif()
     set(app_archive "-Wl,--whole-archive" "${app_archive}" "-Wl,--no-whole-archive")
   endif()
-  target_link_libraries(${target} PRIVATE sunstone-os-settings sunstone-a733-os-core ${devices}
-    ${app_archive} a733-os-usb2-host)
+  target_link_libraries(${target} PRIVATE sunstone-os-settings sunstone-a733-os-core ${devices} ${app_archive})
   if(SUNSTONE_PMU_RESULT)
     if(NOT IMAGE_APPLICATION)
       message(FATAL_ERROR "SUNSTONE_PMU_RESULT requires an application image")
@@ -159,8 +158,8 @@ function(add_sunstone_image target)
   if(IMAGE_APPLICATION)
     get_target_property(app_libraries ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_LIBRARIES)
     get_target_property(app_runtime ${IMAGE_APPLICATION} SUNSTONE_APPLICATION_RUNTIME_LIBRARIES)
-    # Every image links the SD0 binding and the storage service below; an application that still lists them adds nothing.
-    list(REMOVE_ITEM app_libraries sunstone-a733-os-sd sunstone-a733-os-storage)
+    # External registrations may also request services that every image links.
+    list(REMOVE_ITEM app_libraries ${devices})
   endif()
   # Only one owner may configure the SSH listener. Cable setup is local in both cases.
   if(NOT SUNSTONE_MANAGEMENT STREQUAL "none" AND "sunstone-a733-os-ssh" IN_LIST app_libraries)
@@ -187,13 +186,6 @@ function(add_sunstone_image target)
   if(SUNSTONE_MANAGEMENT STREQUAL "usb" OR "sunstone-a733-os-ssh" IN_LIST app_libraries)
     list(APPEND app_libraries sunstone-a733-os-setup)
   endif()
-  # The SD0 binding of the owner task and the large-region loader (apps/os/large_sd.c); the sd start row of the image's
-  # tables counts the owner's deadline slot (apps/os/os-services.h).
-  if(TARGET sunstone-a733-os-sd)
-    target_link_libraries(${target} PRIVATE sunstone-a733-os-sd)
-  endif()
-  # The storage service is a core service: the volume is mounted before the application starts (apps/os/storage.c).
-  target_link_libraries(${target} PRIVATE sunstone-a733-os-storage)
   # Services with large dependencies (the video decoder and encoder) are linked
   # because the application's registration lists them in LIBRARIES (add_sunstone_application); each carries the definition
   # that puts its start entry in the image's tables (apps/os/os-services.h).

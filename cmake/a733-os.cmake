@@ -1,5 +1,17 @@
 # Select one application of the native OS core. An empty selection builds the
 # same OS services with no application task.
+include("${CMAKE_CURRENT_LIST_DIR}/latency-instrumentation.cmake")
+# Tick measurements, remote releases and the TLBI fixture need a periodic CPU0 interrupt.
+if(SUNSTONE_APPLICATION STREQUAL "latency-cost" OR
+   (SUNSTONE_APPLICATION MATCHES "^latency(-dma)?$" AND
+    (SUNSTONE_LATENCY_TLBI OR NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$")))
+  set(SUNSTONE_CPU0_PERIODIC_TICK ON)
+endif()
+# Record owner checkpoints and wakes before injecting the USB failure.
+set(os_usb_failure_test OFF)
+if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
+  set(os_usb_failure_test ON)
+endif()
 if(SUNSTONE_APPLICATION MATCHES "^vulkan-(cube|compute-transfer)$")
   set(SUNSTONE_GPU_VULKAN ON)
 endif()
@@ -8,8 +20,22 @@ if(NOT TARGET sunstone-a733-os-core)
   return()
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/sunstone-image.cmake")
+if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND NOT SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
+  message(FATAL_ERROR "GPU recovery qualification requires the GPU lifecycle image")
+endif()
+
+# These in-tree applications use main.c and the standard OS services.
+set(os_single_source_apps
+  adc-read camera-capture card-install ce-vectors counter-skew deinterlace-check display-test
+  fan-pwm g2d-convert g2d-rotate i2c-scan large-6g memcpy-bench memory-acquire nc-qualify no-manifest
+  pcie-check pin-rt rtc-alarm rtc-crystal serial-loopback serial-rt spi-loopback storage-check
+  time-check usb-camera usb-input usb-keyboard-check usb-serial usb-webcam-hotplug usbserial-probe)
 if(SUNSTONE_APPLICATION STREQUAL "")
   add_sunstone_image(sunstone-a733-os)
+elseif(SUNSTONE_APPLICATION IN_LIST os_single_source_apps)
+  add_sunstone_application(${SUNSTONE_APPLICATION}
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
+  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "hello-compute")
   set(SUNSTONE_HELLO_CLUSTER "a55" CACHE STRING "CPU-return control placement: a55 or a76")
   if(NOT SUNSTONE_HELLO_CLUSTER MATCHES "^(a55|a76)$")
@@ -101,74 +127,10 @@ elseif(SUNSTONE_APPLICATION STREQUAL "g2d-check")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-check/${g2d_check_source}"
     LIBRARIES ${g2d_check_service})
   add_sunstone_image(sunstone-a733-os-g2d-check APPLICATION g2d-check)
-elseif(SUNSTONE_APPLICATION STREQUAL "g2d-rotate")
-  # The first rotate-module stage: four degrees into disjoint rectangles (docs/g2d-os.md#rotate-module).
-  add_sunstone_application(g2d-rotate
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-rotate/main.c")
-  add_sunstone_image(sunstone-a733-os-g2d-rotate APPLICATION g2d-rotate)
-elseif(SUNSTONE_APPLICATION STREQUAL "g2d-convert")
-  add_sunstone_application(g2d-convert
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-convert/main.c")
-  add_sunstone_image(sunstone-a733-os-g2d-convert APPLICATION g2d-convert)
-elseif(SUNSTONE_APPLICATION STREQUAL "i2c-scan")
-  add_sunstone_application(i2c-scan
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/i2c-scan/main.c")
-  add_sunstone_image(sunstone-a733-os-i2c-scan APPLICATION i2c-scan)
-elseif(SUNSTONE_APPLICATION STREQUAL "adc-read")
-  add_sunstone_application(adc-read SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/adc-read/main.c")
-  add_sunstone_image(sunstone-a733-os-adc-read APPLICATION adc-read)
-elseif(SUNSTONE_APPLICATION STREQUAL "fan-pwm")
-  add_sunstone_application(fan-pwm SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/fan-pwm/main.c")
-  add_sunstone_image(sunstone-a733-os-fan-pwm APPLICATION fan-pwm)
-elseif(SUNSTONE_APPLICATION STREQUAL "ce-vectors")
-  add_sunstone_application(ce-vectors SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ce-vectors/main.c")
-  add_sunstone_image(sunstone-a733-os-ce-vectors APPLICATION ce-vectors)
-elseif(SUNSTONE_APPLICATION STREQUAL "camera-capture")
-  add_sunstone_application(camera-capture SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/camera-capture/main.c")
-  add_sunstone_image(sunstone-a733-os-camera-capture APPLICATION camera-capture)
-elseif(SUNSTONE_APPLICATION STREQUAL "display-test")
-  add_sunstone_application(display-test SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/display-test/main.c")
-  add_sunstone_image(sunstone-a733-os-display-test APPLICATION display-test)
 elseif(SUNSTONE_APPLICATION STREQUAL "i2s-loopback")
   set_property(SOURCE apps/os/audio.c APPEND PROPERTY COMPILE_DEFINITIONS SUNSTONE_I2S_LOOPBACK=1)
   add_sunstone_application(i2s-loopback SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/i2s-loopback/main.c")
   add_sunstone_image(sunstone-a733-os-i2s-loopback APPLICATION i2s-loopback)
-elseif(SUNSTONE_APPLICATION STREQUAL "spi-loopback")
-  add_sunstone_application(spi-loopback SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/spi-loopback/main.c")
-  add_sunstone_image(sunstone-a733-os-spi-loopback APPLICATION spi-loopback)
-elseif(SUNSTONE_APPLICATION STREQUAL "deinterlace-check")
-  add_sunstone_application(deinterlace-check SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/deinterlace-check/main.c")
-  add_sunstone_image(sunstone-a733-os-deinterlace-check APPLICATION deinterlace-check)
-elseif(SUNSTONE_APPLICATION STREQUAL "pcie-check")
-  add_sunstone_application(pcie-check SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/pcie-check/main.c")
-  add_sunstone_image(sunstone-a733-os-pcie-check APPLICATION pcie-check)
-elseif(SUNSTONE_APPLICATION STREQUAL "serial-loopback")
-  add_sunstone_application(serial-loopback
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/serial-loopback/main.c")
-  add_sunstone_image(sunstone-a733-os-serial-loopback APPLICATION serial-loopback)
-elseif(SUNSTONE_APPLICATION STREQUAL "serial-rt")
-  add_sunstone_application(serial-rt
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/serial-rt/main.c")
-  add_sunstone_image(sunstone-a733-os-serial-rt APPLICATION serial-rt)
-elseif(SUNSTONE_APPLICATION STREQUAL "pin-rt")
-  add_sunstone_application(pin-rt SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/pin-rt/main.c")
-  add_sunstone_image(sunstone-a733-os-pin-rt APPLICATION pin-rt)
-elseif(SUNSTONE_APPLICATION STREQUAL "rtc-alarm")
-  add_sunstone_application(rtc-alarm
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/rtc-alarm/main.c")
-  add_sunstone_image(sunstone-a733-os-rtc-alarm APPLICATION rtc-alarm)
-elseif(SUNSTONE_APPLICATION STREQUAL "rtc-crystal")
-  add_sunstone_application(rtc-crystal
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/rtc-crystal/main.c")
-  add_sunstone_image(sunstone-a733-os-rtc-crystal APPLICATION rtc-crystal)
-elseif(SUNSTONE_APPLICATION STREQUAL "counter-skew")
-  add_sunstone_application(counter-skew
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/counter-skew/main.c")
-  add_sunstone_image(sunstone-a733-os-counter-skew APPLICATION counter-skew)
-elseif(SUNSTONE_APPLICATION STREQUAL "memcpy-bench")
-  add_sunstone_application(memcpy-bench
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memcpy-bench/main.c")
-  add_sunstone_image(sunstone-a733-os-memcpy-bench APPLICATION memcpy-bench)
 elseif(SUNSTONE_APPLICATION STREQUAL "dma-events")
   include("${SUNSTONE_SOURCE_ROOT}/apps/dma-events/cmake/application.cmake")
 elseif(SUNSTONE_APPLICATION STREQUAL "usb0-hold")
@@ -191,10 +153,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
   add_sunstone_application(usb-empty-fail
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-empty-fail/main.c")
   add_sunstone_image(sunstone-a733-os-usb-empty-fail APPLICATION usb-empty-fail)
-elseif(SUNSTONE_APPLICATION STREQUAL "usbserial-probe")
-  add_sunstone_application(usbserial-probe
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usbserial-probe/main.c")
-  add_sunstone_image(sunstone-a733-os-usbserial-probe APPLICATION usbserial-probe)
 elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
   add_sunstone_application(usb-webcam
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/main.c"
@@ -202,14 +160,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam")
             "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam/camera.c"
     LIBRARIES sunstone-a733-os-video-decode)
   add_sunstone_image(sunstone-a733-os-usb-webcam APPLICATION usb-webcam)
-elseif(SUNSTONE_APPLICATION STREQUAL "usb-keyboard-check")
-  add_sunstone_application(usb-keyboard-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-keyboard-check/main.c")
-  add_sunstone_image(sunstone-a733-os-usb-keyboard-check APPLICATION usb-keyboard-check)
-elseif(SUNSTONE_APPLICATION STREQUAL "usb-webcam-hotplug")
-  add_sunstone_application(usb-webcam-hotplug
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/usb-webcam-hotplug/main.c")
-  add_sunstone_image(sunstone-a733-os-usb-webcam-hotplug APPLICATION usb-webcam-hotplug)
 elseif(SUNSTONE_APPLICATION STREQUAL "radio-scan")
   add_sunstone_application(radio-scan
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/radio-scan/main.c")
@@ -230,12 +180,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "wifi-udp-check")
     LIBRARIES sunstone-a733-os-wifi-udp-fixture)
   add_sunstone_image(sunstone-a733-os-wifi-udp-check APPLICATION wifi-udp-check)
   target_link_options(sunstone-a733-os-wifi-udp-check PRIVATE -Wl,--wrap=board_radio_client_poll)
-elseif(SUNSTONE_APPLICATION STREQUAL "time-check")
-  # The wall clock's board run (docs/designs/wall-clock.md): the Wi-Fi station keeps the network up while the network
-  # task's time client follows the server that DHCP or the volume's /sunstone/time names.
-  add_sunstone_application(time-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/time-check/main.c")
-  add_sunstone_image(sunstone-a733-os-time-check APPLICATION time-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "bluetooth-check")
   if(NOT SUNSTONE_A733_BLUETOOTH_MEASURE)
     message(FATAL_ERROR "bluetooth-check needs the Bluetooth measurement")
@@ -282,17 +226,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "heap-test")
   target_compile_definitions(heap-test PRIVATE HEAP_TEST_MODE=${SUNSTONE_HEAP_TEST_MODE}
     HEAP_TEST_NOTIFY_WAIT=${SUNSTONE_HEAP_TEST_NOTIFY_WAIT})
   add_sunstone_image(sunstone-a733-os-heap-test APPLICATION heap-test)
-elseif(SUNSTONE_APPLICATION STREQUAL "memory-acquire")
-  # Memory while the application runs (docs/designs/application-memory-layout.md, open item 2): the ledger hands out
-  # upper memory only after the address-test decode check (drivers/dram/a733_dram_decode_probe.c).
-  add_sunstone_application(memory-acquire
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/memory-acquire/main.c")
-  add_sunstone_image(sunstone-a733-os-memory-acquire APPLICATION memory-acquire)
-elseif(SUNSTONE_APPLICATION STREQUAL "nc-qualify")
-  # The board qualification of the ledger's non-cacheable conversion (docs/designs/ledger-nc.md).
-  add_sunstone_application(nc-qualify
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/nc-qualify/main.c")
-  add_sunstone_image(sunstone-a733-os-nc-qualify APPLICATION nc-qualify)
 elseif(SUNSTONE_APPLICATION STREQUAL "npu-soak")
   include("${SUNSTONE_SOURCE_ROOT}/apps/npu-soak/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os-npu-soak APPLICATION npu-soak)
@@ -312,12 +245,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "slot1-test")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/slot1-test/main.c")
   target_compile_definitions(slot1-test PRIVATE SLOT1_TEST_MODE=${SUNSTONE_SLOT1_TEST_MODE})
   add_sunstone_image(sunstone-a733-os-slot1-test APPLICATION slot1-test)
-elseif(SUNSTONE_APPLICATION STREQUAL "large-6g")
-  # 6 GiB of acquired memory: bandwidth and integrity (apps/large-6g/main.c). The ledger hands out upper memory only after
-  # the address-test decode check (drivers/dram/a733_dram_decode_probe.c).
-  add_sunstone_application(large-6g
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/large-6g/main.c")
-  add_sunstone_image(sunstone-a733-os-large-6g APPLICATION large-6g)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
   # Creates the region test file on the card through the FAT32 writer that every image links (ss_card_open on a bench
   # boot); the runner admits it on a listed scratch card (tools/storage_bounds.py admit_os).
@@ -325,20 +252,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-write-test")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/main.c"
             "${SUNSTONE_SOURCE_ROOT}/apps/storage-write-test/sha256_ce.S")
   add_sunstone_image(sunstone-a733-os-storage-write-test APPLICATION storage-write)
-elseif(SUNSTONE_APPLICATION STREQUAL "card-install")
-  # Installs files, a boot slot and the monitor package onto the card from a bench run (apps/card-install/main.c); its input
-  # comes from `apps/os/card.py install`. It links the card's boot-update calls, so the runner admits it only on a listed
-  # scratch card whose record covers the boot area (tools/storage_bounds.py admit_os).
-  add_sunstone_application(card-install
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/card-install/main.c")
-  add_sunstone_image(sunstone-a733-os-card-install APPLICATION card-install)
-elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
-  # The storage service as an application without a network sees it (apps/storage-check/main.c): a boot count on the
-  # card, read and rewritten each run. It writes the card, so the runner needs the coordinator's approval record for its
-  # bounds (tools/storage_bounds.py).
-  add_sunstone_application(storage-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-check/main.c")
-  add_sunstone_image(sunstone-a733-os-storage-check APPLICATION storage-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
   # Qualifies the storage service's file calls (include/sunstone_storage.h) on the volume.
   add_sunstone_application(storage-fs
@@ -399,10 +312,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "dram-nsi")
     message(FATAL_ERROR "SUNSTONE_DRAM_NSI_MODE is read, write or study")
   endif()
   add_sunstone_image(sunstone-a733-os-dram-nsi APPLICATION dram-nsi)
-elseif(SUNSTONE_APPLICATION STREQUAL "no-manifest")
-  # No init hook: the application tests the default placement (apps/no-manifest/main.c).
-  add_sunstone_application(no-manifest SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/no-manifest/main.c")
-  add_sunstone_image(sunstone-a733-os-no-manifest APPLICATION no-manifest)
 elseif(SUNSTONE_APPLICATION STREQUAL "hw-facts")
   if(NOT SUNSTONE_A733_HW_FACTS OR NOT SUNSTONE_A733_CPU_TOPOLOGY)
     message(FATAL_ERROR "The hardware facts image requires SUNSTONE_A733_HW_FACTS=ON and SUNSTONE_A733_CPU_TOPOLOGY=ON")
@@ -547,10 +456,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
     target_compile_definitions(gpu-lifecycle PRIVATE SUNSTONE_GPU_LIFECYCLE_RATES=1)
   endif()
   add_sunstone_image(sunstone-a733-os-gpu-lifecycle APPLICATION gpu-lifecycle)
-elseif(SUNSTONE_APPLICATION MATCHES "^usb-(input|serial|camera)$")
-  add_sunstone_application(${SUNSTONE_APPLICATION}
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/${SUNSTONE_APPLICATION}/main.c")
-  add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} APPLICATION ${SUNSTONE_APPLICATION})
 else()
   if(NOT DEFINED SUNSTONE_APPLICATION_${SUNSTONE_APPLICATION}_ROOT)
     message(FATAL_ERROR "Unknown SUNSTONE_APPLICATION: ${SUNSTONE_APPLICATION}")

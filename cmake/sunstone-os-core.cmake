@@ -1,5 +1,4 @@
 # OS implementation and device owners, independent of application sources.
-include("${CMAKE_CURRENT_LIST_DIR}/latency-instrumentation.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/codegen-align.cmake")
 option(SUNSTONE_A733_OS "Build the integrated OS image" OFF)
 option(SUNSTONE_A733_OS_SD_SDR104_200 "Use 200 MHz SDR104 at 1.8 V on SMHC0" ON)
@@ -69,16 +68,6 @@ if(NOT SUNSTONE_A733_OS AND NOT SUNSTONE_A733_OS_CORE AND NOT SUNSTONE_A733_OS_H
   return()
 endif()
 include_guard(GLOBAL)
-# The empty-port USB diagnostic (apps/usb-empty-fail) fails after measuring its owners; its build records the USB owners'
-# checkpoints and wakes for it (SUNSTONE_A733_USB_FAILURE_TEST).
-set(os_usb_failure_test OFF)
-if(SUNSTONE_APPLICATION STREQUAL "usb-empty-fail")
-  set(os_usb_failure_test ON)
-endif()
-if(SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND
-   NOT SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
-  message(FATAL_ERROR "GPU recovery qualification requires the GPU lifecycle image")
-endif()
 # The OS builds on the cached eight-core platform (cmake/a733-smp-cached.cmake): it compiles that platform's generated
 # kernel units (the partitioned scheduler's tasks.c, queue.c and event_groups.c, the port and continue-core.c).
 if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/freertos-a733-smp-cached/continue-core.c")
@@ -728,13 +717,9 @@ sunstone_scheduler_partitioned_bind(sunstone-a733-os-core "${os_cached}")
 target_link_options(sunstone-a733-os-core PRIVATE -nostdlib -static -Wl,--gc-sections
   "-Wl,-T,${os_build}/link-os.ld" -Wl,--discard-locals)
 sunstone_smp_compile(sunstone-a733-os-core)
-# Control images own PPI30 separately. Tick measurements, remote releases and
-# the TLBI fixture still need a periodic interrupt on CPU0.
+# Control images own PPI30 separately.
 if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_LATENCY_CONTROL OR
-        SUNSTONE_A733_PERF_SESSION OR SUNSTONE_LATENCY_CAUSE OR
-        SUNSTONE_APPLICATION STREQUAL "latency-cost" OR
-        (SUNSTONE_APPLICATION MATCHES "^latency(-dma)?$" AND
-         (SUNSTONE_LATENCY_TLBI OR NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$"))))
+        SUNSTONE_A733_PERF_SESSION OR SUNSTONE_LATENCY_CAUSE))
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CPU0_ONESHOT=1)
 endif()
 # A test image for the device-width table (docs/designs/unified-memory.md, "Each device has one measured width"): BASE:END
@@ -974,6 +959,7 @@ list(REMOVE_DUPLICATES os_inputs)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${os_inputs})
 set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_INPUTS "${os_inputs}")
 set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_LINK_SCRIPT "${os_build}/link-os.ld")
+list(APPEND os_service_targets a733-os-usb2-host sunstone-a733-os-sd sunstone-a733-os-storage)
 set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_DEVICE_OBJECTS "${os_service_targets}")
 
 if(SUNSTONE_GPU_TIMING)
