@@ -104,6 +104,10 @@ for name,fail_step,mutation in cases:
   if not n:return
   if n=='os_device_pool_init':ret(1)
   elif n=='os_application_activity_generation':ret(1)
+  elif n=='os_owner_memory':
+   assert u.reg_read(UC_ARM64_REG_X0)==ring_bytes and u.reg_read(UC_ARM64_REG_X1)==0
+   assert u.reg_read(UC_ARM64_REG_X2)==enums['OS_MEMORY_CACHED']
+   ret(rows_address)
   elif n=='xTaskGetSchedulerState':ret(state['scheduler'])
   elif n=='os_large_umem':ret(SCRATCH + 0x17000)
   elif n=='pvr_fw_heap_init':ret(1)
@@ -268,10 +272,13 @@ for name,fail_step,mutation in cases:
   assert get(field(entry,'os_quiesce','result'))==enums['OS_QUIESCE_DONE']
   assert bytes(u.mem_read(im.address('os_gpu_return_report'),64))==raw
   if thermal_layout is not None:
-   # The ring's rows, which os_thermal_start takes from the ledger below 4 GiB: the model's 602 hold the window's four.
+   # Let the linked thermal owner initialize its ring. Model only the ledger allocation.
+   report=thermal_capture.report
+   ring_bytes=report.RING_ROWS*report.ROW_BYTES
    rows_address=SCRATCH + 0x20000
-   rl=thermal_layout['readings'];u.mem_map(rows_address,0x9000)
-   put(rl['address']+rl['members']['rows'],rows_address,8);put(rl['address']+rl['members']['capacity'],602)
+   map_segments(u,[],extra=((rows_address,ring_bytes),))
+   hooks[im.address('os_owner_memory')]='os_owner_memory'
+   assert call('os_thermal_memory')==1
    policy=field(im.address('thermal','apps/os/thermal.c'),'os_thermal_service','policy')
    sf(policy,'a733_thermal_policy','seen',31,1);sf(policy,'a733_thermal_policy','cpu_critical_millicelsius',110000)
    for i in range(5):
@@ -279,12 +286,14 @@ for name,fail_step,mutation in cases:
     put(field(policy,'a733_thermal_policy','seen_us')+8*i,state['time_us'],8)
    call('record_reading',state['time_us'],0);call('os_thermal_record_begin')
    for n in range(1,4):
-    state['time_us']+=100000;sf(policy,'a733_thermal_policy','sequence',n)
+    state['time_us']+=report.PERIOD_US;sf(policy,'a733_thermal_policy','sequence',n)
     for i in range(5):put(field(policy,'a733_thermal_policy','seen_us')+8*i,state['time_us'],8)
     call('record_reading',state['time_us'],0)
    call('os_thermal_record_end',1)
    copied={label:bytes(u.mem_read(address,size)) for label,address,size in thermal_capture.captures(thermal_layout)}
-   label,address,size=thermal_capture.rows_capture(thermal_layout,copied);copied[label]=bytes(u.mem_read(address,size))
+   label,address,size=thermal_capture.rows_capture(thermal_layout,copied)
+   assert address==rows_address and size==4*report.ROW_BYTES
+   copied[label]=bytes(u.mem_read(address,size))
    assert thermal_capture.decode(thermal_layout,copied,epoch,generation)['classification']=='complete'
    for label,data in copied.items():(a.output/(name+'-'+label+'.bin')).write_bytes(data)
  rows.append({'name':name,'passed':True,'constructor_apis':state['setup'],'getter_calls':state['getter']})
