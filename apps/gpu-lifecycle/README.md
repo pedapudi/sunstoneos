@@ -1,7 +1,8 @@
 # Reopen and recover the GPU queue
 
 This application exercises two retained-context operations through the native
-GPU queue. The [GPU status](../../docs/status/gpu.md) lists the qualified workloads. It uses the vector-add program and source record in
+GPU queue. The [GPU status](../../docs/status/gpu.md) lists the qualified
+workloads. The application uses the vector-add program and source record in
 [queue-add](../queue-add/README.md). Every successful job adds 65 unsigned
 32-bit elements, checks every output and requires checksum 8,840. Rotating the
 vectors between jobs rejects output left by an earlier job.
@@ -35,9 +36,9 @@ worker path. Only mode 3 qualifies a timeout with a peer UPDATE pending.
 Both modes require the owner's `FAULT` record with detail `HANG` and the
 peer's `FAULT` with detail `RESET`. Each client resubmits once with new
 inputs and verifies all 65 sums. The owner fails the run with
-detail 14 unless the peer saw exactly that reset. The rule that recovery
-fails only the timed-out job is in
-[gpu-fast-path.md](../../docs/designs/gpu-fast-path.md#recovery-fails-the-timed-out-job-and-resets-the-others).
+detail 14 unless the peer saw one reset. The
+[recovery rules](../../docs/designs/gpu-fast-path.md#recovery-preserves-timely-completions-and-reports-missed-deadlines)
+distinguish missed deadlines from work lost during reset.
 This test requires the qualification-only
 `SUNSTONE_A733_OS_GPU_RECOVERY_TEST` build option. It does not establish
 recovery from a GPU that never becomes idle; uncertain idle state retains the
