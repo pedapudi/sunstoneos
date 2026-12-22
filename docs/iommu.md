@@ -186,12 +186,11 @@ drain.
   scan has already acknowledged. On a fault the camera keeps its mappings.
   Ordinary detach still permits teardown of drained, faulted masters.
   If another master remains attached, the OS unmaps the detached masters' spans
-  and releases their
-  reservations. After the last master, the owner flushes every master whose micro
-  registers it wrote in the lifetime, including masters detached earlier and
-  USB, then disables both banks,
-  releases every table and returns the clock lease. Linux has no disable path;
-  its suspend only gates the clocks. If a bank does not read back disabled,
+  and releases their reservations. The last detach flushes only the remaining
+  masters and USB. An earlier master may already have lost power. Its unmaps
+  flushed its micro-TLB and the next attach flushes it before translation.
+  The owner disables both banks, releases the tables and returns the clock
+  lease. Linux gates the clocks on suspend. If a bank does not read back disabled,
   the owner keeps the tables and the lease, because the bank may still walk them.
 - **Faults.** Device interrupts stay disabled. A scan reads both banks for
   permission and page-walk faults and reads the requested master's micro
@@ -225,7 +224,7 @@ with its permissions, refusals with no register access, fault recording, unmap,
 a map across a 4 MiB boundary, the release of every table and the lease, and a
 register that reads back a different value, which records the readback step,
 offset and value and still detaches cleanly. It also checks that the last detach
-flushes a master detached earlier, that a detach records the master's fault words
+excludes a previously detached master, that a detach records the master's fault words
 first, that a later attach failing among its micro writes leaves every master
 detachable, that G2D and the camera masters attach in either order with the same
 two prefetch words written once, that a model whose two prefetch offsets name one
