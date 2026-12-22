@@ -26,7 +26,7 @@
 #include "ssh-info.h"
 #include "sunstone_host.h"
 #include "sunstone_task_capacity.h"
-#include "sunstone_net_memory.h"
+#include "owner-memory.h"
 #include "sunstone_deadline.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -67,20 +67,7 @@ static TaskHandle_t console_task;
 static StaticTask_t console_tcb;
 SS_LINKED_TASKS(console, console_tcb);
 
-static void *zalloc(void *ctx, size_t bytes)
-{
-    (void)ctx;
-    void *p = sunstone_net_memory(bytes);
-    if (p) memset(p, 0, bytes);
-    return p;
-}
-static void release(void *ctx, void *p, size_t bytes)
-{
-    (void)ctx;
-    (void)bytes;
-    if (p) sunstone_net_memory_release(p);
-}
-static const struct ssh_env console_environment = { .alloc = zalloc, .release = release };
+static const struct ssh_env console_environment = { .alloc = os_owner_zalloc, .release = os_owner_wipe_release };
 
 /* --- the USB0 owner's side ---------------------------------------------------------------------------------------- */
 

@@ -9,7 +9,7 @@
 #include "application.h"
 #include "sunstone_ssh.h"
 #include "sunstone_net.h"
-#include "sunstone_net_memory.h"
+#include "owner-memory.h"
 #include "sunstone_deadline.h"
 #include "a733_smp_placement.h"
 #include "a733_rt_partition.h"
@@ -181,21 +181,6 @@ struct acceptor {
 
 static uint64_t now_us(void){return sunstone_deadline_now_us();}
 
-static void *zalloc(void *ctx,size_t bytes)
-{
-    (void)ctx;
-    void *p=sunstone_net_memory(bytes);
-    if(p)memset(p,0,bytes);
-    return p;
-}
-static void release(void *ctx,void *p,size_t bytes)
-{
-    (void)ctx;
-    if(!p)return;
-    volatile uint8_t *v=p;for(size_t i=0;i<bytes;++i)v[i]=0; /* keys and session state leave nothing behind */
-    sunstone_net_memory_release(p);
-}
-
 static int entropy(void *ctx,uint8_t out[32])
 {
     (void)ctx;
@@ -234,7 +219,7 @@ static enum ssh_keys authorized_keys(void *ctx,uint8_t **data,size_t *bytes)
 }
 
 static const struct ssh_env os_ssh_environment = {
-    .alloc = zalloc, .release = release, .entropy = entropy, .authorized_keys = authorized_keys,
+    .alloc = os_owner_zalloc, .release = os_owner_wipe_release, .entropy = entropy, .authorized_keys = authorized_keys,
     .log = os_log_ssh,
 };
 
@@ -719,12 +704,12 @@ static uint64_t service(struct conn *k)
 static void accept_one(void)
 {
     struct net_sock *s=ssh.accept.sock;
-    struct conn *k=zalloc(NULL,sizeof *k);
+    struct conn *k=os_owner_zalloc(NULL,sizeof *k);
     struct ssh_conn *c=k?ssh_conn_open(ssh.server,now_us()):NULL;
     if(!c){
         if(!ssh.admission_full)os_log_ssh(NULL,"SSH connection refused: insufficient network memory");
         ssh.admission_full=true;
-        if(k)release(NULL,k,sizeof *k);
+        os_owner_wipe_release(NULL,k,sizeof *k);
         /* Keep the socket's close request until the network task takes it. */
         ssh.refuse=(struct sunstone_net_call){.sock=s};
         post(&ssh.refuse,SUNSTONE_NET_CALL_CLOSE);
@@ -761,7 +746,7 @@ static int configure_commands(struct ssh_config *config)
     if (ssh.request.python_heap_bytes && __builtin_add_overflow(count, 1u, &count)) return 0;
 #endif
     if (count > SIZE_MAX / sizeof *ssh.table) return 0;
-    ssh.table = zalloc(NULL, count * sizeof *ssh.table);
+    ssh.table = os_owner_zalloc(NULL, count * sizeof *ssh.table);
     if (!ssh.table) return 0;
     size_t used = 0;
     for (size_t i = 0; i < ssh.app_count; ++i)
@@ -881,7 +866,7 @@ static void stop_service(void)
 #endif
     ssh_server_destroy(ssh.server);ssh.server=NULL;
     crypto_wipe(ssh.host_seed,sizeof ssh.host_seed);
-    release(NULL,ssh.keys,ssh.keys_bytes);ssh.keys=NULL;
+    os_owner_wipe_release(NULL,ssh.keys,ssh.keys_bytes);ssh.keys=NULL;
     close_listener();
     if(atomic_load_explicit(&ssh.finish_requested,memory_order_acquire))
         post(&ssh.end_serve,SUNSTONE_NET_CALL_END_SERVE);
@@ -930,7 +915,7 @@ static void task(void *unused)
     const uint16_t port=ssh.request.port?ssh.request.port:22u;
     enum os_ssh_phase failure=OS_SSH_CONFIG_MEMORY;
     ssh.keys_bytes=ssh.request.authorized_keys_bytes;
-    ssh.keys=ssh.keys_bytes?zalloc(NULL,ssh.keys_bytes):NULL;
+    ssh.keys=ssh.keys_bytes?os_owner_zalloc(NULL,ssh.keys_bytes):NULL;
     ssh.answer=ssh.keys||!ssh.keys_bytes;
     if(ssh.keys)memcpy(ssh.keys,ssh.request.authorized_keys,ssh.keys_bytes);
     /* The storage service mounted the card when the OS started; SSH uses the volume and does not own it. Without a
@@ -1005,7 +990,7 @@ static void task(void *unused)
         for(struct conn **pk=&ssh.conns,*k;(k=*pk);){
             if(k->closing){
                 if(!done(&k->close)){pk=&k->next;continue;}
-                *pk=k->next;if(k->ssh)ssh_conn_free(k->ssh);release(NULL,k,sizeof *k);continue;
+                *pk=k->next;if(k->ssh)ssh_conn_free(k->ssh);os_owner_wipe_release(NULL,k,sizeof *k);continue;
             }
             const uint64_t d=service(k);
             const uint8_t *out;

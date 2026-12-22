@@ -55,7 +55,7 @@ CARD = ['apps/os/volume.c', 'network/ssh/ssh_identity.c', 'drivers/storage/fat32
 CHECK_INPUTS = ['network/ssh', 'third_party/libcrux-mlkem768', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
                 'checks/ssh-pipe.c', 'checks/ssh-console.c', 'apps/os/console.c', 'apps/os/console.h', 'checks/ssh-editor.c', 'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
                 'include/fat32_rw.h', 'include/sunstone_fs.h', 'apps/os/volume.c', 'apps/os/volume.h',
-                'include/sunstone_file_request.h', 'include/sunstone_storage.h']
+                'include/sunstone_file_request.h', 'include/sunstone_storage.h', 'apps/os/owner-memory.h', 'include/umem.h']
 # The card image: one FAT32 partition from sector CARD_BASE, 512 MiB with 4 KiB clusters (FAT32 needs 65525 clusters).
 CARD_BASE = 2048
 CARD_SECTORS = 1 << 20

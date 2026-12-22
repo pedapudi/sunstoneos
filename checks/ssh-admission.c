@@ -61,8 +61,19 @@ static void give(enum pool pool,void *base)
 }
 void *pvPortMalloc(size_t n){return take(SHARED_HEAP,n,_Alignof(max_align_t));}
 void vPortFree(void *p){give(SHARED_HEAP,p);}
-void *sunstone_net_memory(size_t n){return take(OWNER_LEDGER,n,UMEM_PAGE);}
-void sunstone_net_memory_release(void *p){give(OWNER_LEDGER,p);}
+void *os_owner_memory(uint64_t n, uint64_t align, unsigned attributes)
+{
+    assert(!align && attributes == OS_MEMORY_CACHED);
+    void *p = take(OWNER_LEDGER, n, UMEM_PAGE);
+    return memset(p, 0, ((struct allocation *)p - 1)->bytes);
+}
+int os_owner_private_memory_release(void *p)
+{
+    size_t bytes = ((struct allocation *)p - 1)->bytes;
+    for (size_t i = 0; i < bytes; ++i) assert(!((uint8_t *)p)[i]);
+    give(OWNER_LEDGER, p);
+    return 1;
+}
 int os_memory_held_acquire(uint64_t n,unsigned access,void **base)
 {
     assert(access==(SS_MEMORY_READ|SS_MEMORY_WRITE));
@@ -479,9 +490,9 @@ bool os_ssh_info_complete(void *ctx,const char *command,const char *prefix,
 
 static void test_ring_memory(void)
 {
-    server.env=(struct ssh_env){.alloc=zalloc,.release=release};
+    server.env=(struct ssh_env){.alloc=os_owner_zalloc,.release=os_owner_wipe_release};
     assert(configure_commands(&server.config));
-    release(NULL,ssh.table,server.config.command_count*sizeof *ssh.table);
+    os_owner_wipe_release(NULL,ssh.table,server.config.command_count*sizeof *ssh.table);
     ssh.table=NULL;server.config.commands=NULL;server.config.command_count=0;
     struct ssh_pipe *in=ssh_pipe_open(&server,BOARD_RING_BYTES),*out=ssh_pipe_open(&server,BOARD_RING_BYTES);
     assert(in&&out&&live[OWNER_LEDGER]==2&&!live[APP_LEDGER]&&!live[SHARED_HEAP]);
