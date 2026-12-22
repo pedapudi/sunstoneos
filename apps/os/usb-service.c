@@ -16,9 +16,6 @@ static atomic_uint identity_count,serial_used;
 #define serial_SLOTS atomic_load_explicit(&serial_used,memory_order_acquire)
 static struct { struct ss_usb_camera_frame value; } *camera;
 static atomic_uint *camera_states;
-/* The host owns the published token and the JPEG gather pin. The application
- * can change the shared state, which only requests a transition. */
-static uint64_t camera_pinned;
 static atomic_uint camera_slots,camera_opening;
 enum { SERIAL_OPEN_IDLE,SERIAL_OPEN_CLAIMED,SERIAL_OPEN_PENDING,SERIAL_OPEN_DONE,SERIAL_OPEN_FAILED };
 static atomic_uint serial_open;
@@ -97,8 +94,7 @@ int ss_usb_camera_open(unsigned frames)
     unsigned idle=0;
     if(!atomic_compare_exchange_strong_explicit(&camera_opening,&idle,1,memory_order_acq_rel,memory_order_acquire))
         return os_usb_service_camera_depth()==frames?1:-1;
-    /* Clients write only lease states. Frame bounds and slice pointers remain
-     * owner-written, including while the JPEG service gathers a held frame. */
+    /* Clients write only lease states. The host owns the tokens, frame bounds and slice pointers. */
     void *views,*states;
     if(os_memory_held_acquire((uint64_t)frames*sizeof(*camera),SS_MEMORY_READ,&views)!=SS_MEMORY_OK){
         atomic_store_explicit(&camera_opening,0,memory_order_release);return -1;
@@ -305,26 +301,6 @@ LEASE_FUNCTIONS(serial,ss_usb_serial_buffer,OS_USB_SERIAL,
                 serial[i].id.attachment==v->attachment&&!atomic_load_explicit(&serial_state(i),memory_order_acquire))
 LEASE_FUNCTIONS(camera,ss_usb_camera_frame,OS_USB_CAMERA,!camera[i].value.token)
 int os_usb_service_frame(const struct ss_usb_camera_frame *v){return os_usb_service_camera(v);}
-int os_usb_service_camera_pin(uint64_t token,struct ss_usb_camera_frame *frame)
-{
-    if(!frame||!token||camera_pinned)return 0;
-    for(unsigned i=0;i<camera_SLOTS;++i){unsigned held=2;
-        if(atomic_load_explicit(&camera_states[i],memory_order_acquire)==held&&
-           camera[i].value.token==token&&
-           atomic_compare_exchange_strong_explicit(&camera_states[i],&held,4,memory_order_acq_rel,memory_order_acquire)){
-            camera_pinned=token;*frame=camera[i].value;return 1;}}
-    return 0;
-}
-void os_usb_service_camera_unpin(uint64_t token)
-{
-    if(!token||camera_pinned!=token)return;
-    for(unsigned i=0;i<camera_SLOTS;++i)if(camera[i].value.token==token){
-        unsigned pinned=4;
-        atomic_compare_exchange_strong_explicit(&camera_states[i],&pinned,2,memory_order_acq_rel,memory_order_acquire);
-        break;
-    }
-    camera_pinned=0;
-}
 void os_usb_service_serial_ports(struct os_usb_serial_port *ports)
 {serial=ports;}
 void os_usb_service_serial_identity(unsigned port,const struct ss_usb_serial_identity *v)
@@ -622,8 +598,7 @@ void os_usb_service_dispatch(void)
     }
     for(unsigned i=0;i<camera_SLOTS;++i){
         const uint64_t token=camera[i].value.token;
-        if(token&&token!=camera_pinned&&
-           (drain_camera||atomic_load_explicit(&camera_states[i],memory_order_acquire)==3)){
+        if(token&&(drain_camera||atomic_load_explicit(&camera_states[i],memory_order_acquire)==3)){
             if(ops.release)ops.release(context,OS_USB_CAMERA,token);
             camera[i].value.token=0;
             atomic_store_explicit(&camera_states[i],0,memory_order_release);

@@ -64,8 +64,6 @@ int os_usb_service_idle(void);
 unsigned os_usb_service_busy(void);
 int os_usb_service_input(const struct ss_input_event *event);
 int os_usb_service_serial(const struct ss_usb_serial_buffer *buffer);
-int os_usb_service_camera_pin(uint64_t token,struct ss_usb_camera_frame *frame);
-void os_usb_service_camera_unpin(uint64_t token);
 unsigned os_usb_service_camera_depth(void);
 /* The application's selection (ss_usb_camera_select) as a mode whose zero fields mean any; all zero without one. */
 void os_usb_service_camera_want(struct ss_usb_camera_mode *want);
