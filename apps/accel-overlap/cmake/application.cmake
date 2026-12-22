@@ -23,7 +23,17 @@ option(SUNSTONE_ACCEL_OVERLAP_WIDTH "Build accel-overlap as the GPU-alone run of
 # a models pack of four graphs (the application takes its 4 MiB GPU input with ss_memory_acquire) and the OS built with
 # SUNSTONE_ACCEL_NSI_COUNTERS.
 option(SUNSTONE_ACCEL_OVERLAP_COUNTERS "Build accel-overlap as the NSI port 6 and 18 counter calibration" OFF)
-if(SUNSTONE_ACCEL_OVERLAP_COUNTERS)
+# Only this diagnostic lowers the CPU policy trip. Keep the production alarm codes.
+option(SUNSTONE_ACCEL_OVERLAP_THERMAL "Check live queue recovery at a 44 C CPU passive trip" OFF)
+if(SUNSTONE_ACCEL_OVERLAP_THERMAL)
+  if(SUNSTONE_ACCEL_OVERLAP_LARGE OR SUNSTONE_ACCEL_OVERLAP_WIDTH OR SUNSTONE_ACCEL_OVERLAP_COUNTERS)
+    message(FATAL_ERROR "The thermal trial uses the small streaming sweep")
+  endif()
+  set(trial_mc 44000)
+  set_property(SOURCE "${SUNSTONE_SOURCE_ROOT}/apps/os/thermal.c" TARGET_DIRECTORY sunstone-a733-os-core
+               APPEND PROPERTY COMPILE_DEFINITIONS SUNSTONE_THERMAL_PERF_PASSIVE_MC=${trial_mc})
+  target_compile_definitions(accel-overlap PRIVATE ACCEL_OVERLAP_SWEEP=1 ACCEL_OVERLAP_THERMAL=${trial_mc})
+elseif(SUNSTONE_ACCEL_OVERLAP_COUNTERS)
   if(NOT SUNSTONE_ACCEL_NSI_COUNTERS)
     message(FATAL_ERROR "SUNSTONE_ACCEL_OVERLAP_COUNTERS needs the OS counter owner (SUNSTONE_ACCEL_NSI_COUNTERS)")
   endif()

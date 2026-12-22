@@ -149,7 +149,9 @@ def main():
             (recovered + 56, 119999, 'NPU drain'),
             (recovered + 12, 6 << 8, 'transitions'),
             (1456, 5000003, 'order'),
-            (1456 + 16, 5, 'GPU acceptance'),
+            (1456 + 16, 2, 'GPU acceptance'),
+            (36, 0, 'CPU endpoints'),
+            (48 + 12, 1, 'PLL_NPU'),
             (1456 + 20, 0, 'stream counts'),
             (120 + 216 + 184, 0, 'replay'),
             (120 + 216 + 8 + 76, 1, 'incorrect gpu work')):

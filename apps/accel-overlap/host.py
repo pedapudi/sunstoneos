@@ -242,8 +242,13 @@ def decode_thermal(raw, result):
         errors.append('NPU did not complete more than one queue depth after GPU refusal')
     if not step['npu_jobs'] <= recovered['npu_jobs'] == heat['npu']['pipelined_jobs']:
         errors.append('NPU drain differs from heat completions')
-    if accepted != heat['gpu']['pipelined_jobs'] or pending > min(accepted, 4):
+    # After the initial fill, every refill follows one collection from depth four.
+    if accepted < 4 or accepted != heat['gpu']['pipelined_jobs'] or pending != 3:
         errors.append('GPU acceptance or pending count inconsistent with heat drain')
+    if result['initial_top'] != 1 or result['final_top'] != 1:
+        errors.append('CPU endpoints missed the top point')
+    if result['pll']['unlocked'] or result['pll']['first_site'] or result['pll']['diff'] != '0x00000000':
+        errors.append('PLL_NPU watch reported a change or loss of lock')
     if result['stream_workers'] != 5 or not all(sweeps) or sum(sweeps) != heat['stream_sweeps'] or replay['stream_sweeps']:
         errors.append('CPU stream counts disagree with heat or replay')
     for phase, throttled in ((heat, 1), (replay, 0)):

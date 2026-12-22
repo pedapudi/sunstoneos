@@ -47,6 +47,15 @@ The separate `in_range` field compares rates with
 [historical predictions](../../docs/designs/concurrent-accel.md#stage-1b-the-loss-follows-the-number-of-cpu-streams).
 See the [measurement limits](../../docs/designs/concurrent-accel.md#sustained-progress).
 
+For the [passive cooling trial](../../docs/designs/concurrent-accel.md#passive-cooling-with-live-queues),
+add `-DSUNSTONE_ACCEL_OVERLAP_THERMAL=ON` to the small sweep build. Use this
+option only on the returning bench image. It lowers the sampled CPU passive
+trip to 44 °C for this diagnostic. The test starts below 42 °C with both
+queues open. It checks the CPU clock and voltage step, GPU refusal and drain,
+continued NPU completions, recovery to top and a short replay. Version 8
+reports these events in 1,496 bytes. Check `thermal.ok`, the runner's thermal
+history and retirement. Turn the option off to rebuild the ordinary sweep.
+
 Adding `-DSUNSTONE_ACCEL_OVERLAP_LARGE=ON` builds the larger-job sweep:
 262,144-element GPU adds in four 1 MiB output slots and a 1024x176 relu (the graphs directory names the `relu-large`
 fixture), in nine phases that add device-alone controls and three interleaved streams on one core. Each GPU phase ends

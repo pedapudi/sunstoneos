@@ -58,6 +58,9 @@ void accel_overlap_init(void);
 const uint32_t ss_result_bytes = sizeof(struct accel_overlap_counter_result);
 #elif defined(ACCEL_OVERLAP_LARGE)
 const uint32_t ss_result_bytes = sizeof(struct accel_overlap_large_result);
+#elif defined(ACCEL_OVERLAP_THERMAL)
+static struct accel_overlap_thermal_result trial;
+const uint32_t ss_result_bytes = sizeof(trial);
 #elif defined(ACCEL_OVERLAP_SWEEP)
 #define SUSTAINED_SWEEP
 const uint32_t ss_result_bytes = sizeof(struct accel_overlap_sustained_result);
@@ -107,7 +110,7 @@ static const uint32_t phase_devices[ACCEL_OVERLAP_PHASES] = {
     ACCEL_OVERLAP_GPU | ACCEL_OVERLAP_NPU | ACCEL_OVERLAP_STREAM | ACCEL_OVERLAP_PLL_CYCLES};
 #else
 /* Streaming sets (bit w: the worker on stream_core[w]): none, core 2, cores 2-4, cores 2-5 and 7, core 7 alone. */
-#ifndef ACCEL_OVERLAP_LARGE
+#ifdef SUSTAINED_SWEEP
 static const uint32_t phase_streams[ACCEL_OVERLAP_PHASES] = {0x00, 0x01, 0x07, ALL_STREAMS, 0x10};
 #endif
 #define CHASE_CORE 0u
@@ -141,6 +144,8 @@ static const uint32_t counter_modes[COUNTER_RUN_PHASES] = {0, 1, 0, 0, 1, 2, 3, 
 static struct accel_overlap_counter_result counter_result;
 #endif
 #define CHASE_LINES_FIELD large_result.chase_lines
+#elif defined(ACCEL_OVERLAP_THERMAL)
+#define SWEEP_PHASES 2u
 #else
 static struct accel_overlap_sustained_result sustained;
 static uint64_t epoch;
@@ -364,7 +369,9 @@ static void chase_task_entry(void *unused)
     uint64_t steps = 0;
     do { p = *(volatile uintptr_t *)p; ++steps; } while (p != (uintptr_t)base && steps <= lines);
     if (steps != lines) fail(0x081, (uint32_t)steps);
+#ifdef CHASE_LINES_FIELD
     CHASE_LINES_FIELD = steps;
+#endif
     atomic_store_explicit(&chase_ready, 1, memory_order_release);
     xTaskNotifyGive(main_task);
     for (;;) {
@@ -763,18 +770,26 @@ static uint32_t gpu_output_differs(uint32_t rotation)
         if (gpu_out[i] != 4u * ((i + rotation) % GPU_ELEMENTS) + 8u) return i + 1u;
     return 0;
 }
-static void gpu_submit(void)
+/* A passive trip refuses a new job but leaves accepted jobs collectible. */
+static int gpu_submit(void)
 {
-    gpu_job.sequence = ++gpu_sequence;
+    gpu_job.sequence = gpu_sequence + 1u;
+#ifdef ACCEL_OVERLAP_THERMAL
+    const int r = gpu_queue_submit(context, &gpu_job);
+    if (r == GPU_QUEUE_PARKED && !phase_index) return 0;
+#else
     const TickType_t began = xTaskGetTickCount();
     int r;
     while ((r = gpu_queue_submit(context, &gpu_job)) == GPU_QUEUE_PARKED) {
         if (xTaskGetTickCount() - began >= GPU_WAIT_TICKS) break;
         ss_progress(); vTaskDelay(1);
     }
+#endif
     if (r != GPU_QUEUE_OK) fail(0x040, (uint32_t)r);
+    ++gpu_sequence;
     /* Count only accepted work, excluding thermal parking and submission retries. */
     atomic_fetch_add_explicit(&gpu_outstanding, 1, memory_order_release);
+    return 1;
 }
 static void gpu_collect(uint32_t sequence)
 {
@@ -894,7 +909,7 @@ static void progress_row(uint64_t ticks, unsigned collected)
 #endif
 static void gpu_pipelined(struct accel_overlap_device *d)
 {
-#ifdef SUSTAINED_SWEEP
+#if defined(SUSTAINED_SWEEP) || defined(ACCEL_OVERLAP_THERMAL)
     /* A phase must never accept the last phase's output, even after a multiple of GPU_ELEMENTS jobs. */
     const uint32_t rotation = phase_index + 1u;
 #else
@@ -912,7 +927,16 @@ static void gpu_pipelined(struct accel_overlap_device *d)
     for (;;) {
         const int more = now() < atomic_load_explicit(&pipeline_end, memory_order_acquire);
         while (more && submitted - collected < GPU_PIPELINE_JOBS) {
-            gpu_slot(submitted % GPU_PIPELINE_JOBS); gpu_submit(); ++submitted;
+            gpu_slot(submitted % GPU_PIPELINE_JOBS);
+            if (!gpu_submit()) {
+#ifdef ACCEL_OVERLAP_THERMAL
+                trial.refused_us = ss_counter_ticks() / 24;
+                trial.gpu_accepted = submitted;
+                trial.gpu_pending = submitted - collected;
+#endif
+                goto drain;
+            }
+            ++submitted;
 #ifdef ACCEL_OVERLAP_LARGE
             gpu_job.binding[1].sync_bytes = 0;  /* the first job cleaned the rewritten inputs; the others leave them alone */
 #endif
@@ -932,6 +956,11 @@ static void gpu_pipelined(struct accel_overlap_device *d)
 #endif
         live_paced(t);
         counters_poll();
+    }
+drain:
+    while (collected < submitted) {
+        gpu_collect(first + collected);
+        ++collected;
     }
     d->pipelined_ticks = now() - began;
     d->pipelined_jobs = collected;
@@ -983,7 +1012,7 @@ static int at_top(void)
     return ss_clock_info(text, sizeof(text)) >= (int)sizeof(prefix) - 1 && !memcmp(text, prefix, sizeof(prefix) - 1) &&
            strstr(text, " dsu_mhz=1274 ") != NULL;
 }
-static void clock_words(void)
+static void clock_words(uint64_t words[2])
 {
     char line[192]; unsigned long v[7] = {0};
     static const char *const keys[] = {"cpu_l_mhz=", "cpu_b_mhz=", "cpu_l_mv=", "cpu_b_mv=", "transitions=", "dsu_mhz=", "core="};
@@ -995,9 +1024,91 @@ static void clock_words(void)
             for (at += strlen(keys[i]); *at >= '0' && *at <= '9'; ++at) x = x * 10 + (unsigned long)(*at - '0');
             v[i] = x;
         }
-    result.clock[0] = v[0] | v[1] << 16 | v[6] << 32 | v[4] << 40;
-    result.clock[1] = v[2] | v[3] << 16 | v[5] << 32;
+    words[0] = v[0] | v[1] << 16 | v[6] << 32 | v[4] << 40;
+    words[1] = v[2] | v[3] << 16 | v[5] << 32;
 }
+
+#ifdef ACCEL_OVERLAP_THERMAL
+/* Read the thermal publication and the CPU owner's programmed rates and selectors
+ * together at the four boundaries. The periodic history alone can miss the step. */
+static void thermal_mark(enum thermal_mark mark, uint64_t until_us)
+{
+    struct accel_overlap_thermal_sample *m = &trial.mark[mark];
+    for (;;) {
+        struct ss_thermal_status t;
+        ss_thermal_status(&t);
+        if (t.now_us >= until_us) fail(0x090 + mark, t.passive);
+        if (t.seen != 31 || t.stale || (t.cause & 6u) || t.level > 1 || (t.passive & ~9u))
+            fail(0x094, t.cause | t.passive << 8);
+        *m = (struct accel_overlap_thermal_sample){
+            .us = t.now_us, .sequence = t.sequence, .level = t.level, .seen = t.seen,
+            .passive = t.passive, .stale = t.stale, .cause = t.cause,
+            .cpu_b_mc = t.millicelsius[0], .cpu_l_mc = t.millicelsius[3],
+            .npu_jobs = atomic_load_explicit(&npu_completions, memory_order_relaxed)};
+        clock_words(m->clock);
+        const int passive = t.level == 1 && t.passive;
+        if (mark == GPU_REFUSED) {
+            /* The admission bit is visible just before the corresponding status. */
+            if (passive) return;
+        } else if (mark == CPU_STEP) {
+            if (!passive) fail(0x095, t.level);
+            if ((uint32_t)m->clock[0] == (1196u | 1404u << 16) &&
+                m->clock[1] == (800ull | 800ull << 16 | 910ull << 32) &&
+                m->npu_jobs > trial.mark[GPU_REFUSED].npu_jobs + ACCEL_OVERLAP_NPU_IN_FLIGHT) return;
+        } else if (!t.level && !t.passive && (uint32_t)m->clock[0] == (uint32_t)result.clock[0] &&
+                   m->clock[1] == result.clock[1] &&
+                   (mark != BEFORE_HEAT || (m->cpu_b_mc < 42000 && m->cpu_l_mc < 42000))) return;
+        live();
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+}
+
+static void thermal_phases(void)
+{
+    trial.trip_mc = ACCEL_OVERLAP_THERMAL;
+    thermal_mark(BEFORE_HEAT, ss_counter_ticks() / 24 + 5000000);
+    ss_activity_begin();
+    for (phase_index = 0; phase_index < SWEEP_PHASES; ++phase_index) {
+        const int heat = phase_index == 0;
+        struct accel_overlap_sweep chase = {0};
+        current = &result.phase[phase_index];
+        current->devices = ACCEL_OVERLAP_GPU | ACCEL_OVERLAP_NPU | (heat ? ACCEL_OVERLAP_STREAM : 0u);
+        atomic_store_explicit(&npu_completions, 0, memory_order_relaxed);
+        const uint64_t start = now();
+        if (heat) {
+            chase_begin(&chase);
+            stream_start(ALL_STREAMS);
+        }
+        const uint64_t duration = heat ? 20u * PIPELINE_TICKS : PIPELINE_TICKS / 10u;
+        atomic_store_explicit(&pipeline_end, now() + duration, memory_order_release);
+        npu_begin(NPU_PIPELINED);
+        gpu_pipelined(&current->gpu);
+        if (heat) {
+            if (!trial.refused_us) fail(0x096, current->gpu.pipelined_jobs);
+            /* Allow one sensor period for the status publication after the drain.
+             * The overall step deadline still starts at refusal. */
+            thermal_mark(GPU_REFUSED, ss_counter_ticks() / 24 + 25000);
+            current->throttled = 1;
+            /* Keep the other producers active until we have seen a full queue's
+             * worth of new NPU work and the intermediate CPU operating point. */
+            thermal_mark(CPU_STEP, trial.refused_us + 2000000);
+            atomic_store_explicit(&pipeline_end, now(), memory_order_release);
+            stream_stop();
+            current->stream_ticks = now() - start;
+            chase_end();
+            for (unsigned w = 0; w < STREAM_WORKERS; ++w)
+                trial.sweeps[w] = atomic_load_explicit(&stream_sweeps[w], memory_order_relaxed);
+        }
+        npu_end(NPU_PIPELINED);
+        current->ticks = now() - start;
+        if (current->gpu.pipelined_jobs < GPU_PIPELINE_JOBS || !current->overlap)
+            fail(0x097, current->gpu.pipelined_jobs);
+        if (heat) thermal_mark(CPU_RECOVERED, ss_counter_ticks() / 24 + 20000000);
+        else if (ss_throttled() || !at_top()) fail(0x098, 0);
+    }
+    ss_activity_end(1);
+}
+#endif
 
 void accel_overlap_init(void)
 {
@@ -1048,7 +1159,7 @@ void accel_overlap_main(void)
     }
     result.initial_top = (uint32_t)at_top();
     if (!result.initial_top) fail(0x072, 0);
-    clock_words();
+    clock_words(result.clock);
     const struct gpu_queue_context_config config = {.job_us = 200000, .program = &gpu_queue_program, .lease_count = 2,
         .outstanding_jobs = GPU_PIPELINE_JOBS,
         .lease = {{.address = (uintptr_t)out}, {.address = (uintptr_t)in}}};
@@ -1080,6 +1191,9 @@ void accel_overlap_main(void)
         if (now() - began > 240000000u) fail(0x078, 0);
         (void)ulTaskNotifyTake(pdTRUE, 10);
     }
+#ifdef ACCEL_OVERLAP_THERMAL
+    thermal_phases();
+#else
 #if defined(ACCEL_OVERLAP_COUNTERS)
     counters_open();
     for (phase_index = 0; phase_index < COUNTER_RUN_PHASES && counters_ok; ++phase_index) {
@@ -1158,6 +1272,7 @@ void accel_overlap_main(void)
         if (p->throttled) fail(0x076, p->throttled);
         live();
     }
+#endif
 #else
     for (phase_index = 0; phase_index < ACCEL_OVERLAP_PHASES; ++phase_index) {
         struct accel_overlap_phase *p = &result.phase[phase_index];
@@ -1235,6 +1350,12 @@ void accel_overlap_main(void)
 #else
     ss_finish(r, sizeof(*r));
 #endif
+#elif defined(ACCEL_OVERLAP_THERMAL)
+    result.phases = SWEEP_PHASES;
+    result.version = ACCEL_OVERLAP_THERMAL_VERSION;
+    result.bytes = sizeof(trial);
+    trial.base = result;
+    ss_finish(&trial, sizeof(trial));
 #elif defined(ACCEL_OVERLAP_SWEEP)
     result.version = ACCEL_OVERLAP_SUSTAINED_VERSION;
     result.bytes = sizeof(sustained);
