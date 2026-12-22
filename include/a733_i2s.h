@@ -5,6 +5,7 @@
 
 #define A733_I2S0_BASE UINT32_C(0x02532000)
 #define A733_I2S0_RXFIFO (A733_I2S0_BASE + 0x10u)
+#define A733_I2S0_TXFIFO (A733_I2S0_BASE + 0x20u)
 #define A733_I2S0_DMA_REQUEST 3u
 
 /* Normal I2S, two wire slots, MSB first, CPU supplies BCLK and LRCK.

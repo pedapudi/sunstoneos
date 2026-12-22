@@ -53,7 +53,7 @@ def main():
     (out / 'result.json').write_text(json.dumps({
         'passed': True,
         'physical_access': False,
-        'suites': 8,
+        'suites': 9,
     }, indent=2) + '\n')
 
 

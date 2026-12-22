@@ -1,6 +1,6 @@
 /* DMA0 owner and RAM-copy service (include/sunstone_dma.h, apps/os/dma-internal.h):
  * one straight-line device owner task on core 0 serving DMA0 (0x04601000, GIC INTID 143):
- * - Channel 0: I2S0 microphone receive stream (apps/os/audio.c)
+ * - Channel 0: I2S0 capture or finite output (apps/os/audio.c)
  * - Channel 1: Fixed 4 KiB RAM-to-RAM copy service (ss_dma_*)
  *
  * Secure EL3 opens DMA0 before EL1 starts (apps/os/dma-open.c: SEC=0xffff, AUTO_GATE=4,

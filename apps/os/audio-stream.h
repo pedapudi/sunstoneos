@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_OS_AUDIO_STREAM_H
 #define SUNSTONE_OS_AUDIO_STREAM_H
-/* I2S0 microphone capture stream of the integrated OS image (apps/os/audio.c).
+/* I2S0 capture and finite output stream of the integrated OS image (apps/os/audio.c).
  *
  * One client opens the stream once, before the scheduler starts, with a
  * format, a period size and, optionally, a ring of periods in a buffer that it
@@ -53,6 +53,10 @@ struct os_audio_stream_config {
      * Physical cyclic use requires measured DMA completion/reuse ordering (docs/i2s.md). */
     unsigned cyclic;
     size_t buffer_bytes; /* Complete span, including the period records. */
+    /* Configure only. In place of the RX ring, supply one period of PCM
+     * kept valid for the stream lifetime and immutable through each run.
+     * A run ends automatically after one period plus one silent DMA burst. */
+    const void *playback;
 };
 /* One delivered period. data lies in the client's buffer and stays valid
  * until the client releases it. The two counter-clock times bracket the
@@ -88,6 +92,9 @@ int os_audio_stream_configure(const struct os_audio_stream_config *);
  * previous run are released. 1 started or already running, 0 the previous
  * run is still stopping, -1 failed or no ring. */
 int os_audio_stream_start(void);
+/* Internal TX check. 1 DMA retired and FIFO drained, 0 pending, -1 failed,
+ * canceled or no playback run. Wire timing still needs physical validation. */
+int os_audio_stream_played(void);
 /* The next period of the current run, in order: 1 delivered, 0 none yet,
  * -1 failed. */
 int os_audio_stream_read(struct os_audio_period *);

@@ -2,9 +2,9 @@
 
 The integrated OS provides finite I2S0 header capture, immediate or paced PCM
 replay, and Bluetooth Hands-Free Profile (HFP) audio. The internal I2S0
-stream interface also implements cyclic receive. The board has no built-in
+stream interface also implements cyclic receive and finite output. The board has no built-in
 microphone and no external I2S microphone is attached. The integrated OS
-has no I2S0 header playback, I2S1 Bluetooth PCM or I2S3 HDMI audio service.
+has no application playback API for I2S0, I2S1 Bluetooth PCM or I2S3 HDMI audio.
 [Board wiring](../board-wiring.md) · [I2S0 interface](../i2s.md)
 
 ## Capabilities
@@ -12,6 +12,7 @@ has no I2S0 header playback, I2S1 Bluetooth PCM or I2S3 HDMI audio service.
 | Path | Evidence and limits |
 | --- | --- |
 | I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation and overrun. It verifies rollback after partial clock setup and failed DMA submission, including a cyclic failure after enable. A channel that ignores disable fails shutdown after a 10 ms drain timeout in the model. The current owner still needs physical qualification. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
+| I2S0 finite output | The [shared owner model](../../checks/dma-audio-owner.py) checks one 48 kHz stereo period, the silent tail, concurrent RAM copy, cancellation and failed drain. The [internal interface](../i2s.md#finite-output) has no board evidence. |
 | I2S0 internal loopback on port 3-3 | A standalone board diagnostic copied 72 receive periods in three 16 kHz mono, 32-bit rounds and exercised cyclic cancellation, drain and raw-ring overrun. The controller routed its transmit pattern internally. [Audio evidence](../evidence/audio.jsonl) |
 | I2S0 biased header input on port 3-3 | A returning OS fixture captured 8,192 zero samples in four 4,096-byte periods at 16 kHz mono. Open took 738 µs and capture through stop took 514.143 ms for 512 ms of nominal audio. The fixture drained DMA0 and returned to ROM. The pull-down on the empty input supplied defined silence. [Audio evidence](../evidence/audio.jsonl) |
 | Application PCM replay | The generic capture API accepts recorded PCM from application memory and can pace delivery against cumulative sample duration. The OS can exercise the external speech recognizer with recorded 16 kHz mono input while microphone hardware is unavailable. [Replay check](../../checks/os-audio-replay.py) · [Application ABI](../../include/sunstone_app.h) |
@@ -36,7 +37,9 @@ has no I2S0 header playback, I2S1 Bluetooth PCM or I2S3 HDMI audio service.
    recognizable microphone input and safe shutdown. Exercise the external
    recognizer through the application ABI with replay before comparing live
    microphone results.
-4. Add and qualify transmit ownership for the I2S0 header and HDMI. For HDMI,
+4. Check the first and last PCM words on PB7 against BCLK and LRCK. Verify
+   slot order, end silence and shutdown before exposing playback to applications.
+   For HDMI, bind the transmitter to the display and DMA owners, then
    validate the selected sink's audio support, continuous output and serializer
    drain before releasing DMA and clock resources.
 
