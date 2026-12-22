@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""Check generic recorded and paced capture under sanitizers and AArch64 emulation.
-
-The production capture unit is compiled with the I2S feature absent. Only
-the clock, application liveness and the memory service that holds the open's
-buffer are modeled; the application hands replay its recorded PCM directly. The
-open's format and buffer, one source per boot, output bytes, frame counts,
-source preservation, container headroom, pacing, EOF and refusals execute the
-actual C implementation. No board or USB device is opened.
-"""
+"""Check independent PCM replay and modeled I2S capture under sanitizers and AArch64 emulation."""
 import argparse
 import hashlib
 import json
@@ -21,10 +13,8 @@ from unicorn.arm64_const import UC_ARM64_REG_SP, UC_ARM64_REG_X0
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--build', '{build:sup}', '--output', '{output}']]
-CASES = ['recorded-sequences-tail-and-headroom', 'paced-windows-and-stale-sequences',
-         'short-tail-refused', 'format-range-memory-and-lifecycle-refusals',
-         'all-container-formats-after-WAV-header', 'clock-regression-retained',
-         'source-required-and-application-ended', 'fractional-deadline-and-late-consumer']
+CASES = ['independent-readers-and-capture', 'fractional-deadline-and-late-consumer',
+         'container-widths-and-short-tail', 'invalid-input-and-deadline-overflow']
 
 
 def main():
@@ -74,10 +64,10 @@ def main():
     record = {'passed': True, 'physical_access': False, 'cases': CASES, 'commands': [host, cross],
               'image_sha256': hashlib.sha256((a.output / 'replay.elf').read_bytes()).hexdigest(),
               'sources_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in
-                                 ('apps/os/capture.c', 'apps/os/capture.h', 'checks/os-audio-replay.c',
+                                 ('apps/os/capture.c', 'include/sunstone_replay.h', 'checks/os-audio-replay.c',
                                   'checks/os-audio-replay.py')}}
     (a.output / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
-    print('PASS recorded/paced capture: sanitizers and AArch64, no microphone or application dependency')
+    print('PASS independent PCM replay: sanitizers and AArch64, no microphone or application dependency')
 
 
 if __name__ == '__main__':

@@ -266,35 +266,18 @@ int ss_i2s_play_done(void);
  * means teardown is pending. A cancelled clip never reports play_done == 1.
  * Samples already sent cannot be recalled. */
 int ss_i2s_play_stop(void);
-/* Capture has two sources, and the open names one; the first open of a boot fixes the source and the format.
- * rate_hz 8000 to 192000, channels 1 or 2, 1 <= min_frames <= max_frames. Either open takes a PCM buffer for
- * max_frames frames from the ledger, with SS_CAPTURE_HEADROOM before it; the application's tasks can read and write the
- * PCM and the headroom, and the capture service keeps the buffer for as long as the OS runs.
- *
- * ss_capture_open: the I2S microphone. bits must be 16 and the hardware must support the rate. The first open starts
- * the I2S stream (its audio PLL, pins and controller) and waits for it; each capture is then max_frames frames.
- * 1 opened or previously opened in the same format, -1 refused: another format or source, no memory, or a stream that
- * did not come up. */
+/* The first I2S open fixes the format for this boot. Use 16-bit samples,
+ * one or two channels, a supported rate between 8000 and 192000 Hz and
+ * 1 <= min_frames <= max_frames. Each capture fills max_frames frames.
+ * The first open allocates the buffer and starts the stream. Returns 1 on
+ * success or a matching repeat open, -1 on failure.
+ * For independent replay of recorded PCM, include sunstone_replay.h. */
 int ss_capture_open(const struct ss_audio_format *format);
-/* Capture for sequence number `sequence` in the open's format from the open's source; a later sequence releases
- * earlier buffers. 1: *pcm and *bytes describe the samples, and the
- * SS_CAPTURE_HEADROOM bytes before *pcm are the caller's to overwrite (for
- * a container header); 0: in progress; -1: refused, ended or not opened. */
+/* A later sequence releases the previous samples. On success (1), the
+ * caller can write the PCM and the SS_CAPTURE_HEADROOM bytes before it.
+ * Returns 0 while pending and -1 on failure or before open. */
 #define SS_CAPTURE_HEADROOM 64u
 int ss_capture(uint32_t sequence, void **pcm, size_t *bytes);
-/* ss_capture_replay_open: recorded raw PCM in the application's memory (for example a file under /input/ that it
- * read, after any container header), bytes long, in the format given (bits 16, 24 or 32). No device is touched. frames
- * is the window size within min_frames..max_frames. A shorter final window is delivered only if it still meets
- * min_frames. paced is 0 or 1. The memory must stay unchanged while replay is used.
- * One application task opens replay once, then calls ss_capture with consecutive
- * sequences starting at 1. Results are copied into capture storage with writable
- * headroom. Repeating a completed sequence returns the same bytes. The next
- * sequence releases that output; earlier sequences are then refused.
- * Pacing starts at the first request and follows cumulative frame duration.
- * A late consumer catches up to that clock. No wait, device or sample conversion
- * occurs inside this call. 1 opened, 0 refused; ss_capture returns -1 at EOF. */
-int ss_capture_replay_open(const struct ss_audio_format *format, const void *pcm, size_t bytes, uint32_t frames,
-                           uint32_t paced);
 /* Host channel. A request carries an operation number below 0x80 other than
  * the OS reports 0x05 to 0x08: the application owns the rest. The OS passes the next request only after the USB transfer of the
  * previous reply has completed, so each request also confirms delivery of

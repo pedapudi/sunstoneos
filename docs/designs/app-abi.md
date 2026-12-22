@@ -466,29 +466,27 @@ and `usb-camera` each build without external application sources. The software
 ownership contract does not establish physical DMA drain or hotplug
 qualification.
 
-## Recorded PCM can use the capture interface without a device
+## Replay recorded PCM independently of I2S capture
 
-`ss_capture_replay_open(format, pcm, bytes, frames, paced)` delivers recorded
-raw PCM from the application's memory (for example a file under `/input/` read
-after its container header) through `ss_capture`, with no device. The source
-format is the given sample rate, channel count and signed little-endian sample
-width; replay accepts one or two channels and 16-, 24- or 32-bit containers.
-`frames` is the window size within the format's frame bounds. The memory must
-stay unchanged while replay is used. Replay excludes an open I2S capture.
+Include [sunstone_replay.h](../../include/sunstone_replay.h) and give each
+reader its own `struct ss_replay`. Call
+`ss_replay_open(&reader, &format, pcm, bytes, frames, paced)` with raw samples
+after any container header. Use 8,000 to 192,000 Hz, one or two interleaved
+channels and signed little-endian 16-, 24- or 32-bit samples. Supply at least
+one full window of `frames` within the format's frame bounds. Opening or
+restarting a reader returns 1 on success and 0 on invalid input.
 
-One application task then calls `ss_capture` with consecutive sequences
-starting at 1. Success returns one copied window in the ordinary capture
-buffer, with 64 writable bytes before the PCM. Repeating a completed sequence
-returns the same output. Requesting the next sequence releases the earlier
-output; stale sequences are refused even while pacing is pending. EOF returns
--1 without changing the output arguments. A shorter final window succeeds only
-when it meets the format's minimum frame count.
+`ss_replay_next(&reader, &pcm_view, &bytes_read)` returns 1 with a
+`const void *` into the recording and the window size in bytes. Keep the
+recording unchanged while using the reader or any view. Replay allocates
+no capture buffer and supplies no writable headroom. The last window can
+be shorter if it meets `min_frames`. The call returns 0 at end of input
+and -1 on error, leaving both outputs unchanged.
 
-With `paced=1`, the first request starts a recording clock. A window becomes
-available after its cumulative frame duration, rounded up to the architectural
-counter tick. Later windows follow that same clock, so a late consumer catches
-up without adding drift. Calls return 0 while waiting. With `paced=0`, copied
-windows are available immediately.
+With `paced=1`, the first read starts the clock. Each read sleeps until
+the cumulative frame duration has elapsed, rounded up to an absolute
+microsecond deadline. Late readers catch up without accumulating drift.
+With `paced=0`, reads return immediately.
 
 ## Validation and limits
 
@@ -496,8 +494,8 @@ windows are available immediately.
   hello-compute at input boundaries.
 - `checks/all-services.py`: the all-services image's result layout, pool
   snapshot ring, inputs and loopback echo peer.
-- `checks/os-audio-replay.py`: the production capture implementation compiled
-  without I2S support, under AddressSanitizer, UndefinedBehaviorSanitizer and
+- `checks/os-audio-replay.py`: independent readers alongside modeled I2S
+  capture under AddressSanitizer, UndefinedBehaviorSanitizer and
   AArch64 instruction emulation.
 - `checks/storage-fence.py`: the card write fence's edges and the slot-update
   window.
