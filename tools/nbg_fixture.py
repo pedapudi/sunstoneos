@@ -44,19 +44,25 @@ def widen(data, inputs, outputs):
     return rewrite(data, edit)
 
 
-def long_relu(data):
-    """Repeat the reviewed activation on the same input and output. Two half-fetch bodies require a LINK."""
+def long_graph(data, entry):
+    """Repeat one NN or activation operation on the same input and output. Two half-fetch bodies require a LINK."""
+    count = (1 << 15) * 8 // 32
+
     def edit(s):
-        # One 32-byte activation state per operation. Keep the prefix and its patch once.
-        assert struct.unpack_from('<8I', s[OPERATION], 32) == (7, 0, 0, 1, 1, 4, 0, 0)
+        # One 32-byte state per operation. Keep the prefix and its patch once.
+        kind, *fields = struct.unpack_from('<8I', s[OPERATION], 32)
+        assert kind in (2, 7) and fields == [0, 0, 1, 1, 4, 0, 0]
         assert struct.unpack_from('<II', s[STATE_TABLE], 8) == (40, 32)
-        count = (1 << 15) * 8 // 32
         struct.pack_into('<I', s[NETWORK_INFO], 76, count)
         struct.pack_into('<I', s[LAYER], 68, count)
         s[NN] *= count
         s[PATCH] += s[PATCH][28:] * (count - 1)
         s[STATE_TABLE] += s[STATE_TABLE][8:] * (count - 1)
-        # Each activation gets a private descriptor, a state index and four patches.
+        # Each operation gets a private descriptor, a state index and four patches.
         for i in range(1, count):
-            s[OPERATION] += struct.pack('<8I', 7, i, 0, i + 1, 1 + 4 * i, 4, 0, i)
+            s[OPERATION] += struct.pack('<8I', kind, i, 0, i + 1, 1 + 4 * i, 4, 0, i)
+    # Keep the catalogue consistent with the repeated single-state body.
+    for field in ('nn_operations', 'descriptor_patches', 'state_patches'):
+        entry[field] *= count
+    entry['command_body_bytes'] += 32 * (count - 1)
     return rewrite(data, edit)

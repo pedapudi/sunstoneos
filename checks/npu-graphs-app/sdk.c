@@ -14,7 +14,7 @@
  * - ss_finish (apps/os/application.c) waits for the NPU client's report, which only the close publishes: a finish before the
  *   close stops at detail 0x75f.
  * Jobs compute the graphs this model knows (graph-add: float16 inputs summed to int16 at fixed position 12; graph-relu:
- * int16 at fixed position 13), so a linked pair gives the output the device would. Any other graph gives its reference only
+ * int16 at fixed position 13; graph-mul: exact Q13 times Q12 products stored in Q12). Other graphs give their reference only
  * for its own reference input. */
 #include "sunstone_app.h"
 #include "sunstone_npu_queue.h"
@@ -26,7 +26,7 @@
 
 struct model_graph { int kind; unsigned inputs, outputs; size_t in_bytes[4], out_bytes[4]; size_t read, write; };
 extern const struct model_graph model_graphs[];
-enum { OTHER, ADD, RELU };
+enum { OTHER, ADD, RELU, MUL };
 
 void npu_graphs_init(void);
 void npu_graphs_main(void);
@@ -121,6 +121,16 @@ static void compute(const struct model_graph *g, const struct npu_graph_vector *
             double s = rint(((double)a[i] + (double)b[i]) * 4096.0);
             if (s != s) s = 0;   /* a NaN input (int16 bits read as float16 by a wrong link): any value fails the reference */
             o[i] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
+        }
+        return;
+    }
+    if (g->kind == MUL) {
+        const int16_t *a = (const int16_t *)in[0], *b = (const int16_t *)in[1];
+        int16_t *o = (int16_t *)out[0];
+        for (size_t i = 0; i < g->out_bytes[0] / 2; ++i) {
+            int32_t product = (int32_t)a[i] * b[i];
+            if (product % 8192 || product / 8192 < INT16_MIN || product / 8192 > INT16_MAX) abort();
+            o[i] = (int16_t)(product / 8192);
         }
         return;
     }
@@ -294,6 +304,7 @@ int ss_npu_queue_status(struct ss_npu_queue *q, struct ss_npu_fence f)
             /* Inject a missing second part only on reuse. A stale output
              * from the control pair would hide it unless cleared first. */
             if (p && joined_jobs > 1 && getenv("DROP_JOINED_REPLAY")) break;
+            if (k->slot == SEQUENCE_SLOT && !p && joined_jobs == 1 && getenv("DROP_FIRST_AFTER_IDLE")) continue;
             const unsigned slot = k->slot == SEQUENCE_SLOT ? sequence_part[p] : k->slot;
             compute(&model_graphs[slot], vector(npu_graph_count + slot), ring.in[slot], ring.out[slot]);
         }

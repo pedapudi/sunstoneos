@@ -593,7 +593,7 @@ static unsigned queue_stop, queue_jobs;       /* QUEUE_STOP: the stop of an open
 uint64_t npu_runtime_queue_lock(void) { taskENTER_CRITICAL(); return 0; }
 void npu_runtime_queue_unlock(uint64_t saved) { assert(!saved); taskEXIT_CRITICAL(); }
 static struct npu_runtime_queue *joined_queue;
-static struct npu_runtime_model long_graph;
+static struct npu_runtime_model long_pair[2];
 static int fake_start(void *context, const struct a733_npu_command *c, uint64_t t)
 {
     struct npu_runtime_queue *d = context;
@@ -735,7 +735,7 @@ static void check_sequence(struct ss_npu_queue *q)
     const uint8_t *stream = (const uint8_t *)joined->command.cpu;
     assert(first->stream_bytes > 32 && first->stream_bytes <= A733_NPU_FETCH_BYTES);
     assert(second->stream_bytes <= A733_NPU_FETCH_BYTES && second->stream_bytes < joined->stream_bytes);
-    assert((joined->stream_bytes > A733_NPU_FETCH_BYTES) == (long_graph.data != NULL));
+    assert((joined->stream_bytes > A733_NPU_FETCH_BYTES) == (long_pair[0].data != NULL));
     assert(!memcmp(stream, (const void *)first->command.cpu, first->stream_bytes - 32));
     assert(!memcmp(stream + joined->stream_bytes - second->stream_bytes, (const void *)second->command.cpu, second->stream_bytes));
     const uint32_t *tail = (const uint32_t *)(stream + joined->stream_bytes);
@@ -845,8 +845,9 @@ static void queue_client(void *unused)
         assert(opened == 0);
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(25));
     }
-    const struct npu_runtime_model *registration = long_graph.data ? &long_graph : &os_npu_models[register_model];
+    const struct npu_runtime_model *registration = &os_npu_models[register_model];
     for (unsigned i = 0; i < register_later; ++i) {
+        if (long_pair[0].data) registration = &long_pair[i];
         unsigned entry = UINT32_MAX;
         if (os_npu_register(registration->data, registration->bytes, &entry) != 1 || entry != i) {
             fprintf(stderr, "registration %u refused (%u)\n", i, npu.device->runtime.register_refusal);
@@ -902,7 +903,7 @@ static void queue_client(void *unused)
     struct ss_npu_queue *q = NULL;
     for (unsigned spin = 0;; ++spin) {
         const struct ss_npu_queue_edge edge = {0, 0, 1, 0};
-        const int r = ss_npu_queue_open_linked(os_npu_in_flight(), os_npu_sequences(), &edge, long_graph.data != NULL, &q);
+        const int r = ss_npu_queue_open_linked(os_npu_in_flight(), os_npu_sequences(), &edge, long_pair[0].data != NULL, &q);
         if (r == 1) break;
         assert(r == 0 && spin < 100000);
         if (!spin && getenv("STALE_QUEUE")) {
@@ -1576,14 +1577,19 @@ int main(int argc, char **argv)
      * sizes every slot for the largest graph, to compare the totals. */
     queue_stop = getenv("QUEUE_STOP") != NULL;
     if (mode == 33 && getenv("REGISTER_LATER")) {
-        if (getenv("LONG_RELU")) {
-            FILE *f = fopen(getenv("LONG_RELU"), "rb");
-            void *data = malloc(bounds.graph_bytes);
-            assert(f && data && fread(data, 1, bounds.graph_bytes, f) == bounds.graph_bytes && fgetc(f) == EOF);
-            fclose(f);
-            long_graph = (struct npu_runtime_model){data, bounds.graph_bytes};
-        }
         register_later = (unsigned)atoi(getenv("REGISTER_LATER"));
+        if (getenv("LONG_FIRST")) {
+            assert(register_later == 2 && getenv("LONG_SECOND"));
+            for (unsigned i = 0; i < 2; ++i) {
+                FILE *f = fopen(getenv(i ? "LONG_SECOND" : "LONG_FIRST"), "rb");
+                void *data = malloc(bounds.graph_bytes);
+                assert(f && data);
+                size_t bytes = fread(data, 1, bounds.graph_bytes, f);
+                assert(bytes && fgetc(f) == EOF && !ferror(f));
+                fclose(f);
+                long_pair[i] = (struct npu_runtime_model){data, bytes};
+            }
+        }
         register_model = getenv("REGISTER_MODEL") ? (unsigned)atoi(getenv("REGISTER_MODEL")) : 0;
         assert(register_later && register_model < os_npu_model_count && bounds.graph_bytes && bounds.tensor_bytes);
     }

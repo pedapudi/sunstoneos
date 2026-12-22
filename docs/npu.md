@@ -274,8 +274,9 @@ execution from the fault, power, operator and workload coverage still
 needed. The [public queue check](../checks/os-npu-service.py) exercises the
 native loader and ring through two submissions of a 524,520-byte sequence
 with modeled completion interrupts. The [application check](../checks/npu-graphs-app.py)
-runs the init hook with both supported IRQ routes and computes the ReLU
-outputs on the host. A fixed producer core would fail one of these cases.
+runs the init hook with both supported IRQ routes. It computes ReLU and
+fixed-point products on the host and uses the simulator reference for Swish.
+A fixed producer core would fail one of these cases.
 
 ### Prepare the two-fetch ReLU pair
 
@@ -294,7 +295,8 @@ per slot. Each graph fits in one fetch. Joining the two graphs requires a
 LINK between them. ReLU applied twice gives the same reference output.
 
 Export `SUNSTONE_NPU_MODEL_DB=DIR/models.json` before configuring the
-image. From the source root, select `-DSUNSTONE_APPLICATION=npu-graphs`
+image. From the source root, select `-DSUNSTONE_A733_OS=ON` and
+`-DSUNSTONE_APPLICATION=npu-graphs`
 and pass `"-DSUNSTONE_APPLICATION_npu-graphs_ROOT=$PWD/apps/npu-graphs"`
 to [configure.py](../tools/configure.py). Set `SUNSTONE_NPU_GRAPHS_ARTIFACTS`,
 `SUNSTONE_NPU_GRAPHS_MODELS` and `SUNSTONE_NPU_DECLARATION` to
@@ -302,7 +304,8 @@ to [configure.py](../tools/configure.py). Set `SUNSTONE_NPU_GRAPHS_ARTIFACTS`,
 Enable `SUNSTONE_NPU_GRAPHS_QUEUE` and set `SUNSTONE_NPU_GRAPHS_QUEUE_DEFS`
 to `NPU_GRAPHS_JOINED=1;QUEUE_JOBS=1;QUEUE_KMAX=1;JOINED_ROUNDS=2`
 to keep the long run short. Use `queue_expectation([1], 1, joined=2)`
-from the [receipt decoder](../apps/npu-graphs/host.py).
+from the [receipt decoder](../apps/npu-graphs/host.py). Build the
+`sunstone-a733-os` target.
 
 The application clears both outputs before the first joined job after a
 20 ms gap and again before a final replay. It checks both against the
@@ -310,3 +313,22 @@ original reference and requires one fence per joined submission. Confirm
 the actual gate and resume counts in the OS report. Output equality checks
 the inter-graph dependency and final writes. It cannot distinguish identical
 repeated writes within a graph.
+
+### Prepare Swish and multiplication across two fetches
+
+Add `--graph graph-swish` to the [two-fetch recipe](#prepare-the-two-fetch-relu-pair).
+The second slot multiplies the Swish output by −2. Both graphs repeat
+their operation on unchanged inputs. The CPU writes the factor and leaves
+the linked input for the NPU.
+
+The [reviewed graphs](../tools/npu-fixtures.json) use signed 16-bit codes.
+Swish and the first multiplier input have 13 fractional bits. The factor
+and product have 12. For a Swish code `s`, the product code is
+`(s / 8192) × (−2) × 4096 = −s`. The preparation tool requires both signs
+and rejects −32768 because its negation would overflow.
+
+After idle and on replay, the application compares the intermediate tensor
+with the pinned Swish simulator output and the final tensor with its
+precomputed negation. The [host queue check](../checks/os-npu-service.py)
+loads both graphs and models completion. Only a board run can establish
+that the NPU computes both results across the LINK.
