@@ -59,10 +59,10 @@ records its result code, the source line in `cube.c` and the number of frames co
 A completed frame can still be waiting for its comparison. The [board measurement](../../docs/evidence/gpu-vulkan-on-board.jsonl)
 records the A76 compilation time, pixel comparisons and GPU receipt.
 
-## Run one ShuffleNetV2 inference per draw pair
+## Run one NPU inference per draw pair
 
 Build the same application with `-DSUNSTONE_NPU_WAKE_TIMING=ON` to record
-NPU interrupt times. Use the [published graph](../../docs/designs/npu-full-model.md)
+NPU interrupt times. For a single input, use the [published ShuffleNetV2 graph](../../docs/designs/npu-full-model.md)
 and the artifact map in `$ARTIFACTS`. Verify the graph, input and reference
 against the catalogue before packing them in a fresh directory.
 
@@ -78,16 +78,30 @@ Add `--input models="$B/pack/models.region" --input vectors="$B/pack/vectors.reg
 to the five cube inputs. The pack contains the reference, so the application
 does not link `reference.c`. Supplying only one of the two files fails the run.
 
-A worker on the NPU interrupt core keeps the graph resident. Before each pair
-it fills both output bytes with `0xa5`, submits one job and signals the main
-task to start drawing. The worker waits for the NPU fence, acquires the output
-and compares both bytes before accepting another pair. It drains the last job
-and closes the queue even if Vulkan returns an error.
+For a graph with two inputs, pack two sets of verified inputs and references
+separately with `tools/npu-external-pack.py`. Check that the two
+`models.region` files match and use one of them. Concatenate the two
+`vectors.region` files in draw order. Each record holds the input tensors
+back to back, followed by the single output reference. The reference and
+the next record each start on a 4 KiB boundary. The worker checks the file
+length against the graph’s tensor sizes and rejects identical references
+so that reusing the previous output fails the comparison.
+
+A worker on the NPU interrupt core keeps the graph resident. It reuses
+the single input or alternates between the two records on successive draw
+pairs. Before each submission it sets every output byte to the bitwise
+complement of the expected byte, so the comparison catches unwritten bytes.
+After submission it signals the main task to start drawing. It waits for
+the NPU fence, acquires the output and compares every byte before accepting
+another pair. It drains the last job and closes the queue even if Vulkan
+returns an error.
 
 Version 4 uses 2,704 bytes. It adds a job count, 30 sets of timestamps, a
 mismatch mask and the worker core. Bit zero marks a mismatch on the first
-pair. The reference bytes are 0 and 255. Both saturate, so equality gives
-little evidence of classification accuracy.
+pair. Record the hashes of both uploaded files with the run because the
+result omits the graph identity and tensor sizes. ShuffleNetV2’s two
+reference bytes are 0 and 255. Both saturate, so equality gives little
+evidence of classification accuracy.
 
 For each pair `npu_overlap_us` measures the intersection of two intervals on
 the 24 MHz virtual counter.

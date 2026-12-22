@@ -75,9 +75,10 @@ static int load(const char *path, struct ss_span *span)
     return 0;
 }
 
-/* One resident ShuffleNetV2 graph. The external pack puts the input and
- * SDK reference on separate pages. Both output bytes saturate. */
-enum { INPUT_BYTES = 224 * 224 * 3, REFERENCE_OFFSET = (INPUT_BYTES + 4095) & ~4095 };
+/* tools/npu-external-pack.py concatenates inputs, then starts the
+ * reference and the next record on 4 KiB boundaries. */
+static size_t page_bytes(size_t bytes) { return (bytes + 4095) & ~(size_t)4095; }
+
 static struct ss_span models, vectors;
 static StaticTask_t producer_tcb;
 SS_LINKED_TASKS(inference, producer_tcb);
@@ -112,27 +113,44 @@ static void infer(void *arg)
     TaskHandle_t main = arg;
     struct ss_npu_queue *q;
     ss_npu_handle graph;
-    struct ss_npu_tensor in, out, extra;
+    struct ss_npu_tensor in[2] = {0}, out, extra;
     const struct ss_npu_config config = {.slots = 1, .graphs = 1, .in_flight = 2,
                                          .pack = models.base, .pack_bytes = models.bytes};
     uint64_t deadline = cube_now_us() + 2000000;
     while (pending(ss_npu_open(&config), 10, deadline)) {}
     while (pending(ss_npu_queue_open(2, 0, &q), 11, deadline)) {}
     if (!ss_npu_queue_register(q, 0, &graph) ||
-        !ss_npu_queue_tensor(q, graph, SS_NPU_INPUT, 0, &in) || in.bytes != INPUT_BYTES ||
-        !ss_npu_queue_tensor(q, graph, SS_NPU_OUTPUT, 0, &out) || out.bytes != 2 ||
-        ss_npu_queue_tensor(q, graph, SS_NPU_INPUT, 1, &extra) ||
+        !ss_npu_queue_tensor(q, graph, SS_NPU_INPUT, 0, &in[0]) ||
+        !ss_npu_queue_tensor(q, graph, SS_NPU_OUTPUT, 0, &out) ||
+        ss_npu_queue_tensor(q, graph, SS_NPU_INPUT, 2, &extra) ||
         ss_npu_queue_tensor(q, graph, SS_NPU_OUTPUT, 1, &extra)) ss_fail(12);
-    memcpy(in.data, vectors.base, in.bytes);
-    if (!ss_npu_queue_dirty(q, graph, SS_NPU_INPUT, 0, 0, in.bytes)) ss_fail(13);
-    const uint8_t *expected = (const uint8_t *)vectors.base + REFERENCE_OFFSET;
+    const unsigned inputs = ss_npu_queue_tensor(q, graph, SS_NPU_INPUT, 1, &in[1]) ? 2 : 1;
+    const size_t offset = page_bytes(in[0].bytes + in[1].bytes);
+    const size_t stride = offset + page_bytes(out.bytes);
+    const uint8_t *base = vectors.base;
+    /* Two inputs require two distinct answers. A truncated file must
+     * never turn the alternating check into a repeat of the first job. */
+    if (vectors.bytes != inputs * stride ||
+        (inputs == 2 && !memcmp(base + offset, base + stride + offset, out.bytes))) ss_fail(5);
     xTaskNotifyGive(main);
     for (;;) {
         uint32_t pair;
         if (!xTaskNotifyWait(0, UINT32_MAX, &pair, portMAX_DELAY)) ss_fail(14);
         if (pair == PAIRS) break;
         if (pair != result.jobs || pair >= PAIRS) ss_fail_value(15, pair);
-        memset(out.data, 0xa5, out.bytes);
+        const uint8_t *record = base + (pair % inputs) * stride;
+        const uint8_t *expected = record + offset;
+        if (!pair || inputs == 2) {
+            const uint8_t *src = record;
+            for (unsigned i = 0; i < inputs; ++i) {
+                memcpy(in[i].data, src, in[i].bytes);
+                if (!ss_npu_queue_dirty(q, graph, SS_NPU_INPUT, i, 0, in[i].bytes)) ss_fail(13);
+                src += in[i].bytes;
+            }
+        }
+        /* Every unwritten output byte must differ from its reference. */
+        uint8_t *output = out.data;
+        for (size_t i = 0; i < out.bytes; ++i) output[i] = (uint8_t)~expected[i];
         if (!ss_npu_queue_dirty(q, graph, SS_NPU_OUTPUT, 0, 0, out.bytes)) ss_fail(16);
         struct ss_npu_fence fence;
         int rc = ss_npu_queue_submit(q, graph, (struct ss_npu_fence){0}, 100000, &fence);
@@ -189,8 +207,7 @@ void vulkan_cube_main(void)
     struct cube_scene scene = {{s[0].base, s[1].base}, {s[0].bytes, s[1].bytes}, s[2].base, 2, NULL};
     int model = load("/input/models", &models), vector = load("/input/vectors", &vectors);
     if (model != -ENOENT || vector != -ENOENT) {
-        if (model || vector || vectors.bytes != REFERENCE_OFFSET + 4096 ||
-            memcmp((const uint8_t *)vectors.base + REFERENCE_OFFSET, "\0\xff", 2)) ss_fail(5);
+        if (model || vector) ss_fail(5);
         result.core = ss_npu_core();
         if (result.core >= 8 || !(ss_worker_cores() & SS_CORE(result.core))) ss_fail(6);
         producer = ss_task_create_static_affinity_set(infer, "cube-npu", 4096, xTaskGetCurrentTaskHandle(),
