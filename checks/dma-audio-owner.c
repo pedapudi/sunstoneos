@@ -132,7 +132,7 @@ uint64_t os_dma0_pa(const void *p) { return host_to_pa(p); }
 void os_dma0_barrier(void) {}
 
 #include "../apps/os/dma.c"
-static int loopback;
+static int loopback, underrun_at_drq_disable;
 #define SUNSTONE_I2S_LOOPBACK loopback
 #include "../apps/os/audio.c"
 #include "../apps/os/capture.c"
@@ -507,6 +507,8 @@ void os_owner_wr(uintptr_t a, uint32_t v)
             reg_i2s[off / 4u] = v & ~(UINT32_C(3) << 24);
             return;
         }
+        if (off == I2S_ICTL && !(v & BIT(7)) && (reg_i2s[off / 4u] & BIT(7)) && underrun_at_drq_disable)
+            reg_i2s[I2S_ISTA / 4u] |= BIT(6);
         if (off == I2S_ICTL && (v & BIT(7))) {
             assert(hw_dma.ch[0].enable && !(reg_i2s[I2S_CTL / 4u] & BIT(2)));
             reg_i2s[I2S_FSTA / 4u] = 120u << 16; /* first burst before TXEN */
@@ -644,6 +646,7 @@ static void reset_all(void)
     inject_pin_fail = inject_pll_no_lock = inject_gate_timeout = inject_i2s_overrun = 0;
     inject_copy_stall = inject_cyclic_postcheck_fail = inject_deadline_error = 0;
     sim_wait_result = 0;
+    underrun_at_drq_disable = 0;
     fail_local_update = local_updates = 0;
     inject_irq_readback = inject_initial_package = reject_disable = 0;
     last_wait_until = 0;
@@ -1235,7 +1238,7 @@ static void test_output(void)
     struct os_audio_stream_config cfg = {
         .format = {48000u, 2u, 16u, {0}}, .period_bytes = sizeof(samples), .playback = samples,
     };
-    enum { GOOD, UNDERRUN, SHORT, STUCK, CANCEL, PIN_BUSY, STOP_FAILED };
+    enum { GOOD, UNDERRUN, LATE_UNDERRUN, SHORT, STUCK, CANCEL, PIN_BUSY, STOP_FAILED };
     for (unsigned mode = GOOD; mode <= STOP_FAILED; ++mode) {
         reset_all();
         boot_services(1);
@@ -1277,6 +1280,7 @@ static void test_output(void)
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending |= 4u;
         reg_i2s[I2S_TXCNT / 4u] = mode == SHORT ? 2048u : 2056u;
+        underrun_at_drq_disable = mode == LATE_UNDERRUN;
         if (mode == UNDERRUN) reg_i2s[I2S_ISTA / 4u] = BIT(6);
         pump_owner(4);
         if (mode == GOOD || mode == STUCK) {
@@ -1306,14 +1310,14 @@ static void test_output(void)
 #include "../apps/i2s-loopback/main.c"
 static FILE *reports;
 static jmp_buf finished;
-static enum { ECHO, BAD_LAST, RX_STALL } scenario;
+static enum { ECHO, BAD_LAST, LATE_COUNT, SHORT_COUNT, QUEUE_UNDERRUN, RX_STALL } scenario;
 static unsigned phase;
 uint64_t ss_counter_ticks(void) { return sim_now_us * 24u; }
 int ss_main_task(unsigned priority, uint32_t stack, uint32_t affinity) { return 1; }
 int ss_progress_window(uint64_t us) { return 1; }
 void ss_finish(const void *record, size_t bytes)
 {
-    assert(record == &result && bytes == 40);
+    assert(record == &result && bytes == 48);
     if (reports) assert(fwrite(record, bytes, 1, reports) == 1);
     longjmp(finished, 1);
 }
@@ -1337,10 +1341,13 @@ void ss_wait_until(uint64_t until)
         sim_now_us += 124500;
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending = 4;
-        reg_i2s[I2S_TXCNT / 4u] = 2056;
+        reg_i2s[I2S_TXCNT / 4u] = scenario == LATE_COUNT ? 1992 : scenario == SHORT_COUNT ? 2048 : 2056;
+        reg_i2s[I2S_FSTA / 4u] = 64u << 16;
+        underrun_at_drq_disable = scenario == QUEUE_UNDERRUN;
     } else if (phase == 2) {
         assert(reg_i2s[I2S_ICTL / 4u] == 8u && active_pin_leases);
         sim_now_us += 4000;
+        if (scenario == LATE_COUNT) reg_i2s[I2S_TXCNT / 4u] = 2056;
         reg_i2s[I2S_FSTA / 4u] = 128u << 16;
         reg_i2s[I2S_ISTA / 4u] = BIT(6);
         if (scenario != RX_STALL) {
@@ -1365,6 +1372,11 @@ static void test_loopback(void)
         if (!setjmp(finished)) i2s_loopback_main();
         assert(main_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario != RX_STALL) {
+            assert(result.queue_end.txcnt == (scenario == LATE_COUNT ? 1992 : scenario == SHORT_COUNT ? 2048 : 2056));
+            assert(result.queue_end.ista == (scenario == QUEUE_UNDERRUN ? BIT(6) : 0));
+            assert(result.queue_end.fsta == (64u << 16));
+            assert(result.drain.txcnt == (scenario == SHORT_COUNT ? 2048 : 2056));
+            assert(result.drain.fsta == (128u << 16) && result.drain.ista == BIT(6));
             assert(result.leading == 1 && result.silent == 7 && result.mismatches == (scenario == BAD_LAST));
             assert(result.first == 0x5a35 && result.last == (pattern[2047] ^ (scenario == BAD_LAST)));
             if (scenario == BAD_LAST) assert(result.first_mismatch == 2047);

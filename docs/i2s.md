@@ -46,8 +46,17 @@ Build [the OS image](os-image.md#build-an-os-image) with
 sample and at least one silent word after the final sample. Initial idle
 words reduce the remaining space for silence. The 24 MHz counter measures
 request through completion, including setup, drain and task wake. The
-nominal payload lasts 128 ms. The [owner model](../checks/dma-audio-owner.py)
-also checks a corrupted final word and a missing receive completion.
+nominal payload lasts 128 ms.
+
+In this image, `done` records retirement. The decoder evaluates the
+transmit count and status after DMA queue end and again after drain. Each
+observation records TXCNT, ISTA and FSTA in that order. The reads span
+several bus accesses. A733 §13.1.4.3 defines queue completion and §17.1.8.11
+defines TXCNT in samples written into the FIFO. The expected count is
+2,056 for 4,112 bytes. A different count at either point fails the check.
+Only an underrun after clean queue completion can indicate the end of
+silence. The [owner model](../checks/dma-audio-owner.py) covers late and
+short counts, underrun, a corrupted final word and missing receive completion.
 
 ## Internal loopback measures DMA period handling
 

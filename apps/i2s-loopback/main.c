@@ -3,12 +3,14 @@
 #include "loopback.h"
 
 int16_t i2s_received[LOOP_SAMPLES + LOOP_TAIL];
+struct i2s_tx_observation i2s_queue_end, i2s_drain;
 static int16_t pattern[LOOP_SAMPLES];
 static struct {
     uint64_t ticks;
-    int32_t queued, done;
-    uint32_t leading, mismatches, first_mismatch, silent;
-    int32_t first, last;
+    int16_t queued, done;
+    uint16_t leading, mismatches, first_mismatch, silent;
+    int16_t first, last;
+    struct i2s_tx_observation queue_end, drain;
 } result;
 
 void i2s_loopback_init(void);
@@ -36,6 +38,8 @@ void i2s_loopback_main(void)
     }
     result.ticks = ss_counter_ticks() - start;
     if (result.done == 1) {
+        result.queue_end = i2s_queue_end;
+        result.drain = i2s_drain;
         /* Count initial idle words. Require the whole pattern followed
          * by at least one silent word inside the finite RX window. */
         while (result.leading < LOOP_TAIL && !i2s_received[result.leading]) ++result.leading;

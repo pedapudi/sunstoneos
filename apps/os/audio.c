@@ -763,6 +763,18 @@ static void step_cyclic(int irq_event)
     }
 }
 
+/* Capture the same first two reads as playback, before local_close resets
+ * I2S0. These registers can change between reads. TXCNT counts samples
+ * put into TXFIFO (A733 §17.1.8.11), FSTA reports free words (§17.1.8.7). */
+static struct i2s_tx_observation observe_tx(void)
+{
+    struct i2s_tx_observation observation;
+    observation.txcnt = i2s_rd(I2S_TXCNT);
+    observation.ista = i2s_rd(I2S_ISTA);
+    observation.fsta = i2s_rd(I2S_FSTA);
+    return observation;
+}
+
 static void step_finite(int irq_event)
 {
     const uint64_t now = os_owner_now_us();
@@ -793,9 +805,12 @@ static void step_finite(int irq_event)
     }
     if (tx && audio->tx_draining) {
         if (!timed_out) return;
+        if (SUNSTONE_I2S_LOOPBACK) i2s_drain = observe_tx();
         /* After a clean queue end, underrun only means the FIFO ran out
          * of silence. Overrun or a nonempty FIFO still fails the run. */
-        if ((i2s_rd(I2S_ISTA) & BIT(5)) || ((i2s_rd(I2S_FSTA) >> 16) & 255u) != 128u)
+        const uint32_t status = SUNSTONE_I2S_LOOPBACK ? i2s_drain.ista : i2s_rd(I2S_ISTA);
+        const uint32_t fifo = SUNSTONE_I2S_LOOPBACK ? i2s_drain.fsta : i2s_rd(I2S_FSTA);
+        if ((status & BIT(5)) || ((fifo >> 16) & 255u) != 128u)
             (void)audio_fault(AUD_F_FIFO, 5);
         else if (SUNSTONE_I2S_LOOPBACK && !loop_rx.complete)
             (void)audio_fault(AUD_F_TIMEOUT, 20);
@@ -814,8 +829,12 @@ static void step_finite(int irq_event)
         /* TXCNT counts FIFO writes, not output. Require the whole transfer
          * before allowing end underrun. Wait one FIFO plus a frame on the
          * owner's deadline so DMA channel 1 can still make progress. */
-        if (i2s_rd(I2S_TXCNT) != audio->client.period_bytes / audio->plan.dma_width + 8u ||
-            (i2s_rd(I2S_ISTA) & 0x60u)) { (void)audio_fault(AUD_F_FIFO, 6); return; }
+        /* Only the internal diagnostic defers this verdict to the host.
+         * Keep draining so both counts and the received samples survive
+         * a mismatch. DMA, RX and final FIFO checks still gate retirement. */
+        if (SUNSTONE_I2S_LOOPBACK) i2s_queue_end = observe_tx();
+        else if (i2s_rd(I2S_TXCNT) != audio->client.period_bytes / audio->plan.dma_width + 8u ||
+                 (i2s_rd(I2S_ISTA) & 0x60u)) { (void)audio_fault(AUD_F_FIFO, 6); return; }
         audio->tx_draining = 1;
         const unsigned frames = 128u / audio->wire.channels + 1u;
         audio->period_deadline_us = os_owner_now_us() +
