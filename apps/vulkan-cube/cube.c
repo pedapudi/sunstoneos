@@ -289,6 +289,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
         uint64_t submitted[2];
         /* Even a failed submit can have issued a draw before installing its fence. */
         pending = 1;
+        if (scene->draw_window) scene->draw_window(f / 2, 1);
         submitted[0] = cube_now_us();
         CHECK(v.QueueSubmit(queues[0], 1, &first, fences[0]));
         if (timeline) {
@@ -302,6 +303,7 @@ void cube_run(PFN_vkGetInstanceProcAddr gipa, const struct cube_scene *scene, st
             CHECK(v.WaitForFences(v.d, 1, &fences[i], VK_TRUE, UINT64_C(200000000)));
             out->frame[f + i].submit_us = (uint32_t)(cube_now_us() - submitted[i]);
         }
+        if (scene->draw_window) scene->draw_window(f / 2, 0);
         pending = 0;
         if (timeline) {
             uint64_t reached;

@@ -49,8 +49,8 @@ each to the runner as `--input PATH`.
 4. `reference.bgra` contains the 60 reference frames in row order without padding.
 5. `edge-mask.bin` contains one bit per pixel in frame and row order, least significant bit first. A set bit means the pixel centre is less than one pixel from a visible face edge.
 
-The application declares its 1,732-byte result (`ss_result_bytes`); `host.py`
-decodes it. Version 3 appends the requested queue count and the number of
+With these five inputs the application returns a 1,732-byte result.
+`host.py` decodes it. Version 3 appends the requested queue count and the number of
 first fences pending before the producer submit. Version 2 sampled that
 fence after an independent second submit. Version 1 used serial draws. Each of the 60 waits has a 200 ms limit, and the first Vulkan call starts the
 GPU. The decoder reports the first differing
@@ -58,3 +58,47 @@ pixel with its frame number, coordinates and both BGRA values. A Vulkan error
 records its result code, the source line in `cube.c` and the number of frames compared.
 A completed frame can still be waiting for its comparison. The [board measurement](../../docs/evidence/gpu-vulkan-on-board.jsonl)
 records the A76 compilation time, pixel comparisons and GPU receipt.
+
+## Run one ShuffleNetV2 inference per draw pair
+
+Build the same application with `-DSUNSTONE_NPU_WAKE_TIMING=ON` to record
+NPU interrupt times. Use the [published graph](../../docs/designs/npu-full-model.md)
+and the artifact map in `$ARTIFACTS`. Verify the graph, input and reference
+against the catalogue before packing them in a fresh directory.
+
+```sh
+printf '%s\n' '{"npu_models":["shufflenet-v2-published"]}' > "$B/models.json"
+python apps/cpu-npu-concurrency/vectors.py --artifacts "$ARTIFACTS" \
+  --models "$B/models.json" --name shufflenet-v2-published --output "$B/reference.c"
+python tools/npu-external-pack.py --artifacts "$ARTIFACTS" \
+  --models "$B/models.json" --output "$B/pack"
+```
+
+Add `--input models="$B/pack/models.region" --input vectors="$B/pack/vectors.region"`
+to the five cube inputs. The pack contains the reference, so the application
+does not link `reference.c`. Supplying only one of the two files fails the run.
+
+A worker on the NPU interrupt core keeps the graph resident. Before each pair
+it fills both output bytes with `0xa5`, submits one job and signals the main
+task to start drawing. The worker waits for the NPU fence, acquires the output
+and compares both bytes before accepting another pair. It drains the last job
+and closes the queue even if Vulkan returns an error.
+
+Version 4 uses 2,704 bytes. It adds a job count, 30 sets of timestamps, a
+mismatch mask and the worker core. Bit zero marks a mismatch on the first
+pair. The reference bytes are 0 and 255. Both saturate, so equality gives
+little evidence of classification accuracy.
+
+For each pair `npu_overlap_us` measures the intersection of two intervals on
+the 24 MHz virtual counter.
+
+- The NPU interval starts when the queue accepts the job and ends at entry
+  to the interrupt that wakes the worker.
+- The draw interval starts just before the first Vulkan submit and ends
+  after the second fence wait returns.
+
+`npu_full_pairs` counts draw intervals inside the corresponding NPU intervals.
+A missing interrupt timestamp contributes zero overlap. Check
+`npu_irq_stamps` alongside `npu_reference_match`, `byte_identical` and
+`wait_before_signal`. These intervals include queue delays and CPU work.
+They cannot establish simultaneous execution inside the two devices.

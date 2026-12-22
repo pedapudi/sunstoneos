@@ -2,12 +2,24 @@
 #define _POSIX_C_SOURCE 200809L
 #include "cube.h"
 #include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
+#include "sunstone_npu_queue_service.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <vulkan/vk_icd.h>
 #include <string.h>
 
 static const unsigned char *reference, *edge_masks;
-static struct cube_result result;
+enum { PAIRS = CUBE_FRAMES / 2 };
+struct pair_time { uint64_t accepted, begin, end, irq; };
+static struct {
+    struct cube_result graphics;
+    uint32_t jobs;
+    struct pair_time pair[PAIRS];
+    uint32_t mismatches, core;
+} result;
 
 uint64_t cube_now_us(void) { return ss_counter_ticks() / 24; }
 
@@ -42,7 +54,7 @@ void vulkan_cube_init(void)
 }
 
 /* The result's frame records make it larger than the OS's fixed 48-byte record. */
-const uint32_t ss_result_bytes = sizeof(struct cube_result);
+const uint32_t ss_result_bytes = sizeof(result);
 
 /* Read the whole file /input/<name> (host.py writes them) into heap memory: 0, or a negated errno value. */
 static int load(const char *path, struct ss_span *span)
@@ -53,7 +65,7 @@ static int load(const char *path, struct ss_span *span)
     if (rc) return rc;
     if (directory || !size) return -1;
     void *base = malloc((size_t)size);
-    if (!base) return -2;
+    if (!base) return -ENOMEM;
     const int fd = ss_file_open(path, SS_FILE_READ);
     if (fd < 0) return fd;
     const long got = ss_file_read(fd, 0, base, (size_t)size);
@@ -61,6 +73,100 @@ static int load(const char *path, struct ss_span *span)
     if (got != (long)size) return got < 0 ? (int)got : -1;
     *span = (struct ss_span){base, (size_t)size};
     return 0;
+}
+
+/* One resident ShuffleNetV2 graph. The external pack puts the input and
+ * SDK reference on separate pages. Both output bytes saturate. */
+enum { INPUT_BYTES = 224 * 224 * 3, REFERENCE_OFFSET = (INPUT_BYTES + 4095) & ~4095 };
+static struct ss_span models, vectors;
+static StaticTask_t producer_tcb;
+SS_LINKED_TASKS(inference, producer_tcb);
+static StackType_t producer_stack[4096];
+static TaskHandle_t producer;
+
+/* The NPU IRQ stamp uses the virtual counter. */
+static uint64_t ticks(void)
+{
+#ifdef __aarch64__
+    uint64_t t;
+    __asm__ volatile("isb\n mrs %0,cntvct_el0" : "=r"(t) :: "memory");
+    return t;
+#else
+    return ss_counter_ticks();
+#endif
+}
+
+/* OPEN and CLOSE use the asynchronous service API. Only these lifecycle
+ * requests need a retry. Every submitted job blocks on its own fence. */
+static int pending(int rc, unsigned site, uint64_t deadline)
+{
+    if (rc == 1) return 0;
+    if (rc || cube_now_us() >= deadline) ss_fail_value(site, (uint32_t)rc);
+    ss_progress();
+    vTaskDelay(1);
+    return 1;
+}
+
+static void infer(void *arg)
+{
+    TaskHandle_t main = arg;
+    struct ss_npu_queue *q;
+    ss_npu_handle graph;
+    struct ss_npu_tensor in, out, extra;
+    const struct ss_npu_config config = {.slots = 1, .graphs = 1, .in_flight = 2,
+                                         .pack = models.base, .pack_bytes = models.bytes};
+    uint64_t deadline = cube_now_us() + 2000000;
+    while (pending(ss_npu_open(&config), 10, deadline)) {}
+    while (pending(ss_npu_queue_open(2, 0, &q), 11, deadline)) {}
+    if (!ss_npu_queue_register(q, 0, &graph) ||
+        !ss_npu_queue_tensor(q, graph, SS_NPU_INPUT, 0, &in) || in.bytes != INPUT_BYTES ||
+        !ss_npu_queue_tensor(q, graph, SS_NPU_OUTPUT, 0, &out) || out.bytes != 2 ||
+        ss_npu_queue_tensor(q, graph, SS_NPU_INPUT, 1, &extra) ||
+        ss_npu_queue_tensor(q, graph, SS_NPU_OUTPUT, 1, &extra)) ss_fail(12);
+    memcpy(in.data, vectors.base, in.bytes);
+    if (!ss_npu_queue_dirty(q, graph, SS_NPU_INPUT, 0, 0, in.bytes)) ss_fail(13);
+    const uint8_t *expected = (const uint8_t *)vectors.base + REFERENCE_OFFSET;
+    xTaskNotifyGive(main);
+    for (;;) {
+        uint32_t pair;
+        if (!xTaskNotifyWait(0, UINT32_MAX, &pair, portMAX_DELAY)) ss_fail(14);
+        if (pair == PAIRS) break;
+        if (pair != result.jobs || pair >= PAIRS) ss_fail_value(15, pair);
+        memset(out.data, 0xa5, out.bytes);
+        if (!ss_npu_queue_dirty(q, graph, SS_NPU_OUTPUT, 0, 0, out.bytes)) ss_fail(16);
+        struct ss_npu_fence fence;
+        int rc = ss_npu_queue_submit(q, graph, (struct ss_npu_fence){0}, 100000, &fence);
+        if (rc != 1) ss_fail_value(17, (uint32_t)rc);
+        result.pair[pair].accepted = ticks();
+        xTaskNotifyGive(main);
+        if (ss_npu_queue_wait(q, fence) != 1 || ss_npu_queue_acquire(q, fence) != 1 ||
+            ss_npu_queue_release(q, fence) != 1) ss_fail_value(18, pair);
+        if (q->wake.resumed && q->wake.irq > result.pair[pair].accepted && q->wake.irq <= q->wake.resumed)
+            result.pair[pair].irq = q->wake.irq;
+        if (memcmp(out.data, expected, out.bytes)) result.mismatches |= 1u << pair;
+        ++result.jobs;
+    }
+    deadline = cube_now_us() + 1000000;
+    while (pending(ss_npu_queue_close(q), 19, deadline)) {}
+    xTaskNotifyGive(main);
+    vTaskSuspend(NULL);
+}
+
+/* Index zero belongs to the application. The NPU fence and Vulkan waits
+ * use index two. The next command can arrive while the producer waits
+ * for its fence. Only the producer acknowledges a submit or completed close. */
+static void request(unsigned pair)
+{
+    if (xTaskNotify(producer, pair, eSetValueWithoutOverwrite) != pdPASS ||
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000)) != 1) ss_fail_value(20, pair);
+}
+
+static void draw_window(unsigned pair, int begin)
+{
+    if (begin) {
+        request(pair);
+        result.pair[pair].begin = ticks();
+    } else result.pair[pair].end = ticks();
 }
 
 void vulkan_cube_main(void)
@@ -80,9 +186,23 @@ void vulkan_cube_main(void)
         ss_progress();
         ss_wait_until(cube_now_us() + 1000);
     }
-    const struct cube_scene scene = {{s[0].base, s[1].base}, {s[0].bytes, s[1].bytes}, s[2].base, 2};
+    struct cube_scene scene = {{s[0].base, s[1].base}, {s[0].bytes, s[1].bytes}, s[2].base, 2, NULL};
+    int model = load("/input/models", &models), vector = load("/input/vectors", &vectors);
+    if (model != -ENOENT || vector != -ENOENT) {
+        if (model || vector || vectors.bytes != REFERENCE_OFFSET + 4096 ||
+            memcmp((const uint8_t *)vectors.base + REFERENCE_OFFSET, "\0\xff", 2)) ss_fail(5);
+        result.core = ss_npu_core();
+        if (result.core >= 8 || !(ss_worker_cores() & SS_CORE(result.core))) ss_fail(6);
+        producer = ss_task_create_static_affinity_set(infer, "cube-npu", 4096, xTaskGetCurrentTaskHandle(),
+                                                       2, producer_stack, &producer_tcb, SS_CORE(result.core));
+        if (!producer || ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3000)) != 1) ss_fail(7);
+        scene.draw_window = draw_window;
+    }
     reference = s[3].base;
     edge_masks = s[4].base;
-    cube_run(vk_icdGetInstanceProcAddr, &scene, &result);
+    cube_run(vk_icdGetInstanceProcAddr, &scene, &result.graphics);
+    if (!producer) ss_finish(&result.graphics, sizeof(result.graphics));
+    request(PAIRS);
+    result.graphics.version = 4;
     ss_finish(&result, sizeof(result));
 }
