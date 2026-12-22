@@ -1,15 +1,6 @@
-/* g2d-convert: the packed conversion stage, board stage 10 (docs/g2d-os.md#packed-conversion-stage). USB cameras
- * deliver packed 4:2:2 frames, two pixels in 4 bytes. The stage converts 640 by 480 packed frames to ARGB8888 with the
- * BT.601 limited table, the UVC default matrix, in six operations:
- * 1. frame P stored as YUYV, read with format 0x20, unscaled;
- * 2. the same pixels stored as UYVY, read with format 0x21, unscaled;
- * 3. frame R, read with 0x20 and scaled to 224 by 250 with the vendor's settings (the linear vertical luma bank and
- *    filter_type 0);
- * 4. frame R to 224 by 250 with the Lanczos vertical variant (the Lanczos bank of the vertical step and filter_type
- *    1, as for a semi-planar source);
- * 5. frame Q, read with 0x20 and scaled to 224 by 224 with the vendor's settings;
- * 6. frame Q to 224 by 224 with the Lanczos vertical variant.
- * Last, one A76 core converts frame P from YUYV in C, three times, as the CPU reference.
+/* Packed 4:2:2 conversion to ARGB8888 with BT.601 limited range (docs/g2d-os.md#packed-conversion-stage).
+ * Frame P tests both byte orders at the original size. Frame R isolates the linear vertical filter.
+ * Frame Q exercises both passes on random pixels. The host compares every scaled Q pixel.
  *
  * Frame P is stage 9's luma-sweep frame from a new seed: random luma, except every fourth row, which steps through
  * every value from 0 to 255 across the exact region; chroma constant along each row in the left half and random pair
@@ -19,15 +10,8 @@
  * orders, the even pixels of the whole frame that differ from the table applied to their pair's bytes read in that
  * order: under the engine's order the count is 0 whatever the chroma interpolation is.
  * Frame R is constant along each row, and its luma and chroma ramp down the frame (7, 5 and 3 a row, wrapping at 256),
- * so its scaled output isolates the scaler's vertical pass. Its outputs are 250 rows tall, not 224: at 250 rows the
- * Lanczos taps of the first row read row -1 and those of the last row read row 480, so both edges are exercised, and
- * the positions' fractions are not all whole phases, so the phase rounding is too. Frame Q is random in every byte.
- *
- * Every output rectangle starts filled with 0x5a bytes, and each output row has 64 bytes of padding. After each
- * operation, also one that fails, the application records the CRC-32 of the output rectangle, of its interior (rows
- * and columns 2 to the size minus 3) and of the padding, the alpha bytes, two whole rows of each unscaled conversion,
- * column 112 of each frame-R scale with the count of its rows that are not constant, and the whole output of each
- * frame-Q scale. It stops at the first operation that fails, closes the engine and returns the records.
+ * so the 250 output rows exercise fractional phase rounding. Frame Q is random in every byte.
+ * The application checks padding and alpha, samples P and R, and returns the whole scaled Q frame.
  * apps/g2d-convert/host.py rebuilds the frames from the seed and decodes the result. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
@@ -56,22 +40,15 @@ void g2d_convert_init(void);
 #define RH 250u                                 /* frame R's output height */
 #define SCALE_STRIDE (SW * 4u + 64u)
 #define COLUMN 112u
-#define OPS 6u
+#define OPS 4u
 #define BACKGROUND 0x5au
-/* The Lanczos vertical variant, A733_G2D_CONVERT_LANCZOS_VERTICAL (include/a733_g2d_convert.h), passed in the job's
- * reserved word; only this stage's image accepts it. */
-#define LANCZOS_VERTICAL 1u
 enum {DONE = 1, REFUSED = 2, CLOSE_FAILED = 3, RUN_FAILED = 4, NO_SURFACE = 5};
 enum {UNSCALED = 0, RAMP = 1, RANDOM = 2};
-/* The six operations: the packed format, the frame and its kind, the output size, stride and offset in the memory
- * "surface", and the variant. Both unscaled conversions share one output rectangle, refilled before each. */
-static const struct {uint32_t format; uint64_t frame; uint32_t kind, ow, oh, stride, offset, variant;} plan[OPS] = {
-    {SS_G2D_FORMAT_YUYV, FRAME_P, UNSCALED, FW, FH, CONV_STRIDE, 0, 0},
-    {SS_G2D_FORMAT_UYVY, FRAME_PU, UNSCALED, FW, FH, CONV_STRIDE, 0, 0},
-    {SS_G2D_FORMAT_YUYV, FRAME_R, RAMP, SW, RH, SCALE_STRIDE, 0x140000, 0},
-    {SS_G2D_FORMAT_YUYV, FRAME_R, RAMP, SW, RH, SCALE_STRIDE, 0x180000, LANCZOS_VERTICAL},
-    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, SW, SH, SCALE_STRIDE, 0x1c0000, 0},
-    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, SW, SH, SCALE_STRIDE, 0x200000, LANCZOS_VERTICAL}};
+static const struct {uint32_t format; uint64_t frame; uint32_t kind, ow, oh, stride, offset;} plan[OPS] = {
+    {SS_G2D_FORMAT_YUYV, FRAME_P, UNSCALED, FW, FH, CONV_STRIDE, 0},
+    {SS_G2D_FORMAT_UYVY, FRAME_PU, UNSCALED, FW, FH, CONV_STRIDE, 0},
+    {SS_G2D_FORMAT_YUYV, FRAME_R, RAMP, SW, RH, SCALE_STRIDE, 0x140000},
+    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, SW, SH, SCALE_STRIDE, 0x1c0000}};
 static const uint32_t conv_rows[2] = {100, 333};
 /* The byte positions of Y0, U, Y1 and V in a 4-byte pair for each packed order, the order of the format codes: YUYV,
  * UYVY, YVYU, VYUY. */
@@ -82,7 +59,7 @@ static const uint8_t order_bytes[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {0, 3, 2, 
  * not all equal. alpha_ff counts the output rectangle's words with alpha 0xff and alpha_other is the first other word.
  */
 struct g2d_convert_op {
-    uint32_t result, csc, format, variant, w, h, ow, oh, out_offset, out_stride;
+    uint32_t result, csc, format, reserved0, w, h, ow, oh, out_offset, out_stride;
     uint32_t rect_crc, exact_crc, interior_crc, padding_crc, alpha_ff, alpha_other;
     uint32_t mismatch[4], order, nonconstant_rows, kind, reserved;
     struct ss_g2d_done done;
@@ -97,8 +74,8 @@ struct g2d_convert_result {
     struct ss_g2d_closed closed;
     struct g2d_convert_op op[OPS];
     uint8_t conv_row[2][2][FW * 4];
-    uint32_t column[2][RH];
-    uint8_t scaled[2][SW * SH * 4];
+    uint32_t column[RH];
+    uint8_t scaled[SW * SH * 4];
 };
 _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_convert_op, done) == 96,
                "apps/g2d-convert/host.py decodes this layout");
@@ -106,7 +83,7 @@ _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_conve
 const uint32_t ss_result_bytes = sizeof(struct g2d_convert_result);
 _Static_assert(offsetof(struct g2d_convert_result, clock_line) == 96 && offsetof(struct g2d_convert_result, info) == 224 &&
                offsetof(struct g2d_convert_result, closed) == 616 && offsetof(struct g2d_convert_result, op) == 648 &&
-               offsetof(struct g2d_convert_result, conv_row) == 2712 && sizeof(struct g2d_convert_result) == 416360,
+               offsetof(struct g2d_convert_result, conv_row) == 2024 && sizeof(struct g2d_convert_result) == 213968,
                "apps/g2d-convert/host.py decodes this layout");
 
 static uint32_t next(uint32_t *x)
@@ -167,19 +144,6 @@ static void cpu_convert(const uint8_t *frame, uint8_t *out, const int32_t *t)
         }
     }
 }
-static int finish_call(int (*call)(void *), void *arg)
-{
-    for (;;) {
-        const int r = call(arg);
-        if (r) return r;
-        ss_progress();
-        ss_g2d_wait(100000);
-    }
-}
-static int open_call(void *info) { return ss_g2d_open(info); }
-static int close_call(void *closed) { return ss_g2d_close(closed); }
-static struct ss_g2d_job job;
-static int run_call(void *done) { return ss_g2d_run(&job, done); }
 /* Memory the CPU fills and reads and the engine reads or writes, taken with ss_memory_acquire; null when none is free. */
 static uint8_t *surface_memory(size_t bytes)
 {
@@ -282,7 +246,7 @@ void g2d_convert_main(void)
     result.seed = G2D_CONVERT_SEED;
     result.main_core = ss_main_core();
     result.start_ticks = ss_counter_ticks();
-    uint8_t *surface = surface_memory(0x400000), *source = surface_memory(SOURCE_BYTES);
+    uint8_t *surface = surface_memory(0x200000), *source = surface_memory(SOURCE_BYTES);
     uint8_t *reference = surface_memory((size_t)REF_STRIDE * FH);
     if (!surface || !source || !reference) {
         result.status = NO_SURFACE;
@@ -300,46 +264,53 @@ void g2d_convert_main(void)
     result.clock_ready = 1;
     result.clock_ready_ticks = ss_counter_ticks();
     (void)ss_clock_info(result.clock_line, sizeof(result.clock_line));
-    result.open_result = (uint32_t)finish_call(open_call, &result.info);
+    result.open_result = (uint32_t)ss_g2d_open(&result.info);
     if ((int)result.open_result != 1) {
         result.status = REFUSED;
         (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
         ss_finish(&result, sizeof(result));
         return;
     }
-    int failed = 0;
-    for (unsigned k = 0; k < OPS && !failed; ++k) {
+    for (unsigned k = 0; k < OPS; ++k) {
         struct g2d_convert_op *o = &result.op[k];
         memset(surface + plan[k].offset, BACKGROUND, (size_t)plan[k].stride * plan[k].oh);
         *o = (struct g2d_convert_op){.csc = SS_G2D_CSC_BT601_LIMITED, .format = plan[k].format,
-                                     .variant = plan[k].variant, .w = FW, .h = FH, .ow = plan[k].ow, .oh = plan[k].oh,
+                                     .w = FW, .h = FH, .ow = plan[k].ow, .oh = plan[k].oh,
                                      .out_offset = plan[k].offset, .out_stride = plan[k].stride, .kind = plan[k].kind};
-        job = (struct ss_g2d_job){.op = SS_G2D_CONVERT,
+        const struct ss_g2d_job job = {.op = SS_G2D_CONVERT,
             .source = {.base = (uintptr_t)source, .format = plan[k].format, .offset = plan[k].frame,
                        .width = FW, .height = FH, .stride = PACKED_STRIDE},
             .output = {.base = (uintptr_t)surface, .format = 0, .offset = plan[k].offset, .width = plan[k].ow,
                        .height = plan[k].oh, .stride = plan[k].stride},
-            .w = FW, .h = FH, .ow = plan[k].ow, .oh = plan[k].oh, .csc = SS_G2D_CSC_BT601_LIMITED,
-            .reserved = plan[k].variant};
-        o->result = (uint32_t)finish_call(run_call, &o->done);
+            .w = FW, .h = FH, .ow = plan[k].ow, .oh = plan[k].oh, .csc = SS_G2D_CSC_BT601_LIMITED};
+        /* Use the packed stage's 100 ms bound so a missing finish interrupt ends the run. */
+        o->result = (uint32_t)ss_g2d_run_until(&job, &o->done, ss_counter_ticks() / 24 + 100000);
         ++result.ops_run;
-        /* Measured after a failed operation too: the output lines were invalidated before the launch. */
+        if ((int)o->result != 1) {
+            /* DMA may still own the surfaces. Report the fault without sampling either one. */
+            result.status = RUN_FAILED;
+            (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
+            break;
+        }
         const uint8_t *out = surface + plan[k].offset;
         measure(o, out, source + plan[k].frame);
         if (o->kind == UNSCALED)
             for (unsigned r = 0; r < 2; ++r) memcpy(result.conv_row[k][r], out + (size_t)conv_rows[r] * o->out_stride, FW * 4);
         else if (o->kind == RAMP)
-            for (uint32_t y = 0; y < RH; ++y) result.column[k - 2][y] = word(out + (size_t)y * o->out_stride + COLUMN * 4);
+            for (uint32_t y = 0; y < RH; ++y) result.column[y] = word(out + (size_t)y * o->out_stride + COLUMN * 4);
         else
             for (uint32_t y = 0; y < SH; ++y)
-                memcpy(result.scaled[k - 4] + (size_t)y * SW * 4, out + (size_t)y * o->out_stride, SW * 4);
-        if ((int)o->result != 1) {
-            failed = 1;
+                memcpy(result.scaled + (size_t)y * SW * 4, out + (size_t)y * o->out_stride, SW * 4);
+    }
+    result.close_result = (uint32_t)ss_g2d_close(&result.closed);
+    if (result.status == RUN_FAILED || (int)result.close_result != 1) {
+        if (!result.status) {
+            result.status = CLOSE_FAILED;
             (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
         }
+        ss_finish(&result, sizeof(result));
+        return;
     }
-    result.close_result = (uint32_t)finish_call(close_call, &result.closed);
-    if (!failed) (void)ss_g2d_fault(&result.fault_step, &result.fault_value);
     /* The CPU reference after the engine's work: the first conversion, three times, on this core. */
     for (unsigned k = 0; k < 3; ++k) {
         const uint64_t t0 = ss_counter_ticks();
@@ -350,6 +321,6 @@ void g2d_convert_main(void)
     result.cpu_crc = rect_crc(reference, REF_STRIDE, 0, FW, 0, FH);
     result.cpu_exact_crc = rect_crc(reference, REF_STRIDE, EXACT_X0, EXACT_X1, 0, FH);
     result.source_crc_after = source_crc(source);
-    result.status = failed ? RUN_FAILED : (int)result.close_result != 1 ? CLOSE_FAILED : DONE;
+    result.status = DONE;
     ss_finish(&result, sizeof(result));
 }

@@ -326,8 +326,14 @@ This establishes packed linear behavior for the measured geometry. YVYU and
 VYUY byte order and the joint horizontal and vertical scale on varied pixels
 remain host-checked. [Packed record `1794764737608773205-864354f2`](evidence/display-g2d.jsonl)
 
-The next diagnostic image needs to run the linear random-frame job without the
-timeout variant. The current [g2d-convert build](../cmake/a733-os.cmake) requires
-`SUNSTONE_G2D_CONVERT_VARIANTS` because the fixture still submits that variant.
+The [packed diagnostic](../apps/g2d-convert/main.c) runs the two unscaled
+conversions, the row ramp and a random YUYV frame scaled to 224 by 224.
+Each job has a 100 ms deadline. On failure the application records the fault
+and closes the engine without reading either surface.
+The [host decoder](../apps/g2d-convert/host.py) reconstructs the frames
+from the seed and compares every random-frame output pixel with its model
+of horizontal filtering followed by linear vertical filtering.
+It also reads archived six-operation records.
+
 Actual UVC conversion also needs a contiguous input surface and colour metadata
 from the camera. NV12 is unsupported.

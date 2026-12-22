@@ -1,9 +1,8 @@
 /* A host SDK for apps/g2d-convert/main.c (checks/g2d-convert-host.py). The surfaces' memory is host buffers, the clock
- * is ready with the approved points, and ss_g2d_run performs each convert of a packed source on the CPU with the
+ * is ready with the approved points, and ss_g2d_run_until performs each convert of a packed source on the CPU with the
  * engine's model: the bytes of each 4-byte pair read in the order of the format code (0x20 YUYV, 0x21 UYVY, 0x22 YVYU,
  * 0x23 VYUY), then the scaler model (the job's steps and banks, as drivers/g2d/a733_g2d_convert.c programs them: the
- * Lanczos horizontal banks, and the linear vertical bank or, with the Lanczos vertical variant in the job's reserved
- * word, the Lanczos one; each position rounded to the nearest of 32 phases, taps at positions -1 to +2, the edge
+ * Lanczos horizontal banks and the linear vertical bank, nearest of 32 phases, taps at -1 to +2, the edge
  * samples repeated, the horizontal pass and then the vertical, each rounded to nearest and clamped; an unscaled row's
  * last pixel takes its own chroma pair), then the programmed table (tools/g2d-csc-tables.py) with luma kept, clamped
  * to 0..255. Mutants:
@@ -12,7 +11,6 @@
  * - -DTRUNC_PHASE truncates each scaler position to its phase instead of rounding it;
  * - -DV_THEN_H runs the vertical pass before the horizontal one;
  * - -DWIDE keeps the horizontal pass's sum unrounded and unclamped into the vertical pass;
- * - -DIGNORE_VARIANT keeps the linear vertical bank when the job asks for the Lanczos one;
  * - -DMISS changes one even pixel of the first conversion's exact region;
  * - -DFAIL_OP=n fails operation n (counted from 0) at step 62 (a timeout) with nothing written.
  * ss_finish writes the result to the file named by the first argument. */
@@ -51,7 +49,6 @@ int ss_clock_info(char *line, size_t bytes)
 {
     return snprintf(line, bytes, "CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 ");
 }
-void ss_g2d_wait(uint32_t wait_us) { (void)wait_us; }
 void ss_finish(const void *result, size_t bytes)
 {
     FILE *f = fopen(path, "wb");
@@ -120,12 +117,11 @@ static void scale_plane(const int32_t *in, int32_t w, int32_t h, int32_t *out, u
 }
 /* The byte positions of Y0, U, Y1 and V in a pair for each packed order (main.c's order_bytes). */
 static const uint8_t positions[4][4] = {{0, 1, 2, 3}, {1, 0, 3, 2}, {0, 3, 2, 1}, {1, 2, 3, 0}};
-_Static_assert(A733_G2D_CONVERT_LANCZOS_VERTICAL == 1u, "main.c passes 1 for the Lanczos vertical variant");
-int ss_g2d_run(const struct ss_g2d_job *j, struct ss_g2d_done *done)
+int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint64_t until)
 {
     if (j->op != SS_G2D_CONVERT || j->source.base != (uintptr_t)source || j->output.base != (uintptr_t)surface ||
         j->source.format - SS_G2D_FORMAT_YUYV > 3u || j->output.format || j->sx || j->sy || j->dx || j->dy ||
-        j->reserved > 1u)
+        j->reserved || until != ticks / 24 + 100000)
         return -1;
     memset(done, 0, sizeof(*done));
     done->magic = SS_G2D_DONE_MAGIC; done->bytes = sizeof(*done);
@@ -142,11 +138,7 @@ int ss_g2d_run(const struct ss_g2d_job *j, struct ss_g2d_done *done)
     const int32_t *t = a733_g2d_csc_table(j->csc);
     const uint32_t w = j->w, h = j->h, ow = j->ow, oh = j->oh, cw = w / 2;
     const uint32_t hstep = (w << 19) / ow, vstep = (h << 19) / oh;
-    int lanczos = j->reserved == A733_G2D_CONVERT_LANCZOS_VERTICAL;
-#ifdef IGNORE_VARIANT
-    lanczos = 0;
-#endif
-    const uint32_t *vbank = lanczos ? lan2coefftab32_full + fir_coef(vstep) : linearcoefftab32;
+    const uint32_t *vbank = linearcoefftab32;
     int32_t *luma = malloc(sizeof(int32_t) * w * h), *cu = malloc(sizeof(int32_t) * cw * h);
     int32_t *cv = malloc(sizeof(int32_t) * cw * h);
     int32_t *y = malloc(sizeof(int32_t) * ow * oh), *u = malloc(sizeof(int32_t) * ow * oh);

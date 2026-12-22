@@ -105,11 +105,6 @@ elseif(SUNSTONE_APPLICATION STREQUAL "g2d-rotate")
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-rotate/main.c")
   add_sunstone_image(sunstone-a733-os-g2d-rotate APPLICATION g2d-rotate)
 elseif(SUNSTONE_APPLICATION STREQUAL "g2d-convert")
-  # The camera-frame conversion stage: packed YUYV to RGB and scaling for model input, with the Lanczos vertical variant
-  # (docs/g2d-os.md#packed-conversion-stage).
-  if(NOT SUNSTONE_G2D_CONVERT_VARIANTS)
-    message(FATAL_ERROR "g2d-convert programs the Lanczos vertical variant: configure with -DSUNSTONE_G2D_CONVERT_VARIANTS=ON")
-  endif()
   add_sunstone_application(g2d-convert
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/g2d-convert/main.c")
   add_sunstone_image(sunstone-a733-os-g2d-convert APPLICATION g2d-convert)

@@ -194,20 +194,12 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     const int32_t *table=a733_g2d_csc_table(c->csc);
     const int planar=c->format==A733_G2D_YUV420_PLANAR;
     const int packed=c->format-A733_G2D_YUV422_PACKED_FIRST<=A733_G2D_YUV422_PACKED_LAST-A733_G2D_YUV422_PACKED_FIRST;
-#ifdef SUNSTONE_G2D_CONVERT_VARIANTS
-    const uint32_t variant=c->variant;
-#else
-    const uint32_t variant=0;
-#endif
     if((!packed&&!planar&&c->format!=A733_G2D_YUV422_SP_A&&c->format!=A733_G2D_YUV422_SP_B)||c->out_format>7||!table||
        w-1u>=A733_G2D_CONVERT_MAX||h-1u>=A733_G2D_CONVERT_MAX||ow-1u>=A733_G2D_CONVERT_MAX||
        oh-1u>=A733_G2D_CONVERT_MAX||(c->sx&1)||(uint64_t)c->luma_stride<(uint64_t)w*(packed?2u:1u)||
        (packed?(w&1)||w>A733_G2D_VSU_MAX_INPUT||c->chroma||c->chroma_stride:c->chroma_stride<((w+1)/2)*(planar?1u:2u))||
        (uint64_t)c->output_stride<(uint64_t)ow*4||((c->luma|c->chroma|c->cr|c->output|c->luma_stride|c->chroma_stride|
        c->output_stride)&3))return 0;
-#ifdef SUNSTONE_G2D_CONVERT_VARIANTS
-    if(variant&~A733_G2D_CONVERT_VARIANT_BITS||(variant&&!packed))return 0;
-#endif
     /* A733 User Manual 14.5 limits the mixer layers and resize ratios. */
     if(planar){
         if((c->sy&1)||w>7680||h>7680||ow>2048||oh>2048||w>16*ow||h>16*oh||ow>32*w||oh>32*h)return 0;
@@ -258,8 +250,7 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
      * horizontal step register at half the luma's, Lanczos banks for both horizontal filters and the vertical one,
      * and every phase 0. The packed case (339-360) differs in filter_type 0 (287-290) and the linear vertical bank. */
     const uint32_t cw=(midw+1)>>1;
-    const int linear=packed&&!(variant&1u);
-    vs->vs_ctrl.dwval=linear?0x101:0x10101;vs->out_size.dwval=size;vs->glb_alpha.dwval=255;
+    vs->vs_ctrl.dwval=packed?0x101:0x10101;vs->out_size.dwval=size;vs->glb_alpha.dwval=255;
     vs->y_ch_size.dwval=(midw-1)|((midh-1)<<16);
     vs->y_hor_step.dwval=hstep<<1;vs->y_ver_step.dwval=vstep<<1;
     /* For 4:2:0 g2d_scal.c 384-404 halves the vertical chroma step too.
@@ -270,7 +261,7 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     if(planar)vs->c_hor_phase.dwval=vs->c_ver_phase.dwval=UINT32_C(0xfffc0000);
     memcpy(vs->vs_y_ch_hor_filter_coef,lan2coefftab32_full+fir_coef(hstep),32*4);
     memcpy(vs->vs_c_ch_hor_filter_coef,lan2coefftab32_full+fir_coef(hstep>>1),32*4);
-    memcpy(vs->vs_y_ch_ver_filter_coef,linear?linearcoefftab32:lan2coefftab32_full+fir_coef(vstep),32*4);
+    memcpy(vs->vs_y_ch_ver_filter_coef,packed?linearcoefftab32:lan2coefftab32_full+fir_coef(vstep),32*4);
     /* The blender: source-over, ROP 0xf0 and pipe 0 with its fill colour over the output rectangle, as g2d_bsp_bitblt
      * sets them (g2d_mixer.c 332-339), and the output size (bld_out_setting, straight alpha). The colour conversion
      * follows g2d_bsp_bld's order (g2d_mixer.c 216-220 and 287): csc0 converts at pipe 0's input
