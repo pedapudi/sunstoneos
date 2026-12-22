@@ -77,7 +77,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-18 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+19 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -99,4 +99,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797258793203367683-e443d16a` | 2026-12-14 | 3-3 | `5dbeb2a4b7ec` | watchdog-reset | failed | run_total 49.455 s |
 | `1797259092521154405-97b538b4` | 2026-12-14 | 3-3 | `0aca74a2da9e` | returned | passed | run_total 34.462 s |
 | `1797259233716568780-09fd7ce7` | 2026-12-14 | 3-3 | `ed6f39670b92` | returned | failed | run_total 34.862 s, outputs 3, connected 0, flips 0 |
+| `1797918538653446155-82739fd4` | 2026-12-21 | 3-1 | `4db240d29553` | returned | failed | run_total 18.073 s, jobs 2 |
 <!-- evidence-table:end -->

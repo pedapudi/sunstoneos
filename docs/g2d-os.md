@@ -243,13 +243,17 @@ The reference is `g2d_bsp_bitblt` with flag G2D_BLT_NONE (g2d_mixer.c 304-371 in
 For YU12, the A733 User Manual section 14.5 limits each input axis to
 7680 pixels, each output axis to 2048 and the resize ratio to 1/16 through
 32. The vendor driver selects format 0x2a (`G2D_FORMAT_YUV420_PLANAR`).
-It assigns Cr to video layer address 1 and Cb to address 2
-(`g2d.c` lines 334–337). Both chroma planes use half the horizontal and
+The video layer takes explicit addresses in Y, Cb, Cr order
+(`g2d_ovl_v.c` lines 317–324). The offset swap in `g2d.c` lines 334–337
+belongs to the single-buffer adapter. The direct address path bypasses it
+(`g2d_mixer.c` lines 471–499). Both chroma planes use half the horizontal and
 vertical crop offsets. The scaler also halves the vertical chroma step
 and sets both chroma phases to 0xfffc0000 (`g2d_scal.c` lines 384–404
 and 453–463). The host checks cover the programmed order and phases.
-A board comparison with distinct Cb and Cr patterns still needs to verify
-the output colours and sampling positions.
+The [returning check](../apps/g2d-check/main.c) selects stage 11 when
+the bench volume contains `/input/yu12`. Two flat patches with opposite
+chroma offsets check the two channels and the write extent. Use varying
+chroma to check sampling positions separately.
 
 A packed source differs from NV16 in five words or groups: one plane, with pitch 1 and address 1 zero (`g2d_byte_cal` gives 2 bytes a pixel, g2d.c 368-370); no coarse decimation; control word 0x101, since `filter_type` is 1 only for codes above 0x23 (g2d_scal.c 287-290); and the vertical luma bank, `linearcoefftab32` (g2d_scal.c 19-26, phase p with taps 64 - 2p and 2p) instead of the Lanczos bank (g2d_scal.c 339-360). The chroma steps, sizes and horizontal bank are NV16's. The scaler has banks for the luma horizontal, chroma horizontal and luma vertical filters only, so the chroma's vertical filter uses the luma's bank.
 

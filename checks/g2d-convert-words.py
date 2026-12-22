@@ -123,9 +123,6 @@ def vendor_blocks(src, dst, table, lan2):
     elif planar:                                                        # 284-290 and g2d.c 388-392
         cw, cx, cy = src['width'] // 2, src['clip_x'] // 2, src['clip_y'] // 2
         ycnt, ucnt, vcnt = 1, 1, 1
-        # g2d.c 334-337 swaps the addresses of the two consecutive chroma planes.
-        y, cb, cr = src['laddr']
-        src = dict(src, laddr=(y, cr, cb))
     else:                                                               # 276-282: 4:2:2 semi-planar
         cw, cx, cy = src['width'] >> 1, src['clip_x'] >> 1, src['clip_y']
         ycnt, ucnt, vcnt = (1, 2, 0) if src['format'] != 0x26 else (1, 1, 1)  # 306, g2d_byte_cal (g2d.c 372-381)

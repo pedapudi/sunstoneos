@@ -213,7 +213,8 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
         if((c->sy&1)||w>7680||h>7680||ow>2048||oh>2048||w>16*ow||h>16*oh||ow>32*w||oh>32*h)return 0;
     }else if(c->cr)return 0;
     /* g2d_vlayer_set (g2d_ovl_v.c 276-324) halves both coordinates for planar 4:2:0.
-     * g2d.c 334-337 assigns Cr to slot 1 and Cb to slot 2 for this format. */
+     * Explicit addresses go directly to the layer. The single-buffer adapter
+     * in g2d.c 334-337 swaps offsets and does not describe our YU12 layout. */
     const uint64_t luma=origin(c->luma,c->luma_stride,c->sy,c->sx*(packed?2u:1u));
     const uint32_t cx=planar?c->sx/2:c->sx,cy=planar?c->sy/2:c->sy;
     const uint64_t chroma=packed?0:origin(c->chroma,c->chroma_stride,cy,cx);
@@ -249,8 +250,8 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     v->ovl_attr.dwval=UINT32_C(0xff000001)|(c->format<<8);
     v->ovl_mem.dwval=v->ovl_winsize.dwval=(w-1)|((h-1)<<16);
     v->ovl_mem_pitch0=c->luma_stride;v->ovl_mem_pitch1=c->chroma_stride;
-    v->ovl_mem_low_addr0=(uint32_t)luma;v->ovl_mem_low_addr1=(uint32_t)(planar?cr:chroma);
-    if(planar){v->ovl_mem_pitch2=c->chroma_stride;v->ovl_mem_low_addr2=(uint32_t)chroma;}
+    v->ovl_mem_low_addr0=(uint32_t)luma;v->ovl_mem_low_addr1=(uint32_t)chroma;
+    if(planar){v->ovl_mem_pitch2=c->chroma_stride;v->ovl_mem_low_addr2=(uint32_t)cr;}
     v->hor_down_sample0.dwval=hd0;v->hor_down_sample1.dwval=hd1;
     v->ver_down_sample0.dwval=vd;v->ver_down_sample1.dwval=planar&&vd?(midh<<15)|((h+1)>>1):vd;
     /* g2d_vsu_para_set, the 4:2:2 semi-planar case (g2d_scal.c 270-312, 361-383, 453-475): the scaler on with the
