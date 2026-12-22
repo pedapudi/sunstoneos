@@ -11,6 +11,7 @@ SWEEP_VERSION = 2
 SWEEP_BYTES = 1488
 SUSTAINED_VERSION = 12
 REGISTER_VERSION = 13
+PI_VERSION = 14
 SUSTAINED_PHASE = 3  # both accelerators with all five workers
 SUSTAINED_SECONDS = 60
 PROGRESS = struct.Struct('<8I')
@@ -20,6 +21,8 @@ V10_BYTES = V9_BYTES + 144
 V11_BYTES = V9_BYTES + 256
 SUSTAINED_BYTES = V9_BYTES + 288
 CONTROL_RELEASES = SUSTAINED_SECONDS * 1000
+PI_SAMPLE = struct.Struct('<Hh')
+PI_BYTES = SUSTAINED_BYTES + CONTROL_RELEASES * PI_SAMPLE.size
 HISTOGRAM_TICKS = 16384 * 2  # two ticks per bucket in main.c
 THERMAL_VERSION = 8
 THERMAL_BYTES = 1496
@@ -96,13 +99,13 @@ def decode(raw):
         return decode_counters(raw)
     versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, V7_BYTES: 7, V9_BYTES: 9,
                 V10_BYTES: 10, V11_BYTES: 11, SUSTAINED_BYTES: SUSTAINED_VERSION,
-                THERMAL_BYTES: THERMAL_VERSION}
+                THERMAL_BYTES: THERMAL_VERSION, PI_BYTES: PI_VERSION}
     if len(raw) not in versions:
         raise ValueError(f'Unexpected result length of {len(raw)} bytes.')
     magic, version, size, phases, clock0, clock1 = struct.unpack_from('<4I2Q', raw, 0)
     thermal = version == THERMAL_VERSION
-    registers = version == REGISTER_VERSION
-    if registers:
+    registers = version in (REGISTER_VERSION, PI_VERSION)
+    if version == REGISTER_VERSION:
         versions[SUSTAINED_BYTES] = REGISTER_VERSION
     sustained = registers or version in (7, 9, 10, 11, SUSTAINED_VERSION)
     sweep = sustained or version == SWEEP_VERSION
@@ -174,7 +177,7 @@ def decode_sweep(raw, result, registers):
         result['progress'] = sustained_progress(raw, result)
     if len(raw) >= V9_BYTES:
         result['control'] = decode_control(raw)
-        if len(raw) == SUSTAINED_BYTES:
+        if len(raw) >= SUSTAINED_BYTES:
             result['control']['competitor'] = 'registers' if registers else 'stream'
     result['sweep'] = sweep_ratios(result['phases'])
     result['checks'] = sweep_checks(result, predictions=not registers)
@@ -257,10 +260,42 @@ def decode_control(raw):
         errors.append('control response precedes wake')
     trace = {}
     if len(raw) >= V10_BYTES:
-        trace['segments'] = wake_segments(raw, samples, starts, errors)
+        trace['segments'] = wake_segments(raw[:SUSTAINED_BYTES], samples, starts, errors)
+    if len(raw) == PI_BYTES:
+        trace['pi'] = replay_pi(raw[SUSTAINED_BYTES:], samples, low, high, errors)
     return dict(**trace, scheduled=CONTROL_RELEASES, samples=samples, skipped=skipped, late=late, wake_over_10us=over,
                 min_code=low, max_code=high, core=core, wake=wake, response=response,
                 deadlines_met=not (errors or skipped or late), ok=not errors, errors=errors)
+
+
+def replay_pi(raw, samples, low, high, errors):
+    """Recompute every command from the recorded ADC codes in release order."""
+    origin = None
+    integral = count = 0
+    minimum, maximum = 4096, -1
+    lo, hi = 2048, -2049
+    for slot, (encoded, command) in enumerate(PI_SAMPLE.iter_unpack(raw)):
+        if not encoded and not command:
+            continue
+        code = encoded - 1
+        if not 0 <= code <= 4095:
+            errors.append(f'invalid PI sample at release {slot + 1}')
+            break
+        if origin is None:
+            origin = code
+        target = origin + (64 if slot % 500 < 250 else -64)
+        error = target - code
+        integral = max(-131072, min(131072, integral + error))
+        expected = max(-2048, min(2047, 2 * error + int(integral / 128)))
+        if command != expected:
+            errors.append(f'PI command at release {slot + 1} is {command}, expected {expected}')
+            break
+        count += 1
+        minimum, maximum = min(minimum, code), max(maximum, code)
+        lo, hi = min(lo, command), max(hi, command)
+    if (count, minimum, maximum) != (samples, low, high):
+        errors.append('PI replay count or ADC range differs from control summary')
+    return dict(matched=count, min_command=lo if count else None, max_command=hi if count else None)
 
 
 def wake_segments(raw, samples, starts, errors):

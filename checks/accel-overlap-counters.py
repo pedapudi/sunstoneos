@@ -216,6 +216,18 @@ def main():
     struct.pack_into('<I', bad, 4, host.SUSTAINED_VERSION)
     harness.refused(lambda: host.decode(bad), 'streamed with set')
     results.append({'case': 'registers', 'progress': trial['progress'], 'control': trial['control']})
+    path = args.output / 'pi.bin'
+    subprocess.run([str(writer), str(path), 'pi'], check=True)
+    raw = path.read_bytes()
+    trial = host.decode(raw)
+    assert not host.failures(trial) and trial['control']['deadlines_met']
+    assert trial['control']['competitor'] == 'registers' and trial['control']['segments'] == segments
+    assert trial['control']['pi'] == dict(matched=60000, min_command=-2048, max_command=2047)
+    reject(host.SUSTAINED_BYTES, 0, 'replay count')
+    reject(host.SUSTAINED_BYTES, 4097, 'invalid PI sample')
+    reject(len(raw) - 4, 2050, 'command at release 60000')
+    harness.refused(lambda: host.decode(raw[:host.SUSTAINED_BYTES]), 'header')
+    print('Replayed 60,000 PI commands and rejected missing, invalid and mismatched samples.')
     path = args.output / 'thermal.bin'
     subprocess.run([str(writer), str(path), 'thermal'], check=True)
     raw = path.read_bytes()
