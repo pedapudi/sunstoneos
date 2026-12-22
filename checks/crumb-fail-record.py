@@ -124,6 +124,24 @@ def main():
     spec.loader.exec_module(crumbs)
     assert crumbs.FAIL_LEVEL_SECOND == 0xc
     defines, _ = crumbs.header()
+    # The application stop at board line 408 used to look like a PC. Only the new exact site marks packed ELR.
+    words = dict.fromkeys(crumbs.WORDS, 0)
+    words.update(tag=0x5c0d0001, last=crumbs.EL3_STOP << 16 | 0x5006, fault=0xfa0b0400,
+                 esr=defines['BOARD_STOP'], elr=0x260003fb)
+    decoded = crumbs.decode(words, 1)
+    record = decoded['board_failure']
+    assert record['group'] == 'board' and record['caller_kind'] == 'resident stop' and 'caller_source' not in record
+    assert record['stop_reason'] == 2 and record['stop_task'] == 6 and record['stop_age_ms'] == 1019
+    assert 'after wake or alarm' in decoded['summary'] and 'task 6 (application), age 1019 ms' in decoded['summary']
+    for site, caller in ((0x1000 | 408, 0x260003fb), (defines['BOARD_STOP'] | 714, 0x41001234)):
+        words.update(esr=site, elr=caller)
+        record = crumbs.decode(words, 1)['board_failure']
+        assert record['caller_kind'] == 'statement' and record['caller'] == hex(caller) and 'stop_reason' not in record
+    words.update(esr=defines['BOARD_STOP'], elr=0x60000000)
+    assert 'watchdog reload refused), task 0 (none)' in crumbs.decode(words, 1)['summary']
+    words.update(elr=0x49ffffff, far=0x1234)
+    decoded = crumbs.decode(words, 1)
+    assert 'task 9 (radio), age at least 16777215 ms, value 0x1234' in decoded['summary']
     owners = {v: k[len('QUIESCE_'):].lower().removesuffix('_owner')
               for k, v in defines.items() if k.startswith('QUIESCE_')}
     assert len(owners) == 30 and defines['QUIESCE_I2C'] == 13 and defines['QUIESCE_BLUETOOTH'] == 20 and defines['QUIESCE_CE'] == 21
@@ -188,7 +206,7 @@ def main():
     assert rec['group'] == 'radio' and rec['site'] == 433 and rec['platform_stage'] == 35 and rec['stop_requested'], rec
     assert rec['station_fail_line'] == 0 and rec['host_state_name'] == 'FAULT' and rec['prepare_fail_name'] == 'FAULT' and rec['host_error_name'] == 'TIMEOUT', rec
     assert 'host FAULT prepare_fail FAULT error TIMEOUT' in decoded['summary'], decoded['summary']
-    print('PASS failure record: the first failure is stored and nothing replaces it; 6 seeded records, 1 mutant fails; owner, stage 3 and '
+    print('PASS failure record: the first failure is stored and nothing replaces it; 6 seeded records, 1 mutant fails; supervisor, owner, stage 3 and '
           'radio decode; result word: 2 cases, 1 mutant fails, decoded')
 
 

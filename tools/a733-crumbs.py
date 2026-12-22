@@ -454,7 +454,20 @@ def board_failure(words, defines, elf):
                 prepare_fail_name=prepare_fails[pfail] if pfail < len(prepare_fails) else 'UNKNOWN',
                 host_error=herr,
                 host_error_name=host_errors[herr] if herr < len(host_errors) else 'UNKNOWN')
-    if caller:
+    if site == defines.get('BOARD_STOP'):
+        # board_resident_stop_record in apps/os/services.c uses one-based task IDs from os_task_rows.
+        tasks = ('none', 'board-pmic', 'board-usb0', 'board-typec', 'board-power', 'board-usb2',
+                 'application', 'thermal', 'npu', 'radio', 'network')
+        reasons = ('unspecified', 'blocked wait missing, failed or over limit',
+                   'no progress within window after wake or alarm', 'no first report',
+                   'last report outside window', 'core in EL3 fault handler',
+                   'watchdog reload refused', 'reset policy write refused')
+        reason, task, age = caller >> 28, caller >> 24 & 15, caller & 0xffffff
+        record.update(site_kind='detail', caller_kind='resident stop', stop_reason=reason,
+                      stop_reason_name=reasons[reason] if reason < len(reasons) else 'unknown',
+                      stop_task=task, stop_task_name=tasks[task] if task < len(tasks) else 'unknown',
+                      stop_age_ms=age)
+    elif caller:
         # A statement address is exact; a return address points after the call.
         record['caller_source'] = symbolize(elf, caller - 4 if site >> 31 else caller)
     return record
@@ -648,7 +661,11 @@ def decode(words, epoch, elf=None):
                      (r['owner'], r['cluster'], r['driver_state']))
     if 'board_failure' in result:
         f = result['board_failure']
-        if f.get('after_application_failure'):
+        if 'stop_reason' in f:
+            age = 'at least ' if f['stop_age_ms'] == 0xffffff else ''
+            text = (f"supervisor stop on core {f['core']}, reason {f['stop_reason']} ({f['stop_reason_name']}), "
+                    f"task {f['stop_task']} ({f['stop_task_name']}), age {age}{f['stop_age_ms']} ms, value {f['value']}")
+        elif f.get('after_application_failure'):
             text = (f"application failure {f['application_detail']:#x} on core {f['core']}, then a device failure: {f['group']} "
                     f"{f['site_kind']} {f['site']:#x}, value {f['value']}, caller {f['caller']}")
         else:
