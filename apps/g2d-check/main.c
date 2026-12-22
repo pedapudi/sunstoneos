@@ -5,7 +5,8 @@
  * with the CRC-32 of both surfaces before and after. The geometry, both rectangles and both surfaces' contents all
  * come from one seed, from which apps/g2d-check/host.py computes the expected CRC-32 values and decodes the result.
  * With /input/yu12 the same record carries two BT.601 full-range conversions instead.
- * With /input/jpeg return a webcam replay and its 480 by 270 conversion. */
+ * With /input/jpeg return a webcam replay and its 480 by 270 conversion.
+ * Add /input/jpeg2 to alternate the two frames across a decoder restart. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
 #include "sunstone_video_decode.h"
@@ -143,21 +144,128 @@ static uint64_t deadline(void)
     return ss_counter_ticks() / 24 + 250000;
 }
 
+static void read_jpeg(const char *name, uint8_t *dst, size_t bytes)
+{
+    int fd = ss_file_open(name, SS_FILE_READ);
+    if (fd < 0) ss_fail(4);
+    long n = ss_file_read(fd, 0, dst, bytes);
+    if (ss_file_close(fd) || n != (long)bytes) ss_fail(5);
+}
+
+static int decode_picture(const struct ss_video_decode_jpeg *frame, struct jpeg_report *r)
+{
+    r->start = ss_counter_ticks();
+    r->decoded = ss_video_decode_jpeg_result_until(frame, &r->picture, deadline());
+    r->returned = ss_counter_ticks();
+    const struct ss_video_decode_done *p = &r->picture;
+    return r->decoded == 1 && p->magic == SS_VIDEO_DECODE_DONE_MAGIC && p->bytes == sizeof(*p) &&
+           p->width == WIDTH && p->height == HEIGHT && p->output_bytes == frame->output_bytes &&
+           (p->status & UINT32_C(0x18000f)) == 1 &&
+           r->start <= p->trigger_ticks && p->trigger_ticks < p->irq_ticks &&
+           p->irq_ticks <= p->done_ticks && p->done_ticks <= r->returned;
+}
+
+/* A second input selects two sessions, each one second of 30 fps camera
+ * work. Open and close results belong to the frames at the boundaries. */
+enum { SESSION = 30, FRAMES = SESSION * 2 };
+struct replay_item {
+    struct jpeg_report job;
+    uint64_t converted_at;
+    uint32_t rgb_crc, reserved;
+};
+struct replay_result {
+    uint32_t magic, completed;
+    uint64_t start, end;
+    struct replay_item item[FRAMES];
+};
+_Static_assert(sizeof(struct replay_item) == 416 && offsetof(struct replay_result, item) == 24,
+               "host.py replay layout");
+
+/* Both guarded spans start and end on cache lines. Consume a word at a
+ * time on the A55, especially for uncached RGB. */
+static uint32_t frame_crc(const uint8_t *base, size_t bytes)
+{
+#ifdef __aarch64__
+    uint32_t crc = UINT32_MAX;
+    for (size_t i = 0; i < bytes; i += 8) {
+        uint64_t word;
+        __builtin_memcpy(&word, __builtin_assume_aligned(base + i, 8), 8);
+        __asm__(".arch_extension crc\n crc32x %w0, %w0, %x1" : "+r"(crc) : "r"(word));
+    }
+    return ~crc;
+#else
+    return crc32(base, bytes);
+#endif
+}
+
+static void repeat_frames(struct jpeg_frame *f, uint8_t *out, struct ss_video_decode_jpeg frame,
+                          uint32_t second, const struct ss_g2d_job *convert)
+{
+    static struct replay_result result;
+    result.magic = UINT32_C(0x324a3247);
+    const uint32_t first = frame.input_bytes;
+    struct ss_g2d_info info;
+    struct ss_g2d_closed closed;
+    struct jpeg_report *r = &result.item[0].job;
+    result.start = ss_counter_ticks();
+    r->g2d_opened = ss_g2d_open_until(&info, deadline());
+    if (r->g2d_opened == 1) {
+        for (unsigned i = 0; i < FRAMES; ++i) {
+            struct replay_item *item = &result.item[i];
+            r = &item->job;
+            if (i % SESSION == 0) {
+                r->opened = ss_video_decode_open_until(deadline());
+                if (r->opened != 1) break;
+            }
+            const uint32_t offset = (i & 1) ? first : 0;
+            frame.input_offset = offsetof(struct jpeg_frame, jpeg) + offset;
+            frame.input_bytes = r->jpeg_bytes = (i & 1) ? second : first;
+            if (!decode_picture(&frame, r)) break;
+            r->converted = ss_g2d_run_until(convert, &r->done, deadline());
+            item->converted_at = ss_counter_ticks();
+            if (r->converted != 1) break;
+            /* Both services have published completion. Include both YU12
+             * guards and every RGB border byte before recycling the spans. */
+            r->jpeg_crc = crc32(f->jpeg + offset, frame.input_bytes);
+            r->yu12_crc = frame_crc((const uint8_t *)f + offsetof(struct jpeg_frame, before),
+                                    sizeof(f->before) + sizeof(f->yu12) + sizeof(f->after));
+            item->rgb_crc = frame_crc(out, RGB_SIZE);
+            ++result.completed;
+            if (result.completed % SESSION == 0) {
+                ss_progress();
+                r->closed = ss_video_decode_close();
+                if (r->closed != 1) break;
+            }
+        }
+        if (result.completed != FRAMES && !r->closed) {
+            ss_progress();
+            r->closed = ss_video_decode_close();
+        }
+        (void)ss_video_decode_fault(&r->fault, &r->value);
+    }
+    ss_progress();
+    r->g2d_closed = ss_g2d_close(&closed);
+    (void)ss_g2d_fault(&r->g2d_fault, &r->g2d_value);
+    result.end = ss_counter_ticks();
+    ss_finish(&result, sizeof(result));
+}
+
 static void replay(uint64_t bytes)
 {
-    if (!bytes || bytes > JPEG_MAX) ss_fail(2);
-    struct jpeg_frame *f = (void *)surface_memory(sizeof(*f) + bytes, 0);
+    uint64_t second = 0;
+    int directory;
+    if (!ss_file_stat("/input/jpeg2", &second, &directory)) {
+        if (directory || !second) ss_fail(2);
+    } else second = 0;
+    if (!bytes || bytes > JPEG_MAX || second > JPEG_MAX - bytes) ss_fail(2);
+    struct jpeg_frame *f = (void *)surface_memory(sizeof(*f) + bytes + second, 0);
     uint8_t *out = surface_memory(RGB_SIZE, SS_MEMORY_UNCACHED);
     if (!f || !out) ss_fail(3);
-    int fd = ss_file_open("/input/jpeg", SS_FILE_READ);
-    if (fd < 0) ss_fail(4);
-    long n = ss_file_read(fd, 0, f->jpeg, bytes);
-    if (ss_file_close(fd) || n != (long)bytes) ss_fail(5);
+    read_jpeg("/input/jpeg", f->jpeg, bytes);
+    if (second) read_jpeg("/input/jpeg2", f->jpeg + bytes, second);
     memset(f->before, 0xa5, sizeof(f->before));
     memset(f->after, 0xa5, sizeof(f->after));
     memset(out, 0x5a, RGB_SIZE);
-    struct jpeg_report r = {.magic = UINT32_C(0x314a3247), .jpeg_bytes = (uint32_t)bytes,
-                            .jpeg_crc = crc32(f->jpeg, bytes)};
     const uint64_t ready = ss_counter_ticks() + UINT64_C(48000000);
     while (!ss_clock_ready() || ss_throttled()) {
         if (ss_counter_ticks() >= ready) ss_fail(6);
@@ -166,26 +274,8 @@ static void replay(uint64_t bytes)
     }
 
     const struct ss_video_decode_jpeg frame = {
-        .input_base = (uintptr_t)f, .input_offset = offsetof(struct jpeg_frame, jpeg), .input_bytes = r.jpeg_bytes,
+        .input_base = (uintptr_t)f, .input_offset = offsetof(struct jpeg_frame, jpeg), .input_bytes = (uint32_t)bytes,
         .output_base = (uintptr_t)f, .output_offset = offsetof(struct jpeg_frame, yu12), .output_bytes = sizeof(f->yu12)};
-    r.opened = ss_video_decode_open_until(deadline());
-    if (r.opened == 1) {
-        r.start = ss_counter_ticks();
-        r.decoded = ss_video_decode_jpeg_result_until(&frame, &r.picture, deadline());
-        r.returned = ss_counter_ticks();
-    }
-    (void)ss_video_decode_fault(&r.fault, &r.value);
-    ss_progress();
-    r.closed = ss_video_decode_close();
-    const struct ss_video_decode_done *p = &r.picture;
-    if (r.decoded != 1 || r.closed != 1 || p->magic != SS_VIDEO_DECODE_DONE_MAGIC || p->bytes != sizeof(*p) ||
-        p->width != WIDTH || p->height != HEIGHT || p->output_bytes != sizeof(f->yu12) ||
-        (p->status & UINT32_C(0x18000f)) != 1 ||
-        p->trigger_ticks < r.start || p->irq_ticks < p->trigger_ticks ||
-        p->done_ticks < p->irq_ticks || p->done_ticks > r.returned)
-        ss_finish(&r, sizeof(r));
-
-    r.yu12_crc = crc32(f->yu12, sizeof(f->yu12));
     const struct ss_g2d_job convert = {
         .op = SS_G2D_CONVERT, .csc = SS_G2D_CSC_BT601_FULL, .w = WIDTH, .h = HEIGHT, .ow = OW, .oh = OH,
         .source = {.base = frame.output_base, .offset = frame.output_offset, .format = SS_G2D_FORMAT_YU12,
@@ -193,6 +283,17 @@ static void replay(uint64_t bytes)
                    .chroma_offset = frame.output_offset + Y_SIZE, .chroma_stride = WIDTH / 2},
         .output = {.base = (uintptr_t)out, .width = PITCH / 4, .height = OH + 2, .stride = PITCH},
         .dx = 8, .dy = 1};
+    if (second) repeat_frames(f, out, frame, (uint32_t)second, &convert);
+
+    struct jpeg_report r = {.magic = UINT32_C(0x314a3247), .jpeg_bytes = (uint32_t)bytes,
+                            .jpeg_crc = crc32(f->jpeg, bytes)};
+    r.opened = ss_video_decode_open_until(deadline());
+    int valid = r.opened == 1 && decode_picture(&frame, &r);
+    (void)ss_video_decode_fault(&r.fault, &r.value);
+    ss_progress();
+    r.closed = ss_video_decode_close();
+    if (!valid || r.closed != 1) ss_finish(&r, sizeof(r));
+    r.yu12_crc = crc32(f->yu12, sizeof(f->yu12));
     struct ss_g2d_info info;
     struct ss_g2d_closed closed;
     r.g2d_opened = ss_g2d_open_until(&info, deadline());

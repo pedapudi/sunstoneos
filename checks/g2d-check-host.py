@@ -22,6 +22,7 @@ import json
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 GATE_RUNS = [['--output', '{output}']]
@@ -50,10 +51,49 @@ def build_and_run(out, name, defines):
     return result.read_bytes()
 
 
+def sequence(host, output, captures):
+    images, planes = [], []
+    hashes = ('f5d2da6aa81cf43de23ffd0af8b0e2bb68dfe7ec13541fc552928f20242020d5',
+              '593fa436d674da8475ba3793a4edd6bdbbf2d2f1532284678a7883470d15a531')
+    for path, expected, digest in zip(captures, host.REPLAY_FRAMES, hashes, strict=True):
+        raw = path.read_bytes()
+        record = host.decode(raw)
+        if record['stage'] != 12 or not record['passed'] or record['jpeg_sha256'] != digest:
+            sys.exit(f'failed single replay {path}')
+        jpeg = raw[-record['jpeg_bytes']:]
+        end = 512 + host.YU12_SIZE
+        if (len(jpeg), zlib.crc32(jpeg), zlib.crc32(raw[448:end + 64]),
+                zlib.crc32(raw[end + 64:-len(jpeg)])) != expected:
+            sys.exit(f'wrong reference {path}')
+        images.append(jpeg)
+        planes.append(raw[512:end])
+    path = output / 'sequence.bin'
+    for case in ('refuse-reopen', 'sequence'):
+        subprocess.run([output / 'converting', path, case, *(str(len(j)) for j in images)],
+                       input=b''.join(images + planes), check=True)
+        data = path.read_bytes()
+        result = host.decode(data)
+        if result['stage'] != 13:
+            sys.exit(f'wrong replay mode {result}')
+        if case == 'refuse-reopen':
+            if not host.failures(result) or result['completed'] != 30 or result['record']['decoder'] != [-1, 0, 1]:
+                sys.exit(f'wrong reopen failure {result}')
+        elif not result['passed']:
+            sys.exit(f'bad sequence {result}')
+    print('PASS modeled stage 13, 60 frame checks and refused decoder reopen')
+    # The first picture after reopen must carry fresh pixels and completion.
+    at = host.REPLAY_HEAD.size + 30 * (host.JPEG_FIXED + host.REPLAY_TAIL.size)
+    for field in (12, host.JPEG_HEADER.size + 20, host.JPEG_HEADER.size + 28, host.JPEG_FIXED + 8):
+        damaged = bytearray(data)
+        damaged[at + field] ^= 1
+        if not host.failures(host.decode(damaged)):
+            sys.exit(f'accepted damaged frame 31 at byte {field}')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--jpeg', type=Path, help='also replay a saved 1080p webcam JPEG through the host SDK')
+    p.add_argument('--jpeg', type=Path, action='append', help='one camera JPEG or repeat for two single-replay output.bin files')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=True)
     host = decoder()
@@ -89,8 +129,10 @@ def main():
             yu12 = planar
         elif planar['output_matches'] or any(op['passed'] for op in planar['ops']):
             problems.append(f'{mode}: each operation should fail its output comparison')
-    if a.jpeg:
-        jpeg = a.jpeg.read_bytes()
+    if a.jpeg and len(a.jpeg) > 1:
+        sequence(host, a.output, a.jpeg)
+    elif a.jpeg:
+        jpeg = a.jpeg[0].read_bytes()
         data = jpeg + host.jpeg_reference(jpeg)
         path = a.output / 'jpeg.bin'
         for case in ('bad-size', 'jpeg'):
