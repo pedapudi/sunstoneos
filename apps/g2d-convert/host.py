@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Host side of g2d-convert: the decoder of its result and the models of its six operations
+"""Host side of g2d-convert: the decoder of its result and the models of its four operations
 (docs/g2d-os.md#packed-conversion-stage).
 
 tools/board.py loads this module with --decoder. decode() reads the result that ss_finish returns (struct
-g2d_convert_result in apps/g2d-convert/main.c, which embeds struct ss_g2d_info, struct ss_g2d_closed and six struct
+g2d_convert_result in apps/g2d-convert/main.c, which embeds struct ss_g2d_info, struct ss_g2d_closed and per-operation struct
 ss_g2d_done from include/sunstone_g2d.h) and names every recorded word.
 
 Frames. frames() rebuilds the stage's frames from the seed as the application does. Frame P is stage 9's luma-sweep
@@ -18,14 +18,13 @@ the BT.601 limited table (tools/g2d-csc-tables.py, TABLES) with luma kept and th
 horizontal pass with the vendor's Lanczos banks at each output's position x * step (20 fraction bits) rounded to the
 nearest of 32 phases (stage 9), taps at positions -1 to +2 with the edges repeated, rounded to nearest and clamped;
 the chroma pairs with the half step and the half step's bank; then the vertical pass the same way with the linear bank
-(the vendor's packed setting) or, with the Lanczos vertical variant, the Lanczos bank of the vertical step, for luma
-and chroma alike (the scaler has one vertical bank). An unscaled row's last pixel takes its own chroma pair (stage 7).
+for luma and chroma. Only historical records include jobs with a vertical Lanczos bank. An unscaled row's last pixel takes its own chroma pair (stage 7).
 The prediction of every operation is this model's output; the decoder also names which candidate matches: the byte
 order (the application's counts), the chroma interpolation in two sampled rows, the vertical bank and phase rounding
 of the frame-R column, and for frame Q the bank, the pass order (vertical first, or the horizontal sum kept whole) and
 the phase rounding. The edge rows and columns are reported separately.
 
-A failed operation is measured as well: untouched means the rectangle still holds the 0x5a background.
+Only historical records sample a failed operation. Untouched means the rectangle still holds the 0x5a background.
 """
 import struct
 import zlib
@@ -44,16 +43,14 @@ INFO = struct.Struct(f'<4I{len(PLATFORM)}I{len(PLATFORM)}I{len(LOCAL)}I4x3Q2Q2I2
 CLOSED = struct.Struct('<6IQ')
 OP = struct.Struct('<24I')
 DONE = struct.Struct('<9I8I2I10I5I6I7Q8I')
-OPS = 6
 FW, FH = 640, 480
 SW, SH = 224, 224
 RH = 250                        # frame R's output height
 ROW = FW * 4
 COLUMN = 112
-ROWS_AT = HEAD.size + INFO.size + CLOSED.size + OPS * (OP.size + DONE.size)
-COLUMNS_AT = ROWS_AT + 2 * 2 * ROW
-SCALED_AT = COLUMNS_AT + 2 * RH * 4
-SIZE = SCALED_AT + 2 * SW * SH * 4
+OPS_AT = HEAD.size + INFO.size + CLOSED.size
+PAIR_BYTES = 2 * (OP.size + DONE.size) + (RH + SW * SH) * 4
+SIZE = OPS_AT + 2 * (OP.size + DONE.size) + 4 * ROW + PAIR_BYTES
 MAGIC, INFO_MAGIC, DONE_MAGIC = 0x56433247, 0x54443247, 0x44443247
 STATUS = {1: 'done', 2: 'refused', 3: 'close failed', 4: 'run failed', 5: 'no surface'}
 FAULT = ('bank_status0', 'bank_status1', 'l1_status0', 'l1_status1', 'l2_status0', 'l2_status1',
@@ -67,11 +64,15 @@ CONV_ROWS = (100, 333)
 BACKGROUND = 0x5a
 CSC = 1                         # SS_G2D_CSC_BT601_LIMITED
 UNSCALED, RAMP, RANDOM = 0, 1, 2
-# apps/g2d-convert/main.c plan: the format, the frame, its kind, the output size, stride and offset, the variant.
-PLAN = ((0x20, 'p', UNSCALED, 640, 480, 2624, 0x000000, 0), (0x21, 'pu', UNSCALED, 640, 480, 2624, 0x000000, 0),
-        (0x20, 'r', RAMP, 224, 250, 960, 0x140000, 0), (0x20, 'r', RAMP, 224, 250, 960, 0x180000, 1),
-        (0x20, 'q', RANDOM, 224, 224, 960, 0x1c0000, 0), (0x20, 'q', RANDOM, 224, 224, 960, 0x200000, 1))
-NAMES = ('P YUYV unscaled', 'P UYVY unscaled', 'R 250 linear', 'R 250 Lanczos', 'Q 224 linear', 'Q 224 Lanczos')
+# Archived records also include a second ramp and random scale with the vertical Lanczos bank.
+ARCHIVE = (
+    ('P YUYV unscaled', 0x20, 'p', UNSCALED, 640, 480, 2624, 0x000000, 0),
+    ('P UYVY unscaled', 0x21, 'pu', UNSCALED, 640, 480, 2624, 0x000000, 0),
+    ('R 250 linear', 0x20, 'r', RAMP, 224, 250, 960, 0x140000, 0),
+    ('R 250 Lanczos', 0x20, 'r', RAMP, 224, 250, 960, 0x180000, 1),
+    ('Q 224 linear', 0x20, 'q', RANDOM, 224, 224, 960, 0x1c0000, 0),
+    ('Q 224 Lanczos', 0x20, 'q', RANDOM, 224, 224, 960, 0x200000, 1))
+PLAN = tuple(op for op in ARCHIVE if not op[-1])
 RULES = ('kept', 'raised')
 PREDICTED_RULE = 'kept'
 
@@ -320,11 +321,10 @@ def interior(words_):
     return crc(words_[2:-2, 2:-2])
 
 
-def predicted(seed=SEED):
+def predicted(stored, plan):
     """Each operation's predicted output under the engine's model, with its CRC-32 values."""
-    _, stored = frames(seed)
     out = []
-    for fmt, frame, kind, ow, oh, stride, offset, variant in PLAN:
+    for name, fmt, frame, kind, ow, oh, stride, offset, variant in plan:
         vertical = 'lanczos' if variant else 'linear'
         model = convert_model(stored[frame], ORDERS[fmt - 0x20], ow, oh, vertical=vertical)
         o = {'model': model, 'rect_crc': crc(model), 'interior_crc': interior(model),
@@ -479,21 +479,23 @@ def random_frame(o, raw, scaled, want, stored):
 
 def decode(payload):
     """A dict of the g2d-convert record; ValueError if the payload is malformed."""
-    if len(payload) != SIZE:
+    archived = len(payload) == SIZE + PAIR_BYTES
+    plan = ARCHIVE if archived else PLAN
+    if not archived and len(payload) != SIZE:
         raise ValueError(f'g2d-convert result is {len(payload)} bytes, not {SIZE}.')
     h = HEAD.unpack_from(payload)
     magic, stage, status, open_result, close_result, fault_step, fault_value, ops_run = h[:8]
     seed, main_core, clock_ready, _, start_ticks, clock_ticks = h[8:14]
     source_before, source_after, cpu0, cpu1, cpu2, cpu_crc, cpu_exact, _ = h[14:22]
-    if magic != MAGIC:
-        raise ValueError('g2d-convert result has a wrong magic.')
+    if magic != MAGIC or stage != 10 or ops_run > len(plan):
+        raise ValueError('Invalid g2d-convert header.')
     record = {'stage': stage, 'status': STATUS.get(status, status), 'open_result': signed(open_result),
               'close_result': signed(close_result), 'fault_step': fault_step, 'fault_value': f'0x{fault_value:08x}',
               'ops_run': ops_run, 'seed': f'0x{seed:08x}', 'main_core': main_core,
               'clock': {'ready': bool(clock_ready), 'line': h[22].split(b'\0', 1)[0].decode('ascii', 'replace'),
                         'ready_after_us': (clock_ticks - start_ticks) / TICKS_PER_US if clock_ticks else None}}
     frame_p, stored = frames(seed)
-    want = predicted(seed)
+    want = predicted(stored, plan)
     expected_source = zlib.crc32(b''.join(stored[k].tobytes() for k in ('p', 'pu', 'r', 'q')))
     record['source'] = {'before_matches': source_before == expected_source,
                         'unchanged': source_after == source_before if status == 1 else None}
@@ -507,18 +509,18 @@ def decode(payload):
     cl = CLOSED.unpack_from(payload, HEAD.size + INFO.size)
     record['closed'] = {'g2d_clk': f'0x{cl[0]:08x}', 'g2d_bgr': f'0x{cl[1]:08x}', 'de_sys_bgr': f'0x{cl[2]:08x}',
                         'pck1_status': f'0x{cl[3]:08x}', 'de_di_open': cl[4]} if info else None
-    at = HEAD.size + INFO.size + CLOSED.size
+    at = OPS_AT
+    sample = at + len(plan) * (OP.size + DONE.size)
     ops = []
-    for k in range(OPS):
+    for k, (name, fmt, frame, kind, ow, oh, stride, offset, variant) in enumerate(plan):
         r = OP.unpack_from(payload, at)
         raw = dict(zip(('result', 'csc', 'format', 'variant', 'w', 'h', 'ow', 'oh', 'out_offset', 'out_stride',
                         'rect_crc', 'exact_crc', 'interior_crc', 'padding_crc', 'alpha_ff', 'alpha_other'), r[:16]))
         raw.update({'mismatch': list(r[16:20]), 'order': r[20], 'nonconstant_rows': r[21], 'kind': r[22]})
-        fmt, frame, kind, ow, oh, stride, offset, variant = PLAN[k]
-        o = {'run': k < ops_run, 'name': NAMES[k], 'result': signed(raw['result']), 'ow': raw['ow'], 'oh': raw['oh'],
+        o = {'run': k < ops_run, 'name': name, 'result': signed(raw['result']), 'ow': raw['ow'], 'oh': raw['oh'],
              'format': f'0x{raw["format"]:02x}', 'vertical': 'lanczos' if raw['variant'] else 'linear'}
         o['done'] = done_record(payload, at + OP.size)
-        if o['run']:
+        if o['run'] and (archived or o['result'] == 1):
             o['plan_matches'] = (raw['csc'], raw['format'], raw['variant'], raw['kind'], raw['ow'], raw['oh'],
                                  raw['out_stride'], raw['out_offset'], raw['w'], raw['h']) == \
                 (CSC, fmt, variant, kind, ow, oh, stride, offset, FW, FH)
@@ -526,8 +528,8 @@ def decode(payload):
             o['rect_predicted'] = raw['rect_crc'] == want[k]['rect_crc']
             o['interior_crc'] = f'0x{raw["interior_crc"]:08x}'
             o['interior_predicted'] = raw['interior_crc'] == want[k]['interior_crc']
-            o['untouched'] = raw['rect_crc'] == background_crc(raw['ow'], raw['oh'])
-            o['padding_unchanged'] = raw['padding_crc'] == padding_crc(raw['oh'], raw['out_stride'], raw['ow'])
+            o['untouched'] = raw['rect_crc'] == background_crc(ow, oh)
+            o['padding_unchanged'] = raw['padding_crc'] == padding_crc(oh, stride, ow)
             o['alpha_ff'] = raw['alpha_ff'] == raw['ow'] * raw['oh']
             o['alpha_other'] = f'0x{raw["alpha_other"]:08x}' if not o['alpha_ff'] else None
             d = o['done']
@@ -538,21 +540,22 @@ def decode(payload):
                 # The CPU's share of the operation: the owner's work before the launch and after the interrupt.
                 o['cpu_us'] = (d['submit_to_launch_us'] or 0) + (d['irq_to_done_us'] or 0)
             if kind == UNSCALED:
-                rows = [payload[ROWS_AT + (2 * k + j) * ROW:ROWS_AT + (2 * k + j + 1) * ROW] for j in range(2)]
+                rows = [payload[sample + j * ROW:sample + (j + 1) * ROW] for j in range(2)]
+                sample += 2 * ROW
                 unscaled(o, raw, rows, want[k], frame_p)
                 o['predicted'] = o['rect_predicted'] and o['board_order'] == o['predicted_order']
             elif kind == RAMP:
-                at_column = COLUMNS_AT + (k - 2) * RH * 4
-                ramp(o, raw, payload[at_column:at_column + RH * 4], want[k], stored)
+                ramp(o, raw, payload[sample:sample + RH * 4], want[k], stored)
+                sample += RH * 4
                 o['predicted'] = o['rect_predicted'] and o['column_equals_model'] and not raw['nonconstant_rows']
             else:
-                at_scaled = SCALED_AT + (k - 4) * SW * SH * 4
-                random_frame(o, raw, payload[at_scaled:at_scaled + SW * SH * 4], want[k], stored)
+                random_frame(o, raw, payload[sample:sample + SW * SH * 4], want[k], stored)
+                sample += SW * SH * 4
                 o['predicted'] = o['rect_predicted'] and o['output_equals_model']
         ops.append(o)
         at += OP.size + DONE.size
     record['ops'] = ops
-    record['predicted'] = status == 1 and ops_run == OPS and record['cpu']['equals_model'] and \
+    record['predicted'] = status == open_result == close_result == 1 and not fault_step and ops_run == len(plan) and record['cpu']['equals_model'] and \
         all(o['result'] == 1 and o['predicted'] and o['padding_unchanged'] and o['alpha_ff'] and o['plan_matches']
             for o in ops) and bool(record['source']['before_matches'] and record['source']['unchanged'])
     return record

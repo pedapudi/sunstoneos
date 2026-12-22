@@ -22,11 +22,9 @@ first words as zero blocks, as a733_g2d_commands_at does.
 
 The check builds the builder on the host and runs it on the stage's three geometries, enlargements, the coarse
 decimation in both directions, the 2048-column scaler limit, odd widths, offsets, both 4:2:2 semi-planar codes, the
-four packed codes, planar YU12, the eight RGB orders and the four tables. It builds the builder a second time with
-SUNSTONE_G2D_CONVERT_VARIANTS, as board stage 10's image is built: there every job without a variant must give the
-same words, and a packed job with A733_G2D_CONVERT_LANCZOS_VERTICAL the vendor's words with filter_type 1 and the
-Lanczos bank of the vertical step in place of the linear bank. Each accepted job must give the vendor's words in every block. Each job outside the
-builder's contract must be refused. It also checks that the builder's Lanczos bank is drivers/g2d/a733_g2d.c's, and
+four packed codes, planar YU12, the eight RGB orders and the four tables. Each accepted job must give the vendor's
+words in every block. Each job outside the builder's contract must be refused.
+It also checks that the builder's Lanczos bank is drivers/g2d/a733_g2d.c's, and
 that every phase of every bank sums to 64, so a flat field passes the scaler unchanged.
 
 Usage: g2d-convert-words.py --output DIR"""
@@ -228,15 +226,11 @@ HARNESS = r'''
 static _Alignas(32) unsigned char page[4096];
 int main(void)
 {
-    unsigned v[20];
+    unsigned v[19];
     while (1) {
-        for (int i = 0; i < 20; ++i) if (scanf("%u", &v[i]) != 1) return 0;
+        for (int i = 0; i < 19; ++i) if (scanf("%u", &v[i]) != 1) return 0;
         const struct a733_g2d_convert c = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11],
-                                           v[12], v[13], v[14], v[15], v[16], v[19],
-#ifdef SUNSTONE_G2D_CONVERT_VARIANTS
-                                           v[18]
-#endif
-        };
+                                           v[12], v[13], v[14], v[15], v[16], v[18]};
         if (!a733_g2d_convert_commands(page, sizeof(page), &c, v[17])) { printf("refused\n"); continue; }
         for (unsigned i = 0; i < sizeof(page); ++i) printf("%02x", page[i]);
         printf("\n");
@@ -245,20 +239,19 @@ int main(void)
 '''
 
 
-def build(out, variants=False):
+def build(out):
     cc = shutil.which('clang-21') or shutil.which('clang') or shutil.which('gcc')
     (out / 'harness.c').write_text(HARNESS)
-    binary = out / ('harness-variants' if variants else 'harness')
-    flags = ['-DSUNSTONE_G2D_CONVERT_VARIANTS=1'] if variants else []
+    binary = out / 'harness'
     done = subprocess.run([cc, '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                           '-fno-sanitize-recover=all', *flags, '-Iinclude', '-Idrivers/g2d', str(out / 'harness.c'),
+                           '-fno-sanitize-recover=all', '-Iinclude', '-Idrivers/g2d', str(out / 'harness.c'),
                            'drivers/g2d/a733_g2d_convert.c', '-o', str(binary)], cwd=ROOT, capture_output=True, text=True)
     if done.returncode:
         sys.exit(done.stderr)
     return binary
 
 
-def job(src, dst, csc, rcq=0x10800000, variant=0):
+def job(src, dst, csc, rcq=0x10800000):
     """The builder's job for the vendor's images: the vendor's pitches and first-pixel bases."""
     packed = src['format'] in PACKED
     pitch0 = cal_align((2 if packed else 1) * src['width'], src['align'][0])
@@ -267,7 +260,7 @@ def job(src, dst, csc, rcq=0x10800000, variant=0):
         pitch1 = cal_align(src['width'] // 2, src['align'][1])
     return [src['laddr'][0], src['laddr'][1], pitch0, pitch1, src['clip_x'], src['clip_y'], src['w'], src['h'],
             src['format'], dst['laddr'][0], cal_align(4 * dst['width'], dst['align'][0]), dst['clip_x'], dst['clip_y'],
-            dst['w'], dst['h'], dst['format'], csc, rcq, variant, src['laddr'][2]]
+            dst['w'], dst['h'], dst['format'], csc, rcq, src['laddr'][2]]
 
 
 def image(fmt, width, x, y, w, h, laddr, align=(0, 0, 0)):
@@ -327,7 +320,7 @@ def refusals():
                image(0, 640, 0, 0, 320, 240, (0x10400000, 0, 0)), 1)
     def with_(**kw):
         names = ['luma', 'chroma', 'luma_stride', 'chroma_stride', 'sx', 'sy', 'w', 'h', 'format', 'output',
-                 'output_stride', 'dx', 'dy', 'ow', 'oh', 'out_format', 'csc', 'rcq', 'variant', 'cr']
+                 'output_stride', 'dx', 'dy', 'ow', 'oh', 'out_format', 'csc', 'rcq', 'cr']
         j = list(base)
         for k, value in kw.items():
             j[names.index(k)] = value
@@ -426,44 +419,18 @@ def main():
     rejected = refusals()
     lines = [' '.join(str(x) for x in job(src, dst, csc)) for _, src, dst, csc in accepted]
     lines += [' '.join(str(x) for x in j) for _, j in rejected]
-    # The stage image's builder: the same jobs, then each packed job with the Lanczos vertical variant, and variants
-    # it must refuse: a semi-planar job with the variant, and an unknown variant bit.
-    packed_jobs = [(name, src, dst, csc) for name, src, dst, csc in accepted if src['format'] in PACKED]
-    variant_lines = lines + [' '.join(str(x) for x in job(src, dst, csc, variant=1)) for _, src, dst, csc in packed_jobs]
-    variant_refused = [('variant-on-nv16', job(*accepted[0][1:], variant=1)),
-                       ('variant-bit-1', job(*packed_jobs[0][1:], variant=2))]
-    variant_lines += [' '.join(str(x) for x in j) for _, j in variant_refused]
-    outputs = []
-    for variants, text in ((False, lines), (True, variant_lines)):
-        done = subprocess.run([str(build(a.output, variants))], input='\n'.join(text) + '\n', capture_output=True,
-                              text=True)
-        if done.returncode:
-            sys.exit(f'harness exited {done.returncode}: {done.stderr}')
-        outputs.append(done.stdout.split('\n'))
-    for tag, out in (('', outputs[0]), ('variants build: ', outputs[1])):
-        for k, (name, src, dst, csc) in enumerate(accepted):
-            if out[k] == 'refused':
-                problems.append(f'{tag}{name}: refused')
-                continue
-            page = bytes.fromhex(out[k])
-            problems += check_page(tag + name, page, vendor_blocks(src, dst, tables[csc], lan2), 0x10800000)
-        for k, (name, _) in enumerate(rejected):
-            if out[len(accepted) + k] != 'refused':
-                problems.append(f'{tag}{name}: accepted')
-    out, at = outputs[1], len(accepted) + len(rejected)
-    for k, (name, src, dst, csc) in enumerate(packed_jobs):
-        if out[at + k] == 'refused':
-            problems.append(f'lanczos-vertical {name}: refused')
+    done = subprocess.run([str(build(a.output))], input='\n'.join(lines) + '\n', capture_output=True, text=True)
+    if done.returncode:
+        sys.exit(f'harness exited {done.returncode}: {done.stderr}')
+    out = done.stdout.splitlines()
+    for k, (name, src, dst, csc) in enumerate(accepted):
+        if out[k] == 'refused':
+            problems.append(f'{name}: refused')
             continue
-        want = vendor_blocks(src, dst, tables[csc], lan2)
-        vs = want[G2D_VSU]
-        vs[0x00] |= 1 << 16
-        yvstep = (src['h'] << 19) // dst['h']
-        for i in range(32):
-            vs[0x300 + 4 * i] = lan2[fir_coef(yvstep) + i]
-        problems += check_page('lanczos-vertical ' + name, bytes.fromhex(out[at + k]), want, 0x10800000)
-    for k, (name, _) in enumerate(variant_refused):
-        if out[at + len(packed_jobs) + k] != 'refused':
+        page = bytes.fromhex(out[k])
+        problems += check_page(name, page, vendor_blocks(src, dst, tables[csc], lan2), 0x10800000)
+    for k, (name, _) in enumerate(rejected):
+        if out[len(accepted) + k] != 'refused':
             problems.append(f'{name}: accepted')
     (a.output / 'result.json').write_text(json.dumps({'passed': not problems, 'problems': problems,
                                                       'accepted': [c[0] for c in accepted],
@@ -471,7 +438,7 @@ def main():
     if problems:
         sys.exit('FAIL ' + '; '.join(problems[:12]))
     print(f'PASS the conversion builder gives the vendor\'s words, with csc0 and the generated tables, for '
-          f'{len(accepted)} jobs ({len(packed_jobs)} packed, also with the Lanczos vertical variant) and refuses '
+          f'{len(accepted)} jobs and refuses '
           f'{len(rejected)}; '
           f'its Lanczos bank is a733_g2d.c\'s and every phase sums to 64')
 

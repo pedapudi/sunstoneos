@@ -40,18 +40,7 @@ struct a733_g2d_convert {
     uint32_t sx, sy, w, h, format;
     uint32_t output, output_stride, dx, dy, ow, oh, out_format;
     uint32_t csc, cr;
-#ifdef SUNSTONE_G2D_CONVERT_VARIANTS
-    uint32_t variant;
-#endif
 };
-#ifdef SUNSTONE_G2D_CONVERT_VARIANTS
-/* A change to the vendor's page, built only with SUNSTONE_G2D_CONVERT_VARIANTS for board stage 10
- * (docs/g2d-os.md#packed-conversion-stage). For a packed source the vendor programs the scaler's vertical luma bank
- * with the 2-tap linear bank and filter_type 0; this variant programs the Lanczos bank of the vertical step and
- * filter_type 1, as for a semi-planar source. The change that decides the setting removes the variant. */
-#define A733_G2D_CONVERT_LANCZOS_VERTICAL 1u
-#define A733_G2D_CONVERT_VARIANT_BITS 1u
-#endif
 /* The 12 csc0 words for a table (bld_csc_reg_set's 12-word copy: per output channel R, G, B the Y, U and V
  * coefficients with 10 fraction bits, then the constant scaled by 1024, tools/g2d-csc-tables.py), or null for an
  * unknown table. */

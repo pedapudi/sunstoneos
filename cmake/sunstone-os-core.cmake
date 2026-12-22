@@ -12,10 +12,6 @@ option(SUNSTONE_SSH_PROFILE "The SSH service's time per stage and its stats comm
 option(SUNSTONE_MICROPYTHON "Embed MicroPython in the SSH service" ON)
 option(SUNSTONE_SYSINFO_NO_RT_TASK_TIME "Omit per-task CPU time on cores 1-7 while retaining task inventory and IRQ accounting" ON)
 option(SUNSTONE_CPU0_PERIODIC_TICK "Retain CPU0's periodic scheduler tick for comparison measurements" OFF)
-option(SUNSTONE_G2D_CONVERT_VARIANTS "G2D convert variants for the g2d-convert board stage only (include/a733_g2d_convert.h)" OFF)
-if(SUNSTONE_G2D_CONVERT_VARIANTS AND NOT SUNSTONE_APPLICATION STREQUAL "g2d-convert")
-  message(FATAL_ERROR "SUNSTONE_G2D_CONVERT_VARIANTS is for the g2d-convert board stage only")
-endif()
 option(SUNSTONE_GPU_TIMING "Capture optional GPU job timing records" OFF)
 option(SUNSTONE_GPU_NSI_PMU "Capture experimental GPU master NSI traffic counters" OFF)
 if(SUNSTONE_GPU_NSI_PMU AND NOT SUNSTONE_GPU_TIMING)
@@ -741,9 +737,6 @@ if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_LATENCY_
         (SUNSTONE_APPLICATION MATCHES "^latency(-dma)?$" AND
          (SUNSTONE_LATENCY_TLBI OR NOT SUNSTONE_LATENCY_RELEASE_MASK MATCHES "^0x0+$"))))
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CPU0_ONESHOT=1)
-endif()
-if(SUNSTONE_G2D_CONVERT_VARIANTS)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_G2D_CONVERT_VARIANTS=1)
 endif()
 # A test image for the device-width table (docs/designs/unified-memory.md, "Each device has one measured width"): BASE:END
 # in hexadecimal puts every ledger request that may lie above 4 GiB, and is not pinned, in that physical window

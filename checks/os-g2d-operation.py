@@ -91,8 +91,8 @@ Cases:
   - Convert refusals: a table outside 1 to 4, an odd sx, an RGB source, a degree or a colour, scale fields on a blit,
     chroma fields on an RGB surface, an NV16 output, a chroma plane outside its region or narrower than the frame, a
     zero output width, an output rectangle that leaves the surface, and a nonzero reserved word on a convert or a
-    blit. For a packed source: an odd width or sx, a width above 2048, the Lanczos vertical variant (the shipped image
-    has none), a chroma plane, a stride narrower than 2 bytes a pixel, and a packed output. Each fails with its step
+    blit. For a packed source: an odd width or sx, a width above 2048, a nonzero reserved word,
+    a chroma plane, a stride narrower than 2 bytes a pixel, and a packed output. Each fails with its step
     and value and touches nothing.
 
 Usage: os-g2d-operation.py --image ELF --output DIR"""
@@ -1164,7 +1164,6 @@ def main():
         'refuse-packed-odd-sx': (dict(packed, sx=1, w=638), 48, 4),
         'refuse-packed-wide': (dict(packed, source=dict(YUYV_FRAME, width=2050, height=64, stride=4100), w=2050, h=64,
                                     ow=224, oh=64), 48, 4),
-        # The Lanczos vertical variant is accepted only by the stage-10 image (SUNSTONE_G2D_CONVERT_VARIANTS).
         'refuse-packed-variant': (dict(packed, reserved=1), 48, 4),
         'refuse-packed-chroma': (dict(packed, source=dict(YUYV_FRAME, chroma_offset=0x50000, chroma_stride=640)), 49,
                                  SOURCE_REFUSED),

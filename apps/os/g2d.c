@@ -708,11 +708,7 @@ static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const str
     d->output_iova=(uint32_t)output_iova;d->source_iova=(uint32_t)luma_iova;
     const struct a733_g2d_convert c={(uint32_t)luma_iova,(uint32_t)chroma_iova,s->stride,s->chroma_stride,
         j->sx,j->sy,j->w,j->h,s->format,(uint32_t)output_iova,j->output.stride,j->dx,j->dy,j->ow,j->oh,
-        j->output.format,j->csc,(uint32_t)cr_iova
-#ifdef SUNSTONE_G2D_CONVERT_VARIANTS
-        ,j->reserved
-#endif
-    };
+        j->output.format,j->csc,(uint32_t)cr_iova};
     if(!a733_g2d_convert_commands(g2d.rcq,G2D_RCQ_BYTES,&c,(uint32_t)g2d.rcq_iova))return refuse(G2D_STEP_RUN_GEOMETRY,3);
     const struct cache_rect output=rgb_rect(l,&j->output,j->dx,j->dy,j->ow,j->oh);
     const unsigned luma_bytes_per_pixel=packed?2:1;
@@ -734,13 +730,6 @@ static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const str
     }
     return mixer_run(d,&output);
 }
-/* A convert's variant (include/a733_g2d_convert.h) travels in the job's reserved word, accepted only in an image built
- * with SUNSTONE_G2D_CONVERT_VARIANTS. */
-#ifdef SUNSTONE_G2D_CONVERT_VARIANTS
-#define VARIANT_BITS ((uint32_t)A733_G2D_CONVERT_VARIANT_BITS)
-#else
-#define VARIANT_BITS 0u
-#endif
 /* One operation: the job's checks, then a rotate, a convert, or a fill or blit through the native builder. */
 static int do_run(const struct ss_g2d_job *j)
 {
@@ -758,9 +747,8 @@ static int do_run(const struct ss_g2d_job *j)
     const int blit=j->op==SS_G2D_BLIT,rotate=j->op==SS_G2D_ROTATE,convert=j->op==SS_G2D_CONVERT;
     const int reads=blit||rotate||convert;
     const uint32_t format=j->source.format;
-    const int packed=convert&&packed_format(format),planar=format==SS_G2D_FORMAT_YU12;
-    if((j->op!=SS_G2D_FILL&&!reads)||(!rotate&&(j->degrees||j->flip))||(!convert&&(j->ow|j->oh|j->csc))||
-       (j->reserved&~(packed?VARIANT_BITS:0u))||
+    const int packed=packed_format(format),planar=format==SS_G2D_FORMAT_YU12;
+    if(j->reserved||(j->op!=SS_G2D_FILL&&!reads)||(!rotate&&(j->degrees||j->flip))||(!convert&&(j->ow|j->oh|j->csc))||
        (!reads&&(j->sx||j->sy||!zero(&j->source,sizeof(j->source))||j->output.format))||
        (reads&&!convert&&format>7)||
        (convert&&(j->color||(j->sx&1)||j->csc-1u>=4u||(!packed&&!planar&&format!=SS_G2D_FORMAT_NV16)||
