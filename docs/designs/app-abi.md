@@ -447,7 +447,7 @@ parity, stop bits and flow control through the upstream class driver's
 bridge-specific requests, then asserts DTR and RTS, as a terminal does when it
 opens a port. `ss_usb_serial_control` sets DTR (bit 0) and RTS (bit 1) to the
 values the application gives. Control and configure share one sequence space
-and one outstanding request, and both report through
+and one outstanding request per port. Both report through
 `ss_usb_serial_config_result`.
 
 `ss_usb_serial_identity` copies the attached device's vendor ID, product ID,

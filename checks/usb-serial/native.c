@@ -31,6 +31,7 @@ bool tuh_cdc_set_line_coding(uint8_t n,const cdc_line_coding_t *l,tuh_xfer_cb_t 
 static unsigned serial_index=3,control_busy,string_calls,identities;
 static uint16_t lines_sent=0xffff; static tuh_xfer_cb_t pending_cb; static uintptr_t pending_user; static uint8_t *string_buffer;
 static struct ss_usb_serial_identity published_identity;
+static bool control_ready(struct sunstone_usb_transport *t,uint8_t a) { (void)t;(void)a;return pending_cb==NULL; }
 bool tuh_descriptor_get_device_local(uint8_t a,tusb_desc_device_t *d) {
  assert(a>=1&&a<=4); memset(d,0,sizeof(*d)); d->idVendor=0x303a; d->idProduct=0x1001; d->iSerialNumber=(uint8_t)serial_index; return true;
 }
@@ -45,16 +46,15 @@ bool tuh_cdc_set_control_line_state(uint8_t n,uint16_t l,tuh_xfer_cb_t cb,uintpt
 static void complete(xfer_result_t result) {
  tuh_xfer_t x={.result=result,.user_data=pending_user}; tuh_xfer_cb_t cb=pending_cb; pending_cb=NULL; cb(&x);
 }
-static struct ss_usb_serial_identity *ids;
-void os_usb_service_serial_ports(struct ss_usb_serial_identity *ports) {
- assert(ports&&!ids);
- for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++)assert(!ports[n].attachment);
- ids=ports;
+static struct os_usb_serial_port *service;
+void os_usb_service_serial_ports(struct os_usb_serial_port *ports) {
+ assert(ports&&!service);
+ for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++)assert(!ports[n].id.attachment);
+ service=ports;
 }
-unsigned os_usb_service_serial_port(unsigned config){(void)config;return target;}
 void os_usb_service_serial_identity(unsigned n,const struct ss_usb_serial_identity *v) {
- ++identities; ids[n]=v?*v:(struct ss_usb_serial_identity){0};
- if(!n)published_identity=ids[n];
+ ++identities; service[n].id=v?*v:(struct ss_usb_serial_identity){0};
+ if(!n)published_identity=service[n].id;
 }
 bool tuh_cdc_itf_get_info(uint8_t n,tuh_itf_info_t *itf) {
  *itf=(tuh_itf_info_t){.daddr=(uint8_t)(n+1),.desc.bInterfaceNumber=2};return true;
@@ -65,13 +65,21 @@ bool tuh_bus_info_get(uint8_t a,tuh_bus_info_t *bus) {
  if(a==5){bus->hub_addr=6;bus->hub_port=3;}
  return true;
 }
-static int cancel(struct sunstone_usb_transport *t,uint8_t a,uint8_t e) {
+static int cancel(struct sunstone_usb_transport *t,uint8_t a,uint8_t e,const bool *busy) {
+ assert(!busy);
  (void)t;assert(e==2);cancelled=a;return 1;
 }
 void os_usb_service_connected(unsigned d) { assert(d==OS_USB_SERIAL); connected++; }
 void os_usb_service_disconnected(unsigned d) { assert(d==OS_USB_SERIAL); disconnected++; }
-int os_usb_service_serial(const struct ss_usb_serial_buffer *b) { published=*b; return 1; }
-void os_usb_service_write_complete(uint64_t seq,int result,size_t actual) {
+int os_usb_service_serial(const struct ss_usb_serial_buffer *b) {
+ for(unsigned n=0;n<4;n++)if(service[n].id.attachment==b->attachment){
+  if(!n)published=*b;
+  service[n].value=*b;return 1;
+ }
+ return -1;
+}
+void os_usb_service_write_complete(unsigned n,uint64_t seq,int result,size_t actual) {
+ assert(n==(seq<9?0:seq-9));
  assert((seq==7 && result==1 && actual==62)||(seq==8 && result==-1 && actual==0)||
         (seq>=9&&seq<=12&&result==(seq==11?2:1)&&actual==(seq==11?0:1))); writes++;
 }
@@ -87,12 +95,12 @@ static void identity_and_lines(void) {
  assert(connected==1 && published_identity.attachment==1 && published_identity.vid==0x303a && published_identity.pid==0x1001);
  /* U+00E9, U+1F600 from its surrogate pair, then an unpaired low surrogate as U+FFFD. */
  assert(!strcmp(published_identity.serial,"F4:12\xc3\xa9\xf0\x9f\x98\x80x\xef\xbf\xbd"));
- assert(os_usb_serial_native_control(4)==-1);
- assert(os_usb_serial_native_control(SS_USB_SERIAL_RTS)==1 && lines_sent==2 && os_usb_serial_native_configured()==0);
- assert(os_usb_serial_native_control(SS_USB_SERIAL_DTR)==-1); /* One request at a time. */
- complete(XFER_RESULT_SUCCESS); assert(os_usb_serial_native_configured()==1);
- assert(os_usb_serial_native_control(0)==1 && lines_sent==0); complete(XFER_RESULT_STALLED);
- assert(os_usb_serial_native_configured()==-1);
+ assert(os_usb_serial_native_control(target,4)==-1);
+ assert(os_usb_serial_native_control(target,SS_USB_SERIAL_RTS)==1 && lines_sent==2 && os_usb_serial_native_configured(target)==0);
+ assert(os_usb_serial_native_control(target,SS_USB_SERIAL_DTR)==-1); /* One request at a time. */
+ complete(XFER_RESULT_SUCCESS); assert(os_usb_serial_native_configured(target)==1);
+ assert(os_usb_serial_native_control(target,0)==1 && lines_sent==0); complete(XFER_RESULT_STALLED);
+ assert(os_usb_serial_native_configured(target)==-1);
 }
 static void receive(unsigned n,uint8_t mark) {
  uint64_t cookie;size_t bytes;
@@ -105,32 +113,40 @@ static void four_ports(void) {
   const unsigned n=order[i];
   assert(sunstone_serial_prepare(n,(uint8_t)(n+1),0x81,2)&&ss_usb_serial_attach(n,1,64,false));
   os_usb_serial_native_poll();
-  assert(ids[n].attachment==3+i&&ids[n].interface_number==2&&!ids[n].serial[0]);
-  assert(ids[n].hub_ports[0]==3&&ids[n].hub_ports[1]==4-n&&!ids[n].hub_ports[2]);
+  assert(service[n].id.attachment==3+i&&service[n].id.interface_number==2&&!service[n].id.serial[0]);
+  assert(service[n].id.hub_ports[0]==3&&service[n].id.hub_ports[1]==4-n&&!service[n].id.hub_ports[2]);
  }
  receive(0,10);receive(0,20);
  for(unsigned n=1;n<4;n++)receive(n,(uint8_t)(10+n));
+ sunstone_usb_complete delayed=NULL;void *delayed_ctx=NULL;
  for(unsigned n=0;n<4;n++){
-  assert(published.attachment==ids[n].attachment&&published.data[0]==10+n);
+  struct ss_usb_serial_buffer b=service[n].value;
+  assert(b.attachment==service[n].id.attachment&&b.data[0]==10+n);
   target=n;
-  assert(os_usb_serial_native_control(1)==1);complete(XFER_RESULT_SUCCESS);
-  assert(os_usb_serial_native_write(9+n,published.data,1)==1&&submitted_to==n+1&&submitted==published.data);
-  os_usb_serial_native_release(published.token);
-  if(n==2){
-   os_usb_serial_native_cancel(0);assert(cancelled==3);
+  assert(os_usb_serial_native_control(n,1)==1);
+  if(!n)assert(os_usb_serial_native_control(1,2)==0&&pending_user==0);
+  complete(XFER_RESULT_SUCCESS);
+  assert(os_usb_serial_native_write(n,9+n,b.data,1)==1&&submitted_to==n+1&&submitted==b.data);
+  os_usb_serial_native_release(b.token);
+  if(n==0){
+   delayed=completion;delayed_ctx=completion_ctx;
+  }else if(n==2){
+   os_usb_serial_native_cancel(n,0);assert(cancelled==3);
    completion(completion_ctx,3,0);
   }else completion(completion_ctx,0,1);
  }
- assert(published.attachment==ids[0].attachment&&published.data[0]==20);
+ assert(published.data[0]==10);
+ delayed(delayed_ctx,0,1);
+ assert(published.attachment==service[0].id.attachment&&published.data[0]==20);
  os_usb_serial_native_release(published.token);
  target=0;
  for(unsigned n=1;n<4;n++){ss_usb_serial_detach(n);os_usb_serial_native_quiesce((uint8_t)(n+1));}
- assert(disconnected==1&&ids[0].attachment==2);
+ assert(disconnected==1&&service[0].id.attachment==2);
 }
 int main(void) {
- const struct sunstone_usb_transport_ops ops={.acquire=acquire,.release=release,.submit=submit,.cancel=cancel};
+ const struct sunstone_usb_transport_ops ops={.acquire=acquire,.release=release,.submit=submit,.cancel=cancel,.control_ready=control_ready};
  struct sunstone_usb_transport t={.ops=&ops,.generation=1};
- assert(os_usb_serial_native_start(&t)==1&&ids);
+ assert(os_usb_serial_native_start(&t)==1&&service);
  assert(os_usb_serial_native_start(&t)==1); /* The same owner keeps the catalog. */
  assert(sunstone_serial_prepare(0,1,0x81,2));
  assert(ss_usb_serial_attach(0,1,64,true)); identity_and_lines();
@@ -141,7 +157,7 @@ int main(void) {
  assert(os_usb_serial_native_depth(RETAINED)==1);
  memset(p,0xa5,64); assert(ss_usb_serial_rx_complete(0,cookie,64,true));
  assert(published.data==p+2 && published.bytes==62);
- assert(os_usb_serial_native_write(7,published.data,published.bytes)==1); assert(submitted==p+2);
+ assert(os_usb_serial_native_write(target,7,published.data,published.bytes)==1); assert(submitted==p+2);
  os_usb_serial_native_release(published.token); assert(releases==0); /* OUT still owns this loan. */
  completion(completion_ctx,0,62); assert(writes==1 && releases==1);
  /* Keep one application view while every other slot completes in order. */
@@ -179,14 +195,14 @@ int main(void) {
  unsigned after_multi=releases;
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap);assert(p);
  assert(ss_usb_serial_rx_complete(0,cookie,4,true));
- assert(os_usb_serial_native_write(8,published.data,published.bytes)==1);
+ assert(os_usb_serial_native_write(target,8,published.data,published.bytes)==1);
  os_usb_serial_native_release(published.token);assert(releases==after_multi); /* OUT still borrows RX. */
  unsigned before=refills;
  os_usb_serial_native_stopped(); /* The host supplies its controller halt proof. */
  assert(writes==6&&releases==after_multi+1&&refills==before);
- assert(!ids[0].attachment&&os_usb_serial_native_start(&t)==-1);
+ assert(!service[0].id.attachment&&os_usb_serial_native_start(&t)==-1);
  assert(!sunstone_serial_prepare(0,1,0x81,2));
- assert(os_usb_serial_native_write(9,published.data,published.bytes)<0);
+ assert(os_usb_serial_native_write(target,9,published.data,published.bytes)<0);
  os_usb_serial_native_stopped();assert(releases==after_multi+1&&refills==before);
  puts("serial native NC lease broker, borrowed echo, deferred release and quiescence: PASS");
 }

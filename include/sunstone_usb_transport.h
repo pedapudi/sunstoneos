@@ -2,6 +2,7 @@
 #ifndef SUNSTONE_USB_TRANSPORT_H
 #define SUNSTONE_USB_TRANSPORT_H
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 /* Operations return 1 when accepted and 0 on refusal. Completion result is
  * 0 for success, 1 for endpoint stall, 2 for failure and 3 for a transfer
@@ -40,8 +41,11 @@ struct sunstone_usb_transport_ops {
         uint8_t *buffer,size_t bytes,sunstone_usb_complete,void *);
     /* End the transfer pending on endpoint (0 for the control request) for its caller's timeout. The controller
      * stops it and gives the buffer back before the completion, which reports 3 or the transfer's own result if it
-     * finished first. Other endpoints and devices are untouched. 1 accepted, 0 nothing pending. */
-    int (*cancel)(struct sunstone_usb_transport *,uint8_t address,uint8_t endpoint);
+     * finished first. For EP0 the owner supplies a host-lifetime flag cleared on completion, so a queued abort
+     * cannot cancel the next transfer to the same address. 1 accepted, 0 nothing pending. */
+    int (*cancel)(struct sunstone_usb_transport *,uint8_t address,uint8_t endpoint,const bool *control_busy);
+    /* A new control needs both the stack slot and this device's idle EP0. */
+    bool (*control_ready)(struct sunstone_usb_transport *,uint8_t address);
     /* The device's endpoint halts this attachment, as struct ss_usb_serial_identity describes them: out[0] the count,
      * [1] the last completion code, [2] its endpoint address, [3] the endpoint context state, [4] the clears the device
      * accepted. 1 when the device is attached. */

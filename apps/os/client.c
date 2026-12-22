@@ -286,25 +286,8 @@ uint32_t os_usb_host_state(void);
 #include "sunstone_usb_uvc.h"
 #include "sunstone_uvc_camera.h"
 #include "owner-memory.h"
-int os_usb_serial_native_start(struct sunstone_usb_transport *);
-void os_usb_serial_native_release(uint64_t);
-int os_usb_serial_native_write(uint64_t,const void *,size_t);
-int os_usb_serial_native_configure(const struct ss_usb_serial_line *);
-int os_usb_serial_native_configured(void);
-int os_usb_serial_native_control(unsigned);
-void os_usb_serial_native_cancel(unsigned);
-void os_usb_serial_native_poll(void);
-void os_usb_serial_native_stopped(void);
 static int usb_serial_depth(void *unused,unsigned retained)
 {(void)unused;return os_usb_serial_native_depth(retained);}
-static int usb_configure(void *unused,const struct ss_usb_serial_line *line)
-{(void)unused;return os_usb_serial_native_configure(line);}
-static int usb_configured(void *unused)
-{(void)unused;return os_usb_serial_native_configured();}
-static int usb_control(void *unused,unsigned lines)
-{(void)unused;return os_usb_serial_native_control(lines);}
-static void usb_cancel(void *unused,unsigned config)
-{(void)unused;os_usb_serial_native_cancel(config);}
 static void os_usb_camera_native_release(uint64_t);
 /* camera_published: the catalog the application can read is the driver's. camera_ended: the stream cannot start, and the
  * application's acquire answers -1 without failing the host; 1 until the camera is attached again, 2 also until another
@@ -394,11 +377,6 @@ static void usb_request_wake(void *unused)
 static void usb_release(void *unused,unsigned device,uint64_t token)
 {(void)unused;if(device==OS_USB_SERIAL)os_usb_serial_native_release(token);
  else if(device==OS_USB_CAMERA)os_usb_camera_native_release(token);}
-static int usb_write(void *unused,uint64_t sequence,const void *data,size_t bytes)
-{
-    (void)unused;
-    return os_usb_serial_native_write(sequence,data,bytes);
-}
 static void usb_input(void *unused,const struct sunstone_hid_event *e);
 static struct {atomic_uint state;uint64_t sector;uint8_t data[512];} storage;
 /* ready: empty, published, reader copying, owner publishing. */
@@ -734,8 +712,8 @@ void board_host_task(void *unused)
     found_clocks();
 #endif
     static const struct os_usb_service_ops service_ops={.wake=usb_request_wake,
-        .release=usb_release,.write=usb_write,.configure=usb_configure,
-        .configured=usb_configured,.changed=usb_changed,.control=usb_control,.cancel=usb_cancel,
+        .release=usb_release,.write=os_usb_serial_native_write,.configure=os_usb_serial_native_configure,
+        .configured=os_usb_serial_native_configured,.changed=usb_changed,.control=os_usb_serial_native_control,.cancel=os_usb_serial_native_cancel,
         .serial_depth=usb_serial_depth};
     os_usb_service_init(&service_ops,NULL);
     a733_usb2_transport_init(&board.host);

@@ -37,13 +37,18 @@ Use the attachment number as the first argument to
 `ss_usb_serial_control_on`. A stale number returns -1. If the function
 leaves after queuing but before submission, the result call reports
 failure. The untargeted calls and `ss_usb_serial_identity` return -1
-when several functions are identified. All functions share one outstanding
-write and one outstanding configuration or control request.
+when several functions are identified.
 
-Each receive view identifies its source in `attachment`. The owner serves
-ready functions in round-robin order. A held view remains valid through
-detach. Rebuild applications that use the serial buffer or identity
-structures to include the added fields.
+Each port accepts one write and one configuration or control request at
+a time. Use increasing nonzero sequence numbers across ports for writes.
+Configuration and control share a separate sequence across ports. Collect
+each result by sequence. Requests on different ports can finish out of
+order. TinyUSB runs one control transfer at a time. Other controls wait
+in their port queues, where the caller can still cancel them.
+
+One application consumer acquires the oldest ready view across ports.
+The view identifies its source in `attachment`. The consumer can hold
+one view per port and release them in any order, even after detach.
 
 ## Receive ownership prevents reuse during application access
 
@@ -56,9 +61,7 @@ Each page holds up to 4096 bytes and comes from the shared non-cacheable USB
 page pool. The adapter continues reception behind the application's held view
 while slots and pages are available. A port waiting for shared pages retries
 on owner wakes, including wakes caused by a release from another class.
-The application releases one view before
-acquiring the next. No payload copy occurs between controller completion and
-application access.
+The controller and application use the same payload bytes.
 
 A full receive pool stops rearming the endpoint and increments backpressure.
 USB bulk flow control then limits host reception. A bridge may still overflow
@@ -103,14 +106,15 @@ mode and supports ordinary DTR/RTS control.
 
 The native application service can submit a retained receive view for transmit.
 The transport validates that the outgoing range belongs to a completed,
-retained page from the same device. The controller holds that page through the
-OUT completion. Releasing the application view immediately frees its slot
-for a peer. The echo retains its own lease on the page until OUT completes
-or drains. Only one write may be in flight. No payload bytes are copied.
+retained page from the same port. The reader and the OUT transfer share a lease.
+The owner releases the page once the reader has returned the view and
+the transfer has completed or drained. Other ports can continue to
+receive and transmit.
 
-Other caller buffers use one bounded copy into an acquired noncacheable OUT
-page. The caller still retains its buffer until the asynchronous write result.
-The fallback is limited to 4096 bytes and refuses concurrent writes.
+For a write to a different port, the owner copies the bytes into an OUT
+page before rearming the source. The application can release the view
+as soon as the service accepts the write. For other caller buffers, keep
+the data immutable until the write result. Writes are limited to 4096 bytes.
 
 ## A request ends by its caller's cancel or the device's disconnect
 
@@ -190,9 +194,12 @@ The lifetime check exercises multiple FTDI packets, duplicate releases, pool
 backpressure, disconnect retention and stale completions after attachment
 reuse. The native service check verifies pointer identity for borrowed echo,
 deferred receive release, transport result conventions and quiescence before
-reattachment. It also models four functions behind two hubs, a sender with
-queued data and a cancelled write. The [application service check](../checks/app-usb-service.c)
-exercises discovery, ambiguous commands and replacement before dispatch.
+reattachment. It also models four functions behind two hubs and
+holds one echo pending while the others finish or cancel.
+The [application service check](../checks/app-usb-service.c)
+covers discovery, independent requests, unplug and replacement before dispatch.
+The protocol fixture checks that forwarding to another port copies the
+payload before the source page returns to the controller.
 These checks do not model electrical signaling, UART timing or
 physical DMA visibility.
 

@@ -1,28 +1,44 @@
 #ifndef SUNSTONE_USB_SERVICE_H
 #define SUNSTONE_USB_SERVICE_H
 #include "sunstone_app.h"
+#include <stdatomic.h>
 /* Single OS owner and single application consumer. Optional enter/leave admit
  * direct caller writes under the controller execution gate. Other callbacks
  * execute from os_usb_service_dispatch(). */
 struct os_usb_service_ops {
     void (*wake)(void *context);
     void (*release)(void *context, unsigned device, uint64_t token);
-    int (*write)(void *context, uint64_t sequence, const void *data, size_t bytes);
-    int (*configure)(void *context, const struct ss_usb_serial_line *line);
-    int (*configured)(void *context);
+    int (*write)(unsigned port, uint64_t sequence, const void *data, size_t bytes);
+    int (*configure)(unsigned port, const struct ss_usb_serial_line *line);
+    int (*configured)(unsigned port);
     void (*changed)(void *context);
     int (*enter)(void *context);
     void (*leave)(void *context);
-    int (*control)(void *context, unsigned lines); /* As configure, for ss_usb_serial_control; configured reports both. */
+    int (*control)(unsigned port, unsigned lines); /* As configure, for ss_usb_serial_control; configured reports both. */
     int (*serial_depth)(void *context, unsigned retained);
-    void (*cancel)(void *context, unsigned config); /* Cancel the pending write (0) or configure/control request (1). */
+    void (*cancel)(unsigned port, unsigned config); /* Cancel the pending write (0) or configure/control request (1). */
 };
-/* Owner only. Register the zeroed array once before the first connection.
- * The native owner retains it through shutdown. Applications receive copies. */
-void os_usb_service_serial_ports(struct ss_usb_serial_identity *ports);
+/* Host-lifetime storage. Detach withdraws the identity but leaves outstanding
+ * views and requests valid until release or completion. */
+struct os_usb_serial_request {
+    atomic_uint state; /* 0 free, 1 queued, 2 submitted, 3 result ready */
+    int result;
+    atomic_uint_fast64_t sequence,cancel;
+    uint64_t attachment;
+};
+struct os_usb_serial_port {
+    struct ss_usb_serial_identity id;
+    atomic_uint state; /* 0 free, 1 ready, 2 held, 3 released */
+    unsigned releasing;
+    struct ss_usb_serial_buffer value;
+    struct os_usb_serial_request tx,config;
+    const void *data;
+    size_t bytes,actual;
+    struct ss_usb_serial_line line;
+    unsigned control,lines;
+};
+void os_usb_service_serial_ports(struct os_usb_serial_port *ports);
 void os_usb_service_serial_identity(unsigned port,const struct ss_usb_serial_identity *identity);
-/* Resolve at submission so a reused slot cannot inherit a queued request. */
-unsigned os_usb_service_serial_port(unsigned config);
 void os_usb_service_init(const struct os_usb_service_ops *ops, void *context);
 /* The USB host's device classes, as bits: the masks of os_usb_service_connected and os_usb_service_disconnected, and
  * the device of the release callback. */
@@ -43,8 +59,8 @@ void os_usb_service_retire(void);
  * so dispatch can release receive leases borrowed by a pending transmit. */
 void os_usb_service_stopped(void);
 int os_usb_service_idle(void);
-/* What keeps the service from idle, for the return's failure record: bits 1:0 the write state, 3:2 the control
- * request state, 4 a serial lease held, 5 a camera lease held. */
+/* What keeps the service from idle, for the return's failure record: bits 1:0 the OR of write states, 3:2 the OR of control
+ * request states, 4 a serial lease held, 5 a camera lease held. */
 unsigned os_usb_service_busy(void);
 int os_usb_service_input(const struct ss_input_event *event);
 int os_usb_service_serial(const struct ss_usb_serial_buffer *buffer);
@@ -57,5 +73,5 @@ void os_usb_service_camera_want(struct ss_usb_camera_mode *want);
 struct sunstone_uvc_catalog;
 void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *catalog);
 int os_usb_service_frame(const struct ss_usb_camera_frame *frame);
-void os_usb_service_write_complete(uint64_t sequence, int status, size_t actual);
+void os_usb_service_write_complete(unsigned port, uint64_t sequence, int status, size_t actual);
 #endif

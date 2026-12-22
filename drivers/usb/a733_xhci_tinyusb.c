@@ -1140,9 +1140,29 @@ static void transport_retire(void)
  * stages when the core sees it. One transfer per endpoint is outstanding, so one cancel per endpoint bounds the list. */
 #define TRANSPORT_CANCELS A733_XHCI_DMA_ENDPOINTS
 static struct { unsigned used,address,endpoint; } transport_cancels[TRANSPORT_CANCELS];
-static int transport_cancel(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep)
+/* TinyUSB has one active control transfer across all addresses. Its event
+ * loop can complete it and start a queued peer before the abort runs. */
+static const bool *control_cancel;
+static uint8_t control_address;
+extern bool a733_tinyusb_control_idle(void);
+static bool transport_control_ready(struct sunstone_usb_transport *t,uint8_t address)
+{
+    if(!owner()||t!=&host->transport||!a733_tinyusb_control_idle())return false;
+    /* TinyUSB releases its slot on abort. xHCI still has to stop EP0
+     * and advance its dequeue pointer before accepting another setup. */
+    unsigned i=descriptor_index(address);
+    if(i>=a733_xhci_device_count(&host->core))return false;
+    const struct a733_xhci_device *d=&host->core.devices[i];
+    /* A late TD can clear pending before the Stop command clears quiet. */
+    return !d->control_stage&&!d->endpoints[0].pending&&!d->endpoints[0].quiet;
+}
+static int transport_cancel(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep,const bool *control_busy)
 {
     if(!owner()||t!=&host->transport)return 0;
+    if(!ep){
+        if(!control_busy||!*control_busy)return 0;
+        control_cancel=control_busy;control_address=address;return 1;
+    }
     for(unsigned i=0;i<TRANSPORT_CANCELS;++i)if(transport_cancels[i].used&&transport_cancels[i].address==address&&transport_cancels[i].endpoint==ep)return 1;
     for(unsigned i=0;i<TRANSPORT_CANCELS;++i)if(!transport_cancels[i].used){
         transport_cancels[i].used=1;transport_cancels[i].address=address;transport_cancels[i].endpoint=ep;return 1;}
@@ -1151,18 +1171,20 @@ static int transport_cancel(struct sunstone_usb_transport *t,uint8_t address,uin
 /* Owner work the host step must run: queued cancels, an abort to deliver, or direct completions. */
 static int transport_pending(void)
 {
+    if(control_cancel)return 1;
     for(unsigned i=0;i<TRANSPORT_CANCELS;++i)if(transport_cancels[i].used)return 1;
     for(unsigned i=0;i<32;++i)if(transport_requests[i].used&&transport_requests[i].direct&&transport_requests[i].done)return 1;
     return 0;
 }
 static void transport_cancels_run(void)
 {
+    if(control_cancel){
+        if(*control_cancel)(void)tuh_edpt_abort_xfer(control_address,0);
+        control_cancel=NULL;
+    }
     for(unsigned i=0;i<TRANSPORT_CANCELS&&!host->failed;++i)if(transport_cancels[i].used){
         transport_cancels[i].used=0;const uint8_t address=(uint8_t)transport_cancels[i].address;
-        /* TinyUSB owns a control request's stages: its abort completes the request (ABORTED) and cancels the stage on
-         * the ring quietly. A data transfer completes through the core's notice with result 3. */
-        if(!transport_cancels[i].endpoint)(void)tuh_edpt_abort_xfer(address,0);
-        else if(!halt_abort(address,transport_cancels[i].endpoint,1))(void)a733_xhci_cancel(&host->core,address,transport_cancels[i].endpoint);
+        if(!halt_abort(address,transport_cancels[i].endpoint,1))(void)a733_xhci_cancel(&host->core,address,transport_cancels[i].endpoint);
     }
 }
 
@@ -1373,7 +1395,7 @@ static int transport_halts(struct sunstone_usb_transport *t,uint8_t address,uint
         out[0]=d->halts;out[1]=d->halt_code;out[2]=d->halt_endpoint;out[3]=d->halt_state;out[4]=g->halt_clears;return 1;}
     return 0;
 }
-static const struct sunstone_usb_transport_ops transport_ops={transport_control,transport_open,transport_submit,transport_acquire,transport_release,transport_submit_direct,transport_cancel,transport_halts};
+static const struct sunstone_usb_transport_ops transport_ops={transport_control,transport_open,transport_submit,transport_acquire,transport_release,transport_submit_direct,transport_cancel,transport_control_ready,transport_halts};
 void a733_usb2_set_input(struct a733_usb2_native *n,sunstone_hid_emit emit,void *context)
 {if(n&&n->self==n){input_emit=emit;input_context=context;}}
 int a733_usb2_transport_init(struct a733_usb2_native *n)

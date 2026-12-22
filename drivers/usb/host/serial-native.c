@@ -6,26 +6,25 @@
 #include "usb-host-memory.h"
 #include <limits.h>
 #include <string.h>
-/* identify: 0 none, 1 the serial-number read is due, 2 it is in flight, 3 the identity is published. */
-struct native_port { uint8_t address,in,out; bool attached,draining; unsigned identify; uint16_t vid,pid; uint8_t string[128]; };
-static uint64_t attachments;
-static const struct ss_usb_serial_identity *ids;
-static unsigned port_count,next_rx;
-/* One host-lifetime allocation. Stop retires the attachments but keeps
- * both arrays valid for readers and outstanding receive leases. */
+struct config { bool busy, flow; unsigned step; int result; cdc_line_coding_t line; };
+struct native_port {
+ /* identify: 0 none, 1 serial-number read due, 2 in flight, 3 published. */
+ uint8_t address,in,out; bool attached,draining; unsigned identify; uint16_t vid,pid; uint8_t string[128];
+ struct config config;
+ struct ss_usb_serial_view view;
+ uint64_t loan,write_sequence,out_token;
+ bool borrowed;
+};
+static uint64_t attachments,sequence;
+static unsigned port_count;
 struct serial_storage {
  struct native_port ports[SS_USB_SERIAL_PORTS];
- struct ss_usb_serial_identity ids[SS_USB_SERIAL_PORTS];
+ struct os_usb_serial_port service[SS_USB_SERIAL_PORTS];
 };
 static struct native_port *ports;
+static const struct os_usb_serial_port *service;
 static struct sunstone_usb_transport *transport;
-static struct { unsigned port; uint64_t token, core_token; const uint8_t *data; size_t bytes; } loan;
-static uint64_t sequence;
 static bool stopping;
-static struct { bool busy; unsigned port; uint64_t sequence; uint64_t token; bool borrowed; } tx;
-struct config { bool busy, flow; unsigned step; int result; cdc_line_coding_t line; };
-static struct config configs[SS_USB_SERIAL_PORTS];
-static unsigned config_port=SS_USB_SERIAL_PORTS;
 extern bool sunstone_cdch_rx_start(uint8_t);
 static int acquire(void *ctx,unsigned n,uint8_t **p,size_t *size,uint64_t *token) {
  (void)ctx;
@@ -37,12 +36,12 @@ static void release(void *ctx,unsigned n,uint64_t token) {
 }
 static const struct ss_usb_serial_buffer_ops buffer_ops={acquire,release};
 int os_usb_serial_native_start(struct sunstone_usb_transport *t) {
- if(stopping || !t || !t->ops || !t->ops->acquire || !t->ops->release || !t->ops->submit) return -1;
+ if(stopping || !t || !t->ops || !t->ops->acquire || !t->ops->release || !t->ops->submit || !t->ops->control_ready) return -1;
  if(!ports) {
   struct serial_storage *storage=usb_host_zalloc(sizeof(*storage));
   if(!storage) return -1;
-  ports=storage->ports; ids=storage->ids;
-  os_usb_service_serial_ports(storage->ids);
+  ports=storage->ports; service=storage->service;
+  os_usb_service_serial_ports(storage->service);
  }
  transport=t; return 1;
 }
@@ -53,11 +52,12 @@ int os_usb_serial_native_depth(unsigned retained) {
  return 1;
 }
 bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out) {
- if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || ports[n].draining || (tx.busy && tx.port==n) || configs[n].busy || !transport->ops->acquire || !transport->ops->release) return false;
+ if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || ports[n].draining || ports[n].write_sequence || ports[n].config.busy) return false;
  /* Retired callbacks retain the old address until quiescence and release. */
  if(!ss_usb_serial_backend(n,&buffer_ops,NULL)) return false;
  if(port_count<=n) port_count=n+1;
- ports[n]=(struct native_port){.address=address,.in=in,.out=out}; return true;
+ /* Quiescence can rebind the index before the owner polls the old control result. */
+ ports[n]=(struct native_port){.address=address,.in=in,.out=out,.config.result=-1}; return true;
 }
 /* An attached port is connected for the application once its identity is published: the host task reads the serial
  * number first (os_usb_serial_native_poll), so the application's first control request never meets that read on the
@@ -93,7 +93,7 @@ static void utf8_from_string(const uint8_t *d,size_t bytes,char *out,size_t size
   memcpy(out+o,u,k); o+=k; out[o]=0;
  }
 }
-static void publish(void);
+static void publish(unsigned n);
 static void identified(unsigned n,bool read) {
  struct native_port *p=&ports[n];
  tuh_itf_info_t itf;
@@ -111,7 +111,7 @@ static void identified(unsigned n,bool read) {
  }
  id.attachment=++attachments;
  if(read) utf8_from_string(p->string,sizeof(p->string),id.serial,sizeof(id.serial));
- p->identify=3; os_usb_service_serial_identity(n,&id); os_usb_service_connected(OS_USB_SERIAL); publish();
+ p->identify=3; os_usb_service_serial_identity(n,&id); os_usb_service_connected(OS_USB_SERIAL); publish(n);
 }
 static void serial_read(tuh_xfer_t *x) {
  unsigned n=(unsigned)x->user_data;
@@ -128,90 +128,83 @@ void os_usb_serial_native_poll(void) {
   if(ss_usb_serial_waiting_page(n)) (void)sunstone_cdch_rx_start((uint8_t)n);
   /* An identified port's halt record follows the host's: republish the identity when it changes. */
   if(p->attached && p->identify==3 && transport && transport->ops->halts && transport->ops->halts(transport,p->address,h)==1 &&
-     (h[0]!=ids[n].halts || h[4]!=ids[n].clears)) {
-   struct ss_usb_serial_identity id=ids[n];
+     (h[0]!=service[n].id.halts || h[4]!=service[n].id.clears)) {
+   struct ss_usb_serial_identity id=service[n].id;
    id.halts=h[0]; id.halt_code=h[1]; id.halt_endpoint=h[2]; id.halt_state=h[3]; id.clears=h[4];
    os_usb_service_serial_identity(n,&id);
   }
   if(!p->attached || p->identify!=1 || !tuh_descriptor_get_device_local(p->address,&d)) continue;
   p->vid=d.idVendor; p->pid=d.idProduct;
   if(!d.iSerialNumber) { identified(n,false); continue; }
+  if(!transport->ops->control_ready(transport,p->address)) continue;
   memset(p->string,0,sizeof(p->string)); p->identify=2;
   if(!tuh_descriptor_get_string(p->address,d.iSerialNumber,0x0409,p->string,sizeof(p->string),serial_read,n)) p->identify=1;
  }
 }
-static void publish(void) {
- if(stopping || !ports || loan.token) return;
- /* A port with queued data yields to the other ports after each view. */
- for(unsigned i=0;i<port_count;i++) {
-  unsigned n=next_rx+i;
-  if(n>=port_count)n-=port_count;
-  struct ss_usb_serial_view v;
-  /* Data that arrives before the port is identified waits in the class ring until it connects. */
-  if(ports[n].identify!=3 || !ss_usb_serial_peek(n,&v)) continue;
-  if(sequence==UINT64_MAX) { ss_usb_serial_rx_release(n,v.token); return; }
-  loan.port=n; loan.core_token=v.token; loan.token=++sequence; loan.data=v.data; loan.bytes=v.size;
-  next_rx=n+1;
-  struct ss_usb_serial_buffer b={loan.token,sequence,v.data,v.size,ids[n].attachment};
-  if(os_usb_service_serial(&b)!=1) {
-   ss_usb_serial_rx_release(n,v.token); loan.token=0;
-  }
+static void publish(unsigned n) {
+ struct native_port *p=&ports[n];
+ /* The class keeps data queued behind this port's oldest lease. */
+ if(stopping || p->identify!=3 || p->loan || p->borrowed || sequence==UINT64_MAX || !ss_usb_serial_peek(n,&p->view)) return;
+ p->loan=++sequence;
+ struct ss_usb_serial_buffer b={p->loan,sequence,p->view.data,p->view.size,service[n].id.attachment};
+ if(os_usb_service_serial(&b)!=1) {
+  ss_usb_serial_rx_release(n,p->view.token); p->loan=0;
+ }
+}
+void ss_usb_serial_ready(unsigned n) { publish(n); }
+unsigned os_usb_serial_native_state(void) { return ports ? (ports[0].attached ? 1u : 0u) | (ports[0].identify & 3u) << 1 : 0u; }
+static void release_view(unsigned n) {
+ ss_usb_serial_rx_release(n,ports[n].view.token);
+ if(!stopping) { (void)sunstone_cdch_rx_start((uint8_t)n); publish(n); }
+}
+void os_usb_serial_native_release(uint64_t token) {
+ if(!token) return;
+ for(unsigned n=0;n<port_count;n++) if(ports[n].loan==token) {
+  ports[n].loan=0;
+  /* An echo and its reader share a class lease. The last user releases it. */
+  if(!ports[n].borrowed) release_view(n);
   return;
  }
 }
-void ss_usb_serial_ready(unsigned n) { (void)n; publish(); }
-unsigned os_usb_serial_native_state(void) { return ports ? (ports[0].attached ? 1u : 0u) | (ports[0].identify & 3u) << 1 : 0u; }
-static void release_view(unsigned n,uint64_t token) {
- ss_usb_serial_rx_release(n,token);
- if(!stopping) { (void)sunstone_cdch_rx_start((uint8_t)n); publish(); }
-}
-void os_usb_serial_native_release(uint64_t token) {
- if(!loan.token || loan.token!=token) return;
- loan.token=0;
- /* Transfer the retained class lease to the pending echo. A leased page
-  * blocks later views on that port only, so peers can publish immediately. */
- if(tx.busy && tx.borrowed && tx.port==loan.port) {
-  tx.token=loan.core_token;
-  publish();
- } else release_view(loan.port,loan.core_token);
-}
 static void write_done(void *ctx,unsigned status,size_t bytes) {
- (void)ctx;
- if(!tx.busy) return;
- if(!tx.borrowed) (void)transport->ops->release(transport,ports[tx.port].address,ports[tx.port].out,tx.token);
- else if(tx.token) release_view(tx.port,tx.token);
- uint64_t seq=tx.sequence; tx.busy=false;
- os_usb_service_write_complete(seq,status==0?1:status==3?2:-1,bytes);
+ struct native_port *p=ctx;
+ if(!p->write_sequence) return;
+ const unsigned n=(unsigned)(p-ports);
+ uint64_t seq=p->write_sequence; p->write_sequence=0;
+ if(p->borrowed) {
+  p->borrowed=false;
+  if(!p->loan) release_view(n);
+ } else (void)transport->ops->release(transport,p->address,p->out,p->out_token);
+ os_usb_service_write_complete(n,seq,status==0?1:status==3?2:-1,bytes);
 }
-int os_usb_serial_native_write(uint64_t seq,const void *data,size_t bytes) {
- if(stopping || !transport || !data || !bytes || bytes>SS_USB_SERIAL_BUFFER) return -1;
- if(tx.busy) return 0;
- const unsigned n=os_usb_service_serial_port(0);
- if(n>=SS_USB_SERIAL_PORTS) return -1;
- const bool borrowed=loan.token && loan.port==n && (uintptr_t)data>=(uintptr_t)loan.data &&
-     (uintptr_t)data-(uintptr_t)loan.data<=loan.bytes && bytes<=loan.bytes-((uintptr_t)data-(uintptr_t)loan.data);
+int os_usb_serial_native_write(unsigned n,uint64_t seq,const void *data,size_t bytes) {
+ if(stopping || !transport || !seq || !data || !bytes || bytes>SS_USB_SERIAL_BUFFER || n>=port_count || !ports[n].attached) return -1;
+ struct native_port *p=&ports[n];
+ if(p->write_sequence) return 0;
+ const uintptr_t offset=(uintptr_t)data-(uintptr_t)p->view.data;
+ p->borrowed=p->loan && offset<=p->view.size && bytes<=p->view.size-offset;
  uint8_t *buffer=(uint8_t *)(uintptr_t)data;
  size_t capacity;
- if(borrowed) tx.token=0; /* No deferred release until the caller returns its view. */
- else {
-  if(transport->ops->acquire(transport,ports[n].address,ports[n].out,&buffer,&capacity,&tx.token)!=1) return -1;
-  if(bytes>capacity) { transport->ops->release(transport,ports[n].address,ports[n].out,tx.token); return -1; }
+ if(!p->borrowed) {
+  if(transport->ops->acquire(transport,p->address,p->out,&buffer,&capacity,&p->out_token)!=1) return -1;
+  if(bytes>capacity) { transport->ops->release(transport,p->address,p->out,p->out_token); return -1; }
   memcpy(buffer,data,bytes);
  }
- tx.busy=true; tx.borrowed=borrowed; tx.port=n; tx.sequence=seq;
+ p->write_sequence=seq;
  int result=(transport->ops->submit_direct?transport->ops->submit_direct:transport->ops->submit)
-     (transport,ports[n].address,ports[n].out,buffer,bytes,write_done,NULL);
+     (transport,p->address,p->out,buffer,bytes,write_done,p);
  if(result==1) return 1;
- tx.busy=false;
- if(!borrowed) transport->ops->release(transport,ports[n].address,ports[n].out,tx.token);
+ p->write_sequence=0;
+ if(!p->borrowed) transport->ops->release(transport,p->address,p->out,p->out_token);
+ p->borrowed=false;
  return result<0?-1:0;
 }
 void tuh_cdc_mount_cb(uint8_t idx) { (void)idx; }
 void tuh_cdc_umount_cb(uint8_t idx) { (void)idx; }
 extern bool sunstone_cdch_flow(uint8_t,bool,tuh_xfer_cb_t,uintptr_t);
 static void configured(tuh_xfer_t *x) {
- unsigned n=(unsigned)x->user_data; if(n>=SS_USB_SERIAL_PORTS || !configs[n].busy) return;
- struct config *c=&configs[n];
+ unsigned n=(unsigned)x->user_data; if(n>=SS_USB_SERIAL_PORTS || !ports[n].config.busy) return;
+ struct config *c=&ports[n].config;
  if(x->result!=XFER_RESULT_SUCCESS || !ports[n].attached) {
   /* A request cancelled for the application's timeout ends through TinyUSB's abort, one that passed TinyUSB's own
    * control timeout as TIMEOUT: both are cancels, not failures of the port. */
@@ -227,46 +220,41 @@ static void configured(tuh_xfer_t *x) {
  } else { c->busy=false; c->result=1; return; }
  if(!ok) { c->busy=false; c->result=-1; }
 }
-int os_usb_serial_native_config(unsigned n,uint32_t baud,unsigned bits,unsigned parity,unsigned stop,bool flow) {
- if(stopping || n>=SS_USB_SERIAL_PORTS || !ports[n].attached || configs[n].busy || !baud || bits<5 || bits>8 || parity>4 || stop>2) return -1;
- struct config *c=&configs[n];
- *c=(struct config){.busy=true,.flow=flow,.line={baud,(uint8_t)stop,(uint8_t)parity,(uint8_t)bits}};
+int os_usb_serial_native_configure(unsigned n,const struct ss_usb_serial_line *line) {
+ if(stopping || n>=port_count || !ports[n].attached || ports[n].config.busy || !line || !line->baud ||
+    line->bits<5 || line->bits>8 || line->parity>4 || line->stop>2) return -1;
+ if(!transport->ops->control_ready(transport,ports[n].address)) return 0;
+ struct config *c=&ports[n].config;
+ *c=(struct config){.busy=true,.flow=line->rtscts!=0,.line={line->baud,line->stop,line->parity,line->bits}};
  if(!tuh_cdc_set_line_coding((uint8_t)n,&c->line,configured,n)) { c->busy=false; c->result=-1; return -1; }
  return 1;
 }
 /* SET_CONTROL_LINE_STATE alone: the configured() chain then completes after this one transfer. */
-int os_usb_serial_native_control(unsigned lines) {
+int os_usb_serial_native_control(unsigned n,unsigned lines) {
  if(stopping || !transport || lines>3) return -1;
- const unsigned n=os_usb_service_serial_port(1);
- if(n>=SS_USB_SERIAL_PORTS || configs[n].busy) return -1;
- struct config *c=&configs[n];
- config_port=n; *c=(struct config){.busy=true,.step=3};
+ if(n>=port_count || !ports[n].attached || ports[n].config.busy) return -1;
+ if(!transport->ops->control_ready(transport,ports[n].address)) return 0;
+ struct config *c=&ports[n].config;
+ *c=(struct config){.busy=true,.step=3};
  if(!tuh_cdc_set_control_line_state((uint8_t)n,(uint16_t)lines,configured,n)) { c->busy=false; c->result=-1; return -1; }
  return 1;
 }
-void os_usb_serial_native_cancel(unsigned config) {
- if(stopping || !transport || !transport->ops->cancel) return;
- if(!config && tx.busy) (void)transport->ops->cancel(transport,ports[tx.port].address,ports[tx.port].out);
- if(config && config_port<SS_USB_SERIAL_PORTS && configs[config_port].busy)
-  (void)transport->ops->cancel(transport,ports[config_port].address,0);
+void os_usb_serial_native_cancel(unsigned n,unsigned config) {
+ if(stopping || !transport || !transport->ops->cancel || n>=port_count) return;
+ struct native_port *p=&ports[n];
+ if(config?p->config.busy:p->write_sequence!=0)
+  (void)transport->ops->cancel(transport,p->address,config?0:p->out,config?&p->config.busy:NULL);
 }
-int os_usb_serial_native_config_result(unsigned n) {
- if(n>=SS_USB_SERIAL_PORTS) return -1;
- return configs[n].busy?0:configs[n].result;
+int os_usb_serial_native_configured(unsigned n) {
+ if(n>=port_count) return -1;
+ return ports[n].config.busy?0:ports[n].config.result;
 }
-
-int os_usb_serial_native_configure(const struct ss_usb_serial_line *line) {
- if(!line || !transport) return -1;
- config_port=os_usb_service_serial_port(1);
- return os_usb_serial_native_config(config_port,line->baud,line->bits,line->parity,line->stop,line->rtscts!=0);
-}
-int os_usb_serial_native_configured(void) { return os_usb_serial_native_config_result(config_port); }
 
 extern void sunstone_cdch_control_quiesced(uint8_t);
 void os_usb_serial_native_quiesced(unsigned n) {
  if(!ports || n>=SS_USB_SERIAL_PORTS || ports[n].attached) return;
- if(tx.busy && tx.port==n) write_done(NULL,2,0);
- configs[n].busy=false; configs[n].result=-1;
+ if(ports[n].write_sequence) write_done(&ports[n],2,0);
+ ports[n].config.busy=false; ports[n].config.result=-1;
  sunstone_cdch_control_quiesced((uint8_t)n); ss_usb_serial_quiesced(n);
  if(ports[n].draining) {
   ports[n].draining=false;

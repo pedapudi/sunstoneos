@@ -60,19 +60,18 @@ static void release(void *c,unsigned d,uint64_t token)
     else{assert(d==OS_USB_CAMERA);++camera_releases;}
 }
 static unsigned expected_tx,expected_config;
-static int write(void *c,uint64_t sequence,const void *p,size_t bytes)
+static int write(unsigned port,uint64_t sequence,const void *p,size_t bytes)
 {
-    (void)c;assert(sequence&&p&&bytes==3);
-    unsigned port=os_usb_service_serial_port(0);
+    assert(sequence&&p&&bytes==3);
     assert(port==expected_tx);
     if(port>=SS_USB_SERIAL_PORTS)return -1;
     ++writes;return 1;
 }
-static int configure(void *c,const struct ss_usb_serial_line *line)
-{(void)c;assert(line->baud==1000000&&line->bits==8&&os_usb_service_serial_port(1)==expected_config);++configurations;return 1;}
-static int config_result(void *c)
+static int configure(unsigned port,const struct ss_usb_serial_line *line)
+{assert(line->baud==1000000&&line->bits==8&&port==expected_config);++configurations;return 1;}
+static int config_result(unsigned port)
 {
-    (void)c;
+    if(port==2)return config_cancels?-1:0;
     if(replace_write){
         /* The owner read the cancel mailbox before calling configured().
          * The app cancels the active write, completion wins, then the app
@@ -80,10 +79,10 @@ static int config_result(void *c)
         const void *next=replace_write;
         size_t actual=0;
         replace_write=NULL;
-        assert(ss_usb_serial_write_cancel(12)==1);
-        os_usb_service_write_complete(12,1,3);
-        assert(ss_usb_serial_write_result(12,&actual)==1&&actual==3);
-        assert(ss_usb_serial_write(13,next,3)==1);
+        assert(ss_usb_serial_write_cancel(13)==1);
+        os_usb_service_write_complete(0,13,1,3);
+        assert(ss_usb_serial_write_result(13,&actual)==1&&actual==3);
+        assert(ss_usb_serial_write(14,next,3)==1);
     }
     if(cancel_config){
         assert(ss_usb_serial_config_cancel(cancel_config)==1);
@@ -91,16 +90,16 @@ static int config_result(void *c)
     }
     return configured;
 }
-static void cancel(void *c,unsigned config)
+static void cancel(unsigned port,unsigned config)
 {
-    (void)c;
+    assert(port==0||port==2);
     if(config)++config_cancels;
     else ++write_cancels;
 }
 static unsigned controls,control_lines,declares;
 static int serial_depth(void *c,unsigned retained)
 {(void)c;assert(retained==7);++declares;return 1;}
-static int control(void *c,unsigned lines){(void)c;assert(os_usb_service_serial_port(1)==expected_config);if(expected_config>=SS_USB_SERIAL_PORTS)return -1;++controls;control_lines=lines;return 1;}
+static int control(unsigned port,unsigned lines){assert(port==expected_config);if(expected_config>=SS_USB_SERIAL_PORTS)return -1;++controls;control_lines=lines;return 1;}
 int main(void)
 {
     const struct os_usb_service_ops ops={.wake=wake,.release=release,.write=write,
@@ -131,7 +130,7 @@ int main(void)
     assert(ss_usb_serial_open(0)==-1&&ss_usb_serial_open(UINT32_MAX)==-1);
     assert(ss_usb_serial_open(7)==0&&ss_usb_serial_open(6)==-1&&!declares);
     os_usb_service_dispatch();assert(ss_usb_serial_open(7)==1&&declares==1);
-    static struct ss_usb_serial_identity ids[SS_USB_SERIAL_PORTS];
+    static struct os_usb_serial_port ids[SS_USB_SERIAL_PORTS];
     os_usb_service_serial_ports(ids);
     struct ss_usb_serial_identity esp={.attachment=4,.vid=0x303a,.pid=0x1001};memcpy(esp.serial,"F4:12",6);
     os_usb_service_serial_identity(0,&esp);
@@ -144,7 +143,7 @@ int main(void)
     os_usb_service_disconnected(OS_USB_SERIAL);assert(ss_usb_serial_acquire(&out)==-1);
     live=-1;assert(ss_usb_serial_write_result(9,&actual)==0);
     assert(ss_usb_serial_release(7)==1);os_usb_service_dispatch();assert(serial_releases==1);
-    os_usb_service_write_complete(9,-1,0);
+    os_usb_service_write_complete(0,9,-1,0);
     assert(ss_usb_serial_write_result(9,&actual)==-1&&actual==0);
     assert(ss_usb_serial_release(7)==-1);live=1;
 
@@ -189,46 +188,67 @@ int main(void)
     expected_tx=2;expected_config=1;
     assert(ss_usb_serial_write_to(6,10,bytes,3)==1&&ss_usb_serial_configure_on(7,3,&line)==1);
     os_usb_service_dispatch();
-    os_usb_service_write_complete(10,1,3);
-    assert(ss_usb_serial_write_result(10,&actual)==1&&ss_usb_serial_config_result(3)==1);
+    assert(ss_usb_serial_config_result(3)==1);
+    /* Keep A's loan, write and control pending while B handles all three.
+     * A's unplug must leave B's new write and both held views intact. */
+    struct ss_usb_serial_buffer a={9,2,(void *)bytes,3,6},b={10,3,(void *)bytes,3,7};
+    assert(os_usb_service_serial(&a)==1&&os_usb_service_serial(&b)==1);
+    assert(ss_usb_serial_acquire(&out)==1&&out.attachment==6);
+    expected_config=2;
+    assert(ss_usb_serial_control_on(6,4,1)==1);os_usb_service_dispatch();
+    assert(ss_usb_serial_acquire(&out)==1&&out.attachment==7);
+    expected_tx=expected_config=1;
+    assert(ss_usb_serial_write_to(7,11,out.data,3)==1&&ss_usb_serial_configure_on(7,5,&line)==1);
+    os_usb_service_dispatch();
+    assert(ss_usb_serial_config_result(5)==1&&ss_usb_serial_config_result(4)==0);
+    assert(ss_usb_serial_write_cancel(10)==1&&ss_usb_serial_config_cancel(4)==1);
+    os_usb_service_dispatch();assert(write_cancels==1&&config_cancels==1);
+    os_usb_service_serial_identity(2,NULL);
+    assert(ss_usb_serial_release(a.token)==1&&ss_usb_serial_release(b.token)==1);
+    os_usb_service_dispatch();assert(serial_releases==4&&ss_usb_serial_config_result(4)==-1);
+    os_usb_service_write_complete(1,11,1,3);
+    assert(ss_usb_serial_write_result(11,&actual)==1&&ss_usb_serial_write_result(10,&actual)==0);
+    os_usb_service_write_complete(2,10,-1,0);
+    assert(ss_usb_serial_write_result(10,&actual)==-1&&actual==0);
+    write_cancels=config_cancels=0;
     expected_tx=expected_config=SS_USB_SERIAL_PORTS;
-    assert(ss_usb_serial_control_on(5,4,1)==1&&ss_usb_serial_write_to(5,11,bytes,3)==1);
+    assert(ss_usb_serial_control_on(5,6,1)==1&&ss_usb_serial_write_to(5,12,bytes,3)==1);
     os_usb_service_serial_identity(3,NULL);
     id.attachment=8;os_usb_service_serial_identity(3,&id);
     os_usb_service_dispatch();
-    assert(ss_usb_serial_write_result(11,&actual)==-1&&ss_usb_serial_config_result(4)==-1);
-    assert(ss_usb_serial_write_to(5,12,bytes,3)==-1&&ss_usb_serial_configure_on(5,5,&line)==-1);
+    assert(ss_usb_serial_write_result(12,&actual)==-1&&ss_usb_serial_config_result(6)==-1);
+    assert(ss_usb_serial_write_to(5,13,bytes,3)==-1&&ss_usb_serial_configure_on(5,7,&line)==-1);
     for(unsigned i=1;i<4;i++)os_usb_service_serial_identity(i,NULL);
     expected_tx=expected_config=0;
 
     /* A late cancel of request N must not reach request N+1. */
-    assert(ss_usb_serial_write(12,bytes,3)==1);
+    assert(ss_usb_serial_write(13,bytes,3)==1);
     os_usb_service_dispatch();
-    assert(ss_usb_serial_control(5,0)==1);
+    assert(ss_usb_serial_control(7,0)==1);
     replace_write=bytes;
     os_usb_service_dispatch();
     os_usb_service_dispatch();
     assert(write_cancels==0);
-    os_usb_service_write_complete(13,1,3);
-    assert(ss_usb_serial_write_result(13,&actual)==1&&actual==3);
-    assert(ss_usb_serial_config_result(5)==1);
+    os_usb_service_write_complete(0,14,1,3);
+    assert(ss_usb_serial_write_result(14,&actual)==1&&actual==3);
+    assert(ss_usb_serial_config_result(7)==1);
 
-    assert(ss_usb_serial_control(6,0)==1);
-    cancel_config=6;
+    assert(ss_usb_serial_control(8,0)==1);
+    cancel_config=8;
     os_usb_service_dispatch();
-    assert(ss_usb_serial_config_result(6)==1);
-    assert(ss_usb_serial_control(7,0)==1);
+    assert(ss_usb_serial_config_result(8)==1);
+    assert(ss_usb_serial_control(9,0)==1);
     os_usb_service_dispatch();
-    assert(config_cancels==0&&ss_usb_serial_config_result(7)==1);
+    assert(config_cancels==0&&ss_usb_serial_config_result(9)==1);
 
     /* Cancel queued writes without passing their data to the transport. */
     int writes_before=writes;
-    assert(ss_usb_serial_write(14,bytes,3)==1&&ss_usb_serial_write_cancel(14)==1);
+    assert(ss_usb_serial_write(15,bytes,3)==1&&ss_usb_serial_write_cancel(15)==1);
     os_usb_service_dispatch();
-    assert(ss_usb_serial_write_result(14,&actual)==2&&actual==0&&writes==writes_before);
-    assert(ss_usb_serial_control(8,0)==1&&ss_usb_serial_config_cancel(8)==1);
+    assert(ss_usb_serial_write_result(15,&actual)==2&&actual==0&&writes==writes_before);
+    assert(ss_usb_serial_control(10,0)==1&&ss_usb_serial_config_cancel(10)==1);
     os_usb_service_dispatch();
-    assert(ss_usb_serial_config_result(8)==2);
+    assert(ss_usb_serial_config_result(10)==2);
 
     /* Both input classes reach the queue, and events of an earlier attachment are discarded. */
     os_usb_service_connected(OS_USB_KEYBOARD|OS_USB_MOUSE);
@@ -347,23 +367,23 @@ int main(void)
     atomic_store(&client_states[0],0);
 
     /* Application exit retains receive memory while zero-copy TX borrows it. */
-    value.token=9;assert(os_usb_service_serial(&value)==1);assert(ss_usb_serial_acquire(&out)==1);
-    assert(ss_usb_serial_write(15,out.data,out.bytes)==1);os_usb_service_dispatch();
-    assert(ss_usb_serial_configure(9,&line)==1);
+    value.token=11;assert(os_usb_service_serial(&value)==1);assert(ss_usb_serial_acquire(&out)==1);
+    assert(ss_usb_serial_write(16,out.data,out.bytes)==1);os_usb_service_dispatch();
+    assert(ss_usb_serial_configure(11,&line)==1);
     /* The device may take this write never, and its caller asks for nothing more: the finish itself cancels it. */
     const unsigned cancels_before=write_cancels;
-    os_usb_service_retire();os_usb_service_dispatch();assert(!os_usb_service_idle()&&serial_releases==2);
+    os_usb_service_retire();os_usb_service_dispatch();assert(!os_usb_service_idle()&&serial_releases==4);
     assert(write_cancels==cancels_before+1);
     /* A failed host never publishes its drain; it is contained, so the finish counts it idle even with this transmit. */
     host_failed=1;assert(os_usb_service_idle());host_failed=0;assert(!os_usb_service_idle());
-    assert(configurations==2&&ss_usb_serial_config_result(9)==-1);
+    assert(configurations==3&&ss_usb_serial_config_result(11)==-1);
     /* Controller stop proof lets the host retire an aborted transmit. */
     os_usb_service_stopped();int before_dispatch=changes;os_usb_service_dispatch();
-    assert(os_usb_service_idle()&&serial_releases==3&&camera_releases==8);
+    assert(os_usb_service_idle()&&serial_releases==5&&camera_releases==8);
     assert(changes==before_dispatch+1);
     os_usb_service_dispatch();assert(changes==before_dispatch+1);
     /* A camera disconnect retires only the camera leases; the serial array is larger, so its bound must not index them. */
     os_usb_service_disconnected(OS_USB_CAMERA|OS_USB_SERIAL);
-    assert(ss_usb_serial_write_result(15,&actual)==-1&&actual==0);
+    assert(ss_usb_serial_write_result(16,&actual)==-1&&actual==0);
     free(camera_views);free(camera_states);return 0;
 }

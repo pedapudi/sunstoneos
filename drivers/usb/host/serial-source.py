@@ -14,6 +14,11 @@ def prepare(source, output):
     s = s[:a] + '''  } else if (ep_addr == p_cdc->stream.rx.ep_addr) {
     sunstone_cdch_rx_done(idx, xferred_bytes, event == XFER_RESULT_SUCCESS);
 ''' + s[b:]
+    # A bridge may accept the baud rate and reject the data format. The
+    # initial request has already succeeded, so its caller needs a callback.
+    stage = 'driver->set_data_format(p_cdc, cdch_set_line_coding_stage2_data_format_complete, xfer->user_data)'
+    s = s.replace(f'    TU_ASSERT({stage},);\n  }} else {{',
+                  f'    if ({stage}) return;\n    xfer->result = XFER_RESULT_FAILED;\n  }}\n  {{')
     # Error completions must release the retained RX slot too.
     s = s.replace('  TU_VERIFY(event == XFER_RESULT_SUCCESS);', '')
     s = s.replace('  if (ep_addr == p_cdc->stream.tx.ep_addr) {',

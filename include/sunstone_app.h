@@ -513,6 +513,8 @@ struct ss_usb_serial_buffer {
  * page. Returns 1 on admission, 0 pending (repeat after ss_usb_wait), or -1 on
  * refusal. Without a declaration the service can retain one completed page. */
 int ss_usb_serial_open(unsigned retained);
+/* One consumer takes the oldest ready view. It may hold one per port and
+ * release the tokens in any order, including after a disconnect. */
 int ss_usb_serial_acquire(struct ss_usb_serial_buffer *buffer);
 int ss_usb_serial_release(uint64_t token);
 /* The caller keeps data immutable until write_result returns 1, 2 or -1: 1 written, 2 cancelled by
@@ -539,7 +541,7 @@ int ss_usb_serial_config_result(uint64_t sequence);
  * RTS); vendor serial bridges take their own equivalent request. Returns as ss_usb_serial_configure: 1 queued, 0 repeat
  * after ss_usb_wait, -1 refused or disconnected. The result comes from ss_usb_serial_config_result(sequence): 1 done,
  * 2 cancelled by ss_usb_serial_config_cancel, -1 failed. Control and configure share one sequence space and one
- * outstanding request. Configure asserts both lines after it sets the
+ * outstanding request per port. Configure asserts both lines after it sets the
  * line coding, as a terminal does on open; a later control call sets them as the application needs. */
 #define SS_USB_SERIAL_LINES 1
 enum { SS_USB_SERIAL_DTR = 1u, SS_USB_SERIAL_RTS = 2u };
@@ -566,7 +568,10 @@ struct ss_usb_serial_identity {
 int ss_usb_serial_next(uint64_t after,struct ss_usb_serial_identity *identity);
 /* Identity and untargeted commands require one identified function. They return
  * -1 if several are present. Targeted commands require a live nonzero attachment.
- * Both forms share the same sequence, completion and cancellation rules. */
+ * Each port accepts one write and one configure or control request at a time.
+ * Use increasing nonzero sequences across ports for writes and a separate
+ * increasing sequence across ports for configure and control. Collect each
+ * result by sequence before reusing that port for the same kind of request. */
 int ss_usb_serial_write_to(uint64_t attachment,uint64_t sequence,const void *data,size_t bytes);
 int ss_usb_serial_configure_on(uint64_t attachment,uint64_t sequence,const struct ss_usb_serial_line *line);
 int ss_usb_serial_control_on(uint64_t attachment,uint64_t sequence,unsigned lines);
