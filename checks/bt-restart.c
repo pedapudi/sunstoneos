@@ -209,6 +209,35 @@ static void late_requests(void)
     controller_fails();
     restart();
 }
+static unsigned scan_commands;
+int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
+{
+    assert(h==&bt.hci&&op==0x200b&&p&&n==7&&deadline>now);
+    h->command_tag=++scan_commands;
+    return 1;
+}
+static void stop_scan_during_setup(void)
+{
+    const struct ss_ble_scan request={.interval=16,.window=8,.duration_ms=1000};
+    struct ss_ble_event e;
+    assert(ss_ble_scan(&request)==1&&ss_ble_scan_stop()==1);
+    scan_advance();
+    assert(!scan_commands&&ss_ble_event(&e)==1&&e.type==SS_BLE_EVENT_SCAN_DONE&&!e.status);
+    assert(!ss_ble_event(&e));
+
+    /* A fresh scan can start. Stop it while Set Scan Parameters is in flight. */
+    assert(ss_ble_scan(&request)==1);
+    scan_advance();
+    assert(scan_commands==1&&ss_ble_scan_stop()==1);
+    scan_advance();
+    assert(!ss_ble_event(&e));
+    uint8_t cc[]={0x0e,4,1,0x0b,0x20,0};
+    struct bt_h4_record rec={.storage={cc,sizeof(cc)},.type=4,.length=sizeof(cc),.tag=bt.hci.command_tag};
+    assert(scan_record(&rec)==1);
+    scan_advance();
+    assert(scan_commands==1&&ss_ble_event(&e)==1&&e.type==SS_BLE_EVENT_SCAN_DONE&&!e.status);
+    assert(!ss_ble_event(&e));
+}
 static void adv_disable_raced(void)
 {
     uint8_t cc[]={0x0e,4,1,0x0a,0x20,0x0c};
@@ -232,6 +261,7 @@ int main(void)
     atomic_store(&wanted_flag,1);
     interrupt_waits();
     serving();
+    stop_scan_during_setup();
     adv_disable_raced();
     connect_meets_restart();
     packet_under_way();
