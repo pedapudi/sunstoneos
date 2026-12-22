@@ -220,8 +220,9 @@ sheet 16). An open does the following:
 4. It waits 100 ms after training, then reads the device's identity. A device that answers "not ready" is asked again
    until 1 s after PERST# release. Both times are from the PCIe Base Specification, section 6.6.1.
 
-If the link is not up 1 s after PERST# release, nothing is attached: the open puts the port back in reset and returns
-0. A board with nothing on the connector therefore fails the open cleanly, and the boot never depends on the port.
+If the link stays down for 1 s after PERST# release, the open returns 0 after successful cleanup.
+An empty connector and a device that fails to train can give the same result. If a reset or lease release
+fails, the owner reports failure and retains its remaining leases until reboot.
 
 None of these waits has an interrupt to end it, so each checks its condition at doubling intervals from 100 µs.
 Each wait therefore ends within twice the time its condition took. Two waits have no published bound:
@@ -305,8 +306,10 @@ The close follows NVMe Base 3.5.3:
 
 A namespace whose format carries metadata is refused.
 
-`apps/pcie-check` reads the first eight blocks of namespace 1 and reports their FNV-1a digest. It never writes to
-the drive.
+By default, `apps/pcie-check` reports the link and endpoint identity without enabling endpoint bus mastering.
+Supply a regular file named `nvme-read` under `/input` to request a read of up to eight blocks from namespace 1.
+The probe reports their FNV-1a digest and never writes to the drive. A requested read fails if the device is
+absent, disappears on reopen or fails to supply the data.
 
 ### CSI camera
 
