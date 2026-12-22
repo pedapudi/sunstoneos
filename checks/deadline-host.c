@@ -270,8 +270,14 @@ static void services_cases(void *unused)
     host_run_at(12000,check_woken_owner,NULL);    /* Woken owner not yet scheduled. */
     assert(sunstone_deadline_wait_until(12000)==SUNSTONE_DEADLINE_EXPIRED);
     assert(os_services_healthy(host_time_us())==1); /* Cancelled, before device check. */
+    /* The supervisor samples between certification and arming. Progress
+     * from 100 us is stale, but the previous alarm woke us at 12000 us. */
+    assert(board_service_blocked_until(1,21000));
+    healthy_is(12000,1);
+    assert(board_service_blocked_until(1,22000));
+    healthy_is(12000,1);
     host_advance_us(101);
-    assert(os_services_healthy(host_time_us())==0); /* Observation bound. */
+    healthy_is(12101,0); /* The observation window still began at 12000. */
     host_run_now(other_task_progress,NULL);
     board_service_progress(1);assert(os_services_healthy(host_time_us())==1);
     /* A certificate for the next sequence cannot reuse an older completed wait. */
@@ -286,6 +292,7 @@ static void services_cases(void *unused)
     board_service_progress(1);
     assert(board_service_blocked_until(1,12400));
     assert(sunstone_deadline_wait_until(12300)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(board_service_blocked_until(1,15000)); /* The old cutoff still applies. */
     host_advance_us(97);assert(host_time_us()==12400);
     assert(os_services_healthy(host_time_us())==0); /* Operation cutoff. */
     board_service_progress(1);assert(os_services_healthy(host_time_us())==1);
@@ -320,6 +327,18 @@ static void services_cases(void *unused)
     host_advance_us(49);assert(os_services_healthy(host_time_us())==1);
     host_advance_us(1);assert(os_services_healthy(host_time_us())==0);
     board_service_progress(1);assert(os_services_healthy(host_time_us())==1);
+    /* A new wait supersedes the previous limit only after it arms. */
+    t=host_time_us();
+    assert(board_service_blocked_wait(1,t+200,UINT64_MAX));
+    assert(sunstone_deadline_wait_until(t+200)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(board_service_blocked_wait(1,t+400,UINT64_MAX));
+    healthy_is(t+200,1);
+    assert(sunstone_deadline_wait_until(t+400)==SUNSTONE_DEADLINE_EXPIRED);
+    healthy_is(t+400,1);
+    /* Even before arming, a shorter pending cutoff is binding. */
+    assert(board_service_blocked_until(1,t+450));
+    host_advance_us(49);healthy_is(t+449,1);
+    host_advance_us(1);healthy_is(t+450,0);
     assert(!host_critical_depth());
     puts("PASS service owner binding, actual-wait sequence, mature holds, lost/late alarm bounds, operation expiry, failed-wait progress and wait certificates with the service window");
 }

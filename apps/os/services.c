@@ -112,7 +112,7 @@ static int service_watched(unsigned service)
 static atomic_uint_fast64_t seen[OS_TASKS];
 static _Atomic(TaskHandle_t) blocked_owner[OS_TASKS];
 /* Protected by the kernel critical section, including paired publication. */
-static struct { uint64_t deadline,sequence; } blocked[OS_TASKS];
+static struct service_wait { uint64_t deadline,sequence,prior_limit; } blocked[OS_TASKS];
 int board_service_deadline_register(unsigned service)
 {
     if(service>=OS_TASKS||!sunstone_deadline_register())return 0;
@@ -130,7 +130,14 @@ int board_service_blocked_until(unsigned service,uint64_t deadline)
     taskENTER_CRITICAL();
     struct sunstone_deadline_record r;
     int ok=sunstone_deadline_slot_record(slot,&r)&&!r.failed&&!r.armed&&r.sequence<UINT64_MAX;
-    if(ok){blocked[service].deadline=deadline;blocked[service].sequence=r.sequence+1;}
+    if(ok){
+        /* The next wait arms under a separate lock acquisition. Keep the
+         * current record's own limit until then, even on recertification. */
+        struct service_wait *w=&blocked[service];
+        if(w->sequence==r.sequence)w->prior_limit=w->deadline;
+        else if(w->sequence!=r.sequence+1)w->prior_limit=0;
+        w->deadline=deadline;w->sequence=r.sequence+1;
+    }
     taskEXIT_CRITICAL();return ok;
 }
 /* A wait's certificate (board_service_blocked_until) for an owner that sleeps until wait_end: it wakes there and has
@@ -153,7 +160,7 @@ void board_service_progress(unsigned service)
             /* An unrelated task cannot disguise a stalled admitted owner. */
             if(owner!=xTaskGetCurrentTaskHandle())return;
             taskENTER_CRITICAL();
-            blocked[service].deadline=blocked[service].sequence=0;
+            blocked[service]=(struct service_wait){0};
             sunstone_deadline_owner_progress(owner);
             atomic_store_explicit(&seen[service],a733_smp_counter()/24|1,memory_order_release);
             taskEXIT_CRITICAL();return;
@@ -204,9 +211,15 @@ static int services_watched(uint64_t now,unsigned *first,unsigned watched)
             }
             struct sunstone_deadline_record r;
             taskENTER_CRITICAL();
-            uint64_t limit=blocked[i].deadline,sequence=blocked[i].sequence;
+            uint64_t limit=blocked[i].deadline,sequence=blocked[i].sequence,prior=blocked[i].prior_limit;
             int recorded=sunstone_deadline_slot_record(slot,&r);
             taskEXIT_CRITICAL();
+            /* Until the new cutoff, a record still one wait behind is
+             * judged against its original limit and observation window. */
+            if(recorded&&prior&&r.sequence==sequence-1&&now<limit){
+                limit=prior;
+                --sequence;
+            }
             if(!recorded||r.failed||(limit&&now>=limit)){*first=i;stale_reason=1;stale_age_us=limit&&now>=limit?now-limit:0;return 0;}
             if(limit&&r.sequence==sequence&&r.deadline_us<=limit){
                 /* Alarm expiry can be a successful hold. Its certificate
