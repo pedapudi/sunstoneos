@@ -79,6 +79,20 @@ struct accel_overlap_sweep_result {
 };
 _Static_assert(sizeof(struct accel_overlap_sweep) == 56 && sizeof(struct accel_overlap_sweep_result) == 1488,
                "host.py decodes this layout");
+/* The small-job sweep with a minute of both accelerators and all five CPU streams.
+ * Each row records cumulative completions at the first GPU collection at or after
+ * that second. The last row includes the drain. Stream order is cores 2, 3, 4, 5, 7. */
+#define ACCEL_OVERLAP_SUSTAINED_VERSION 7u
+#define ACCEL_OVERLAP_SECONDS 60u
+struct accel_overlap_progress {
+    uint32_t ticks, gpu, npu, sweeps[5];
+};
+struct accel_overlap_sustained_result {
+    struct accel_overlap_sweep_result sweep;
+    struct accel_overlap_progress progress[ACCEL_OVERLAP_SECONDS];
+};
+_Static_assert(sizeof(struct accel_overlap_progress) == 32 && sizeof(struct accel_overlap_sustained_result) == 3408,
+               "host.py decodes the sustained sweep");
 /* The larger-job sweep build (ACCEL_OVERLAP_LARGE): nine phases, each with its devices, streaming set and chase. A phase's
  * stream_mode names the worker (bits 7:0, as in stream_mask) that streams over three interleaved 4 MiB areas in one loop,
  * with ACCEL_OVERLAP_INTERLEAVED set. After the pipelined second, every GPU slot runs one serial job with a one-line sync
