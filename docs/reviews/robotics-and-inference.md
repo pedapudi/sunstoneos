@@ -115,9 +115,9 @@ These small jobs establish contention. A model's slowdown depends on its
 traffic. Reuse resident tensors and avoid full-frame copies first. Assign
 A76 workers explicitly where CPU work dominates. Measure the cost of
 zeroing large allocations outside the control path. Then adjust batch size
-within the frame deadline. [Empty GPU jobs](../status/gpu.md) cost 103.167 µs
-median for a serial round trip versus 15.009 µs per job in chains of eight
-and 3.714 µs in chains of 64. Waiting to fill a batch can erase that saving.
+within the frame deadline. [Empty GPU jobs](../status/gpu.md) cost 103.667 µs
+median for a serial round trip versus 13.058 µs per job in chains of eight
+and 3.359 µs in chains of 64. Waiting to fill a batch can erase that saving.
 
 The [NPU queue](../../include/sunstone_npu_queue.h) limits each fetch to
 524,280 bytes. The [two-fetch ReLU workload](../npu.md#prepare-the-two-fetch-relu-pair)
