@@ -16,6 +16,20 @@ python3 -B tools/configure.py "$PWD" "$B" -DSUNSTONE_A733_OS=ON \
 cmake --build "$B" --target sunstone-a733-os
 ```
 
+The small sweep normally saves floating-point state on every interrupt.
+For a comparison without that extra save, configure with
+`-DSUNSTONE_IRQ_FP_UNSAVED=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` as well.
+This also compiles the integer workload with `-mgeneral-regs-only`, since
+the audit considers address-taken worker entries possible indirect calls.
+Keep the guarded task context save in both builds. Run the following check
+on the **exact linked build** before using the second configuration. If the
+walk fails, keep the default. Changes to the image require a new walk.
+[Interrupt requirements](../../docs/driver-validation.md)
+
+```sh
+python3 -B checks/irq-general-regs.py --walk "$B" --output "$AUDIT"
+```
+
 Both variants consume two input files.
 
 - `/input/models`: the compiled relu graphs as a graph pack, an index and then the graphs
