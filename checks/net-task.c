@@ -671,7 +671,7 @@ struct memory_budget { size_t bytes, limit; unsigned refused; };
 static void *budget_alloc(void *ctx, size_t n)
 {
     struct memory_budget *m = ctx;
-    if (n > m->limit - m->bytes) {
+    if (m->bytes > m->limit || n > m->limit - m->bytes) {
         m->refused++;
         return NULL;
     }
@@ -1071,6 +1071,25 @@ static void test_dhcp_schedule(void)
     memcpy(dev.mac, mac, 6);
     static const uint64_t waits_ms[] = {125, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000};
 
+    /* A failed first allocation needs a deadline even without a DHCP client.
+     * Link loss and static configuration both cancel the scheduled restart. */
+    net = net_create(&env, &dev, NULL);
+    CHECK(net != NULL);
+    memory.limit = memory.bytes;
+    nframes = 0;
+    net_dhcp_start_reboot(net, 0, ADDR);
+    CHECK(net_pass(net, 0) == 125000 && memory.refused == 1);
+    net_link_down(net, 1);
+    CHECK(net_pass(net, 125000) == UINT64_MAX && memory.refused == 1);
+    net_link_up(net, 125001);
+    net_dhcp_start(net, 125001);
+    CHECK(net_pass(net, 125001) == 250001 && memory.refused == 2);
+    memory.limit = SIZE_MAX;
+    net_set_address(net, ADDR, 0xffffff00u, GW);
+    CHECK(net_pass(net, 250001) == UINT64_MAX && !dhcp_sent_type() && net_address(net) == ADDR);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+
     /* DISCOVER: 0 ms, then each wait in turn, to the cap. The task is woken only at those instants. */
     net = net_create(&env, &dev, NULL);
     CHECK(net != NULL);
@@ -1150,6 +1169,19 @@ static void test_dhcp_schedule(void)
     nframes = 0;
     net_pass(net, 60000000);
     CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806);
+
+    /* At expiry lwIP starts the client internally. A failed allocation there
+     * needs the same recovery even though the owner never called start again. */
+    const uint64_t expiry = UINT64_C(7200) * 1000000;
+    net_pass(net, expiry - 1);
+    CHECK(net_address(net) == ADDR);
+    const unsigned refused = memory.refused;
+    memory.limit = 0;
+    nframes = 0;
+    CHECK(net_pass(net, expiry) == expiry + 125000);
+    CHECK(memory.refused > refused && !net_address(net) && !dhcp_sent_type());
+    memory.limit = SIZE_MAX;
+    CHECK(net_pass(net, expiry + 125000) == expiry + 250000 && dhcp_sent_type() == 1);
     net_destroy(net);
     CHECK(memory.bytes == 0);
     nframes = 0;
@@ -1368,6 +1400,25 @@ static void test_close_sends_last_bytes(void)
     net_destroy(net);
 }
 
+/* Complete an outstanding discovery and use the original listener after recovery. */
+static void accept_after_discovery(struct net_sock *listener, uint32_t dns_srv, uint64_t now)
+{
+    CHECK(dhcp_sent_type() == 1);
+    dhcp_answer(2, &dns_srv, 1, now + 1000);
+    net_pass(net, now + 1000);
+    dhcp_answer(5, &dns_srv, 1, now + 2000);
+    net_pass(net, now + 2000);
+    CHECK(net_address(net) == ADDR);
+    arp_reply(now + 3000);
+    net_pass(net, now + 3000);
+    nframes = 0;
+    incoming_handshake(now + 4000);
+    net_pass(net, now + 4001);
+    struct net_sock *fresh = net_tcp_accept(listener);
+    CHECK(fresh != NULL);
+    if (fresh) net_sock_close(fresh);
+}
+
 static void test_link_loss_and_recovery(void)
 {
     struct memory_budget memory = {.limit = SIZE_MAX};
@@ -1496,17 +1547,27 @@ static void test_link_loss_and_recovery(void)
     CHECK(!(ss_sock_status(&listener) & SS_ST_ERROR));
     CHECK(!net_tcp_accept(lis_s));
     net_sock_close(tcp2);
-    net_set_address(net, ADDR, 0xffffff00u, GW);
-    arp_reply(130800304);
-    net_pass(net, 130800304);
+
+    accept_after_discovery(lis_s, dns_srv, 130800303);
+
+    /* A second association starts when the allocator cannot supply DHCP's UDP socket.
+     * No peer traffic or application command wakes the task to repair the failure. */
+    net_link_down(net, 131000000);
+    net_link_up(net, 132000000);
     nframes = 0;
-    incoming_handshake(130800305);
-    net_pass(net, 130800306);
-    struct net_sock *fresh = net_tcp_accept(lis_s);
-    CHECK(fresh != NULL);
-    if (fresh) net_sock_close(fresh);
+    memory.limit = 0;
+    net_dhcp_start(net, 132000000);
+    CHECK(net_pass(net, 132000000) == 132125000);
+    CHECK(net_pass(net, 132124999) == 132125000);
+    CHECK(memory.refused == 1 && nframes == 0);
+    CHECK(net_pass(net, 132125000) == 132375000);
+    CHECK(memory.refused == 2 && nframes == 0);
+    memory.limit = SIZE_MAX;
+    CHECK(net_pass(net, 132374999) == 132375000 && nframes == 0);
+    CHECK(net_pass(net, 132375000) == 132500000);
+    accept_after_discovery(lis_s, dns_srv, 132375000);
     net_sock_close(lis_s);
-    net_pass(net, 130800307);
+    net_pass(net, 132380000);
     reorder_fini(&ro);
     net_destroy(net);
     CHECK(memory.bytes == 0);

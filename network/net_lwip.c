@@ -97,7 +97,9 @@ static struct lwip_timeout {
     void *arg;
 } *g_timeouts;
 static bool g_timeout_failed, g_dhcp_logged;
-static bool g_dhcp_acquiring; /* From START or INIT-REBOOT, or a lost lease, to the lease: the only time DHCP is logged. */
+static bool g_dhcp_requested;
+static uint8_t g_dhcp_failures;
+static uint64_t g_dhcp_retry;
 static unsigned g_dhcp_traced;
 #define DHCP_TRACE_MAX 12 /* The schedule reaches its 60 s cap at the tenth transmission; a network with no server adds one line a minute. */
 
@@ -667,6 +669,41 @@ void net_ssh_discovery_stop(struct net *n)
         }
 }
 
+static bool start_discovery(uint64_t now)
+{
+    /* Each attempt gets its full retransmission wait, even after a long outage. */
+    timer_last[T_DHCP_FINE] = timer_last[T_DHCP_COARSE] = now;
+    if (dhcp_start(&g_netif) != ERR_OK)
+        return false;
+    if (!g_dhcp_logged && os_log_milestone) {
+        g_dhcp_logged = true;
+        os_log_milestone("DHCP request sent");
+    }
+    return true;
+}
+
+/* lwIP can leave the client absent or OFF if allocation fails in dhcp_start,
+ * including the restart at lease expiry. In either state it owns no retry timer.
+ * Below lwIP's minimum DHCP MTU (RFC 2132 §9.10), failure is permanent. */
+static uint64_t dhcp_restart(uint64_t now)
+{
+    const struct dhcp *d = netif_dhcp_data(&g_netif);
+    if (!g_dhcp_requested || g_net->addr || g_netif.mtu < 576 || (d && d->state != DHCP_STATE_OFF))
+        return UINT64_MAX;
+    if (g_dhcp_failures) {
+        if (now < g_dhcp_retry)
+            return g_dhcp_retry;
+        if (start_discovery(now)) {
+            g_dhcp_failures = 0;
+            return UINT64_MAX;
+        }
+    }
+    if (g_dhcp_failures < UINT8_MAX)
+        g_dhcp_failures++;
+    g_dhcp_retry = now + 1000u * SUNSTONE_DHCP_RETRY_MSECS(g_dhcp_failures);
+    return g_dhcp_retry;
+}
+
 uint64_t net_lwip_timers(struct net *n, uint64_t now)
 {
     catch_up(now);
@@ -677,6 +714,9 @@ uint64_t net_lwip_timers(struct net *n, uint64_t now)
         mdns_close();
         next = UINT64_MAX;
     }
+    const uint64_t restart = dhcp_restart(now);
+    if (restart < next)
+        next = restart;
     if (sntp_due(&g_sntp) <= now)
         time_request(now);
     if (sntp_due(&g_sntp) < next)
@@ -724,7 +764,7 @@ static void dhcp_trace(unsigned type, bool sent)
 {
     static const char *const tx[] = {NULL, "DHCP tx discover", NULL, "DHCP tx request"};
     static const char *const rx[] = {NULL, NULL, "DHCP rx offer", NULL, NULL, "DHCP rx ack", "DHCP rx nak"};
-    if (!g_dhcp_acquiring || !os_log_milestone || g_dhcp_traced >= DHCP_TRACE_MAX)
+    if (!g_dhcp_requested || g_net->addr || !os_log_milestone || g_dhcp_traced >= DHCP_TRACE_MAX)
         return;
     const char *name = NULL;
     if (sent && type < sizeof tx / sizeof *tx)
@@ -780,7 +820,6 @@ static err_t netif_setup(struct netif *netif)
 static void status_changed(struct netif *netif)
 {
     const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
-    g_dhcp_acquiring = !address;
     if (!address) {
         g_dhcp_traced = 0;
         sunstone_dns_set_servers(NULL, 0);
@@ -912,7 +951,7 @@ void net_lwip_init(struct net *n)
     g_dns_pending = 0;
     g_closing = false;
     g_dhcp_logged = false;
-    g_dhcp_acquiring = false;
+    g_dhcp_requested = false;
     memcpy(&g_rand, n->env.secret + 8, sizeof g_rand);
     g_rand |= 1;
     g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
@@ -996,6 +1035,7 @@ void net_lwip_input(struct net *n, const uint8_t *frame, size_t len)
 void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
 {
     (void)n;
+    g_dhcp_requested = false;
     dhcp_release_and_stop(&g_netif); /* A fixed address replaces a lease. */
     sunstone_dns_set_servers(NULL, 0);
     ip4_addr_t a, m, g;
@@ -1008,16 +1048,10 @@ void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
 void net_lwip_dhcp(struct net *n)
 {
     catch_up(n->now);
-    g_dhcp_acquiring = true;
+    g_dhcp_requested = true;
+    g_dhcp_failures = 0;
     g_dhcp_traced = 0;
-    /* Align the DHCP timers to the start time so the first retry waits its full backoff
-     * instead of firing early at an inherited phase. */
-    timer_last[T_DHCP_FINE] = n->now;
-    timer_last[T_DHCP_COARSE] = n->now;
-    if (dhcp_start(&g_netif) == ERR_OK && !g_dhcp_logged && os_log_milestone) {
-        g_dhcp_logged = true;
-        os_log_milestone("DHCP request sent");
-    }
+    (void)start_discovery(n->now);
 }
 
 /* lwIP enters REBOOTING only from a lease it holds, on a link that comes back (dhcp_network_changed_link_up). The same
@@ -1026,7 +1060,8 @@ void net_lwip_dhcp(struct net *n)
 void net_lwip_dhcp_reboot(struct net *n, uint32_t address)
 {
     catch_up(n->now);
-    g_dhcp_acquiring = true;
+    g_dhcp_requested = true;
+    g_dhcp_failures = 0;
     g_dhcp_traced = 0;
     timer_last[T_DHCP_FINE] = n->now;
     timer_last[T_DHCP_COARSE] = n->now;
@@ -1034,10 +1069,8 @@ void net_lwip_dhcp_reboot(struct net *n, uint32_t address)
     const err_t started = dhcp_start(&g_netif);
     g_netif.flags |= NETIF_FLAG_LINK_UP;
     struct dhcp *d = netif_dhcp_data(&g_netif);
-    if (started != ERR_OK || !d) {
-        net_lwip_dhcp(n);
-        return;
-    }
+    if (started != ERR_OK || !d)
+        return; /* The restart timer falls back to discovery. */
     ip4_addr_set_u32(&d->offered_ip_addr, lwip_htonl(address));
     d->state = DHCP_STATE_REBOOTING;
     dhcp_network_changed_link_up(&g_netif);
@@ -1062,6 +1095,7 @@ void net_lwip_link_down(struct net *n)
     }
     sunstone_dhcp_dns_discard();
     sunstone_reass_clear();
+    g_dhcp_requested = false;
     netif_set_link_down(&g_netif);
     dhcp_stop(&g_netif);
     netif_set_addr(&g_netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
