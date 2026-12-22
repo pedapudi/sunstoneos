@@ -8,7 +8,7 @@
 #include "owner-memory.h"
 #include <stdatomic.h>
 
-/* An HFP loss marker: a PCM event with this status and no data. */
+/* Loss markers keep the HCI no-data indication in the low two bits. */
 #define HFP_LOST 2u
 
 static struct hfp_worker {
@@ -29,7 +29,7 @@ static struct hfp_worker {
     unsigned broken; /* the gateway failed on this link: the link ends, the controller stays */
     /* Audio the application's full event queue could not take, as packets
      * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
-    unsigned dropped;
+    unsigned dropped, dropped_cvsd_bytes;
     uint8_t pcm[BT_MSBC_PCM];
     /* The silence unit being sent; offset 0 starts a new one. */
     uint8_t silence[BT_MSBC_FRAME];
@@ -136,19 +136,25 @@ static int publish(enum ss_classic_event_type type, unsigned status, const void 
 /* Audio goes to the application or, when its queue is full, is dropped and
  * counted: holding it would hold the controller's receive records, and with
  * them the service level connection. 1 taken, 0 dropped, -1 fault. */
-static int audio(unsigned status, const void *data, size_t bytes)
+static int audio(unsigned codec, unsigned status, const void *data, size_t bytes)
 {
-    if (!hfp->announced) return ++hfp->dropped, 0;
-    if (hfp->dropped) {
-        const int marked = hfp->publish(SS_CLASSIC_HFP_PCM, HFP_LOST, hfp->dropped, NULL, 0);
+    if (hfp->announced && hfp->dropped) {
+        const unsigned loss = HFP_LOST | (hfp->dropped_cvsd_bytes << 2);
+        const int marked = hfp->publish(SS_CLASSIC_HFP_PCM, loss, hfp->dropped, NULL, 0);
         if (marked < 0) return -1;
-        if (!marked) return ++hfp->dropped, 0;
-        hfp->dropped = 0;
+        if (marked) hfp->dropped = hfp->dropped_cvsd_bytes = 0;
     }
-    const int sent = publish(SS_CLASSIC_HFP_PCM, status, data, bytes);
-    if (sent < 0) return -1;
-    if (!sent) ++hfp->dropped;
-    return sent;
+    if (hfp->announced && !hfp->dropped) {
+        const int sent = publish(SS_CLASSIC_HFP_PCM, status, data, bytes);
+        if (sent) return sent;
+    }
+    /* An empty or damaged packet makes the entire CVSD gap unknown. */
+    const unsigned prior = hfp->dropped_cvsd_bytes;
+    if (codec == 2 || status || !bytes || (hfp->dropped && !prior) || bytes > (UINT32_MAX >> 2) - prior)
+        hfp->dropped_cvsd_bytes = 0;
+    else hfp->dropped_cvsd_bytes += bytes;
+    if (hfp->dropped != UINT32_MAX) ++hfp->dropped;
+    return 0;
 }
 
 static const struct bt_sco_link *stream(void)
@@ -179,13 +185,13 @@ static int receive(void)
             hfp->announced = sent;
         }
         if (link->codec != 2) {
-            if (audio(packet->status, packet->bytes, packet->length) < 0) return -1;
+            if (audio(link->codec, packet->status, packet->bytes, packet->length) < 0) return -1;
         } else {
             /* Keep framing even while the rate event waits for room. One packet can end a frame and start another. */
             for (size_t i = 0; i < packet->length; ++i) {
                 const int decoded = bt_msbc_receive(hfp->msbc, packet->bytes[i], packet->status, hfp->pcm);
-                if (decoded & 2u && audio(HFP_LOST, NULL, 0) < 0) return -1;
-                if (decoded & 1u && audio(0, hfp->pcm, BT_MSBC_PCM) < 0) return -1;
+                if (decoded & 2u && audio(link->codec, HFP_LOST, NULL, 0) < 0) return -1;
+                if (decoded & 1u && audio(link->codec, 0, hfp->pcm, BT_MSBC_PCM) < 0) return -1;
             }
         }
     }
@@ -277,7 +283,7 @@ static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
             return 0;
         }
     }
-    hfp->announced = hfp->dropped = 0;
+    hfp->announced = hfp->dropped = hfp->dropped_cvsd_bytes = 0;
     hfp->silence_offset = 0;
     hfp->next_silence = 0;
     if (hfp->msbc) bt_msbc_resync(hfp->msbc);
@@ -514,7 +520,8 @@ int os_classic_hfp_recover(void)
         if (retired != 1) return retired;
     }
     hfp->stream = hfp->ending = hfp->next_silence = 0;
-    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->rearmed = hfp->broken = hfp->dropped = 0;
+    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->rearmed = hfp->broken = 0;
+    hfp->dropped = hfp->dropped_cvsd_bytes = 0;
     hfp->silence_offset = 0;
     atomic_store_explicit(&hfp->voice_request, 0, memory_order_release);
     ++hfp->progress;

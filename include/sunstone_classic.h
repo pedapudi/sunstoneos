@@ -159,7 +159,9 @@ struct ss_classic_inquiry_trace {
  * event with nonzero status and no data, in its place in the stream.
  * When the event queue fills, an empty PCM event with nonzero status
  * precedes the next audio. Its restored field counts dropped CVSD packets
- * (duration unknown) or mSBC frames (7.5 ms each).
+ * or mSBC frames (7.5 ms each), saturating at UINT32_MAX. On queue markers
+ * only, status can exceed the two-bit HCI range. The low bits remain 2
+ * and the upper 30 bits hold the CVSD byte count when known.
  * SS_CLASSIC_HFP_VOICE reports voice recognition: status 1 when it turns on
  * (the Hands-Free unit's AT+BVRA=1 or the application's request), 0 when it
  * turns off. With voice recognition the audio connection is open exactly while
@@ -172,6 +174,15 @@ struct ss_classic_event {
     size_t length;
     const uint8_t *data;
 };
+
+/* A CVSD queue marker reports bytes because a sample can span packets.
+ * Zero means unavailable for a damaged or empty packet, an overflow or an
+ * older producer. Other events, including mSBC markers, also return zero. */
+static inline uint32_t ss_classic_hfp_dropped_cvsd_bytes(const struct ss_classic_event *event)
+{
+    return event->type == SS_CLASSIC_HFP_PCM && event->restored && !event->length ?
+        event->status >> 2 : 0;
+}
 
 /* Counts come from the application. The native owner allocates its protocol
  * objects from the unified ledger. The app declares the shared-event storage
