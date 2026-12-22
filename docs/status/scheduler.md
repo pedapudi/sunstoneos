@@ -5,10 +5,13 @@
 The A733 SMP images build the partitioned FreeRTOS fork. Each CPU owns its
 ready queues and deadline heap. Remote operations publish a command and
 signal the owner with a software-generated interrupt. A blocked task's
-deadline travels with it if its affinity changes. Idle cores may pull
-eligible work. By default, unpinned OS services use CPU0 and unpinned
-application tasks use the Cortex-A55 cores. Explicit affinities can use
-the Cortex-A76 cores. [Build selection](../../cmake/scheduler-partitioned.cmake) ·
+deadline travels with it if its affinity changes. An idle core can pull a queued task
+whose mask permits the move. Each task runs on one core at a time.
+Multiple workers can run in parallel with the same mask. Default masks
+normally give OS tasks CPU0 and application tasks CPUs 1–5. Explicit
+masks can include CPUs 6 and 7 (Cortex-A76). The scheduler does not use
+capacity weights to place tasks. [Application examples](../application-guide.md#tasks-run-on-the-cores-the-application-selects) ·
+[Build selection](../../cmake/scheduler-partitioned.cmake) ·
 [Scheduler design](../designs/scheduler-partitioned.md) · [Timing budgets](latency.md) ·
 [CPU topology](cpu-topology.md)
 
@@ -44,6 +47,7 @@ timeout return and a precise wait routed through CPU0.
 | Capability | Status | Key figure | Evidence and design |
 | --- | --- | --- | --- |
 | Per-core queues, remote wake, notifications, migration and task descriptors | board-demonstrated | Five 25 s soaks at 10 kHz returned with exact recognition output | `scheduler-owner-exit-guard-validation` in the [scheduler board records](../evidence/scheduler.jsonl) |
+| Idle pull | board-demonstrated | Three 25 s runs on port 3-3 started 6,722, 3,939 and 6,266 transfers | [Scheduler records](../evidence/scheduler.jsonl) `1793617020998598953-a6ecdfc1`, `1793617131735748473-bef01b84`, `1793617277487733781-666ca5a4` |
 | Control interrupt above the kernel API mask | board-demonstrated | At 10 kHz, wake maximum 3.6 µs and p99.99 3.0 µs over 1,254,587 periods. Maximum jitter 3.4 µs. The workload ran Mimus without the four-core memory streaming fixture | `scheduler-owner-exit-guard-validation`, `scheduler-robot-target-results` in the [scheduler board records](../evidence/scheduler.jsonl) |
 | Task wake in the control interrupt diagnostic | board-demonstrated, target missed | At 1, 2 and 4 kHz, maxima of 23.5–31.5 µs and p99.99 of 19.7–24.5 µs | `scheduler-long-runs-kernel-verdict`, `scheduler-task-path-wake-tail` in the [scheduler board records](../evidence/scheduler.jsonl) |
 | Boot-time task reporting and interrupt encodings | host-checked | Boot reporting uses registered task state and priority. Linked checks reject regressions in boot reporting and interrupt encoding | [QEMU and linked checks](../../checks/scheduler-control-linked.py) |
@@ -63,8 +67,9 @@ timeout return and a precise wait routed through CPU0.
   The separate CPU0 one-shot comparison missed the allowance, and one
   run skipped four sample periods. [Latency status](latency.md) ·
   [Scheduler board records](../evidence/scheduler.jsonl)
-- The default enables idle pull. Board soaks demonstrate that tasks are
-  pulled. The performance cost of missed pulls remains unmeasured.
+- Idle pull scans at most eight queued tasks per priority. Eligible work
+  can remain queued while another core is idle. The cost of missed pulls
+  remains unmeasured. [Selection code](../../kernel/scheduler/freertos.c)
 - CPU0 one-shot operation is enabled in production. A board timing series
   with the current idle-entry and timer-reconciliation code is still
   required. Full tickless qualification also needs hardware idle residency

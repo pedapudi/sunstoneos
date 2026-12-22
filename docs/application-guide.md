@@ -218,7 +218,7 @@ open at once.
   a worker needs state initialized by the main task.
 - **Tasks the application creates** use the FreeRTOS creation functions or
   `ss_task_create_static_affinity_set`. The scheduler tags them as application
-  tasks when they start in the init hook or are created by an application task.
+  tasks when the init hook or an application task creates them.
   The tag sets default affinity and lets the OS stop the tasks together.
   Dynamic task creation allocates the TCB and a stack above an unmapped guard
   page. An application that supplies a static stack owns its backing and must
@@ -255,8 +255,43 @@ up to the larger of 16 and the template's alignment, plus 16. An image with no
 
 ## Tasks run on the cores the application selects
 
-The A733 has eight cores. Cores 0 to 5 are Cortex-A55 and cores 6 and 7 are
-Cortex-A76 ([include/a733_smp_placement.h](../include/a733_smp_placement.h)).
+**Tasks can migrate between cores.** Each task runs on one core at a time. A
+single affinity bit pins it to that core. An idle core can take a ready task
+from another core's queue if the task's affinity mask allows it. For parallel
+execution, create several workers and give them independent work. They can
+share the same mask. The scheduler need not spread them evenly.
+
+The default main task has priority 1 and a 64 KiB guarded stack. Both the
+main task and workers created with `xTaskCreate` or `xTaskCreateStatic` use
+the application's Cortex-A55 mask, normally cores 1–5. This mask excludes
+service cores, dedicated OS cores and declared real-time cores. A worker gets
+this default even when its creator is pinned.
+[Default placement](../include/os_space.h) ·
+[QEMU main and child masks](../checks/qemu-os/rt-cores-main.c)
+
+Combine bits to choose a pool. This init hook lets the main task run on
+core 2 or 3. Two workers share the A76 pair. Each worker needs its own
+stack and task control block. Here `worker` takes jobs from a shared queue.
+
+```c
+static StackType_t stacks[2][1024];
+static StaticTask_t tasks[2];
+SS_LINKED_TASKS(workers, tasks);
+
+void my_app_init(void)
+{
+    if (ss_main_task(2, 8192, SS_CORE(2) | SS_CORE(3)) != 0) return;
+    for (unsigned i = 0; i < 2; ++i)
+        if (!ss_task_create_static_affinity_set(worker, "worker", 1024, NULL,
+                2, stacks[i], &tasks[i], SS_CORES_A76)) ss_fail(1);
+}
+```
+
+Include [sunstone_task_capacity.h](../include/sunstone_task_capacity.h)
+for `SS_LINKED_TASKS`. Cores 0–5 are Cortex-A55 and 6–7 are Cortex-A76.
+An explicit mask can include A76 cores even when the worker is created
+after startup. [Boot](../apps/os/thermal.c) checks the CPU clock tree
+regardless of application placement.
 
 **Core 0 is the default service core.** It carries PMIC, USB0, the
 supervisor and most shared interrupt routes. The standard A733 build places
@@ -266,52 +301,38 @@ excludes core 1 while the NPU queue reserves it. The network client task runs
 on the effective A55 application mask. The NPU queue producer runs on the
 NPU interrupt's core 1. [Service placement](designs/service-placement.md)
 
-**The init hook places the main task.** `ss_main_task(priority, stack_bytes,
-affinity)` takes a core mask from `SS_CORE(n)`, `SS_CORES_A55` or `SS_CORES_A76`.
-Without the call the main task has priority 1, below every OS task, a 64 KiB
-guarded stack and the A55 cores other than core 0 (`A733_SMP_APPLICATION_MASK`).
+**Admission.** Both placement calls above require a nonempty mask of cores
+0–7. A mask cannot mix declared real-time cores with other cores.
+`ss_main_task` accepts priorities 1 through `configMAX_PRIORITIES - 1`
+(normally 7). If this call fails in the hook, startup stops. Worker creation
+returns a null handle on failure. Use `ss_bulk_core_mask()` for bulk memory
+work.
 
-- **One core in the affinity** fixes the main core. `ss_main_core()` returns
-  it, and `ss_worker_cores()` returns every other core the application may use:
-  the other Cortex-A55 cores, and from a Cortex-A76 main core every other core
-  (`os_worker_cores` in [apps/os/application.c](../apps/os/application.c)).
-- **Several cores** let the main task run on any of them. `ss_main_core()`
-  returns `SS_MAIN_CORE_ANY` and `ss_worker_cores()` returns 0.
-- **The NPU queue** checks the producer's current core against `ss_npu_core()`.
-  Pin the main task to that core when it is the producer, or create a dedicated
-  producer pinned there. A main task with several cores in its affinity can
-  migrate between calls.
-- **A76 cores.** Place an A76 task in the init hook so the boot check can admit
-  the A76 operating point. Creating an A76 task after start depends on that
-  admission.
+**Placement queries.** In the example, `ss_main_core()` returns
+`SS_MAIN_CORE_ANY` and `ss_worker_cores()` returns 0. Zero means there
+is no suggested set of other cores. Workers still have their own affinity.
+With a pinned main task the hint includes the other A55 cores or, for an
+A76 main task, all other cores. It excludes declared real-time cores and
+removes GPU peer cores as peers are assigned after init. It can include
+core 0. [Placement implementation](../apps/os/application.c)
 
-A refused placement in the hook prevents application startup.
-`ss_main_task` takes priorities 1 through `configMAX_PRIORITIES - 1`, which is
-7 in the standard build.
+**NPU queue.** Pin the producer to `SS_CORE(ss_npu_core())` after checking
+that `ss_npu_core()` differs from `SS_NPU_CORE_NONE`. The queue checks the
+producer's identity and current core on each operation. Other workers can
+still migrate. [Queue checks](../runtime/npu_app_queue.c)
 
-**Priorities.** Every task of the application runs at the priority it is given,
-from 0 to 7, at, between or above the OS's own levels: 2 for the network client
-and the console, 3 for compute services (SSH, MicroPython, video, the NPU
-client), 4 for the device owners (USB, storage, radio, I2C, GPU and the
-others), 5 for audio DMA, 6 for the board watchdog and 7 for the stop's core
-terminals. Larger numbers preempt smaller ones on a core, and tasks of one level
-share the core in 1 ms slices. The OS lowers no application task, so ranking
-above the OS is the application's responsibility, as for a real-time thread on
-any RTOS. A task that computes without blocking delays every OS task below it on
-its core: at 4 or above the device owners placed there (the elastic A55 cores 1
-to 5 carry the radio and USB2 owners, video, SSH and MicroPython), on core 0 at
-3 or above the console that receives a `reboot`, and at 6 or 7 the watchdog and
-the stop. An OS call that waits for the owner serving it, made from a task above
-that owner, does not wait behind middle-priority work: the owner serves it at the
-caller's priority. A call that posts and returns lends nothing, so polling one
-from a high priority keeps the owner off the core until the task blocks
-([scheduler-realtime.md](designs/scheduler-realtime.md#priorities)).
+**Work distribution.** The scheduler does not weight tasks by CPU speed. With
+`SUNSTONE_A733_CPU_TOPOLOGY=ON`, `ss_work_split_max()` computes per-core
+ranges using measured maximum integer throughput. The application assigns
+those ranges. [Capacity and calibration limits](status/cpu-topology.md)
 
-**Affinity of other tasks.** Tasks without explicit affinity use the effective
-application mask. `ss_task_create_static_affinity_set` rejects an empty or
-out-of-range mask and a mask spanning reserved real-time and bulk cores.
-`ss_worker_cores` is a placement hint for a pinned main task. Use
-`ss_bulk_core_mask()` when assigning work that streams memory.
+**Priorities.** Higher priorities preempt lower ones on the same core.
+Tasks at the same level share it in 1 ms slices. Standard builds provide
+levels 0–7. On core 0 a worker that never blocks can starve the console
+above priority 2 and the watchdog above priority 6.
+When an application task blocks on a lower-priority device owner, it lends
+the owner its priority. Polling a nonblocking call gives the owner no
+such boost. [Service levels and priority lending](designs/scheduler-realtime.md#priorities)
 
 ### Separating real-time tasks from bulk memory work
 
@@ -326,14 +347,16 @@ declares its real-time core set with the optional linked object `ss_rt_cores`
 ([include/sunstone_rt.h](../include/sunstone_rt.h)):
 
 ```c
+/* Example for the memory-streaming test without the NPU. */
 const struct ss_rt_cores ss_rt_cores = {
     .mask = SS_CORE(1) | SS_CORE(6) | SS_CORE(7),
 };
 ```
 
 `mask` selects a subset of cores 1 to 7 using `SS_CORE(n)`. Core 0 is the
-service core and cannot be declared, dedicated OS cores are excluded, and at
-least one Cortex-A55 application core must remain outside `mask`. The optional
+service core. Leave it, dedicated OS cores and at least one A55 application
+core outside `mask`. Images using the NPU queue must also leave its
+interrupt core outside the reservation. The optional
 `working_set_bytes` field adds L3-resident real-time application data beyond the
 OS wake working set; 0 reserves capacity for the wake working set alone.
 
@@ -356,7 +379,7 @@ When `ss_rt_cores` has a nonzero `mask`, the OS:
 
 ```c
 const struct ss_rt_cores ss_rt_cores = {
-    .mask = SS_CORE(1) | SS_CORE(6),
+    .mask = SS_CORE(4) | SS_CORE(6),
 };
 
 void my_app_init(void)
@@ -365,7 +388,7 @@ void my_app_init(void)
     ss_main_task(3, 8192, SS_CORE(6));
     /* A periodic control loop on a quiet A55 core. */
     ss_task_create_static_affinity_set(control_task, "control", 1024, NULL, 6,
-                                       control_stack, &control_tcb, SS_CORE(1));
+                                       control_stack, &control_tcb, SS_CORE(4));
     /* Bulk memory workers on the cores the OS reports as not real-time. */
     ss_task_create_static_affinity_set(stream_task, "bulk-stream", 1024, NULL, 1,
                                        stream_stack, &stream_tcb, ss_bulk_core_mask());
