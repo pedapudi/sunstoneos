@@ -32,9 +32,14 @@ static inline int pvr_phys_page36_valid(uint64_t p)
 static inline int pvr_fw_heap_valid(uint32_t address, size_t bytes, unsigned align)
 { return !(address & (align - 1u)) && address >= PVR_FW_HEAP_BASE && (uint64_t)address + bytes <= PVR_FW_HEAP_END; }
 
-static inline int pvr_fw_vm_record_valid(const unsigned char *vm)
+/* The firmware assigns page_cat_base_reg_set after the first kick
+ * (pvr_rogue_fwif.h, rogue_fwif_fwmemcontext). A context joining a live
+ * address space checks the owner's root without reading the register. */
+static inline int pvr_fw_vm_record_valid(const unsigned char *vm, uint64_t live_root)
 {
-    if (!pvr_phys_page36_valid(pvr_get64(vm)) || pvr_get32(vm + 8) != UINT32_MAX) return 0;
+    const uint64_t root = pvr_get64(vm);
+    if (!pvr_phys_page36_valid(root)) return 0;
+    if (live_root ? root != live_root : pvr_get32(vm + 8) != UINT32_MAX) return 0;
     for (unsigned i = 12; i < 32; ++i) if (vm[i]) return 0;
     return 1;
 }

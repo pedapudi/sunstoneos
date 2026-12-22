@@ -17,6 +17,7 @@ struct pvr_compute_buffer { void *cpu; size_t bytes; uint32_t address; };
 struct pvr_compute_config {
     uint64_t bvnc;
     uint32_t priority, context_id, owner_id;
+    uint64_t live_root; /* Owned page catalogue PA, or zero for a fresh VM. */
     /* Published order: context PDS0/PDS1, terminate PDS/PDS1, resume PDS0,
      * context PDS0 B, resume PDS0 B. These are trusted producer register images,
      * not GPU virtual addresses or an application command stream. */
@@ -28,11 +29,12 @@ struct pvr_compute_config {
  * control 32, VM 32; command ring is a power of two from 256 to 32768 bytes.
  * Firmware addresses require eight-byte alignment, except state needs four.
  * Every CPU span and firmware span must be disjoint from the other objects;
- * CPU spans must also be disjoint from both input record spans. Keep all inputs
- * stable. The VM record must contain an aligned, nonzero, 36-bit page catalogue
- * address outside 0x1fc00000..0x1fc03fff, UINT32_MAX register marker and
- * otherwise zero bytes, as produced by
- * pvr_gpu_vm_build. Priority 0/1/2 means low/normal/high; privileged admission
+ * CPU spans must also be disjoint from both input record spans. The VM record
+ * must contain an aligned, nonzero, 36-bit page catalogue address outside
+ * 0x1fc00000..0x1fc03fff and zero bytes after the register field. A fresh VM
+ * requires the UINT32_MAX marker from pvr_gpu_vm_build. For a live VM only
+ * firmware owns that field. Keep all other inputs stable.
+ * Priority 0/1/2 means low/normal/high; privileged admission
  * owns priority permission and unique context/owner identities, including zero.
  *
  * On success, zero the complete context/state and write the source ABI fields.

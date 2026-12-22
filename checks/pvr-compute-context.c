@@ -148,6 +148,11 @@ int main(int argc, char **argv)
     setup();vm_bytes[5]=16;unchanged_refusal();
     setup();vm_bytes[9]=0;unchanged_refusal();
     setup();vm_bytes[13]=1;unchanged_refusal();
+    setup();config.live_root=table_pages[0];
+    memset(vm_bytes+9,0,4); /* Firmware assigned register zero. */
+    assert(pvr_compute_context_build(&config,buffers) && word(vm_bytes+9)==0);
+    config.live_root+=4096;unchanged_refusal();
+    config.live_root=table_pages[0];vm_bytes[13]=1;unchanged_refusal();
     setup();buffers[PVR_COMPUTE_COMMANDS].bytes=256;
     assert(pvr_compute_context_build(&config,buffers));
     printf("PASS offline compute context: complete reference bytes, native VM/client formatting, %u atomic refusals\n",refused);

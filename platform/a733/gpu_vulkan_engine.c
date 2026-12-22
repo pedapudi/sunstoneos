@@ -210,7 +210,7 @@ static int build_context(struct a733_vk_engines *set, struct a733_vk_engine *eng
             {set->vm_record->cpu, PVR_GPU_VM_CONTEXT_BYTES, set->vm_record->address}
         };
         struct pvr_compute_config config = {.bvnc = PVR_FW_A733_BVNC, .priority = request->priority,
-            .context_id = engine->fw.id, .owner_id = set->owner};
+            .context_id = engine->fw.id, .owner_id = set->owner, .live_root = set->vm->space.vm.root};
         memcpy(config.switch_registers, request->switch_regs, sizeof(config.switch_registers));
         if (!pvr_compute_context_build(&config, buffers)) return SS_GPU_VK_REFUSED;
     } else {

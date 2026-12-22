@@ -141,7 +141,8 @@ int main(int argc, char **argv)
     struct a733_vk_targets objs = {.heap=&heap,.service=&service,.vm=&vm,.vm_record=&vm_record,.owner=5};
     assert(pvr_fw_heap_init(&heap,&ledger,&table));
     assert(pvr_fw_heap_alloc(&heap,&vm_record,PVR_FW_OBJECT_DATA,&vm,32));
-    pvr_put64(vm_record.cpu,0x50004000); pvr_put32((char *)vm_record.cpu+8,UINT32_MAX);
+    vm.space.vm.root = 0x50004000;
+    pvr_put64(vm_record.cpu,vm.space.vm.root); pvr_put32((char *)vm_record.cpu+8,UINT32_MAX);
     assert(pvr_fw_heap_publish(&heap) && pvr_fw_heap_flushed(&heap));
     uint64_t baseline = umem_free_bytes(&ledger);
     struct ss_gpu_vk_request req = {0};
@@ -169,7 +170,11 @@ int main(int argc, char **argv)
     uint64_t t0 = reply.id; struct a733_vk_target *t = a733_vk_target_lookup(&objs,t0);
     assert(t && t->geom.phase == PVR_CCCB_IDLE && t->frag.phase == PVR_CCCB_IDLE);
     assert(t->data_fw[1] == t->data_fw[0]+384 && t->timeline_fw[0] != t->timeline_fw[1]);
+    /* Firmware assigned catalogue register zero on the first kick. The next
+     * target shares this VM and must leave its assigned register intact. */
+    pvr_put32((char *)vm_record.cpu+8,0);
     assert(run(&objs,&req,&reply) == SS_GPU_VK_OK); uint64_t t1 = reply.id; assert(t1 != t0);
+    assert(pvr_get32((char *)vm_record.cpu+8)==0);
     struct a733_vk_target *other = a733_vk_target_lookup(&objs,t1);
     assert(!a733_vk_target_hwrt_accept(t,2,1));
     assert(a733_vk_target_hwrt_accept(t,1,1));

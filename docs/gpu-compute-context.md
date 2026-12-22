@@ -41,7 +41,10 @@ span or firmware span, and between CPU spans and the input records. CPU byte
 storage may be unaligned; typed input records require ordinary C alignment.
 
 The VM record must contain a nonzero, 4 KiB aligned catalogue physical address
-below 2^36, an unallocated catalogue-register marker, and otherwise zero bytes.
+below 2^36 and zeros after the catalogue-register field. A fresh record has
+an unallocated register marker. Once firmware owns the register, the
+initializer compares the address with the root held by the VM owner and
+leaves the register alone.
 It excludes physical pages `0x1fc00000` through `0x1fc03fff`, matching native
 workload-memory admission.
 The native [GPU VM builder](gpu-vm.md) produces that initial record. This check

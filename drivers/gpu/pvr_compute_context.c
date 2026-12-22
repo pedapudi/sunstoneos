@@ -30,7 +30,7 @@ int pvr_compute_context_build(const struct pvr_compute_config *c,
                   (uint64_t)b[j].address + b[j].bytes <= x->address)) return 0;
         }
     }
-    if (!pvr_fw_vm_record_valid(b[PVR_COMPUTE_VM].cpu)) return 0;
+    if (!pvr_fw_vm_record_valid(b[PVR_COMPUTE_VM].cpu, c->live_root)) return 0;
 
     unsigned char *context = b[PVR_COMPUTE_CONTEXT].cpu;
     memset(context, 0, PVR_COMPUTE_CONTEXT_BYTES);

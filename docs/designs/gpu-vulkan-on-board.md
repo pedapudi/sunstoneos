@@ -30,6 +30,14 @@ The SunstoneOS winsys replaces `winsys/powervr/` and runs in the application at 
 
 **Firmware context lifetime.** `pvr_fw_heap_alloc` takes pages from the unified allocator, finds space among the live firmware mappings and skips the MIPS and firmware configuration reservations. The GPU worker publishes the edited page-table lines and waits for the MMU-cache command before kicking a new context. Typed firmware IDs identify a free list or render context for growth and reset notifications. CREATE can place independent live targets in disjoint work ranges of the same application lease. The number of targets depends on available memory and firmware address space. RELEASE waits for each CLEANUP, clears the old PTEs and waits for a full translation flush before freeing the pages. Unknown device state retains the backing. [Firmware heap interface](../../include/pvr_fw_heap.h)
 
+A render or compute context can join a VM after another target has run.
+Firmware assigns the page catalogue register in the shared VM record
+(`pvr_rogue_fwif.h:594–615`). The driver checks the catalogue address against
+the root it owns and leaves the register untouched. Only a fresh VM requires
+the unallocated marker. The reference driver initializes that marker in
+`pvr_vm.c:520–527` and links queues to the existing record in
+`pvr_queue.c:1062–1077`.
+
 **Synchronization.** Each Mesa engine job accepts binary waits and signals. The firmware FENCE precedes the task and UPDATE follows it. Geometry and partial render share a kick, with a separate FENCE_PR dependency on geometry. A Vulkan timeline uses 64-bit values. Mesa passes timeline waits and signals through asynchronous null-job submissions. A wait for a value already reached must succeed even after a greater signal, and a future wait must allow the signalling queue to submit. The service keeps the timeline value in a 64-bit host record. An asynchronous join holds references to its input generations until the last wait passes. Binary reset and move preserve words already referenced by jobs. The final fragment signals its captured binary fence and its queue timeline in one UPDATE. The winsys implements `vk_sync_type` with the same service records. [Mesa's submission path and firmware layout](gpu-vulkan-streams.md)
 
 On the A733, ordinary FENCE (212) waits for equality. A word advanced to 2 leaves a wait for 1 pending. The SDK must resolve a surpassed Vulkan timeline value in the service and give firmware an immutable binary generation. A CPU signal publishes the required value before notifying the firmware scheduler. [FENCE board measurement](../evidence/gpu-vulkan-on-board.jsonl)

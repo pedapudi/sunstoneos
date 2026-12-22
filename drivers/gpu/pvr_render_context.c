@@ -29,7 +29,7 @@ int pvr_render_context_build(const struct pvr_render_context_config *c,
                 !((uint64_t)x->address + x->bytes <= b[j].address ||
                   (uint64_t)b[j].address + b[j].bytes <= x->address)) return 0;
     }
-    if (!pvr_fw_vm_record_valid(b[PVR_RENDER_VM].cpu)) return 0;
+    if (!pvr_fw_vm_record_valid(b[PVR_RENDER_VM].cpu, c->live_root)) return 0;
     unsigned char *context = b[PVR_RENDER_CONTEXT].cpu;
     memset(context, 0, PVR_RENDER_CONTEXT_BYTES);
     memset(b[PVR_RENDER_GEOM_STATE].cpu, 0, PVR_RENDER_GEOM_STATE_BYTES);

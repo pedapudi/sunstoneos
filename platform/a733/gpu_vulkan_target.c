@@ -214,7 +214,7 @@ static int build_target(struct a733_vk_targets *o, struct a733_vk_target *t,
         REGION(control[1]), REGION(ring[1]), {o->vm_record->cpu,PVR_GPU_VM_CONTEXT_BYTES,o->vm_record->address}};
 #undef REGION
     struct pvr_render_context_config config = {.bvnc = PVR_FW_A733_BVNC, .callstack = r->callstack,
-        .priority = r->priority, .context_id = t->fw.id, .owner_id = o->owner};
+        .priority = r->priority, .context_id = t->fw.id, .owner_id = o->owner, .live_root = o->vm->space.vm.root};
     memcpy(config.switch_registers, r->switch_regs, sizeof(r->switch_regs));
     if (!pvr_render_context_build(&config,b)) return 0;
     pvr_hwrt_records(r->hwrt,base+offsetof(struct fw_target,common),t->lists[0]->fw.address,
