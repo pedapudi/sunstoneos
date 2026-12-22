@@ -92,6 +92,7 @@ def main():
         subprocess.run([str(writer), str(path), mode], check=True)
         raw = path.read_bytes()
         r = host.decode(raw)
+        assert host.failures(r) == []
         duration, = [c for c in r['checks'] if 'longest ms' in c['name']]
         assert duration['ok'] and duration['high'] == 3000
         if mode == 'sweep':
@@ -106,7 +107,9 @@ def main():
     def reject(offset, value, reason):
         bad = bytearray(raw)
         struct.pack_into('<I', bad, offset, value)
-        evidence = host.decode(bad)['progress']
+        decoded = host.decode(bad)
+        evidence = decoded['progress']
+        assert host.failures(decoded) == evidence['errors']
         assert not evidence['ok'] and any(reason in error for error in evidence['errors']), evidence
 
     phase = 120 + 3 * 216

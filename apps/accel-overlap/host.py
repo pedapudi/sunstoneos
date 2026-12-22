@@ -178,6 +178,11 @@ def sustained_progress(raw, result):
             'minimum_per_interval': minimum}
 
 
+def failures(result):
+    """Only sustained progress errors fail a run. Rate predictions remain diagnostic."""
+    return result['progress']['errors'] if 'progress' in result else []
+
+
 def sweep_ratios(p):
     """Each phase against the phase without streaming: the job-time ratio of each device (the rate without streaming over the
     rate in the phase), its loss in percent, and the chase median's ratio."""
