@@ -462,7 +462,7 @@ static void main_wait(uint64_t limit, int (*done)(void), const _Atomic uint64_t 
 static uint64_t request_bound_us(const struct request *r)
 {
     static const uint64_t bound[] = {
-        [K_READ] = OS_SD_BOUND_READ_US, [K_FENCE] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US,
+        [K_READ] = OS_SD_BOUND_FILE_READ_US, [K_FENCE] = OS_SD_BOUND_STEP_US + OS_SD_BOUND_READ_US,
         [K_UNIT] = OS_SD_BOUND_UNIT_US, [K_REGION] = OS_SD_BOUND_STEP_US, [K_CLOSE] = OS_SD_BOUND_CLOSE_US,
         [K_TRANSACTION] = OS_SD_BOUND_STEP_US, [K_CLASSIFIED_WRITE] = OS_SD_BOUND_WRITE_US,
         [K_WRITE_RANGE] = OS_SD_BOUND_WRITE_US, [K_RELEASE_REGION] = OS_SD_BOUND_STEP_US,
@@ -575,7 +575,7 @@ static int writer_read(void *c, uint64_t sector, uint32_t count, uint8_t *out)
 {
     (void)c;
     for (uint32_t done = 0; done < count;) {
-        uint32_t n = count - done < hw->device->buffer_sectors ? count - done : hw->device->buffer_sectors;
+        uint32_t n = count - done < OS_SD_READ_SECTORS ? count - done : OS_SD_READ_SECTORS;
         struct request r = {.kind = K_READ, .sector = sector + done, .count = n, .buffer = out + (size_t)done * 512u};
         if (!post(&writer_slot, &r, 1)) return 0;
         done += n;

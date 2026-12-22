@@ -67,9 +67,10 @@ Each layer owns one thing and calls only the layer below it.
   9.10 §4.2.3](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
 
   `apps/os/sd_hw.h` calculates a watchdog wait for each request kind.
-  The widest read uses the admitted descriptor page and the slowest
-  admitted clock divisor during 3.3 V fallback. Binding the fence includes its
-  read of sector 0. A write run includes the command boundaries and allocation
+  File reads use the configured sector limit and the slowest admitted
+  clock during 3.3 V fallback. The deadline for each attempt covers
+  submission, completion and collection of the result. The fence budget
+  includes the read of sector 0. A write run includes the command boundaries and allocation
   units it can cross.
 
   The default storage-write test plans 803 ms per 4 MiB flush using the
@@ -152,7 +153,25 @@ The vendor sources are the board kernel at the commit pinned in `checks/sunxi-mm
 
 ## 5. Read protocol
 
-`sunxi_mmc.c:sunxi_mmc_read` accepts a request of 1 to 256 blocks (1 to 8 without DMA) into a 64-byte-aligned buffer that does not overlap the controller state or the descriptor list, inside the card's capacity. It sends **CMD17** for one block and **CMD18** with the automatic stop for more (`WAIT` set so the controller waits for the previous data to finish).
+The OS splits contiguous FAT32 reads into commands of at most 2,040
+sectors by default. For a 4 MiB command, pass
+`-DCMAKE_C_FLAGS=-DOS_SD_READ_SECTORS=8192` to `tools/configure.py` in a
+separate build directory. The setting accepts 1 to 8,192 sectors of 512 bytes.
+The shared buffer holds at least 2,040 sectors for writes. It grows to
+the read limit when that limit is higher. Stage 2 uses its own 128 KiB
+buffer.
+
+The [host controller model](../checks/sunxi-mmc-write-dma.c) checks data
+and cache handoff through 4 MiB. The [owner model](../checks/os-quiesce-storage-wait.c)
+reads the same 8,193-sector contiguous file in five requests at the default
+limit and two at the maximum. Physical throughput at 4 MiB still needs a
+read-only comparison over the same extent with a byte-for-byte check.
+
+`sunxi_mmc_read` checks the card range and command size. DMA requires a
+64-byte-aligned buffer outside the controller state and descriptor list.
+A 4 MiB read uses 1,024 data descriptors and one zero slot in the owner's
+2,041-slot list. The controller sends **CMD17** for one block and **CMD18**
+with automatic stop for more.
 
 1. **Before the command** (`command_step` cases 0 and 1): wait until the controller is idle and DAT0 is not busy; acknowledge stale status; reset the FIFO, the DMA interface and the IDMAC; program the block size and byte count; set the read threshold (tuned modes); set `A12A` to 0 when there is an automatic stop.
 2. **The chain** (`dma_start`): write `FTRGL`, `DLBA` and clear `IDST`, build the descriptors, fence, **clean** the buffer's cache lines (`dma_sync` with `SUNXI_MMC_DMA_BEFORE`; the clean makes the lines safe for the controller to overwrite), enable DMA in `GCTRL`, and write `DMAC` `0x82` (fixed burst, IDMAC on).
@@ -164,7 +183,12 @@ The vendor sources are the board kernel at the commit pinned in `checks/sunxi-mm
 
 ## 6. Write protocol
 
-A write is a bounded request of 1 to 256 blocks from a 64-byte-aligned source: `sunxi_mmc.c:sunxi_mmc_write_dma` (CMD25, descriptor DMA). It requires the card's CSD to allow 512-byte writes, class 4 commands and no whole-card write protection (`sunxi_mmc.c:writable`), and a **write authority**: a callback that decides once, before the first command, whether this request is allowed (`a733_storage_bounds.c:a733_storage_bounds_authority` supplies it, section 9). A request that the callback refuses does not start. The register filter applies the same ranges again to the words of CMD25 itself.
+The OS issues writes of 1 to 2,040 blocks from a 64-byte-aligned source
+through `sunxi_mmc_write_dma` (CMD25, descriptor DMA). The card must support
+512-byte writes and class 4 commands, with whole-card write protection off.
+Before the first command, the driver checks the request against the
+**write authority** callback (`a733_storage_bounds_authority`, section 9).
+The register filter checks the same ranges against the CMD25 arguments.
 
 The sequence for one CMD25 piece (`sunxi_mmc.c:command_step` and `protocol`):
 

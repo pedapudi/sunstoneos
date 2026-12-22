@@ -1,4 +1,4 @@
-/* Strict model of the SMHC controller and an SD card for CMD25 writes through descriptor DMA, driven by
+/* Strict model of the SMHC controller and an SD card for CMD17/18 reads and CMD25 writes through descriptor DMA, driven by
  * the real core (drivers/storage/sunxi_mmc.c). The model accepts only the register accesses the vendor
  * sequence uses (docs/sd-card.md) and asserts on any other. It consumes the
  * descriptor chain in order, clears each OWN bit, moves the data into a media array, and raises the
@@ -28,7 +28,7 @@ struct model {
     /* current transfer */
     int cmd_active, data_cmd, dma_on, next_desc, descs, ticks_cc, ticks_dtc, ticks_acd, busy_left, start_pending_reads;
     uint64_t first, bytes;
-    unsigned hold_fifo, fifo_words;
+    unsigned hold_fifo, fifo_words, reading, stuck_own, fail_cache;
     unsigned prg_polls_left, programming_state;
     /* injections */
     unsigned busy_to, busy_polls, prg_polls, crc_error, card_error_cmd, card_error_stop, idst_error, never_done, hang_busy;
@@ -82,12 +82,15 @@ static void dma_step(void)
     if (m.next_desc >= m.descs) return;
     volatile struct sunxi_mmc_dma_descriptor *d = &desc[m.next_desc];
     assert(d->config & SUNXI_SMHC_DES_OWN);
-    memcpy(m.media + m.first * 512 + (size_t)m.next_desc * m.dma_segment, (void *)(uintptr_t)((uint64_t)d->buffer << 2), d->size);
+    uint8_t *media = m.media + m.first * 512 + (size_t)m.next_desc * m.dma_segment;
+    uint8_t *memory = (uint8_t *)(uintptr_t)((uint64_t)d->buffer << 2);
+    if (m.reading) memcpy(memory, media, d->size);
+    else memcpy(media, memory, d->size);
     if (m.hold_fifo) {
         m.fifo_words += d->size / sizeof(uint32_t);
         assert(m.fifo_words <= SUNXI_SMHC_FIFO_DEPTH);
     }
-    d->config &= ~SUNXI_SMHC_DES_OWN;
+    if (!m.stuck_own || m.next_desc != m.descs - 1) d->config &= ~SUNXI_SMHC_DES_OWN;
     ++m.next_desc;
 }
 
@@ -128,7 +131,7 @@ static int read32(void *ctx, uint32_t off, uint32_t *out)
     case SUNXI_SMHC_RINT:
         if (m.cmd_active && !m.timed) {
             if (m.ticks_cc) { if (!--m.ticks_cc) m.reg[off / 4] |= SUNXI_SMHC_INT_CMD_DONE; }
-            if (m.data_cmd == 25 && m.dma_on) {
+            if (m.data_cmd && m.dma_on) {
                 if (m.next_desc < m.descs) dma_step();
                 else if (m.never_done || m.fifo_words) {}
                 else if (m.ticks_dtc) { if (!--m.ticks_dtc) { m.reg[off / 4] |= SUNXI_SMHC_INT_DATA_DONE; m.busy_left = (int)m.busy_polls; } }
@@ -172,14 +175,14 @@ static void command(uint32_t value)
         else m.reg[SUNXI_SMHC_RESP0 / 4] = 0x900;
         return;
     }
-    assert(index == 25);
-    assert(value == (SUNXI_SMHC_CMD_START | SUNXI_SMHC_CMD_WAIT | SUNXI_SMHC_CMD_AUTO_STOP | SUNXI_SMHC_CMD_WRITE |
-                     SUNXI_SMHC_CMD_DATA | SUNXI_SMHC_CMD_CRC | SUNXI_SMHC_CMD_RESP | 25u));
+    assert(index == (m.reading ? (m.bytes == 512 ? 17u : 18u) : 25u));
+    assert(value == (SUNXI_SMHC_CMD_START | SUNXI_SMHC_CMD_WAIT | (index == 17 ? 0 : SUNXI_SMHC_CMD_AUTO_STOP) |
+                     (m.reading ? 0 : SUNXI_SMHC_CMD_WRITE) | SUNXI_SMHC_CMD_DATA | SUNXI_SMHC_CMD_CRC | SUNXI_SMHC_CMD_RESP | index));
     assert(m.reg[SUNXI_SMHC_BLKSZ / 4] == 512 && m.reg[SUNXI_SMHC_BCNT / 4] == m.bytes);
     assert(m.reg[SUNXI_SMHC_A12A / 4] == 0);
     assert(m.reg[SUNXI_SMHC_ARG / 4] == (m.sector_addressed ? m.first : m.first * 512));
     uint32_t thld = m.reg[SUNXI_SMHC_THLD / 4];
-    assert(((thld >> 16) & 0xfff) == 512 && (thld & 4) && !(thld & 1));       /* vendor thld_ctl for a write */
+    if (!m.reading) assert(((thld >> 16) & 0xfff) == 512 && (thld & 4) && !(thld & 1));       /* vendor thld_ctl for a write */
     assert(m.reg[SUNXI_SMHC_FTRGL / 4] == SUNXI_SMHC_FTRGL_VALUE && m.reg[SUNXI_SMHC_IDIE / 4] == 0);
     assert(m.reg[SUNXI_SMHC_DMAC / 4] == SUNXI_SMHC_DMAC_ON && (m.reg[0] & SUNXI_SMHC_GCTRL_DMA_ENABLE));
     assert(!(m.reg[0] & SUNXI_SMHC_GCTRL_CPU_FIFO));
@@ -189,11 +192,11 @@ static void command(uint32_t value)
         /* Armed as the board kernel arms a data command with an automatic stop: errors and auto-stop done only. */
         assert(m.reg[SUNXI_SMHC_IMASK / 4] == (SUNXI_SMHC_MMC_ERRORS | SUNXI_SMHC_INT_AUTO_STOP_DONE));
     }
-    m.data_cmd = 25; m.dma_on = 1; m.next_desc = 0; m.ticks_dtc = 2; m.ticks_acd = 2;
+    m.data_cmd = index; m.dma_on = 1; m.next_desc = 0; m.ticks_dtc = 2; m.ticks_acd = index == 17 ? 0 : 2;
     if (m.timed) { m.t_done = m.now + m.dma_us; m.reg[SUNXI_SMHC_RINT / 4] |= SUNXI_SMHC_INT_CMD_DONE; }
     m.reg[SUNXI_SMHC_RESP0 / 4] = m.card_error_cmd ? 1u << 25 : 0x900;
     m.reg[SUNXI_SMHC_RESP1 / 4] = m.card_error_stop ? 1u << 25 : 0x900;
-    ++m.writes_seen;
+    if (!m.reading) ++m.writes_seen;
 }
 
 static int write32(void *ctx, uint32_t off, uint32_t value)
@@ -229,8 +232,13 @@ static int dma_sync(void *c, uint8_t *b, size_t n, unsigned phase)
     (void)c;
     assert(b == source && n == m.bytes);
     if (phase == SUNXI_MMC_DMA_BEFORE) { ++m.cache_before; assert(!m.cache_after); }
-    else { ++m.cache_after; assert(m.cache_before == 1 && m.next_desc == m.descs); }   /* invalidate only after the chain closed */
-    return 1;
+    else {
+        ++m.cache_after;
+        assert(phase == SUNXI_MMC_DMA_AFTER && m.cache_before == 1 && m.next_desc == m.descs);
+        assert(!m.dma_on && !(m.reg[0] & SUNXI_SMHC_GCTRL_DMA_ENABLE));
+        for (int i = 0; i < m.descs; ++i) assert(!(desc[i].config & SUNXI_SMHC_DES_OWN));
+    }
+    return m.fail_cache != phase + 1;
 }
 static int authorization(void *c, const struct sunxi_mmc_write_request *r)
 {
@@ -238,28 +246,34 @@ static int authorization(void *c, const struct sunxi_mmc_write_request *r)
     return r->policy_token == 901 && r->first_sector == m.first && r->bytes == m.bytes && r->source == source;
 }
 
-static void setup_mode(unsigned sector_addressed, unsigned blocks, uint64_t first, uint16_t write_segment)
+#define READ_BLOCKS 8192u
+#define READ_SLOTS 1025u
+static void setup_transfer(unsigned sector_addressed, unsigned blocks, uint64_t first, uint16_t write_segment, size_t read_slots)
 {
     memset(&m, 0, sizeof m);
-    static uint8_t *media; if (!media) media = low_alloc(SECTORS * 512);
-    if (!source) source = low_alloc(DMA_BLOCKS * 512 + 4096);
-    if (!desc) desc = low_alloc(DMA_SLOTS * sizeof *desc);
+    m.reading = read_slots != 0;
+    size_t slots = m.reading ? read_slots : DMA_SLOTS;
+    static uint8_t *media; if (!media) media = low_alloc((READ_BLOCKS + SECTORS) * 512);
+    if (!source) source = low_alloc(READ_BLOCKS * 512 + 4096);
+    if (!desc) desc = low_alloc((READ_SLOTS + 1) * sizeof *desc);
     for (unsigned i = 0; i < SECTORS * 512; ++i) media[i] = sentinel(i);
     for (unsigned i = 0; i < DMA_BLOCKS * 512; ++i) source[i] = payload(i);
-    memset((void *)desc, 0, DMA_SLOTS * sizeof *desc);
-    m.dma_segment = write_segment ? write_segment : SUNXI_MMC_DMA_SEGMENT;
+    memset((void *)desc, 0xa5, (slots + 1) * sizeof *desc);
+    m.dma_segment = !m.reading && write_segment ? write_segment : SUNXI_MMC_DMA_SEGMENT;
     m.media = media; m.sector_addressed = sector_addressed; m.first = first; m.bytes = (uint64_t)blocks * 512;
     m.reg[SUNXI_SMHC_THLD / 4] = 0x0ff10001u;                              /* stale read threshold left by an earlier read */
     m.busy_polls = 3; m.prg_polls_left = 0;
     const struct sunxi_mmc_config c = {{read32, write32, barrier, clock_now, admit, retained, NULL, no_fifo_read, no_fifo_write, NULL, dma_sync},
-        &m, 77, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, desc,DMA_SLOTS,write_segment};
+        &m, 77, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, desc,slots,write_segment};
     memset(&h, 0, sizeof h);
     assert(sunxi_mmc_init(&h, &c));
     /* An already identified, selected card (the identification suites run elsewhere). */
-    h.card.sectors = SECTORS; h.card.rca = 0x1234; h.card.sector_addressed = (uint8_t)sector_addressed;
+    h.card.sectors = m.reading ? READ_BLOCKS + SECTORS : SECTORS; h.card.rca = 0x1234; h.card.sector_addressed = (uint8_t)sector_addressed;
     h.card.ocr = (1u << 31) | (sector_addressed ? 1u << 30 : 0) | 0x00300000;
     h.setup = 6; h.admitted = 1; h.state = SUNXI_MMC_READY;
 }
+static void setup_mode(unsigned sector_addressed, unsigned blocks, uint64_t first, uint16_t write_segment)
+{setup_transfer(sector_addressed, blocks, first, write_segment, 0);}
 static void setup(unsigned sector_addressed, unsigned blocks, uint64_t first)
 {setup_mode(sector_addressed, blocks, first, 0);}
 static void csd_writable(void)
@@ -372,6 +386,66 @@ static void write_progress_case(void)
     media_is(blocks);
     puts("PASS: CMD25 reports byte progress through FIFO drain after final descriptor writeback");
 }
+static void run_read(unsigned blocks)
+{
+    assert(sunxi_mmc_read(&h, m.first, blocks, source, m.bytes, 1000000));
+    /* One clock sample per poll advances the model by at least 50 us. */
+    for (unsigned n = 0; h.state == SUNXI_MMC_READING && n <= 1000000 / 50; ++n) sunxi_mmc_poll(&h);
+}
+
+static void read_cases(void)
+{
+    static const unsigned counts[] = {1, 8, 9, 256, 2040, 8191, READ_BLOCKS};
+    for (unsigned i = 0; i < sizeof counts / sizeof counts[0]; ++i) {
+        unsigned blocks = counts[i], slots = (blocks + 7) / 8 + 1;
+        setup_transfer(1, blocks, SECTORS, 512, slots);
+        uint8_t *expected = m.media + m.first * 512;
+        for (unsigned j = 0; j < m.bytes; ++j) expected[j] = (uint8_t)(j * 13u + (j >> 9) + (j >> 17));
+        memset(source, 0xa5, m.bytes + 64);
+        run_read(blocks);
+        struct sunxi_mmc_result result;
+        assert(h.state == SUNXI_MMC_DONE && sunxi_mmc_take(&h, &result));
+        assert(!result.error && result.received == m.bytes && !h.borrowed);
+        assert(m.cache_before == 1 && m.cache_after == 1);
+        if (blocks == READ_BLOCKS) assert(m.command_count == 2 && m.commands[1] == 13);
+        else assert(m.command_count == 1);
+        assert(!memcmp(source, expected, m.bytes));
+        for (unsigned j = 0; j < 64; ++j) assert(source[m.bytes + j] == 0xa5);
+        assert(desc[slots].config == 0xa5a5a5a5);
+    }
+    setup_transfer(1, READ_BLOCKS, SECTORS, 512, READ_SLOTS - 1);
+    assert(!sunxi_mmc_read(&h, 0, READ_BLOCKS, source, m.bytes, 1000000));
+    assert(!m.reads_seen && !m.cache_before && !m.command_count);
+    setup_transfer(1, READ_BLOCKS, SECTORS, 512, READ_SLOTS);
+    assert(!sunxi_mmc_read(&h, 0, READ_BLOCKS + 1, source, m.bytes + 512, 1000000));
+    assert(!sunxi_mmc_read(&h, SECTORS + 1, READ_BLOCKS, source, m.bytes, 1000000));
+    assert(!sunxi_mmc_read(&h, 0, READ_BLOCKS, source + 32, m.bytes, 1000000));
+    assert(!sunxi_mmc_read(&h, 0, 1, (uint8_t *)(uintptr_t)&desc[READ_SLOTS - 1], 512, 1000000));
+    assert(!sunxi_mmc_read(&h, 0, 1, (uint8_t *)((UINT64_C(1) << 34) - 64), 512, 1000000));
+    assert(!m.reads_seen && !m.cache_before && !m.command_count && h.state == SUNXI_MMC_READY);
+
+    static const struct {
+        unsigned stuck_own, idst_error, fail_cache;
+        enum sunxi_mmc_error error;
+    } faults[] = {
+        {1, 0, 0, SUNXI_MMC_TIMEOUT}, {0, 1, 0, SUNXI_MMC_CONTROLLER},
+        {0, 0, SUNXI_MMC_DMA_BEFORE + 1, SUNXI_MMC_IO},
+        {0, 0, SUNXI_MMC_DMA_AFTER + 1, SUNXI_MMC_IO},
+    };
+    for (unsigned i = 0; i < sizeof faults / sizeof faults[0]; ++i) {
+        setup_transfer(1, READ_BLOCKS, SECTORS, 512, READ_SLOTS);
+        m.stuck_own = faults[i].stuck_own;
+        m.idst_error = faults[i].idst_error;
+        m.fail_cache = faults[i].fail_cache;
+        run_read(READ_BLOCKS);
+        assert(h.state == SUNXI_MMC_FAULT && h.borrowed == source && h.result.error == faults[i].error);
+        assert(m.cache_before == 1 && m.cache_after == (m.fail_cache == SUNXI_MMC_DMA_AFTER + 1));
+        assert(m.command_count == (m.fail_cache != SUNXI_MMC_DMA_BEFORE + 1));
+        if (m.stuck_own) assert(m.next_desc == 1024 && !m.ticks_acd && (desc[1023].config & SUNXI_SMHC_DES_OWN));
+    }
+    puts("PASS: exact CMD17/18 reads through 4 MiB, bounds, cache handoff, retained OWN, IDMAC and cache faults");
+}
+
 int main(void)
 {
     write_progress_case();
@@ -483,6 +557,7 @@ int main(void)
     irq_case("lost interrupt", 64, 2000, 50000, 1, 0, 0);
     irq_case("stale+spurious wakes", 8, 500, 5000, 0, 0, 1);
     irq_case("no busy", 1, 100, 0, 0, 0, 0);
+    read_cases();
     puts("PASS: CMD25 descriptor-DMA writes up to the 264-block registered capacity, vendor register sequence and threshold, descriptor chain, DAT0 busy and programming status, cache phases, refusals without access, six retained faults, and interrupt completion with early, lost and stale interrupts");
     return 0;
 }

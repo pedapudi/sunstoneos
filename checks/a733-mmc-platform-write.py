@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the bounded CMD25 DMA write through the platform's own core callbacks (drivers/storage/a733_mmc_platform.c) against the strict write model.
+"""Drive CMD17/18 reads and the bounded CMD25 DMA write through the platform's own core callbacks (drivers/storage/a733_mmc_platform.c) against the strict write model.
 
 checks/sunxi-mmc-write-dma.c drives the core directly with the model's callbacks, so the platform's admission of the write (its
 IDMAC value filter, its cache-sync and guard callbacks) is never run by it. The first board write was refused in that
@@ -116,6 +116,7 @@ static int start(unsigned blocks)
 }
 int main(void)
 {
+    read_cases();
     write_progress_case();
     assert(native.write_dma_blocks==DMA_SLOTS-1);
     static const unsigned counts[] = {1, 2, 7, 8, 9, 64, 255, 256};

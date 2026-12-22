@@ -9,7 +9,7 @@ sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('owner_check',ROOT/'checks/os-quiesce-storage.py')
 owner_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(owner_check)
-CHECK_INPUTS=['apps/os/large_sd.c','apps/os/cpu-return.h','apps/os/sd_hw.h','drivers/storage/storage_wait.c',
+CHECK_INPUTS=['drivers/storage/fat32_rw.c','include/fat32_rw.h','apps/os/sd_owner.c','apps/os/large_sd.c','apps/os/cpu-return.h','apps/os/sd_hw.h','drivers/storage/storage_wait.c',
               'apps/os/os-boot.h','platform/a733-smp-cached/boot.h',
               'drivers/storage/sunxi_mmc.c','include/storage_wait.h','include/sunxi_mmc.h',
               'checks/os-quiesce-storage-wait.c','checks/os-quiesce-storage-lock.c',
@@ -19,12 +19,14 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     source=(ROOT/'apps/os/large_sd.c').read_text()
-    helpers='\n'.join(owner_check.function(source,n) for n in ['media_retired','sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_sleep','sd_pause','recover_blocking'])
+    helpers='\n'.join(owner_check.function(source,n) for n in ['dma_sync','media_retired','sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_sleep','sd_pause','recover_blocking'])
     helpers+='\n'+owner_check.function((ROOT/'drivers/storage/sunxi_mmc.c').read_text(),'sunxi_mmc_au_sectors')
     drive=source.index('struct drive {')
     helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
     helpers+='static volatile enum sunxi_mmc_wait last_hint;\nstatic _Atomic uint64_t recheck_count,sleep_us,sleep_count;\n'
     helpers+='\n'.join(owner_check.function(source,n) for n in ['dr_poll','recheck_for','dr_hint','dr_now','dr_sleep','dr_live','drive_operations','drive_platform','read_blocking','hw_write_piece','hw_allocation_unit','retain_platform'])
+    helpers+='\n'+owner_check.function(source,'sd_read')
+    helpers+='\n'+owner_check.function((ROOT/'apps/os/sd_owner.c').read_text(),'writer_read')
     start=source.index('/* Restore the clock, the pins and the rail when the last region has loaded. */')
     start=source.index('void os_sd_close_owner_device(void)\n{',start)+len('void os_sd_close_owner_device(void)\n');depth,end=1,start+1
     while depth:depth+=(source[end]=='{')-(source[end]=='}');end+=1
@@ -40,22 +42,28 @@ def main():
     helpers+='\nstatic const void *pmic_wait(void) {\n'+source[a:b]+'return (const void *)1;}\n'
     opening=owner_check.function(source,'os_sd_open_owner')
     assert opening.index('sunstone_deadline_register()')<opening.index('os_sd_open_owner_device()')
+    common=['clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'include')]
+    fat=args.output/'fat32_rw.o'
+    subprocess.run(common+['-c',str(ROOT/'drivers/storage/fat32_rw.c'),'-o',str(fat)],check=True)
     def run(name,text):
         out=args.output/name;out.mkdir(exist_ok=True);(out/'storage-native-wait-model.h').write_text(text)
-        command=['clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
-                 '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(out),'-I'+str(ROOT/'include'),
-                 '-I'+str(ROOT/'apps/os'),'-I'+str(ROOT/'platform/a733-smp-cached'),str(ROOT/'checks/os-quiesce-storage-wait.c'),
-                 str(ROOT/'drivers/storage/storage_wait.c'),'-o',str(out/'check')]
+        command=common+['-I'+str(out),'-I'+str(ROOT/'apps/os'),'-I'+str(ROOT/'platform/a733-smp-cached'),
+                        str(ROOT/'checks/os-quiesce-storage-wait.c'),str(ROOT/'drivers/storage/storage_wait.c'),
+                        str(fat),'-o',str(out/'check')]
+        if name=='wide':
+            command.insert(1,'-DOS_SD_READ_SECTORS=8192')
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr
         log=''
-        for case in range(18):
+        for case in (range(18,20) if name=='wide' else range(20 if name=='current' else 18)):
             result=subprocess.run([str(out/'check'),str(case)],capture_output=True,text=True)
             log+=result.stdout+result.stderr
             if result.returncode:break
         (out/'result.log').write_text(log)
         return result.returncode==0,log
     passed,log=run('current',helpers);assert passed,log;print(log.strip())
+    passed,log=run('wide',helpers);assert passed,log;print(log.strip())
     mutations={
         'no-shared-deadline':helpers.replace('if(closing&&closing<deadline)deadline=closing;','(void)closing;'),
         'retry-after-return':helpers.replace('if(sd_closing())return 0;',''),
@@ -69,7 +77,7 @@ def main():
         'identify-spins-through-hold':helpers.replace('== SUNXI_MMC_WAIT_TIMER) sd_sleep(us);','== SUNXI_MMC_WAIT_TIMER) taskYIELD();'),
     }
     for name,text in mutations.items():assert not run(name,text)[0],name
-    print('PASS 18 native storage wait cases and %d deadline/admission/close/identification mutants; hardware is modeled' % len(mutations))
+    print('PASS native storage wait and read cases at default and 4 MiB limits and %d deadline/admission/close/identification mutants; hardware is modeled' % len(mutations))
     spec=importlib.util.spec_from_file_location('lock_check',ROOT/'checks/platform-lock-step.py')
     lock_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(lock_check)
     locks=(ROOT/'platform/a733/shared_locks.c').read_text()
@@ -83,6 +91,8 @@ def main():
         command=['clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
                  '-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(out),'-I'+str(ROOT/'include'),
                  str(out/'check.c'),str(ROOT/'drivers/storage/a733_storage_bounds.c'),str(ROOT/'drivers/storage/storage_digest.c'),'-o',str(out/'check')]
+        if name=='wide':
+            command.insert(1,'-DOS_SD_READ_SECTORS=8192')
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr
         result=subprocess.run([str(out/'check')],capture_output=True,text=True);(out/'result.log').write_text(result.stdout+result.stderr)
