@@ -1,6 +1,7 @@
 /* Actual application mask/claim/rearm code; only kernel and GIC observations
  * are modeled. The composed driver check exercises the actual xHCI service. */
 #define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
+#include "../apps/os/board-slots.h"
 #include "a733_usb2_native.h"
 #include "gicv3_spi.h"
 #include <assert.h>
@@ -8,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
-struct {void *handles[8];struct a733_usb2_native host;} board;
+struct {void *handles[BOARD_SLOT_COUNT];struct a733_usb2_native host;} board;
 #ifndef configMAX_API_CALL_INTERRUPT_PRIORITY
 #define configMAX_API_CALL_INTERRUPT_PRIORITY 11
 #endif
@@ -62,7 +63,7 @@ static void late_irq(void *unused){board_host_irq();regs[0]=1u<<31;(void)unused;
 static void setup(void)
 {
  memset((void *)regs,0,4096);memset(&irq,0,sizeof(irq));memset(&board,0,sizeof(board));
- board.handles[4]=owner;board.host.core_started=1;regs[0x4b8/4]=0xb0000000;
+ board.handles[BOARD_SLOT_USB2]=owner;board.host.core_started=1;regs[0x4b8/4]=0xb0000000;
  waits=begins=finishes=rearm_fail=work_pending=0;alive=1;gives_base=host_gives_total();
  irq_now=0;
  bind_phase=1;assert(board_host_irq_bind());bind_phase=0;irq.armed=1;

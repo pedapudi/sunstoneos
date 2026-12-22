@@ -6,6 +6,7 @@
 #include "a733_typec_native.h"
 #include "a733_usb2_native.h"
 #include "a733_maintenance_watchdog_internal.h"
+#include "board-slots.h"
 #include "task.h"
 #include "radio.h"
 _Static_assert(offsetof(struct board_radio_profile,response_bytes)==BOARD_RADIO_PROFILE_RESPONSE_BYTES_OFFSET,
@@ -34,13 +35,13 @@ struct board_application {
     struct a733_usb2_native host;
     struct a733_usb2_platform_config host_config;
     struct a733_watchdog_window window;
-    StaticTask_t tasks[8];
+    StaticTask_t tasks[BOARD_SLOT_COUNT];
 #ifdef SUNSTONE_A733_OS
-    StackType_t *stacks[8];
+    StackType_t *stacks[BOARD_SLOT_COUNT];
 #else
-    StackType_t stacks[8][2048];
+    StackType_t stacks[BOARD_SLOT_COUNT][2048];
 #endif
-    TaskHandle_t handles[8];
+    TaskHandle_t handles[BOARD_SLOT_COUNT];
     atomic_uint fatal,result,watchdog_state,radio_result,radio_bytes;
     uint8_t sector[512];
     uint8_t dual_result[1088];

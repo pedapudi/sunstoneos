@@ -36,8 +36,8 @@ static enum os_quiesce_result radio_quiesce_step(struct os_quiesce *q)
     unsigned none=RADIO_NONE;
     if(atomic_compare_exchange_strong_explicit(&built,&none,RADIO_CLOSED,memory_order_acq_rel,memory_order_acquire)||
        none==RADIO_CLOSED){os_quiesce_complete(q);return os_quiesce_result(q);}
-    if(board.handles[5])xTaskNotifyGive(board.handles[5]);
-    if(board.handles[6])xTaskNotifyGive(board.handles[6]);
+    if(board.handles[BOARD_SLOT_RADIO])xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);
+    if(board.handles[BOARD_SLOT_NETWORK])xTaskNotifyGive(board.handles[BOARD_SLOT_NETWORK]);
     return os_quiesce_result(q);
 }
 /* The radio has not stopped by the return's bound: its owner task no longer reaches its own deadlines. The record names
@@ -116,22 +116,27 @@ int os_radio_quiesce_poll(struct board_radio *r,int result)
     }
     return 1;
 }
-static unsigned radio_wait_registered[2];
 void os_radio_irq(void){board_radio_irq(os_board_radio());}
-static int radio_blocked_until(unsigned service,unsigned index,uint64_t until)
+static int radio_blocked_until(unsigned service,TaskHandle_t owner,unsigned *registered,uint64_t until)
 {
-    if(xTaskGetCurrentTaskHandle()!=board.handles[index]||!board.handles[index])return 0;
-    if(!radio_wait_registered[index-5]){
+    if(!owner||xTaskGetCurrentTaskHandle()!=owner)return 0;
+    if(!*registered){
         if(!board_service_deadline_register(service))return 0;
-        radio_wait_registered[index-5]=1;
+        *registered=1;
     }
     /* The owner's own bounds are inside until already. */
     return board_service_blocked_wait(service,until,UINT64_MAX);
 }
 int os_radio_owner_blocked_until(uint64_t until)
-{return radio_blocked_until(OS_TASK_RADIO,5,until);}
+{
+    static unsigned registered;
+    return radio_blocked_until(OS_TASK_RADIO,board.handles[BOARD_SLOT_RADIO],&registered,until);
+}
 int os_radio_client_blocked_until(uint64_t until)
-{return radio_blocked_until(OS_TASK_NETWORK,6,until);}
+{
+    static unsigned registered;
+    return radio_blocked_until(OS_TASK_NETWORK,board.handles[BOARD_SLOT_NETWORK],&registered,until);
+}
 /* The CPU0 supervisor samples the upload (board_radio_watch); outside the owner and quiesce code the checks extract. */
 void os_radio_watch(void){board_radio_watch(os_board_radio(),a733_smp_counter()/24u);}
 /* Capture the radio platform, station and recovery state in the RTC first-failure
@@ -165,7 +170,7 @@ void a733_radio_platform_retained_note(const struct a733_radio_platform *p,unsig
 int os_radio_pins(struct a733_pin_handoff *pins){return pins!=NULL;}
 int os_radio_start(void)
 {
-    if(!board.handles[5]||!board.handles[6])return 0;
+    if(!board.handles[BOARD_SLOT_RADIO]||!board.handles[BOARD_SLOT_NETWORK])return 0;
     return os_quiesce_register(&radio_quiesce);
 }
 /* The Wi-Fi station and the Bluetooth controller share the module, and the radio always runs the station to the stage

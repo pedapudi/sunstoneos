@@ -10,6 +10,7 @@
 #ifndef portPRIORITY_SHIFT
 #define portPRIORITY_SHIFT 4
 #endif
+#include "../apps/os/board-slots.h"
 #include "a733_usb2_native.h"
 #include "sunstone_deadline.h"
 #include "gicv3_spi.h"
@@ -18,7 +19,7 @@
 #include <string.h>
 #include "host_rtos.h"
 enum {BOARD_SERVICE_USB2=4};
-static struct {void *handles[8];struct a733_usb2_native host;} board;
+static struct {void *handles[BOARD_SLOT_COUNT];struct a733_usb2_native host;} board;
 static unsigned waits,tick_waits;
 static int board_live(void *context){(void)context;return 1;}
 int board_service_deadline_register(unsigned service)
@@ -41,7 +42,7 @@ int a733_xhci_interrupt_finish(struct a733_xhci *core){(void)core;return 1;}
 uint32_t __real_ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t ticks);
 uint32_t __wrap_ulTaskGenericNotifyTake(UBaseType_t index,BaseType_t clear,TickType_t ticks)
 {
-    if(ticks&&xTaskGetCurrentTaskHandle()==board.handles[4]){
+    if(ticks&&xTaskGetCurrentTaskHandle()==board.handles[BOARD_SLOT_USB2]){
         assert(!host_critical_depth());++waits;
         if(ticks!=portMAX_DELAY)++tick_waits;
         assert(ticks==portMAX_DELAY);
@@ -85,7 +86,7 @@ int main(void)
     host_timer_handler(sunstone_deadline_irq);
     host_set_time_us(1000);
     owner=host_rtos_prepare(test,NULL,2,1000000);
-    board.handles[4]=owner;
+    board.handles[BOARD_SLOT_USB2]=owner;
     host_rtos_start();
     return 0;
 }

@@ -6,12 +6,13 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/client.c', 'apps/os/main.c', 'apps/os/quiesce.h', 'include/a733_fault_order.h',
+CHECK_INPUTS = ['apps/os/board-slots.h', 'apps/os/client.c', 'apps/os/main.c', 'apps/os/quiesce.h', 'include/a733_fault_order.h',
                 'checks/os-quiesce-radio.py', 'apps/os/quiesce.c', 'apps/os/radio.c', 'apps/os/radio_scan.c',
                 'apps/os/board-radio.c', 'apps/os/radio-bench.c']
 
 PRELUDE = r'''
 #define SUNSTONE_A733_USB_FAILURE_TEST 1
+#include "board-slots.h"
 #include "quiesce.h"
 #include "os-services.h"
 #include "a733_fault_block.h"
@@ -41,7 +42,7 @@ static unsigned revokes;
 static void a733_typec_revoke(void *provider) {(void)provider;++revokes;}
 static int a733_typec_native_stop_result(void *typec);
 static struct {
- void *handles[8]; atomic_uint result; struct { uint64_t deadline_us; } session;
+ void *handles[BOARD_SLOT_COUNT]; atomic_uint result; struct { uint64_t deadline_us; } session;
  struct {unsigned core_started,stop_phase; struct {unsigned marker,fault_line,guard_fault;} core;
    struct {unsigned stop_phase,failed; uint32_t fault_order; enum a733_fault_block block;} platform;} host;
  /* The Type-C stop's progress words that the USB stop's step-6 wait reports (apps/os/client.c usb_return_poll). */
@@ -116,7 +117,7 @@ int main(void)
     /* Every lifetime registers the owner (power-plan D1: a resident stop steps it too). */
     returning=0;assert(os_usb_quiesce_start()&&registered==1);
     returning=1;
-    board.handles[4]=(void *)1;
+    board.handles[BOARD_SLOT_USB2]=(void *)1;
     /* A USB host that no call opened has touched nothing: the stop completes without waking its owner. */
     usb_opened=0;
     assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_DONE&&notifications==0);
@@ -133,7 +134,7 @@ int main(void)
       const uint64_t saved=published_deadline;
       for(unsigned outcome=0;outcome<3;++outcome){
         atomic_store(&usb_quiesce.result,OS_QUIESCE_PENDING);atomic_store(&usb_quiesce.fault_state,0);
-        atomic_store(&board.result,2);board.handles[2]=board.handles[3]=(void *)2;
+        atomic_store(&board.result,2);board.handles[BOARD_SLOT_TYPEC]=board.handles[BOARD_SLOT_POWER]=(void *)2;
         typec_requests=0;typec_result=0;request_result=1;notifications=0;
         published_deadline=0;
         assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_PENDING&&!typec_requests&&!notifications);
@@ -145,7 +146,7 @@ int main(void)
         if(outcome==2){request_result=-1;assert(usb_quiesce.step(&usb_quiesce)==OS_QUIESCE_FAULT&&(usb_quiesce.site&0xfffu)==0x804);}
         assert(!fatal&&notifications==4);
       }
-      atomic_store(&board.result,0);board.handles[2]=board.handles[3]=0;published_deadline=saved;
+      atomic_store(&board.result,0);board.handles[BOARD_SLOT_TYPEC]=board.handles[BOARD_SLOT_POWER]=0;published_deadline=saved;
       typec_requests=0;typec_result=0;request_result=1;
       atomic_store(&usb_quiesce.result,OS_QUIESCE_PENDING);atomic_store(&usb_quiesce.fault_state,0);
     }
@@ -331,6 +332,7 @@ def usb(out):
 
 
 RETURN_WAIT_PRELUDE = r'''
+#include "board-slots.h"
 #include <assert.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -345,7 +347,7 @@ static uint64_t sunstone_deadline_now_us(void) {clock_us+=step_us;return clock_u
 static int sunstone_deadline_wait_until(uint64_t until)
 {++waits;if(clock_us<until)clock_us=until;return SUNSTONE_DEADLINE_EXPIRED;}
 /* The return's failure asks the Type-C owners to stop at the bound and wakes both first. */
-static struct {void *handles[8];int typec;} board={{0,0,(void *)2,(void *)3}};
+static struct {void *handles[BOARD_SLOT_COUNT];int typec;} board={.handles={[BOARD_SLOT_TYPEC]=(void *)2,[BOARD_SLOT_POWER]=(void *)3}};
 static unsigned stop_requests,notifies;
 static uint64_t requested;
 static int a733_typec_native_stop_request(void *typec,uint64_t deadline) {(void)typec;++stop_requests;requested=deadline;return 1;}
@@ -377,7 +379,7 @@ def return_wait(out):
         folder.mkdir(parents=True, exist_ok=True)
         (folder / 'check.c').write_text(RETURN_WAIT_PRELUDE + text + RETURN_WAIT_CASES)
         subprocess.run(['clang-21', '-std=c11', '-Wall', '-Wextra', '-fsanitize=address,undefined',
-                        str(folder / 'check.c'), '-o', str(folder / 'check')], check=True, capture_output=True)
+                        '-I'+str(ROOT / 'apps/os'), str(folder / 'check.c'), '-o', str(folder / 'check')], check=True, capture_output=True)
         return subprocess.run([str(folder / 'check')], capture_output=True, text=True).returncode
     # The return fails (exit 10 plus the waits taken) only in the last case, after both earlier cases waited.
     assert run('usb-return-wait', body) == 12

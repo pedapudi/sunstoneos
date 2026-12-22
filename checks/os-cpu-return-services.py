@@ -72,7 +72,7 @@ class Model(prior.Model):
         self.quiesce = {name: layout.address(name + '_quiesce') for name in ('clock', 'thermal', 'pmic', 'npu')}
         self.put32(layout.address('return_done', 'apps/os/cpu.c'), 1)
         board_fields = layout.layouts['board_application']
-        self.put64(self.board + board_fields['handles'], 0x1000)
+        self.put64(self.board + board_fields['handles'] + 8 * layout.enums['BOARD_SLOT_PMIC'], 0x1000)
         self.put32(self.pmic + layout.layouts['a733_pmic']['active'], 8)
         tf = layout.layouts['os_thermal_service']
         self.put64(self.thermal + tf['handle'], 0x3000)

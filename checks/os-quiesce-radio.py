@@ -8,16 +8,17 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/radio.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
+CHECK_INPUTS = ['apps/os/board-slots.h', 'apps/os/radio.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
                 'apps/os/radio_scan.c', 'apps/os/main.c',
                 'apps/radio-scan/main.c', 'cmake/a733-os.cmake']
 PRELUDE = r'''
+#include "board-slots.h"
 #include "quiesce.h"
 #include <assert.h>
 #include <stdlib.h>
 static unsigned requested,returning=1,failing=1,notifications,fatal;
 static uint64_t deadline=2500000;
-static struct { void *handles[8]; } board;
+static struct { void *handles[BOARD_SLOT_COUNT]; } board;
 #undef SUNSTONE_CRUMB_HERE
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 int os_stop_requested(void){return requested;}
@@ -73,7 +74,7 @@ static void reset(void)
 }
 int main(void)
 {
-    board.handles[5]=(void *)1;board.handles[6]=(void *)2;
+    board.handles[BOARD_SLOT_RADIO]=(void *)1;board.handles[BOARD_SLOT_NETWORK]=(void *)2;
     /* Every image registers the radio's return step: the service is opened on demand, not granted. */
     assert(os_radio_start()&&radio_quiesce.registered);
     struct board_radio r={.config.scan_only=1};
@@ -255,6 +256,7 @@ def owner_loop(out, compiler):
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stddef.h>
+#include "board-slots.h"
 #define OS_SERVICE_RADIO 5u
 #define OS_TASK_RADIO 7u
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
@@ -262,7 +264,7 @@ def owner_loop(out, compiler):
 #define SUNSTONE_CRUMB_HERE() ((const void *)1)
 enum board_radio_result {BOARD_RADIO_PENDING,BOARD_RADIO_SCANNED,BOARD_RADIO_RETAINED,BOARD_RADIO_INVALID};
 static struct {unsigned platform;struct {struct {unsigned state;} firmware;} station;} radio;
-static struct {_Atomic unsigned radio_result,watchdog_state;struct {unsigned provider;} typec;void *handles[8];} board;
+static struct {_Atomic unsigned radio_result,watchdog_state;struct {unsigned provider;} typec;void *handles[BOARD_SLOT_COUNT];} board;
 static struct {struct {_Atomic unsigned pmic_ready;} shared;} providers;
 static jmp_buf pass_end;
 static unsigned requested,terminal,live=1,quiesce_result=1,bring_up=1;
@@ -272,8 +274,8 @@ static void os_service_await(unsigned service){assert(service==OS_SERVICE_RADIO)
 static void os_service_ready(unsigned service){assert(service==OS_SERVICE_RADIO);++readies;}
 static void os_service_absent(unsigned service){assert(service==OS_SERVICE_RADIO);++absents;}
 static int os_radio_bring_up(void *r,void *owner,void *client,_Atomic unsigned *watchdog)
-{assert(r==&radio&&owner==board.handles[5]&&client==board.handles[6]&&watchdog==&board.watchdog_state);return (int)bring_up;}
-static void xTaskNotifyGive(void *task){assert(task==board.handles[6]);++notified;}
+{assert(r==&radio&&owner==board.handles[BOARD_SLOT_RADIO]&&client==board.handles[BOARD_SLOT_NETWORK]&&watchdog==&board.watchdog_state);return (int)bring_up;}
+static void xTaskNotifyGive(void *task){assert(task==board.handles[BOARD_SLOT_NETWORK]);++notified;}
 static int os_radio_quiesce_parked(void){return terminal;}
 static int os_radio_quiesce_requested(void){return requested;}
 static int os_radio_quiesce_poll(void *r,int result)
@@ -331,7 +333,7 @@ static void pass(unsigned request,unsigned done,unsigned result,unsigned admitte
 }
 int main(void)
 {
-    board.handles[5]=(void *)5;board.handles[6]=(void *)6;
+    board.handles[BOARD_SLOT_RADIO]=(void *)5;board.handles[BOARD_SLOT_NETWORK]=(void *)6;
     /* A bring-up that fails (files or module absent) fails the open: the client is told and the owner parks. */
     bring_up=0;
     if(!setjmp(pass_end))radio_owner(NULL);
@@ -359,7 +361,7 @@ int main(void)
         fixture.write_text(prelude + variant + cases)
         binary = out / name
         subprocess.run([compiler, '-std=c11', '-Wall', '-Wextra', '-Werror',
-                        '-Wno-unused-function', str(fixture), '-o', str(binary)], check=True)
+                        '-Wno-unused-function', '-I'+str(ROOT / 'apps/os'), str(fixture), '-o', str(binary)], check=True)
         run = subprocess.run([str(binary)], capture_output=True, text=True)
         results.append({'case': name, 'returncode': run.returncode, 'stderr': run.stderr})
         assert (run.returncode == 0) == (name == 'owner-loop'), results[-1]
@@ -373,7 +375,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     source = (ROOT / 'apps/os/radio.c').read_text()
-    body = source[source.index('static enum os_quiesce_result radio_quiesce_step'):source.index('static unsigned radio_wait_registered')]
+    body = source[source.index('static enum os_quiesce_result radio_quiesce_step'):source.index('void os_radio_irq(')]
     body += source[source.index('int os_radio_start(void)'):source.index('/* The Wi-Fi station and the Bluetooth controller share')]
     marker = '    if(!os_radio_quiesce_requested())return 0;'
     variants = {'radio': body,

@@ -14,7 +14,7 @@ import sys
 import host_rtos
 from harness import environment
 ROOT=Path(__file__).resolve().parents[1]
-CHECK_INPUTS=['apps/os/main.c','apps/os/radio.c','apps/os/os.h','apps/os/os-services.h','cmake/sunstone-os-core.cmake',
+CHECK_INPUTS=['apps/os/board-slots.h','apps/os/main.c','apps/os/radio.c','apps/os/os.h','apps/os/os-services.h','cmake/sunstone-os-core.cmake',
     'apps/os/image-tables.c','checks/event-misc-radio-wiring.py',
     'checks/event-misc-radio-wiring.c','checks/event-misc-application.py','checks/host_rtos.py','checks/harness.py',
     'runtime/deadline.c','include/sunstone_deadline.h','checks/host/host_deadline.c','checks/host/host_rtos.c',
@@ -30,8 +30,7 @@ def main():
     (a.output/'radio-limits.h').write_text('#include <stdint.h>\n'+far+'\n')
     production=park+''.join(extract.function(source,n) for n in ('radio_owner','radio_client'))
     (a.output/'radio-loops.inc').write_text(production)
-    # The wait shims: radio.c's block from radio_wait_registered to the supervisor's watch.
-    shims=(ROOT/'apps/os/radio.c').read_text();start=shims.index('static unsigned radio_wait_registered')
+    shims=(ROOT/'apps/os/radio.c').read_text();start=shims.index('void os_radio_irq(')
     (a.output/'radio-shims.inc').write_text(shims[start:shims.index('/* The CPU0 supervisor samples the upload',start)])
     sources=['checks/event-misc-radio-wiring.c','runtime/deadline.c']
     includes=[a.output,ROOT/'apps/os']
@@ -108,9 +107,60 @@ int main(void)
     subprocess.run(['clang-21','-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'apps/os'),'-I'+str(ROOT/'network/ssh'),'-I'+str(ROOT/'include'),
         str(a.output/'radio-card.c'),'-o',str(a.output/'radio-card')],check=True)
     subprocess.run([str(a.output/'radio-card')],check=True)
-    # The radio line is routed in every OS image that links the radio events (SUNSTONE_A733_RADIO_IRQ). The radio is an
-    # optional service: its first open wakes the owner task (index 5) that waits for it.
-    assert 'os_service_owner(OS_SERVICE_RADIO,board.handles[5]);' in source
+    # Run the board creation loop with modeled task handles and distinct core masks.
+    table=source[source.index('static const struct board_task {'):source.index('void a733_smp_diagnostic_start(')]
+    boot=source[source.index('void a733_smp_diagnostic_start('):]
+    create=boot[boot.index('    for(enum board_task_slot '):boot.index('    if(!a733_native_usb_bind(')]
+    (a.output/'slots.c').write_text('''#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#include "board-slots.h"
+#include "os-services.h"
+#define configNUMBER_OF_CORES 8
+#define A733_SMP_NETWORK_CORE 3
+#define os_elastic_affinity() 0x3eu
+#define a733_rt_effective_app_mask() 0x30u
+#define os_guarded_task_stack(words) (words)
+#define platform_panic(...) abort()
+#include <stdlib.h>
+static struct {unsigned tasks[BOARD_SLOT_COUNT],stacks[BOARD_SLOT_COUNT],*handles[BOARD_SLOT_COUNT];} board;
+static unsigned created,tracked,usb,radio;
+static void pmic(void *p){} static void board_usb0_task(void *p){} static void typec(void *p){} static void power(void *p){}
+static void board_host_task(void *p){} static void radio_owner(void *p){} static void radio_client(void *p){} static void supervise(void *p){}
+static int board_application_task_privileged(void (*entry)(void *),void *context){return 0;}
+''' + table + '''
+static unsigned *xTaskCreateStatic(void (*entry)(void *),const char *name,unsigned words,void *arg,unsigned priority,unsigned stack,unsigned *task)
+{
+    assert(task==&board.tasks[created++] && stack==words && words && priority && name[0]);
+    assert(a733_storage_native_task_privileged(entry,arg) && !a733_storage_native_task_privileged(entry,task));
+    if(entry==pmic)assert(priority==OS_PRIORITY_BOARD_PMIC && !strcmp(name,"board-pmic"));
+    if(entry==board_usb0_task)assert(priority==OS_PRIORITY_BOARD_USB0 && !strcmp(name,"board-usb0"));
+    return task;
+}
+static void vTaskCoreAffinitySet(unsigned *task,unsigned mask){*task=mask;}
+static void os_elastic_track(unsigned *task){tracked|=1u<<(task-board.tasks);}
+static void os_service_owner(enum os_service s,unsigned *task)
+{
+    if(s==OS_SERVICE_USB_HOST)usb|=1u<<(task-board.tasks);
+    else {assert(s==OS_SERVICE_RADIO && task==&board.tasks[BOARD_SLOT_RADIO]);++radio;}
+}
+int main(void){
+''' + create + '''
+    assert(created==BOARD_SLOT_COUNT && board_tasks[BOARD_SLOT_PMIC].entry==pmic && board_tasks[BOARD_SLOT_USB0].entry==board_usb0_task);
+    assert(board_tasks[BOARD_SLOT_RADIO].entry==radio_owner && board_tasks[BOARD_SLOT_NETWORK].entry==radio_client);
+    assert(radio==1 && usb==((1u<<BOARD_SLOT_TYPEC)|(1u<<BOARD_SLOT_POWER)|(1u<<BOARD_SLOT_USB2)));
+    unsigned elastic=1u<<BOARD_SLOT_USB2;
+#ifdef A733_SMP_ELASTIC_POOL
+    elastic|=1u<<BOARD_SLOT_RADIO;
+#endif
+    assert(tracked==elastic);
+    for(unsigned i=0;i<BOARD_SLOT_COUNT;++i)
+        assert(board.tasks[i]==((elastic>>i)&1?0x3eu:i==BOARD_SLOT_RADIO?8u:i==BOARD_SLOT_NETWORK?0x30u:1u));
+}
+''')
+    for flags in ([],['-DA733_SMP_ELASTIC_POOL']):
+        subprocess.run(['clang-21','-std=c11',*flags,'-I'+str(ROOT/'apps/os'),str(a.output/'slots.c'),'-o',str(a.output/'slots')],check=True)
+        subprocess.run([str(a.output/'slots')],check=True)
     app=(ROOT/'apps/os/image-tables.c').read_text()
     assert '#ifdef SUNSTONE_A733_RADIO_IRQ\nextern void os_radio_irq(void);\n#endif' in app
     # The line goes to A733_SMP_RADIO_IRQ_CORE (core 0 in elastic pool mode or when split explicitly) while the radio
@@ -119,26 +169,9 @@ int main(void)
             "/* What a733_radio_events_begin checks the route and the owner's core against. */\n"
             'const unsigned a733_radio_irq_core=A733_SMP_RADIO_IRQ_CORE,a733_radio_owner_mask=A733_SMP_RADIO_OWNER_MASK;\n'
             '#endif') in app
-    # USB2 (index 4) and the elastic radio owner (index 5) use the elastic A55 pool; the network client (index 6) runs
-    # on the application cores, and core-0 bound tasks (0, 1, 2, 3, 7) stay on core 0.
     assert '#ifdef SUNSTONE_A733_RADIO_IRQ\n    {194,A733_SMP_RADIO_IRQ_CORE,0xd8,os_radio_irq},\n#endif' in app
-    assert ('        if(i==4){\n'
-            '            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());\n'
-            '            os_elastic_track(board.handles[i]);\n'
-            '        }else if(i==5){\n'
-            '#ifdef A733_SMP_ELASTIC_POOL\n'
-            '            vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());\n'
-            '            os_elastic_track(board.handles[i]);\n'
-            '#else\n'
-            '            vTaskCoreAffinitySet(board.handles[i],1u<<A733_SMP_NETWORK_CORE);\n'
-            '#endif\n'
-            '        }else if(i==6){\n'
-            '            vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());\n'
-            '        }else{\n'
-            '            vTaskCoreAffinitySet(board.handles[i],1u);\n'
-            '        }') in source
-    assert 'if(!radio_ready_notified&&board.handles[5])' in source
-    assert source.index('pmic_ready,1,memory_order_release')<source.index('radio_ready_notified=1;xTaskNotifyGive(board.handles[5])')
+    assert 'if(!radio_ready_notified&&board.handles[BOARD_SLOT_RADIO])' in source
+    assert source.index('pmic_ready,1,memory_order_release')<source.index('radio_ready_notified=1;xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO])')
     cmake=(ROOT/'cmake/sunstone-os-core.cmake').read_text()
     assert 'drivers/net/a733_radio_events.c' in cmake and 'SUNSTONE_A733_RADIO_IRQ=1' in cmake
     result=dict(passed=True,physical_access=False,generated_loop_cases=6,tick_mutation_rejected=True,

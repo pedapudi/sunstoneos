@@ -26,9 +26,8 @@ from one service task per image. This check fails when:
   bank, must both fail that test;
 - a source outside checks/ registers a domain-4 row while the NPU platform
   writes domain 4 itself: the owner and the NPU would both write it;
-- an image in the service table polls the PMIC provider itself, or does not
-  create its service task at the listed priority below its USB0 task, on A55
-  core 0;
+- the OS polls the PMIC provider directly or omits the power service step.
+  The radio wiring fixture checks board task creation and placement;
 - the owner's own source (drivers/power/a733_power_domains.c) enters a
   critical section, suspends the scheduler, masks interrupts, delays, or
   takes a semaphore, queue or notification. This covers the owner only: the
@@ -84,13 +83,6 @@ MACRO = re.compile(r'^\s*#\s*define\s+(?P<name>[A-Za-z_]\w*)\b(?P<body>.*)$')
 # the NPU and the video decoder request domains 4 and 2 through their rows, and nothing writes the GPU_CORE (6) row.
 DELAY_WRITERS = {'drivers/power/a733_power_domains.c'}
 DELAY_ALLOWLISTS = set()
-# Image: (source, service creation, USB0 creation or priority fact, core-0 placement).
-IMAGES = {
-    'OS': ('apps/os/main.c',
-           'xTaskCreateStatic(functions[i].entry,names[i],stack_words,NULL,functions[i].priority,',
-           '{pmic, 4096, OS_PRIORITY_BOARD_PMIC}, {board_usb0_task, 2048, OS_PRIORITY_BOARD_USB0},',
-           'vTaskCoreAffinitySet(board.handles[i],1u);'),
-}
 # A domain-4 row registration: a733_power_domain_row_init(row, owner, 4, ...).
 DOMAIN4_ROW = re.compile(r'a733_power_domain_row_init\s*\([^;]*?,[^;,]*?,\s*4\s*,', re.S)
 BLOCKING = re.compile(r'\b(taskENTER_CRITICAL|portENTER_CRITICAL|vTaskSuspendAll|portDISABLE_INTERRUPTS|'
@@ -200,15 +192,11 @@ def main():
     if domain4_rows and 'drivers/npu/a733_npu_platform.c' in writers:
         problems.append(f'domain-4 rows {sorted(domain4_rows)} while drivers/npu/a733_npu_platform.c still '
                         'writes domain 4; move the NPU onto its row first (docs/power-domains.md)')
-    for image, (source, service, single, placement) in IMAGES.items():
-        text = (root / source).read_text()
-        if 'a733_pmic_poll(' in text:
-            problems.append(f'{source}: the {image} image polls the PMIC provider outside its service task')
-        if 'a733_power_service_step(' not in text:
-            problems.append(f'{source}: the {image} image has no power service step')
-        for fact in (service, single, placement):
-            if fact and fact not in text:
-                problems.append(f'{source}: the {image} service task is not created as listed: {fact}')
+    startup = (root / 'apps/os/main.c').read_text()
+    if 'a733_pmic_poll(' in startup:
+        problems.append('apps/os/main.c: the OS polls the PMIC provider outside its service task')
+    if 'a733_power_service_step(' not in startup:
+        problems.append('apps/os/main.c: the OS has no power service step')
     owner = (root / 'drivers/power/a733_power_domains.c').read_text()
     step = re.sub(r'/\*.*?\*/', '', owner, flags=re.S)
     for m in BLOCKING.finditer(step):
@@ -220,7 +208,6 @@ def main():
           f'{len(writers)} delay-row writers and {len(allowlists)} native allowlists, the GPU adapter reaching only '
           f'the CORE6 page and no delay-row word (two seeded mutants refused), a decoder write through its PCK macro refused; {len(domain4_rows)} '
           'domain-4 row sources and no NPU write to domain 4; '
-          f'{len(IMAGES)} images run their PMIC work from one service task on core 0; '
           'no critical section, scheduler suspension or wait in the owner')
 
 

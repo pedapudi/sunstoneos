@@ -143,7 +143,7 @@ class Image:
         self.sites = []                  # (address, creating function, entry or None, [array candidates])
         create = {a: CREATE[n] for n in CREATE for a in self.byname.get(n, ())}
         anonymous = collections.defaultdict(set)
-        board_stacks = self.symbols.get(BOARD_ROOT + '.functions')
+        board_stacks = self.symbols.get('board_tasks')
         board_start = set(self.byname.get(BOARD_ROOT, ()))
         board_references_stacks = False
         text = subprocess.run([OBJDUMP, '-d', '--no-show-raw-insn', str(path)], capture_output=True, text=True,
@@ -258,10 +258,10 @@ class Image:
         return []
 
     def stack_entries(self, table):
-        """Read the entry pointers in a linked read-only table of {entry, words} board task records."""
+        """Read the entry pointers in a linked read-only table of {name, entry, words, priority} board task records."""
         section = self.elf.get_section(table['st_shndx'])
         assert section['sh_flags'] & 7 == 2, table.name
-        layout = struct.Struct('<QI4x')
+        layout = struct.Struct('<8xQI4x')
         size = table['st_size']
         data = self.read(table['st_value'], size)
         assert size and size % layout.size == 0 and len(data) == size, table.name
