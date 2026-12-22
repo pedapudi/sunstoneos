@@ -683,12 +683,19 @@ static uint64_t service(struct conn *k)
         const uint8_t *p1,*p2;size_t n1,n2;
         k->held=false;
         uint64_t since=profile_now();
+        /* Link loss leaves both rings intact, but no peer can drain TX
+         * to unblock the engine. FIN still waits for the last RX byte. */
+        const uint32_t status=ss_sock_status(&k->ring);
+        if(status&SS_ST_ERROR){
+            if(!k->eof){k->eof=true;ssh_conn_eof(k->ssh,t);}
+            return UINT64_MAX;
+        }
         if(ss_sock_rx_peek(&k->ring,&p1,&n1,&p2,&n2)){
             size_t used=ssh_conn_input(k->ssh,p1,n1,t);
             if(used==n1&&n2)used+=ssh_conn_input(k->ssh,p2,n2,t);
             if(used){ss_sock_rx_consume(&k->ring,used);moved=true;profile_in(k,used,since);}
             else k->held=true;
-        }else if(!k->eof&&(ss_sock_status(&k->ring)&(SS_ST_EOF|SS_ST_ERROR))){
+        }else if(!k->eof&&(status&SS_ST_EOF)){
             k->eof=true;ssh_conn_eof(k->ssh,t);moved=true;
         }
         profile_stage(k,ST_INPUT,&since);
