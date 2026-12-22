@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* bluetooth-check: the Bluetooth fixture cases. /input/case selects one: four bytes 'B', 'T', 1 and the case number
- * (enum bluetooth_check_case; host.py case_input). /input/peer is the case's peer record and some cases read a second
+ * (enum bluetooth_check_case; host.py case_input). Cases with peers read /input/peer and some cases read a second
  * file (cases.h). */
 #include "cases.h"
 #include "sunstone_ble.h"
 #include <stdlib.h>
 
 enum bluetooth_check_case {
-    LE = 1, LE_HID, LE_LINKS, CLASSIC, CLASSIC_AUDIO, CLASSIC_HFP, LE_MEASUREMENT,
+    LE = 1, LE_HID, LE_LINKS, CLASSIC, CLASSIC_AUDIO, CLASSIC_HFP, LE_MEASUREMENT, LE_RESTART,
 };
 
 const unsigned ss_bluetooth_runtime_declaration = 1;
@@ -57,6 +57,7 @@ void bluetooth_check_main(void)
     const struct ss_ble *le = NULL;
     const struct ss_bluetooth_classic *classic = NULL;
     switch (selected) {
+    case LE_RESTART:
     case LE: le = &bt_check_le_declaration; break;
     case LE_MEASUREMENT: le = &bt_check_le_measured_declaration; break;
     case LE_HID: le = &bt_check_hid_declaration; break;
@@ -69,6 +70,7 @@ void bluetooth_check_main(void)
     if (ss_bluetooth_declare(le, classic) != 1)
         ss_fail(0x101);
     switch (selected) {
+    case LE_RESTART: bt_check_le_restart();
     case LE:
     case LE_MEASUREMENT: bt_check_le_run(&in, selected == LE_MEASUREMENT);
     case LE_HID: bt_check_hid_run(&in);

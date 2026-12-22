@@ -520,6 +520,56 @@ static void connect_and_exchange(uint64_t until)
             if (d->type == SS_BLE_EVENT_DISCONNECTED) { disconnected(d); break; }
     l->close_us = now() - c;
 }
+/* Keep the first scan's terminal event queued until the owner restarts.
+ * Taking it earlier could wake the owner and hide a missing deadline. */
+void bt_check_le_restart(void)
+{
+    struct {
+        struct ss_radio_status radio;
+        struct ss_bluetooth_status bluetooth;
+        uint64_t start_us, rescan_us;
+        uint32_t failed_scan, fresh_scan;
+    } out = {0};
+    const struct ss_ble_scan request = {.interval = SCAN_SLOTS, .window = SCAN_SLOTS,
+                                        .min_rssi = -128, .duration_ms = 100};
+    for (;;) {
+        ss_radio_status(&out.radio);
+        if (out.radio.failed || !ss_bluetooth_status(&out.bluetooth) ||
+            out.bluetooth.state == SS_BLUETOOTH_FAILED) ss_fail(3);
+        if (out.radio.done && out.bluetooth.state == SS_BLUETOOTH_READY) break;
+        wait(UINT64_MAX);
+    }
+    if (out.bluetooth.fault || out.bluetooth.restarts) ss_fail(9);
+    ss_ble_fail_scan_disable_once();
+    out.start_us = now();
+    if (ss_ble_scan(&request) != 1) ss_fail(10);
+    /* Three commands at 2 s each, 100 ms scan, 1 s backoff and 10 s
+     * identification leave 900 ms for teardown, port setup and scheduling. */
+    const uint64_t until = out.start_us + 18000000;
+    for (;;) {
+        wait(until);
+        if (!ss_bluetooth_status(&out.bluetooth) || out.bluetooth.state == SS_BLUETOOTH_FAILED) ss_fail(11);
+        if (out.bluetooth.state == SS_BLUETOOTH_READY && out.bluetooth.restarts) break;
+    }
+    do {
+        if (ss_ble_event(&event) != 1) ss_fail(12);
+    } while (event.type == SS_BLE_EVENT_SCAN_REPORT);
+    if (event.type != SS_BLE_EVENT_SCAN_DONE || event.status != 0x1f) ss_fail(12);
+    out.failed_scan = event.status;
+    const uint64_t start = now();
+    if (ss_ble_scan(&request) != 1) ss_fail(13);
+    for (;;) {
+        if (!ss_ble_event(&event)) { wait(start + 7000000); continue; }
+        if (event.type == SS_BLE_EVENT_SCAN_REPORT) continue;
+        if (event.type != SS_BLE_EVENT_SCAN_DONE) ss_fail(14);
+        out.fresh_scan = event.status;
+        out.rescan_us = now() - start;
+        break;
+    }
+    if (!ss_bluetooth_status(&out.bluetooth)) ss_fail(3);
+    ss_finish(&out, sizeof(out));
+}
+
 void bt_check_le_run(const struct bt_check_input *input, int report_measurement)
 {
     if (input->peer_bytes == sizeof(struct bluetooth_peripheral_input))

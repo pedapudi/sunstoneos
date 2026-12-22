@@ -740,6 +740,13 @@ static int security_event(unsigned link,const struct bt_le_security_event *event
 }
 
 /* --- scan ---------------------------------------------------------------------------------------------------------- */
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static atomic_bool fail_scan_disable;
+void ss_ble_fail_scan_disable_once(void)
+{
+    atomic_store_explicit(&fail_scan_disable,true,memory_order_relaxed);
+}
+#endif
 static void scan_done(unsigned status)
 {
     struct ss_ble_event *e=slot(SS_BLE_EVENT_SCAN_DONE,0);
@@ -847,6 +854,15 @@ static int scan_record(const struct bt_h4_record *rec)
                                            (event==0x0f&&n==4&&(p[4]|p[5]<<8)==scan.op))){
         const unsigned status=event==0x0e?p[5]:p[2];
         scan.awaiting=0;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+        /* Once the controller has stopped scanning, simulate a host dispatch
+         * failure. No advertising reports are needed to wake the owner. */
+        if(!status&&event==0x0e&&scan.step==SC_DISABLE&&
+           atomic_exchange_explicit(&fail_scan_disable,false,memory_order_relaxed)){
+            note(F_LINK,scan.op);
+            return -2;
+        }
+#endif
         if(status||scan.step==SC_DISABLE){scan_done(status);return 1;}
         if(scan.step==SC_PARAMS)scan.step=SC_ENABLE;
         else if(scan.step==SC_ENABLE){scan.end=now_us()+(uint64_t)scan.request.duration_ms*1000u;scan.step=SC_SCANNING;}

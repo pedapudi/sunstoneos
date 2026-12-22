@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """A restart of the Bluetooth controller against the application's calls (apps/os/bluetooth.c, LE service)."""
 import argparse
+import runpy
 from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = [
     'checks/bt-restart.c',
+    'apps/bluetooth-check/le.c',
+    'apps/bluetooth-check/host.py',
     'apps/os/bluetooth.c',
     'drivers/bluetooth/bt_le.c',
     'drivers/bluetooth/bt_gatt.c',
@@ -23,6 +26,7 @@ typedef unsigned long UBaseType_t, StackType_t;
 typedef uint64_t TickType_t;
 typedef void (*TaskFunction_t)(void *);
 typedef struct { void *unused; } StaticSemaphore_t, StaticTask_t, StaticQueue_t;
+#define portGET_CORE_ID() 0u
 #define configTICK_RATE_HZ 1000u
 #define portMAX_DELAY UINT64_MAX
 #define pdTRUE 1
@@ -50,12 +54,19 @@ def main():
         (kernel / name).write_text(KERNEL)
     model = output / 'bt-restart-model'
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-type-limits', '-O1', '-g',
-                    '-fsanitize=address,undefined', '-fno-pie', '-no-pie', '-ffunction-sections', '-fdata-sections',
+                    '-DSUNSTONE_A733_BLUETOOTH_MEASURE=1', '-fsanitize=address,undefined', '-fno-pie', '-no-pie', '-ffunction-sections', '-fdata-sections',
                     # The port is closed: a call of a hardware driver is a fault, as its address is zero.
                     '-Wl,--gc-sections,--unresolved-symbols=ignore-all', '-I', kernel, '-I', ROOT / 'include', '-I', ROOT / 'apps/os',
-                    '-I', ROOT / 'platform/a733-smp-cached', ROOT / 'checks/bt-restart.c',
+                    '-I', ROOT / 'platform/a733-smp-cached', ROOT / 'checks/bt-restart.c', ROOT / 'apps/bluetooth-check/le.c',
                     *(ROOT / name for name in CHECK_INPUTS if name.startswith('drivers/')), '-o', model], check=True)
     subprocess.run([model], check=True, timeout=60)
+    decoder = runpy.run_path(str(ROOT / 'apps/bluetooth-check/host.py'))
+    payload = subprocess.check_output([model, 'restart'], timeout=60)
+    values = decoder['decode'](payload)
+    assert not decoder['failures'](values), values
+    print('Passive LE scan restart:', values['restart'])
+    values['bluetooth']['restarts'] = 2
+    assert decoder['failures'](values)
 
 
 if __name__ == '__main__':

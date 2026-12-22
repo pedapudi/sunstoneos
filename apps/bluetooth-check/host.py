@@ -7,7 +7,7 @@ peripheral result pairs with the BlueZ central record for end-to-end validation.
 The board reads its inputs as files under /input (apps/bluetooth-check/main.c), passed as
 `tools/board.py run IMAGE --input NAME=FILE`:
   case      the case selector: `host.py case NAME FILE` writes it (CASES);
-  peer      the peer fixture's record, which the fixture tool writes to its --input: tools/bluetooth_peer.py (le,
+  peer      omitted for le-restart. Otherwise the peer fixture's record, which the fixture tool writes to its --input: tools/bluetooth_peer.py (le,
             le-measurement), tools/bluetooth_central.py (le and le-measurement as the peripheral),
             tools/bluetooth_hid_peer.py (le-hid; with --restore-input the 49-byte records of the two boots that keep the
             bond on the volume), tools/bluetooth_classic_peer.py (classic), tools/bluetooth_audio_peer.py (classic-audio),
@@ -21,6 +21,7 @@ import sys
 
 RADIO = struct.Struct('<4I')
 BLUETOOTH = struct.Struct('<4I4B6H8s64s4B4x3Q2H6I7I5I4x')
+RESTART = struct.Struct('<2Q2I')
 SCAN = struct.Struct('<4I')
 LINK = struct.Struct('<22I4H7Q')
 PERIPHERAL = struct.Struct('<16I3Q')
@@ -72,7 +73,8 @@ def inputs():
 
 
 # enum bluetooth_check_case of main.c.
-CASES = {'le': 1, 'le-hid': 2, 'le-links': 3, 'classic': 4, 'classic-audio': 5, 'classic-hfp': 6, 'le-measurement': 7}
+CASES = {'le': 1, 'le-hid': 2, 'le-links': 3, 'classic': 4, 'classic-audio': 5, 'classic-hfp': 6, 'le-measurement': 7,
+         'le-restart': 8}
 
 
 def case_input(case):
@@ -85,20 +87,20 @@ def expected_input(received, sent=None):
     return struct.pack('<I', received) if sent is None else struct.pack('<II', received, sent)
 
 
-def controller(payload):
+def controller(payload, *, restart=False):
     stage, failed, done, reserved = RADIO.unpack_from(payload)
     (state, fault, detail, unsolicited, hci_version, lmp_version, address_present, sco_mtu, hci_revision,
      lmp_subversion, manufacturer, acl_mtu, acl_packets, sco_packets, features, commands, pm2_function, pm2_pull,
-     pm2_level, reserved1, firmware_us, open_us, ready_us, le_acl_length, le_acl_packets,
+     pm2_level, restarts, firmware_us, open_us, ready_us, le_acl_length, le_acl_packets,
      received, filtered, repeated, dropped, unfiltered, queued, connections, frames_in,
      frames_out, frames_dropped, frames_overflow, signal_replies, smp_replies, att_served, att_unexpected,
      notifications, indications, events_max) = \
         BLUETOOTH.unpack_from(payload, RADIO.size)
-    if (reserved or reserved1 or failed > 1 or done != 1 or state not in (1, 2) or
+    if (reserved or (restarts and not restart) or failed > 1 or done != 1 or state not in (1, 2) or
             fault >= len(FAULTS)):
         raise ValueError('bluetooth-check result has an invalid field.')
     return {'radio': {'stage': stage, 'failed': bool(failed)},
-            'bluetooth': {'state': STATES[state], 'fault': FAULTS[fault], 'fault_detail': detail,
+            'bluetooth': {'state': STATES[state], 'restarts': restarts, 'fault': FAULTS[fault], 'fault_detail': detail,
                           **({'refused': {'opcode': '0x%04x' % (detail >> 16), 'event': '0x%02x' % (detail >> 8 & 0xff),
                                           'status': '0x%02x' % (detail & 0xff)}} if FAULTS[fault] == 'link' and
                              detail >> 16 else {}),
@@ -224,6 +226,12 @@ def pacing(values):
 
 def decode(payload):
     """Decode the result based on the native mode's structure size."""
+    if len(payload) == CONTROLLER_BYTES + RESTART.size:
+        result = controller(payload, restart=True)
+        start, rescan, first, second = RESTART.unpack_from(payload, CONTROLLER_BYTES)
+        result['restart'] = {'first_status': first, 'second_status': second,
+                             'scan_to_reopen_us': result['bluetooth']['open_us'] - start, 'rescan_us': rescan}
+        return result
     if len(payload) == CONTROLLER_BYTES + PERIPHERAL.size:
         return {**controller(payload), 'peripheral': peripheral(PERIPHERAL.unpack_from(payload, CONTROLLER_BYTES))}
     size = CONTROLLER_BYTES + SCAN.size + LINK.size
@@ -232,7 +240,7 @@ def decode(payload):
     exact_size = stream_size + EXACT.size
     pacing_size = exact_size + PACING.size
     if len(payload) not in (size, measured_size, stream_size, exact_size, pacing_size):
-        raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {size}, '
+        raise ValueError(f'bluetooth-check result is {len(payload)} bytes. Expected {CONTROLLER_BYTES + RESTART.size}, {size}, '
                          f'{measured_size}, {stream_size}, {exact_size}, {pacing_size} or '
                          f'{CONTROLLER_BYTES + PERIPHERAL.size}.')
     reports, found, address_type, done_status = SCAN.unpack_from(payload, CONTROLLER_BYTES)
@@ -254,6 +262,10 @@ def decode(payload):
 
 
 def expected(values):
+    if 'restart' in values:
+        return {'radio': {'stage': 5, 'failed': False},
+                'bluetooth': {'state': 'ready', 'restarts': 1, 'fault': 'link', 'fault_detail': 0x200c},
+                'restart': {'first_status': 0x1f, 'second_status': 0}}
     if 'peripheral' in values:
         return {'bluetooth': {'state': 'ready'},
                 'peripheral': {'advertise_start': 'ok', 'advertise_done': 'ok', 'connected': True,
@@ -275,15 +287,22 @@ def expected(values):
 
 def failures(values):
     stream = values.get('stream')
-    if not stream:
+    if not stream and 'restart' not in values:
         return []
     result = []
     checks = expected(values)
-    for group in ('bluetooth', 'scan', 'link', 'stream'):
+    for group in ('bluetooth', 'scan', 'link', 'stream') if stream else checks:
         for name, want in checks[group].items():
             got = values[group][name]
             if got != want:
                 result.append(f'{group}.{name} was {got}, expected {want}.')
+    if 'restart' in values:
+        bt, scan = values['bluetooth'], values['restart']
+        if not bt['firmware_us'] or not bt['firmware_us'] <= bt['open_us'] < bt['ready_us']:
+            result.append('Missing controller setup after restart.')
+        if scan['scan_to_reopen_us'] < 1100000 or scan['rescan_us'] < 100000:
+            result.append('The 100 ms scans or the one-second restart delay ended early.')
+        return result
     if values['measurement']['notification_latency']['payload_bytes'] != stream['bytes']:
         result.append('Notification payload byte count differs from the stream size.')
     if not stream['initial_interval_ms'] or not stream['latest_interval_ms']:
