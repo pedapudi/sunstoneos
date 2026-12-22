@@ -115,6 +115,6 @@ No path in the service runs per job or per frame; it uses no heavier form of sec
 ## Limitations and open work
 
 1. Run [the board case](../board-runbooks/performance-modes.md) (`performance-modes-board-plan`): one lifetime boots the OS in high, runs NPU jobs, switches to low and back while reading each block, and runs a recognition in each mode. It follows the CPU top-point steps on port 3-3.
-2. The NPU cannot run in both modes within one lifetime until the OS NPU service can restart.
+2. Verify the [synchronous NPU comparison](npu-lifecycle.md#compare-npu-clocks-between-local-stops) on the board. The resident queue cannot restart after CLOSE.
 3. Only speed bin vf0400 has a table entry; other bins refuse.
 4. Readback reports programmed values, not analog voltage.

@@ -8,8 +8,9 @@ GPU switching requires the GPU service and its exclusive rail authority.
 
 **Status:** The OS links the service in every image and enables it for bin 4.
 Focused software checks cover runtime switching. The high fixed points have
-board evidence. Live high/low/high switching and recovery still need physical
-qualification. The [CPU/NPU board runbook](board-runbooks/performance-modes.md)
+board evidence. The [synchronous NPU service](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+has board evidence for High to Low and back to High across local stops.
+Live switching and recovery still need physical qualification. The [CPU/NPU board runbook](board-runbooks/performance-modes.md)
 records the prerequisites for its initial physical case.
 
 ## The two modes
@@ -45,9 +46,8 @@ at boot. Low is available through a runtime request. [CPU clocks](cpu-clock.md#t
 
 ## Switching from the host
 
-No host command sends operation 8. The running image switches only at boot,
-to its boot mode, and the thermal policy lowers and restores clusters on its
-own. A host switch needs a sender written against the report layout in
+No host command sends operation 8. The [NPU lifecycle diagnostic](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+can submit NPU commands directly to the same owner between jobs. A host switch needs a sender written against the report layout in
 `apps/os/perf.h` and the request rules in
 [the OS service](os-image.md#performance-mode-service-usb0-operation-8).
 

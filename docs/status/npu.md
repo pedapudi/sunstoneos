@@ -43,7 +43,7 @@ Feature checksums matched on every recording. Five transcripts differed
 from the CPU reference. Independent replay of the frozen quantized graphs
 reproduced all five board transcripts and log-probability checksums.
 
-The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
+The NPU starts at 852 MHz and 800 mV. Entry IDs refer to the
 [board results](../evidence/npu.jsonl) below.
 
 | Capability | Board-demonstrated scope |
@@ -51,6 +51,7 @@ The NPU runs at 852 MHz and 800 mV. Entry IDs refer to the
 | Startup, IRQ completion and local stop | 4.0 ms startup. ShuffleNetV2 gives matching output with 2.91 ms from doorbell to IRQ. The image closes the service, stops locally and returns to ROM. [Startup and IRQ measurements](../designs/npu-irq-completion.md) |
 | Model and operator admission | Published ShuffleNetV2 and selected NN, SP, activation, transpose and shader graphs match reference outputs. Tests cover 15 single-operation graphs and two layer-normalization graphs. A separate test completes 200 jobs. The 184- and 276-frame attention layers execute in blocks of 92 rows at 4.83 and 8.00 ms per job. The tested flat gather width fails at 65,536 elements. [Command format and limits](../hardware/npu-command-formats.md#shader-operations-kind-1) |
 | Synchronous recovery and restart | Injected descriptor and command address MMU faults recover in about 32 ms. Under eight-core CPU load, 20 local stop and restart cycles produce 40 exact ShuffleNetV2 and conv8 outputs. The run with a declared 520 KiB command budget and 1.5 s caller timeout uses single-fetch jobs, with a slowest call of 6.615 ms and a maximum CLOSE plus local stop of 101.125 µs. [Lifecycle](../designs/npu-lifecycle.md) · `1796954556489889631-9102f56e` |
+| [Clock changes after local stop](../designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops) | On port 3-1 the synchronous service restarted at 492 MHz and then at 852 MHz. Live readbacks confirmed both rates at 800 mV. The fixed-rate control and the switched run each matched 40 outputs under eight-core CPU load. |
 | Resident queue | A ring with 31 resident slots and depth 64 shows backpressure. The ReLU sweep averages 5.45 µs per job (183,400 jobs/s), and the add sweep averages 10.4 µs per job. This depth belongs to the test configuration. The queue depth is bounded by the application's declared `in_flight` and available memory. [Resources](../designs/npu-resources.md) · `npu-status-runs-and-queue` |
 | Graph supply and tensor links | An application registers 31 graphs in 12.5 ms with no graphs linked into the OS. A separate image loads 18 graphs from a runner input region and runs them in 22.75 ms per pass. Compatible resident tensors are linked at queue open. `1793935520100554658-94afd2bd` · [Model-pack evidence](../evidence/npu-resources.jsonl) |
 | Joined submissions ([issue 15](https://github.com/pedapudi/sunstoneos/issues/15)) | Two linked ReLU graphs produce exact outputs through the public API with one fence per joined pair. A joined pair averages 10.365 µs, against 12.184 µs as two dependent jobs, and the first joined pair after gated idle takes 22.625 µs. This meets the public join milestone for one hardware fetch. The 524,280-byte limit is per fetch. [Joined sequences](../designs/npu-resources.md#joined-command-sequences) · `1796954447746298538-647795e8` |
@@ -106,7 +107,8 @@ boundary. The two rounds give no evidence of a throughput gain.
 2. Qualify active-job timeout, missing IRQ, startup refusal and recovery
    under concurrent load. The synchronous service has a precise deadline
    wait. The resident queue has its own IRQ and busy-owner timeout checks.
-   Repeat the supported local restart. Reopening the resident queue would
+   Repeat clock changes across local restarts and test thermal interruption.
+   Reopening the resident queue would
    require lifecycle changes.
 3. Measure shared SRAM access while the internal clocks are gated, fault
    recovery from gated idle, and the energy and idle duration at which
@@ -139,7 +141,7 @@ boundary. The two rounds give no evidence of a throughput gain.
 Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl).
 
 <!-- evidence-table:begin -->
-123 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+125 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -266,4 +268,6 @@ Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl)
 | `1797897086865254850-1ed8e15c` | 2026-12-21 | 3-1 | `ef18508d35cd` | watchdog-reset | failed | run_total 27.724 s, producer_core 2, irq_core 1 |
 | `1797897496365777912-fafaa229` | 2026-12-21 | 3-1 | `87d6130f5f6f` | returned | passed | run_total 29.138 s, producer_core 1, idle_gates 3, idle_resumes 3, idle_resume_max 7 us, wrong_first_output_bytes 0, wrong_output_bytes 0, first_joined_job 60907.3 us, joined_job 60926.1 us, dependent_pair 60883.7 us, retained 0 |
 | `1797921040770381976-cdcac335` | 2026-12-21 | 3-1 | `edeb4038cf9d` | returned | passed | run_total 29.516 s, joined 94391.2 µs, pair 94395.3 µs, first 94399.1 µs, gates 3, resumes 3, max_resume 7 µs, intermediate_errors 0 bytes, final_errors 0 bytes |
+| `1797969361635467658-68ec863e` | 2026-12-22 | 3-1 | `f645afb028ba` | returned | passed | run_total 21.174 s, starts 20, stops 20, matches 40, middle_live 852 MHz, final_live 852 MHz, run_close_sum 138.484 ms, command_2_wall 5017 µs, command_4_wall 5016 µs, middle_conv8_load_median 254.271 µs, middle_conv8_restart_median 3090.79 µs, middle_shufflenet_load_median 4514.02 µs, middle_shufflenet_restart_median 6522.23 µs, final_conv8_load_median 254.625 µs, final_conv8_restart_median 3086.75 µs, final_shufflenet_load_median 4506.33 µs, final_shufflenet_restart_median 6527 µs |
+| `1797969411794069859-7a1f7c57` | 2026-12-22 | 3-1 | `f645afb028ba` | returned | passed | run_total 21.293 s, starts 20, stops 20, matches 40, middle_live 492 MHz, final_live 852 MHz, run_close_sum 144.653 ms, command_2_wall 6016 µs, command_4_wall 6015 µs, middle_conv8_load_median 253.479 µs, middle_conv8_restart_median 3086.88 µs, middle_shufflenet_load_median 5286.85 µs, middle_shufflenet_restart_median 7302.12 µs, final_conv8_load_median 254.083 µs, final_conv8_restart_median 3088.5 µs, final_shufflenet_load_median 4505.12 µs, final_shufflenet_restart_median 6528.38 µs |
 <!-- evidence-table:end -->

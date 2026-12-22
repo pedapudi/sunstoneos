@@ -8,6 +8,7 @@
 #include "vectors.h"
 #include "gemm.h"
 #include "npu-declaration.h"
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,10 +20,7 @@ void npu_lifecycle_init(void);
 /* Exercise a synchronous caller deadline above one second and a declared command span above one fetch. */
 #define RUN_TIMEOUT_US 1500000u
 const uint32_t ss_npu_graph_command_bytes = 520u * 1024u;
-/* The longest any NPU request may take before the run is a failure: a restart, a load of the larger graph and its job take
- * tens of milliseconds; the OS bounds each transition to five seconds. */
-#define REQUEST_LIMIT_US 5000000u
-enum { STAGE_INIT = 0x610, STAGE_CLOCK, STAGE_REGISTER, STAGE_INFO, STAGE_RUN, STAGE_CLOSE, STAGE_ACK };
+enum { STAGE_INIT = 0x610, STAGE_CLOCK, STAGE_REGISTER, STAGE_INFO, STAGE_RUN, STAGE_CLOSE, STAGE_ACK, STAGE_RATE };
 
 static struct npu_lifecycle_receipt receipt;
 const uint32_t ss_result_bytes = sizeof(struct npu_lifecycle_receipt);
@@ -103,8 +101,41 @@ static void run(unsigned cycle, unsigned g)
     ++receipt.runs;
     receipt.matched += !c->wrong_bytes[g];
 }
+/* The same image and five commands serve both the high control and the low interval. */
+static unsigned middle_mode(void)
+{
+    int fd = ss_file_open("/input/rates", SS_FILE_READ);
+    if (fd == -ENOENT) {
+        (void)accel_perf_sample(0, NULL, NULL);
+        return 0;
+    }
+    if (fd < 0) ss_fail_value(STAGE_RATE, (uint32_t)fd);
+    char input[2];
+    long bytes = ss_file_read(fd, 0, input, sizeof(input));
+    if (ss_file_close(fd) || bytes != 1 || (input[0] != 'H' && input[0] != 'L')) ss_fail_value(STAGE_RATE, 0);
+    return input[0] == 'H' ? 1 : 2;
+}
+
+static void rate_work(void)
+{
+    /* The thermal task advances an active command every millisecond. */
+    uint64_t start = ss_counter_ticks();
+    ss_progress();
+    do unit(MAIN_CORE); while (ss_counter_ticks() - start < 24000);
+}
+
+static void observe(unsigned slot, unsigned mode, unsigned expected)
+{
+    struct accel_perf_sample *sample = &receipt.rates[slot];
+    if (receipt.runs != receipt.matched || atomic_load(&gemm_failures)) ss_fail_value(STAGE_RATE, slot + 1);
+    int result = accel_perf_sample(mode, sample, rate_work);
+    if (result != 1 || sample->number != slot + 1 || sample->mhz != (expected == 2 ? 492 : 852))
+        ss_fail_value(STAGE_RATE, (slot + 1) << 24 | (unsigned)result << 16 | sample->mhz);
+}
+
 void npu_lifecycle_main(void)
 {
+    const unsigned middle = middle_mode();
     uint64_t t = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
         if (ss_counter_ticks() - t > 240000000) ss_fail_value(STAGE_CLOCK, 0);
@@ -131,6 +162,7 @@ void npu_lifecycle_main(void)
             r->vector.reference_bytes > sizeof(output[g])) ss_fail_value(STAGE_INFO, g);
         receipt.model[g] = index; receipt.input_bytes[g] = info.input_bytes; receipt.output_bytes[g] = info.output_bytes;
     }
+    ss_activity_begin();
     receipt.start = ss_counter_ticks();
     atomic_store_explicit(&started, 1, memory_order_release);
     for (unsigned cycle = 0; cycle < NPU_LIFECYCLE_CYCLES; ++cycle) {
@@ -140,12 +172,19 @@ void npu_lifecycle_main(void)
         receipt.cycle[cycle].first = first;
         run(cycle, first);
         run(cycle, first ^ 1);
+        /* Even interval lengths balance the two graph orders. Read with the
+         * module running and switch only after the local stop. */
+        if (middle && cycle == 5) observe(0, 0, 1);
+        if (middle && cycle == 13) observe(2, 0, middle);
+        if (middle && cycle == 19) observe(4, 0, 1);
         const uint64_t t0 = ss_counter_ticks();
         int closed;
         while ((closed = ss_npu_close()) == 0) { live(t0, STAGE_CLOSE, cycle); unit(MAIN_CORE); ++receipt.cycle[cycle].main_units; }
         receipt.cycle[cycle].close_ticks = (uint32_t)(ss_counter_ticks() - t0);
         if (closed != 1) ss_fail_value(STAGE_CLOSE, (uint32_t)closed << 8 | cycle);
         receipt.cycles = cycle + 1;
+        if (middle && cycle == 5) observe(1, middle, middle);
+        if (middle && cycle == 13) observe(3, 1, 1);
     }
     atomic_store_explicit(&stopping, 1, memory_order_release);
     atomic_store_explicit(&ack[MAIN_CORE], 1, memory_order_release);
@@ -159,6 +198,7 @@ void npu_lifecycle_main(void)
     receipt.gemm_failures = atomic_load(&gemm_failures); receipt.gemm_first = atomic_load(&gemm_first);
     clock_words(receipt.clock_after);
     receipt.throttled = (uint64_t)ss_throttled();
-    receipt.magic = NPU_LIFECYCLE_MAGIC; receipt.version = 1; receipt.bytes = sizeof(receipt);
+    receipt.magic = NPU_LIFECYCLE_MAGIC; receipt.version = middle ? 2 : 1; receipt.bytes = sizeof(receipt);
+    ss_activity_end(receipt.matched == receipt.runs && !receipt.gemm_failures && !receipt.throttled);
     ss_finish(&receipt, sizeof(receipt));
 }
