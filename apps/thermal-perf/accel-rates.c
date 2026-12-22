@@ -1,14 +1,33 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Only the lifecycle image links this adapter. The performance owner has one
+/* Only the lifecycle images link this adapter. The performance owner has one
  * command producer. Reserve it before USB starts, then hand it back permanently
  * if the application finds no rate input. Reports never post a command. */
 #include "boot.h"
 #include "os.h"
 #include "perf.h"
-#include "receipt.h"
+#include "accel-rates.h"
 #include "sunstone_app.h"
 #include <stdatomic.h>
 #include <string.h>
+
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+#define DEVICE A733_PERF_GPU
+static int ready(void) { return os_gpu_perf_ready() && os_gpu_perf_epoch() == 1; }
+static int point_ok(const struct os_perf_block *p, unsigned stopped, unsigned blocks)
+{
+    (void)blocks;
+    return stopped == A733_PERF_BIT(A733_PERF_NPU) &&
+        ((p->mhz == 1008 && p->mv == 960) || (p->mhz == 600 && p->mv == 800));
+}
+#else
+#define DEVICE A733_PERF_NPU
+static int ready(void) { return 1; }
+static int point_ok(const struct os_perf_block *p, unsigned stopped, unsigned blocks)
+{
+    return stopped == (A733_PERF_BIT(A733_PERF_GPU) | blocks) &&
+        p->mv == 800 && (p->mhz == 852 || p->mhz == 492);
+}
+#endif
 
 static atomic_uint usb_commands;
 void __real_os_perf_usb(unsigned, uint32_t, uint64_t, uint8_t *);
@@ -32,10 +51,10 @@ int accel_perf_sample(unsigned mode, struct accel_perf_sample *sample, void (*wo
         return 1;
     }
     const struct os_boot *boot = os_boot();
-    if (boot->boot_source != A733_BOOT_SOURCE_BENCH || !os_perf_enabled() || ss_throttled() ||
+    if (boot->boot_source != A733_BOOT_SOURCE_BENCH || !os_perf_enabled() || !ready() || ss_throttled() ||
         atomic_load_explicit(&usb_commands, memory_order_acquire) || mode > A733_PERF_LOW) return 2;
     const unsigned command = mode ? OS_PERF_SWITCH : OS_PERF_READ;
-    const unsigned blocks = mode ? A733_PERF_BIT(A733_PERF_NPU) : 0;
+    const unsigned blocks = mode ? A733_PERF_BIT(DEVICE) : 0;
     struct os_perf_report r;
     const uint64_t start = ss_counter_ticks();
     __real_os_perf_usb(command, mode << 8 | blocks, boot->epoch, (uint8_t *)&r);
@@ -50,15 +69,14 @@ int accel_perf_sample(unsigned mode, struct accel_perf_sample *sample, void (*wo
         /* Until the thermal task takes the mailbox a stable report can still
          * describe the previous command. Never resubmit while waiting. */
     } while (r.answer == OS_PERF_ANSWER_BUSY || r.state || r.completed != number);
-    const struct os_perf_block *npu = &r.block[A733_PERF_NPU];
+    const struct os_perf_block *device = &r.block[DEVICE];
     if (r.answer != OS_PERF_ANSWER_REPORT || r.epoch != boot->epoch || r.generation != boot->generation ||
         r.accepted != number || r.command != command || r.mode_requested != mode || r.blocks != blocks) return 5;
     if (r.result != A733_PERF_RESULT_DONE || r.reason != A733_PERF_OK) return 0x10 | r.reason;
     if (r.bin != 0x0400 || r.read_ok != A733_PERF_ALL || r.owned != A733_PERF_ALL || r.block[A733_PERF_CPU_L].mhz != 1794 ||
         r.block[A733_PERF_CPU_B].mhz != 2002 || r.block[A733_PERF_DSU].mhz != 1274 ||
-        npu->mv != 800 || (npu->mhz != 852 && npu->mhz != 492) ||
-        r.stopped != (A733_PERF_BIT(A733_PERF_GPU) | blocks) || ss_throttled()) return 6;
-    *sample = (struct accel_perf_sample){r.elapsed_us, (uint32_t)us, npu->mhz, npu->mv,
+        !point_ok(device, r.stopped, blocks) || !ready() || ss_throttled()) return 6;
+    *sample = (struct accel_perf_sample){r.elapsed_us, (uint32_t)us, device->mhz, device->mv,
                                          number, r.stopped, r.mode_requested, r.read_ok};
     return 1;
 }

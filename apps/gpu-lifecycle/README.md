@@ -52,15 +52,14 @@ This test requires the qualification-only
 recovery from a GPU that never becomes idle; uncertain idle state retains the
 resources and fails the run.
 
-A parked owner submission waits up to 500 scheduler ticks, yielding one tick
+Outside a clock comparison, a parked owner submission waits up to 500 scheduler ticks, yielding one tick
 between attempts until the OS stops. The same bound applies after
 reopen and recovery. Other submission results stop the diagnostic.
 
 The primary application takes its input and output with `ss_memory_acquire`, uses input bytes 0–519 and output
 bytes 0–259. The
 peer uses ranges beginning at byte 1,024. The main task runs on core 2 (its init hook), and the peer task on
-the first worker core of that main core, core 3. The application has no input files and declares its 88-byte result
-(`ss_result_bytes`). The runner and the watchdog bound a board run.
+the first worker core of that main core, core 3. The application needs no input files for these cases. The runner and the watchdog bound a board run.
 Only the coordinator runs a prepared image on a board.
 
 Build with `SUNSTONE_APPLICATION=gpu-lifecycle`.
@@ -68,7 +67,36 @@ Build with `SUNSTONE_APPLICATION=gpu-lifecycle`.
 selects `SUNSTONE_A733_OS_GPU_RECOVERY_TEST=ON`. Dependency paths, image hashes
 and exact coordinator commands belong in the prepared image package.
 
-The result contains 22 little-endian 32-bit words (88 bytes):
+## Compare GPU clocks within one firmware session
+
+Use the default peer image on the bench with recovery and failure injection
+off. Set `/input/rates` to one byte, `H` for the high control or `L` for the
+low interval. Without this file, the app hands command submission back to USB
+and runs the ten cycles above. With the file, USB can read reports while the
+app alone issues performance commands.
+
+The owner opens once. After the first job it waits for the peer and checks
+that the peer never reset. This warmup has its own time. The owner then
+runs three batches of three solo jobs. Each batch uses the same vector
+rotations in both runs. Compare each sequence with its counterpart.
+
+| Completed owner jobs | Command | Required GPU readback |
+| --- | --- | --- |
+| 1 | Read | 1008 MHz, 960 mV |
+| 4 | Select middle point | H at 1008 MHz, 960 mV or L at 600 MHz, 800 mV |
+| 7 | Read | Same middle point |
+| 7 | Select high | 1008 MHz, 960 mV |
+| 10 | Read, then close | 1008 MHz, 960 mV |
+
+Each command requires the first firmware epoch, a ready GPU, fresh normal
+thermal state and successful readback of all five blocks. Only the NPU may
+be stopped. A parked submission or failed check ends the measurement.
+See [GPU performance](../../docs/designs/gpu-performance.md#bench-comparison)
+for the limits of this evidence.
+
+## Result format
+
+The result starts with 22 little-endian 32-bit words (88 bytes).
 
 | Word | Field | Ten-cycle image | Recovery image |
 | --- | --- | --- | --- |
@@ -87,6 +115,13 @@ The result contains 22 little-endian 32-bit words (88 bytes):
 | 12 | First successful owner job time in µs | First time | Only time |
 | 13 | Second time in µs | Second job | Mode 3 or 4 peer interval, otherwise zero |
 | 14–21 | Remaining owner job times in µs | Eight times | Zero |
+
+Modes 5 (H) and 6 (L) use the ten-cycle fields with one open and one
+close. They append five 16-byte records for a total of 168 bytes. Each
+record holds two 32-bit times in µs (owner and caller), two 16-bit values
+(MHz and mV), then one byte each for command number, stopped mask,
+request (0 read, 1 high, 2 low) and successful read mask. All other modes
+end after word 21.
 
 [host.py](host.py) validates the complete payload, exact lifecycle counts and
 completion times below the job deadline. The runner's GPU receipt and retained

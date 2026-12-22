@@ -26,7 +26,7 @@
 #define a733_counter_clock_now fake_counter_now
 #include "perf.c"
 #include "boot.h"
-#include "receipt.h"
+#include "accel-rates.h"
 #include <assert.h>
 #include <stdio.h>
 
@@ -161,12 +161,26 @@ uint32_t a733_mmio_read32(uintptr_t a)
     default:assert(0);return 0;
     }
 }
-/* The GPU service is in every image and is not opened here: its block is not ready, so the engine never hands it
- * a GPU action. */
-int os_gpu_perf_owner(void){return 0;}
-int os_gpu_perf_ready(void){return 0;}
-enum a733_perf_status os_gpu_perf_action(enum a733_perf_action a,uint32_t v,uint64_t d,int s,struct a733_perf_point *p)
-{(void)a;(void)v;(void)d;(void)s;(void)p;assert(0);return A733_PERF_FAILED;}
+/* Before the first GPU open, readback uses CCU and PMIC. Afterwards the
+ * GPU owns DCDC4 exclusively and provides its own readback. */
+static unsigned gpu_epoch,holds,releases,held;
+uint64_t os_gpu_perf_epoch(void){return gpu_epoch;}
+int os_gpu_perf_owner(void){return gpu_epoch!=0;}
+int os_gpu_perf_ready(void){return gpu_epoch!=0;}
+enum a733_perf_status os_gpu_perf_action(enum a733_perf_action a,uint32_t v,uint64_t d,int start,struct a733_perf_point *p)
+{
+    assert(gpu_epoch && start && d>m.now);
+    switch(a){
+    case A733_PERF_READ:
+        assert(!held);*p=(struct a733_perf_point){m.mhz[G],m.mv[G]};++m.snapshots;break;
+    case A733_PERF_HOLD:assert(!held);held=1;++holds;break;
+    case A733_PERF_RATE:assert(held && m.mv[G]==960);m.mhz[G]=v;break;
+    case A733_PERF_VOLTAGE:assert(held && m.mhz[G]==600);m.mv[G]=v;break;
+    case A733_PERF_RELEASE:assert(held);held=0;++releases;break;
+    default:assert(0);
+    }
+    return A733_PERF_DONE;
+}
 int os_npu_perf_ready(void){return (int)m.npu_ready;}
 int os_npu_perf_stopped(void){return m.npu_ready && m.npu_stopped;}
 int os_npu_perf_retune(unsigned mhz,unsigned sequence,uint64_t deadline)
@@ -240,26 +254,39 @@ static int lifecycle(const char *scenario)
         assert(accel_perf_sample(0,samples,work)==2);
         return 0;
     }
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+    m.npu_stopped=1;m.mhz[G]=1008;
+    gpu_epoch=!strcmp(scenario,"unowned") ? 0 : !strcmp(scenario,"reopened") ? 2 : 1;
+    if(gpu_epoch!=1){
+        assert(accel_perf_sample(0,samples,work)==2 && !thermal_wakes);
+        return 0;
+    }
+    if(!strcmp(scenario,"bad-rail"))m.mv[G]=800;
+    if(!strcmp(scenario,"incomplete"))m.mv[N]=0;
+    if(!strcmp(scenario,"gated"))m.npu_stopped=0;
+#else
+    if(!strcmp(scenario,"bad-rail"))m.mv[N]=790;
+    if(!strcmp(scenario,"incomplete"))m.mv[G]=0;
+    if(!strcmp(scenario,"gated"))m.npu_stopped=1;
+#endif
     if(!strcmp(scenario,"late")) {
         assert(accel_perf_sample(0,samples,expire)==4 && thermal_wakes==1 && !m.retunes);
         return 0;
     }
-    if(!strcmp(scenario,"bad-rail"))m.mv[N]=790;
-    if(!strcmp(scenario,"incomplete"))m.mv[G]=0;
-    if(!strcmp(scenario,"gated"))m.npu_stopped=1;
     if(strcmp(scenario,"H") && strcmp(scenario,"L")) {
-        assert(accel_perf_sample(0,samples,work)==(m.mv[G] ? 6 : (0x10 | A733_PERF_READ_FAILED)) && thermal_wakes==1 && !m.retunes);
+        assert(accel_perf_sample(0,samples,work)==(m.mv[G] && m.mv[N] ? 6 : (0x10 | A733_PERF_READ_FAILED)) && thermal_wakes==1 && !m.retunes);
         return 0;
     }
     const unsigned middle=*scenario=='L' ? A733_PERF_LOW : A733_PERF_HIGH;
     const unsigned mode[]={0,middle,0,A733_PERF_HIGH,0};
     for(unsigned i=0;i<5;++i) {
-        m.npu_stopped=i%2;
+        if(!gpu_epoch)m.npu_stopped=i%2;
         assert(accel_perf_sample(mode[i],samples+i,work)==1);
         assert(samples[i].number==i+1 && !os_perf_busy() && !m.leases);
     }
-    assert(m.requests==requests && m.snapshots==snapshots+20 && thermal_wakes==5 &&
-           m.retunes==(middle==A733_PERF_LOW ? 2u : 0u));
+    assert(m.requests==requests && m.snapshots==snapshots+20 && thermal_wakes==5);
+    unsigned changes=middle==A733_PERF_LOW ? 2u : 0u;
+    assert(m.retunes==(gpu_epoch ? 0 : changes) && holds==(gpu_epoch ? changes : 0) && releases==holds);
     for(size_t i=0;i<sizeof(samples);++i)printf("%02x",((uint8_t *)samples)[i]);
     puts("");
     return 0;

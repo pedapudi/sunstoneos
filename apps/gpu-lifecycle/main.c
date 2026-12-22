@@ -35,11 +35,33 @@ struct lifecycle_result {
     uint32_t kick_to_done_us[CYCLES];
 };
 _Static_assert(sizeof(struct lifecycle_result) == 88, "lifecycle result size is the one the host decodes");
-/* The 88-byte result is larger than the OS's fixed 48-byte record. */
-const uint32_t ss_result_bytes = sizeof(struct lifecycle_result);
-
-static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *job)
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+#include "../thermal-perf/accel-rates.h"
+struct rate_result {
+    struct lifecycle_result jobs;
+    struct accel_perf_sample rates[5];
+};
+const uint32_t ss_result_bytes = sizeof(struct rate_result);
+static void rate_wait(void) { ss_progress(); vTaskDelay(1); }
+static void observe(struct rate_result *out, unsigned slot, unsigned mode, unsigned expected)
 {
+    struct accel_perf_sample *sample = &out->rates[slot];
+    int result = accel_perf_sample(mode, sample, rate_wait);
+    if (result != 1 || sample->number != slot + 1 || sample->mhz != (expected == 2 ? 600 : 1008))
+        ss_fail_value(15, (slot + 1) << 24 | (unsigned)result << 16 | sample->mhz);
+}
+#else
+const uint32_t ss_result_bytes = sizeof(struct lifecycle_result);
+#endif
+
+static int submit_ready(struct gpu_queue_context context, const struct gpu_queue_job *job, unsigned measuring)
+{
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+    /* PARKED can precede a thermal reopen. A clock comparison needs one uninterrupted session. */
+    if (measuring) return ss_throttled() ? GPU_QUEUE_PARKED : gpu_queue_submit(context, job);
+#else
+    (void)measuring;
+#endif
     const TickType_t began = xTaskGetTickCount();
     int result;
     /* Thermal parking queues no job. Allow bounded startup or reopen settling
@@ -78,6 +100,12 @@ void gpu_lifecycle_init(void)
 }
 void gpu_lifecycle_main(void)
 {
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+    const unsigned middle = accel_middle_mode(15);
+    struct rate_result report = {0};
+#else
+    const unsigned middle = 0;
+#endif
     /* The CPU fills the input, which the GPU reads; the GPU writes the output, which the CPU only reads. */
     void *in, *out;
     if (ss_memory_acquire(ELEMENTS * 8u, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_GPU_READ, &in) != SS_MEMORY_OK ||
@@ -95,6 +123,9 @@ void gpu_lifecycle_main(void)
     if (info[0].address != (uintptr_t)output || info[1].address != (uintptr_t)input) ss_fail(3);
     /* The receipt samples a quiet open owner before the first submission.
      * Early task notifications cannot shorten the declared one-second hold. */
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+    ss_activity_begin();
+#endif
     const uint64_t began = ss_counter_ticks();
     if (began > UINT64_MAX - 24 * IDLE_SAMPLE_US) ss_fail(13);
     const uint64_t idle_until = began + 24 * IDLE_SAMPLE_US;
@@ -120,7 +151,7 @@ void gpu_lifecycle_main(void)
     inputs(input, 1);
     job.sequence = 1;
     ss_progress();
-    if (submit_ready(context, &job) != GPU_QUEUE_OK) ss_fail(4);
+    if (submit_ready(context, &job, middle) != GPU_QUEUE_OK) ss_fail(4);
 #if GPU_LIFECYCLE_PEER
     gpu_queue_peer_release();
     if (!gpu_queue_peer_accepted(50)) ss_fail(12);
@@ -153,7 +184,7 @@ void gpu_lifecycle_main(void)
         inputs(input, sequence);
         job.sequence = sequence;
         ss_progress();
-        if (submit_ready(context, &job) != GPU_QUEUE_OK) ss_fail(4);
+        if (submit_ready(context, &job, middle) != GPU_QUEUE_OK) ss_fail(4);
 #if GPU_LIFECYCLE_PEER && !GPU_LIFECYCLE_RECOVERY
         if (sequence == 1) gpu_queue_peer_release();
 #endif
@@ -174,6 +205,23 @@ void gpu_lifecycle_main(void)
             result.peer_jobs = 1;
         }
 #endif
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+        if (middle) {
+            if (!record.kick_to_done_us || record.kick_to_done_us >= config.job_us) ss_fail(5);
+            /* The peer shares the warmup. Each measured batch has three solo jobs. */
+            if (sequence == 1) {
+                if (gpu_queue_peer_resets()) ss_fail(14);
+                observe(&report, 0, 0, 1);
+            }
+            if (sequence == 4) observe(&report, 1, middle, middle);
+            if (sequence == 7) {
+                observe(&report, 2, 0, middle);
+                observe(&report, 3, 1, 1);
+            }
+            if (sequence != last) continue;
+            observe(&report, 4, 0, 1);
+        }
+#endif
         ss_progress();
         if (gpu_queue_close(context, WAIT_TICKS) != GPU_QUEUE_OK) ss_fail(7);
         ++result.closes;
@@ -183,5 +231,13 @@ void gpu_lifecycle_main(void)
             ++result.opens;
         }
     }
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+    ss_activity_end(1);
+    if (middle) {
+        result.mode = middle == 1 ? 5 : 6;
+        report.jobs = result;
+        ss_finish(&report, sizeof(report));
+    }
+#endif
     ss_finish(&result, sizeof(result));
 }
