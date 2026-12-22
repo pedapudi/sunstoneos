@@ -30,8 +30,13 @@ per power lifetime.
 The [DI301 API](../../include/sunstone_deinterlace.h) provides blocking open,
 run and close. It accepts NV12 up to 2048 by 1280 and maps application planes
 for master 9. Host checks exercise job admission and compare register
-programming. DI301 holds the allocations during a job and retains them
-on a failed stop. Keep both encoder allocations alive from the first
+programming. DI301 keeps the job's allocations mapped if interrupt masking
+fails or an active engine cannot be reset. An idle engine can detach before
+its gates close. If local shutdown fails, the service keeps its DE_SYS use
+and parent clocks and refuses jobs. The [service check](../../checks/deinterlace-service.c)
+covers retries after failed interrupt masking, reset and lease returns.
+
+Keep both encoder allocations alive from the first
 submission through close. The encoder takes ledger holds when it prepares
 the first picture. A failed job becomes available to reap after the owner
 has stopped DMA and returned the output to the CPU.
@@ -47,9 +52,9 @@ has stopped DMA and returned the output to the CPU.
    interfaces and physical qualification.
 4. Exercise encoder shutdown under load, then qualify distinct per-picture
    inputs, wider geometry and rate control.
-5. Verify shutdown with an interrupt in flight and inject failures in DI301
-   interrupt masking and reset. The current DI301 close can attempt DMA
-   teardown after those failures.
+5. Verify DI301 shutdown on the board with an interrupt in flight.
+   Check DMA retirement and shared clock ownership through failure and
+   recovery while another DE_SYS user remains active.
 
 ## Evidence
 
