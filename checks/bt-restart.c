@@ -163,7 +163,7 @@ static void serving(void)
 {
     ble.ring=ble_config->event_storage;ble.data_limit=ble_config->events;
     ble.capacity=ble_config->events+SS_BLE_LINK_EVENTS*ble_config->links+3u;
-    bt.hci.self=&bt.hci;bt.hci.state=BT_HCI_IDENTIFIED;
+    bt.hci.self=&bt.hci;bt.hci.state=BT_HCI_IDENTIFIED;bt.hci.credits=1;
     assert(bt_le_init(&ble.le,&bt.hci,COMMAND_US,&link_at(0)->le,ble_config->link_bytes,ble_config->links,ble_config->att_mtu)==1);
     ble.declared=1;bt.phase=OPEN;bt.status.ready_us=now;
     publish(SS_BLUETOOTH_READY);
@@ -249,11 +249,14 @@ static void status_meets_restart(void)
     assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_READY&&s.restarts==1);
     assert(s.ready_us==now&&s.fault==F_LINK&&s.reports_received==1);
 }
-static unsigned scan_commands;
+static unsigned scan_commands,scan_attempts;
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
     assert(h==&bt.hci&&p&&deadline>now);
     assert((op==0x200b&&n==7&&!p[0])||(op==0x200c&&n==2&&p[0]==(scan.step==SC_ENABLE)));
+    ++scan_attempts;
+    if(!h->credits)return 0;
+    h->command_deadline=deadline;
     h->command_tag=++scan_commands;
     return 1;
 }
@@ -334,9 +337,10 @@ static void no_radio(void)
 void ss_radio_status(struct ss_radio_status *out){*out=(struct ss_radio_status){.stage=5,.done=1};}
 void ss_progress(void){}
 uint64_t ss_counter_ticks(void){return now*24;}
+static uint8_t command_status;
 void ss_wait_until(uint64_t until)
 {
-    uint8_t cc[]={0x0e,4,1,(uint8_t)scan.op,(uint8_t)(scan.op>>8),0};
+    uint8_t cc[]={0x0e,4,1,(uint8_t)scan.op,(uint8_t)(scan.op>>8),command_status};
     if(scan.awaiting){
         now+=50;
         completion=(struct bt_h4_record){.storage={cc,sizeof(cc)},.type=4,.length=sizeof(cc),.tag=scan.tag,.owner=BT_H4_COMPLETE};
@@ -355,6 +359,72 @@ void ss_wait_until(uint64_t until)
         serving();
         ble.le.state=BT_LE_IDLE;
     }
+}
+static const struct ss_ble_scan passive={.interval=16,.window=8,.duration_ms=1000};
+static uint64_t disable_without_credit(int cancel)
+{
+    ble.le.state=BT_LE_IDLE;
+    bt.hci.credits=1;
+    assert(ss_ble_scan(&passive)==1);
+    os_bluetooth_poll();
+    assert(scan.awaiting&&scan.step==SC_PARAMS);
+    ss_wait_until(UINT64_MAX);
+    assert(scan.awaiting&&scan.step==SC_ENABLE);
+    ss_wait_until(UINT64_MAX);
+    assert(scan.step==SC_SCANNING);
+    if(cancel)assert(ss_ble_scan_stop()==1);
+    else now+=passive.duration_ms*1000u;
+    bt.hci.credits=0;
+    os_bluetooth_poll();
+    assert(scan.step==SC_DISABLE&&!scan.awaiting&&os_bluetooth_next_deadline(UINT64_MAX)==now+COMMAND_US);
+    return now+COMMAND_US;
+}
+/* A Command Complete can leave zero credits. Subsequent independent
+ * credit updates must not renew a command's original deadline. */
+static void scan_credit_waits(void)
+{
+    struct ss_ble_event e;
+    ble.le.state=BT_LE_IDLE;
+    bt.hci.credits=0;
+    assert(ss_ble_scan(&passive)==1);
+    os_bluetooth_poll();
+    assert(scan.step==SC_PARAMS&&!scan.awaiting&&os_bluetooth_next_deadline(UINT64_MAX)==now+COMMAND_US);
+    const unsigned attempts=scan_attempts;
+    os_bluetooth_poll();
+    assert(scan_attempts==attempts); /* no work or timer due */
+    now+=COMMAND_US;
+    os_bluetooth_poll();
+    assert(bt.phase==OPEN&&ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x1f&&!ss_ble_event(&e));
+
+    const uint64_t end=disable_without_credit(1);
+    now+=COMMAND_US/2;
+    os_classic_notify();
+    os_bluetooth_poll();
+    assert(os_bluetooth_next_deadline(UINT64_MAX)==end&&!ss_ble_event(&e));
+    bt.hci.credits=1;
+    os_classic_notify();
+    os_bluetooth_poll();
+    assert(scan.awaiting&&bt.hci.command_deadline==end);
+    ss_wait_until(UINT64_MAX);
+    assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&!e.status&&!ss_ble_event(&e));
+
+    now=disable_without_credit(0);
+    os_bluetooth_poll();
+    assert(bt.phase==ENDING&&bt.status.fault==F_DEADLINE&&os_bluetooth_next_deadline(UINT64_MAX)==now+RESTART_US);
+    assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x1f&&!ss_ble_event(&e));
+    restart();
+
+    disable_without_credit(1);
+    bt.hci.credits=1;
+    os_classic_notify();
+    os_bluetooth_poll();
+    command_status=0x0c; /* Command Disallowed */
+    ss_wait_until(UINT64_MAX);
+    command_status=0;
+    assert(bt.phase==ENDING&&bt.status.fault==F_LINK&&bt.status.fault_detail==0x200c0e0c);
+    assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x0c&&!ss_ble_event(&e));
+    restart();
+    puts("Scan setup expires without a command. Missing credits or a refused disable trigger recovery.");
 }
 void ss_fail(uint32_t detail){fprintf(stderr,"case failed at %u\n",detail);abort();}
 void ss_finish(const void *out,size_t bytes)
@@ -380,6 +450,7 @@ int main(int argc,char **argv)
     packet_under_way();
     late_requests();
     assert(ss_ble_disconnect(0)==-1&&!atomic_load(&bt.callers));
+    scan_credit_waits();
     idle_restart();
     no_radio();
     puts("A Bluetooth restart waits for the application's calls, ends each link once and leaves no request behind.");
