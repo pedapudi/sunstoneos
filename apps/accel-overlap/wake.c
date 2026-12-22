@@ -9,6 +9,10 @@ extern BaseType_t __real_ssKernelOwnerIRQExit(void);
 extern void __real_vTaskSwitchContext(BaseType_t core);
 extern int __real_ss_kernel_notify_take_until(UBaseType_t index, uint64_t key);
 
+/* The port and IRQ accounting keep IRQs masked from the vector through
+ * timer dispatch. Copy this CPU's entry before any later IRQ can reuse it. */
+_Alignas(64) volatile uint64_t accel_irq_entry;
+
 static uint64_t counter(void)
 {
     uint64_t ticks;
@@ -24,8 +28,10 @@ void __wrap_ss_kernel_local_timer_irq(void)
         __asm__ volatile("mrs %0,cntp_cval_el0\n mrs %1,cntp_ctl_el0" : "=r"(compare), "=r"(control));
         /* PPI30 may be stale or belong to an earlier slice. Require an
          * enabled, unmasked, expired compare for this release. */
-        if ((control & 7) == 5 && compare == control_stamps.due && entry >= compare && !control_stamps.dispatch)
+        if ((control & 7) == 5 && compare == control_stamps.due && entry >= compare && !control_stamps.dispatch) {
+            control_stamps.vector = accel_irq_entry;
             control_stamps.dispatch = entry;
+        }
     }
     __real_ss_kernel_local_timer_irq();
 }

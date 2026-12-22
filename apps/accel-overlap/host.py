@@ -9,14 +9,15 @@ VERSION = 1
 BYTES = 1200
 SWEEP_VERSION = 2
 SWEEP_BYTES = 1488
-SUSTAINED_VERSION = 11
+SUSTAINED_VERSION = 12
 SUSTAINED_PHASE = 3  # both accelerators with all five streaming workers
 SUSTAINED_SECONDS = 60
 PROGRESS = struct.Struct('<8I')
 V7_BYTES = SWEEP_BYTES + SUSTAINED_SECONDS * PROGRESS.size
 V9_BYTES = V7_BYTES + 96
 V10_BYTES = V9_BYTES + 144
-SUSTAINED_BYTES = V9_BYTES + 256
+V11_BYTES = V9_BYTES + 256
+SUSTAINED_BYTES = V9_BYTES + 288
 CONTROL_RELEASES = SUSTAINED_SECONDS * 1000
 HISTOGRAM_TICKS = 16384 * 2  # two ticks per bucket in main.c
 THERMAL_VERSION = 8
@@ -93,13 +94,13 @@ def decode(raw):
     if len(raw) == COUNTERS_BYTES:
         return decode_counters(raw)
     versions = {BYTES: VERSION, SWEEP_BYTES: SWEEP_VERSION, V7_BYTES: 7, V9_BYTES: 9,
-                V10_BYTES: 10, SUSTAINED_BYTES: SUSTAINED_VERSION,
+                V10_BYTES: 10, V11_BYTES: 11, SUSTAINED_BYTES: SUSTAINED_VERSION,
                 THERMAL_BYTES: THERMAL_VERSION}
     if len(raw) not in versions:
         raise ValueError(f'Unexpected result length of {len(raw)} bytes.')
     magic, version, size, phases, clock0, clock1 = struct.unpack_from('<4I2Q', raw, 0)
     thermal = version == THERMAL_VERSION
-    sustained = version in (7, 9, 10, SUSTAINED_VERSION)
+    sustained = version in (7, 9, 10, 11, SUSTAINED_VERSION)
     sweep = sustained or version == SWEEP_VERSION
     names, devices_by_phase = NAMES, DEVICES
     if thermal:
@@ -254,9 +255,12 @@ def wake_segments(raw, samples, starts, errors):
     if len(raw) == V10_BYTES:
         names = ('dispatch', 'reschedule', 'cleanup')
         header, slot = struct.Struct('<8I'), struct.Struct('<4I')
-    else:
+    elif len(raw) == V11_BYTES:
         names = ('dispatch', 'service', 'save', 'select', 'restore', 'cleanup')
         header, slot = struct.Struct('<15I'), struct.Struct('<7I')
+    else:
+        names = ('to_vector', 'prologue', 'service', 'save', 'select', 'restore', 'cleanup')
+        header, slot = struct.Struct('<16I'), struct.Struct('<8I')
     n = len(names)
     paired, *fields = header.unpack_from(raw, V9_BYTES)
     totals, maxima, reserved = fields[:n], fields[n:2*n], fields[2*n:]

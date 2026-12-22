@@ -39,16 +39,23 @@ The small streaming sweep above runs both accelerators with zero, one, three,
 five and one CPU streams, in order. The five-stream phase lasts about a minute.
 The four controls last one second each. A dependent-load chase on core 0
 measures memory latency. Allow 120 seconds of runner time for setup, work
-and shutdown. Version 11 records 60,000 scheduled GPADC0 reads on core 7.
-The decoder also reads versions 2, 7, 9 and 10.
+and shutdown. Version 12 records 60,000 scheduled GPADC0 reads on core 7.
+The decoder also reads versions 2, 7, 9, 10 and 11.
 
 The small sweep times each wake with the 24 MHz physical counter.
 `control.segments` reports means and maxima for paired releases.
 It preserves the seven slowest wakes together with their release numbers.
 With 60,000 wakes the seventh slowest sets the p99.99 bucket.
 
-- Dispatch runs from the release to entry into the local timer handler,
-  including interrupt masking and the vector prologue.
+- `to_vector` runs from the release to the counter read in
+  [the IRQ entry wrapper](wake-vector.S). It includes any interrupt
+  masking, delivery, exception entry, the vector branch, saving X0 and
+  X1 on the interrupt stack and an instruction synchronization barrier.
+  The measurement cannot separate these costs.
+- `prologue` runs from that read to the local timer dispatch stamp. It
+  includes the rest of the wrapper, the port's register saves, GIC
+  acknowledgment, initial IRQ accounting and the timer wrapper's CPU check.
+  Together these first two intervals cover version 11's dispatch interval.
 - Service ends when the scheduler requests a switch on interrupt exit.
   It includes timer handling, interrupt completion and deadline expiry.
 - Save ends when the port has saved the outgoing task and calls
@@ -59,7 +66,13 @@ With 60,000 wakes the seventh slowest sets the p99.99 bucket.
 - Cleanup ends at the first counter read after `ss_sleep_until` returns.
   The worker sleeps to its release without subscribing to device events.
 
-Version 11 pairs a wake only when the timer interrupted the core 7 stream,
+The IRQ wrapper reads the counter on every core and stores the latest
+entry only on core 7. IRQs stay masked through the local timer stamp.
+The timer wrapper copies the entry when the expired compare matches the
+release. A vector stamp outside the release-to-dispatch interval leaves
+the wake unpaired.
+
+A pair also requires that the timer interrupted the core 7 stream,
 the scheduler requested a switch on that interrupt exit and a single
 selection resumed the reader. These intervals include cache stalls and
 any nested interrupts. They cannot identify time spent waiting on a lock.
@@ -67,6 +80,8 @@ any nested interrupts. They cannot identify time spent waiting on a lock.
 An unmatched wake contributes to the wake distribution and the tail but
 has no segment times. Check the unpaired count and compare throughput
 with an uninstrumented run. The timestamps add work to the wake path.
+The entry stamp and the two task pointers occupy separate cache lines
+from the other timestamps, so the diagnostic can change cache traffic.
 
 Check `control.deadlines_met` separately. Skipped slots or late
 reads are valid observations. Malformed results fail decoding.
