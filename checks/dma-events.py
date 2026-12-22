@@ -39,6 +39,7 @@ def main():
 static jmp_buf ended;
 static uint64_t time_us;
 static unsigned selected,site,phase,pending,answered,jobs,snapshots;
+static uint32_t copy_bytes;
 static unsigned char source[4096],destination[4096];
 static struct dma_event_result captured;
 uint64_t ss_counter_ticks(void){return time_us*24;}
@@ -54,7 +55,7 @@ void ss_wait_until(uint64_t until){
     time_us+=250; /* A preemption gap cannot move the requested deadline. */
     if(!pending){time_us=until;return;}
     if(selected==2&&pending==6){time_us=until;ss_fail(0x757);}
-    if(pending==3){memcpy(destination,source,sizeof(source));if(selected==1)destination[37]^=1;}
+    if(pending==3){memcpy(destination,source,copy_bytes);if(selected==1)destination[37]^=1;}
     answered=pending;pending=0;
 }
 static int operation(unsigned op){
@@ -63,7 +64,7 @@ static int operation(unsigned op){
     pending=op;return 0;
 }
 int ss_dma_open(struct ss_dma_buffers *out){int r=operation(1);if(r)*out=(struct ss_dma_buffers){source,destination,4096,0};return r;}
-int ss_dma_submit(void){return operation(2);}
+int ss_dma_submit_bytes(uint32_t n){assert(n==(jobs?1025:4096));copy_bytes=n;return operation(2);}
 int ss_dma_complete(void){int r=operation(3);if(r)++jobs;return r;}
 int ss_dma_reap(void){return operation(4);}
 int ss_dma_close(void){return operation(5);}
@@ -89,7 +90,7 @@ int main(int argc,char **argv){
     for(selected=0;selected<7;++selected){
         time_us=1;site=phase=pending=answered=jobs=snapshots=0;
         int result=setjmp(ended);if(!result)dma_events_main();
-        if(!selected){assert(result==2&&captured.jobs==2&&captured.compared_bytes==8192&&
+        if(!selected){assert(result==2&&captured.jobs==2&&captured.compared_bytes==5121&&
             captured.idle_end_us-captured.idle_begin_us==1000000&&captured.stopped.retired&&snapshots==7&&
             captured.job_irqs[0]==1&&captured.job_irqs[1]==1);
             FILE *f=fopen(argv[1],"wb");assert(f&&fwrite(&captured,sizeof(captured),1,f)==1&&fclose(f)==0);}

@@ -10,7 +10,7 @@ def decode(payload):
     if len(payload) != HEAD.size + 3 * SNAPSHOT.size + 32:
         raise ValueError('DMA diagnostic result size differs')
     magic, version, begin, end, jobs, compared = HEAD.unpack_from(payload)
-    if (magic, version, jobs, compared) != (0x31545645414d444f, 1, 2, 8192) or end < begin or end - begin < 1000000:
+    if (magic, version, jobs, compared) != (0x31545645414d444f, 2, 2, 5121) or end < begin or end - begin < 1000000:
         raise ValueError('DMA diagnostic identity, copy count or idle duration differs')
     records = [dict(zip(NAMES, SNAPSHOT.unpack_from(payload, HEAD.size + i * SNAPSHOT.size))) for i in range(3)]
     before, after, stopped = records

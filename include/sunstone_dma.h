@@ -1,12 +1,16 @@
 #ifndef SUNSTONE_DMA_H
 #define SUNSTONE_DMA_H
 #include <stdint.h>
-/* Fixed RAM-copy catalogue supplied by the selected OS service. Source and
- * destination remain reserved until return. CPU access is allowed only before
- * SUBMIT or after COMPLETE, and ends before REAP. All calls are nonblocking:
- * 1 completes, 0 is pending, -1 is a retained failure. */
+/* The application main task owns two reserved pages. Open, fill, submit,
+ * wait for completion, inspect the result and reap before reuse. Keep both
+ * pages untouched from the first submit until ss_dma_complete returns 1.
+ * Close before retirement. Calls return 1 on success, 0 while pending
+ * (retry the same operation and size), and -1 on refusal or failure. */
 struct ss_dma_buffers { void *source, *destination; uint32_t bytes, reserved; };
 int ss_dma_open(struct ss_dma_buffers *out);
+/* Copy the first 1..buffers.bytes bytes. The destination suffix is unchanged.
+ * ss_dma_submit copies the full buffer. Submission acknowledges the request. */
+int ss_dma_submit_bytes(uint32_t bytes);
 int ss_dma_submit(void);
 int ss_dma_complete(void);
 int ss_dma_reap(void);

@@ -785,20 +785,26 @@ static void test_ram_copy_lifecycle(void)
     const unsigned locks_before = lock_enters;
     const unsigned updates_before = shared_updates;
 
-    for (unsigned job = 0; job < 3u; ++job) {
+    assert(ss_dma_submit_bytes(0) == -1 && ss_dma_submit_bytes(bufs.bytes + 1) == -1);
+    const unsigned lengths[] = {4096, 1, 66, 1025};
+    for (unsigned job = 0; job < sizeof lengths / sizeof *lengths; ++job) {
+        const unsigned n = lengths[job];
         uint8_t *src = bufs.source, *dst = bufs.destination;
         for (unsigned i = 0; i < bufs.bytes; ++i) {
             src[i] = (uint8_t)(i * 19u + job * 41u);
             dst[i] = 0xa5u;
         }
-        assert(ss_dma_submit() == 0);
+        assert(ss_dma_submit_bytes(n) == 0);
+        assert(ss_dma_submit_bytes(n == 1 ? 2 : 1) == -1);
         pump_owner(4);
-        assert(ss_dma_submit() == 1);
-        /* IRQ fired and copy completed during pump_owner -> ss_dma_complete returns 1. */
+        assert(ss_dma_close() == -1);
+        assert(ss_dma_submit_bytes(n) == 1);
         pump_owner(4);
         assert(ss_dma_complete() == 1);
+        assert(dma.copy.cache_bytes == ((n + 63u) & ~63u));
+        assert(desc_word(dma.copy_desc, 3) == n);
         for (unsigned i = 0; i < bufs.bytes; ++i)
-            assert(dst[i] == (uint8_t)(i * 19u + job * 41u));
+            assert(dst[i] == (i < n ? (uint8_t)(i * 19u + job * 41u) : 0xa5u));
         assert(ss_dma_reap() == 0);
         pump_owner(4);
         assert(ss_dma_reap() == 1);
@@ -810,10 +816,11 @@ static void test_ram_copy_lifecycle(void)
     assert(shared_updates == updates_before);
 
     struct ss_dma_owner_stats s1 = {0};
-    assert(ss_dma_owner_stats(&s1) == 1 && s1.irqs >= 3u && s1.deadline_expiries == 0 && s1.retired == 0);
+    assert(ss_dma_owner_stats(&s1) == 1 && s1.irqs >= 4u && s1.deadline_expiries == 0 && s1.retired == 0);
 
     assert(ss_dma_close() == 0);
     pump_owner(4);
+    assert(ss_dma_retire() == -1); /* Collect the acknowledged close first. */
     assert(ss_dma_close() == 1);
     assert(ss_dma_retire() == 1);
     assert(ss_dma_owner_stats(&s1) == 1 && s1.retired == 1);

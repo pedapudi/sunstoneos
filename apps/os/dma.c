@@ -1,7 +1,7 @@
 /* DMA0 owner and RAM-copy service (include/sunstone_dma.h, apps/os/dma-internal.h):
  * one straight-line device owner task on core 0 serving DMA0 (0x04601000, GIC INTID 143):
  * - Channel 0: I2S0 capture or finite output (apps/os/audio.c)
- * - Channel 1: Fixed 4 KiB RAM-to-RAM copy service (ss_dma_*)
+ * - Channel 1: Up to 4 KiB RAM-to-RAM copy service (ss_dma_*)
  *
  * Secure EL3 opens DMA0 before EL1 starts (apps/os/dma-open.c: SEC=0xffff, AUTO_GATE=4,
  * CPU_ROUTE=0xffff, MCU_ROUTE=0, bus and MBUS gates open, all channels quiet). Until the
@@ -31,6 +31,7 @@
 #include "dma_address_width.h"
 #include "owner-memory.h"
 #include "sunstone_dma.h"
+#include "sunstone_cache_line.h"
 #include "sunstone_deadline.h"
 #include <string.h>
 
@@ -64,8 +65,10 @@ enum copy_phase {
     COPY_CLOSED, COPY_READY, COPY_RUNNING, COPY_RESULT_OK, COPY_FAULT,
 };
 enum copy_req_op {
-    COPY_REQ_NONE, COPY_REQ_OPEN, COPY_REQ_SUBMIT, COPY_REQ_REAP, COPY_REQ_CLOSE,
+    COPY_REQ_OPEN, COPY_REQ_SUBMIT, COPY_REQ_REAP, COPY_REQ_CLOSE,
 };
+
+enum copy_request { COPY_IDLE, COPY_PENDING, COPY_ACCEPTED, COPY_REFUSED };
 
 struct os_owner os_dma_owner = {.bound_us = DMA0_OWNER_BOUND_US};
 static StaticTask_t dma_tcb;
@@ -85,11 +88,12 @@ static struct {
     uint8_t *copy_data;       /* 2 * 4096 B: source, destination */
     struct a733_dma_descriptor *copy_desc; /* 1 * 4096 B below A733_DMA0_DESCRIPTOR_LIMIT */
     uint64_t copy_src_pa, copy_dst_pa, copy_desc_pa;
-    /* Channel 1 RAM-copy state (owner task writes phase/req_done; main task posts req_op/req_seq). */
+    /* Main publishes op and bytes once. The owner acknowledges the request
+     * separately from hardware completion and retains its cache span until drain. */
     struct {
-        atomic_uint phase;
-        atomic_uint req_op, req_seq, req_done;
-        atomic_int req_result;
+        atomic_uint phase, request;
+        enum copy_req_op op;
+        uint32_t bytes, cache_bytes;
         unsigned claimed, was_opened;
         uint32_t saved_desc;
         uint64_t deadline_us;
@@ -335,13 +339,15 @@ static int verify_adopted(void)
            os_owner_rd(DMA0_BASE + A733_DMA_REG_AUTO_GATE) == 4u;
 }
 
+static int copy_has_pending_req(void)
+{
+    return atomic_load_explicit(&dma.copy.request, memory_order_acquire) == COPY_PENDING;
+}
+
 static void copy_finish_req(int result)
 {
-    const unsigned seq = atomic_load_explicit(&dma.copy.req_seq, memory_order_acquire);
-    if (atomic_load_explicit(&dma.copy.req_done, memory_order_relaxed) != seq) {
-        atomic_store_explicit(&dma.copy.req_result, result, memory_order_relaxed);
-        atomic_store_explicit(&dma.copy.req_done, seq, memory_order_release);
-    }
+    if (copy_has_pending_req())
+        atomic_store_explicit(&dma.copy.request, result > 0 ? COPY_ACCEPTED : COPY_REFUSED, memory_order_release);
     os_application_wake_main();
 }
 
@@ -466,12 +472,6 @@ static int dma_close_all(void)
 }
 
 /* --- channel 1 RAM-copy service (owner task side) ------------------------------------------------------------------- */
-static int copy_has_pending_req(void)
-{
-    return atomic_load_explicit(&dma.copy.req_seq, memory_order_acquire) !=
-           atomic_load_explicit(&dma.copy.req_done, memory_order_relaxed);
-}
-
 static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
 {
     *active_out = 0;
@@ -501,7 +501,7 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
                     dma_fault(DMA_F_CH_STOP, 2);
                     return 0;
                 }
-                if (!os_dma0_cache(AARCH64_CACHE_INVALIDATE, dma.copy_data + DMA0_COPY_BYTES, DMA0_COPY_BYTES)) {
+                if (!os_dma0_cache(AARCH64_CACHE_INVALIDATE, dma.copy_data + DMA0_COPY_BYTES, dma.copy.cache_bytes)) {
                     dma_fault(DMA_F_CACHE, 2);
                     return 0;
                 }
@@ -518,9 +518,8 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
 
     /* 2. Process one queued command from the application main task. */
     if (!copy_has_pending_req()) return 0;
-    const unsigned op = atomic_load_explicit(&dma.copy.req_op, memory_order_acquire);
     int res = -1;
-    switch (op) {
+    switch (dma.copy.op) {
     case COPY_REQ_OPEN:
         if (phase != COPY_CLOSED || !dma.copy_data || !dma.copy_desc) break;
         if (!os_dma0_ensure()) return 0; /* dma_fault already completed the request with -1 */
@@ -537,15 +536,19 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
     case COPY_REQ_SUBMIT:
         if (phase != COPY_READY || !dma.copy.claimed) break;
         {
+            const uint32_t bytes = dma.copy.bytes;
+            const unsigned width = (bytes & 1u) ? 1 : (bytes & 2u) ? 2 : 4;
             const struct a733_dma_segment seg = {
-                .source = {.address = dma.copy_src_pa, .request = 0, .width = 4, .burst = 8},
-                .destination = {.address = dma.copy_dst_pa, .request = 0, .width = 4, .burst = 8},
-                .bytes = DMA0_COPY_BYTES,
+                .source = {.address = dma.copy_src_pa, .width = width, .burst = 8},
+                .destination = {.address = dma.copy_dst_pa, .width = width, .burst = 8},
+                .bytes = bytes,
             };
             if (a733_dma_build(dma.copy_desc, 1, dma.copy_desc_pa, &seg, 1) != A733_DMA_OK)
                 break;
-            if (!os_dma0_cache(AARCH64_CACHE_CLEAN, dma.copy_data, DMA0_COPY_BYTES) ||
-                !os_dma0_cache(AARCH64_CACHE_CLEAN_INVALIDATE, dma.copy_data + DMA0_COPY_BYTES, DMA0_COPY_BYTES) ||
+            /* The last line can contain dirty bytes beyond the transfer. Preserve them before invalidating. */
+            dma.copy.cache_bytes = (bytes + SS_CACHE_LINE - 1u) & ~(SS_CACHE_LINE - 1u);
+            if (!os_dma0_cache(AARCH64_CACHE_CLEAN, dma.copy_data, dma.copy.cache_bytes) ||
+                !os_dma0_cache(AARCH64_CACHE_CLEAN_INVALIDATE, dma.copy_data + DMA0_COPY_BYTES, dma.copy.cache_bytes) ||
                 !os_dma0_cache(AARCH64_CACHE_CLEAN, dma.copy_desc, A733_DMA_DESCRIPTOR_BYTES)) {
                 dma_fault(DMA_F_CACHE, 1);
                 return 0;
@@ -723,23 +726,20 @@ static int copy_caller_ok(void)
            !os_dma_return_ready() && !os_quiesce_requested(&os_dma_owner.quiesce);
 }
 
-static int copy_post(unsigned op)
+static int copy_post(enum copy_req_op op, uint32_t bytes)
 {
     if (!copy_caller_ok() || os_dma0_is_failed()) return -1;
-    const unsigned seq = atomic_load_explicit(&dma.copy.req_seq, memory_order_relaxed);
-    const unsigned done = atomic_load_explicit(&dma.copy.req_done, memory_order_acquire);
-    if (seq != done) {
-        /* A request is in flight: refuse a different op while waiting for it. */
-        if (atomic_load_explicit(&dma.copy.req_op, memory_order_relaxed) != op) return -1;
-        return 0;
+    const unsigned request = atomic_load_explicit(&dma.copy.request, memory_order_acquire);
+    if (request != COPY_IDLE) {
+        if (op != dma.copy.op || bytes != dma.copy.bytes) return -1;
+        if (request == COPY_PENDING) return 0;
+        atomic_store_explicit(&dma.copy.request, COPY_IDLE, memory_order_relaxed);
+        return request == COPY_ACCEPTED ? 1 : -1;
     }
-    if (atomic_load_explicit(&dma.copy.req_op, memory_order_relaxed) == op && seq != 0) {
-        /* This op just completed: consume its result once. */
-        atomic_store_explicit(&dma.copy.req_op, COPY_REQ_NONE, memory_order_relaxed);
-        return atomic_load_explicit(&dma.copy.req_result, memory_order_acquire);
-    }
-    atomic_store_explicit(&dma.copy.req_op, op, memory_order_relaxed);
-    atomic_store_explicit(&dma.copy.req_seq, seq + 1u, memory_order_release);
+    if (atomic_load_explicit(&dma.copy.phase, memory_order_acquire) == COPY_RUNNING) return -1;
+    dma.copy.op = op;
+    dma.copy.bytes = bytes;
+    atomic_store_explicit(&dma.copy.request, COPY_PENDING, memory_order_release);
     os_dma0_notify();
     return 0;
 }
@@ -748,13 +748,19 @@ int ss_dma_open(struct ss_dma_buffers *out)
 {
     if (!out || !copy_caller_ok() || os_dma0_is_failed()) return -1;
     if (!os_service_started(OS_SERVICE_DMA) && os_service_open(OS_SERVICE_DMA) < 0) return -1;
-    const int r = copy_post(COPY_REQ_OPEN);
+    const int r = copy_post(COPY_REQ_OPEN, 0);
     if (r != 1) return r;
     *out = (struct ss_dma_buffers){dma.copy_data, dma.copy_data + DMA0_COPY_BYTES, DMA0_COPY_BYTES, 0};
     return 1;
 }
 
-int ss_dma_submit(void) { return copy_post(COPY_REQ_SUBMIT); }
+int ss_dma_submit_bytes(uint32_t bytes)
+{
+    if (!bytes || bytes > DMA0_COPY_BYTES) return -1;
+    return copy_post(COPY_REQ_SUBMIT, bytes);
+}
+
+int ss_dma_submit(void) { return ss_dma_submit_bytes(DMA0_COPY_BYTES); }
 
 int ss_dma_complete(void)
 {
@@ -764,15 +770,15 @@ int ss_dma_complete(void)
     return phase == COPY_RESULT_OK ? 1 : -1;
 }
 
-int ss_dma_reap(void) { return copy_post(COPY_REQ_REAP); }
+int ss_dma_reap(void) { return copy_post(COPY_REQ_REAP, 0); }
 
-int ss_dma_close(void) { return copy_post(COPY_REQ_CLOSE); }
+int ss_dma_close(void) { return copy_post(COPY_REQ_CLOSE, 0); }
 
 int ss_dma_retire(void)
 {
     if (os_dma_return_ready()) return 1;
-    if (!copy_caller_ok() || !dma.copy.was_opened ||
-        atomic_load_explicit(&dma.copy.phase, memory_order_acquire) != COPY_CLOSED)
+    if (!copy_caller_ok() || atomic_load_explicit(&dma.copy.request, memory_order_acquire) != COPY_IDLE ||
+        atomic_load_explicit(&dma.copy.phase, memory_order_acquire) != COPY_CLOSED || !dma.copy.was_opened)
         return -1;
     atomic_store_explicit(&dma.copy_retired, 1, memory_order_release);
     return 1;

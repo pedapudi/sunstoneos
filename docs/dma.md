@@ -7,7 +7,7 @@ validates DMA0's inherited fabric and peripheral clock registers.
 One straight-line device owner task on core 0 ([apps/os/dma.c](../apps/os/dma.c),
 [apps/os/audio.c](../apps/os/audio.c), [apps/os/dma-internal.h](../apps/os/dma-internal.h))
 owns DMA0 (`0x04601000`, GIC INTID 143): channel 0 serves I2S0 microphone
-capture and channel 1 serves the fixed 4 KiB RAM-to-RAM copy service
+capture or playback and channel 1 serves RAM copies of up to 4 KiB
 ([include/sunstone_dma.h](../include/sunstone_dma.h)). Secure EL3 opens DMA0
 before EL1 starts ([apps/os/dma-open.c](../apps/os/dma-open.c)). Until the first
 copy or capture open, EL1 touches neither DMA0 nor its clock lease. On first use
@@ -203,6 +203,16 @@ peripheral, and descriptor mappings. The encoder does not validate the I/O memor
 management unit (IOMMU), cache ownership, or conflicts with other active channels.
 
 ## Controller ownership and completion
+
+The main task can copy a prefix of the two reserved pages with
+`ss_dma_submit_bytes(n)`. The original `ss_dma_submit()` copies all 4,096
+bytes. Both follow the same [submit, complete and reap protocol](../include/sunstone_dma.h).
+The pinned driver’s `sun6i_dma_prep_dma_memcpy` uses a linear descriptor
+with request 0, burst 8 and 4-byte widths. The OS keeps the exact byte
+count and uses the widest supported width that divides it. For linear
+memory the controller aligns its own bursts (A733 User Manual V1.00,
+§13.1.4.7). Cache maintenance covers whole 64-byte lines. Cleaning the
+destination before invalidating it preserves the rest of the final line.
 
 The core-0 owner task ([apps/os/dma.c](../apps/os/dma.c)) serializes channel 0
 (I2S0 RX) and channel 1 (4 KiB RAM copy) and handles INTID 143 directly:
