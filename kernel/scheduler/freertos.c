@@ -2153,7 +2153,10 @@ static SS_WAKE_HOT bool ssKernelServiceOnce(unsigned c, struct ssKernelCPU *cpu)
     }
     {
         SS_SERVICE_TRACE_BEGIN;
-        ss_owner_drain(&cpu->run, ssKernelInspect, NULL);
+        /* A local timeout often has no remote hints. The check at the
+         * end of this pass covers publications that race this one. */
+        if (ss_owner_has_pending(&cpu->run))
+            ss_owner_drain(&cpu->run, ssKernelInspect, NULL);
         SS_SERVICE_TRACE_END(c, 1);
     }
     if (!cpu->selecting) {
