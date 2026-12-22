@@ -520,7 +520,6 @@ static void teardown(void)
     }
     bt.stage=S_NONE;bt.phase=CLOSED;
 }
-static void wake_reader(void);
 /* A controller that has served is started again: its Reset ends whatever state the fault left. One that never started, or
  * whose port cannot be closed, ends the service: the application sees SS_BLUETOOTH_FAILED and takes what is queued. */
 static void fail(enum fault f,uint32_t detail)
@@ -534,11 +533,10 @@ static void fail(enum fault f,uint32_t detail)
          * Keep the reason for retrying but no identity or timing from the last start. */
         bt.status=(struct ss_bluetooth_status){.fault=bt.status.fault,.fault_detail=bt.status.fault_detail,
             .restarts=bt.status.restarts<UINT8_MAX?bt.status.restarts+1:UINT8_MAX};
-        publish(SS_BLUETOOTH_STARTING);
-        return;
     }
-    publish(SS_BLUETOOTH_FAILED);
-    if(ble.declared)wake_reader();
+    /* Close admission even for terminal failure. A caller that saw READY
+     * can still post a request and wakes the owner on leaving. */
+    publish(SS_BLUETOOTH_STARTING);
 }
 
 /* --- open ---------------------------------------------------------------------------------------------------------- */
@@ -781,7 +779,11 @@ static void scan_done(unsigned status)
 {
     struct ss_ble_event *e=slot(SS_BLE_EVENT_SCAN_DONE,0);
     e->status=(uint16_t)status;push();
-    scan.step=SC_NONE;scan.awaiting=0;
+    scan.step=SC_NONE;scan.awaiting=0;scan.end=0;
+}
+static void end_scan(void)
+{
+    if(atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel)||scan.step!=SC_NONE)scan_done(0x1f);
 }
 static void scan_issue(void)
 {
@@ -797,9 +799,17 @@ static void scan_issue(void)
     case SC_DISABLE:op=0x200c;p[0]=0;p[1]=0;n=2;break;
     default:return;
     }
-    const int r=bt_hci_request(&bt.hci,op,p,n,now_us()+COMMAND_US);
-    if(r<0){scan_done(0x1f);return;} /* Unspecified Error: the worker refused the command */
-    if(r==1){scan.awaiting=1;scan.op=op;scan.tag=bt.hci.command_tag;}
+    /* The command budget includes waiting for a credit. On acceptance
+     * HCI takes over the same deadline. Until then only disable can
+     * leave the controller scanning, so it requires recovery on failure. */
+    const uint64_t now=now_us();
+    if(!scan.end)scan.end=now+COMMAND_US;
+    const int expired=now>=scan.end;
+    const int r=expired?-1:bt_hci_request(&bt.hci,op,p,n,scan.end);
+    if(r<0){
+        if(scan.step==SC_DISABLE)ABANDON(expired?F_DEADLINE:F_LINK,op);
+        scan_done(0x1f);
+    }else if(r==1){scan.end=0;scan.awaiting=1;scan.op=op;scan.tag=bt.hci.command_tag;}
 }
 static void scan_advance(void)
 {
@@ -811,7 +821,10 @@ static void scan_advance(void)
     if(scan.awaiting)return;
     const unsigned stop=atomic_load_explicit(&scan.stop,memory_order_acquire);
     if(stop&&scan.step<=SC_ENABLE){scan_done(0);return;}
-    if(scan.step==SC_SCANNING&&(stop||now_us()>=scan.end))scan.step=SC_DISABLE;
+    if(scan.step==SC_SCANNING){
+        if(!stop&&now_us()<scan.end)return;
+        scan.step=SC_DISABLE;scan.end=0;
+    }
     scan_issue();
 }
 /* Whether advertising data lists the UUID: AD structures of length, type and data; types 0x02 and 0x03 list 16-bit
@@ -893,6 +906,11 @@ static int scan_record(const struct bt_h4_record *rec)
             return -2;
         }
 #endif
+        if(status&&scan.step==SC_DISABLE){
+            note(F_LINK,(uint32_t)scan.op<<16|event<<8|status);
+            scan_done(status);
+            return -2;
+        }
         if(status||scan.step==SC_DISABLE){scan_done(status);return 1;}
         if(scan.step==SC_PARAMS)scan.step=SC_ENABLE;
         else if(scan.step==SC_ENABLE){scan.end=now_us()+(uint64_t)scan.request.duration_ms*1000u;scan.step=SC_SCANNING;}
@@ -1677,6 +1695,7 @@ static void serve(void)
         }
         if(ble.declared&&!bt.classic_closing&&(bt.phase==OPEN||bt.phase==CLOSING)){
             scan_advance();
+            if(!active())return;
             adv_advance();
         }
         if(progress()!=before){looked=0;continue;}
@@ -1718,7 +1737,7 @@ static int links_ended(void)
     if(atomic_load_explicit(&bt.callers,memory_order_seq_cst))return 0;
     if(!ble.declared)return 1;
     atomic_store_explicit(&ble.blocked,1,memory_order_seq_cst); /* the reader's next take wakes the owner */
-    if(atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel)||scan.step!=SC_NONE)scan_done(0x1f);
+    end_scan();
     if(atomic_exchange_explicit(&adv.wanted,0,memory_order_acq_rel)){adv.step=ADV_PARAMS;adv_finish(0x1f);}
     else if(adv.step!=ADV_IDLE)adv_finish(0x1f);
     int all=1;
@@ -1855,9 +1874,15 @@ void os_bluetooth_poll(void)
         }
     }
     if(bt.phase==CLOSED||bt.phase==RETAINED){
-        if(atomic_load_explicit(&bt.state,memory_order_acquire)==SS_BLUETOOTH_STARTING){
+        /* Only DEVICES requests close. WORK may have suspended a caller
+         * inside a post, so report the port without waiting for or draining it. */
+        if(!closing&&atomic_load_explicit(&bt.state,memory_order_acquire)==SS_BLUETOOTH_STARTING){
+            /* Queue the last scan event before FAILED tells the reader to drain. */
+            if(atomic_load_explicit(&bt.callers,memory_order_seq_cst))return;
+            end_scan();
             if(!bt.status.fault)note(F_RADIO,1);
             publish(SS_BLUETOOTH_FAILED);
+            if(ble.declared)wake_reader();
         }
         atomic_store_explicit(&bt.closed,bt.phase==CLOSED?1u:2u,memory_order_release);
     }
@@ -1877,7 +1902,7 @@ uint64_t os_bluetooth_next_deadline(uint64_t until)
         const uint64_t h4=bt_h4_deadline(&bt.hci.transport,bound<next?bound:next);
         if(h4&&h4<next)next=h4;
         if(bt.hci.command!=BT_HCI_IDLE&&bt.hci.command_deadline<next)next=bt.hci.command_deadline;
-        if(scan.step==SC_SCANNING&&scan.end<next)next=scan.end;
+        if(!bt.classic_closing&&scan.end&&scan.end<next)next=scan.end;
         if(bt.classic)next=os_classic_deadline(next);
         if(ble.declared&&!bt.classic_closing){
             next=bt_le_next_deadline(&ble.le,next);

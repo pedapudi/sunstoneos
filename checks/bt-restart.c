@@ -35,7 +35,12 @@ const struct a733_uart_port_data *a733_uart_port_data(unsigned port){(void)port;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &now;}
 void os_service_ready(enum os_service s){(void)s;}
 static unsigned radio_absent,absent;
-void os_service_absent(enum os_service s){assert(radio_absent&&s==OS_SERVICE_BLUETOOTH);++absent;} /* one that served starts again */
+void os_service_absent(enum os_service s)
+{
+    assert((radio_absent||bt.phase==RETAINED)&&s==OS_SERVICE_BLUETOOTH);
+    if(bt.phase==RETAINED)assert(atomic_load(&ble.head)-atomic_load(&ble.tail)==1);
+    ++absent;
+}
 int os_service_failed(enum os_service s){assert(s==OS_SERVICE_RADIO);return (int)radio_absent;}
 static struct board_radio *module;
 struct board_radio *os_board_radio(void){return module;}
@@ -43,14 +48,14 @@ int a733_counter_clock_now(void *c,uint64_t *t){(void)c;*t=now;return 1;}
 /* Exercise the radio owner's real wake, drain and rearm paths with an empty
  * HCI queue. A UART interrupt can arrive during a software request. */
 struct board_application board;
-static unsigned masks,rearms,interrupt_during_step,can_rearm=1,notifications;
+static unsigned refuse_mask,masks,rearms,interrupt_during_step,can_rearm=1,notifications;
 void radio_notify(TaskHandle_t task){assert(task==&notifications);++notifications;}
 uint64_t bt_h4_deadline(const struct bt_h4 *t,uint64_t until){assert(t==&bt.hci.transport);return until;}
 int gicv3_spi_mask(const struct gicv3_spi *line)
 {
     assert(line==&bt.gic&&masks==rearms);
     ++masks;
-    return 1;
+    return !refuse_mask;
 }
 int gicv3_spi_rearm(const struct gicv3_spi *line)
 {
@@ -63,7 +68,7 @@ int bt_hci_step(struct bt_hci *h,unsigned budget,uint64_t deadline)
 {
     assert(h==&bt.hci&&budget&&deadline>now);
     if(interrupt_during_step){interrupt_during_step=0;os_bluetooth_irq();}
-    return !hci_fails;
+    return !hci_fails&&(h->command==BT_HCI_IDLE||now<h->command_deadline);
 }
 static struct bt_h4_record completion;
 const struct bt_h4_record *bt_hci_next(const struct bt_hci *h)
@@ -163,7 +168,7 @@ static void serving(void)
 {
     ble.ring=ble_config->event_storage;ble.data_limit=ble_config->events;
     ble.capacity=ble_config->events+SS_BLE_LINK_EVENTS*ble_config->links+3u;
-    bt.hci.self=&bt.hci;bt.hci.state=BT_HCI_IDENTIFIED;
+    bt.hci.self=&bt.hci;bt.hci.state=BT_HCI_IDENTIFIED;bt.hci.credits=1;
     assert(bt_le_init(&ble.le,&bt.hci,COMMAND_US,&link_at(0)->le,ble_config->link_bytes,ble_config->links,ble_config->att_mtu)==1);
     ble.declared=1;bt.phase=OPEN;bt.status.ready_us=now;
     publish(SS_BLUETOOTH_READY);
@@ -249,11 +254,14 @@ static void status_meets_restart(void)
     assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_READY&&s.restarts==1);
     assert(s.ready_us==now&&s.fault==F_LINK&&s.reports_received==1);
 }
-static unsigned scan_commands;
+static unsigned scan_commands,scan_attempts;
 int bt_hci_request(struct bt_hci *h,uint16_t op,const uint8_t *p,size_t n,uint64_t deadline)
 {
     assert(h==&bt.hci&&p&&deadline>now);
     assert((op==0x200b&&n==7&&!p[0])||(op==0x200c&&n==2&&p[0]==(scan.step==SC_ENABLE)));
+    ++scan_attempts;
+    if(!h->credits)return 0;
+    h->command_deadline=deadline;
     h->command_tag=++scan_commands;
     return 1;
 }
@@ -334,9 +342,10 @@ static void no_radio(void)
 void ss_radio_status(struct ss_radio_status *out){*out=(struct ss_radio_status){.stage=5,.done=1};}
 void ss_progress(void){}
 uint64_t ss_counter_ticks(void){return now*24;}
+static uint8_t command_status;
 void ss_wait_until(uint64_t until)
 {
-    uint8_t cc[]={0x0e,4,1,(uint8_t)scan.op,(uint8_t)(scan.op>>8),0};
+    uint8_t cc[]={0x0e,4,1,(uint8_t)scan.op,(uint8_t)(scan.op>>8),command_status};
     if(scan.awaiting){
         now+=50;
         completion=(struct bt_h4_record){.storage={cc,sizeof(cc)},.type=4,.length=sizeof(cc),.tag=scan.tag,.owner=BT_H4_COMPLETE};
@@ -356,6 +365,142 @@ void ss_wait_until(uint64_t until)
         ble.le.state=BT_LE_IDLE;
     }
 }
+static const struct ss_ble_scan passive={.interval=16,.window=8,.duration_ms=1000};
+static uint64_t disable_without_credit(int cancel)
+{
+    ble.le.state=BT_LE_IDLE;
+    bt.hci.credits=1;
+    assert(ss_ble_scan(&passive)==1);
+    os_bluetooth_poll();
+    assert(scan.awaiting&&scan.step==SC_PARAMS);
+    ss_wait_until(UINT64_MAX);
+    assert(scan.awaiting&&scan.step==SC_ENABLE);
+    ss_wait_until(UINT64_MAX);
+    assert(scan.step==SC_SCANNING);
+    if(cancel)assert(ss_ble_scan_stop()==1);
+    else now+=passive.duration_ms*1000u;
+    bt.hci.credits=0;
+    os_bluetooth_poll();
+    assert(scan.step==SC_DISABLE&&!scan.awaiting&&os_bluetooth_next_deadline(UINT64_MAX)==now+COMMAND_US);
+    return now+COMMAND_US;
+}
+/* A Command Complete can leave zero credits. Subsequent independent
+ * credit updates must not renew a command's original deadline. */
+static void scan_credit_waits(void)
+{
+    struct ss_ble_event e;
+    ble.le.state=BT_LE_IDLE;
+    bt.hci.credits=0;
+    assert(ss_ble_scan(&passive)==1);
+    os_bluetooth_poll();
+    assert(scan.step==SC_PARAMS&&!scan.awaiting&&os_bluetooth_next_deadline(UINT64_MAX)==now+COMMAND_US);
+    const unsigned attempts=scan_attempts;
+    os_bluetooth_poll();
+    assert(scan_attempts==attempts); /* no work or timer due */
+    now+=COMMAND_US;
+    os_bluetooth_poll();
+    assert(bt.phase==OPEN&&ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x1f&&!ss_ble_event(&e));
+
+    const uint64_t end=disable_without_credit(1);
+    now+=COMMAND_US/2;
+    os_classic_notify();
+    os_bluetooth_poll();
+    assert(os_bluetooth_next_deadline(UINT64_MAX)==end&&!ss_ble_event(&e));
+    bt.hci.credits=1;
+    os_classic_notify();
+    os_bluetooth_poll();
+    assert(scan.awaiting&&bt.hci.command_deadline==end);
+    ss_wait_until(UINT64_MAX);
+    assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&!e.status&&!ss_ble_event(&e));
+
+    now=disable_without_credit(0);
+    os_bluetooth_poll();
+    assert(bt.phase==ENDING&&bt.status.fault==F_DEADLINE&&os_bluetooth_next_deadline(UINT64_MAX)==now+RESTART_US);
+    assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x1f&&!ss_ble_event(&e));
+    restart();
+
+    disable_without_credit(1);
+    bt.hci.credits=1;
+    os_classic_notify();
+    os_bluetooth_poll();
+    command_status=0x0c; /* Command Disallowed */
+    ss_wait_until(UINT64_MAX);
+    command_status=0;
+    assert(bt.phase==ENDING&&bt.status.fault==F_LINK&&bt.status.fault_detail==0x200c0e0c);
+    assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x0c&&!ss_ble_event(&e));
+    restart();
+    puts("Scan setup expires without a command. Missing credits or a refused disable trigger recovery.");
+}
+/* WORK suspended the caller between posting its scan and leaving the call.
+ * DEVICES must report the hardware outcome without waiting for that task. */
+static void shutdown_during_scan(int retained)
+{
+    serving();
+    assert(ble_enter()==1);
+    atomic_store(&scan.running,1);
+    scan.request=passive;
+    atomic_store(&scan.wanted,1);
+    if(retained){bt.stage=S_IRQ;refuse_mask=1;}
+    hci_fails=1;
+    os_classic_notify();
+    os_bluetooth_poll();
+    assert(!os_bluetooth_closed()&&bt.phase==(retained?RETAINED:ENDING));
+    atomic_store(&bt.close_wanted,1);
+    os_bluetooth_poll();
+    assert(os_bluetooth_closed()==(retained?-1:1));
+    assert(atomic_load(&bt.callers)==1&&atomic_load(&scan.wanted)&&!atomic_load(&ble.head));
+    assert(os_bluetooth_next_deadline(UINT64_MAX)==UINT64_MAX);
+}
+/* Refuse teardown before the owner starts a scan or while it is disabling one. */
+static void retained_scan(const char *when)
+{
+    serving();
+    struct ss_ble_event e;
+    struct ss_bluetooth_status s;
+    const int late=!strcmp(when,"late"),blocked=!strcmp(when,"blocked");
+    if(late||!strcmp(when,"posted")){
+        if(late)assert(ble_enter()==1);
+        else assert(ss_ble_scan(&passive)==1);
+        hci_fails=1;
+        os_classic_notify();
+    }else{
+        const uint64_t deadline=disable_without_credit(1);
+        if(!blocked){
+            bt.hci.credits=1;
+            os_classic_notify();
+            os_bluetooth_poll();
+            assert(scan.awaiting&&bt.hci.command_deadline==deadline);
+            bt.hci.command=BT_HCI_WAITING;
+        }
+        now=deadline;
+    }
+    bt.stage=S_IRQ;
+    refuse_mask=1;
+    os_bluetooth_poll();
+    if(late){
+        /* Resume a caller that saw READY before the fault. Its first
+         * notification may reach the owner before it leaves the call. */
+        assert(!absent&&ble_ready()==0&&!ss_ble_event(&e));
+        atomic_store(&scan.running,1);
+        scan.request=passive;
+        atomic_store(&scan.wanted,1);
+        wake_owner();
+        os_bluetooth_poll();
+        assert(!absent&&!ss_ble_event(&e));
+        atomic_store(&bt.pending,0);
+        ble_leave(NULL);
+        assert(atomic_load(&bt.pending)==TASK_PENDING);
+        os_bluetooth_poll();
+    }
+    assert(masks==1&&absent==1&&bt.phase==RETAINED&&os_bluetooth_closed()==-1);
+    assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_FAILED&&!s.restarts);
+    assert(s.fault==(blocked?F_DEADLINE:F_HCI)&&!atomic_load(&scan.wanted));
+    assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x1f);
+    assert(!atomic_load(&scan.running)&&ss_ble_scan(&passive)==-1);
+    now+=RESTART_US;
+    os_bluetooth_poll();
+    assert(bt.phase==RETAINED&&masks==1&&!ss_ble_event(&e)&&os_bluetooth_next_deadline(UINT64_MAX)==UINT64_MAX);
+}
 void ss_fail(uint32_t detail){fprintf(stderr,"case failed at %u\n",detail);abort();}
 void ss_finish(const void *out,size_t bytes)
 {
@@ -371,6 +516,12 @@ int main(int argc,char **argv)
         ble.le.state=BT_LE_IDLE;
         bt_check_le_restart();
     }
+    if(argc==2){
+        if(!strcmp(argv[1],"shutdown"))shutdown_during_scan(0);
+        else if(!strcmp(argv[1],"shutdown-retained"))shutdown_during_scan(1);
+        else retained_scan(argv[1]);
+        return 0;
+    }
     interrupt_waits();
     serving();
     stop_scan_during_setup();
@@ -380,6 +531,7 @@ int main(int argc,char **argv)
     packet_under_way();
     late_requests();
     assert(ss_ble_disconnect(0)==-1&&!atomic_load(&bt.callers));
+    scan_credit_waits();
     idle_restart();
     no_radio();
     puts("A Bluetooth restart waits for the application's calls, ends each link once and leaves no request behind.");
