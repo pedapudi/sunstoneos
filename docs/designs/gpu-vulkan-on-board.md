@@ -104,14 +104,22 @@ The one-queue llvmpipe reference omits the reverse dependency. The decoder
 distinguishes discrepancies near edges from discrepancies in the interior.
 [Cube inputs and result format](../../apps/vulkan-cube/README.md)
 
-The optional inference workload submits one resident ShuffleNetV2 job on
-CPU1 before each draw pair. Both fences were observed before the NPU
-interrupt in all 30 pairs. The median overlap was 1.941 ms from draw
-submission to fence observation inside the NPU acceptance-to-IRQ interval.
-Both intervals include software delays. The two output bytes check the
-graph submission path only. They cannot establish model accuracy or
-simultaneous hardware execution.
-[Board record](../evidence/gpu-vulkan-on-board.jsonl) `1797954021670157014-fc942137`.
+The optional workload keeps a resident NPU graph on CPU1. It submits
+one job before each pair of draws. The speech case uses graph 96 of
+the [Mimus corpus](../status/mimus.md#transcript-differences) and alternates
+the first and last subsampling tiles of recording 30. The two simulator
+references differ at 22,518 of 22,528 elements. Each submission must
+overwrite the output and match all 45,056 bytes, including padding.
+
+On port 3-1 both draw fences completed before the corresponding NPU
+interrupt in all 30 pairs. The median NPU acceptance-to-IRQ interval
+was 5.294 ms. Draw submission through fence observation occupied a median
+1.832 ms inside that interval. These windows include software delays.
+The counters cannot isolate simultaneous hardware execution. The
+single-input ShuffleNetV2 case checks two saturated bytes, so use the
+alternating inputs to check output freshness.
+[Board records](../evidence/gpu-vulkan-on-board.jsonl) `1797955774100901580-bb9fcec5`
+and `1797954021670157014-fc942137`.
 
 ## Vulkan compute throughput
 

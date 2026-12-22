@@ -94,7 +94,10 @@ complement of the expected byte, so the comparison catches unwritten bytes.
 After submission it signals the main task to start drawing. It waits for
 the NPU fence, acquires the output and compares every byte before accepting
 another pair. It drains the last job and closes the queue even if Vulkan
-returns an error.
+returns an error. The main task allows 750 ms for each acknowledgment.
+Failure 7 reports the last startup site. Values 10, 11 and 12 identify
+service open, queue open and tensor registration. Failure 20 reports
+the draw pair, or 30 for shutdown.
 
 Version 4 uses 2,704 bytes. It adds a job count, 30 sets of timestamps, a
 mismatch mask and the worker core. Bit zero marks a mismatch on the first

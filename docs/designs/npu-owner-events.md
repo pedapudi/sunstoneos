@@ -27,6 +27,15 @@ collects without blocking, waits until an absolute two-second reply limit,
 then checks the queue again. Fault images retain their eight-second window.
 Once the OS stops, the stop cutoff bounds each window (`apps/os/npu.c`).
 
+A resident queue can publish its first load while the controller is still
+booting. OPEN has already replied at that point. The worker remembers the
+resident owner until bootstrap settles, then wakes it once to retry the
+load or observe the fault. The notification survives an early interrupt.
+Other clients keep their normal reply path. Case 33 in
+[the service check](../../checks/os-npu-service.c) defers the interrupt
+until after the first load and checks both READY and a bootstrap MMU fault.
+The test requires an event before the wait expires.
+
 A ready interrupt-bound service waits indefinitely for a request. An active
 job waits for its interrupt or controller deadline. GIC propagation, full idle
 after a latched event, and cancellation acknowledgment have no further

@@ -34,8 +34,10 @@ controller and a late interrupt produces no second reply.
 ## Capabilities
 
 The following board results use finite returning images on ports 3-1 and 3-3.
-In the [paired graphics run](gpu.md), 30 resident ShuffleNetV2 jobs on
-CPU1 overlapped Vulkan draw windows. All 30 IRQ timestamps were present.
+The [paired graphics workload](gpu.md) alternated two speech tiles on CPU1.
+All 30 resident jobs matched the full reference. Both Vulkan fences in
+each pair completed before its NPU interrupt. The [owner event check](../designs/npu-owner-events.md)
+covers deferred queue startup and bootstrap failure on the host.
 The [warm speech corpus](mimus.md) used 9,858 jobs for 32 recordings.
 Feature checksums matched on every recording. Five transcripts differed
 from the CPU reference.

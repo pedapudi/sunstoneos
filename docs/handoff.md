@@ -44,7 +44,7 @@ passed all of them. Host models check software behavior. Only the
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU stepped down and recovered at a 44 °C test trip with both accelerator queues open. | Production trips, live accelerator transitions and management firmware handoff |
-| [GPU](status/gpu.md) | 60 exact Vulkan frames on two queues alongside 30 matching ShuffleNetV2 results, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA, sustained rendering and live power transitions |
+| [GPU](status/gpu.md) | 60 exact Vulkan frames on two queues alongside 30 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA, sustained rendering and live power transitions |
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure and idle clock gating | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
@@ -88,7 +88,11 @@ passed all of them. Host models check software behavior. Only the
 ## Development follow-ups
 
 **Application placement.** The OS preserves the affinity requested at init.
-Pin an NPU queue producer to `ss_npu_core()` before opening the queue. On
+Pin an NPU queue producer to `ss_npu_core()` before opening the queue.
+The [paired rendering check](designs/gpu-vulkan-on-board.md) uses two alternating
+speech tiles. The resident owner wakes when bootstrap settles, including
+a terminal fault. The OS reserves the [NPU pool](designs/npu-resources.md#the-pool)
+on the runtime’s 2 MiB group boundary. On
 3-1 the [two-fetch Swish and multiply pair](npu.md#prepare-swish-and-multiplication-across-two-fetches)
 verified both outputs after gated idle and replay. The [speech workload](status/mimus.md)
 alternated 90 and 512 frames for 210 transcriptions on eight CPU workers with
