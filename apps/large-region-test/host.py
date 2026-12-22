@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Decode the large-region-test result (apps/large-region-test/main.c): the read of /input/read-test into acquired memory,
 the bandwidth passes over that memory and, in a card boot, the SD owner's wait snapshots."""
+import hashlib
 import struct
 
 TAG_DONE = 0x4C52544F4E45
@@ -37,9 +38,75 @@ def stats(payload, offset):
                 wake_p99_us=wake_quantile(bins, count, 0.99) if count else None)
 
 
+SD_TAG = 0x5344524541443031
+SD_STEPS = ('ok', 'input', 'memory', 'open', 'card', 'limit', 'stats', 'read', 'data', 'recovery')
+SD_BYTES = 16384 * 512
+
+
+def sd_reference(install):
+    """Validate the retained slot B record from run 1797510258933197280-94062a16."""
+    start = 392192
+    header = install[start - 512:start]
+    if struct.unpack_from('<8sIIQQQ', header) != (b'SSINST01', 1, 1, 20500 * 512, 90112, 20499):
+        raise ValueError('Unexpected slot B extent.')
+    digest = hashlib.sha256(install[start:start + 20499 * 512]).digest()
+    if digest != header[40:72] or digest.hex() != 'ef42c3a04a8ddfd68633186865ded96a7d66de12559d8ff4f981d174c6d8005c':
+        raise ValueError('Slot B differs from the retained installation.')
+    return install[start:start + SD_BYTES]
+
+
+def decode_sd(payload):
+    tag, capacity, first, sectors, *words = struct.unpack_from('<4Q8I', payload)
+    cid = ''.join(f'{word:08x}' for word in words[:4])
+    limit, step, completed, mismatch = words[4:]
+    flags, hz, tune, log, faults, *diagnostic = struct.unpack_from('<9Q', payload, 64)
+    ticks = struct.unpack_from('<22I4Q', payload, 136 + 2 * STATS.size)
+    passes = []
+    at = 0
+    for index, size in enumerate((2040, 8192, 8192, 2040)):
+        lengths = [size] * (16384 // size)
+        if 16384 % size:
+            lengths.append(16384 % size)
+        elapsed = ticks[22 + index] / 24
+        # read_attempt_us at four-bit SDR104. Request times also include
+        # scheduling and copying, outside the controller's deadline.
+        budgets = [101032 + (n * 1042 * 1000000 + hz - 1) // hz for n in lengths] if hz else []
+        passes.append(dict(limit=size, sectors=lengths, attempt_budget_us=budgets,
+                           request_us=[t / 24 for t in ticks[at:at + len(lengths)]],
+                           elapsed_us=elapsed, mb_s=SD_BYTES / elapsed if elapsed else None))
+        at += len(lengths)
+    return dict(tag=tag, capacity=capacity, first=first, sectors=sectors, cid=cid, limit=limit,
+                step=SD_STEPS[step] if step < len(SD_STEPS) else step, completed=completed,
+                mismatch=mismatch if step == 8 else None, mode=flags, hz=hz, tune=tune, log=log,
+                restarts=flags >> 40 & 255, faults=faults, diagnostic=diagnostic,
+                before=stats(payload, 136), after=stats(payload, 136 + STATS.size), passes=passes)
+
+
+def sd_failures(d):
+    errors = []
+    if d['step'] != 'ok' or d['completed'] != 22:
+        errors.append(f"SD comparison stopped at {d['step']} after {d['completed']} requests.")
+    if (d['cid'], d['capacity'], d['first'], d['sectors'], d['limit']) != (
+            '2750485344363447606832ea2f01a61d', 122138624, 90112, 16384, 8192):
+        errors.append('Card identity, extent or command limit differs.')
+    if d['mode'] & 0x1f1 != 0x131 or d['hz'] != 200000000 or d['restarts'] or d['faults'] or d['diagnostic'][0]:
+        errors.append('The card did not sustain 200 MHz SDR104 without recovery.')
+    before, after = d['before'], d['after']
+    if (after['irq_cores'] != 1 or sum(after['irq_entries']) <= sum(before['irq_entries']) or
+            after['irq_stray'] or after['irq_recheck']):
+        errors.append('SD interrupts were missing, misrouted, stray or late.')
+    for run in d['passes']:
+        if not all(run['request_us']) or sum(run['request_us']) > run['elapsed_us'] + 1 / 24:
+            errors.append('Incomplete SD timing observations.')
+            break
+    return errors
+
+
 def decode(payload):
     if len(payload) != 512:
         raise ValueError('The region result must contain 512 bytes.')
+    if struct.unpack_from('<Q', payload)[0] == SD_TAG:
+        return decode_sd(payload)
     words = struct.unpack_from('<27Q', payload)
     magic, idle_us = struct.unpack_from('<2Q', payload, 216)
     if words[0] != TAG_DONE:
@@ -68,6 +135,8 @@ def decode(payload):
 
 
 def failures(decoded):
+    if decoded['tag'] == SD_TAG:
+        return sd_failures(decoded)
     errors = []
     if decoded['tag'] != TAG_DONE or decoded['state'] != 2 or decoded['error'] or not decoded['file_bytes']:
         return ['/input/read-test did not read (step %s, status %s).' % (decoded.get('step'), decoded['error'])]

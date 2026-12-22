@@ -60,7 +60,8 @@ overlap with loader close. [Owner audit](../designs/failure-return-audit.md) · 
 | --- | --- | --- | --- |
 | PIO read at 50 MHz, four-bit, 3.3 V | Board | 21.4 to 21.9 MB/s per request | `1793602100319385552-a0551753` |
 | Descriptor DMA read of 64 KiB | Board | Sixteen descriptors completed in 3,332 µs. CRCs matched PIO. | [DMA evidence](../evidence/sd-dma.jsonl), `sd-dma-chain-read` |
-| [Configurable FAT32 reads](../sd-card.md#5-read-protocol) | Host controller and owner models | An 8,193-sector extent took five requests at the 2,040-sector default and two with a 4 MiB limit. Physical timing and data checks at 4 MiB remain open. | [Controller](../../checks/sunxi-mmc-write-dma.c), [owner](../../checks/os-quiesce-storage-wait.c) |
+| [Configurable FAT32 reads](../sd-card.md#5-read-protocol) | Host controller and owner models | An 8,193-sector extent took five requests at the 2,040-sector default and two with a 4 MiB limit. | [Controller](../../checks/sunxi-mmc-write-dma.c), [owner](../../checks/os-quiesce-storage-wait.c) |
+| [Physical reads through the SD owner](../sd-card.md#5-read-protocol) | Board on 3-1 | Two passes per limit over the same 8 MiB at 200 MHz reached 89.27 MB/s with 2,040 sectors and 91.50 MB/s with 8,192. Every byte matched. | [`1797953275068285711-d82e101f`](../evidence/storage.jsonl) |
 | SD Status (ACMD13) and FAT32 mount | Board | 4 MiB allocation unit reported in 519 µs | `1793612289390889939-c86b87e7`, `1793602559946667231-3a060254` |
 | Read after 1.8 V re-entry | Board on 3-3 | SDR25 at 21.4 MB/s per request. The SDR50 recovery probe tuned at 100 MHz and read at 39.2 MB/s per request. | `1793649661736969334-9742cb48`, `1793667245855934208-55d19b3c` |
 | SDR104 read at 200 MHz, 1.8 V | Board on both ports | 512 MiB file at 40.43 MB/s on 3-3 and 4,211,200-byte raw load at 86.17 MB/s on 3-1. Both digests matched. | `1796969303767411811-16098c46`, `1796969303782380014-8ee9ba71` |
@@ -105,7 +106,7 @@ overlap with loader close. [Owner audit](../designs/failure-return-audit.md) · 
 Board results are in [the storage evidence](../evidence/storage.jsonl). Add records with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl).
 
 <!-- evidence-table:begin -->
-112 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+113 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -221,4 +222,5 @@ Board results are in [the storage evidence](../evidence/storage.jsonl). Add reco
 | `1797800381658121554-7fe5aaa8` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 14.505 s, extent_sectors 22, written_bytes 11776 B, mismatches 0, write_time 0.006556 s, readback_time 0.001699 s |
 | `1797800396997372917-704e5bac` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.469 s, extent_sectors 22, written_bytes 11776 B, mismatches 0, write_time 0.006555 s, readback_time 0.001701 s |
 | `1797800411330158132-96ddf06c` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.565 s, extent_sectors 482, written_bytes 247296 B, mismatches 0, write_time 0.03569 s, readback_time 0.025244 s |
+| `1797953275068285711-d82e101f` | 2026-12-22 | 3-1 | `b0f2e761a175` | returned | passed | run_total 35.043 s, requests 22, interrupts 22, mismatches 0, restarts 0, irq_rechecks 0, pass_one 93.887 ms, pass_two 91.676 ms, pass_three 91.672 ms, pass_four 94.049 ms, rate_2040 89.271 MB/s, rate_8192 91.505 MB/s, max_request_2040 11.936 ms, max_request_8192 46.039 ms |
 <!-- evidence-table:end -->

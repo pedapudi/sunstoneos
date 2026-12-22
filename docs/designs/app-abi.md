@@ -26,7 +26,9 @@ and run an application against this interface.
 
 - `include/sunstone_app.h`: the application calls and the init-hook calls that
   place the main task.
-- `include/sunstone_storage.h`: the file calls on the volume.
+- `include/sunstone_storage.h` provides volume file operations and bench
+  access to the physical card. [Read-only comparisons](../sd-card.md#5-read-protocol)
+  use `ss_card_open_read_only` without write approval.
 - `include/sunstone_host.h`: the host frame and result layouts, which the OS
   and host tools share. Applications do not read them.
 - `apps/os/os-services.h`: the service table (`OS_SERVICE_ROWS`), each service

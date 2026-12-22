@@ -27,7 +27,7 @@ static struct sunxi_mmc_result result;
 static struct sunxi_mmc_card card={.card_hz=25000000,.bus_width=4,.sectors=32768};
 enum { SD_WRITE_DENIED, SD_WRITE_BENCH, SD_WRITE_CARD, SD_MEDIA_RETIRED };
 static atomic_uchar write_policy;
-static const struct os_boot test_boot;
+static struct os_boot test_boot;
 const struct os_boot *os_boot(void){return &test_boot;}
 static uint64_t last_sector;
 static uint32_t last_count;
@@ -191,11 +191,23 @@ static int sunstone_deadline_wait_until(uint64_t until)
 enum { K_READ, FILE_SECTORS = 8193 };
 struct request { unsigned kind; uint64_t sector; uint32_t count; uint8_t *buffer; };
 static int writer_slot;
+static atomic_int card_client;
+static int reader_starts;
+static int start(void) {++reader_starts; return 1;}
+static int admitted(void) {return atomic_load(&write_policy) == SD_WRITE_BENCH;}
+static const struct os_sd_hw *hw;
 static int post(int *,struct request *,int);
 #include "storage-native-wait-model.h"
 static int post(int *slot,struct request *r,int wait)
 {
     assert(slot==&writer_slot && wait && r->kind==K_READ);
+    if (scenario >= 20) {
+        assert(reader_starts == 1 && !starts);
+        last_sector=0;
+        last_count=1;
+        last_dma=buffers;
+        return sd_read(NULL,r->sector,r->count,r->buffer);
+    }
     last_sector=8u+(uint64_t)starts*OS_SD_READ_SECTORS;
     last_count=FILE_SECTORS-(uint32_t)starts*OS_SD_READ_SECTORS;
     if(last_count>OS_SD_READ_SECTORS)last_count=OS_SD_READ_SECTORS;
@@ -246,6 +258,28 @@ int main(int argc,char **argv)
         assert(!sd_read(NULL,8,OS_SD_READ_SECTORS+1u,out));
         assert(!starts);
         memset(out,0xa5,sizeof out);
+        if(scenario>=20){
+            const uint32_t identity[4]={1,2,3,4};
+            struct os_sd_hw reader={.cid=identity,.sectors=card.sectors,.sector_addressed=scenario==20,.write_admitted=admitted};
+            hw=&reader;
+            uint32_t cid[4],limit;
+            struct fat32_device device;
+            test_boot.boot_source=A733_BOOT_SOURCE_CARD;
+            assert(!ss_card_open_read_only(&device,cid,1,&limit));
+            test_boot.boot_source=A733_BOOT_SOURCE_BENCH;
+            test_boot.bench_sd_write.sectors=card.sectors;
+            assert(!ss_card_open_read_only(&device,cid,1,&limit));
+            test_boot.bench_sd_write.sectors=0;
+            assert(!ss_card_open_read_only(&device,cid,OS_SD_READ_SECTORS+1,&limit));
+            assert(limit==OS_SD_READ_SECTORS && !card_client && !reader_starts && !starts);
+            /* Even a card refused after identification has a collected read for close_ready. */
+            int ok=ss_card_open_read_only(&device,cid,OS_SD_READ_SECTORS,&limit);
+            assert(ok==(scenario==20) && card_client==1 && reader_starts==1 && starts==1 && takes==1 && result.received==512);
+            if(ok)assert(!memcmp(cid,identity,sizeof cid) && device.sectors==card.sectors && device.read==writer_read);
+            assert(!ss_card_open_read_only(&device,cid,1,&limit) && reader_starts==1);
+            puts("PASS bench reader preflight and collected sector zero before card checks");
+            return 0;
+        }
         /* A resolved file with 65 adjacent 64 KiB clusters in the cached FAT sector. */
         uint8_t fat[512]={0};
         for(unsigned c=2;c<66;++c)fat[c*4]=(uint8_t)(c+1);

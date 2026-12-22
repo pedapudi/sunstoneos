@@ -48,7 +48,7 @@ Each layer owns one thing and calls only the layer below it.
 - **Core.** `sunxi_mmc.c:sunxi_mmc_poll` advances a state machine (`sunxi_mmc.c:command_step` for one command, `protocol` for the sequence) by bounded steps, and never blocks. It has no hardware ownership: every register access goes through `struct sunxi_mmc_ops`, which the platform supplies. It reports a state (`SUNXI_MMC_IDENTIFY`, `READY`, `READING`, `WRITING`, `DONE`, `FAULT`) and a wait hint (`sunxi_mmc_wait_hint`: none, an interrupt, or a timer) so that the caller can sleep instead of polling.
 - **Platform.** `a733_mmc_platform.c` leases the clocks, pins and rails from the OS providers, checks through an open and a restart that the clock, rails, pin bank and GIC line are in the state the core assumes (`running`), and before each transfer that it still holds its leases and that the card is present, and gives every operation an absolute deadline. A violated check retains the platform: it keeps its leases and refuses all further operations (`fail_at`). Register accesses pass through `a733_mmc_platform_native.c:a733_mmc_platform_native_address_selected`, which admits only the SMHC0 registers the core uses and CMD25 and the write threshold only after a verified bounds object is bound (`a733_mmc_platform_native_bind_bounds`). Every OS image links this write path; the card's write fence decides where it may write (section 9). A read-only build (`SUNXI_MMC_READ_ONLY`, the raw probes) contains no write command; `checks/sd-read-only.py` verifies that in the linked image.
 - **OS owner.** One FreeRTOS task, the owner, performs every card operation, because the register filter admits only the task that opened the card (`sd_owner.c:owner_main`). It serves one mailbox of one request: the storage service's reads and write pieces. The owner derives the size of a write piece from the registered descriptor span. Callers sleep on a task notification until the owner finishes. `large_sd.c:os_sd_open_owner_device` configures and opens the platform; `os_sd_open_owner` then registers the interrupt and arms it; `os_sd_close_owner` restores the clock, pins and rails.
-- **Owner start and open.** In every OS image the OS start list creates the owner (`sd_owner.c:os_sd_start`, the `sd` entry of `apps/os/os-services.h`), and the owner sleeps on its request notification with the card unpowered. The storage service is the card's only user (`apps/os/sd-file-region.h`): its startup pass on a card boot asks the owner to open the card (`os_sd_card_open`, `sd_owner.c:start`); every call made before the open has finished waits for the open's one result. The owner stores the result and then sets one event-group bit, which it never clears (`publish_ready`); the bit wakes every waiting caller, a later call returns at once, and a task notification cannot end the wait (`wait_ready`). The owner registers its own deadline slot when it opens the card, and every wait of the open has a deadline (`large_sd.c`). A caller waits up to the open bound in `apps/os/sd_hw.h` (`OS_SD_OPEN_BOUND_US`). That bound is the sum of the PMIC wait, the interrupt mask, two identifications, the reopen's one-sector read with its recoveries, the close before the reopen, and the interrupt re-arm. An open that has not finished by then answers 0.
+- **Owner start and open.** In every OS image the OS start list creates the owner (`sd_owner.c:os_sd_start`, the `sd` entry of `apps/os/os-services.h`), and the owner sleeps on its request notification with the card unpowered. On a card boot the storage service is the card's only user (`apps/os/sd-file-region.h`): its startup pass on a card boot asks the owner to open the card (`os_sd_card_open`, `sd_owner.c:start`); every call made before the open has finished waits for the open's one result. The owner stores the result and then sets one event-group bit, which it never clears (`publish_ready`); the bit wakes every waiting caller, a later call returns at once, and a task notification cannot end the wait (`wait_ready`). The owner registers its own deadline slot when it opens the card, and every wait of the open has a deadline (`large_sd.c`). A caller waits up to the open bound in `apps/os/sd_hw.h` (`OS_SD_OPEN_BOUND_US`). That bound is the sum of the PMIC wait, the interrupt mask, two identifications, the reopen's one-sector read with its recoveries, the close before the reopen, and the interrupt re-arm. An open that has not finished by then answers 0.
 - **The main task's waits and the watchdog.** The OS supervisor (`apps/os/services.c`) stops renewing the watchdog when the application makes no progress report for its progress window (1 s unless the application's init hook calls `ss_progress_window`). The main task usually makes the storage calls and reports progress, so its waits for the open and for each request are its OS wait (`application.c:os_application_wait_unless`), which declares it blocked (`board_service_blocked_until`) up to the wait's limit plus the window. For the open the limit is `OS_SD_OPEN_BOUND_US`; for a request it is the bound of the request's kind (`sd_owner.c:request_bound_us`). The owner holds a request on its caller's stack until it finishes, so past that limit the main task waits on, and the watchdog's renewal stops one window later: a request that hangs is caught one window after its bound. Other tasks wait for the open with the same bound and for a request without one; they report no progress of their own.
 - **Request bounds.** The read attempt uses the 100 ms card access
   allowance plus the wire time at the selected clock and bus width. A
@@ -161,11 +161,39 @@ The shared buffer holds at least 2,040 sectors for writes. It grows to
 the read limit when that limit is higher. Stage 2 uses its own 128 KiB
 buffer.
 
+The default keeps requests short and saves 3 MiB plus 4 KiB of staging
+memory. On one 8 MiB extent on port 3-1, the 4 MiB limit improved raw
+throughput by 2.50% at 200 MHz. The longest observed request rose from
+11.936 ms to 46.039 ms. Both limits used the same 4 MiB buffer for the
+comparison. The timings cover two passes per limit on one card.
+[Storage record `1797953275068285711-d82e101f`](evidence/storage.jsonl)
+
 The [host controller model](../checks/sunxi-mmc-write-dma.c) checks data
 and cache handoff through 4 MiB. The [owner model](../checks/os-quiesce-storage-wait.c)
 reads the same 8,193-sector contiguous file in five requests at the default
-limit and two at the maximum. Physical throughput at 4 MiB still needs a
-read-only comparison over the same extent with a byte-for-byte check.
+limit and two at the maximum.
+
+For a read-only comparison on port 3-1, build `large-region-test` with the
+4 MiB limit above. Pass `--input sd-read=PATH` on a bench launch without
+write approval. Use [host.py](../apps/large-region-test/host.py)
+`sd_reference(install_bytes)` to extract the first 8 MiB of slot B from
+the retained `input-0/install` of run `1797510258933197280-94062a16`.
+The helper checks the extent and the digest of the full payload.
+
+[The diagnostic](../apps/large-region-test/sd-read.c) calls
+[`ss_card_open_read_only`](../include/sunstone_storage.h). The call rejects
+write approval or an insufficient command limit before opening the card.
+The SD owner reads sector zero once outside the timed interval so the platform can
+close even if the card ID or capacity differs. On a match the diagnostic
+reads 16,384 sectors from LBA 90,112. It opens no write fence.
+Each pair of passes compares the two command sizes, reversing the order
+for the second pair. The 2,040-sector
+passes end with a 64-sector command. Times include the owner wait and the
+copy into application memory. The controller deadline covers only the
+device operation. After each pass the application compares every byte
+with the bench input outside the timed interval. Use `decode` and
+`failures` in the same host module to check the result, including the
+clock, interrupts and recovery status.
 
 `sunxi_mmc_read` checks the card range and command size. DMA requires a
 64-byte-aligned buffer outside the controller state and descriptor list.

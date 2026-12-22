@@ -13,6 +13,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include "sd-read.h"
 void large_region_main(void);
 void large_region_init(void);
 #define INPUT "/input/read-test"
@@ -119,6 +120,8 @@ void large_region_main(void)
 {
     static struct large_region_test_result r;
     while (!ss_clock_ready()) { ss_progress(); vTaskDelay(1); }
+    uint64_t bytes_in_file;
+    if (!ss_file_stat(SD_READ_INPUT, &bytes_in_file, NULL)) compare_sd_reads(bytes_in_file);
     void *taken = 0;
     const int acquired = ss_memory_acquire(MEMORY_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE | SS_MEMORY_CPU_ONLY, &taken);
     r.step = acquired != SS_MEMORY_OK ? (r.error = (uint64_t)(int64_t)acquired, 2) : (uint64_t)read_input(&r, taken);
