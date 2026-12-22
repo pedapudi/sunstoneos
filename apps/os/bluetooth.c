@@ -520,8 +520,6 @@ static void teardown(void)
     }
     bt.stage=S_NONE;bt.phase=CLOSED;
 }
-static void wake_reader(void);
-static void scan_done(unsigned status);
 /* A controller that has served is started again: its Reset ends whatever state the fault left. One that never started, or
  * whose port cannot be closed, ends the service: the application sees SS_BLUETOOTH_FAILED and takes what is queued. */
 static void fail(enum fault f,uint32_t detail)
@@ -535,14 +533,10 @@ static void fail(enum fault f,uint32_t detail)
          * Keep the reason for retrying but no identity or timing from the last start. */
         bt.status=(struct ss_bluetooth_status){.fault=bt.status.fault,.fault_detail=bt.status.fault_detail,
             .restarts=bt.status.restarts<UINT8_MAX?bt.status.restarts+1:UINT8_MAX};
-        publish(SS_BLUETOOTH_STARTING);
-        return;
     }
-    /* Terminal failure skips links_ended(). Finish the request even
-     * when the controller may still be scanning on a retained port. */
-    if(scan.step!=SC_NONE)scan_done(0x1f);
-    publish(SS_BLUETOOTH_FAILED);
-    if(ble.declared)wake_reader();
+    /* Close admission even for terminal failure. A caller that saw READY
+     * can still post a request and wakes the owner on leaving. */
+    publish(SS_BLUETOOTH_STARTING);
 }
 
 /* --- open ---------------------------------------------------------------------------------------------------------- */
@@ -786,6 +780,10 @@ static void scan_done(unsigned status)
     struct ss_ble_event *e=slot(SS_BLE_EVENT_SCAN_DONE,0);
     e->status=(uint16_t)status;push();
     scan.step=SC_NONE;scan.awaiting=0;scan.end=0;
+}
+static void end_scan(void)
+{
+    if(atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel)||scan.step!=SC_NONE)scan_done(0x1f);
 }
 static void scan_issue(void)
 {
@@ -1739,7 +1737,7 @@ static int links_ended(void)
     if(atomic_load_explicit(&bt.callers,memory_order_seq_cst))return 0;
     if(!ble.declared)return 1;
     atomic_store_explicit(&ble.blocked,1,memory_order_seq_cst); /* the reader's next take wakes the owner */
-    if(atomic_exchange_explicit(&scan.wanted,0,memory_order_acq_rel)||scan.step!=SC_NONE)scan_done(0x1f);
+    end_scan();
     if(atomic_exchange_explicit(&adv.wanted,0,memory_order_acq_rel)){adv.step=ADV_PARAMS;adv_finish(0x1f);}
     else if(adv.step!=ADV_IDLE)adv_finish(0x1f);
     int all=1;
@@ -1877,8 +1875,12 @@ void os_bluetooth_poll(void)
     }
     if(bt.phase==CLOSED||bt.phase==RETAINED){
         if(atomic_load_explicit(&bt.state,memory_order_acquire)==SS_BLUETOOTH_STARTING){
+            /* Queue the last scan event before FAILED tells the reader to drain. */
+            if(atomic_load_explicit(&bt.callers,memory_order_seq_cst))return;
+            end_scan();
             if(!bt.status.fault)note(F_RADIO,1);
             publish(SS_BLUETOOTH_FAILED);
+            if(ble.declared)wake_reader();
         }
         atomic_store_explicit(&bt.closed,bt.phase==CLOSED?1u:2u,memory_order_release);
     }

@@ -35,7 +35,12 @@ const struct a733_uart_port_data *a733_uart_port_data(unsigned port){(void)port;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &now;}
 void os_service_ready(enum os_service s){(void)s;}
 static unsigned radio_absent,absent;
-void os_service_absent(enum os_service s){assert((radio_absent||bt.phase==RETAINED)&&s==OS_SERVICE_BLUETOOTH);++absent;}
+void os_service_absent(enum os_service s)
+{
+    assert((radio_absent||bt.phase==RETAINED)&&s==OS_SERVICE_BLUETOOTH);
+    if(bt.phase==RETAINED)assert(atomic_load(&ble.head)-atomic_load(&ble.tail)==1);
+    ++absent;
+}
 int os_service_failed(enum os_service s){assert(s==OS_SERVICE_RADIO);return (int)radio_absent;}
 static struct board_radio *module;
 struct board_radio *os_board_radio(void){return module;}
@@ -426,28 +431,50 @@ static void scan_credit_waits(void)
     restart();
     puts("Scan setup expires without a command. Missing credits or a refused disable trigger recovery.");
 }
-/* Refuse the first teardown step with a disable either waiting for
- * credit or already submitted. Neither terminal path can reopen UART1. */
-static void retained_scan(int submitted)
+/* Refuse teardown before the owner starts a scan or while it is disabling one. */
+static void retained_scan(const char *when)
 {
     serving();
-    const uint64_t deadline=disable_without_credit(1);
-    if(submitted){
-        bt.hci.credits=1;
+    struct ss_ble_event e;
+    struct ss_bluetooth_status s;
+    const int late=!strcmp(when,"late"),blocked=!strcmp(when,"blocked");
+    if(late||!strcmp(when,"posted")){
+        if(late)assert(ble_enter()==1);
+        else assert(ss_ble_scan(&passive)==1);
+        hci_fails=1;
         os_classic_notify();
-        os_bluetooth_poll();
-        assert(scan.awaiting&&bt.hci.command_deadline==deadline);
-        bt.hci.command=BT_HCI_WAITING;
+    }else{
+        const uint64_t deadline=disable_without_credit(1);
+        if(!blocked){
+            bt.hci.credits=1;
+            os_classic_notify();
+            os_bluetooth_poll();
+            assert(scan.awaiting&&bt.hci.command_deadline==deadline);
+            bt.hci.command=BT_HCI_WAITING;
+        }
+        now=deadline;
     }
     bt.stage=S_IRQ;
     refuse_mask=1;
-    now=deadline;
     os_bluetooth_poll();
-    struct ss_bluetooth_status s;
+    if(late){
+        /* Resume a caller that saw READY before the fault. Its first
+         * notification may reach the owner before it leaves the call. */
+        assert(!absent&&ble_ready()==0&&!ss_ble_event(&e));
+        atomic_store(&scan.running,1);
+        scan.request=passive;
+        atomic_store(&scan.wanted,1);
+        wake_owner();
+        os_bluetooth_poll();
+        assert(!absent&&!ss_ble_event(&e));
+        atomic_store(&bt.pending,0);
+        ble_leave(NULL);
+        assert(atomic_load(&bt.pending)==TASK_PENDING);
+        os_bluetooth_poll();
+    }
     assert(masks==1&&absent==1&&bt.phase==RETAINED&&os_bluetooth_closed()==-1);
     assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_FAILED&&!s.restarts);
-    assert(s.fault==(submitted?F_HCI:F_DEADLINE));
-    struct ss_ble_event e;
+    assert(s.fault==(blocked?F_DEADLINE:F_HCI)&&!atomic_load(&scan.wanted));
     assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x1f);
     assert(!atomic_load(&scan.running)&&ss_ble_scan(&passive)==-1);
     now+=RESTART_US;
@@ -470,7 +497,7 @@ int main(int argc,char **argv)
         bt_check_le_restart();
     }
     if(argc==2){
-        retained_scan(!strcmp(argv[1],"submitted"));
+        retained_scan(argv[1]);
         return 0;
     }
     interrupt_waits();
