@@ -45,6 +45,22 @@ struct pvr_compute_fast {
     unsigned capacity, head, used;
     uint64_t last_now;
 };
+
+/* The caller holds the transport lock. Deadlines never decrease in serial
+ * order, so the first unfinished slot gives the next deadline.
+ * Skip faulted slots within the submitted range. At UINT32_MAX there is no
+ * successor, and serial zero denotes an empty slot. */
+static inline const struct pvr_compute_fast_entry *pvr_compute_fast_first_pending(
+    const struct pvr_compute_fast *fast, uint32_t completed, uint32_t submitted)
+{
+    for (unsigned i = 0; i < fast->capacity && completed < submitted; ++i) {
+        const struct pvr_compute_fast_entry *entry = &fast->entry[completed % fast->capacity];
+        ++completed;
+        if (entry->serial == completed && !entry->fault) return entry;
+    }
+    return NULL;
+}
+
 #ifdef SUNSTONE_GPU_FAST_TIMING
 #define PVR_COMPUTE_SNAPSHOT(q,w,t) pvr_compute_fast_snapshot((q),(w),(t))
 #else
