@@ -1781,15 +1781,6 @@ void os_bluetooth_poll(void)
                 fail(F_DEADLINE,0x20000u|(bt.classic?os_classic_stage():0));
         }
         break;
-    case ENDING:
-        if(closing){bt.phase=CLOSED;break;}
-        if(bt.classic&&os_classic_ended())bt.classic=0;
-        if(!links_ended()||bt.classic)break;
-        bt.ended=1;
-        if(now_us()<bt.restart_at)break;
-        forget_controller();bt.phase=WAITING;
-        os_bluetooth_poll();
-        return;
     case CLOSING:
         serve();
         if(bt.phase!=CLOSING)break;
@@ -1802,6 +1793,18 @@ void os_bluetooth_poll(void)
         }
         break;
     default:break;
+    }
+    /* A fault may have consumed the last UART wake. End requests and arm the
+     * restart before the shared owner sleeps, even when Wi-Fi is idle. */
+    if(bt.phase==ENDING&&closing)bt.phase=CLOSED;
+    if(bt.phase==ENDING){
+        if(bt.classic&&os_classic_ended())bt.classic=0;
+        bt.ended=links_ended()&&!bt.classic;
+        if(bt.ended&&now_us()>=bt.restart_at){
+            forget_controller();bt.phase=WAITING;
+            os_bluetooth_poll();
+            return;
+        }
     }
     if(bt.phase==CLOSED||bt.phase==RETAINED){
         if(atomic_load_explicit(&bt.state,memory_order_acquire)==SS_BLUETOOTH_STARTING){
