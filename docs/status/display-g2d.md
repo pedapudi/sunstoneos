@@ -54,7 +54,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 | Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. Flips and mixed mixer/rotator use have host coverage. |
 | NV16 conversion | All four BT.601/BT.709 range tables matched the model for 640 by 480 NV16 to ARGB8888 at about 1,050 µs. Downscales to 320 by 240 and 224 by 224 matched on a frame with identical rows. |
 | Planar 4:2:0 conversion | YU12 to ARGB8888 matched both BT.601 full-range colours and all guard bytes at 128 by 128 and 64 by 64. The first job took 336.583 µs including 117 µs for attach. The second took 134.667 µs. See `1797918681502834857-ac16a83e`. |
-| Packed 4:2:2 conversion | Unscaled YUYV and UYVY matched the model. A 640 by 480 YUYV frame with row-varying data scaled to 224 by 250 using the linear vertical filter. The diagnostic packed Lanczos job timed out and the image returned after close. The subsequent random-frame scales did not run. |
+| Packed 4:2:2 conversion | YUYV and UYVY at 640 by 480, a 224 by 250 row ramp and every pixel of a 224 by 224 varied YUYV scale matched the reference. The last job took 1,112.917 µs from submission to completion. See `1797919171817707322-e774e994`. |
 
 [Board records](../evidence/display-g2d.jsonl)
 
@@ -62,9 +62,8 @@ The G2D operation check models refusals, timeouts, cache maintenance and shared
 mixer/rotator interrupts. The owner holds each source and destination
 allocation in the ledger through completion and cache handback. A failed
 stop retains the holds while the hardware may still access the buffers.
-Prove allocation retirement and mixed mixer/rotate operation, then make the
-packed conversion image run the random-frame linear scale before testing
-1920 by 1080 input. YVYU, VYUY, more RGB byte orders, upscaling, NV16 coarse
+Prove allocation retirement and mixed mixer/rotate operation, then check
+1920 by 1080 packed input. YVYU, VYUY, more RGB byte orders, upscaling, NV16 coarse
 decimation and real camera input still require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
 accepts the JPEG decoder's YU12 (I420) output with an even height and
 suitable pitch. Tightly packed rows require a width divisible by eight.
@@ -78,7 +77,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-21 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+22 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -103,4 +102,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797918538653446155-82739fd4` | 2026-12-21 | 3-1 | `4db240d29553` | returned | failed | run_total 18.073 s, jobs 2 |
 | `1797918681502834857-ac16a83e` | 2026-12-21 | 3-1 | `f191d432116a` | returned | passed | run_total 18.059 s, jobs 2, full_owner 336.583 µs, half_owner 134.667 µs, first_attach 117 µs |
 | `1797918820064208758-07f43970` | 2026-12-21 | 3-1 | `470bd0319632` | returned | failed | run_total 18.367 s, jobs 4, random_owner 1112.75 µs |
+| `1797919171817707322-e774e994` | 2026-12-21 | 3-1 | `11efcf283e8a` | returned | passed | run_total 18.476 s, jobs 4, checked_pixels 50176, mismatches 0, random_owner 1112.92 µs, random_launch_to_irq 1036.38 µs |
 <!-- evidence-table:end -->

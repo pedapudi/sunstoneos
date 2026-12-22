@@ -73,11 +73,11 @@ compiler is [deferred](https://github.com/pedapudi/sunstoneos/issues/12).
 
 The next useful native work connects hardware to applications.
 
-1. Check [G2D conversion](../g2d-os.md#camera-frame-conversion) against known
-   JPEG colours. Integrate [ISP0 and VIPP](../status/camera-isp.md) with the
+1. Check [G2D conversion](../g2d-os.md#camera-frame-conversion) with actual
+   JPEG output and varying chroma. Integrate [ISP0 and VIPP](../status/camera-isp.md) with the
    buffer owner using replay before qualifying live sensor input.
-2. Add [I2S0 transmit and I2S3 HDMI audio](../status/audio.md) to the audio
-   service. Test underrun recovery and shared DMA retirement.
+2. Verify [I2S0 transmit](../status/audio.md) with an external receiver,
+   then add I2S3 HDMI playback. Test underrun recovery and DMA retirement.
 3. Complete the [DSI and DisplayPort services](../status/display-g2d.md)
    and coordinate the shared USB and DisplayPort PHY before switching modes.
 

@@ -320,27 +320,19 @@ vertical filtering on varying rows, upscaling and coarse decimation open.
 
 ### Packed conversion stage
 
-Production packed conversion uses the vendor's two-tap linear vertical
-filter and no coarse decimation. The returning board run measured correct
-unscaled YUYV and UYVY output and matched the 224 by 250 linear scale model
-on a 640 by 480 frame whose colour varies by row. The 100 ms timeout of the
-diagnostic packed Lanczos variant left its destination untouched and stopped
-the fixture before either random-frame scale. The image returned after close.
-This establishes packed linear behavior for the measured geometry. YVYU and
-VYUY byte order and the joint horizontal and vertical scale on varied pixels
-remain host-checked. [Packed record `1794764737608773205-864354f2`](evidence/display-g2d.jsonl)
+The [packed diagnostic](../apps/g2d-convert/main.c) uses the production
+two-tap vertical filter without coarse decimation. It checks two unscaled
+byte orders, a 224 by 250 row ramp and a varied 640 by 480 YUYV frame
+scaled to 224 by 224. Each operation has a 100 ms deadline. Failure
+closes the engine without reading either surface.
 
-The [packed diagnostic](../apps/g2d-convert/main.c) runs the two unscaled
-conversions, the row ramp and a random YUYV frame scaled to 224 by 224.
-Each job has a 100 ms deadline. On failure the application records the fault
-and closes the engine without reading either surface.
-The [host decoder](../apps/g2d-convert/host.py) reconstructs the frames
-from the seed and compares every random-frame output pixel with its model
-of linear vertical filtering followed by horizontal filtering. Rounding
-between passes makes the two orders distinguishable on varied input.
-This describes the numerical reference for the tested format and geometry.
-The engine's internal pipeline is undocumented.
-It also reads archived six-operation records.
+The [decoder](../apps/g2d-convert/host.py) reconstructs the input from its
+seed, applies the linear vertical filter, rounds and clamps to one byte,
+then applies the horizontal filter. Intermediate rounding makes the two
+orders distinguishable. The board matched all 50,176 output words for
+a fresh input. This establishes numerical agreement at that geometry.
+The internal pipeline order remains undocumented. See
+[record `1797919171817707322-e774e994`](evidence/display-g2d.jsonl).
 
 Actual UVC conversion also needs a contiguous input surface and colour metadata
 from the camera. NV12 is unsupported.

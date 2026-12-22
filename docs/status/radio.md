@@ -61,8 +61,10 @@ Wi-Fi runs include shutdown readbacks for the fitted module.
 
 A host model covers cancelling a Bluetooth LE scan before parameter setup
 and while a command is pending. The controller owner keeps a single request
-until the application takes the completion. Physical cancellation during
-simultaneous Wi-Fi traffic remains open.
+until the application takes the completion. After a controller failure
+it sets the restart deadline in the same poll, even when Wi-Fi is idle.
+Host checks cover the one-second delay. Physical restart and cancellation
+during simultaneous Wi-Fi traffic remain open.
 
 ## Provisioning and status
 

@@ -33,8 +33,11 @@ overload behavior. See [Type-C power](../typec.md).
 The OS uses one TinyUSB host stack. Its APIs in
 [`sunstone_app.h`](../../include/sunstone_app.h) provide keyboard and mouse
 events, read-only Bulk-Only Transport (BOT) storage with 512-byte sectors,
-serial control and
-streams, and UVC mode selection and frame acquisition. Device discovery is
+[serial control by attachment](../usb-serial.md#addressing-serial-functions)
+and UVC mode selection and frame acquisition. Host checks cover four
+identical serial functions, addressed writes and refusal of stale handles
+after replacement. Rebuild clients for the new identity and receive
+structures. Physical testing with multiple devices remains open. Device discovery is
 independent of which class opens the host. A class call without its device
 returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A
 failed host reports `SS_USB_HOST_FAILED`. Applications recheck pending operations after
