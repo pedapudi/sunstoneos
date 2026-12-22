@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host side of g2d-convert: the decoder of its result and the models of its four operations
+"""Host side of g2d-convert: the decoder of its result and the models of its six operations
 (docs/g2d-os.md#packed-conversion-stage).
 
 tools/board.py loads this module with --decoder. decode() reads the result that ss_finish returns (struct
@@ -8,7 +8,8 @@ ss_g2d_done from include/sunstone_g2d.h) and names every recorded word.
 
 Frames. frames() rebuilds the stage's frames from the seed as the application does. Frame P is stage 9's luma-sweep
 frame from the new seed: random luma with every fourth row replaced by (x - 8 + y) mod 256, one chroma pair per row in
-the left half and one pair per two pixels in the right half; it is stored as YUYV and as UYVY. Frame R is constant
+the left half and one pair per two pixels in the right half; it is stored as YUYV and as UYVY. Reading these bytes as YVYU and VYUY exchanges U and V.
+Frame R is constant
 along each row, with luma 7y, U 64 + 5y and V 200 + 3y (mod 256) in row y; it is scaled to 224 by 250. Frame Q is the
 seed's words.
 
@@ -50,7 +51,9 @@ ROW = FW * 4
 COLUMN = 112
 OPS_AT = HEAD.size + INFO.size + CLOSED.size
 PAIR_BYTES = 2 * (OP.size + DONE.size) + (RH + SW * SH) * 4
-SIZE = OPS_AT + 2 * (OP.size + DONE.size) + 4 * ROW + PAIR_BYTES
+UNSCALED_BYTES = OP.size + DONE.size + 2 * ROW
+OLD_SIZE = OPS_AT + 2 * UNSCALED_BYTES + PAIR_BYTES
+SIZE = OPS_AT + 4 * UNSCALED_BYTES + PAIR_BYTES
 MAGIC, INFO_MAGIC, DONE_MAGIC = 0x56433247, 0x54443247, 0x44443247
 STATUS = {1: 'done', 2: 'refused', 3: 'close failed', 4: 'run failed', 5: 'no surface'}
 FAULT = ('bank_status0', 'bank_status1', 'l1_status0', 'l1_status1', 'l2_status0', 'l2_status1',
@@ -72,7 +75,11 @@ ARCHIVE = (
     ('R 250 Lanczos', 0x20, 'r', RAMP, 224, 250, 960, 0x180000, 1),
     ('Q 224 linear', 0x20, 'q', RANDOM, 224, 224, 960, 0x1c0000, 0),
     ('Q 224 Lanczos', 0x20, 'q', RANDOM, 224, 224, 960, 0x200000, 1))
-PLAN = tuple(op for op in ARCHIVE if not op[-1])
+LINEAR_PLAN = tuple(op for op in ARCHIVE if not op[-1])
+PLAN = LINEAR_PLAN[:2] + (
+    ('P YVYU unscaled', 0x22, 'p', UNSCALED, 640, 480, 2624, 0x000000, 0),
+    ('P VYUY unscaled', 0x23, 'pu', UNSCALED, 640, 480, 2624, 0x000000, 0),
+) + LINEAR_PLAN[2:]
 RULES = ('kept', 'raised')
 PREDICTED_RULE = 'kept'
 
@@ -411,7 +418,10 @@ def unscaled(o, raw, rows, want, frame_p):
         got = np.frombuffer(rows[k], dtype='<u4')
         entry = {'row': y}
         for chroma_model in ('lanczos', 'nearest'):
-            model = csc(CSC, *(a[y] for a in conversion_inputs(frame_p, chroma_model)))
+            luma, u, v = conversion_inputs(frame_p, chroma_model)
+            if want['order'] in ('yvyu', 'vyuy'):
+                u, v = v, u
+            model = csc(CSC, luma[y], u[y], v[y])
             bad = np.nonzero(got != model)[0]
             entry[chroma_model] = {'mismatches': int(bad.size), 'first': int(bad[0]) if bad.size else None}
         entry['chroma_model'] = next((m for m in ('lanczos', 'nearest') if not entry[m]['mismatches']), None)
@@ -463,15 +473,15 @@ def failures(record):
 
 def decode(payload):
     """A dict of the g2d-convert record; ValueError if the payload is malformed."""
-    archived = len(payload) == SIZE + PAIR_BYTES
-    plan = ARCHIVE if archived else PLAN
-    if not archived and len(payload) != SIZE:
-        raise ValueError(f'g2d-convert result is {len(payload)} bytes, not {SIZE}.')
+    if len(payload) < HEAD.size:
+        raise ValueError('Truncated g2d-convert header.')
     h = HEAD.unpack_from(payload)
     magic, stage, status, open_result, close_result, fault_step, fault_value, ops_run = h[:8]
     seed, main_core, clock_ready, _, start_ticks, clock_ticks = h[8:14]
     source_before, source_after, cpu0, cpu1, cpu2, cpu_crc, cpu_exact, _ = h[14:22]
-    if magic != MAGIC or stage != 10 or ops_run > len(plan):
+    plan = {(10, OLD_SIZE + PAIR_BYTES): ARCHIVE, (10, OLD_SIZE): LINEAR_PLAN, (11, SIZE): PLAN}.get(
+        (stage, len(payload)))
+    if magic != MAGIC or not plan or ops_run > len(plan):
         raise ValueError('Invalid g2d-convert header.')
     record = {'stage': stage, 'status': STATUS.get(status, status), 'open_result': signed(open_result),
               'close_result': signed(close_result), 'fault_step': fault_step, 'fault_value': f'0x{fault_value:08x}',
@@ -504,7 +514,7 @@ def decode(payload):
         o = {'run': k < ops_run, 'name': name, 'result': signed(raw['result']), 'ow': raw['ow'], 'oh': raw['oh'],
              'format': f'0x{raw["format"]:02x}', 'vertical': 'lanczos' if raw['variant'] else 'linear'}
         o['done'] = done_record(payload, at + OP.size)
-        if o['run'] and (archived or o['result'] == 1):
+        if o['run'] and (plan is ARCHIVE or o['result'] == 1):
             o['plan_matches'] = (raw['csc'], raw['format'], raw['variant'], raw['kind'], raw['ow'], raw['oh'],
                                  raw['out_stride'], raw['out_offset'], raw['w'], raw['h']) == \
                 (CSC, fmt, variant, kind, ow, oh, stride, offset, FW, FH)
@@ -527,7 +537,9 @@ def decode(payload):
                 rows = [payload[sample + j * ROW:sample + (j + 1) * ROW] for j in range(2)]
                 sample += 2 * ROW
                 unscaled(o, raw, rows, want[k], frame_p)
-                o['predicted'] = o['rect_predicted'] and o['board_order'] == o['predicted_order']
+                matches = [order for order, count in o['mismatch'].items() if not count]
+                o['predicted'] = (o['rect_predicted'] and o['exact_predicted'] and o['chroma_model'] == 'lanczos'
+                                  and o['board_order'] == o['predicted_order'] and matches == [o['board_order']])
             elif kind == RAMP:
                 ramp(o, raw, payload[sample:sample + RH * 4], want[k])
                 sample += RH * 4

@@ -6,7 +6,7 @@
  * samples repeated, the vertical pass and then the horizontal, each rounded to nearest and clamped; an unscaled row's
  * last pixel takes its own chroma pair), then the programmed table (tools/g2d-csc-tables.py) with luma kept, clamped
  * to 0..255. Mutants:
- * - -DORDER_SWAP reads format 0x20 as UYVY and 0x21 as YUYV;
+ * - -DORDER_SWAP reads format 0x20 as UYVY and 0x21 as YUYV, and ignores the U/V swap for 0x22 and 0x23;
  * - -DNEAREST_CHROMA gives odd pixels the chroma of their own pair (no interpolation);
  * - -DTRUNC_PHASE truncates each scaler position to its phase instead of rounding it;
  * - -DH_THEN_V reverses the two passes;
@@ -133,7 +133,7 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
 #endif
     unsigned order = j->source.format - SS_G2D_FORMAT_YUYV;
 #ifdef ORDER_SWAP
-    if (order < 2) order ^= 1;
+    order ^= order < 2 ? 1u : 2u;
 #endif
     const uint8_t *b = positions[order];
     const int32_t *t = a733_g2d_csc_table(j->csc);

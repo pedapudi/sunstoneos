@@ -386,10 +386,17 @@ vertical filtering on varying rows, upscaling and coarse decimation open.
 ### Packed conversion stage
 
 The [packed diagnostic](../apps/g2d-convert/main.c) uses the production
-two-tap vertical filter without coarse decimation. It checks two unscaled
-byte orders, a 224 by 250 row ramp and a varied 640 by 480 YUYV frame
-scaled to 224 by 224. Each operation has a 100 ms deadline. Failure
-closes the engine without reading either surface.
+two-tap vertical filter without coarse decimation. Four unscaled jobs
+read the same 640 by 480 image stored in YUYV and UYVY order. Selecting
+YVYU and VYUY for those buffers exchanges U and V while preserving luma.
+The two jobs in each pair must agree, and the two pairs must give different
+colours. For each job, only the selected byte order may match every
+even-numbered pixel. The [host check](../checks/g2d-convert-host.py)
+covers all four orders. YVYU and VYUY still need board verification.
+
+Two YUYV jobs scale a row ramp to 224 by 250 and a varied 640 by 480
+frame to 224 by 224. Each of the six jobs has a 100 ms deadline. On
+failure the application closes the engine without reading either surface.
 
 The [decoder](../apps/g2d-convert/host.py) reconstructs the input from its
 seed, applies the linear vertical filter, rounds and clamps to one byte,

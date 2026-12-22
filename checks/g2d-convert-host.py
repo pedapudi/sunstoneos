@@ -6,7 +6,7 @@ points, and an ss_g2d_run_until that performs each packed convert on the CPU wit
 format code's order, the scaler's vertical and then horizontal pass with each position rounded to the nearest phase,
 the linear vertical bank, the derived table with luma kept, an unscaled row's last
 pixel with its own pair). It is a second implementation of the model in host.py. The decoder must find every
-operation predicted: both unscaled conversions with their byte order and the model's CRC-32, the frame-R column with
+operation predicted: all four unscaled conversions with their byte order and the model's CRC-32, the frame-R column with
 the model's vertical bank and phase rounding, and the frame-Q output equal to the model under the predicted bank,
 pass order and phase rounding; the board CPU's conversion must equal the model. The decoder's Lanczos bank must equal
 drivers/g2d/a733_g2d_convert.c's and its linear bank g2d_scal.c's. The decoder must reject a reversed byte order, missing chroma interpolation, truncated phase,
@@ -65,12 +65,15 @@ def main():
         problems.append('the decoder\'s unscaled model differs from its stage-9 conversion of frame P')
     record = host.decode(build_and_run(a.output, 'predicted', []))
     ops = record['ops']
-    if not record['predicted'] or record['status'] != 'done' or record['stage'] != 10 or record['main_core'] != 6:
+    if not record['predicted'] or record['status'] != 'done' or record['stage'] != 11 or record['main_core'] != 6:
         problems.append(f"predicted outcome not decoded: status {record['status']}, "
                         f"{[(o['name'], o.get('predicted')) for o in ops]}")
-    if [o.get('board_order') for o in ops[:2]] != ['yuyv', 'uyvy'] or \
-            [o.get('chroma_model') for o in ops[:2]] != ['lanczos', 'lanczos']:
-        problems.append(f"orders or chroma not decoded: {[(o.get('board_order'), o.get('chroma_model')) for o in ops[:2]]}")
+    orders = ['yuyv', 'uyvy', 'yvyu', 'vyuy']
+    if [o.get('board_order') for o in ops[:4]] != orders or any(o.get('chroma_model') != 'lanczos' for o in ops[:4]):
+        problems.append(f"orders or chroma not decoded: {[(o.get('board_order'), o.get('chroma_model')) for o in ops[:4]]}")
+    a_crc, b_crc, c_crc, d_crc = [o['rect_crc'] for o in ops[:4]]
+    if a_crc != b_crc or c_crc != d_crc or a_crc == c_crc:
+        problems.append('the two luma positions must agree and the two chroma orders must differ')
     if host.failures(record):
         problems.extend(host.failures(record))
     invalid = dict(record, ops=[dict(ops[0], done=None), *ops[1:]])
@@ -85,28 +88,29 @@ def main():
         return runs[name]
 
     swap = mutant('order_swap', '-DORDER_SWAP')
-    if [o['board_order'] for o in swap['ops'][:2]] != ['uyvy', 'yuyv'] or swap['predicted']:
-        problems.append(f"the swapped byte order was not named: {[o['board_order'] for o in swap['ops'][:2]]}")
+    observed = [o['board_order'] for o in swap['ops'][:4]]
+    if observed != ['uyvy', 'yuyv', 'yuyv', 'uyvy'] or any(o['predicted'] for o in swap['ops'][:4]) or not host.failures(swap):
+        problems.append(f"the swapped byte orders were not identified and rejected: {observed}")
     nearest = mutant('nearest_chroma', '-DNEAREST_CHROMA')
-    if [o['board_order'] for o in nearest['ops'][:2]] != ['yuyv', 'uyvy'] or nearest['predicted'] or \
+    if [o['board_order'] for o in nearest['ops'][:4]] != orders or nearest['predicted'] or \
             nearest['ops'][0]['chroma_model'] != 'nearest' or nearest['ops'][0]['rect_predicted']:
         problems.append(f"the uninterpolated chroma was not named: {nearest['ops'][0]['chroma_model']}")
     trunc = mutant('trunc_phase', '-DTRUNC_PHASE')
-    if trunc['ops'][2]['column_equals_model'] or not host.failures(trunc):
+    if trunc['ops'][-2]['column_equals_model'] or not host.failures(trunc):
         problems.append('truncated phase accepted')
     for name, define in (('h_then_v', '-DH_THEN_V'), ('wide', '-DWIDE')):
         m = mutant(name, define)
-        if not host.failures(m) or m['ops'][3]['output_equals_model'] or not all(o['predicted'] for o in m['ops'][:3]):
+        if not host.failures(m) or m['ops'][-1]['output_equals_model'] or not all(o['predicted'] for o in m['ops'][:-1]):
             problems.append(f'the {name} scaler was not distinguished on frame Q')
     missed = mutant('miss', '-DMISS')
     if missed['ops'][0]['board_order'] is not None or missed['ops'][0]['mismatch']['yuyv'] != 1 or \
             missed['predicted'] or not missed['ops'][1]['predicted']:
         problems.append(f"the missed conversion was not reported: {missed['ops'][0]['mismatch']}")
-    failed = mutant('fail_scale', '-DFAIL_OP=2')
+    failed = mutant('fail_scale', '-DFAIL_OP=4')
     fops = failed['ops']
-    if failed['status'] != 'run failed' or failed['fault_step'] != 62 or fops[2]['result'] != -1 or \
-            'rect_crc' in fops[2] or fops[3]['run'] or failed['predicted'] or failed['close_result'] != 1 or \
-            not all(o['predicted'] for o in fops[:2]):
+    if failed['status'] != 'run failed' or failed['fault_step'] != 62 or fops[-2]['result'] != -1 or \
+            'rect_crc' in fops[-2] or fops[-1]['run'] or failed['predicted'] or failed['close_result'] != 1 or \
+            not all(o['predicted'] for o in fops[:-2]):
         problems.append(f"the failed scale was not reported: {failed['status']}, {failed['fault_step']}")
     summary = {'passed': not problems, 'problems': problems, 'record': record, **runs}
     (a.output / 'result.json').write_text(json.dumps(summary, indent=2, default=str) + '\n')
