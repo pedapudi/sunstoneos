@@ -140,8 +140,115 @@ def alpha_index(source, stride, op, alpha):
     return None
 
 
+JPEG_MAGIC = 0x314a3247
+JPEG_HEADER = struct.Struct('<4I6i4I2Q6I32x3Q')
+JPEG_FIXED = JPEG_HEADER.size + DONE.size
+Y_SIZE = 1920 * 1080
+YU12_SIZE = Y_SIZE * 3 // 2
+RGB_PITCH = 480 * 4 + 64
+RGB_SIZE = RGB_PITCH * 272
+
+
+def jpeg_reference(jpeg):
+    """Decode the original 4:2:2 samples without range conversion or a chroma resampler."""
+    import subprocess
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-threads', '1', '-f', 'mjpeg', '-i', 'pipe:0',
+                          '-frames:v', '1', '-f', 'rawvideo', 'pipe:1'],
+                         input=jpeg, stdout=subprocess.PIPE, timeout=10, check=True).stdout
+    if len(raw) != 2 * Y_SIZE:
+        raise ValueError('expected a 1920 by 1080 horizontal 4:2:2 JPEG')
+    return raw
+
+
+def scaled_bgra(y, u, v):
+    """g2d_scal.c lan2coefftab32_full. Y step 4 uses bank 14 at phase 0.
+    Chroma step 2 starts at -1/4, hence sample -1 at phase 24. Vertical
+    chroma uses linear interpolation (16 and 48 at phase 24), horizontal
+    chroma uses bank 9. Round each pass, vertical first. These phases
+    have nonnegative taps summing to 64, so neither pass can overflow.
+    """
+    import numpy as np
+
+    def filt(a, step, origin, taps):
+        at = np.arange(len(a) // step) * step + origin
+        return (sum(k * a[np.clip(at + i, 0, len(a) - 1)] for i, k in enumerate(taps)) + 32) >> 6
+
+    def chroma(a):
+        rows = filt(a, 2, -1, (16, 48))
+        return filt(rows.T, 2, -2, (1, 22, 34, 7)).T - 128
+
+    kernel = (17, 30, 17)
+    y = filt(filt(y, 4, -1, kernel).T, 4, -1, kernel).T
+    cb, cr = chroma(u), chroma(v)
+    # Quantize the full-range BT.601 matrix at 10 fractional bits.
+    b = y + ((round(1.772 * 1024) * cb + 512) >> 10)
+    g = y + ((round(-.344136 * 1024) * cb + round(-.714136 * 1024) * cr + 512) >> 10)
+    r = y + ((round(1.402 * 1024) * cr + 512) >> 10)
+    return np.stack((b, g, r, np.full_like(y, 255)), axis=2).clip(0, 255).astype(np.uint8)
+
+
+def jpeg_run(payload):
+    import hashlib
+    import numpy as np
+    if len(payload) < JPEG_FIXED:
+        raise ValueError('short JPEG diagnostic')
+    (_, size, jpeg_crc, planar_crc, opened, decoded, closed, go, run, gc, fault, value, step, word,
+     start, returned, magic, n, w, h, pixels, status, trigger, irq, published) = JPEG_HEADER.unpack_from(payload)
+    done = done_record(payload, JPEG_HEADER.size)
+    result = dict(stage=12, passed=False, jpeg_bytes=size, decoder=[opened, decoded, closed],
+                  decoder_fault=[fault, value], picture=[w, h, pixels], status=status,
+                  g2d=[go, run, gc], g2d_fault=[step, word], done=done)
+    if len(payload) == JPEG_FIXED:
+        return result
+    if len(payload) != 512 + YU12_SIZE + 64 + RGB_SIZE + size or not 0 < size <= 2 * Y_SIZE:
+        raise ValueError('wrong JPEG diagnostic extent')
+    submit, launch, finish_irq, end = DONE.unpack_from(payload, JPEG_HEADER.size)[40:44]
+    result['completion'] = (
+        (opened, decoded, closed, go, run, gc) == (1,) * 6 and not (fault or step)
+        and (magic, n, w, h, pixels) == (0x454e4456, 80, 1920, 1080, YU12_SIZE)
+        and status & 0x18000f == 1 and 0 < start <= trigger < irq <= published <= returned <= submit <= launch < finish_irq <= end
+        and done is not None and done['irq_count'] == done['iommu_scan'] == done['iommu_attached'] == 1
+        and int(done['rcq_status'], 16) & 1 == 1 and int(done['status_after'], 16) & 1 == 0
+        and not done['stray_interrupts'] and not done['stray_finishes'])
+    result['us'] = dict(decode=(returned - start) / 24, trigger_to_irq=(irq - trigger) / 24,
+                        irq_to_publication=(published - irq) / 24, handoff_with_crc=(submit - returned) / 24,
+                        convert=(end - submit) / 24, total=(end - start) / 24)
+    jpeg = payload[-size:]
+    planes = memoryview(payload)[512:512 + YU12_SIZE]
+    result['jpeg_sha256'] = hashlib.sha256(jpeg).hexdigest()
+    result['unchanged'] = zlib.crc32(jpeg) == jpeg_crc and zlib.crc32(planes) == planar_crc
+    rgb = np.frombuffer(payload, np.uint8, RGB_SIZE, 512 + YU12_SIZE + 64).reshape(272, RGB_PITCH)
+    guards = payload[448:512] + payload[512 + YU12_SIZE:512 + YU12_SIZE + 64]
+    result['guards'] = (guards == b'\xa5' * 128 and bool((rgb[[0, -1]] == 0x5a).all())
+                        and bool((rgb[:, :32] == 0x5a).all()) and bool((rgb[:, -32:] == 0x5a).all()))
+    actual = rgb[1:-1, 32:-32].reshape(270, 480, 4)
+    y = np.frombuffer(planes, np.uint8, Y_SIZE).reshape(1080, 1920).astype(np.int32)
+    uv = np.frombuffer(planes, np.uint8, offset=Y_SIZE).reshape(2, 540, 960).astype(np.int32)
+    expected = scaled_bgra(y, *uv)
+    mismatch = np.any(actual != expected, axis=2)
+    result['wrong_pixels'] = int(mismatch.sum())
+    result['bgra_crc'] = [f'{zlib.crc32(a.tobytes()):08x}' for a in (actual, expected)]
+    if mismatch.any():
+        i, j = map(int, np.argwhere(mismatch)[0])
+        result['first_difference'] = dict(x=j, y=i, board=actual[i, j].tolist(), expected=expected[i, j].tolist())
+    reference = np.frombuffer(jpeg_reference(jpeg), np.uint8).astype(np.int32)
+    pairs = reference[Y_SIZE:].reshape(2, 540, 2, 960)
+    # The vendor specifies 4:2:0 output but no vertical kernel. Check the
+    # adjacent-row envelope and report error against the rounded mean.
+    residual = np.maximum(0, np.maximum(uv - pairs.max(2), pairs.min(2) - uv))
+    errors = [abs(y - reference[:Y_SIZE].reshape(y.shape)), *abs(uv - (pairs.sum(2) + 1) // 2)]
+    result['max_error'] = [int(a.max()) for a in errors]
+    result['mean_error'] = [float(a.mean()) for a in errors]
+    result['max_outside_pair'] = [int(a.max()) for a in residual]
+    result['passed'] = (result['completion'] and result['guards'] and result['unchanged']
+                        and not result['wrong_pixels'] and max(result['max_error'][0], *result['max_outside_pair']) <= 2)
+    return result
+
+
 def decode(payload):
     """Decode the copy or YU12 record. Reject an invalid layout."""
+    if payload[:4] == struct.pack('<I', JPEG_MAGIC):
+        return jpeg_run(payload)
     if len(payload) != SIZE:
         raise ValueError(f'g2d-check result is {len(payload)} bytes, not {SIZE}.')
     magic, stage, status, open_result, close_result, fault_step, fault_value, reserved = HEAD.unpack_from(payload)
@@ -207,6 +314,8 @@ def decode(payload):
 
 
 def failures(record):
+    if record['stage'] == 12 and not record['passed']:
+        return ['JPEG replay failed completion, pixel or integrity checks']
     if record['stage'] == 11 and not record['passed']:
         return ['YU12 pixels, guards or completion differ from the reference']
     return []

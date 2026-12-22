@@ -255,7 +255,17 @@ the bench volume contains `/input/yu12`. Two flat patches with opposite
 chroma offsets check the two channels and the write extent. Use varying
 chroma to check sampling positions separately.
 
-A packed source differs from NV16 in five words or groups: one plane, with pitch 1 and address 1 zero (`g2d_byte_cal` gives 2 bytes a pixel, g2d.c 368-370); no coarse decimation; control word 0x101, since `filter_type` is 1 only for codes above 0x23 (g2d_scal.c 287-290); and the vertical luma bank, `linearcoefftab32` (g2d_scal.c 19-26, phase p with taps 64 - 2p and 2p) instead of the Lanczos bank (g2d_scal.c 339-360). The chroma steps, sizes and horizontal bank are NV16's. The scaler has banks for the luma horizontal, chroma horizontal and luma vertical filters only, so the chroma's vertical filter uses the luma's bank.
+A packed source differs from NV16 in five words or groups: one plane, with pitch 1 and address 1 zero (`g2d_byte_cal` gives 2 bytes a pixel, g2d.c 368-370); no coarse decimation; control word 0x101, since `filter_type` is 1 only for codes above 0x23 (g2d_scal.c 287-290); and the vertical luma bank, `linearcoefftab32` (g2d_scal.c 19-26, phase p with taps 64 - 2p and 2p) instead of the Lanczos bank (g2d_scal.c 339-360). The chroma steps, sizes and horizontal bank are NV16's.
+
+The [scaler registers](../drivers/g2d/g2d_mixer_type.h) provide coefficients
+for horizontal luma and chroma and vertical luma. There is no separate
+vertical chroma bank. The host models vertical chroma as linear interpolation
+for packed 4:2:2 and for the [YU12 replay](#jpeg-replay). The packed path
+uses the luma step and phase for chroma vertically. The replay uses half
+the luma step and a chroma phase of −1/4 sample. At output row `j`,
+the source coordinate is `2j − 1/4`, or phase 24 of 32 after row `2j − 1`.
+The linear weights are 16 and 48 divided by 64. Repeat the first row at
+the top edge. This prediction leaves other YU12 phases untested.
 
 In the vendor driver the csc0 path never runs for a real frame: g2d_mixer.c 202 reads `if (src->resize.w == 0 || src->resize.h)`, which refuses every job with a nonzero height. The builder takes only its conversion order; the scaler words come from g2d_scal.c, which the vendor's bitblt path reaches.
 
@@ -288,6 +298,33 @@ mapping reuse and cache maintenance for each source format. For YU12 it
 checks the decoder's active layout and a cropped padded frame, including
 the last cache lines in both chroma planes. A job that extends Cr past
 the allocation must fail before mapping or cache maintenance.
+
+### JPEG replay
+
+Give the returning `g2d-check` image `--input jpeg=FRAME.jpg` and
+`--decoder apps/g2d-check/host.py`. Use one 1920 by 1080 horizontal 4:2:2
+frame from [webcam capture](status/usb.md). Stage 12 waits for
+[VE0 completion](video-decode-os.md#jpeg-frames-share-one-open-and-reuse-dma-mappings)
+and close. G2D then reads the same active YU12 allocation and writes
+480 by 270 ARGB8888 pixels. This size divides both axes by four,
+so each filter uses a single phase and the coarse stage drops no rows.
+The diagnostic returns the JPEG, decoded planes and framed output.
+Compare `jpeg_sha256` with the submitted file.
+
+The host uses FFmpeg to decode the original samples. It checks each Y
+sample and the range of each vertically adjacent chroma pair. A tolerance
+of two levels allows one level of inverse transform rounding in each
+decoder. This is a test prediction. The vendor specifies no vertical
+reduction kernel. The host reports differences from the rounded pair
+mean separately. It predicts every G2D word from the returned planes
+using the [vendor coefficients](#vendor-conversion-path-and-the-native-diff)
+and vertical filtering first. Require exact agreement, intact guards,
+unchanged inputs, ordered completion times and successful closes.
+
+Run `checks/g2d-check-host.py --output DIR --jpeg FRAME.jpg` for a
+software check with simulated device owners. The decoder model averages
+the chroma pairs. The reported handoff time on the board includes decoder
+close, a source checksum and G2D open. It measures a single replay.
 
 ### First conversion stage
 

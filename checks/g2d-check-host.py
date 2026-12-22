@@ -40,7 +40,7 @@ def build_and_run(out, name, defines):
     binary, result = out / name, out / (name + '.bin')
     command = [cc, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                '-fno-sanitize-recover=all', '-Iinclude', *defines,
-               'apps/g2d-check/main.c', 'checks/g2d-check-host/sdk.c', '-o', str(binary)]
+               'apps/g2d-check/main.c', 'checks/g2d-check-host/sdk.c', 'drivers/video/a733_video_jpeg.c', '-o', str(binary)]
     done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
     if done.returncode:
         sys.exit(done.stderr)
@@ -53,6 +53,7 @@ def build_and_run(out, name, defines):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--jpeg', type=Path, help='also replay a saved 1080p webcam JPEG through the host SDK')
     a = p.parse_args()
     a.output.mkdir(parents=True, exist_ok=True)
     host = decoder()
@@ -88,6 +89,22 @@ def main():
             yu12 = planar
         elif planar['output_matches'] or any(op['passed'] for op in planar['ops']):
             problems.append(f'{mode}: each operation should fail its output comparison')
+    if a.jpeg:
+        jpeg = a.jpeg.read_bytes()
+        data = jpeg + host.jpeg_reference(jpeg)
+        path = a.output / 'jpeg.bin'
+        for case in ('bad-size', 'jpeg'):
+            subprocess.run([a.output / 'converting', path, case, str(len(jpeg))], input=data, check=True)
+            raw = path.read_bytes()
+            replay = host.decode(raw)
+            if bool(host.failures(replay)) != (case == 'bad-size'):
+                problems.append(f'{case}: wrong JPEG verdict {replay}')
+        print(json.dumps(replay))
+        for at in (512, 512 + host.YU12_SIZE + 64, 512 + host.YU12_SIZE + 64 + host.RGB_PITCH + 32):
+            damaged = bytearray(raw)
+            damaged[at] ^= 128
+            if not host.failures(host.decode(bytes(damaged))):
+                problems.append(f'accepted damaged JPEG replay at {at}')
     mutant = host.decode(build_and_run(a.output, 'unconverting', ['-DNO_CONVERT']))['crc']
     if mutant['output_matches'] or not mutant['output_unconverted']:
         problems.append(f'the unconverting engine was not named: {mutant}')
