@@ -51,16 +51,16 @@ The [OS service](../g2d-os.md) submits one job at a time at 300 MHz and waits fo
 INTID 83. It uses IOMMU master 10. The command builder checks CPU span overlap
 and address wrap before construction. [Command admission evidence](../evidence/display-command-admission.jsonl)
 
-| Operation | Board-demonstrated scope on port 3-1 |
+| Operation | Board-demonstrated scope on port 3-1 unless noted |
 | --- | --- |
 | JPEG decode to scaled colour | A saved 1920 × 1080 4:2:2 frame passed directly from VE0 to G2D in a shared YU12 allocation. All 129,600 ARGB words matched the CPU calculation from the returned planes. [Frame 32](../evidence/display-g2d.jsonl) `1797920665544171161-e695ac3f`. |
 | VE0 restart with G2D active | [Alternating 1080p replay](../g2d-os.md#reusing-both-surfaces-across-a-decoder-restart) verified 60 frames over two opens. Decode through conversion averaged 20.454 ms and peaked at 21.646 ms. Including CRCs and restart, replay took 1.811 s (33.12 frames/s). [Record](../evidence/display-g2d.jsonl) `1797923489883984439-f3efc280`. |
 | Open, close and fill | Returning open and close. ARGB8888 fill matched the expected CRC and completed 11.5 µs after launch. |
 | Blit | Two jobs in one session, including ARGB8888 to BGRA8888. The blender zeroes fully transparent pixels. With rectangle cache maintenance the measured owner times were 1,031 µs for the first blit, including 359 µs for IOMMU attach, and 106 µs for the warm blit. |
-| Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. Flips and mixed mixer/rotator use have host coverage. |
+| Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. On 3-3, [horizontal, vertical and combined flips](../g2d-os.md#first-rotate-stage) at zero degrees preserved every byte. A blit between flips cleared transparent pixels. The application released both allocations after close. |
 | NV16 conversion | All four BT.601/BT.709 range tables matched the model for 640 by 480 NV16 to ARGB8888 at about 1,050 µs. Downscales to 320 by 240 and 224 by 224 matched on a frame with identical rows. |
 | Planar 4:2:0 conversion | YU12 to ARGB8888 matched both BT.601 full-range colours and all guard bytes at 128 by 128 and 64 by 64. The first job took 336.583 µs including 117 µs for attach. The second took 134.667 µs. See `1797918681502834857-ac16a83e`. |
-| Packed 4:2:2 conversion | Only the requested YUYV, UYVY, YVYU or VYUY order matched every even pixel and the sampled rows at 640 by 480. The ramp and all 50,176 scaled YUYV words matched. Six interrupts, no strays. See `1797927718463229219-f34fc304`. |
+| Packed 4:2:2 conversion | Only the requested YUYV, UYVY, YVYU or VYUY order matched every even pixel and the sampled rows at 640 by 480. The ramp and scaled YUYV output matched. On 3-3, each [generated YUYV frame](../g2d-os.md#packed-conversion-stage) (640 by 480 and 1920 by 1080) matched all 50,176 output words at 224 by 224. The 1080p job took 7.183 ms from submission to completion. |
 
 [Board records](../evidence/display-g2d.jsonl)
 
@@ -68,9 +68,9 @@ The G2D operation check models refusals, timeouts, cache maintenance and shared
 mixer/rotator interrupts. The owner holds each source and destination
 allocation in the ledger through completion and cache handback. A failed
 stop retains the holds while the hardware may still access the buffers.
-Prove allocation retirement and mixed mixer/rotate operation, then check
-1920 by 1080 packed input. More RGB byte orders, upscaling, NV16 coarse
-decimation and real camera input still require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
+Recovery from a fault during mixed operation, more RGB byte orders,
+upscaling, NV16 coarse decimation and live packed camera input still
+require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
 accepts the JPEG decoder's YU12 (I420) output with an even height and
 suitable pitch. Tightly packed rows require a width divisible by eight.
 On 3-1 the owner rejected an incomplete JPEG in 529.333 µs before
@@ -88,7 +88,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-28 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+30 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -120,4 +120,6 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797923489883984439-f3efc280` | 2026-12-21 | 3-1 | `57a4379145dd` | returned | passed | run_total 23.741 s, verified 60 frames, sessions 2, elapsed 1.81136e+06 µs, rate 33.124 fps, pipeline_mean 20454 µs, pipeline_max 21646.2 µs, over_period 0 frames |
 | `1797925536772434134-8b7f96a0` | 2026-12-22 | 3-1 | `655f533ca50f` | returned | passed | run_total 23.739 s, completed 60 frames, refusal 529.333 µs, pipeline_mean 20445.4 µs, pipeline_max 21634.7 µs, rate 32.95 fps |
 | `1797927718463229219-f34fc304` | 2026-12-22 | 3-1 | `3ad0480d5961` | returned | passed | run_total 18.506 s, formats 4 formats, jobs 6 jobs, yvyu 1048.12 µs, vyuy 1048.67 µs, scaled_words 50176 words, interrupts 6 IRQs, stray 0 IRQs |
+| `1797953051433210161-f7230e9b` | 2026-12-22 | 3-3 | `ade02874e35f` | returned | passed | run_total 18.804 s, jobs 8 jobs, interrupts 8 IRQs, stray 0 IRQs, attachments 1 attach, mismatches 0 pixels, released 2 allocations |
+| `1797953276779642505-2f8538c8` | 2026-12-22 | 3-3 | `fcad218390bc` | returned | passed | run_total 19.316 s, jobs 7 jobs, interrupts 7 IRQs, stray 0 IRQs, hd_output 50176 words, hd_mismatches 0 words, hd_launch_to_irq 6911.42 µs, hd_submit_to_done 7183.29 µs |
 <!-- evidence-table:end -->

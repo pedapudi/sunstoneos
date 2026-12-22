@@ -169,8 +169,17 @@ Images with the stray's enable left on, with no write-back of the finish, or wit
 The [rotation fixture](../apps/g2d-rotate/main.c) uses a 96 by 40 ARGB8888
 rectangle with alpha-zero pixels and compares all four rotations. The returning
 board record establishes exact copies for those rectangles, with a clockwise
-90-degree rotation. Mixed mixer and rotate jobs and flips have host coverage.
+90-degree rotation.
 [Rotation record `1794743298175050163-4ed14c80`](evidence/display-g2d.jsonl)
+
+Stage 14 also checks horizontal, vertical and combined flips at zero degrees.
+A blit between flips switches INTID 83 from the rotator to the mixer
+and back. Only the blit clears the colour of
+fully transparent pixels. The application checks every pixel and releases
+both allocations after close. The [decoder](../apps/g2d-rotate/host.py)
+checks the padded output, source, interrupt order and mapping reuse.
+Flips combined with a nonzero turn remain unqualified.
+[Mixed operation record `1797953051433210161-f7230e9b`](evidence/display-g2d.jsonl)
 
 ## Camera-frame conversion
 
@@ -398,17 +407,20 @@ covers all four orders. On [port 3-1](evidence/display-g2d.jsonl) in run
 each order uniquely. Source and row padding stayed intact through all six
 jobs. YVYU took 1,048.125 µs and VYUY took 1,048.667 µs on the engine.
 
-Two YUYV jobs scale a row ramp to 224 by 250 and a varied 640 by 480
-frame to 224 by 224. Each of the six jobs has a 100 ms deadline. On
-failure the application closes the engine without reading either surface.
+Three YUYV jobs test scaling. One scales a row ramp to 224 by 250.
+Two scale generated 640 by 480 and 1920 by 1080 frames to 224 by 224
+ARGB8888 with limited-range BT.601 conversion. They share the same source
+and output addresses. The input stride increases from 1,280 to 3,840
+bytes. Each job has a 100 ms deadline. On failure the application closes
+the engine without reading either surface.
 
 The [decoder](../apps/g2d-convert/host.py) reconstructs the input from its
 seed, applies the linear vertical filter, rounds and clamps to one byte,
 then applies the horizontal filter. Intermediate rounding makes the two
-orders distinguishable. The board matched all 50,176 output words for
-a fresh input. This establishes numerical agreement at that geometry.
-The internal pipeline order remains undocumented. See
-[record `1797919171817707322-e774e994`](evidence/display-g2d.jsonl).
+filter orders distinguishable. Both 224 by 224 outputs matched every word.
+The internal pipeline order remains undocumented.
+[640 by 480 record `1797919171817707322-e774e994`](evidence/display-g2d.jsonl) ·
+[Both sizes `1797953276779642505-2f8538c8`](evidence/display-g2d.jsonl)
 
 Actual UVC conversion also needs a contiguous input surface and colour metadata
 from the camera. NV12 is unsupported.
