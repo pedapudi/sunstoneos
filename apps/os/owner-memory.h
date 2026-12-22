@@ -16,12 +16,13 @@
 #include <string.h>
 
 /* Memory a device class takes for the application at open (a serial ring, a capture buffer, the USB input queue), from any
- * task (apps/os/memory.c). The access is SS_MEMORY_READ, or with SS_MEMORY_WRITE. The extent is whole 2 MiB blocks,
- * zeroed. ss_memory_release refuses it; only os_memory_held_release gives it back. Both return an
+ * task (apps/os/memory.c). The access is SS_MEMORY_READ, or with SS_MEMORY_WRITE. The extent is zeroed and rounded to whole pages.
+ * ss_memory_release refuses it; only os_memory_held_release gives it back. Both return an
  * SS_MEMORY_ status. */
 int os_memory_held_acquire(uint64_t bytes, unsigned access, void **base);
 /* The same for memory a device reaches as well: devices (UMEM_DEV_*) names them, and the ledger places the extent within
- * every named device's physical address limit and alignment rule (kernel/umem/umem.c). */
+ * every named device's physical address limit and alignment rule (kernel/umem/umem.c).
+ * The NPU pool also starts on a runtime group boundary. */
 int os_memory_device_acquire(uint64_t bytes, unsigned access, uint32_t devices, void **base);
 int os_memory_held_release(void *base);
 

@@ -81,7 +81,18 @@ The pool is the DRAM that the NPU runtime reserves for its slots: per slot a com
 
 **Per-slot sizing.** When slot i holds one graph for the whole run (a queue image keeps graph i resident in slot i, `npu_runtime_bounds.per_graph`), the regions of slot i are sized from that graph alone. Otherwise every slot is sized for the largest graph, because any graph may be loaded into any slot. A graph with large scratch costs that scratch once, not in every slot. LOAD refuses a graph that does not fit the regions of its slot. A graph registered at run time needs the uniform layout, so `per_graph` and run-time capacity exclude each other. For 31 slots of add or relu the pool use is 6,291,456 bytes of 8 MiB (32,768 bytes per slot).
 
-**Placement.** The first `ss_npu_open` takes the reservation on the NPU's bootstrap task, after the scheduler runs. The open sizes it from the runtime's own layout of the declaration (`npu_runtime_requirements_with`, a multiple of its 2 MiB groups) and takes it as held application memory (`os_memory_held_acquire`). An extent that the ledger places beyond 4 GiB is given back and the open fails (the device-width table of [unified-memory.md](unified-memory.md) gives the NPU's working limit). `npu_runtime_prepare` places the declaration from the start of that extent and records the end of its placement (`placed_bytes`); the part beyond goes back to the ledger (`npu_runtime_trim_parent`). The extent belongs to the application and is mapped read-write in its space, because the tensor and ring windows are in it. With a graph pack, the sizing admits each graph once more than prepare does; a layout takes tens of milliseconds on a Cortex-A55, and the open is not on the boot path. The OS publishes the range for the return (`apps/os/device-ranges.h`) before the NPU can write it. Two bounds apply:
+**Placement.** On the first `ss_npu_open`, the bootstrap task sizes the pool
+with `npu_runtime_requirements_with`. Both the size and the base must be
+multiples of `NPU_RUNTIME_GROUP_BYTES` (2 MiB). The owner requests that
+alignment through `os_memory_device_acquire`. The ledger applies the NPU
+[physical limit](unified-memory.md) of 4 GiB and keeps any stricter device
+alignment. A smaller pool can otherwise land on a 1 MiB boundary and fail
+`npu_runtime_prepare` even when enough space is available.
+
+The application shares the pool read-write because it contains the tensor
+and ring windows. Preparation records the extent it used in `placed_bytes`.
+The runtime returns any unused tail to the ledger. The OS publishes the
+range for return before the NPU can write to it. Two bounds apply.
 
 - NPU side, device addresses: 32 bits from `NPU_RUNTIME_DEVICE_BASE` (`0x10000000`) with a guard page after every allocation; the total of the three groups and the guards must stay below 4 GiB (`place()` refuses otherwise). The pool size does not change the device layout.
 - NPU side, physical addresses: the page-table builder maps physical addresses below 2^40 with the tables in one 4 GiB window (`a733_npu_mmu_build`), so the extent does not cross a 4 GiB boundary. The NPU's physical limit is its 40-bit width, one entry of the device-width table, so the pool may lie anywhere in DRAM.

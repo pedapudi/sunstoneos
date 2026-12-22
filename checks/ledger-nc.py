@@ -28,10 +28,10 @@ import a733_tcr
 GATE_RUNS = [['--image', '{elf:sup}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/large.c', 'apps/os/owner-memory.h', 'kernel/umem/umem.c',
                 'kernel/umem/umem_policy.c', 'arch/aarch64/umem_cpu.c',
-                'arch/aarch64/device_memory.c', 'include/umem.h', 'include/umem_policy.h',
+                'arch/aarch64/device_memory.c', 'include/umem.h', 'include/umem_policy.h', 'include/npu_runtime.h',
                 'include/os_memory_tables.h', 'docs/designs/unified-memory.md']
 
-CASES = ('owner-nc-allocation', 'chunk-in-use', 'maintenance-refusal',
+CASES = ('npu-pool-alignment', 'owner-nc-allocation', 'chunk-in-use', 'maintenance-refusal',
          'nc-to-wb', 'omit-cache', 'omit-tlbi', 'out-of-map', 'pinned-reservations',
          'omit-table-clean')
 
@@ -434,6 +434,20 @@ def check_conversion(model, expected_policy, count=1):
 
 def run_case(name, image):
     model = Model(image, name if name.startswith('omit-') else 'normal')
+    if name == 'npu-pool-alignment':
+        # One occupied page leaves a 1 MiB boundary before the first whole
+        # runtime group. Inspect the actual placement before zeroing 10 MiB.
+        model.bootstrap()
+
+        def placed(u, address, size, unused):
+            buf = u.reg_read(reg('x1'))
+            u.reg_write(UC_ARM64_REG_X0, model.read(buf + model.field('umem_buf', 'base')))
+            u.reg_write(UC_ARM64_REG_PC, RETURN)
+
+        harness.hook_addresses(model.u, [image.address('umem_prepare_step')], placed)
+        base = model.call('os_large_acquire_held', 5 * BLOCK, 3, 1, SCRATCH)  # read/write, UMEM_DEV_NPU
+        assert FLOOR <= base < 1 << 32 and base % BLOCK == 0, f'Misaligned NPU pool at {base:#x}'
+        return dict(base=base, bytes=5 * BLOCK)
     if name == 'owner-nc-allocation':
         pointer = model.call('os_owner_memory_below', 4096, BLOCK, 1, 1 << 32)
         assert pointer == FLOOR, 'table metadata consumes the first aligned free chunk'
