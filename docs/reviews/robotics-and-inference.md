@@ -121,9 +121,9 @@ and 3.714 µs in chains of 64. Waiting to fill a batch can erase that saving.
 
 The [NPU queue](../../include/sunstone_npu_queue.h) limits each fetch to
 524,280 bytes. The [two-fetch ReLU workload](../npu.md#prepare-the-two-fetch-relu-pair)
-submits 524,520 bytes under one fence. Verify both outputs after idle and
-reuse on the board. Inspect clocks, temperatures and
-throttling during useful work. [A lowered CPU trip](../status/power-thermal.md)
+submitted 524,520 bytes under one fence on port 3-1. Both outputs matched
+after gated idle and replay. Next, use distinct operations across the fetch
+boundary and record clocks, temperatures and cooling requests under load. [A lowered CPU trip](../status/power-thermal.md)
 proved a policy response. Live accelerator changes and sustained protection
 at the production thresholds still need evidence.
 

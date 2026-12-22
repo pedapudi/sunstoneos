@@ -76,9 +76,9 @@ The hardware fetch field holds up to 65,535 eight-byte units, or 524,280
 bytes per fetch. The current builder supports larger streams with aligned
 forward LINK commands, subject to the reserved command space and device
 address range. Host checks exercise the LINKs across fetch boundaries.
-Board results cover joins that fit one fetch, including a joined job that
-resumes from gated idle. This is the public joined submission covered by
-[issue 15](https://github.com/pedapudi/sunstoneos/issues/15).
+Board runs cover the [single-fetch join](https://github.com/pedapudi/sunstoneos/issues/15)
+and the [two-fetch ReLU pair](#prepare-the-two-fetch-relu-pair).
+Both resumed after idle with one completion fence per pair.
 [Sequence builder](../drivers/npu/a733_npu_sequence.c) ·
 [Host checks](../checks/npu-queue.c) · [Board evidence](evidence/npu.jsonl)
 
@@ -274,10 +274,19 @@ execution from the fault, power, operator and workload coverage still
 needed. The [public queue check](../checks/os-npu-service.py) exercises the
 native loader and ring through two submissions of a 524,520-byte sequence
 with modeled completion interrupts. The [application check](../checks/npu-graphs-app.py)
-computes the ReLU outputs on the host. Hardware execution across the fetch
-boundary still needs a returning board run.
+runs the init hook with both supported IRQ routes and computes the ReLU
+outputs on the host. A fixed producer core would fail one of these cases.
 
 ### Prepare the two-fetch ReLU pair
+
+On port 3-1 the first image requested core 2. The queue refused to open
+because the interrupt ran on core 1. After the producer selected
+`ss_npu_core()`, both outputs matched after gated idle and on replay.
+The first joined job after idle took 60.907 ms. Over two rounds, a joined
+pair averaged 60.926 ms and two dependent jobs averaged 60.884 ms.
+This run establishes correctness across the fetch boundary. It shows
+no speedup for this workload. [Board records](evidence/npu.jsonl)
+`1797897086865254850-1ed8e15c` and `1797897496365777912-fafaa229`.
 
 Run [queue-aliases.py](../apps/npu-graphs/queue-aliases.py) with
 `--long-join --artifacts PATH --output DIR` using the reviewed graph artifacts.

@@ -60,6 +60,7 @@ overlap with loader close. [Owner audit](../designs/failure-return-audit.md) · 
 | --- | --- | --- | --- |
 | PIO read at 50 MHz, four-bit, 3.3 V | Board | 21.4 to 21.9 MB/s per request | `1793602100319385552-a0551753` |
 | Descriptor DMA read of 64 KiB | Board | Sixteen descriptors completed in 3,332 µs. CRCs matched PIO. | [DMA evidence](../evidence/sd-dma.jsonl), `sd-dma-chain-read` |
+| [Configurable FAT32 reads](../sd-card.md#5-read-protocol) | Host controller and owner models | An 8,193-sector extent took five requests at the 2,040-sector default and two with a 4 MiB limit. Physical timing and data checks at 4 MiB remain open. | [Controller](../../checks/sunxi-mmc-write-dma.c), [owner](../../checks/os-quiesce-storage-wait.c) |
 | SD Status (ACMD13) and FAT32 mount | Board | 4 MiB allocation unit reported in 519 µs | `1793612289390889939-c86b87e7`, `1793602559946667231-3a060254` |
 | Read after 1.8 V re-entry | Board on 3-3 | SDR25 at 21.4 MB/s per request. The SDR50 recovery probe tuned at 100 MHz and read at 39.2 MB/s per request. | `1793649661736969334-9742cb48`, `1793667245855934208-55d19b3c` |
 | SDR104 read at 200 MHz, 1.8 V | Board on both ports | 512 MiB file at 40.43 MB/s on 3-3 and 4,211,200-byte raw load at 86.17 MB/s on 3-1. Both digests matched. | `1796969303767411811-16098c46`, `1796969303782380014-8ee9ba71` |
