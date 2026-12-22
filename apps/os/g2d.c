@@ -412,9 +412,6 @@ static const struct os_large_hold *surface_slot(const struct ss_g2d_surface *f,i
        !inside_region(l,f->chroma_offset,(uint64_t)f->chroma_stride*f->height))return NULL;
     return l;
 }
-/* A region an operation uses, and the access its role needs: the output read-write, a source read-only, a region that
- * is both read-write. */
-struct need {const struct os_large_hold *slot;uint64_t region;uint32_t access;};
 static uint64_t mapped_iova(uint64_t region)
 {
     for(unsigned i=0;i<2;++i)if(g2d.maps[i].region==region)return g2d.maps[i].span.iova;
@@ -425,8 +422,6 @@ static void record_owner(struct ss_g2d_done *d)
     const struct a733_iommu_owner *o=os_iommu_owner();
     d->iommu_fault_step=o->fault_step;d->iommu_fault_word=o->fault_word;d->iommu_fault_read=o->fault_read;
 }
-/* The operation's regions mapped for master 10, with the command page: an attach at the open's first operation; later,
- * an unmap of each mapped region the operation does not use with the same access, then a map of each one missing. */
 static int unreserve(const unsigned *slots,unsigned n)
 {
     int released=1;
@@ -436,8 +431,16 @@ static int unreserve(const unsigned *slots,unsigned n)
     }
     return released;
 }
-static int map_regions(const struct need *need,unsigned count)
+/* Map the command page and each distinct region for master 10. A source sharing the output's
+ * region uses its read-write mapping. Keep existing mappings with matching access and size. */
+static int map_regions(const struct os_large_hold *output,const struct os_large_hold *src)
 {
+    if(!g2d.rcq&&!(g2d.rcq=os_owner_memory(G2D_RCQ_BYTES,G2D_RCQ_BYTES,OS_MEMORY_DEVICE)))
+        return refuse(G2D_STEP_RUN_MEMORY,0);
+    const unsigned count=src&&src->buffer.base!=output->buffer.base?2:1;
+    const struct {const struct os_large_hold *slot;uint32_t access;} need[2]={
+        {output,A733_IOMMU_READ|A733_IOMMU_WRITE},{src,A733_IOMMU_READ}};
+
     struct ss_g2d_done *d=&g2d.done;
     unsigned present=0;
     if(g2d.attached){
@@ -445,7 +448,7 @@ static int map_regions(const struct need *need,unsigned count)
             if(!g2d.maps[i].region)continue;
             unsigned keep=0;
             for(unsigned k=0;k<count;++k)
-                if(g2d.maps[i].region==need[k].region&&g2d.maps[i].span.access==need[k].access&&
+                if(g2d.maps[i].region==need[k].slot->buffer.base&&g2d.maps[i].span.access==need[k].access&&
                    g2d.maps[i].span.bytes==need[k].slot->buffer.bytes){keep=1;present|=1u<<k;}
             if(keep)continue;
             if(os_iommu_release(&g2d.maps[i].range)!=1){
@@ -466,7 +469,7 @@ static int map_regions(const struct need *need,unsigned count)
         if(i==2){refused_region=0xfffe;goto refuse_iova;}
         fresh[n]=(struct a733_iommu_span){0,l->buffer.base,l->buffer.bytes,need[k].access};
         if(os_iommu_iova(l->buffer.bytes,UINT64_C(0x200000),&fresh[n].iova,&g2d.maps[i].range,1u<<G2D_MASTER,0)!=1){
-            refused_region=(uint32_t)(need[k].region>>21);goto refuse_iova;
+            refused_region=(uint32_t)(l->buffer.base>>21);goto refuse_iova;
         }
         /* Reserved for this region now, so the next missing region takes the other entry; published on success. */
         g2d.maps[i].region=RESERVED;slots[n++]=i;
@@ -476,7 +479,7 @@ static int map_regions(const struct need *need,unsigned count)
             refused_region=0xffff;goto refuse_iova;
         }
         fresh[n]=(struct a733_iommu_span){g2d.rcq_iova,(uint64_t)(uintptr_t)g2d.rcq,G2D_RCQ_BYTES,A733_IOMMU_READ};
-        d->surface_physical=need[0].slot->buffer.base;
+        d->surface_physical=output->buffer.base;
         const uint64_t t0=os_owner_now_us();
         const int r=os_iommu_attach(1u<<G2D_MASTER,fresh,n+1);
         const struct a733_iommu_owner *o=os_iommu_owner();
@@ -509,7 +512,7 @@ static int map_regions(const struct need *need,unsigned count)
     }
     for(unsigned k=0,f=0;k<count;++k){
         if(present>>k&1)continue;
-        g2d.maps[slots[f]].region=need[k].region;g2d.maps[slots[f]].span=fresh[f];++f;
+        g2d.maps[slots[f]].region=need[k].slot->buffer.base;g2d.maps[slots[f]].span=fresh[f];++f;
     }
     return 1;
 refuse_iova:
@@ -604,11 +607,7 @@ static int do_rotate(const struct ss_g2d_job *j,struct ss_g2d_done *d,const stru
     const uint32_t ow=swap?j->h:j->w,oh=swap?j->w:j->h;
     if(!a733_g2d_inside(j->sx,j->sy,j->w,j->h,j->source.width,j->source.height)||
        !a733_g2d_inside(j->dx,j->dy,ow,oh,j->output.width,j->output.height))return refuse(G2D_STEP_RUN_GEOMETRY,2);
-    if(!g2d.rcq&&!(g2d.rcq=os_owner_memory(G2D_RCQ_BYTES,G2D_RCQ_BYTES,OS_MEMORY_DEVICE)))
-        return refuse(G2D_STEP_RUN_MEMORY,0);
-    const int same=j->source.base==j->output.base;
-    const struct need need[2]={{l,j->output.base,A733_IOMMU_READ|A733_IOMMU_WRITE},{src,j->source.base,A733_IOMMU_READ}};
-    if(map_regions(need,same?1:2)!=1)return -1;
+    if(map_regions(l,src)!=1)return -1;
     const uint64_t output_iova=mapped_iova(j->output.base)+j->output.offset;
     const uint64_t source_iova=mapped_iova(j->source.base)+j->source.offset;
     d->output_iova=(uint32_t)output_iova;d->source_iova=(uint32_t)source_iova;
@@ -698,10 +697,7 @@ static int do_convert(const struct ss_g2d_job *j,struct ss_g2d_done *d,const str
        !a733_g2d_inside(j->sx,j->sy,j->w,j->h,s->width,s->height)||
        !a733_g2d_inside(j->dx,j->dy,j->ow,j->oh,j->output.width,j->output.height))
         return refuse(G2D_STEP_RUN_GEOMETRY,2);
-    if(!g2d.rcq&&!(g2d.rcq=os_owner_memory(G2D_RCQ_BYTES,G2D_RCQ_BYTES,OS_MEMORY_DEVICE)))
-        return refuse(G2D_STEP_RUN_MEMORY,0);
-    const struct need need[2]={{l,j->output.base,A733_IOMMU_READ|A733_IOMMU_WRITE},{src,s->base,A733_IOMMU_READ}};
-    if(map_regions(need,same?1:2)!=1)return -1;
+    if(map_regions(l,src)!=1)return -1;
     const int packed=packed_format(s->format);
     const uint64_t output_iova=mapped_iova(j->output.base)+j->output.offset;
     const uint64_t source_iova=mapped_iova(s->base);
@@ -761,16 +757,17 @@ static int do_run(const struct ss_g2d_job *j)
      * source of its own geometry and writes an RGB output; a packed rectangle's width is even and at most 2048. */
     const int blit=j->op==SS_G2D_BLIT,rotate=j->op==SS_G2D_ROTATE,convert=j->op==SS_G2D_CONVERT;
     const int reads=blit||rotate||convert;
+    const uint32_t format=j->source.format;
+    const int packed=convert&&packed_format(format),planar=format==SS_G2D_FORMAT_YU12;
     if((j->op!=SS_G2D_FILL&&!reads)||(!rotate&&(j->degrees||j->flip))||(!convert&&(j->ow|j->oh|j->csc))||
-       (j->reserved&~(convert&&packed_format(j->source.format)?VARIANT_BITS:0u))||
+       (j->reserved&~(packed?VARIANT_BITS:0u))||
        (!reads&&(j->sx||j->sy||!zero(&j->source,sizeof(j->source))||j->output.format))||
-       (reads&&!convert&&j->source.format>7)||
-       (convert&&(j->color||(j->source.format==SS_G2D_FORMAT_YU12?(j->sy&1):
-                  j->source.format!=SS_G2D_FORMAT_NV16&&!packed_format(j->source.format))||(j->sx&1)||
-                  j->csc-1u>=4u||(packed_format(j->source.format)&&((j->w&1)||j->w>A733_G2D_VSU_MAX_INPUT))))||
+       (reads&&!convert&&format>7)||
+       (convert&&(j->color||(j->sx&1)||j->csc-1u>=4u||(!packed&&!planar&&format!=SS_G2D_FORMAT_NV16)||
+                  (planar&&(j->sy&1))||(packed&&((j->w&1)||j->w>A733_G2D_VSU_MAX_INPUT))))||
        (blit&&(j->color||j->source.width!=j->output.width||j->source.height!=j->output.height||
                j->source.stride!=j->output.stride))||
-       (rotate&&(j->color||j->source.format!=j->output.format||j->flip>(SS_G2D_FLIP_H|SS_G2D_FLIP_V)||
+       (rotate&&(j->color||format!=j->output.format||j->flip>(SS_G2D_FLIP_H|SS_G2D_FLIP_V)||
                  (j->degrees!=0&&j->degrees!=90&&j->degrees!=180&&j->degrees!=270))))
         return refuse(G2D_STEP_RUN,j->op);
     /* The refusal's value is the memory's 2 MiB block number, with bit 31 set for the source. */
@@ -785,13 +782,9 @@ static int do_run(const struct ss_g2d_job *j)
     c->width=j->output.width;c->height=j->output.height;c->stride=j->output.stride;
     c->op=blit?A733_G2D_BLIT:A733_G2D_FILL;
     c->dx=j->dx;c->dy=j->dy;c->w=j->w;c->h=j->h;c->color=j->color;
-    if(blit){c->sx=j->sx;c->sy=j->sy;c->format=j->source.format;c->output_format=j->output.format;}
+    if(blit){c->sx=j->sx;c->sy=j->sy;c->format=format;c->output_format=j->output.format;}
     if(!a733_g2d_geometry_valid(c))return refuse(G2D_STEP_RUN_GEOMETRY,0);
-    if(!g2d.rcq&&!(g2d.rcq=os_owner_memory(G2D_RCQ_BYTES,G2D_RCQ_BYTES,OS_MEMORY_DEVICE)))
-        return refuse(G2D_STEP_RUN_MEMORY,0);
-    const int same=blit&&j->source.base==j->output.base;
-    const struct need need[2]={{l,j->output.base,A733_IOMMU_READ|A733_IOMMU_WRITE},{src,j->source.base,A733_IOMMU_READ}};
-    if(map_regions(need,blit&&!same?2:1)!=1)return -1;
+    if(map_regions(l,src)!=1)return -1;
     const uint64_t output_iova=mapped_iova(j->output.base)+j->output.offset;
     /* A fill reads no source; the layer's address names the output, which is mapped. */
     const uint64_t source_iova=blit?mapped_iova(j->source.base)+j->source.offset:output_iova;

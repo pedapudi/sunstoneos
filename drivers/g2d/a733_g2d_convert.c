@@ -248,7 +248,7 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     /* g2d_vlayer_set: format, alpha mode 0 (pixel alpha), plane alpha 0xff, the layer enabled; no fill colour. */
     v->ovl_attr.dwval=UINT32_C(0xff000001)|(c->format<<8);
     v->ovl_mem.dwval=v->ovl_winsize.dwval=(w-1)|((h-1)<<16);
-    v->ovl_mem_pitch0=c->luma_stride;v->ovl_mem_pitch1=packed?0:c->chroma_stride;
+    v->ovl_mem_pitch0=c->luma_stride;v->ovl_mem_pitch1=c->chroma_stride;
     v->ovl_mem_low_addr0=(uint32_t)luma;v->ovl_mem_low_addr1=(uint32_t)(planar?cr:chroma);
     if(planar){v->ovl_mem_pitch2=c->chroma_stride;v->ovl_mem_low_addr2=(uint32_t)chroma;}
     v->hor_down_sample0.dwval=hd0;v->hor_down_sample1.dwval=hd1;
