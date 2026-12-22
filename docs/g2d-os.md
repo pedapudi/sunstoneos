@@ -412,8 +412,8 @@ The returning board record establishes exact ARGB8888 output against the fixture
 model for all four tables on 640 by 480 NV16. The same run matches the 320 by
 240 and 224 by 224 downscale models on identical input rows with a horizontal
 ramp. The scaler model rounds each sample position to the nearest of 32 phases.
-These frames exercise horizontal filtering and phase selection. They leave
-vertical filtering on varying rows, upscaling and coarse decimation open.
+These frames exercise horizontal filtering and phase selection.
+NV16 enlargement and coarse decimation remain unqualified.
 [NV16 record `1794754244027087094-2256ed85`](evidence/display-g2d.jsonl)
 
 ### Packed conversion stage
@@ -476,3 +476,8 @@ separate vertical chroma coefficient registers. The
 interpolation as in the YU12 replay. The [host check](../checks/g2d-convert-host.py)
 also tests whether the comparison rejects chroma filtered with the luma
 bank. It compares every ARGB8888 word after limited-range BT.601 conversion.
+
+On port 3-3, all 50,176 output words from one generated VGA frame
+matched Lanczos vertical filtering for luma and linear vertical filtering
+for chroma. Submission through completion took 1,124.917 µs.
+[NV16 record `1797967795111727318-09538317`](evidence/display-g2d.jsonl)
