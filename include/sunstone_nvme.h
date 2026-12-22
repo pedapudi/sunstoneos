@@ -11,8 +11,9 @@ extern "C" {
 
 /* Open namespace namespace_id (1 for most drives) of the drive behind the port, bringing the port up first when it is not
  * open: 1 open, 0 nothing attached, -1 the device is not an NVMe controller, the namespace does not exist or has a block
- * format this service does not run (metadata per block), or the controller did not start. Opening an open drive shuts
- * it down and starts it again. */
+ * format this service does not run (metadata per block), or the controller did not start. The owner allows 127.5 s
+ * per ready transition. Open rejects an NVMe 2.x controller that reports a longer ready-with-media timeout
+ * (CRTO.CRWMT) before enabling it. Opening an open drive shuts it down and starts it again. */
 int ss_nvme_open(uint32_t namespace_id);
 /* The open namespace and its controller. blocks and block_bytes are the namespace's size and logical block size;
  * max_blocks is the most one command moves (the controller's MDTS, or one PRP list page where MDTS sets no limit) and

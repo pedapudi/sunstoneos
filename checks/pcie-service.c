@@ -103,6 +103,8 @@ static uint32_t link_status(void)
 /* --- the NVMe controller ------------------------------------------------------------------------------------------- */
 static uint32_t class_revision=0x01080200u,bar_lo,bar_hi;
 static uint16_t ep_command;
+static unsigned master_requests;
+static enum { COMMAND_OK, REFUSE_DECODE, REFUSE_MASTER, LOST_READBACK } command_error;
 #define BAR_BYTES 0x4000u
 struct mq { uint64_t base; uint32_t size, head, tail, phase, cqid, ien; int live; };
 static struct { uint32_t mdts, dstrd, flbas, rtd3e, mqes, stall, to, version, crwmt, ready_delay, no_shutdown;
@@ -112,6 +114,7 @@ static struct {
     struct mq sq[2], cq[2];
     int intx;
 } ctl;
+static uint64_t enabled_at;
 static unsigned commands, io_reads, io_writes, interrupts, shutdowns, bme_off_after_shutdown;
 static uint8_t disk[4u<<20];
 static int gic_on, notified;
@@ -221,6 +224,7 @@ static uint32_t controller_rd(unsigned r)
 }
 static void controller_wr(unsigned r,uint32_t v)
 {
+    if(r>=0x24&&r<=0x34)assert(ep_command==B(1));  /* All admin queue registers precede bus mastering. */
     if(r>=0x1000){
         const unsigned stride=4u<<nv.dstrd,i=(r-0x1000u)/stride,y=i/2;
         assert(!((r-0x1000u)%stride)&&y<2);
@@ -243,7 +247,7 @@ static void controller_wr(unsigned r,uint32_t v)
             ctl.sq[0]=(struct mq){ctl.asq,(ctl.aqa&0xfffu)+1u,0,0,0,0,0,1};
             ctl.cq[0]=(struct mq){ctl.acq,(ctl.aqa>>16&0xfffu)+1u,0,0,1,0,1,1};
             (void)dma(ctl.asq,64u*ctl.sq[0].size);(void)dma(ctl.acq,16u*ctl.cq[0].size);
-            ctl.ready_at=now_us+nv.ready_delay;
+            enabled_at=now_us;ctl.ready_at=now_us+nv.ready_delay;
         }
         if(!(v&1u)){const uint32_t aqa=ctl.aqa;const uint64_t asq=ctl.asq,acq=ctl.acq;memset(&ctl,0,sizeof ctl);
             ctl.aqa=aqa;ctl.asq=asq;ctl.acq=acq;}
@@ -263,6 +267,7 @@ static void controller_wr(unsigned r,uint32_t v)
 static int in_bar(uintptr_t a)
 {
     if(a<MEM||a>=MEM+MEM_BYTES)return 0;
+    assert(command_error!=LOST_READBACK||!(ep_command&B(2)));
     assert(atu_regs[1][1]&ATU_ENABLE);
     assert(device==ATTACHED&&perst_high&&(ep_command&B(1))&&!bar_hi&&a>=(bar_lo&~15u)&&a<(bar_lo&~15u)+BAR_BYTES);
     return 1;
@@ -284,7 +289,9 @@ static uint32_t endpoint(unsigned function,unsigned offset)
     if(now_us<perst_high_at+ready_after_us){++crs_answers;return offset?0:0xffff0001u;}
     switch(offset){
     case 0x00:return 0xa808144du;
-    case 0x04:return ep_command;
+    case 0x04:
+        if(command_error==LOST_READBACK&&(ep_command&B(2)))return UINT32_MAX;
+        return B(20)|ep_command;   /* Status advertises a capabilities list. */
     case 0x08:return class_revision;
     case 0x10:return (bar_lo&~(BAR_BYTES-1u))|4u;     /* 64-bit memory BAR, not prefetchable */
     case 0x14:return bar_hi;
@@ -379,6 +386,12 @@ void os_owner_wr16(uintptr_t a,uint16_t v)
 {
     if(a==CFG+4){
         assert(device==ATTACHED&&perst_high&&atu_regs[0][5]==BUS1);
+        if(v&B(2)){
+            assert(ep_command==B(1)&&!ctl.cc&&ctl.aqa==0x10001u&&ctl.asq&&ctl.acq);
+            ++master_requests;
+            if(command_error==REFUSE_MASTER)return;
+        }
+        if(v==B(1)&&command_error==REFUSE_DECODE)return;
         /* Bus mastering ends only after the controller has shut down (or its shutdown wait passed), or when it is not ready. */
         if((ep_command&B(2))&&!(v&B(2))){assert(!(controller_rd(0x1c)&1u)||(ctl.shutdown_at&&(now_us>=ctl.shutdown_at||nv.no_shutdown)));
             bme_off_after_shutdown+=ctl.shutdown_at!=0;}
@@ -498,7 +511,7 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint
         perst_high=1;perst_high_at=now_us;
     }else{
         if(perst_high&&inject(ASSERT_PERST))return 0;
-        if(perst_high)perst_low_at=now_us;
+        if(perst_high){assert(!ep_command);perst_low_at=now_us;}
         perst_high=0;training_at=link_at=0;nvme_reset();
     }
     return 1;
@@ -643,7 +656,38 @@ static void nvme_checks(void)
     assert(ss_nvme_open(1)==1&&ss_nvme_close()==1);nvme_closed();
     nv.version=0x00010400u;
     assert(ss_nvme_open(1)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_ENABLE);nvme_closed();
-    nv.to=20;nv.ready_delay=20000;nv.crwmt=0;
+    /* CRWMT can extend the enable beyond CAP.TO up to the owner's 127.5 s limit.
+     * Ready at the deadline succeeds. A drive ready one microsecond later times out. */
+    nv.version=0x00020000u;nv.to=1;nv.crwmt=255;nv.ready_delay=127500000u;
+    assert(ss_nvme_open(1)==1&&now_us-enabled_at==127500000u);
+    assert(last_extra==2u*127500000u+5u*ADMIN_US);
+    assert(ss_nvme_close()==1);nvme_closed();
+    ++nv.ready_delay;
+    assert(ss_nvme_open(1)==-1&&now_us-enabled_at==127500000u);
+    assert(ss_nvme_info(&ni)==1&&ni.fault==N_ENABLE);nvme_closed();
+
+    /* Refuse the first unsupported interval and the largest (which overflows 32-bit microseconds)
+     * before enabling even a controller that would report ready immediately. */
+    nv.to=255;nv.ready_delay=0;
+    const unsigned submitted=commands,requests=master_requests;
+    const uint32_t unsupported[]={256,65535};
+    for(unsigned i=0;i<sizeof unsupported/sizeof unsupported[0];++i){
+        nv.crwmt=unsupported[i];enabled_at=0;
+        assert(ss_nvme_open(1)==-1&&!enabled_at&&commands==submitted&&master_requests==requests);
+        assert(ss_nvme_info(&ni)==1&&ni.fault==N_CAP&&ni.fault_detail==nv.crwmt);nvme_closed();
+    }
+    nv.version=0x00010400u;nv.to=20;nv.ready_delay=20000;nv.crwmt=0;
+
+    /* A refused command or missing readback must stop before CC.EN. The next open can reuse the port. */
+    const uint16_t readback[]={0,B(1),UINT16_MAX};
+    for(command_error=REFUSE_DECODE;command_error<=LOST_READBACK;++command_error){
+        const unsigned before_master=master_requests;
+        assert(ss_nvme_open(1)==-1&&!enabled_at&&commands==submitted);
+        assert(master_requests==before_master+(command_error!=REFUSE_DECODE));
+        assert(ss_nvme_info(&ni)==1&&ni.fault==N_PCI_COMMAND&&ni.fault_detail==readback[command_error-REFUSE_DECODE]);
+        nvme_closed();
+    }
+    command_error=COMMAND_OK;
 
     /* A shutdown that never completes: RTD3E, or 1 s when the drive reports none (NVMe Base 2.0e 3.6); the port is put
      * in reset and the memory returned all the same. */
