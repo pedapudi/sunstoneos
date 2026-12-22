@@ -93,12 +93,17 @@ passing it to TinyUSB. A short reply is refused while its control state stays
 retained; bytes left by an earlier enumeration cannot complete the descriptor.
 The adapter regression covers every short length and exact completion.
 
-The legacy `ss_key_report` API preserves the first unread snapshot and one
-pending latest snapshot. Publication and application copying have exclusive
-atomic claims; later updates can coalesce. Detach invalidates snapshots from
-that attachment. The separate input-event queue preserves its existing contract.
-The mailbox regression covers sequential, interrupted and concurrent reads
-under address, undefined-behavior and thread sanitizers.
+The legacy `ss_key_report` API preserves the first unread snapshot.
+Each keyboard interface also retains its latest pending snapshot. The USB
+owner publishes pending snapshots in sequence order as the reader frees
+the mailbox. An update replaces only its own interface's pending snapshot.
+Detach invalidates unread snapshots from that attachment. A reader that
+already claimed a snapshot can finish copying it.
+Use `ss_input_event` for individual key transitions.
+
+The [mailbox check](../checks/usb-keyboard-client.py) exercises two keyboards,
+unplug, address reuse and concurrent reads under AddressSanitizer and
+UndefinedBehaviorSanitizer.
 
 Physical qualification still requires an attached keyboard, mouse and combined
 receiver on each supported host route. A supervised board run must establish

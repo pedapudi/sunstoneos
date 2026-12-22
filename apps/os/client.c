@@ -403,10 +403,16 @@ static void usb_input(void *unused,const struct sunstone_hid_event *e);
 static struct {atomic_uint state;uint64_t sector;uint8_t data[512];} storage;
 /* ready: empty, published, reader copying, owner publishing. */
 static struct {atomic_uint ready;struct ss_key_report report;} keyboard;
-/* The first unread snapshot stays published; later changes coalesce into one
- * pending snapshot. Only the USB owner changes pending and retries publication
- * from serve(), so an application copying a report never delays that owner. */
-static struct {struct ss_key_report report;uint64_t attachment;unsigned dirty,invalidate;} keyboard_pending;
+/* Keep the first unread snapshot. Each HID interface coalesces changes
+ * into its own pending snapshot so a second keyboard cannot overwrite a
+ * release. Only the USB owner changes this state and retries from serve(). */
+enum { HID_INTERFACES=8 }; /* CFG_TUH_HID in drivers/usb/host/tusb_config.h */
+static struct {
+    struct ss_key_report report;
+    uint32_t buttons;
+    uint8_t capabilities;
+} hid[HID_INTERFACES];
+static struct {uint64_t attachment;unsigned dirty,invalidate;} keyboard_pending;
 static void keyboard_publish(void)
 {
     if(!keyboard_pending.dirty&&!keyboard_pending.invalidate)return;
@@ -417,9 +423,17 @@ static void keyboard_publish(void)
     if(keyboard_pending.invalidate){state=0;keyboard_pending.invalidate=0;}
     int published=0;
     if(!state&&keyboard_pending.dirty){
-        keyboard.report=keyboard_pending.report;
+        /* Deliver retained snapshots in event order even if a newer
+         * update replaced the oldest pending snapshot. */
+        unsigned mask=keyboard_pending.dirty;
+        unsigned first=__builtin_ctz(mask);
+        for(mask&=mask-1;mask;mask&=mask-1){
+            unsigned i=__builtin_ctz(mask);
+            if(hid[i].report.sequence<hid[first].report.sequence)first=i;
+        }
+        keyboard.report=hid[first].report;
         keyboard_pending.attachment=keyboard.report.attachment;
-        keyboard_pending.dirty=0;state=1;published=1;
+        keyboard_pending.dirty&=~(1u<<first);state=1;published=1;
     }
     atomic_store_explicit(&keyboard.ready,state,memory_order_release);
     if(published)os_application_usb_changed();
@@ -459,26 +473,31 @@ int ss_key_report(struct ss_key_report *report)
 static void usb_input(void *unused,const struct sunstone_hid_event *e)
 {
     (void)unused;static uint64_t sequence;
-    static struct {uint8_t address,instance,capabilities,keys[8];uint32_t buttons;} devices[8];
     unsigned slot;
-    for(slot=0;slot<8;++slot)if(devices[slot].capabilities&&devices[slot].address==e->address&&devices[slot].instance==e->instance)break;
+    for(slot=0;slot<HID_INTERFACES;++slot){
+        const struct ss_key_report *r=&hid[slot].report;
+        if(hid[slot].capabilities&&r->address==e->address&&r->interface==e->instance)break;
+    }
     if(e->type==SUNSTONE_HID_ATTACH){
-        if(slot==8)for(slot=0;slot<8;++slot)if(!devices[slot].capabilities)break;
-        if(slot==8){usb_fail();return;}
-        devices[slot].address=e->address;devices[slot].instance=e->instance;devices[slot].capabilities=e->usage;
-        memset(devices[slot].keys,0,8);devices[slot].buttons=0;
-        unsigned connected=0;for(unsigned i=0;i<8;++i)connected|=devices[i].capabilities;
+        if(slot==HID_INTERFACES)
+            for(slot=0;slot<HID_INTERFACES;++slot)if(!hid[slot].capabilities)break;
+        if(slot==HID_INTERFACES){usb_fail();return;}
+        hid[slot].capabilities=e->usage;hid[slot].buttons=0;
+        hid[slot].report=(struct ss_key_report){.attachment=e->generation,
+            .address=e->address,.interface=e->instance,.protocol=1,.bytes=8};
+        unsigned connected=0;for(unsigned i=0;i<HID_INTERFACES;++i)connected|=hid[i].capabilities;
         os_usb_service_connected((connected&1?OS_USB_KEYBOARD:0)|(connected&2?OS_USB_MOUSE:0));return;
     }
-    if(slot==8)return;
+    if(slot==HID_INTERFACES||hid[slot].report.attachment!=e->generation)return;
     if(e->type==SUNSTONE_HID_DETACH){
-        devices[slot].capabilities=0;unsigned connected=0;for(unsigned i=0;i<8;++i)connected|=devices[i].capabilities;
-        if(keyboard_pending.report.attachment==e->generation)keyboard_pending.dirty=0;
+        hid[slot].capabilities=0;
+        unsigned connected=0;for(unsigned i=0;i<HID_INTERFACES;++i)connected|=hid[i].capabilities;
+        keyboard_pending.dirty&=~(1u<<slot);
         if(keyboard_pending.attachment==e->generation)keyboard_pending.invalidate=1;
         keyboard_publish();
         os_usb_service_disconnected((connected&1?0:OS_USB_KEYBOARD)|(connected&2?0:OS_USB_MOUSE));return;
     }
-    uint8_t *keys=devices[slot].keys;
+    uint8_t *keys=hid[slot].report.data;
     struct ss_input_event event={.attachment=e->generation,.sequence=++sequence,
         .usage=e->usage,.value=e->value,.x=e->x,.y=e->y,.wheel=e->wheel};
     if(e->type==SUNSTONE_HID_KEY){
@@ -491,16 +510,14 @@ static void usb_input(void *unused,const struct sunstone_hid_event *e)
             if(e->value&&i==8)for(i=2;i<8;++i)if(!keys[i]){keys[i]=e->usage;break;}
         }
         event.modifiers=keys[0];
-        keyboard_pending.report=(struct ss_key_report){.attachment=e->generation,.sequence=sequence,
-            .address=e->address,.interface=e->instance,.protocol=1,.bytes=8};
-        memcpy(keyboard_pending.report.data,keys,8);
-        keyboard_pending.dirty=1;keyboard_publish();
+        hid[slot].report.sequence=sequence;
+        keyboard_pending.dirty|=1u<<slot;keyboard_publish();
     }else{
         event.kind=SS_INPUT_POINTER;
         if(e->type==SUNSTONE_HID_BUTTON&&e->usage>=1&&e->usage<=32){
-            if(e->value)devices[slot].buttons|=1u<<(e->usage-1);else devices[slot].buttons&=~(1u<<(e->usage-1));
+            if(e->value)hid[slot].buttons|=1u<<(e->usage-1);else hid[slot].buttons&=~(1u<<(e->usage-1));
         }
-        event.buttons=devices[slot].buttons;
+        event.buttons=hid[slot].buttons;
     }
     if(os_usb_service_input(&event)!=1)usb_fail();
 }

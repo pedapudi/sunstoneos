@@ -1,7 +1,7 @@
 /* The fixture compiles the OS client (apps/os/client.c) whole: its actual mailbox, HID
  * callbacks and USB owner task, on the real FreeRTOS kernel under the host shim.
  * The board, the controller, the application and the OS's service table are the fixture's; the service ids are the
- * OS's (apps/os/os-services.h) and the no-deadline value is os.h's (the check writes it to os-limits.h). */
+ * OS's (apps/os/os-services.h). */
 #define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
 #define SUNSTONE_OS_H
 #define SUNSTONE_OS_APPLICATION_H
@@ -14,7 +14,6 @@
 #include "a733_typec_native.h"
 #include "a733_board_application.h"
 #include "os-services.h"
-#include "os-limits.h"
 #include <assert.h>
 #include <pthread.h>
 #include <sched.h>
@@ -100,10 +99,7 @@ void os_usb_service_disconnected(unsigned devices){atomic_fetch_and(&attached,~d
 unsigned os_usb_service_attached(void){return atomic_load(&attached);}
 /* As apps/os/usb-service.c answers: the host's failure once it has failed, otherwise no device. */
 int os_usb_service_no_device(void){return host_failed?SS_USB_HOST_FAILED:SS_USB_NO_DEVICE;}
-#ifndef KEYBOARD_CLIENT_SOURCE
-#define KEYBOARD_CLIENT_SOURCE "../apps/os/client.c"
-#endif
-#include KEYBOARD_CLIENT_SOURCE
+#include "../apps/os/client.c"
 static struct sunstone_hid_event event={.type=SUNSTONE_HID_ATTACH,
     .address=1,.instance=0,.generation=10,.usage=SUNSTONE_HID_KEYBOARD};
 static void attach(void)
@@ -164,7 +160,7 @@ static void test(void *unused)
     /* Hold the reader claim while the owner receives key-up. */
     unsigned ready=1;
     assert(atomic_compare_exchange_strong(&keyboard.ready,&ready,2));
-    key(0);assert(keyboard_pending.dirty&&keyboard.report.data[2]==4);
+    key(0);assert(atomic_load(&keyboard.ready)==2&&keyboard.report.data[2]==4);
     atomic_store_explicit(&keyboard.ready,0,memory_order_release);
     keyboard_publish();
     assert(ss_key_report(&report)==1&&!report.data[2]);
@@ -194,6 +190,42 @@ static void test(void *unused)
     atomic_store_explicit(&keyboard.ready,0,memory_order_release);keyboard_publish();
     assert(ss_key_report(&report)==1&&report.attachment==15&&report.data[2]==5);
     stress_sequence_base=report.sequence;
+    other.type=SUNSTONE_HID_DETACH;other.usage=SUNSTONE_HID_KEYBOARD;
+    usb_input(NULL,&other);assert(ss_key_report(&report)==SS_USB_NO_DEVICE);
+
+    /* While the first press is unread, a second keyboard sends a press
+     * and disconnects. The first keyboard's release must survive. */
+    event.generation=16;attach();key(1);key(0);
+    other.type=SUNSTONE_HID_ATTACH;other.generation=17;
+    usb_input(NULL,&other);other.type=SUNSTONE_HID_KEY;other.usage=5;other.value=1;
+    usb_input(NULL,&other);other.value=0;usb_input(NULL,&other);
+    other.type=SUNSTONE_HID_DETACH;other.usage=SUNSTONE_HID_KEYBOARD;
+    usb_input(NULL,&other);
+    assert(ss_key_report(&report)==1&&report.attachment==16&&report.data[2]==4);
+    assert(serve()==1);
+    assert(ss_key_report(&report)==1&&report.attachment==16&&!report.data[2]);
+    assert(serve()==1&&ss_key_report(&report)==0);
+
+    /* Reuse the second keyboard's address. Keep both presses while
+     * the reader is away, then deliver the two releases in event order. */
+    struct sunstone_hid_event stale=other;
+    other.type=SUNSTONE_HID_ATTACH;other.generation=18;
+    usb_input(NULL,&other);
+    key(1);
+    other.type=SUNSTONE_HID_KEY;other.usage=5;other.value=1;usb_input(NULL,&other);
+    key(0);
+    usb_input(NULL,&stale);
+    assert(ss_key_report(&report)==1&&report.attachment==16&&report.data[2]==4);
+    uint64_t first=report.sequence;
+    assert(serve()==1&&ss_key_report(&report)==1&&report.attachment==18&&report.data[2]==5);
+    assert(report.sequence==first+1);
+    other.value=0;usb_input(NULL,&other);
+    assert(ss_key_report(&report)==1&&report.attachment==16&&!report.data[2]);
+    assert(report.sequence==first+2);
+    assert(serve()==1&&ss_key_report(&report)==1&&report.attachment==18&&!report.data[2]);
+    assert(report.sequence==first+3);
+    assert(serve()==1&&ss_key_report(&report)==0);
+    stress_sequence_base=report.sequence;detach();
     other.type=SUNSTONE_HID_DETACH;other.usage=SUNSTONE_HID_KEYBOARD;
     usb_input(NULL,&other);assert(ss_key_report(&report)==SS_USB_NO_DEVICE);
 
