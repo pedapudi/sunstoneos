@@ -7,7 +7,7 @@
 #include <limits.h>
 #include <string.h>
 /* identify: 0 none, 1 the serial-number read is due, 2 it is in flight, 3 the identity is published. */
-struct native_port { uint8_t address,in,out; bool attached; unsigned identify; uint16_t vid,pid; uint8_t string[128]; };
+struct native_port { uint8_t address,in,out; bool attached,draining; unsigned identify; uint16_t vid,pid; uint8_t string[128]; };
 static uint64_t attachments;
 static const struct ss_usb_serial_identity *ids;
 static unsigned port_count,next_rx;
@@ -53,7 +53,7 @@ int os_usb_serial_native_depth(unsigned retained) {
  return 1;
 }
 bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out) {
- if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || (tx.busy && tx.port==n) || configs[n].busy || !transport->ops->acquire || !transport->ops->release) return false;
+ if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || ports[n].draining || (tx.busy && tx.port==n) || configs[n].busy || !transport->ops->acquire || !transport->ops->release) return false;
  /* Retired callbacks retain the old address until quiescence and release. */
  if(!ss_usb_serial_backend(n,&buffer_ops,NULL)) return false;
  if(port_count<=n) port_count=n+1;
@@ -65,6 +65,7 @@ bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out) 
 void ss_usb_serial_changed(unsigned n,bool attached) {
  ports[n].attached=attached;
  if(attached) { ports[n].identify=1; return; }
+ ports[n].draining=true;
  if(ports[n].identify!=3) { ports[n].identify=0; return; }
  ports[n].identify=0;
  os_usb_service_serial_identity(n,NULL);
@@ -267,6 +268,10 @@ void os_usb_serial_native_quiesced(unsigned n) {
  if(tx.busy && tx.port==n) write_done(NULL,2,0);
  configs[n].busy=false; configs[n].result=-1;
  sunstone_cdch_control_quiesced((uint8_t)n); ss_usb_serial_quiesced(n);
+ if(ports[n].draining) {
+  ports[n].draining=false;
+  if(!stopping) (void)sunstone_cdch_rx_start((uint8_t)n);
+ }
 }
 void os_usb_serial_native_quiesce(uint8_t address) {
  if(!ports) return;

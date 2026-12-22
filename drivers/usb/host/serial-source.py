@@ -25,10 +25,27 @@ def prepare(source, output):
 extern bool sunstone_serial_prepare(unsigned,uint8_t,uint8_t,uint8_t);
 static uint64_t sunstone_rx_cookie[CFG_TUH_CDC];
 static uint64_t sunstone_generation[CFG_TUH_CDC];
+static bool sunstone_bind_pending[CFG_TUH_CDC];
 bool sunstone_cdch_rx_start(uint8_t idx) {
   cdch_interface_t *p=get_itf(idx);
   size_t count; uint64_t cookie;
-  if (!p || !p->mounted || !usbh_edpt_claim(p->daddr,p->stream.rx.ep_addr)) return false;
+  if (!p || !p->mounted) return false;
+  /* TinyUSB can reuse a class index while its previous receive page is
+   * on loan. Finish enumeration and let release or drain restart RX
+   * against whichever interface is still mounted at that point. */
+  if (sunstone_bind_pending[idx]) {
+    if (!sunstone_serial_prepare(idx,p->daddr,p->stream.rx.ep_addr,p->stream.tx.ep_addr) ||
+        !ss_usb_serial_attach(idx,++sunstone_generation[idx],p->stream.rx.mps,
+#if CFG_TUH_CDC_FTDI
+          p->serial_drid == SERIAL_DRIVER_FTDI
+#else
+          false
+#endif
+        )) return false;
+    sunstone_bind_pending[idx]=false;
+    tuh_cdc_mount_cb(idx);
+  }
+  if (!usbh_edpt_claim(p->daddr,p->stream.rx.ep_addr)) return false;
   uint8_t *buf=ss_usb_serial_rx_buffer(idx,&cookie,&count);
   if (!buf) { usbh_edpt_release(p->daddr,p->stream.rx.ep_addr); return false; }
   sunstone_rx_cookie[idx]=cookie;
@@ -43,18 +60,9 @@ static void sunstone_cdch_rx_done(uint8_t idx,uint32_t count,bool ok) {
   if(ok) sunstone_cdch_rx_start(idx);
 }
 '''
+    s = s.replace('    tuh_cdc_mount_cb(idx);', '    sunstone_bind_pending[idx]=true;')
     assert marker in s
     s = s.replace(marker, injected + '\n' + marker)
-    old = '    tuh_cdc_mount_cb(idx);'
-    s = s.replace(old, '''    if (!sunstone_serial_prepare(idx,p_cdc->daddr,p_cdc->stream.rx.ep_addr,p_cdc->stream.tx.ep_addr) ||
-        !ss_usb_serial_attach(idx,++sunstone_generation[idx],p_cdc->stream.rx.mps,
-#if CFG_TUH_CDC_FTDI
-       p_cdc->serial_drid == SERIAL_DRIVER_FTDI
-#else
-       false
-#endif
-       )) { p_cdc->mounted=false; return; }
-''' + old)
     s = s.replace('      tuh_cdc_umount_cb(idx);',
                   '      ss_usb_serial_detach(idx);\n      tuh_cdc_umount_cb(idx);')
     # Preserve the original interface before a failed setup clears its slot.
