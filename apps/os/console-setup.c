@@ -24,7 +24,7 @@
 
 static int directory(const char *path)
 {
-    const long rc = os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = path});
+    const long rc = os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_MKDIR, .path = path});
     return rc == -EEXIST ? 0 : (int)rc;
 }
 
@@ -42,12 +42,12 @@ static int login_key(const char *type, const char *key)
     char *keys = sunstone_net_memory(KEYS_MAX);
     if (!keys) return -ENOMEM;
     int rc = directory("/sunstone/ssh");
-    long have = 0, fd = rc ? rc : os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_OPEN,
-        .path = KEYS_PATH, .flags = SSH_FS_READ});
+    long have = 0, fd = rc ? rc : os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_OPEN,
+        .path = KEYS_PATH, .flags = SS_FILE_READ});
     if (fd >= 0) {
-        have = os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_READ, .fd = (int)fd, .data = keys,
+        have = os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_READ, .fd = (int)fd, .data = keys,
             .bytes = KEYS_MAX});
-        (void)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
+        (void)os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_CLOSE, .fd = (int)fd});
     } else if (fd != -ENOENT) have = fd;
     /* Room for a line end, the key's line and the terminator. */
     if (have < 0) rc = (int)have;

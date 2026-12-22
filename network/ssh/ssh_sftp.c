@@ -20,7 +20,7 @@ enum { FXF_READ = 1, FXF_WRITE = 2, FXF_APPEND = 4, FXF_CREAT = 8, FXF_TRUNC = 1
 enum { ATTR_SIZE = 1, ATTR_UIDGID = 2, ATTR_PERMISSIONS = 4, ATTR_ACMODTIME = 8, ATTR_EXTENDED = 0x80000000u };
 
 /* A file opened for writing without truncation over an existing file is written to a replacement beside it, which takes
- * the original's name when it closes (ssh_file_request.h), because the file service accepts writes only at a file's end.
+ * the original's name when it closes (sunstone_file_request.h), because the file service accepts writes only at a file's end.
  * Bytes of the original beyond the new file's end are copied over first, unless the client set the size to the bytes
  * written, which is how OpenSSH ends an upload. A connection that ends first leaves the original intact. */
 struct sftp_handle {
@@ -121,7 +121,7 @@ static void status(struct ssh_sftp *f, uint32_t id, unsigned code)
     end(f, &w);
 }
 
-static void put_attrs(struct ssh_wr *w, const struct ssh_fs_stat *st)
+static void put_attrs(struct ssh_wr *w, const struct os_file_stat *st)
 {
     ssh_put_u32(w, ATTR_SIZE | ATTR_PERMISSIONS | (st->has_mtime ? ATTR_ACMODTIME : 0));
     ssh_put_u32(w, (uint32_t)(st->size >> 32));
@@ -135,7 +135,7 @@ static void put_attrs(struct ssh_wr *w, const struct ssh_fs_stat *st)
 }
 
 /* The long name that `ls -l` prints in version 3: the mode, link count, owner, group, size and name. */
-static void put_longname(struct ssh_wr *w, const char *name, const struct ssh_fs_stat *st)
+static void put_longname(struct ssh_wr *w, const char *name, const struct os_file_stat *st)
 {
     char line[600];
     struct ssh_text t;
@@ -159,7 +159,7 @@ static struct sftp_handle *handle_of(struct ssh_chan *ch, struct ssh_rd *r)
 }
 
 /* One file operation of the request being served: false while it is queued. */
-static bool file(struct ssh_chan *ch, struct ssh_file_request q, struct ssh_fs_stat *st, long *rc)
+static bool file(struct ssh_chan *ch, struct os_file_request q, struct os_file_stat *st, long *rc)
 {
     if (!ssh_file_call(ch, &ch->sftp->ticket, &q, rc)) return false;
     if (st) *st = q.st;
@@ -216,19 +216,19 @@ static bool open_file(struct ssh_chan *ch, uint32_t id, unsigned flags)
     if (!h) { status(f, id, FX_FAILURE); return true; }
     if (f->step == OPEN_LOOK) {
         f->step = OPEN_FILE;
-        if ((flags & SSH_FS_WRITE) && !(flags & (SSH_FS_TRUNCATE | SSH_FS_APPEND | SSH_FS_EXCLUSIVE))) {
-            struct ssh_fs_stat st;
+        if ((flags & SS_FILE_WRITE) && !(flags & (SS_FILE_TRUNCATE | SS_FILE_APPEND | SS_FILE_EXCLUSIVE))) {
+            struct os_file_stat st;
             f->step = OPEN_LOOK;
-            if (!file(ch, (struct ssh_file_request){ .op = SSH_FILE_STAT, .path = path }, &st, &rc)) return false;
+            if (!file(ch, (struct os_file_request){ .op = OS_FILE_STAT, .path = path }, &st, &rc)) return false;
             h->replaces = h->keep_tail = !rc && !st.directory && st.size;
             f->step = h->replaces ? OPEN_REPLACEMENT : OPEN_FILE;
         }
     }
-    struct ssh_file_request q = { .op = SSH_FILE_OPEN, .path = path, .flags = flags };
+    struct os_file_request q = { .op = OS_FILE_OPEN, .path = path, .flags = flags };
     if (h->replaces) {
         q.path = f->path[1];
         q.path2 = path;
-        q.flags = (flags & SSH_FS_READ) | SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_EXCLUSIVE;
+        q.flags = (flags & SS_FILE_READ) | SS_FILE_WRITE | SS_FILE_CREATE | SS_FILE_EXCLUSIVE;
     }
     for (;; f->step++) {
         if (h->replaces) {
@@ -255,14 +255,14 @@ static bool close_handle(struct ssh_chan *ch, uint32_t id, struct sftp_handle *h
     long rc = 0;
     if (f->step < CLOSE_FILE && !(h->replaces && h->keep_tail)) f->step = CLOSE_FILE;
     if (f->step == CLOSE_ORIGINAL) {
-        if (!file(ch, (struct ssh_file_request){ .op = SSH_FILE_OPEN, .path = h->path, .flags = SSH_FS_READ }, NULL, &rc))
+        if (!file(ch, (struct os_file_request){ .op = OS_FILE_OPEN, .path = h->path, .flags = SS_FILE_READ }, NULL, &rc))
             return false;
         if (rc >= 0) { f->original = (int)rc; f->step = CLOSE_READ; }
     }
     while (rc >= 0 && f->step < CLOSE_FILE) {
-        struct ssh_file_request q = { .op = SSH_FILE_READ, .fd = f->original, .offset = h->written, .data = f->reply,
+        struct os_file_request q = { .op = OS_FILE_READ, .fd = f->original, .offset = h->written, .data = f->reply,
                                       .bytes = SFTP_DATA_MAX };
-        if (f->step == CLOSE_WRITE) { q.op = SSH_FILE_WRITE; q.fd = h->fd; q.bytes = f->tail; }
+        if (f->step == CLOSE_WRITE) { q.op = OS_FILE_WRITE; q.fd = h->fd; q.bytes = f->tail; }
         if (!file(ch, q, NULL, &rc)) return false;
         if (f->step == CLOSE_READ) {
             f->tail = rc > 0 ? (size_t)rc : 0;
@@ -276,7 +276,7 @@ static bool close_handle(struct ssh_chan *ch, uint32_t id, struct sftp_handle *h
     if (f->original >= 0) { ssh_file_abandon(ch, f->original, false); f->original = -1; }
     if (rc >= 0) {
         /* The descriptor is the queue's from here on, whether or not its close has run. */
-        const struct ssh_file_request q = { .op = h->dir ? SSH_FILE_CLOSEDIR : SSH_FILE_CLOSE, .fd = h->fd };
+        const struct os_file_request q = { .op = h->dir ? OS_FILE_CLOSEDIR : OS_FILE_CLOSE, .fd = h->fd };
         h->fd = -1;
         if (!file(ch, q, NULL, &rc)) return false;
     }
@@ -315,7 +315,7 @@ static bool serve(struct ssh_chan *ch)
     uint32_t id = ssh_get_u32(&r);
     if (r.bad || !f->initialized) { status(f, id, FX_BAD_MESSAGE); return true; }
     char *p0 = f->path[0], *p1 = f->path[1];
-    struct ssh_fs_stat st = { 0 };
+    struct os_file_stat st = { 0 };
     long rc;
     switch (type) {
     case FXP_REALPATH: {
@@ -329,11 +329,11 @@ static bool serve(struct ssh_chan *ch)
         return true;
     }
     case FXP_STAT: case FXP_LSTAT: case FXP_FSTAT: {
-        struct ssh_file_request q = { .op = SSH_FILE_STAT, .path = p0 };
+        struct os_file_request q = { .op = OS_FILE_STAT, .path = p0 };
         if (type == FXP_FSTAT) {
             struct sftp_handle *h = handle_of(ch, &r);
             if (!h || h->dir) { status(f, id, FX_FAILURE); return true; }
-            q = (struct ssh_file_request){ .op = SSH_FILE_FSTAT, .fd = h->fd };
+            q = (struct os_file_request){ .op = OS_FILE_FSTAT, .fd = h->fd };
         } else if (!path_arg(&r, p0)) break;
         if (!file(ch, q, &st, &rc)) return false;
         if (rc < 0) { status(f, id, status_of((int)rc)); return true; }
@@ -359,8 +359,8 @@ static bool serve(struct ssh_chan *ch)
             status(f, id, size == h->written ? FX_OK : FX_OP_UNSUPPORTED);
             return true;
         }
-        if (!file(ch, h ? (struct ssh_file_request){ .op = SSH_FILE_FSTAT, .fd = h->fd }
-                        : (struct ssh_file_request){ .op = SSH_FILE_STAT, .path = p0 }, &st, &rc)) return false;
+        if (!file(ch, h ? (struct os_file_request){ .op = OS_FILE_FSTAT, .fd = h->fd }
+                        : (struct os_file_request){ .op = OS_FILE_STAT, .path = p0 }, &st, &rc)) return false;
         status(f, id, rc < 0 ? status_of((int)rc) : st.size == size ? FX_OK : FX_OP_UNSUPPORTED);
         return true;
     }
@@ -369,14 +369,14 @@ static bool serve(struct ssh_chan *ch)
         uint32_t pflags = ssh_get_u32(&r);
         if (r.bad) break;
         return open_file(ch, id,
-                         (pflags & FXF_READ ? SSH_FS_READ : 0) | (pflags & FXF_WRITE ? SSH_FS_WRITE : 0) |
-                         (pflags & FXF_CREAT ? SSH_FS_CREATE : 0) | (pflags & FXF_TRUNC ? SSH_FS_TRUNCATE : 0) |
-                         (pflags & FXF_EXCL ? SSH_FS_EXCLUSIVE : 0) | (pflags & FXF_APPEND ? SSH_FS_APPEND : 0));
+                         (pflags & FXF_READ ? SS_FILE_READ : 0) | (pflags & FXF_WRITE ? SS_FILE_WRITE : 0) |
+                         (pflags & FXF_CREAT ? SS_FILE_CREATE : 0) | (pflags & FXF_TRUNC ? SS_FILE_TRUNCATE : 0) |
+                         (pflags & FXF_EXCL ? SS_FILE_EXCLUSIVE : 0) | (pflags & FXF_APPEND ? SS_FILE_APPEND : 0));
     }
     case FXP_OPENDIR:
         if (!path_arg(&r, p0)) break;
         if (!opening(ch, p0, true)) { status(f, id, FX_FAILURE); return true; }
-        if (!file(ch, (struct ssh_file_request){ .op = SSH_FILE_OPENDIR, .path = p0 }, NULL, &rc)) return false;
+        if (!file(ch, (struct os_file_request){ .op = OS_FILE_OPENDIR, .path = p0 }, NULL, &rc)) return false;
         opened(ch, id, rc);
         return true;
     case FXP_CLOSE: {
@@ -393,7 +393,7 @@ static bool serve(struct ssh_chan *ch)
         if (!h || h->dir) { status(f, id, FX_FAILURE); return true; }
         if (n > SFTP_DATA_MAX) n = SFTP_DATA_MAX;
         struct ssh_wr w = begin(f, FXP_DATA, id);
-        if (!file(ch, (struct ssh_file_request){ .op = SSH_FILE_READ, .fd = h->fd, .offset = off,
+        if (!file(ch, (struct os_file_request){ .op = OS_FILE_READ, .fd = h->fd, .offset = off,
                                                  .data = f->reply + w.n + 4, .bytes = n }, NULL, &rc)) return false;
         if (rc <= 0) { status(f, id, rc ? status_of((int)rc) : FX_EOF); return true; }
         ssh_put_u32(&w, (uint32_t)rc);
@@ -409,7 +409,7 @@ static bool serve(struct ssh_chan *ch)
         const uint8_t *data = ssh_get_string(&r, &n);
         if (r.bad) break;
         if (!h || h->dir) { status(f, id, FX_FAILURE); return true; }
-        if (!file(ch, (struct ssh_file_request){ .op = SSH_FILE_WRITE, .fd = h->fd, .offset = off, .data = (void *)data,
+        if (!file(ch, (struct os_file_request){ .op = OS_FILE_WRITE, .fd = h->fd, .offset = off, .data = (void *)data,
                                                  .bytes = n }, NULL, &rc)) return false;
         if (rc > 0) h->written += (uint64_t)rc;
         status(f, id, rc < 0 ? status_of((int)rc) : (size_t)rc == n ? FX_OK : FX_FAILURE);
@@ -426,7 +426,7 @@ static bool serve(struct ssh_chan *ch)
         char name[256];
         /* Entries are taken while one more of the longest kind surely fits; a directory read is not rewound. */
         while (w.n + 2 * sizeof name + 128 < sizeof f->reply) {
-            if (!file(ch, (struct ssh_file_request){ .op = SSH_FILE_READDIR, .fd = h->fd, .data = name,
+            if (!file(ch, (struct os_file_request){ .op = OS_FILE_READDIR, .fd = h->fd, .data = name,
                                                      .bytes = sizeof name }, &st, &rc)) return false;
             if (rc < 0) { status(f, id, status_of((int)rc)); return true; }
             if (!rc) break;
@@ -443,8 +443,8 @@ static bool serve(struct ssh_chan *ch)
     }
     case FXP_REMOVE: case FXP_MKDIR: case FXP_RMDIR:
         if (!path_arg(&r, p0)) break;
-        if (!file(ch, (struct ssh_file_request){ .op = type == FXP_REMOVE ? SSH_FILE_REMOVE : type == FXP_MKDIR
-                                                     ? SSH_FILE_MKDIR : SSH_FILE_RMDIR, .path = p0 }, NULL, &rc)) return false;
+        if (!file(ch, (struct os_file_request){ .op = type == FXP_REMOVE ? OS_FILE_REMOVE : type == FXP_MKDIR
+                                                     ? OS_FILE_MKDIR : OS_FILE_RMDIR, .path = p0 }, NULL, &rc)) return false;
         status(f, id, rc < 0 ? status_of((int)rc) : FX_OK);
         return true;
     case FXP_RENAME: case FXP_EXTENDED: {
@@ -468,11 +468,11 @@ static bool serve(struct ssh_chan *ch)
         /* Version 3: renaming onto an existing name is an error. posix-rename is rename(2), which replaces it
          * (OpenSSH PROTOCOL 4.3). */
         if (!replace && !f->step) {
-            if (!file(ch, (struct ssh_file_request){ .op = SSH_FILE_STAT, .path = p1 }, &st, &rc)) return false;
+            if (!file(ch, (struct os_file_request){ .op = OS_FILE_STAT, .path = p1 }, &st, &rc)) return false;
             if (!rc) { status(f, id, FX_FAILURE); return true; }
             f->step = 1;
         }
-        if (!file(ch, (struct ssh_file_request){ .op = SSH_FILE_RENAME, .path = p0, .path2 = p1 }, NULL, &rc)) return false;
+        if (!file(ch, (struct os_file_request){ .op = OS_FILE_RENAME, .path = p0, .path2 = p1 }, NULL, &rc)) return false;
         status(f, id, rc < 0 ? status_of((int)rc) : FX_OK);
         return true;
     }

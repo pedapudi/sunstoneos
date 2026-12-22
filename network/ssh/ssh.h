@@ -101,6 +101,9 @@ void ssh_cmd_wake_at(struct ssh_cmd *cmd, uint64_t when_us); /* Step again at th
 uint64_t *ssh_cmd_state(struct ssh_cmd *cmd);        /* Four words the command owns, zero at its start. */
 struct ssh_server *ssh_cmd_server(const struct ssh_cmd *cmd);
 
+/* The engine releases owned key bytes through env.release after each authentication attempt. */
+enum ssh_keys { SSH_KEYS_NONE, SSH_KEYS_BORROWED, SSH_KEYS_OWNED };
+
 /* What a server needs from its environment. alloc returns zeroed memory or NULL. entropy fills 32 bytes from the
  * system's entropy source and returns 1, or returns 0 when none is ready yet; the engine then waits and asks again at
  * its next call. authorized_keys gives the current contents of an OpenSSH authorized_keys file (read at each
@@ -110,42 +113,8 @@ struct ssh_env {
     void *(*alloc)(void *ctx, size_t bytes);
     void (*release)(void *ctx, void *memory, size_t bytes);
     int (*entropy)(void *ctx, uint8_t out[32]);
-    int (*authorized_keys)(void *ctx, const uint8_t **data, size_t *bytes);
+    enum ssh_keys (*authorized_keys)(void *ctx, uint8_t **data, size_t *bytes);
     void (*log)(void *ctx, const char *line);
-    void *ctx;
-};
-
-/* The files SFTP serves (docs/designs/ssh.md 8), with POSIX meanings. Paths are absolute and normalized: "/" is the
- * served volume's root, with no "." or ".." component and no repeated or trailing "/". A negative return is a negated
- * errno value. A file opened for writing may accept writes only at its end; write returns -ENOTSUP for any other
- * offset, which SFTP reports as an unsupported operation. The storage task makes these calls (apps/os/storage.c). */
-#define SSH_FS_READ 1u
-#define SSH_FS_WRITE 2u
-#define SSH_FS_CREATE 4u
-#define SSH_FS_TRUNCATE 8u
-#define SSH_FS_EXCLUSIVE 16u
-#define SSH_FS_APPEND 32u
-struct ssh_fs_stat {
-    uint64_t size;
-    uint64_t mtime;             /* Seconds since 1970, when has_mtime. */
-    bool directory, has_mtime;
-};
-struct ssh_fs {
-    int (*open)(void *ctx, const char *path, unsigned flags);          /* A descriptor. */
-    long (*read)(void *ctx, int fd, uint64_t offset, void *data, size_t n);   /* Bytes read; 0 at the end. */
-    long (*write)(void *ctx, int fd, uint64_t offset, const void *data, size_t n);
-    int (*close)(void *ctx, int fd);
-    int (*stat)(void *ctx, const char *path, struct ssh_fs_stat *st);
-    int (*fstat)(void *ctx, int fd, struct ssh_fs_stat *st);
-    int (*opendir)(void *ctx, const char *path);                        /* A directory descriptor. */
-    /* The next entry other than "." and "..": 1 with its name (at most cap - 1 bytes and a NUL) and status, 0 at
-     * the end. */
-    int (*readdir)(void *ctx, int dir, char *name, size_t cap, struct ssh_fs_stat *st);
-    int (*closedir)(void *ctx, int dir);
-    int (*remove)(void *ctx, const char *path);
-    int (*mkdir)(void *ctx, const char *path);
-    int (*rmdir)(void *ctx, const char *path);
-    int (*rename)(void *ctx, const char *from, const char *to);        /* May replace to; SFTP checks first. */
     void *ctx;
 };
 
@@ -153,7 +122,7 @@ struct ssh_fs {
 #define SSH_MIN_PACKET_BYTES 35000u
 
 /* A server's declarations. Zero takes the default given in each comment. */
-struct ssh_file_ops;
+struct os_file_ops;
 struct ssh_config {
     const uint8_t *host_seed;   /* The Ed25519 host key's 32-byte seed, or NULL to make one from entropy. */
     const struct ssh_command *commands;  /* Added to the built-in commands; a name here replaces a built-in one. */
@@ -167,7 +136,7 @@ struct ssh_config {
     size_t history_bytes;       /* Bytes retained per shell channel, zero disables history. */
     size_t pipe_bytes;          /* Internal edge capacity, zero uses the declared channel window. */
     uint64_t refresh_us;        /* Refresh period of interactive monitors. */
-    const struct ssh_file_ops *files; /* The files of SFTP and the shell (ssh_file_request.h), or NULL for none. */
+    const struct os_file_ops *files; /* The files of SFTP and the shell (sunstone_file_request.h), or NULL for none. */
     bool (*complete_object)(void *ctx, const char *command, const char *prefix,
                             void (*emit)(void *, const char *), void *emit_ctx);
     /* Reserve simultaneous workers before opening redirections. Return zero on success,

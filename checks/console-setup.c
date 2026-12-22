@@ -41,13 +41,13 @@ static int find(const char *path)
     for (int i = 0; i < 4; ++i) if (!strcmp(files[i].path, path)) return i;
     return -1;
 }
-long os_storage_settings_file_call(struct ssh_file_request *r)
+long os_storage_settings_file_call(struct os_file_request *r)
 {
-    if (r->op == SSH_FILE_MKDIR) {
+    if (r->op == OS_FILE_MKDIR) {
         ++directories;
         return !strcmp(r->path, "/sunstone") ? -EEXIST : 0;
     }
-    if (r->op == SSH_FILE_REMOVE) {
+    if (r->op == OS_FILE_REMOVE) {
         assert(locked);
         if (storage_error) return storage_error;
         int i = find(r->path);
@@ -56,9 +56,9 @@ long os_storage_settings_file_call(struct ssh_file_request *r)
         ++removes;
         return 0;
     }
-    if (r->op == SSH_FILE_OPEN) return find(r->path) < 0 ? -ENOENT : find(r->path);
-    if (r->op == SSH_FILE_CLOSE) return 0;
-    assert(r->op == SSH_FILE_READ);
+    if (r->op == OS_FILE_OPEN) return find(r->path) < 0 ? -ENOENT : find(r->path);
+    if (r->op == OS_FILE_CLOSE) return 0;
+    assert(r->op == OS_FILE_READ);
     const size_t n = files[r->fd].bytes < r->bytes ? files[r->fd].bytes : r->bytes;
     memcpy(r->data, files[r->fd].data, n);
     return (long)n;
@@ -79,9 +79,9 @@ int os_storage_file_replace(const char *path, const char *temp, const void *data
 }
 void os_settings_lock(void) { assert(!locked); locked = 1; ++locks; }
 void os_settings_unlock(void) { assert(locked && !pending); locked = 0; }
-long os_storage_file_call(struct ssh_file_request *r)
+long os_storage_file_call(struct os_file_request *r)
 {
-    assert(locked && r->op == SSH_FILE_STAT && !strcmp(r->path, "/sunstone"));
+    assert(locked && r->op == OS_FILE_STAT && !strcmp(r->path, "/sunstone"));
     return 0;
 }
 int sunstone_net_call_lend(void) { return 0; }

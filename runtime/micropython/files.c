@@ -19,7 +19,7 @@ struct file {
     struct descriptor *handle;
 };
 
-static const struct ssh_fs *volume(void)
+static const struct os_file_system *volume(void)
 {
     if (!ss_python_io->fs) mp_raise_OSError(ENODEV);
     return ss_python_io->fs;
@@ -66,7 +66,7 @@ void ss_python_close_files(void)
 
 static struct descriptor *acquire(const char *path, unsigned flags)
 {
-    const struct ssh_fs *fs = volume();
+    const struct os_file_system *fs = volume();
     struct descriptor *h = calloc(1, sizeof *h);
     if (!h) mp_raise_OSError(ENOMEM);
     int fd = fs->open(fs->ctx, path, flags);
@@ -75,7 +75,7 @@ static struct descriptor *acquire(const char *path, unsigned flags)
         mp_raise_OSError(-fd);
     }
     h->fd = fd;
-    h->append = (flags & SSH_FS_APPEND) != 0;
+    h->append = (flags & SS_FILE_APPEND) != 0;
     h->next = files;
     files = h;
     return h;
@@ -83,7 +83,7 @@ static struct descriptor *acquire(const char *path, unsigned flags)
 
 static mp_uint_t file_io(mp_obj_t obj, void *buf, mp_uint_t n, int *err, bool write)
 {
-    const struct ssh_fs *fs = volume();
+    const struct os_file_system *fs = volume();
     struct descriptor *h = ((struct file *)MP_OBJ_TO_PTR(obj))->handle;
     long rc = -EBADF;
     if (h) {
@@ -95,7 +95,7 @@ static mp_uint_t file_io(mp_obj_t obj, void *buf, mp_uint_t n, int *err, bool wr
         return MP_STREAM_ERROR;
     }
     if (write && h->append) {
-        struct ssh_fs_stat st;
+        struct os_file_stat st;
         int status = fs->fstat(fs->ctx, h->fd, &st);
         if (status < 0) { *err = -status; return MP_STREAM_ERROR; }
         h->offset = st.size;
@@ -121,7 +121,7 @@ static mp_uint_t file_ioctl(mp_obj_t o, mp_uint_t op, uintptr_t arg, int *err)
         rc = 0;
         if (s->whence == 1) base = h->offset;
         else if (s->whence == 2) {
-            struct ssh_fs_stat st;
+            struct os_file_stat st;
             rc = volume()->fstat(volume()->ctx, h->fd, &st);
             if (rc == 0) base = st.size;
         } else if (s->whence != 0) rc = -EINVAL;
@@ -167,11 +167,11 @@ mp_obj_t mp_builtin_open(size_t n, const mp_obj_t *args, mp_map_t *kwargs)
     bool binary=false;
     for (size_t i=0; i<size; ++i) {
         switch(mode[i]) {
-        case 'r': flags|=SSH_FS_READ; ++access; break;
-        case 'w': flags|=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE; ++access; break;
-        case 'a': flags|=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_APPEND; ++access; break;
-        case 'x': flags|=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_EXCLUSIVE; ++access; break;
-        case '+': flags|=SSH_FS_WRITE|SSH_FS_READ; ++plus; break;
+        case 'r': flags|=SS_FILE_READ; ++access; break;
+        case 'w': flags|=SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_TRUNCATE; ++access; break;
+        case 'a': flags|=SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_APPEND; ++access; break;
+        case 'x': flags|=SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_EXCLUSIVE; ++access; break;
+        case '+': flags|=SS_FILE_WRITE|SS_FILE_READ; ++plus; break;
         case 'b': binary=true; ++format; break;
         case 't': ++format; break;
         default: mp_raise_ValueError(MP_ERROR_TEXT("invalid file mode"));
@@ -182,7 +182,7 @@ mp_obj_t mp_builtin_open(size_t n, const mp_obj_t *args, mp_map_t *kwargs)
     f->handle = NULL;
     f->handle=acquire(path,flags);
     if (f->handle->append) {
-        struct ssh_fs_stat st;
+        struct os_file_stat st;
         int rc=volume()->fstat(volume()->ctx,f->handle->fd,&st);
         if (rc<0) { release(f->handle); f->handle=NULL; mp_raise_OSError(-rc); }
         f->handle->offset=st.size;
@@ -194,7 +194,7 @@ MP_DEFINE_CONST_FUN_OBJ_KW(mp_builtin_open_obj,1,mp_builtin_open);
 mp_import_stat_t mp_import_stat(const char *path)
 {
     if (!ss_python_io->fs) return MP_IMPORT_STAT_NO_EXIST;
-    struct ssh_fs_stat st;
+    struct os_file_stat st;
     int rc = volume()->stat(volume()->ctx, rooted(path,strlen(path)), &st);
     if (rc == -ENOENT || rc == -ENOTDIR) return MP_IMPORT_STAT_NO_EXIST;
     if (rc < 0) mp_raise_OSError(-rc);
@@ -229,6 +229,6 @@ mp_lexer_t *mp_lexer_new_from_file(qstr name)
 {
     const char *path=rooted(qstr_str(name),qstr_len(name));
     struct source_reader *s=m_new0(struct source_reader,1);
-    s->file=acquire(path,SSH_FS_READ);
+    s->file=acquire(path,SS_FILE_READ);
     return mp_lexer_new(name,(mp_reader_t){s,source_byte,source_close});
 }

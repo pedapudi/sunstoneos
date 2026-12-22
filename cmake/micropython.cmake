@@ -14,7 +14,7 @@ function(sunstone_enable_micropython target)
     ${port}/stdio.c ${MICROPY_DIR}/shared/readline/readline.c
     ${MICROPY_DIR}/extmod/modtime.c ${port}/vm.c ${port}/files.c ${port}/module.c)
   set(dirs ${port} ${MICROPY_DIR} ${MICROPY_DIR}/ports/embed ${CMAKE_BINARY_DIR}
-    ${root}/network/ssh ${root}/include ${root}/apps/os)
+    ${root}/include ${root}/apps/os)
   # Keep transient generator outputs out of the native image source identity.
   add_custom_target(micropython-generators)
   set(MICROPY_TARGET micropython-generators)

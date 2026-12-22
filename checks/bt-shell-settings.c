@@ -100,20 +100,20 @@ int ss_ble_bond_import(const struct ss_ble_bond_record *r)
     return 1;
 }
 
-long os_storage_settings_file_call(struct ssh_file_request *r)
+long os_storage_settings_file_call(struct os_file_request *r)
 {
     switch (r->op) {
-    case SSH_FILE_MKDIR: return -EEXIST;
-    case SSH_FILE_OPEN:
-        assert(!strcmp(r->path, SS_BOND_FILE_PATH) && r->flags == SSH_FS_READ);
+    case OS_FILE_MKDIR: return -EEXIST;
+    case OS_FILE_OPEN:
+        assert(!strcmp(r->path, SS_BOND_FILE_PATH) && r->flags == SS_FILE_READ);
         if (fail_read) return -EIO;
         return disk_bytes ? 0 : -ENOENT;
-    case SSH_FILE_FSTAT: r->st.size = disk_bytes; return 0;
-    case SSH_FILE_READ:
+    case OS_FILE_FSTAT: r->st.size = disk_bytes; return 0;
+    case OS_FILE_READ:
         assert(!r->fd && !r->offset && r->bytes == disk_bytes);
         memcpy(r->data, disk, disk_bytes);
         return (long)disk_bytes;
-    case SSH_FILE_CLOSE: return 0;
+    case OS_FILE_CLOSE: return 0;
     default: abort();
     }
 }

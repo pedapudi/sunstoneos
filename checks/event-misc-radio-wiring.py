@@ -18,7 +18,7 @@ CHECK_INPUTS=['apps/os/board-slots.h','apps/os/main.c','apps/os/radio.c','apps/o
     'apps/os/image-tables.c','checks/event-misc-radio-wiring.py',
     'checks/event-misc-radio-wiring.c','checks/event-misc-application.py','checks/host_rtos.py','checks/harness.py',
     'runtime/deadline.c','include/sunstone_deadline.h','checks/host/host_deadline.c','checks/host/host_rtos.c',
-    'checks/host/FreeRTOSConfig.h','network/ssh/ssh_file_request.h','apps/os/storage.h']
+    'checks/host/FreeRTOSConfig.h','include/sunstone_file_request.h', 'include/sunstone_storage.h','apps/os/storage.h']
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',required=True,type=Path)
     a=parser.parse_args();a.output.mkdir(parents=True,exist_ok=False)

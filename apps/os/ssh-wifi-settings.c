@@ -33,25 +33,25 @@ static void wipe(void *buffer, size_t bytes)
 
 static int list(struct ss_ssh_run *run, uint64_t until)
 {
-    long fd = os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPENDIR, .path=wifi_directory});
+    long fd = os_storage_settings_file_call(&(struct os_file_request){.op=OS_FILE_OPENDIR, .path=wifi_directory});
     if (fd < 0) return fd == -ENOENT ? 0 : (int)fd;
     char name[256], path[WIFI_PATH_BYTES], line[OS_WIFI_NAME_BYTES + 16];
     long rc;
-    struct ssh_file_request entry = {.op=SSH_FILE_READDIR, .fd=(int)fd, .data=name, .bytes=sizeof name};
+    struct os_file_request entry = {.op=OS_FILE_READDIR, .fd=(int)fd, .data=name, .bytes=sizeof name};
     while ((rc = os_storage_settings_file_call(&entry)) == 1) {
         if (entry.st.directory || entry.st.size != OS_WIFI_CARD_BYTES || !os_wifi_name_valid(name)) continue;
         snprintf(path, sizeof path, "%s/%s", wifi_directory, name);
-        long profile = os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN, .path=path, .flags=SSH_FS_READ});
+        long profile = os_storage_settings_file_call(&(struct os_file_request){.op=OS_FILE_OPEN, .path=path, .flags=SS_FILE_READ});
         if (profile < 0) { rc = profile; break; }
         uint8_t record[OS_WIFI_CARD_BYTES] = {0};
-        long n = os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_READ, .fd=(int)profile,
+        long n = os_storage_settings_file_call(&(struct os_file_request){.op=OS_FILE_READ, .fd=(int)profile,
             .offset=OS_WIFI_CARD_BYTES - 4, .data=record + OS_WIFI_CARD_BYTES - 4, .bytes=4});
-        long closed = os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSE, .fd=(int)profile});
+        long closed = os_storage_settings_file_call(&(struct os_file_request){.op=OS_FILE_CLOSE, .fd=(int)profile});
         if (n != 4 || closed < 0) { rc = -EIO; break; }
         snprintf(line, sizeof line, "%s %ld\n", name, (long)os_wifi_card_priority(record));
         if (!shell_write(run, line, until)) { rc = -ECANCELED; break; }
     }
-    long closed = os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSEDIR, .fd=(int)fd});
+    long closed = os_storage_settings_file_call(&(struct os_file_request){.op=OS_FILE_CLOSEDIR, .fd=(int)fd});
     return (int)(rc < 0 ? rc : closed);
 }
 

@@ -1,5 +1,5 @@
 /* The storage service's file calls (include/sunstone_storage.h) for a host check, over a mounted SDK file service
- * (include/sunstone_fs.h) as the OS's volume adapter maps them (network/ssh/ssh_files.c): a writer takes bytes only at
+ * (include/sunstone_fs.h) as the OS's volume adapter maps them (apps/os/volume.c): a writer takes bytes only at
  * its end (-ENOTSUP elsewhere), a read is at an offset, and remove refuses a directory (-EISDIR). The queue to the
  * storage worker and the refusal of the private settings directories are not modelled. Set storage_file_volume before
  * the first call. */

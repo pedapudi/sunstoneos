@@ -18,7 +18,7 @@ CHECK_INPUTS = [
     'drivers/bluetooth/sunstone_ble_bonds.c',
     'apps/os/ssh-bluetooth-settings.h',
     'apps/os/storage.h',
-    'network/ssh/ssh_file_request.h',
+    'include/sunstone_file_request.h', 'include/sunstone_storage.h',
     'include/sunstone_ble.h',
     'include/sunstone_bonds.h',
 ]

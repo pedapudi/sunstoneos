@@ -6,18 +6,18 @@
 
 void ssh_file_abandon(struct ssh_chan *ch, int fd, bool directory)
 {
-    const struct ssh_file_ops *ops = ch->conn->server->config.files;
+    const struct os_file_ops *ops = ch->conn->server->config.files;
     ops->abandon(ops->ctx, fd, directory);
 }
 
-int ssh_file_call(struct ssh_chan *ch, void **ticket, struct ssh_file_request *r, long *result)
+int ssh_file_call(struct ssh_chan *ch, void **ticket, struct os_file_request *r, long *result)
 {
-    const struct ssh_file_ops *ops = ch->conn->server->config.files;
+    const struct os_file_ops *ops = ch->conn->server->config.files;
     if (!*ticket) {
         int rc = ops->submit(ops->ctx, r, ticket);
         if (rc < 0) {
-            if (r->op == SSH_FILE_CLOSE || r->op == SSH_FILE_CLOSEDIR)
-                ssh_file_abandon(ch, r->fd, r->op == SSH_FILE_CLOSEDIR);
+            if (r->op == OS_FILE_CLOSE || r->op == OS_FILE_CLOSEDIR)
+                ssh_file_abandon(ch, r->fd, r->op == OS_FILE_CLOSEDIR);
             *result = rc;
             return 1;
         }
@@ -30,7 +30,7 @@ int ssh_file_call(struct ssh_chan *ch, void **ticket, struct ssh_file_request *r
 void ssh_file_cancel(struct ssh_chan *ch, void **ticket)
 {
     if (*ticket) {
-        const struct ssh_file_ops *ops = ch->conn->server->config.files;
+        const struct os_file_ops *ops = ch->conn->server->config.files;
         ops->cancel(ops->ctx, *ticket);
         *ticket = NULL;
     }
@@ -146,7 +146,7 @@ static struct file_state *start(struct ssh_cmd *cmd, enum file_action action)
     return s;
 }
 
-static void list_entry(struct file_state *s, const char *name, const struct ssh_fs_stat *st)
+static void list_entry(struct file_state *s, const char *name, const struct os_file_stat *st)
 {
     struct ssh_text text;
     ssh_text_init(&text, s->columns, sizeof s->columns);
@@ -231,8 +231,8 @@ static bool read_file(struct ssh_cmd *cmd, struct file_state *s)
         }
     }
     /* The output span belongs to this producer through completion of the request. */
-    struct ssh_file_request r = {
-        .op = SSH_FILE_READ, .fd = s->fd, .offset = s->offset, .data = s->read_target, .bytes = s->requested,
+    struct os_file_request r = {
+        .op = OS_FILE_READ, .fd = s->fd, .offset = s->offset, .data = s->read_target, .bytes = s->requested,
     };
     long n;
     if (!ssh_file_call(cmd->chan, &s->ticket, &r, &n)) return false;
@@ -271,8 +271,8 @@ static bool write_file(struct ssh_cmd *cmd, struct file_state *s)
         s->phase = CLOSE;
         return true;
     }
-    struct ssh_file_request r = {
-        .op = SSH_FILE_WRITE, .fd = s->fd, .offset = s->offset, .data = (void *)src, .bytes = s->requested,
+    struct os_file_request r = {
+        .op = OS_FILE_WRITE, .fd = s->fd, .offset = s->offset, .data = (void *)src, .bytes = s->requested,
     };
     long n;
     if (!ssh_file_call(cmd->chan, &s->ticket, &r, &n)) return false;
@@ -287,13 +287,13 @@ static bool write_file(struct ssh_cmd *cmd, struct file_state *s)
     return true;
 }
 
-static enum ssh_file_op change_op(enum file_action action)
+static enum os_file_op change_op(enum file_action action)
 {
     switch (action) {
-    case REMOVE: return SSH_FILE_REMOVE;
-    case MKDIR:  return SSH_FILE_MKDIR;
-    case RMDIR:  return SSH_FILE_RMDIR;
-    default:     return SSH_FILE_RENAME;
+    case REMOVE: return OS_FILE_REMOVE;
+    case MKDIR:  return OS_FILE_MKDIR;
+    case RMDIR:  return OS_FILE_RMDIR;
+    default:     return OS_FILE_RENAME;
     }
 }
 
@@ -303,27 +303,27 @@ static int file_run(struct ssh_cmd *cmd, enum file_action action, bool prepare)
     if (!s) return 1;
     while (!ssh_cmd_interrupted(cmd)) {
         if (!drain_text(cmd, s)) return SSH_CMD_MORE;
-        struct ssh_file_request r = { .fd = s->fd, .path = s->path };
+        struct os_file_request r = { .fd = s->fd, .path = s->path };
         long rc;
         switch (s->phase) {
         case NEXT:
             next_operand(cmd, s, action);
             continue;
         case OPEN:
-            r.op = SSH_FILE_OPEN;
-            r.flags = SSH_FS_READ;
+            r.op = OS_FILE_OPEN;
+            r.flags = SS_FILE_READ;
             if (action == SINK) {
                 bool append = !strcmp(ssh_cmd_arg(cmd, 0), ">>");
-                r.flags = SSH_FS_WRITE | SSH_FS_CREATE | (append ? SSH_FS_APPEND : SSH_FS_TRUNCATE);
+                r.flags = SS_FILE_WRITE | SS_FILE_CREATE | (append ? SS_FILE_APPEND : SS_FILE_TRUNCATE);
             }
             if (!ssh_file_call(cmd->chan, &s->ticket, &r, &rc)) return SSH_CMD_MORE;
             if (rc < 0) break;
             s->fd = (int)rc;
-            if (action == SINK) s->phase = (r.flags & SSH_FS_APPEND) ? TELL_END : WRITE;
+            if (action == SINK) s->phase = (r.flags & SS_FILE_APPEND) ? TELL_END : WRITE;
             else s->phase = READ;
             continue;
         case TELL_END:
-            r.op = SSH_FILE_FSTAT;
+            r.op = OS_FILE_FSTAT;
             if (!ssh_file_call(cmd->chan, &s->ticket, &r, &rc)) return SSH_CMD_MORE;
             if (rc < 0) break;
             s->offset = r.st.size;
@@ -334,7 +334,7 @@ static int file_run(struct ssh_cmd *cmd, enum file_action action, bool prepare)
             if (s->phase == READ ? !read_file(cmd, s) : !write_file(cmd, s)) return SSH_CMD_MORE;
             continue;
         case STAT:
-            r.op = SSH_FILE_STAT;
+            r.op = OS_FILE_STAT;
             if (!ssh_file_call(cmd->chan, &s->ticket, &r, &rc)) return SSH_CMD_MORE;
             if (rc < 0) break;
             if (action == CD) {
@@ -350,7 +350,7 @@ static int file_run(struct ssh_cmd *cmd, enum file_action action, bool prepare)
             }
             continue;
         case OPENDIR:
-            r.op = SSH_FILE_OPENDIR;
+            r.op = OS_FILE_OPENDIR;
             if (!ssh_file_call(cmd->chan, &s->ticket, &r, &rc)) return SSH_CMD_MORE;
             if (rc < 0) break;
             s->directory = true;
@@ -358,7 +358,7 @@ static int file_run(struct ssh_cmd *cmd, enum file_action action, bool prepare)
             s->phase = READDIR;
             continue;
         case READDIR:
-            r.op = SSH_FILE_READDIR;
+            r.op = OS_FILE_READDIR;
             r.data = s->name;
             r.bytes = sizeof s->name;
             if (!ssh_file_call(cmd->chan, &s->ticket, &r, &rc)) return SSH_CMD_MORE;
@@ -374,7 +374,7 @@ static int file_run(struct ssh_cmd *cmd, enum file_action action, bool prepare)
             s->phase = NEXT;
             continue;
         case CLOSE:
-            r.op = s->directory ? SSH_FILE_CLOSEDIR : SSH_FILE_CLOSE;
+            r.op = s->directory ? OS_FILE_CLOSEDIR : OS_FILE_CLOSE;
             if (!ssh_file_call(cmd->chan, &s->ticket, &r, &rc)) return SSH_CMD_MORE;
             s->fd = -1;
             s->directory = false;

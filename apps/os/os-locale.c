@@ -98,7 +98,7 @@ int os_locale_territory(char code[2])
 
 static int directory(void)
 {
-    const long rc = os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone"});
+    const long rc = os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_MKDIR, .path = "/sunstone"});
     return rc == -EEXIST ? 0 : (int)rc;
 }
 /* Under the settings lock: the card and the copy change in one order (apps/os/settings-lock.h). */
@@ -120,7 +120,7 @@ static int set_locked(const char *text)
 }
 static int clear_locked(void)
 {
-    const long rc = os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_REMOVE, .path = OS_LOCALE_PATH});
+    const long rc = os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_REMOVE, .path = OS_LOCALE_PATH});
     if (rc && rc != -ENOENT) return (int)rc;
     atomic_store_explicit(&current, 0, memory_order_release);
     return 0;

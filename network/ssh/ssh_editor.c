@@ -137,7 +137,7 @@ struct ssh_completion {
     char *command, *prefix, *buffer, *directory;
     void *ticket;
     int fd;
-    enum ssh_file_op op;
+    enum os_file_op op;
     bool failed, directories_only;
 };
 
@@ -296,7 +296,7 @@ static void start_completion(struct ssh_chan *ch)
             memcpy(c->buffer, c->prefix, c->dir_bytes);
             c->buffer[c->dir_bytes] = 0;
             c->directory = ssh_shell_path(ch, c->dir_bytes ? c->buffer : ".");
-            if (c->directory) { c->op = SSH_FILE_OPENDIR; return; }
+            if (c->directory) { c->op = OS_FILE_OPENDIR; return; }
         }
     }
     finish_completion(ch);
@@ -307,9 +307,9 @@ static bool poll_completion(struct ssh_chan *ch)
 {
     struct ssh_completion *c = ch->editor.completion;
     for (;;) {
-        struct ssh_file_request r = { .op = c->op, .fd = c->fd };
+        struct os_file_request r = { .op = c->op, .fd = c->fd };
         size_t room = c->buffer_bytes - c->dir_bytes - 1;
-        if (c->op == SSH_FILE_OPENDIR) {
+        if (c->op == OS_FILE_OPENDIR) {
             r.path = c->directory;
         } else {
             r.data = c->buffer + c->dir_bytes;
@@ -317,10 +317,10 @@ static bool poll_completion(struct ssh_chan *ch)
         }
         long result;
         if (!ssh_file_call(ch, &c->ticket, &r, &result)) return false;
-        if (c->op == SSH_FILE_OPENDIR) {
+        if (c->op == OS_FILE_OPENDIR) {
             if (result < 0) break;
             c->fd = (int)result;
-            c->op = SSH_FILE_READDIR;
+            c->op = OS_FILE_READDIR;
         } else {
             if (result == -ENAMETOOLONG) continue; /* The iterator advances past this entry. */
             if (result < 0) c->failed = true;

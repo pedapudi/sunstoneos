@@ -41,7 +41,7 @@ extern int ss_ssh_board_setting(struct ss_ssh_run *run,int argc,const char *cons
 #include <errno.h>
 #include "monocypher.h"
 #include "storage.h"
-#include "ssh_files.h"
+#include "ssh_identity.h"
 #include "sunstone_fs.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -203,37 +203,34 @@ static int entropy(void *ctx,uint8_t out[32])
     return 1;
 }
 /* The card's login keys and host identity are read and written on the storage worker, between its other requests. */
-struct login_request { const uint8_t **data; size_t *bytes; };
-static int login_run(struct ssh_files *f,void *context)
+struct login_request { uint8_t **data; size_t *bytes; };
+static int login_run(struct os_volume *f,void *context)
 {
     struct login_request *l=context;
     return ssh_files_login_keys(f,l->data,l->bytes);
 }
-static int login_keys(const uint8_t **data,size_t *bytes)
-{
-    struct login_request login={data,bytes};
-    return os_storage_exclusive(login_run,&login)==1;
-}
 struct identity_request { uint8_t *seed; bool writable; };
-static int identity_run(struct ssh_files *f,void *context)
+static int identity_run(struct os_volume *f,void *context)
 {
     struct identity_request *r=context;
     return ssh_files_identity(f,r->seed,r->writable);
 }
-static int authorized_keys(void *ctx,const uint8_t **data,size_t *bytes)
+static enum ssh_keys authorized_keys(void *ctx,uint8_t **data,size_t *bytes)
 {
     (void)ctx;
-    int loaded=1;
-    if(ssh.request.card_identity)loaded=login_keys(data,bytes);
-    else {*data=ssh.keys;*bytes=ssh.keys_bytes;}
-    const bool unavailable=!loaded||!*data||!*bytes;
+    enum ssh_keys keys=SSH_KEYS_BORROWED;
+    if(ssh.request.card_identity){
+        struct login_request login={data,bytes};
+        keys=os_storage_exclusive(login_run,&login)==1?SSH_KEYS_OWNED:SSH_KEYS_NONE;
+    }else {*data=ssh.keys;*bytes=ssh.keys_bytes;}
+    const bool unavailable=keys==SSH_KEYS_NONE||!*data||!*bytes;
     if(unavailable&&!ssh.no_login_keys){
         os_log_ssh(NULL,ssh.request.card_identity?
             "SSH login keys unavailable. Check /sunstone/ssh/authorized_keys or install a key over USB":
             "The application configured SSH without login keys");
     }
     ssh.no_login_keys=unavailable;
-    return loaded;
+    return keys;
 }
 
 static const struct ssh_env os_ssh_environment = {

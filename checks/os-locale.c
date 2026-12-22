@@ -26,11 +26,11 @@ int os_storage_file_replace(const char *path, const char *temp, const void *data
     memcpy(written, data, bytes);
     return 0;
 }
-long os_storage_settings_file_call(struct ssh_file_request *r)
+long os_storage_settings_file_call(struct os_file_request *r)
 {
     assert(held);
-    if (r->op == SSH_FILE_MKDIR) return -EEXIST;
-    assert(r->op == SSH_FILE_REMOVE && !strcmp(r->path, OS_LOCALE_PATH));
+    if (r->op == OS_FILE_MKDIR) return -EEXIST;
+    assert(r->op == OS_FILE_REMOVE && !strcmp(r->path, OS_LOCALE_PATH));
     if (!written[0]) return -ENOENT;
     written[0] = 0;
     removed = 1;

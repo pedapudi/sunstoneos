@@ -304,8 +304,8 @@ static void test_internal_stages(void)
     clean();
 }
 
-const struct ssh_file_ops *os_storage_file_queue(void){return NULL;}
-const struct ssh_fs *os_storage_file_system(void){return NULL;}
+const struct os_file_ops *os_storage_file_queue(void){return NULL;}
+const struct os_file_system *os_storage_file_system(void){return NULL;}
 _Noreturn void ss_fail(uint32_t detail){abort();}
 /* The board's handlers, which the dispatch of apps/os/ssh-settings.c reaches; each notes that it was called. */
 static const char *reached;

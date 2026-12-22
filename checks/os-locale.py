@@ -10,7 +10,8 @@ from harness import CLANG, SANITIZE, environment
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/os-locale.c', 'apps/os/os-locale.h', 'apps/os/regdomain-table.h', 'apps/os/storage.h', 'checks/os-locale.c', 'sources.lock.json',
+CHECK_INPUTS = ['apps/os/os-locale.c', 'apps/os/os-locale.h', 'apps/os/regdomain-table.h', 'apps/os/storage.h',
+                'include/sunstone_file_request.h', 'include/sunstone_storage.h', 'checks/os-locale.c', 'sources.lock.json',
                 'tools/regdomain_table.py', 'tools/radio_scan_prepare.py']
 # The pinned input (sources.lock.json, wireless-regdb): tools/fetch-sources.py wireless-regdb puts it here.
 DATABASE = Path.home() / '.cache/sunstoneos/sources/wireless-regdb-2026.05.30/regulatory.db'
@@ -24,7 +25,7 @@ def main():
     out = parser.parse_args().output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     exe = out / 'os-locale'
-    subprocess.run([CLANG, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *SANITIZE, '-Iinclude', '-Inetwork/ssh',
+    subprocess.run([CLANG, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *SANITIZE, '-Iinclude',
                     '-Iapps/os', 'checks/os-locale.c', '-o', exe], cwd=ROOT, check=True, env=environment())
     subprocess.run([exe], check=True, env=environment())
     header = ROOT / 'apps/os/regdomain-table.h'

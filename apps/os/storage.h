@@ -1,14 +1,14 @@
 #ifndef SUNSTONE_OS_STORAGE_H
 #define SUNSTONE_OS_STORAGE_H
 /* The storage service's OS interface (apps/os/storage.c); the application's is include/sunstone_storage.h. Every call
- * first waits for the startup pass. SSH calls the queue from its poll loop; SFTP, the interpreter and the settings
- * commands use the blocking interface to the same worker. */
-#include "ssh_file_request.h"
+ * first waits for the startup pass. SFTP and shell file commands use the asynchronous queue. The interpreter
+ * and settings commands use the blocking interface to the same worker. */
+#include "sunstone_file_request.h"
 #include "sunstone_board_name.h"
 #include <stddef.h>
 #include <stdint.h>
 
-struct ssh_files;
+struct os_volume;
 struct a733_pin_handoff;
 /* The start entry (apps/os/os-services.h): the worker task, whose first work is the startup mount. */
 int os_storage_pins(struct a733_pin_handoff *pins);
@@ -24,7 +24,7 @@ uint64_t os_storage_settled_us(void);
  * maps for EL1 (apps/os/large.c): its base and size, or NULL on a card boot or when the ledger refused the range. */
 void *os_volume_memory(uint64_t *bytes);
 /* Run run(files, context) on the worker, between requests, with the private directories open to it. */
-int os_storage_exclusive(int (*run)(struct ssh_files *, void *), void *context);
+int os_storage_exclusive(int (*run)(struct os_volume *, void *), void *context);
 /* One file of os_storage_read_files: its path, and where its bytes go. With data NULL the service places the file in
  * memory of its own from the ledger (os_owner_memory, cached), which the caller keeps, and sets data. The file must
  * hold at most capacity bytes. bytes is its size once every byte is read. */
@@ -36,11 +36,11 @@ struct os_storage_file_read { const char *path; void *data; uint64_t capacity, b
 int os_storage_read_files(struct os_storage_file_read *files, unsigned count);
 /* The board name file's bytes as they are now (0 without one). */
 size_t os_storage_board_name(uint8_t line[SS_BOARD_NAME_READ_BYTES]);
-const struct ssh_file_ops *os_storage_file_queue(void);
-const struct ssh_fs *os_storage_file_system(void);
-long os_storage_file_call(struct ssh_file_request *request);
+const struct os_file_ops *os_storage_file_queue(void);
+const struct os_file_system *os_storage_file_system(void);
+long os_storage_file_call(struct os_file_request *request);
 /* The same with the private directories open, for the settings commands. */
-long os_storage_settings_file_call(struct ssh_file_request *request);
+long os_storage_settings_file_call(struct os_file_request *request);
 /* Write and close the sibling temporary file before replacing path. The caller reserves the temp name. */
 int os_storage_file_replace(const char *path, const char *temp, const void *data, size_t bytes);
 /* The same, queued and not waited for: path and temp must stay valid (string constants), the bytes are copied. 0 when
