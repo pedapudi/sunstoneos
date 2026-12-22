@@ -161,6 +161,13 @@ The shared buffer holds at least 2,040 sectors for writes. It grows to
 the read limit when that limit is higher. Stage 2 uses its own 128 KiB
 buffer.
 
+The default keeps requests short and saves 3 MiB plus 4 KiB of staging
+memory. On one 8 MiB extent on port 3-1, the 4 MiB limit improved raw
+throughput by 2.50% at 200 MHz. The longest observed request rose from
+11.936 ms to 46.039 ms. Both limits used the same 4 MiB buffer for the
+comparison. The timings cover two passes per limit on one card.
+[Storage record `1797953275068285711-d82e101f`](evidence/storage.jsonl)
+
 The [host controller model](../checks/sunxi-mmc-write-dma.c) checks data
 and cache handoff through 4 MiB. The [owner model](../checks/os-quiesce-storage-wait.c)
 reads the same 8,193-sector contiguous file in five requests at the default

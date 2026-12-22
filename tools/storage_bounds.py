@@ -58,9 +58,9 @@ RESTORE_POINTS = Path(os.environ.get('SUNSTONE_RESTORE_POINTS') or Path.home() /
 SCRATCH_CARDS = Path(os.environ.get('SUNSTONE_SCRATCH_CARDS') or Path.home() / '.cache/sunstoneos/coordinator-1031/scratch-cards.json')
 ANY_IMAGE = 'any-image-from-tree'
 BASE_SOURCE = ROOT / 'include/a733_mmc_platform.h'   # A733_MMC_BASE(slot): SMHC0 is slot 0
-# An OS image opens the card on a bench boot only when its application calls ss_card_open, and writes below the FAT32
-# partition only when it also calls ss_card_boot_begin (include/sunstone_storage.h). The image's link drops kit calls that
-# nothing references, so the symbols are present exactly when the application calls them.
+# On a bench boot ss_card_open_read_only exposes only reads. Writing requires ss_card_open
+# and, below the FAT32 partition, ss_card_boot_begin (include/sunstone_storage.h).
+# The linker drops unused kit calls, so the symbols identify the required approvals.
 OS_CARD_OPEN, OS_CARD_BOOT = 'ss_card_open', 'ss_card_boot_begin'
 
 

@@ -368,9 +368,9 @@ def policy(info, args):
     if info.get('generic'):
         require('storage_boot_area' not in d,
                 'OS images cannot use storage_boot_area; use the native boot-area writer probe.')
-        # An OS image launched on the bench mounts its uploaded volume (contract boot_source 2), not the card. It opens the
-        # card only when its application calls ss_card_open, and writes it only through the card's write fence
-        # (apps/os/sd_owner.c, include/a733_storage_fence.h); the admission names the card it may write.
+        # A bench image mounts its uploaded volume. It can read the card separately with
+        # ss_card_open_read_only. Only ss_card_open can bind the write fence to the approved card
+        # (apps/os/sd_owner.c, include/a733_storage_fence.h).
         names = info.get('symbols') or {}
         if bounds.OS_CARD_OPEN in names:
             bench_sd_write = bounds.admit_os(args, bounds.OS_CARD_BOOT in names,
