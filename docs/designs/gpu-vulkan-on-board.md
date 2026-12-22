@@ -130,9 +130,21 @@ The [thermal comparison](../evidence/gpu-vulkan-on-board.jsonl)
 records the last reading before Vulkan initialization and then samples
 every 125 ms through queue close. All 758 readings covered five fresh
 channels at NORMAL. In 94.654 s the application matched all frames and
-speech outputs again. Requests overlapped for 19.739 s. This measures
-one workload below the cooling thresholds. It leaves thermal equilibrium
-and transitions during rendering open.
+speech outputs again. Requests overlapped for 19.739 s. Thermal
+equilibrium remains open.
+
+The [cooling check](../../apps/vulkan-cube/README.md#observe-cpu-cooling-between-draw-pairs)
+keeps both Vulkan queues and the resident graph open across a 44 °C
+CPU test trip. On 3-3 the application paused before pair 1,158, counting
+from zero. CPU-L reached 44.082 °C. The CPU owner reported the intermediate
+rates with both CPU rails set to 800 mV. The NPU interrupt arrived 5.269 ms after
+the queue accepted the paired job. Its output matched, and the worker still saw
+CPU-L throttling after acquiring the output. The application began the draw submission
+98.973 ms after NPU acceptance, once the CPU owner reported top rates
+and voltage settings. All 2,400 frames and 1,200 speech outputs matched.
+The pause occurred in the application. A Vulkan call waiting inside the
+driver for admission still needs a separate test.
+[Cooling record](../evidence/gpu-vulkan-on-board.jsonl) `1797967938495681619-e7e0ee5b`
 
 On port 3-1 both draw fences completed before the corresponding NPU
 interrupt in all 30 pairs. The median NPU acceptance-to-IRQ interval
