@@ -103,9 +103,11 @@ DMA still needs proof.
 on 3-1 met every GPADC0 read deadline with five streams and both queues
 advancing. The CPU7 timer-only wait with saved-frame prefetch had 24.542 µs
 p99.99 wake latency.
-Rescheduling dominated the seven slowest wakes. For the 10 µs goal,
-distinguish preemption from kernel lock contention before changing the
-scheduler. Check a quiet core and account for displaced memory traffic. Physical GPIO response remains open.
+With three more timestamps, IRQ service and task selection together
+exceeded frame save and restore on all seven slowest wakes. Reading the
+task from its queue link reduced mean IRQ service from 5.387 to 5.067 µs
+and wake p99.99 from 26.042 to 25.208 µs in this comparison. The 10 µs
+goal, isolation of lock delays and physical GPIO timing remain open.
 
 **Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
 the GPU drained three jobs, the NPU kept working and both queues resumed

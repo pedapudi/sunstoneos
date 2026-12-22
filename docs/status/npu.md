@@ -25,8 +25,11 @@ one fence per submission. Host checks model its interrupts and outputs. [Memory 
 and [MMU checks](../../checks/npu-mmu.py) exercise buffer and translation
 admission. [Idle checks](../../checks/npu-idle-queue.py) cover gating,
 resume and retention. [Owner-event evidence](../evidence/npu-owner-events.jsonl)
-covers notification waits and synchronous timeout at the configured deadline in the
-host model.
+covers notification waits and synchronous timeout. The [host worker
+check](../../checks/event-npu.py) verifies that a failed cancellation
+during MMU recovery reports the I/O error to the waiting caller. A missing
+interrupt expires at the requested deadline. Both failures retain the
+controller and a late interrupt produces no second reply.
 
 ## Capabilities
 

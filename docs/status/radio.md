@@ -69,6 +69,12 @@ With Wi-Fi idle on 3-3, a host dispatch fault injected after scan disable
 caused one controller reopen. The first scan request through reopen took
 1.110 s including the first scan. A second passive scan succeeded in
 100.475 ms. [Record](../evidence/radio.jsonl) `1797920399230839474-6037ddf3`.
+With command credit withheld by the host during scan enable, the owner
+reported status 31 after 2.006 s. A fresh passive scan took 100.626 ms
+without restarting the controller. Only the parameters went out for the
+first request (11 bytes). The second sent all three commands (23 bytes).
+The controller stayed responsive and the accept list stayed empty.
+[Record](../evidence/radio.jsonl) `1797924684646958123-c75fbb9d`.
 Loss of the HCI link and cancellation during Wi-Fi traffic remain open.
 
 During a separate 600 s HFP check on 3-3 with an emulated peer, two 30 s
@@ -171,7 +177,7 @@ Design: [headset voice recognition](../designs/bluetooth-voice-recognition.md) (
 Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-144 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+145 records in `docs/evidence/radio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -319,4 +325,5 @@ Board results are records in `docs/evidence/radio.jsonl`; add one with `tools/ev
 | `1797816543165105209-5f9dbd5f` | 2026-12-21 | 3-3 | `c8d0f44afa10` | left-running | passed | run_total 6.189 s, stage2_handoff 0.681 s, volume_mounted 1.365 s, radio_firmware_ready 1.853 s, wifi_init_started 1.858 s, wifi_firmware_configured 2.922 s, wifi_scan_done 3.037 s, wifi_connecting 3.037 s, wifi_handshake_started 3.55 s, wifi_associated 3.579 s, address_leased 4.598 s, wifi_config_total 1.064 s, wifi_config_calibrate 1.0616 s |
 | `1797817209169266198-e3fe4edd` | 2026-12-21 | 3-3 | `6eb4b70cc997` | left-running | passed | run_total 6.131 s, stage2_handoff 0.681 s, card_identified 0.9 s, volume_mounted 0.905 s, radio_firmware_ready 1.204 s, wifi_firmware_configured 2.27 s, wifi_scan_done 2.385 s, wifi_connecting 2.385 s, wifi_handshake_started 2.769 s, wifi_associated 2.817 s, dhcp_first_request 2.8173 s, dhcp_second_request 2.9422 s, dhcp_ack_received 2.9675 s, address_leased 2.968 s |
 | `1797920399230839474-6037ddf3` | 2026-12-21 | 3-3 | `c230bebb51cf` | returned | passed | run_total 19.407 s, scan_to_reopen 1.1096e+06 µs, rescan 100475 µs, restarts 1, first_status 31, second_status 0 |
+| `1797924684646958123-c75fbb9d` | 2026-12-22 | 3-3 | `21eca28c615b` | returned | passed | run_total 20.275 s, setup 2.00553e+06 µs, rescan 100626 µs, setup_tx 11 bytes, rescan_tx 23 bytes, reports 0, restarts 0 |
 <!-- evidence-table:end -->

@@ -37,7 +37,11 @@ events, read-only Bulk-Only Transport (BOT) storage with 512-byte sectors,
 and UVC mode selection and frame acquisition. Host checks cover four
 identical serial functions, peer reads during delayed echo, cancellation,
 detach during transmit and rejection of stale handles after address reuse. Rebuild clients for the new identity and receive
-structures. Physical testing with multiple devices remains open. Device discovery is
+structures. Pending keyboard snapshots now coalesce per interface.
+The [keyboard check](../../checks/usb-keyboard-client.py) confirms that
+detaching one keyboard preserves a pending release from another. Use
+`ss_input_event` for individual transitions.
+Physical testing with multiple devices remains open. Device discovery is
 independent of which class opens the host. A class call without its device
 returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A
 failed host reports `SS_USB_HOST_FAILED`. Applications recheck pending operations after
