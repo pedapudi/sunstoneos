@@ -153,11 +153,12 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
         return A733_MMC_PENDING;
     }
     if(scenario>=22){
-        /* Fail the DMA read, then publish a stop during the first identification poll.
+        /* Fail the DMA read, then stop during identification or the card lookup.
          * Time remains for cleanup, but the owner must admit no more recovery work. */
         if(!recoveries)return A733_MMC_ERROR;
         assert(!requested);
         clock_us+=200;
+        if(scenario==30){p->core.state=SUNXI_MMC_READY;return A733_MMC_READY;}
         requested=1;
         closing=clock_us+1250;
         return A733_MMC_PENDING;
@@ -209,7 +210,15 @@ enum a733_mmc_platform_result a733_mmc_platform_recover(struct a733_mmc_platform
     return A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_card(struct a733_mmc_platform *p,struct sunxi_mmc_card *c,uint64_t d)
-{(void)p;(void)c;before_hardware(d);return A733_MMC_READY;}
+{
+    before_hardware(d);
+    if(scenario==30){
+        /* The card matches, but a stop arrives during the metadata call. */
+        assert(p->core.state==SUNXI_MMC_READY && c==&card && !requested);
+        requested=1;closing=clock_us+1250;
+    }
+    return A733_MMC_READY;
+}
 enum a733_mmc_platform_result a733_mmc_platform_close(struct a733_mmc_platform *p,uint64_t d)
 {
     (void)p;before_hardware(d);++close_calls;
@@ -223,7 +232,7 @@ enum a733_mmc_platform_result a733_mmc_platform_retain(struct a733_mmc_platform 
 {
     (void)p;++retained;
     if(scenario==24 && retained==1)closing=clock_us+350;
-    if(scenario==26 && p->core.state==SUNXI_MMC_READY)return A733_MMC_RETAINED;
+    if((scenario==26 || scenario==30) && p->core.state==SUNXI_MMC_READY)return A733_MMC_RETAINED;
     if(scenario>=23){
         assert(clock_us<OS_SD_CLOSE_WORST_US);
         return A733_MMC_BUSY;
@@ -293,7 +302,7 @@ int main(int argc,char **argv)
     assert(argc==2);scenario=atoi(argv[1]);
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
-    if(scenario>=27){
+    if(scenario>=27 && scenario<=29){
         requested=1;closing=250;
         buffers=payload;
         descriptor_lease.pool=(uintptr_t)&descriptor_pool;
@@ -378,6 +387,7 @@ int main(int argc,char **argv)
                     if(scenario==24)assert(clock_us==550 && retained==1 && polls==3);
                     /* Identification can also finish in time for containment. */
                     if(scenario==26)assert(clock_us<original && retained==2 && polls==3);
+                    if(scenario==30)assert(clock_us<original && retained==1 && polls==2);
                     assert(close_calls==1 && starts==1 && !takes && !released);
                     assert(opened && !close_proven && buffers==last_dma && descriptor_lease.pool);
                 }

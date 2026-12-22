@@ -181,6 +181,14 @@ target. In each run six of the seven slowest releases had already
 exceeded 10 µs at the switch request. [Audited image record](../evidence/latency.jsonl)
 `1797956542928095085-0e3bdc18`.
 
+The scheduler now skips the queue drain when the owner has no pending
+hints. With the same audited CPU7 workload, mean IRQ service took
+3.681 µs against 3.691 µs without the check. One pair cannot establish
+a repeatable gain. Wake p99.99 reached 18.792 µs, with 28,477 of 60,000
+wakes over 10 µs. All seven slowest wakes had already taken
+10.167–13.625 µs by the switch request. The longest read took 186.750 µs.
+[CPU7 record](../evidence/latency.jsonl) `1797957697760851557-23076b17`.
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
@@ -225,7 +233,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-28 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+29 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -257,4 +265,5 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1797953352731591274-09edd7e7` | 2026-12-22 | 3-1 | `8651408d9a31` | returned | failed | run_total 83.03 s, paired 60000 wakes, missed 0 reads, mean_cleanup 1.521 µs, mean_dispatch 3.645 µs, mean_restore 0.529 µs, mean_save 2.432 µs, mean_select 1.75 µs, mean_service 3.884 µs, wake_p50 13.708 µs, wake_p99 19.542 µs, wake_p999 21.542 µs, wake_p9999 23.042 µs, wake_max 24.708 µs, wake_over_10us 57300 wakes, read_p9999 157.958 µs, read_max 214.958 µs, streams 6.32 GB/s, gpu 3624.2 jobs/s, npu 80002.2 jobs/s, thermal_rows 481, old_prediction_misses 7 |
 | `1797956104386745897-a2d4f677` | 2026-12-22 | 3-1 | `6ee191faf10e` | returned | failed | run_total 82.979 s, paired 60000 wakes, missed 0 reads, mean_cleanup 1.427 µs, mean_prologue 3.848 µs, mean_restore 0.42 µs, mean_save 1.503 µs, mean_select 1.842 µs, mean_service 3.611 µs, mean_to_vector 0.447 µs, tail_over_10us_at_irq_exit 6 wakes, wake_p50 13.042 µs, wake_p99 18.958 µs, wake_p999 21.208 µs, wake_p9999 23.042 µs, wake_max 24.875 µs, wake_over_10us 54677 wakes, read_p9999 407.875 µs, read_max 421.292 µs, streams 6.31 GB/s, gpu 3625.8 jobs/s, npu 79216.9 jobs/s, thermal_rows 481, old_prediction_misses 7 |
 | `1797956542928095085-0e3bdc18` | 2026-12-22 | 3-1 | `648e862f1cb1` | returned | failed | run_total 82.89 s, paired 60000 wakes, missed 0 reads, mean_to_vector 0.43 µs, mean_prologue 2.011 µs, mean_service 3.691 µs, mean_save 1.087 µs, mean_select 1.769 µs, mean_restore 0.393 µs, mean_cleanup 0.673 µs, tail_over_10us_at_irq_exit 6 wakes, wake_p50 9.958 µs, wake_p9999 19.292 µs, wake_max 21.625 µs, wake_over_10us 29293 wakes, read_p9999 139.792 µs, read_max 170.917 µs, streams 6.33 GB/s, gpu 3626.1 jobs/s, npu 79767.4 jobs/s, thermal_rows 481, old_prediction_misses 7 |
+| `1797957697760851557-23076b17` | 2026-12-22 | 3-1 | `0a93bc25b110` | returned | failed | run_total 82.906 s, paired 60000 wakes, missed 0 reads, mean_to_vector 0.43 µs, mean_prologue 1.994 µs, mean_service 3.681 µs, mean_save 1.054 µs, mean_select 1.855 µs, mean_restore 0.306 µs, mean_cleanup 0.682 µs, tail_over_10us_at_irq_exit 7 wakes, tail_at_irq_exit_min 10.167 µs, tail_at_irq_exit_max 13.625 µs, wake_p50 9.875 µs, wake_p9999 18.792 µs, wake_max 19.458 µs, wake_over_10us 28477 wakes, read_p9999 151.625 µs, read_max 186.75 µs, streams 6.35 GB/s, gpu 3628.8 jobs/s, npu 80397.1 jobs/s, thermal_rows 481, old_prediction_misses 7 |
 <!-- evidence-table:end -->

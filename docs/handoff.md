@@ -44,7 +44,7 @@ passed all of them. Host models check software behavior. Only the
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU stepped down and recovered at a 44 °C test trip with both accelerator queues open. | Production trips, live accelerator transitions and management firmware handoff |
-| [GPU](status/gpu.md) | 60 exact Vulkan frames on two queues alongside 30 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA, sustained rendering and live power transitions |
+| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles in 94.659 s, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA, thermal limits under rendering load and live power transitions |
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure and idle clock gating | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
@@ -54,12 +54,12 @@ passed all of them. Host models check software behavior. Only the
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified mono and stereo playback at 16 kHz. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
-| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, output-axis flips after a 90° rotation and exact 1080p YUYV scaling to 224 × 224 on generated input | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
+| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, output-axis flips after a 90° rotation and exact YUYV scaling from 1080p and 160 × 120 to 224 × 224 on generated input | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On a separate application branch, 260.504 s of speech took 6.456 s on CPU and 3.428 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | The SDK reproduced all five differences. Improve quantized model parity and GPU throughput. Qualify live end-of-speech latency |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On a separate application branch, 260.504 s of speech took 6.456 s on CPU and 3.417 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | The SDK reproduced all five differences. Improve quantized model parity and GPU throughput. Qualify live end-of-speech latency |
 
 ## Decisions for the owner
 
@@ -105,13 +105,13 @@ DMA still needs proof.
 
 **Sustained concurrency.** The [one-minute comparisons](status/latency.md#control-work-under-sustained-load)
 on 3-1 met every GPADC0 read deadline with five streams and both queues
-advancing. The instrumented sweep paired 60,000 CPU7 wakes. The early IRQ timestamp came within 0.417 µs
-on the seven slowest wakes. Six were already over 10 µs by the switch
-request. Wake p99.99 was 23.042 µs. Read completion p99.99 was 407.875 µs.
-In the [audited integer build](../apps/accel-overlap/README.md),
-mean prologue time fell from 3.848 to 2.011 µs and wake p99.99 fell to
-19.292 µs. It still missed 10 µs. Keep the default FP save in builds
-without a linked exception audit. Physical GPIO timing remains open.
+advancing. The [audited integer build](../apps/accel-overlap/README.md)
+reduced CPU7 wake p99.99 from 23.042 to 19.292 µs. Skipping empty owner
+queues measured 18.792 µs. The change in mean IRQ service was only
+0.010 µs. All seven slowest wakes had already exceeded the 10 µs target
+by the switch request. Compare the reader with and without its local
+memory stream before changing the context switch. Keep the default
+FP save without a linked exception audit. Physical GPIO timing remains open.
 
 **Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
 the GPU drained three jobs, the NPU kept working and both queues resumed
@@ -164,7 +164,8 @@ a read-only comparison on 3-1. Keep the 2,040-sector default. The
 8,192-sector limit gained 2.5% throughput but required 3 MiB plus 4 KiB
 more staging memory and raised the longest request from 11.936 to
 46.039 ms. A [modeled stop](status/storage.md) during re-identification
-retired the media with zero bytes returned. The owner keeps the earliest
+or the final identity lookup retired the media without another read or
+interrupt rearm. The owner keeps the earliest
 observed stop deadline through interrupt masking, close and retention.
 Verify physical DMA containment separately.
 

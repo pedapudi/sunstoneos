@@ -79,6 +79,22 @@ def main():
     code, text = run(home, 'trash', '--apply')
     assert not list((store / 'trash').iterdir()), text
     passed.append('build, path, stale-builds and trash delete old unreferenced files with --apply')
+    # A sparse file has two names in one target and a third in another.
+    first = make(store / 'trash/first', size=1 << 20)
+    sparse = first / 'file.bin'
+    with sparse.open('r+b') as stream:
+        stream.truncate(1 << 30)
+    os.link(sparse, first / 'copy')
+    second = store / 'trash/second'
+    os.link(sparse, second)
+    outside = make(home / 'outside', size=1 << 20)
+    (first / 'alias').symlink_to(outside / 'file.bin')
+    mib = sparse.stat().st_blocks * 512 / 2**20
+    for flags in ([], ['--apply']):
+        code, text = run(home, 'path', str(first), str(second), '--recent', *flags)
+        assert code == 0 and f'{first} ({mib:.0f} MiB)' in text and f'{second} (0 MiB)' in text, text
+        assert 'estimated footprint' in text and (outside / 'file.bin').exists(), text
+    passed.append('cleanup counts allocated blocks once across hard links and ignores symbolic links')
     # recent
     make(build / 'fresh', old=False)
     code, text = run(home, 'build', 'fresh', '--apply')
