@@ -1999,6 +1999,11 @@ static SS_WAKE_HOT void ssKernelInspect(void *context, unsigned slot, unsigned h
 }
 static SS_WAKE_COLD void ssKernelExpiredNotify(struct ssKernelTask *s)
 {
+#if defined(__aarch64__) && !configENABLE_MPU && configUSE_TASK_FPU_SUPPORT == portTASK_HAVE_FPU_CONTEXT_BY_DEFAULT
+    /* Fetch the saved stack pointer's line while resolving the timeout. */
+    const TCB_t *task = s->ready.context;
+    __builtin_prefetch(task);
+#endif
     struct ss_notification *n = &s->notification[s->notify_index];
     struct ss_notification_guard guard;
     const bool empty = ss_notification_expire_empty(n, &s->notify_wait, s->generation);
@@ -2019,6 +2024,19 @@ static SS_WAKE_COLD void ssKernelExpiredNotify(struct ssKernelTask *s)
     if (!won) tracePOST_MOVED_TASK_TO_READY_STATE(s->ready.context);
     ssKernelMakeReady(s);
     if (!empty) ss_notification_gate_end(&guard);
+#if defined(__aarch64__) && !configENABLE_MPU && configUSE_TASK_FPU_SUPPORT == portTASK_HAVE_FPU_CONTEXT_BY_DEFAULT
+    /* Overlap the incoming stack reads with the outgoing frame save.
+     * Owner exclusion keeps a queued, off-CPU task's saved SP stable.
+     * Both pxPortInitialiseStack and portSAVE_CONTEXT reserve at least
+     * X0-X30, PC, SPSR and Q0-Q31. No offsets or padding are assumed. */
+    const struct ss_owner_task *current = ssKernelCPUs[ssKernelCPUId()].run.current;
+    if (s->off_cpu && s->ready.queued && current && s->ready.priority > current->priority) {
+        const size_t bytes = (31 + 2) * sizeof(uint64_t) + 32 * sizeof(__uint128_t);
+        const unsigned char *sp = (const unsigned char *)task->pxTopOfStack;
+        for (size_t offset = 0; offset < bytes; offset += SS_CACHE_LINE)
+            __builtin_prefetch(sp + offset);
+    }
+#endif
 }
 static SS_WAKE_COLD void ssKernelExpiredEvent(struct ssKernelTask *s)
 {
