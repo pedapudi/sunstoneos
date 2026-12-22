@@ -87,7 +87,7 @@ def main():
     print('short: refused')
     # A minute of progress can be valid even when the old performance
     # predictions miss. The earlier sweep retains its three-second check.
-    for mode in ('sweep', 'sustained'):
+    for mode in ('sweep', 'v7', 'sustained'):
         path = args.output / (mode + '.bin')
         subprocess.run([str(writer), str(path), mode], check=True)
         raw = path.read_bytes()
@@ -97,21 +97,62 @@ def main():
         assert duration['ok'] and duration['high'] == 3000
         if mode == 'sweep':
             assert 'progress' not in r and duration['value'] == 1002.083
+        elif mode == 'v7':
+            assert 'control' not in r and r['progress']['ok'] and r['progress']['intervals'] == 60
     progress = r['progress']
     assert progress['ok'] and not r['in_range'] and progress['intervals'] == 60
     assert progress['minimum_per_interval'] == dict(ticks=23999760, gpu_jobs=20000, npu_jobs=30000,
         cpu2_sweeps=100, cpu3_sweeps=101, cpu4_sweeps=102, cpu5_sweeps=103, cpu7_sweeps=104)
     assert r['phases'][3]['gpu']['pipelined_ticks'] == 1440000000 - 120
-    results.append({'case': 'sustained', 'progress': progress})
+    control = r['control']
+    assert control['ok'] and control['deadlines_met'] and control['samples'] == 60000
+    assert (control['wake_over_10us'], control['min_code'], control['max_code']) == (3, 112, 4095)
+    assert control['wake']['p9999_us'] == 8.375 and control['response']['p9999_us'] == 25.625
+    results.append({'case': 'sustained', 'progress': progress, 'control': control})
+
+    # Late reads and skipped releases independently miss the deadline.
+    start = host.V7_BYTES
+    wake, response = start + 32, start + 64
+    missed = bytearray(raw)
+    struct.pack_into('<I', missed, start + 4, 1)
+    struct.pack_into('<I', missed, response + 28, 24000)
+    late = host.decode(missed)
+    assert not host.failures(late) and not late['control']['deadlines_met']
+    missed = bytearray(raw)
+    for offset, value in ((start, 1), (wake, 59999), (response, 59999)):
+        struct.pack_into('<I', missed, offset, value)
+    skipped = host.decode(missed)
+    assert not host.failures(skipped) and not skipped['control']['deadlines_met']
+    # Seven reads exceed the histogram, so p99.99 lies in the overflow.
+    struct.pack_into('<I', missed, start + 4, 7)
+    struct.pack_into('<I', missed, start + 24, 0xffffffff)
+    struct.pack_into('<3I', missed, response, 59992, 0, 7)
+    struct.pack_into('<I', missed, response + 28, 36000)
+    trial = host.decode(missed)
+    c = trial['control']
+    assert not host.failures(trial) and not c['deadlines_met']
+    assert (c['skipped'], c['late'], c['samples']) == (1, 7, 59999)
+    assert c['response']['p9999_us'] is None and c['response']['max_us'] == 1500
+    results.append({'case': 'missed', 'control': c})
+    harness.refused(lambda: host.decode(raw[:start]), 'header')
 
     def reject(offset, value, reason):
         bad = bytearray(raw)
         struct.pack_into('<I', bad, offset, value)
         decoded = host.decode(bad)
-        evidence = decoded['progress']
+        evidence = decoded['control' if offset >= start else 'progress']
         assert host.failures(decoded) == evidence['errors']
         assert not evidence['ok'] and any(reason in error for error in evidence['errors']), evidence
 
+    reject(start + 28, 5, 'core')
+    reject(start + 16, 4096, 'ADC')
+    reject(start + 4, 60001, 'release counts')
+    reject(wake + 4, 1, 'incomplete wake')
+    reject(response, 59999, 'incomplete response')
+    reject(response + 12, 23, 'precedes wake')
+    reject(start + 24, 0xffffffff, 'response overflow')
+    reject(response + 28, 24000, 'response threshold')
+    reject(wake + 28, 240, 'wake threshold')
     phase = 120 + 3 * 216
     middle = 1488 + 29 * 32
     for column in range(1, 8):
@@ -130,7 +171,7 @@ def main():
         pass
     else:
         raise SystemExit('FAIL truncated sustained result decoded as an ordinary sweep')
-    print('sustained: per-worker and device progress, timing and totals checked')
+    print('Sustained sweeps passed progress, ADC sample, deadline and overflow checks.')
     path = args.output / 'thermal.bin'
     subprocess.run([str(writer), str(path), 'thermal'], check=True)
     raw = path.read_bytes()
