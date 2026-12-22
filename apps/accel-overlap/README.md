@@ -56,6 +56,21 @@ measures memory latency. Allow 120 seconds of runner time for setup, work
 and shutdown. Version 12 records 60,000 scheduled GPADC0 reads on core 7.
 The decoder also reads versions 2, 7, 9, 10 and 11.
 
+To measure the cost of streaming on the reader’s core, pass a one-byte
+file as a third input to the same image. Create it with
+`printf 1 > "$B/data/reg7"` and add `--input reg7="$B/data/reg7"` to
+the submission. Only the presence of the file matters after the size check.
+
+During the minute, the same lower-priority task on core 7 runs batches of
+524,288 register increments and checks each sum. It still streams during
+the one-second core 7 control. Version 13 reports `control.competitor`
+as `registers` and checks `cpu7_register_batches` each second. The stream
+mask and bandwidth cover cores 2–5 only. Omit the file for version 12
+with all five streams. Compare both runs’ chase latency and device rates
+alongside wake timing because removing a stream also changes shared memory
+traffic. The decoder omits the five-stream predictions, `in_range` and `decision`
+for version 13. It still checks device outputs, clocks and progress.
+
 The small sweep times each wake with the 24 MHz physical counter.
 `control.segments` reports means and maxima for paired releases.
 It preserves the seven slowest wakes together with their release numbers.
@@ -86,7 +101,7 @@ The timer wrapper copies the entry when the expired compare matches the
 release. A vector stamp outside the release-to-dispatch interval leaves
 the wake unpaired.
 
-A pair also requires that the timer interrupted the core 7 stream,
+A pair also requires that the timer interrupted the core 7 worker,
 the scheduler requested a switch on that interrupt exit and a single
 selection resumed the reader. These intervals include cache stalls and
 any nested interrupts. They cannot identify time spent waiting on a lock.

@@ -70,19 +70,25 @@ static int sweep(const char *path, const char *mode)
         run.sweep.sweep[i].stream_mask = masks[i];
     }
     struct accel_overlap_phase *p = &base->phase[3];
+    const int registers = !strcmp(mode, "registers");
+    if (registers) {
+        if (register_batch(base->stream_bytes_per_worker / 8) != 524288) return 1;
+        base->version = ACCEL_OVERLAP_REGISTER_VERSION;
+        run.sweep.sweep[3].stream_mask = 15;
+    }
     unsigned seconds = sustained ? ACCEL_OVERLAP_SECONDS : 1;
     for (unsigned k = 1; k <= seconds; ++k) {
         struct accel_overlap_progress *s = &run.progress[k - 1];
         s->ticks = second * k + (k == seconds ? 48000 : k % 2 * 240);
         s->gpu = k * 20000;
         s->npu = k * 30000;
-        for (unsigned w = 0; w < 5; ++w) s->sweeps[w] = k * (100 + w);
+        for (unsigned w = 0; w < 5; ++w) s->completed[w] = k * (100 + w);
     }
     p->gpu.pipelined_ticks = seconds * second - 120;
     p->npu.pipelined_ticks = seconds * second + 120;
     p->gpu.pipelined_jobs = seconds * 20000;
     p->npu.pipelined_jobs = seconds * 30000;
-    p->sweeps = seconds * 510;
+    p->sweeps = seconds * (registers ? 406 : 510);
     p->stream_ticks = p->ticks = seconds * second + 50000;
     if (!strcmp(mode, "v7")) {
         base->version = 7;

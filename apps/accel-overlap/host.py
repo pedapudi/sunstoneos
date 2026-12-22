@@ -10,7 +10,8 @@ BYTES = 1200
 SWEEP_VERSION = 2
 SWEEP_BYTES = 1488
 SUSTAINED_VERSION = 12
-SUSTAINED_PHASE = 3  # both accelerators with all five streaming workers
+REGISTER_VERSION = 13
+SUSTAINED_PHASE = 3  # both accelerators with all five workers
 SUSTAINED_SECONDS = 60
 PROGRESS = struct.Struct('<8I')
 V7_BYTES = SWEEP_BYTES + SUSTAINED_SECONDS * PROGRESS.size
@@ -100,7 +101,10 @@ def decode(raw):
         raise ValueError(f'Unexpected result length of {len(raw)} bytes.')
     magic, version, size, phases, clock0, clock1 = struct.unpack_from('<4I2Q', raw, 0)
     thermal = version == THERMAL_VERSION
-    sustained = version in (7, 9, 10, 11, SUSTAINED_VERSION)
+    registers = version == REGISTER_VERSION
+    if registers:
+        versions[SUSTAINED_BYTES] = REGISTER_VERSION
+    sustained = registers or version in (7, 9, 10, 11, SUSTAINED_VERSION)
     sweep = sustained or version == SWEEP_VERSION
     names, devices_by_phase = NAMES, DEVICES
     if thermal:
@@ -140,20 +144,24 @@ def decode(raw):
         result['thermal'] = decode_thermal(raw, result)
         return result
     if sweep:
-        return decode_sweep(raw, result)
+        return decode_sweep(raw, result, registers)
     result['checks'] = checks(result)
     result['in_range'] = all(c['ok'] for c in result['checks'])
     return result
 
 
-def decode_sweep(raw, result):
+def decode_sweep(raw, result, registers):
     (result['chase_lines'],) = struct.unpack_from('<Q', raw, 1200)
     for i, phase in enumerate(result['phases']):
         at = 1208 + 56 * i
         mask, per_sample = struct.unpack_from('<2I', raw, at)
         loads, ticks = struct.unpack_from('<2Q', raw, at + 40)
-        if mask != SWEEP_MASKS[i]:
-            raise ValueError('Phase %d streamed with set 0x%x, not 0x%x.' % (i, mask, SWEEP_MASKS[i]))
+        expected = SWEEP_MASKS[i]
+        if registers and i == SUSTAINED_PHASE:
+            phase['name'] = 'cores-2-5'
+            expected = 0x0f
+        if mask != expected:
+            raise ValueError('Phase %d streamed with set 0x%x, not 0x%x.' % (i, mask, expected))
         chase = distribution(raw, at + 8)
         ns = lambda k: None if chase[k] is None or not per_sample else round(chase[k] * 1000 / per_sample, 1)
         phase['stream_mask'] = mask
@@ -166,10 +174,13 @@ def decode_sweep(raw, result):
         result['progress'] = sustained_progress(raw, result)
     if len(raw) >= V9_BYTES:
         result['control'] = decode_control(raw)
+        if len(raw) == SUSTAINED_BYTES:
+            result['control']['competitor'] = 'registers' if registers else 'stream'
     result['sweep'] = sweep_ratios(result['phases'])
-    result['checks'] = sweep_checks(result)
-    result['in_range'] = all(c['ok'] for c in result['checks'])
-    result['decision'] = sweep_decision(result)
+    result['checks'] = sweep_checks(result, predictions=not registers)
+    if not registers:  # Stage 1b compares against five streams.
+        result['in_range'] = all(c['ok'] for c in result['checks'])
+        result['decision'] = sweep_decision(result)
     return result
 
 
@@ -187,7 +198,9 @@ def sustained_progress(raw, result):
         if not k * second <= sample[0] < (k + 1) * second:
             errors.append(f'sample {k} outside its second')
             break
-    ticks, gpu, npu, *sweeps = samples[-1]
+    ticks, gpu, npu, *completed = samples[-1]
+    registers = phase['stream_mask'] == 0x0f
+    sweeps = completed[:4] if registers else completed
     if (gpu, npu, sum(sweeps)) != (phase['gpu']['pipelined_jobs'], phase['npu']['pipelined_jobs'], phase['stream_sweeps']):
         errors.append('final counts differ from phase totals')
     # Both engines completed work by the first sample and drained after
@@ -199,7 +212,7 @@ def sustained_progress(raw, result):
         errors.append('inconsistent stream or phase duration')
     minimum = {}
     for i, name in enumerate(('ticks', 'gpu_jobs', 'npu_jobs', 'cpu2_sweeps', 'cpu3_sweeps', 'cpu4_sweeps',
-                              'cpu5_sweeps', 'cpu7_sweeps')):
+                              'cpu5_sweeps', 'cpu7_register_batches' if registers else 'cpu7_sweeps')):
         values = [0] + [sample[i] for sample in samples]
         delta, k = min((b - a, k) for k, (a, b) in enumerate(zip(values, values[1:]), 1))
         minimum[name] = delta
@@ -388,15 +401,8 @@ def sweep_ratios(p):
     return out
 
 
-def sweep_checks(r):
-    """The ranges of the stage-1b hypothesis (docs/designs/concurrent-accel.md, "Stage 1b")."""
-    out = []
-
-    def check(name, value, low=None, high=None):
-        ok = value is not None and (low is None or value >= low) and (high is None or value <= high)
-        out.append({'name': name, 'value': value, 'low': low, 'high': high, 'ok': ok})
-
-    p, s = r['phases'], r['sweep']
+def sweep_predictions(p, s, check):
+    """Rate and latency predictions for the five-stream sweep only."""
     for i, low, high in ((1, 3, 5), (2, 5, 7), (3, 6.0, 7.0), (4, 7, 10)):
         check('stream gb/s %s' % p[i]['name'], p[i]['stream_gb_per_second'], low, high)
     for i, low, high in ((1, 10, 30), (2, 35, 55), (3, 48, 60), (4, 40, 65)):
@@ -411,6 +417,18 @@ def sweep_checks(r):
           int(all(a < b for a, b in zip(medians, medians[1:]))), 1, 1)
     for i in range(1, PHASES):
         check('npu job time over chase ratio %s' % p[i]['name'], s[i]['npu_over_chase'], -0.25, 0.25)
+
+
+def sweep_checks(r, predictions):
+    out = []
+
+    def check(name, value, low=None, high=None):
+        ok = value is not None and (low is None or value >= low) and (high is None or value <= high)
+        out.append({'name': name, 'value': value, 'low': low, 'high': high, 'ok': ok})
+
+    p, s = r['phases'], r['sweep']
+    if predictions:
+        sweep_predictions(p, s, check)
     for i in range(PHASES):
         check('chase samples %s' % p[i]['name'], p[i]['chase']['samples'], 1000)
         check('chase overflow %s' % p[i]['name'], p[i]['chase']['overflow'], 0, 0)

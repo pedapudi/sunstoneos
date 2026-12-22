@@ -47,7 +47,7 @@ BaseType_t __wrap_ssKernelOwnerIRQExit(void)
     if ((uint8_t)(task >> portTASK_REGISTER_CORE_SHIFT) == CONTROL_CORE &&
         control_stamps.due && control_stamps.dispatch && !control_stamps.serviced) {
         const uintptr_t interrupted = task & portTASK_REGISTER_TCB_MASK;
-        control_stamps.serviced = result == pdTRUE && interrupted == (uintptr_t)control_stamps.stream
+        control_stamps.serviced = result == pdTRUE && interrupted == (uintptr_t)control_stamps.competitor
             ? counter() : UINT64_MAX;
     }
     return result;
