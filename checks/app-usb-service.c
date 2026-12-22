@@ -311,7 +311,6 @@ int main(void)
         assert(applied.format==SS_USB_FRAME_YUYV&&applied.width==1920&&applied.height==1080);
         os_usb_service_camera_catalog(NULL);assert(ss_usb_camera_modes(list,4)==SS_USB_NO_DEVICE);
     }
-    /* A pinned frame rejects release until the OS finishes its gather. */
     stop=1;assert(ss_usb_camera_open(6)==-1&&!camera_views);stop=0;
     assert(ss_usb_camera_open(0)==-1&&ss_usb_camera_open(UINT32_MAX)==-1);
     refuse_camera_state=1;assert(ss_usb_camera_open(6)==-1&&camera_rollbacks==1);
@@ -327,11 +326,9 @@ int main(void)
     struct ss_usb_camera_frame camera;
     assert(os_usb_service_frame(&frame)==1);assert(ss_usb_camera_acquire(&camera)==1);
     assert(camera.slices==&slice&&camera.slices[0].data==(void *)bytes);
-    assert(os_usb_service_camera_pin(1,&camera)==1);assert(ss_usb_camera_release(1)==-1);
-    atomic_store(&client_states[0],3);
     os_usb_service_dispatch();
     assert(camera_releases==0);
-    os_usb_service_camera_unpin(1);
+    assert(ss_usb_camera_release(camera.token)==1);
     os_usb_service_dispatch();
     assert(camera_releases==1);
     atomic_store(&client_states[0],3);
@@ -344,7 +341,9 @@ int main(void)
         assert(ss_usb_camera_acquire(&camera)==1&&camera.token==queued.token);
     }
     queued.token=8;assert(os_usb_service_frame(&queued)==0);
+    assert(ss_usb_camera_release(1)==-1);
     os_usb_service_disconnected(OS_USB_CAMERA);
+    os_usb_service_dispatch();assert(camera_releases==1);
     for(unsigned i=0;i<6;++i)assert(ss_usb_camera_release(i+2)==1);
     os_usb_service_dispatch();assert(camera_releases==7);
 

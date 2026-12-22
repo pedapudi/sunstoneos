@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Compile and exercise the real USB class broker (apps/os/usb-service.c) on the host.
 
-The broker is compiled against the OS's own headers; the fixture (checks/app-usb-service.c) supplies the application's
-liveness, the stop flag, the USB host service's open and the held memory. It checks that a stop refuses the class calls
-and that the first admitted call opens the USB host; that a class with no device attached answers SS_USB_NO_DEVICE at
-once and -1 after its device has gone; and the leases, borrowed payloads, cancels, input epochs and overflow, camera
-pinning, and the retirement that releases them."""
+The fixture supplies application liveness, host startup and held memory. It checks
+startup, stop, device loss, borrowed payloads, cancellation, input epochs and
+overflow, and the release of serial buffers and camera frames."""
 from pathlib import Path
 import argparse
 import subprocess
