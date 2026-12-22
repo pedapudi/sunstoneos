@@ -283,12 +283,17 @@ void vulkan_cube_main(void)
     }
     reference = s[3].base;
     edge_masks = s[4].base;
+    /* The runner detects the thermal producer at link time. Every input
+     * mode of this image must publish a window, including graphics alone. */
+    ss_activity_begin();
     uint64_t start = ticks();
     cube_run(vk_icdGetInstanceProcAddr, &scene, &result.graphics);
+    if (producer) request(pairs);
+    if (pairs > PAIRS) result.totals.elapsed = ticks() - start;
+    ss_activity_end(!result.graphics.failure_line && result.graphics.frames == 2 * pairs &&
+                    (!producer || result.jobs == pairs));
     if (!producer) ss_finish(&result.graphics, sizeof(result.graphics));
-    request(pairs);
     if (pairs > PAIRS) {
-        result.totals.elapsed = ticks() - start;
         result.graphics.version = 5;
         ss_finish(&result, offsetof(struct report, totals) + sizeof(result.totals));
     }

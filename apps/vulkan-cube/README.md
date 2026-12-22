@@ -28,6 +28,13 @@ one pixel of a projected visible face edge and discrepancies everywhere else.
 A byte-identical run has zero in both counts across 245,760 pixels. Check the
 separate GPU receipt for 60 completed frames.
 
+The board records temperatures from Vulkan initialization through cleanup,
+including NPU queue close when present. The report includes the last
+sample before the window opens and samples every 125 ms during the window.
+Its success flag records whether Vulkan finished all frames without an
+error and the worker completed all requested inferences. The runner checks
+temperature coverage, pixel values, inference outputs and timing separately.
+
 ## Inputs
 
 Run the host producer with a directory outside the source checkout.
