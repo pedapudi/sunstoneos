@@ -6,7 +6,20 @@ returns (struct g2d_check_result in apps/g2d-check/main.c, which embeds struct s
 two struct ss_g2d_done from include/sunstone_g2d.h), names every recorded word, and compares the board's CRC-32 values
 of both surfaces with expected(), which rebuilds them from the recorded seed as main.c does: the source and the output
 background, then operation 1 (ARGB8888 to BGRA8888) and operation 2 (ARGB8888 unconverted) in order. The check takes
-no input beyond the seed compiled into main.c.
+no input beyond the seed compiled into main.c for the default copy test.
+
+For the planar check, set TMPDIR to a private scratch directory and run
+`printf YU12 > "$TMPDIR/yu12"`.
+Use the returning g2d-check image with --input yu12="$TMPDIR/yu12" and
+--decoder apps/g2d-check/host.py. Only the file's presence matters.
+The coordinator checks the image and inputs with board.py check before
+queueing a RAM run. Require stage 11, passed true and a clean board return.
+The first job writes 128 by 128 ARGB8888 pixels. The second job scales
+a different colour to 64 by 64. Each job must produce one interrupt
+and leave the destination border and padding untouched. The final source
+checksum must match the initial value.
+The reference is docs/g2d-os.md#camera-frame-conversion. The fixture checks
+two flat colours and the written bounds, leaving filter phase untested.
 
 Converting ARGB8888 to BGRA8888 reverses the bytes of each 32-bit word: both names list channels from the most
 significant byte. A copied pixel whose source alpha byte is 0 is written as 0x00000000. Board run
@@ -128,7 +141,7 @@ def alpha_index(source, stride, op, alpha):
 
 
 def decode(payload):
-    """A dict of the stage-1 record; ValueError if the payload is malformed."""
+    """Decode the copy or YU12 record. Reject an invalid layout."""
     if len(payload) != SIZE:
         raise ValueError(f'g2d-check result is {len(payload)} bytes, not {SIZE}.')
     magic, stage, status, open_result, close_result, fault_step, fault_value, reserved = HEAD.unpack_from(payload)
@@ -149,6 +162,8 @@ def decode(payload):
         'open_result': signed(open_result), 'close_result': signed(close_result),
         'fault_step': fault_step, 'fault_value': f'0x{fault_value:08x}',
     }
+    if stage == 11:
+        record['passed'] = False
     if info_magic == EARLIER_INFO_MAGIC:
         raise ValueError('ss_g2d_info is the earlier layout (magic G2DI, domain-1 status samples); '
                          'decode it with the host.py of the image that produced it.')
@@ -183,8 +198,53 @@ def decode(payload):
     record['closed'] = {'g2d_clk': f'0x{c[0]:08x}', 'g2d_bgr': f'0x{c[1]:08x}', 'de_sys_bgr': f'0x{c[2]:08x}',
                         'pck1_status': f'0x{c[3]:08x}', 'de_di_open': c[4],
                         'closed_us': (c[6] - requested) / TICKS_PER_US if c[6] else None}
-    record.update(runs(payload, HEAD.size + INFO.size + CLOSED.size))
+    at = HEAD.size + INFO.size + CLOSED.size
+    if stage == 11:
+        yu12_runs(payload, at, record)
+    else:
+        record.update(runs(payload, at))
     return record
+
+
+def yu12_runs(payload, at, record):
+    """Each filter phase sums to unity, so a flat field keeps its colour."""
+    seed, width, height, stride, output_crc, source_crc, before, source_before = PLAN.unpack_from(payload, at)
+    at += PLAN.size
+    source = bytearray([0xa5]) * (960 * 192)
+    output = bytearray([0x5a]) * len(source)
+    valid = (seed, width, height, stride) == (0, 224, 192, 960) and before == zlib.crc32(output)
+    ops = []
+    for k, (y, u, v, dx, side) in enumerate(((88, 96, 160, 8, 128), (168, 160, 96, 152, 64))):
+        frame = bytes([y]) * 16384 + bytes([u]) * 4096 + bytes([v]) * 4096
+        source[k * len(frame):(k + 1) * len(frame)] = frame
+        # Full-range BT.601. The real and quantized matrices round to the same bytes for these colours.
+        cb, cr = u - 128, v - 128
+        pixel = bytes([round(y + 1.772 * cb), round(y - .344136 * cb - .714136 * cr),
+                       round(y + 1.402 * cr), 255])
+        for row in range(8, 8 + side):
+            start = row * 960 + dx * 4
+            output[start:start + side * 4] = pixel * side
+        op = OP.unpack_from(payload, at)
+        done = done_record(payload, at + OP.size)
+        at += OP.size + DONE.size
+        word = int.from_bytes(pixel, 'little')
+        samples = (word, word, 0x5a5a5a5a, 0x5a5a5a5a, word, zlib.crc32(output))
+        ok = (op[:12] == (1, 0, 0, dx, 8, side, side, 0x2a, 0, 0, 0, 0) and op[12:] == samples
+              and done is not None and done['irq_count'] == k + 1 and done['iommu_scan'] == 1
+              and not done['stray_interrupts'] and not done['stray_finishes'])
+        names = ('first', 'last', 'before', 'padding', 'centre', 'surface_crc')
+        result = op[0] - (1 << 32) if op[0] >> 31 else op[0]
+        ops.append({'passed': ok, 'result': result, 'done': done, 'samples': words(names, op[12:]),
+                    'expected': words(names, samples)})
+        valid = valid and ok
+    record['ops'] = ops
+    record['crc'] = words(('output', 'source', 'output_before', 'source_before'),
+                          (output_crc, source_crc, before, source_before))
+    record['source_unchanged'] = source_before == source_crc == zlib.crc32(source)
+    record['output_matches'] = output_crc == zlib.crc32(output)
+    record['passed'] = (valid and record['source_unchanged'] and record['output_matches'] and
+                        record['status'] == 'done' and record['open_result'] == record['close_result'] == 1
+                        and record['fault_step'] == 0)
 
 
 def runs(payload, at):

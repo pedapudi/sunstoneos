@@ -3,7 +3,8 @@
  * into the memory "surface", both taken with ss_memory_acquire, the first converting ARGB8888 to BGRA8888 and the second
  * unconverted into a rectangle that overlaps the first; closes the engine; and returns the open, run and close records
  * with the CRC-32 of both surfaces before and after. The geometry, both rectangles and both surfaces' contents all
- * come from one seed, from which apps/g2d-check/host.py computes the expected CRC-32 values and decodes the result. */
+ * come from one seed, from which apps/g2d-check/host.py computes the expected CRC-32 values and decodes the result.
+ * With /input/yu12 the same record carries two BT.601 full-range conversions instead. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
 #include <string.h>
@@ -105,10 +106,27 @@ static uint32_t find_alpha(const uint8_t *source, uint32_t stride, const struct 
     return UINT32_MAX;
 }
 /* Memory for a surface, which the CPU fills and reads and the engine reads or writes; null when none is free. */
-static uint8_t *surface_memory(size_t bytes)
+static uint8_t *surface_memory(size_t bytes, unsigned access)
 {
     void *base = NULL;
-    return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ? base : NULL;
+    return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE | access, &base) == SS_MEMORY_OK ? base : NULL;
+}
+
+/* Two flat 128 by 128 frames isolate Cb/Cr order from the chroma filter.
+ * Record the output dimensions in w,h. Leave a border on every side. */
+enum { SIDE = 128, Y_BYTES = SIDE * SIDE, FRAME_BYTES = Y_BYTES * 3 / 2 };
+static void yu12_plan(struct g2d_check_result *r, uint8_t *source, uint8_t *surface, size_t bytes)
+{
+    memset(source, 0xa5, bytes);
+    memset(surface, 0x5a, bytes);
+    for (unsigned k = 0; k < G2D_CHECK_OPS; ++k) {
+        uint8_t *p = source + k * FRAME_BYTES;
+        memset(p, k ? 168 : 88, Y_BYTES);
+        memset(p + Y_BYTES, k ? 160 : 96, Y_BYTES / 4);
+        memset(p + Y_BYTES + Y_BYTES / 4, k ? 96 : 160, Y_BYTES / 4);
+        r->op[k] = (struct g2d_check_op){.dx = k ? 152 : 8, .dy = 8,
+            .w = SIDE >> k, .h = SIDE >> k, .format = SS_G2D_FORMAT_YU12};
+    }
 }
 
 void g2d_check_init(void)
@@ -119,20 +137,30 @@ void g2d_check_main(void)
 {
     static struct g2d_check_result result;
     result.magic = G2D_CHECK_MAGIC;
-    result.stage = 3;
+    int directory;
+    const int planar = ss_file_stat("/input/yu12", NULL, &directory) == 0 && !directory;
+    result.stage = planar ? 11 : 3;
     uint32_t x = G2D_CHECK_SEED;
-    result.plan.seed = G2D_CHECK_SEED;
-    plan(&result, &x);
+    if (planar)
+        result.plan = (struct g2d_check_plan){.width = 224, .height = 192, .stride = 224 * 4 + 64};
+    else {
+        result.plan.seed = G2D_CHECK_SEED;
+        plan(&result, &x);
+    }
     const size_t bytes = (size_t)result.plan.stride * result.plan.height;
-    uint8_t *source = surface_memory(bytes), *surface = surface_memory(bytes);
+    /* Cache maintenance covers the requested rectangle only. Uncached guards
+     * let the CRC detect writes outside it even on a separate cache line. */
+    const unsigned access = planar ? SS_MEMORY_UNCACHED : 0;
+    uint8_t *source = surface_memory(bytes, access), *surface = surface_memory(bytes, access);
     if (!source || !surface) {
         result.status = G2D_CHECK_NO_SURFACE;
         ss_finish(&result, sizeof(result));
         return;
     }
-    /* The source, then the output's background: the seed's sequence continued, one word per 4 bytes, padding
-     * included. */
-    for (unsigned k = 0; k < 2; ++k) {
+    if (planar) {
+        yu12_plan(&result, source, surface, bytes);
+    } else for (unsigned k = 0; k < 2; ++k) {
+        /* Continue the seed sequence through both surfaces, including padding. */
         uint8_t *p = k ? surface : source;
         for (size_t i = 0; i < bytes; i += 4) {
             const uint32_t v = next(&x);
@@ -158,6 +186,16 @@ void g2d_check_main(void)
             .output = {.base = (uintptr_t)surface, .format = o->output_format, .width = width, .height = height,
                        .stride = stride},
             .sx = o->sx, .sy = o->sy, .dx = o->dx, .dy = o->dy, .w = o->w, .h = o->h};
+        if (planar) {
+            job.op = SS_G2D_CONVERT;
+            job.source = (struct ss_g2d_surface){.base = (uintptr_t)source, .format = o->format,
+                .offset = k * FRAME_BYTES, .width = SIDE, .height = SIDE, .stride = SIDE,
+                .chroma_offset = k * FRAME_BYTES + Y_BYTES, .chroma_stride = SIDE / 2};
+            job.ow = o->w;
+            job.oh = o->h;
+            job.w = job.h = SIDE;
+            job.csc = SS_G2D_CSC_BT601_FULL;
+        }
         o->result = (uint32_t)finish_call(run_call, &o->done);
         if ((int)o->result != 1) {
             failed = 1;
@@ -171,6 +209,11 @@ void g2d_check_main(void)
         memcpy(&o->sample[1], surface + last, 4);
         memcpy(&o->sample[2], surface + (o->dx ? first - 4 : (size_t)o->dy * stride + stride - 4), 4);
         memcpy(&o->sample[3], surface + pad, 4);
+        if (planar) {
+            memcpy(&o->sample[4], surface + first + (o->h / 2) * stride + (o->w / 2) * 4, 4);
+            o->sample[5] = crc32(surface, bytes);
+            continue;
+        }
         o->transparent = find_alpha(source, stride, o, 0);
         o->opaque = find_alpha(source, stride, o, 0xff);
         const uint32_t pick[2] = {o->transparent, o->opaque};
