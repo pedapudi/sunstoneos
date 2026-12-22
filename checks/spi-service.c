@@ -44,6 +44,8 @@ const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void)
 #define BASE UINT32_C(0x02543000)
 #define CLK (CCU+0xf20)
 #define RST (CCU+0xf24)
+enum failure { NONE, CLOCK_SETUP, GIC_MASK, RESET, RETURN_PINS, RETURN_CLOCK, RETAIN_PINS };
+static enum failure failure;
 static uint64_t now_us;
 uint64_t sunstone_deadline_now_us(void){return now_us;}
 uint64_t os_owner_now_us(void){return now_us;}
@@ -110,8 +112,9 @@ static void a733_mmio_write8(uintptr_t a,uint8_t v)
 }
 int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 {
-    if(a==CLK){clk=(clk&~mask)|(value&mask);return 1;}
-    assert(a==RST);
+    if(a==CLK){if(failure==CLOCK_SETUP)return 0;clk=(clk&~mask)|(value&mask);return 1;}
+    assert(a==RST&&!gic_enabled);
+    if(failure==RESET)return 0;
     const uint32_t next=(bgr&~mask)|(value&mask);
     if((next&BGR_GATE)&&!(bgr&BGR_GATE))assert(next&BGR_RESET);           /* reset released before the gate opens */
     if((next&BGR_RESET)&&!(bgr&BGR_RESET))assert(clk&0x80000000u);      /* the clock word set while in reset */
@@ -151,18 +154,28 @@ int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclus
     assert(id==OWNER_BASE+3&&!clock_held&&(shared&A733_CLOCK_OSC)&&exclusive==A733_CLOCK_SPI3);
     clock_held=1;t->id=1;return 1;
 }
-static int release_fails;
-int os_owner_clock_release(struct a733_clock_token *t){if(t->id&&release_fails)return 0;if(t->id){assert(clock_held);clock_held=0;t->id=0;}return 1;}
+int os_owner_clock_release(struct a733_clock_token *t)
+{
+    assert(t->id&&clock_held&&!pins_held&&!gic_enabled&&!bgr);
+    if(failure==RETURN_CLOCK)return 0;
+    clock_held=0;t->id=0;return 1;
+}
 int os_owner_pins(uint64_t id,const struct a733_pin_request_banked *r,unsigned n,struct a733_pin_lease_banked *l,int *retained)
 {
     assert(id==OWNER_BASE+3&&n==4&&!pins_held&&live()&&(gcr&1));
     const unsigned want[4]={1,2,3,r[3].pin==4?4u:0u};   /* clock, MOSI, MISO, then CS0 or CS1 */
     for(unsigned i=0;i<4;++i)assert(r[i].bank==A733_PIN_E&&r[i].pin==want[i]&&r[i].desired.function==5&&r[i].desired.drive==1);
-    *retained=0;pins_held=1;l->id=1;return 1;
+    *retained=failure==RETAIN_PINS;pins_held=1;l->id=1;return !*retained;
 }
-int os_owner_pins_release(struct a733_pin_lease_banked *l){if(l->id){assert(pins_held);pins_held=0;l->id=0;}return 1;}
+int os_owner_pins_release(struct a733_pin_lease_banked *l)
+{
+    if(!l->id)return 1;
+    assert(pins_held&&!gic_enabled&&!bgr);
+    if(failure==RETURN_PINS)return 0;
+    pins_held=0;l->id=0;return 1;
+}
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==59);gic_enabled=1;return 1;}
-int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==59);gic_enabled=0;return 1;}
+int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==59&&!ier);if(failure==GIC_MASK)return 0;gic_enabled=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
 /* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
@@ -246,13 +259,31 @@ int main(void)
     assert(ss_spi_close(3)==1);
     /* A stop of the OS closes every open port. */
     assert(ss_spi_open(3,&config)==1&&close_all()==1&&!clock_held&&!pins_held&&!gic_enabled&&bgr==0);
-    /* A port that cannot be returned to reset with its lease given back is this device's fault: reported once, and the
-     * service then offers no device. A transfer that stalled and was reset above is not one. */
-    assert(!faults&&ss_spi_open(3,&config)==1);
-    release_fails=1;
-    assert(ss_spi_close(3)==-1&&faults==1&&fault_step==ports[3].fault);
-    release_fails=0;
-    assert(ss_spi_open(3,&config)==-1);
+    /* A partial open and a late interrupt must not touch the gated controller. */
+    failure=CLOCK_SETUP;
+    assert(ss_spi_open(3,&config)==-1&&!clock_held&&!pins_held&&!bgr&&!faults);
+    os_spi_irq_3();
+    /* Each failure starts with a fresh port. A queued call or OS shutdown must leave retained leases alone. */
+    for(enum failure f=GIC_MASK;f<=RETAIN_PINS;++f){
+        ports[3]=(struct port){.route=&route};
+        faults=clock_held=pins_held=gic_enabled=0;
+        failure=NONE;
+        if(f!=RETAIN_PINS)assert(ss_spi_open(3,&config)==1);
+        failure=f;
+        if(f==RETAIN_PINS)assert(ss_spi_open(3,&config)==-1&&fault_step==F_PINS);
+        else if(f==RESET){
+            stall_at=100;
+            assert(ss_spi_transfer(3,tx,512,rx,512,SS_SPI_DUPLEX,2000)==-1&&fault_step==F_TIMEOUT);
+            assert(moved==100&&!ports[3].active);
+            stall_at=-1;
+        }else assert(ss_spi_close(3)==-1&&fault_step==F_CLOSE);
+        assert(faults&&!ier&&gic_enabled==(f==GIC_MASK));
+        assert(live()==(f==GIC_MASK||f==RESET||f==RETAIN_PINS));
+        failure=NONE;
+        assert(ss_spi_open(3,&config)==-1&&open_op(&(struct open_args){3,&config})==-1);
+        assert(ss_spi_close(3)==-1&&close_all()==-1);
+        assert(clock_held&&pins_held==(f!=RETURN_CLOCK));
+    }
     puts("PASS spi-service");
     return 0;
 }
