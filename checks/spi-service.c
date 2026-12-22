@@ -14,10 +14,6 @@
 #define SUNSTONE_A733_MMIO_H
 #define vTaskSuspend(t) abort()
 #include "../apps/os/os-services.h"
-static int started;
-static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
-static int readied;
-static void os_service_ready(enum os_service s){(void)s;readied=1;}
 static uint8_t a733_mmio_read8(uintptr_t);
 static void a733_mmio_write8(uintptr_t,uint8_t);
 #include "../apps/os/spi.c"
@@ -177,29 +173,8 @@ int os_owner_pins_release(struct a733_pin_lease_banked *l)
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==59);gic_enabled=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==59&&!ier);if(failure==GIC_MASK)return 0;gic_enabled=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
-/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
- * reported a fault refuses every open, and is ready only after an open that succeeded. */
-static unsigned faults,fault_step;
-int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_SPI)>=0;}
-/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
-static uint64_t last_extra;
-int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
-int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
-{
-    if(!os_owner_start(o))return -1;
-    const int r=os_owner_call_for(o,op,arg,extra);
-    if(r==1)os_service_ready(OS_SERVICE_SPI);
-    return r;
-}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
+#include "inline-owner.h"
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
-void os_owner_begin(struct os_owner *o){(void)o;}
-/* The owner task itself never runs in the model: the calls run in line. */
-struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
-unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
-void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
-void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
-void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
 {assert(o==&owner&&who==OS_QUIESCE_SPI&&service==OS_SERVICE_SPI);return 1;}
 
@@ -214,8 +189,8 @@ int main(void)
     const struct ss_spi_config config={.max_hz=1000000,.mode=0,.cs=0};
     /* An open that is refused does not make the service ready. */
     const struct ss_spi_config no_chip={.max_hz=1000000,.cs=2};
-    assert(ss_spi_open(3,&no_chip)==-1&&started&&!readied);
-    assert(ss_spi_open(3,&config)==1&&started&&clock_held&&pins_held&&gic_enabled);
+    assert(ss_spi_open(3,&no_chip)==-1&&owner_starts&&!readied);
+    assert(ss_spi_open(3,&config)==1&&owner_starts&&clock_held&&pins_held&&gic_enabled);
     /* The open adds the engine's two resets at this rate (24 module clocks per bit), and a transfer its own timeout. */
     assert(last_extra==2u*64u*ports[3].plan.divisor/24u);
     assert(clk==ports[3].plan.clock_word&&ports[3].plan.actual_hz==1000000);

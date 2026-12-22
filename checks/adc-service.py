@@ -11,7 +11,7 @@ from harness import environment
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = [
-    'apps/os/adc.c', 'apps/os/thermal.c', 'apps/os/device-owner.h',
+    'apps/os/adc.c', 'apps/os/thermal.c', 'apps/os/device-owner.h', 'checks/inline-owner.h',
     'drivers/thermal/a733_thermal.c', 'drivers/clock/a733_clock_leases.c',
     'include/a733_clock_reference.h', 'include/a733_thermal.h', 'include/sunstone_adc.h',
     'checks/adc-service.c', 'checks/thermal-adc-clock.c',

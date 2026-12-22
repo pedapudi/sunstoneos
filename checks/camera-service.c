@@ -22,9 +22,6 @@
 #define portYIELD_FROM_ISR(w) ((void)(w))
 #define pdFALSE 0
 #include "../apps/os/os-services.h"
-static int started, readied;
-static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
-static void os_service_ready(enum os_service s){(void)s;readied=1;}
 enum os_pck_media_client { OS_PCK_CAMERA = 5 };
 static unsigned os_pck_media_client(enum os_pck_media_client r){assert(r==OS_PCK_CAMERA);return 10;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
@@ -251,23 +248,8 @@ int os_owner_gic_disable(const struct gicv3_spi *g)
 }
 int gicv3_spi_mask(const struct gicv3_spi *g){(void)g;abort();}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
-/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
- * reported a fault refuses every open, and is ready only after an open that succeeded. */
-static unsigned faults,fault_step;
-int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_CAMERA)>=0;}
-/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
-static uint64_t last_extra;
-int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
-int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
-{
-    if(!os_owner_start(o))return -1;
-    const int r=os_owner_call_for(o,op,arg,extra);
-    if(r==1)os_service_ready(OS_SERVICE_CAMERA);
-    return r;
-}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
+#include "inline-owner.h"
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
-void os_owner_begin(struct os_owner *o){(void)o;}
 /* PCK600 domain 0 through the power-domain owner's row: registered at start for domain 0; ON turns the domain on,
  * unless the owner refuses (domain_refused, answered as a row refusal, stage 5). */
 static int registered, domain_refused;
@@ -279,12 +261,6 @@ int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint64_t li
     if(domain_refused){*detail=5u<<24;return 0;}
     *detail=0;vi_on=1;return 1;
 }
-/* The owner task itself never runs in the model: the calls run in line. */
-struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
-unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
-void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
-void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
-void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
 {assert(o==&owner&&who==OS_QUIESCE_CAMERA&&service==OS_SERVICE_CAMERA);return 1;}
 
@@ -619,11 +595,11 @@ int main(int argc,char **argv)
     if(argc==2){test_retained(argv[1]);return 0;}
     /* An open that fails starts the service and does not make it ready; a refusal that left nothing held is no fault. */
     boot_state(PLL_OFF,1);pll_locks=0;
-    assert(ss_csi_camera_open(0,&camera)==-1&&started&&!readied&&!faults);
+    assert(ss_csi_camera_open(0,&camera)==-1&&owner_starts&&!readied&&!faults);
     boot_state(PLL_ON,1);
     /* Open: from the running state, gates closed and resets asserted, pins, resets released, analog setup, the I2C
      * interrupt, the sensor clock. */
-    assert(ss_csi_camera_open(0,&camera)==1&&started&&readied&&clock_held&&pins_held);
+    assert(ss_csi_camera_open(0,&camera)==1&&owner_starts&&readied&&clock_held&&pins_held);
     printf("open order %s\n",trace);
     assert(!strcmp(trace,"hPrcaimS"));
     /* The CSIC CCU as the vendor leaves it for this route (apps/os/camera.c, ccu_open): mode 3, combo and parser 0,

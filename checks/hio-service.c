@@ -25,10 +25,6 @@ void os_hio_task(void *);
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;abort();}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
-static int hio_started;
-static int os_service_open(enum os_service s){(void)s;hio_started=1;return 0;}
-static int readied;
-static void os_service_ready(enum os_service s){(void)s;readied=1;}
 static void os_application_wake_task_from_isr(TaskHandle_t t,long *w)
 {(void)t;*w=0;}
 static int os_application_wait_ready(uint64_t t,int (*p)(void *),void *c){(void)t;(void)p;(void)c;return 1;}
@@ -52,30 +48,9 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 }
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
 {assert(o==&owner&&who==OS_QUIESCE_HIO&&service==OS_SERVICE_HIO);return 1;}
-/* The owner's calls run in line; the queue itself is apps/os/device-owner.c (checks/device-owner.c). */
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner);return dispatch(op,arg);}
-/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
- * reported a fault refuses every open, and is ready only after an open that succeeded. */
-static unsigned faults,fault_step;
-int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_HIO)>=0;}
-/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
-static uint64_t last_extra;
-int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
-int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
-{
-    if(!os_owner_start(o))return -1;
-    const int r=os_owner_call_for(o,op,arg,extra);
-    if(r==1)os_service_ready(OS_SERVICE_HIO);
-    return r;
-}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
+#include "inline-owner.h"
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
-void os_owner_begin(struct os_owner *o){(void)o;}
-struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
-unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
-void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
-void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
-void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
 int os_quiesce_requested(const struct os_quiesce *q){assert(q==&owner.quiesce);return 0;}
 
 static uint64_t ticks, tick_step=1000, gpio_rise=UINT64_MAX, fall_at=UINT64_MAX, rise_at=UINT64_MAX;
@@ -190,7 +165,7 @@ int main(void)
     struct ss_gpio_config cfg={.mode=SS_GPIO_EDGE,.edge=SS_GPIO_BOTH,.events=65537};
     /* An open that fails does not make the service ready. */
     available_bytes=0;
-    assert(ss_gpio_open(10,&cfg)==-1&&hio_started&&!readied);
+    assert(ss_gpio_open(10,&cfg)==-1&&owner_starts&&!readied);
     available_bytes=(uint64_t)cfg.events*sizeof(struct ss_gpio_event);
     assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==available_bytes&&readied);
     assert(ss_gpio_close(10)==1);

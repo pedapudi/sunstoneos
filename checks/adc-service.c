@@ -12,9 +12,6 @@
 #define SUNSTONE_OS_H
 #define vTaskSuspend(t) abort()
 #include "../apps/os/os-services.h"
-static int started, readied;
-static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
-static void os_service_ready(enum os_service s){(void)s;readied=1;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
 struct a733_pin_handoff;
 #include "../apps/os/adc.c"
@@ -120,29 +117,8 @@ uint32_t os_owner_apb1_hz(a733_clock_mask_t *shared){*shared=A733_CLOCK_FABRIC;r
 int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==70);gic_enabled=1;return 1;}
 int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==70);gic_enabled=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
-/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
- * reported a fault refuses every open, and is ready only after an open that succeeded. */
-static unsigned faults,fault_step;
-int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_ADC)>=0;}
-/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
-static uint64_t last_extra;
-int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
-int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
-{
-    if(!os_owner_start(o))return -1;
-    const int r=os_owner_call_for(o,op,arg,extra);
-    if(r==1)os_service_ready(OS_SERVICE_ADC);
-    return r;
-}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
+#include "inline-owner.h"
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
-void os_owner_begin(struct os_owner *o){(void)o;}
-/* The owner task itself never runs in the model: the calls run in line. */
-struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
-unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
-void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
-void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
-void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
 {assert(o==&owner&&who==OS_QUIESCE_ADC&&service==OS_SERVICE_ADC);return 1;}
 
@@ -154,8 +130,8 @@ int main(void)
     /* Boot left the controller running (gate open, reset released, enabled): the open restarts it from reset. */
     bgr=BGR_GATE|BGR_RESET;ctrl|=CTRL_EN|CTRL_CONTINUOUS;cs_en=1;
     /* An open that is refused does not make the service ready. */
-    assert(ss_adc_open(0,0)==-1&&started&&!readied);
-    assert(ss_adc_open(0xf,10100)==1&&started&&readied&&clock_held);
+    assert(ss_adc_open(0,0)==-1&&owner_starts&&!readied);
+    assert(ss_adc_open(0xf,10100)==1&&owner_starts&&readied&&clock_held);
     static const uint32_t order[]={6,7,1,2,3,4,5};
     assert(traced==sizeof order/sizeof *order&&!memcmp(trace,order,sizeof order));
     assert(reset_pulses==1&&sr_con==UINT32_C(0x01df002f)&&cs_en==0xf&&!intc&&gic_enabled);

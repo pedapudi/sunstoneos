@@ -7,7 +7,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/pcie.c', 'apps/os/pcie.h', 'apps/os/nvme.c', 'apps/os/device-owner.h', 'include/sunstone_pcie.h',
+CHECK_INPUTS = ['apps/os/pcie.c', 'apps/os/pcie.h', 'apps/os/nvme.c', 'apps/os/device-owner.h', 'checks/inline-owner.h', 'include/sunstone_pcie.h',
                 'include/sunstone_nvme.h', 'include/a733_pcie_phy.h', 'drivers/pci/a733_pcie_phy_table.c']
 
 

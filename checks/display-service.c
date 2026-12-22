@@ -16,10 +16,6 @@
 #define vTaskSuspend(t) abort()
 #include "sunstone_app.h"
 #include "../apps/os/os-services.h"
-static int started;
-static int os_service_open(enum os_service s){(void)s;started=1;return 0;}
-static int readied;
-static void os_service_ready(enum os_service s){(void)s;readied=1;}
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
 enum os_pck_media_client { OS_PCK_DISPLAY=4 };
 static unsigned os_pck_media_client(enum os_pck_media_client r){return 40u+r;}
@@ -291,29 +287,8 @@ int os_owner_gic_disable(const struct gicv3_spi *g)
     return 1;
 }
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
-/* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
- * reported a fault refuses every open, and is ready only after an open that succeeded. */
-static unsigned faults,fault_step;
-int os_owner_start(struct os_owner *o){(void)o;return !faults&&os_service_open(OS_SERVICE_DISPLAY)>=0;}
-/* The time the call adds to the owner's bound, which the caller certifies its wait to (device-owner.h). */
-static uint64_t last_extra;
-int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra){last_extra=extra;return os_owner_call(o,op,arg);}
-int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra)
-{
-    if(!os_owner_start(o))return -1;
-    const int r=os_owner_call_for(o,op,arg,extra);
-    if(r==1)os_service_ready(OS_SERVICE_DISPLAY);
-    return r;
-}
-int os_owner_open(struct os_owner *o,unsigned op,void *arg){return os_owner_open_for(o,op,arg,0);}
+#include "inline-owner.h"
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;if(!faults){faults=1;fault_step=step;}}
-void os_owner_begin(struct os_owner *o){(void)o;}
-/* The owner task itself never runs in the model: the calls run in line. */
-struct os_owner_call *os_owner_next(struct os_owner *o){(void)o;abort();}
-unsigned os_owner_call_op(const struct os_owner_call *c){(void)c;abort();}
-void *os_owner_call_arg(const struct os_owner_call *c){(void)c;abort();}
-void os_owner_finish(struct os_owner_call *c,int result){(void)c;(void)result;abort();}
-void os_owner_closed(struct os_owner *o,int result){(void)o;(void)result;abort();}
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
 {assert(o==&owner&&who==OS_QUIESCE_DISPLAY&&service==OS_SERVICE_DISPLAY);return 1;}
 
@@ -537,7 +512,7 @@ int main(void)
     /* Outputs: HDMI connected from the hot-plug line, read from reset; the others unavailable; all down after. */
     struct ss_display_output out[SS_DISPLAY_OUTPUTS];
     /* The probes start the service; it is ready once a mode is set. */
-    assert(ss_display_outputs(out)==3&&started&&!readied);
+    assert(ss_display_outputs(out)==3&&owner_starts&&!readied);
     assert(!strcmp(out[0].name,"mini-HDMI")&&out[0].state==SS_DISPLAY_CONNECTED&&!out[0].on);
     assert(out[1].connector==SUNSTONE_DISPLAY_DP&&out[1].state==SS_DISPLAY_UNAVAILABLE);
     assert(out[2].connector==SUNSTONE_DISPLAY_DSI&&out[2].state==SS_DISPLAY_UNAVAILABLE);
@@ -896,7 +871,9 @@ int main(void)
     check_down();
     assert(supply_count>0&&!faults);
     /* VO1 that cannot be put back in reset is this device's fault: reported once, and the service then offers no output. */
+    const unsigned before_mode=owner_starts;
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==1&&readied);
+    assert(owner_starts==before_mode+1);
     ccu_stuck=1;
     assert(ss_display_off(0)==-1&&faults==1&&fault_step==F_VO1_RESET);
     ccu_stuck=0;

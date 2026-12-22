@@ -7,7 +7,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/spi.c', 'apps/os/device-owner.h', 'drivers/spi/a733_spi.c', 'include/a733_spi.h', 'include/sunstone_spi.h']
+CHECK_INPUTS = ['apps/os/spi.c', 'apps/os/device-owner.h', 'checks/inline-owner.h', 'drivers/spi/a733_spi.c', 'include/a733_spi.h', 'include/sunstone_spi.h']
 
 
 def main():
