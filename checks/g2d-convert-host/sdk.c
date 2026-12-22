@@ -23,7 +23,7 @@ int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 #include <stdio.h>
 #include <stdlib.h>
 
-static uint8_t surface[0x400000], source[0x400000], reference[0x200000];
+static uint8_t surface[0x400000], source[0x800000], reference[0x200000];
 static const char *path;
 static unsigned runs, interrupts;
 static uint32_t fault_step, fault_value;
@@ -122,12 +122,17 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
 {
     if (j->op != SS_G2D_CONVERT || j->source.base != (uintptr_t)source || j->output.base != (uintptr_t)surface ||
         j->source.format - SS_G2D_FORMAT_YUYV > 3u || j->output.format || j->sx || j->sy || j->dx || j->dy ||
+        j->source.width != j->w || j->source.height != j->h || j->source.stride != 2 * j->w ||
         j->reserved || until != ticks / 24 + 100000)
         return -1;
     memset(done, 0, sizeof(*done));
     done->magic = SS_G2D_DONE_MAGIC; done->bytes = sizeof(*done);
     const unsigned run = runs++;
-    (void)run;
+    done->submit_ticks = ss_counter_ticks();
+    done->iommu_attached = run == 0;
+    done->output_iova = 0x10000000 + (uint32_t)j->output.offset;
+    done->source_iova = 0x10200000 + (uint32_t)j->source.offset;
+    done->launch_ticks = ss_counter_ticks();
 #ifdef FAIL_OP
     if (run == FAIL_OP) { fault_step = 62; fault_value = 0x4; return -1; }
 #endif
@@ -184,7 +189,10 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
     free(luma); free(cu); free(cv); free(y); free(u); free(v);
     done->irq_count = ++interrupts;
     done->iommu_scan = 1;
-    done->launch_ticks = 1000; done->irq_ticks = 1000 + 24 * 1500;
+    done->rcq_status = 1;
+    ticks += 24 * 1500;
+    done->irq_ticks = ss_counter_ticks();
+    done->done_ticks = ss_counter_ticks();
     return 1;
 }
 int main(int argc, char **argv)

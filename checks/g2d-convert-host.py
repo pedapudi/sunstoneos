@@ -63,9 +63,10 @@ def main():
     frame_p, stored = host.frames()
     if not (host.convert_model(stored['p'], 'yuyv', host.FW, host.FH) == host.conversion_frame(frame_p, host.CSC)).all():
         problems.append('the decoder\'s unscaled model differs from its stage-9 conversion of frame P')
-    record = host.decode(build_and_run(a.output, 'predicted', []))
+    payload = build_and_run(a.output, 'predicted', [])
+    record = host.decode(payload)
     ops = record['ops']
-    if not record['predicted'] or record['status'] != 'done' or record['stage'] != 11 or record['main_core'] != 6:
+    if not record['predicted'] or record['status'] != 'done' or record['stage'] != 15 or record['main_core'] != 6:
         problems.append(f"predicted outcome not decoded: status {record['status']}, "
                         f"{[(o['name'], o.get('predicted')) for o in ops]}")
     orders = ['yuyv', 'uyvy', 'yvyu', 'vyuy']
@@ -74,13 +75,27 @@ def main():
     a_crc, b_crc, c_crc, d_crc = [o['rect_crc'] for o in ops[:4]]
     if a_crc != b_crc or c_crc != d_crc or a_crc == c_crc:
         problems.append('the two luma positions must agree and the two chroma orders must differ')
+    if (len(ops) != 7 or [(o['w'], o['h'], o['ow'], o['oh']) for o in ops[5:]]
+            != [(640, 480, 224, 224), (1920, 1080, 224, 224)]
+            or ops[5]['rect_crc'] == ops[6]['rect_crc']):
+        problems.append('Expected distinct 224 by 224 results from both source sizes')
     if host.failures(record):
         problems.extend(host.failures(record))
     invalid = dict(record, ops=[dict(ops[0], done=None), *ops[1:]])
     if not host.failures(invalid):
         problems.append('missing completion accepted')
+    for change in ({'source_iova': '0x0'}, {'ticks': ops[-2]['done']['ticks']}, {'rcq_status': '0x0'}):
+        bad = dict(ops[-1], done=dict(ops[-1]['done'], **change))
+        if not host.failures(dict(record, ops=[*ops[:-1], bad])):
+            problems.append(f'Accepted invalid 1080p completion {change}')
     if not record['cpu']['equals_model']:
         problems.append(f"the CPU reference differs from the model: {record['cpu']}")
+    # The last word belongs only to the 1080p conversion. Its corruption
+    # leaves the board's rectangle CRC intact.
+    damaged = host.decode(payload[:-1] + bytes([payload[-1] ^ 1]))
+    if (not host.failures(damaged) or damaged['ops'][-1]['mismatched_words'] != 1
+            or not damaged['ops'][-2]['output_equals_model']):
+        problems.append('Expected the final pixel mismatch only in the 1080p output')
     runs = {}
 
     def mutant(name, define):
@@ -96,11 +111,12 @@ def main():
             nearest['ops'][0]['chroma_model'] != 'nearest' or nearest['ops'][0]['rect_predicted']:
         problems.append(f"the uninterpolated chroma was not named: {nearest['ops'][0]['chroma_model']}")
     trunc = mutant('trunc_phase', '-DTRUNC_PHASE')
-    if trunc['ops'][-2]['column_equals_model'] or not host.failures(trunc):
+    if trunc['ops'][4]['column_equals_model'] or not host.failures(trunc):
         problems.append('truncated phase accepted')
     for name, define in (('h_then_v', '-DH_THEN_V'), ('wide', '-DWIDE')):
         m = mutant(name, define)
-        if not host.failures(m) or m['ops'][-1]['output_equals_model'] or not all(o['predicted'] for o in m['ops'][:-1]):
+        if (not host.failures(m) or any(o['output_equals_model'] for o in m['ops'][5:])
+                or not all(o['predicted'] for o in m['ops'][:5])):
             problems.append(f'the {name} scaler was not distinguished on frame Q')
     missed = mutant('miss', '-DMISS')
     if missed['ops'][0]['board_order'] is not None or missed['ops'][0]['mismatch']['yuyv'] != 1 or \
@@ -108,9 +124,9 @@ def main():
         problems.append(f"the missed conversion was not reported: {missed['ops'][0]['mismatch']}")
     failed = mutant('fail_scale', '-DFAIL_OP=4')
     fops = failed['ops']
-    if failed['status'] != 'run failed' or failed['fault_step'] != 62 or fops[-2]['result'] != -1 or \
-            'rect_crc' in fops[-2] or fops[-1]['run'] or failed['predicted'] or failed['close_result'] != 1 or \
-            not all(o['predicted'] for o in fops[:-2]):
+    if failed['status'] != 'run failed' or failed['fault_step'] != 62 or fops[4]['result'] != -1 or \
+            'rect_crc' in fops[4] or any(o['run'] for o in fops[5:]) or failed['predicted'] or failed['close_result'] != 1 or \
+            not all(o['predicted'] for o in fops[:4]):
         problems.append(f"the failed scale was not reported: {failed['status']}, {failed['fault_step']}")
     summary = {'passed': not problems, 'problems': problems, 'record': record, **runs}
     (a.output / 'result.json').write_text(json.dumps(summary, indent=2, default=str) + '\n')

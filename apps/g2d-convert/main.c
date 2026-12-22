@@ -1,6 +1,8 @@
 /* Packed 4:2:2 conversion to ARGB8888 with BT.601 limited range (docs/g2d-os.md#packed-conversion-stage).
  * Frame P tests all four byte orders at the original size. Frame R isolates the linear vertical filter.
- * Frame Q exercises both passes on random pixels. The host compares every scaled Q pixel.
+ * The host checks every scaled pixel of two random YUYV images. Both read
+ * the same bytes at FRAME_Q. The 640 by 480 image occupies the first
+ * 614,400 bytes of the 1920 by 1080 image, with a shorter row stride.
  *
  * Frame P is stage 9's luma-sweep frame from a new seed: random luma, except every fourth row, which steps through
  * every value from 0 to 255 across the exact region; chroma constant along each row in the left half and random pair
@@ -11,7 +13,7 @@
  * order: under the engine's order the count is 0 whatever the chroma interpolation is.
  * Frame R is constant along each row, and its luma and chroma ramp down the frame (7, 5 and 3 a row, wrapping at 256),
  * so the 250 output rows exercise fractional phase rounding. Frame Q is random in every byte.
- * The application checks padding and alpha, samples P and R, and returns the whole scaled Q frame.
+ * The application checks padding and alpha, samples P and R, and returns both scaled images.
  * apps/g2d-convert/host.py rebuilds the frames from the seed and decodes the result. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
@@ -30,7 +32,10 @@ void g2d_convert_init(void);
 #define FRAME_PU UINT64_C(0x100000)             /* frame P's pixels as UYVY */
 #define FRAME_R UINT64_C(0x200000)
 #define FRAME_Q UINT64_C(0x300000)
-#define SOURCE_BYTES 0x400000u
+#define HD_WIDTH 1920u
+#define HD_HEIGHT 1080u
+#define HD_BYTES (HD_WIDTH * HD_HEIGHT * 2u)
+#define SOURCE_BYTES (FRAME_Q + HD_BYTES)
 #define CONV_STRIDE (FW * 4u + 64u)
 #define REF_STRIDE (FW * 4u)
 #define EXACT_X0 8u
@@ -41,18 +46,20 @@ void g2d_convert_init(void);
 #define SCALE_STRIDE (SW * 4u + 64u)
 #define COLUMN 112u
 #define ORDERS 4u
-#define OPS (ORDERS + 2u)
+#define OPS (ORDERS + 3u)
 #define BACKGROUND 0x5au
 enum {DONE = 1, REFUSED = 2, CLOSE_FAILED = 3, RUN_FAILED = 4, NO_SURFACE = 5};
 enum {UNSCALED = 0, RAMP = 1, RANDOM = 2};
-static const struct {uint32_t format; uint64_t frame; uint32_t kind, ow, oh, stride, offset;} plan[OPS] = {
-    {SS_G2D_FORMAT_YUYV, FRAME_P, UNSCALED, FW, FH, CONV_STRIDE, 0},
-    {SS_G2D_FORMAT_UYVY, FRAME_PU, UNSCALED, FW, FH, CONV_STRIDE, 0},
+static const struct {uint32_t format; uint64_t frame; uint32_t kind, w, h, ow, oh, stride, offset;} plan[OPS] = {
+    {SS_G2D_FORMAT_YUYV, FRAME_P, UNSCALED, FW, FH, FW, FH, CONV_STRIDE, 0},
+    {SS_G2D_FORMAT_UYVY, FRAME_PU, UNSCALED, FW, FH, FW, FH, CONV_STRIDE, 0},
     /* Keep the source bytes fixed. These orders exchange U and V. */
-    {SS_G2D_FORMAT_YVYU, FRAME_P, UNSCALED, FW, FH, CONV_STRIDE, 0},
-    {SS_G2D_FORMAT_VYUY, FRAME_PU, UNSCALED, FW, FH, CONV_STRIDE, 0},
-    {SS_G2D_FORMAT_YUYV, FRAME_R, RAMP, SW, RH, SCALE_STRIDE, 0x140000},
-    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, SW, SH, SCALE_STRIDE, 0x1c0000}};
+    {SS_G2D_FORMAT_YVYU, FRAME_P, UNSCALED, FW, FH, FW, FH, CONV_STRIDE, 0},
+    {SS_G2D_FORMAT_VYUY, FRAME_PU, UNSCALED, FW, FH, FW, FH, CONV_STRIDE, 0},
+    {SS_G2D_FORMAT_YUYV, FRAME_R, RAMP, FW, FH, SW, RH, SCALE_STRIDE, 0x140000},
+    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, FW, FH, SW, SH, SCALE_STRIDE, 0x1c0000},
+    /* Packed 4:2:2 bypasses coarse decimation (g2d_ovl_v.c 88-95). */
+    {SS_G2D_FORMAT_YUYV, FRAME_Q, RANDOM, HD_WIDTH, HD_HEIGHT, SW, SH, SCALE_STRIDE, 0x1c0000}};
 static const uint32_t conv_rows[2] = {100, 333};
 /* The byte positions of Y0, U, Y1 and V in a 4-byte pair for each packed order, the order of the format codes: YUYV,
  * UYVY, YVYU, VYUY. */
@@ -79,7 +86,7 @@ struct g2d_convert_result {
     struct g2d_convert_op op[OPS];
     uint8_t conv_row[ORDERS][2][FW * 4];
     uint32_t column[RH];
-    uint8_t scaled[SW * SH * 4];
+    uint8_t scaled[2][SW * SH * 4];
 };
 _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_convert_op, done) == 96,
                "apps/g2d-convert/host.py decodes this layout");
@@ -87,7 +94,7 @@ _Static_assert(sizeof(struct g2d_convert_op) == 344 && offsetof(struct g2d_conve
 const uint32_t ss_result_bytes = sizeof(struct g2d_convert_result);
 _Static_assert(offsetof(struct g2d_convert_result, clock_line) == 96 && offsetof(struct g2d_convert_result, info) == 224 &&
                offsetof(struct g2d_convert_result, closed) == 616 && offsetof(struct g2d_convert_result, op) == 648 &&
-               offsetof(struct g2d_convert_result, conv_row) == 2712 && sizeof(struct g2d_convert_result) == 224896,
+               offsetof(struct g2d_convert_result, conv_row) == 3056 && sizeof(struct g2d_convert_result) == 425944,
                "apps/g2d-convert/host.py decodes this layout");
 
 static uint32_t next(uint32_t *x)
@@ -186,7 +193,7 @@ static void frames(uint8_t *source)
             uint8_t *p = source + FRAME_R + (size_t)y * PACKED_STRIDE + 4 * k;
             p[0] = p[2] = (uint8_t)(7 * y); p[1] = (uint8_t)(64 + 5 * y); p[3] = (uint8_t)(200 + 3 * y);
         }
-    for (size_t i = 0; i < (size_t)PACKED_STRIDE * FH; i += 4) {
+    for (size_t i = 0; i < HD_BYTES; i += 4) {
         const uint32_t v = next(&x);
         memcpy(source + FRAME_Q + i, &v, 4);
     }
@@ -194,9 +201,9 @@ static void frames(uint8_t *source)
 static uint32_t source_crc(const uint8_t *source)
 {
     uint32_t c = 0;
-    const uint64_t frame[4] = {FRAME_P, FRAME_PU, FRAME_R, FRAME_Q};
-    for (unsigned k = 0; k < 4; ++k) c = crc32(c, source + frame[k], (size_t)PACKED_STRIDE * FH);
-    return c;
+    const uint64_t frame[3] = {FRAME_P, FRAME_PU, FRAME_R};
+    for (unsigned k = 0; k < 3; ++k) c = crc32(c, source + frame[k], (size_t)PACKED_STRIDE * FH);
+    return crc32(c, source + FRAME_Q, HD_BYTES);
 }
 /* The byte-order counts over the even pixels: each pair's bytes read in each packed order. */
 static void order_counts(struct g2d_convert_op *o, const uint8_t *out, const uint8_t *frame)
@@ -246,7 +253,7 @@ void g2d_convert_main(void)
 {
     static struct g2d_convert_result result;
     result.magic = G2D_CONVERT_MAGIC;
-    result.stage = 11;
+    result.stage = 15;
     result.seed = G2D_CONVERT_SEED;
     result.main_core = ss_main_core();
     result.start_ticks = ss_counter_ticks();
@@ -282,14 +289,14 @@ void g2d_convert_main(void)
         struct g2d_convert_op *o = &result.op[k];
         memset(surface + plan[k].offset, BACKGROUND, (size_t)plan[k].stride * plan[k].oh);
         *o = (struct g2d_convert_op){.csc = SS_G2D_CSC_BT601_LIMITED, .format = plan[k].format,
-                                     .w = FW, .h = FH, .ow = plan[k].ow, .oh = plan[k].oh,
+                                     .w = plan[k].w, .h = plan[k].h, .ow = plan[k].ow, .oh = plan[k].oh,
                                      .out_offset = plan[k].offset, .out_stride = plan[k].stride, .kind = plan[k].kind};
         const struct ss_g2d_job job = {.op = SS_G2D_CONVERT,
             .source = {.base = (uintptr_t)source, .format = plan[k].format, .offset = plan[k].frame,
-                       .width = FW, .height = FH, .stride = PACKED_STRIDE},
+                       .width = o->w, .height = o->h, .stride = 2 * o->w},
             .output = {.base = (uintptr_t)surface, .format = 0, .offset = plan[k].offset, .width = plan[k].ow,
                        .height = plan[k].oh, .stride = plan[k].stride},
-            .w = FW, .h = FH, .ow = plan[k].ow, .oh = plan[k].oh, .csc = SS_G2D_CSC_BT601_LIMITED};
+            .w = o->w, .h = o->h, .ow = o->ow, .oh = o->oh, .csc = o->csc};
         /* Use the packed stage's 100 ms bound so a missing finish interrupt ends the run. */
         o->result = (uint32_t)ss_g2d_run_until(&job, &o->done, ss_counter_ticks() / 24 + 100000);
         ++result.ops_run;
@@ -307,7 +314,7 @@ void g2d_convert_main(void)
             for (uint32_t y = 0; y < RH; ++y) result.column[y] = word(out + (size_t)y * o->out_stride + COLUMN * 4);
         else
             for (uint32_t y = 0; y < SH; ++y)
-                memcpy(result.scaled + (size_t)y * SW * 4, out + (size_t)y * o->out_stride, SW * 4);
+                memcpy(result.scaled[k - ORDERS - 1] + (size_t)y * SW * 4, out + (size_t)y * o->out_stride, SW * 4);
     }
     result.close_result = (uint32_t)ss_g2d_close(&result.closed);
     if (result.status == RUN_FAILED || (int)result.close_result != 1) {

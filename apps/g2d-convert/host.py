@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
-"""Host side of g2d-convert: the decoder of its result and the models of its six operations
-(docs/g2d-os.md#packed-conversion-stage).
+"""Decode packed 4:2:2 conversion results and compare them with the reference.
 
-tools/board.py loads this module with --decoder. decode() reads the result that ss_finish returns (struct
-g2d_convert_result in apps/g2d-convert/main.c, which embeds struct ss_g2d_info, struct ss_g2d_closed and per-operation struct
-ss_g2d_done from include/sunstone_g2d.h) and names every recorded word.
-
-Frames. frames() rebuilds the stage's frames from the seed as the application does. Frame P is stage 9's luma-sweep
-frame from the new seed: random luma with every fourth row replaced by (x - 8 + y) mod 256, one chroma pair per row in
-the left half and one pair per two pixels in the right half; it is stored as YUYV and as UYVY. Reading these bytes as YVYU and VYUY exchanges U and V.
-Frame R is constant
-along each row, with luma 7y, U 64 + 5y and V 200 + 3y (mod 256) in row y; it is scaled to 224 by 250. Frame Q is the
-seed's words.
+Stage 15 reads the first 614,400 bytes of the random YUYV image as a
+640 by 480 frame and all 4,147,200 bytes as a 1920 by 1080 frame. Both
+jobs return every 224 by 224 ARGB8888 pixel. The four byte orders and
+the vertical ramp use the same 640 by 480 inputs as stage 11.
 
 The packed reference filters vertically with a linear bank, then horizontally with Lanczos.
 Each pass rounds the position to one of 32 phases, repeats the edges, rounds the
@@ -19,13 +12,7 @@ filtered value and clips to one byte. This intermediate rounding makes pass
 order observable. The chroma planes use half the horizontal step. The last
 unscaled pixel uses its own pair. BT.601 limited conversion follows scaling.
 
-Only historical records include jobs with a vertical Lanczos bank. An unscaled row's last pixel takes its own chroma pair (stage 7).
-The prediction of every operation is this model's output; the decoder also names which candidate matches: the byte
-order (the application's counts), the chroma interpolation in two sampled rows, the vertical bank and phase rounding
-of the frame-R column, and for frame Q the bank, the pass order (vertical first, or the horizontal sum kept whole) and
-the phase rounding. The edge rows and columns are reported separately.
-
-Only historical records sample a failed operation. Untouched means the rectangle still holds the 0x5a background.
+Stage 10 also supports archived jobs with a vertical Lanczos bank.
 """
 import struct
 import zlib
@@ -45,6 +32,7 @@ CLOSED = struct.Struct('<6IQ')
 OP = struct.Struct('<24I')
 DONE = struct.Struct('<9I8I2I10I5I6I7Q8I')
 FW, FH = 640, 480
+HD_WIDTH, HD_HEIGHT = 1920, 1080
 SW, SH = 224, 224
 RH = 250                        # frame R's output height
 ROW = FW * 4
@@ -54,6 +42,7 @@ PAIR_BYTES = 2 * (OP.size + DONE.size) + (RH + SW * SH) * 4
 UNSCALED_BYTES = OP.size + DONE.size + 2 * ROW
 OLD_SIZE = OPS_AT + 2 * UNSCALED_BYTES + PAIR_BYTES
 SIZE = OPS_AT + 4 * UNSCALED_BYTES + PAIR_BYTES
+HD_SIZE = SIZE + OP.size + DONE.size + SW * SH * 4
 MAGIC, INFO_MAGIC, DONE_MAGIC = 0x56433247, 0x54443247, 0x44443247
 STATUS = {1: 'done', 2: 'refused', 3: 'close failed', 4: 'run failed', 5: 'no surface'}
 FAULT = ('bank_status0', 'bank_status1', 'l1_status0', 'l1_status1', 'l2_status0', 'l2_status1',
@@ -80,6 +69,7 @@ PLAN = LINEAR_PLAN[:2] + (
     ('P YVYU unscaled', 0x22, 'p', UNSCALED, 640, 480, 2624, 0x000000, 0),
     ('P VYUY unscaled', 0x23, 'pu', UNSCALED, 640, 480, 2624, 0x000000, 0),
 ) + LINEAR_PLAN[2:]
+HD_PLAN = PLAN + (('YUYV 1080p to 224', 0x20, 'hd', RANDOM, SW, SH, 960, 0x1c0000, 0),)
 RULES = ('kept', 'raised')
 PREDICTED_RULE = 'kept'
 
@@ -208,9 +198,8 @@ POSITIONS = ((0, 1, 2, 3), (1, 0, 3, 2), (0, 3, 2, 1), (1, 2, 3, 0))
 LINEAR = [(2 * p) << 16 | (64 - 2 * p) << 8 for p in range(32)]
 
 
-def frames(seed=SEED):
-    """Frame P as (luma, chroma) arrays, and the source region's four frames as 480 by 1280 uint8 arrays: P as YUYV and
-    as UYVY, R and Q."""
+def frames(seed=SEED, hd=False):
+    """Reconstruct the packed frames and the luma and chroma planes of the byte-order test."""
     x = seed
     words_ = np.empty(FW * FH // 4, dtype='<u4')
     for i in range(words_.size):
@@ -238,11 +227,16 @@ def frames(seed=SEED):
     ramp[:, 0::2] = ((7 * rows) & 255)[:, None]
     ramp[:, 1::4] = ((64 + 5 * rows) & 255)[:, None]
     ramp[:, 3::4] = ((200 + 3 * rows) & 255)[:, None]
-    q = np.empty(2 * FW * FH // 4, dtype='<u4')
+    pixels = HD_WIDTH * HD_HEIGHT if hd else FW * FH
+    q = np.empty(pixels // 2, dtype='<u4')
     for k in range(q.size):
         x = xorshift(x)
         q[k] = x
-    return (luma, chroma), {'p': yuyv, 'pu': uyvy, 'r': ramp, 'q': q.view(np.uint8).reshape(FH, 2 * FW).copy()}
+    data = q.view(np.uint8)
+    stored = {'p': yuyv, 'pu': uyvy, 'r': ramp, 'q': data[:2 * FW * FH].reshape(FH, 2 * FW)}
+    if hd:
+        stored['hd'] = data.reshape(HD_HEIGHT, 2 * HD_WIDTH)
+    return (luma, chroma), stored
 
 
 def unpack(stored, order):
@@ -355,6 +349,7 @@ def done_record(payload, at):
     if reserved:
         raise ValueError('ss_g2d_done has a nonzero reserved word.')
     return {
+        'ticks': [submit, launch, irq, done],
         'rcq_status': f'0x{rcq_status:08x}', 'reset_word': f'0x{reset_word:08x}',
         'status_after': f'0x{status_after:08x}', 'status_launch': f'0x{status_launch:08x}',
         'update_after': f'0x{update_after:08x}', 'mixer_after': f'0x{mixer_after:08x}', 'irq_count': irq_count,
@@ -455,7 +450,8 @@ def random_frame(o, scaled, want):
     """A frame-Q scale: the whole output against the reference, with the edges reported separately."""
     got = np.frombuffer(scaled, dtype='<u4').reshape(SH, SW)
     o['output_crc'] = f'0x{crc(got):08x}'
-    o['output_equals_model'] = bool(np.array_equal(got, want['model']))
+    o['mismatched_words'] = int(np.count_nonzero(got != want['model']))
+    o['output_equals_model'] = not o['mismatched_words']
     o['edges'] = edges(got, want['model'])
 
 
@@ -463,11 +459,23 @@ def failures(record):
     """Keep a normal USB return distinct from a valid image."""
     if not record['predicted']:
         return ['packed G2D output or session differs from the reference']
+    previous = 0
     for k, op in enumerate(record['ops'], 1):
         done = op['done']
         if (not done or done['irq_count'] != k or done['iommu_scan'] != 1
                 or done['stray_interrupts'] or done['stray_finishes']):
             return [f'invalid G2D completion for job {k}']
+        if record['stage'] == 15:
+            submit, launch, irq, finish = done['ticks']
+            if (not previous < submit <= launch <= irq <= finish
+                    or done['iommu_attached'] != int(k == 1)
+                    or not int(done['rcq_status'], 16) & 1 or int(done['status_after'], 16) & 1):
+                return [f'invalid G2D timing, mapping or task end for job {k}']
+            previous = finish
+    if record['stage'] == 15:
+        small, hd = (o['done'] for o in record['ops'][-2:])
+        if any(not int(hd[key], 16) or small[key] != hd[key] for key in ('source_iova', 'output_iova')):
+            return ['G2D did not reuse the scaled frame addresses']
     return []
 
 
@@ -479,8 +487,8 @@ def decode(payload):
     magic, stage, status, open_result, close_result, fault_step, fault_value, ops_run = h[:8]
     seed, main_core, clock_ready, _, start_ticks, clock_ticks = h[8:14]
     source_before, source_after, cpu0, cpu1, cpu2, cpu_crc, cpu_exact, _ = h[14:22]
-    plan = {(10, OLD_SIZE + PAIR_BYTES): ARCHIVE, (10, OLD_SIZE): LINEAR_PLAN, (11, SIZE): PLAN}.get(
-        (stage, len(payload)))
+    plan = {(10, OLD_SIZE + PAIR_BYTES): ARCHIVE, (10, OLD_SIZE): LINEAR_PLAN,
+            (11, SIZE): PLAN, (15, HD_SIZE): HD_PLAN}.get((stage, len(payload)))
     if magic != MAGIC or not plan or ops_run > len(plan):
         raise ValueError('Invalid g2d-convert header.')
     record = {'stage': stage, 'status': STATUS.get(status, status), 'open_result': signed(open_result),
@@ -488,10 +496,12 @@ def decode(payload):
               'ops_run': ops_run, 'seed': f'0x{seed:08x}', 'main_core': main_core,
               'clock': {'ready': bool(clock_ready), 'line': h[22].split(b'\0', 1)[0].decode('ascii', 'replace'),
                         'ready_after_us': (clock_ticks - start_ticks) / TICKS_PER_US if clock_ticks else None}}
-    frame_p, stored = frames(seed)
+    frame_p, stored = frames(seed, hd=stage == 15)
     want = predicted(stored, plan)
-    expected_source = zlib.crc32(b''.join(stored[k].tobytes() for k in ('p', 'pu', 'r', 'q')))
-    record['source'] = {'before_matches': source_before == expected_source,
+    expected_source = 0
+    for frame in ('p', 'pu', 'r', 'hd' if stage == 15 else 'q'):
+        expected_source = zlib.crc32(stored[frame], expected_source)
+    record['source'] = {'before_matches': source_before == expected_source, 'crc': f'0x{source_before:08x}',
                         'unchanged': source_after == source_before if status == 1 else None}
     cpu_us = [t / TICKS_PER_US for t in (cpu0, cpu1, cpu2)]
     record['cpu'] = {'runs_us': cpu_us, 'first_us': cpu_us[0], 'best_us': min(cpu_us) if cpu0 else None,
@@ -511,13 +521,15 @@ def decode(payload):
         raw = dict(zip(('result', 'csc', 'format', 'variant', 'w', 'h', 'ow', 'oh', 'out_offset', 'out_stride',
                         'rect_crc', 'exact_crc', 'interior_crc', 'padding_crc', 'alpha_ff', 'alpha_other'), r[:16]))
         raw.update({'mismatch': list(r[16:20]), 'order': r[20], 'nonconstant_rows': r[21], 'kind': r[22]})
-        o = {'run': k < ops_run, 'name': name, 'result': signed(raw['result']), 'ow': raw['ow'], 'oh': raw['oh'],
+        o = {'run': k < ops_run, 'name': name, 'result': signed(raw['result']),
+             'w': raw['w'], 'h': raw['h'], 'ow': raw['ow'], 'oh': raw['oh'],
              'format': f'0x{raw["format"]:02x}', 'vertical': 'lanczos' if raw['variant'] else 'linear'}
         o['done'] = done_record(payload, at + OP.size)
         if o['run'] and (plan is ARCHIVE or o['result'] == 1):
+            height, row_bytes = stored[frame].shape
             o['plan_matches'] = (raw['csc'], raw['format'], raw['variant'], raw['kind'], raw['ow'], raw['oh'],
                                  raw['out_stride'], raw['out_offset'], raw['w'], raw['h']) == \
-                (CSC, fmt, variant, kind, ow, oh, stride, offset, FW, FH)
+                (CSC, fmt, variant, kind, ow, oh, stride, offset, row_bytes // 2, height)
             o['rect_crc'] = f'0x{raw["rect_crc"]:08x}'
             o['rect_predicted'] = raw['rect_crc'] == want[k]['rect_crc']
             o['interior_crc'] = f'0x{raw["interior_crc"]:08x}'
@@ -529,7 +541,7 @@ def decode(payload):
             d = o['done']
             us = d['launch_to_irq_us'] if d else None
             o['engine_us'] = us
-            o['engine_mpixel_per_s'] = {'input': rate(FW * FH, us), 'output': rate(raw['ow'] * raw['oh'], us)}
+            o['engine_mpixel_per_s'] = {'input': rate(raw['w'] * raw['h'], us), 'output': rate(raw['ow'] * raw['oh'], us)}
             if d:
                 # The CPU's share of the operation: the owner's work before the launch and after the interrupt.
                 o['cpu_us'] = (d['submit_to_launch_us'] or 0) + (d['irq_to_done_us'] or 0)
