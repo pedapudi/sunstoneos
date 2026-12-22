@@ -14,16 +14,7 @@ struct npu_lifecycle_cycle {
     uint32_t main_units;     /* matrix products the main task ran while it waited for the NPU in this cycle */
     uint32_t reserved;
 };
-/* The existing per-request bound also covers the performance command and its readback. */
-#define REQUEST_LIMIT_US 5000000u
-struct accel_perf_sample {
-    uint32_t owner_us, wall_us;
-    uint16_t mhz, mv;
-    uint8_t number, stopped, mode, read_ok;
-};
-/* 0 requests readback, 1 high and 2 low. A null sample hands commands back
- * to USB. Return 1 on success, otherwise the failure detail for STAGE_RATE. */
-int accel_perf_sample(unsigned mode, struct accel_perf_sample *sample, void (*work)(void));
+#include "../thermal-perf/accel-rates.h"
 struct npu_lifecycle_receipt {
     uint64_t magic, version, bytes, cycles, runs, matched;
     uint64_t model[2], input_bytes[2], output_bytes[2];  /* by graph: the index the OS gave and the tensor sizes */

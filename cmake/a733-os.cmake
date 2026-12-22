@@ -541,6 +541,12 @@ elseif(SUNSTONE_APPLICATION STREQUAL "gpu-lifecycle")
     GPU_LIFECYCLE_PEER=$<BOOL:${SUNSTONE_GPU_LIFECYCLE_PEER}>
     GPU_LIFECYCLE_FAIL_AFTER_SUBMIT=$<BOOL:${SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT}>
     GPU_LIFECYCLE_RECOVERY=$<BOOL:${SUNSTONE_A733_OS_GPU_RECOVERY_TEST}>)
+  if(NOT SUNSTONE_A733_OS_GPU_RECOVERY_TEST AND NOT SUNSTONE_GPU_LIFECYCLE_FAIL_AFTER_SUBMIT)
+    include("${SUNSTONE_SOURCE_ROOT}/apps/thermal-perf/cmake/accel-rates.cmake")
+    target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_GPU_LIFECYCLE_RATES=1)
+    target_compile_definitions(sunstone-a733-os-gpu PRIVATE SUNSTONE_GPU_LIFECYCLE_RATES=1)
+    target_compile_definitions(gpu-lifecycle PRIVATE SUNSTONE_GPU_LIFECYCLE_RATES=1)
+  endif()
   add_sunstone_image(sunstone-a733-os-gpu-lifecycle APPLICATION gpu-lifecycle)
 elseif(SUNSTONE_APPLICATION MATCHES "^usb-(input|serial|camera)$")
   add_sunstone_application(${SUNSTONE_APPLICATION}

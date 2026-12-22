@@ -25,8 +25,4 @@ set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../main.c" PROPERTIES
   COMPILE_OPTIONS "-Xclang;-target-feature;-Xclang;+fp-armv8;-Xclang;-target-feature;-Xclang;+neon")
 set_source_files_properties("${SUNSTONE_SOURCE_ROOT}/apps/cpu-npu-concurrency/platform-puts.c" PROPERTIES COMPILE_OPTIONS -mgeneral-regs-only)
 
-# Reserve the existing performance mailbox in this diagnostic image only.
-set(rate_source "${CMAKE_CURRENT_LIST_DIR}/../rates.c")
-target_sources(sunstone-a733-os-core PRIVATE "${rate_source}")
-target_link_options(sunstone-a733-os-core INTERFACE -Wl,--wrap=os_perf_usb)
-set_property(TARGET npu-lifecycle APPEND PROPERTY SUNSTONE_APPLICATION_INPUTS "${rate_source}")
+include("${SUNSTONE_SOURCE_ROOT}/apps/thermal-perf/cmake/accel-rates.cmake")

@@ -19,6 +19,7 @@ generated = a.build / 'generated'
 generated.mkdir(parents=True, exist_ok=True)
 (generated/'FreeRTOS.h').write_text('#include <stdint.h>\ntypedef uint64_t TickType_t;\n')
 (generated/'task.h').write_text('TickType_t xTaskGetTickCount(void);\nvoid vTaskDelay(TickType_t);\n')
+(generated/'errno.h').write_text('#define ENOENT 2\n')
 fixture = r'''
 #include "sunstone_app.h"
 void gpu_lifecycle_main(void);
@@ -43,7 +44,33 @@ void gpu_queue_peer_release(void) {assert(submits==1 && !releases);++releases;}
 int gpu_queue_peer_accepted(uint32_t ticks) {assert(ticks==50 && submits==1 && releases==1);accepted=mode!=14;return accepted;}
 int gpu_queue_peer_wait(uint32_t ticks) {assert(ticks==4000 && releases==1);++peers;return mode!=11;}
 /* The peer saw the recovery's reset and resubmitted once (apps/gpu-queue-peer/main.c). */
-unsigned gpu_queue_peer_resets(void) {assert(GPU_LIFECYCLE_RECOVERY && peers==1);return 1;}
+unsigned gpu_queue_peer_resets(void) {assert(peers==1);return GPU_LIFECYCLE_RECOVERY || mode==26;}
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+#include "accel-rates.h"
+static unsigned samples, active, handoff;
+static const unsigned after[]={1,4,7,7,10};
+int ss_file_open(const char *name,unsigned flags)
+{assert(!strcmp(name,"/input/rates") && flags==SS_FILE_READ);return mode<23?-ENOENT:7;}
+long ss_file_read(int fd,uint64_t off,void *data,size_t size)
+{assert(fd==7 && !off && size==2);*(char *)data=mode==23?'H':mode==25?'X':'L';return 1;}
+int ss_file_close(int fd){assert(fd==7);return 0;}
+void ss_activity_begin(void){assert(!active && (mode>=23)==!handoff);active=1;}
+void ss_activity_end(int success){assert(active && success && closes);active=0;}
+int ss_throttled(void){return mode==30 && waits==4;}
+int accel_perf_sample(unsigned request,struct accel_perf_sample *r,void (*work)(void))
+{
+ if(!r){assert(!request && !work && mode<23 && !handoff);++handoff;return 1;}
+ unsigned middle=mode==23?1:2, requests[]={0,middle,0,1,0};
+ assert(active && !handoff && work && peers==1 && !closes && !opens && samples<5);
+ assert(waits==submits && waits==after[samples] && request==requests[samples]);
+ unsigned low=middle==2 && (samples==1 || samples==2);
+ ++samples;
+ if(mode==27 && fail_at==samples)return 6;
+ if(mode==29 && fail_at==samples)low=!low;
+ *r=(struct accel_perf_sample){10,20,low?600:1008,low?800:960,samples,16,request,31};
+ return 1;
+}
+#endif
 static unsigned acquires;
 int ss_memory_acquire(uint64_t bytes,unsigned access,void **base)
 {
@@ -72,7 +99,7 @@ int gpu_queue_submit(struct gpu_queue_context ctx,const struct gpu_queue_job *j)
  assert(j->groups[0]==3 && j->groups[1]==1 && j->groups[2]==1 && !j->not_after_us);
  assert(j->binding[0].sync_bytes==260 && j->binding[1].sync_bytes==520);
  if(submits==fail_at){
-  if(mode==4 || mode==17 || ((mode==15 || mode==18) && delays<3))return GPU_QUEUE_PARKED;
+  if(mode==4 || mode==28 || mode==17 || ((mode==15 || mode==18) && delays<3))return GPU_QUEUE_PARKED;
   if(mode==18)return GPU_QUEUE_REFUSED;
  }
  for(unsigned i=0;i<65;++i){unsigned at=(i+j->sequence-1)%65;
@@ -85,6 +112,7 @@ int gpu_queue_wait(struct gpu_queue_context ctx,struct gpu_queue_record *r,uint3
 {
  ++waits;assert(ctx.generation==19 && ticks==4000 && waits==submits);
  *r=(struct gpu_queue_record){.sequence=waits,.kick_to_done_us=100+waits};
+ if(mode==31 && waits==fail_at)r->kick_to_done_us=0;
  if(mode==5 && waits==fail_at)return GPU_QUEUE_TIMEOUT;
  if(mode==13 && waits==fail_at)++r->sequence;
  if(GPU_LIFECYCLE_RECOVERY && waits==1){r->result=GPU_QUEUE_FAULT;r->detail=GPU_QUEUE_HANG;
@@ -111,13 +139,19 @@ _Noreturn void ss_fail_value(uint32_t detail,uint32_t value)
 {terminal=detail;terminal_value=value;longjmp(done,1);}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
- const uint32_t *r=data;assert(bytes==88 && r[0]==0x314c5047 && r[6]==8840 && r[10]==1 && r[11]==65);
+ const uint32_t *r=data;assert(bytes==(mode>=23?168:88) && r[0]==0x314c5047 && r[6]==8840 && r[10]==1 && r[11]==65);
  if(GPU_LIFECYCLE_RECOVERY){
   assert(r[1]==(mode==22?4u:mode?2u:3u) && r[2]==2 && r[3]==1 && r[4]==1 && r[5]==2);
   assert(r[7]==GPU_QUEUE_FAULT && r[8]==GPU_QUEUE_HANG && r[9]==1);
   assert(r[12]==102 && r[13]==(r[1]>=3?17u:0u));
   for(unsigned i=14;i<22;++i)assert(!r[i]);
  }
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+ else if(mode>=23){
+  assert(!active && samples==5 && r[1]==mode-18 && r[2]==1 && r[3]==1 && r[4]==10 && r[5]==10);
+  assert(closes==1 && !opens && !recovers && waits==10);
+ }
+#endif
  else{assert(r[1]==1 && r[2]==10 && r[3]==10 && r[4]==10 && r[5]==10 && !r[7] && !r[8] && !r[9]);for(unsigned i=0;i<10;++i)assert(r[12+i]==101+i);}
  assert(fwrite(data,1,bytes,stdout)==bytes);
  terminal=0;longjmp(done,1);
@@ -134,13 +168,30 @@ int main(int argc,char **argv)
   submits==1 && accepted==1 && releases==1 && !waits && !closes && !opens && !recovers);
   return 0;}
 #endif
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+ if(mode>=23){
+  assert(!opens && !recovers && attempts==submits && !delays);
+  if(mode==23 || mode==24)assert(!terminal && closes==1);
+  else{
+   assert(!closes);
+   if(mode==25)assert(terminal==15 && !creates);
+   if(mode==26)assert(terminal==14 && waits==1 && !samples);
+   if(mode==27)assert(terminal_value==(fail_at<<24 | 6u<<16));
+   if(mode==27 || mode==29)assert(terminal==15 && samples==fail_at && submits==after[samples-1]);
+   if(mode==28)assert(terminal==4 && submits==fail_at && waits==submits-1);
+   if(mode==31)assert(terminal==5 && submits==4 && samples==1);
+   if(mode==30)assert(terminal==4 && submits==4 && samples==2);
+  }
+  return 0;
+ }
+#endif
  unsigned expected=mode==22?0:mode>=20?13:mode==15?0:mode>=17?4:mode;
  if(mode==5)expected=GPU_LIFECYCLE_RECOVERY && fail_at==1?9:5;
  if(mode==12)expected=6;if(mode==13)expected=GPU_LIFECYCLE_RECOVERY && fail_at==1?9:5;
  if(mode==14)expected=12;
  assert(terminal==expected && creates==1);
  if(!mode || mode==15 || mode==22){assert(submits==(GPU_LIFECYCLE_RECOVERY?2:10) && waits==submits);assert(closes==(GPU_LIFECYCLE_RECOVERY?1:10));assert(opens==(GPU_LIFECYCLE_RECOVERY?0:9));assert(recovers==GPU_LIFECYCLE_RECOVERY && releases==1 && peers==1);}
- if(mode==4 || mode==17 || mode==18)assert(submits==fail_at && waits==submits-1);
+ if(mode==4 || mode==28 || mode==17 || mode==18)assert(submits==fail_at && waits==submits-1);
  if(mode==20 || mode==21)assert(!submits && !waits && idle_waits==(mode==20?0:1));
  if(mode==5 || mode==6 || mode==12 || mode==13)assert(submits==fail_at && waits==fail_at);
  if(mode==7)assert(closes==fail_at);
@@ -154,16 +205,20 @@ int main(int argc,char **argv)
 '''
 (a.build/'fixture.c').write_text(fixture)
 flags=['-std=c11', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT/'include'),
-       '-I'+str(generated), '-I'+str(ROOT/'apps/gpu-queue-peer'), '-DGPU_LIFECYCLE_PEER=1']
+       '-I'+str(generated), '-I'+str(ROOT/'apps/thermal-perf'), '-I'+str(ROOT/'apps/gpu-queue-peer'), '-DGPU_LIFECYCLE_PEER=1']
 cases=[]
 payloads={}
 for recovery in (0, 1):
     definitions=['-DGPU_LIFECYCLE_RECOVERY='+str(recovery)]
+    if not recovery: definitions.append('-DSUNSTONE_GPU_LIFECYCLE_RATES=1')
     binary=a.build/('lifecycle-'+str(recovery))
     subprocess.run([a.cc,*flags,*definitions,'-fsanitize=address,undefined','-fno-sanitize-recover=all',
                     str(a.build/'fixture.c'),str(ROOT/'apps/gpu-lifecycle/main.c'),'-o',str(binary)],check=True)
     selected=[(mode,1) for mode in ((0,2,3,4,5,6,7,8,11,13,15,17,18,20,21) if not recovery else (0,2,3,4,5,7,9,10,11,13,14,15,17,18,20,21,22))]
     selected += ([(mode,10) for mode in (4,5,6,7,12,13,15,17,18)] + [(8,9)] if not recovery else [(mode,2) for mode in (4,5,6,13,15,17,18)])
+    if not recovery:
+        selected += [(23,1),(24,1),(25,1),(26,1),(28,5),(30,1),(31,4)]
+        selected += [(mode,at) for mode in (27,29) for at in range(1,6)]
     for mode,at in selected:
         run=subprocess.run([str(binary),str(mode),str(at)],check=True,stdout=subprocess.PIPE,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
         if run.stdout:
@@ -181,7 +236,22 @@ for mode in (0,2,4,14):
 spec=importlib.util.spec_from_file_location('lifecycle_host',ROOT/'apps/gpu-lifecycle/host.py')
 host=importlib.util.module_from_spec(spec);spec.loader.exec_module(host)
 decoder_cases=0
-assert set(payloads)=={1,2,3,4}
+assert set(payloads)=={1,2,3,4,5,6}
+for mode in (5,6):
+    raw=payloads.pop(mode)
+    decoded=host.decode(raw);decoder_cases+=1
+    assert decoded['middle_mode']==('high' if mode==5 else 'low')
+    assert decoded['warmup_us']==101 and decoded['solo_kick_to_done_us']==[list(range(i,i+3)) for i in (102,105,108)]
+    for offset in (4,8,12,16,36,40,88,95,96,98,100,101,102,103,167):
+        changed=bytearray(raw)
+        changed[offset]^=0x80
+        try:host.decode(changed)
+        except ValueError:decoder_cases+=1
+        else:raise AssertionError(('accepted changed GPU rate field',mode,offset))
+    for changed in (raw[:88],raw[:-1],raw+b'0'):
+        try:host.decode(changed)
+        except ValueError:decoder_cases+=1
+        else:raise AssertionError('accepted changed rate payload length')
 for mode,raw in payloads.items():
     words=list(struct.unpack('<22I',raw))
     decoded=host.decode(raw);decoder_cases+=1

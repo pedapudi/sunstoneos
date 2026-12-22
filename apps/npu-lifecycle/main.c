@@ -8,7 +8,6 @@
 #include "vectors.h"
 #include "gemm.h"
 #include "npu-declaration.h"
-#include <errno.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,21 +100,6 @@ static void run(unsigned cycle, unsigned g)
     ++receipt.runs;
     receipt.matched += !c->wrong_bytes[g];
 }
-/* The same image and five commands serve both the high control and the low interval. */
-static unsigned middle_mode(void)
-{
-    int fd = ss_file_open("/input/rates", SS_FILE_READ);
-    if (fd == -ENOENT) {
-        (void)accel_perf_sample(0, NULL, NULL);
-        return 0;
-    }
-    if (fd < 0) ss_fail_value(STAGE_RATE, (uint32_t)fd);
-    char input[2];
-    long bytes = ss_file_read(fd, 0, input, sizeof(input));
-    if (ss_file_close(fd) || bytes != 1 || (input[0] != 'H' && input[0] != 'L')) ss_fail_value(STAGE_RATE, 0);
-    return input[0] == 'H' ? 1 : 2;
-}
-
 static void rate_work(void)
 {
     /* The thermal task advances an active command every millisecond. */
@@ -135,7 +119,7 @@ static void observe(unsigned slot, unsigned mode, unsigned expected)
 
 void npu_lifecycle_main(void)
 {
-    const unsigned middle = middle_mode();
+    const unsigned middle = accel_middle_mode(STAGE_RATE);
     uint64_t t = ss_counter_ticks();
     while (!ss_clock_ready() || ss_throttled()) {
         if (ss_counter_ticks() - t > 240000000) ss_fail_value(STAGE_CLOCK, 0);

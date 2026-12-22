@@ -44,6 +44,24 @@ Low mode survives healthy thermal OFF and reopen: OFF can gate the current 600 M
 
 The supported compositions are the PERF, CPU_CLOCK, GPU and A76 options with USB operation 8, including the recorded two and eight workers and NPU, with the TOP, B1, frozen GPU evidence and cold-boot authority unchanged. The link carries GPU performance capability and point metadata that host preparation and frozen verification compare with the selected features. The exact-image GPU entry requires explicit runtime authority for both 600 and 1008 MHz and the exclusive DCDC4 lease at 800 and 960 mV. Fixed-rate entry evidence alone therefore does not admit live changes, and an old image cannot gain performance authority by changing manifest booleans. The performance tool reports actual readback and terminal refusal.
 
+## Bench comparison
+
+The [GPU lifecycle diagnostic](../../apps/gpu-lifecycle/README.md#compare-gpu-clocks-within-one-firmware-session)
+uses the same linked image for a high control and a high, low, high run.
+The shared sampler posts GPU-only switches through the existing performance
+owner between batches. The control leaves the point unchanged and skips
+HOLD, rate and supply changes. The low run exercises both transition orders.
+The five-second caller limit includes scheduling and readback. Neither
+command time measures the firmware idle acknowledgment alone.
+
+Require mode 5 for the control and mode 6 for the low run. Run the low case
+only after a successful control. Check the thermal rows,
+eleven completed jobs including the peer, one open and one close, the final
+live high readback and normal retirement. The readings describe programmed
+points. A failure during the low interval can leave DCDC4 low. The version 4
+failure receipt contains a fixed 960000 µV value, so it cannot establish
+restoration. Resolve the hardware state before another attempt.
+
 ## Cost
 
 A requested transition adds three firmware commands, one 40-byte correlation record with its sequence and runtime word, one clock-mux update, one PMIC compare and write, a final snapshot (the engine's final GPU readback takes another) and the bounded drain. Normal submission keeps its single slot compare-and-exchange; the HELD return branch adds no atomic on success. Each READY advance adds two `performance_controlling` checks, one no-ticket branch in `performance_step` and one atomic release store to the readiness word. No device access occurs for an idle performance owner, and no workload buffer is copied.

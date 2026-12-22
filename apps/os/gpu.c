@@ -718,6 +718,10 @@ static int gpu_return_body(uint64_t completed)
     atomic_store_explicit(&return_state,2,memory_order_release);
     return 1;
 }
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+/* The diagnostic checks that thermal parking or recovery never replaced its firmware session. */
+uint64_t os_gpu_perf_epoch(void) { return pvr_gpu_service_epoch(&gpu.service); }
+#endif
 int os_gpu_perf_owner(void)
 {return gpu.started && (pvr_gpu_service_performance_state(&gpu.service)&PVR_GPU_PERF_OWNER)!=0;}
 int os_gpu_perf_ready(void)

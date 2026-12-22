@@ -59,6 +59,9 @@ uint32_t os_perf_fault_word(int burst);
 void os_perf_usb(unsigned command, uint32_t selection, uint64_t epoch, uint8_t out[OS_PERF_REPORT_BYTES]);
 #include "a733_perf_mode.h"
 int os_gpu_perf_ready(void);
+#ifdef SUNSTONE_GPU_LIFECYCLE_RATES
+uint64_t os_gpu_perf_epoch(void);
+#endif
 int os_gpu_perf_owner(void);
 enum a733_perf_status os_gpu_perf_action(enum a733_perf_action,uint32_t,uint64_t,int,struct a733_perf_point *);
 #endif

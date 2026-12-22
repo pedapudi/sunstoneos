@@ -133,28 +133,32 @@ def os_model(out, npu):
         (host / 'os' / Path(path).name).write_bytes((ROOT / path).read_bytes())
     (host / 'os/board.h').write_bytes((ROOT / 'checks/perf-os-host/board.h').read_bytes())
     name = 'perf-os-model' + ('-npu' if npu else '')
-    app = ROOT / 'apps/npu-lifecycle'
+    app = ROOT / 'apps/thermal-perf'
     flags = [f'-I{host}/os', f'-I{app}', '-Iplatform/a733-smp-cached', '-Wl,--wrap=os_perf_usb']
     if npu:
         flags.append('-DPERF_MODEL_NPU=1')
-    exe = build(out, name, [host / 'os/perf-os-model.c', app / 'rates.c', *ENGINE], flags)
-    if npu:
-        import runpy
-        decode_rates = runpy.run_path(str(app / 'host.py'))['decode_rates']
-        for case in ('H', 'L', 'bad-rail', 'incomplete', 'gated', 'late', 'absent'):
-            answer = run(out, name + '-' + case, [exe, case])
-            if case in ('H', 'L'):
-                raw = bytes.fromhex(answer)
-                samples = decode_rates(raw)
-                assert samples[2]['mhz'] == (852 if case == 'H' else 492)
-                for offset in (8, 10, 12, 13, 14, 15):
-                    corrupted = bytearray(raw)
-                    corrupted[32 + offset] ^= 1
-                    try:
-                        decode_rates(corrupted)
-                    except ValueError:
-                        continue
-                    raise AssertionError(('accepted corrupt rate record', offset))
+    else:
+        flags.append('-DSUNSTONE_GPU_LIFECYCLE_RATES=1')
+    exe = build(out, name, [host / 'os/perf-os-model.c', app / 'accel-rates.c', *ENGINE], flags)
+    import runpy
+    decoder = 'npu-lifecycle' if npu else 'gpu-lifecycle'
+    decode_rates = runpy.run_path(str(ROOT / 'apps' / decoder / 'host.py'))['decode_rates']
+    scenarios = ('H', 'L', 'bad-rail', 'incomplete', 'gated', 'late', 'absent')
+    for case in scenarios + (() if npu else ('unowned', 'reopened')):
+        answer = run(out, name + '-' + case, [exe, case])
+        if case in ('H', 'L'):
+            raw = bytes.fromhex(answer)
+            args = () if npu else (1 if case == 'H' else 2,)
+            samples = decode_rates(raw, *args)
+            assert samples[2]['mhz'] == ((852 if case == 'H' else 492) if npu else (1008 if case == 'H' else 600))
+            for offset in (8, 10, 12, 13, 14, 15):
+                corrupted = bytearray(raw)
+                corrupted[32 + offset] ^= 1
+                try:
+                    decode_rates(corrupted, *args)
+                except ValueError:
+                    continue
+                raise AssertionError(('accepted corrupt rate record', offset))
     lines = run(out, name, [exe]).splitlines()
     assert lines[-1].startswith('PASS'), lines
     return json.loads(lines[-2])
@@ -179,7 +183,8 @@ def main():
         assert run(out, 'npu-startup' + mode, [startup] + ([mode] if mode else [])).splitlines()[-1].startswith('PASS')
     result['os_owner'] = {'cpu': os_model(out, False), 'cpu_npu': os_model(out, True)}
     for path in sorted({*ENGINE, *STARTUP, 'checks/perf-mode-model.c', 'include/a733_perf_mode.h',
-                        'apps/npu-lifecycle/rates.c', 'apps/npu-lifecycle/receipt.h', 'apps/npu-lifecycle/host.py',
+                        'apps/thermal-perf/accel-rates.c', 'apps/thermal-perf/accel-rates.h',
+                        'apps/npu-lifecycle/host.py', 'apps/gpu-lifecycle/host.py',
                         'apps/os/perf.h', 'apps/os/perf.c', 'checks/perf-os-model.c', 'checks/perf-os-host/os.h',
                         'checks/perf-os-host/npu.h', 'checks/perf-os-host/a733_mmio.h',
                         'checks/perf-os-host/board.h', 'checks/perf-mode.py'}):
