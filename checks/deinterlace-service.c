@@ -9,8 +9,8 @@
  * - MOTION's flag buffers: read one, write the other, swap per run, zeroed by RESTART and a size change;
  * - read-only input and writable output mappings, every application mapping returned after each run, the cache
  *   maintenance around the run;
- * - refusals, a lost finish recovered by the engine reset, an engine that stays busy (FAULT until the close, which
- *   resets the block before it detaches the master), and the close.
+ * - refusals, a lost finish recovered by the engine reset, an engine that stays busy (close resets the block
+ *   before detaching the master), and a queued open after a permanent fault.
  * The owner's calls run in line here; the queue itself is apps/os/device-owner.c. */
 #include <assert.h>
 #include <stdio.h>
@@ -63,7 +63,7 @@ static uint32_t regs[0x2100/4];
  * foreign: a registry client that is not a DE_SYS user holds DE_SYS. */
 static int parents_held,de_sys_leased,foreign,domain_on,gic_enabled,engine_hangs,reset_clears_busy=1,soft_resets;
 static unsigned engine_runs;
-static int fail_hard_reset;
+static int fail_hard_reset,fail_enable,fail_mask,fail_return;
 static uint32_t trace[32];static unsigned traced;
 static void record(uint32_t step){assert(traced<32);trace[traced++]=step;}
 static int di_alive(void){return (di_bgr&(RESET|BUS_GATE))==(RESET|BUS_GATE)&&(di_clk&CLK_GATE);}
@@ -117,7 +117,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
         if((next&CLK_GATE)&&!(*r&CLK_GATE)){assert((di_bgr&(RESET|BUS_GATE))==(RESET|BUS_GATE));record(7);}
     }
     if(a==DI_BGR){
-        if(fail_hard_reset&&!(next&RESET))return 0;
+        if(fail_hard_reset&&(*r&RESET)&&!(next&RESET))return 0;
         if(!(next&RESET)&&(*r&RESET)){assert(!(di_clk&CLK_GATE)&&!(next&BUS_GATE));record(2);engine_reset();}
         if((next&RESET)&&!(*r&RESET)){assert(de_sys&RESET);record(4);}
         if((next&BUS_GATE)&&!(*r&BUS_GATE)){assert(next&RESET);record(6);}
@@ -305,12 +305,13 @@ int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclus
 }
 int os_owner_clock_release(struct a733_clock_token *t)
 {
+    if(t->id&&t->id==(unsigned)fail_return)return 0;
     if(t->id==2){assert(de_sys_leased&&!(de_sys&RESET));de_sys_leased=0;}
     else if(t->id){assert(t->id==1&&parents_held);parents_held=0;}
     *t=(struct a733_clock_token){0};return 1;
 }
-int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==84);gic_enabled=1;return 1;}
-int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==84);gic_enabled=0;return 1;}
+int os_owner_gic_enable(const struct gicv3_spi *g){assert(g->intid==84);gic_enabled=1;return !fail_enable;}
+int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==84);if(fail_mask)return 0;gic_enabled=0;return 1;}
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner&&o->task);return dispatch(op,arg);}
 /* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
@@ -577,7 +578,7 @@ int main(void)
     reset_clears_busy=1;
     /* The fault was reported once, and its service offers no device; the rest runs as after a restart. */
     assert(faults==1&&ss_deinterlace_open()==-1);
-    faults=0;
+    di.faulted=faults=0;
 
     /* DE_SYS shared with another user (the display or the G2D, played here through the same helper): opened first by
      * the other, the DI's open releases nothing new and its close leaves the shared reset released and the lease held;
@@ -619,6 +620,47 @@ int main(void)
     assert(!parents_held&&!de_sys_leased&&!users&&!flag_memory&&!nranges&&ss_deinterlace_run(&j,&d)==-1);
     struct ss_deinterlace_info info;
     assert(ss_deinterlace_info(&info)==1&&info.module_hz==0);
+    /* Idle close has already detached and returned history before its local reset. Each retry must preserve
+     * the remaining leases and must not repeat the detach or free the flags twice. */
+    traced=0;
+    assert(ss_deinterlace_open()==1);
+    run_ok(&j,&d);
+    traced=0;
+    /* Split os_owner_open_for across the failed close and cleanup retries ahead of OPEN in the queue. */
+    assert(os_owner_start(&owner));
+    fail_hard_reset=1;
+    assert(ss_deinterlace_close()==-1&&faults&&!attached_model&&!flag_memory&&!nranges&&!gic_enabled);
+    assert(parents_held&&users==1&&di.de_sys&&de_sys_leased&&(di_bgr&BUS_GATE)&&!(di_clk&CLK_GATE));
+    assert(ss_deinterlace_run(&j,&d)==-1&&!buffer_holds);
+    fail_hard_reset=0;fail_return=2;
+    assert(ss_deinterlace_close()==-1&&parents_held&&users==1&&di.de_sys&&de_sys_leased&&!di_bgr);
+    fail_return=1;
+    assert(ss_deinterlace_close()==-1&&parents_held&&!users&&!di.de_sys&&!de_sys_leased);
+    fail_return=0;
+    assert(ss_deinterlace_close()==1&&!parents_held&&!di.clock.id);
+    assert(os_owner_call_for(&owner,CALL_OPEN,NULL,0)==-1&&!parents_held&&!users&&!gic_enabled);
+    assert(traced==sizeof close_order/sizeof *close_order&&!memcmp(trace,close_order,sizeof close_order));
+
+    /* An unconfirmed mask keeps the engine accessible to a handler and its mappings intact. */
+    di.faulted=faults=0;traced=0;
+    assert(ss_deinterlace_open()==1);
+    run_ok(&j,&d);
+    fail_mask=1;
+    assert(ss_deinterlace_close()==-1&&faults&&gic_enabled&&di_alive()&&attached_model&&flag_memory==2);
+    assert(ss_deinterlace_run(&j,&d)==-1&&!buffer_holds);
+    fail_mask=0;
+    assert(ss_deinterlace_close()==1&&!parents_held&&!users&&!attached_model&&!flag_memory);
+
+    /* A failed enable can leave a routed interrupt. No job was admitted, but the clock sequence still needs
+     * to unwind once the mask and local reset succeed. */
+    di.faulted=faults=0;traced=0;fail_enable=fail_mask=1;
+    assert(ss_deinterlace_open()==-1&&faults&&gic_enabled&&di_alive()&&parents_held&&users==1);
+    fail_enable=fail_mask=0;
+    assert(ss_deinterlace_close()==1&&!gic_enabled&&!di_alive()&&!di_bgr&&!parents_held&&!users);
+    di.faulted=faults=0;traced=0;fail_enable=fail_hard_reset=1;
+    assert(ss_deinterlace_open()==-1&&faults&&!gic_enabled&&(di_bgr&BUS_GATE)&&parents_held&&users==1);
+    fail_enable=fail_hard_reset=0;
+    assert(ss_deinterlace_close()==1&&!di_bgr&&!parents_held&&!users);
     puts("PASS deinterlace-service");
     return 0;
 }

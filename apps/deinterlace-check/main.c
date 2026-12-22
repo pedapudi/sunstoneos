@@ -121,6 +121,7 @@ void deinterlace_check_main(void)
         t = ss_counter_ticks();
         report.run_status[r] = ss_deinterlace_run(&job[r], &report.done[r]);
         report.run_ticks[r] = ss_counter_ticks() - t;
+        if (report.run_status[r] != 1) break;  /* DI301 may still own the output until close. */
         report.digest[r] = fnv(o, FRAME);
         report.differing[r] = differing(o, r == 3 ? b : a, r >= 2, r >= 2 ? report.rows[r - 2u] : 0);
         ss_progress();

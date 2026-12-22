@@ -6,10 +6,11 @@
  * the engine's finish interrupt has arrived, and a close stops it. Each call blocks its task until the OS has done the
  * work and returns 1 done or -1 refused or failed.
  *
- * Every plane is in memory the application took with ss_memory_acquire (sunstone_app.h); the output's memory must be
- * writable. The engine reaches that memory through the IOMMU for the run only. From the run's start to its return the
- * application leaves the inputs unchanged and writes no 64-byte line that holds output bytes, as for the G2D: the OS
- * cleans and drops those lines from the CPU caches around the run. */
+ * Allocate each plane with ss_memory_acquire (sunstone_app.h). The output must be writable. While DI301
+ * owns the planes, leave the inputs unchanged and do not access any 64-byte cache line containing output.
+ * The OS cleans and invalidates those lines around the run. A successful run returns the planes to the caller.
+ * A failed run can leave DMA active and the planes mapped. Keep the allocations and the same access restrictions
+ * until ss_deinterlace_close succeeds. Discard the failed run's output. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -73,7 +74,8 @@ struct ss_deinterlace_info {
     uint32_t ip_version, module_hz, fault, fault_detail;
 };
 int ss_deinterlace_info(struct ss_deinterlace_info *info);
-/* Stop the engine, gate its clocks, hold it in reset and return its clock lease. 1 closed. */
+/* Stop the engine, gate its clocks, hold it in reset and return its clock lease. 1 closed.
+ * A failed close can be retried. Cleanup after a permanent device fault leaves the service unavailable. */
 int ss_deinterlace_close(void);
 
 #ifdef __cplusplus

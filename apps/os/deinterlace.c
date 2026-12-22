@@ -92,7 +92,7 @@ struct region {
 static struct {
     struct os_owner_domain domain;
     struct a733_clock_token clock;
-    unsigned de_sys, open, clocked, attached, faulted;
+    unsigned de_sys, open, needs_reset, attached, faulted;
     uint32_t ip_version, fault, fault_detail;
     /* Motion history: the flag buffers, their device addresses, which one the next run reads, and the size it is for. */
     uint8_t *flags[2];
@@ -109,8 +109,8 @@ static struct {
 } di;
 
 static void note(unsigned step,uint32_t detail){if(!di.fault){di.fault=step;di.fault_detail=detail;}}
-/* The engine may still run, or its planes stay mapped: the open is refused until a close settles it, and this device is
- * unavailable (os_owner_fault). */
+/* os_owner_open_for checks service availability before enqueue. An OPEN already admitted can reach
+ * dispatch after a successful cleanup. Keep the fault latched across CLOSE, as services.c does. */
 static void faulted(void){di.faulted=1;os_owner_fault(&owner,di.fault,di.fault_detail);}
 
 /* INTID 84: acknowledge the finish (write one to clear, as di_dev_query_state_with_clear) and wake the owner if a run
@@ -139,40 +139,52 @@ static int ccu(uintptr_t a,uint32_t mask,uint32_t value)
  * the close (di_clk_disable's order). */
 static int hold_reset(void)
 {
-    if(!ccu(DI_CLK,CLK_GATE,0)||!ccu(DI_BGR,BUS_GATE|RESET,0))return 0;
-    di.clocked=0;
+    di.needs_reset=!ccu(DI_CLK,CLK_GATE,0)||!ccu(DI_BGR,BUS_GATE|RESET,0);
+    return !di.needs_reset;
+}
+/* The last DE_SYS user asserts the shared reset. Keep that use and the parents until both local gates
+ * and reset are confirmed, including after an open that only reached part of the clock sequence. */
+static int release_clocks(void)
+{
+    if(di.needs_reset&&!hold_reset())return 0;
+    if(!os_de_sys_put(&di.de_sys)){note(F_CLOSE,2);return 0;}
+    if(!os_owner_clock_release(&di.clock)){note(F_CLOSE,1);return 0;}
     return 1;
 }
-/* An open that stopped with the block held in reset returns its use and its parents. */
 static int give_back(void)
 {
-    (void)os_de_sys_put(&di.de_sys);(void)os_owner_clock_release(&di.clock);
+    if(!release_clocks())faulted();
     return -1;
 }
 static int open_op(void *unused)
 {
     (void)unused;
-    if(di.open)return 1;
     if(di.faulted)return -1;
+    if(di.open)return 1;
     uint32_t detail;
     /* The DI's own words through a use of DE_SYS, which the HDMI display and the G2D share (apps/os/de-sys.c), taken
      * before domain 1 so that a first use asserts the shared reset before the domain powers; then the parents, shared. */
     if(!os_de_sys_get(&di.de_sys)){note(F_CLOCK,1);return -1;}
     if(!os_owner_domain_on(&di.domain,os_pck_media_client(OS_PCK_DEINTERLACE),OS_NO_DEADLINE_US,&detail)){
-        note(F_DOMAIN,detail);(void)os_de_sys_put(&di.de_sys);return -1;}
+        note(F_DOMAIN,detail);return give_back();}
     if(!di.clock.id&&!os_owner_clock(OWNER_ID,A733_CLOCK_OSC|A733_CLOCK_REF|A733_CLOCK_PERI0|A733_CLOCK_FABRIC,0,
-                                     &di.clock)){note(F_CLOCK,0);(void)os_de_sys_put(&di.de_sys);return -1;}
+                                     &di.clock)){note(F_CLOCK,0);return give_back();}
     const uint32_t peri0=os_owner_rd(CCU+0xa0),gates=os_owner_rd(PERI0_STATUS);
     if(!a733_clock_ref24_valid(os_owner_rd(0x07090160),os_owner_rd(CCU))||!a733_clock_peri0_valid(peri0)||
        (gates&PERI0_600M_RUNNING)!=PERI0_600M_RUNNING){note(F_SOURCE,peri0);return give_back();}
-    if(!hold_reset()||!ccu(DE_SYS_BGR,RESET,RESET)||!ccu(DI_BGR,RESET,RESET)||
-       !ccu(DI_CLK,CLK_GATE|CLK_SOURCE_M,CLK_300M)||!ccu(DI_BGR,BUS_GATE,BUS_GATE)||!ccu(DI_CLK,CLK_GATE,CLK_GATE)){
-        (void)hold_reset();return give_back();}
-    di.clocked=1;
+    if(!hold_reset()){faulted();return -1;}
+    di.needs_reset=1;
+    if(!ccu(DE_SYS_BGR,RESET,RESET)||!ccu(DI_BGR,RESET,RESET)||
+       !ccu(DI_CLK,CLK_GATE|CLK_SOURCE_M,CLK_300M)||!ccu(DI_BGR,BUS_GATE,BUS_GATE)||!ccu(DI_CLK,CLK_GATE,CLK_GATE))
+        return give_back();
     di.ip_version=os_owner_rd(DI_VERSION);
     atomic_store_explicit(&di.armed,0,memory_order_relaxed);
     os_owner_wr(DI_INT,FINISH);
-    if(!os_owner_gic_enable(&line)){note(F_GIC,1);os_owner_wr(DI_INT,0);(void)hold_reset();return give_back();}
+    if(!os_owner_gic_enable(&line)){
+        note(F_GIC,1);os_owner_wr(DI_INT,0);
+        if(!os_owner_gic_disable(&line)){faulted();return -1;}
+        return give_back();
+    }
     di.history_w=di.history_h=0;
     di.open=1;
     return 1;
@@ -190,16 +202,17 @@ static int unmap(void);
 
 static int release(void)
 {
-    int ok=1;
-    const int accessible=di.clocked&&(os_owner_rd(DI_CLK)&CLK_GATE)&&
+    const int accessible=di.open&&(os_owner_rd(DI_CLK)&CLK_GATE)&&
         (os_owner_rd(DI_BGR)&(BUS_GATE|RESET))==(BUS_GATE|RESET);
+    /* Even if masking fails, another run must not enter a half-closed device. */
+    di.open=0;
     if(accessible)os_owner_wr(DI_INT,0);
     /* Disable the core-0 interrupt line and wait for any active handler to finish before resetting or gating DI
      * clocks, because the owner runs on the elastic A55 pool and its handler accesses DI_STATUS. */
     if(!os_owner_gic_disable(&line)){note(F_GIC,2);return -1;}
     /* A pending START can reach the bus even before BUSY is visible. Hold
      * the block in reset before detaching if a run might still be active. */
-    if(di.clocked&&(!accessible||di.faulted||(os_owner_rd(DI_STATUS)&BUSY)||os_owner_rd(DI_START))&&!hold_reset())
+    if(di.needs_reset&&(!accessible||di.faulted||(os_owner_rd(DI_STATUS)&BUSY)||os_owner_rd(DI_START))&&!hold_reset())
         return -1;
     if(di.attached){
         if(os_iommu_detach(1u<<MASTER)!=1){note(F_CLOSE,os_iommu_owner()->fault_step);return -1;}
@@ -211,19 +224,13 @@ static int release(void)
         if(di.flags[i]&&!os_owner_private_memory_release(di.flags[i])){note(F_CLOSE,20+i);return -1;}
         di.flags[i]=NULL;
     }
-    if(di.clocked||di.open)ok&=hold_reset();
-    /* The shared DE_SYS reset is asserted by the last user's put, after its gates are closed. */
-    if(ok&&!os_de_sys_put(&di.de_sys)){note(F_CLOSE,2);ok=0;}
-    if(!os_owner_clock_release(&di.clock)){note(F_CLOSE,1);ok=0;}
-    di.open=0;di.faulted=0;
-    return ok?1:-1;
+    return release_clocks()?1:-1;
 }
-/* A close that leaves a step undone leaves the engine as it is: this device is unavailable (os_owner_fault). */
 static int close_op(void *unused)
 {
     (void)unused;
     const int r=release();
-    if(r!=1)os_owner_fault(&owner,di.fault,di.fault_detail);
+    if(r!=1)faulted();
     return r;
 }
 
