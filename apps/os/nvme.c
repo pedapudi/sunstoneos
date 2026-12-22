@@ -134,8 +134,8 @@ int os_nvme_stop(void)
     }
     if(os_pcie_port_up()){os_pcie_command(0);(void)os_pcie_intx(0);}
     drive.open=0;drive.hung=0;drive.bar=0;
-    /* A failed port close can give up the clock lease before proving reset. A later
-     * close with no lease skips hold_reset, so it cannot authorize reuse either. */
+    /* A failed port close can leave DMA active. Keep both allocations until reboot
+     * even if the failure occurred after reset during lease release. */
     if(os_pcie_port_close()!=1){
         drive.retained=1;
         nvme_note(N_PORT,1);
