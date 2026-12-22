@@ -6,12 +6,13 @@ default, selects the highest point for the chip's speed bin. **Low** selects the
 at the lowest vendor voltage. Thermal limits override either selection.
 GPU switching requires the GPU service and its exclusive rail authority.
 
-**Status:** The OS links the service in every image and enables it for bin 4.
-Focused software checks cover runtime switching. The high fixed points have
-board evidence. The [synchronous NPU service](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
-has board evidence for High to Low and back to High across local stops.
-Live switching and recovery still need physical qualification. The [CPU/NPU board runbook](board-runbooks/performance-modes.md)
-records the prerequisites for its initial physical case.
+The OS links the service in every image and enables it for bin 4.
+[GPU](designs/gpu-performance.md#bench-comparison) and
+[NPU](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+diagnostics each switched from High to Low and back on a board. GPU
+firmware stayed running. The NPU stopped locally before each change.
+[Combined switching during recognition](board-runbooks/performance-modes.md)
+and recovery from an interrupted switch still need qualification.
 
 ## The two modes
 
@@ -46,8 +47,8 @@ at boot. Low is available through a runtime request. [CPU clocks](cpu-clock.md#t
 
 ## Switching from the host
 
-No host command sends operation 8. The [NPU lifecycle diagnostic](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
-can submit NPU commands directly to the same owner between jobs. A host switch needs a sender written against the report layout in
+No host command sends operation 8. The GPU and NPU lifecycle diagnostics
+submit commands directly to the OS owner between jobs. A host switch needs a sender written against the report layout in
 `apps/os/perf.h` and the request rules in
 [the OS service](os-image.md#performance-mode-service-usb0-operation-8).
 

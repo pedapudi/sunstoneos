@@ -1,10 +1,10 @@
 # High and low performance modes in one OS lifetime
 
-Status: **blocked**. Nothing here has run. The switches need a host sender
-for USB0 operation 8, and none exists ([performance modes](../performance-modes.md#switching-from-the-host)).
-Only the boot row below can run without the sender. The separate
-[NPU clock comparison](../designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
-uses the same owner without a host command.
+The combined recognition case needs a [USB0 operation 8 sender](../performance-modes.md#switching-from-the-host).
+Only the boot row below can run without one. The separate
+[GPU](../designs/gpu-performance.md#bench-comparison) and
+[NPU](../designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
+diagnostics issue requests to the same owner inside the OS.
 
 ## What the run tests
 

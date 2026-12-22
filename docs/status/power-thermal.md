@@ -2,8 +2,8 @@
 
 **Status: implemented and host-checked.** Board demonstrations cover specific
 PMIC selector reads and writes, PCK600 domain adoption, finite thermal
-acquisition and a CPU thermal step and recovery. Production protection and
-runtime performance-mode switching still need board qualification.
+acquisition, CPU cooling and recovery, and separate GPU and NPU clock
+changes. Production protection and combined switching remain open.
 
 ## Capabilities
 
@@ -22,7 +22,7 @@ runtime performance-mode switching still need board qualification.
 | Cooling requests | Host-checked | The `thermal/policy` row in `sensors` reports sensor freshness and time spent requesting each cooling stage. Use `clocks` to check actual rates. | [Observation guide](../designs/thermal-owner-events.md#observing-cooling-during-a-workload) |
 | Thermal floor and critical stop | Host-checked | The bin-4 floor is 1014 MHz per CPU cluster and 598 MHz for the DSU. The OS uses 90 °C CPU passive and 110 °C critical trips. The bare-board CPU soak on port 3-1 used the top points for 608 s, reached 65.2 °C and triggered no trip. | [Thermal qualification](../designs/thermal-management-qualification.md), [soak](../thermal.md) |
 | CPU top points and rail normalization | Board-demonstrated | DCDC5 reads 1000 mV at 1794 MHz for CPU-L and 1274 MHz for the DSU. DCDC3 reads 1050 mV at 2002 MHz for CPU-B. Guarded development runs normalize both selectors to 800 mV at verified boot clocks before launch and after validated normal return. | [Top points](../designs/cpu-top-opp.md), [top-point records](../evidence/cpu-top-opp.jsonl) |
-| Processor performance modes | Host-checked runtime switches, board-demonstrated fixed high points | On bin 4 the OS boots High. The GPU starts at 1008 MHz and 960 mV, and the NPU starts at 852 MHz and 800 mV. An admitted runtime request selects Low at 600 MHz and 800 mV on the GPU or 492 MHz and 800 mV on the NPU. | [Performance modes](../performance-modes.md), [GPU](gpu.md), [NPU](npu.md), [mode records](../evidence/performance-modes.jsonl) |
+| Processor performance modes | Separate board runs for each accelerator | On bin 4 the OS boots High. The GPU starts at 1008 MHz and 960 mV, and the NPU starts at 852 MHz and 800 mV. The live GPU reached 600 MHz and 800 mV and returned to High. The NPU restarted at 492 MHz and then 852 MHz across local stops. | [Performance modes](../performance-modes.md), [GPU](gpu.md), [NPU](npu.md), [mode records](../evidence/performance-modes.jsonl) |
 
 The bin-4 boot switch requests the CPU top points once all five sensors have
 valid readings at NORMAL. The boot request expires after a 500 ms admission
@@ -49,7 +49,7 @@ the readings and a critical stop requests terminal local stop.
 1. Qualify sensor accuracy and IRQ71 delivery, then use a reviewed lower
    critical trip to demonstrate bounded workload retirement and board return.
    Floor transitions, thermal equilibrium and production thresholds remain open.
-2. Qualify live high/low/high switches and recovery with fixed CPU, GPU and
+2. Qualify combined switches and recovery with fixed CPU, GPU and
    NPU workloads. Record clock and selector readbacks, output parity and
    device retirement. Physical rail voltage and settling need independent
    measurements.

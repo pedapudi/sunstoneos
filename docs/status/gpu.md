@@ -9,6 +9,7 @@ and optionally links recorded-frame replay or the Mesa Vulkan service.
 
 | Capability | Board-demonstrated scope | Evidence |
 | --- | --- | --- |
+| Live clock and voltage selection | Port 3-3 switched from 1008 MHz at 960 mV to 600 MHz at 800 mV and back. All eleven jobs matched in one firmware session with the NPU stopped. The values are register readbacks. | [Comparison](../designs/gpu-performance.md#bench-comparison), [GPU runs](../evidence/gpu.jsonl) |
 | Firmware lifecycle and normal retirement | Port 3-3 completed ten open/job/close cycles and one peer job with exact 65-element outputs, then shut off the GPU, parked the worker and restored the rails. Successful port 3-1 runs also verify native retirement. | [Owner lifecycle](../evidence/gpu-owner-events.jsonl), [GPU runs](../evidence/gpu.jsonl) |
 | Raw compute ownership and visibility | Port 3-1 ran vector add with two contexts and a replacement generation, rejected overlapping output and stale handles, and returned three exact jobs. Cached mappings preserved visibility on rewritten inputs and across context replacement. A two-dispatch KICK published the exact first output while the second fence was still pending. | [Compute queue](../evidence/gpu-compute-queue.jsonl), [Cache visibility](../evidence/gpu-slc-coherence.jsonl) |
 | Bounded failure handling | On 3-1, an injected timeout with a peer completion pending returned HANG to the owner and RESET to the peer. Both verified fresh 65-word jobs after restart. The [timeline check](../evidence/gpu.jsonl) `1797969279046215677-fa75de33` was inconclusive on whether the peer update became visible after admission closed. DMA activity at isolation remains unknown. A separate application-failure run on port 3-3 retired the GPU and accounted for an abandoned output. | [Timeout recovery](../evidence/gpu-slc-coherence.jsonl), [Failure return](../evidence/failure-return.jsonl) |
@@ -92,7 +93,7 @@ pipeline delivered 9,611 jobs/s against a goal of 10,000.
    sustained recognition and recovery with the cooperative program.
 2. Trace the Vulkan admission wait and wake during [CPU cooling](power-thermal.md)
    to verify that the task blocks inside the driver.
-   Qualify GPU clock changes, critical shutdown and recovery from a GPU
+   Qualify clock changes with both accelerators active, critical shutdown and recovery from a GPU
    that cannot advance while traffic is outstanding. The forced timeout
    exercises a controlled missing-completion case. The code's retained failure
    path does not establish that all hardware faults can be isolated.
@@ -109,7 +110,7 @@ Board records name the workload, image, conditions, result and retirement
 scope. [Evidence rules](../evidence.md), [GPU records](../evidence/gpu.jsonl)
 
 <!-- evidence-table:begin -->
-61 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+64 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -174,4 +175,7 @@ scope. [Evidence rules](../evidence.md), [GPU records](../evidence/gpu.jsonl)
 | `1797922227585944006-abfa87f0` | 2026-12-21 | 3-1 | `1c918ddb1e15` | returned | passed | run_total 20.341 s, pipeline 1179.3 jobs/s, pipelined 1183 jobs, gpu_total 1191 jobs, npu_jobs 0 jobs, job 886.8 µs, synced 917.2 µs, checked 4 slots, slot_words 262144, mismatches 0 |
 | `1797898471624297720-2aded398` | 2026-12-22 | 3-1 | `72ac5e20863e` | returned | passed | run_total 20.198 s, jobs 40056, verified_words 520, busy_retries 0, submit_p50 3.542 µs, submit_p99 4.25 µs, serial_p50 103.667 µs, serial_p99 109.167 µs, pipeline 9610.61 jobs/s, batch8_submit_per_job 0.851 µs, batch64_submit_per_job 0.716 µs, batch8_per_job 13.058 µs, batch64_per_job 3.359 µs, gpu_off 1 |
 | `1797969279046215677-fa75de33` | 2026-12-22 | 3-1 | `12a12ffa9f95` | returned | inconclusive | run_total 19.401 s, mode 3, pending_peer 10 µs, recoveries 1, verified_jobs 2, words_per_job 65 words, checksum 8840 |
+| `1797969966900002761-b67f740a` | 2026-12-22 | 3-3 | `ac4e243bda93` | failure-return | failed | run_total 19.527 s, retired 11 jobs, first_sample_delay 79757 µs, thermal_rows 8 rows, high_samples 5 samples |
+| `1797970182646067696-4935ea70` | 2026-12-22 | 3-3 | `0d48d432fda2` | returned | passed | run_total 19.821 s, retired 11 jobs, gpu_high 1008 MHz, high_selector 960 mV, fresh_normal 9 rows, opens 1, recoveries 0, peak 32364 mC, high_reads 5, first_median 93 us, middle_median 92 us, last_median 94 us |
+| `1797970214310431635-851a29e0` | 2026-12-22 | 3-3 | `0d48d432fda2` | returned | passed | run_total 19.665 s, retired 11 jobs, gpu_high 1008 MHz, high_selector 960 mV, fresh_normal 9 rows, opens 1, recoveries 0, peak 32612 mC, gpu_low 600 MHz, low_selector 800 mV, low_reads 2, high_reads 3, down_owner 26183 us, up_owner 26193 us, down_wall 26694 us, up_wall 27000 us, first_median 92 us, middle_median 114 us, last_median 91 us |
 <!-- evidence-table:end -->

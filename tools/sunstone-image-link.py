@@ -240,7 +240,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     public_calls.add('sunstone_memory_acquire_measured')
     # The run the radio's LAN ask names, which compose-measure records to compare with the run its LAN peer paired with.
     public_calls.add('sunstone_lan_run')
-    # The NPU lifecycle image measures the OS owner's clock readback between jobs.
+    # Both accelerator lifecycle diagnostics read the OS owner's clocks between jobs.
     if '__wrap_os_perf_usb' in linked:
         public_calls.add('accel_perf_sample')
     # POSIX's clocks, which the OS implements over its wall clock (include/sunstone_time.h, runtime/wallclock.c).

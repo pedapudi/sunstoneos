@@ -1,8 +1,15 @@
 # Design: high and low performance modes
 
-Status: **implemented; host-tested**. No board has run the service; physical mode changes and recovery are open. A performance mode is a named set of operating points, one per block: the six Cortex-A55 cores (CPU-L), the two Cortex-A76 cores (CPU-B), the DynamIQ Shared Unit that holds the L3 cache (DSU), the GPU and the NPU. An operating point is a clock rate with the supply voltage the vendor runs it at. **High** is the default and uses, for every block, the highest operating point that the vendor uses for the chip's speed bin, with the vendor's voltage. **Low** is an optional power-saving mode built only from vendor operating points ([AGENTS.md](../../AGENTS.md), "Implementation"). The user approved CPU, GPU and NPU clock and voltage changes ([handoff](../handoff.md)).
+The board demonstrations cover individual changes on the
+[live GPU](gpu-performance.md#bench-comparison) and the
+[locally stopped NPU](npu-lifecycle.md#compare-npu-clocks-between-local-stops).
+Combined changes during recognition and physical recovery are open.
 
-The mode service switches an image between the two modes at run time, at the user's request from the host, and reports each block's rate and voltage read back from the hardware. [The user guide](../performance-modes.md) describes the host command. Host-model results are in [the records](../evidence/performance-modes.jsonl); the board case is in [the board runbook](../board-runbooks/performance-modes.md).
+A performance mode is a named set of operating points, one per block: the six Cortex-A55 cores (CPU-L), the two Cortex-A76 cores (CPU-B), the DynamIQ Shared Unit that holds the L3 cache (DSU), the GPU and the NPU. An operating point is a clock rate with the supply voltage the vendor runs it at. **High** is the default and uses, for every block, the highest operating point that the vendor uses for the chip's speed bin, with the vendor's voltage. **Low** is an optional power-saving mode built only from vendor operating points ([AGENTS.md](../../AGENTS.md), "Implementation"). The user approved CPU, GPU and NPU clock and voltage changes ([handoff](../handoff.md)).
+
+The OS owner reads each block’s rate and voltage selector after a switch.
+The [user guide](../performance-modes.md) describes the in-image commands
+and the missing USB host sender. Host-model results are in [the records](../evidence/performance-modes.jsonl); the board case is in [the board runbook](../board-runbooks/performance-modes.md).
 
 ## The mode table for speed bin vf0400
 
@@ -115,6 +122,6 @@ No path in the service runs per job or per frame; it uses no heavier form of sec
 ## Limitations and open work
 
 1. Run [the board case](../board-runbooks/performance-modes.md) (`performance-modes-board-plan`): one lifetime boots the OS in high, runs NPU jobs, switches to low and back while reading each block, and runs a recognition in each mode. It follows the CPU top-point steps on port 3-3.
-2. Verify the [synchronous NPU comparison](npu-lifecycle.md#compare-npu-clocks-between-local-stops) on the board. The resident queue cannot restart after CLOSE.
+2. Keep the resident NPU queue at its supported point. It cannot restart after CLOSE.
 3. Only speed bin vf0400 has a table entry; other bins refuse.
 4. Readback reports programmed values, not analog voltage.

@@ -1,6 +1,9 @@
 # GPU operating-point changes in the OS
 
-Status: **implemented** in `drivers/gpu/a733_gpu_performance.c`, `drivers/gpu/pvr_gpu_service.c` and `apps/os/perf.c`, and **host-tested**. Physical live GPU frequency changes, thermal drain and recovery, and heterogeneous performance are **open**; this design does not authorize hardware execution or establish physical DVFS timing.
+The OS can change GPU operating points between compute batches without
+restarting the firmware. [Board evidence](../evidence/gpu.jsonl) covers one
+round trip with the NPU gated. Switching under mixed load, recovery during
+a switch and analog settling remain open.
 
 The GPU joins the OS performance command and the thermal owner. The default point is 1008 MHz at 960 mV, and the optional low point is 600 MHz at 800 mV, both from the vendor `vfdefault` column (`A733_GPU_CORE_HZ`, `A733_GPU_SUPPLY_UV`, `A733_GPU_LOW_HZ`, `A733_GPU_LOW_UV` in `include/a733_gpu_opp.h`). CPU, GPU and NPU keep their own device state and use the shared providers. The GPU stays firmware-driven during a normal change, and a software timeout neither establishes GPU idle nor permits buffer reuse.
 
@@ -62,6 +65,27 @@ points. A failure during the low interval can leave DCDC4 low. The version 4
 failure receipt contains a fixed 960000 µV value, so it cannot establish
 restoration. Resolve the hardware state before another attempt.
 
+The diagnostic waits for the CPU clock owner and a fresh NORMAL reading
+before starting its one-second idle interval. The thermal record must
+include a sample at or before the start of activity.
+
+On port 3-3 the same image completed both cases in a single firmware
+session per run. All eleven jobs matched in each case. Each median below
+covers three solo jobs from kick to completion. The peer and warmup are
+excluded. Both runs returned normally with nine fresh NORMAL readings.
+
+| Case | First batch | Middle batch | Last batch | [GPU record](../evidence/gpu.jsonl) |
+| --- | --- | --- | --- | --- |
+| High throughout | 93 µs | 92 µs | 94 µs | `1797970182646067696-4935ea70` |
+| High, Low, High | 92 µs | 114 µs | 91 µs | `1797970214310431635-851a29e0` |
+
+The owner took 26.183 ms to switch down and 26.193 ms to switch up,
+including readback. The caller measured 26.694 and 27.000 ms. The first
+read showed 1008 MHz at 960 mV. Two reads showed 600 MHz at 800 mV
+and the final two confirmed the restored high point. The PMIC register
+reports the selected voltage. An external measurement would be needed
+to establish rail settling time.
+
 ## Cost
 
 A requested transition adds three firmware commands, one 40-byte correlation record with its sequence and runtime word, one clock-mux update, one PMIC compare and write, a final snapshot (the engine's final GPU readback takes another) and the bounded drain. Normal submission keeps its single slot compare-and-exchange; the HELD return branch adds no atomic on success. Each READY advance adds two `performance_controlling` checks, one no-ticket branch in `performance_step` and one atomic release store to the readiness word. No device access occurs for an idle performance owner, and no workload buffer is copied.
@@ -81,6 +105,6 @@ Records: [gpu-performance.jsonl](../evidence/gpu-performance.jsonl). The fixture
 
 ## Limitations and open work
 
-- Open: measure live GPU 600 and 1008 MHz changes, FORCE_IDLE acknowledgment latency and thermal drain and recovery on a board.
-- Open: performance changes on a card boot, pending cold performance qualification.
+- Measure FORCE_IDLE acknowledgment latency separately and qualify thermal drain and recovery with both accelerators active.
+- Qualify changes after a cold card boot.
 - The 4 MiB heap, two 2 MiB GPU pools, 8 MiB NPU pool and fixed inference regions keep their bounds, and no task, stack, heap allocation or workload-buffer copy is added.

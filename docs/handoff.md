@@ -43,8 +43,8 @@ passed all of them. Host models check software behavior. Only the
 | [CPU](status/cpu.md) and [topology](status/cpu-topology.md) | Eight cores run application workloads. Movable workers can share an affinity mask covering both A76 cores. | Repeated startup, longer application workloads and fault containment |
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | The CPU0 one-shot timer reduced quiet interrupts by 87–89% and met the secondary-core timing allowance. The fast control interrupt met its timing goal. | CPU7 exceeded 10 µs p99.99 with a local memory stream. Measure hardware idle residency and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
-| [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Production trips, live accelerator transitions and management firmware handoff |
-| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA and live power transitions |
+| [Power and thermal](status/power-thermal.md) | The CPU recovered from a 44 °C test trip with both queues open. A separate 94.654 s Vulkan and speech run stayed at NORMAL across 758 readings. | Production trips, combined clock changes and management firmware handoff |
+| [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA and switching under mixed load |
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
@@ -118,6 +118,11 @@ started during a 44 °C CPU test trip and returned successfully at NORMAL
 168.597 ms later. The NPU finished an inference during cooling. All 2,040
 frames and 1,020 inference outputs matched. The call interval includes
 scheduling delays. Production trips and thermal equilibrium remain open.
+
+**GPU clock changes.** On 3-3 the [live GPU](designs/gpu-performance.md#bench-comparison)
+ran at 1008, 600 and 1008 MHz in one firmware session. All eleven jobs
+matched. Each change took about 27 ms including readback. The NPU was
+gated. The voltage values describe the PMIC selector.
 
 **NPU clock changes.** On 3-1 the [synchronous NPU service](designs/npu-lifecycle.md#compare-npu-clocks-between-local-stops)
 stopped locally before each switch and restarted at 492 MHz and then
