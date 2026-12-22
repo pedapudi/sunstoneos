@@ -336,7 +336,10 @@ Each job has a 100 ms deadline. On failure the application records the fault
 and closes the engine without reading either surface.
 The [host decoder](../apps/g2d-convert/host.py) reconstructs the frames
 from the seed and compares every random-frame output pixel with its model
-of horizontal filtering followed by linear vertical filtering.
+of linear vertical filtering followed by horizontal filtering. Rounding
+between passes makes the two orders distinguishable on varied input.
+This describes the numerical reference for the tested format and geometry.
+The engine's internal pipeline is undocumented.
 It also reads archived six-operation records.
 
 Actual UVC conversion also needs a contiguous input surface and colour metadata

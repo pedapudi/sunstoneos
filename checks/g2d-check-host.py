@@ -75,6 +75,8 @@ def main():
         path = a.output / (mode + '.bin')
         subprocess.run([str(a.output / 'converting'), str(path), mode], check=True)
         planar = host.decode(path.read_bytes())
+        if bool(host.failures(planar)) != (mode != 'yu12'):
+            problems.append(f'{mode}: incorrect runner verdict')
         if mode == 'refuse':
             if (planar['passed'] or planar['status'] != 'run failed' or planar['close_result'] != 1 or
                     not planar['ops'][0]['passed'] or planar['ops'][1]['result'] != -1):

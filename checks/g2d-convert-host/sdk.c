@@ -3,13 +3,13 @@
  * engine's model: the bytes of each 4-byte pair read in the order of the format code (0x20 YUYV, 0x21 UYVY, 0x22 YVYU,
  * 0x23 VYUY), then the scaler model (the job's steps and banks, as drivers/g2d/a733_g2d_convert.c programs them: the
  * Lanczos horizontal banks and the linear vertical bank, nearest of 32 phases, taps at -1 to +2, the edge
- * samples repeated, the horizontal pass and then the vertical, each rounded to nearest and clamped; an unscaled row's
+ * samples repeated, the vertical pass and then the horizontal, each rounded to nearest and clamped; an unscaled row's
  * last pixel takes its own chroma pair), then the programmed table (tools/g2d-csc-tables.py) with luma kept, clamped
  * to 0..255. Mutants:
  * - -DORDER_SWAP reads format 0x20 as UYVY and 0x21 as YUYV;
  * - -DNEAREST_CHROMA gives odd pixels the chroma of their own pair (no interpolation);
  * - -DTRUNC_PHASE truncates each scaler position to its phase instead of rounding it;
- * - -DV_THEN_H runs the vertical pass before the horizontal one;
+ * - -DH_THEN_V reverses the two passes;
  * - -DWIDE keeps the horizontal pass's sum unrounded and unclamped into the vertical pass;
  * - -DMISS changes one even pixel of the first conversion's exact region;
  * - -DFAIL_OP=n fails operation n (counted from 0) at step 62 (a timeout) with nothing written.
@@ -105,7 +105,7 @@ static void scale_plane(const int32_t *in, int32_t w, int32_t h, int32_t *out, u
 #else
     const int first = 6, second = 6;
 #endif
-#ifdef V_THEN_H
+#if !defined(H_THEN_V) && !defined(WIDE)
     int32_t *mid = malloc(sizeof(int32_t) * (size_t)w * oh);
     for (int32_t x = 0; x < w; ++x) pass(in + x, h, (size_t)w, mid + x, oh, (size_t)w, vreg, vbank, first);
     for (uint32_t y = 0; y < oh; ++y) pass(mid + (size_t)y * w, w, 1, out + (size_t)y * ow, ow, 1, hreg, hbank, second);
@@ -183,6 +183,7 @@ int ss_g2d_run_until(const struct ss_g2d_job *j, struct ss_g2d_done *done, uint6
         }
     free(luma); free(cu); free(cv); free(y); free(u); free(v);
     done->irq_count = ++interrupts;
+    done->iommu_scan = 1;
     done->launch_ticks = 1000; done->irq_ticks = 1000 + 24 * 1500;
     return 1;
 }

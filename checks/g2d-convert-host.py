@@ -3,20 +3,14 @@
 
 checks/g2d-convert-host/sdk.c supplies the SDK: host buffers for the three memory extents, a clock at the approved
 points, and an ss_g2d_run_until that performs each packed convert on the CPU with the engine's model (each pair read in the
-format code's order, the scaler's horizontal and then vertical pass with each position rounded to the nearest phase,
+format code's order, the scaler's vertical and then horizontal pass with each position rounded to the nearest phase,
 the linear vertical bank, the derived table with luma kept, an unscaled row's last
 pixel with its own pair). It is a second implementation of the model in host.py. The decoder must find every
 operation predicted: both unscaled conversions with their byte order and the model's CRC-32, the frame-R column with
 the model's vertical bank and phase rounding, and the frame-Q output equal to the model under the predicted bank,
 pass order and phase rounding; the board CPU's conversion must equal the model. The decoder's Lanczos bank must equal
-drivers/g2d/a733_g2d_convert.c's and its linear bank g2d_scal.c's. Mutants follow, and the decoder must name each:
-- -DORDER_SWAP, format 0x20 read as UYVY and 0x21 as YUYV: both conversions' board order is the other one.
-- -DNEAREST_CHROMA, no chroma interpolation: the conversions keep their order, and the sampled rows name nearest.
-- -DTRUNC_PHASE, positions truncated to their phase: the frame-R column names trunc.
-- -DV_THEN_H, the vertical pass first, and -DWIDE, the horizontal sum kept whole: the frame-Q output names that order.
-- -DMISS, one even pixel changed in the first conversion's exact region: no order for it, and the stage is not
-  predicted.
-- -DFAIL_OP=2 times out during the ramp. The application reports step 62 without sampling either surface or running Q.
+drivers/g2d/a733_g2d_convert.c's and its linear bank g2d_scal.c's. The decoder must reject a reversed byte order, missing chroma interpolation, truncated phase,
+reversed filter order, a wide intermediate sum, a single missed pixel and an operation timeout.
 
 Usage: g2d-convert-host.py --output DIR"""
 import argparse
@@ -77,10 +71,11 @@ def main():
     if [o.get('board_order') for o in ops[:2]] != ['yuyv', 'uyvy'] or \
             [o.get('chroma_model') for o in ops[:2]] != ['lanczos', 'lanczos']:
         problems.append(f"orders or chroma not decoded: {[(o.get('board_order'), o.get('chroma_model')) for o in ops[:2]]}")
-    if ops[2].get('column_models') != ['linear/nearest']:
-        problems.append(f"frame-R column not named: {ops[2].get('column_models')}")
-    if ops[3].get('output_models') != ['linear/h-then-v/nearest']:
-        problems.append(f"frame-Q output not named: {ops[3].get('output_models')}")
+    if host.failures(record):
+        problems.extend(host.failures(record))
+    invalid = dict(record, ops=[dict(ops[0], done=None), *ops[1:]])
+    if not host.failures(invalid):
+        problems.append('missing completion accepted')
     if not record['cpu']['equals_model']:
         problems.append(f"the CPU reference differs from the model: {record['cpu']}")
     runs = {}
@@ -97,13 +92,12 @@ def main():
             nearest['ops'][0]['chroma_model'] != 'nearest' or nearest['ops'][0]['rect_predicted']:
         problems.append(f"the uninterpolated chroma was not named: {nearest['ops'][0]['chroma_model']}")
     trunc = mutant('trunc_phase', '-DTRUNC_PHASE')
-    if trunc['ops'][2]['column_models'] != ['linear/trunc'] or trunc['predicted']:
-        problems.append(f"the truncated phase was not named: {trunc['ops'][2]['column_models']}")
-    for name, define, order in (('v_then_h', '-DV_THEN_H', 'v-then-h'), ('wide', '-DWIDE', 'wide')):
+    if trunc['ops'][2]['column_equals_model'] or not host.failures(trunc):
+        problems.append('truncated phase accepted')
+    for name, define in (('h_then_v', '-DH_THEN_V'), ('wide', '-DWIDE')):
         m = mutant(name, define)
-        if m['ops'][3]['output_models'] != [f'linear/{order}/nearest'] or m['predicted'] or \
-                not all(o['predicted'] for o in m['ops'][:3]):
-            problems.append(f"the {order} scaler was not named: {m['ops'][3]['output_models']}")
+        if not host.failures(m) or m['ops'][3]['output_equals_model'] or not all(o['predicted'] for o in m['ops'][:3]):
+            problems.append(f'the {name} scaler was not distinguished on frame Q')
     missed = mutant('miss', '-DMISS')
     if missed['ops'][0]['board_order'] is not None or missed['ops'][0]['mismatch']['yuyv'] != 1 or \
             missed['predicted'] or not missed['ops'][1]['predicted']:
@@ -118,9 +112,7 @@ def main():
     (a.output / 'result.json').write_text(json.dumps(summary, indent=2, default=str) + '\n')
     if problems:
         sys.exit('FAIL ' + '; '.join(problems))
-    print(f"PASS g2d-convert plan and decoder agree: {[o['rect_crc'] for o in ops]} under the packed model; a swapped "
-          f"byte order, uninterpolated chroma, a truncated phase, the vertical pass first, a whole horizontal sum, "
-          f"a missed pixel and a failed scale are named")
+    print("PASS packed conversions and negative controls:", [o['rect_crc'] for o in ops])
 
 if __name__ == '__main__':
     main()

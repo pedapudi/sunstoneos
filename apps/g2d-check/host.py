@@ -206,6 +206,12 @@ def decode(payload):
     return record
 
 
+def failures(record):
+    if record['stage'] == 11 and not record['passed']:
+        return ['YU12 pixels, guards or completion differ from the reference']
+    return []
+
+
 def yu12_runs(payload, at, record):
     """Each filter phase sums to unity, so a flat field keeps its colour."""
     seed, width, height, stride, output_crc, source_crc, before, source_before = PLAN.unpack_from(payload, at)

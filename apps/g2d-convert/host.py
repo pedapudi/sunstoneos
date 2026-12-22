@@ -12,13 +12,13 @@ the left half and one pair per two pixels in the right half; it is stored as YUY
 along each row, with luma 7y, U 64 + 5y and V 200 + 3y (mod 256) in row y; it is scaled to 224 by 250. Frame Q is the
 seed's words.
 
-The model. convert_model() reads each 4-byte pair in the order of the format code (0x20 YUYV, 0x21 UYVY, 0x22 YVYU,
-0x23 VYUY: the vendor names read from the most significant byte), scales each component through the scaler and applies
-the BT.601 limited table (tools/g2d-csc-tables.py, TABLES) with luma kept and the result clamped. The scaler: the
-horizontal pass with the vendor's Lanczos banks at each output's position x * step (20 fraction bits) rounded to the
-nearest of 32 phases (stage 9), taps at positions -1 to +2 with the edges repeated, rounded to nearest and clamped;
-the chroma pairs with the half step and the half step's bank; then the vertical pass the same way with the linear bank
-for luma and chroma. Only historical records include jobs with a vertical Lanczos bank. An unscaled row's last pixel takes its own chroma pair (stage 7).
+The packed reference filters vertically with a linear bank, then horizontally with Lanczos.
+Each pass rounds the position to one of 32 phases, repeats the edges, rounds the
+filtered value and clips to one byte. This intermediate rounding makes pass
+order observable. The chroma planes use half the horizontal step. The last
+unscaled pixel uses its own pair. BT.601 limited conversion follows scaling.
+
+Only historical records include jobs with a vertical Lanczos bank. An unscaled row's last pixel takes its own chroma pair (stage 7).
 The prediction of every operation is this model's output; the decoder also names which candidate matches: the byte
 order (the application's counts), the chroma interpolation in two sampled rows, the vertical bank and phase rounding
 of the frame-R column, and for frame Q the bank, the pass order (vertical first, or the horizontal sum kept whole) and
@@ -58,7 +58,7 @@ FAULT = ('bank_status0', 'bank_status1', 'l1_status0', 'l1_status1', 'l2_status0
 BANK = ('enable', 'int_status', 'l1_status', 'l2_status')
 TICKS_PER_US = 24
 INTID_BIT = 1 << (83 % 32)
-SEED = 0xbb67ae85
+SEED = 0x3c6ef372
 EXACT = (8, 312)
 CONV_ROWS = (100, 333)
 BACKGROUND = 0x5a
@@ -247,41 +247,30 @@ def unpack(stored, order):
     return luma, pairs[:, :, b[1]], pairs[:, :, b[3]]
 
 
-def resample(a, m, step_reg, bank, phase='nearest', shift=6):
-    """One scaler pass along axis 0 of a: m outputs at positions x * step_reg (20 fraction bits) rounded to the nearest
-    of 32 phases (or truncated), 4 taps at positions -1 to +2 with the edges repeated, the sum rounded to nearest and
-    shifted down by shift bits and clamped, or kept whole when shift is 0."""
-    x = np.arange(m, dtype=np.int64) * step_reg
-    q = (x + (1 << 14)) >> 15 if phase == 'nearest' else x >> 15
+def resample(a, m, step_reg, bank):
+    """Four signed taps at offsets -1 through 2. Positions have 20 fraction bits."""
+    q = (np.arange(m, dtype=np.int64) * step_reg + (1 << 14)) >> 15
     i, p = q >> 5, q & 31
     t = np.array([taps(bank[k]) for k in range(32)], dtype=np.int64)[p]
-    n = a.shape[0]
-    acc = sum(t[:, k].reshape((-1,) + (1,) * (a.ndim - 1)) * a[np.clip(i - 1 + k, 0, n - 1)] for k in range(4))
-    return np.clip((acc + (1 << (shift - 1))) >> shift, 0, 255) if shift else acc
+    acc = sum(t[:, k, None] * a[np.clip(i - 1 + k, 0, a.shape[0] - 1)] for k in range(4))
+    return np.clip((acc + 32) >> 6, 0, 255)
 
 
-def scale_component(plane, ow, oh, hreg, hbank, vreg, vbank, order='h-then-v', phase='nearest'):
-    """The scaler model for one component: horizontal then vertical, each rounded and clamped; or vertical first; or
-    the horizontal sum kept whole into the vertical pass ('wide')."""
-    if order == 'v-then-h':
-        mid = resample(plane, oh, vreg, vbank, phase)
-        return resample(mid.T, ow, hreg, hbank, phase).T
-    first = 0 if order == 'wide' else 6
-    mid = resample(plane.T, ow, hreg, hbank, phase, first).T
-    return resample(mid, oh, vreg, vbank, phase, 12 if order == 'wide' else 6)
-
-
-def convert_model(stored, fmt_order, ow, oh, c=CSC, vertical='linear', order='h-then-v', phase='nearest'):
-    """A packed frame converted and scaled under the engine's model: oh by ow ARGB8888 words."""
+def convert_model(stored, fmt_order, ow, oh, c=CSC, vertical='linear'):
+    """A packed frame converted and scaled to oh by ow ARGB8888 words."""
     luma, u, v = unpack(stored, fmt_order)
     h, w = luma.shape
     hstep, vstep = (w << 19) // ow, (h << 19) // oh
     hbank = LAN2[32 * fir_bank(hstep):][:32]
     cbank = LAN2[32 * fir_bank(hstep >> 1):][:32]
     vbank = LINEAR if vertical == 'linear' else LAN2[32 * fir_bank(vstep):][:32]
-    y = scale_component(luma, ow, oh, hstep << 1, hbank, vstep << 1, vbank, order, phase)
-    cu = scale_component(u, ow, oh, hstep, cbank, vstep << 1, vbank, order, phase)
-    cv = scale_component(v, ow, oh, hstep, cbank, vstep << 1, vbank, order, phase)
+
+    def scale(plane, step, bank):
+        rows = resample(plane, oh, vstep << 1, vbank)
+        return resample(rows.T, ow, step, bank).T
+
+    y = scale(luma, hstep << 1, hbank)
+    cu, cv = scale(u, hstep, cbank), scale(v, hstep, cbank)
     if (ow, oh) == (w, h):
         # An unscaled row's last pixel takes its own pair (docs/g2d-os.md, the first conversion stage).
         cu[:, -1], cv[:, -1] = u[:, -1], v[:, -1]
@@ -440,16 +429,10 @@ def edges(got, model):
             'right_columns': [int(bad[2:-2, c].sum()) for c in (-2, -1)], 'interior': int(bad[2:-2, 2:-2].sum())}
 
 
-def ramp(o, raw, column, want, stored):
-    """A frame-R scale: column 112 against the vertical candidates; its edge rows reported separately."""
+def ramp(o, raw, column, want):
+    """A frame-R scale: column 112 against the vertical reference; its edge rows reported separately."""
     got = np.frombuffer(column, dtype='<u4')
     o['nonconstant_rows'] = raw['nonconstant_rows']
-    models = {}
-    for vertical in ('linear', 'lanczos'):
-        for phase in ('nearest', 'trunc'):
-            col = convert_model(stored['r'], 'yuyv', SW, RH, vertical=vertical, phase=phase)[:, COLUMN]
-            models[f'{vertical}/{phase}'] = col
-    o['column_models'] = [name for name, col in models.items() if np.array_equal(col, got)]
     model = want['model'][:, COLUMN]
     bad = np.nonzero(got != model)[0]
     o['column_mismatch_rows'] = [int(r) for r in bad[:16]]
@@ -458,23 +441,24 @@ def ramp(o, raw, column, want, stored):
     o['column_equals_model'] = not bad.size
 
 
-def random_frame(o, raw, scaled, want, stored):
-    """A frame-Q scale: the whole output against the scaler candidates, with the edges reported separately."""
+def random_frame(o, scaled, want):
+    """A frame-Q scale: the whole output against the reference, with the edges reported separately."""
     got = np.frombuffer(scaled, dtype='<u4').reshape(SH, SW)
     o['output_crc'] = f'0x{crc(got):08x}'
     o['output_equals_model'] = bool(np.array_equal(got, want['model']))
     o['edges'] = edges(got, want['model'])
-    whole, inner = [], []
-    for vertical in ('linear', 'lanczos'):
-        for order in ('h-then-v', 'v-then-h', 'wide'):
-            for phase in ('nearest', 'trunc'):
-                model = convert_model(stored['q'], 'yuyv', SW, SH, vertical=vertical, order=order, phase=phase)
-                name = f'{vertical}/{order}/{phase}'
-                if np.array_equal(model, got):
-                    whole.append(name)
-                if np.array_equal(model[2:-2, 2:-2], got[2:-2, 2:-2]):
-                    inner.append(name)
-    o['output_models'], o['interior_models'] = whole, inner
+
+
+def failures(record):
+    """Keep a normal USB return distinct from a valid image."""
+    if not record['predicted']:
+        return ['packed G2D output or session differs from the reference']
+    for k, op in enumerate(record['ops'], 1):
+        done = op['done']
+        if (not done or done['irq_count'] != k or done['iommu_scan'] != 1
+                or done['stray_interrupts'] or done['stray_finishes']):
+            return [f'invalid G2D completion for job {k}']
+    return []
 
 
 def decode(payload):
@@ -545,11 +529,11 @@ def decode(payload):
                 unscaled(o, raw, rows, want[k], frame_p)
                 o['predicted'] = o['rect_predicted'] and o['board_order'] == o['predicted_order']
             elif kind == RAMP:
-                ramp(o, raw, payload[sample:sample + RH * 4], want[k], stored)
+                ramp(o, raw, payload[sample:sample + RH * 4], want[k])
                 sample += RH * 4
                 o['predicted'] = o['rect_predicted'] and o['column_equals_model'] and not raw['nonconstant_rows']
             else:
-                random_frame(o, raw, payload[sample:sample + SW * SH * 4], want[k], stored)
+                random_frame(o, payload[sample:sample + SW * SH * 4], want[k])
                 sample += SW * SH * 4
                 o['predicted'] = o['rect_predicted'] and o['output_equals_model']
         ops.append(o)

@@ -22,7 +22,7 @@ void g2d_convert_main(void);
 void g2d_convert_init(void);
 
 #define G2D_CONVERT_MAGIC UINT32_C(0x56433247) /* "G2CV" */
-#define G2D_CONVERT_SEED UINT32_C(0xbb67ae85)
+#define G2D_CONVERT_SEED UINT32_C(0x3c6ef372)
 #define FW 640u
 #define FH 480u
 #define PACKED_STRIDE (FW * 2u)

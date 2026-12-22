@@ -78,7 +78,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-20 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+21 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -102,4 +102,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797259233716568780-09fd7ce7` | 2026-12-14 | 3-3 | `ed6f39670b92` | returned | failed | run_total 34.862 s, outputs 3, connected 0, flips 0 |
 | `1797918538653446155-82739fd4` | 2026-12-21 | 3-1 | `4db240d29553` | returned | failed | run_total 18.073 s, jobs 2 |
 | `1797918681502834857-ac16a83e` | 2026-12-21 | 3-1 | `f191d432116a` | returned | passed | run_total 18.059 s, jobs 2, full_owner 336.583 µs, half_owner 134.667 µs, first_attach 117 µs |
+| `1797918820064208758-07f43970` | 2026-12-21 | 3-1 | `470bd0319632` | returned | failed | run_total 18.367 s, jobs 4, random_owner 1112.75 µs |
 <!-- evidence-table:end -->
