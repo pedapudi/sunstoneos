@@ -12,7 +12,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 | Path | Evidence and limits |
 | --- | --- |
 | I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation and overrun. It verifies rollback after partial clock setup and failed DMA submission, including a cyclic failure after enable. A channel that ignores disable fails shutdown after a 10 ms drain timeout in the model. The current owner still needs physical qualification. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
-| I2S0 finite output | The [shared owner model](../../checks/dma-audio-owner.py) checks one 48 kHz stereo period, the silent tail, concurrent RAM copy, cancellation and failed drain. The [experimental playback interface](../i2s.md#finite-output) has no board evidence. |
+| I2S0 finite output | The [internal loopback](../i2s.md#internal-playback-check) on 3-3 verified 2,048 ordered sample words plus eight silent words in each 16 kHz mode, mono and stereo. Both DMA channels stopped. Pins were disabled. [Audio evidence](../evidence/audio.jsonl) `1797920818124279114-cdf5beef` and `1797921783441754049-73aaf830`. The [shared owner model](../../checks/dma-audio-owner.py) covers 48 kHz, concurrent RAM copy, cancellation and failed drain. |
 | I2S0 internal loopback on port 3-3 | A standalone board diagnostic copied 72 receive periods in three 16 kHz mono, 32-bit rounds and exercised cyclic cancellation, drain and raw-ring overrun. The controller routed its transmit pattern internally. [Audio evidence](../evidence/audio.jsonl) |
 | I2S0 biased header input on port 3-3 | A returning OS fixture captured 8,192 zero samples in four 4,096-byte periods at 16 kHz mono. Open took 738 µs and capture through stop took 514.143 ms for 512 ms of nominal audio. The fixture drained DMA0 and returned to ROM. The pull-down on the empty input supplied defined silence. [Audio evidence](../evidence/audio.jsonl) |
 | Application PCM replay | The generic capture API accepts recorded PCM from application memory and can pace delivery against cumulative sample duration. The OS can exercise the external speech recognizer with recorded 16 kHz mono input while microphone hardware is unavailable. [Replay check](../../checks/os-audio-replay.py) · [Application ABI](../../include/sunstone_app.h) |
@@ -49,7 +49,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 return for each result.
 
 <!-- evidence-table:begin -->
-9 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+14 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -62,4 +62,9 @@ return for each result.
 | `1796980580783607303-d1100aed` | 2026-12-11 | 3-3 | `b4c7e4eda661` | watchdog-reset | failed | run_total 21.264 s, owner_stage 4, dma_phase 7, dma_result 4 |
 | `1796980857671345831-7f724b80` | 2026-12-11 | 3-3 | `d71ccbb2681c` | watchdog-reset | failed | run_total 22.711 s, owner_stage 4, dma_phase 7, dma_result 4 |
 | `1796981094280788464-dfa4e4a6` | 2026-12-11 | 3-3 | `6e66bf6ffe9f` | returned | passed | run_total 24.094 s, application_open 738 µs, capture_and_stop 514143 µs, nominal_payload_time 512000 µs, captured_frames 8192 count, period_frames 2048 count, copied_periods 4 count, application_wakes 4 count, nonzero_samples 0 count |
+| `1797920333834437371-e8b1a0de` | 2026-12-21 | 3-3 | `417ed425d803` | watchdog-reset | failed | run_total 19.806 s, fault_step 12, detail 6 |
+| `1797920558949491511-15871371` | 2026-12-21 | 3-3 | `ba29f6e2a18e` | returned | failed | run_total 18.278 s, samples 2048, silent 8, mismatches 0, queue_count 1983, drain_count 2112, fifo_free 56 words, queue_ista 0, drain_ista 80 |
+| `1797920818124279114-cdf5beef` | 2026-12-21 | 3-3 | `bdf2c813e9f5` | returned | passed | run_total 18.015 s, samples 2048, silent 8, mismatches 0, queue_count 1983, drain_count 2112, fifo_free_at_drain 128 words, elapsed 133079 µs |
+| `1797921648556890480-a78432a8` | 2026-12-21 | 3-3 | `3879030b0d6c` | watchdog-reset | failed | run_total 18.24 s, channels 2, drain_count 1056, fault 0 x12000420 |
+| `1797921783441754049-73aaf830` | 2026-12-21 | 3-3 | `21c8888e7413` | returned | passed | run_total 18.171 s, channels 2, samples 2048, silent 8, mismatches 0, queue_count 991, queue_buffered 72 words, drain_count 1056, drain_buffered 0 words, elapsed 66774.2 µs |
 <!-- evidence-table:end -->

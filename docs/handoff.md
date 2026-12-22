@@ -44,17 +44,17 @@ passed all of them. Host models check software behavior. Only the
 | [Scheduler](status/scheduler.md), [locks](status/scheduler-locks.md) and [latency](status/latency.md) | Local precise waits and one-shot timers are integrated. The fast control interrupt met its timing goal. | Task wakes exceeded the 10 µs p99.99 goal. Recheck CPU0 idle timing and lock delays under load |
 | [Memory and DMA](status/memory-dma.md), [large regions](status/large-regions.md) | The GPU and media owners hold allocations in the ledger. Host checks cover late completion, early close and retained buffers. | Qualify buffer retirement and fault containment on each DMA master |
 | [Power and thermal](status/power-thermal.md) | The CPU stepped down and recovered at a 44 °C test trip with both accelerator queues open. | Production trips, live accelerator transitions and management firmware handoff |
-| [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, bounded restart and recognition parity | Graphics under load, bounded recovery and live power transitions |
-| [NPU](status/npu.md) | Numerical inference, joined jobs spanning two fetches, queue backpressure and idle clock gating | Distinct operations across fetches and recovery under load. Clock gating leaves the power domain on |
+| [GPU](status/gpu.md) | Compute, offscreen triangle replay, native Vulkan cube rendering, two-client restart after an injected timeout and recognition parity | Graphics under load, bounded recovery and live power transitions |
+| [NPU](status/npu.md) | Numerical inference, Swish and multiply across two fetches, backpressure and idle clock gating | Production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover selection of identical serial devices. | Concurrent camera and control timing, removal under load and additional devices |
 | [Storage](status/storage.md) | 200 MHz SDR104 reads on both ports, scoped writes, remount, recovery after two resets and card boot | Interrupted installation, updated filesystem behavior and longer service operation |
 | [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and voice with emulated peers | External access-point loss, profile coexistence, real headset capture and long sessions |
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
-| [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. Host checks cover finite I2S0 output using shared DMA. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
+| [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified mono and stereo playback at 16 kHz. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
 | [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
-| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, G2D planar YU12 colour and bounds, and packed YUYV scaling on the board | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
+| [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, shared VE0 to G2D conversion of a saved 1080p JPEG, and packed YUYV scaling on the board | Active HDMI flips and shutdown, DSI and DisplayPort service integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | Earlier empty-port probe reached PHY lock and returned | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
@@ -89,20 +89,22 @@ passed all of them. Host models check software behavior. Only the
 
 **Application placement.** The OS preserves the affinity requested at init.
 Pin an NPU queue producer to `ss_npu_core()` before opening the queue. On
-3-1 the [two-fetch ReLU pair](npu.md#prepare-the-two-fetch-relu-pair)
-returned to ROM with both outputs correct after gated idle and replay.
-The long pair showed no speedup. A separate [GPU run](status/gpu.md)
+3-1 the [two-fetch Swish and multiply pair](npu.md#prepare-swish-and-multiplication-across-two-fetches)
+verified both outputs after gated idle and replay. The [speech workload](status/mimus.md)
+alternated 90 and 512 frames for 210 transcriptions on eight CPU workers with
+NPU assistance. A separate [GPU run](status/gpu.md)
 on 3-1 completed 40,056 jobs and verified all 520 vector output words.
 The queue shut down cleanly. The serial p99 reached 109.167 µs against
-a 50 µs goal. Next check GPU fault recovery with traffic outstanding.
+a 50 µs goal. The injected timeout
+caught a peer completion pending. Recovery from a stalled GPU with active
+DMA still needs proof.
 
 **Sustained concurrency.** The [one-minute comparisons](status/latency.md#control-work-under-sustained-load)
 on 3-1 met every GPADC0 read deadline with five streams and both queues
-advancing. Moving the reader from CPU4 to CPU7 lowered p99.99 wake time
-from 52.792 to 29.625 µs. Keep CPU7 for the shared-core diagnostic.
-For the 10 µs goal, separate timer dispatch, rescheduling and wait cleanup
-before changing the scheduler. Test a quiet core separately and account
-for any displaced memory traffic. Physical GPIO response remains open.
+advancing. The timer-only wait on CPU7 had 25.542 µs p99.99 wake latency.
+Rescheduling dominated the seven slowest wakes. For the 10 µs goal,
+distinguish preemption from kernel lock contention before changing the
+scheduler. Check a quiet core and account for displaced memory traffic. Physical GPIO response remains open.
 
 **Cooling under load.** With the [44 °C test trip](designs/concurrent-accel.md#passive-cooling-with-live-queues),
 the GPU drained three jobs, the NPU kept working and both queues resumed
@@ -129,9 +131,9 @@ explains coverage and reuse.
    [Backup and approval rules](goal.md)
 2. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
    and an undriven header pin 36. Use the idle case without a camera.
-   With a webcam, run `camera` and then `decode`. Four saved 1080p JPEGs
-   passed 4:2:2 parsing and preparation. Check decoded pixels for the same
-   frame before extending the [inference pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
+   With a webcam, run `camera` and then `decode`. The [saved frame check](status/display-g2d.md#g2d)
+   covers decoded planes and every scaled pixel. Check buffer reuse and
+   sustained rate on the [live pipeline](reviews/robotics-and-inference.md#run-a-media-pipeline).
    Measure missed deadlines and physical GPIO timing. Keep submitted HDMI
    frames immutable through shutdown. Verify DMA retirement and the
    [halted readback rules](designs/failure-return.md) before trusting a snapshot.

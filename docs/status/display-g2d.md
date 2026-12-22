@@ -53,6 +53,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 
 | Operation | Board-demonstrated scope on port 3-1 |
 | --- | --- |
+| JPEG decode to scaled colour | A saved 1920 × 1080 4:2:2 frame passed directly from VE0 to G2D in a shared YU12 allocation. All 129,600 ARGB words matched the CPU calculation from the returned planes. [Frame 32](../evidence/display-g2d.jsonl) `1797920665544171161-e695ac3f`. |
 | Open, close and fill | Returning open and close. ARGB8888 fill matched the expected CRC and completed 11.5 µs after launch. |
 | Blit | Two jobs in one session, including ARGB8888 to BGRA8888. The blender zeroes fully transparent pixels. With rectangle cache maintenance the measured owner times were 1,031 µs for the first blit, including 359 µs for IOMMU attach, and 106 µs for the warm blit. |
 | Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. Flips and mixed mixer/rotator use have host coverage. |
@@ -71,7 +72,7 @@ Prove allocation retirement and mixed mixer/rotate operation, then check
 decimation and real camera input still require physical evidence. The [planar conversion path](../g2d-os.md#camera-frame-conversion)
 accepts the JPEG decoder's YU12 (I420) output with an even height and
 suitable pitch. Tightly packed rows require a width divisible by eight.
-Check chroma phase with a spatially varying pattern and an actual JPEG frame.
+Qualify additional scale ratios and sustained live input.
 NV12 input and YUV rotation remain unsupported.
 
 ## Evidence
@@ -81,7 +82,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-22 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+24 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -107,4 +108,6 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797918681502834857-ac16a83e` | 2026-12-21 | 3-1 | `f191d432116a` | returned | passed | run_total 18.059 s, jobs 2, full_owner 336.583 µs, half_owner 134.667 µs, first_attach 117 µs |
 | `1797918820064208758-07f43970` | 2026-12-21 | 3-1 | `470bd0319632` | returned | failed | run_total 18.367 s, jobs 4, random_owner 1112.75 µs |
 | `1797919171817707322-e774e994` | 2026-12-21 | 3-1 | `11efcf283e8a` | returned | passed | run_total 18.476 s, jobs 4, checked_pixels 50176, mismatches 0, random_owner 1112.92 µs, random_launch_to_irq 1036.38 µs |
+| `1797920440697655134-ae2e65e2` | 2026-12-21 | 3-1 | `96bcf22b8278` | returned | failed | run_total 22.377 s, width 1920 px, height 1080 px, wrong_pixels 5642 pixels, decode 14043.9 µs, convert 7407.67 µs |
+| `1797920665544171161-e695ac3f` | 2026-12-21 | 3-1 | `96bcf22b8278` | returned | passed | run_total 22.127 s, pixels 129600 pixels, wrong_pixels 0 pixels, max_y_error 1 code, decode 13667.2 µs, convert 7405.75 µs, handoff_with_crc 12084.2 µs, total 33157.2 µs |
 <!-- evidence-table:end -->

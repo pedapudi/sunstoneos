@@ -124,7 +124,7 @@ boundary. The two rounds give no evidence of a throughput gain.
 Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl).
 
 <!-- evidence-table:begin -->
-122 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+123 records in `docs/evidence/npu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -250,4 +250,5 @@ Board results and their run conditions are in [npu.jsonl](../evidence/npu.jsonl)
 | `1796968885579385349-5949127f` | 2026-12-11 | 3-3 | `7e0a9e6f96ae` | returned | passed | run_total 82.209 s, compute 250.701 ms, native_setup 7.36 ms, decode 3.117 ms, prepare 62.899 ms, jobs 772, idle_resumes 2, longest_resume 10 us |
 | `1797897086865254850-1ed8e15c` | 2026-12-21 | 3-1 | `ef18508d35cd` | watchdog-reset | failed | run_total 27.724 s, producer_core 2, irq_core 1 |
 | `1797897496365777912-fafaa229` | 2026-12-21 | 3-1 | `87d6130f5f6f` | returned | passed | run_total 29.138 s, producer_core 1, idle_gates 3, idle_resumes 3, idle_resume_max 7 us, wrong_first_output_bytes 0, wrong_output_bytes 0, first_joined_job 60907.3 us, joined_job 60926.1 us, dependent_pair 60883.7 us, retained 0 |
+| `1797921040770381976-cdcac335` | 2026-12-21 | 3-1 | `edeb4038cf9d` | returned | passed | run_total 29.516 s, joined 94391.2 µs, pair 94395.3 µs, first 94399.1 µs, gates 3, resumes 3, max_resume 7 µs, intermediate_errors 0 bytes, final_errors 0 bytes |
 <!-- evidence-table:end -->

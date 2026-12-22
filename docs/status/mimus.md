@@ -55,7 +55,7 @@ The table indexes retained board results. The acceptance summary reports
 92.670 ms as the upper median of six pacing runs.
 
 <!-- evidence-table:begin -->
-16 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+17 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -75,4 +75,5 @@ The table indexes retained board results. The acceptance summary reports
 | `1797902540945539507-da3233bb` | 2026-12-21 | 3-1 | `dfcda9f69b9b` | returned | passed | run_total 82.943 s, audio 20.46 s, frames 512 frames, total 249051 µs, compute_time 248991 µs, load 184586 µs, npu_prepare 43352 µs, native_setup 2054 µs, jobs 772 jobs, copy_step 58038 µs, copy 72197 µs, tables 36124 µs, job_time 148807 µs, realtime_factor 0.012173 x |
 | `1797902839046937469-d62f16fa` | 2026-12-21 | 3-1 | `bd708822f279` | returned | passed | run_total 55.379 s, audio 20.46 s, frames 512 frames, total 4.83465e+06 µs, compute_time 4.83459e+06 µs, load 184670 µs, realtime_factor 0.236298 x, gpu_jobs 336 jobs |
 | `1797917407238779442-fcf738b1` | 2026-12-21 | 3-1 | `21b458a7565b` | returned | passed | run_total 82.632 s, audio 20.46 s, frames 512 frames, total 249164 µs, compute_time 249102 µs, load 184593 µs, npu_prepare 43684 µs, native_setup 2053 µs, jobs 772, copy_step 57895 µs |
+| `1797920291857289479-556b2ffc` | 2026-12-21 | 3-1 | `64d5a0425d2f` | returned | passed | run_total 113.831 s, load 184613 µs, short 42006 µs, long 249046 µs, elapsed 30.2184 s, short_repeats 104, long_repeats 104, worker_jobs 124384, delays 3860, last_npu_jobs 772 |
 <!-- evidence-table:end -->

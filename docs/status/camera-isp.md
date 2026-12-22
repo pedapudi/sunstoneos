@@ -17,7 +17,7 @@ Both routes use capture DMA0. See [camera integration](../camera.md).
 | --- | --- | --- |
 | OV5640 sensor control and ten YUV422 sizes from 160 × 120 to 2592 × 1944 | Implemented. Host checks cover modeled VGA and 720p capture. | [Sensor mode reference](../evidence/camera.jsonl) and [service check](../../checks/camera-service.py) |
 | OV5647 640 × 480 RAW10 | Implemented. Host checks cover both module control polarities and one-plane delivery. | [Service check](../../checks/camera-service.py) |
-| Four-slot capture, IRQ wake, cache maintenance and guarded IOMMU mappings | The host model covers normal capture and buffer retention on failed DMA or VIPP shutdown, translation faults and failed fault scans. | [Service check](../../checks/camera-service.py) and [application](../../apps/camera-capture/main.c) |
+| Four-slot capture, IRQ wake, cache maintenance and guarded IOMMU mappings | The host model covers normal capture and buffer retention if capture or VIPP stays active. Detach checks for pending and prior translation faults under the IOMMU lock and fails closed on a failed scan. | [Service check](../../checks/camera-service.py) and [application](../../apps/camera-capture/main.c) |
 | ISP0 idle clock/reset control | A standalone probe on port 3-3 configured 324 MHz and restored the entry reset and PLL words. The measured control work took 8.905 ms. | [Board evidence](../evidence/camera-isp.jsonl) |
 | ISP0 processing from memory | Driver and host comparison retained. No OS image links the driver. A replay board run stopped before the frame trigger. | [ISP0 driver and qualification](../camera-isp0.md) |
 | CSI sensor-to-memory capture | Unqualified. Neither A733 board has a CSI module attached. | [Connector wiring and acceptance](../camera.md) |

@@ -103,7 +103,7 @@ Board records name the workload, image, conditions, result and retirement
 scope. [Evidence rules](../evidence.md), [GPU records](../evidence/gpu.jsonl)
 
 <!-- evidence-table:begin -->
-58 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+59 records in `docs/evidence/gpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -164,5 +164,6 @@ scope. [Evidence rules](../evidence.md), [GPU records](../evidence/gpu.jsonl)
 | `1797019104045361102-25adb198` | 2026-12-11 | 3-1 | `11c6fe2af096` | returned | passed | run_total 24.73 s, gemm_f32 2.42 GMAC/s, gemm_f16 7.67 GMAC/s, gemm_i8_f32_exact 5.07 GMAC/s, gemm_i32_exact 2.72 GMAC/s, conv2d_f32 2.64 GMAC/s |
 | `1797057668141702478-fbaf4f9f` | 2026-12-12 | 3-1 | `2a75d01b691a` | returned | passed | run_total 24.419 s, gemm_i8_f32_exact 7.173 GMAC/s, gemm_i8_outputs_exact 66048, gemm_f32 9.132 GMAC/s, gemm_i32_exact 6.213 GMAC/s, conv2d_f16 7.142 GMAC/s |
 | `1797062579904221309-5d1ac21a` | 2026-12-12 | 3-1 | `d96ddfd50d7a` | returned | passed | run_total 25.065 s, gemm_i8_f32_exact 8.078 GMAC/s, gemm_i8_outputs_exact 66048, gemm_f32 9.158 GMAC/s, gemm_f32_local 7.532 GMAC/s |
+| `1797921291498875331-a5f34ad7` | 2026-12-21 | 3-1 | `e5378fcb4651` | returned | passed | run_total 18.699 s, pending_peer 11 µs, recoveries 1, verified_jobs 2, words_per_job 65 words, checksum 8840 |
 | `1797898471624297720-2aded398` | 2026-12-22 | 3-1 | `72ac5e20863e` | returned | passed | run_total 20.198 s, jobs 40056, verified_words 520, busy_retries 0, submit_p50 3.542 µs, submit_p99 4.25 µs, serial_p50 103.667 µs, serial_p99 109.167 µs, pipeline 9610.61 jobs/s, batch8_submit_per_job 0.851 µs, batch64_submit_per_job 0.716 µs, batch8_per_job 13.058 µs, batch64_per_job 3.359 µs, gpu_off 1 |
 <!-- evidence-table:end -->
