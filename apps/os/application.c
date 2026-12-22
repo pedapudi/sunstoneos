@@ -281,21 +281,21 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
 {
     /* UINT64_MAX asks for no deadline of the caller's own (sunstone_app.h). The deadline wait refuses UINT64_MAX. */
     if(until==UINT64_MAX)until=OS_NO_DEADLINE_US;
-    /* A deadline already passed returns at once, however old it is (sunstone_app.h). The supervisor's certificate covers
-     * a wait from now on, and refuses one that ended more than the window ago (board_service_blocked_wait). */
-    const uint64_t now=sunstone_deadline_now_us();
-    if(until<now)until=now;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.wake_on_time=wake_on_time};
     const int is_main=self.task==main_task;
-    if(is_main&&certified){
-        if(!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))return SUNSTONE_DEADLINE_ERROR;
-    }
     os_wait_begin(&self);
-    int result=0;
+    int result=SUNSTONE_DEADLINE_NOTIFIED;
     const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
     if(!kept&&!(ready&&ready(context))){
-        result=is_main?sunstone_deadline_wait_until(until):
-                       sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
+        /* An old deadline returns at once. Its supervision window starts now. */
+        const uint64_t now=sunstone_deadline_now_us();
+        if(until<now)until=now;
+        /* Certification names the next recorded wait. A pending hint or
+         * satisfied predicate must leave the previous certificate intact. */
+        if(is_main&&certified&&!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))
+            result=SUNSTONE_DEADLINE_ERROR;
+        else result=is_main?sunstone_deadline_wait_until(until):
+                            sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     }
     os_wait_end(&self);
     return result;
@@ -441,6 +441,24 @@ static int live_changed(void){return application_entry_ready()!=0;}
 void ss_wait_until(uint64_t until)
 {
     if(application_wait_until(until)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+}
+int ss_sleep_until(uint64_t until)
+{
+    if(until>=OS_NO_DEADLINE_US)return 0;
+    if(!until)return 1;
+    /* Keep device hints pending for the next event wait. Each main task
+     * certificate must be followed by its matching recorded deadline wait. */
+    const int is_main=xTaskGetCurrentTaskHandle()==main_task;
+    do{
+        if(is_main){
+            if(sunstone_deadline_now_us()>=until)return 1;
+            if(!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))return 0;
+        }
+        const int result=is_main?sunstone_deadline_wait_until(until):
+            sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
+        if(result!=SUNSTONE_DEADLINE_NOTIFIED)return result==SUNSTONE_DEADLINE_EXPIRED;
+    }while(sunstone_deadline_now_us()<until);
+    return 1;
 }
 void ss_usb_wait(uint32_t wait_us)
 {

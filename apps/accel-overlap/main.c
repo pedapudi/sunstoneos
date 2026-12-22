@@ -275,7 +275,7 @@ static void reset(struct accel_overlap_distribution *d, uint32_t *histogram)
 
 #ifdef SUSTAINED_SWEEP
 /* Read the onboard divider at absolute 1 ms releases. Never replay stale
- * samples after preemption. Use the physical counter epoch of ss_wait_until. */
+ * samples after preemption. Use the physical counter epoch of ss_sleep_until. */
 static void control_worker(void *arg)
 {
     (void)arg;
@@ -294,8 +294,8 @@ static void control_worker(void *arg)
         control_stamps.dispatch = 0;
         control_stamps.resumed = 0;
         control_stamps.due = due * TICKS_US;
-        uint64_t woke;
-        while ((woke = ss_counter_ticks()) < due * TICKS_US) ss_wait_until(due);
+        if (!ss_sleep_until(due)) fail(0x0a6, release);
+        const uint64_t woke = ss_counter_ticks();
         control_stamps.due = 0;
         const uint64_t wake = woke - due * TICKS_US;
         if (wake >= period) {

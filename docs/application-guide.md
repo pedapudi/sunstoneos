@@ -244,7 +244,9 @@ up to the larger of 16 and the template's alignment, plus 16. An image with no
   can use it. A worker without a local timer or registered slot uses a timeout
   rounded up past the deadline to a kernel tick. A device hint can return the
   wait early. Use the clock or the device's readiness predicate to decide when
-  to continue.
+  to continue. For periodic work, use `ss_sleep_until` with a finite deadline
+  in the same units. It waits through device hints and returns 1 at or after
+  the deadline. Handle a return of 0 as a failed sleep.
 - **Device completions.** A caller-owned wait and a single-client mailbox can
   have different recipients. USB host class and DMA application completions
   wake the main task. TCP socket events and NPU queue events can wake their
@@ -445,7 +447,7 @@ define each call.
 | Class | Calls | Header |
 | --- | --- | --- |
 | Life cycle and supervision | `ss_progress`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
-| Tasks, placement, time and CPU | `ss_main_task`, `ss_progress_window`, `ss_task_create_static_affinity_set`, `ss_main_core`, `ss_worker_cores`, `ss_npu_core`, `ss_wait_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
+| Tasks, placement, time and CPU | `ss_main_task`, `ss_progress_window`, `ss_task_create_static_affinity_set`, `ss_main_core`, `ss_worker_cores`, `ss_npu_core`, `ss_wait_until`, `ss_sleep_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
 | Memory | `ss_memory_acquire`, `ss_memory_release`, `ss_pool_usage` (the OS-wide pools' in-use counts, for a leak check) | [sunstone_app.h](../include/sunstone_app.h) |
 | Files on the volume | `ss_storage_mounted`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`; POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |

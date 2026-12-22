@@ -14,12 +14,22 @@ static TaskHandle_t main_task;
 static atomic_uint main_wake_pending;
 static uint64_t os_application_window_us=1000000;
 enum {OS_TASK_APPLICATION};
-static unsigned complete,progresses,waits,race,past,certificates;
+static unsigned complete,progresses,waits,race,past,certificates,refuse;
+static uint64_t expected_sequence;
 static void os_wake(TaskHandle_t);
 static int board_service_blocked_until(unsigned service,uint64_t until)
 {
     /* As apps/os/services.c: no certificate for a wait whose end and window have passed. */
-    if(past)return until>host_time_us();
+    if(refuse){
+        if(race)os_wake(main_task);
+        return 0;
+    }
+    if(past){
+        struct sunstone_deadline_record r;
+        assert(sunstone_deadline_owner_record(main_task,&r)&&!r.failed&&!r.armed);
+        expected_sequence=r.sequence+1;
+        return until>host_time_us();
+    }
     /* An application wait without a deadline of its own: the far deadline plus the application's window. */
     assert(service==OS_TASK_APPLICATION&&until==OS_NO_DEADLINE_US+os_application_window_us);
     if(race){complete=1;os_wake(main_task);}
@@ -63,7 +73,8 @@ static void owner(void *unused)
     assert(sunstone_deadline_register());
     if(!race){host_run_at(1000000,observe,NULL);host_run_at(2000000,publish,NULL);}
     application_wait_for(done,1);
-    assert(complete&&progresses==1&&waits==(race?0u:1u));
+    /* A publication during certification now reaches the registered waiter. */
+    assert(complete&&progresses==1&&waits==1&&!main_wake_pending);
     assert(host_time_us()==(race?0u:2000000u));
     assert(!waiters);
 }
@@ -115,9 +126,69 @@ static void overdue_owner(void *unused)
     (void)os_application_wait_overdue(finished,NULL);
     assert(complete&&certificates==before&&host_time_us()==1000000&&!waiters);
 }
+static void sleep_hint(void *task)
+{
+    assert(eTaskGetState(task)==eBlocked);
+    assert(!waiters);
+    if(task==main_task){
+        struct sunstone_deadline_record r;
+        assert(main_wake_pending&&sunstone_deadline_owner_record(task,&r));
+        assert(r.armed&&r.sequence==expected_sequence);
+    }
+    os_wake(task);
+    if(task!=main_task)xTaskNotifyGiveIndexed(task,SS_NOTIFY_DEADLINE);
+}
+static void sleeper(void *unused)
+{
+    (void)unused;
+    TaskHandle_t self=xTaskGetCurrentTaskHandle();
+    assert(!ss_sleep_until(OS_NO_DEADLINE_US)&&!ss_sleep_until(UINT64_MAX));
+    assert(ss_sleep_until(0)&&!host_time_us());
+    for(unsigned main=0;main<2;++main){
+        if(main){
+            main_task=self;
+            assert(sunstone_deadline_register());
+            os_wake(self); /* A hint before registration and one while blocked. */
+        }
+        xTaskNotifyGive(self);
+        const uint64_t until=host_time_us()+3500+(main?os_application_window_us:0);
+        host_run_at(until-2500,sleep_hint,self);
+        assert(ss_sleep_until(until));
+        const uint64_t now=host_time_us();
+        assert(now>=until&&!waiters&&main_wake_pending==main);
+        assert(ulTaskNotifyTake(pdTRUE,0)==1);
+        assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+        assert(ss_sleep_until(1)&&host_time_us()==now);
+        if(main){
+            struct sunstone_deadline_record r;
+            assert(now==until&&certificates==1&&waits==1);
+            assert(sunstone_deadline_owner_record(self,&r)&&!r.armed&&!r.failed);
+            assert(r.sequence==expected_sequence&&r.deadline_us==until&&r.woken_us==until);
+            assert(application_wait_until(now+1000)==SUNSTONE_DEADLINE_NOTIFIED);
+            assert(!main_wake_pending&&!waiters&&certificates==1&&r.sequence==expected_sequence);
+            complete=1;
+            assert(application_wait_until_unless(now+1000,done)==SUNSTONE_DEADLINE_NOTIFIED);
+            assert(!waiters&&certificates==1&&sunstone_deadline_owner_record(self,&r));
+            assert(r.sequence==expected_sequence&&r.deadline_us==until&&r.woken_us==until);
+            assert(waits==1&&host_time_us()==now);
+        }else assert(!certificates&&!waits);
+    }
+    refuse=1;
+    assert(!ss_sleep_until(host_time_us()+1000)&&!waiters);
+    race=1;
+    assert(application_wait_until(host_time_us()+1000)==SUNSTONE_DEADLINE_ERROR);
+    assert(!waiters&&!main_wake_pending&&waits==1);
+    assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+}
 int main(int argc,char **argv)
 {
     host_timer_handler(sunstone_deadline_irq);
+    if(argc>1&&!strcmp(argv[1],"sleep")){
+        past=1;
+        host_rtos_run(sleeper,NULL,4,6000000);
+        puts("PASS timer sleeps preserve main task hints and match supervision records");
+        return 0;
+    }
     if(argc>1&&!strcmp(argv[1],"overdue")){
         host_rtos_run(overdue_owner,NULL,4,6000000);
         puts("PASS an overdue wait carries no certificate and still ends with the call");

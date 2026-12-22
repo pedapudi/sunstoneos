@@ -489,6 +489,12 @@ void ss_usb_wait(uint32_t wait_us);
  * on a CPU without one rounds its timeout up past the deadline to a kernel tick. Wake hints
  * may return early; recheck the operation after each return. */
 void ss_wait_until(uint64_t absolute_us);
+/* Sleep to a finite deadline in the same epoch. Device hints do not end
+ * the sleep. Returns 1 when the deadline has passed, including at entry,
+ * or 0 on failure or a deadline at or above UINT64_MAX / 24. The main
+ * task retains supervision while blocked and keeps pending device hints
+ * for its next event wait. Workers need no event subscription. */
+int ss_sleep_until(uint64_t absolute_us);
 struct ss_usb_serial_buffer {
     uint64_t token, sequence;
     const uint8_t *data;
