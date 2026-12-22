@@ -49,6 +49,12 @@ def main():
                 layout['bisect'] = {'stage': 3, 'limit': 7}
             raw = struct.pack('<8Q', *words) + (tail if size == 96 else b'')
             result = decoder.decode_captured(raw, layout, 123, 456, failure_return=version == 4)
+            assert 'dcdc4_uv' not in result
+            if version in (1, 4):
+                low = words.copy()
+                low[7] = 800000 if version == 1 else 800000 << 32 | 2
+                rejected(f'marker-{version}-{size}', lambda: decoder.decode_captured(
+                    struct.pack('<8Q', *low) + raw[64:], layout, 123, 456, failure_return=version == 4))
             assert ('owner_waits' in result) == (size == 96)
             if size == 96:
                 assert result['owner_waits']['idle_notification_wakes_per_second'] == 3
