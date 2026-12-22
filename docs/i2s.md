@@ -26,12 +26,17 @@ transmit progress and rejects underrun or overrun through that observation.
 A delayed interrupt can therefore fail a run.
 
 The manual describes TXCNT as a count of writes into the FIFO (§17.1.8.11).
-[Internal loopback measurements](evidence/audio.jsonl) show a count below
-the submitted length at queue end and above it after the FIFO emptied.
-The owner allows time for a full FIFO and one frame in flight. It then
-requires 128 free FIFO words, a count at least as large as the submitted
-sample count including silence, and no overrun. Underrun during this drain
-can indicate the end of silence. A successful `ss_i2s_play_done` also
+[Internal loopback measurements](evidence/audio.jsonl) indicate that TXCNT
+advances once per frame, even after the FIFO empties. Each stereo frame
+takes two FIFO words. The 2,056 words including silence therefore require
+1,028 stereo frames or 2,056 mono frames.
+
+At queue end, the remaining frames must fit in the 128-word FIFO and
+one frame in flight. The owner allows time for this maximum of 65 stereo
+or 129 mono frames. It then requires 128 free words, a frame count at
+least as large as the submitted frame count including silence, and no
+overrun. Underrun during this drain can indicate the end of silence.
+A successful `ss_i2s_play_done` also
 requires DMA retirement. External timing and the last data frame on PB7
 still need a logic analyzer.
 

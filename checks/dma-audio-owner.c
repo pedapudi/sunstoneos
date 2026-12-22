@@ -1238,7 +1238,8 @@ static void test_output(void)
     struct os_audio_stream_config cfg = {
         .format = {48000u, 2u, 16u, {0}}, .period_bytes = sizeof(samples), .playback = samples,
     };
-    enum { GOOD, DELAYED, SHORT, STUCK, NO_PROGRESS, UNDERRUN, LATE_UNDERRUN, CANCEL, PIN_BUSY, STOP_FAILED };
+    enum { GOOD, DELAYED, SHORT, STUCK, NO_PROGRESS, TOO_EARLY, TOO_LATE,
+           UNDERRUN, LATE_UNDERRUN, CANCEL, PIN_BUSY, STOP_FAILED };
     for (unsigned mode = GOOD; mode <= STOP_FAILED; ++mode) {
         reset_all();
         boot_services(1);
@@ -1283,11 +1284,15 @@ static void test_output(void)
         if (mode == GOOD) verify_copy_still_works();
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending |= 4u;
-        /* Queue end with 64 words buffered and a stereo frame in flight.
-         * A delayed IRQ can instead see the last frame or even underrun. */
+        /* A full 128-word FIFO plus one frame in flight leaves 65 of
+         * 1028 stereo frames outstanding. Test both limits and one beyond. */
         const int delayed = mode == DELAYED || mode == UNDERRUN || mode == LATE_UNDERRUN;
-        reg_i2s[I2S_TXCNT / 4u] = mode == NO_PROGRESS ? 0 : 2056u - (delayed ? 2u : 66u);
-        reg_i2s[I2S_FSTA / 4u] = (delayed ? 128u : 64u) << 16;
+        uint32_t queued = delayed ? 1028u : 963u;
+        if (mode == NO_PROGRESS) queued = 0;
+        if (mode == TOO_EARLY) queued = 962;
+        if (mode == TOO_LATE) queued = 1029;
+        reg_i2s[I2S_TXCNT / 4u] = queued;
+        reg_i2s[I2S_FSTA / 4u] = (delayed ? 128u : 0u) << 16;
         underrun_at_drq_disable = mode == LATE_UNDERRUN;
         if (mode == UNDERRUN) reg_i2s[I2S_ISTA / 4u] = BIT(6);
         pump_owner(4);
@@ -1295,7 +1300,7 @@ static void test_output(void)
         if (good || mode == STUCK || mode == SHORT) {
             assert(!ss_i2s_play_done() && active_pin_leases && !reg_i2s[I2S_ICTL / 4u]);
             if (mode != STUCK) reg_i2s[I2S_FSTA / 4u] = 128u << 16;
-            reg_i2s[I2S_TXCNT / 4u] = mode == SHORT ? 2048u : 2056u + (delayed ? 128u : 64u);
+            reg_i2s[I2S_TXCNT / 4u] = mode == SHORT ? 1027u : queued + 65u;
             reg_i2s[I2S_ISTA / 4u] = BIT(6);
             sim_now_us += 1355; /* 65 frames take 1354.17 us, plus clock truncation. */
             pump_owner(4);
@@ -1304,8 +1309,9 @@ static void test_output(void)
             pump_owner(4);
         }
         assert(ss_i2s_play_done() == (good ? 1 : -1));
-        if (mode == SHORT) assert(audio_quiesce.value == ((AUD_F_TX_DRAIN_COUNT << 24) | 2048u));
-        if (mode == NO_PROGRESS) assert(audio_quiesce.value == (AUD_F_TX_QUEUE_COUNT << 24));
+        if (mode == SHORT) assert(audio_quiesce.value == ((AUD_F_TX_DRAIN_COUNT << 24) | 1027u));
+        if (mode == NO_PROGRESS || mode == TOO_EARLY || mode == TOO_LATE)
+            assert(audio_quiesce.value == ((AUD_F_TX_QUEUE_COUNT << 24) | queued));
         if (good) {
             assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
             assert(!ss_i2s_play_done());
@@ -1384,7 +1390,7 @@ void ss_wait_until(uint64_t until)
         sim_now_us = audio->period_deadline_us;
         reg_i2s[I2S_ISTA / 4u] = BIT(6);
     }
-    reg_i2s[I2S_TXCNT / 4u] = (uint32_t)((sim_now_us - tx_start_us) * 16000u / 1000000u) * channels;
+    reg_i2s[I2S_TXCNT / 4u] = (uint32_t)((sim_now_us - tx_start_us) * 16000u / 1000000u);
     pump_owner(4);
 }
 
@@ -1400,9 +1406,9 @@ static void test_loopback(void)
         assert(main_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario != RX_STALL) {
             assert(result.channels == (scenario == MONO ? 1 : 2));
-            assert(result.queue_end.txcnt == 2056u - 64u && !result.queue_end.ista);
-            assert(result.queue_end.txcnt + result.channels + 128u - (result.queue_end.fsta >> 16) == 2056);
-            assert(result.drain.txcnt > 2056 && result.drain.ista == BIT(6));
+            assert(result.queue_end.txcnt == (2056u - 64u) / result.channels && !result.queue_end.ista);
+            assert((result.queue_end.txcnt + 1u) * result.channels + 128u - (result.queue_end.fsta >> 16) == 2056);
+            assert(result.drain.txcnt > 2056u / result.channels && result.drain.ista == BIT(6));
             assert(result.drain.fsta == (128u << 16));
             assert(!result.leading && result.silent == 8u - (scenario == BAD_TAIL));
             assert(result.mismatches == (scenario == SWAPPED ? 2048 : scenario == BAD_LAST));

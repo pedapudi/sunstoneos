@@ -765,8 +765,8 @@ static void step_cyclic(int irq_event)
     }
 }
 
-/* A733 §17.1.8.11 describes FIFO writes, but the board counter advances
- * with the serializer even after the FIFO empties (docs/i2s.md). Read the
+/* Despite the FIFO-write description in A733 §17.1.8.11, TXCNT advances
+ * once per frame even after the FIFO empties (docs/i2s.md). Read the
  * sticky W1C errors after the count so a late IRQ cannot hide an underrun.
  * FSTA counts free words (§17.1.8.7). The reads are not an atomic snapshot. */
 static struct i2s_tx_observation observe_tx(void)
@@ -806,7 +806,7 @@ static void step_finite(int irq_event)
             loop_rx.complete = 1;
         }
     }
-    const unsigned tx_words = audio->period_frames * audio->wire.channels + TX_TAIL_WORDS;
+    const unsigned tx_frames = audio->period_frames + TX_TAIL_WORDS / audio->wire.channels;
     if (tx && audio->tx_draining) {
         if (!timed_out) return;
         const struct i2s_tx_observation end = observe_tx();
@@ -815,7 +815,7 @@ static void step_finite(int irq_event)
          * can advance beyond it, so require a lower bound and an empty FIFO. */
         if ((end.ista & BIT(5)) || ((end.fsta >> 16) & 255u) != TX_FIFO_WORDS)
             (void)audio_fault(AUD_F_FIFO, 5);
-        else if (end.txcnt < tx_words)
+        else if (end.txcnt < tx_frames)
             (void)audio_fault(AUD_F_TX_DRAIN_COUNT, end.txcnt);
         else if (SUNSTONE_I2S_LOOPBACK && !loop_rx.complete)
             (void)audio_fault(AUD_F_TIMEOUT, 20);
@@ -832,21 +832,22 @@ static void step_finite(int irq_event)
     if (tx) {
         if (!i2s_drq(0)) { (void)audio_fault(AUD_F_I2S_CFG, 5); return; }
         /* Queue end proves the full descriptor transferred (§13.1.4.3).
-         * The freshly reset counter must show progress. FIFO and serializer
-         * can still hold samples. Reject underrun even on delayed delivery. */
+         * At most a full FIFO and one frame in flight can remain. Bound
+         * the lag by capacity because FSTA can change after reading TXCNT.
+         * Reject underrun even on delayed delivery. */
         const struct i2s_tx_observation queued = observe_tx();
         if (SUNSTONE_I2S_LOOPBACK) i2s_queue_end = queued;
         if (queued.ista & 0x60u) { (void)audio_fault(AUD_F_FIFO, 6); return; }
-        if (!queued.txcnt || queued.txcnt > tx_words) {
+        const unsigned drain_frames = TX_FIFO_WORDS / audio->wire.channels + 1u;
+        if (!queued.txcnt || queued.txcnt > tx_frames || tx_frames - queued.txcnt > drain_frames) {
             (void)audio_fault(AUD_F_TX_QUEUE_COUNT, queued.txcnt);
             return;
         }
-        /* Allow a full FIFO plus a frame in flight. The time source rounds
-         * down to whole microseconds, so add one after rounding duration up. */
+        /* The time source rounds down to whole microseconds, so add one
+         * after rounding the maximum drain duration up. */
         audio->tx_draining = 1;
-        const unsigned frames = TX_FIFO_WORDS / audio->wire.channels + 1u;
         audio->period_deadline_us = os_owner_now_us() + 1u +
-            (frames * 1000000u + audio->wire.rate_hz - 1u) / audio->wire.rate_hz;
+            (drain_frames * 1000000u + audio->wire.rate_hz - 1u) / audio->wire.rate_hz;
         return;
     }
 
