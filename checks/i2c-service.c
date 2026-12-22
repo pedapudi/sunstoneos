@@ -49,7 +49,7 @@ static void exit_critical(void)
 #define taskEXIT_CRITICAL() exit_critical()
 struct os_quiesce { unsigned faults; uint32_t site, value; };
 struct os_owner_call;
-struct os_owner { TaskHandle_t task; struct os_owner_call *head, *tail; struct os_quiesce quiesce; uint64_t bound_us; };
+struct os_owner { TaskHandle_t task; unsigned priority; struct os_owner_call *head, *tail; struct os_quiesce quiesce; uint64_t bound_us; };
 #define OS_OWNER_LEASE_US 50000u
 #define OS_OWNER_LOCK_US 10000u
 enum os_quiesce_owner { OS_QUIESCE_I2C };

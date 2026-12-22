@@ -53,7 +53,6 @@
 #define VE_OWNER UINT64_C(0x5645450000000001) /* "VEE", lease owner of the rail, clocks and domain row */
 #define VE_MODULE UINT32_C(0x81000000)         /* CCU 0xa80: gate, mux 1 (PLL_VE1), divider 1 */
 #define VE_MODULE_HZ UINT32_C(624000000)       /* the vendor point, A733_VIDEO_VENDOR_HZ */
-#define VE_PRIORITY OS_PRIORITY_VIDEO_ENCODE   /* scheduler band 1 */
 #define VE_GUARD 4096u /* an unmapped page on each side of every encoder buffer, in memory and in device addresses */
 #define VE_TOKEN VE_OWNER
 #define VE_IRQ_ARMED UINT64_MAX
@@ -1123,8 +1122,9 @@ int os_video_encode_start(void)
      * back to back from each command to its target or the 10,000 us bound. */
     if(!a733_power_domains_measure_transitions(&providers.domains))return 0;
 #endif
+    owner.priority=OS_PRIORITY_VIDEO_ENCODE;
     owner.task=os_guarded_task_create_affinity(os_video_encode_task,"os-video-encode",4096,
-        NULL,VE_PRIORITY, &owner_tcb,os_elastic_affinity());
+        NULL,owner.priority, &owner_tcb,os_elastic_affinity());
     os_elastic_track(owner.task);
     return owner.task!=NULL;
 }
