@@ -93,7 +93,7 @@ static int sweep(const char *path, const char *mode)
         base->bytes = offsetof(struct accel_overlap_sustained_result, trace);
     }
     run.control = (struct accel_overlap_control){
-        .core = 4, .min_code = 112, .max_code = 4095, .wake_over_10us = 3,
+        .core = base->version == 9 ? 4 : 7, .min_code = 112, .max_code = 4095, .wake_over_10us = 3,
         .wake_p9999 = 201, .response_p9999 = 615,
         .wake = {ACCEL_OVERLAP_RELEASES, 0, 0, 24, 49, 97, 151, 241},
         .response = {ACCEL_OVERLAP_RELEASES, 0, 0, 280, 305, 421, 505, 23999},

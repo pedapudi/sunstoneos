@@ -101,6 +101,10 @@ def main():
             assert 'control' not in r and r['progress']['ok'] and r['progress']['intervals'] == 60
         elif mode == 'v9':
             assert 'segments' not in r['control'] and r['control']['deadlines_met']
+            assert r['control']['core'] == 4
+            big = bytearray(raw)
+            struct.pack_into('<I', big, host.V7_BYTES + 28, 7)
+            assert host.decode(big)['control']['core'] == 7 and not host.failures(host.decode(big))
     progress = r['progress']
     assert progress['ok'] and not r['in_range'] and progress['intervals'] == 60
     assert progress['minimum_per_interval'] == dict(ticks=23999760, gpu_jobs=20000, npu_jobs=30000,
@@ -152,9 +156,8 @@ def main():
         assert host.failures(decoded) == evidence['errors']
         assert not evidence['ok'] and any(reason in error for error in evidence['errors']), evidence
 
-    big = bytearray(raw)
-    struct.pack_into('<I', big, start + 28, 7)
-    assert host.decode(big)['control']['core'] == 7 and not host.failures(host.decode(big))
+    assert control['core'] == 7
+    reject(start + 28, 4, 'core')
     reject(host.V9_BYTES, 60000, 'pairing')
     reject(host.V9_BYTES + 4, 1, 'totals')
     reject(host.V9_BYTES + 32, 5, 'slot')
