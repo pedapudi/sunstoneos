@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402,F401  Refuses to run with assertions disabled.
 
-GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:os-usb-ledger}',
+GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:card-profile}',
               '--sd-recovery-image', '{elf:os-deadline-owners}', '--output', '{output}']]
 CHECK_INPUTS = ['checks/os-boot-record.py', 'apps/os/admission.c', 'include/a733_admission_refusal.h',
                 'include/a733_board_application.h', 'platform/a733-smp-cached/boot.h', 'apps/os/large_sd.c',

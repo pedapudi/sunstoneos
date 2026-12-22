@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'checks'))
 import harness  # noqa: E402  Refuses to run with assertions disabled.
 
-GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:os-usb-ledger}', '--output', '{output}']]
+GATE_RUNS = [['--image', '{elf:sup}', '--image', '{elf:card-profile}', '--output', '{output}']]
 CHECK_INPUTS = ['apps/os/admission.c', 'apps/os/continue.S', 'apps/os/link.patch']
 GPR = [UC_ARM64_REG_X0 + i for i in range(29)] + [UC_ARM64_REG_X29, UC_ARM64_REG_LR]
 SENTINEL = 0x47fff000
