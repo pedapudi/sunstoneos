@@ -23,4 +23,4 @@ target_link_libraries(sunstone-a733-os-all-services-station PRIVATE sunstone-os-
 add_sunstone_application(all-services
   SOURCES "${all_services_dir}/main.c" "${all_services_vectors}"
   INCLUDE_DIRECTORIES "${cpu_npu_dir}" "${all_services_dir}/../queue-add"
-  LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-storage sunstone-a733-os-all-services-station)
+  LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-all-services-station)

@@ -655,8 +655,7 @@ target_link_libraries(sunstone-a733-os-sd PRIVATE sunstone-os-settings)
 list(APPEND os_external_inputs "${os_root}/apps/os/large_sd.c")
 # The storage service (apps/os/storage.c, include/sunstone_storage.h): the card's FAT32 data partition, mounted when the OS
 # starts, writable inside the fence its MBR gives (drivers/storage/a733_storage_fence.c), and the one FAT32 writer for SSH, the
-# settings and the application. An image links it when its application lists sunstone-a733-os-storage in LIBRARIES; the
-# definition puts its start entry in the image's tables (apps/os/os-services.h).
+# settings and the application. Every image links this service. Its definition adds the startup entry (apps/os/os-services.h).
 set(os_storage_sources apps/os/storage.c network/ssh/ssh_files.c drivers/storage/fat32_rw.c drivers/storage/sunstone_fs.c)
 list(TRANSFORM os_storage_sources PREPEND "${os_root}/")
 add_library(sunstone-a733-os-storage OBJECT EXCLUDE_FROM_ALL ${os_storage_sources})

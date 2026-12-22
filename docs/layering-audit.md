@@ -59,11 +59,9 @@ keep deliberate hardware test exceptions explicit.
 [Application selection](../cmake/a733-os.cmake) and
 [OS core composition](../cmake/sunstone-os-core.cmake)
 
-The image already links SD and FAT32 for every application. Several
-registrations still list them explicitly, and the image function removes
-those entries before linking. Migrate any remaining callers that follow the
-older convention before removing that compatibility handling.
-[Image link function](../cmake/sunstone-image.cmake)
+The [image build](../cmake/sunstone-image.cmake) links SD and FAT32 once
+for every application. External registrations can still list those services
+explicitly. The image build discards the duplicate entries.
 
 ### Storage ownership and shell dependencies
 

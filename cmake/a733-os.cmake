@@ -257,7 +257,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "ssh-shell")
   endif()
   add_sunstone_application(ssh-shell
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/ssh-shell/main.c"
-    LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-storage sunstone-a733-os-ssh-bluetooth)
+    LIBRARIES sunstone-a733-os-ssh sunstone-a733-os-ssh-bluetooth)
   add_sunstone_image(sunstone-a733-os-ssh-shell APPLICATION ssh-shell)
   target_sources(sunstone-a733-os-ssh-shell PRIVATE "${SUNSTONE_SOURCE_ROOT}/apps/os/core_load.c")
 elseif(SUNSTONE_APPLICATION STREQUAL "large-region-test")
@@ -337,8 +337,7 @@ elseif(SUNSTONE_APPLICATION STREQUAL "storage-check")
   # card, read and rewritten each run. It writes the card, so the runner needs the coordinator's approval record for its
   # bounds (tools/storage_bounds.py).
   add_sunstone_application(storage-check
-    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-check/main.c"
-    LIBRARIES sunstone-a733-os-storage)
+    SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/storage-check/main.c")
   add_sunstone_image(sunstone-a733-os-storage-check APPLICATION storage-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "storage-fs-test")
   # Qualifies the storage service's file calls (include/sunstone_storage.h) on the volume.
