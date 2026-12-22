@@ -1252,7 +1252,7 @@ static void test_output(void)
         boot_services(1);
         cfg.periods = 1;
         assert(!os_audio_stream_configure(&cfg));
-        assert(ss_i2s_play_done() == -1);
+        assert(ss_i2s_play_done() == -1 && ss_i2s_play_stop() == -1);
         assert(ss_i2s_play(44100, 2, samples, sizeof(samples)) == -1);
         assert(ss_i2s_play(48000, 2, samples, 0) == -1);
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples) + 4u) == -1);
@@ -1283,8 +1283,9 @@ static void test_output(void)
         for (unsigned i = 2048; i < 2056; ++i) assert(!src[i]);
         if (mode == CANCEL || mode == STOP_FAILED) {
             reject_disable = mode == STOP_FAILED;
-            assert(!os_audio_stream_stop());
+            assert(!ss_i2s_play_stop());
             pump_owner(4);
+            assert(ss_i2s_play_stop() == (reject_disable ? -1 : 1));
             assert(ss_i2s_play_done() == -1 && os_audio_failed() == reject_disable);
             trigger_os_stop();
             assert(active_pin_leases == (mode == STOP_FAILED));
@@ -1325,6 +1326,13 @@ static void test_output(void)
             /* A single stereo frame fits before the first clock. The caller
              * can recycle its source, and a busy submit must leave it intact. */
             assert(task_wakes == 1);
+            /* Cancellation before the owner runs also wakes the submitter.
+             * No hardware starts, and a new request can use the same pages. */
+            assert(ss_i2s_play(48000, 2, samples, sizeof samples) == 1);
+            assert(!ss_i2s_play_stop());
+            pump_owner(4);
+            assert(task_wakes == 2 && ss_i2s_play_stop() == 1 && ss_i2s_play_done() == -1);
+            assert(!hw_dma.ch[0].enable && !active_pin_leases);
             int16_t frame[2] = {13, -7};
             assert(ss_i2s_play(48000, 2, frame, sizeof frame) == 1);
             frame[0] = 0;
@@ -1341,7 +1349,7 @@ static void test_output(void)
             reg_i2s[I2S_TXCNT / 4u] = 8;
             sim_now_us = audio->period_deadline_us;
             pump_owner(4);
-            assert(ss_i2s_play_done() == 1 && task_wakes == 2);
+            assert(ss_i2s_play_done() == 1 && task_wakes == 3);
         }
         assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[0].irq_en);
         trigger_os_stop();
@@ -1372,9 +1380,17 @@ void ss_finish(const void *record, size_t bytes)
     longjmp(finished, 1);
 }
 
+void ss_fail(uint32_t detail) { fprintf(stderr, "loopback failure %#x\n", detail); abort(); }
 void ss_wait_until(uint64_t until)
 {
     assert(sim_now_us < until);
+    if (copy_has_pending_req() || atomic_load(&dma.copy.phase) == COPY_RUNNING) {
+        if (dma.copy.op == COPY_REQ_SUBMIT)
+            assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable);
+        ++sim_now_us;
+        pump_owner(4);
+        return;
+    }
     const unsigned channels = scenario == MONO ? 1u : 2u;
     const unsigned samples = scenario == MONO ? 2048u : 514u;
     const unsigned words = scenario == MONO ? 2056u : 528u;
@@ -1432,6 +1448,7 @@ static void test_loopback(void)
         memset(&result, 0, sizeof(result));
         phase = 0;
         if (!setjmp(finished)) i2s_loopback_main();
+        if (scenario != MONO) assert(result.copy_ticks && os_dma_return_ready());
         assert(task_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario != RX_STALL) {
             const unsigned words = scenario == MONO ? 2056u : 528u;

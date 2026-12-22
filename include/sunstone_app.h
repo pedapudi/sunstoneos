@@ -261,6 +261,11 @@ size_t ss_heap_peak(void);
  * no run. Completion does not certify the signal at the external pins. */
 int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes);
 int ss_i2s_play_done(void);
+/* Cancel from the submitting task. Repeat after a wake until 1 (stopped,
+ * safe to submit another clip) or -1 (failure or no clip). A return of 0
+ * means teardown is pending. A cancelled clip never reports play_done == 1.
+ * Samples already sent cannot be recalled. */
+int ss_i2s_play_stop(void);
 /* Capture has two sources, and the open names one; the first open of a boot fixes the source and the format.
  * rate_hz 8000 to 192000, channels 1 or 2, 1 <= min_frames <= max_frames. Either open takes a PCM buffer for
  * max_frames frames from the ledger, with SS_CAPTURE_HEADROOM before it; the application's tasks can read and write the

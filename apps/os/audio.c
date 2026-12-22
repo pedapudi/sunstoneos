@@ -936,6 +936,7 @@ void os_audio_owner_step(int irq_event, int *active_out, uint64_t *deadline_out)
         audio->run = req;
         if (atomic_load_explicit(&audio->halted, memory_order_acquire) == req) {
             atomic_store_explicit(&audio->stopped, req, memory_order_release);
+            audio_wake();
             return;
         }
         audio->first = atomic_load_explicit(&audio->written, memory_order_relaxed);
@@ -1135,6 +1136,13 @@ int ss_i2s_play_done(void)
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     if (!run || atomic_load_explicit(&audio->halted, memory_order_relaxed) == run) return -1;
     return atomic_load_explicit(&audio->stopped, memory_order_acquire) == run;
+}
+
+int ss_i2s_play_stop(void)
+{
+    if (!audio || os_application_live() != 1 || !audio->client.playback || os_audio_quiesce_requested() ||
+        !atomic_load_explicit(&audio->requested, memory_order_relaxed)) return -1;
+    return os_audio_stream_stop();
 }
 
 int os_audio_stream_read(struct os_audio_period *out)

@@ -1,12 +1,15 @@
 /* Internal I2S0 serial loopback. The header outputs stay disabled. */
 #include "sunstone_app.h"
 #include "loopback.h"
+#include "sunstone_dma.h"
+#include <string.h>
 
 int16_t i2s_received[LOOP_SAMPLES + LOOP_TAIL];
 struct i2s_tx_observation i2s_queue_end, i2s_drain;
 static int16_t pattern[LOOP_SAMPLES];
 static struct {
-    uint64_t ticks;
+    /* Both intervals fit in the two-second supervision window at 24 MHz. */
+    uint32_t ticks, copy_ticks;
     int16_t queued, done;
     uint8_t leading, channels;
     uint16_t mismatches, first_mismatch, silent;
@@ -21,6 +24,32 @@ void i2s_loopback_init(void)
 {
     ss_main_task(2, 8192, SS_CORE(2));
     ss_progress_window(2000000);
+}
+
+static void await_copy(int (*step)(void), uint64_t deadline, unsigned site)
+{
+    int rc;
+    while (!(rc = step()) && ss_counter_ticks() / 24u < deadline) ss_wait_until(deadline);
+    if (rc != 1) ss_fail(site);
+}
+
+/* Post OPEN after play. The shared owner takes at most one copy command
+ * before servicing audio, so SUBMIT cannot run before playback starts. */
+static void copy_during_play(size_t bytes, uint64_t start, uint64_t deadline)
+{
+    struct ss_dma_buffers b;
+    int rc;
+    while (!(rc = ss_dma_open(&b)) && ss_counter_ticks() / 24u < deadline) ss_wait_until(deadline);
+    if (rc != 1 || b.bytes < bytes) ss_fail(0xd20);
+    memcpy(b.source, pattern, bytes);
+    while (!(rc = ss_dma_submit_bytes(bytes)) && ss_counter_ticks() / 24u < deadline) ss_wait_until(deadline);
+    if (rc != 1) ss_fail(0xd21);
+    await_copy(ss_dma_complete, deadline, 0xd22);
+    result.copy_ticks = (uint32_t)(ss_counter_ticks() - start);
+    if (ss_i2s_play_done() || memcmp(b.destination, pattern, bytes)) ss_fail(0xd23);
+    await_copy(ss_dma_reap, deadline, 0xd24);
+    await_copy(ss_dma_close, deadline, 0xd25);
+    if (ss_dma_retire() != 1) ss_fail(0xd26);
 }
 
 void i2s_loopback_main(void)
@@ -49,10 +78,11 @@ void i2s_loopback_main(void)
         /* The owner wakes this task on retirement or fault. Allow the
          * one-second DMA timeout and 500 ms for setup and teardown. */
         const uint64_t deadline = start / 24u + 1500000u;
+        if (stereo) copy_during_play(words * sizeof(*pattern), start, deadline);
         while (!(result.done = ss_i2s_play_done()) && ss_counter_ticks() / 24u < deadline)
             ss_wait_until(deadline);
     }
-    result.ticks = ss_counter_ticks() - start;
+    result.ticks = (uint32_t)(ss_counter_ticks() - start);
     if (result.done == 1) {
         result.queue_end = i2s_queue_end;
         result.drain = i2s_drain;

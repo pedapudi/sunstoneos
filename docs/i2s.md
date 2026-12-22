@@ -17,8 +17,11 @@ One application task selects capture or playback for the boot. Pass
 count. A stereo frame holds a left sample followed by a right sample.
 The call copies the samples directly into the reserved DMA pages, so the
 caller can reuse its source on return. Wait for `ss_i2s_play_done()` to
-return 1 before submitting another clip. Completion and faults wake the
-waiting task. Use a finite deadline on worker tasks, which can miss a hint
+return 1 to confirm playback. To cancel instead, call `ss_i2s_play_stop()`
+from the same task and repeat after each wake until it returns 1 (stopped)
+or −1 (failed). After a successful stop, the caller may submit another
+clip. Cancellation cannot recall samples already sent. Completion and
+faults wake the waiting task. Use a finite deadline on worker tasks, which can miss a hint
 before entering the wait. Runs have gaps between them.
 
 The [owner](../apps/os/audio.c) sends whole eight-word bursts on DMA0
@@ -69,6 +72,17 @@ words (528 words, 264 frames). Positive left samples and negative right samples 
 different steps. Any swapped slots, initial idle words or missing tail
 words fail the stereo check. Mono permits initial idle words if at least
 one silent word follows the final sample.
+
+In stereo mode, DMA0 channel 1 copies the 1,028-byte pattern between its
+reserved pages. The application requests playback before opening the copy
+channel. The owner handles one copy command and services audio before it
+can accept the next command. This puts the copy submission after audio
+startup. The application compares every copied byte and checks that
+playback is pending. At queue end at least 199 stereo frames must have
+started. Allowing for the first frame in flight leaves 198 intervals at
+16 kHz. A copy observed within those intervals (fewer than 297,000 ticks
+from the playback request) establishes overlap. Individual bus transfers
+may still occur in sequence.
 
 The diagnostic runs the same transmit checks as ordinary playback.
 It records TXCNT, ISTA and FSTA at queue end and drain. The registers
