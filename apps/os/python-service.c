@@ -21,7 +21,7 @@ static struct {
     StackType_t *stack;
     size_t stack_bytes, heap_bytes, ring_bytes;
     void (*wake_ssh)(void);
-    const struct ssh_fs *fs;
+    const struct os_file_system *fs;
     atomic_uint phase;
     atomic_bool cancel, signal;
     _Atomic uint64_t signal_input_end;
@@ -152,7 +152,7 @@ static void interpreter(void *unused)
         wake_ssh();
     }
 }
-int os_python_configure(size_t heap,size_t stack,size_t ring,const struct ssh_fs *fs,void (*wake)(void))
+int os_python_configure(size_t heap,size_t stack,size_t ring,const struct os_file_system *fs,void (*wake)(void))
 {
     if (!heap || !stack || !ring || !wake || service.enabled) return 0;
     if (stack <= configMINIMAL_STACK_SIZE * sizeof(StackType_t) || stack%sizeof(StackType_t) || stack/sizeof(StackType_t)>UINT32_MAX) return 0;

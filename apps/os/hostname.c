@@ -16,10 +16,10 @@ static int hostname_locked(char name[SS_BOARD_NAME_MAX + 1], const char *request
         size_t bytes = strlen(requested);
         if (!bytes || bytes > SS_BOARD_NAME_MAX || requested[bytes - 1] == '\n' ||
             !os_board_name_parse(label, (const uint8_t *)requested, bytes)) return -EINVAL;
-        struct ssh_file_request dir = { .op = SSH_FILE_STAT, .path = "/sunstone" };
+        struct os_file_request dir = { .op = OS_FILE_STAT, .path = "/sunstone" };
         int rc = (int)os_storage_file_call(&dir);
         if (rc == -ENOENT) {
-            dir.op = SSH_FILE_MKDIR;
+            dir.op = OS_FILE_MKDIR;
             rc = (int)os_storage_file_call(&dir);
             if (rc == -EEXIST) rc = 0;
         }

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [["--cache", "{cache}", "--output", "{output}"]]
 CHECK_INPUTS = ["checks/micropython", "cmake/micropython.cmake", "runtime/micropython",
                 "runtime/obs.c", "runtime/obs-log.c", "apps/os/python-service.c",
-                "apps/os/python-service.h", "sources.lock.json"]
+                "apps/os/python-service.h", "include/sunstone_file_request.h", "include/sunstone_storage.h", "sources.lock.json"]
 
 
 def main():

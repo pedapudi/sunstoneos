@@ -50,11 +50,12 @@ ENGINE = SHELL + ['network/ssh/ssh_drbg.c', 'network/ssh/ssh_transport.c', 'netw
                   'network/ssh/ssh_channel.c', 'network/ssh/ssh_editor.c', 'network/ssh/ssh_file_commands.c',
                   'network/ssh/ssh_crypto.c', 'network/ssh/ssh_sftp.c', 'network/ssh/ssh_mlkem.c',
                   'drivers/storage/storage_digest.c']
-CARD = ['network/ssh/ssh_files.c', 'network/ssh/ssh_identity.c', 'drivers/storage/fat32_rw.c',
+CARD = ['apps/os/volume.c', 'network/ssh/ssh_identity.c', 'drivers/storage/fat32_rw.c',
         'drivers/storage/sunstone_fs.c']
 CHECK_INPUTS = ['network/ssh', 'third_party/libcrux-mlkem768', 'drivers/storage/storage_digest.c', 'include/a733_storage_digest.h',
                 'checks/ssh-pipe.c', 'checks/ssh-console.c', 'apps/os/console.c', 'apps/os/console.h', 'checks/ssh-editor.c', 'checks/ssh-linux.c', 'checks/ssh-kat.c', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
-                'include/fat32_rw.h', 'include/sunstone_fs.h']
+                'include/fat32_rw.h', 'include/sunstone_fs.h', 'apps/os/volume.c', 'apps/os/volume.h',
+                'include/sunstone_file_request.h', 'include/sunstone_storage.h']
 # The card image: one FAT32 partition from sector CARD_BASE, 512 MiB with 4 KiB clusters (FAT32 needs 65525 clusters).
 CARD_BASE = 2048
 CARD_SECTORS = 1 << 20
@@ -72,7 +73,7 @@ def check(name, ok, detail=''):
 def build(out, monocypher):
     src = monocypher / 'src'
     flags = ['-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror', '-g', '-O1', *harness.SANITIZE,
-             f'-I{ROOT / "network/ssh"}', f'-I{ROOT / "include"}', f'-I{ROOT / "third_party/libcrux-mlkem768"}',
+             f'-I{ROOT / "network/ssh"}', f'-I{ROOT / "apps/os"}', f'-I{ROOT / "include"}', f'-I{ROOT / "third_party/libcrux-mlkem768"}',
              f'-I{src}', f'-I{src / "optional"}']
     lib = [str(src / 'monocypher.c'), str(src / 'optional/monocypher-ed25519.c')]
     for name, main, sources in [('ssh-kat', 'checks/ssh-kat.c', ['network/ssh/ssh_crypto.c',
@@ -86,7 +87,7 @@ def build(out, monocypher):
                                 ('ssh-console', 'checks/ssh-console.c', SHELL)]:
         subprocess.run([str(harness.CLANG), *flags, *(['-pthread'] if name == 'ssh-pipe' else []),
                         *(['-DREKEY_PACKETS=50'] if name == 'ssh-rekey' else []),
-                        *([f'-I{ROOT / "apps/os"}'] if name == 'ssh-console' else []), str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
+                        str(ROOT / main), *[str(ROOT / s) for s in sources], *lib,
                         '-o', str(out / name)], check=True)
 
 

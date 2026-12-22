@@ -1,19 +1,20 @@
 /* Provisioned SSH identity stored on the FAT32 volume (docs/designs/ssh.md, sections 5 and 6). */
-#include "ssh_files.h"
+#include "ssh_identity.h"
+#include "volume.h"
 #include "ssh_internal.h"
 #include "monocypher.h"
 #include "monocypher-ed25519.h"
 
 #include <errno.h>
 
-static int load_file(struct ssh_files *f, const char *path, uint8_t **data, size_t *bytes)
+static int load_file(struct os_volume *f, const char *path, uint8_t **data, size_t *bytes)
 {
     struct ss_stat st;
     int rc = ss_stat(f->volume, path, &st);
     if (rc < 0) return rc;
     if (st.is_directory || !st.size || st.size > PTRDIFF_MAX) return -EINVAL;
     const size_t size = (size_t)st.size;
-    uint8_t *p = f->env->alloc(f->env->ctx, size);
+    uint8_t *p = f->alloc(NULL, size);
     if (!p) return -ENOMEM;
     /* The security metadata has its own read cursor on the same mounted volume. Clients may hold every
      * public file descriptor during a transfer. */
@@ -21,7 +22,7 @@ static int load_file(struct ssh_files *f, const char *path, uint8_t **data, size
     size_t got = 0;
     if (fwr_read_cursor(f->volume->volume, &cursor, path, 0, p, size, &got) || got != size) {
         crypto_wipe(p, size);
-        f->env->release(f->env->ctx, p, size);
+        f->release(NULL, p, size);
         return -EIO;
     }
     *data = p;
@@ -95,7 +96,7 @@ static bool public_matches(const uint8_t *p, size_t n, const uint8_t pub[32])
     return key && !memcmp(key, pub, 32u);
 }
 
-static int legacy_identity(struct ssh_files *f, uint8_t seed[32])
+static int legacy_identity(struct os_volume *f, uint8_t seed[32])
 {
     uint8_t *raw, pub[32];
     size_t n;
@@ -106,12 +107,12 @@ static int legacy_identity(struct ssh_files *f, uint8_t seed[32])
     const long decoded = unarmor(raw, n);
     const bool valid = decoded > 0 && private_seed(raw, (size_t)decoded, seed, pub);
     crypto_wipe(raw, n);
-    f->env->release(f->env->ctx, raw, n);
+    f->release(NULL, raw, n);
     if (!valid) return -EINVAL;
     rc = load_file(f, "/ssh/host_ed25519.pub", &raw, &n);
     if (!rc) {
         if (!public_matches(raw, n, pub)) rc = -EINVAL;
-        f->env->release(f->env->ctx, raw, n);
+        f->release(NULL, raw, n);
     }
     if (rc < 0) {
         crypto_wipe(seed, 32u);
@@ -121,7 +122,7 @@ static int legacy_identity(struct ssh_files *f, uint8_t seed[32])
 }
 
 /* seed holds a fresh candidate from the seeded generator; it is published when the card has no seed yet. */
-static int card_seed(struct ssh_files *f, bool writable, uint8_t seed[32])
+static int card_seed(struct os_volume *f, bool writable, uint8_t seed[32])
 {
     static const char path[] = "/sunstone/ssh/host_key";
     static const char temp[] = "/sunstone/ssh/host_key.tmp";
@@ -143,7 +144,7 @@ static int card_seed(struct ssh_files *f, bool writable, uint8_t seed[32])
     return rc < 0 ? rc : ss_rename(f->volume, temp, path);
 }
 
-int ssh_files_identity(struct ssh_files *f, uint8_t seed[32], bool writable)
+int ssh_files_identity(struct os_volume *f, uint8_t seed[32], bool writable)
 {
     int rc;
     if (!f->identity_dir && f->legacy_dir) return legacy_identity(f, seed);
@@ -152,10 +153,10 @@ int ssh_files_identity(struct ssh_files *f, uint8_t seed[32], bool writable)
         if (!f->config_dir) {
             rc = ss_mkdir(f->volume, "/sunstone");
             if (rc < 0) return rc;
-            if ((rc = ssh_files_directory(f, "/sunstone", &f->config_dir)) < 0) return rc;
+            if ((rc = os_volume_directory(f, "/sunstone", &f->config_dir)) < 0) return rc;
         }
         if ((rc = ss_mkdir(f->volume, "/sunstone/ssh")) < 0 ||
-            (rc = ssh_files_directory(f, "/sunstone/ssh", &f->identity_dir)) < 0) return rc;
+            (rc = os_volume_directory(f, "/sunstone/ssh", &f->identity_dir)) < 0) return rc;
     }
     rc = card_seed(f, writable, seed);
     struct fwr_volume *v = f->volume->volume;
@@ -164,12 +165,10 @@ int ssh_files_identity(struct ssh_files *f, uint8_t seed[32], bool writable)
     return rc;
 }
 
-int ssh_files_login_keys(struct ssh_files *f, const uint8_t **keys, size_t *bytes)
+int ssh_files_login_keys(struct os_volume *f, uint8_t **keys, size_t *bytes)
 {
-    ssh_files_forget_keys(f);
+    *keys = NULL;
+    *bytes = 0;
     const char *path = f->identity_dir ? "/sunstone/ssh/authorized_keys" : "/ssh/authorized_keys";
-    if (load_file(f, path, &f->login_keys, &f->login_keys_bytes) < 0) return 0;
-    *keys = f->login_keys;
-    *bytes = f->login_keys_bytes;
-    return 1;
+    return load_file(f, path, keys, bytes) == 0;
 }

@@ -16,9 +16,9 @@ from ssh import card_image
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['checks/storage-service.c', 'checks/ssh.py', 'checks/host_rtos.py', 'checks/host',
                 'apps/os/storage.c', 'apps/os/storage.h', 'apps/os/owner-memory.h', 'apps/os/board-name.c', 'include/sunstone_board_name.h',
-                'network/ssh/ssh_file_request.h', 'network/ssh/ssh_files.c', 'network/ssh/ssh_files.h',
+                'include/sunstone_file_request.h', 'apps/os/volume.c', 'apps/os/volume.h', 'network/ssh/ssh_identity.h',
                 'network/ssh/ssh_identity.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_crypto.c',
-                'network/ssh/ssh_internal.h', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
+                'network/ssh/ssh.h', 'network/ssh/ssh_internal.h', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',
                 'apps/os/sd-file-region.h', 'apps/os/wifi-card.h', 'apps/os/os-boot.h',
                 'include/sunstone_storage.h']
 
@@ -29,7 +29,7 @@ def main():
     out = parser.parse_args().output.resolve()
     crypto = host_rtos.CACHE / 'sources/monocypher-4.0.2/src'
     test = host_rtos.build(out, ['checks/storage-service.c', 'apps/os/storage.c', 'apps/os/board-name.c',
-                                 'network/ssh/ssh_files.c',
+                                 'apps/os/volume.c',
                                  'network/ssh/ssh_identity.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_crypto.c',
                                  crypto / 'monocypher.c', crypto / 'optional/monocypher-ed25519.c',
                                  'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c'], 'storage-service',

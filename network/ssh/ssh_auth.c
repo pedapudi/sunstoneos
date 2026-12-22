@@ -66,18 +66,23 @@ static bool line_grants(struct ssh_conn *c, const uint8_t *p, size_t n, const ui
 static bool authorized(struct ssh_conn *c, const uint8_t *blob, size_t blob_len)
 {
     const struct ssh_env *env = &c->server->env;
-    const uint8_t *data = NULL;
+    if (!env->authorized_keys) return false;
+    uint8_t *data = NULL;
     size_t n = 0;
-    if (!env->authorized_keys || !env->authorized_keys(env->ctx, &data, &n) || !data) return false;
+    enum ssh_keys keys = env->authorized_keys(env->ctx, &data, &n);
+    if (keys == SSH_KEYS_NONE || !data) return false;
+    bool granted = false;
     size_t start = 0;
     for (size_t i = 0; i <= n; i++) {
         if (i < n && data[i] != '\n') continue;
         size_t end = i;
         if (end > start && data[end - 1] == '\r') end--;
-        if (line_grants(c, data + start, end - start, blob, blob_len)) return true;
+        granted = line_grants(c, data + start, end - start, blob, blob_len);
+        if (granted) break;
         start = i + 1;
     }
-    return false;
+    if (keys == SSH_KEYS_OWNED) env->release(env->ctx, data, n);
+    return granted;
 }
 
 /* The key blob of an ssh-ed25519 key: string "ssh-ed25519", string key (32 bytes) (RFC 8709 4). */

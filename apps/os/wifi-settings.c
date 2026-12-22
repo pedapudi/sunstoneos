@@ -23,9 +23,9 @@ int os_wifi_survey(struct os_wifi_scan *scan)
     return radio_call(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_SCAN, .wifi_scan=scan});
 }
 
-static int path_op(enum ssh_file_op op, const char *path)
+static int path_op(enum os_file_op op, const char *path)
 {
-    return (int)os_storage_settings_file_call(&(struct ssh_file_request){.op=op, .path=path});
+    return (int)os_storage_settings_file_call(&(struct os_file_request){.op=op, .path=path});
 }
 
 int os_wifi_apply(const struct os_wifi_update *update)
@@ -36,11 +36,11 @@ int os_wifi_apply(const struct os_wifi_update *update)
     os_settings_lock();
     int rc;
     if (update->record) {
-        rc = path_op(SSH_FILE_MKDIR, "/sunstone");
-        if (!rc || rc == -EEXIST) rc = path_op(SSH_FILE_MKDIR, "/sunstone/wifi");
+        rc = path_op(OS_FILE_MKDIR, "/sunstone");
+        if (!rc || rc == -EEXIST) rc = path_op(OS_FILE_MKDIR, "/sunstone/wifi");
         if (!rc || rc == -EEXIST)
             rc = os_storage_file_replace(path, "/sunstone/wifi/.new", update->record, OS_WIFI_CARD_BYTES);
-    } else rc = path_op(SSH_FILE_REMOVE, path);
+    } else rc = path_op(OS_FILE_REMOVE, path);
     if (!rc && !radio_call(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_UPDATE, .wifi_update=update}))
         rc = OS_WIFI_DEFERRED;
     os_settings_unlock();

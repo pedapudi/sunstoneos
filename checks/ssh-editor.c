@@ -102,18 +102,18 @@ void ssh_shell_free_path(struct ssh_chan *ch, char *s)
 {
     discard(ch, s, strlen(s) + 1);
 }
-int ssh_file_call(struct ssh_chan *ch, void **ticket, struct ssh_file_request *r, long *result)
+int ssh_file_call(struct ssh_chan *ch, void **ticket, struct os_file_request *r, long *result)
 {
-    if ((fixture.hold_open && r->op == SSH_FILE_OPENDIR) || (fixture.hold_read && r->op == SSH_FILE_READDIR)) {
+    if ((fixture.hold_open && r->op == OS_FILE_OPENDIR) || (fixture.hold_read && r->op == OS_FILE_READDIR)) {
         if (!*ticket) { *ticket = ch; ++fixture.pending; }
         return 0;
     }
     if (*ticket) { *ticket = NULL; --fixture.pending; }
-    if (r->op == SSH_FILE_OPENDIR) {
+    if (r->op == OS_FILE_OPENDIR) {
         fixture.next_entry = 0;
         *result = 3;
     } else {
-        assert(r->op == SSH_FILE_READDIR && r->fd == 3);
+        assert(r->op == OS_FILE_READDIR && r->fd == 3);
         static const char *const names[] = {"file one", "subdir", "bad\033[31m"};
         if (fixture.next_entry < sizeof names / sizeof *names) {
             const char *name = names[fixture.next_entry++];
@@ -164,7 +164,7 @@ int main(void)
         .config = {.line_bytes = 64, .history_bytes = 9, .complete_object = registry},
         .env = {.alloc=reserve, .release=discard}
     };
-    const struct ssh_file_ops dummy = {0};
+    const struct os_file_ops dummy = {0};
     server.config.files = &dummy;
     struct ssh_conn conn = {.server = &server};
     char line[64];

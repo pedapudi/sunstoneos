@@ -1,24 +1,22 @@
-/* The file interface over the SDK's file service (ssh_files.h). The service's rules carry through: a file open for
- * writing takes bytes only at its end, a rename stays within one directory and replaces its target, and a file has a
- * size and a type but no times. */
-#include "ssh_files.h"
+/* Blocking file operations and access policy for the mounted FAT32 volume. */
+#include "volume.h"
 
 #include <errno.h>
 #include <string.h>
 
-struct ssh_files_dir {
-    struct ssh_files_dir *next;
+struct os_volume_dir {
+    struct os_volume_dir *next;
     int id;
     struct ss_dir position;
 };
 
-static struct ssh_files *of(void *ctx) { return ctx; }
+static struct os_volume *of(void *ctx) { return ctx; }
 
 enum path_use { PATH_READ, PATH_WRITE, PATH_REPLACE };
 
 /* Compare the resolved directory rather than its spelling so a FAT short name or different case cannot
  * bypass the identity boundary. All paths reaching this adapter already have their dot components resolved. */
-static int path_access(struct ssh_files *f, const char *path, enum path_use use)
+static int path_access(struct os_volume *f, const char *path, enum path_use use)
 {
     if (f->settings_access || (!f->config_dir && !f->legacy_dir) || !path[1]) return 0;
     char prefix[2u * (FWR_NAME_MAX + 1u) + 1u];
@@ -73,14 +71,14 @@ static int path_access(struct ssh_files *f, const char *path, enum path_use use)
 
 static int files_open(void *ctx, const char *path, unsigned flags)
 {
-    const enum path_use use = flags & (SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_TRUNCATE) ? PATH_WRITE : PATH_READ;
+    const enum path_use use = flags & (SS_FILE_WRITE | SS_FILE_CREATE | SS_FILE_TRUNCATE) ? PATH_WRITE : PATH_READ;
     const int access = path_access(of(ctx), path, use);
     if (access < 0) return access;
-    int o = (flags & SSH_FS_WRITE) ? ((flags & SSH_FS_READ) ? SS_O_RDWR : SS_O_WRONLY) : SS_O_RDONLY;
-    if (flags & SSH_FS_CREATE) o |= SS_O_CREAT;
-    if (flags & SSH_FS_TRUNCATE) o |= SS_O_TRUNC;
-    if (flags & SSH_FS_EXCLUSIVE) o |= SS_O_EXCL;
-    if (flags & SSH_FS_APPEND) o |= SS_O_APPEND;
+    int o = (flags & SS_FILE_WRITE) ? ((flags & SS_FILE_READ) ? SS_O_RDWR : SS_O_WRONLY) : SS_O_RDONLY;
+    if (flags & SS_FILE_CREATE) o |= SS_O_CREAT;
+    if (flags & SS_FILE_TRUNCATE) o |= SS_O_TRUNC;
+    if (flags & SS_FILE_EXCLUSIVE) o |= SS_O_EXCL;
+    if (flags & SS_FILE_APPEND) o |= SS_O_APPEND;
     return ss_open(of(ctx)->volume, path, o);
 }
 
@@ -104,12 +102,12 @@ static long files_write(void *ctx, int fd, uint64_t offset, const void *data, si
 
 static int files_close(void *ctx, int fd) { return ss_close(of(ctx)->volume, fd); }
 
-static void to_stat(const struct ss_stat *s, struct ssh_fs_stat *st)
+static void to_stat(const struct ss_stat *s, struct os_file_stat *st)
 {
-    *st = (struct ssh_fs_stat){ .size = s->size, .directory = s->is_directory != 0 };
+    *st = (struct os_file_stat){ .size = s->size, .directory = s->is_directory != 0 };
 }
 
-static int files_stat(void *ctx, const char *path, struct ssh_fs_stat *st)
+static int files_stat(void *ctx, const char *path, struct os_file_stat *st)
 {
     const int access = path_access(of(ctx), path, PATH_READ);
     if (access < 0) return access;
@@ -119,7 +117,7 @@ static int files_stat(void *ctx, const char *path, struct ssh_fs_stat *st)
     return rc;
 }
 
-static int files_fstat(void *ctx, int fd, struct ssh_fs_stat *st)
+static int files_fstat(void *ctx, int fd, struct os_file_stat *st)
 {
     struct ss_stat s;
     int rc = ss_fstat(of(ctx)->volume, fd, &s);
@@ -127,31 +125,31 @@ static int files_fstat(void *ctx, int fd, struct ssh_fs_stat *st)
     return rc;
 }
 
-static struct ssh_files_dir **find_dir(struct ssh_files *f, int id)
+static struct os_volume_dir **find_dir(struct os_volume *f, int id)
 {
-    struct ssh_files_dir **p = &f->dirs;
+    struct os_volume_dir **p = &f->dirs;
     while (*p && (*p)->id != id) p = &(*p)->next;
     return p;
 }
 
 static int files_opendir(void *ctx, const char *path)
 {
-    struct ssh_files *f = of(ctx);
+    struct os_volume *f = of(ctx);
     const int access = path_access(f, path, PATH_READ);
     if (access < 0) return access;
-    struct ssh_files_dir *d = f->env->alloc(f->env->ctx, sizeof *d);
+    struct os_volume_dir *d = f->alloc(NULL, sizeof *d);
     if (!d) return -ENOMEM;
     int rc = ss_opendir(f->volume, path, &d->position);
-    if (rc < 0) { f->env->release(f->env->ctx, d, sizeof *d); return rc; }
+    if (rc < 0) { f->release(NULL, d, sizeof *d); return rc; }
     do d->id = (int)(f->next_dir++ & 0x7fffffffu); while (*find_dir(f, d->id));
     d->next = f->dirs;
     f->dirs = d;
     return d->id;
 }
 
-static int files_readdir(void *ctx, int dir, char *name, size_t cap, struct ssh_fs_stat *st)
+static int files_readdir(void *ctx, int dir, char *name, size_t cap, struct os_file_stat *st)
 {
-    struct ssh_files_dir *d = *find_dir(of(ctx), dir);
+    struct os_volume_dir *d = *find_dir(of(ctx), dir);
     if (!d) return -EBADF;
     struct ss_stat s;
     int rc = ss_readdir(of(ctx)->volume, &d->position, name, cap, &s);
@@ -161,11 +159,11 @@ static int files_readdir(void *ctx, int dir, char *name, size_t cap, struct ssh_
 
 static int files_closedir(void *ctx, int dir)
 {
-    struct ssh_files *f = of(ctx);
-    struct ssh_files_dir **p = find_dir(f, dir), *d = *p;
+    struct os_volume *f = of(ctx);
+    struct os_volume_dir **p = find_dir(f, dir), *d = *p;
     if (!d) return -EBADF;
     *p = d->next;
-    f->env->release(f->env->ctx, d, sizeof *d);
+    f->release(NULL, d, sizeof *d);
     return 0;
 }
 
@@ -183,7 +181,7 @@ static int files_mkdir(void *ctx, const char *path)
 {
     int rc = path_access(of(ctx), path, PATH_WRITE);
     if (rc < 0) return rc;
-    struct ssh_files *f = of(ctx);
+    struct os_volume *f = of(ctx);
     rc = ss_mkdir(f->volume, path);
     if (!rc && !f->config_dir) {
         struct ss_dir config;
@@ -205,9 +203,21 @@ static int files_rename(void *ctx, const char *from, const char *to)
     return rc < 0 ? rc : ss_rename(of(ctx)->volume, from, to);
 }
 
-void ssh_files_init(struct ssh_files *f, struct ss_fs *volume, const struct ssh_env *env)
+int os_volume_directory(struct os_volume *f, const char *path, uint32_t *cluster)
 {
-    *f = (struct ssh_files){
+    struct ss_dir dir;
+    int rc = ss_opendir(f->volume, path, &dir);
+    if (rc == -ENOENT) return 0;
+    if (rc < 0) return rc;
+    if (dir.position.first == f->volume->volume->root) return -EINVAL;
+    *cluster = dir.position.first;
+    return 0;
+}
+
+int os_volume_init(struct os_volume *f, struct ss_fs *volume, void *(*alloc)(void *, size_t),
+                   void (*release)(void *, void *, size_t))
+{
+    *f = (struct os_volume){
         .fs = {
             .open = files_open,
             .read = files_read,
@@ -223,32 +233,9 @@ void ssh_files_init(struct ssh_files *f, struct ss_fs *volume, const struct ssh_
             .rmdir = files_rmdir,
             .rename = files_rename,
             .ctx = f },
-        .volume = volume, .env = env };
-}
-
-int ssh_files_directory(struct ssh_files *f, const char *path, uint32_t *cluster)
-{
-    struct ss_dir dir;
-    int rc = ss_opendir(f->volume, path, &dir);
-    if (rc == -ENOENT) return 0;
-    if (rc < 0) return rc;
-    if (dir.position.first == f->volume->volume->root) return -EINVAL;
-    *cluster = dir.position.first;
-    return 0;
-}
-
-int ssh_files_find_identity(struct ssh_files *f)
-{
-    int rc = ssh_files_directory(f, "/ssh", &f->legacy_dir);
-    if (!rc) rc = ssh_files_directory(f, "/sunstone", &f->config_dir);
-    if (!rc && f->config_dir) rc = ssh_files_directory(f, "/sunstone/ssh", &f->identity_dir);
+        .volume = volume, .alloc = alloc, .release = release };
+    int rc = os_volume_directory(f, "/ssh", &f->legacy_dir);
+    if (!rc) rc = os_volume_directory(f, "/sunstone", &f->config_dir);
+    if (!rc && f->config_dir) rc = os_volume_directory(f, "/sunstone/ssh", &f->identity_dir);
     return rc;
-}
-
-void ssh_files_forget_keys(struct ssh_files *f)
-{
-    if (!f->login_keys) return;
-    f->env->release(f->env->ctx, f->login_keys, f->login_keys_bytes);
-    f->login_keys = NULL;
-    f->login_keys_bytes = 0;
 }

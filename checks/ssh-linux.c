@@ -8,14 +8,14 @@
  *
  * With --card, SFTP and the shell's file commands serve the one FAT32 partition of the disk image IMAGE through the
  * board's own code: the FAT32 service (drivers/storage/fat32_rw.c), the SDK's file calls (sunstone_fs.c) and the
- * engine's adapter (network/ssh/ssh_files.c), with the card's 4 MiB allocation unit. At SIGTERM the server ends every
+ * volume adapter (apps/os/volume.c), with the card's 4 MiB allocation unit. At SIGTERM the server ends every
  * connection, unmounts the volume and writes "card unmounted" to standard error.
  *
  * The listening port is written to FILE once the socket listens. The authorized keys file is read at each
  * authentication. The engine's log lines go to standard error. */
 #include "../network/ssh/ssh.h"
-#include "../network/ssh/ssh_files.h"
-#include "../network/ssh/ssh_file_request.h"
+#include "../network/ssh/ssh_identity.h"
+#include "volume.h"
 #include "../network/ssh/ssh_internal.h"
 #include "fat32_rw.h"
 #include "monocypher.h"
@@ -50,23 +50,18 @@ static void release(void *ctx, void *p, size_t n) { (void)ctx; (void)n; free(p);
 static int entropy(void *ctx, uint8_t out[32]) { (void)ctx; return getrandom(out, 32, 0) == 32; }
 
 static const char *keys_path;
-static uint8_t *keys;
 static bool card_identity;
-static struct ssh_files card_files;
-static int authorized_keys(void *ctx, const uint8_t **data, size_t *n)
+static struct os_volume card_files;
+static enum ssh_keys authorized_keys(void *ctx, uint8_t **data, size_t *n)
 {
     (void)ctx;
-    if (card_identity) return ssh_files_login_keys(&card_files, data, n);
-    free(keys);
-    keys = NULL;
+    if (card_identity) return ssh_files_login_keys(&card_files, data, n) ? SSH_KEYS_OWNED : SSH_KEYS_NONE;
     FILE *f = fopen(keys_path, "rb");
-    if (!f) return 0;
-    keys = malloc(1 << 20);
-    size_t len = keys ? fread(keys, 1, 1 << 20, f) : 0;
+    if (!f) return SSH_KEYS_NONE;
+    *data = malloc(1 << 20);
+    *n = *data ? fread(*data, 1, 1 << 20, f) : 0;
     fclose(f);
-    *data = keys;
-    *n = len;
-    return keys != NULL;
+    return *data ? SSH_KEYS_OWNED : SSH_KEYS_NONE;
 }
 static void log_line(void *ctx, const char *line) { (void)ctx; fprintf(stderr, "ssh: %s\n", line); }
 
@@ -79,9 +74,9 @@ static void host_path(const char *path, char out[PATH_MAX])
     snprintf(out, PATH_MAX, "%s%s", root, path);
 }
 
-static void to_stat(const struct stat *s, struct ssh_fs_stat *st)
+static void to_stat(const struct stat *s, struct os_file_stat *st)
 {
-    *st = (struct ssh_fs_stat){ .size = (uint64_t)s->st_size, .mtime = (uint64_t)s->st_mtime,
+    *st = (struct os_file_stat){ .size = (uint64_t)s->st_size, .mtime = (uint64_t)s->st_mtime,
                                 .directory = S_ISDIR(s->st_mode), .has_mtime = true };
 }
 
@@ -90,10 +85,10 @@ static int fs_open(void *ctx, const char *path, unsigned flags)
     (void)ctx;
     char p[PATH_MAX];
     host_path(path, p);
-    int o = (flags & SSH_FS_WRITE) ? ((flags & SSH_FS_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
-    if (flags & SSH_FS_CREATE) o |= O_CREAT;
-    if (flags & SSH_FS_TRUNCATE) o |= O_TRUNC;
-    if (flags & SSH_FS_EXCLUSIVE) o |= O_EXCL;
+    int o = (flags & SS_FILE_WRITE) ? ((flags & SS_FILE_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
+    if (flags & SS_FILE_CREATE) o |= O_CREAT;
+    if (flags & SS_FILE_TRUNCATE) o |= O_TRUNC;
+    if (flags & SS_FILE_EXCLUSIVE) o |= O_EXCL;
     int fd = open(p, o, 0644);
     return fd < 0 ? -errno : fd;
 }
@@ -117,7 +112,7 @@ static long fs_write(void *ctx, int fd, uint64_t off, const void *data, size_t n
 
 static int fs_close(void *ctx, int fd) { (void)ctx; return close(fd) ? -errno : 0; }
 
-static int fs_stat(void *ctx, const char *path, struct ssh_fs_stat *st)
+static int fs_stat(void *ctx, const char *path, struct os_file_stat *st)
 {
     (void)ctx;
     char p[PATH_MAX];
@@ -128,7 +123,7 @@ static int fs_stat(void *ctx, const char *path, struct ssh_fs_stat *st)
     return 0;
 }
 
-static int fs_fstat(void *ctx, int fd, struct ssh_fs_stat *st)
+static int fs_fstat(void *ctx, int fd, struct os_file_stat *st)
 {
     (void)ctx;
     struct stat s;
@@ -149,7 +144,7 @@ static int fs_opendir(void *ctx, const char *path)
     return dirs[i] ? (int)i : -errno;
 }
 
-static int fs_readdir(void *ctx, int dir, char *name, size_t cap, struct ssh_fs_stat *st)
+static int fs_readdir(void *ctx, int dir, char *name, size_t cap, struct os_file_stat *st)
 {
     (void)ctx;
     struct dirent *e;
@@ -185,7 +180,7 @@ static int fs_rename(void *ctx, const char *from, const char *to)
     return rename(a, b) ? -errno : 0;
 }
 
-static const struct ssh_fs host_fs = { fs_open, fs_read, fs_write, fs_close, fs_stat, fs_fstat, fs_opendir,
+static const struct os_file_system host_fs = { fs_open, fs_read, fs_write, fs_close, fs_stat, fs_fstat, fs_opendir,
                                        fs_readdir, fs_closedir, fs_remove, fs_mkdir, fs_rmdir, fs_rename, NULL };
 
 /* --card: the image as the card, with the board's allocation unit and largest write. */
@@ -225,8 +220,7 @@ static int card_mount(const char *image, const struct ssh_env *env)
     uint8_t *pool = aligned_alloc(64, (size_t)CARD_FILES * CARD_BUFFER_BYTES);
     if ((r = fwr_mount(&card_volume, &c))) return r;
     if ((r = ss_fs_init_files(&card_fs, &card_volume, pool, CARD_BUFFER_BYTES, CARD_FILES))) return r;
-    ssh_files_init(&card_files, &card_fs, env);
-    return ssh_files_find_identity(&card_files);
+    return os_volume_init(&card_files, &card_fs, env->alloc, env->release);
 }
 
 static volatile sig_atomic_t stopping;
@@ -235,13 +229,13 @@ static volatile sig_atomic_t stopping;
  * runs per pass of the server's loop, so every operation is pending when it is submitted. */
 struct job {
     struct job *next;
-    struct ssh_file_request q;
+    struct os_file_request q;
     char *path, *path2;
     bool done, canceled;
     long result;
 };
 struct replacement { struct replacement *next; int fd; char *path, *path2; };
-static const struct ssh_fs *volume;
+static const struct os_file_system *volume;
 static struct job *jobs;
 static struct replacement *replacements;
 static char *copy(const char *s) { return s ? strdup(s) : NULL; }
@@ -261,11 +255,11 @@ static long close_file(int fd, bool keep)
     return rc;
 }
 
-static long run_job(struct ssh_file_request *q)
+static long run_job(struct os_file_request *q)
 {
-    const struct ssh_fs *f = volume;
+    const struct os_file_system *f = volume;
     switch (q->op) {
-    case SSH_FILE_OPEN: {
+    case OS_FILE_OPEN: {
         int fd = f->open(f->ctx, q->path, q->flags);
         if (fd >= 0 && q->path2) {
             struct replacement *r = malloc(sizeof *r);
@@ -274,19 +268,19 @@ static long run_job(struct ssh_file_request *q)
         }
         return fd;
     }
-    case SSH_FILE_READ: return f->read(f->ctx, q->fd, q->offset, q->data, q->bytes);
-    case SSH_FILE_WRITE: return f->write(f->ctx, q->fd, q->offset, q->data, q->bytes);
-    case SSH_FILE_CLOSE: return close_file(q->fd, true);
-    case SSH_FILE_STAT: return f->stat(f->ctx, q->path, &q->st);
-    case SSH_FILE_FSTAT: return f->fstat(f->ctx, q->fd, &q->st);
-    case SSH_FILE_OPENDIR: return f->opendir(f->ctx, q->path);
-    case SSH_FILE_READDIR: return f->readdir(f->ctx, q->fd, q->data, q->bytes, &q->st);
-    case SSH_FILE_CLOSEDIR: return f->closedir(f->ctx, q->fd);
-    case SSH_FILE_REMOVE: return f->remove(f->ctx, q->path);
-    case SSH_FILE_MKDIR: return f->mkdir(f->ctx, q->path);
-    case SSH_FILE_RMDIR: return f->rmdir(f->ctx, q->path);
-    case SSH_FILE_RENAME: return f->rename(f->ctx, q->path, q->path2);
-    case SSH_FILE_SYNC: break;
+    case OS_FILE_READ: return f->read(f->ctx, q->fd, q->offset, q->data, q->bytes);
+    case OS_FILE_WRITE: return f->write(f->ctx, q->fd, q->offset, q->data, q->bytes);
+    case OS_FILE_CLOSE: return close_file(q->fd, true);
+    case OS_FILE_STAT: return f->stat(f->ctx, q->path, &q->st);
+    case OS_FILE_FSTAT: return f->fstat(f->ctx, q->fd, &q->st);
+    case OS_FILE_OPENDIR: return f->opendir(f->ctx, q->path);
+    case OS_FILE_READDIR: return f->readdir(f->ctx, q->fd, q->data, q->bytes, &q->st);
+    case OS_FILE_CLOSEDIR: return f->closedir(f->ctx, q->fd);
+    case OS_FILE_REMOVE: return f->remove(f->ctx, q->path);
+    case OS_FILE_MKDIR: return f->mkdir(f->ctx, q->path);
+    case OS_FILE_RMDIR: return f->rmdir(f->ctx, q->path);
+    case OS_FILE_RENAME: return f->rename(f->ctx, q->path, q->path2);
+    case OS_FILE_SYNC: break;
     }
     return -ENOSYS;
 }
@@ -319,14 +313,14 @@ static int files_step(void)
     if (file_us && !due) due = now_us() + file_us;
     if (due && now_us() < due && !stopping) return (int)((due - now_us()) / 1000) + 1;
     due = 0;
-    const bool closes = j->q.op == SSH_FILE_CLOSE || j->q.op == SSH_FILE_CLOSEDIR;
+    const bool closes = j->q.op == OS_FILE_CLOSE || j->q.op == OS_FILE_CLOSEDIR;
     j->result = j->canceled && !closes ? -ECANCELED : run_job(&j->q);
     j->done = true;
     if (j->canceled) drop_job(j);
     return 0;
 }
 
-static int files_submit(void *ctx, const struct ssh_file_request *q, void **ticket)
+static int files_submit(void *ctx, const struct os_file_request *q, void **ticket)
 {
     (void)ctx;
     struct job *j = calloc(1, sizeof *j);
@@ -334,7 +328,7 @@ static int files_submit(void *ctx, const struct ssh_file_request *q, void **tick
     j->q.path = j->path = copy(q->path);
     j->q.path2 = j->path2 = copy(q->path2);
     j->q.data = malloc(q->bytes + 1);
-    if (q->op == SSH_FILE_WRITE) memcpy(j->q.data, q->data, q->bytes);
+    if (q->op == OS_FILE_WRITE) memcpy(j->q.data, q->data, q->bytes);
     struct job **p = &jobs;
     while (*p) p = &(*p)->next;
     *p = j;
@@ -342,14 +336,14 @@ static int files_submit(void *ctx, const struct ssh_file_request *q, void **tick
     return 0;
 }
 
-static int files_poll(void *ctx, void *ticket, struct ssh_file_request *out, long *result)
+static int files_poll(void *ctx, void *ticket, struct os_file_request *out, long *result)
 {
     (void)ctx;
     struct job *j = ticket;
     if (!j->done) return 0;
     *result = j->result;
-    if (j->result > 0 && j->q.op == SSH_FILE_READ) memcpy(out->data, j->q.data, (size_t)j->result);
-    if (j->result == 1 && j->q.op == SSH_FILE_READDIR) strcpy(out->data, j->q.data);
+    if (j->result > 0 && j->q.op == OS_FILE_READ) memcpy(out->data, j->q.data, (size_t)j->result);
+    if (j->result == 1 && j->q.op == OS_FILE_READDIR) strcpy(out->data, j->q.data);
     out->st = j->q.st;
     drop_job(j);
     return 1;
@@ -358,13 +352,13 @@ static int files_poll(void *ctx, void *ticket, struct ssh_file_request *out, lon
 static void files_cancel(void *ctx, void *ticket)
 {
     struct job *j = ticket;
-    const bool opens = j->q.op == SSH_FILE_OPEN || j->q.op == SSH_FILE_OPENDIR;
+    const bool opens = j->q.op == OS_FILE_OPEN || j->q.op == OS_FILE_OPENDIR;
     j->canceled = true;
     if (!j->done) return;
-    if (opens && j->result >= 0) files_abandon(ctx, (int)j->result, j->q.op == SSH_FILE_OPENDIR);
+    if (opens && j->result >= 0) files_abandon(ctx, (int)j->result, j->q.op == OS_FILE_OPENDIR);
     drop_job(j);
 }
-static const struct ssh_file_ops file_queue = { NULL, files_submit, files_poll, files_cancel, files_abandon };
+static const struct os_file_ops file_queue = { NULL, files_submit, files_poll, files_cancel, files_abandon };
 
 static void on_term(int sig) { (void)sig; stopping = 1; }
 
@@ -811,7 +805,6 @@ int main(int argc, char **argv)
     ssh_server_destroy(server);
     while (files_step() >= 0) {}
     if (card_image) {
-        ssh_files_forget_keys(&card_files);
         int r = fwr_unmount(&card_volume);
         fprintf(stderr, r ? "card unmount failed: %d\n" : "card unmounted\n", r);
         return r != 0;

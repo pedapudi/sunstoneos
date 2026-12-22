@@ -61,14 +61,14 @@ static void release_file(struct bond_file *file)
 
 static int read_file(struct bond_file *file, size_t extra)
 {
-    const long fd = os_storage_settings_file_call(&(struct ssh_file_request){
-        .op = SSH_FILE_OPEN, .path = SS_BOND_FILE_PATH, .flags = SSH_FS_READ,
+    const long fd = os_storage_settings_file_call(&(struct os_file_request){
+        .op = OS_FILE_OPEN, .path = SS_BOND_FILE_PATH, .flags = SS_FILE_READ,
     });
     if (fd < 0 && fd != -ENOENT)
         return (int)fd;
     int rc = 0;
     if (fd >= 0) {
-        struct ssh_file_request stat = {.op = SSH_FILE_FSTAT, .fd = (int)fd};
+        struct os_file_request stat = {.op = OS_FILE_FSTAT, .fd = (int)fd};
         rc = (int)os_storage_settings_file_call(&stat);
         if (!rc && (stat.st.directory || stat.st.size > SIZE_MAX - extra))
             rc = -EINVAL;
@@ -86,14 +86,14 @@ static int read_file(struct bond_file *file, size_t extra)
         }
     }
     if (!rc && file->bytes) {
-        const long got = os_storage_settings_file_call(&(struct ssh_file_request){
-            .op = SSH_FILE_READ, .fd = (int)fd, .data = file->data, .bytes = file->bytes,
+        const long got = os_storage_settings_file_call(&(struct os_file_request){
+            .op = OS_FILE_READ, .fd = (int)fd, .data = file->data, .bytes = file->bytes,
         });
         if (got < 0 || (size_t)got != file->bytes)
             rc = got < 0 ? (int)got : -EIO;
     }
     if (fd >= 0) {
-        const int closed = (int)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_CLOSE, .fd = (int)fd});
+        const int closed = (int)os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_CLOSE, .fd = (int)fd});
         if (!rc)
             rc = closed;
     }
@@ -150,10 +150,10 @@ static bool same_identity(const struct ss_ble_bond *a, const struct ss_ble_bond 
 static int change_bonds(const struct ss_ble_bond *identity, const struct ss_ble_bond_record *add)
 {
     static const char temp[] = "/sunstone/bt/bonds.tmp";
-    int rc = (int)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone"});
+    int rc = (int)os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_MKDIR, .path = "/sunstone"});
     if (rc < 0 && rc != -EEXIST)
         return rc;
-    rc = (int)os_storage_settings_file_call(&(struct ssh_file_request){.op = SSH_FILE_MKDIR, .path = "/sunstone/bt"});
+    rc = (int)os_storage_settings_file_call(&(struct os_file_request){.op = OS_FILE_MKDIR, .path = "/sunstone/bt"});
     if (rc < 0 && rc != -EEXIST)
         return rc;
 

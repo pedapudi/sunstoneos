@@ -10,6 +10,7 @@ GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['apps/os/ssh.c', 'apps/os/ssh-settings.c', 'apps/os/ssh-settings.h', 'apps/os/storage.h', 'apps/os/python-service.h', 'apps/os/owner-memory.h', 'apps/ssh-shell/main.c',
                 'apps/os/board-name.c', 'include/sunstone_board_name.h', 'drivers/storage/storage_digest.c',
                 'include/umem.h', 'include/sunstone_ssh.h', 'include/sunstone_fs.h',
+                'include/sunstone_file_request.h', 'include/sunstone_storage.h',
                 'network/ssh', 'network/sockring.c', 'network/sockring.h',
                 'apps/os/ssh-status.h', 'apps/os/wifi-probe.c', 'apps/os/wifi-status.h',
                 'checks/ssh-admission.c', 'checks/host_rtos.py', 'checks/host']

@@ -1,8 +1,8 @@
 #ifndef SUNSTONE_PYTHON_PORT_H
 #define SUNSTONE_PYTHON_PORT_H
-#include "ssh.h"
+#include "sunstone_file_request.h"
 struct ss_python_io {
-    const struct ssh_fs *fs;
+    const struct os_file_system *fs;
     const char *cwd;
     int (*input)(void);             /* byte, or -1 for EOF */
     size_t (*output)(const char *, size_t);

@@ -6,7 +6,8 @@
 #include "os-task.h"
 #include "os-services.h"
 #include "storage.h"
-#include "ssh_files.h"
+#include "ssh_identity.h"
+#include "volume.h"
 #include "ssh_internal.h"
 #include "sd-file-region.h"
 #include "sunstone_storage.h"
@@ -37,7 +38,7 @@ static uint8_t *ram_volume;
 static const char *host_key, *public_key;
 static size_t owner_bytes;
 static void *interrupt_open;
-static const struct ssh_file_ops *ops;
+static const struct os_file_ops *ops;
 
 static void cancel_open(void *ticket) { ops->cancel(ops->ctx, ticket); }
 
@@ -248,19 +249,17 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space, TaskFunction_
 }
 
 /* --- SSH's use of the worker (apps/os/ssh.c) ------------------------------------------------------------------- */
-struct login_request { const uint8_t **data; size_t *bytes; };
-static int login_run(struct ssh_files *f, void *context)
+static int login_run(struct os_volume *f, void *context)
 {
-    struct login_request *l = context;
-    return ssh_files_login_keys(f, l->data, l->bytes);
-}
-static int login_keys(const uint8_t **data, size_t *bytes)
-{
-    struct login_request login = {data, bytes};
-    return os_storage_exclusive(login_run, &login) == 1;
+    (void)context;
+    uint8_t *keys;
+    size_t n;
+    assert(ssh_files_login_keys(f, &keys, &n) && n > 12 && !memcmp(keys, "ssh-ed25519 ", 12));
+    f->release(NULL, keys, n);
+    return 1;
 }
 struct identity_request { uint8_t *seed; bool writable; };
-static int identity_run(struct ssh_files *f, void *context)
+static int identity_run(struct os_volume *f, void *context)
 {
     struct identity_request *r = context;
     return ssh_files_identity(f, r->seed, r->writable);
@@ -286,7 +285,7 @@ static void stop_retire(void)
     assert(r == OS_QUIESCE_DONE && os_storage_mounted() == -ENODEV);
 }
 
-static long finish(void *ticket, struct ssh_file_request *out)
+static long finish(void *ticket, struct os_file_request *out)
 {
     long result;
     while (!ops->poll(ops->ctx, ticket, out, &result))
@@ -294,14 +293,14 @@ static long finish(void *ticket, struct ssh_file_request *out)
     return result;
 }
 
-static void transfer_pair(const struct ssh_fs *f)
+static void transfer_pair(const struct os_file_system *f)
 {
     static uint8_t bytes[SSH_MIN_PAYLOAD_BYTES];
-    int fd = f->open(f->ctx, "/pair.bin", SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE);
+    int fd = f->open(f->ctx, "/pair.bin", SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_TRUNCATE);
     assert(fd >= 0);
     const size_t baseline = owner_bytes;
     for (size_t i = 0; i < sizeof bytes; ++i) bytes[i] = (uint8_t)i;
-    struct ssh_file_request r = {.op=SSH_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=bytes,.bytes=sizeof bytes};
+    struct os_file_request r = {.op=OS_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=bytes,.bytes=sizeof bytes};
     void *first, *second;
     assert(!ops->submit(ops->ctx, &r, &first));
     assert(!ops->submit(ops->ctx, &r, &second));
@@ -312,9 +311,9 @@ static void transfer_pair(const struct ssh_fs *f)
     assert(!f->close(f->ctx, fd));   /* the canceled write precedes this close */
     assert(owner_bytes == baseline);
 
-    fd = f->open(f->ctx, "/pair.bin", SSH_FS_READ);
+    fd = f->open(f->ctx, "/pair.bin", SS_FILE_READ);
     assert(fd >= 0);
-    r = (struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=0,.bytes=sizeof bytes};
+    r = (struct os_file_request){.op=OS_FILE_READ,.fd=fd,.offset=0,.bytes=sizeof bytes};
     assert(!ops->submit(ops->ctx, &r, &first));
     assert(!ops->submit(ops->ctx, &r, &second));
     assert(owner_bytes - baseline >= 2 * sizeof bytes);
@@ -333,29 +332,29 @@ static void transfer_pair(const struct ssh_fs *f)
 /* A replacement takes the original's name only through its caller's close. */
 static int replacement(const char *body)
 {
-    struct ssh_file_request r = {.op=SSH_FILE_OPEN,.path="/kept.bin.part-0",.path2="/kept.bin",
-                                 .flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_EXCLUSIVE};
+    struct os_file_request r = {.op=OS_FILE_OPEN,.path="/kept.bin.part-0",.path2="/kept.bin",
+                                 .flags=SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_EXCLUSIVE};
     void *ticket;
     assert(!ops->submit(ops->ctx, &r, &ticket));
     if (!body) { ops->cancel(ops->ctx, ticket); return -1; }
     const int fd = (int)finish(ticket, NULL);
     assert(fd >= 0);
-    r = (struct ssh_file_request){.op=SSH_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=(void *)body,.bytes=strlen(body)};
+    r = (struct os_file_request){.op=OS_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=(void *)body,.bytes=strlen(body)};
     assert(!ops->submit(ops->ctx, &r, &ticket) && finish(ticket, NULL) == (long)strlen(body));
     return fd;
 }
-static void kept_is(const struct ssh_fs *f, const char *body)
+static void kept_is(const struct os_file_system *f, const char *body)
 {
     char bytes[16];
-    struct ssh_fs_stat st;
-    const int fd = f->open(f->ctx, "/kept.bin", SSH_FS_READ);
+    struct os_file_stat st;
+    const int fd = f->open(f->ctx, "/kept.bin", SS_FILE_READ);
     assert(fd >= 0 && f->read(f->ctx, fd, 0, bytes, sizeof bytes) == (long)strlen(body));
     assert(!memcmp(bytes, body, strlen(body)) && !f->close(f->ctx, fd));
     assert(f->stat(f->ctx, "/kept.bin.part-0", &st) == -ENOENT);
 }
-static void replacements(const struct ssh_fs *f)
+static void replacements(const struct os_file_system *f)
 {
-    struct ssh_file_request r = {.op=SSH_FILE_CLOSE,.fd=replacement("first")};
+    struct os_file_request r = {.op=OS_FILE_CLOSE,.fd=replacement("first")};
     void *ticket;
     assert(!ops->submit(ops->ctx, &r, &ticket) && !finish(ticket, NULL));
     kept_is(f, "first");
@@ -369,16 +368,16 @@ static void replacements(const struct ssh_fs *f)
     ops->cancel(ops->ctx, ticket);    /* its caller closed it: it still takes the name */
     kept_is(f, "third");
     /* Another's file of that name is refused and stays. */
-    int fd = f->open(f->ctx, "/kept.bin.part-0", SSH_FS_WRITE|SSH_FS_CREATE);
+    int fd = f->open(f->ctx, "/kept.bin.part-0", SS_FILE_WRITE|SS_FILE_CREATE);
     assert(fd >= 0 && !f->close(f->ctx, fd));
-    r = (struct ssh_file_request){.op=SSH_FILE_OPEN,.path="/kept.bin.part-0",.path2="/kept.bin",
-                                  .flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_EXCLUSIVE};
+    r = (struct os_file_request){.op=OS_FILE_OPEN,.path="/kept.bin.part-0",.path2="/kept.bin",
+                                  .flags=SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_EXCLUSIVE};
     assert(!ops->submit(ops->ctx, &r, &ticket) && finish(ticket, NULL) == -EEXIST);
     assert(!f->remove(f->ctx, "/kept.bin.part-0"));
     assert(!f->remove(f->ctx, "/kept.bin"));
 }
 
-static void import_file(const struct ssh_fs *f, const char *path, const char *source)
+static void import_file(const struct os_file_system *f, const char *path, const char *source)
 {
     FILE *in = fopen(source, "rb");
     assert(in && !fseek(in, 0, SEEK_END));
@@ -386,7 +385,7 @@ static void import_file(const struct ssh_fs *f, const char *path, const char *so
     assert(size > 0 && !fseek(in, 0, SEEK_SET));
     uint8_t *data = malloc((size_t)size);
     assert(data && fread(data, 1, (size_t)size, in) == (size_t)size && !fclose(in));
-    int fd = f->open(f->ctx, path, SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE);
+    int fd = f->open(f->ctx, path, SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_TRUNCATE);
     assert(fd >= 0);
     assert(f->write(f->ctx, fd, UINT64_MAX, data, (size_t)size) == size && !f->close(f->ctx, fd));
     free(data);
@@ -394,11 +393,11 @@ static void import_file(const struct ssh_fs *f, const char *path, const char *so
 
 /* Every writer opens with nothing declared, each with its own buffer: nine writers, a reader beside eight of them, and
  * a closed writer's descriptor reused. Each writer's full allocation units go to the card behind it. */
-static void writer_capacity(const struct ssh_fs *f)
+static void writer_capacity(const struct os_file_system *f)
 {
     char names[FILE_SLOTS][24];
     int fds[FILE_SLOTS];
-    unsigned flags = SSH_FS_WRITE | SSH_FS_CREATE | SSH_FS_TRUNCATE;
+    unsigned flags = SS_FILE_WRITE | SS_FILE_CREATE | SS_FILE_TRUNCATE;
     static const uint8_t data[FLUSH_BYTES];
     for (unsigned i = 0; i < FILE_SLOTS; ++i) {
         snprintf(names[i], sizeof names[i], "/slot%u.bin", i);
@@ -409,7 +408,7 @@ static void writer_capacity(const struct ssh_fs *f)
     }
     size_t hole = FILE_SLOTS / 2;
     assert(!f->close(f->ctx, fds[hole]));
-    const int reader = f->open(f->ctx, names[hole], SSH_FS_READ);
+    const int reader = f->open(f->ctx, names[hole], SS_FILE_READ);
     assert(reader >= 0 && !f->close(f->ctx, reader));
     const unsigned before = behind_writes;
     assert(f->open(f->ctx, names[hole], flags) == fds[hole]);
@@ -420,18 +419,16 @@ static void writer_capacity(const struct ssh_fs *f)
     }
 }
 
-static void login_with_many_readers(const struct ssh_fs *f, const char *path)
+static void login_with_many_readers(const struct os_file_system *f, const char *path)
 {
     /* The caller holds one file and one directory; more readers open beside them. Identity reads through a private
      * FAT cursor of its own. */
     int fds[FILE_SLOTS - 1];
     for (unsigned i = 0; i < FILE_SLOTS - 1; ++i) {
-        fds[i] = f->open(f->ctx, path, SSH_FS_READ);
+        fds[i] = f->open(f->ctx, path, SS_FILE_READ);
         assert(fds[i] >= 0);
     }
-    const uint8_t *keys;
-    size_t n;
-    assert(login_keys(&keys, &n) && n > 12 && !memcmp(keys, "ssh-ed25519 ", 12));
+    assert(os_storage_exclusive(login_run, NULL) == 1);
     for (unsigned i = 0; i < FILE_SLOTS - 1; ++i) assert(!f->close(f->ctx, fds[i]));
 }
 
@@ -523,17 +520,17 @@ static void run(void *unused)
     /* A card boot opens the card once and is writable only with the card's fence bound; a bench boot never opens it. */
     assert(card_opens == !bench);
     /* The first open is served at once: the file system answers, with nothing declared. */
-    assert(os_storage_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,.path="/absent.bin",.flags=SSH_FS_READ}) ==
+    assert(os_storage_file_call(&(struct os_file_request){.op=OS_FILE_OPEN,.path="/absent.bin",.flags=SS_FILE_READ}) ==
            -ENOENT);
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     assert(!os_storage_board_name(line));
-    const struct ssh_fs *f = os_storage_file_system();
+    const struct os_file_system *f = os_storage_file_system();
     ops = os_storage_file_queue();
     assert(f && ops);
     if (grant && !bench) clean_at_drain();
     application_files();
     const char *name = "/script.py";
-    assert(f->open(f->ctx, "/a/../script.py", SSH_FS_READ) == -EINVAL);
+    assert(f->open(f->ctx, "/a/../script.py", SS_FILE_READ) == -EINVAL);
     int dir = f->opendir(f->ctx, "/");
     assert(dir >= 0);
     if (grant) {
@@ -541,22 +538,22 @@ static void run(void *unused)
         writer_capacity(f);
         replacements(f);
         char path[] = "/script.py";
-        struct ssh_file_request r = {.op=SSH_FILE_OPEN,.path=path,.flags=SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE};
+        struct os_file_request r = {.op=OS_FILE_OPEN,.path=path,.flags=SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_TRUNCATE};
         void *ticket;
         assert(!ops->submit(ops->ctx, &r, &ticket));
         path[1] = '?';
         int fd = (int)finish(ticket, &r);
         assert(fd >= 0);
         char body[] = "print(13)\n";
-        r = (struct ssh_file_request){.op=SSH_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=body,.bytes=sizeof body-1};
+        r = (struct os_file_request){.op=OS_FILE_WRITE,.fd=fd,.offset=UINT64_MAX,.data=body,.bytes=sizeof body-1};
         assert(!ops->submit(ops->ctx, &r, &ticket));
         body[0] = '?';
         assert(finish(ticket, NULL) == sizeof body-1);
-        r = (struct ssh_file_request){.op=SSH_FILE_CLOSE,.fd=fd};
+        r = (struct os_file_request){.op=OS_FILE_CLOSE,.fd=fd};
         assert(!ops->submit(ops->ctx, &r, &ticket));
         ops->cancel(ops->ctx, ticket);  /* a queued close still commits the written file */
     } else {
-        assert(f->open(f->ctx, name, SSH_FS_WRITE|SSH_FS_TRUNCATE) == -EROFS);
+        assert(f->open(f->ctx, name, SS_FILE_WRITE|SS_FILE_TRUNCATE) == -EROFS);
         assert(f->mkdir(f->ctx, "/new") == -EROFS);
     }
     if (grant) {
@@ -565,37 +562,37 @@ static void run(void *unused)
         import_file(f, "/ssh/host_ed25519.pub", public_key);
         import_file(f, "/ssh/authorized_keys", public_key);
     } else {
-        assert(f->open(f->ctx, "/ssh/host_ed25519", SSH_FS_READ) == -EACCES);
-        struct ssh_file_request req = {.op=SSH_FILE_OPEN,.path="/SSH/HOST_ED25519",.flags=SSH_FS_READ};
+        assert(f->open(f->ctx, "/ssh/host_ed25519", SS_FILE_READ) == -EACCES);
+        struct os_file_request req = {.op=OS_FILE_OPEN,.path="/SSH/HOST_ED25519",.flags=SS_FILE_READ};
         void *ticket;
         assert(!ops->submit(ops->ctx, &req, &ticket));
         assert(finish(ticket, NULL) == -EACCES);
     }
-    struct ssh_fs_stat st;
+    struct os_file_stat st;
     assert(!f->stat(f->ctx, name, &st) && st.size == 10);
     /* Cancel a directory open while its cursor is being allocated. */
-    struct ssh_file_request r = {.op=SSH_FILE_OPENDIR,.path="/"};
+    struct os_file_request r = {.op=OS_FILE_OPENDIR,.path="/"};
     void *ticket;
     assert(!ops->submit(ops->ctx, &r, &ticket));
     interrupt_open = ticket;
     vTaskDelay(1);
     assert(!interrupt_open);
     /* Cancel a completed file open before claiming its descriptor. */
-    r = (struct ssh_file_request){.op=SSH_FILE_OPEN,.path=name,.flags=SSH_FS_READ};
+    r = (struct os_file_request){.op=OS_FILE_OPEN,.path=name,.flags=SS_FILE_READ};
     assert(!ops->submit(ops->ctx, &r, &ticket));
     vTaskDelay(1);
     ops->cancel(ops->ctx, ticket);
-    int fd = f->open(f->ctx, name, SSH_FS_READ);
+    int fd = f->open(f->ctx, name, SS_FILE_READ);
     assert(fd >= 0);
     if (!grant) login_with_many_readers(f, name);
     char bytes[32];
-    r = (struct ssh_file_request){.op=SSH_FILE_READ,.fd=fd,.offset=UINT64_MAX,.bytes=6};
+    r = (struct os_file_request){.op=OS_FILE_READ,.fd=fd,.offset=UINT64_MAX,.bytes=6};
     assert(!ops->submit(ops->ctx, &r, &ticket));
     r.data = bytes;
     assert(finish(ticket, &r) == 6 && !memcmp(bytes, "print(", 6));
     assert(f->read(f->ctx, fd, UINT64_MAX, bytes, sizeof bytes) == 4 && !memcmp(bytes, "13)\n", 4));
     ops->abandon(ops->ctx, fd, false);
-    assert(f->open(f->ctx, name, SSH_FS_READ) == fd);
+    assert(f->open(f->ctx, name, SS_FILE_READ) == fd);
     assert(f->readdir(f->ctx, dir, bytes, sizeof bytes, &st) == 1 && !strcmp(bytes, "script.py"));
     /* The remaining open file and directory belong to the OS stop. */
     stop_retire();
@@ -612,7 +609,7 @@ static void card_config(void *mode)
     const bool prepare = !strcmp(phase, "prepare");
     const bool damage = !strcmp(phase, "damage");
     assert(os_storage_start() && os_storage_mounted() == (grant ? 2 : 1) && os_storage_settled_us());
-    const struct ssh_fs *f = os_storage_file_system();
+    const struct os_file_system *f = os_storage_file_system();
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     char board_name[SS_BOARD_NAME_MAX + 1] = {0};
     const size_t name_bytes = os_storage_board_name(line);
@@ -628,7 +625,7 @@ static void card_config(void *mode)
             assert(!os_storage_file_replace(SS_BOARD_NAME_PATH, temp, label, sizeof label - 1));
             /* A name set while the OS runs is the one read next. */
             assert(os_storage_board_name(line) == sizeof label - 1 && !memcmp(line, label, sizeof label - 1));
-            struct ssh_fs_stat st;
+            struct os_file_stat st;
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
             assert(os_storage_file_replace("/sunstone/ssh", temp, "unused", 6) < 0);
             assert(f->stat(f->ctx, temp, &st) == -ENOENT);
@@ -639,12 +636,12 @@ static void card_config(void *mode)
             for (unsigned b = 0; b < sizeof join; ++b) join[b] = (uint8_t)(b ^ 0x5a);
             assert(!os_storage_file_replace_detached(OS_LAST_JOIN_PATH, OS_LAST_JOIN_TEMP, join, sizeof join));
             assert(os_storage_file_replace_detached(OS_LAST_JOIN_PATH, OS_LAST_JOIN_PATH, join, sizeof join) == -EINVAL);
-            assert(!os_storage_settings_file_call(&(struct ssh_file_request){
-                .op=SSH_FILE_MKDIR, .path="/sunstone/wifi"}));
+            assert(!os_storage_settings_file_call(&(struct os_file_request){
+                .op=OS_FILE_MKDIR, .path="/sunstone/wifi"}));
             assert(f->stat(f->ctx, OS_LAST_JOIN_TEMP, &st) == -ENOENT);
             const char *path = "/sunstone/wifi/fixture";
             assert(!os_storage_file_replace(path, "/sunstone/wifi/.new", "fixture bytes", 13));
-            assert(f->open(f->ctx, "/SUNSTONE/WIFI/FIXTURE", SSH_FS_READ) == -EACCES);
+            assert(f->open(f->ctx, "/SUNSTONE/WIFI/FIXTURE", SS_FILE_READ) == -EACCES);
             assert(f->opendir(f->ctx, "/sunstone/wifi") == -EACCES);
             assert(f->remove(f->ctx, path) == -EACCES);
             /* Network files for the next startup pass: two whole records, one with a refused name, one short. */
@@ -662,7 +659,7 @@ static void card_config(void *mode)
         assert(!f->mkdir(f->ctx, "/ssh"));
         import_file(f, "/ssh/host_ed25519", host_key);
         if (damage) {
-            int fd = f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_WRITE|SSH_FS_CREATE|SSH_FS_TRUNCATE);
+            int fd = f->open(f->ctx, "/sunstone/ssh/host_key", SS_FILE_WRITE|SS_FILE_CREATE|SS_FILE_TRUNCATE);
             assert(fd >= 0 && f->write(f->ctx, fd, UINT64_MAX, "?", 1) == 1 && !f->close(f->ctx, fd));
         }
     } else if (!strcmp(phase, "next-boot")) {
@@ -676,18 +673,18 @@ static void card_config(void *mode)
         assert(join_loads == 1 && join_bytes == OS_LAST_JOIN_BYTES);
         for (unsigned b = 0; b < OS_LAST_JOIN_BYTES; ++b) assert(join_file[b] == (uint8_t)(b ^ 0x5a));
         assert(os_storage_file_replace(SS_BOARD_NAME_PATH, "/sunstone/.name.tmp", "unused", 6) == -EROFS);
-        assert(f->open(f->ctx, "/sunstone/ssh/host_key", SSH_FS_READ) == -EACCES);
-        assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY.TMP", SSH_FS_READ) == -EACCES);
+        assert(f->open(f->ctx, "/sunstone/ssh/host_key", SS_FILE_READ) == -EACCES);
+        assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY.TMP", SS_FILE_READ) == -EACCES);
         const char *path = "/sunstone/wifi/fixture";
-        assert(f->open(f->ctx, path, SSH_FS_READ) == -EACCES);
-        long fd = os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_OPEN,
-            .path=path, .flags=SSH_FS_READ});
+        assert(f->open(f->ctx, path, SS_FILE_READ) == -EACCES);
+        long fd = os_storage_settings_file_call(&(struct os_file_request){.op=OS_FILE_OPEN,
+            .path=path, .flags=SS_FILE_READ});
         assert(fd >= 0);
         char profile[13];
-        assert(os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_READ,
+        assert(os_storage_settings_file_call(&(struct os_file_request){.op=OS_FILE_READ,
             .fd=(int)fd, .data=profile, .bytes=sizeof profile}) == sizeof profile);
         assert(!memcmp(profile, "fixture bytes", sizeof profile));
-        assert(!os_storage_settings_file_call(&(struct ssh_file_request){.op=SSH_FILE_CLOSE, .fd=(int)fd}));
+        assert(!os_storage_settings_file_call(&(struct os_file_request){.op=OS_FILE_CLOSE, .fd=(int)fd}));
         /* A list of files in one request, served by the storage code (the radio's bring-up): private files too, each
          * whole, into the caller's buffer or memory of its own; the first absent or oversized file ends the list. */
         static const char label[] = "setup-fixture\n";
@@ -718,12 +715,10 @@ static void card_config(void *mode)
         assert(!rc && (writes != before) == create);
         assert(!strcmp(board_name, "setup-fixture"));
         for (unsigned i = 0; i < 32; ++i) assert(seed[i] == i + 1);
-        const uint8_t *keys;
-        size_t n;
-        assert(login_keys(&keys, &n) && n > 12 && !memcmp(keys, "ssh-ed25519 ", 12));
-        assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY", SSH_FS_READ) == -EACCES);
-        assert(f->open(f->ctx, "/SSH/host_ed25519", SSH_FS_READ) == -EACCES);
-        assert(f->open(f->ctx, "/sunstone/ssh/host_key.tmp", SSH_FS_READ) == -EACCES);
+        assert(os_storage_exclusive(login_run, NULL) == 1);
+        assert(f->open(f->ctx, "/SUNSTONE/SSH/HOST_KEY", SS_FILE_READ) == -EACCES);
+        assert(f->open(f->ctx, "/SSH/host_ed25519", SS_FILE_READ) == -EACCES);
+        assert(f->open(f->ctx, "/sunstone/ssh/host_key.tmp", SS_FILE_READ) == -EACCES);
         assert(f->rename(f->ctx, "/SUNSTONE", "/other") < 0);
     }
     stop_retire();

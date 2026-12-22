@@ -8,7 +8,7 @@
  * The card's volume is writable when its partition lies after the card's boot area, which every card the tools prepare
  * satisfies; the OS writes nowhere else on the card (include/a733_storage_fence.h). The bench volume is writable.
  * Paths are absolute, rooted at the volume, without "." or ".." components. The board's private settings
- * (/sunstone/wifi, /sunstone/bt and the SSH identity, network/ssh/ssh_files.c) are refused. A negative return is
+ * (/sunstone/wifi, /sunstone/bt and the SSH identity, apps/os/volume.c) are refused. A negative return is
  * a negated errno value; -ENODEV means there is no mounted volume. Each call waits for the startup mount first. */
 #include <stddef.h>
 #include <stdint.h>

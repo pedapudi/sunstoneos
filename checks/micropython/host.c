@@ -35,11 +35,11 @@ void os_log_disarm(struct ss_log_waiter *w) {w->armed=0;}
 static int fsopen(void *ctx,const char *p,unsigned flags)
 {
     (void)ctx;
-    int f=(flags&SSH_FS_WRITE) ? ((flags&SSH_FS_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
-    if(flags&SSH_FS_CREATE) f|=O_CREAT;
-    if(flags&SSH_FS_TRUNCATE) f|=O_TRUNC;
-    if(flags&SSH_FS_APPEND) f|=O_APPEND;
-    if(flags&SSH_FS_EXCLUSIVE) f|=O_EXCL;
+    int f=(flags&SS_FILE_WRITE) ? ((flags&SS_FILE_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
+    if(flags&SS_FILE_CREATE) f|=O_CREAT;
+    if(flags&SS_FILE_TRUNCATE) f|=O_TRUNC;
+    if(flags&SS_FILE_APPEND) f|=O_APPEND;
+    if(flags&SS_FILE_EXCLUSIVE) f|=O_EXCL;
     int fd=open(p+1,f,0600);
     return fd<0 ? -errno : fd;
 }
@@ -48,13 +48,13 @@ static long fsread(void *ctx,int fd,uint64_t at,void *b,size_t n)
 static long fswrite(void *ctx,int fd,uint64_t at,const void *b,size_t n)
 { (void)ctx; long rc=at==UINT64_MAX ? write(fd,b,n) : pwrite(fd,b,n,at); return rc<0 ? -errno : rc; }
 static int fsclose(void *ctx,int fd) {(void)ctx;return close(fd)<0 ? -errno : 0;}
-static int stat_result(struct ssh_fs_stat *s,const struct stat *st,int rc)
+static int stat_result(struct os_file_stat *s,const struct stat *st,int rc)
 { if(rc<0)return -errno; s->directory=S_ISDIR(st->st_mode);s->size=st->st_size; return 0; }
-static int fsstat(void *ctx,const char *p,struct ssh_fs_stat *s)
+static int fsstat(void *ctx,const char *p,struct os_file_stat *s)
 { (void)ctx;struct stat st;return stat_result(s,&st,stat(p[1]?p+1:".",&st)); }
-static int fsfstat(void *ctx,int fd,struct ssh_fs_stat *s)
+static int fsfstat(void *ctx,int fd,struct os_file_stat *s)
 { (void)ctx;struct stat st;return stat_result(s,&st,fstat(fd,&st)); }
-static const struct ssh_fs fs={.open=fsopen,.read=fsread,.write=fswrite,.close=fsclose,.stat=fsstat,.fstat=fsfstat};
+static const struct os_file_system fs={.open=fsopen,.read=fsread,.write=fswrite,.close=fsclose,.stat=fsstat,.fstat=fsfstat};
 static int input(void) {unsigned char c; return read(0,&c,1)==1 ? c : -1;}
 static size_t output(const char *s,size_t n) {ssize_t rc=write(1,s,n);return rc>0?(size_t)rc:0;}
 static bool interrupt(int ch) {(void)ch;if(!ctrl)return false;ctrl=0;return true;}

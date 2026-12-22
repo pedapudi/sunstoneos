@@ -200,12 +200,13 @@ The server needs random bytes for its ephemeral X25519 key in each key exchange,
 
 ## 6. Authentication
 
-Only public-key authentication exists. In card mode, the service reads `authorized_keys` in the selected identity directory for each authentication
-request through a FAT32 read cursor that can run while clients hold all file descriptors. A missing, empty or
+SSH accepts only public keys. For each authentication request in card mode, the storage worker reads
+`authorized_keys` from the selected identity directory. Its FAT32 cursor works even when clients hold all
+file descriptors. SSH wipes and releases the file buffer after checking the key. A missing, empty or
 unreadable file grants no login. The board test image selects card mode unless the run supplies login keys as an
 input file under `/input/`.
 
-When it mounts the volume, the file adapter identifies both SSH directories by their resolved FAT32 clusters.
+At mount, the [storage service](../../apps/os/volume.c) identifies both SSH directories by their FAT32 clusters.
 This protects the private key through SFTP and shell file commands, including case variants and FAT
 short aliases. A legacy card also serves its public companion file. To update login keys over SFTP, upload `authorized_keys.part-N` with a
 numeric suffix in the selected identity directory and rename it over
@@ -386,7 +387,7 @@ File commands use the card volume and directory iterator supplied at server crea
 ### SFTP
 
 The `sftp` subsystem (`network/ssh/ssh_sftp.c`) implements version 3 over the file queue that the server's
-declaration supplies (`struct ssh_file_ops` in `network/ssh/ssh_file_request.h`), which the shell's file commands use
+declaration supplies (`struct os_file_ops` in `include/sunstone_file_request.h`), which the shell's file commands use
 too: open, read and write at an offset, close, stat, a directory listing, remove, mkdir, rmdir and rename, with POSIX
 meanings and negated `errno` results. A request submits one file operation at a time and returns to the server's task,
 which serves the other logins until the operation has its result. A server declared without a queue refuses the
