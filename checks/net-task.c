@@ -1291,14 +1291,14 @@ static void test_first_dns_after_lease(void)
     nframes = 0;
 }
 
-static void gateway_tcp(uint16_t src, uint16_t dst, uint32_t seq, uint32_t ack, uint8_t flags, uint64_t now)
+static void gateway_tcp(uint16_t src, uint16_t dst, uint32_t seq, uint32_t ack, uint8_t flags, uint16_t window, uint64_t now)
 {
     uint8_t seg[20] = {0}, f[64];
     size_t len;
     wr16(seg, src), wr16(seg + 2, dst);
     wr32(seg + 4, seq), wr32(seg + 8, ack);
     seg[12] = 5 << 4, seg[13] = flags;
-    wr16(seg + 14, 65535);
+    wr16(seg + 14, window);
     wr16(seg + 16, stcp_csum_fold(stcp_csum_add(0, seg, sizeof seg) + (GW >> 16) + (GW & 0xffff) + (ADDR >> 16) +
                                   (ADDR & 0xffff) + 6 + sizeof seg));
     ip_frame(f, &len, GW, ADDR, 6, 0, seg, sizeof seg);
@@ -1310,17 +1310,17 @@ static void gateway_tcp(uint16_t src, uint16_t dst, uint32_t seq, uint32_t ack, 
 static void syn_ack(unsigned at, uint64_t now)
 {
     const uint8_t *syn = frames[at] + 34;
-    gateway_tcp(rd16(syn + 2), rd16(syn), 65536, rd32(syn + 4) + 1, 0x12, now);
+    gateway_tcp(rd16(syn + 2), rd16(syn), 65536, rd32(syn + 4) + 1, 0x12, 65535, now);
 }
 
 /* Leave the last ACK in TCP's accept queue until the owner takes its next pass. */
 static void incoming_handshake(uint64_t now)
 {
     const unsigned at = nframes;
-    gateway_tcp(50000, 2222, 123, 0, 0x02, now);
+    gateway_tcp(50000, 2222, 123, 0, 0x02, 65535, now);
     net_pass(net, now);
     CHECK(nframes == at + 1 && frames[at][23] == 6 && frames[at][47] == 0x12 && rd32(frames[at] + 42) == 124);
-    gateway_tcp(50000, 2222, 124, rd32(frames[at] + 38) + 1, 0x10, now + 1);
+    gateway_tcp(50000, 2222, 124, rd32(frames[at] + 38) + 1, 0x10, 65535, now + 1);
 }
 
 /* A lost link frees every connection once its owner has closed it, whether or not it was waiting to send. No reset can
@@ -1442,6 +1442,26 @@ static void test_close_sends_last_bytes(void)
     for (unsigned i = 0; i < nframes; i++)
         sent |= frame_len[i] >= 64 && !memcmp(frames[i] + frame_len[i] - 10, "last words", 10);
     CHECK(sent);
+
+    /* Request FIN before the handshake. The peer first grants room for only half the request. */
+    nframes = 0;
+    s = net_tcp_connect(net, GW, 80, &so, 5000);
+    attach(&a, s);
+    CHECK(ss_sock_send(&a, "last words", 10) == 10);
+    ss_sock_shutdown(&a);
+    net_pass(net, 5000);
+    CHECK(nframes == 1 && (frames[0][47] & 2));
+    const uint16_t port = rd16(frames[0] + 34);
+    const uint32_t seq = rd32(frames[0] + 38) + 1;
+    gateway_tcp(80, port, 65536, seq, 0x12, 5, 6000);
+    nframes = 0;
+    net_pass(net, 6000);
+    CHECK(nframes == 1 && !(frames[0][47] & 1) && frame_len[0] == 59 && !memcmp(frames[0] + 54, "last ", 5));
+    gateway_tcp(80, port, 65537, seq + 5, 0x10, 65535, 7000);
+    nframes = 0;
+    net_pass(net, 7000);
+    CHECK(nframes == 1 && (frames[0][47] & 1) && frame_len[0] == 59 && !memcmp(frames[0] + 54, "words", 5));
+    net_sock_close(s);
     nframes = 0;
     net_destroy(net);
 }

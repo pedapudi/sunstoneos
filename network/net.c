@@ -804,7 +804,9 @@ static void sock_take(struct net_sock *s)
         s->rx_given = k->rx_seen;
         mark_dirty(s);
     }
-    if ((k->request_seen & SS_REQ_SHUTDOWN) && !s->shutdown_sent) {
+    /* Shutdown in SYN_SENT cancels the connect. STCP_EV_CONNECTED polls this socket again.
+     * A full close still calls stcp_shutdown directly to cancel a pending connect. */
+    if ((k->request_seen & SS_REQ_SHUTDOWN) && !s->shutdown_sent && stcp_state(s->c) != STCP_SYN_SENT) {
         s->shutdown_sent = true;
         stcp_shutdown(s->c);
     }

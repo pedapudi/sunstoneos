@@ -212,6 +212,7 @@ int main(void)
     serve();
     uint32_t address;
     uint16_t peer_port, local_port;
+    assert(ss_tcp_shutdown_write(l) == -1);
     assert(ss_tcp_peer(l, &address, NULL, NULL) == -1);
     assert(woken() && ss_tcp_accept(l, &two) == 1 && two && two != one);
     assert(ss_tcp_peer(one, &address, &peer_port, &local_port) == 1);
@@ -258,7 +259,7 @@ int main(void)
     peer[1].kernel.status |= SS_ST_ERROR;
     publish(&peer[1]);
     assert(ss_tcp_receive(two, data, sizeof(data)) == -1 && ss_tcp_send(two, "X", 1) == -1);
-    assert(ss_tcp_peer(two, &address, NULL, NULL) == -1);
+    assert(ss_tcp_peer(two, &address, NULL, NULL) == -1 && ss_tcp_shutdown_write(two) == -1);
     refuse = 1; /* The radio has ended. */
     ss_tcp_close(two);
     refuse = 0;
@@ -295,15 +296,21 @@ int main(void)
     (void)woken();
     struct ss_tcp *out = ss_tcp_connect(0xc0000201, 8080, RING);
     assert(out && ss_tcp_send(out, "hello", 5) == 0 && ss_tcp_receive(out, data, sizeof(data)) == 0 && !woken());
-    assert(ss_tcp_peer(out, &address, NULL, NULL) == 0);
+    assert(ss_tcp_peer(out, &address, NULL, NULL) == 0 && ss_tcp_shutdown_write(out) == 0);
     serve();
     assert(ss_tcp_peer(out, &address, &peer_port, &local_port) == 1);
     assert(address == 0xc0000201 && peer_port == 8080 && local_port == 54321);
     assert(woken() && ss_tcp_send(out, "hello", 5) == 5 && ss_tcp_receive(out, data, sizeof(data)) == 0);
+    assert(ss_tcp_shutdown_write(out) == 1 && ss_tcp_shutdown_write(out) == 1);
+    assert(ss_tcp_send(out, "!", 1) == -1 && !remote.closed);
     sent(&remote, "hello");
-    remote.kernel.status |= SS_ST_CONNECTED;
+    assert(remote.kernel.request_seen == SS_REQ_SHUTDOWN);
+    (void)woken();
+    assert(ss_tcp_receive(out, data, sizeof(data)) == 0 && !woken());
+    remote.kernel.status |= SS_ST_CONNECTED | SS_ST_EOF;
     receive(&remote, "world");
     assert(woken() && ss_tcp_receive(out, data, sizeof(data)) == 5 && !memcmp(data, "world", 5));
+    assert(ss_tcp_receive(out, data, sizeof(data)) == -1);
     ss_tcp_close(out);
     assert(remote.closed && woken());
     /* Closed before the network task opened it, refused by the peer, and without a network. */
