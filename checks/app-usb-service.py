@@ -2,7 +2,7 @@
 """Compile and exercise the real USB class broker (apps/os/usb-service.c) on the host.
 
 The fixture supplies application liveness, host startup and held memory. It checks
-startup, stop, device loss, borrowed payloads, cancellation, input epochs and
+startup, stop, device loss, borrowed payloads, cancellation, input detach and
 overflow, and the release of serial buffers and camera frames."""
 from pathlib import Path
 import argparse

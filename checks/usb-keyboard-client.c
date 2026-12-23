@@ -109,7 +109,8 @@ int board_live(void *p){(void)p;return 1;}
 #define BOARD_SERVICE_USB2 0
 #define BOARD_PROGRESS(service) ((void)(service))
 void a733_usb2_native_lost(struct a733_usb2_native *n){(void)n;}
-int os_usb_service_input(const struct ss_input_event *e){(void)e;return 1;}
+int os_usb_service_input(uint8_t instance,const struct ss_input_event *e)
+{assert(instance<A733_XHCI_HID_INTERFACES);(void)e;return 1;}
 /* The broker's attached classes (apps/os/usb-service.c), which the class calls answer from. */
 static atomic_uint attached;
 void os_usb_service_connected(unsigned devices){atomic_fetch_or(&attached,devices);}

@@ -13,7 +13,7 @@
 #include <stdatomic.h>
 /* The depth the application opens the input queue with, and the held memory the open takes: readable at EL0. */
 enum { EVENTS=4 };
-static _Alignas(16) unsigned char queue[EVENTS*(sizeof(struct ss_input_event)+sizeof(unsigned))];
+static _Alignas(16) unsigned char queue[EVENTS*(sizeof(struct ss_input_event)+sizeof(uint8_t))];
 static unsigned taken,refuse_memory;
 static void *camera_views,*camera_states;
 static unsigned refuse_camera_state,camera_rollbacks;
@@ -108,8 +108,8 @@ int main(void)
     /* Before a class call opens the USB host nothing is outstanding. */
     assert(os_usb_service_idle());
     /* Before the open the queue has no reader: an event is dropped, and the application's read is refused. */
-    struct ss_input_event early={.kind=SS_INPUT_KEY,.usage=4},read;
-    assert(os_usb_service_input(&early)==1);
+    struct ss_input_event early={.attachment=1,.kind=SS_INPUT_KEY,.usage=4},read;
+    assert(os_usb_service_input(0,&early)==1);
     /* A stop refuses the open and opens nothing; the open needs a power of two, and gives the depth back only to an
      * open with the same depth. A refused depth does not open the USB host; the first admitted call does. */
     stop=1;assert(ss_input_open(EVENTS)==-1&&!taken&&!opens);stop=0;
@@ -250,27 +250,56 @@ int main(void)
     os_usb_service_dispatch();
     assert(ss_usb_serial_config_result(10)==2);
 
-    /* Both input classes reach the queue, and events of an earlier attachment are discarded. */
+    /* Unplug a keyboard while its modifier press is queued. Reuse its
+     * interface index while another keyboard still holds a key. */
     os_usb_service_connected(OS_USB_KEYBOARD|OS_USB_MOUSE);
-    struct ss_input_event input={.kind=SS_INPUT_POINTER,.x=2},event;
-    assert(os_usb_service_input(&input)==1);
-    assert(ss_input_event(&event)==1&&event.kind==SS_INPUT_POINTER&&event.x==2&&ss_input_event(&event)==0);
-    input.kind=SS_INPUT_KEY;input.usage=4;assert(os_usb_service_input(&input)==1);
-    os_usb_service_disconnected(OS_USB_KEYBOARD);os_usb_service_connected(OS_USB_KEYBOARD);
-    assert(ss_input_event(&event)==0);assert(os_usb_service_input(&input)==1);
-    assert(ss_input_event(&event)==1&&event.usage==4);
-    os_usb_service_disconnected(OS_USB_MOUSE);assert(ss_input_event(&event)==0);
+    struct ss_input_event input={.kind=SS_INPUT_KEY,.usage=4,.value=1,.attachment=2},event;
+    assert(os_usb_service_input(0,&input)==1);
+    assert(ss_input_event(&event)==1&&event.attachment==2&&event.value);
+    struct ss_input_event second={.kind=SS_INPUT_KEY,.usage=5,.value=1,.attachment=3};
+    assert(os_usb_service_input(1,&second)==1);
+    input.usage=0xe0;input.modifiers=1;assert(os_usb_service_input(0,&input)==1);
+    input.usage=4;input.value=0;assert(os_usb_service_input(0,&input)==1);
+    input.usage=0xe0;input.modifiers=0;assert(os_usb_service_input(0,&input)==1);
+    assert(os_usb_service_input(0,NULL)==1);
+    assert(ss_input_event(&event)==1&&event.attachment==3&&event.value);
+    input.attachment=4;input.usage=4;input.value=1;assert(os_usb_service_input(0,&input)==1);
+    assert(ss_input_event(&event)==1&&event.attachment==2&&event.usage==4&&!event.value&&!event.modifiers);
+    assert(ss_input_event(&event)==1&&event.attachment==2&&event.usage==0xe0&&!event.value);
+    assert(ss_input_event(&event)==1&&event.attachment==4&&event.value);
+    /* Removing the last keyboard leaves the mouse usable. Removing the
+     * mouse with a button held delivers its release before disconnect. */
+    input.value=0;assert(os_usb_service_input(0,&input)==1);
+    assert(os_usb_service_input(0,NULL)==1);
+    second.value=0;assert(os_usb_service_input(1,&second)==1&&os_usb_service_input(1,NULL)==1);
+    os_usb_service_disconnected(OS_USB_KEYBOARD);
+    assert(ss_input_event(&event)==1&&event.attachment==4&&!event.value);
+    assert(ss_input_event(&event)==1&&event.attachment==3&&!event.value);
+    assert(ss_input_event(&event)==0);
+    struct ss_input_event mouse={.kind=SS_INPUT_POINTER,.attachment=5,.x=2};
+    assert(os_usb_service_input(2,&mouse)==1);
+    assert(ss_input_event(&event)==1&&event.kind==SS_INPUT_POINTER&&event.x==2);
+    mouse.x=0;mouse.usage=mouse.value=mouse.buttons=1;
+    assert(os_usb_service_input(2,&mouse)==1&&ss_input_event(&event)==1&&event.buttons==1);
+    mouse.usage=mouse.value=0;mouse.x=2;assert(os_usb_service_input(2,&mouse)==1);
+    mouse.usage=1;mouse.x=mouse.buttons=0;assert(os_usb_service_input(2,&mouse)==1);
+    assert(os_usb_service_input(2,NULL)==1);
+    os_usb_service_disconnected(OS_USB_MOUSE);
+    assert(ss_input_event(&event)==1&&event.attachment==5&&event.usage==1&&!event.buttons&&!event.value);
+    assert(ss_input_event(&event)==-1);
+    os_usb_service_connected(OS_USB_KEYBOARD);
+    input.attachment=6;input.value=1;
     /* Overflow preserves queued input and accepts later input after space opens. */
     for(unsigned i=0;i<EVENTS;++i){
         input.sequence=i+1;
-        assert(os_usb_service_input(&input)==1);
+        assert(os_usb_service_input(0,&input)==1);
     }
     input.sequence=EVENTS+1;
-    assert(os_usb_service_input(&input)==1);
+    assert(os_usb_service_input(0,&input)==1);
     assert(ss_input_dropped(&dropped)==1&&dropped==1);
     assert(ss_input_event(&event)==1&&event.sequence==1);
     input.sequence=EVENTS+2;
-    assert(os_usb_service_input(&input)==1);
+    assert(os_usb_service_input(0,&input)==1);
     for(unsigned i=1;i<EVENTS;++i)assert(ss_input_event(&event)==1&&event.sequence==i+1);
     assert(ss_input_event(&event)==1&&event.sequence==EVENTS+2);
     assert(ss_input_event(&event)==0);

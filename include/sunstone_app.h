@@ -502,10 +502,12 @@ struct ss_input_event {
  * -1: refused (another depth, or no memory). The
  * queue holds events from the open on; earlier events are dropped. */
 int ss_input_open(uint32_t events);
-/* Take the oldest event: 1 with *event, 0 when none is queued, -1 before
- * ss_input_open or after the device disconnected, SS_USB_NO_DEVICE while no
- * keyboard or mouse has attached. A full
- * queue drops incoming events while preserving queued events. */
+/* Return 1 with the oldest event. Track keys and buttons by attachment.
+ * Unplug discards that attachment's pending presses and motion. Its queued
+ * releases still arrive with the original attachment and cleared button
+ * and modifier masks. A full queue drops incoming events, including releases.
+ * With no event, return 0 while any input device remains, SS_USB_NO_DEVICE
+ * if none has attached, or -1 after the last disconnect or before open. */
 int ss_input_event(struct ss_input_event *event);
 /* Copy the cumulative overflow count since ss_input_open. Returns 1, or -1
  * before the queue opens. */
