@@ -2,17 +2,10 @@
 #include "ss_account.h"
 #endif
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Hard real-time control interrupts above the kernel API mask (SUNSTONE_CONTROL_IRQ, measurement).
- *
- * The EL1 virtual timer (PPI 27) of cores 1 to 7 fires at a fixed rate at the control priority of
- * include/a733_gic_priority.h, numerically below the API floor, so no kernel critical section delays it
- * (the kernel masks with ICC_PMR_EL1 = the API mask). The handler calls no kernel API: it reads the
- * counter, re-arms the compare value from the previous deadline (no drift), records its latency (entry
- * minus programmed deadline) and period jitter in per-core histograms, and puts a sample into a
- * single-producer single-consumer ring. A task drains the rings and checks the sequence numbers.
- *
- * A core arms its timer from its own first interrupt after ulSunstoneControlStart, because the redistributor
- * and the virtual timer are configured by the core that owns them. Core 0 keeps the task-deadline timer. */
+/* The latency workload owns both timers on each requested secondary.
+ * SGI0 arms them locally. PPI27 runs above the kernel API mask and records
+ * latency and jitter without calling the kernel. PPI30 runs at the API floor
+ * and wakes a pinned task in the busy workload. CPU0 keeps its timers. */
 #include "FreeRTOS.h"
 #include "sunstone_task_capacity.h"
 #ifdef SUNSTONE_A733_OS
@@ -27,10 +20,7 @@
 #include <stdint.h>
 #include "a733_gic_priority.h"
 #include "sunstone_control.h"
-#include "control_ring.h"
-#if defined(SUNSTONE_LATENCY)
 #include "sunstone_latency.h"
-#endif
 
 extern void __real_vApplicationIRQHandler(uint64_t interrupt);
 extern struct { uint64_t epoch, startup_deadline, redistributor, reserved[13]; } a733_cached_runtime[8]; /* struct a733_cached_runtime, platform/a733-smp-cached/cached.h */
@@ -44,7 +34,7 @@ extern struct { uint64_t epoch, startup_deadline, redistributor, reserved[13]; }
 struct path {
     uint64_t period, deadline, last_entry;
     uint64_t count, missed;
-    uint32_t seq, latency_max, jitter_max;
+    uint32_t latency_max, jitter_max;
     uint32_t latency_bin[BINS], jitter_bin[BINS];
     /* Task path only: the wake split at the handler. entry = handler start minus the deadline (the time the core
      * held the interrupt off); gap = task start minus handler start (handler, exit work, switch). */
@@ -56,16 +46,13 @@ static struct core_state {
     uint64_t published[2];
     uint32_t rate_hz, paths;
     struct path control, task;   /* the interrupt handler's samples; the woken task's samples */
-    struct ss_ring ring;
-    uint64_t consumed, gaps;
-    uint32_t expected;
     TaskHandle_t task_handle;
     uint64_t task_irq_count, fired_sequence, task_sequence;
     uint64_t fired_deadline;     /* the deadline whose interrupt woke the task */
     uint64_t fired_entry;        /* the counter value at that interrupt's handler start */
 } __attribute__((aligned(64))) state[CORES];
 
-static unsigned measurement_mode, requested_mask, stop_requested, consumer_parked;
+static unsigned requested_mask, stop_requested;
 static uint64_t frequency_hz;
 #ifdef SUNSTONE_CONTROL_TEST
 extern uint64_t ss_control_test_counter(void);
@@ -213,8 +200,6 @@ static void handle(struct core_state *s)
     ss_account_rt_publish(this_core(), SS_ACCOUNT_CONTROL_ISR, now, s->control.count,
                           s->control.latency_max, s->control.jitter_max, s->control.missed);
 #endif
-    if (!(measurement_mode & SS_CONTROL_HISTOGRAM_ONLY))
-        (void)ss_ring_put(&s->ring, (struct ss_ring_sample){ s->control.seq++, (uint32_t)(now - served), now });
     __atomic_store_n(&s->published[0], s->control.count, __ATOMIC_RELEASE);
 }
 
@@ -314,83 +299,24 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
     __real_vApplicationIRQHandler(interrupt);
 }
 
-static StaticTask_t consumer_task, path_task[CORES];
-SS_LINKED_TASKS(control_consumer, consumer_task);
+static StaticTask_t path_task[CORES];
 SS_LINKED_TASKS(control_paths, path_task);
 #ifndef SUNSTONE_A733_OS
 static StackType_t path_stack[CORES][512];
-static StackType_t consumer_stack[512];
 #endif
-static TaskHandle_t consumer_handle;
-static unsigned running;
 
-static void consumer(void *unused)
-{
-    (void)unused;
-    for (;;) {
-        unsigned stopped = 1, empty = 1;
-        for (unsigned c = FIRST_CORE; c < CORES; ++c) {
-            struct core_state *s = &state[c];
-            if (!__atomic_load_n(&s->requested, __ATOMIC_ACQUIRE)) continue;
-            if (!__atomic_load_n(&s->isr_stopped, __ATOMIC_ACQUIRE)) stopped = 0;
-            struct ss_ring_sample sample;
-            /* A live producer cannot make this task monopolize its CPU. Once
-             * stopped is acknowledged, this capacity is the complete finite tail. */
-            for (unsigned n = 0; n < SS_RING_SIZE && ss_ring_get(&s->ring, &sample); ++n) {
-                if (sample.seq != s->expected) s->gaps += (uint32_t)(sample.seq - s->expected);
-                s->expected = sample.seq + 1u;
-                ++s->consumed;
-            }
-            if (SS_RING_LOAD_ACQ(&s->ring.head) != SS_RING_LOAD_ACQ(&s->ring.tail)) empty = 0;
-        }
-        if (__atomic_load_n(&stop_requested, __ATOMIC_ACQUIRE) && stopped && empty) break;
-        vTaskDelay(1);
-    }
-    __atomic_store_n(&running, 0u, __ATOMIC_RELAXED);
-    __atomic_store_n(&consumer_parked, 1u, __ATOMIC_RELEASE);
-    vTaskSuspend(NULL);
-}
-
-unsigned ulSunstoneControlStart(const unsigned *cores, const unsigned *rate_hz, unsigned n)
-{
-    static const unsigned both[CORES] = {3, 3, 3, 3, 3, 3, 3, 3};
-    return ulSunstoneControlStartPaths(cores, rate_hz, both, n);
-}
-unsigned ulSunstoneControlStartPaths(const unsigned *cores, const unsigned *rate_hz, const unsigned *paths, unsigned n)
-{ return ulSunstoneControlStartPathsMode(cores, rate_hz, paths, n, 0); }
-unsigned ulSunstoneControlStartPathsMode(const unsigned *cores, const unsigned *rate_hz,
-                                       const unsigned *paths, unsigned n, unsigned mode)
+unsigned ulSunstoneControlStartPaths(const unsigned *cores, const unsigned *rate_hz,
+                                     const unsigned *paths, unsigned n)
 {
     if (!cores || !rate_hz || !paths || n > CORES - FIRST_CORE ||
-        mode & ~SS_CONTROL_HISTOGRAM_ONLY || __atomic_load_n(&stop_requested, __ATOMIC_ACQUIRE)) return 0;
+        __atomic_load_n(&stop_requested, __ATOMIC_ACQUIRE)) return 0;
     const uint64_t frequency = a733_counter_time_ready();
-    if (__atomic_load_n(&running, __ATOMIC_ACQUIRE) && mode != measurement_mode) return 0;
-    unsigned admitted = 0;
-    for (unsigned i = 0; i < n; ++i)
-        if (cores[i] >= FIRST_CORE && cores[i] < CORES && rate_hz[i] && rate_hz[i] <= frequency &&
-            (paths[i] & 3u) && !__atomic_load_n(&state[cores[i]].requested, __ATOMIC_ACQUIRE)) ++admitted;
-    if (!admitted) return 0;
-    if (!__atomic_load_n(&running, __ATOMIC_ACQUIRE)) {
-        measurement_mode = mode;
-        __atomic_store_n(&frequency_hz, frequency, __ATOMIC_RELEASE);
-        __atomic_store_n(&consumer_parked, !!(mode & SS_CONTROL_HISTOGRAM_ONLY), __ATOMIC_RELEASE);
-        __atomic_store_n(&running, 1u, __ATOMIC_RELEASE);
-        if (!(mode & SS_CONTROL_HISTOGRAM_ONLY)) {
-#ifdef SUNSTONE_A733_OS
-            const uint32_t words = 2048;
-            StackType_t *stack = os_guarded_task_stack(words);
-            consumer_handle = stack ? xTaskCreateStaticAffinitySet(consumer, "control-sink", words, NULL, 2, stack, &consumer_task, 0x3e) : NULL;
-#else
-            consumer_handle = xTaskCreateStaticAffinitySet(consumer, "control-sink", 512, NULL, 2, consumer_stack, &consumer_task, 0x3e);
-#endif
-            if (!consumer_handle) { __atomic_store_n(&running, 0u, __ATOMIC_RELEASE); return 0; }
-        }
-    }
     unsigned started = 0;
     for (unsigned i = 0; i < n; ++i) {
         const unsigned c = cores[i];
         if (c < FIRST_CORE || c >= CORES || !rate_hz[i] || rate_hz[i] > frequency || !(paths[i] & 3u) ||
             __atomic_load_n(&state[c].requested, __ATOMIC_ACQUIRE)) continue;
+        if (!started) __atomic_store_n(&frequency_hz, frequency, __ATOMIC_RELEASE);
         struct core_state *s = &state[c];
         s->rate_hz = rate_hz[i];
         s->paths = paths[i] & 3u;
@@ -439,7 +365,6 @@ unsigned ulSunstoneControlProgressRead(struct ss_control_progress *out)
             (!(s->paths & 2u) || __atomic_load_n(&s->task_parked, __ATOMIC_ACQUIRE))) out->quiescent_mask |= 1u << c;
         out->errors[c] = __atomic_load_n(&s->errors, __ATOMIC_RELAXED);
     }
-    out->consumer_parked = __atomic_load_n(&consumer_parked, __ATOMIC_ACQUIRE);
     return 1;
 }
 unsigned ulSunstoneControlQuiescent(void)
@@ -447,31 +372,16 @@ unsigned ulSunstoneControlQuiescent(void)
     struct ss_control_progress progress;
     if (!__atomic_load_n(&stop_requested, __ATOMIC_ACQUIRE)) return 0;
     if (!ulSunstoneControlProgressRead(&progress))
-        return !__atomic_load_n(&requested_mask, __ATOMIC_ACQUIRE) && !consumer_handle;
-    return progress.quiescent_mask == progress.requested_mask && progress.consumer_parked;
+        return !__atomic_load_n(&requested_mask, __ATOMIC_ACQUIRE);
+    return progress.quiescent_mask == progress.requested_mask;
 }
-#if ( INCLUDE_eTaskGetState == 1 )
-static unsigned task_frame_suspended(TaskHandle_t task)
-{
-#if defined(SUNSTONE_LATENCY)
-    return ss_latency_task_suspended(task);
-#else
-    return eTaskGetState(task) == eSuspended;
-#endif
-}
-#endif
 unsigned ulSunstoneControlTasksSuspended(void)
 {
-#if ( INCLUDE_eTaskGetState == 1 )
     if (!ulSunstoneControlQuiescent()) return 0;
-    if (consumer_handle && !task_frame_suspended(consumer_handle)) return 0;
     for (unsigned c = FIRST_CORE; c < CORES; ++c)
         if (__atomic_load_n(&state[c].requested, __ATOMIC_ACQUIRE) && state[c].task_handle &&
-            !task_frame_suspended(state[c].task_handle)) return 0;
+            !ss_latency_task_suspended(state[c].task_handle)) return 0;
     return 1;
-#else
-    return 0;
-#endif
 }
 
 static uint32_t percentile_ticks(const uint32_t *bins, uint64_t total, uint32_t maximum)
@@ -519,8 +429,9 @@ unsigned ulSunstoneControlStatsRead(unsigned core, unsigned path, struct ss_cont
     const struct core_state *s = &state[core];
     const struct path *p = path ? &s->task : &s->control;
     out->path = path; out->core = core; out->rate_hz = s->rate_hz; out->count = p->count;
-    out->consumed = path ? p->count : s->consumed; out->gaps = path ? 0 : s->gaps;
-    out->dropped = path ? 0 : s->ring.dropped; out->missed = p->missed;
+    out->consumed = path ? p->count : 0;
+    out->gaps = out->dropped = 0;
+    out->missed = p->missed;
     out->latency_max_ns = ticks_to_ns(core, p->latency_max);
     out->jitter_max_ns = ticks_to_ns(core, p->jitter_max);
     out->latency_p9999_ns = ticks_to_ns(core, percentile_ticks(p->latency_bin, p->count, p->latency_max));

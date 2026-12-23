@@ -14,9 +14,6 @@ typedef struct control_test_task *TaskHandle_t;
 #define pdPASS 1
 #define portMAX_DELAY UINT32_MAX
 #define configASSERT(expression) assert(expression)
-#ifndef INCLUDE_eTaskGetState
-#define INCLUDE_eTaskGetState 1
-#endif
 unsigned ss_control_test_core(void);
 void ss_control_test_sgi(unsigned);
 UBaseType_t ss_control_test_mask(void);

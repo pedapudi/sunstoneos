@@ -15,8 +15,7 @@ int latency_control_start(unsigned mode)
     selected_mode = mode;
     const unsigned *rates = mode == LATENCY_CONTROL_IDLE ? idle_rates : busy_rates;
     const unsigned *paths = mode == LATENCY_CONTROL_IDLE ? idle_paths : busy_paths;
-    return ulSunstoneControlStartPathsMode(cores, rates, paths, LATENCY_CONTROL_COUNT,
-                                          SS_CONTROL_HISTOGRAM_ONLY) == LATENCY_CONTROL_COUNT;
+    return ulSunstoneControlStartPaths(cores, rates, paths, LATENCY_CONTROL_COUNT) == LATENCY_CONTROL_COUNT;
 }
 int latency_control_ready(void)
 {
@@ -64,7 +63,7 @@ int latency_control_snapshot(struct latency_control_report *out)
     out->mode = selected_mode;
     out->ready_mask = ready_seen;
     out->quiescent_mask = progress.quiescent_mask;
-    out->consumer_parked = progress.consumer_parked;
+    out->consumer_parked = 1; /* Version 1 marks this true when no consumer exists. */
     out->complete_mask = complete_mask(&progress);
     out->flags = LATENCY_CONTROL_HISTOGRAM_ONLY;
 #ifdef SUNSTONE_OWNER_TICKLESS
