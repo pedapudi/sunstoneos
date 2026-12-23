@@ -18,25 +18,25 @@ the recorded reset paths; they do not prove escape from every peripheral stall.
 
 ## The host arms WDT0 before native execution
 
-The returning image declares its expected watchdog mode
+The returning image declares its watchdog mode
 in `os_cpu_return_watchdog` in
-[apps/os/cpu-return.c](../apps/os/cpu-return.c). The current mode is `0xb1`:
-enabled, with a 16-second interval. The host validates that declaration before
-launch and requires a reconnect access rule for the selected port and user.
+[apps/os/cpu-return.c](../apps/os/cpu-return.c). This marker
+names mode `0xb1` (16 seconds). The [bench OS launch plan](../tools/board_images.py)
+uses mode `0x41` (four seconds).
 
 [tools/a733-crumbs.py](../tools/a733-crumbs.py) supplies the arm sequence.
 The host clears the breadcrumb words, then programs WDT0 at `0x02050000`
-in this order:
+according to the launch plan.
 
 | Register | Address | Write |
 | --- | --- | --- |
 | Reset output | `0x02050018` | `0x16aa0002` |
 | Configuration: system reset | `0x02050010` | `0x16aa0001` |
-| Mode: enabled, 16 seconds | `0x02050014` | `0x16aa00b1` |
+| Mode | `0x02050014` | `0x16aa00b1` or `0x16aa0041` |
 | Restart | `0x0205000c` | `0x14af` |
 
 The upper key is `0x16aa0000`. The transport reads back the lower words and
-requires mode/configuration/output to be `0xb1`, `1`, `2` before execution.
+checks for the selected mode, configuration 1 and output 2 before execution.
 The image's [EL3 admission](../apps/os/boot.c) checks the same
 values and requires both ROM redirect flags inactive. It does not install a
 CPU redirect for watchdog recovery.
@@ -48,15 +48,17 @@ run's length (`--run-seconds`, or the time in the image's watchdog marker)
 plus one watchdog interval plus ten seconds.
 A transport failure ends requests to that instance.
 
-## The supervisor restarts WDT0; the EL3 stop records and parks
+## The resident OS renews two watchdogs
 
-The CPU0 supervisor ([apps/os/main.c](../apps/os/main.c)) renews WDT0 on its
-20 ms pass, by writing `0x14af` to WDT0 restart, while the board is live (no
-fatal failure) and every listed service has made progress within its window
-(`board_resident_renew`). A failure, a silent service or a stalled supervisor
-ends these renewals, and WDT0 then resets the board within the remaining
-interval. A stop that the OS asks for renews while it is inside its bound and
-ends the OS itself (`os_stop_supervise`).
+The [CPU0 supervisor](../apps/os/main.c) checks service progress on each
+pass. During normal operation, [renewal](../apps/os/services.c) waits for
+all watched services to report and then runs at most once per second
+(`OS_RENEW_US`). The [first reload](../apps/os/watchdog.c) arms the
+CPUS-domain watchdog (S_WDG) for 16 seconds. Each reload restarts WDT0 and
+S_WDG. A fatal failure, stale service or stalled supervisor ends renewals.
+A requested stop continues renewal within its time limit.
+[Card startup](designs/card-boot-chain.md) relies on WDT0 alone until the
+first reload.
 
 If the supervisor records the first failure, the [decoder](../tools/a733-crumbs.py)
 uses the dedicated `SUNSTONE_CRUMB_BOARD_STOP` site to read the reason,
@@ -66,11 +68,11 @@ the matching source to distinguish a supervisor report from an address.
 
 When an OS contract was staged, the [EL3 stop](../apps/os/boot.c)
 (`a733_smp_stop`) records `EL3_STOP` and the stop status/detail in LAST. It
-never feeds or disarms WDT0: the watchdog armed before the OS owns the reset.
-The OS's own stop (status 6) of an admitted boot ends in its system reset with
-WDT0 disarmed; any other stop parks with interrupts masked until WDT0 resets
-the board, so a stop without an armed watchdog can retain the board
-indefinitely.
+parks with interrupts masked unless the OS requested the stop (status 6)
+after admission. A parked CPU depends on watchdog expiry for recovery.
+For a requested stop, EL3 disarms WDT0 and requests a system reset. If that
+fails, it requests a reset through S_WDG and then through the PMIC. If both
+requests fail, it restores the reset policy and arms WDT0 again.
 
 ## RTC words retain progress and the first failure
 
@@ -199,14 +201,12 @@ establishes no RAM-restoration proof. The fix remains on the unmerged
 
 ## Launchers arm the watchdog for runtime images
 
-The host-armed `0xb1` returning profile is distinct from the existing
-four-second `0x41` launcher contracts. The latter are written by
-the deleted SMP launcher and the
-[stage-2 loader](../boot/a733/stage2/loader.c).
-Their validators and [maintenance reload verifier](../platform/a733/maintenance_watchdog.c)
-require their own mode, configuration and output values. The returning image's
-admission does not change those contracts. The isolated
-[expiry diagnostic](watchdog-expiry.md) also has its own save/restore driver.
+The runner arms WDT0 for four seconds (`0x41`) for a bench OS launch.
+The [card loader](../boot/a733/stage2/loader.c) passes the gate's
+16-second mode (`0xb1`) to the OS. Both use the resident reload path.
+Returning probes use the host-armed watchdog under their own launch
+contract. The isolated [expiry diagnostic](watchdog-expiry.md) has its
+own save/restore driver.
 
 ## Choose the boot-input guard from the reset path
 
