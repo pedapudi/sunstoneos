@@ -58,7 +58,8 @@ int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
 {
     if(!s||s->self||!c||!c->context||!c->bus||!c->owner||!c->generation||
        c->source_min_mv<4750||c->source_max_mv>5500||
-       c->source_min_mv>c->source_max_mv||c->displayport>1||
+       c->source_min_mv>c->source_max_mv||c->displayport>1||c->usb2_only>1||
+       (c->usb2_only&&(c->displayport||c->source_ma!=500))||
        (c->displayport&&c->source_max_mv>5250)||c->source_ma<500||!c->zero_threshold_max_mv||
        c->zero_threshold_max_mv>800||(c->device_id&&(c->device_id<0x80||c->device_id>0x82))||
        !c->ops.outside||!c->ops.now||!c->ops.servicing||!c->ops.prepare||!c->ops.live||
@@ -116,8 +117,6 @@ static int setting(struct a733_typec *s,unsigned reg,unsigned value,unsigned mas
     if(!s->substep){s->substep=1;return 0;}
     s->substep=0;return (s->value&mask)==(value&mask)?1:-1;
 }
-/* Both CC pull-ups stay present during unattached classification. VBUS measure
- * explicitly disables both CC measurement selectors as the data sheet requires. */
 static void drop(struct a733_typec *s,unsigned why)
 {if(s->dropped[why]<255)++s->dropped[why];s->state=A733_TYPEC_LOOK;s->step=0;}
 /* VBUS did not come up (5), or the sink left (6): the port turns off, waits until VBUS is down and looks again. */
@@ -125,6 +124,17 @@ static void reoff(struct a733_typec *s,unsigned why)
 {drop(s,why);s->state=A733_TYPEC_REOFF;s->substep=0;s->candidate_since=s->now;}
 static void measure(struct a733_typec *s,unsigned sw,unsigned word,enum a733_typec_state next)
 {s->measure_switch=(uint8_t)sw;s->measure_word=(uint8_t)word;s->measuring=0;s->substep=0;s->after_measure=next;s->state=A733_TYPEC_MEASURE;}
+/* The FUSB302 can read Rd as Ra with both pull-ups on. Select only the
+ * measured pin for a USB2 scan, as in Linux fusb302_get_src_cc_status.
+ * During debounce both pins present Rp. Confirm the inactive pin first
+ * on the second scan, leaving the last measurement on the candidate. */
+static void classify(struct a733_typec *s,unsigned pin)
+{
+    unsigned sw=pin?0x88:0x44;
+    if(!s->config.usb2_only)sw|=0xc0;
+    s->classification_step=pin;
+    measure(s,sw,38,A733_TYPEC_CLASSIFY);
+}
 static int measured(struct a733_typec *s)
 {
     int r;
@@ -261,28 +271,30 @@ static int step(struct a733_typec *s)
         /* With toggling off, clear an I_TOGDONE latched after the first read, so INT_N is high when the power task
          * starts watching it. */
         r=io(s,0x3e,1,0);
-        if(r==1){s->step=0;s->classification_step=0;measure(s,0xc4,38,A733_TYPEC_CLASSIFY);}
+        if(r==1){s->step=0;s->candidate=0;classify(s,0);}
         return r<0?-1:0;
     case A733_TYPEC_MEASURE:return measured(s);
     case A733_TYPEC_CLASSIFY:{
-        unsigned pin=s->classification_step/2;
-        if(!(s->classification_step&1)){
-            s->cc[pin]=s->measure_result?0:1;
-            ++s->classification_step;measure(s,pin?0xc8:0xc4,4,A733_TYPEC_CLASSIFY);return 0;
+        const unsigned pin=s->classification_step;
+        if(s->measure_word==38&&!s->measure_result){
+            measure(s,s->measure_switch,4,A733_TYPEC_CLASSIFY);return 0;
         }
-        if(s->cc[pin]&&!s->measure_result)s->cc[pin]=2; /* Ra. */
-        if(pin==0){++s->classification_step;measure(s,0xc8,38,A733_TYPEC_CLASSIFY);return 0;}
-        /* One Rd with the other line open is a sink on that line. Rd on both lines is the Type-C debug accessory: a
-         * source supplies it VBUS at default current (DebugAccessory.SRC), and its USB 2.0 pair needs no orientation, so
-         * this provider takes CC1 and monitors the attachment there. A plug that wires both CC pins to Rd shows this:
-         * the ESP32-S3 on 3-3 classified CC1 Rd, CC2 Rd (entry 1796800993333150057-efa66e80). Ra, cables requiring
-         * VCONN and audio accessories remain unsupported. */
-        const unsigned both=s->cc[0]==1&&s->cc[1]==1;
-        unsigned candidate=s->cc[0]==1&&s->cc[1]==0?1:s->cc[1]==1&&s->cc[0]==0?2:both?1:0;
-        s->debug_accessory=both;
-        s->candidate=candidate;s->step=0;
-        if(!candidate)drop(s,0);
-        else measure(s,candidate==1?0xc4:0xc8,38,A733_TYPEC_DEBOUNCE);
+        const unsigned cc=s->measure_word==38?0:s->measure_result?1:2; /* Open, Rd, Ra. */
+        if(s->candidate){
+            if(cc!=s->cc[pin]){drop(s,3);return 0;}
+            if(pin+1!=s->candidate){classify(s,s->candidate-1);return 0;}
+            /* VBUS measurement requires both CC measurement selectors off. */
+            s->polarity=s->candidate;measure(s,0xc0,0x40,A733_TYPEC_SAFE0);return 0;
+        }
+        s->cc[pin]=cc;
+        if(!pin){classify(s,1);return 0;}
+        /* USB Type-C 2.0 tables 4-4 and 4-10: a D+/D- source can serve
+         * Rd/Ra without VCONN. Ra alone never identifies a sink. Rd/Rd
+         * keeps the debug accessory's two pull-ups and monitors CC1. */
+        s->candidate=s->cc[0]==1?1:s->cc[1]==1?2:0;
+        s->debug_accessory=s->cc[0]==1&&s->cc[1]==1;
+        if(!s->candidate||(!s->config.usb2_only&&(s->cc[0]==2||s->cc[1]==2))){drop(s,0);return 0;}
+        measure(s,s->candidate==1?0xc4:0xc8,38,A733_TYPEC_DEBOUNCE);
         return 0;}
     case A733_TYPEC_DEBOUNCE:
         if(s->step==0){
@@ -302,27 +314,22 @@ static int step(struct a733_typec *s)
             if(r==1){
                 /* I_COMP_CHNG is latched even while the interrupt pin is masked. */
                 if(s->value&COMP)drop(s,2);
-                else if(s->now-s->candidate_since>=DEBOUNCE_US){
-                    s->step=3;measure(s,s->candidate==1?0xc8:0xc4,38,A733_TYPEC_DEBOUNCE);
-                }else s->step=1;
+                else{s->step=0;classify(s,2-s->candidate);}
             }return r<0?-1:0;
         }
-        if(s->step!=3)return -1;
-        s->step=0;
-        /* The other line must still read as classified: open for a sink, Rd for a debug accessory. */
-        if(!s->measure_result!=!!s->debug_accessory){drop(s,3);return 0;}
-        s->polarity=s->candidate;measure(s,0xc0,0x40,A733_TYPEC_SAFE0);return 0;
+        return -1;
     case A733_TYPEC_SAFE0:
         /* VBUS above vSafe0V before this port sources it is a fault: the partner or a short drives it. */
         if(s->status&VBUSOK)return -1;
         if(!s->step){
             if(s->measure_result)return -1;
-            /* Restore attached CC monitoring before enabling VBUS: the attached line's pull-up alone for a sink; both
-             * for a debug accessory, as DebugAccessory.SRC keeps Rp on both lines. */
-            s->step=1;measure(s,s->debug_accessory?0xc4:s->polarity==1?0x44:0x88,38,A733_TYPEC_SAFE0);return 0;
+            /* Exclude Ra before restoring the open threshold for RISE and MONITOR. */
+            s->step=1;measure(s,s->debug_accessory?0xc4:s->polarity==1?0x44:0x88,4,A733_TYPEC_SAFE0);return 0;
         }
-        /* The attached line reads open before VBUS is on: the sink left, or a dual-role partner presents Rp (Try.SRC).
-         * Nothing is powered, so the port is unattached again (Type-C AttachWait.SRC to Unattached.SRC), not failed. */
+        if(s->step==1){
+            if(!s->measure_result){drop(s,4);return 0;}
+            s->step=2;measure(s,s->measure_switch,38,A733_TYPEC_SAFE0);return 0;
+        }
         if(s->measure_result){drop(s,4);return 0;}
         s->step=0;s->state=A733_TYPEC_ENABLE;return 0;
     case A733_TYPEC_ENABLE:

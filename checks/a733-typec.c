@@ -103,7 +103,7 @@ static void finish_setup(void)
     assert(a733_pmic_native_bind(&pmic,&pmic_config,&pmic_native,&clocks,&rails,&pins));
     config=(struct a733_typec_native_config){.clocks=&clocks,.pins=&pins,.rails=&rails,.pmic=&pmic,.locks=&locks,
         .provider_task=(void *)1,.power_task=(void *)3,
-        .electrical={.owner=42,.generation=51,.source_min_mv=4750,
+        .electrical={.usb2_only=1,.owner=42,.generation=51,.source_min_mv=4750,
         .source_max_mv=5250,.source_ma=500,.zero_threshold_max_mv=600,.device_id=0x80}};
     assert(a733_typec_native_init(&port,&config));
     assert(!a733_typec_native_init(&copied,&config));
@@ -197,6 +197,13 @@ unsigned typec_native_check(void)
     for(unsigned i=0;i<40000&&!token.provider;i++){
         typec_checkpoint(10+port.stage);
         if(typec_stop_case)return stop_check();
+        if(typec_fault_case==19){
+            /* A sink becomes Ra during debounce. The open comparator alone cannot see this change. */
+            if(port.provider.state==A733_TYPEC_DEBOUNCE&&port.provider.step==1)typec_partner_cc=5;
+            if(port.provider.dropped[3]){
+                assert(!port.provider.revoked&&atomic_load(&port.output_state)==1);return 0;
+            }
+        }
         if(typec_fault_case==12&&!bounced&&port.provider.state==A733_TYPEC_MEASURE&&
            port.provider.after_measure==A733_TYPEC_DEBOUNCE&&port.provider.step==0){
             /* The contact opens between classification and the debounce measurement. */
@@ -249,6 +256,7 @@ unsigned typec_native_check(void)
             look_saved=1;typec_checkpoint(1);
             if(typec_fault_case==1)typec_partner_cc=2;
             if(typec_fault_case==10)typec_partner_cc=3; /* Rd on both CC lines: a debug accessory */
+            if(typec_fault_case==18||typec_fault_case==19)typec_partner_cc=4; /* Rd/Ra */
             if(typec_fault_case==9){
                 /* An empty port: toggling finds nothing, and both owners wait for an event alone. */
                 typec_partner_cc=0;paced(100000);
@@ -281,6 +289,8 @@ unsigned typec_native_check(void)
         assert(r>=0);
         if(r==1){assert(a733_typec_snapshot(&port.provider,&token,typec_test_time+1000)==1);}
     }
+    assert(typec_fault_case!=19);
+    if(typec_fault_case==18)assert(port.provider.cc[0]==1&&port.provider.cc[1]==2&&!port.provider.debug_accessory);
     assert(token.provider==(uintptr_t)&port.provider&&token.polarity==(typec_fault_case==1?2u:1u));
     assert(port.provider.dropped[4]==(typec_fault_case==11)&&!port.provider.fault_record);
     assert(port.provider.dropped[1]==(typec_fault_case==12));

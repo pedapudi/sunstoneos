@@ -11,8 +11,8 @@ DEVICE_FIELDS = ('route', 'slot', 'address', 'speed', 'device_class', 'vendor_id
 
 
 # a733_typec.dropped records the checks that sent the provider back to LOOK.
-DROPS = ('classification', 'debounce_open', 'debounce_changed', 'other_pin_changed',
-         'open_before_power', 'vbus_rise_or_detach', 'active_detach')
+DROPS = ('classification', 'debounce_open', 'debounce_changed', 'cc_pair_changed',
+         'rd_lost_before_power', 'vbus_rise_or_detach', 'active_detach')
 
 
 def decode(payload):

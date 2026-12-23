@@ -21,7 +21,7 @@ parser.add_argument('--steady-max-reads',type=int,default=21,help='STATUS0 reads
 # Attached monitoring refreshes status every A733_TYPEC_REFRESH_US (5 ms): 20 timed wakes of each owner in 100 ms,
 # one more for the phase of the first. An empty port waits for the toggle interrupt alone: no timed wake.
 parser.add_argument('--steady-max-wakes',type=int,default=21,help='timed wakes of each owner allowed in 100 ms of attached monitoring')
-parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,18),default=list(range(1,18)),
+parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,20),default=list(range(1,20)),
                     help='Fault continuations after nominal checkpoint setup; select failed or unexecuted cases')
 args=parser.parse_args();repo=args.repository.resolve();out=args.output.resolve()
 if args.resume:args.mode='execute'
@@ -140,6 +140,9 @@ def status():
   selected=1 if sw&4 else 2 if sw&8 else 0
   # partner 3: Rd on both lines (a debug accessory)
   voltage=500 if selected and (selected==partner or partner==3) else 3300 if selected else 0
+  # 3-1: CC1 read below the Ra threshold with both pulls, Rd in isolation. CC2 stayed Ra.
+  if partner in (4,5) and selected:
+   voltage=400 if partner==4 and selected==1 and sw&0xc0==0x40 else 100
   threshold=((mdac&63)+1)*42
  value=(0x80 if on else 0)|(0x20 if voltage>threshold else 0)
  state['interrupt']|=(state['status']^value)&0xa0;state['status']=value
@@ -152,7 +155,7 @@ def fusb_read(reg):
  # Toggling stops on the first line where it finds Rd: CC1 when both have it.
  if reg==0x3d:
   partner=variable('typec_partner_cc')
-  return ((1 if partner==3 else partner)<<3) if state['fusb'].get(8,0)&1 else 0
+  return ((1 if partner>=3 else partner)<<3) if state['fusb'].get(8,0)&1 else 0
  if reg==0x40:
   if state['fusb'].get(4,0)==0x40:state['vbus_low_samples'].append([test_time(),value,state['fusb'].get(2,0)])
   return value
@@ -395,7 +398,8 @@ legacy_cases=[] if args.stop_only else [(1,1,'attach-cc2-detach'),(2,2,'external
  (11,2,'sink-leaves-before-vbus-then-returns'),(12,1,'contact-opens-at-debounce-entry'),
  (3,3,'retained-i2c-device-holds-sda'),(13,4,'prepare-sda-held-for-good'),(14,4,'prepare-sda-held-three-pulses'),
  (15,4,'prepare-status1-stopped-mid-read'),
- (16,2,'vbus-stays-low-then-attaches'),(17,2,'vbus-stays-low-then-never-discharges')]
+ (16,2,'vbus-stays-low-then-attaches'),(17,2,'vbus-stays-low-then-never-discharges'),
+ (18,1,'usb2-sink-with-ra'),(19,1,'sink-becomes-ra-during-debounce')]
 # The SDA holds each case starts with (lcr_state above).
 sda_holds={'retained-i2c-device-holds-sda':3,'prepare-sda-held-for-good':-1,'prepare-sda-held-three-pulses':3}
 for fault,point,name in legacy_cases:
@@ -422,6 +426,7 @@ for fault,point,name in legacy_cases:
   assert lcr[-4:]==[0xc,0xd,0xf,0] and (0x0708400c,0) in after[:gate],lcr
   assert state['fusb_sda_hold']==0 and lcr_state()==0x30
   assert lcr.count(4)==(3 if name=='retained-i2c-device-holds-sda' else 0),lcr
+ if fault==19:assert not any(v&256 for k,a,v,t in state['events'][event_start:] if k=='mmio' and a==0x07025010)
  if fault==14:assert state['fusb_sda_hold']==0
  if fault in (16,17):
   # PL8 goes low at the 275 ms rise limit, within one 5 ms read and one command of it, and high again only once off.

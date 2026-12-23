@@ -43,10 +43,12 @@ latched comparator-change status, VBUS status, and interrupt masks. The code use
 the published Linux driver's default-current CC thresholds: code 4 for Ra and
 code 38 for the Rd/open boundary, with a 100 µs settling interval after a
 measurement change. CC means configuration channel; Rd identifies a sink
-termination, and Ra identifies a cable termination. The first profile accepts
-one Rd and an open other CC pin. It also supplies default current to a USB
-2.0 debug accessory that presents Rd on both CC lines. It excludes audio
-accessories and cables that require VCONN.
+termination, and Ra identifies a cable termination. The provider accepts one Rd with the other pin open, or Rd on
+both pins for a USB 2.0 debug accessory. The OS also accepts Rd with Ra on
+the other pin in either orientation. Only the 500 mA USB2-only profile
+allows this. USB Type-C 2.0 tables 4-4 and 4-10 permit a D+/D− source
+at this current to leave VCONN off. A device that needs VCONN cannot rely
+on this path. Ra on both pins never authorizes VBUS.
 
 The A733 manual section 18.11.7 gives S_TWI1 the TWI0 register map at
 `0x07084000`. Its R_CCU word `0x0701019c` uses gate bit 1 and reset bit 17.
@@ -91,12 +93,16 @@ Every interrupt source stays masked except I_TOGDONE, as in the Linux driver's
 until toggling stops on a result and INT_N falls. It then reads INTERRUPTA,
 which clears the interrupt, and the result in STATUS1A. After toggling stops it
 reads INTERRUPTA once more, so INT_N is high before VBUS can rise.
-It classifies both CC pins, then requires 120 ms of a stable Rd comparator result.
+For USB2 the provider selects one pull-up at a time while measuring each
+pin, as in Linux `fusb302_get_src_cc_status`. Both pull-ups stay on for the
+120 ms debounce interval. The active comparator detects an open contact
+during that interval. It cannot continuously distinguish Rd from Ra.
 A contact that opens before the debounce starts returns the provider to
 source toggling. The comparator-change interrupt latches while masked, so one read at the end of
 the 120 ms finds a change at any time in the window and restarts attachment.
-It rechecks the other CC pin and
-measures low VBUS before requesting the GPIO task to enable the switch.
+After debounce the provider confirms the original pair, reading the inactive
+pin first. It verifies low VBUS and checks both thresholds on the active pin
+before asking the GPIO owner to enable the switch.
 
 VBUS must rise within 275 ms. The provider reads STATUS0 every 5 ms until VBUSOK
 rises; each read renews the progress lease. If VBUS does not rise in that time, or the

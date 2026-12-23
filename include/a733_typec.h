@@ -48,6 +48,7 @@ struct a733_typec_config {
      * GPIO/bus initial ownership excludes all remote/other role writers.
      */
     unsigned source_min_mv,source_max_mv,source_ma,zero_threshold_max_mv;
+    unsigned usb2_only; /* D+/D- at default current. No VCONN, PD or SuperSpeed. */
     unsigned displayport; /* Opt-in PD2 5V/500mA and four-lane DP C/E profile. */
     /* FUSB302MPX Device ID (register 0x01): an exact version/revision in 0x80..0x82, or 0 to admit any of them as read.
      * The provider records the identity it read in struct a733_typec.device_id. */
@@ -82,8 +83,8 @@ struct a733_typec {
         measure_result,classification_step,irq_level,
         debug_accessory, /* The candidate shows Rd on both CC lines (see CLASSIFY in a733_typec.c). */
         /* Toggle results abandoned at each check, saturating at 255: CLASSIFY found no candidate; at either measurement in
-         * DEBOUNCE the candidate line read open; I_COMP_CHNG latched during DEBOUNCE; the other line changed; in SAFE0
-         * the attached line read open before VBUS was applied; in RISE VBUS did not come up or the sink left; attached, the sink left or VBUS fell. */
+         * DEBOUNCE the candidate line read open; I_COMP_CHNG latched during DEBOUNCE; the CC pair changed; in SAFE0
+         * the attached line lost Rd before VBUS was applied; in RISE VBUS did not come up or the sink left; attached, the sink left or VBUS fell. */
         dropped[7],
         enabled,prepared,bus_failed,shutdown_attempted;
     uint8_t value,status,measure_switch,measure_word;

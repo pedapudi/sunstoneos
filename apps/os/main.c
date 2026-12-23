@@ -534,7 +534,7 @@ void a733_smp_diagnostic_start(void)
     struct a733_typec_native_config tc={.clocks=&providers.shared.clocks,.pins=&providers.shared.pins,
         .rails=&providers.shared.rails,.pmic=&providers.shared.pmic,.locks=&providers.shared.locks,
         .provider_task=board.handles[BOARD_SLOT_TYPEC],.power_task=board.handles[BOARD_SLOT_POWER]};
-    tc.electrical=(struct a733_typec_config){.owner=A733_BOARD_TYPEC_OWNER,.generation=boot->generation,
+    tc.electrical=(struct a733_typec_config){.usb2_only=1,.owner=A733_BOARD_TYPEC_OWNER,.generation=boot->generation,
         .source_min_mv=A733_BOARD_SOURCE_MIN_MV,
         .source_max_mv=A733_BOARD_SOURCE_MAX_MV,.source_ma=A733_BOARD_SOURCE_MA,
         .zero_threshold_max_mv=A733_BOARD_ZERO_THRESHOLD_MAX_MV,.device_id=A733_BOARD_FUSB_DEVICE_ID};
