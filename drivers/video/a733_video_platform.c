@@ -565,7 +565,7 @@ static int hevc_same_job(const struct a733_hevc_job *a,const struct a733_hevc_jo
 {
     /* The plan holds only uint32_t fields. */
     const uint32_t *x=(const uint32_t *)&a->plan,*y=(const uint32_t *)&b->plan;
-    if(a->input!=b->input||a->input_bytes!=b->input_bytes)return 0;
+    if(a->input!=b->input||a->input_bytes!=b->input_bytes||a->continuation!=b->continuation)return 0;
     for(unsigned i=0;i<sizeof(a->plan)/sizeof(*x);++i)if(x[i]!=y[i])return 0;
     for(unsigned i=0;i<HEVC_BUFFERS;++i)if(a->buffers[i].iova!=b->buffers[i].iova||
         a->buffers[i].bytes!=b->buffers[i].bytes)return 0;

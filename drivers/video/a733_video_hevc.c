@@ -12,30 +12,57 @@ static int write_reg(struct a733_hevc_run *r,uint32_t off,uint32_t value)
 {return r->ops.write(r->context,r->token,off,value,r->deadline)==1?1:fail(r);}
 static int read_reg(struct a733_hevc_run *r,uint32_t off,uint32_t *value)
 {return r->ops.read(r->context,r->token,off,value,r->deadline)==1?1:fail(r);}
-static const uint32_t required[HEVC_BUFFERS]={A733_HEVC_INPUT_SLOT,A733_HEVC_INPUT_SLOT,
- A733_HEVC_OUTPUT_SLOT,A733_HEVC_OUTPUT_SLOT,A733_HEVC_MV_SLOT,A733_HEVC_MV_SLOT,
- A733_HEVC_NEIGHBOR_SLOT,A733_HEVC_ENTRY_SLOT};
+static uint32_t pages(uint32_t n){return (n+4095u)&~4095u;}
+int a733_hevc_layout(const struct a733_hevc_plan *p,struct a733_hevc_layout *l)
+{
+ /* CedarC h265_register.c selects the wide VE mode at 2048. The A733
+  * datasheet bounds height at 4352. CTB64 and these bounds keep all
+  * lengths below 32 bits, including the padded linear NV12 picture. */
+ if(!p||!l||!p->width||p->width>=2048||!p->height||p->height>4352||
+    ((p->width|p->height)&7u)||!p->count||p->count>2)return 0;
+ l->stride=(p->width+31u)&~31u;
+ l->luma=l->stride*((p->height+31u)&~31u);
+ l->ctbs=((p->width+63)/64)*((p->height+63)/64);
+ /* Retain the original 256 KiB input capacity for small access units and
+  * grow for larger slices. Cedrus and CedarC both allocate 160 bytes
+  * per CTB plus 1 KiB for the motion-vector column buffer. */
+ for(unsigned i=0;i<2;++i){
+  uint32_t n=i<p->count?p->pictures[i].bytes:0;
+  if(n>A733_HEVC_MAX_INPUT)return 0;
+  l->bytes[HEVC_INPUT0+i]=pages(n<262144?262144:n);
+  l->bytes[HEVC_OUTPUT0+i]=pages(l->luma+l->luma/2);
+  l->bytes[HEVC_MV0+i]=pages(160*l->ctbs+1024);
+ }
+ l->bytes[HEVC_NEIGHBOR]=A733_HEVC_NEIGHBOR_SLOT;
+ l->bytes[HEVC_ENTRY]=A733_HEVC_ENTRY_SLOT;
+ return 1;
+}
 int a733_hevc_begin(struct a733_hevc_run *r,const struct a733_hevc_ops *ops,void *ctx,
  const struct a733_hevc_job *job,uint64_t deadline)
 {
  /* Fresh zeroed storage is required. A nonzero deadline marks every accepted
   * begin, even before acquire returns a token. Retained runs cannot restart. */
  if(!r||r->deadline||!ops||!ops->now_us||!ops->acquire||!ops->prepare||!ops->read||!ops->write||!ops->copied||
- !job||!job->input||!job->input_bytes||job->input_bytes>2u*A733_HEVC_INPUT_SLOT||!deadline||
- !job->plan.count||job->plan.count>2)return 0;
+ !job||!job->input||!job->input_bytes||job->input_bytes>A733_HEVC_MAX_INPUT||!deadline||
+ job->plan.first_slot>1||(job->continuation?job->plan.count!=1:
+ (job->plan.first_slot||job->plan.reference_poc)))return 0;
+ struct a733_hevc_layout layout;
+ if(!a733_hevc_layout(&job->plan,&layout))return 0;
  for(unsigned i=0;i<HEVC_BUFFERS;++i){uint64_t a=job->buffers[i].iova,n=job->buffers[i].bytes;
-  if(!a||a%4096||n!=required[i]||a>UINT64_C(0x100000000)-n)return 0;
+  if(!a||a%4096||n%4096||n<layout.bytes[i]||
+     n>(i<=HEVC_INPUT1?A733_HEVC_MAX_INPUT:layout.bytes[i])||a>UINT64_C(0x100000000)-n)return 0;
   for(unsigned j=0;j<i;++j)if(a<job->buffers[j].iova+job->buffers[j].bytes&&job->buffers[j].iova<a+n)return 0;
  }
  size_t end=0;
  for(unsigned i=0;i<job->plan.count;++i){const struct a733_hevc_picture *p=&job->plan.pictures[i];
-  if(p->offset<end||p->offset>job->input_bytes||!p->bytes||p->bytes>A733_HEVC_INPUT_SLOT||p->bytes>job->input_bytes-p->offset||
-   !p->header_bits||p->header_bits>=p->bytes*8||p->type!=(i?1u:2u)||
-   (i?(!p->poc||p->poc>32767||p->nal_type!=1):(p->poc||(p->nal_type!=19&&p->nal_type!=20))))return 0;
+  unsigned inter=i||job->continuation;
+  if(p->offset<end||p->offset>job->input_bytes||!p->bytes||p->bytes>job->input_bytes-p->offset||
+   !p->header_bits||p->header_bits>=p->bytes*8||p->type!=(inter?1u:2u)||
+   (inter?(p->poc<=job->plan.reference_poc||p->poc>INT32_MAX||p->nal_type!=1):(p->poc||(p->nal_type!=19&&p->nal_type!=20))))return 0;
   end=p->offset+p->bytes;
  }
  if(end!=job->input_bytes)return 0;
- memset(r,0,sizeof(*r));r->job=*job;r->ops=*ops;r->context=ctx;r->deadline=deadline;r->state=HEVC_ACQUIRE;return 1;
+ memset(r,0,sizeof(*r));r->layout=layout;r->job=*job;r->ops=*ops;r->context=ctx;r->deadline=deadline;r->state=HEVC_ACQUIRE;return 1;
 }
 /* Cedrus cedrus_h265_setup order: bitstream window from the slot start, CTB
  * and tile origin, CTB count, status clear, INIT_SWDEC, then FLUSH_BITS over
@@ -49,7 +76,7 @@ static int initial(struct a733_hevc_run *r)
  case 0:off=0x544;value=0;break;
  case 1:off=0x548;value=r->job.plan.pictures[pic].bytes*8;break;
  case 2:off=0x540;value=UINT32_C(0x70000000)|(uint32_t)(input>>8);break;
- case 3:off=0x54c;value=(uint32_t)((input+A733_HEVC_INPUT_SLOT-1)>>8);break;
+ case 3:off=0x54c;value=(uint32_t)((input+r->job.buffers[pic].bytes-1)>>8);break;
  case 4:off=0x52c;value=0;break;
  case 5:off=0x568;value=0;break;
  case 6:off=0x56c;value=0;break;
@@ -61,35 +88,38 @@ static int initial(struct a733_hevc_run *r)
  return write_reg(r,off,value)<0?-1:0;
 }
 /* Parameter, control and linear NV12 output registers in the order and with
- * the fixed values of the effective A733 libawh265 trace for the IDR picture
+ * format of the effective A733 libawh265 trace. CedarC programs the size
+ * and stride of one chroma component even for interleaved NV12.
  * Frame records occupy SRAM 0x400 + 0x20 * slot with
  * POC twice, MV address twice, luma and chroma, all addresses shifted by 8;
- * slot n is picture n and is also the output index. The P picture's list0
- * holds slot 0. Scaling, rotation and secondary output stay disabled. */
+ * list0 selects the slot opposite the current P picture. Scaling, rotation and secondary output stay disabled. */
 static int program(struct a733_hevc_run *r)
 {
- const struct a733_hevc_picture *p=&r->job.plan.pictures[r->picture];
+ const struct a733_hevc_plan *plan=&r->job.plan;
+ const struct a733_hevc_picture *p=&plan->pictures[r->picture];
+ const unsigned output_slot=plan->first_slot^r->picture;
+ const uint32_t stride=r->layout.stride;
  uint32_t off,value;unsigned index=r->index++;
  static const uint32_t offsets[]={0x500,0x504,0x508,0x50c,0x510,0x514,0x518,0x520,0x524,0x528,
   0x530,0xe8,0xec,0xc4,0xc8,0xcc,0x550,0x554,0x558,0x580,0x564,0x560};
  if(index<sizeof(offsets)/sizeof(offsets[0])){
-  uint32_t values[]={p->nal_type|64,p->sps,640|(480u<<16),p->pcm,p->pps0,p->pps1,UINT32_C(0x40000000),
-   p->slice0,p->slice1,p->slice2,UINT32_C(0x80000007),UINT32_C(0x40000000),0x44,76800,640|(320u<<16),0,
+  uint32_t values[]={p->nal_type|64,p->sps,plan->width|(plan->height<<16),p->pcm,p->pps0,p->pps1,UINT32_C(0x40000000),
+   p->slice0,p->slice1,p->slice2,UINT32_C(0x80000007),UINT32_C(0x40000000),0x44,r->layout.luma/4,stride|((stride/2)<<16),0,
    0,0,0,0,(uint32_t)(r->job.buffers[HEVC_ENTRY].iova>>8),(uint32_t)(r->job.buffers[HEVC_NEIGHBOR].iova>>8)};
   off=offsets[index];value=values[index];
  }else{
   index-=(unsigned)(sizeof(offsets)/sizeof(offsets[0]));
-  unsigned frames=r->picture+1;
+  unsigned frames=p->type==1?2:1;
   if(index<frames*7){unsigned slot=index/7,word=index%7;
    if(!word){off=0x5e0;value=0x400+slot*0x20;}
-   else{uint32_t poc=r->job.plan.pictures[slot].poc;uint64_t output=r->job.buffers[HEVC_OUTPUT0+slot].iova,mv=r->job.buffers[HEVC_MV0+slot].iova;
-    uint32_t data[]={poc,poc,(uint32_t)(mv>>8),(uint32_t)(mv>>8),(uint32_t)(output>>8),(uint32_t)((output+A733_HEVC_CHROMA_OFFSET)>>8)};
+   else{uint32_t poc=slot==output_slot?p->poc:plan->reference_poc;uint64_t output=r->job.buffers[HEVC_OUTPUT0+slot].iova,mv=r->job.buffers[HEVC_MV0+slot].iova;
+    uint32_t data[]={poc,poc,(uint32_t)(mv>>8),(uint32_t)(mv>>8),(uint32_t)(output>>8),(uint32_t)((output+r->layout.luma)>>8)};
     off=0x5e4;value=data[word-1];}
   }else{
    index-=frames*7;
-   if(index==0){off=0x55c;value=r->picture;}
-   else if(r->picture&&index==1){off=0x5e0;value=0xc00;}
-   else if(r->picture&&index==2){off=0x5e4;value=0;}
+   if(index==0){off=0x55c;value=output_slot;}
+   else if(frames==2&&index==1){off=0x5e0;value=0xc00;}
+   else if(frames==2&&index==2){off=0x5e4;value=output_slot^1;}
    else{r->state=HEVC_TRIGGER;return 0;}
   }
  }
@@ -124,7 +154,7 @@ int a733_hevc_poll(struct a733_hevc_run *r)
  case HEVC_TRIGGER:if(write_reg(r,0x534,8)<0)return -1;r->state=HEVC_WAIT;return 0;
  case HEVC_WAIT:if(read_reg(r,0x538,&r->status)<0)return -1;if(r->status&14)return fail(r);
   if(!(r->status&1)||(r->status&A733_HEVC_BUSY_MASK))return 0;r->state=HEVC_COUNT;return 0;
- case HEVC_COUNT:if(read_reg(r,0x53c,&value)<0)return -1;if(value!=80)return fail(r);r->state=HEVC_DISABLE;return 0;
+ case HEVC_COUNT:if(read_reg(r,0x53c,&value)<0)return -1;if(value!=r->layout.ctbs)return fail(r);r->state=HEVC_DISABLE;return 0;
  case HEVC_DISABLE:if(write_reg(r,0x530,UINT32_C(0x80000000))<0)return -1;r->state=HEVC_ACK_STATUS;return 0;
  case HEVC_ACK_STATUS:if(write_reg(r,0x538,r->status&7)<0)return -1;r->state=HEVC_COPY;return 0;
  case HEVC_COPY:result=r->ops.copied(r->context,r->token,r->picture,r->deadline);
