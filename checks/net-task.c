@@ -802,7 +802,8 @@ static unsigned find_udp_frame(uint16_t dport)
     return 0;
 }
 
-static void dhcp_answer(unsigned type, const uint32_t *servers, size_t count, uint64_t now)
+static void dhcp_answer_route(unsigned type, const uint32_t *servers, size_t count, uint64_t now,
+                              uint32_t mask, uint32_t gateway)
 {
     const uint8_t *request = frames[find_udp_frame(67)] + 42;
     uint8_t message[300] = {2, 1, 6}, wire[320], frame[360];
@@ -815,8 +816,8 @@ static void dhcp_answer(unsigned type, const uint32_t *servers, size_t count, ui
     *o++ = 54, *o++ = 4, wr32(o, GW), o += 4;
     *o++ = 51, *o++ = 4, wr32(o, 7200), o += 4;
     *o++ = 58, *o++ = 4, wr32(o, 60), o += 4;
-    *o++ = 1, *o++ = 4, wr32(o, 0xffffff00u), o += 4;
-    *o++ = 3, *o++ = 4, wr32(o, GW), o += 4;
+    *o++ = 1, *o++ = 4, wr32(o, mask), o += 4;
+    *o++ = 3, *o++ = 4, wr32(o, gateway), o += 4;
     if (count) {
         uint8_t addresses[12];
         CHECK(count <= sizeof addresses / 4);
@@ -832,6 +833,11 @@ static void dhcp_answer(unsigned type, const uint32_t *servers, size_t count, ui
     ip_frame(frame, &frame_bytes, GW, UINT32_MAX, 17, 0, wire, len);
     nframes = 0;
     net_rx(net, frame, frame_bytes, now);
+}
+
+static void dhcp_answer(unsigned type, const uint32_t *servers, size_t count, uint64_t now)
+{
+    dhcp_answer_route(type, servers, count, now, 0xffffff00u, GW);
 }
 
 struct dns_result { unsigned calls; uint32_t answer; };
@@ -1603,9 +1609,17 @@ static void test_link_loss_and_recovery(void)
     CHECK(ss_sock_status(&ct) & SS_ST_CONNECTED);
     nframes = 0;
     net_pass(net, 70800300);
-    dhcp_answer(5, &dns_srv, 1, 70800301);
+    dhcp_answer_route(5, &dns_srv, 1, 70800301, 0xffffff80u, GW + 1);
     net_pass(net, 70800301);
     CHECK(net_address(net) == ADDR && !(ss_sock_status(&ct) & SS_ST_ERROR));
+    /* The renewal narrowed the subnet to /25. A new connection to .200 needs the new router. */
+    CHECK(net_gateway(net) == GW + 1);
+    nframes = 0;
+    struct net_sock *remote = net_tcp_connect(net, 0xc00002c8u, 80, &so, 70800302);
+    CHECK(remote);
+    net_pass(net, 70800302);
+    CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806 && rd32(frames[0] + 38) == GW + 1);
+    net_sock_close(remote);
     CHECK(ss_sock_wait_prepare(&ct, SS_WAIT_RX));
     wakes_before = wakes;
     nframes = 0;

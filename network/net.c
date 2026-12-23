@@ -392,13 +392,11 @@ void net_link_up(struct net *n, uint64_t now)
 
 uint32_t net_address(const struct net *n) { return n->addr; }
 
-void net_address_changed(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw)
+void net_address_changed(struct net *n, uint32_t addr)
 {
     if (n->addr && n->addr != addr && n->tcp)
         drop_connections(n, false);
     n->addr = addr;
-    n->mask = mask;
-    n->gw = gw;
 }
 
 void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32_t addr), void *ctx, uint64_t now)
@@ -406,8 +404,6 @@ void net_resolve(struct net *n, const char *name, void (*done)(void *ctx, uint32
     n->now = now;
     net_lwip_resolve(n, name, done, ctx);
 }
-
-uint32_t net_gateway(const struct net *n) { return n->gw; }
 
 void net_stats(const struct net *n, struct net_stats *out) { *out = n->stats; }
 

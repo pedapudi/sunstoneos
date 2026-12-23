@@ -71,7 +71,7 @@ struct net {
     struct net_params p;
     struct net_dev *dev;
     struct stcp_stack *tcp;
-    uint32_t addr, mask, gw;
+    uint32_t addr;
     uint16_t ip_id, next_port;
 
     struct flist fresh[PRIORITIES], old[PRIORITIES];
@@ -94,7 +94,7 @@ void net_tcp_input(struct net *n, uint32_t src, uint32_t dst, const uint8_t *seg
 bool net_udp_input(struct net *n, uint32_t src, uint32_t dst, const uint8_t *dgram, size_t len);
 void net_control_frame(struct net *n, const void *frame, size_t len);
 void net_arp_changed(struct net *n);
-void net_address_changed(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw);
+void net_address_changed(struct net *n, uint32_t addr);
 
 /* net_lwip.c */
 void net_lwip_init(struct net *n);
