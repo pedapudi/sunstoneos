@@ -65,8 +65,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "vdec-check")
   target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_VIDEO_DECODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-vdec-check APPLICATION vdec-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "h264-decode" OR SUNSTONE_APPLICATION STREQUAL "hevc-decode")
-  string(REPLACE "-decode" "" codec "${SUNSTONE_APPLICATION}")
-  sunstone_video_decoder(${codec})
+  if(SUNSTONE_APPLICATION STREQUAL "h264-decode")
+    sunstone_video_decoder(jpeg h264)
+  else()
+    sunstone_video_decoder(hevc)
+  endif()
   add_sunstone_application(${SUNSTONE_APPLICATION}
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/return-check.c"
     LIBRARIES sunstone-a733-os-video-decode)

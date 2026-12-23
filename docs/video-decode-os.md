@@ -204,7 +204,9 @@ For 1920 × 1080 output it retains 1088 coded rows and copies only
 the visible rows, totaling 3,110,400 bytes.
 
 The [returning application](../apps/vdec-check/return-check.c) takes
-`/input/stream`. For H.264 use an IDR and two P pictures. The VGA group comes
+`/input/stream`. For H.264 use an IDR and two P pictures. The application first
+decodes the embedded 48 × 32 JPEG and closes VE0. The host checks its
+2,304 YU12 bytes separately from the H.264 pictures. The VGA group comes
 from [`fixture('vga')`](../checks/os-vdec-sequence.py). For 720p High use
 the first 74,384 stream bytes from VE1 run `1796829691347889894-77fe8b17`.
 The 1080p group uses the first 184,318 bytes of the full HD H.264 fixture.
