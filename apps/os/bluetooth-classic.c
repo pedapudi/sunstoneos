@@ -997,14 +997,18 @@ static int close_profile(uint64_t by)
     return 1;
 }
 
+static int cancel_page(const struct bt_acl_link *l, uint64_t by)
+{
+    if (!l || (l->state != BT_ACL_CONNECT_QUEUED && l->state != BT_ACL_CONNECTING)) return 0;
+    return bt_acl_cancel(&classic.acl, classic.link, by);
+}
+
 static int connection_expired(uint64_t now)
 {
     const struct bt_acl_link *acl = link();
     if (!acl) return -1;
     if (acl->state == BT_ACL_CLOSED) return secure_link();
-    if (acl->state == BT_ACL_CONNECTING || acl->state == BT_ACL_CONNECT_QUEUED) {
-        if (bt_acl_cancel(&classic.acl, classic.link, limit(now, TEARDOWN_US)) < 0) return -1;
-    }
+    if (cancel_page(acl, limit(now, TEARDOWN_US)) < 0) return -1;
     close_connecting(now, SS_CLASSIC_OPERATION_TIMEOUT);
     /* The resident gateway keeps security for the peer's next connection. */
     return resident() || acl->state != BT_ACL_CONNECTED ? 1 : bt_security_stop(&classic.security, classic.deadline);
@@ -1203,6 +1207,14 @@ static int page_peer(uint64_t operation_by)
     return 1;
 }
 
+/* Only this owner enqueues. Check space before retiring the request,
+ * then publish its final event so the woken task can immediately reconnect. */
+static int event_space(void)
+{
+    return atomic_load_explicit(&classic.head, memory_order_relaxed) -
+           atomic_load_explicit(&classic.tail, memory_order_acquire) < os_classic_declaration->events;
+}
+
 /* Take requests again. A close the application asked for is done; it is
  * cleared last, as ss_classic_disconnect refuses a close without a request. */
 static void restart(void)
@@ -1234,10 +1246,7 @@ static int release_peer(void)
     if (!classic.security.configured) return 0;
     if (classic.security.bound) return bt_security_unbind(&classic.security);
     if (final_close()) return finish();
-    /* Only this owner enqueues. Reserve space before retiring the request
-     * so a task woken by the event can immediately bind another peer. */
-    if (atomic_load_explicit(&classic.head, memory_order_relaxed) -
-        atomic_load_explicit(&classic.tail, memory_order_acquire) == os_classic_declaration->events) return 0;
+    if (!event_space()) return 0;
     const unsigned status = resident() ? 0 : classic.disconnect_status;
     classic.server = (struct bt_sdp_server){0};
     classic.attempt = classic.outage = classic.paging = 0;
@@ -1255,15 +1264,13 @@ static int advance(void)
     if (classic.state == INITIAL && released()) {
         /* The application closed its request before the owner took it. */
         const unsigned req = request_kind(atomic_load_explicit(&classic.request, memory_order_acquire));
-        if (req == CONNECT_REQUEST &&
-            enqueue(SS_CLASSIC_DISCONNECTED, 0, 0, NULL, 0) != 1) return 0;
-        if (req == DISCOVER_REQUEST &&
-            enqueue(SS_CLASSIC_DISCOVERY_DONE, 0, 1, NULL, 0) != 1) return 0;
+        if (!event_space()) return 0;
         memset(&request, 0, sizeof(request));
         memset(os_classic_declaration->bond_storage, 0,
                os_classic_declaration->pairings * sizeof(*os_classic_declaration->bond_storage));
         restart();
-        return 1;
+        return req == DISCOVER_REQUEST ? enqueue(SS_CLASSIC_DISCOVERY_DONE, 0, 1, NULL, 0) :
+                                         enqueue(SS_CLASSIC_DISCONNECTED, 0, 0, NULL, 0);
     }
     if (closing_by && classic.state < CLOSING) {
         os_classic_set_tx_mtu(0);
@@ -1390,11 +1397,13 @@ static int advance(void)
             classic.tx_diag_done = 1;
         }
 #endif
+        /* A Create Connection status may have arrived during the lower step. */
+        if (released() && cancel_page(l, by) < 0) return -1;
         int r = close_profile(by);
         if (r != 1) return r;
         if (l && l->state != BT_ACL_CLOSED) {
             if (l->state != BT_ACL_CONNECTED) {
-                /* An attempt still resolving ends on its own before the next. */
+                /* Wait for the controller to resolve a cancellation or incoming request. */
                 if (!final_close()) return 0;
                 if (!classic.acl.stopping && bt_acl_stop(&classic.acl, by) != 1) return -1;
                 return 0;
@@ -1545,10 +1554,9 @@ static int inquiry_step(unsigned budget, uint64_t deadline)
         return 1;
     }
     const struct ss_classic_inquiry_trace trace = {q->reports, q->uuid_reports};
-    if (classic.discovering) {
-        if (enqueue(SS_CLASSIC_DISCOVERY_DONE, 0, released() ? 1u : 0u, &trace, sizeof(trace)) != 1)
-            return 1;
-    } else {
+    const unsigned search = classic.discovering;
+    unsigned status = 0;
+    if (!search) {
         const struct bt_classic_inquiry_device *best = NULL;
         for (unsigned i = 0; i < q->count; ++i) {
             const struct bt_classic_inquiry_device *dev = &q->devices[i];
@@ -1563,14 +1571,16 @@ static int inquiry_step(unsigned budget, uint64_t deadline)
             memset(q, 0, sizeof(*q));
             return begin_security() == 1 ? 1 : failed(SECURITY_STEP);
         }
-        const unsigned status = expired ? SS_CLASSIC_OPERATION_TIMEOUT : SS_CLASSIC_INQUIRY_UNMATCHED;
-        if (enqueue(SS_CLASSIC_DISCONNECTED, status, 0, &trace, sizeof(trace)) != 1) return 1;
-        memset(os_classic_declaration->bond_storage, 0,
-               classic.bonds * sizeof(*os_classic_declaration->bond_storage));
+        status = expired ? SS_CLASSIC_OPERATION_TIMEOUT : SS_CLASSIC_INQUIRY_UNMATCHED;
     }
-    memset(&classic.inquiry, 0, sizeof(classic.inquiry));
+    if (!event_space()) return 1;
+    const unsigned cancelled = search && released();
+    memset(os_classic_declaration->bond_storage, 0,
+           classic.bonds * sizeof(*os_classic_declaration->bond_storage));
+    memset(q, 0, sizeof(*q));
     restart();
-    return 1;
+    return enqueue(search ? SS_CLASSIC_DISCOVERY_DONE : SS_CLASSIC_DISCONNECTED,
+                   status, cancelled, &trace, sizeof(trace));
 }
 
 int os_classic_step(unsigned budget, uint64_t deadline)
@@ -1578,6 +1588,9 @@ int os_classic_step(unsigned budget, uint64_t deadline)
     classic.acl.hci->transport.wake = 0;
     if (classic.state == INQUIRING) return inquiry_step(budget, deadline);
     if (classic.closing && bt_hci_stopped(classic.acl.hci) == 1) return 1;
+    /* Drop an unsent page before the ACL pump can issue Create Connection. */
+    if (classic.state == CONNECTING && released() && cancel_page(link(), close_by()) < 0)
+        return failed(OWNER_STEP);
     if (bt_l2cap_step(&classic.l2cap, budget, deadline) != 1) {
         uint64_t serial = classic.acl.hci->fault_record;
         if (!serial) serial = classic.acl.fault_record;

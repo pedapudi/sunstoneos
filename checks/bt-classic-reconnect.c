@@ -23,7 +23,16 @@ static unsigned retire_during_close;
 
 TaskHandle_t os_application_main_task(void) { return NULL; }
 void os_application_wake_task(TaskHandle_t task) { (void)task; assert(0); }
-void os_application_wake_main(void) {}
+void os_application_wake_main(void)
+{
+    /* The consumer can run as soon as it is woken, before enqueue returns. */
+    const struct ss_classic_event *event = ss_classic_event();
+    if (event && (event->type == SS_CLASSIC_DISCOVERY_DONE ||
+                  (event->type == SS_CLASSIC_DISCONNECTED && !event->restored))) {
+        assert(request_kind(atomic_load(&classic.request)) == NO_REQUEST && classic.state == INITIAL);
+        assert(!request.deadline && !ss_bluetooth_classic.bond_storage[0].key[0]);
+    }
+}
 void os_classic_notify(void) {}
 uint64_t sunstone_deadline_now_us(void)
 {
@@ -91,8 +100,8 @@ int bt_acl_cancel(struct bt_acl *a, uint64_t generation, uint64_t deadline)
 {
     assert(a == &classic.acl && generation == slot.generation);
     assert(deadline > controller.transport.now);
-    if (slot.state == BT_ACL_CONNECTING) {
-        slot.state = BT_ACL_CANCEL_QUEUED;
+    if (slot.state == BT_ACL_CONNECT_QUEUED || slot.state == BT_ACL_CONNECTING) {
+        slot.state = slot.state == BT_ACL_CONNECT_QUEUED ? BT_ACL_CLOSED : BT_ACL_CANCEL_QUEUED;
         ++cancels;
         return 1;
     }
@@ -451,8 +460,9 @@ int main(void)
     inquiry_emit_device = 0;
 
     const struct ss_classic_peer policy = {.minimum_security = 2};
+    const struct ss_classic_bond bond = {.address = {1}, .key = {1}};
     assert(ss_classic_connect_discovered(disc.uuid, disc.periods, &policy,
-                                        SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+                                        SS_CLASSIC_HFP_AG, &bond, 1, 0, 60000000) == 1);
     assert(advance() == 1 && classic.state == INQUIRING);
     assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL);
     const struct ss_classic_event *unmatched = take(SS_CLASSIC_DISCONNECTED);
@@ -672,7 +682,7 @@ int main(void)
     /* Nothing to close; then a close before the owner takes the request. */
     const struct ss_classic_peer other = {.address = {2, 0, 0, 0, 0, 2}, .minimum_security = 2};
     assert(ss_classic_disconnect(1000000) == 0 && !classic.closing_by);
-    assert(ss_classic_connect(&other, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    assert(ss_classic_connect(&other, SS_CLASSIC_HFP_AG, &bond, 1, 0, 60000000) == 1);
     assert(ss_classic_disconnect(1000000) == 1);
     settle();
     event = take(SS_CLASSIC_DISCONNECTED);
@@ -688,7 +698,7 @@ int main(void)
     assert(classic.state == CONNECTING && binds == 2);
     assert(ss_classic_disconnect(6000000) == 1);
     settle();
-    assert(classic.state == CLOSING);
+    assert(classic.state == CLOSING && slot.state == BT_ACL_CANCEL_QUEUED);
     slot.state = BT_ACL_CLOSED;
     slot.status = 0x04;
     settle();
@@ -755,6 +765,18 @@ int main(void)
     settle();
     event = take(SS_CLASSIC_DISCONNECTED);
     assert(event->status == 4 && !event->restored && !attached && !classic.security.bound);
+    release(event);
+
+    /* The controller has yet to take this page. Cancel it locally. */
+    assert(ss_classic_connect(&other, SS_CLASSIC_SPP, NULL, 0, 0, 60000000) == 1);
+    settle();
+    classic.security.configured = 1;
+    settle();
+    slot.state = BT_ACL_CONNECT_QUEUED;
+    assert(ss_classic_disconnect(1000000) == 1);
+    settle();
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(!event->status && slot.state == BT_ACL_UNUSED && !classic.acl.stopping);
     release(event);
 
     /* The OS's stop ends the service between connections. */
