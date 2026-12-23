@@ -146,18 +146,20 @@ The [GPADC0 service](../os-device-services.md#gpadc0) follows A733 manual
 §18.12.6.1. It shares the thermal reference, holds reset with the bus gated,
 releases reset, enables the gate and configures continuous sampling of the
 onboard divider. It enables conversion last and masks the data interrupt
-after the first result. The task reads the latest code through the owner
-on core 0. Close reasserts reset and gates the bus before releasing the
-lease. No GPIO or external sensor is required. These observations measure
-scheduling and service time. They cannot give sample age or actuator timing.
+after the first result. The PI loop calls `ss_adc_read_fresh` through the
+owner on core 0. The owner clears pending status and waits for the next
+conversion interrupt at each release. Other modes read the latest code.
+Close reasserts reset and gates the bus before releasing the lease.
 
 The [small sweep](../../apps/accel-overlap/README.md) can keep the
 lower-priority task on CPU7 busy with register arithmetic while CPUs 2–5
 stream. The `reg7` input times ADC return. The `pi7` input keeps that load
 and adds a proportional–integral command at each valid release. It times
 completion of the command store in RAM with a store barrier followed by
-the serialized counter read. The host replays the recorded ADC codes and
-checks every command. No pin carries the output.
+the serialized counter read. Conversion completes between release and
+store, so the interval also bounds the age of the completed conversion
+at the store. The analog sampling instant is unknown. The host replays
+the recorded ADC codes and checks every command. No pin carries the output.
 
 ### Passive cooling with live queues
 

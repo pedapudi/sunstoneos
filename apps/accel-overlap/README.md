@@ -91,8 +91,10 @@ ADC validation, computation and completion of the command store in RAM.
 The other modes stop at ADC return. The decoder replays the samples and
 reports the matched count and command range in `control.pi`. Check
 `control.pi.matched` for 60,000 and `control.deadlines_met` for true.
-The test drives no pins and measures neither conversion age nor actuator
-response.
+The PI loop requests a fresh conversion after release. The release-to-store
+interval bounds the time since conversion completion at the store. It does
+not timestamp analog acquisition or include any actuator response. The
+test drives no pins.
 
 The small sweep times each wake with the 24 MHz physical counter.
 `control.segments` reports means and maxima for paired releases.

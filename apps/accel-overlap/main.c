@@ -318,7 +318,9 @@ static void control_worker(void *arg)
             continue;
         }
         uint16_t code[SS_ADC_CHANNELS];
-        const int read = ss_adc_read(1, code);
+        /* In the PI loop a conversion must complete after release. The release-to-store time
+         * then bounds its age at the command store without timestamping the ADC interrupt. */
+        const int read = compute ? ss_adc_read_fresh(1, code) : ss_adc_read(1, code);
         uint64_t done = compute ? 0 : ss_counter_ticks();
         if (read != 1 || code[0] > 4095u) fail(0x0a2, read == 1 ? code[0] : (uint32_t)read);
         if (compute) {
