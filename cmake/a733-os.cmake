@@ -65,32 +65,11 @@ elseif(SUNSTONE_APPLICATION STREQUAL "vdec-check")
   target_compile_definitions(sunstone-a733-os-video-decode PRIVATE SUNSTONE_VIDEO_DECODE_MEASURE=1)
   add_sunstone_image(sunstone-a733-os-vdec-check APPLICATION vdec-check)
 elseif(SUNSTONE_APPLICATION STREQUAL "h264-decode" OR SUNSTONE_APPLICATION STREQUAL "hevc-decode")
-  set(decoder_target sunstone-a733-os-video-decode)
-  if(SUNSTONE_APPLICATION STREQUAL "h264-decode")
-    set(codec 264)
-    target_sources(${decoder_target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/drivers/video/a733_video_h264.c")
-  else()
-    set(codec 265)
-    set(SUNSTONE_HEVC_SOURCE "" CACHE PATH "Pinned GStreamer HEVC parser and Cedrus source")
-    set(SUNSTONE_HEVC_READER_SOURCE "" CACHE PATH "Pinned GStreamer NAL reader")
-    set(hevc_gst "${CMAKE_CURRENT_BINARY_DIR}/os-hevc-parser")
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc/gst-source.py"
-      --source "${SUNSTONE_HEVC_SOURCE}" --reader "${SUNSTONE_HEVC_READER_SOURCE}" --output "${hevc_gst}"
-      COMMAND_ERROR_IS_FATAL ANY)
-    target_sources(${decoder_target} PRIVATE
-      "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc/parse.c"
-      "${SUNSTONE_SOURCE_ROOT}/drivers/video/a733_video_hevc.c"
-      "${hevc_gst}/gst-hevc-parser.c" "${hevc_gst}/gst-nal.c")
-    target_include_directories(${decoder_target} PRIVATE "${hevc_gst}" "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-      "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc/gst-source.py" "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc/sources.json"
-      "${SUNSTONE_HEVC_READER_SOURCE}/pins.json")
-  endif()
-  target_compile_definitions(${decoder_target} PRIVATE SUNSTONE_VDEC_CODEC=${codec})
+  string(REPLACE "-decode" "" codec "${SUNSTONE_APPLICATION}")
+  sunstone_video_decoder(${codec})
   add_sunstone_application(${SUNSTONE_APPLICATION}
     SOURCES "${SUNSTONE_SOURCE_ROOT}/apps/vdec-check/return-check.c"
-    LIBRARIES ${decoder_target})
-  target_compile_definitions(${SUNSTONE_APPLICATION} PRIVATE SUNSTONE_VDEC_CODEC=${codec})
+    LIBRARIES sunstone-a733-os-video-decode)
   add_sunstone_image(sunstone-a733-os-${SUNSTONE_APPLICATION} APPLICATION ${SUNSTONE_APPLICATION})
 elseif(SUNSTONE_APPLICATION STREQUAL "venc-check")
   # Links the video encoder service, so the image routes INTID 80 (docs/designs/video-encode.md).

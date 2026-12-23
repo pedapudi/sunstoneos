@@ -38,3 +38,31 @@ function(add_sunstone_application name)
     SUNSTONE_APPLICATION_TASK_PRIORITY_MAX "${APP_TASK_PRIORITY_MAX}"
     SUNSTONE_APPLICATION_TASK_COUNT "${APP_TASK_COUNT}")
 endfunction()
+
+# Select one sequence parser for the image's VE0 owner. JPEG needs no selection.
+function(sunstone_video_decoder codec)
+  set(decoder_target sunstone-a733-os-video-decode)
+  if(codec STREQUAL "h264")
+    set(id 264)
+    target_sources(${decoder_target} PRIVATE "${SUNSTONE_SOURCE_ROOT}/drivers/video/a733_video_h264.c")
+  elseif(codec STREQUAL "hevc")
+    set(id 265)
+    set(SUNSTONE_HEVC_SOURCE "" CACHE PATH "Pinned GStreamer HEVC parser and Cedrus source")
+    set(SUNSTONE_HEVC_READER_SOURCE "" CACHE PATH "Pinned GStreamer NAL reader")
+    set(hevc_gst "${CMAKE_CURRENT_BINARY_DIR}/os-hevc-parser")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc/gst-source.py"
+      --source "${SUNSTONE_HEVC_SOURCE}" --reader "${SUNSTONE_HEVC_READER_SOURCE}" --output "${hevc_gst}"
+      COMMAND_ERROR_IS_FATAL ANY)
+    target_sources(${decoder_target} PRIVATE
+      "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc/parse.c"
+      "${SUNSTONE_SOURCE_ROOT}/drivers/video/a733_video_hevc.c"
+      "${hevc_gst}/gst-hevc-parser.c" "${hevc_gst}/gst-nal.c")
+    target_include_directories(${decoder_target} PRIVATE "${hevc_gst}" "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc/gst-source.py" "${SUNSTONE_SOURCE_ROOT}/drivers/video/hevc/sources.json"
+      "${SUNSTONE_HEVC_READER_SOURCE}/pins.json")
+  else()
+    message(FATAL_ERROR "Choose h264 or hevc for the sequence decoder")
+  endif()
+  target_compile_definitions(${decoder_target} PUBLIC SUNSTONE_VDEC_CODEC=${id})
+endfunction()
