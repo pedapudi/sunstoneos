@@ -18,10 +18,10 @@ enum ov5647_state {
     OV5647_RECEIVER, OV5647_CONFIGURE, OV5647_STARTING, OV5647_STREAMING,
     OV5647_STOPPING, OV5647_RELEASING, OV5647_CLOSED, OV5647_FAULT
 };
-enum ov5647_size { OV5647_VGA, OV5647_SIZES };
+enum ov5647_size { OV5647_VGA, OV5647_BINNED, OV5647_1080P, OV5647_QSXGA, OV5647_SIZES };
 
 /* Derive a two-lane RAW10 mode for the connector's 24 MHz XCLK (scaled from
- * the Linux v6.12 25 MHz VGA table; a Raspberry Pi Camera v1.3 with an
+ * the Linux v6.12 25 MHz tables; a Raspberry Pi Camera v1.3 with an
  * on-board 25 MHz crystal runs 4% faster within the same D-PHY settle window).
  * Returns 1, or -1 without writing *mode. */
 int ov5647_mode_get(struct camera_mode *mode, enum ov5647_size size);
@@ -55,7 +55,7 @@ struct ov5647 {
 };
 
 int ov5647_init(struct ov5647 *, const struct ov5647_ops *, void *context,
-                int color_bars);
+                enum ov5647_size size, int color_bars);
 int ov5647_open(struct ov5647 *, uint64_t deadline);
 int ov5647_start(struct ov5647 *, uint64_t receiver_token, uint64_t deadline);
 int ov5647_stop(struct ov5647 *, uint64_t deadline);

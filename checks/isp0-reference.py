@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the fixed ISP600 RAM image with original pinned source setters."""
+"""Compare the ISP600 RAM image with original pinned source setters."""
 import argparse,hashlib,json,re,subprocess
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -25,19 +25,42 @@ typedef uint64_t vin_dma_addr_t;
  main='''
 static uint32_t regs[0x1300/4],source_load[0x7700/4],source_save_load[0x3400/4];
 static uint8_t actual_load[0x7700],actual_save_load[0x3400],vipp[1024];
-int main(void){
+static uint32_t mmio[0x111000/4];
+static int test_now(void *c,uint64_t *t){*t=1;return 1;}
+static int test_read(void *c,uintptr_t a,uint32_t *v){*v=mmio[(a-0x05800000)/4];return 1;}
+static int test_write(void *c,uintptr_t a,uint32_t v){
+ mmio[(a-0x05800000)/4]=(a==0x0590002c||a==0x05910030)?0:v;
+ return 1;
+}
+static void compare(unsigned w,unsigned h){
+ memset(mmio,0,sizeof(mmio));
+ struct a733_isp0 s={0};
+ const struct a733_isp0_ops ops={test_now,test_read,test_write};
+ assert(!a733_isp0_init(&s,&ops,NULL,10,UINT32_MAX,h));
+ assert(a733_isp0_init(&s,&ops,NULL,10,w,h));
+ assert(s.plane_bytes==w*h&&s.input_map==((2*w*h+64+4095)&~4095u));
  bsp_isp_map_reg_addr(0,(uintptr_t)regs);
  bsp_isp_map_load_dram_addr(0,(uintptr_t)source_load);
  bsp_isp_map_save_load_dram_addr(0,(uintptr_t)source_save_load);
  memcpy(source_load,isp_default_reg,0x1000);
  assert(source_load[0x160/4]==0x1e0c1e1e&&source_load[0x164/4]==0x00240130);
  bsp_isp_set_input_fmt(0,ISP_BGGR);bsp_isp_set_last_blank_cycle(0,5);bsp_isp_set_speed_mode(0,3);
- struct isp_size_settings size={.ob_black={640,480},.ob_valid={640,480},.ob_start={0,0}};
+ struct isp_size_settings size={.ob_black={w,h},.ob_valid={w,h},.ob_start={0,0}};
  bsp_isp_set_size(0,&size);bsp_isp_set_ch_input_bit(0,0,12);
  bsp_isp_module0_disable(0,ISP_MODULE0_EN_ALL);bsp_isp_module_disable(0,ISP_MODULE1_EN_ALL);
- assert(a733_isp0_parameters(actual_load,sizeof(actual_load),actual_save_load,sizeof(actual_save_load),vipp,sizeof(vipp))==1);
+ assert(a733_isp0_parameters(&s,actual_load,sizeof(actual_load),actual_save_load,sizeof(actual_save_load),vipp,sizeof(vipp))==1);
  assert(!memcmp(actual_load,source_load,sizeof(actual_load)));
  assert(!memcmp(actual_save_load,source_save_load,sizeof(actual_save_load)));
+ uint32_t size_word;
+ memcpy(&size_word,vipp+0x208,sizeof(size_word));
+ assert(size_word==(w|(h<<16)));
+ int result;
+ do result=a733_isp0_poll(&s);while(result==0);
+ assert(result==1&&mmio[0x820/4]==2*w*h&&mmio[0x828/4]==size_word);
+}
+int main(void){
+ compare(2592,1944);
+ compare(640,480);
  FILE *f=fopen("load.bin","wb");assert(f);assert(fwrite(actual_load,1,sizeof(actual_load),f)==sizeof(actual_load));assert(!fclose(f));
  f=fopen("save-load.bin","wb");assert(f);assert(fwrite(actual_save_load,1,sizeof(actual_save_load),f)==sizeof(actual_save_load));assert(!fclose(f));
  puts("ISP600 A733 complete load/save-load images match original setters");return 0;

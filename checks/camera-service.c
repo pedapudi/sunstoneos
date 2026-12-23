@@ -270,12 +270,15 @@ int aarch64_device_cache(enum aarch64_cache_op op,uintptr_t a,size_t bytes)
 {(void)a;(void)bytes;if(op==AARCH64_CACHE_INVALIDATE)++invalidates;return 1;}
 /* Low addresses, below the IOMMU's 16 GiB physical reach and outside the sanitizer's shadow. */
 #define POOL ((void *)UINT64_C(0x40000000))
+#define POOL_BYTES (UINT64_C(40)<<20)
+static uint64_t available=POOL_BYTES;
 static uint8_t *pool;
 int os_memory_device_acquire(uint64_t bytes,unsigned access,uint32_t devices,void **base)
 {
-    assert(access==SS_MEMORY_READ&&devices==UMEM_DEV_CAMERA&&!held_memory&&bytes<=(UINT64_C(16)<<20));
+    assert(access==SS_MEMORY_READ&&devices==UMEM_DEV_CAMERA&&!held_memory&&bytes<=POOL_BYTES);
+    if(bytes>available)return SS_MEMORY_NO_SPACE;
     if(!pool){
-        pool=mmap(POOL,UINT64_C(16)<<20,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+        pool=mmap(POOL,POOL_BYTES,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
         assert(pool==POOL);
     }
     memset(pool,0,(size_t)bytes);
@@ -495,11 +498,11 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(pwdn_level==expected_pwdn_down()&&!sensor_writes);
     struct ss_csi_camera_info info;
     assert(ss_csi_camera_info(&info)==1&&!info.fault&&info.sensor_id==0x5647u);
-    /* Inventory: only OV5647's 640x480 SBGGR10 mode; NV16 is refused without taking memory. */
+    /* Inventory: VGA first, NV16 is refused without taking memory. */
     struct sunstone_camera_mode m;
     assert(camera.ops->enumerate(camera.context,0,&m)==1);
     assert(m.width==640&&m.height==480&&m.format==SUNSTONE_CAMERA_SBGGR10&&m.interval_num&&m.interval_den);
-    assert(m.interval_den/m.interval_num>=55u&&camera.ops->enumerate(camera.context,1,&m)==0);
+    assert(m.interval_den/m.interval_num>=55u&&camera.ops->enumerate(camera.context,4,&m)==0);
     assert(cstart(640,480)==-1&&!held_memory);
     /* Start VGA RAW10. */
     memset(trace,0,sizeof trace);events=0;
@@ -554,6 +557,19 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(!attached&&!held_memory&&!gic_dma&&sensor[0x4800]==0x25&&sensor[0x4202]==0x0f&&sensor[0x300d]==0x01);
     assert(cstart_fmt(640,480,SUNSTONE_CAMERA_SBGGR10)==1&&cnext(&f)==1&&
            camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
+    if(kind==MODEL_OV5647){
+        static const unsigned sizes[][4]={{1296,972,1896,1435},{1920,1080,2416,1104},{2592,1944,2844,1968}};
+        for(unsigned i=0;i<3;++i){
+            assert(camera.ops->enumerate(camera.context,i+1,&m)==1);
+            assert(m.width==sizes[i][0]&&m.height==sizes[i][1]&&m.format==SUNSTONE_CAMERA_SBGGR10);
+            assert(camera.ops->start(camera.context,&m,now_us+2000000u)==1);
+            for(unsigned j=0;j<4;++j)
+                assert((sensor[0x3808+2*j]*256u+sensor[0x3809+2*j])==sizes[i][j]);
+            assert(cnext(&f)==1&&f.stride[0]==2u*m.width&&f.bytes[0]==2u*m.width*m.height);
+            assert(maps[0].bytes==SLOTS*((f.bytes[0]+4095u)&~4095u)&&!maps[1].bytes);
+            assert(camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
+        }
+    }
     /* A DMA error on OV5647 ends the stream cleanly and stop returns everything. */
     assert(cstart_fmt(640,480,SUNSTONE_CAMERA_SBGGR10)==1);
     inject_error=frames_made+1;
@@ -693,6 +709,16 @@ int main(int argc,char **argv)
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==1&&!attached&&!held_memory&&!gic_dma);
     assert(!(get(PORT(0))&1u)&&!(get(DMA+0x200)&1u)&&!(get(VIPP)&3u)&&!(get(PHY(0))&1u)&&sensor[0x300e]==0x40);
     assert(cnext(&f)==-1);
+    available=UINT64_C(20)<<20;
+    assert(cstart(2592,1944)==1&&cnext(&f)==1&&f.bytes[0]==2592u*1944u&&f.bytes[1]==f.bytes[0]);
+    assert(ss_csi_camera_info(&info)==1&&info.slots==2&&maps[1].physical==maps[0].physical+maps[0].bytes);
+    held_y[0]=(uintptr_t)f.plane[0];holding=1;
+    produce();
+    assert(ss_csi_camera_info(&info)==1&&info.dropped==1);
+    assert(camera.ops->release(camera.context,f.token,0)==1);
+    holding=0;
+    assert(cnext(&f)==1&&f.sequence==3&&camera.ops->stop(camera.context,0)==1);
+    available=POOL_BYTES;
     assert(cstart(1280,720)==1&&cnext(&f)==1&&f.bytes[0]==1280u*720u);
     const uint64_t stale=f.token;
     assert(camera.ops->stop(camera.context,0)==1);

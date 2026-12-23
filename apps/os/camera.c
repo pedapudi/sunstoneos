@@ -769,7 +769,7 @@ static unsigned path_disable(void)
 /* --- the DMA interrupt and the frame ring ------------------------------------------------------------------------- */
 static unsigned take_free(void)
 {
-    for(unsigned k=0;k<SLOTS;++k)if(cam.state[k]==FREE){cam.state[k]=DMA_OWNED;return k;}
+    for(unsigned k=0;k<cam.info.slots;++k)if(cam.state[k]==FREE){cam.state[k]=DMA_OWNED;return k;}
     return NONE;
 }
 void os_camera_irq(void)
@@ -839,7 +839,12 @@ static int detach_capture(unsigned disable_errors)
     return 1;
 }
 
-struct start_args { enum sensor_kind kind; unsigned size; uint8_t *frames; uint64_t frame_bytes, deadline; int keep_memory; };
+/* Both formats store two bytes per pixel. With width divisible by 16
+ * and even height, rounding NV16's second plane up to a cache line
+ * cannot cross a page boundary beyond the rounded two-plane extent. */
+static uint32_t slot_size(const struct camera_mode *m)
+{return ((uint32_t)m->width*m->height*2u+4095u)&~4095u;}
+struct start_args { enum sensor_kind kind; unsigned size,slots; uint8_t *frames; uint64_t frame_bytes, deadline; int keep_memory; };
 static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
 {
     note(step,detail);
@@ -873,17 +878,13 @@ static int start_op(void *p)
     cam.active_sensor=kind;
     cam.started_us=t0;
     const int raw=is_raw(&cam.mode);
-    if(raw){
-        cam.plane=(uint32_t)cam.mode.width*cam.mode.height*2u;
-        cam.stride=(uint32_t)cam.mode.width*2u;
-        cam.uv_offset=0;
-        cam.slot_bytes=(cam.plane+4095u)&~4095u;
-    }else{
-        cam.plane=(uint32_t)cam.mode.width*cam.mode.height;
-        cam.stride=cam.mode.width;
-        cam.uv_offset=(cam.plane+63u)&~63u;
-        cam.slot_bytes=(cam.uv_offset+cam.plane+4095u)&~4095u;
-    }
+    cam.stride=raw?2u*cam.mode.width:cam.mode.width;
+    cam.plane=cam.stride*cam.mode.height;
+    cam.uv_offset=raw?0u:(cam.plane+63u)&~63u;
+    cam.slot_bytes=slot_size(&cam.mode);
+    if(a->slots<2||a->slots>SLOTS)return -1;
+    cam.info.slots=a->slots;
+    const uint64_t ring_bytes=(uint64_t)a->slots*cam.slot_bytes;
     cam.frame_us=(uint32_t)(((uint64_t)cam.mode.htotal*cam.mode.vtotal*1000000u+cam.mode.pixel_hz-1u)/cam.mode.pixel_hz);
     cam.settle=settle_cycles(cam.mode.link_hz);
     /* The vendor source's deskew defaults, 2 on port 0 and 7 on port 1 (combo_csi_reg.c). */
@@ -893,27 +894,27 @@ static int start_op(void *p)
     cam.info.settle=cam.settle;cam.info.deskew=cam.deskew;cam.info.format=fourcc_of(&cam.mode);
     cam.info.starts=cam.info.delivered=cam.info.dropped=0;cam.info.dma_status=0;cam.info.first_frame_us=0;
     if(cam.settle<1u||cam.settle>255u)return -1;
-    const uint64_t need=(uint64_t)SLOTS*cam.slot_bytes+(raw?0u:4096u);
-    if(need>a->frame_bytes||!a->frames||(uintptr_t)a->frames+a->frame_bytes>A733_IOMMU_PHYSICAL_LIMIT)
+    const uint64_t need=ring_bytes+(raw?0u:4096u);
+    if(need>a->frame_bytes||!a->frames||(uintptr_t)a->frames>A733_IOMMU_PHYSICAL_LIMIT-need)
         return start_fail(a,F_MEMORY,0);
     cam.frames=a->frames;
     if(!raw){
         /* The VIPP parameter image: the page after the slots, in the same extent (the application may read it; it holds
          * only the scaler's unity setting). */
-        cam.parameters=cam.frames+(size_t)SLOTS*cam.slot_bytes;
+        cam.parameters=cam.frames+ring_bytes;
         a733_vipp_unity_parameters(cam.parameters,cam.mode.width,cam.mode.height);
         if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)cam.parameters,1024))return start_fail(a,F_MEMORY,2);
     }else{cam.parameters=NULL;cam.parameter_iova=0;}
     /* The allocator zeroed the slots through the cache: no line may be written back over a frame. */
-    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)cam.frames,(size_t)SLOTS*cam.slot_bytes))
+    if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)cam.frames,ring_bytes))
         return start_fail(a,F_MEMORY,3);
     /* One unmapped guard page on each side of the slots: a DMA overrun faults in the IOMMU instead of landing in
      * other memory. */
-    if(os_iommu_iova((uint64_t)SLOTS*cam.slot_bytes,4096,&cam.frame_iova,&cam.frame_range,CAMERA_MASTERS,4096)!=1||
+    if(os_iommu_iova(ring_bytes,4096,&cam.frame_iova,&cam.frame_range,CAMERA_MASTERS,4096)!=1||
        (!raw&&os_iommu_iova(4096,4096,&cam.parameter_iova,&cam.parameter_range,CAMERA_MASTERS,0)!=1))
         return start_fail(a,F_IOMMU,1);
     const struct a733_iommu_span spans[2]={
-        {cam.frame_iova,(uintptr_t)cam.frames,(uint64_t)SLOTS*cam.slot_bytes,A733_IOMMU_WRITE},
+        {cam.frame_iova,(uintptr_t)cam.frames,ring_bytes,A733_IOMMU_WRITE},
         {cam.parameter_iova,(uintptr_t)cam.parameters,4096,A733_IOMMU_READ}};
     const int attached=os_iommu_attach(CAMERA_MASTERS,spans,raw?1u:2u);
     if(attached==OS_IOMMU_ATTACH_RETAINED)cam.attached=1;
@@ -924,7 +925,7 @@ static int start_op(void *p)
     if(kind==SENSOR_OV5647){
         struct ov5647_ops ops={s_now,s_acquire,s_pwdn,s_read,s_write,s_receiver,s_release};
         cam.sensor.ov5647=(struct ov5647){0};
-        if(ov5647_init(&cam.sensor.ov5647,&ops,NULL,0)!=1)return start_fail(a,F_SENSOR,1);
+        if(ov5647_init(&cam.sensor.ov5647,&ops,NULL,cam.mode.size,0)!=1)return start_fail(a,F_SENSOR,1);
         if(ov5647_open(&cam.sensor.ov5647,a->deadline)!=1)return start_fail(a,F_SENSOR,2);
     }else{
         struct ov5640_ops ops={s_now,s_acquire,s_line,s_read,s_write,s_receiver,s_release,s_block};
@@ -1147,17 +1148,20 @@ static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t de
             break;
     }
     if(size==limit)return -1;
-    uint64_t bytes;
-    if(is_raw(&m)){
-        const uint32_t plane=(uint32_t)m.width*m.height*2u;
-        bytes=(uint64_t)SLOTS*((plane+4095u)&~UINT64_C(4095));
-    }else{
-        const uint32_t plane=(uint32_t)m.width*m.height;
-        bytes=(uint64_t)SLOTS*((((plane+63u)&~63u)+plane+4095u)&~UINT64_C(4095))+4096u;
-    }
+    unsigned slots=SLOTS;
+    const uint32_t parameters=is_raw(&m)?0u:4096u;
+    uint64_t bytes=(uint64_t)slots*slot_size(&m)+parameters;
     void *frames;
-    if(os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames)!=SS_MEMORY_OK){note(F_MEMORY,5);return -1;}
-    struct start_args a={kind,size,frames,bytes,deadline,0};
+    int status=os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames);
+    if(status==SS_MEMORY_NO_SPACE){
+        /* One slot must remain writable while the client holds the other.
+         * If it keeps that frame, the IRQ drops repeats until release. */
+        slots=2;
+        bytes=(uint64_t)slots*slot_size(&m)+parameters;
+        status=os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames);
+    }
+    if(status!=SS_MEMORY_OK){note(F_MEMORY,5);return -1;}
+    struct start_args a={kind,size,slots,frames,bytes,deadline,0};
     const uint64_t now=sunstone_deadline_now_us();
     const int r=os_owner_call_for(&owner,CALL_START,&a,deadline>now?deadline-now:0);
     if(r!=1&&!a.keep_memory)(void)os_memory_held_release(frames);

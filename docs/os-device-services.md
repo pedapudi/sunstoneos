@@ -332,7 +332,7 @@ Both CSI routes use the port's PHY, packet port, parser, ISP1 pass-through
 and capture DMA0. The OV5640 sends YUV422 through VIPP0 at unity and delivers
 NV16. The luminance and interleaved Cb/Cr planes each use one byte per
 pixel and a stride of one frame width. The OV5647 sends RAW10 and delivers
-640 × 480 BGGR Bayer frames with VIPP0 disabled. Each pixel occupies the low
+BGGR Bayer frames up to 2592 × 1944 with VIPP0 disabled. Each pixel occupies the low
 10 bits of a little-endian 16-bit word in one plane with a stride of twice
 the width in bytes. Live ISP0 demosaic and sensor tuning remain open.
 The host fixture exercises both sensors and formats.
@@ -370,8 +370,8 @@ these enables fails there as it did on the board.
 
 A start does the following:
 
-1. It acquires four application-readable frame slots and maps them for the
-   camera's IOMMU master. The NV16 route also uses a parameter page.
+1. It acquires four application-readable frame slots, or two if space is
+   scarce, and maps them for the camera's IOMMU master. The NV16 route also uses a parameter page.
 2. It powers the sensor, checks its identity and configures its mode.
 3. It programs the format-specific route and DMA0, enables the DMA interrupt,
    then programs the receiver and enables its packet port last.

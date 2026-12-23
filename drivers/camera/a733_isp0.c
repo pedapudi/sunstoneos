@@ -19,9 +19,9 @@ static void put(uint8_t *p,uint32_t v)
 {for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(v>>(8*i));}
 static void patch(uint8_t *p,unsigned off,uint32_t mask,uint32_t value)
 {put(p+off,(get(p+off)&~mask)|(value&mask));}
-int a733_isp0_parameters(void *load,size_t ln,void *save_load,size_t sn,void *vipp,size_t vn)
+int a733_isp0_parameters(struct a733_isp0 *isp,void *load,size_t ln,void *save_load,size_t sn,void *vipp,size_t vn)
 {
- if(!load||!save_load||!vipp||ln<A733_ISP0_LOAD_BYTES||sn<A733_ISP0_SAVE_LOAD_BYTES||vn<1024)return 0;
+ if(!isp||!isp->initialized||isp->index||isp->fault||!load||!save_load||!vipp||ln<A733_ISP0_LOAD_BYTES||sn<A733_ISP0_SAVE_LOAD_BYTES||vn<1024)return 0;
  uint8_t *p=load,*s=save_load,*v=vipp;
  memset(p,0,A733_ISP0_LOAD_BYTES);memset(s,0,A733_ISP0_SAVE_LOAD_BYTES);memset(v,0,1024);
  for(unsigned i=0;i<1024;i++)put(p+4*i,a733_isp600_default[i]);
@@ -29,14 +29,15 @@ int a733_isp0_parameters(void *load,size_t ln,void *save_load,size_t sn,void *vi
   * bsp_isp_set_input_fmt also updates the separate save-load random seed. */
  patch(p,0x100,7,4);patch(s,0x30,0x70000000,4u<<28);
  patch(p,0x104,0x77,0x53); /* Last blank5, speed3. */
- patch(p,0x120,0x3fff3fff,640u|(480u<<16));
- patch(p,0x124,0x3fff3fff,640u|(480u<<16));
+ patch(p,0x120,0x3fff3fff,isp->width|(isp->height<<16));
+ patch(p,0x124,0x3fff3fff,isp->width|(isp->height<<16));
  patch(p,0x128,0x1fff1fff,0);
  patch(p,0x198,0x1f0,12u<<4); /* Channel0 input_bit=RAW_12. */
  /* Source module0/module1 disable-all setters. No 3A, WB, lens, gamma,
   * CEM, temporal history or auxiliary image addressing is enabled. */
  put(p+0x130,0);put(p+0x134,0);
- a733_vipp_unity_parameters(v,640,480);
+ a733_vipp_unity_parameters(v,isp->width,isp->height);
+ isp->configured=1;
  return 1;
 }
 struct step {uintptr_t address;uint32_t mask,value;unsigned kind;};
@@ -59,9 +60,9 @@ static const struct step prepare[]={
  {TOP,0x0011110d,0x00011009,0}, /* TOP, ISP bridge and channel0; SRAM awake. */
  {TOP+0x30,15,0,0},{TOP+0xa0,15,0,0}, /* ISP0 CH0 -> VIPP0. */
  {TOP+8,0x073f00ff,0x062c0008,0}, /* COMBO, RAW12, ISPFE Bayer mode12, delay8. */
- {TOP+0x20,UINT32_MAX,A733_ISP0_INPUT_BYTES,0},
+ {TOP+0x20,UINT32_MAX,0,0},
  {TOP+0x24,UINT32_MAX,A733_ISP0_INPUT_IOVA>>2,0},
- {TOP+0x28,0x1fff1fff,640u|(480u<<16),0},
+ {TOP+0x28,0x1fff1fff,0,0},
  {ISP,7,5,0}, /* enabled, online, top capture. */
  {ISP+0x2c,UINT32_MAX,UINT32_MAX,1},
  {ISP+0x24,UINT32_MAX,A733_ISP0_LOAD_IOVA>>2,0},
@@ -70,9 +71,15 @@ static const struct step prepare[]={
  {ISP+0x20,0x601fe703,0x60008203,0} /* gamma/CEM update, READY,CAP, feedback. */
 };
 #define PREPARE (sizeof(prepare)/sizeof(*prepare))
-static struct step prepared(unsigned i)
+static struct step prepared(const struct a733_isp0 *s)
 {
- if(i<PREPARE)return prepare[i];
+ unsigned i=s->index;
+ if(i<PREPARE){
+  struct step p=prepare[i];
+  if(p.address==TOP+0x20)p.value=2u*s->plane_bytes;
+  if(p.address==TOP+0x28)p.value=s->width|(s->height<<16);
+  return p;
+ }
  const struct a733_vipp_step *e=&a733_vipp_enable[i-PREPARE];
  if(e->kind==A733_VIPP_ADDRESS)return (struct step){VIPP+e->off,UINT32_MAX,A733_ISP0_VIPP_IOVA>>2,0};
  return (struct step){VIPP+e->off,e->mask,e->value,e->kind==A733_VIPP_W1C?1u:e->kind==A733_VIPP_READY?3u:0u};
@@ -84,15 +91,22 @@ static int read32(struct a733_isp0 *s,uintptr_t a,uint32_t *v)
 {return timely(s)==1&&s->ops.read(s->context,a,v)==1&&timely(s)==1?1:fail(s);}
 static int write32(struct a733_isp0 *s,uintptr_t a,uint32_t v)
 {return timely(s)==1&&s->ops.write(s->context,a,v)==1&&timely(s)==1?1:fail(s);}
-int a733_isp0_init(struct a733_isp0 *s,const struct a733_isp0_ops *ops,void *ctx,uint64_t deadline)
+int a733_isp0_init(struct a733_isp0 *s,const struct a733_isp0_ops *ops,void *ctx,uint64_t deadline,
+                   uint32_t width,uint32_t height)
 {
  if(!s||s->initialized||!ops||!ops->now||!ops->read||!ops->write||!deadline)return 0;
- *s=(struct a733_isp0){.ops=*ops,.context=ctx,.deadline=deadline,.initialized=1};return 1;
+ /* sunxi_isp.c ISP0 normal input bounds. Unity NV16 uses the width
+  * as a 16-byte aligned DMA stride. BGGR tiles are two rows high. */
+ if(width<192||width>4224||(width&15)||height<128||height>4224||(height&1))return 0;
+ const uint32_t plane=width*height;
+ *s=(struct a733_isp0){.ops=*ops,.context=ctx,.deadline=deadline,.initialized=1,
+   .width=width,.height=height,.plane_bytes=plane,.input_map=(2u*plane+64u+4095u)&~4095u};
+ return 1;
 }
 int a733_isp0_poll(struct a733_isp0 *s)
 {
- if(!s||!s->initialized||s->fault)return -1;if(timely(s)!=1)return -1;if(s->armed)return 1;
- const struct step step=prepared(s->index),*p=&step;uint32_t v;
+ if(!s||!s->configured||s->fault)return -1;if(timely(s)!=1)return -1;if(s->armed)return 1;
+ const struct step step=prepared(s),*p=&step;uint32_t v;
  if(read32(s,p->address,&v)!=1)return -1;
  if(p->kind==2){if((v&p->mask)!=p->value)return fail(s);}
  else{

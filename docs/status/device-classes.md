@@ -26,7 +26,7 @@ physical evidence. [USB status](usb.md),
 
 | Capability | Status | Scope | Evidence and design |
 | --- | --- | --- | --- |
-| CSI camera | implemented and host-checked | OV5640 YUV422 to NV16 and OV5647 RAW10 to single-plane Bayer words, using four capture slots | [CSI camera](../os-device-services.md#csi-camera), `checks/camera-service.py` |
+| CSI camera | implemented and host-checked | OV5640 YUV422 to NV16 and OV5647 RAW10 to single-plane Bayer words, using two or four capture slots | [CSI camera](../os-device-services.md#csi-camera), `checks/camera-service.py` |
 | ISP0 live RAW processing | open | demosaic, color processing and sensor feedback | [Camera and ISP status](camera-isp.md) |
 | Display connector and panel classes | host-checked | EDID parser checked with 20,000 mutated inputs under sanitizers | `device-classes-host-checks` in [device-classes.jsonl](../evidence/device-classes.jsonl) |
 | Native mini-HDMI | implemented and host-checked | EDID-filtered 720p60 and 1080p60 scanout from application buffers, in XRGB8888 or RGB565 | [Display outputs](../os-device-services.md#display-outputs), `checks/display-service.py` |

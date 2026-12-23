@@ -202,18 +202,18 @@ verification on their respective ports.
 | Detected sensor | Service output | Internal path after the parser |
 | --- | --- | --- |
 | OV5640 at `0x3c`, chip ID `0x5640` | Ten NV16 modes. Y and interleaved Cb/Cr planes each have a stride of one byte per pixel. | ISP1 pass-through, VIPP0 scaler at unity, capture DMA0 |
-| OV5647 at `0x36`, chip ID `0x5647` | VGA SBGGR10. One plane stores 10-bit Bayer samples in little-endian 16-bit words. | ISP1 pass-through, VIPP0 disabled, capture DMA0 |
+| OV5647 at `0x36`, chip ID `0x5647` | SBGGR10 at 640 × 480, 1296 × 972, 1920 × 1080 and 2592 × 1944. One plane stores 10-bit Bayer samples in little-endian 16-bit words. | ISP1 pass-through, VIPP0 disabled, capture DMA0 |
 
 The [OV5647 driver](../drivers/camera/ov5647.c) supplies CSI-2 data type
 `0x2b` for RAW10. The service probes both supported power-down polarities
 for OV5647. The Raspberry Pi v1.3 module uses an active-high supply enable
 on the connector control pin. Its onboard crystal changes the physical link
-rate from the 132 MHz derived for the board's 24 MHz MCLK. Verify the module
-circuit and actual timings before using either profile. The native driver
-adapts the VGA mode and stream sequence from Linux v6.12.
+rate. Enumeration uses the board's 24 MHz MCLK, scaling the four Linux
+v6.12 mode rates by 24/25. A module with a 25 MHz crystal runs at the
+original rates. Verify module wiring and timing before use.
 [OV5647 source record](../drivers/camera/sensor-sources.json)
 
-## Applications acquire frames from a four-slot DMA ring
+## Applications acquire frames from the DMA ring
 
 An application opens a connector with
 [`ss_csi_camera_open`](../include/sunstone_csi_camera.h) and uses the
@@ -225,7 +225,10 @@ to eight frames with sequence, geometry, elapsed ticks and a payload
 checksum, followed by stop and close results. The report carries checksums
 only. Pixel inspection needs a consumer that exports the frame payload.
 
-The owner maps four slots with guard pages for the CSI IOMMU master. OV5640
+The owner requests four slots (38.5 MiB at 2592 × 1944). If the allocator
+reports insufficient space, it requests two. With two slots, DMA drops
+frames while the application holds one. The owner maps the ring between
+guard pages for the CSI IOMMU master. OV5640
 also maps a read-only VIPP parameter page. The owner arms the route, capture
 DMA and receiver before enabling sensor packets. DMA0 interrupt 149 handles
 frame start, frame completion and errors on CPU0. Frame start advances the
@@ -280,8 +283,8 @@ comparison harness is outside the repository. [Reference comparison evidence](ev
 
 The in-tree [camera service check](../checks/camera-service.py) models sensor
 I2C, the clock gates, the receiver, DMA interrupts and IOMMU-backed frame
-memory. It exercises OV5640 VGA and 720p, OV5647 VGA with both module control
-polarities, slot ownership under drops and DMA errors. It also checks
+memory. It exercises OV5640 VGA, 720p and full resolution, all four OV5647
+modes, both module control polarities at VGA, slot ownership under drops and DMA errors. It also checks
 that stop cancels a waiting reader and that a delayed release cannot
 free a frame in the next stream.
 These checks leave electrical operation and physical frame timing open.
