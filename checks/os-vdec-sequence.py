@@ -5,7 +5,9 @@ import functools
 import hashlib
 import importlib.util
 import json
+import re
 import struct
+import subprocess
 from pathlib import Path
 
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
@@ -59,9 +61,18 @@ def fixture(codec):
         return ((CACHE/'h264-interframes-20261019/input.h264').read_bytes(),
                 (CACHE/'h264-interframes-20261019/reference.yuv').read_bytes())
     if codec == 2641:
-        directory = CACHE/'h264-vga-20261019'
-        group = b''.join((directory/f'host/normal-bundle/frame-{i:03}.h264').read_bytes() for i in range(3))
-        return group, (directory/'reference.yuv').read_bytes()[:3*460800]
+        # Recreate the first group from the six-frame reference, including
+        # the encoder's lookahead. Keep only the parameter sets and slices.
+        clip = subprocess.check_output(('/usr/bin/ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+            'testsrc2=size=640x480:rate=6', '-frames:v', '6', '-c:v', 'libx264', '-profile:v', 'baseline',
+            '-threads', '15', '-x264-params', 'ref=1:keyint=3:scenecut=0', '-f', 'h264', 'pipe:1'))
+        nals = re.split(b'\0\0\0?\1', clip)[1:]
+        sps, pps, idr, p1, p2 = [n for n in nals if n[0] & 31 in (7, 8, 5, 1)][:5]
+        start = b'\0\0\0\1'
+        group = b''.join(start+sps+start+pps+start+n for n in (idr, p1, p2))
+        pixels = subprocess.check_output(('/usr/bin/ffmpeg', '-v', 'error', '-f', 'h264', '-i', 'pipe:0',
+                                          '-pix_fmt', 'yuv420p', '-f', 'rawvideo', 'pipe:1'), input=group)
+        return group, pixels
     directory = CACHE/'hevc-decode-20261020'
     first = int(json.loads((directory/'packets.json').read_text())['packets'][1]['pos'])
     return struct.pack('<I', first) + (directory/'two-pictures.hevc').read_bytes(), None
@@ -352,7 +363,6 @@ def main():
     if args.hevc_reference:
         reference = args.hevc_reference.read_bytes()
     else:
-        import subprocess
         result = subprocess.run(('/usr/bin/ffmpeg','-v','error','-i',str(CACHE/'hevc-decode-20261020/two-pictures.hevc'),
                                  '-pix_fmt','nv12','-f','rawvideo','pipe:1'),check=True,capture_output=True)
         reference = result.stdout
