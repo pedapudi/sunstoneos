@@ -22,6 +22,8 @@ endfunction()
 
 set(SUNSTONE_SOURCE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 include(cmake/irq-fp.cmake)
+option(SUNSTONE_RADIO "SDIO radio, Wi-Fi and network stack" ON)
+option(SUNSTONE_GPU "Link the PowerVR compute queue and firmware" ON)
 include(cmake/service-mask.cmake)
 include(cmake/external-applications.cmake)
 # Documented code generation and the board images' compiler identities assume
@@ -201,7 +203,7 @@ foreach(checkout IN LISTS SUNSTONE_EXTERNAL_APPLICATIONS)
   include("${checkout}/sunstoneos/cmake/targets.cmake" OPTIONAL)
 endforeach()
 # A cached firmware path must not make a GPU-free build depend on the emulator fixtures.
-if(NOT DEFINED SUNSTONE_GPU OR SUNSTONE_GPU)
+if(SUNSTONE_GPU)
   include(cmake/gpu.cmake)
   include(cmake/gpu-irq.cmake)
   include(cmake/gpu-vm-memory.cmake)

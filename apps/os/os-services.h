@@ -41,12 +41,17 @@
 #else
 #define OS_WITH_SSH(...)
 #endif
+/* Device groups the build can omit. */
+#ifdef SUNSTONE_OMIT_RADIO
+#define OS_WITH_RADIO(...)
+#else
+#define OS_WITH_RADIO OS_ALWAYS
+#endif
 #ifdef SUNSTONE_OMIT_BLUETOOTH
 #define OS_WITH_BLUETOOTH(...)
 #else
 #define OS_WITH_BLUETOOTH OS_ALWAYS
 #endif
-/* Device groups that can be left out of the image entirely. */
 #ifdef SUNSTONE_OMIT_GPU
 #define OS_WITH_GPU(...)
 #else
@@ -103,7 +108,7 @@
     X(NPU, "npu", os_npu, os_npu_start, OS_WITH_NPU, 4, OS_OPTIONAL) \
     X(AUDIO, "audio", os_audio, os_capture_start, OS_ALWAYS, 0, OS_OPTIONAL) \
     X(DMA, "dma", os_dma, os_dma_start, OS_ALWAYS, 1, OS_OPTIONAL) \
-    X(RADIO, "radio", os_radio, os_radio_start, OS_ALWAYS, 0, OS_OPTIONAL) \
+    X(RADIO, "radio", os_radio, os_radio_start, OS_WITH_RADIO, 0, OS_OPTIONAL) \
     X(BLUETOOTH, "bluetooth", os_bluetooth, os_bluetooth_start, OS_WITH_BLUETOOTH, 0, OS_OPTIONAL) \
     X(I2C, "i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(SERIAL, "serial", os_serial, os_serial_start, OS_ALWAYS, 1, OS_OPTIONAL) \
@@ -160,7 +165,11 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
  * - the supervised application's main task (apps/os/application.c);
  * - the background load's tasks (runtime/bg_load.c), a measurement option;
  * - the latency diagnostic's wake tasks in its precise mode (apps/latency/workload.c), a measurement option. */
+#ifndef SUNSTONE_OMIT_RADIO
 #define OS_BOARD_DEADLINE_OWNERS 7u
+#else
+#define OS_BOARD_DEADLINE_OWNERS 5u
+#endif
 #define OS_APPLICATION_DEADLINE_OWNERS 1u
 #ifdef SUNSTONE_BG_LOAD
 #include "sunstone_bg_count.h"

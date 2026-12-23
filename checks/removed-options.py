@@ -34,19 +34,17 @@ REMOVED = {
     'SUNSTONE_A733_OS_PERF': 'every OS image links the performance-mode service, which always runs',
     'SUNSTONE_A733_OS_PERF_BOOT': 'the performance-mode service always runs',
     'SUNSTONE_A733_OS_AUDIO': 'every OS image links I2S capture; it starts on the application\'s first ss_capture_open',
-    'SUNSTONE_A733_OS_RADIO': 'every OS image links the Wi-Fi station; the radio service starts on first open',
+    'SUNSTONE_A733_OS_RADIO': 'SUNSTONE_RADIO includes the station and starts the radio on first open',
     'SUNSTONE_A733_OS_HEADSET': 'the headset library is retired; a headset is a Hands-Free peer of the bluetooth '
-                                'device\'s HFP gateway (SUNSTONE_A733_OS_CLASSIC_PROFILES)',
-    'SUNSTONE_A733_OS_MSBC': 'mSBC is in the core with the Classic profiles (drivers/bluetooth/bt_msbc.c); '
+                                'device\'s HFP gateway (SUNSTONE_BLUETOOTH)',
+    'SUNSTONE_A733_OS_MSBC': 'SUNSTONE_BLUETOOTH includes mSBC (drivers/bluetooth/bt_msbc.c); '
                              'the HFP codec negotiation selects it',
-    'SUNSTONE_A733_OS_NPU': 'every OS image links the NPU service; it starts on the application\'s ss_npu_open',
-    'SUNSTONE_A733_OS_NPU_QUEUE': 'every OS image links the NPU ring; ss_npu_open\'s in_flight above one selects it',
-    'SUNSTONE_A733_OS_NPU_OBSERVE': 'every OS image links the NPU observer; ss_npu_open\'s configuration selects it',
-    'SUNSTONE_A733_OS_RADIO_SCAN': 'every OS image links the radio owner and its station; the radio service starts on '
-                                   'first open (apps/os/os-services.h)',
-    'SUNSTONE_A733_OS_CLASSIC_PROFILES': 'every OS image links the Bluetooth Classic profiles with the controller service; '
-                                         'the application\'s Classic declaration selects them',
-    'SUNSTONE_A733_OS_GPU': 'every OS image links the GPU queue; it powers up on the first open',
+    'SUNSTONE_A733_OS_NPU': 'SUNSTONE_NPU includes the NPU service',
+    'SUNSTONE_A733_OS_NPU_QUEUE': 'SUNSTONE_NPU includes the ring, selected through ss_npu_open',
+    'SUNSTONE_A733_OS_NPU_OBSERVE': 'SUNSTONE_NPU includes the observer, selected through ss_npu_open',
+    'SUNSTONE_A733_OS_RADIO_SCAN': 'SUNSTONE_RADIO includes the radio owner and its station',
+    'SUNSTONE_A733_OS_CLASSIC_PROFILES': 'SUNSTONE_BLUETOOTH includes Classic profiles and the controller',
+    'SUNSTONE_A733_OS_GPU': 'SUNSTONE_GPU includes the queue, powered up on first open',
     'SUNSTONE_A733_OS_DMA': 'every OS image links the RAM-copy service and runs it in every boot, on the DMA0 the OS '
                             'owns from startup (apps/os/dma-open.c)',
     'SUNSTONE_A733_OS_SD_WRITE': 'every OS image links the SD0 owner and its bounded writer; the write fence comes from '

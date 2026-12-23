@@ -27,6 +27,7 @@ extern int os_usb_quiesce_start(void) __attribute__((weak));
 #include <string.h>
 struct board_application board;
 struct board_provider providers;
+#ifndef SUNSTONE_OMIT_RADIO
 static struct board_radio radio;
 /* This radio, for the OS services that serve its module's clients (apps/os/radio.c, apps/os/bluetooth.c). */
 struct board_radio *os_board_radio(void){return &radio;}
@@ -34,6 +35,7 @@ struct board_radio *os_board_radio(void){return &radio;}
 extern void os_bluetooth_poll(void) __attribute__((weak));
 extern uint64_t os_bluetooth_next_deadline(uint64_t) __attribute__((weak));
 extern int os_bluetooth_closed(void) __attribute__((weak));
+#endif
 
 /* One holder for each supplier that can keep a token in this composition. */
 enum board_rail_holder {
@@ -161,7 +163,9 @@ void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
 static void pmic(void *unused)
 {
     (void)unused;unsigned typec_ready_notified=0;
+#ifndef SUNSTONE_OMIT_RADIO
     unsigned radio_ready_notified=0;
+#endif
     for(;;){
         /* A stop's PMIC class, once its supervisor requests it (apps/os/cpu-return.c). */
         os_cpu_return_pmic();
@@ -181,11 +185,13 @@ static void pmic(void *unused)
             if(!typec_ready_notified&&board.handles[BOARD_SLOT_TYPEC]){
                 typec_ready_notified=1;xTaskNotifyGive(board.handles[BOARD_SLOT_TYPEC]);
             }
+#ifndef SUNSTONE_OMIT_RADIO
             /* The handle exists before scheduling; the notification survives
              * a readiness publication before the radio starts waiting. */
             if(!radio_ready_notified&&board.handles[BOARD_SLOT_RADIO]){
                 radio_ready_notified=1;xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);
             }
+#endif
         }
         else if(ready<0){
             const struct a733_pmic *p=providers.domains.pmic;
@@ -251,6 +257,7 @@ static void power(void *unused)
         typec_owner_wait(BOARD_SERVICE_POWER,a733_typec_native_power_next(&board.typec,typec_now_us()));
     }
 }
+#ifndef SUNSTONE_OMIT_RADIO
 static void radio_owner(void *unused)
 {
     (void)unused;
@@ -385,6 +392,7 @@ radio_client_wait:
         if(!waited)vTaskDelay(1); /* Unbound reference composition only. */
     }
 }
+#endif
 static void supervise(void *unused)
 {
     (void)unused;
@@ -428,8 +436,10 @@ static const struct board_task {
     [BOARD_SLOT_TYPEC]      = {"board-typec",    typec,           4096, OS_PRIORITY_BOARD_TYPEC},
     [BOARD_SLOT_POWER]      = {"board-power",    power,           2048, OS_PRIORITY_BOARD_POWER},
     [BOARD_SLOT_USB2]       = {"board-usb2",     board_host_task, 8192, OS_PRIORITY_BOARD_USB2},
+#ifndef SUNSTONE_OMIT_RADIO
     [BOARD_SLOT_RADIO]      = {"board-radio",    radio_owner,     8192, OS_PRIORITY_BOARD_RADIO},
     [BOARD_SLOT_NETWORK]    = {"board-net",      radio_client,    2048, OS_PRIORITY_BOARD_NET},
+#endif
     [BOARD_SLOT_SUPERVISOR] = {"board-watchdog", supervise,       4096, OS_PRIORITY_BOARD_WATCHDOG},
 };
 
@@ -492,18 +502,22 @@ void a733_smp_diagnostic_start(void)
         /* Core 0 keeps the supervisor for the EL3 stop record and the PMIC, USB0, Type-C and power owners
          * for their interrupt routes. USB2 and the elastic radio owner wake from interrupts on core 0. */
         switch(i){
+#ifndef SUNSTONE_OMIT_RADIO
         case BOARD_SLOT_RADIO:
 #ifndef A733_SMP_ELASTIC_POOL
             vTaskCoreAffinitySet(board.handles[i],1u<<A733_SMP_NETWORK_CORE);
             break;
 #endif
+#endif
         case BOARD_SLOT_USB2:
             vTaskCoreAffinitySet(board.handles[i],os_elastic_affinity());
             os_elastic_track(board.handles[i]);
             break;
+#ifndef SUNSTONE_OMIT_RADIO
         case BOARD_SLOT_NETWORK:
             vTaskCoreAffinitySet(board.handles[i],a733_rt_effective_app_mask());
             break;
+#endif
         default:
             vTaskCoreAffinitySet(board.handles[i],1u);
         }
@@ -513,7 +527,9 @@ void a733_smp_diagnostic_start(void)
     os_service_owner(OS_SERVICE_USB_HOST,board.handles[BOARD_SLOT_TYPEC]);
     os_service_owner(OS_SERVICE_USB_HOST,board.handles[BOARD_SLOT_POWER]);
     os_service_owner(OS_SERVICE_USB_HOST,board.handles[BOARD_SLOT_USB2]);
+#ifndef SUNSTONE_OMIT_RADIO
     os_service_owner(OS_SERVICE_RADIO,board.handles[BOARD_SLOT_RADIO]);
+#endif
     if(!a733_native_usb_bind(&providers.shared,board.handles[BOARD_SLOT_PMIC],board.handles[BOARD_SLOT_USB0]))
         platform_panic("board bind",6);
     /* The USB host's owners are constructed here and touch the port only once their tasks run, after the first open. */

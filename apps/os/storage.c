@@ -591,6 +591,7 @@ invalid:
     return 0;
 }
 
+#ifndef SUNSTONE_OMIT_RADIO
 /* What the board remembers of its last join, for the radio owner (apps/os/wifi-card.h os_last_join_load). */
 /* The board's locale (apps/os/os-locale.h), for the radio's first scan. */
 static void locale(void)
@@ -646,6 +647,7 @@ static void wifi_networks(void)
     os_wifi_card_loaded();
     if (board.handles[BOARD_SLOT_RADIO]) xTaskNotifyGive(board.handles[BOARD_SLOT_RADIO]);   /* the radio owner, waiting for the networks */
 }
+#endif
 
 static _Atomic uint64_t settled_us;
 static void publish(unsigned outcome)
@@ -690,7 +692,9 @@ static void storage_worker(void *unused)
         taskEXIT_CRITICAL();
     }
     os_device_tasks_start(mount ? disabled_devices() : 0);
+#ifndef SUNSTONE_OMIT_RADIO
     wifi_networks();
+#endif
     publish(mount_status == 1 ? MOUNTED : ABSENT);
     for (;;) {
         taskENTER_CRITICAL();
@@ -728,8 +732,10 @@ int os_storage_start(void)
     ready_group = xEventGroupCreateStatic(&ready_storage);
     if (!ready_group) return 0;
     if (!os_quiesce_register(&storage_quiesce)) return 0;
+#ifndef SUNSTONE_OMIT_RADIO
     /* The station takes its networks from the startup pass (wifi_networks). */
     (void)os_wifi_card_begin();
+#endif
     worker = os_guarded_task_create_affinity(storage_worker, "storage", 64u * 1024u / sizeof(StackType_t), NULL,
         OS_PRIORITY_STORAGE, &tcb, a733_rt_effective_service_mask());
     return worker != NULL;

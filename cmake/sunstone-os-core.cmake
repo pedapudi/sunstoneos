@@ -71,7 +71,13 @@ if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/freertos-a733-smp-cached/continue-cor
   message(FATAL_ERROR "The OS kit builds on the cached eight-core platform's generated sources (cmake/a733-smp-cached.cmake)")
 endif()
 set(SUNSTONE_RSN_DIR "" CACHE PATH "Pinned wpa_supplicant source")
-if(NOT SUNSTONE_RSN_DIR)
+if(NOT SUNSTONE_RADIO)
+  # The controller shares the Wi-Fi owner's transport and firmware loader.
+  set(SUNSTONE_BLUETOOTH OFF)
+  if(NOT SUNSTONE_MANAGEMENT STREQUAL "none")
+    message(FATAL_ERROR "Wi-Fi provisioning and SSH require SUNSTONE_RADIO=ON. Use SUNSTONE_MANAGEMENT=none for the local console.")
+  endif()
+elseif(NOT SUNSTONE_RSN_DIR)
   message(FATAL_ERROR "The OS kit's radio requires the pinned wpa_supplicant source (SUNSTONE_RSN_DIR)")
 endif()
 if(NOT NEWLIB_ROOT OR NOT NEWLIB_SMP_ROOT)
@@ -122,17 +128,11 @@ set(os_sources
   drivers/usb/a733_usb_platform.c drivers/usb/a733_usb_platform_native.c
   platform/a733/counter_clock.c platform/a733/shared_locks.c platform/a733/native_usb.c
   platform/a733/maintenance_watchdog.c arch/aarch64/device_memory.c
-  # The board, Type-C, the USB2 and USB3 hosts' platform, the radio with its SDIO transport, and the Crypto Engine.
+  # The board, Type-C, the USB2 and USB3 hosts' platform, and the Crypto Engine.
   drivers/board/orangepi_zero3w.c
   drivers/usb/a733_typec.c drivers/usb/a733_typec_pd.c platform/a733/typec_native.c drivers/i2c/a733_twi.c drivers/i2c/a733_twi_native.c
   drivers/usb/a733_usb2_platform.c drivers/usb/a733_usb2_native.c drivers/usb/a733_xhci.c drivers/usb/a733_usb3_phy.c
   runtime/device_memory_pool.c
-  apps/os/board-radio.c apps/os/radio-bench.c apps/os/tcp.c drivers/net/a733_radio.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
-  drivers/net/a733_radio_platform_native.c
-  drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
-  drivers/net/aic8800_runtime.c drivers/net/aic8800_data.c drivers/net/aic8800_dispatch.c
-  drivers/net/aic8800_firmware.c drivers/net/aic8800_wifi.c
-  drivers/storage/sdio_card.c drivers/storage/sunxi_sdio.c
   drivers/crypto/a733_ce.c
   # The USB2 owner's interrupt binding (CPU0 completes the host's interrupt) and its SPI helper.
   apps/os/host_irq.c drivers/gpu/gicv3_spi.c)
@@ -172,7 +172,7 @@ set_source_files_properties("${os_root}/drivers/gpu/a733_gpu_resources_native.c"
 # (docs/fault-capture.md); SUNSTONE_A733_FAULT_PAGE enables them.
 set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/dram-restore.c apps/os/irq.c apps/os/services.c apps/os/supervisor-wait.c apps/os/start.c apps/os/device-memory.c
   runtime/obs.c runtime/obs-account.c runtime/obs-log.c apps/os/obs-registry.c apps/os/obs-devices.c
-  apps/os/obs-accel.c apps/os/obs-owner-stats.c apps/os/obs-log.c apps/os/net-observe.c
+  apps/os/obs-accel.c apps/os/obs-owner-stats.c apps/os/obs-log.c
   kernel/umem/umem_policy.c arch/aarch64/umem_cpu.c
   runtime/cpu_topology_app.c
   apps/os/usb-service.c apps/os/large.c apps/os/memory.c apps/os/pools.c apps/os/shared-heap.c drivers/storage/sunxi_mmc.c drivers/storage/a733_mmc_platform.c drivers/storage/a733_mmc_platform_native.c drivers/storage/fat32_ro.c drivers/storage/storage_digest.c drivers/storage/storage_digest_extensions.c drivers/storage/storage_digest_ce.S kernel/umem/umem.c apps/os/application.c apps/os/usb0.c apps/os/client.c apps/os/capture.c
@@ -185,7 +185,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/dram-
   # (sunstone-a733-os-ssh) is its second transport.
   network/ssh/ssh_session.c network/ssh/ssh_shell.c network/ssh/ssh_token.c network/ssh/ssh_commands.c
   network/ssh/ssh_pipe.c
-  apps/os/ssh-info.c apps/os/wifi-status.c apps/os/obs-view.c apps/os/console.c)
+  apps/os/ssh-info.c apps/os/obs-view.c apps/os/console.c)
 # One SD0 owner task serves the storage service (apps/os/sd_owner.c); the SD core is built with its write path, which
 # writes only inside the card's fence, built from the card's partition table (drivers/storage/a733_storage_fence.c).
 list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/storage_wait.c)
@@ -306,67 +306,75 @@ set(os_host_inputs ${os_host_sources} ${os_host_class_sources} ${os_host_stack_p
 file(GLOB os_host_headers "${os_root}/apps/os/*.h" "${os_root}/drivers/usb/*.h" "${os_root}/drivers/usb/host/*.h"
   "${os_root}/network/include/*.h")
 list(APPEND os_host_inputs ${os_host_headers})
-# The radio service is in every image: the board's radio composition (apps/os/board-radio.c), built on the radio owner task
-# at the service's first open from the files under /sunstone/firmware/ on the volume (apps/os/radio.c).
-list(APPEND os_added apps/os/radio.c drivers/net/a733_radio_events.c)
-# The radio owner's progress observer and the Wi-Fi settings on the card.
-list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c apps/os/radio_scan.c apps/os/os-locale.c apps/os/settings-lock.c)
-# The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
-# broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
-# goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
-set(SUNSTONE_LAN_PEER "" CACHE STRING "IPv4 address of the data stage's measurement peer, or empty")
-option(SUNSTONE_RADIO_TEST_REASSOCIATE "Stage 7 self-caused disconnect and reassociation recovery test" OFF)
-if(SUNSTONE_LAN_PEER)
-  if(NOT SUNSTONE_LAN_PEER MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
-    message(FATAL_ERROR "SUNSTONE_LAN_PEER must be a dotted IPv4 address")
-  endif()
-  set(os_lan_peer "SUNSTONE_LAN_PEER=${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},${CMAKE_MATCH_4}")
-endif()
-# The network task (docs/network-task.md) on the radio's data path: the radio owner runs it on core 5 beside the radio's
-# interrupt (drivers/net/aic8800_netdev.c), and the data stage's client uses its sockets. It serves the local and HTTP
-# exchanges (apps/os/board-radio.c). The sources and lwIP files are those checks/net-task.py builds, from the pinned lwIP
-# (sources.lock.json).
-set(os_network_task)
-set(os_lwip "${SUNSTONE_SOURCE_CACHE}/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/src")
-if(NOT EXISTS "${os_lwip}/core/init.c")
-  message(FATAL_ERROR "The network task needs lwIP: python3 tools/fetch-sources.py lwip")
-endif()
-list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c runtime/wallclock.c network/sockring.c network/reorder.c network/tcp/tcp.c
-  network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
-  network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
-  drivers/net/aic8800_frame_trace.c)
-set(lwip_patched_sources core/dns.c core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c
-  apps/mdns/mdns.c apps/mdns/mdns_out.c)
-foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
-    core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
-    core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c core/ipv4/igmp.c netif/ethernet.c
-    apps/mdns/mdns.c apps/mdns/mdns_domain.c apps/mdns/mdns_out.c)
-  get_filename_component(unit "${name}" NAME)
-  if(name IN_LIST lwip_patched_sources)
-    set(lwip_patch "${os_root}/patches/lwip-${unit}.patch")
-    set(lwip_unit "${os_build}/lwip-${unit}")
-    apply_build_patch("${lwip_unit}" "${os_lwip}/${name}" "${lwip_patch}")
-    list(APPEND os_external_inputs "${os_lwip}/${name}")
-    list(APPEND os_generated "${lwip_unit}")
-    list(APPEND os_patches "${lwip_patch}")
-  else()
-    set(lwip_unit "${os_lwip}/${name}")
-  endif()
-  list(APPEND os_network_task "${lwip_unit}")
-endforeach()
-set(lwip_mdns_header "lwip/apps/mdns_priv.h")
-set(lwip_port_headers "${os_build}/lwip-port")
-file(MAKE_DIRECTORY "${lwip_port_headers}/lwip/apps")
-set(lwip_mdns_patch "${os_root}/patches/lwip-mdns_priv.h.patch")
-apply_build_patch("${lwip_port_headers}/${lwip_mdns_header}" "${os_lwip}/include/${lwip_mdns_header}" "${lwip_mdns_patch}")
-list(APPEND os_external_inputs "${os_lwip}/include/${lwip_mdns_header}")
-list(APPEND os_generated "${lwip_port_headers}/${lwip_mdns_header}")
-list(APPEND os_patches "${lwip_mdns_patch}")
 file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
 list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
 list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
-# The radio profile's bounds for an OS that runs until it is stopped (apps/os/radio_profile.c).
-list(APPEND os_added apps/os/radio_profile.c)
+# Storage also exposes the card record format to local applications.
+list(APPEND os_added apps/os/wifi-card-format.c apps/os/os-locale.c apps/os/settings-lock.c runtime/wallclock.c)
+if(SUNSTONE_RADIO)
+  list(APPEND os_added
+    apps/os/board-radio.c apps/os/radio-bench.c apps/os/tcp.c drivers/net/a733_radio.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
+    drivers/net/a733_radio_platform_native.c
+    drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
+    drivers/net/aic8800_runtime.c drivers/net/aic8800_data.c drivers/net/aic8800_dispatch.c
+    drivers/net/aic8800_firmware.c drivers/net/aic8800_wifi.c
+    drivers/storage/sdio_card.c drivers/storage/sunxi_sdio.c
+    apps/os/radio.c drivers/net/a733_radio_events.c apps/os/wifi_card.c apps/os/radio_scan.c
+    apps/os/net-observe.c apps/os/wifi-status.c)
+  # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
+  # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
+  # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
+  set(SUNSTONE_LAN_PEER "" CACHE STRING "IPv4 address of the data stage's measurement peer, or empty")
+  option(SUNSTONE_RADIO_TEST_REASSOCIATE "Stage 7 self-caused disconnect and reassociation recovery test" OFF)
+  if(SUNSTONE_LAN_PEER)
+    if(NOT SUNSTONE_LAN_PEER MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
+      message(FATAL_ERROR "SUNSTONE_LAN_PEER must be a dotted IPv4 address")
+    endif()
+    set(os_lan_peer "SUNSTONE_LAN_PEER=${CMAKE_MATCH_1},${CMAKE_MATCH_2},${CMAKE_MATCH_3},${CMAKE_MATCH_4}")
+  endif()
+  # The network task (docs/network-task.md) on the radio's data path: the radio owner runs it on core 5 beside the radio's
+  # interrupt (drivers/net/aic8800_netdev.c), and the data stage's client uses its sockets. It serves the local and HTTP
+  # exchanges (apps/os/board-radio.c). The sources and lwIP files are those checks/net-task.py builds, from the pinned lwIP
+  # (sources.lock.json).
+  set(os_network_task)
+  set(os_lwip "${SUNSTONE_SOURCE_CACHE}/lwip-af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75/src")
+  if(NOT EXISTS "${os_lwip}/core/init.c")
+    message(FATAL_ERROR "The network task needs lwIP: python3 tools/fetch-sources.py lwip")
+  endif()
+  list(APPEND os_added network/net.c network/net_lwip.c network/sntp.c network/sockring.c network/reorder.c network/tcp/tcp.c
+    network/tcp/tcp_in.c network/tcp/tcp_out.c network/tcp/tcp_loss.c network/tcp/tcp_cc.c network/tcp/tcp_rate.c
+    network/tcp/tcp_bbr.c drivers/net/aic8800_netdev.c
+    drivers/net/aic8800_frame_trace.c)
+  set(lwip_patched_sources core/dns.c core/ipv4/dhcp.c core/ipv4/ip4.c core/ipv4/ip4_frag.c
+    apps/mdns/mdns.c apps/mdns/mdns_out.c)
+  foreach(name core/init.c core/def.c core/dns.c core/inet_chksum.c core/ip.c core/mem.c core/memp.c core/netif.c
+      core/pbuf.c core/raw.c core/udp.c core/ipv4/dhcp.c core/ipv4/etharp.c core/ipv4/icmp.c core/ipv4/ip4.c
+      core/ipv4/ip4_addr.c core/ipv4/ip4_frag.c core/ipv4/igmp.c netif/ethernet.c
+      apps/mdns/mdns.c apps/mdns/mdns_domain.c apps/mdns/mdns_out.c)
+    get_filename_component(unit "${name}" NAME)
+    if(name IN_LIST lwip_patched_sources)
+      set(lwip_patch "${os_root}/patches/lwip-${unit}.patch")
+      set(lwip_unit "${os_build}/lwip-${unit}")
+      apply_build_patch("${lwip_unit}" "${os_lwip}/${name}" "${lwip_patch}")
+      list(APPEND os_external_inputs "${os_lwip}/${name}")
+      list(APPEND os_generated "${lwip_unit}")
+      list(APPEND os_patches "${lwip_patch}")
+    else()
+      set(lwip_unit "${os_lwip}/${name}")
+    endif()
+    list(APPEND os_network_task "${lwip_unit}")
+  endforeach()
+  set(lwip_mdns_header "lwip/apps/mdns_priv.h")
+  set(lwip_port_headers "${os_build}/lwip-port")
+  file(MAKE_DIRECTORY "${lwip_port_headers}/lwip/apps")
+  set(lwip_mdns_patch "${os_root}/patches/lwip-mdns_priv.h.patch")
+  apply_build_patch("${lwip_port_headers}/${lwip_mdns_header}" "${os_lwip}/include/${lwip_mdns_header}" "${lwip_mdns_patch}")
+  list(APPEND os_external_inputs "${os_lwip}/include/${lwip_mdns_header}")
+  list(APPEND os_generated "${lwip_port_headers}/${lwip_mdns_header}")
+  list(APPEND os_patches "${lwip_mdns_patch}")
+  # The radio profile's bounds for an OS that runs until it is stopped (apps/os/radio_profile.c).
+  list(APPEND os_added apps/os/radio_profile.c)
+endif()
 # The I2S capture service and the RAM-copy service are in every image, and each starts on its first open (apps/os/
 # os-services.h). One straight-line device owner on core 0 (apps/os/dma.c, apps/os/audio.c) serves both channels of DMA0
 # (channel 0 I2S0 RX, channel 1 RAM copy) over the pure descriptor and I2S divider encoders.
@@ -374,6 +382,9 @@ list(APPEND os_added apps/os/audio.c apps/os/dma.c drivers/dma/a733_dma.c driver
 # Secure EL3 opens DMA0 for them before EL1, which adopts it (apps/os/dma-open.c).
 list(APPEND os_added apps/os/dma-open.c)
 option(SUNSTONE_NPU "NPU service and application queue" ON)
+if(SUNSTONE_ACCEL_PLL_WATCH AND NOT SUNSTONE_NPU)
+  message(FATAL_ERROR "SUNSTONE_ACCEL_PLL_WATCH requires SUNSTONE_NPU=ON")
+endif()
 if(SUNSTONE_NPU)
   list(APPEND os_added runtime/npu_app.c runtime/npu_app_queue.c apps/os/npu-queue.c
     apps/os/npu.c apps/os/npu-declaration.c apps/os/npu-graph-index.c apps/os/npu-client.c apps/os/npu-irq.c
@@ -395,7 +406,6 @@ list(APPEND os_added apps/os/cpu.c drivers/clock/a733_cpu_clock.c apps/os/perf.c
 list(APPEND os_external_inputs "${os_root}/include/a733_cpu_clock.h" "${os_root}/include/a733_perf_mode.h"
   "${os_root}/include/a733_clock_reference.h")
 set(os_recognition_core 6)
-option(SUNSTONE_GPU "Link the PowerVR compute queue and firmware" ON)
 if(SUNSTONE_GPU)
   set(SUNSTONE_GPU_FIRMWARE "" CACHE FILEPATH "Pinned A733 GPU firmware")
   if(NOT SUNSTONE_GPU_FIRMWARE)
@@ -527,7 +537,7 @@ set_property(SOURCE "${os_root}/apps/os/obs-devices.c" "${os_root}/apps/os/ssh-i
   APPEND PROPERTY COMPILE_DEFINITIONS ${os_omitted})
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
-#endif
+endif()
 if(NOT SUNSTONE_NPU)
   target_compile_definitions(sunstone-a733-os-core PUBLIC SUNSTONE_OMIT_NPU=1)
 endif()
@@ -623,8 +633,12 @@ target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/apps/os/con
 # The EL3 secure monitor, the USB0 device stack and the USB2 owner's interrupt completion.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1
   SUNSTONE_A733_USB=1 SUNSTONE_BOARD_USB2_IRQ=1)
-# The radio's authenticated supplicant (cmake/radio-security.cmake) and the partitioned scheduler's kernel units.
-sunstone_enable_radio_security(sunstone-a733-os-core "${SUNSTONE_RSN_DIR}")
+if(SUNSTONE_RADIO)
+  sunstone_enable_radio_security(sunstone-a733-os-core "${SUNSTONE_RSN_DIR}")
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_SYSINFO_NET=1)
+else()
+  target_compile_definitions(sunstone-a733-os-core PUBLIC SUNSTONE_OMIT_RADIO=1)
+endif()
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/include")
 sunstone_scheduler_partitioned_bind(sunstone-a733-os-core "${os_cached}")
 target_link_options(sunstone-a733-os-core PRIVATE -nostdlib -static -Wl,--gc-sections
@@ -651,7 +665,7 @@ endif()
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_CAN=1 SUNSTONE_USB_HOST_MEMORY=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
   SUNSTONE_CRUMBS=1
   "$<$<BOOL:${SUNSTONE_A733_OS_STACK_WATERMARK}>:SUNSTONE_A733_OS_STACK_WATERMARK=1>"
   # The image's tables hold the deadline slots, sized by the services the image links (include/sunstone_deadline.h).
@@ -684,7 +698,7 @@ set_source_files_properties("${os_root}/drivers/gpu/a733_gpu_platform_native.c" 
 target_include_directories(sunstone-a733-os-core BEFORE PRIVATE "${os_root}/apps/os" "${os_build}")
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network")
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SYSINFO=1 SUNSTONE_SYSINFO_LOG=1
-  SUNSTONE_SYSINFO_ACCOUNT=1 SUNSTONE_SYSINFO_NET=1
+  SUNSTONE_SYSINFO_ACCOUNT=1
   "$<$<BOOL:${SUNSTONE_SYSINFO_NO_RT_TASK_TIME}>:SUNSTONE_SYSINFO_NO_RT_TASK_TIME=1>")
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_SYSINFO=1)
 if(SUNSTONE_A733_CPU_TOPOLOGY)
@@ -696,11 +710,13 @@ endif()
 if(os_include_dirs)
   target_include_directories(sunstone-a733-os-core PRIVATE ${os_include_dirs})
 endif()
-target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${lwip_port_headers}" "${os_lwip}/include"
-  "${os_root}/network/ssh")
-# lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
-set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
-  PROPERTIES COMPILE_OPTIONS "-Wno-error")
+target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/ssh")
+if(SUNSTONE_RADIO)
+  target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${lwip_port_headers}" "${os_lwip}/include")
+  # lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
+  set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
+    PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
 if(SUNSTONE_GPU)
   target_compile_definitions(sunstone-a733-os-core PRIVATE PVR_GPU_PERFORMANCE=1)
 else()

@@ -27,7 +27,29 @@ import image_dependencies as dependencies
 
 def command(source, build, extra, cache=dependencies.CACHE):
     """The cmake argument list for SRC and BUILD, with the pinned dependency options before the caller's own."""
-    given = {m.group(1) for item in extra for m in [re.match(r'-D([A-Za-z0-9_]+)[:=]', item)] if m}
+    # Respect the last -D and CMake's remembered device choices on reconfigure.
+    settings = build / 'CMakeCache.txt'
+    values = {}
+    if settings.is_file():
+        values.update(re.findall(r'^(SUNSTONE_(?:GPU|RADIO|BLUETOOTH)):[^=]+=(.*)$', settings.read_text(), re.M))
+    given = set()
+    for item in extra:
+        match = re.fullmatch(r'-D(\w+)(?::[^=]*)?=(.*)', item)
+        if match:
+            name, value = match.groups()
+            given.add(name)
+            values[name] = value
+
+    def disabled(device):
+        value = values.get('SUNSTONE_' + device, 'ON').upper()
+        return value in ('', '0', 'OFF', 'FALSE', 'NO', 'N', 'IGNORE', 'NOTFOUND') or value.endswith('-NOTFOUND')
+
+    if disabled('GPU'):
+        given.add('SUNSTONE_GPU_FIRMWARE')
+    if disabled('RADIO'):
+        given.add('SUNSTONE_RSN_DIR')
+    if disabled('RADIO') or disabled('BLUETOOTH'):
+        given.update(('SUNSTONE_BT_SECURITY_DIR', 'SUNSTONE_BT_SBC_DIR'))
     arguments = dependencies.cmake_arguments(cache, supervised=True, skip=given)
     toolchain = [] if 'CMAKE_TOOLCHAIN_FILE' in given else ['-DCMAKE_TOOLCHAIN_FILE=%s' % (source / 'cmake/aarch64-clang.cmake')]
     return ['cmake', '-S', str(source), '-B', str(build), *toolchain, *arguments, *extra]

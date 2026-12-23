@@ -21,16 +21,15 @@ and [image build](os-image.md). For a deployed board, start with
 a missing network lease from a shell that has not started.
 
 [Device selection](os-image.md#choosing-device-support) covers display, CSI
-camera, PCIe with NVMe and deinterlacing. All four default on. Choose the
-build options for a smaller image or use `boot.txt` to skip tasks at startup.
+camera, PCIe with NVMe and deinterlacing at build or boot. The build can
+also omit Bluetooth alone, the shared radio, GPU or NPU. All default on.
 Port 3-1 verified `disable=display` on a RAM boot. QEMU verified that
 disabling all four groups removes four tasks. The physical card path is
 still untested.
 
 ## Host checks awaiting hardware
 
-Verify [codec switching](video-decode-os.md) on the board and extend HEVC
-coverage beyond one dependent picture in the second call.
+Extend HEVC coverage beyond one dependent picture in the second call.
 Test 1080p60 HDMI with a monitor that advertises it. The DisplayPort
 controller checks the requested mode against EDID. Its connection to
 Type-C negotiation and scanout remains open.

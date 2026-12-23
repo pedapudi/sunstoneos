@@ -16,7 +16,7 @@ and check for success before calling `ss_video_decode_open_codec_until` with
 `SS_VIDEO_DECODE_JPEG`, `SS_VIDEO_DECODE_H264` or `SS_VIDEO_DECODE_HEVC`.
 The owner rejects a different codec while open. Close retires the DMA mappings
 before another codec can reuse the engine. Switching releases the previous
-codec's frame buffers. The board has reopened JPEG after a clean close. The
+codec's frame buffers. The board has reopened JPEG and [switched from JPEG to H.264](status/video.md) after a clean close. The
 [linked owner check](../checks/os-vdec-sequence.py) covers sequence
 reopen and retention on timeout, stale interrupt or a late fault. A fault
 after programming begins makes the decoder unavailable for the rest of

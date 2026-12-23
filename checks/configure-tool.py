@@ -123,6 +123,13 @@ def main():
     passed.append('a -D of the caller replaces the pinned option and its dependency may be absent')
     # refusal
     shutil.rmtree(layout['rsn'])
+    lean = out / 'lean'
+    lean.mkdir()
+    (lean / 'CMakeCache.txt').write_text('SUNSTONE_RADIO:BOOL=OFF\nSUNSTONE_GPU:BOOL=ON\n')
+    args = ['-DFREERTOS_DIR=/elsewhere', '-DSUNSTONE_GPU:BOOL=OFF']
+    command = configure.command(source, lean, args, cache)
+    assert not any(arg.startswith(('-DSUNSTONE_RSN_DIR=', '-DSUNSTONE_GPU_FIRMWARE=', '-DSUNSTONE_BT_')) for arg in command)
+    passed.append('omitted devices need no firmware or radio libraries, including on reconfigure')
     try:
         configure.command(source, out / 'build', [], cache)
         raise AssertionError('missing dependencies were accepted')

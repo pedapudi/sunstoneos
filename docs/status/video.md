@@ -2,8 +2,9 @@
 
 An image can link any combination of JPEG, H.264 and HEVC decoders.
 Applications [select one codec per open](../video-decode-os.md) and close
-the decoder before switching. The linked owner passed a switch through
-a JPEG session in emulation. Switching still needs board verification.
+the decoder before switching. On port 3-1, one boot decoded a JPEG,
+closed the session and reopened the engine for three 720p High H.264
+pictures. All four matched the reference pixels.
 Applications can also encode JPEG and H.264 and use the DI301 deinterlacer.
 
 ## Capabilities
@@ -68,7 +69,7 @@ The [video decoder PLL design](../designs/video-pll.md) links to the PLL evidenc
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-41 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+42 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -113,4 +114,5 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1798051493169353219-1565e609` | 2026-12-23 | 3-1 | `2d8cad6a4d1d` | returned | passed | run_total 24.246 s, pictures 4 frames, picture_bytes 3.31776e+06 B, request_to_final_copy 21464.4 us, stray_irqs 0 |
 | `1798051547635271126-36a00f5c` | 2026-12-23 | 3-1 | `410940c4c0f3` | returned | passed | run_total 21.214 s, pictures 36 frames, output_bytes 1.49197e+06 B, stream_rate 143.3 fps, luma_psnr_min 41.69 dB, latency_median 6962.7 us |
 | `1798054389978516901-10542414` | 2026-12-23 | 3-1 | `5f686b647123` | returned | passed | run_total 23.196 s, pictures 3 frames, submissions 2 calls, pixel_bytes 9.95328e+06 B, stray_irq 0 |
+| `1798061181610252670-8509e804` | 2026-12-23 | 3-1 | `b8e51bae4c0a` | returned | passed | run_total 22.763 s, pictures 4 frames, pixel_bytes 4.1495e+06 B |
 <!-- evidence-table:end -->

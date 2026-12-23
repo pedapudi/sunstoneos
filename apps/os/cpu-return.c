@@ -13,7 +13,6 @@
 #include "sunstone_crumb.h"
 #include "cached.h"
 #include <string.h>
-#include "npu.h"
 #include "a733_mmio.h"
 /* The host arms WDT0 in this mode before launch, which bounds a hang: the supervisor restarts it every OS_RENEW_US
  * while the OS is live. The host reads the breadcrumbs at this address after a watchdog reset
@@ -87,14 +86,6 @@ int os_stop_request(enum os_stop_target t)
     /* Wake the supervisor for the stop before its next 20 ms check. */
     if(board.handles[BOARD_SLOT_SUPERVISOR])xTaskNotifyGive(board.handles[BOARD_SLOT_SUPERVISOR]);
     return 1;
-}
-int os_cpu_return_devices_ready(void)
-{
-#ifdef SUNSTONE_OMIT_NPU
-    return 1;
-#else
-    return os_npu_retirement_check();
-#endif
 }
 /* A stop's end of a secondary core: interrupts masked, its timers and its GIC group off, so it takes no interrupt and
  * writes no breadcrumb again, and WFI. The core stays at EL1 (an EL3 entry would mark the fault page,

@@ -74,7 +74,7 @@ routes, image identity and the application's external symbol references.
 
 For a product that never uses a monitor, add `-DSUNSTONE_DISPLAY=OFF` to
 the configure command. Restore it with `-DSUNSTONE_DISPLAY=ON`. The build
-directory remembers the setting. These four groups default to enabled.
+directory remembers the setting. All groups below default to enabled.
 
 | Build option | Name in boot.txt | What it controls |
 | --- | --- | --- |
@@ -82,6 +82,16 @@ directory remembers the setting. These four groups default to enabled.
 | `SUNSTONE_CAMERA` | `camera` | CSI camera and sensor drivers. USB webcams stay available. |
 | `SUNSTONE_PCIE` | `pcie` | PCIe root port and NVMe. USB host support stays available. |
 | `SUNSTONE_DEINTERLACE` | `deinterlace` | DI301 deinterlacer, independent of video decoding. |
+| `SUNSTONE_BLUETOOTH` | Build only | Omit LE and Classic profiles while keeping Wi-Fi and SSH. |
+| `SUNSTONE_RADIO` | Build only | Shared radio, Bluetooth, Wi-Fi, SDIO and network stack. The local USB console stays available. |
+| `SUNSTONE_GPU` | Build only | GPU queue, peer tasks and firmware. Display and G2D stay independent. |
+| `SUNSTONE_NPU` | Build only | NPU queue, model support and service tasks. CPU scheduling and thermal protection remain active. |
+
+For a local application with no wireless or accelerator dependencies, use
+`-DSUNSTONE_RADIO=OFF -DSUNSTONE_GPU=OFF -DSUNSTONE_NPU=OFF`. Use
+`SUNSTONE_MANAGEMENT=none` (the default) with the radio off. Cable provisioning
+and SSH require the radio. Re-enabling the radio restores the previous
+Bluetooth selection. GPU peer declarations require GPU support.
 
 Turning a group off omits its objects, start entry and interrupt routes.
 An application that calls a missing driver cannot link. Smaller images
@@ -155,7 +165,7 @@ and files it uses. Tables compiled from the application's name and the
 services the image links (`apps/os/image-tables.c`) supply startup,
 supervision and interrupt routing. The storage worker probes the FAT32
 volume, reads [device settings](#choosing-device-support), launches enabled
-tasks and loads the radio settings. The application main task waits for
+tasks and loads radio settings if the radio is present. The application main task waits for
 storage to settle, then runs its supported constructors and main function. A failed mount leaves the volume absent and file operations report
 the failure. An OS-only image has no application main task.
 
@@ -186,7 +196,7 @@ The registration and start tables distinguish two lifecycles.
   is reported through its service API.
 
 The video decoder, video encoder and SSH are object libraries selected by
-the application's `LIBRARIES` declaration. The base image includes the SD
+the application's `LIBRARIES` declaration. The default image includes the SD
 and FAT32 service, the USB0 console, the NPU and GPU compute queue, and the
 radio and Bluetooth controller with its Classic profiles. GPU rendering
 uses a separate build option. [Image composition](../cmake/sunstone-image.cmake)

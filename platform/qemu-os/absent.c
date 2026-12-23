@@ -133,7 +133,6 @@ int os_cpu_return_start(void) { return 1; }
 int os_stop_acceptable(enum os_stop_target t) { (void)t; return 0; }
 int os_stop_request(enum os_stop_target t) { (void)t; return 0; }
 int os_stop_critical(uint32_t site, uint32_t value, const void *caller) { (void)site; (void)value; (void)caller; return 0; }
-int os_cpu_return_devices_ready(void) { ABSENT("cpu return devices"); }
 
 /* The scan producer (apps/os/radio_scan.c) runs in the radio owner, which finds no radio here. */
 void os_radio_scan_step(struct board_radio *r, int result) { (void)r; (void)result; ABSENT("radio scan"); }

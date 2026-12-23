@@ -61,7 +61,6 @@ int os_cpu_quiesce_register(void);
 int os_cpu_return_pmic_fault(uint32_t,uint32_t,const void *);
 int os_cpu_return_start(void);
 void os_cpu_return_pmic(void);
-int os_cpu_return_devices_ready(void);
 struct a733_cpu_clock;
 struct a733_thermal_policy;
 #endif

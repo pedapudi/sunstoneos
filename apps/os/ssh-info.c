@@ -29,6 +29,7 @@ const char *os_ssh_status_reason(unsigned phase)
     }
 }
 
+#ifndef SUNSTONE_OMIT_RADIO
 static void ssh_status_text(struct text *t, const struct os_wifi_status *wifi)
 {
     word(t, "ssh    ");
@@ -62,6 +63,7 @@ static void ssh_status_text(struct text *t, const struct os_wifi_status *wifi)
     word(t, "\n");
 }
 
+#endif
 struct info_run {
     struct os_obs_view *view;
     struct log_reader {
@@ -319,7 +321,9 @@ static int next_log(struct info_run *r, struct ssh_cmd *cmd)
     return 1;
 }
 
+#ifndef SUNSTONE_OMIT_RADIO
 static int status_wait(struct ssh_cmd *cmd, uint64_t *deadline);
+#endif
 
 static void send_head(struct info_run *r)
 {
@@ -357,6 +361,7 @@ static int step(struct ssh_cmd *cmd)
             send_head(r);
         }
     }
+#ifndef SUNSTONE_OMIT_RADIO
     if (r->summary) {
         /* Read the interface and listener state before listing sockets. */
         if (status_wait(cmd, &r->status_call)) return SSH_CMD_MORE;
@@ -367,6 +372,7 @@ static int step(struct ssh_cmd *cmd)
         r->summary = false;
         send_head(r);
     }
+#endif
     if (!r->bytes) {
         int rc = r->log ? next_log(r, cmd) : next_view(r, cmd);
         if (rc == 0) { stop(cmd); return 0; }
@@ -429,6 +435,7 @@ static int stop_step(struct ssh_cmd *cmd)
     return status;
 }
 
+#ifndef SUNSTONE_OMIT_RADIO
 /* The Wi-Fi status over the USB0 console. Over SSH the board's `wifi` (apps/os/ssh-settings.c) replaces it and still answers `status`;
  * this one stays for an image that links the service without the board's commands. The text of
  * apps/os/wifi-status.c from the radio owner's latest record. state[0]: the text, state[1]: bytes written. The
@@ -483,6 +490,7 @@ static int wifi_step(struct ssh_cmd *cmd)
     return 0;
 }
 
+#endif
 #define VIEW "[OBJECT]"
 #define CMD(label, description, arguments) {.name=label, .help=description, .step=step, .stop=stop, .usage=arguments}
 const struct ssh_command os_ssh_info_commands[] = {
@@ -499,9 +507,11 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("rt", "show real-time wake, jitter and deadline statistics", VIEW),
     CMD("irqs", "list interrupt counts and handler time by core", VIEW),
     CMD("accel", "sample accelerator utilisation", "[-i SECONDS] [-n SAMPLES] [OBJECT]"),
+#ifndef SUNSTONE_OMIT_RADIO
     CMD("net", "show Wi-Fi, SSH service status and socket counts; -a lists every socket", "[-a] [OBJECT]"),
     {.name="wifi", .help="show the Wi-Fi network, signal, channel, address and time online",
      .step=wifi_step, .stop=wifi_stop, .usage="[status]"},
+#endif
 #ifndef SUNSTONE_OMIT_BLUETOOTH
     CMD("bt", "show Bluetooth controller state", VIEW),
 #endif

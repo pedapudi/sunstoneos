@@ -17,7 +17,7 @@ if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   add_compile_definitions(A733_SMP_NETWORK_CORE=0u)
 elseif(SUNSTONE_A733_OS AND SUNSTONE_A733_ELASTIC_POOL)
   add_compile_definitions(A733_SMP_ELASTIC_POOL=1)
-elseif(SUNSTONE_A733_OS)
+elseif(SUNSTONE_A733_OS AND SUNSTONE_RADIO)
   add_compile_definitions(A733_SMP_NETWORK_CORE=5u)
 endif()
 # INTID 194, the radio module's line, goes to the service core while the radio owner keeps its dedicated core
