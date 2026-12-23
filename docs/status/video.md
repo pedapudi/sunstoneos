@@ -1,8 +1,10 @@
 # Video, image codecs and deinterlacing
 
-Applications can decode baseline JPEG or a [short H.264 or HEVC sequence](../video-decode-os.md#decode-an-h264-or-hevc-sequence).
-The image selects one decoder. Applications can also encode JPEG and H.264
-and use the DI301 deinterlacer.
+An image can link any combination of JPEG, H.264 and HEVC decoders.
+Applications [select one codec per open](../video-decode-os.md) and close
+the decoder before switching. The linked owner passed a switch through
+a JPEG session in emulation. Switching still needs board verification.
+Applications can also encode JPEG and H.264 and use the DI301 deinterlacer.
 
 ## Capabilities
 
