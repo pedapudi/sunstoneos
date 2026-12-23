@@ -21,8 +21,13 @@ static uint32_t sleep_for_good(void) { longjmp(asleep, 2); }
 #define FULL_IDLE UINT32_C(0x7fffffff)
 #define DEVICE UINT32_C(0x10000000)
 
-static uint64_t clock_ticks;
-uint64_t host_ticks(void) { return ++clock_ticks; }
+static uint64_t clock_ticks, idle_at;
+static uint32_t regs[0x1000 / 4];
+uint64_t host_ticks(void)
+{
+    if (++clock_ticks == idle_at) regs[a733_npu_idle_part.status / 4] = FULL_IDLE;
+    return clock_ticks;
+}
 int npu_runtime_command_admitted(struct npu_runtime *rt, const struct a733_npu_command *c)
 { (void)rt; return c && c->device == DEVICE; }
 int sunstone_deadline_register(void) { return 1; }
@@ -37,7 +42,6 @@ int sunstone_deadline_wait_until(uint64_t at)
     return SUNSTONE_DEADLINE_EXPIRED;
 }
 
-static uint32_t regs[0x1000 / 4];
 static struct a733_npu_startup startup;
 static struct npu_runtime rt;
 static struct npu_runtime_queue q;
@@ -165,6 +169,18 @@ static int resume_busy(void)
         q.queue.head == &job && job.held && command.users == 1 && !npu_queue_release(&q.queue, &job) &&
         npu_queue_fence_status(&q.queue, out) == -1 && atomic_load(&q.queue.completed) == 0;
 }
+/* The event arrives before expiry. The first full-idle observation falls on the deadline. */
+static int late_idle(void)
+{
+    if (submit() != 1) return 0;
+    regs[a733_npu_idle_part.status / 4] = FULL_IDLE & ~UINT32_C(8);
+    idle_at = q.started + q.timeout_ticks - 1;
+    clock_ticks = idle_at - 2;
+    interrupt();
+    return q.last_idle == FULL_IDLE && npu_queue_fence_status(&q.queue, job.fence) == -1 &&
+        atomic_load(&rt.service.signals->runtime_failed) && !atomic_load(&q.queue.completed) &&
+        q.queue.head == &job && job.held && !npu_queue_release(&q.queue, &job);
+}
 /* A job that never ends raises no interrupt. The owner itself, woken by its alarms alone, lets it run for its 95 ms and
  * then fails the queue, so that whoever waits for the fence returns. An interrupt after that completes nothing. */
 static int hung_job(void)
@@ -191,7 +207,7 @@ int main(int argc, char **argv)
     static const struct { const char *name; int (*run)(void); } cases[] = {
         {"doorbell-ungate", doorbell_ungate}, {"in-flight", in_flight}, {"fence-while-gated", fence_while_gated},
         {"stop-ungates", stop_ungates}, {"resume-irq", resume_irq}, {"resume-busy", resume_busy},
-        {"hung-job", hung_job}};
+        {"late-idle", late_idle}, {"hung-job", hung_job}};
     if (argc != 2) return 2;
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         if (strcmp(argv[1], cases[i].name)) continue;

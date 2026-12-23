@@ -221,19 +221,23 @@ static int complete(void *cookie)
          * Wait for them up to the job's timeout, so that a prefix's time ends when the NPU is idle. */
         if (q->cut_at) bound = q->timeout_ticks;
 #endif
-        uint64_t waited = 0;
-        while ((now & full) != full && (waited = ticks() - q->observed) < bound) {
+        /* The job deadline covers full idle, including the wait after the event. */
+        const uint64_t event = q->observed;
+        while ((now & full) != full) {
+            const uint64_t at = ticks();
+            if (at - event >= bound || at - q->started >= q->timeout_ticks) break;
             now = *(volatile uint32_t *)(base + a733_npu_idle_part.status);
             busy |= ~now & full;
         }
         __asm__ volatile("dsb sy" ::: "memory");
         q->last_idle = now;
+        q->observed = ticks();
         if ((now & full) != full) {
             sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU) | SUNSTONE_CRUMB_NPU_REGISTER | (1u << 16),
                                 (~now & 0x00ffffffu) | (uint32_t)slot_of(q) << 24, SUNSTONE_CRUMB_HERE());
             return 0;
         }
-        q->idle_wait_ticks = waited ? waited : 1; q->idle_busy_bits = busy;
+        q->idle_wait_ticks = q->observed - event; q->idle_busy_bits = busy;
     }
     os_accel_event(OS_ACCEL_NPU, OS_ACCEL_SIGNAL, 0);
 #ifdef SUNSTONE_NPU_OP_TIMING

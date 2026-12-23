@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Check the NPU idle clock gate around the direct queue's jobs, each case against a mutant it must catch.
+"""Check the NPU idle clock gate around the direct queue's jobs, including late completion.
 
-The whole of drivers/npu/npu_runtime_queue.c is compiled on the host with only its system-register reads and barriers
+This check compiles drivers/npu/npu_runtime_queue.c on the host with only its system-register reads and barriers
 replaced (REPLACE; the barrier forms of a733_mmio.h exist only for Arm), and checks/npu-idle-queue.c includes it, so the cases call the driver's own start(), irq(),
 power_idle() and npu_runtime_queue_ungate() with drivers/npu/npu_idle.c and drivers/npu/npu_queue.c. The NPU registers
 are plain memory: the check proves ordering and state, not timing or power (docs/designs/npu-idle-power-owner.md).
@@ -13,6 +13,7 @@ are plain memory: the check proves ordering and state, not timing or power (docs
   stop-ungates       the stop path's ungate runs the clocks; mutant: the ungate returns 1 without ungating
   resume-irq         an interrupt pending after the ungate retains before the doorbell; mutant: the quiet result is ignored
   resume-busy        a unit still busy after ungate retains the job without a doorbell; mutant: the idle result is ignored
+  late-idle          an on-time event followed by full idle at expiry keeps the fence failed and the job pinned
   hung-job           the first job after resume fails at its 95 ms deadline without an IRQ; mutant: the owner does not look at the time
 """
 import argparse
@@ -84,8 +85,11 @@ def main():
         builds[label] = host_rtos.build(args.output / label, ['checks/npu-idle-queue.c', idle,
                                         'drivers/npu/npu_queue.c'], 'npu-idle-queue', includes=[generated])
     rows = []
-    for case in MUTANTS:
-        for label, expect in (('worktree', 0), (case, 1)):
+    for case in ('late-idle', *MUTANTS):
+        runs = [('worktree', 0)]
+        if case in MUTANTS:
+            runs.append((case, 1))
+        for label, expect in runs:
             run = subprocess.run([str(builds[label]), case], capture_output=True, text=True, env=environment())
             (args.output / ('%s-%s.log' % (case, label))).write_text(run.stdout + run.stderr)
             rows.append({'case': case, 'source': label, 'expected': expect, 'returncode': run.returncode,
