@@ -6,7 +6,7 @@
 #include <string.h>
 
 static uint8_t reg[128];
-static unsigned spi, pin, stuck, fault, waits;
+static unsigned spi, pin, stuck, fault, waits, overruns;
 static uint64_t us;
 
 uint64_t ss_counter_ticks(void) { return 24 * us; }
@@ -48,6 +48,12 @@ int ss_spi_transfer(unsigned p, const uint8_t *tx, uint32_t n, uint8_t *rx, uint
     case 5:
         assert(n == 4 && tx[1] < sizeof(reg));
         reg[tx[1]] = (reg[tx[1]] & ~tx[2]) | (tx[2] & tx[3]);
+        /* Another frame arrives while both buffers are still full. */
+        if (tx[1] == 0x2d && (reg[0x2c] & 3) == 3) {
+            reg[0x2c] |= 0x20;
+            reg[0x2d] |= 0x80;
+            ++overruns;
+        }
         break;
     case 0x40:
         assert(n >= 6 && n <= 14 && !(reg[0x30] & 8));
@@ -130,9 +136,11 @@ int main(void)
     reg[0x2c] |= 0x21;
     reg[0x2d] = 0x81;
     assert(ss_mcp2515_read(&f) == 1 && f.flags == (SS_CAN_ERROR | SS_CAN_OVERFLOW) && f.data[0] == 0x81);
-    assert(reg[0x2d] == 1 && reg[0x2c] == 3);
+    assert(overruns == 1 && reg[0x2d] == 0x81 && reg[0x2c] == 0x23);
     assert(ss_mcp2515_read(&f) == 1 && f.id == 0x1abfdeff && f.flags == SS_CAN_EXTENDED && f.data[0] == 0xcc);
-    assert(ss_mcp2515_read(&f) == 1 && ss_mcp2515_read(&f) == 0);
+    assert(ss_mcp2515_read(&f) == 1 && f.flags == (SS_CAN_ERROR | SS_CAN_OVERFLOW));
+    assert(reg[0x2d] == 1 && reg[0x2c] == 1);
+    assert(ss_mcp2515_read(&f) == 1 && f.id == 0x123 && ss_mcp2515_read(&f) == 0);
     assert(ss_mcp2515_close() == 1 && !pin && !spi && reg[14] == 0x80 && !reg[0x2b]);
 
     c.listen_only = 1;

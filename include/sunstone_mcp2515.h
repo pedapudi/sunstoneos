@@ -22,7 +22,9 @@ int ss_mcp2515_close(void);
 
 /* Read returns 1 for a frame or controller event, 0 if empty, -1 on
  * failure. SS_CAN_ERROR carries EFLG and CANINTF in data[0..1].
- * SS_CAN_OVERFLOW means that at least one receive buffer overran. */
+ * SS_CAN_OVERFLOW means that at least one receive buffer overran.
+ * If RX1 fills during an RX0 read and RX0 refills before the next
+ * status check, the controller gives no arrival order for that pair. */
 int ss_mcp2515_read(struct ss_can_frame *frame);
 /* Write returns 1 for one attempt. Read its result before the next write.
  * Result 1 means the controller reported successful transmission. Both
