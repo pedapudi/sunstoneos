@@ -125,9 +125,7 @@ static int sequence_copy(void *cookie,uint64_t token,uint64_t deadline)
            !sequence_tail(plane,stride*height*(1+shift),bytes))return -1;
         plane+=(c->crop_top>>shift)*stride+(c->crop_left>>shift);
         for(unsigned k=0;k<=shift;++k){
-            if(width==stride)memcpy(out,plane,width*rows);
-            else for(unsigned row=0;row<rows;++row)memcpy(out+row*width,plane+row*stride,width);
-            out+=width*rows;
+            out=vd_copy_plane(out,plane,stride,width,rows);
             if(!k&&shift)plane+=stride*height;
         }
     }
@@ -198,13 +196,8 @@ static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t d
     if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)out,capacity)||
        !sequence_tail(out,layout->luma*3/2,capacity))return -1;
     uint8_t *dst=sequence.output+(size_t)picture*vd.seq_done.picture_bytes;
-    for(unsigned plane=0;plane<2;++plane){
-        const uint8_t *src=out+plane*layout->luma;
-        for(unsigned row=0;row<(plan->height>>plane);++row){
-            memcpy(dst,src+row*layout->stride,plan->width);
-            dst+=plan->width;
-        }
-    }
+    for(unsigned plane=0;plane<2;++plane)
+        dst=vd_copy_plane(dst,out+plane*layout->luma,layout->stride,plan->width,plan->height>>plane);
     const int published=sequence_publish(token,picture,sequence.run.status);
     if(published==1&&sequence.completed==sequence.pictures)hevc_reference=1;
     return published;

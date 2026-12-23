@@ -70,9 +70,10 @@ the [board replay](status/display-g2d.md#g2d) checked each luma sample
 and compared each chroma sample with its reference pair of rows.
 The application supplies source and destination ranges from live allocations
 obtained through `ss_memory_acquire` and retains both until the request
-returns. The owner validates their extents, then snapshots and parses the
-input once in private cached memory. The decoder maps its private buffers
-for DMA.
+returns. The owner holds both allocations through the final CPU copy.
+The ranges may share a CPU-only allocation if they do not overlap.
+The owner copies and parses the JPEG in private cached memory. Only the
+private buffers are mapped for DMA.
 
 Masters 6 and 7 share the IOMMU directory. The input span is read-only
 and the padded luma and chroma spans are write-only. Each span has its own

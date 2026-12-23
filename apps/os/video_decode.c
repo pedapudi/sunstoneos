@@ -504,10 +504,9 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
     os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_COMPLETE, 0);
     /* The active pixels: Y rows, then Cb and Cr rows from the chroma buffer (Cb then Cr, stride / 2). */
     const uint32_t w=vd.width,h=vd.height,cb=vd.stride*vd.rows/4u;
-    for(uint32_t y=0;y<h;++y)memcpy(dst+(size_t)y*w,b[1].cpu+(size_t)y*vd.stride,w);
+    uint8_t *out=vd_copy_plane(dst,b[1].cpu,vd.stride,w,h);
     for(uint32_t plane=0;plane<2;++plane)
-        for(uint32_t y=0;y<ch;++y)
-            memcpy(dst+(size_t)w*h+(size_t)plane*cw*ch+(size_t)y*cw,b[2].cpu+(size_t)plane*cb+(size_t)y*(vd.stride/2u),cw);
+        out=vd_copy_plane(out,b[2].cpu+plane*cb,vd.stride/2u,cw,ch);
     RECORD(storage_digest_bytes(dst,active,o->sha256);)
     o->width=w;o->height=h;o->output_bytes=active;o->status=r->status;o->done_ticks=ss_counter_ticks();
     decode_record();
@@ -543,30 +542,38 @@ static int do_decode(const struct vd_call *c,unsigned sequence)
         return -1;
 #endif
     }
-    const struct ss_video_decode_jpeg *j=&job;
-    struct video_unit_slot input_memory,output_memory;
-    const struct video_unit_slot *in=video_unit_region(j->input_base,j->input_offset,j->input_bytes,0,&input_memory);
-    const struct video_unit_slot *out=video_unit_region(j->output_base,j->output_offset,j->output_bytes,1,&output_memory);
-    if(!in||j->input_bytes>VD_MAX_INPUT)return refuse(VD_STEP_DECODE_INPUT,0);
-    if(!out)return refuse(VD_STEP_DECODE_OUTPUT,0);
-    const uint8_t *src=(const uint8_t *)(uintptr_t)(in->base+j->input_offset);
-    uint8_t *dst=(uint8_t *)(uintptr_t)(out->base+j->output_offset);
-    if((uintptr_t)src<(uintptr_t)dst+j->output_bytes&&(uintptr_t)dst<(uintptr_t)src+j->input_bytes)
-        return refuse(VD_STEP_DECODE_OUTPUT,1);
+    /* VE0 only sees private pages. Keep the application allocations live through the
+     * last CPU copy, even when both spans belong to the same allocation. */
+    struct os_large_hold in={0},out={0};
+    int r=-1;
+    if(job.input_bytes>VD_MAX_INPUT||!os_large_cpu_hold(job.input_base,SS_ACCESS_READ,&in)||
+       !video_unit_span(&in,job.input_base,job.input_offset,job.input_bytes))
+        r=refuse(VD_STEP_DECODE_INPUT,0);
+    else if(!os_large_cpu_hold(job.output_base,SS_ACCESS_READ|SS_ACCESS_WRITE,&out)||
+            !video_unit_span(&out,job.output_base,job.output_offset,job.output_bytes))
+        r=refuse(VD_STEP_DECODE_OUTPUT,0);
+    else if(job.input_base==job.output_base&&job.input_offset<job.output_offset+job.output_bytes&&
+            job.output_offset<job.input_offset+job.input_bytes)
+        r=refuse(VD_STEP_DECODE_OUTPUT,1);
+    else{
+        const uint8_t *src=(const uint8_t *)(uintptr_t)(job.input_base+job.input_offset);
+        uint8_t *dst=(uint8_t *)(uintptr_t)(job.output_base+job.output_offset);
 #ifdef VD_SEQUENCE
-    if(sequence){
-        const int r=sequence_ops(vd.codec)->decode(src,dst);
-        if(r==1)*(struct ss_video_decode_sequence_done *)c->out=vd.seq_done;
-        return r;
-    }
+        if(sequence){
+            r=sequence_ops(vd.codec)->decode(src,dst);
+            if(r==1)*(struct ss_video_decode_sequence_done *)c->out=vd.seq_done;
+        }
 #endif
 #ifdef SUNSTONE_VDEC_JPEG
-    const int r=decode_pixels(src,dst);
-    if(r==1&&c->out)*(struct ss_video_decode_done *)c->out=vd.done;
-    return r;
-#else
-    return -1;
+        if(!sequence){
+            r=decode_pixels(src,dst);
+            if(r==1&&c->out)*(struct ss_video_decode_done *)c->out=vd.done;
+        }
 #endif
+    }
+    const int dropped=os_large_drop(&out);
+    if(!os_large_drop(&in)||!dropped)return vd_fault(VD_STEP_DECODE_MEMORY,0);
+    return r;
 }
 #ifdef VD_SEQUENCE
 int vd_faults_clear(void)

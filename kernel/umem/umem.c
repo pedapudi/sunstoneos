@@ -553,7 +553,7 @@ int umem_device_maps(struct umem *u, const struct umem_buf *b)
     if (!u || !live(b)) return UMEM_NOT_OWNED;
     lock(u);
     int n = live(b) ? 0 : UMEM_NOT_OWNED;
-    if (!n) for (const C *m = b->cell->e.maps; m; m = m->m.next) n += m->m.ops->kind != UMEM_SPACE_CPU;
+    if (!n) for (const C *m = b->cell->e.maps; m; m = m->m.next) n += m->m.ops->kind == UMEM_SPACE_DEVICE;
     unlock(u);
     return n;
 }
@@ -637,7 +637,7 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
 {
     if (!u || !b || !b->cell || !ops || !ops->map || !address || !bytes ||
         (prot & ~(unsigned)(UMEM_PROT_READ | UMEM_PROT_WRITE)) || !(prot & UMEM_PROT_READ) ||
-        (ops->kind != UMEM_SPACE_CPU && ops->kind != UMEM_SPACE_DEVICE)) return UMEM_INVALID;
+        (ops->kind != UMEM_SPACE_CPU && ops->kind != UMEM_SPACE_DEVICE && ops->kind != UMEM_SPACE_CPU_HOLD)) return UMEM_INVALID;
     lock(u);
     C *c = b->cell;
     uint64_t previous_meta = u->meta_bytes;
@@ -669,7 +669,7 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
     m->m.space = space; m->m.ops = ops;
     m->m.next = c->e.maps;
     c->e.maps = m;
-    if (ops->kind == UMEM_SPACE_CPU && (prot & UMEM_PROT_WRITE)) c->e.flags |= E_TOUCHED;
+    if (ops->kind != UMEM_SPACE_DEVICE && (prot & UMEM_PROT_WRITE)) c->e.flags |= E_TOUCHED;
     unlock(u);
     *address = a;
     return UMEM_OK;
