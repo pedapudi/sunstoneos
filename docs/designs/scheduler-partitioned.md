@@ -1030,13 +1030,21 @@ periodic CPU0 tick or before the counter epoch is published, the wait publishes
 its slot for the CPU0 virtual-timer compare (PPI27).
 
 `SUNSTONE_CPU0_PERIODIC_TICK=ON` retains the 1 ms CPU0 tick for comparisons.
-The control-interrupt and latency diagnostics that use the periodic tick also
-retain it. When a platform publishes an epoch and leaves CPU0 periodic, the
-secondaries can still own their compares. With no epoch, the periodic tick
-advances global time and checks the owner deadlines and slices it must release
-via SGIs. QEMU wake tests (`SUNSTONE_TIMER_PPI_CHECK`) and the control
-measurement (`SUNSTONE_LATENCY_CONTROL`) can also reserve
-the secondary timers for measurement. The partitioned scheduler rejects
+Control-interrupt builds and selected latency diagnostics also retain it.
+With local timers enabled, each core reads elapsed time from the
+architectural counter even when CPU0 receives periodic interrupts. The
+port's `xTaskIncrementTick()` checks for due work on CPU0. Time advances
+through idle without software compensation. `xTaskCatchUpTicks()` updates
+only the software tick count and cannot advance counter-based deadlines.
+
+Control measurements (`SUNSTONE_LATENCY_CONTROL`) and QEMU timer tests
+(`SUNSTONE_TIMER_PPI_CHECK`) reserve the secondary timers. Without local
+timers, CPU0 advances the software tick count and checks all cores for
+expired deadlines and slices. The [QEMU OS clock check](../../checks/qemu-clock-api.py)
+exercises this path, including explicit tick advances and software timer
+restart across 2³² ticks with a 64-bit tick type. It does not exercise
+narrow tick rollover. The [one-shot idle check](../../checks/scheduler-idle-timer-qemu.c)
+uses local timers. The partitioned scheduler rejects FreeRTOS
 `configUSE_TICKLESS_IDLE`.
 
 On a notification timeout the owner finishes the wait before it makes the
@@ -1277,17 +1285,15 @@ energy.
 5. Control-path long runs (10^6 periods) at 1 to 8 kHz; only 10 kHz has them.
 6. Bound the owner work per interrupt exit, and shorten the yield supervisor call,
    the mask supervisor calls and the FromISR mask pair.
-7. An abortable queue lock that lets a waiter take its place in line with the mask
-   open; tickless idle (`work/tickless-idle-1101`, changes the protected
-   `patches/freertos-smp-*.patch`) with control-period jitter measured with and
-   without it.
+7. Allow a task to abort a queue lock wait with interrupts enabled. Measure
+   control-period jitter with local timers available on the control cores.
 8. Sweep the eight-core soak for masked spans (the 95 to 206 µs stock spans seen
    there did not recur under the mimus load).
 9. Idle pull: fix the missed pull or measure it on against off on the board.
 10. Capacity hints with topology-driven placement, effective-capacity
     work splitting, EDF/CBS reservations, and the capacity, weighted-split,
     pinned-versus-unpinned and idle-wakeup measurements of the acceptance list.
-11. Heterogeneous placement and tickless timing have no physical qualification.
+    Heterogeneous placement lacks physical qualification.
 
 ## Design review
 

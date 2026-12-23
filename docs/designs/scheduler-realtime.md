@@ -582,10 +582,10 @@ without restarting a periodic tick. The partitioned fork rejects generic
 FreeRTOS `configUSE_TICKLESS_IDLE`. [Idle code](../../kernel/scheduler/freertos.c) ·
 [QEMU idle case](../../checks/scheduler-idle-timer-qemu.c)
 
-Selected measurement builds retain CPU0's periodic timer. The board
-comparison of periodic and one-shot modes reduced quiet timer interrupts
-from 100 to 10 per 100 ms, but missed the loaded wake allowance on CPU3
-and CPU4. Qualification of the current timer and idle code remains open.
+Selected measurement builds retain CPU0's periodic timer. In three
+matched pairs, CPU0 took 11–13 one-shot timer interrupts per 100 ms
+of quiet time and 100 periodic interrupts. All seven secondary cores
+met the 1 µs allowance for the increase in maximum busy wake latency.
 [Board measurements](../status/latency.md#cpu0-one-shot-timer-wakes)
 
 ## High-resolution deadlines use a separate compare consumer
