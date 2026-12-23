@@ -90,6 +90,14 @@ static int received(struct a733_typec *s)
     p->rx_seen=1;p->rx_id=id;
     if(p->tx_wait)return -1;
     uint32_t v=n?word(p->rx+3):0;
+    /* PD2 8.3.3.2.6 and .8: the old contract holds until a replacement
+     * completes. Get_Source_Cap restarts the exchange with the same offer. */
+    if(p->state==READY&&!s->config.displayport){
+        if(!n&&type==7){p->state=CAPS;return 1;}
+        if(!n&&type>=8&&type<=11){p->state=REJECT;return 1;} /* No role swaps. */
+        if(n!=1||type!=2)return -1;
+        p->state=REQUEST;
+    }
     if(p->state==REQUEST){
         /* PD2 section 6.4.2.3: only Capability Mismatch permits a maximum
          * above the offer. It never increases the operating current. */
@@ -135,7 +143,7 @@ static int policy(struct a733_typec *s)
     switch(p->state){
     case CAPS:{uint32_t cap=(1u<<26)|(100u<<10)|offer(s);return send(s,1,1,&cap,REQUEST);}
     case ACCEPT:return send(s,3,0,NULL,TRANSITION);
-    case REJECT:return send(s,4,0,NULL,DISABLE);
+    case REJECT:return send(s,4,0,NULL,p->contract_ma?READY:DISABLE);
     case TRANSITION:return send(s,6,0,NULL,CONTRACT);
     case IDENT:return vdm(s,1,0xff00,0,1,0);
     case SVIDS:return vdm(s,2,0xff00,0,1,0);
@@ -197,7 +205,7 @@ int a733_typec_pd_service(struct a733_typec *s)
         if(r!=1)return r;
         /* An ordinary USB sink never acknowledges the offer. Only an
          * isolated RETRYFAIL before contact can return to discovery. */
-        if(p->data[0]==0x10&&p->state==CAPS&&p->tx_wait){
+        if(p->data[0]==0x10&&p->state==CAPS&&p->tx_wait&&!p->contract_ma){
             p->tx_wait=0;p->tx_id=(p->tx_id+1)&7;
             if(++p->offers==50)p->state=DISABLE;
             else if(!a733_deadline_after(s->now,120000,&p->resume_at))return -1;

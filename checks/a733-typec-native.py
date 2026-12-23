@@ -155,7 +155,7 @@ def pd_send(tx):
  sent=state.setdefault('pd_sent',[])
  index=len(sent)
  # Expected source messages and sink currents in 10 mA units.
- messages,op,maximum={20:([1,3,6],120,120),21:([1,1,3,6],90,150),22:([1,4],121,150)}[case]
+ messages,op,maximum={20:([1,3,6,1,4],120,120),21:([1,1,3,6],90,150),22:([1,4],121,150)}[case]
  kind=messages[index] # Source_Capabilities, Accept, PS_RDY or Reject
  obj=bytes.fromhex('78 90 01 04') if kind==1 else b'' # fixed 5 V, 1200 mA, USB communication
  h=0x160|kind|(index<<9)|((len(obj)//4)<<12)
@@ -171,8 +171,9 @@ def pd_send(tx):
  rx=frame((0x41|(index<<9)).to_bytes(2,'little')) # GoodCRC
  if kind==1:
   # Capability Mismatch allows a higher maximum. The operating current must fit the offer.
+  if index==3:op,maximum=121,150 # New request after Get_Source_Cap
   rdo=(1<<28)|((maximum>120)<<26)|(op<<10)|maximum
-  rx+=frame(b'\x42\x10'+rdo.to_bytes(4,'little'))
+  rx+=frame((0x1442 if index==3 else 0x1042).to_bytes(2,'little')+rdo.to_bytes(4,'little'))
  assert not state.get('pd_rx')
  state.update(pd_rx=list(rx),pd_kind=kind)
 
@@ -199,6 +200,9 @@ def fusb_write(reg,value):
  status()
  if reg==6 and variable('typec_fault_case')>=20:
   assert value&12==(8 if variable('typec_pd_ack')==6 else 4),value
+  if value==8 and variable('typec_fault_case')==20:
+   body=b'\x47\x02' # Get_Source_Cap, sink message 1, after the explicit contract
+   state['pd_rx']=list(b'\xe0'+body+zlib.crc32(body).to_bytes(4,'little'))
  # A device busy with an internal function does not acknowledge its address (UM10204 rev. 7 3.1.6). The data sheet
  # gives no SW_RES recovery time, so the model NACKs the next two addresses after SW_RES: the driver must STOP and start
  # the transfer again (a733_twi acknowledge polling). This is a modelling choice, not a measured FUSB302 time.

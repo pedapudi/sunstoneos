@@ -524,6 +524,8 @@ int a733_typec_validate(struct a733_typec *s,const struct a733_typec_token *toke
        token->provider!=t.provider||token->owner!=t.owner||token->generation!=t.generation||
        token->polarity!=t.polarity||token->observed_us>t.observed_us||now<token->observed_us||
        now-token->observed_us>=A733_TYPEC_FRESH_US){a733_typec_revoke(s);return -1;}
+    /* A renegotiation can supersede the current without ending the attachment. */
+    if(token->pd_ma&&token->pd_ma!=t.pd_ma)return -1;
     return atomic_load_explicit(&s->revoked,memory_order_acquire)?-1:1;
 }
 

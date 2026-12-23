@@ -53,8 +53,15 @@
  * tolerance, so this states the requirement, not a measurement. The FUSB302 Device ID and the DWC_usb31 revision are
  * read, not expected: 0 admits the identities the drivers support and each boot records what it read. */
 #define A733_BOARD_SOURCE_MIN_MV 4750u
+/* The optional PD offer needs VBUS within the narrower range within 100 ms
+ * of VBUSOK, including at full current under simultaneous board load. */
+#if defined(SUNSTONE_USB_PD_6W_QUALIFIED) && SUNSTONE_USB_PD_6W_QUALIFIED
+#define A733_BOARD_SOURCE_MAX_MV 5250u
+#define A733_BOARD_SOURCE_MA 1200u
+#else
 #define A733_BOARD_SOURCE_MAX_MV 5500u
 #define A733_BOARD_SOURCE_MA 500u
+#endif
 #define A733_BOARD_ZERO_THRESHOLD_MAX_MV 800u
 #define A733_BOARD_FUSB_DEVICE_ID 0u
 #define A733_BOARD_USB2_REVISION 0u

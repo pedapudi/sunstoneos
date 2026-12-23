@@ -206,12 +206,19 @@ unsigned typec_native_check(void)
             assert(service(1)>=0&&!port.provider.published.pd_ma);
         }
         assert(typec_pd_ack==(typec_fault_case==22?4u:6u));
-        paced(A733_TYPEC_FRESH_US);
+        /* A second offer and refused increase must leave the original contract live. */
+        paced(typec_fault_case==20?50000:A733_TYPEC_FRESH_US);
+        if(typec_fault_case==20)assert(typec_pd_ack==4);
         assert(a733_typec_snapshot(&port.provider,&token,typec_test_time+1000)==1);
         assert(token.pd_ma==(typec_fault_case==20?1200u:typec_fault_case==21?900u:0u));
         assert(a733_typec_validate(&port.provider,&token,typec_test_time+1000)==1);
         struct a733_typec_dp_token dp;
         assert(a733_typec_dp_snapshot(&port.provider,&dp,typec_test_time+1000)==0);
+        if(typec_fault_case==21){
+            token.pd_ma=1200;
+            assert(a733_typec_validate(&port.provider,&token,typec_test_time+1000)==-1);
+            assert(a733_typec_live(&port.provider)==1);
+        }
         return 0;
     }
     for(unsigned i=0;i<40000&&!token.provider;i++){
