@@ -675,7 +675,7 @@ SS_LINKED_TASKS(application_main, main_task_state);
 static void place(void)
 {
     uint32_t affinity=placement.affinity;
-    npu_core=os_npu_queue_core();
+    OS_WITH_NPU(npu_core=os_npu_queue_core();)
     const int one=!(affinity&(affinity-1u));
     main_core=one?(uint32_t)__builtin_ctz(affinity):SS_MAIN_CORE_ANY;
     worker_cores=one?os_worker_cores(main_core):0;
@@ -819,7 +819,6 @@ __attribute__((noinline)) _Noreturn void ss_fail(uint32_t detail)
         __builtin_return_address(0));
     for(;;)vTaskSuspend(NULL);
 }
-static int npu_retired(void){return os_npu_complete();}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
     if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished())ss_fail(0x756);
@@ -828,11 +827,12 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     /* The GPU and the NPU retire here: they stop only through the application's own close, which a stop's device
      * classes (apps/os/cpu-return.c) need, also when the stop comes long after the finish. The NPU's wait is bounded by
      * the application's declared window (ss_progress_window). */
-    const uint64_t window_end=a733_smp_counter()/24+os_application_window_us;
+    OS_WITH_NPU(const uint64_t window_end=a733_smp_counter()/24+os_application_window_us;)
     if(!os_gpu_retire())ss_fail(0x757);
     os_usb_service_retire();
     application_wait_for(os_usb_service_idle,0x758);
     /* The volume keeps serving SSH and the shell; the OS stop unmounts it (apps/os/storage.c storage_quiesce_step). */
+#ifndef SUNSTONE_OMIT_NPU
     /* The closed NPU mailbox takes no further run, and its owner publishes its report. */
     (void)ss_npu_service_retire();
     /* SDK CLOSE transfers no bootstrap/local-stop authority. Wait for its
@@ -845,8 +845,9 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
             ss_fail_value(0x75f,npu_state);
         ss_progress();
         /* The client's report and the bootstrap's local stop wake the main task (os_application_wake_main). */
-        if(application_wait_until_unless(window_end,npu_retired)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+        if(application_wait_until_unless(window_end,os_npu_complete)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
     }
+#endif
 #ifdef SUNSTONE_SYSINFO
     os_obs_app_end();
 #endif

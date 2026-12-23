@@ -82,7 +82,10 @@ static _Alignas(8) union {
 #ifdef SUNSTONE_A733_FAULT_PAGE
     struct a733_fault_report fault;
 #endif
-    uint8_t npu[OS_NPU_REPORT_BYTES],perf[OS_PERF_REPORT_BYTES];
+#ifndef SUNSTONE_OMIT_NPU
+    uint8_t npu[OS_NPU_REPORT_BYTES];
+#endif
+    uint8_t perf[OS_PERF_REPORT_BYTES];
 } report;
 
 /* The frame being sent. */
@@ -217,10 +220,12 @@ static void os_request(void)
     if(request.op==5){if(request.flags||request.offset||request.count||request.argument){refuse(request.op,"malformed fault request");return;}
         report.fault=a733_fault_previous;queue(&report.fault,sizeof(report.fault));return;}
 #endif
+#ifndef SUNSTONE_OMIT_NPU
     /* Operation 6 answers once the NPU has been opened: before that there is no report. */
     if(request.op==6&&os_service_started(OS_SERVICE_NPU)){
         if(request.flags||request.offset||request.count||request.argument){refuse(request.op,"malformed NPU request");return;}
         os_npu_report_copy(report.npu);queue(report.npu,sizeof(report.npu));return;}
+#endif
     /* Operations 7 and 8: the thermal and performance reports of the core services. */
     if(request.op==7){
         if(request.flags||!request.count){refuse(request.op,"malformed thermal request");return;}

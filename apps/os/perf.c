@@ -228,6 +228,7 @@ static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_
         }
         return perf.cpu_done ? map((int)perf.cpu_result) : A733_PERF_PENDING;
     }
+#ifndef SUNSTONE_OMIT_NPU
     case A733_PERF_HOLD:
         /* The NPU changes only once it has stopped. */
         if(b!=A733_PERF_NPU || !os_npu_perf_ready())return A733_PERF_REFUSED;
@@ -251,6 +252,7 @@ static enum a733_perf_status act(void *v,enum a733_perf_action a,enum a733_perf_
             return failed_at(FAIL_NPU_LATE);
         }
     case A733_PERF_RELEASE:return A733_PERF_DONE; /* The stopped NPU stays stopped. */
+#endif
     default:return A733_PERF_REFUSED;
     }
 }
@@ -259,7 +261,10 @@ static enum a733_perf_reason admit(void *v,unsigned blocks)
     if(v!=&perf || perf.failed || perf.cpu_busy)return A733_PERF_NOT_READY;
     if(a733_thermal_policy_level(perf.policy)!=A733_THERMAL_NORMAL || a733_thermal_policy_seen(perf.policy)!=31)
         return A733_PERF_THERMAL;
+    (void)blocks;
+#ifndef SUNSTONE_OMIT_NPU
     if((blocks&A733_PERF_BIT(A733_PERF_NPU)) && !os_npu_perf_ready())return A733_PERF_NOT_READY;
+#endif
     if((blocks&A733_PERF_BIT(A733_PERF_GPU)) && !os_gpu_perf_ready())return A733_PERF_NOT_READY;
     return A733_PERF_OK;
 }
@@ -309,9 +314,12 @@ int os_perf_step(struct a733_cpu_clock *cpu,const struct a733_thermal_policy *po
         if(!cpu || !policy || !now(&perf,&t))return 1;
         perf.cpu=cpu;perf.policy=policy;perf.initialized=1;perf.boot_until=t+BOOT_WAIT_US;
         perf.thermal_level=a733_thermal_policy_level(policy);
-        /* The NPU and the GPU are in every image and are this owner's blocks. Each starts at the boot mode's rate when
-         * its service is opened, and a switch that names one before then is refused as not ready (admit). */
-        const unsigned owned=cpu_owned()|A733_PERF_BIT(A733_PERF_NPU)|A733_PERF_BIT(A733_PERF_GPU);
+        /* Linked accelerators start at the boot rate on open. Until then admit() refuses a switch. */
+        unsigned owned=cpu_owned();
+#ifndef SUNSTONE_OMIT_NPU
+        owned|=A733_PERF_BIT(A733_PERF_NPU);
+#endif
+        owned|=A733_PERF_BIT(A733_PERF_GPU);
         /* A bin without an entry still reads back; every switch is refused. */
         (void)a733_perf_init(&perf.engine,cpu->report.sid_word,owned,&ops,&perf);
     }

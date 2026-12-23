@@ -452,7 +452,7 @@ static __attribute__((noinline)) int ths_stop(void)
 
 static void cancel_from(uint32_t site, const void *here)
 {
-    os_npu_thermal(0, 1, 0, a733_smp_counter() / 24, OS_NPU_STOP_THERMAL_CANCEL);
+    OS_WITH_NPU(os_npu_thermal(0, 1, 0, a733_smp_counter() / 24, OS_NPU_STOP_THERMAL_CANCEL);)
     atomic_store_explicit(&load_state, A733_THERMAL_CRITICAL, memory_order_release);
     publish_status(A733_THERMAL_CRITICAL);
     atomic_store_explicit(&thermal.failed, 1, memory_order_release);
@@ -560,7 +560,7 @@ static int critical_from(uint32_t site, const void *here)
         board_fail_at(site, thermal.critical_word, here);
         return fault_from(site, here);
     }
-    os_npu_thermal(0, 1, 0, a733_smp_counter() / 24, OS_NPU_STOP_THERMAL_CRITICAL);
+    OS_WITH_NPU(os_npu_thermal(0, 1, 0, a733_smp_counter() / 24, OS_NPU_STOP_THERMAL_CRITICAL);)
     atomic_store_explicit(&load_state, A733_THERMAL_CRITICAL, memory_order_release);
     publish_status(A733_THERMAL_CRITICAL);
     os_application_wake_main();
@@ -642,8 +642,8 @@ static int step(void)
         publish_load(level);
         /* Passive throttling admits work. Staleness suspends admission until
          * all channels recover, keeping the original deadline for the NPU watchdog. */
-        os_npu_thermal(thermal.policy.seen == THS_MASK && !thermal.policy.stale, 0,
-            admission_end(), t, OS_NPU_STOP_THERMAL_LEVEL);
+        OS_WITH_NPU(os_npu_thermal(thermal.policy.seen == THS_MASK && !thermal.policy.stale, 0,
+            admission_end(), t, OS_NPU_STOP_THERMAL_LEVEL);)
     }
     if (!rearm()) return fault();
     /* Snapshot the cached policy at its own 125 ms deadline, including passes with no THS read. */

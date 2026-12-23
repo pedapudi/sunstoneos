@@ -438,5 +438,3 @@ else()
   include("${SUNSTONE_APPLICATION_${SUNSTONE_APPLICATION}_ROOT}/cmake/application.cmake")
   add_sunstone_image(sunstone-a733-os APPLICATION ${SUNSTONE_APPLICATION})
 endif()
-
-target_sources(sunstone-a733-os-core PRIVATE "${SUNSTONE_SOURCE_ROOT}/runtime/npu_app.c")

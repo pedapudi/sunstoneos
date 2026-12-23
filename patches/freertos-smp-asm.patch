@@ -419,7 +419,7 @@
 +ERET
 +13:
 +#endif
-+#ifdef SUNSTONE_A733_OS
++#if defined(SUNSTONE_A733_OS) && !defined(SUNSTONE_OMIT_NPU)
 +/* SVC120 is the fixed shared NPU ring doorbell. Kernel calls104..117
 + * retain their existing meanings; 118 is newlib and 119 is OS exit. */
 +CMP X2, #120

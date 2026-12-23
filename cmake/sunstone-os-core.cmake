@@ -397,14 +397,17 @@ list(APPEND os_added apps/os/radio_profile.c)
 list(APPEND os_added apps/os/audio.c apps/os/dma.c drivers/dma/a733_dma.c drivers/audio/a733_i2s.c)
 # Secure EL3 opens DMA0 for them before EL1, which adopts it (apps/os/dma-open.c).
 list(APPEND os_added apps/os/dma-open.c)
-# The NPU service is in every image and starts on the application's ss_npu_open.
-list(APPEND os_added apps/os/npu.c apps/os/npu-declaration.c apps/os/npu-graph-index.c apps/os/npu-client.c apps/os/npu-irq.c
-  platform/a733/npu_native.c drivers/npu/a733_npu_runtime.c drivers/npu/a733_npu_runtime_interim.c drivers/npu/npu_pool.c drivers/npu/npu_declaration.c
-  drivers/npu/npu_service.c drivers/npu/npu_queue.c drivers/npu/npu_runtime_queue.c drivers/npu/npu_idle.c drivers/npu/a733_npu_sequence.c drivers/npu/npu_runtime_sequence.c
-  drivers/npu/a733_npu_controller.c drivers/npu/a733_npu_memory.c
-  drivers/npu/a733_npu_mmu.c drivers/npu/nbg_model.c drivers/npu/nbg_assembly.c drivers/npu/nbg_checksum.c
-  drivers/npu/nbg_relocation.c drivers/npu/a733_npu_startup.c drivers/npu/a733_npu_platform.c
-  drivers/npu/a733_npu_platform_native.c apps/os/npu-observe.c)
+option(SUNSTONE_NPU "NPU service and application queue" ON)
+if(SUNSTONE_NPU)
+  list(APPEND os_added runtime/npu_app.c runtime/npu_app_queue.c apps/os/npu-queue.c
+    apps/os/npu.c apps/os/npu-declaration.c apps/os/npu-graph-index.c apps/os/npu-client.c apps/os/npu-irq.c
+    platform/a733/npu_native.c drivers/npu/a733_npu_runtime.c drivers/npu/a733_npu_runtime_interim.c drivers/npu/npu_pool.c drivers/npu/npu_declaration.c
+    drivers/npu/npu_service.c drivers/npu/npu_queue.c drivers/npu/npu_runtime_queue.c drivers/npu/npu_idle.c drivers/npu/a733_npu_sequence.c drivers/npu/npu_runtime_sequence.c
+    drivers/npu/a733_npu_controller.c drivers/npu/a733_npu_memory.c
+    drivers/npu/a733_npu_mmu.c drivers/npu/nbg_model.c drivers/npu/nbg_assembly.c drivers/npu/nbg_checksum.c
+    drivers/npu/nbg_relocation.c drivers/npu/a733_npu_startup.c drivers/npu/a733_npu_platform.c
+    drivers/npu/a733_npu_platform_native.c apps/os/npu-observe.c)
+endif()
 file(GLOB os_npu_headers "${os_root}/include/*npu*.h" "${os_root}/include/nbg*.h")
 list(APPEND os_external_inputs ${os_npu_headers}
   "${os_root}/platform/a733/npu_irq.c" "${os_root}/include/a733_npu_irq.h"
@@ -589,6 +592,9 @@ list(APPEND os_sources ${os_added} ${os_network_task})
 list(REMOVE_DUPLICATES os_sources)
 add_library(sunstone-a733-os-core OBJECT EXCLUDE_FROM_ALL ${os_sources})
 target_compile_definitions(sunstone-a733-os-core INTERFACE ${os_omitted})
+if(NOT SUNSTONE_NPU)
+  target_compile_definitions(sunstone-a733-os-core PUBLIC SUNSTONE_OMIT_NPU=1)
+endif()
 
 # Either codec needs the shared video unit. Each codec publishes its startup entry to the image tables.
 add_library(sunstone-a733-os-video-core OBJECT EXCLUDE_FROM_ALL
@@ -720,8 +726,6 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICAT
   "$<$<BOOL:${SUNSTONE_ACCEL_NSI_COUNTERS}>:SUNSTONE_ACCEL_NSI_COUNTERS=1>"
   "$<$<BOOL:${SUNSTONE_RADIO_TEST_REASSOCIATE}>:SUNSTONE_RADIO_TEST_REASSOCIATE=1>"
   ${os_lan_peer})
-# The EL0 ring is linked too; ss_npu_open's configuration selects it (apps/os/npu.c os_npu_queued).
-target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/npu_app_queue.c" "${os_root}/apps/os/npu-queue.c")
 # The memory routines of the relaxed units (cmake/codegen-align.cmake); runtime/memory.c and memmove.c stay for the rest.
 target_sources(sunstone-a733-os-core PRIVATE "${os_root}/runtime/memory_unaligned.c")
 target_compile_definitions(sunstone-a733-os-core PRIVATE INCLUDE_eTaskGetState=1)
