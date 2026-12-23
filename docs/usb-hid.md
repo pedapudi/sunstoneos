@@ -1,9 +1,10 @@
 # USB keyboard and mouse input
 
-The HID decoder is implemented and host-tested. TinyUSB's pinned HID host
-class performs enumeration and interrupt transfers. The decoder consumes its
-report descriptor and copied completed reports on the USB owner task. Board
-operation, physical hotplug and electrical timing remain unqualified.
+Port 3-1 [delivered press and release events](status/usb.md) from a direct
+keyboard and enumerated a keyboard through a hub. Input through the hub,
+physical hotplug and electrical timing remain unverified. TinyUSB enumerates
+the interfaces and runs interrupt transfers. The USB owner task decodes the
+report descriptor and copies of completed reports.
 
 The interface in `include/sunstone_usb_hid.h` accepts caller-owned state and a
 synchronous event callback. The callback receives keyboard usages, button
@@ -105,14 +106,17 @@ owner publishes pending snapshots in sequence order as the reader frees
 the mailbox. An update replaces only its own interface's pending snapshot.
 Detach invalidates unread snapshots from that attachment. A reader that
 already claimed a snapshot can finish copying it.
-Use `ss_input_event` for individual key transitions.
+Use `ss_input_event` for individual transitions. Track held keys and buttons
+by attachment ID. After unplug, the queue discards pending presses and
+motion from that attachment and delivers queued releases under its old ID.
+The last disconnect returns `-1` once those releases are consumed. If the
+queue filled, `ss_input_dropped` can reveal lost events, including releases.
 
 The [mailbox check](../checks/usb-keyboard-client.py) exercises two keyboards,
 unplug, address reuse and concurrent reads under AddressSanitizer and
 UndefinedBehaviorSanitizer.
 
-Physical qualification still requires an attached keyboard, mouse and combined
-receiver on each supported host route. A supervised board run must establish
-interrupt completions, application delivery, held-key and held-button release
-on unplug, reuse of an address with a new generation, and bounded refusal after
-a transfer failure. Host replay does not establish those properties.
+The [input queue check](../checks/app-usb-service.c) covers unplug with a
+second keyboard or mouse attached, interface reuse and overflow. Hardware
+checks remain for held-key and held-button release on unplug, reuse of an
+address with a new generation, transfer failures and combined receivers.
