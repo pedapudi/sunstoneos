@@ -231,12 +231,13 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
 
     owner = image.address('owner', UNIT)
 
-    def post(op, deadline=0, job=None, out=0):
+    def post(op, deadline=0, job=None, out=0, selected=0):
         """Queue an application call for the owner, as os_owner_call does, and return its address."""
         c, a = L['os_owner_call'], L['vd_call']
         for field, value, n in (('op', enums[op], 4), ('arg', VCALL, 8), ('result', 0xffffffff, 4), ('done', 0, 4),
                                 ('waiter', 0, 8), ('owner', owner, 8), ('next', 0, 8)):
             put(CALL + c[field], value, n)
+        put(VCALL + a['codec'], selected)
         put(VCALL + a['job'], job or 0, 8); put(VCALL + a['deadline'], deadline, 8); put(VCALL + a['out'], out, 8)
         put(owner + L['os_owner']['head'], CALL, 8); put(owner + L['os_owner']['tail'], CALL, 8)
         return CALL
@@ -416,7 +417,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         assert state['translations'] == 0, (name, 'the refused client reached mapping admission')
         put(config_field('power_client'), PCK_CLIENT_ID)
     init = 'a733_video_platform_init' if codec is None else f'a733_{codec}_platform_init'
-    ops = image.address('platform_ops', UNIT) if codec is None else image.address('initialize_sequence.ops')
+    ops = image.address('platform_ops', UNIT) if codec is None else image.address('ops', f'/apps/os/video_decode_{codec}.c')
     assert call(image.address(init), decoder, config, ops, 0) == 1, (name, 'the binding refused its configuration')
     # The init checks the pages, so no hold that follows walks a page table.
     assert state['translations'] == MAPPED_PAGES, (name, 'the init must check the pages', state['translations'])

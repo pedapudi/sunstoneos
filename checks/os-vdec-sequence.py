@@ -191,6 +191,8 @@ def run(elf, codec, scenario, reference):
                 put(unit_field(name), value)
 
         started()
+        selected = 265 if codec == 265 else 264
+        put(vd+layout['codec'], selected)
         put(vd+layout['initialized'], 1)
         put(vd+layout['u.phase'], enums['VU_OPEN'])
         task = image.address('os_video_decode_task', base.UNIT)
@@ -360,12 +362,24 @@ def run(elf, codec, scenario, reference):
 
             hook_addresses(uc, {image.address('video_unit_leases')}, lambda m, a, s, u: ret(m, 1))
             hook_addresses(uc, {image.address('video_unit_open_pass')}, lambda m, a, s, u: restart(m))
+            if 'buffer' in layout:
+                # In a combined image, cross a JPEG session before decoding again.
+                hook_addresses(uc, {image.address("video_unit_owner_us")}, lambda m, a, s, u: ret(m, state["time"]))
+                post('CALL_OPEN', state['time'] + base.OPEN_ALLOWANCE_US, selected=1)
+                call(task, 0)
+                assert answer() == (1, 1) and get(vd+layout['codec']) == 1
+                post('CALL_OPEN', state['time'] + base.OPEN_ALLOWANCE_US, selected=selected)
+                call(task, 0)
+                assert answer() == (1, -1) and get(vd+layout['codec']) == 1
+                post('CALL_CLOSE')
+                call(task, 0)
+                assert answer() == (1, 1)
             for refuse_attach in (False, True):
                 spans.clear()
                 reserved.clear()
                 next_io = base.IOVA_BASE
                 deadline = state['time'] + 240_000
-                post('CALL_OPEN', state['time'] + base.OPEN_ALLOWANCE_US)
+                post('CALL_OPEN', state['time'] + base.OPEN_ALLOWANCE_US, selected=selected)
                 call(task, 0)
                 assert answer() == (1, 1)
                 if refuse_attach:
