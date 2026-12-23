@@ -5,6 +5,7 @@
 #include <string.h>
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
+#include "usb-host-memory.h"
 #include "owner-memory.h"
 #include "os.h"
 #include "application.h"
@@ -121,77 +122,93 @@ int ss_usb_camera_open(unsigned frames)
     atomic_store_explicit(&camera_slots,frames,memory_order_release);
     os_usb_wake();return 1;
 }
-/* The attached camera's modes under a sequence count (odd while the host owner writes them), in the order
- * ss_usb_camera_modes lists them and ss_usb_camera_select prefers them: largest picture first, then the higher fps_max,
- * then the camera's order (sunstone_uvc_select's rule). Each keeps the rates it offers up to 64 fps (sunstone_uvc_rates);
- * a rate above 64 fps is offered only as a mode's fps_max. A summary, not the camera's catalog, so the service holds no
- * owner memory of its own (checks/owner-static-memory.py). */
-static struct {atomic_uint count;unsigned modes;struct {struct ss_usb_camera_mode mode;uint64_t rates;} mode[SUNSTONE_UVC_MODES];} catalog;
+/* The owner copies the catalogs before enumeration storage can be reused.
+ * Block new readers during replacement. If a reader is still using the old
+ * copy, the last reader wakes the owner to finish without spinning. */
+#define CATALOG_WRITING (1u<<31)
+static atomic_uint catalog_users;
+static struct sunstone_uvc_catalog *catalog;
+static int catalog_failed;
+static void catalog_end(void)
+{
+    if(atomic_fetch_sub_explicit(&catalog_users,1,memory_order_release)==CATALOG_WRITING+1)os_usb_wake();
+}
+static int catalog_begin(void)
+{
+    if(!(atomic_fetch_add_explicit(&catalog_users,1,memory_order_acquire)&CATALOG_WRITING))return 1;
+    catalog_end();return 0;
+}
 static unsigned uvc_format(uint32_t f){return f==SS_USB_FRAME_MJPEG?SUNSTONE_UVC_MJPEG:f==SS_USB_FRAME_YUYV?SUNSTONE_UVC_YUYV:0;}
 static uint32_t app_format(unsigned f){return f==SUNSTONE_UVC_MJPEG?SS_USB_FRAME_MJPEG:SS_USB_FRAME_YUYV;}
-void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c)
+int os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c)
 {
-    atomic_fetch_add_explicit(&catalog.count,1,memory_order_acq_rel);
-    atomic_thread_fence(memory_order_release);
-    const unsigned count=c&&c->modes<=SUNSTONE_UVC_MODES?c->modes:0;
-    uint64_t placed=0;
-    for(unsigned k=0;k<count;++k){
-        unsigned best=count;uint64_t best_area=0;unsigned best_fps=0;
-        for(unsigned i=0;i<count;++i){
-            if(placed>>i&1u)continue;
-            const uint64_t area=(uint64_t)c->mode[i].width*c->mode[i].height;const unsigned fps=sunstone_uvc_fps_max(c,i);
-            if(best==count||area>best_area||(area==best_area&&fps>best_fps)){best=i;best_area=area;best_fps=fps;}
-        }
-        placed|=UINT64_C(1)<<best;
-        catalog.mode[k].mode=(struct ss_usb_camera_mode){app_format(c->mode[best].format),c->mode[best].width,
-            c->mode[best].height,best_fps};
-        catalog.mode[k].rates=sunstone_uvc_rates(c,best);
+    if(atomic_fetch_or_explicit(&catalog_users,CATALOG_WRITING,memory_order_acq_rel)&~CATALOG_WRITING)return 0;
+    const int detached=!c;
+    struct sunstone_uvc_catalog **link=&catalog;
+    catalog_failed=0;
+    for(;c;c=c->next){
+        if(!*link)*link=usb_host_zalloc(sizeof(**link));
+        if(!*link||c->modes>SUNSTONE_UVC_MODES){catalog_failed=1;break;}
+        struct sunstone_uvc_catalog *next=(*link)->next;
+        **link=*c;
+        (*link)->next=next;
+        link=&(*link)->next;
     }
-    catalog.modes=count;
-    atomic_fetch_add_explicit(&catalog.count,1,memory_order_release);
-    if(!c&&os_usb_service_camera_depth())os_usb_service_disconnected(OS_USB_CAMERA);
+    while(*link){
+        struct sunstone_uvc_catalog *old=*link;
+        *link=old->next;usb_host_free(old);
+    }
+    atomic_fetch_and_explicit(&catalog_users,~CATALOG_WRITING,memory_order_release);
+    if(detached&&os_usb_service_camera_depth())os_usb_service_disconnected(OS_USB_CAMERA);
     else os_usb_changed();
+    return 1;
 }
-/* The modes' sequence count when they are readable, or 0 while the owner writes them or none is published. */
-static unsigned catalog_begin(void)
-{
-    const unsigned before=atomic_load_explicit(&catalog.count,memory_order_acquire);
-    return before&1u||!catalog.modes?0:before|0x80000000u;
-}
-static int catalog_end(unsigned before)
-{atomic_thread_fence(memory_order_acquire);return (atomic_load_explicit(&catalog.count,memory_order_relaxed)|0x80000000u)==before;}
 int ss_usb_camera_modes(struct ss_usb_camera_mode *modes,unsigned max)
 {
     if(max&&!modes)return -1;
     (void)os_usb_allowed();
-    /* No spin, as ss_usb_serial_identity: a read that overlaps the owner's write returns 0 and the caller asks again. */
-    const unsigned before=catalog_begin();
-    if(!before)return atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_CAMERA?0:
-        atomic_load_explicit(&catalog.count,memory_order_acquire)&1u?0:absent(OS_USB_CAMERA);
-    const unsigned count=catalog.modes;
-    for(unsigned k=0;k<count&&k<max;++k)modes[k]=catalog.mode[k].mode;
-    return catalog_end(before)?(int)count:0;
+    if(!catalog_begin())return 0;
+    unsigned count=0;
+    for(const struct sunstone_uvc_catalog *c=catalog;c;c=c->next){
+        if(!max){count+=c->modes;continue;}
+        for(unsigned i=0;i<c->modes;++i){
+            const struct sunstone_uvc_mode *m=&c->mode[i];
+            const unsigned area=(unsigned)m->width*m->height,fps=sunstone_uvc_fps_max(c,i);
+            unsigned k=count<max?count:max;
+            while(k){
+                const struct ss_usb_camera_mode prev=modes[k-1];
+                const unsigned a=prev.width*prev.height;
+                if(a>area||(a==area&&prev.fps_max>=fps))break;
+                if(k<max)modes[k]=prev;
+                --k;
+            }
+            if(k<max)modes[k]=(struct ss_usb_camera_mode){app_format(m->format),m->width,m->height,fps};
+            ++count;
+        }
+    }
+    const int failed=catalog_failed;
+    catalog_end();
+    if(failed)return -1;
+    if(count)return (int)count;
+    return atomic_load_explicit(&connected,memory_order_acquire)&OS_USB_CAMERA?0:absent(OS_USB_CAMERA);
 }
 int ss_usb_camera_select(const struct ss_usb_camera_mode *want,struct ss_usb_camera_mode *chosen)
 {
     if(!want||!chosen||(want->format&&!uvc_format(want->format))||want->width>65535||want->height>65535||
        want->fps_max>65535||!os_usb_allowed())return -1;
     const struct ss_usb_camera_mode w=*want;
-    const unsigned before=catalog_begin();
     struct ss_usb_camera_mode found=w;
-    if(before){
-        /* The first listed mode that matches: the list is in the order of preference. */
-        unsigned k=0;
-        for(;k<catalog.modes;++k){
-            const struct ss_usb_camera_mode *m=&catalog.mode[k].mode;
-            if((w.format&&m->format!=w.format)||(w.width&&m->width!=w.width)||(w.height&&m->height!=w.height))continue;
-            if(!w.fps_max||(w.fps_max<=64?catalog.mode[k].rates>>(w.fps_max-1)&1u:w.fps_max==m->fps_max))break;
+    if(catalog_begin()){
+        if(catalog_failed){catalog_end();return -1;}
+        if(catalog){
+            struct sunstone_uvc_mode m;
+            if(!sunstone_uvc_choose(catalog,uvc_format(w.format),w.width,w.height,w.fps_max,&m)){
+                catalog_end();return -1;
+            }
+            found=(struct ss_usb_camera_mode){app_format(m.format),m.width,m.height,
+                w.fps_max?w.fps_max:(10000000u+m.interval/2)/m.interval};
         }
-        const int listed=k<catalog.modes;
-        if(listed){found=catalog.mode[k].mode;if(w.fps_max)found.fps_max=w.fps_max;}
-        /* An overlapping update is read as no catalog: the selection is kept and applied at the start. */
-        if(!catalog_end(before))found=w;
-        else if(!listed)return -1;
+        catalog_end();
     }
     atomic_store_explicit(&camera_want,camera_selection(&w),memory_order_release);
     if(os_usb_service_camera_depth())os_usb_wake();

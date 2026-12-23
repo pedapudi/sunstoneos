@@ -7,8 +7,11 @@
 /* Payloads per assembled frame: a 4,147,200-byte frame (1920x1080 at two bytes a pixel) in 3070-byte payloads is
  * 1351 (include/a733_usb_memory.h). */
 #define SUNSTONE_UVC_SLICES 1536
-#define SUNSTONE_UVC_MODES 64
-#define SUNSTONE_UVC_ALTS 16
+/* One host enumeration buffer. A frame descriptor takes at least 26 bytes
+ * plus one 32-bit interval. Each endpoint takes at least seven bytes. */
+#define SUNSTONE_UVC_CONFIG_BYTES 4096u
+#define SUNSTONE_UVC_MODES (SUNSTONE_UVC_CONFIG_BYTES / 30)
+#define SUNSTONE_UVC_ALTS (SUNSTONE_UVC_CONFIG_BYTES / 7)
 #define SUNSTONE_UVC_INTERVALS 57 /* Maximum entries in a 255-byte frame descriptor. */
 enum sunstone_uvc_format { SUNSTONE_UVC_YUYV = 1, SUNSTONE_UVC_MJPEG = 2 };
 struct sunstone_uvc_mode {
@@ -18,18 +21,21 @@ struct sunstone_uvc_mode {
 };
 struct sunstone_uvc_alt {
   uint8_t interface, alt, endpoint, type, interval;
-  uint32_t capacity;
+  uint16_t capacity;
 };
 struct sunstone_uvc_catalog {
+  struct sunstone_uvc_catalog *next;
+  unsigned address;
   uint16_t version;
   unsigned modes, alts;
   struct sunstone_uvc_mode mode[SUNSTONE_UVC_MODES];
   struct sunstone_uvc_alt alt[SUNSTONE_UVC_ALTS];
   struct {
-    uint32_t discrete[SUNSTONE_UVC_INTERVALS];
+    unsigned offset;
     uint32_t minimum,maximum,step;
     unsigned count;
   } intervals[SUNSTONE_UVC_MODES];
+  uint32_t discrete[SUNSTONE_UVC_CONFIG_BYTES / 4];
 };
 struct sunstone_uvc_frame {
   struct sunstone_camera_span slice[SUNSTONE_UVC_SLICES];
@@ -96,11 +102,12 @@ unsigned sunstone_uvc_fps_max(const struct sunstone_uvc_catalog *, unsigned mode
  * a mode must list an interval of that rate (rounded to whole frames per second). Of the matches the largest picture
  * wins, then the higher fps_max, then the earlier mode. Returns its index and the frame interval to negotiate (100 ns
  * units), or -1 when none matches. */
-/* The rates mode i offers as whole frames per second, bit f-1 for f fps, f up to 64: each a frame interval of the mode
- * that sunstone_uvc_select would negotiate for that rate. */
-uint64_t sunstone_uvc_rates(const struct sunstone_uvc_catalog *, unsigned mode);
 int sunstone_uvc_select(const struct sunstone_uvc_catalog *, unsigned format, unsigned width,
                         unsigned height, unsigned fps, uint32_t *interval);
+/* Apply the same rule across attached cameras. Ties favor the first
+ * configured camera. Return its catalog and the mode to negotiate. */
+const struct sunstone_uvc_catalog *sunstone_uvc_choose(const struct sunstone_uvc_catalog *,
+    unsigned format, unsigned width, unsigned height, unsigned fps, struct sunstone_uvc_mode *);
 int sunstone_uvc_negotiate_begin(struct sunstone_uvc_negotiation *,
                                  const struct sunstone_uvc_catalog *,
                                  const struct sunstone_uvc_mode *);

@@ -3,8 +3,8 @@
 The xHCI core supplies non-cacheable DMA pages to native USB serial and camera
 consumers. Application data can remain in these pages after transfer completion.
 The application releases a lease when it finishes reading the data. This path is
-implemented and checked against a modeled controller; physical DMA visibility,
-service timing and sustained camera capture remain unqualified.
+covered by controller models and [physical camera runs](status/usb.md).
+Removal under load still needs a board test.
 
 The host's native constructor takes NC backing
 from the unified ledger before concurrent device operation. It completes the
@@ -19,7 +19,7 @@ context allowed by xHCI if enough shared pages are available. The owner returns
 those pages after Disable Slot completion and release of any outstanding
 application DMA loans.
 The controller pages and eight scratch pages come first,
-then the records that fit before the 4 MiB shared data pool, then the rest
+then the records that fit before the 12 MiB shared data pool, then the rest
 after it. `A733_USB_MEMORY_PARENT_FOR(n)` gives the lease for `n` records and
 `A733_USB_MEMORY_ARENA_FOR(n)` the backing allocation: the lease plus
 the 3 MiB kept for retained JPEG buffers, in whole 2 MiB blocks.
@@ -32,11 +32,12 @@ functions share the admitted wire addresses. Images with a smaller DMA memory
 budget can declare it with `SUNSTONE_USB_HOST_DEVICES`.
 `SUNSTONE_USB_HOST_ENDPOINTS` controls backing bytes per record, with one
 pair reserved for EP0 and the other pairs shared across device records. It
-defaults to four pairs. At 24 devices the parent is `0x508000` bytes and the ledger
-backing is 10 MiB. At 127 devices the parent is `0x90e000` bytes (four records before
-the shared pool, 123 after it) and the backing is 14 MiB. Placement is a ledger
-result below 4 GiB; OS images reserve no fixed linked USB arena.
-CPU-only HID parser state uses cached ledger memory sized by the admitted address count.
+defaults to four pairs. At 24 devices the parent is `0xd08000` bytes and the ledger
+backing is 18 MiB. At 127 devices the parent is `0x110e000` bytes (four records before
+the shared pool, 123 after it) and the backing is 22 MiB. The ledger places
+the arena below 4 GiB. Legacy diagnostic images link a 4 MiB data pool.
+The host allocates cached HID parser records by
+[TinyUSB interface instance](usb-hid.md#report-protocol-and-state-ownership).
 `checks/a733-xhci-dma.py --devices 127` checks controller geometry;
 `checks/usb-ledger-memory.py`, `checks/usb-ledger-alias.py` and `checks/usb-memory-alias.py` check the OS
 allocation, mapping and refusal paths. Every page retains its admitted address
@@ -103,9 +104,10 @@ queue when `a733_xhci_isoch_acquire` returns their pointer, actual byte count an
 token. The caller can retain these pages as fragments of a camera frame while
 the controller submits later intervals into other pages.
 
-The shared pool also supplies bulk camera transfers. Its 1,024 pages allow a
-consumer to retain more than a 614,400-byte VGA YUYV frame even when packets carry
-only 1,024 bytes each. Payload headers and actual packet sizes determine the
+The OS shares 3,072 pages between camera transfers and other USB classes.
+A 4,147,200-byte frame takes 1,351 pages at 3,070 image bytes per page.
+Two such frames and a full 254-entry transfer ring occupy 2,956 pages.
+Payload headers and actual packet sizes determine the
 number of pages available for complete queued frames. Pool exhaustion applies
 backpressure without overwriting leased bytes. Release makes a page available
 for a later submission. Dropped isochronous intervals carry no application lease.

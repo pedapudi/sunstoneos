@@ -94,11 +94,12 @@ int ss_usb_camera_select(const struct ss_usb_camera_mode *want,
                          struct ss_usb_camera_mode *chosen);
 ```
 
-The list comes from the camera's MJPEG and uncompressed frame descriptors,
-largest first and then by rate; `fps_max` is the shortest frame interval
+The list combines MJPEG and YUYV modes from all configured cameras, largest
+first and then by rate. The function writes up to `max` modes and returns
+the full count. The field `fps_max` gives the rate at the shortest interval
 rounded to whole frames per second. In a request, zero means any: format,
 size or rate. Among the modes that match, the largest picture wins, then the
-higher rate, then the camera's own order. A rate selects the frame interval
+higher rate, then camera attachment order and descriptor order. A rate selects the frame interval
 the camera lists that rounds to it; in a continuous range, the step nearest
 the rate, if that step rounds to it. Select
 returns -1 when nothing matches. A selection made before a camera attaches is

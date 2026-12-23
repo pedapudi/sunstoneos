@@ -71,7 +71,7 @@
     A733_USB_TAIL_BASE+((n)-A733_USB_HEAD_RECORDS)*A733_USB_RECORD_BYTES)
 #define A733_USB_MEMORY_PARENT_BYTES A733_USB_MEMORY_PARENT_FOR(SUNSTONE_USB_HOST_DEVICES)
 /* Backing for n records: parent and retained leases in whole 2 MiB chunks.
- * For 127 records of four endpoints this is 0xe00000 (14 MiB). */
+ * For 127 records of four endpoints the OS uses 22 MiB and linked diagnostics use 14 MiB. */
 #define A733_USB_MEMORY_ARENA_FOR(n) ((A733_USB_MEMORY_PARENT_FOR(n)+A733_USB_MEMORY_RETAINED_BYTES+0x1fffffu)&~0x1fffffu)
 #ifndef __ASSEMBLER__
 #include <stddef.h>
