@@ -34,8 +34,8 @@ enum os_stop_target {
 /* With FAULT clear and no result in them, a reset ending's ELR word holds this marker ('STOP'), ESR the owners that
  * faulted or overran (1 << owner, os_quiesce_faulted) and FAR the radio's state word (board_radio_state), or 0. */
 #define OS_STOP_RECORD_MAGIC 0x53544f50u
-/* A stop trigger. 1: taken; 0: refused (a stop already running, except that a halt takes a later REBOOT, REBOOT_USB or
- * THERMAL). Any task or EL1 context; it notifies the supervisor. */
+/* Returns 1 when the target changes and wakes the supervisor. A reboot can replace a halt.
+ * THERMAL overrides every command. Any task or EL1 context may request a stop. */
 int os_stop_request(enum os_stop_target);
 enum os_stop_target os_stop_target(void);
 /* 1 once the halt has finished stepping its stop classes, even if a class faulted. */

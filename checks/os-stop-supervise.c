@@ -9,13 +9,16 @@
 #include <string.h>
 #include "quiesce.h"
 #include "cpu-return.h"
+#include "board-slots.h"
 #define STOP_REPLY_US 1000u
 static uint64_t now_us=1000;
-static struct {atomic_uint fatal;} board;
+static struct {atomic_uint fatal;void *handles[BOARD_SLOT_COUNT];} board;
+static void xTaskNotifyGive(void *task){(void)task;}
 static struct {int unused;} providers __attribute__((unused));
 static atomic_uint halted,stopped;
 static atomic_uint_fast64_t stop_deadline;
-static enum os_stop_target target;
+static atomic_uint target;
+static int critical,fel_policy;
 static jmp_buf ended;
 static unsigned ending,workers;
 static void *const main_task=&workers;
@@ -23,7 +26,7 @@ uint64_t a733_smp_counter(void){return now_us*24;}
 int os_stop_requested(void){return target!=OS_STOP_NONE;}
 enum os_stop_target os_stop_target(void){return target;}
 uint64_t os_stop_deadline_us(void){return atomic_load(&stop_deadline);}
-static int os_watchdog_policy(void *s,int running){(void)s;(void)running;return 1;}
+static int os_watchdog_policy(void *s,int running){(void)s;fel_policy=!running;return 1;}
 static int board_resident_halt_renew(void *s){(void)s;return 1;}
 static void halt_led(void){}
 static int stop_renew(void *s,uint64_t now){(void)s;(void)now;return 1;}
@@ -45,6 +48,11 @@ static enum os_quiesce_result asked(struct os_quiesce *q)
         assert(os_stop_deadline_us()>now_us);
         left[q->order]=os_stop_deadline_us()-now_us;
         assert(!workers);
+    }
+    /* A critical sample reaches the supervisor during the last pass of a card reboot. */
+    if(q->order==OS_QUIESCE_THERMAL&&critical){
+        assert(os_stop_critical(1,0,NULL));
+        assert(!os_stop_request(OS_STOP_REBOOT));
     }
     if(q->order==OS_QUIESCE_DEVICES&&device_fault){
         if(device_fault==1)os_quiesce_contained(q);
@@ -95,11 +103,14 @@ int main(int argc,char **argv)
         assert(os_stop_halted()&&!os_stop_snapshot_ready());
     }
     /* A reboot after a halt goes on with the classes the halt kept. */
-    target=OS_STOP_REBOOT;
+    critical=!strcmp(argv[1],"critical");
+    fel_policy=0;
+    assert(os_stop_request(OS_STOP_REBOOT));
     assert(!os_stop_snapshot_ready());
     if(!setjmp(ended)){passes(5);assert(!"no reset");}
     assert(left[OS_QUIESCE_THERMAL]==9000);
-    assert(ending==(OS_STOP_REBOOT|(queue_stuck?OS_STOP_DETAIL_OVERRUN:0)|
+    assert(fel_policy==critical);
+    assert(ending==((critical?OS_STOP_THERMAL:OS_STOP_REBOOT)|(queue_stuck?OS_STOP_DETAIL_OVERRUN:0)|
         ((queue_stuck||device_fault||late_fault)?OS_STOP_DETAIL_FAULT:0)));
     printf("PASS halt memory admission and bounded reset for %s\n",argv[1]);
 }

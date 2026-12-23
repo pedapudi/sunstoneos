@@ -51,9 +51,9 @@ enum os_stop_target os_stop_target(void)
 int os_stop_resident(void){return os_stop_requested();}
 int os_stop_critical(uint32_t site,uint32_t value,const void *caller)
 {
-    /* Preserve the reading before waking the supervisor. A halt has already closed the CPU clocks. */
+    /* Preserve the reading before waking the supervisor. */
     board_fail_note(site,value,caller);
-    return os_stop_request(OS_STOP_THERMAL)||os_stop_requested();
+    return os_stop_request(OS_STOP_THERMAL)||os_stop_target()==OS_STOP_THERMAL;
 }
 int os_stop_halted(void){return atomic_load_explicit(&halted,memory_order_acquire);}
 int os_stop_snapshot_ready(void)
@@ -64,20 +64,22 @@ int os_stop_snapshot_ready(void)
         os_quiesce_drained_before(OS_QUIESCE_THERMAL)&&
         !atomic_load_explicit(&board.fatal,memory_order_acquire)&&os_stop_target()==OS_STOP_HALT;
 }
-/* Whether os_stop_request would take T now: no stop yet, or a halt that a reboot or a CRITICAL reading follows. */
+/* A critical reading takes precedence over every command, including a pending card reboot. */
 int os_stop_acceptable(enum os_stop_target t)
 {
     if(t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
     const enum os_stop_target now=os_stop_target();
-    return now==OS_STOP_NONE||(now==OS_STOP_HALT&&(t==OS_STOP_REBOOT||t==OS_STOP_REBOOT_USB||t==OS_STOP_THERMAL));
+    return now==OS_STOP_NONE||(t==OS_STOP_THERMAL&&now!=t)||
+        (now==OS_STOP_HALT&&(t==OS_STOP_REBOOT||t==OS_STOP_REBOOT_USB));
 }
 int os_stop_request(enum os_stop_target t)
 {
     if(t<OS_STOP_REBOOT||t>OS_STOP_HALT)return 0;
     unsigned none=OS_STOP_NONE;
-    if(!atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
-        /* A halt takes a later reboot or a CRITICAL reading; the classes it has already stopped stay done
-         * (apps/os/quiesce.h). */
+    if(t==OS_STOP_THERMAL){
+        if(atomic_exchange_explicit(&target,t,memory_order_acq_rel)==t)return 0;
+    }else if(!atomic_compare_exchange_strong_explicit(&target,&none,t,memory_order_acq_rel,memory_order_acquire)){
+        /* A reboot after halt resumes at the first class left running. */
         unsigned halt=OS_STOP_HALT;
         if(t==OS_STOP_HALT||
            !atomic_compare_exchange_strong_explicit(&target,&halt,t,memory_order_acq_rel,memory_order_acquire))return 0;
@@ -282,6 +284,9 @@ int os_stop_supervise(void *supervisor)
         atomic_store_explicit(&halted,1,memory_order_release);
         return stop_renew(supervisor,now);
     }
+    /* Thermal can supersede a reboot while the owners close. Apply the new watchdog policy
+     * on the next pass before parking cores or committing the reset target. */
+    if(os_stop_target()!=t)return 1;
     /* The command's reply reaches its host before the reset: once drained, or at the host's bound (D9). */
     if(!drain_since)drain_since=now;
     if(!parking&&!reply_drained()&&now-drain_since<STOP_REPLY_US)return stop_renew(supervisor,now);
@@ -290,7 +295,8 @@ int os_stop_supervise(void *supervisor)
      * core unparked in the record, and the reset goes ahead. */
     if(!secondaries_parked()&&now-park_since<OS_FAILURE_RETURN_US)return stop_renew(supervisor,now);
     const uint32_t faulted=os_quiesce_faulted();
-    const unsigned detail=(unsigned)t|(atomic_load_explicit(&overran,memory_order_relaxed)?OS_STOP_DETAIL_OVERRUN:0)|
+    /* A thermal owner that overran its deadline can still publish a trip until its core parks. */
+    const unsigned detail=(unsigned)os_stop_target()|(atomic_load_explicit(&overran,memory_order_relaxed)?OS_STOP_DETAIL_OVERRUN:0)|
         (faulted?OS_STOP_DETAIL_FAULT:0)|
         (secondaries_parked()?0:OS_STOP_DETAIL_UNPARKED);
     if(portGET_CORE_ID()!=0)fail(0x73f);
