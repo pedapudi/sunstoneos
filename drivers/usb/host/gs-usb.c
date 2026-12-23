@@ -1,0 +1,259 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Channel zero. Protocol reference only (Linux v6.12, GPL-2.0-only):
+ * https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/net/can/usb/gs_usb.c
+ * SHA-256 9f533256512c342fa74dc0bd54b43de9bfc55049ba23c6b7cb79d518b6c74b55 */
+
+#include "gs-usb.h"
+#include "gs-wire.h"
+#include <string.h>
+
+enum phase {
+    IDLE, FORMAT, CONFIG, RESET, LIMITS, LIMITS_EXT, NOMINAL, DATA, START,
+    READY, RUNNING, DRAIN, STOP, FAILED, RESET_FAILED
+};
+static struct {
+    struct sunstone_usb_transport *usb;
+    uint8_t address, in, out;
+    bool mounted, control_busy, rx_busy, tx_busy;
+    enum phase phase;
+    struct ss_can_config config;
+    uint8_t control[72], nominal[20], data[20], rx[76], tx[76];
+    size_t expected, rx_bytes, tx_bytes;
+    bool failed, echoed, started;
+} gs;
+/* Never restart numbering on reopen. A delayed echo of an abandoned frame
+ * must not complete the first write in a new session. */
+static uint32_t echo_id;
+
+static bool supported(uint16_t vid, uint16_t pid)
+{
+    return (vid == 0x1d50 && pid == 0x606f) || (vid == 0x1209 && pid == 0x2323) ||
+           (vid == 0x1cd2 && pid == 0x606f) ||
+           (vid == 0x16d0 && (pid == 0x10b8 || pid == 0x0f30));
+}
+
+uint16_t gs_usb_open(struct sunstone_usb_transport *usb, uint8_t address, uint16_t vid,
+                     uint16_t pid, const uint8_t *p, uint16_t bytes)
+{
+    /* A class close withdraws the address immediately. The transport returns
+     * the buffers separately, after completion or Disable Slot. */
+    if (gs.address || gs.control_busy || gs.rx_busy || gs.tx_busy || !usb->ops ||
+        !supported(vid, pid) || bytes < 9 + 2 * 7 || p[0] != 9 || p[1] != 4 ||
+        p[2] || p[3] || p[4] != 2 || p[5] != 255)
+        return 0;
+    struct sunstone_usb_endpoint ep[2] = {0};
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint8_t *e = p + 9 + i * 7;
+        unsigned dir = e[2] >> 7;
+        if (e[0] != 7 || e[1] != 5 || !(e[2] & 15) || (e[2] & 0x70) ||
+            e[3] != 2 || ep[dir].address)
+            return 0;
+        ep[dir] = (struct sunstone_usb_endpoint){e[2], e[3], e[6], e[4] | e[5] << 8};
+    }
+    if (!usb->ops->open(usb, address, &ep[0]) || !usb->ops->open(usb, address, &ep[1]))
+        return 0;
+    memset(&gs, 0, sizeof(gs));
+    gs.usb = usb;
+    gs.address = address;
+    gs.out = ep[0].address;
+    gs.in = ep[1].address;
+    return 9 + 2 * 7;
+}
+
+uint8_t gs_usb_address(void) { return gs.address; }
+
+void gs_usb_mount(uint8_t address)
+{
+    if (address == gs.address && !gs.mounted) {
+        gs.mounted = true;
+        os_can_attached(1);
+    }
+}
+
+void gs_usb_disconnect(uint8_t address)
+{
+    if (address != gs.address) return;
+    gs.address = 0;
+    if (gs.mounted) os_can_attached(0);
+    gs.mounted = false;
+}
+
+static bool fd(void) { return gs.config.data_bitrate != 0; }
+
+static enum phase limits(void)
+{
+    /* Original CANtact Pro firmware requires the LPC workaround without
+     * reporting it. The shared VID and PID cannot identify that firmware. */
+    unsigned features = gs.control[0] | gs.control[1] << 8;
+    enum { LISTEN_ONLY = 1, CAN_FD = 256, LPC_QUIRK = 512, EXTENDED = 1024 };
+    if ((gs.config.listen_only && !(features & LISTEN_ONLY)) ||
+        (features & LPC_QUIRK) || (fd() && !(features & CAN_FD)))
+        return FAILED;
+    if (fd() && gs.phase == LIMITS && (features & EXTENDED)) return LIMITS_EXT;
+    uint8_t *clock = gs.control + 4;
+    if (!gs_timing(clock, gs.config.bitrate, gs.nominal)) return FAILED;
+    if (fd()) {
+        /* Extended limits share the nominal clock, with eight more fields
+         * after the 40-byte nominal reply. */
+        if (gs.phase == LIMITS_EXT) memcpy(clock + 4, gs.control + 40, 32);
+        if (!gs_timing(clock, gs.config.data_bitrate, gs.data)) return FAILED;
+    }
+    return NOMINAL;
+}
+
+static void control_done(void *context, unsigned result, size_t actual)
+{
+    (void)context;
+    gs.control_busy = false;
+    if (!gs.address || gs.phase == DRAIN) return;
+    if (result || actual != gs.expected) {
+        if (gs.phase == STOP) gs.phase = RESET_FAILED;
+        else gs.failed = true;
+        return;
+    }
+    switch (gs.phase) {
+    case FORMAT: gs.phase = CONFIG; break;
+    case CONFIG: gs.phase = gs.control[3] < 3 ? RESET : FAILED; break;
+    case RESET: gs.phase = LIMITS; break;
+    case LIMITS:
+    case LIMITS_EXT: gs.phase = limits(); break;
+    case NOMINAL: gs.phase = fd() ? DATA : START; break;
+    case DATA: gs.phase = START; break;
+    case START: gs.phase = READY; break;
+    case STOP: gs.started = false; gs.phase = gs.failed ? FAILED : IDLE; break;
+    default: break;
+    }
+}
+
+static void configure(void)
+{
+    struct sunstone_usb_transport *usb = gs.usb;
+    if (gs.control_busy || !usb->ops->control_ready(usb, gs.address)) return;
+    /* Interface zero. HOST_FORMAT and DEVICE_CONFIG use value one.
+     * The other requests select channel zero. Lengths count data bytes. */
+    static const uint8_t requests[][8] = {
+        [FORMAT]     = {0x41,  0, 1, 0, 0, 0,  4},
+        [CONFIG]     = {0xc1,  5, 1, 0, 0, 0, 12},
+        [RESET]      = {0x41,  2, 0, 0, 0, 0,  8},
+        [LIMITS]     = {0xc1,  4, 0, 0, 0, 0, 40},
+        [LIMITS_EXT] = {0xc1, 11, 0, 0, 0, 0, 72},
+        [NOMINAL]    = {0x41,  1, 0, 0, 0, 0, 20},
+        [DATA]       = {0x41, 10, 0, 0, 0, 0, 20},
+        [START]      = {0x41,  2, 0, 0, 0, 0,  8},
+        [STOP]       = {0x41,  2, 0, 0, 0, 0,  8},
+    };
+    const uint8_t *setup = requests[gs.phase];
+    uint8_t *payload = gs.control;
+    if (gs.phase == FORMAT) memcpy(payload, "\xef\xbe\x00\x00", 4);
+    if (gs.phase == NOMINAL) payload = gs.nominal;
+    if (gs.phase == DATA) payload = gs.data;
+    if (gs.phase == RESET || gs.phase == STOP || gs.phase == START) {
+        memset(payload, 0, 8);
+        if (gs.phase == START) {
+            payload[0] = 1;
+            payload[4] = !!gs.config.listen_only;
+            payload[5] = fd();
+        }
+    }
+    gs.expected = setup[6];
+    gs.control_busy = true;
+    if (!usb->ops->control(usb, gs.address, setup, payload, control_done, NULL)) {
+        gs.control_busy = false;
+        gs.phase = gs.phase == STOP ? RESET_FAILED : FAILED;
+        os_can_state(-1);
+    } else if (gs.phase == START)
+        gs.started = true; /* Even a lost status stage can leave the bus active. */
+}
+
+static void rx_done(void *context, unsigned result, size_t actual)
+{
+    (void)context;
+    gs.rx_busy = false;
+    if (gs.phase != RUNNING) return;
+    if (result) gs.failed = true;
+    else gs.rx_bytes = actual;
+}
+
+static void tx_done(void *context, unsigned result, size_t actual)
+{
+    (void)context;
+    gs.tx_busy = false;
+    if (gs.phase == RUNNING && (result || actual != gs.tx_bytes)) gs.failed = true;
+}
+
+static bool traffic(void)
+{
+    struct sunstone_usb_transport *usb = gs.usb;
+    struct ss_can_frame frame;
+    if (!gs.rx_busy) {
+        uint32_t echo;
+        if (gs.rx_bytes && gs_decode(&frame, &echo, gs.rx, gs.rx_bytes, fd())) {
+            if (echo == UINT32_MAX) os_can_received(&frame);
+            else if (gs.tx_bytes && echo == echo_id) gs.echoed = true;
+        }
+        gs.rx_bytes = 0;
+        gs.rx_busy = usb->ops->submit(usb, gs.address, gs.in, gs.rx,
+                                      sizeof(gs.rx), rx_done, NULL);
+        if (!gs.rx_busy) return false;
+    }
+    if (gs.tx_bytes && !gs.tx_busy && gs.echoed) {
+        gs.tx_bytes = 0;
+        os_can_sent(1);
+    }
+    if (!gs.config.listen_only && !gs.tx_bytes && os_can_take_tx(&frame)) {
+        if (++echo_id == UINT32_MAX) echo_id = 0;
+        gs.echoed = false;
+        gs.tx_bytes = gs_encode(gs.tx, &frame, echo_id, fd());
+        gs.tx_busy = gs.tx_bytes && usb->ops->submit(usb, gs.address, gs.out, gs.tx,
+                                                      gs.tx_bytes, tx_done, NULL);
+        if (!gs.tx_busy) {
+            gs.tx_bytes = 0;
+            os_can_sent(0);
+            return false;
+        }
+    }
+    return true;
+}
+
+void gs_usb_poll(void)
+{
+    if (!gs.mounted) return;
+    struct sunstone_usb_transport *usb = gs.usb;
+    struct ss_can_config config;
+    int request = os_can_request(&config);
+    if (gs.phase == IDLE && request > 0) {
+        gs.config = config;
+        gs.failed = false;
+        gs.phase = FORMAT;
+    }
+    if ((gs.phase == READY || gs.phase == RUNNING) && request > 0 && !gs.failed) {
+        if (traffic()) {
+            if (gs.phase == READY) {
+                gs.phase = RUNNING;
+                os_can_state(1);
+            }
+            return;
+        }
+        gs.failed = true;
+    }
+    if (gs.phase >= FORMAT && gs.phase <= RUNNING && (request <= 0 || gs.failed)) {
+        gs.phase = DRAIN;
+        if (gs.control_busy) usb->ops->cancel(usb, gs.address, 0, &gs.control_busy);
+        if (gs.rx_busy) usb->ops->cancel(usb, gs.address, gs.in, NULL);
+        if (gs.tx_busy) usb->ops->cancel(usb, gs.address, gs.out, NULL);
+    }
+    if (gs.phase == DRAIN) {
+        if (gs.rx_busy || gs.tx_busy || gs.control_busy) return;
+        if (gs.tx_bytes) os_can_sent(0);
+        gs.tx_bytes = gs.rx_bytes = 0;
+        gs.phase = gs.started ? STOP : gs.failed ? FAILED : IDLE;
+    }
+    if (gs.phase == FAILED && request <= 0) gs.phase = IDLE;
+    if (gs.phase == IDLE) {
+        if (request < 0) os_can_state(0);
+    } else if (gs.phase == FAILED || gs.phase == RESET_FAILED) {
+        os_can_state(-1);
+    } else {
+        configure();
+    }
+}
