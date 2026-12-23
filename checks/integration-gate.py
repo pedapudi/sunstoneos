@@ -1007,11 +1007,17 @@ with open(sys.argv[1], 'w') as handle:
 
     def test_checks_run_in_parallel_and_qemu_checks_run_alone(self):
         self.full_catalogue()
-        self.env['GATE_TEST_SLEEP'] = '0.4'
+        self.env['GATE_TEST_SLEEP'] = '0.2'
         self.env['DEBUGINFOD_URLS'] = 'inherited'
-        result = self.run_gate('--reason', 'Parallel', '--full', '--jobs', '4')
+        self.env['GATE_TEST_DECLARED'] = json.dumps({'scheduler-control-linked.py': {
+            'pure_host': True, 'gate': {'runs': [['--perturb', '--output', '{output}']]}}})
+        result = self.run_gate('--reason', 'Parallel', '--full', '--jobs', '4', '--changed', 'declared')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         spans = self.intervals()
+        first = min(spans, key=lambda s: s[1])
+        self.assertEqual(first[0], 'checks/scheduler-control-linked.py')
+        self.assertEqual(next(call for call in self.records() if first[0] in call)[-2:], ['--jobs', '4'])
+        self.assertFalse(any(self.overlap(first, s) for s in spans if s is not first))
         serial = [s for s in spans if s[0] in ('tools/check-kernel.py', 'tools/check-smp.py')]
         others = [s for s in spans if s not in serial]
         self.assertEqual(len(serial), 2)
@@ -1117,7 +1123,7 @@ with open(sys.argv[1], 'w') as handle:
         spec = importlib.util.spec_from_file_location('real_index', ROOT / 'checks/check-index.py')
         indexer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(indexer)
-        index = indexer.generate()
+        index = indexer.generate(dependencies=False)
         for name, option in (('integration-gate.py', '--output'), ('board-runner.py', '--out'), ('usb-disconnect.py', '--output'),
                              ('usb-access-discover.py', '--output')):
             self.assertTrue(index[name]['pure_host'], name)
