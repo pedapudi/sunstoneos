@@ -163,8 +163,11 @@ The [layering audit](layering-audit.md)
 describes the storage boundary, board task slots and shared allocation
 rules. In the host model a held receive buffer and stalled write on one
 [USB serial port](usb-serial.md#addressing-serial-functions) leave other
-ports usable. Workers can wait for USB changes. Verify concurrent traffic
-and reset on a physical hub.
+ports usable. The [two-tier image](status/usb.md) supports four serial devices
+across two self-powered hubs. In the host model all four echoed their first
+write immediately after discovery. Three kept working while the second hub
+was removed. The fourth returned with a new identity. [Physical testing](https://github.com/pedapudi/sunstoneos/issues/18)
+still needs both hubs, simultaneous traffic and a device reset under load.
 The [USB and SSH consoles](designs/system-information.md) share `df` and
 [Wi-Fi settings](status/radio.md#provisioning-and-status). Host checks
 cover TCP end of stream versus failure, [Bluetooth stream closure and
@@ -214,7 +217,9 @@ Rebuild applications against the updated camera frame structure.
 [joined NPU jobs](https://github.com/pedapudi/sunstoneos/issues/15) are closed.
 [UART](https://github.com/pedapudi/sunstoneos/issues/14) still needs an external
 loopback. [Tickless idle](https://github.com/pedapudi/sunstoneos/issues/16)
-needs hardware residency and sustained timing evidence after the [matched timer comparison](status/latency.md#cpu0-one-shot-timer-wakes).
+reduced [quiet timer interrupts](status/latency.md#cpu0-one-shot-timer-wakes).
+The periodic clock test covers explicit tick advances. It cannot establish
+their behavior on the native counter clock, hardware residency or energy use.
 [Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) passed
 a read-only comparison on 3-1. Keep the 2,040-sector default. The
 8,192-sector limit gained 2.5% throughput but required 3 MiB plus 4 KiB

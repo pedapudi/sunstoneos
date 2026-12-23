@@ -57,6 +57,10 @@ For four full-speed CDC-ACM devices across the two hubs, keep
 `SUNSTONE_USB_HOST_DEVICES` at 6 or more (default 127). The controller must
 also provide at least six slots. [Hub depth](../usb2-host.md#usb2-hub-depth-and-device-capacity)
 changes neither the DMA reservation nor the 500 mA source budget.
+In the [host model](../../checks/usb-host-classes.c), four devices echoed
+distinct bytes. A write submitted at discovery waits for endpoint configuration.
+Removing the second hub left the first three ports usable. Reconnecting it
+gave the fourth device a new attachment and all four echoed again.
 Cold boot with the complete tree and reconnecting the second hub during
 traffic remain unverified on the board.
 
