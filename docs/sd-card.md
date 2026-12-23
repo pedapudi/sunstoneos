@@ -205,7 +205,11 @@ failed close share the earliest observed stop deadline. Moving to another
 shutdown class cannot extend that deadline. While identification is active,
 the platform can refuse a reset. If time runs out, shutdown reports a
 failure and keeps the DMA buffers and descriptors reserved. A failed read
-alone provides no evidence that DMA stopped.
+alone provides no evidence that DMA stopped. The A733 manual (§11.3.8.27)
+reserves `IDST[16:13]`. Before reset, `RX_INT` can corroborate the
+return of every descriptor to the host. Only the final descriptor has
+`DIC` clear so only its completion can set that status bit (Table 11-3).
+Physical DMA retirement after an interrupted read remains unverified.
 [Platform retention](../drivers/storage/a733_mmc_platform.c) ·
 [Owner cleanup](../apps/os/large_sd.c)
 
@@ -217,7 +221,7 @@ with automatic stop for more.
 
 1. **Before the command** (`command_step` cases 0 and 1): wait until the controller is idle and DAT0 is not busy; acknowledge stale status; reset the FIFO, the DMA interface and the IDMAC; program the block size and byte count; set the read threshold (tuned modes); set `A12A` to 0 when there is an automatic stop.
 2. **The chain** (`dma_start`): write `FTRGL`, `DLBA` and clear `IDST`, build the descriptors, fence, **clean** the buffer's cache lines (`dma_sync` with `SUNXI_MMC_DMA_BEFORE`; the clean makes the lines safe for the controller to overwrite), enable DMA in `GCTRL`, and write `DMAC` `0x82` (fixed burst, IDMAC on).
-3. **Completion.** The core arms `IMASK` for the error bits and the completion bit that ends the command (automatic-stop-done for a CMD18, data-over for a CMD17) when interrupts are on; otherwise it polls `RINTSTS`. The command is complete when command-done, data-over and, with an automatic stop, auto-command-done have all been seen, and every used descriptor has its `OWN` bit clear (`dma_closed`: the done bits first, then the OWN bits, which are uncached reads).
+3. **Completion.** In interrupt mode, the core arms `IMASK` for errors and the last event of the command (automatic stop for CMD18, data over for CMD17). Otherwise it polls `RINTSTS`. After command completion, data over and any automatic stop, `dma_closed` reads the uncached descriptors. The core waits for every `OWN` bit to clear and rejects the read if any descriptor reports `ERROR` (bit 30).
 4. **After the command** (`command_step` case 3, `dma_finish`): require the controller idle and the FIFO empty, check the automatic stop's response, **invalidate** the buffer (`SUNXI_MMC_DMA_AFTER`), and return the buffer to the caller. No CMD13 follows a read, as in the board kernel's block driver, except after an open-ended CMD18 that reaches the card's last sector, whose `OUT_OF_RANGE` status is expected and ignored.
 5. **What the caller may rely on.** When the state is `DONE`, the buffer holds exactly the requested sectors as the card sent them (`result.received` equals the byte count), and the buffer's cache lines are the memory's. A request that ends in `FAULT` leaves the buffer contents undefined.
 
