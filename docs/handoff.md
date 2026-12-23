@@ -110,13 +110,15 @@ caught a peer completion pending. Recovery from a stalled GPU with active
 DMA still needs proof.
 
 **Sustained concurrency.** On 3-1 the [1 kHz controller](status/latency.md)
-read the ADC and wrote 60,000 commands to RAM while both accelerators
-and four memory streams ran. All commands matched independent replay.
-Wake p99.99 was 5.542 µs. The longest release-to-store time was 135.833 µs.
+waited for a new ADC conversion at each release and wrote 60,000 commands
+to RAM while both accelerators and four memory streams ran. All commands
+matched replay. Wake p99.99 was 5.458 µs. The longest release-to-store
+time was 306.292 µs, which puts conversion completion within 307 µs of
+the store for every command in this minute.
 A separate comparison found that a memory stream on the reader’s own
 core raised wake p99.99 above 10 µs. Keep bulk memory workers off that
-core when timing matters. Measure sensor age and actuator timing on
-the actual application. Keep the default IRQ save unless the linked
+core when timing matters. Measure external sensor acquisition and actuator timing
+on the actual application. Keep the default IRQ save unless the linked
 image passes the exception audit.
 
 **Cooling under load.** On 3-3 the [Vulkan admission call](designs/gpu-vulkan-on-board.md)
@@ -165,9 +167,11 @@ ports usable. Workers can wait for USB changes. Verify concurrent traffic
 and reset on a physical hub.
 The [USB and SSH consoles](designs/system-information.md) share `df` and
 [Wi-Fi settings](status/radio.md#provisioning-and-status). The [application
-guide](application-guide.md) covers the available space estimate, TCP peer
-addresses and UDP port lookup. Host checks cover these calls and waiting
-for Classic Bluetooth events in a worker. Check headset audio on hardware.
+guide](application-guide.md) covers TCP half-close and Bluetooth LE
+event waits. LE workers now use `ss_ble_event_wait_until` and keep their
+own notification index 0. Both paths have host coverage. Port 3-3 also
+passed [UART2 internal loopback](status/buses-rtc.md#uart) with separate
+reader and writer tasks.
 
 **Integration.** Host checks cover rediscovery after allocation failure,
 headset audio boundaries between recognitions, rejection of invalid SD

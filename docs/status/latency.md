@@ -223,10 +223,17 @@ interval. Both accelerators retired with correct final outputs.
 Wake p99.99 was 5.542 µs. From scheduled release through the ADC read,
 calculation and completed command store in RAM, p99.99 was 103.208 µs
 and the maximum was 135.833 µs. All commands matched host replay.
-This minute gives no worst-case guarantee. The test used a fixed board
-divider and drove no pins. Conversion age and actuator timing remain
-unmeasured. [Board record](../evidence/latency.jsonl)
+This image read the latest available code. [Board record](../evidence/latency.jsonl)
 `1797969165078625989-857e0465` · [Method](../designs/concurrent-accel.md#sustained-progress)
+
+The [fresh-conversion run](../evidence/latency.jsonl) `1797990247906639000-dd212c2c`
+used the same inputs on 3-1 and waited for a conversion after each release.
+All 60,000 commands matched replay. Wake p99.99 was 5.458 µs. Release to
+RAM store took 298.625 µs at p99.99 and at most 306.292 µs. Each conversion
+had therefore completed less than 307 µs before its command reached RAM.
+The fixed divider cannot establish external sensor or actuator timing.
+These are observations for one minute on each image. Other OS changes
+between the images also affect timing.
 
 ## Capabilities
 
@@ -272,7 +279,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-32 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+33 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -308,4 +315,5 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1797967812139299268-eaa3f7e0` | 2026-12-22 | 3-1 | `7f7e2bae5d78` | returned | passed | run_total 83.016 s, paired 60000 wakes, missed 0 reads, mean_cleanup 0.2 µs, mean_prologue 1.98 µs, mean_restore 0.346 µs, mean_save 0.848 µs, mean_select 1.913 µs, mean_service 3.411 µs, mean_to_vector 0.423 µs, wake_p50 9.042 µs, wake_p9999 17.875 µs, wake_max 19.292 µs, read_p50 60.625 µs, read_p9999 396.125 µs, read_max 449.542 µs, wake_over_10us 18733 wakes, intervals 60, min_cpu7_sweeps 182, streams 6.36 GB/s, chase_p50 1150.4 ns, chase_mean 1275.3 ns, chase_p99 3065.8 ns, gpu 3630.1 jobs/s, npu 80306.2 jobs/s, thermal_rows 481, cpub_peak 59.21 °C, ddr_peak 54.436 °C, npu_peak 53.382 °C, cpul_peak 58.838 °C, gpu_peak 55.428 °C |
 | `1797967919489347944-14b0d719` | 2026-12-22 | 3-1 | `7f7e2bae5d78` | returned | passed | run_total 82.969 s, paired 60000 wakes, missed 0 reads, mean_cleanup 0.088 µs, mean_prologue 0.151 µs, mean_restore 0.25 µs, mean_save 0.13 µs, mean_select 0.139 µs, mean_service 0.66 µs, mean_to_vector 0.125 µs, wake_p50 1.375 µs, wake_p9999 5.292 µs, wake_max 5.625 µs, read_p50 30.958 µs, read_p9999 107.542 µs, read_max 134.958 µs, wake_over_10us 0 wakes, intervals 60, min_cpu7_register_batches 3725, streams 6.6 GB/s, chase_p50 1055.3 ns, chase_mean 1132.7 ns, chase_p99 2127 ns, gpu 3665.6 jobs/s, npu 86194.8 jobs/s, thermal_rows 481, cpub_peak 64.17 °C, ddr_peak 59.086 °C, npu_peak 57.474 °C, cpul_peak 63.86 °C, gpu_peak 60.512 °C |
 | `1797969165078625989-857e0465` | 2026-12-22 | 3-1 | `b298b57bd87c` | returned | passed | run_total 82.974 s, paired 60000 wakes, matched 60000 commands, skipped 0 releases, late 0 commands, adc_min 4090, adc_max 4095, command_min -128, command_max 600, wake_p50 1.375 µs, wake_p9999 5.542 µs, wake_max 6.917 µs, wake_over_10us 0 wakes, store_p50 30.125 µs, store_p9999 103.208 µs, store_max 135.833 µs, intervals 60, min_cpu7_register_batches 3721, streams 6.59 GB/s, chase_mean 1131.5 ns, gpu 3601.2 jobs/s, npu 86660.4 jobs/s, thermal_rows 481, cpub_peak 60.14 °C, ddr_peak 54.622 °C, npu_peak 53.444 °C, cpul_peak 59.83 °C, gpu_peak 55.986 °C |
+| `1797990247906639000-dd212c2c` | 2026-12-23 | 3-1 | `3016d7520d6d` | returned | passed | run_total 83.127 s, paired 60000 wakes, matched 60000 commands, skipped 0 releases, late 0 commands, adc_min 4091, adc_max 4095, command_min -175, command_max 250, wake_p50 1.292 µs, wake_p9999 5.458 µs, wake_max 6.042 µs, wake_over_10us 0 wakes, store_p50 50.125 µs, store_p9999 298.625 µs, store_max 306.292 µs, intervals 60, min_cpu7_register_batches 3702, streams 6.59 GB/s, gpu 3599.9 jobs/s, npu 86822 jobs/s, thermal_rows 481, highest_temperature 55.924 °C |
 <!-- evidence-table:end -->

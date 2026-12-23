@@ -35,6 +35,11 @@ Every OS image builds its C sources with `-mgeneral-regs-only`. `checks/serial-i
 
 ## Loopback qualification procedure
 
+For the first UART2 trigger burst, a higher-priority reader blocks on
+CPU2 before a writer on the same core can submit the 128 bytes. The
+reader checks the frame budget independently of the longer sleep deadline.
+Finding the data only when the sleep expires fails the check.
+
 `apps/serial-loopback` opens UART2 and S_UART0 in loopback at 115200 and 1,500,000 baud (divisors 13 and 1 at 24 MHz; 2080 and 177 counter ticks per 10-bit frame). `apps/serial-loopback/host.py` decodes the record and holds the prediction below. `checks/serial-loopback.py` runs the application, the stream engine and the driver against a model of the controller and shows that each prediction can fail.
 
 | Measurement | Prediction |

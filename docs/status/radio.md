@@ -83,6 +83,14 @@ reported 14 loss markers, zero lost or dropped frames and a longest frame
 gap of 142.6 ms. [Record](../evidence/one-os-image.jsonl)
 `1797215213982103829-768eeafd`. This leaves real headset behavior open.
 
+The [LE host model](../designs/bluetooth-le-api.md#requests-in-events-out)
+checks that a worker sees an event arriving during wait registration.
+In a separate case, the main task drains a final scan result before it
+sees the controller failure. [TCP checks](../network-tcp.md) cover a client
+ending its request while keeping the reply stream open, and cleanup
+when the application releases a socket and the peer never closes.
+These paths still need physical peers.
+
 ## Provisioning and status
 
 A provisioned card can join on boot for SSH. If the station has no saved

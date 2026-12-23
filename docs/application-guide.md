@@ -112,6 +112,12 @@ the same receive, send and close. It returns at once and takes bytes before the
 peer has accepted. An attempt that fails is a failed connection (-1), and without
 a network it fails at once, so a task can do its work another way and try again
 later. The caller limits how long it waits for a peer that does not answer.
+
+When the peer needs end-of-stream before it can reply, queue the entire
+request and call `ss_tcp_shutdown_write(peer)`. Retry on notification if it
+returns 0. Once it returns 1, receive the reply and call `ss_tcp_close`.
+A half-closed connection can still receive data. Further sends fail.
+
 Use `ss_tcp_peer(peer, &address, &port, &local_port)` to identify an accepted
 or outgoing connection. A return of 1 supplies host-order values. An outgoing
 destination can be known before the handshake finishes. A return of 0 means
@@ -268,9 +274,14 @@ up to the larger of 16 and the template's alignment, plus 16. An image with no
   `ss_usb_wait_since`. The first task to open RAM copies owns both pages
   through retirement. After a pending call, use `ss_dma_wait_until` and
   retry the operation. A timeout leaves the pages with the DMA service.
-  TCP and NPU queues wake their owning tasks. One Classic Bluetooth consumer
-  can wait with `ss_classic_event_wait_until`, then borrow and release the
-  event. Let workers leave their waits before deleting them.
+  TCP and NPU queues wake their owning tasks. To wait for UART traffic,
+  read `ss_serial_events()`, check your port and pass the saved count to
+  `ss_serial_wait`. Recheck after waking because another port can wake you.
+- **Bluetooth events.** Use one reader for the lifetime of the LE queue.
+  Call `ss_ble_event_wait_until` with an absolute deadline, then
+  `ss_ble_event` to copy the event. Classic uses `ss_classic_event_wait_until`
+  followed by a borrow and release. Let workers leave their waits before
+  deleting them.
   [Notification indices and recipients](notifications.md)
 - **The end.** Only the main task may call `ss_finish`. Any application task
   may call `ss_fail`.

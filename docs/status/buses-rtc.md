@@ -56,7 +56,12 @@ only. UART0 is reserved for the console. UART1 is reserved for Bluetooth
 and shares its controller with the alternative PE12/PE13 header route.
 UART6 and SPI3 share PE0/PE1. [Controller and platform support](../uart.md)
 
-Host checks cover serial ownership and request handling. Internal loopback
+The host model wakes both tasks waiting on serial traffic and leaves other
+waits alone. On 3-3 a UART2 reader received 128 bytes within the 16.355 ms
+budget after a separate task started the 115200-baud burst.
+[Cross-task loopback record](../evidence/buses-rtc.jsonl) `1797990347041713989-2bd2b66f`.
+
+Internal loopback
 on UART2 and S_UART0 demonstrated byte-exact streams, interrupt-driven FIFO
 service and reader wake under load. Loopback leaves the pad mux untouched.
 A 3.3 V serial peer and a scope or logic analyzer are needed to qualify
@@ -165,7 +170,7 @@ ladder. [Board wiring](../board-wiring.md)
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-38 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+39 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -207,4 +212,5 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1797468052492113956-bbecec81` | 2026-12-17 | 3-3 | `43f58bbfee91` | returned | passed | run_total 47.145 s, configurations 4 |
 | `1797468135672965182-d5485065` | 2026-12-17 | 3-1 | `76a42220b7de` | returned | failed | run_total 75.43 s, alarm_wait 3.0624 s, alarm_interrupts 1, service_fault 0 |
 | `1797988418746404818-fe19df69` | 2026-12-23 | 3-3 | `be4227c7e2ab` | returned | passed | run_total 18.19 s, first_conversion 1230 µs, channel_mask 31, latest_read 2556 ticks, fresh_read 3437 ticks |
+| `1797990347041713989-2bd2b66f` | 2026-12-23 | 3-3 | `6c87493e1c60` | returned | passed | run_total 18.181 s, configurations 4, trigger_bytes 128, mismatches 0, rx_trigger_irqs 1 |
 <!-- evidence-table:end -->
