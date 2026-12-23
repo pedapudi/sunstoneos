@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* USB2 host topology and hub power against a ring-level model.
  * The actual USB2 platform, xHCI core, TinyUSB adapter and pinned TinyUSB hub,
- * MSC and HID classes run unchanged. The controller model reads the
+ * CDC ACM, MSC and HID classes run unchanged. The controller model reads the
  * core's command and transfer rings and contexts from the DMA parent, resolves
  * each slot through its route string to a modeled USB device tree, and posts
  * events to the event ring the core programmed. No board or USB device is used. */
 #include "sunstone_usb_hid.h"
+#include "sunstone_usb_service.h"
+#include "sunstone_usb_serial.h"
+#include "../apps/os/os-services.h"
 #include "a733_usb2_native.h"
 #include "tusb.h"
 #include <assert.h>
@@ -107,16 +110,17 @@ static uint8_t *cpu(uint64_t pa,size_t bytes)
 }
 
 /* ---- Modeled USB devices ---- */
-enum { HUB=1,MSC,HID };
+enum { HUB=1,MSC,HID,ACM };
 struct dev {
     unsigned kind,speed,present,port,bus_powered,self_reported,max_power,protocol,ports;
     struct dev *parent,*child[UINT8_MAX+1];
     unsigned status[UINT8_MAX+1],change[UINT8_MAX+1],configured,alternate[4],slot;
     uint8_t setup[8],data[512];unsigned data_len;
-    uint8_t cbw[31];unsigned msc_phase,hid_reports,hid_sent;
+    uint8_t cbw[31];unsigned echo,status_read,msc_phase,hid_reports,hid_sent;
     uint8_t descriptor[18],config[256];unsigned config_len;
 };
-static struct dev devices[8];static unsigned device_count;
+enum { MAX_SLOTS=8 };
+static struct dev devices[MAX_SLOTS];static unsigned device_count;
 static struct dev *root;
 static const uint8_t hid_report[]={5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,
  0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,0x15,0,0x25,0x65,
@@ -133,6 +137,12 @@ static void describe(struct dev *d)
     if(d->kind==HUB){
         B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,1,9,0,1,0,7,5,0x81,3,(uint8_t)(d->ports/8+1),0,12);
         if(d->protocol==2)B(9,4,0,1,1,9,0,2,0,7,5,0x81,3,(uint8_t)(d->ports/8+1),0,12);
+    }else if(d->kind==ACM){
+        B(9,2,0,0,2,1,0,attributes,power,
+          8,11,0,2,2,2,0,0, 9,4,0,0,1,2,2,0,0,
+          5,0x24,0,0x20,1, 5,0x24,1,0,1, 4,0x24,2,2, 5,0x24,6,0,1,
+          7,5,0x81,3,8,0,16, 9,4,1,0,2,10,0,0,0,
+          7,5,2,2,64,0,0, 7,5,0x82,2,64,0,0);
     }else if(d->kind==MSC){
         B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,2,8,6,0x50,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0);
     }else if(d->kind==HID){
@@ -144,7 +154,7 @@ static void describe(struct dev *d)
 }
 static struct dev *make(unsigned kind,unsigned speed,struct dev *parent,unsigned port)
 {
-    assert(device_count<8);struct dev *d=&devices[device_count++];
+    assert(device_count<MAX_SLOTS);struct dev *d=&devices[device_count++];
     *d=(struct dev){.kind=kind,.speed=speed,.parent=parent,.port=port,.present=1,.max_power=100,.protocol=1,.ports=4};
     if(parent){assert(!parent->child[port]);parent->child[port]=d;}
     return d;
@@ -153,7 +163,7 @@ static void finish_devices(void){for(unsigned i=0;i<device_count;++i)describe(&d
 
 /* ---- Controller model state ---- */
 struct ep { uint64_t deq;unsigned cycle,state,type,packet,kick; };
-static struct dev *slots[4];static struct ep eps[4][32];static unsigned slot_used;
+static struct dev *slots[MAX_SLOTS+1];static struct ep eps[MAX_SLOTS+1][32];static unsigned slot_used;
 static uint64_t command_deq;static unsigned command_cycle,command_kick;
 static unsigned event_index,event_cycle=1,events_made;
 static unsigned disables[8],disable_count,root_enabled;
@@ -213,8 +223,8 @@ static void command(const uint8_t *t,uint64_t pointer)
     unsigned kind=(get32(t+12)>>10)&63,slot=get32(t+12)>>24,dci=(get32(t+12)>>16)&31,code=1;
     uint64_t parameter=get64(t);
     if(kind==9){
-        slot=1;while(slot<4&&(slot_used&BIT(slot)))++slot;
-        if(slot==4)code=9;else{slot_used|=BIT(slot);memset(eps[slot],0,sizeof(eps[slot]));}
+        slot=1;while(slot<=MAX_SLOTS&&(slot_used&BIT(slot)))++slot;
+        if(slot>MAX_SLOTS)code=9;else{slot_used|=BIT(slot);memset(eps[slot],0,sizeof(eps[slot]));}
     }else if(!(slot_used&BIT(slot)))FAIL("command %u for disabled slot %u",kind,slot);
     else if(kind==11||kind==12||kind==13){
         const uint8_t *in=cpu(parameter,33*64),*sc=in+64;uint8_t *out=output(slot);
@@ -300,7 +310,7 @@ static int request(struct dev *d)
         if(!src)return 0;
         d->data_len=length<size?length:size;memcpy(d->data,src,d->data_len);
     }else if(s[0]==0x81&&s[1]==6&&value==0x2200){d->data_len=sizeof(hid_report);memcpy(d->data,hid_report,sizeof(hid_report));}
-    else if(s[0]==0x80&&s[1]==0){d->data_len=2;d->data[0]=(uint8_t)d->self_reported;d->data[1]=0;}
+    else if(s[0]==0x80&&s[1]==0){d->status_read=1;d->data_len=2;d->data[0]=(uint8_t)d->self_reported;d->data[1]=0;}
     else if(d->kind==HUB&&s[0]==0xa0&&s[1]==6){
         unsigned map=d->ports/8+1,total=7+2*map;
         const uint8_t prefix[]={ (uint8_t)total,0x29,(uint8_t)d->ports,0x49,0,10,0 };
@@ -368,6 +378,17 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             else if(type==3){memcpy(d->data,buffer,length);d->data_len=length;complete(slot,dci,e,t,1,0);}
             else if(type==4){status_stage(d);complete(slot,dci,e,t,1,0);}
             else FAIL("TRB type %u on EP0",type);
+        }else if(d->kind==ACM){
+            if(e->type==7)break;
+            if(e->type==2){
+                assert(length==1&&!d->echo&&buffer[0]==(d->parent==root?d->port:4));
+                d->echo=buffer[0];complete(slot,dci,e,t,1,0);
+            }else{
+                assert(e->type==6&&length>1);
+                if(!d->echo)return; /* Keep the IN transfer pending until OUT arrives. */
+                buffer[0]=(uint8_t)d->echo;d->echo=0;
+                complete(slot,dci,e,t,13,length-1);
+            }
         }else if(e->type==2||e->type==6){
             if(e->type==2){assert(length==31);memcpy(d->cbw,buffer,31);d->msc_phase=get32(d->cbw+8)?1:2;complete(slot,dci,e,t,1,0);continue;}
             if(d->msc_phase==1){
@@ -402,7 +423,7 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
 static void tick(void)
 {
     commands();
-    for(unsigned s=1;s<4;++s)if(slot_used&BIT(s))for(unsigned i=1;i<32;++i)
+    for(unsigned s=1;s<=MAX_SLOTS;++s)if(slot_used&BIT(s))for(unsigned i=1;i<32;++i)
         if(eps[s][i].type&&(eps[s][i].kick||eps[s][i].type==7))service(s,i,m.now);
 }
 
@@ -430,7 +451,7 @@ static int ww(void *v,uint32_t off,uint32_t value)
         return 1;
     }
     if(off==0x2000){command_kick=1;return 1;}
-    if(off>0x2000&&off<0x2010){
+    if(off>0x2000&&off<=0x2000+4*MAX_SLOTS){
         unsigned slot=(off-0x2000)/4;assert(slot_used&BIT(slot)&&value&&value<32);struct ep *e=&eps[slot][value];
         e->kick=1;
         return 1;
@@ -455,7 +476,7 @@ static void start_core(void)
     assert(device_memory_pool_init(&n.private_pool,(uintptr_t)dma,PHYS,sizeof(dma),&n.private_record,1));
     assert(device_memory_acquire(&n.private_pool,99,sizeof(dma),&n.memory,&e));
     const struct a733_xhci_ops ops={cn,current,live,rr,ww,w64,barrier,out,notice};
-    reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|3;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
+    reg[0]=0x01100040;reg[1]=(1u<<24)|(1u<<8)|MAX_SLOTS;reg[4]=(0x20u<<16)|1|4|8;reg[5]=0x2000;reg[6]=0x1000;
     reg[0x80/4]=0x02000002;reg[0x84/4]=0x20425355;reg[0x88/4]=0x101;reg[0x44/4]=1;reg[0x48/4]=1;
     n.core_started=1;assert(a733_xhci_init(&n.core,&ops,&n,&n.private_pool,n.memory,71,4000000));
     assert(a733_usb2_host_bind(&n));n.stack_started=1;a733_usb2_set_input(&n,generic_input,NULL);
@@ -520,9 +541,66 @@ static void replug_child(struct dev *h,unsigned port)
     if(h->status[port]&256){h->status[port]|=1;h->change[port]|=1;}
 }
 
-/* No serial device in these cases. */
-void os_usb_serial_native_quiesce(uint8_t address){(void)address;}
-bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out){(void)n;(void)address;(void)in;(void)out;assert(0);return false;}
+/* The application uses the open USB service without camera or input queues. */
+int os_application_live(void){return 1;}
+int os_stop_requested(void){return 0;}
+int os_service_open(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return 1;}
+int os_service_started(enum os_service s){return s==OS_SERVICE_USB_HOST;}
+int os_service_failed(enum os_service s){(void)s;return 0;}
+int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
+{(void)bytes;(void)access;(void)base;assert(0);return -1;}
+int os_memory_held_release(void *base){(void)base;assert(0);return -1;}
+static void released(void *context,unsigned device,uint64_t token)
+{(void)context;assert(device==OS_USB_SERIAL);os_usb_serial_native_release(token);}
+static void serial_step(void)
+{
+    assert(poll()>=0&&!n.failed);os_usb_serial_native_poll();os_usb_service_dispatch();
+}
+static void serial_tree(uint64_t attached[4])
+{
+    struct ss_usb_serial_identity id;
+    uint64_t after=0;
+    for(unsigned i=0;i<60000;++i){
+        serial_step();
+        if(ss_usb_serial_next(after,&id)!=1)continue;
+        unsigned port=id.hub_ports[0];
+        assert(port>=1&&port<=4&&id.hub_ports[1]==(port==4)&&!id.hub_ports[2]);
+        struct dev *hub=port==4?root->child[4]:root;
+        struct dev *leaf=hub->child[port==4?1:port];
+        slot_fields(leaf,port==4?0x14:port,hub->slot,leaf->port);
+        assert(hub->configured&&hub->status_read&&leaf->configured);
+        /* Identification can precede completion of Configure Endpoint. */
+        if(!eps[leaf->slot][5].type)continue;
+        assert(eps[leaf->slot][3].type==7&&eps[leaf->slot][4].type==2&&eps[leaf->slot][5].type==6);
+        assert(!attached[port-1]||attached[port-1]==id.attachment);
+        attached[port-1]=after=id.attachment;
+        if(attached[0]&&attached[1]&&attached[2]&&attached[3])return;
+    }
+    FAIL("four serial devices did not attach");
+}
+static void echoes(const uint64_t attached[4],unsigned sequence,int remove_hub)
+{
+    const unsigned count=remove_hub?3:4;
+    const uint8_t data[]={1,2,3,4};
+    for(unsigned i=0;i<count;++i)assert(ss_usb_serial_write_to(attached[i],sequence+i,data+i,1)==1);
+    os_usb_service_dispatch();
+    if(remove_hub)unplug_child(root,4);
+    unsigned seen=0;
+    for(unsigned i=0;i<60000&&seen!=BIT(count)-1;++i){
+        serial_step();
+        struct ss_usb_serial_buffer b;
+        if(ss_usb_serial_acquire(&b)!=1)continue;
+        assert(b.bytes==1);
+        unsigned port=*(const uint8_t *)b.data;
+        assert(port>=1&&port<=count&&attached[port-1]==b.attachment);
+        assert(!(seen&BIT(port-1)));seen|=BIT(port-1);
+        assert(ss_usb_serial_release(b.token)==1);
+    }
+    assert(seen==BIT(count)-1);
+    for(unsigned i=0;i<count;++i){
+        size_t bytes;assert(ss_usb_serial_write_result(sequence+i,&bytes)==1&&bytes==1);
+    }
+}
 int main(int argc,char **argv)
 {
     mode=argc>1?argv[1]:"nested-msc";
@@ -579,6 +657,28 @@ int main(int argc,char **argv)
         slot_fields(leaf,15,root->slot,16);
         hid_reports(leaf,2);
         puts("PASS USB2 hub descriptor extends its status map and the child keeps TT port 16");
+        return 0;
+    }
+    if(has("nested-acm")){
+        root=make(HUB,3,NULL,0);root->self_reported=1;
+        for(unsigned p=1;p<=3;++p)make(ACM,1,root,p)->bus_powered=1;
+        struct dev *tier=make(HUB,3,root,4);tier->self_reported=1;
+        make(ACM,1,tier,1)->bus_powered=1;
+        const struct os_usb_service_ops ops={.release=released,.write=os_usb_serial_native_write};
+        os_usb_service_init(&ops,NULL);assert(a733_usb2_transport_init(&n));
+        finish_devices();start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
+        attach_root();
+        uint64_t attached[4]={0};
+        serial_tree(attached);slot_fields(tier,4,0,0);echoes(attached,1,0);
+        uint64_t old=attached[3];attached[3]=0;
+        echoes(attached,5,1);
+        for(unsigned i=0;i<30000&&tier->slot;++i)serial_step();
+        assert(!tier->slot&&!tier->child[1]->slot&&disable_count==2);
+        tier->status_read=tier->status[1]=tier->change[1]=tier->child[1]->configured=0;
+        replug_child(root,4);serial_tree(attached);
+        assert(attached[3]>old);
+        echoes(attached,8,0);
+        puts("PASS four full-speed CDC ACM echoes across two hubs, sibling traffic during removal and fresh attachment");
         return 0;
     }
     if(has("nested")||has("third-tier")){
