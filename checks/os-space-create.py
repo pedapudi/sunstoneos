@@ -266,21 +266,23 @@ int main(void)
 #define taskSCHEDULER_RUNNING 1
 typedef struct fake_task { uint32_t affinity; } *TaskHandle_t;
 static int sched_state = taskSCHEDULER_NOT_STARTED;
-static int crit_depth;
+static int crit_depth, affinity_sets;
 static int xTaskGetSchedulerState(void) { return sched_state; }
 static void taskENTER_CRITICAL(void) { ++crit_depth; }
 static void taskEXIT_CRITICAL(void) { assert(crit_depth > 0); --crit_depth; }
-static void vTaskCoreAffinitySet(TaskHandle_t t, uint32_t mask) { assert(crit_depth == 0); t->affinity = mask; }
+static void vTaskCoreAffinitySet(TaskHandle_t t, uint32_t mask) { assert(crit_depth == 0); ++affinity_sets; t->affinity = mask; }
 #include "a733_rt_partition.h"
 #include "sunstone_npu_queue.h"
 __attribute__((weak)) const struct ss_npu_queue_edges ss_npu_queue_edges = { NULL, %d };
 #include "elastic-pool.c"
 int main(void) {
-    struct fake_task t1 = {0}, t2 = {0}, t3 = {0};
+    struct fake_task t1 = {os_elastic_pool_mask()}, t2 = t1;
+    struct fake_task t3 = t1; /* Created before NPU open, registered after it. */
     assert(os_elastic_pool_mask() == %s);
     os_elastic_pool_register(&t1);
     os_elastic_pool_register(&t2);
     assert(t1.affinity == %s && t2.affinity == %s);
+    assert(affinity_sets == 0);
     sched_state = taskSCHEDULER_RUNNING;
     os_elastic_pool_exclude_npu(1);
     assert(os_elastic_pool_mask() == %s && t1.affinity == %s && t2.affinity == %s);
@@ -289,6 +291,7 @@ int main(void) {
     os_elastic_pool_exclude_npu(0);
     assert(os_elastic_pool_mask() == %s && t1.affinity == %s && t2.affinity == %s && t3.affinity == %s);
     assert(crit_depth == 0);
+    assert(affinity_sets == (ss_npu_queue_edges.count ? 0 : 2 + 1 + 3));
     return 0;
 }
 ''' % (declared, want_closed, want_closed, want_closed, want_open, want_open, want_open, want_open,
