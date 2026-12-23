@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Native Type-C composition with modeled hardware and saved fault checkpoints."""
-import argparse, copy, gzip, hashlib, json, shutil, subprocess, sys, time
+import argparse, copy, gzip, hashlib, json, shutil, subprocess, sys, time, zlib
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
@@ -21,7 +21,7 @@ parser.add_argument('--steady-max-reads',type=int,default=21,help='STATUS0 reads
 # Attached monitoring refreshes status every A733_TYPEC_REFRESH_US (5 ms): 20 timed wakes of each owner in 100 ms,
 # one more for the phase of the first. An empty port waits for the toggle interrupt alone: no timed wake.
 parser.add_argument('--steady-max-wakes',type=int,default=21,help='timed wakes of each owner allowed in 100 ms of attached monitoring')
-parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,20),default=list(range(1,20)),
+parser.add_argument('--fault-cases',type=int,nargs='+',choices=range(1,23),default=list(range(1,23)),
                     help='Fault continuations after nominal checkpoint setup; select failed or unexecuted cases')
 args=parser.parse_args();repo=args.repository.resolve();out=args.output.resolve()
 if args.resume:args.mode='execute'
@@ -150,6 +150,32 @@ def status():
  if f.get(8,0)&1 and partner and not state['toggled']:state['interrupta']|=0x40;state['toggled']=True
  return value
 
+def pd_send(tx):
+ case=variable('typec_fault_case')
+ sent=state.setdefault('pd_sent',[])
+ index=len(sent)
+ # Expected source messages and sink currents in 10 mA units.
+ messages,op,maximum={20:([1,3,6],120,120),21:([1,1,3,6],90,150),22:([1,4],121,150)}[case]
+ kind=messages[index] # Source_Capabilities, Accept, PS_RDY or Reject
+ obj=bytes.fromhex('78 90 01 04') if kind==1 else b'' # fixed 5 V, 1200 mA, USB communication
+ h=0x160|kind|(index<<9)|((len(obj)//4)<<12)
+ packet=h.to_bytes(2,'little')+obj
+ assert tx==b'\x12\x12\x12\x13'+bytes([0x80|len(packet)])+packet+b'\xff\x14\xfe\xa1',tx.hex()
+ sent.append(test_time())
+ # RETRYFAIL consumes a MessageID (PD 2.0 section 6.9.2.1.9).
+ if case==21 and index==0:
+  state['interrupta']|=0x10
+  return
+ if case==21 and index==1:assert 100000<=sent[1]-sent[0]<=200000,sent
+ def frame(body):return b'\xe0'+body+zlib.crc32(body).to_bytes(4,'little')
+ rx=frame((0x41|(index<<9)).to_bytes(2,'little')) # GoodCRC
+ if kind==1:
+  # Capability Mismatch allows a higher maximum. The operating current must fit the offer.
+  rdo=(1<<28)|((maximum>120)<<26)|(op<<10)|maximum
+  rx+=frame(b'\x42\x10'+rdo.to_bytes(4,'little'))
+ assert not state.get('pd_rx')
+ state.update(pd_rx=list(rx),pd_kind=kind)
+
 def fusb_read(reg):
  value=status()
  # Toggling stops on the first line where it finds Rd: CC1 when both have it.
@@ -159,7 +185,11 @@ def fusb_read(reg):
  if reg==0x40:
   if state['fusb'].get(4,0)==0x40:state['vbus_low_samples'].append([test_time(),value,state['fusb'].get(2,0)])
   return value
- if reg==0x41:return 0
+ if reg==0x41:return 0 if state.get('pd_rx') else 0x20
+ if reg==0x43:
+  v=state['pd_rx'].pop(0)
+  if not state['pd_rx'] and state['pd_kind'] in (4,6):put(symbols['typec_pd_ack'],state['pd_kind'])
+  return v
  if reg==0x42:
   v=state['interrupt'];state['interrupt']=0;state['debounce_reads'].append([test_time(),v]);return v
  if reg==0x3e:v=state['interrupta'];state['interrupta']=0;return v
@@ -167,6 +197,8 @@ def fusb_read(reg):
  return state['fusb'].get(reg,0)
 def fusb_write(reg,value):
  status()
+ if reg==6 and variable('typec_fault_case')>=20:
+  assert value&12==(8 if variable('typec_pd_ack')==6 else 4),value
  # A device busy with an internal function does not acknowledge its address (UM10204 rev. 7 3.1.6). The data sheet
  # gives no SW_RES recovery time, so the model NACKs the next two addresses after SW_RES: the driver must STOP and start
  # the transfer again (a733_twi acknowledge polling). This is a modelling choice, not a measured FUSB302 time.
@@ -207,7 +239,7 @@ def archive_state(name,memory,hardware):
 def checkpoint(uc,a,n,context):
  which=uc.reg_read(UC_ARM64_REG_X0)
  if mode=='nominal' and which not in checkpoints:
-  assert which in (1,2,3,4,9,*range(10,22))
+  assert which in (1,2,3,4,5,9,*range(10,22))
   memory=[(b,bytes(uc.mem_read(b,size))) for b,size in regions]
   checkpoints[which]=(uc.context_save(),memory,copy.deepcopy(state))
   archive_state('checkpoint-'+str(which),memory,state)
@@ -314,7 +346,10 @@ def write(uc,access,a,n,value,context):
  if value==0x68:
   assert wire in (0,3);b['status']=8 if wire==0 else 0x10;b['wire']=wire+1
  elif value in (0x48,0x4c):
-  if wire in (1,4) and base==0x07084000 and state.get('fusb_nacks'):
+  # A repeated START goes from wire 3 to 4 without a data byte. A write keeps feeding the FIFO.
+  if 'fifo' in b or (wire==3 and base==0x07084000 and b['selected']==0x43):
+   b.setdefault('fifo',[]).append(data);b['status']=0x28
+  elif wire in (1,4) and base==0x07084000 and state.get('fusb_nacks'):
    assert data==(0x44 if wire==1 else 0x45);state['fusb_nacks']-=1;state['nacked_addresses']=state.get('nacked_addresses',0)+1
    b['status']=0x20 if wire==1 else 0x48;b['nacked']=True
   elif wire==1:assert data==(0x6c if base==0x07083000 else 0x44);b['status']=0x18
@@ -327,7 +362,8 @@ def write(uc,access,a,n,value,context):
   else:raise AssertionError(('wire',base,wire,data))
   b['wire']=wire+1
  elif value==0x58:
-  assert wire==4 or wire>=6 or b.pop('nacked',False)
+  if 'fifo' in b:pd_send(bytes(b.pop('fifo')))
+  else:assert wire==4 or wire>=6 or b.pop('nacked',False)
   delay=250 if base==0x07084000 and b['selected']==0x40 and variable('typec_delay_stop') else 25
   if delay==250:put(symbols['typec_delay_stop'],0);state['delayed_stop']=True
   b.update(control=0x58,stop=True,due=test_time()+delay);return
@@ -399,7 +435,8 @@ legacy_cases=[] if args.stop_only else [(1,1,'attach-cc2-detach'),(2,2,'external
  (3,3,'retained-i2c-device-holds-sda'),(13,4,'prepare-sda-held-for-good'),(14,4,'prepare-sda-held-three-pulses'),
  (15,4,'prepare-status1-stopped-mid-read'),
  (16,2,'vbus-stays-low-then-attaches'),(17,2,'vbus-stays-low-then-never-discharges'),
- (18,1,'usb2-sink-with-ra'),(19,1,'sink-becomes-ra-during-debounce')]
+ (18,1,'usb2-sink-with-ra'),(19,1,'sink-becomes-ra-during-debounce'),
+ (20,5,'pd-1200ma'),(21,5,'pd-retry-mismatch-900ma'),(22,5,'pd-reject-1210ma')]
 # The SDA holds each case starts with (lcr_state above).
 sda_holds={'retained-i2c-device-holds-sda':3,'prepare-sda-held-for-good':-1,'prepare-sda-held-three-pulses':3}
 for fault,point,name in legacy_cases:
@@ -416,6 +453,7 @@ for fault,point,name in legacy_cases:
  mutant=name.endswith('-poll-mutant')
  if mutant:put(symbols['typec_wait_mutant'],1)
  execute(name,u.reg_read(UC_ARM64_REG_PC))
+ if fault>=20:assert state['fusb'][6]&12==(4 if fault==22 else 8)
  if fault==3:
   # Containment of a transfer the I2C fault left in flight: the controller is disabled and the bus is clocked free with
   # SDA left to the device, then ended with a START and a STOP under SCL high (LCR c, d, f, then released) before
