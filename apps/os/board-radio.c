@@ -1233,6 +1233,9 @@ static void owner_calls(struct board_radio *r,int live)
                 result=net_ssh_hostname(d->net,c->name,c->hostname);
                 if(!d->parked)d->next=0;
             }
+        }else if(c->op==SUNSTONE_NET_CALL_ACCEPT&&d->link_lost){
+            /* Link loss emptied the accept queue. Finish before a later CLOSE can retire the listener. */
+            done=1;
         }else if(c->op==SUNSTONE_NET_CALL_CONNECT&&(!network||!net_address(d->net)))done=1;
         else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(d->net))){
             done=1;
@@ -1273,7 +1276,6 @@ static void owner_calls(struct board_radio *r,int live)
                 s=net_tcp_connect(d->net,c->address,c->port,&o,sunstone_deadline_now_us());
                 if(s)net_sock_set_app(s,c->task);
                 break;
-            case SUNSTONE_NET_CALL_CLOSE:if(c->sock)net_sock_close(c->sock);result=1;break;
             case SUNSTONE_NET_CALL_UDP:
                 s=net_udp_open(d->net,c->port,&o); /* port 0: the network chooses */
                 if(s){net_sock_set_app(s,c->task);c->handle=net_sock_port(s);}
