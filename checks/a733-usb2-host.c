@@ -131,7 +131,7 @@ static void observe_role(void)
     if(role_empty){role.published=(struct a733_typec_token){0};return;}
     /* Prepared-observation checkpoint: Type-C engine/physical power are not
      * requalified here. Exercise its actual public observation and revocation. */
-    if(!atomic_load(&role.revoked)){role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,ss_reverse?2:1};
+    if(!atomic_load(&role.revoked)){role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,ss_reverse?2:1,0};
         atomic_store(&role.power_until,m.now+A733_TYPEC_FRESH_US);}
 }
 /* busy-stuck-lock: provider BUSY that never clears, as from a stalled holder of the rail registry, at the platform's

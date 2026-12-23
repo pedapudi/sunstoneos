@@ -8,7 +8,11 @@
 #include "a733_typec.h"
 #include "a733_range.h"
 #include <stddef.h>
-enum {CAPS,REQUEST,ACCEPT,TRANSITION,PSRDY,IDENT,SVIDS,MODES,ENTER,STATUS,CONFIG,READY,VDM_WAIT};
+enum {CAPS,REQUEST,ACCEPT,REJECT,TRANSITION,CONTRACT,IDENT,SVIDS,MODES,ENTER,STATUS,CONFIG,READY,VDM_WAIT,DISABLE};
+/* PD2 Tables 10-2 and 10-3. A 6 W source advertises one fixed 5 V PDO.
+ * The DP profile retains its independent 500 mA limit. */
+static unsigned offer(const struct a733_typec *s)
+{return s->config.displayport?50u:s->config.source_ma/10u;}
 static uint32_t word(const uint8_t *b)
 {return (uint32_t)b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;}
 /* USB PD uses reflected CRC32 over the little-endian header and objects. */
@@ -76,7 +80,8 @@ static int received(struct a733_typec *s)
     if(!n&&type==1){ /* FUSB302 puts the peer GoodCRC into the RX FIFO. */
         if(!p->tx_wait||id!=p->tx_id)return -1;
         p->tx_wait=0;p->tx_id=(p->tx_id+1)&7;p->state=p->after_tx;
-        if(p->state==TRANSITION&&!a733_deadline_after(s->now,35000,&p->transition_until))return -1;
+        if(p->state==TRANSITION&&!a733_deadline_after(s->now,25000,&p->resume_at))return -1;
+        if(p->state==REQUEST&&!a733_deadline_after(s->now,1000000,&p->deadline))return -1;
         if(p->state==REQUEST||p->state==VDM_WAIT)return a733_deadline_after(s->now,30000,&p->wait_until)?1:-1;
         return 1;
     }
@@ -86,14 +91,16 @@ static int received(struct a733_typec *s)
     if(p->tx_wait)return -1;
     uint32_t v=n?word(p->rx+3):0;
     if(p->state==REQUEST){
-        /* Sole fixed PDO, operating and maximum current <= advertised 500mA.
-         * GiveBack/reserved fields cannot silently change its interpretation. */
-        if(type!=2||n!=1||(v>>28)!=1||(v&0x08f00000u)||
-           !((v>>10)&1023)||!((v)&1023)||((v>>10)&1023)>50||(v&1023)>50||
-           ((v>>10)&1023)>(v&1023))return -1;
-        p->state=ACCEPT;return 1;
+        /* PD2 section 6.4.2.3: only Capability Mismatch permits a maximum
+         * above the offer. It never increases the operating current. */
+        unsigned op=(v>>10)&1023,max=v&1023;
+        if(type!=2||n!=1||(v>>28)!=1||(v&0x08f00000u)||!op||op>max)return -1;
+        if(op>offer(s)||(max>offer(s)&&!(v&(1u<<26)))){
+            p->state=REJECT;return 1;
+        }
+        p->requested_ma=op*10u;p->state=ACCEPT;return 1;
     }
-    if(type!=15||!n||(v&0x8000u)==0||(v&0x7820u))return -1;
+    if(!s->config.displayport||type!=15||!n||(v&0x8000u)==0||(v&0x7820u))return -1;
     unsigned sid=v>>16,cmd=v&31,mode=(v>>8)&7,answer=(v>>6)&3;
     if(p->ready&&cmd==6&&answer==0&&sid==0xff01&&mode==p->mode&&n==2)
         return status(p,word(p->rx+7));
@@ -126,10 +133,10 @@ static int policy(struct a733_typec *s)
     struct a733_typec_pd *p=&s->pd;
     if(p->tx_wait)return s->now>=p->wait_until?-1:1;
     switch(p->state){
-    case CAPS:{uint32_t cap=(1u<<26)|(100u<<10)|50u;return send(s,1,1,&cap,REQUEST);}
+    case CAPS:{uint32_t cap=(1u<<26)|(100u<<10)|offer(s);return send(s,1,1,&cap,REQUEST);}
     case ACCEPT:return send(s,3,0,NULL,TRANSITION);
-    case TRANSITION:if(s->now>=p->transition_until)p->state=PSRDY;return 1;
-    case PSRDY:return send(s,6,0,NULL,IDENT);
+    case REJECT:return send(s,4,0,NULL,DISABLE);
+    case TRANSITION:return send(s,6,0,NULL,CONTRACT);
     case IDENT:return vdm(s,1,0xff00,0,1,0);
     case SVIDS:return vdm(s,2,0xff00,0,1,0);
     case MODES:return vdm(s,3,0xff01,0,1,0);
@@ -137,7 +144,9 @@ static int policy(struct a733_typec *s)
     case STATUS:return vdm(s,16,0xff01,p->mode,2,1); /* Local DFP_D connection. */
     case CONFIG:return vdm(s,17,0xff01,p->mode,2,(p->pin_assignment<<8)|6u);
     case REQUEST:case VDM_WAIT:return s->now>=p->wait_until?-1:1;
-    case READY:return 1;
+    case READY:
+        /* FIFO empty. The next CC refresh services PD again. */
+        return a733_deadline_after(s->now,A733_TYPEC_REFRESH_US,&p->resume_at)?1:-1;
     default:return -1;
     }
 }
@@ -145,8 +154,11 @@ int a733_typec_pd_service(struct a733_typec *s)
 {
     struct a733_typec_pd *p=&s->pd;int r;
     if(!p->deadline){
-        if(!a733_deadline_after(s->now,1000000,&p->deadline))return -1;
-        if(!p->deadline)return -1;
+        /* PD2 sections 6.5.4 and 6.6.4. Leave default power available
+         * throughout discovery. The one-second negotiation starts at GoodCRC. */
+        if(!a733_deadline_after(s->now,50u*200000u+250000u,&p->deadline)||
+           !a733_deadline_after(s->now,120000,&p->resume_at))return -1;
+        return 1;
     }
     if(!p->ready&&s->now>=p->deadline)return -1;
     if((p->tx_wait||p->state==REQUEST||p->state==VDM_WAIT)&&s->now>=p->wait_until)return -1;
@@ -158,6 +170,21 @@ int a733_typec_pd_service(struct a733_typec *s)
         if(!p->transaction)p->data[0]=p->setup==3?(uint8_t)(0xb4u|s->polarity):val[p->setup];
         r=io(s,reg[p->setup],0,1);if(r==1)++p->setup;return r;
     }
+    if(p->state==DISABLE){
+        if(!p->transaction)p->data[0]=0xb0; /* Stop TX and automatic GoodCRC. */
+        r=io(s,3,0,1);if(r==1)p->disabled=1;return r;
+    }
+    if(p->state==CONTRACT){
+        /* Type-C 2.0 section 4.6.2.4: medium Rp only after PS_RDY
+         * GoodCRC. The detach MDAC remains 38. VBUS stays at 5 V. */
+        if(!p->transaction)p->data[0]=8;
+        r=io(s,6,0,1);
+        if(r==1){
+            p->contract_ma=p->requested_ma;
+            p->state=s->config.displayport?IDENT:READY;p->ready=!s->config.displayport;
+        }
+        return r;
+    }
     if(p->tx_length){
         if(!p->transaction)for(unsigned i=0;i<p->tx_length;i++)p->data[i]=p->tx[i];
         r=io(s,0x43,0,p->tx_length);
@@ -167,7 +194,17 @@ int a733_typec_pd_service(struct a733_typec *s)
     switch(p->phase){
     case 0:
         r=io(s,0x3e,1,1);
-        if(r==1){if(p->data[0]&0xbbu)return -1;p->phase=1;}return r;
+        if(r!=1)return r;
+        /* An ordinary USB sink never acknowledges the offer. Only an
+         * isolated RETRYFAIL before contact can return to discovery. */
+        if(p->data[0]==0x10&&p->state==CAPS&&p->tx_wait){
+            p->tx_wait=0;p->tx_id=(p->tx_id+1)&7;
+            if(++p->offers==50)p->state=DISABLE;
+            else if(!a733_deadline_after(s->now,120000,&p->resume_at))return -1;
+            return 1;
+        }
+        if(p->data[0]&0xbbu)return -1;
+        p->phase=1;return 1;
     case 1:
         r=io(s,0x41,1,1);
         if(r==1){if(p->data[0]&0x14u)return -1;p->phase=(p->data[0]&0x20u)?5:2;}return r;

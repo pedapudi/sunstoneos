@@ -24,7 +24,8 @@ struct a733_typec;
 struct a733_typec_token {
     uintptr_t provider;
     uint64_t owner,generation,observed_us;
-    unsigned polarity; /* 1: CC1, 2: CC2. Fixed source/DFP, default USB current. */
+    unsigned polarity; /* 1: CC1, 2: CC2. Fixed source/DFP. */
+    unsigned pd_ma; /* Negotiated operating current at 5 V. Zero until an explicit contract. */
 };
 struct a733_typec_ops {
     int (*outside)(void *,const void *,unsigned long); /* Exclude native private backing. */
@@ -48,7 +49,10 @@ struct a733_typec_config {
      * GPIO/bus initial ownership excludes all remote/other role writers.
      */
     unsigned source_min_mv,source_max_mv,source_ma,zero_threshold_max_mv;
-    unsigned usb2_only; /* D+/D- at default current. No VCONN, PD or SuperSpeed. */
+    /* D+/D- only, no VCONN or SuperSpeed. 500 mA selects default USB.
+     * 1200 mA selects PD2 only for a qualified 5 V supply, settled within
+     * 100 ms of VBUSOK and able to sustain the full offer under board load. */
+    unsigned usb2_only;
     unsigned displayport; /* Opt-in PD2 5V/500mA and four-lane DP C/E profile. */
     /* FUSB302MPX Device ID (register 0x01): an exact version/revision in 0x80..0x82, or 0 to admit any of them as read.
      * The provider records the identity it read in struct a733_typec.device_id. */

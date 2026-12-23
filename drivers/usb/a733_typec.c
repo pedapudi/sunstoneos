@@ -59,7 +59,7 @@ int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
     if(!s||s->self||!c||!c->context||!c->bus||!c->owner||!c->generation||
        c->source_min_mv<4750||c->source_max_mv>5500||
        c->source_min_mv>c->source_max_mv||c->displayport>1||c->usb2_only>1||
-       (c->usb2_only&&(c->displayport||c->source_ma!=500))||
+       (c->usb2_only&&(c->displayport||(c->source_ma!=500&&(c->source_ma!=1200||c->source_max_mv>5250))))||
        (c->displayport&&c->source_max_mv>5250)||c->source_ma<500||!c->zero_threshold_max_mv||
        c->zero_threshold_max_mv>800||(c->device_id&&(c->device_id<0x80||c->device_id>0x82))||
        !c->ops.outside||!c->ops.now||!c->ops.servicing||!c->ops.prepare||!c->ops.live||
@@ -152,8 +152,8 @@ static int publish(struct a733_typec *s)
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return 0;
     int ok=!atomic_load_explicit(&s->revoked,memory_order_acquire);
     if(ok){
-        s->published=(struct a733_typec_token){(uintptr_t)s,s->config.owner,s->config.generation,s->cycle_start,s->polarity};
-        if(s->pd.ready)s->dp_published=(struct a733_typec_dp_token){(uintptr_t)s,
+        s->published=(struct a733_typec_token){(uintptr_t)s,s->config.owner,s->config.generation,s->cycle_start,s->polarity,s->pd.contract_ma};
+        if(s->config.displayport&&s->pd.ready)s->dp_published=(struct a733_typec_dp_token){(uintptr_t)s,
             s->config.owner,s->config.generation,s->cycle_start,s->pd.hpd_irq,
             s->polarity,s->pd.pin_assignment,s->pd.hpd};
     }
@@ -367,7 +367,7 @@ static int step(struct a733_typec *s)
         if(s->step==6){r=setting(s,6,4,0x2f);if(r==1)++s->step;return r<0?-1:0;}
         s->state=A733_TYPEC_MONITOR;s->step=0;return 0;
     case A733_TYPEC_MONITOR:
-        if(s->config.displayport&&s->pd_turn){
+        if(s->pd_turn){
             r=a733_typec_pd_service(s);if(r==1)s->pd_turn=0;
             return r<0?-1:0;
         }
@@ -444,8 +444,11 @@ int a733_typec_poll(struct a733_typec *s)
         else if(health==1){
             r=publish(s);
             if(r==1){
-                s->step=0;s->pd_turn=s->config.displayport;
-                /* Monitoring sleeps until the next status refresh, or until INT_N reports a change. */
+                s->step=0;
+                /* An unoriented debug accessory (Rd/Rd) cannot carry PD.
+                 * Sleep between advertisements without delaying CC or GPIO supervision. */
+                const int pd=s->config.displayport||(s->config.usb2_only&&s->config.source_ma==1200);
+                s->pd_turn=pd&&!s->debug_accessory&&!s->pd.disabled&&s->now>=s->pd.resume_at;
                 if(!s->pd_turn){s->wait_until=s->cycle_start+A733_TYPEC_REFRESH_US;s->wait_irq=1;}
             }else if(r<0)fault(s);
             else s->wait_until=s->now+RETRY_US;

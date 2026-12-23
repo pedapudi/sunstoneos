@@ -12,13 +12,14 @@ struct a733_typec_dp_token {
 };
 /* Private to the designated Type-C task; publication uses the CC provider lock. */
 struct a733_typec_pd {
-    uint64_t deadline,wait_until,transition_until,hpd_irq;
-    unsigned setup,phase,transaction,length,tx_length,rx_length,state,after_tx,
+    uint64_t deadline,wait_until,resume_at,hpd_irq;
+    unsigned setup,phase,transaction,offers,tx_length,rx_length,state,after_tx,
+        requested_ma,contract_ma,disabled,
         tx_wait,tx_id,rx_id,rx_seen,command,mode,pin_assignment,hpd,ready;
     uint8_t data[40],tx[40],rx[40];
 };
 /* Native PD2 fixed source/DFP profile: no swaps, VCONN or cable messages.
- * Enable by config.displayport=1 before a733_typec_init. The same native task
+ * Select USB2 power or DisplayPort in a733_typec_config. The same native task
  * runs CC and PD; native independent GPIO shutdown remains mandatory. */
 int a733_typec_dp_snapshot(struct a733_typec *,struct a733_typec_dp_token *,uint64_t);
 /* Validate against a fresh current provider observation; acquisition timestamp

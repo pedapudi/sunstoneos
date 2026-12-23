@@ -63,7 +63,7 @@ int a733_usb2_platform_init(struct a733_usb2_platform *p,const struct a733_usb2_
         !clocks->initialized||rails->self!=rails||pmic->self!=pmic||!a733_gpu_resources_client(pck,c->pck_client)||
         typec->self!=typec||rails->binding.gpu!=pck||rails->binding.clocks!=clocks||
         pmic->clocks!=clocks||pmic->rails!=rails||!valid(c)||!o->now||!o->current||
-        (c->superspeed&&(!o->read16||!o->write16||typec->config.source_ma<900))||
+        (c->superspeed&&(!o->read16||!o->write16||typec->config.usb2_only||typec->config.source_ma<900))||
         !o->enter||!o->leave||!o->retain||!o->read||!o->write||!o->outside||
         !a733_ranges_disjoint(p,sizeof(*p),c,sizeof(*c))||!a733_ranges_disjoint(p,sizeof(*p),o,sizeof(*o))||
         !a733_clock_storage_disjoint(clocks,p,sizeof(*p))||!a733_rail_storage_disjoint(rails,p,sizeof(*p))||
