@@ -25,6 +25,9 @@ void a733_usb2_host_forget_observations(struct a733_usb2_native *n)
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_uvc.h"
 #include "sunstone_usb_serial.h"
+#ifdef SUNSTONE_USB_CAN
+#include "host/gs-usb.h"
+#endif
 #include "host/usbh_pvt.h"
 static struct sunstone_usb_hid (*generic_hid)[CFG_TUH_HID];
 static sunstone_hid_emit input_emit;
@@ -390,6 +393,14 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
     }
     if(!host->failed&&r!=A733_XHCI_BUSY){tuh_task_ext(0,false);if(!host->failed)bot_recovery_poll();}
     if(!host->failed){transport_cancels_run();halt_run();transport_completions();transport_retire();camera_poll();
+#ifdef SUNSTONE_USB_CAN
+        /* Slot removal can precede TinyUSB's queued class close. */
+        uint8_t can=gs_usb_address();
+        if(can&&!host->failed){
+            if(!generic_at(can))gs_usb_disconnect(can);
+            else gs_usb_poll();
+        }
+#endif
         if(!host->failed&&a733_xhci_isoch_top_up(&host->core)<0){lost();return -1;}}
     if(host->failed)a733_xhci_lost(&host->core);
     return host->failed?-1:host->mounted?1:0;
@@ -1425,7 +1436,12 @@ int a733_usb2_device_report(const struct a733_usb2_native *n,unsigned index,stru
 
 void tuh_mount_cb(uint8_t address)
 {
-    if(owner()&&generic_at(address)){generic_at(address)->mounted=1;mounted_update();}
+    if(owner()&&generic_at(address)){
+        generic_at(address)->mounted=1;mounted_update();
+#ifdef SUNSTONE_USB_CAN
+        gs_usb_mount(address);
+#endif
+    }
 }
 void tuh_umount_cb(uint8_t address)
 {
@@ -1606,8 +1622,8 @@ static void camera_poll(void)
         }
     }
 }
-static bool camera_class_init(void){return true;}
-static bool camera_class_deinit(void){return true;}
+static bool host_class_init(void){return true;}
+static bool host_class_deinit(void){return true;}
 static uint16_t camera_class_open(uint8_t rhport,uint8_t address,const tusb_desc_interface_t *itf,uint16_t bytes)
 {
     if(rhport||itf->bInterfaceClass!=14||camera.address!=address)return 0;
@@ -1626,11 +1642,33 @@ static bool camera_class_config(uint8_t address,uint8_t interface)
     camera.interface=interface;camera.ready=1;
     usbh_driver_set_config_complete(address,interface);return true;
 }
-static bool camera_class_transfer(uint8_t address,uint8_t ep,xfer_result_t result,uint32_t bytes)
+static bool host_class_transfer(uint8_t address,uint8_t ep,xfer_result_t result,uint32_t bytes)
 {(void)address;(void)ep;(void)result;(void)bytes;return false;}
+#ifdef SUNSTONE_USB_CAN
+static uint16_t can_class_open(uint8_t port,uint8_t address,const tusb_desc_interface_t *itf,uint16_t bytes)
+{
+    uint16_t vid,pid;
+    if(port||itf->bInterfaceClass!=255||!tuh_vid_pid_get(address,&vid,&pid))return 0;
+    return gs_usb_open(&host->transport,address,vid,pid,(const uint8_t *)itf,bytes);
+}
+static bool can_class_config(uint8_t address,uint8_t interface)
+{
+    usbh_driver_set_config_complete(address,interface);return true;
+}
+static bool can_class_deinit(void)
+{
+    gs_usb_disconnect(gs_usb_address());return true;
+}
+#endif
 usbh_class_driver_t const *usbh_app_driver_get_cb(uint8_t *count)
 {
-    static const usbh_class_driver_t driver={.name="UVC",.init=camera_class_init,.deinit=camera_class_deinit,
-        .open=camera_class_open,.set_config=camera_class_config,.xfer_cb=camera_class_transfer,.close=camera_disconnect};
-    *count=host?1:0;return &driver;
+    static const usbh_class_driver_t drivers[]={
+        {.name="UVC",.init=host_class_init,.deinit=host_class_deinit,.open=camera_class_open,
+         .set_config=camera_class_config,.xfer_cb=host_class_transfer,.close=camera_disconnect},
+#ifdef SUNSTONE_USB_CAN
+        {.name="gs_usb",.init=host_class_init,.deinit=can_class_deinit,.open=can_class_open,
+         .set_config=can_class_config,.xfer_cb=host_class_transfer,.close=gs_usb_disconnect},
+#endif
+    };
+    *count=host?sizeof(drivers)/sizeof(drivers[0]):0;return drivers;
 }
