@@ -160,23 +160,12 @@ static int set(uintptr_t a,uint32_t mask,uint32_t value)
 }
 
 /* --- pins ------------------------------------------------------------------------------------------------------- */
-/* The pin manager's bound for one locked update, as device-owner.c uses; the sensor's close (PWDN) is bounded by it. */
-#define PIN_UPDATE_US 50000u
-#ifndef OS_CAMERA_PIN_WRITE
-#include "board.h"
-static int pin_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
-{
-    uint64_t t=0;
-    if(a733_counter_clock_now(&providers.shared.counter,&t)!=1)return 0;
-    return a733_pins_write_outputs(&providers.shared.pins,lease,bank,mask,levels,t+PIN_UPDATE_US)==A733_PINS_OK;
-}
-#endif
 /* PWDN asserted (sensor powered down) or released; polarity is the board default or what open's probe found. */
 static int pwdn(int asserted)
 {
     const struct camera_gpio *g=&cam.bus->pwdn;
     const uint32_t mask=BIT(g->pin);
-    return pin_write(&cam.pins,g->bank,mask,(asserted?cam.pwdn_active_high:!cam.pwdn_active_high)?mask:0);
+    return os_owner_pins_write(&cam.pins,g->bank,mask,(asserted?cam.pwdn_active_high:!cam.pwdn_active_high)?mask:0);
 }
 /* The connector's pins, each in its function: ten CSI lanes, the sensor clock, PWDN as an output driven asserted, and
  * the I2C pair with the SoC pull-up. Drive levels follow the board device tree (MCLK 20 mA; TWI11 10 mA, TWI9 40 mA). */
@@ -1047,9 +1036,9 @@ static int stop_op(void *p)
     if(bad)note(F_STOP,bad);
     const int stopped=cam.active_sensor==SENSOR_OV5647?
         (ov5647_stop(&cam.sensor.ov5647,os_owner_now_us()+sensor_stop_us())==1&&sensor_run()==1&&
-         ov5647_close(&cam.sensor.ov5647,os_owner_now_us()+PIN_UPDATE_US)==1&&sensor_run()==1):
+         ov5647_close(&cam.sensor.ov5647,os_owner_now_us()+OS_OWNER_LEASE_US)==1&&sensor_run()==1):
         (ov5640_stop(&cam.sensor.ov5640,os_owner_now_us()+sensor_stop_us())==1&&sensor_run()==1&&
-         ov5640_close(&cam.sensor.ov5640,os_owner_now_us()+PIN_UPDATE_US)==1&&sensor_run()==1);
+         ov5640_close(&cam.sensor.ov5640,os_owner_now_us()+OS_OWNER_LEASE_US)==1&&sensor_run()==1);
     if(!stopped){
         note(F_SENSOR,0x300u|sensor_state());ok=0;
         if(!pwdn(1))note(F_SENSOR,0xfe);  /* the driver faulted before its release: power the sensor down here */

@@ -27,9 +27,8 @@ static unsigned os_pck_media_client(enum os_pck_media_client r){assert(r==OS_PCK
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
 #define configTICK_RATE_HZ 1000 /* include/FreeRTOSConfig.h; this check's FreeRTOS.h stub has no configuration */
 #include "a733_pins.h"
-#define OS_CAMERA_PIN_WRITE
 static int pwdn_level=-1, pins_held, pin_writes;
-static int pin_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
+int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
 {
     assert(pins_held&&lease->id==1&&bank==A733_PIN_E&&mask==(1u<<6));
     pwdn_level=levels?1:0;++pin_writes;
