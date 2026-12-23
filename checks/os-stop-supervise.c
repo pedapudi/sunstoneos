@@ -18,7 +18,7 @@ static struct {int unused;} providers __attribute__((unused));
 static atomic_uint halted,stopped;
 static atomic_uint_fast64_t stop_deadline;
 static atomic_uint target;
-static int critical,fel_policy;
+static int critical,late_critical,fel_policy;
 static jmp_buf ended;
 static unsigned ending,workers;
 static void *const main_task=&workers;
@@ -32,7 +32,12 @@ static void halt_led(void){}
 static int stop_renew(void *s,uint64_t now){(void)s;(void)now;return 1;}
 static int reply_drained(void){return 1;}
 static void stop_record(void){}
-static int secondaries_parked(void){return 1;}
+static int secondaries_parked(void)
+{
+    /* A thermal task past its stop deadline reports a trip just before its core parks. */
+    if(late_critical&&target==OS_STOP_REBOOT)assert(os_stop_critical(1,0,NULL));
+    return 1;
+}
 static unsigned portGET_CORE_ID(void){return 0;}
 static _Noreturn void fail(unsigned detail){(void)detail;assert(!"stop failed");__builtin_unreachable();}
 static _Noreturn void a733_smp_exit_privileged(unsigned status,unsigned detail){(void)status;ending=detail;longjmp(ended,1);}
@@ -49,6 +54,7 @@ static enum os_quiesce_result asked(struct os_quiesce *q)
         left[q->order]=os_stop_deadline_us()-now_us;
         assert(!workers);
     }
+    if(q->order==OS_QUIESCE_THERMAL&&late_critical)return OS_QUIESCE_PENDING;
     /* A critical sample reaches the supervisor during the last pass of a card reboot. */
     if(q->order==OS_QUIESCE_THERMAL&&critical){
         assert(os_stop_critical(1,0,NULL));
@@ -104,13 +110,15 @@ int main(int argc,char **argv)
     }
     /* A reboot after a halt goes on with the classes the halt kept. */
     critical=!strcmp(argv[1],"critical");
+    late_critical=!strcmp(argv[1],"critical-while-parking");
     fel_policy=0;
     assert(os_stop_request(OS_STOP_REBOOT));
     assert(!os_stop_snapshot_ready());
-    if(!setjmp(ended)){passes(5);assert(!"no reset");}
+    if(!setjmp(ended)){passes(5+thermal.bound_us/1000);assert(!"no reset");}
     assert(left[OS_QUIESCE_THERMAL]==9000);
-    assert(fel_policy==critical);
-    assert(ending==((critical?OS_STOP_THERMAL:OS_STOP_REBOOT)|(queue_stuck?OS_STOP_DETAIL_OVERRUN:0)|
-        ((queue_stuck||device_fault||late_fault)?OS_STOP_DETAIL_FAULT:0)));
+    assert(fel_policy==(critical||late_critical));
+    const int overrun=queue_stuck||late_critical;
+    assert(ending==((critical||late_critical?OS_STOP_THERMAL:OS_STOP_REBOOT)|(overrun?OS_STOP_DETAIL_OVERRUN:0)|
+        ((overrun||device_fault||late_fault)?OS_STOP_DETAIL_FAULT:0)));
     printf("PASS halt memory admission and bounded reset for %s\n",argv[1]);
 }

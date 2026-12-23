@@ -293,12 +293,15 @@ int os_stop_supervise(void *supervisor)
     park_secondaries(now);
     /* Every terminal runs at the highest priority on its own core; one that has not run by the shared bound leaves its
      * core unparked in the record, and the reset goes ahead. */
-    if(!secondaries_parked()&&now-park_since<OS_FAILURE_RETURN_US)return stop_renew(supervisor,now);
+    const int all_parked=secondaries_parked();
+    if(!all_parked&&now-park_since<OS_FAILURE_RETURN_US)return stop_renew(supervisor,now);
+    /* A thermal task past its deadline can report a trip until its core parks.
+     * Commit only the target whose watchdog policy this pass applied. */
+    if(os_stop_target()!=t)return 1;
     const uint32_t faulted=os_quiesce_faulted();
-    /* A thermal owner that overran its deadline can still publish a trip until its core parks. */
-    const unsigned detail=(unsigned)os_stop_target()|(atomic_load_explicit(&overran,memory_order_relaxed)?OS_STOP_DETAIL_OVERRUN:0)|
+    const unsigned detail=(unsigned)t|(atomic_load_explicit(&overran,memory_order_relaxed)?OS_STOP_DETAIL_OVERRUN:0)|
         (faulted?OS_STOP_DETAIL_FAULT:0)|
-        (secondaries_parked()?0:OS_STOP_DETAIL_UNPARKED);
+        (all_parked?0:OS_STOP_DETAIL_UNPARKED);
     if(portGET_CORE_ID()!=0)fail(0x73f);
     stop_record();
     a733_smp_exit_privileged(OS_STOP_STATUS,detail);
