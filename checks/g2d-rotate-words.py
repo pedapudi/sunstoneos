@@ -9,8 +9,7 @@ Each line cites the vendor line it follows.
 
 The check builds the builder on the host and runs it on every combination of the four degrees, the four flip
 settings, three formats and several geometries, including a 40-bit address. Each accepted job must give the vendor's
-writes in the vendor's order. Each job the vendor refuses must be refused, and so must the jobs that the vendor would
-program wrongly because a field overflows (a width above 8192, for example).
+writes in the vendor's order. The builder must refuse jobs outside the A733 limits and any job the vendor refuses.
 
 Usage: g2d-rotate-words.py --output DIR"""
 import argparse
@@ -119,19 +118,19 @@ GEOMETRIES = [
          w=17, h=9),
     # The largest extent in one dimension, and a 40-bit address that needs the high words.
     dict(source=0x10000000, output=0x40000000, source_stride=32768, output_stride=32768, sx=0, sy=0, dx=0, dy=0,
-         w=8192, h=1),
+         w=4096, h=1),
     dict(source=0x8_1000_0000, output=0x7f_ffff_0000, source_stride=1664, output_stride=1664, sx=24, sy=16, dx=4,
          dy=2, w=96, h=40),
 ]
-# Jobs the vendor refuses after writing registers, and jobs whose fields overflow. Each must be refused before any
+# Jobs the vendor refuses after writing registers, and jobs outside hardware limits. Each must be refused before any
 # write.
 REFUSED = [
     ('input origin not 4-byte aligned', dict(GEOMETRIES[0], source=0x10200002), True),
     ('output stride not 8-byte aligned', dict(GEOMETRIES[0], output_stride=1660), True),
     ('output origin not 4-byte aligned', dict(GEOMETRIES[0], output=0x10000002), True),
     ('width 0', dict(GEOMETRIES[0], w=0), False),
-    ('width 8193', dict(GEOMETRIES[3], w=8193, source_stride=32776, output_stride=32776), False),
-    ('height 8193', dict(GEOMETRIES[1], h=8193), False),
+    ('width 4097', dict(GEOMETRIES[3], w=4097, source_stride=32776, output_stride=32776), False),
+    ('height 4097', dict(GEOMETRIES[1], h=4097), False),
     ('degrees 45', dict(GEOMETRIES[0], degrees=45), False),
     ('flip 4', dict(GEOMETRIES[0], flip=4), False),
     ('format 8', dict(GEOMETRIES[0], format=8), False),

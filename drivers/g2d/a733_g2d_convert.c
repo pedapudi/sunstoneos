@@ -18,6 +18,7 @@
 /* The RCQ command page of one YUV-to-RGB conversion with scaling (include/a733_g2d_convert.h states the job and its
  * refusals; docs/g2d-os.md#camera-frame-conversion). checks/g2d-convert-words.py compares every register word with a
  * transcription of the vendor functions and the generated tables. Integer only. */
+#include "a733_g2d.h"
 #include "a733_g2d_convert.h"
 #include "a733_g2d_csc_tables.h"
 #include "g2d_mixer_type.h"
@@ -195,15 +196,11 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     const int planar=c->format==A733_G2D_YUV420_PLANAR;
     const int packed=c->format-A733_G2D_YUV422_PACKED_FIRST<=A733_G2D_YUV422_PACKED_LAST-A733_G2D_YUV422_PACKED_FIRST;
     if((!packed&&!planar&&c->format!=A733_G2D_YUV422_SP_A&&c->format!=A733_G2D_YUV422_SP_B)||c->out_format>7||!table||
-       w-1u>=A733_G2D_CONVERT_MAX||h-1u>=A733_G2D_CONVERT_MAX||ow-1u>=A733_G2D_CONVERT_MAX||
-       oh-1u>=A733_G2D_CONVERT_MAX||(c->sx&1)||(uint64_t)c->luma_stride<(uint64_t)w*(packed?2u:1u)||
+       !a733_g2d_mixer_valid(w,h,ow,oh)||(c->sx&1)||(uint64_t)c->luma_stride<(uint64_t)w*(packed?2u:1u)||
        (packed?(w&1)||w>A733_G2D_VSU_MAX_INPUT||c->chroma||c->chroma_stride:c->chroma_stride<((w+1)/2)*(planar?1u:2u))||
        (uint64_t)c->output_stride<(uint64_t)ow*4||((c->luma|c->chroma|c->cr|c->output|c->luma_stride|c->chroma_stride|
        c->output_stride)&3))return 0;
-    /* A733 User Manual 14.5 limits the mixer layers and resize ratios. */
-    if(planar){
-        if((c->sy&1)||w>7680||h>7680||ow>2048||oh>2048||w>16*ow||h>16*oh||ow>32*w||oh>32*h)return 0;
-    }else if(c->cr)return 0;
+    if(planar?(c->sy&1):c->cr)return 0;
     /* g2d_vlayer_set (g2d_ovl_v.c 276-324) halves both coordinates for planar 4:2:0.
      * Explicit addresses go directly to the layer. The single-buffer adapter
      * in g2d.c 334-337 swaps offsets and does not describe our YU12 layout. */
@@ -225,8 +222,7 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
         midw=A733_G2D_VSU_MAX_INPUT;hd0=midw<<16|w;hd1=midw<<15|((w+1)>>1);
     }
     if(!packed&&h>=oh<<2){midh=oh<<2;vd=midh<<16|h;}
-    /* The step has 19 fractional bits and four integer bits. Promote before
-     * shifting so a full 8192-row input does not wrap to zero. */
+    /* The step has 19 fractional bits and four integer bits. */
     const uint32_t hstep=(uint32_t)(((uint64_t)midw<<19)/ow);
     const uint32_t vstep=(uint32_t)(((uint64_t)midh<<19)/oh);
     if((hstep|vstep)>=(1u<<23))return 0;

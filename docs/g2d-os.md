@@ -61,10 +61,21 @@ The verifier reads each rail's enable bit and voltage selector, and passes only 
 
 ## Operations
 
-`ss_g2d_run` runs one operation on the open engine. The application names its surfaces by the memory it took with `ss_memory_acquire` (the surface's `base`), offset, width, height, stride and format; the owner maps the memory an operation names for IOMMU master 10. Four operations are implemented:
+`ss_g2d_run` submits one operation to the open engine. Each surface specifies
+the base returned by `ss_memory_acquire`, offset, width, height, stride and
+format. The owner maps each allocation for IOMMU master 10.
+
+The mixer can fill or blit a rectangle up to 2048 × 2048 pixels
+(A733 User Manual §14.5). Each surface can be larger if all its rows,
+including padding, fit in the allocation. For example, a full 1920 × 1080
+frame fits in one operation. Split frames that exceed either limit into rectangles.
 
 - **Fill** writes a color into a rectangle of an ARGB8888 output.
-- **Blit** copies a rectangle of a source surface into the output, converting from the source's format to the output's. The source and the output have the same width, height and stride, as the native builder (drivers/g2d/a733_g2d.c) requires; they may be the same region. A source pixel whose alpha byte is 0 is written as 0x00000000, and every other pixel is copied exactly (run `445859c1`). The vendor's `g2d_bsp_bitblt` programs the same alpha path:
+- **Blit** copies a rectangle into the output and converts the pixel format.
+  Each surface has its own width, height and stride. Disjoint rectangles can
+  share an allocation. The blender writes zero for fully transparent pixels
+  and preserves all other pixels (run `445859c1`).
+  The vendor's `g2d_bsp_bitblt` uses the same alpha settings.
   - pipe 0's fill colour is enabled, blender 0x00 bit 0, which every `bld_in_set` call sets (g2d_bld.c 97);
   - the fill colour at blender 0x10 is 0, in zeroed memory in both drivers;
   - alpha stays straight throughout: layer premultiply 0, `premulti_ctrl` 0, output `premul_en` 0.
@@ -149,7 +160,19 @@ The vendor programs the module by direct register writes at G2D + 0x28000 (0x054
 - ROT_INT 0x10000, the finish-interrupt enable;
 - the control word again with the start bit, bit 31.
 
-The rotator preserves the input format. The vendor writes the second and third plane addresses for a single-plane format from the buffer layout on its dma-buf path, and from the caller on its physical-address path; the builder writes 0, as for a caller that gives none. The vendor refuses an input or output origin that is not 4-byte aligned and an output pitch that is not 8-byte aligned, but only after writing every register before the check. The builder refuses those jobs before any write, and also every job whose fields would overflow: w or h of 0 or above 8192, a rectangle wider than its stride, or an origin at or above 2^40. [g2d-rotate-words.py](../checks/g2d-rotate-words.py) compares the builder with a transcription of the vendor function, word for word, over 240 jobs: four degrees, four flip settings, three formats and five geometries, including a 40-bit address. The transcription was compared once with the vendor function itself, compiled on the host with its register writes recorded, over the same jobs and the three vendor refusals.
+The rotator preserves the input format. For single-plane formats the
+builder sets the two unused plane addresses to zero, as on the vendor's
+physical-address path when the caller supplies no extra planes. The vendor
+checks alignment after writing registers. The builder checks both origins
+for four-byte alignment and the output pitch for eight-byte alignment
+before issuing any writes. Each rectangle must fit its stride, each origin
+must fit in 40 bits and each dimension must be between 1 and 4096 pixels
+(A733 User Manual §14.5).
+
+[The rotation check](../checks/g2d-rotate-words.py) compares the programmed
+words with a transcription of the vendor function. It covers four angles,
+four flip settings, three formats and five geometries, including a 40-bit
+address.
 
 The rotator shares everything else with the mixer:
 - **Gates and resets.** `g2d_bsp_open` sets the rotator's sclk and hclk gates and its AHB reset (bit 1 of 0x00, 0x04 and 0x08) with the mixer's, as the service's open does. The module clock, bus gate, DE_SYS reset and the PCK600 domain belong to the whole G2D.
@@ -237,7 +260,11 @@ An NV16 surface (`SS_G2D_FORMAT_NV16`) has two planes in the same memory:
 
 A packed surface (`SS_G2D_FORMAT_YUYV`, `SS_G2D_FORMAT_UYVY`, `SS_G2D_FORMAT_YVYU` or `SS_G2D_FORMAT_VYUY`, codes 0x20 to 0x23) has one plane at `offset`, 2 bytes a pixel, `stride` bytes a row (at least twice `width`): each 4 bytes hold two pixels' luma and their chroma pair, in the order the name gives.
 
-All plane offsets and strides are multiples of four bytes. An RGB or packed surface leaves `chroma_offset` and `chroma_stride` 0. The convert reads the `w` by `h` rectangle at (`sx`, `sy`) and writes the `ow` by `oh` rectangle at (`dx`, `dy`); `sx` is even, so no chroma pair is split. The size fields encode 1 to 8192 pixels. The mixer limits below also apply to YU12.
+All plane offsets and strides are multiples of four bytes. RGB and packed
+surfaces set `chroma_offset` and `chroma_stride` to zero. Conversion reads
+the `w` by `h` rectangle at (`sx`, `sy`) and writes the `ow` by `oh`
+rectangle at (`dx`, `dy`). An even `sx` keeps chroma pairs intact.
+The mixer limits below apply to all conversions.
 
 The service checks these conditions before mapping.
 - **Step 48** checks the source format, the colour table (1 through 4)
@@ -273,9 +300,9 @@ The reference is `g2d_bsp_bitblt` with flag G2D_BLT_NONE (g2d_mixer.c 304-371 in
 - **Blender**: source-over (0x03010301), ROP 0xf0, `ch3_index0` 0x41000, pipe 0 on (0x101). The colour conversion follows the vendor's other path, `g2d_bsp_bld` (g2d_mixer.c 216-220 and 287): `bld_csc_reg_set(0, ...)` loads the pipe-0 input converter csc0 (control 1, fill colours 0x00108080, the table's 12 words at blender + 0x110), and `bld_cs_set` with an RGB format sets `out_color` 0, so the blender works in RGB. When the blender works in YUV and csc2 converts its output, as `g2d_bsp_bitblt` sets it, luma below 16 reaches the table as 16 ([second conversion stage](#second-conversion-stage)).
 - **Write-back** (`g2d_wb_set`): the output's format, address, pitch and size.
 
-For YU12, the A733 User Manual section 14.5 limits each input axis to
+The A733 User Manual section 14.5 limits each input axis to
 7680 pixels, each output axis to 2048 and the resize ratio to 1/16 through
-32. The vendor driver selects format 0x2a (`G2D_FORMAT_YUV420_PLANAR`).
+32. For YU12 the vendor driver selects format 0x2a (`G2D_FORMAT_YUV420_PLANAR`).
 The video layer takes explicit addresses in Y, Cb, Cr order
 (`g2d_ovl_v.c` lines 317–324). The offset swap in `g2d.c` lines 334–337
 belongs to the single-buffer adapter. The direct address path bypasses it
@@ -313,9 +340,9 @@ The vendor's YUV-to-RGB blocks (`Ycbcr2rgb_601` and `Ycbcr2rgb_709`, g2d_bld.c 3
 
 The vendor's BT.709 full block subtracts 16 from luma: its constants are 16 times 1024 lower than its chroma coefficients cancel, so full-range BT.709 frames lose luma 0 to 16 and every value above 239. Its other blocks have no rounding term, so the truncating shift lowers most outputs by up to 1; the BT.601 full block's constant is also 1 lower than its chroma coefficients cancel, so grey Y becomes Y - 1. The derived and vendor tables differ in the constants of all four tables and in the BT.601 full table's G coefficients (-352 and -731 against the vendor's -353 and -732).
 
-The builder writes nothing for a job that the vendor refuses or that the registers cannot hold:
+The builder refuses these jobs before writing commands.
 - a source format other than 0x20 through 0x25 or 0x2a, an output format above 7, or an unknown table;
-- a size of 0 or above 8192, or an odd `sx`;
+- a zero dimension, a size or ratio outside the mixer limits, or an odd `sx`.
 - a packed source with an odd `w`, a `w` above 2048, or a chroma address or stride;
 - a stride narrower than its rectangle, or an address that is not 4-byte aligned;
 - a scaler step of 16 or more after any coarse decimation. Packed input lacks coarse decimation, so this limits its raw downscale ratio;

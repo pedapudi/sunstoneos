@@ -740,10 +740,6 @@ static int do_run(const struct ss_g2d_job *j)
     if(!timely())return refuse(G2D_STEP_RUN_TIMEOUT,0);
     if(atomic_load(&g2d.irq_seen))return fail(G2D_STEP_RUN_IRQ,atomic_load(&g2d.irq_seen));
     atomic_store(&g2d.stray_finishes,0);g2d.stray_word=0;
-    /* A fill writes an ARGB8888 output and reads no source. A blit reads a source of the output's geometry (the
-     * builder's one width, height and stride) and converts from its format to the output's. A rotate reads a source
-     * of its own geometry in the output's format, through the rotate module. A convert reads a YUV
-     * source of its own geometry and writes an RGB output; a packed rectangle's width is even and at most 2048. */
     const int blit=j->op==SS_G2D_BLIT,rotate=j->op==SS_G2D_ROTATE,convert=j->op==SS_G2D_CONVERT;
     const int reads=blit||rotate||convert;
     const uint32_t format=j->source.format;
@@ -753,8 +749,7 @@ static int do_run(const struct ss_g2d_job *j)
        (reads&&!convert&&format>7)||
        (convert&&(j->color||(j->sx&1)||j->csc-1u>=4u||(!packed&&!planar&&format!=SS_G2D_FORMAT_NV16)||
                   (planar&&(j->sy&1))||(packed&&((j->w&1)||j->w>A733_G2D_VSU_MAX_INPUT))))||
-       (blit&&(j->color||j->source.width!=j->output.width||j->source.height!=j->output.height||
-               j->source.stride!=j->output.stride))||
+       (blit&&j->color)||
        (rotate&&(j->color||format!=j->output.format||j->flip>(SS_G2D_FLIP_H|SS_G2D_FLIP_V)||
                  (j->degrees!=0&&j->degrees!=90&&j->degrees!=180&&j->degrees!=270))))
         return refuse(G2D_STEP_RUN,j->op);
@@ -770,7 +765,10 @@ static int do_run(const struct ss_g2d_job *j)
     c->width=j->output.width;c->height=j->output.height;c->stride=j->output.stride;
     c->op=blit?A733_G2D_BLIT:A733_G2D_FILL;
     c->dx=j->dx;c->dy=j->dy;c->w=j->w;c->h=j->h;c->color=j->color;
-    if(blit){c->sx=j->sx;c->sy=j->sy;c->format=format;c->output_format=j->output.format;}
+    if(blit){
+        c->source_width=j->source.width;c->source_height=j->source.height;c->source_stride=j->source.stride;
+        c->sx=j->sx;c->sy=j->sy;c->format=format;c->output_format=j->output.format;
+    }
     if(!a733_g2d_geometry_valid(c))return refuse(G2D_STEP_RUN_GEOMETRY,0);
     if(map_regions(l,src)!=1)return -1;
     const uint64_t output_iova=mapped_iova(j->output.base)+j->output.offset;

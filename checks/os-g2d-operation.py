@@ -822,6 +822,7 @@ def built(uc, image, op, width, height, stride, offset, record):
     uc.mem_write(OPERATION, bytes(4096))
     def put(at, value): uc.mem_write(at, int(value).to_bytes(4, 'little'))
     for k, v in (('width', width), ('height', height), ('stride', stride), ('op', 2), ('format', op['format']),
+                 ('source_width', width), ('source_height', height), ('source_stride', stride),
                  ('output_format', op['output_format']), ('sx', op['sx']), ('sy', op['sy']), ('dx', op['dx']),
                  ('dy', op['dy']), ('w', op['w']), ('h', op['h'])):
         put(OPERATION + sl[k], v)
