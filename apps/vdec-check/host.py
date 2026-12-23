@@ -128,7 +128,7 @@ FAILED_FLAGS = ('failed', 'mutex-held', 'uncertain', 'late')
 def decode(payload):
     (magic, stage, status, open_result, close_result, fault_step, fault_value, decode_result, clock_ready, frames,
      clock0, clock1, clock_ticks) = HEADER.unpack_from(payload)
-    if magic != CHECK_MAGIC or stage not in (2, 3):
+    if magic != CHECK_MAGIC or stage not in (2, 3, 4):
         raise ValueError('vdec-check result has an unknown header.')
     expected = SIZE if stage == 2 else SIZE + FRAMES * FRAME_TIMING.size
     if len(payload) != expected or frames > FRAMES or (stage == 2 and frames):
@@ -146,12 +146,12 @@ def decode(payload):
     out['done'] = done
     r = unpack(payload, HEADER.size + DONE_SIZE, RECORD)
     pixels = payload[HEADER.size + DONE_SIZE + RECORD_SIZE:SIZE]
-    if stage == 3:
+    if stage >= 3:
         times = list(FRAME_TIMING.iter_unpack(payload[SIZE:]))[:frames]
         requests = [req / TICKS_PER_US for req, _ in times]
         engine = [irq / TICKS_PER_US for _, irq in times]
         out['stream'] = {'frames': frames, 'request_us': requests, 'trigger_to_irq_us': engine}
-        if frames > 1:
+        if stage == 3 and frames > 1:
             out['stream'].update(first_request_us=requests[0], warm_request_p50_us=median(requests[1:]),
                                  warm_request_max_us=max(requests[1:]), warm_engine_p50_us=median(engine[1:]))
 
@@ -255,12 +255,12 @@ def decode_failures(d, write_log=None):
     want(not (dec['gic'][0] | dec['gic'][1] | dec['gic'][2]) & INTID_81, f"INTID 81 after the decode {dec['gic']}")
     want(dec['scan'] == [1, 1], f"IOMMU scans {dec['scan']}, faults {dec['iommu_fault']}")
     want(dec['guard'] == 0, f"guard {dec['guard']:#x}")
-    want(dec['iova'] == (STREAM_IOVAS if d['stage'] == 3 else IOVAS) and dec['mapped'] == [4096] * 3, f"buffers {[hex(a) for a in dec['iova']]} {dec['mapped']}")
+    want(dec['iova'] == (STREAM_IOVAS if d['stage'] >= 3 else IOVAS) and dec['mapped'] == [4096] * 3, f"buffers {[hex(a) for a in dec['iova']]} {dec['mapped']}")
     want((dec['width'], dec['height'], dec['stride'], dec['rows'], dec['file_bytes'], dec['output_bytes']) ==
          (48, 32, 64, 32, 520, PIXELS), 'picture geometry differs')
-    if d['stage'] == 3:
+    if d['stage'] >= 3:
         stream = d['stream']
-        want(stream['frames'] == FRAMES and all(req >= irq > 0 for req, irq in
+        want(stream['frames'] == (3 if d['stage'] == 4 else FRAMES) and all(req >= irq > 0 for req, irq in
              zip(stream['request_us'], stream['trigger_to_irq_us'])), f"verified stream frames {stream['frames']}")
     if write_log is not None:
         out += log_failures(dec, write_log)

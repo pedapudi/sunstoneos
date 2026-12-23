@@ -555,12 +555,14 @@ static int do_decode(const struct ss_video_decode_jpeg *request,uint64_t deadlin
     o->trigger_ticks=trigger;RECORD(vd.info.decode.trigger_ticks=trigger;)
     /* Nothing polls the decoder: the owner blocks until the handler's notification or the bound. */
     (void)os_owner_wait(decode_ready,NULL,vd.limit);
-    if(!atomic_load_explicit(&vd.irq_seen,memory_order_acquire)){
+    unsigned seen=atomic_load_explicit(&vd.irq_seen,memory_order_acquire);
+    if(!seen){
         /* Disarmed first: a handler that already took the interrupt sets irq_seen, which is read once more. */
         atomic_store(&vd.armed,0);
-        if(!atomic_load_explicit(&vd.irq_seen,memory_order_acquire))
-            return decode_fault(VD_STEP_DECODE_TIMEOUT,decoder_status());
+        seen=atomic_load_explicit(&vd.irq_seen,memory_order_acquire);
+        if(!seen)return decode_fault(VD_STEP_DECODE_TIMEOUT,decoder_status());
     }
+    if(seen!=1)return decode_fault(VD_STEP_DECODE_GIC,seen);
     o->irq_ticks=vd.irq_ticks;
     /* The first status read after the interrupt shows completion. */
     if(a733_video_jpeg_poll(r)<0||r->state!=A733_VIDEO_JPEG_DISABLE)
@@ -679,23 +681,13 @@ static void os_video_decode_task(void *unused)
  * no decode armed is counted apart. */
 void os_video_decode_irq(void)
 {
-#ifdef SUNSTONE_VDEC_CODEC
     const uint64_t entered=ss_counter_ticks();
     const int masked=gicv3_spi_mask(&vd.gic);
-#else
-    (void)gicv3_spi_mask(&vd.gic);
-#endif
     atomic_fetch_add_explicit(&vd.irq_count,1,memory_order_relaxed);
     if(atomic_exchange_explicit(&vd.armed,0,memory_order_acq_rel)){
-#ifdef SUNSTONE_VDEC_CODEC
         vd.irq_ticks=masked==1?entered:0;
         if(masked==1)os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_SIGNAL, 0);
         atomic_store_explicit(&vd.irq_seen,masked==1?1:2,memory_order_release);
-#else
-        vd.irq_ticks=ss_counter_ticks();
-        os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_SIGNAL, 0);
-        atomic_store_explicit(&vd.irq_seen,1,memory_order_release);
-#endif
     } else atomic_fetch_add_explicit(&vd.stray,1,memory_order_relaxed);
     os_owner_notify_from_isr(&owner);
 }
