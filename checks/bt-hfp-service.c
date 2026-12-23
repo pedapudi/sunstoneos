@@ -245,6 +245,20 @@ int main(void)
     assert(os_classic_hfp_end(&serial, controller.transport.now + 4000) == 1);
     l2cap_broken = 0;
 
+    /* Stop arrives while the start response still awaits RFCOMM acceptance. */
+    setup(1);
+    room = 2;
+    voices = 0;
+    assert(os_classic_hfp_voice(1) == 1);
+    assert(os_classic_hfp_pump(&serial, &audio_end) == 1 && !audio_end);
+    assert(worker.ag.response_length && !worker.ag.recognition);
+    assert(os_classic_hfp_voice(0) == 1);
+    wake();
+    assert(!strcmp(sent, "\r\n+BVRA: 0\r\n") && !worker.ag.recognition && voices == 2);
+    audio_link.phase = BT_SCO_OPEN;
+    wake();
+    assert(audio_link.phase == BT_SCO_DISCONNECT_QUEUED);
+
     /* Two 48-byte packets while CONFIG is blocked lose one 60-byte frame.
      * The next packet completes the frame that began in the second packet. */
     setup(0);
