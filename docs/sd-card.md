@@ -87,6 +87,7 @@ Each layer owns one thing and calls only the layer below it.
 
 `apps/os/storage.c` is the one FAT32 writer of an image that links it. SSH, the shell's settings commands, the radio's Wi-Fi networks and the application use the volume through its queue; none of them mounts, unmounts or closes it.
 
+- **Space for new files.** `ss_storage_space` reports the mounted volume's data capacity and FAT32 cluster size. The worker estimates available bytes from the cached free count and open writers' buffered data and reservations without reading the card. The FSInfo count can be stale. Check `available_known` before using the estimate and handle a full volume during writes. A read-only volume has zero available bytes.
 - **Startup pass.** The worker's first work, before it serves any request:
   1. On a bench boot it takes the volume in DRAM that the contract names (`os_boot`, `os_volume_memory`), which is writable.
   2. On a card boot it asks the SD0 owner to open the card (`os_sd_card_open`). The owner binds the card's write fence (section 9); the volume is writable when the fence is bound (`os_sd_file_writable`) and read-only otherwise.

@@ -24,6 +24,16 @@ extern "C" {
 /* 2 when the volume is mounted writable, 1 when read-only (the card has no write fence), otherwise negative: the
  * startup step that failed in bits 15:8 of its negation and its status in bits 7:0 (apps/os/storage.c mount_card). */
 int ss_storage_mounted(void);
+/* FAT32 capacity in whole data clusters, including space used by directories. cluster_bytes is the file allocation
+ * unit. available_bytes estimates space for new files after open writers' buffered data and reservations. The FSInfo free count can
+ * be stale. A read-only mount has zero available bytes. An unknown estimate sets available_known and available_bytes
+ * to zero. The call reserves nothing and returns 0 on success, -EINVAL for NULL or -ENODEV without a mount. */
+struct ss_volume_space {
+    uint64_t capacity_bytes, available_bytes;
+    uint32_t cluster_bytes;
+    int available_known;
+};
+int ss_storage_space(struct ss_volume_space *out);
 /* Every open is served at once, with no declaration. A writer's flush buffer is the storage service's. It starts at 4 KiB
  * and grows with what the file has buffered, so a file costs memory in proportion to what it holds, and it is returned at the
  * file's close. The most it takes is this: the 4 MiB allocation unit the card is programming (docs/sd-card.md, "The write

@@ -11,7 +11,7 @@ import tempfile
 
 sys.dont_write_bytecode = True
 import host_rtos
-from ssh import card_image
+from ssh import CARD_BASE, card_image
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['checks/storage-service.c', 'checks/ssh.py', 'checks/host_rtos.py', 'checks/host',
@@ -47,6 +47,10 @@ def main():
         # The bench volume starts from a fresh image; the run writes only its copy in memory.
         bench = out / 'bench-card.img'
         card_image(bench)
+        # Give the RAM volume an unknown FSInfo free count.
+        with bench.open('r+b') as disk:
+            disk.seek((CARD_BASE + 1) * 512 + 488)
+            disk.write(b'\xff' * 4)
         before = bench.read_bytes()
         subprocess.run([test, bench, 'bench', key, key.with_suffix('.pub')], check=True)
         assert bench.read_bytes() == before
