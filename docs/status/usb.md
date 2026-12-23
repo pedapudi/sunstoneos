@@ -26,7 +26,9 @@ The first class call starts the Type-C, GPIO power and xHCI owners. The
 selected [OS configuration](../../apps/os/main.c) uses the independent USB2 PHY
 and INTID 187. The FUSB302 classifies the attachment and the GPIO owner
 controls the PL8/SY6280 VBUS switch under independent progress and
-attachment leases. The board configuration allows a 500 mA source budget.
+attachment leases. The default is 500 mA. Only the host model has exercised
+the optional 5 V, 1.2 A PD offer. The hub's self-power report says nothing
+about its actual supply or whether it can negotiate PD.
 The USB2 profile accepts an ordinary sink, a sink with a cable termination
 (Rd/Ra) and the Rd/Rd pattern exercised by the ESP32-S3. Source authority is withdrawn on disconnect or VBUS loss.
 VBUS comparator status alone cannot measure delivered current or establish
@@ -40,7 +42,9 @@ and UVC mode selection and frame acquisition. To pass a borrowed frame to
 a decoder, [copy its slices](../../include/sunstone_usb_camera.h) into
 application storage and release its token even if the copy fails.
 The [vision application](../../apps/vision-control/README.md#use-a-usb-webcam)
-uses this path. Live inference still needs a camera check.
+uses this path. In the host model, a refused VGA queue woke the application
+and it selected 320 × 240 on the same camera and received a complete frame.
+Live inference still needs a camera check.
 
 In the host model, holding
 a receive buffer and delaying a write on one port left three others free

@@ -2,8 +2,8 @@
 
 The CPU runs the USB Video Class (UVC) host protocol on FreeRTOS. The class
 supports MJPEG and YUYV frame descriptors, version-dependent probe controls,
-and USB 2 isochronous or bulk streaming endpoint selection. It is implemented
-and host-tested; physical camera operation remains unqualified.
+and USB 2 isochronous or bulk streaming endpoint selection. See the
+[USB status](status/usb.md) for physical camera coverage.
 
 The owner task parses descriptors with `sunstone_uvc_descriptors`. It selects a
 mode and drives `sunstone_uvc_negotiate_begin` and
@@ -36,6 +36,12 @@ End-of-frame also marks complete frames. Payload errors, malformed headers, lost
 frames until the next frame identifier. If a failed transfer has no trustworthy
 header, the class also discards the first subsequent observed frame before
 resynchronizing.
+
+If no listed mode matches or the queue cannot hold the selected mode, the
+application wakes and acquire returns `-1`. Selecting another mode on the same
+camera clears that refusal immediately. Acquire returns `0` while waiting for a
+frame. The host does not retry the refused mode on every poll. A failed stream
+or control stall still requires reattachment.
 
 The application calls `ss_usb_camera_open` with the number of completed
 frames it needs to retain. The class adds one slot for the frame under

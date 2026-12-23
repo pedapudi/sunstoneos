@@ -1,12 +1,10 @@
 # TYPEC24 host power and DisplayPort negotiation
 
 The FUSB302 and SY6280 on the Orange Pi Zero 3W control attachment and VBUS
-for the exposed TYPEC24 connector. The native provider selects a fixed USB
-source/data-host role at default current. It supplies a fresh attachment token
-to the USB2 host controller. An optional USB Power Delivery (PD) profile negotiates
-a fixed 5 V contract and four-lane DisplayPort alternate mode. Both profiles
-have different physical evidence. Port 3-3 has attached USB source runs
-with an ESP32-S3. The DisplayPort profile needs a physical sink run.
+for the exposed TYPEC24 connector. The OS is a USB2 data host and supplies
+default USB power (500 mA). It can offer 5 V at up to 1.2 A to a USB Power
+Delivery (PD) sink on a qualified supply. DisplayPort uses a separate profile.
+The physical USB runs used default power. Both PD profiles need hardware tests.
 See [USB evidence](status/usb.md#evidence).
 
 The implementation uses the shared byte I2C engine on S_TWI1, the native pin
@@ -22,7 +20,7 @@ open-drain interrupt. PL8 enables the SY6280 switch with a high output. The
 switch connects VCC5V to VBUS_TYPEC; its enable has a 100 kΩ pulldown.
 TYPEC16 is a separate power-input/USB0 connector.
 
-The SY6280 data sheet revision 1.0E distinguishes two parts. SY6280 discharges
+The [SY6280 data sheet](https://www.silergy.com/zh/download/downloadFile?ftype=note&id=4369&type=product#page=7) revision 1.0E distinguishes two parts. SY6280 discharges
 its output when disabled; SY6280A does not. Both block reverse current while
 disabled. The 4.7 kΩ current-setting resistor gives a nominal limit near 1.45 A,
 which does not establish the board's available power budget. The admitted image
@@ -45,9 +43,10 @@ code 38 for the Rd/open boundary, with a 100 µs settling interval after a
 measurement change. CC means configuration channel; Rd identifies a sink
 termination, and Ra identifies a cable termination. The provider accepts one Rd with the other pin open, or Rd on
 both pins for a USB 2.0 debug accessory. The OS also accepts Rd with Ra on
-the other pin in either orientation. Only the 500 mA USB2-only profile
-allows this. USB Type-C 2.0 tables 4-4 and 4-10 permit a D+/D− source
-at this current to leave VCONN off. A device that needs VCONN cannot rely
+the other pin in either orientation with either USB2 power setting.
+The D+/D− path leaves VCONN off (USB Type-C 2.0 tables 4-4 and 4-10).
+The Rd/Rd accessory has no unique PD wire and stays at default power.
+A device that needs VCONN cannot rely
 on this path. Ra on both pins never authorizes VBUS.
 
 The A733 manual section 18.11.7 gives S_TWI1 the TWI0 register map at
@@ -80,9 +79,7 @@ disabled functions. Mapping checks precede native S_TWI1 access.
 
 The privileged image must establish electrical qualification, Device mappings,
 EL1 security access, stable pin-bank power, remote-controller exclusion and
-independent recovery from a stalled interconnect. Nonzero qualification and
-recovery identities refer to those image-owned facts; they do not discover or
-prove them. No runnable image may invent these identities to enable the port.
+independent recovery from a stalled interconnect.
 
 ## Attachment and independent shutdown
 
@@ -114,14 +111,10 @@ port for good if the provider has not acted. After VBUSOK the provider clears th
 and unmasks only the VBUSOK, comparator-change and overcurrent/temperature
 interrupts. Status reads do not clear them, so INT_N on PL9 stays low after any
 such change, and a low INT_N ends the attachment: the port turns off and starts again. Each attached poll samples
-INT_N. While it is high and the last STATUS0/STATUS1 read is younger than 5 ms,
-the provider publishes from the pin sample alone. Otherwise it reads both status
-registers again, chaining the second read into the poll that completes the
-first, and publishes from that read. The status registers therefore never
-remain unread for longer than 5 ms plus one refresh. A published token contains
-the provider address, owner, attachment generation, polarity and observation
-time. The timestamp is the poll's clock sample, taken before the INT_N read or
-the STATUS0 request. Tokens expire after 10 ms. A short
+INT_N. While it stays high, the provider refreshes the attachment every
+5 ms and reads STATUS0 and STATUS1 together every 50 ms. The token carries
+the provider, owner, generation, polarity, observation time and negotiated
+operating current. It expires after 10 ms. A short
 atomic publication lock and permanent revocation flag protect concurrent host
 snapshot/validation calls; the host never reads mutable service fields.
 
@@ -134,7 +127,7 @@ While VBUS is on, the GPIO task drops it when the progress or attachment lease
 lapses, whatever the provider does. PL9 is an EINT at level low, on GPIOL's
 interrupt (INTID 230). In the OS image both tasks sleep on precise deadlines
 and that interrupt ([`typec-wait.h`](../apps/os/typec-wait.h)). In a modeled
-100 ms of attached monitoring, each task wakes 20 times, with 20 status
+100 ms of attached monitoring, each task wakes 20 times, with 20 attachment
 refreshes. With an empty port neither task wakes. A restored one-tick loop
 wakes the GPIO task 99 times in either case. Physical scheduler latency remains
 unqualified.
@@ -179,12 +172,25 @@ disconnect on the root port.
 
 ## Bounded PD and DisplayPort profile
 
-Set `electrical.displayport=1` before native construction to enable the PD2
-source/data-host profile. Its qualified source range is 4.75–5.25 V, with at least
-500 mA available. It advertises one fixed 5 V, 500 mA power object and accepts
-only a matching current request. The existing electrical qualification supplies
-the power budget; PD messages cannot increase it. The image must exclude USB3
-and hold COMB0 ownership before negotiation can configure the partner for DP.
+The [board device tree](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-zero3w.dts#L2612-L2623)
+lists 500 mA and 1.2 A at 5 V. For the 6 W profile configure
+`-DSUNSTONE_USB_PD_6W_QUALIFIED=ON` only on a system where measured VBUS
+settles to 4.75–5.25 V within 100 ms of VBUSOK and stays in range at 1.2 A
+under simultaneous board load. Include the input supply and cables in that
+check. This option asserts those conditions. The FUSB302 cannot measure them.
+
+USB2 offers one fixed 5 V, 1.2 A object. The sink must explicitly request
+power. Default Rp stays in effect until the sink acknowledges PS_RDY.
+The source then selects the Type-C 1.5 A signal as required during the
+contract. The sink is still bound by the contract. The CC token's `pd_ma`
+reports the agreed operating current in mA, or zero without a contract.
+It cannot measure draw. USB descriptor limits and the
+[bus-powered hub budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
+stay the same.
+
+The independent DisplayPort profile uses `electrical.displayport=1` with
+USB2-only mode off, a fixed 5 V, 500 mA offer and the same 4.75–5.25 V
+range. The image must exclude USB3 and hold COMB0 before configuring DP.
 
 The existing Type-C task services the real FUSB302 through the already-owned
 S_TWI1 engine. Each FIFO transfer is one bounded I2C transaction, with a
@@ -194,22 +200,23 @@ single-byte API remains available. FUSB302 hardware sends GoodCRC acknowledgment
 software verifies received CRC32, SOP framing, message identifiers, roles and
 protocol fields before advancing negotiation.
 
-After accepting the fixed power contract, the provider sends Discover Identity,
+Only the DisplayPort profile proceeds to Discover Identity,
 Discover SVIDs, Discover Modes, Enter Mode, DP Status and DP Configure. SVID is
 the protocol's alternate-mode identifier; the DP value is `0xff01`. The provider
 selects a supported four-lane pin assignment C or E, accounts for partner plug
 versus receptacle capability fields, and requires the Configure acknowledgment.
 Both CC orientations select their corresponding FUSB302 transmit pin.
 
-Each message wait is bounded by 30 ms, including receive processing and duplicate
-traffic. Negotiation ends at the latest one second after PD service starts. There is one negotiation attempt. Unsupported
-requests, negative responses, malformed packets, bus failure or expiry permanently
-revoke Type-C admission and enter the existing retained shutdown path. Hardware
-packet retries are limited to the FUSB302's three retries; software does not
-restart the session. The independent GPIO task remains responsible for VBUS.
+Discovery starts after 120 ms. With no acknowledgment, the source waits
+120 ms after each hardware retry failure and stops after 50 offers. A
+non-PD device keeps default power. After acknowledgment, the exchange has
+a one-second deadline and individual response waits have 30 ms limits.
+In USB2 mode a sink can request the offer again. A refused increase leaves
+a valid contract in force. An initial over-budget request leaves default
+power until detach. Protocol faults and timeouts revoke admission and
+trigger shutdown. The separate GPIO task still supervises VBUS.
 
-`a733_typec_dp_snapshot` publishes a copied token after Configure succeeds.
-The token binds the permanent provider, owner, attachment generation, CC polarity,
+The DisplayPort token binds the permanent provider, owner, attachment generation, CC polarity,
 pin assignment, HPD level and HPD event sequence. HPD means Hot Plug Detect;
 its state comes from DP Status and Attention messages because the A733 HPD pad
 is unconnected. The attachment generation stays fixed. The event sequence increases on a published-mode HPD level change or an HPD
@@ -226,10 +233,16 @@ Identity, freshness or underlying provider loss closes admission permanently.
 The DP consumer owns the separate exclusive COMB0 lease and retains display
 resources when its token becomes invalid.
 
-The limited profile excludes power/data-role swaps, VCONN, electronically marked
-cables, higher-power contracts and automatic renegotiation. A missing DP SVID in
+Neither profile implements role swaps, VCONN sourcing, cable messaging or
+PD Hard Reset recovery. A missing DP SVID in
 the bounded discovery response is a retained refusal. DP controller/PHY setup,
 AUX, link training and visible output belong to the display consumer.
+
+See [USB PD 2.0 v1.3](https://www.hwwiki.net/lib/exe/fetch.php?media=%E6%A0%87%E5%87%86%3Ausb%3Apd%3Ausb_pd_r2_0_v1.3_-_20170112.pdf)
+(12 January 2017, §§6.3.4, 6.4.2, 6.5.4, 6.6.4, 6.9.2.1.9, 8.3.3.2 and tables
+10-2/3) and [USB Type-C 2.0 §4.6.2.4](https://www.usb.org/sites/default/files/USB%20Type-C%20Spec%20R2.0%20-%20August%202019_0.pdf#page=222).
+The PD document is a reference only, SHA-256
+`13ec64f288c9fc6607cbb7d8cc02ccc202dceeec475298f5b44de904663745cf`.
 
 The [source manifest](typec-pd-sources.json) pins the board Linux FUSB302, TCPM,
 PD definitions and DisplayPort references. The adapted code runs on the native
@@ -246,14 +259,18 @@ authority loss, external VBUS refusal, retained I2C failure, stale observation,
 invalid tokens and brief registry contention, and the compiled adapter passed
 both single-core and SMP configurations. The trace preserved S_TWI0's shared
 clock/reset bits, selected 100 kHz I2C, held VCONN off, selected source/data-host
-role, and waited more than 120 ms before enabling power. The composition has no
-retained check; it is in [the evidence file](evidence/typec.jsonl).
+role, and waited more than 120 ms before enabling power. See the
+[attachment evidence](evidence/typec.jsonl).
 
-The USB2 host application must pin the first token generation, snapshot and
-validate before protocol progress, and retain its DMA objects on provider loss.
-A host fault must not suspend either Type-C task. The usable image also needs
-a qualified power source, exact switch population and threshold bounds, an
-attached USB device, and independent recovery.
+The [native model](../checks/a733-typec-native.py) exercises a 1.2 A contract,
+a refused increase after a fresh offer, a 900 mA request after an unanswered
+offer, and rejection of a 1.21 A request on initial contact. It models the
+FUSB302 and the sink. Physical response timing, load regulation, interoperability
+and fault recovery remain open.
+
+The host validates the first attachment before starting its controller. It
+retains DMA objects on provider failure. A host fault must leave both Type-C
+tasks running.
 
 The PD software evidence is under
 `~/.cache/sunstoneos/evidence/typec-pd-20261020/`. The real CC monitor, PD service,
@@ -265,7 +282,7 @@ and the original negotiation deadline. Electrical admission and task authority
 are modeled; these results do not qualify a cable, power source or display.
 
 The native composition additionally executes the actual pin, PMIC, clock, rail,
-TWI and lower MMIO adapter paths with PD disabled. It verifies the byte API and
+TWI and lower MMIO adapter paths. It verifies the byte API and
 a three-byte repeated-START read, intermediate ACKs, final NACK and completed
 STOP. The affected 26 MHz configuration verifies a source-derived 100 kHz I2C
 rate. Frozen inputs, artifacts and checkpoints preserve the exact executable

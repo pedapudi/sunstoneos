@@ -1,13 +1,13 @@
 # SunstoneOS handoff
 
-**22 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
+**23 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On port 3-1, 30 fps vision replay and
 1 kHz control met every deadline for one minute while the GPU ran independent
 work. Port 3-3 closed a mono capture and reused its DMA channel for
 stereo playback with the header disabled. On 3-1 the [decoder API](video-decode-os.md#decode-an-h264-or-hevc-sequence)
 returned exact pixels for a 640 × 480 H.264 IDR and two dependent P pictures.
-Rebuild callers for the larger `ss_video_decode_sequence_done` result. Live inputs, external
+It also decoded a standalone HEVC IDR twice on one open. Live inputs, external
 timing and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
@@ -34,7 +34,10 @@ Port 3-3 proved autonomous power-on into a slot that stops on completion.
 Port 3-1 proved boot-once. Its independent power-on check remains open.
 The [hub and keyboard](status/usb.md) are on 3-1. The host mounted the
 keyboard on downstream port 3. Input through the hub and hotplug remain open.
-The ESP32-S3 is directly attached to 3-3.
+The ESP32-S3 is directly attached to 3-3. Keep default USB power on both
+boards. The [6 W profile](typec.md#bounded-pd-and-displayport-profile) has
+model coverage. It needs measurements at the connector under load and
+a PD sink to verify message timing, negotiated power and recovery.
 No MIPI camera or panel is attached. The board has no built-in microphone.
 
 ## Subsystem status
@@ -54,7 +57,7 @@ passed all of them. Host models check software behavior. Only the
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI transfers, timers and immediate ADC reads. Port 3-3 also completed interrupt-driven fresh reads | External UART and SPI peers, signal measurements and recovery with real sensors |
-| [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover [USB and header CAN](can.md). | Concurrent camera and control timing, removal under load and additional devices |
+| [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover camera mode recovery and [USB and header CAN](can.md). | Concurrent camera and control timing, removal under load and additional devices |
 | [Storage](status/storage.md) | 200 MHz SDR104 reads on both ports, scoped writes, remount, recovery after two resets and card boot | Interrupted installation, updated filesystem behavior and longer service operation |
 | [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and emulated voice during Wi-Fi uploads | External access-point loss, scan recovery under load, real headset capture and long sessions |
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
