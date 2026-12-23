@@ -45,7 +45,8 @@ int ss_usb_camera_acquire(struct ss_usb_camera_frame *frame)
         .completed_us = now / COUNTER_PER_US, .no_slot_drops = 3
     };
     if (held == 3) {
-        if (is("bad-slice")) ++parts[1].bytes;
+        if (is("bad-slice")) parts[1].bytes = SIZE_MAX;
+        if (is("short-slice")) --parts[1].bytes;
         if (is("bad-shape")) frame->height = 720;
         if (is("oversize")) frame->bytes = CONTROL_JPEG_BYTES + 1;
         if (is("late")) now = end;
@@ -169,7 +170,7 @@ int main(int argc, char **argv)
     assert(!memory && !held && acquired == releases && opens == closes);
     assert(opens == (unsigned)(!is("camera") && !is("allocate")));
     assert(acquired == ((is("allocate") || is("open")) ? 1u : 3u));
-    if (is("release") || is("bad-shape") || is("bad-slice") || is("oversize") || is("late"))
+    if (is("release") || is("bad-shape") || is("bad-slice") || is("short-slice") || is("oversize") || is("late"))
         assert(jobs == 1);
     if (!opens || is("open")) assert(!jobs);
     size_t bytes = sizeof(*result) + result->jpeg_bytes;
