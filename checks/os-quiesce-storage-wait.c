@@ -375,11 +375,16 @@ int main(int argc,char **argv)
             puts("PASS bench reader preflight and collected sector zero before card checks");
             return 0;
         }
-        /* A resolved file with 65 adjacent 64 KiB clusters in the cached FAT sector. */
+        /* This fixture starts after mount. Size the volume for the file so
+         * its last cluster is the last legal one in the cached FAT sector. */
+        enum { SPC=128, CLUSTERS=(FILE_SECTORS+SPC-1)/SPC };
         uint8_t fat[512]={0};
-        for(unsigned c=2;c<66;++c)fat[c*4]=(uint8_t)(c+1);
+        _Static_assert(CLUSTERS+2<=sizeof fat/4, "file chain must fit one FAT sector");
+        for(unsigned c=2;c<CLUSTERS+1;++c)fat[c*4]=(uint8_t)(c+1);
+        memset(fat+4*(CLUSTERS+1),0xff,4);
         struct fwr_volume volume={.cfg={.device={.read=writer_read},.fat_window=fat},
-            .data_start=8,.total_end=card.sectors,.spc=128,.csize=65536,.fat_sectors=1,.window_valid_sectors=1};
+            .data_start=8,.total_end=8+CLUSTERS*SPC,.clusters=CLUSTERS,.spc=SPC,.csize=SPC*512,
+            .fat_sectors=1,.window_valid_sectors=1};
         struct fwr_cursor cursor={.stamp=1,.first=2,.cluster=2,.size=sizeof out-2};
         size_t got;
         int rc=fwr_read_cursor(&volume,&cursor,"/data",0,out+1,sizeof out-2,&got);
