@@ -56,6 +56,8 @@ struct ss_shared {
     _Atomic uint32_t rto_us;                /* Kernel: a stream socket's current retransmission timeout; 0 before it has
                                                a connection. How long an acknowledgement of sent bytes may take. */
     uint32_t tx_size, rx_size;              /* Written by the kernel before the application sees the page. */
+    uint32_t peer_address;                  /* TCP endpoints in host byte order, set when the rings are mapped. */
+    uint16_t peer_port, local_port;
 };
 
 /* The application's side. Its own indices are kept here as well as published, as the kernel keeps its own. */

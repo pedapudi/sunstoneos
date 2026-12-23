@@ -27,6 +27,10 @@ int ss_tcp_accept(struct ss_tcp *listener, struct ss_tcp **connection);
  * else to do is not held up, and tries again later. Against a peer that does not answer the caller keeps its own limit
  * and closes the connection. NULL: an argument is 0, no memory, or the radio has failed. */
 struct ss_tcp *ss_tcp_connect(uint32_t address, uint16_t port, uint32_t buffer_bytes);
+/* For an accepted or outgoing connection, return 1 and fill each non-NULL output in host byte order.
+ * An outgoing socket reports its destination once the network task assigns a local port, even before the
+ * handshake completes. Return 0 while the open is pending or -1 for a listener or failed connection. */
+int ss_tcp_peer(struct ss_tcp *connection, uint32_t *address, uint16_t *port, uint16_t *local_port);
 /* The IPv4 address, as ss_tcp_connect takes it, that the network's DNS server has for name. It waits for the answer, at
  * most timeout_us, in an OS wait that touches no notification of the calling task. 0: no such name, no answer in time, no network, or a name that is empty
  * or longer than 253 bytes. */

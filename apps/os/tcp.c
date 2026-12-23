@@ -159,6 +159,19 @@ static int opened(struct ss_tcp *t)
     return t->sock ? 1 : -1;
 }
 
+int ss_tcp_peer(struct ss_tcp *t, uint32_t *address, uint16_t *port, uint16_t *local_port)
+{
+    if (t->call.op == SUNSTONE_NET_CALL_LISTEN || t->call.op == SUNSTONE_NET_CALL_ACCEPT) return -1;
+    const int open = opened(t);
+    if (open != 1) return open;
+    if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
+    const struct ss_shared *sh = t->ring.sh;
+    if (address) *address = sh->peer_address;
+    if (port) *port = sh->peer_port;
+    if (local_port) *local_port = sh->local_port;
+    return 1;
+}
+
 /* what is arranged to notify this task: 1. Otherwise something is ready already, perhaps not what this call needs. */
 static int sleeps(struct ss_tcp *t, unsigned what)
 {
