@@ -28,7 +28,7 @@ struct model {
     /* current transfer */
     int cmd_active, data_cmd, dma_on, next_desc, descs, ticks_cc, ticks_dtc, ticks_acd, busy_left, start_pending_reads;
     uint64_t first, bytes;
-    unsigned hold_fifo, fifo_words, reading, stuck_own, fail_cache;
+    unsigned hold_fifo, fifo_words, reading, stuck_own, fail_cache, descriptor_error;
     unsigned prg_polls_left, programming_state;
     /* injections */
     unsigned busy_to, busy_polls, prg_polls, crc_error, card_error_cmd, card_error_stop, idst_error, never_done, hang_busy;
@@ -90,6 +90,7 @@ static void dma_step(void)
         m.fifo_words += d->size / sizeof(uint32_t);
         assert(m.fifo_words <= SUNXI_SMHC_FIFO_DEPTH);
     }
+    if (m.descriptor_error && m.next_desc == 1) d->config |= 1u << 30;
     if (!m.stuck_own || m.next_desc != m.descs - 1) d->config &= ~SUNXI_SMHC_DES_OWN;
     ++m.next_desc;
 }
@@ -443,6 +444,14 @@ static void read_cases(void)
         assert(m.command_count == (m.fail_cache != SUNXI_MMC_DMA_BEFORE + 1));
         if (m.stuck_own) assert(m.next_desc == 1024 && !m.ticks_acd && (desc[1023].config & SUNXI_SMHC_DES_OWN));
     }
+    /* Only the middle descriptor reports an error. All completion bits
+     * arrive and the controller returns the entire chain. */
+    setup_transfer(1, 17, SECTORS, 512, 4);
+    m.descriptor_error = 1;
+    run_read(17);
+    assert(m.next_desc == 3 && !m.ticks_acd && !h.result.dma_status);
+    assert(h.state == SUNXI_MMC_FAULT && h.result.error == SUNXI_MMC_CONTROLLER);
+    assert(!h.result.received && !m.cache_after && h.borrowed == source);
     puts("PASS: exact CMD17/18 reads through 4 MiB, bounds, cache handoff, retained OWN, IDMAC and cache faults");
 }
 

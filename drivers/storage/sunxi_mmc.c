@@ -631,10 +631,17 @@ static int dma_start(struct sunxi_mmc *h)
         wr(h, SUNXI_SMHC_IDIE, 0) && wr(h, SUNXI_SMHC_DMAC, SUNXI_SMHC_DMAC_ON);
 }
 /* Every used descriptor's OWN bit is clear: IDMAC has closed each one. */
-static int dma_closed(const struct sunxi_mmc *h)
+static int dma_closed(struct sunxi_mmc *h)
 {
     unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
-    for (unsigned i = 0; i < n; ++i) if (h->config.dma[i].config & SUNXI_SMHC_DES_OWN) return 0;
+    uint32_t flags = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        flags |= h->config.dma[i].config;
+        if (flags & SUNXI_SMHC_DES_OWN) return 0;
+    }
+    /* A733 manual Table 11-3: DES0[30] reports a transfer error. Check
+     * every read descriptor before counting or publishing any data. */
+    if (h->protocol == P_READ && (flags & (1u << 30))) { fault(h, SUNXI_MMC_CONTROLLER); return 0; }
     return 1;
 }
 /* OWN writeback measures delivery into the FIFO. A733 manual 11.3.8.16
