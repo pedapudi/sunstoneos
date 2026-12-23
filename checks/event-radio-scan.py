@@ -49,7 +49,7 @@ def main():
     producer_unit = enum+'\n'+declarations+'\n'+'\n'.join(function(producer, name) for name in
         ('publish_state', 'os_radio_scan_step', 'ss_radio_status'))
     runtime_unit = runtime[runtime.index('struct os_waiter {'):runtime.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(runtime, name) for name in
-        ('os_notify_waiter', 'os_wake', 'os_application_wake_main', 'os_wait_begin', 'os_wait_end',
+        ('os_notify_waiter', 'os_application_wake_task_locked', 'os_wake', 'os_application_wake_main', 'os_wait_begin', 'os_wait_end',
          'application_wait_event', 'call_unless', 'application_wait_until_unless', 'application_wait_until', 'ss_wait_until', 'ss_usb_wait'))
     def build(where, radio_app=app, radio_producer=producer_unit, os_wait=runtime_unit):
         where.mkdir(parents=True, exist_ok=True)

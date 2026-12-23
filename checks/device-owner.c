@@ -11,7 +11,12 @@ static void notify(void *);
 #include <stddef.h>
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);
 int os_application_wait_overdue(int (*ready)(void *),void *context);
-void os_application_wake_task(TaskHandle_t task);
+void os_application_wake_task_locked(TaskHandle_t task);
+static unsigned locked,entries;
+#undef taskENTER_CRITICAL
+#undef taskEXIT_CRITICAL
+#define taskENTER_CRITICAL() do { assert(!locked); locked=1; ++entries; } while(0)
+#define taskEXIT_CRITICAL() do { assert(locked); locked=0; } while(0)
 int os_service_started(enum os_service);
 int os_service_open(enum os_service);
 void os_service_ready(enum os_service);
@@ -48,7 +53,15 @@ int sunstone_deadline_register(void){return deadline_slots;}
 void vTaskSuspend(TaskHandle_t t){(void)t;longjmp(asleep,1);}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &stopping;}
 static void notify(void *task){assert(task==&owner);++wakes;}
-void os_application_wake_task(TaskHandle_t task){assert(task==&stopping);}
+static struct os_owner_call *completion;
+void os_application_wake_task_locked(TaskHandle_t task)
+{
+    assert(locked&&task==&stopping);
+    if(completion){
+        assert(call_done(completion)&&completion->result==42&&!owner.committed_us);
+        completion=NULL;
+    }
+}
 static uint64_t slept_until;
 static int wake_returns;
 int sunstone_deadline_wait_until(uint64_t until){slept_until=until;if(wake_returns)return 0;longjmp(asleep,1);}
@@ -102,6 +115,13 @@ int main(int count,char **arguments)
         return 0;
     }
     if(which=='d'){
+        /* One critical section covers queue accounting and the wake. */
+        struct os_owner_call call={.owner=&owner,.waiter=xTaskGetCurrentTaskHandle()};
+        completion=&call;
+        owner.committed_us=6000;
+        const unsigned before=entries;
+        os_owner_finish(&call,42);
+        assert(entries==before+1&&!locked&&!completion);
         /* A call is certified for the owner's bound from now, and later calls for their bounds past the work ahead. */
         owner.bound_us=1000;clock_us=5000;started=1;
         assert(os_owner_call(&owner,1,&ten)==11&&certified_waits==1&&last_until==6000&&!overdue_waits&&!owner.committed_us);
