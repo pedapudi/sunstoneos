@@ -23,7 +23,7 @@ SERIAL_CHECKS marks pure-host checks that the gate runs one at a time.
 A check covers the files it uses, as far as its text shows them (covered): the paths that its code names, the checks/
 scripts and modules it uses and what their code names, the files that a tool it uses reads, every #include reached from
 a source, and a file name looked up in the directories that the code names. A directory itself is an input only of a
-script that lists directories. Comments and docstrings are prose and select nothing. The rule was compared with the
+script that lists directories. Comments, docstrings and literal argument help select nothing. The rule was compared with the
 files that each check of a full gate opened (2026-12-16): what it cannot see is declared in CHECK_INPUTS.
 Changed paths are relative to the repository root; a directory selects every check that covers a path below it.
 A check whose GATE_RUNS name an image, or that configures a build itself, also covers the CMake files, kernel patches and linker scripts that the gate's
@@ -378,11 +378,16 @@ LISTING = {'glob', 'rglob', 'iterdir', 'listdir', 'scandir', 'walk', 'copytree',
 @functools.lru_cache(maxsize=None)
 def code_names(text):
     """What the code of a Python file names: the path-like words of its strings, the modules it imports, and whether it
-    lists directories and whether it configures a build (with cmake, or the host script or tool that runs it). Comments and docstrings are prose, and the gate declarations (GATE_*) name no repository inputs."""
+    lists directories and whether it configures a build (with cmake, or the host script or tool that runs it).
+    Comments, docstrings and literal argument help are prose. The gate declarations (GATE_*) name no repository inputs."""
     tree = parse(text)
     skipped = {id(child) for node in tree.body if isinstance(node, ast.Assign)
                and any(isinstance(t, ast.Name) and t.id.startswith('GATE_') for t in node.targets) for child in ast.walk(node)}
-    skipped |= {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}     # a string that is a statement
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Expr):
+            skipped.add(id(node.value))     # a string that is a statement
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'add_argument':
+            skipped.update(id(k.value) for k in node.keywords if k.arg == 'help' and isinstance(k.value, ast.Constant))
 
     def joined(node):
         """The literal tail of a path expression: 'apps/os/x.c' for ROOT / 'apps' / 'os/x.c'."""

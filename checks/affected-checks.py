@@ -200,9 +200,14 @@ def main():
     write('include/device.h', '#define DEVICE 1\n')
     write('drivers/device.c', '#include "device.h"\n')
     write('checks/device.py', '"""Device fixture."""\nCHECK_INPUTS = ("drivers/device.c",)\nprint("fixture")\n')
+    write('tools/example.py', 'print("example")\n')
+    write('tools/default.py', 'print("default")\n')
     write('checks/image.py', '"""Image fixture."""\nimport argparse\np = argparse.ArgumentParser()\n'
+          'p.add_argument("--tool", default="tools/default.py", help="see tools/example.py for usage")\n'
           'p.add_argument("--image", required=True)\nCHECK_INPUTS = ("drivers/device.c",)\np.parse_args()\n')
     base = commit('Base inputs')
+    assert not select('--changed', 'tools/example.py')['checks']
+    assert [c['check'] for c in select('--changed', 'tools/default.py')['checks']] == ['image.py']
     selected = select('--changed', 'include/device.h')
     assert selected['baseline'] == 'sup'
     assert [c['check'] for c in selected['checks']] == ['device.py', 'image.py']
