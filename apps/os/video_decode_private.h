@@ -114,6 +114,14 @@ static inline int timely(void){return video_unit_timely(vd.limit);}
 static inline int refuse(unsigned step,uint32_t value){return video_unit_refuse(&vd.u,step,value);}
 static inline int stopping(void){return video_unit_stopping(&vd.u);}
 
+/* Pack the visible rows and return the start of the next plane. */
+static inline uint8_t *vd_copy_plane(uint8_t *dst,const uint8_t *src,size_t stride,size_t width,size_t rows)
+{
+    if(width==stride)memcpy(dst,src,width*rows);
+    else for(size_t row=0;row<rows;++row)memcpy(dst+row*width,src+row*stride,width);
+    return dst+width*rows;
+}
+
 int vd_faults_clear(void);
 int vd_fault(unsigned step,uint32_t value);
 int vd_admit(const struct a733_video_platform_config *,uint64_t *);

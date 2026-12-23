@@ -504,10 +504,9 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
     os_accel_event(OS_ACCEL_DECODER, OS_ACCEL_COMPLETE, 0);
     /* The active pixels: Y rows, then Cb and Cr rows from the chroma buffer (Cb then Cr, stride / 2). */
     const uint32_t w=vd.width,h=vd.height,cb=vd.stride*vd.rows/4u;
-    for(uint32_t y=0;y<h;++y)memcpy(dst+(size_t)y*w,b[1].cpu+(size_t)y*vd.stride,w);
+    uint8_t *out=vd_copy_plane(dst,b[1].cpu,vd.stride,w,h);
     for(uint32_t plane=0;plane<2;++plane)
-        for(uint32_t y=0;y<ch;++y)
-            memcpy(dst+(size_t)w*h+(size_t)plane*cw*ch+(size_t)y*cw,b[2].cpu+(size_t)plane*cb+(size_t)y*(vd.stride/2u),cw);
+        out=vd_copy_plane(out,b[2].cpu+plane*cb,vd.stride/2u,cw,ch);
     RECORD(storage_digest_bytes(dst,active,o->sha256);)
     o->width=w;o->height=h;o->output_bytes=active;o->status=r->status;o->done_ticks=ss_counter_ticks();
     decode_record();
