@@ -6,20 +6,18 @@
  * Pass it to the runner as --input stream=PATH. */
 #include "return-check.h"
 #include "sunstone_app.h"
-#include "sunstone_video_decode.h"
+#include <string.h>
 #include "FreeRTOS.h"
 #include "task.h"
 
 #if SUNSTONE_VDEC_CODEC == 264
-#include "a733_video_h264.h"
 #define CHECK_MAIN h264_decode_main
 #define CHECK_INIT h264_decode_init
-#define PICTURE_BYTES A733_H264_OUTPUT_BYTES
+#define PICTURE_BYTES 2304u
 #else
-#include "a733_video_hevc.h"
 #define CHECK_MAIN hevc_decode_main
 #define CHECK_INIT hevc_decode_init
-#define PICTURE_BYTES A733_HEVC_PICTURE_BYTES
+#define PICTURE_BYTES 460800u
 #endif
 /* The report and the packed pixels of the fixture's two pictures (return-host.py), which the service writes behind it. */
 #define PICTURES 2u
@@ -40,7 +38,7 @@ void CHECK_MAIN(void)
     int directory = 0;
     void *in = NULL, *out = NULL;
     if (ss_file_stat("/input/stream", &stream_bytes, &directory) || directory ||
-        !stream_bytes || ss_memory_acquire(stream_bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &in) != SS_MEMORY_OK ||
+        !stream_bytes || stream_bytes > UINT32_MAX || ss_memory_acquire(stream_bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &in) != SS_MEMORY_OK ||
         ss_memory_acquire(REPORT_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &out) != SS_MEMORY_OK)
         ss_fail(2);
     const int fd = ss_file_open("/input/stream", SS_FILE_READ);
@@ -55,9 +53,26 @@ void CHECK_MAIN(void)
         ss_progress();
         vTaskDelay(1);
     }
+    struct ss_video_decode_sequence job={
+        .codec=SUNSTONE_VDEC_CODEC,.input_base=(uintptr_t)in,.input_bytes=(uint32_t)stream_bytes,
+        .output_base=(uintptr_t)out,.output_offset=sizeof(*report),.output_bytes=PICTURES*PICTURE_BYTES
+    };
+#if SUNSTONE_VDEC_CODEC == 265
+    if(stream_bytes<=4)ss_fail(2);
+    memcpy(&job.first_picture_bytes,in,4);
+    job.input_offset=4;
+    job.input_bytes-=4;
+#endif
+    struct ss_video_decode_sequence_done done;
     report->opened = ss_video_decode_open();
-    report->decoded = report->opened == 1 ?
-        vdec_check_sequence(in, (size_t)stream_bytes, report, REPORT_BYTES) : -1;
+    report->decoded = report->opened == 1 ? ss_video_decode_sequence_until(&job,&done,0) : -1;
+    if(report->decoded==1){
+        report->pictures=done.pictures;
+        report->picture_bytes=done.picture_bytes;
+        report->requested=done.requested;
+        report->stray=done.stray;
+        memcpy(report->frame,done.frame,sizeof(done.frame));
+    }
     report->closed = ss_video_decode_close();
     (void)ss_video_decode_fault(&report->fault,&report->fault_value);
     const uint64_t bytes = sizeof(*report) + (uint64_t)report->pictures * report->picture_bytes;
