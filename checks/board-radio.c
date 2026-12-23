@@ -468,7 +468,7 @@ struct net_sock *net_tcp_connect(struct net *n,uint32_t addr,uint16_t port,const
     const unsigned peer=addr==ipv4(lan_address)&&port==LAN_PORT?PEER_LOCAL:addr==ipv4(answer)&&port==DATA_PORT?PEER_HTTP:0u;
     assert(peer);return sock_open(peer,o->tx_size,o->rx_size);
 }
-/* The OS services' socket calls (radio.c owner_calls): no service posts one in these builds. */
+/* The owner handles an accept after link loss without consulting TCP. */
 struct net_sock *net_tcp_listen(struct net *n,uint16_t port,const struct net_sock_opts *o,unsigned backlog)
 {(void)n;(void)port;(void)o;(void)backlog;assert(0);return NULL;}
 struct net_sock *net_tcp_accept(struct net_sock *listener){(void)listener;assert(0);return NULL;}
@@ -1697,11 +1697,15 @@ int main(void)
         app.station.netdev.initialized=1;app.station.netdev.net=&fake_net;
         app.station.supplicant.initialized=1;app.station.supplicant.state=AIC8800_SUPPLICANT_AUTHORIZED;
         app.station.transport.supplicant=&app.station.supplicant;app.station.transport.security=&app.station.security;
+        struct net_sock listener={0};
+        struct sunstone_net_call accept={.op=SUNSTONE_NET_CALL_ACCEPT,.task=client_task,.sock=&listener};
+        assert(sunstone_net_call_post(&accept));
         app.station.wifi.link=AIC8800_WIFI_LINK_DOWN;app.station.wifi.state=AIC8800_WIFI_READY;
         app.station.netdev.link_lost=1;app.station.netdev.parked=1;net_has_address=0;
         station_result=A733_STATION_NETWORK;
         /* Poll 1: detects link_lost -> RECOVER_PARK -> parks -> switches to MANAGEMENT on next poll. */
         assert(board_radio_poll(&app)==BOARD_RADIO_PENDING&&app.recover==RECOVER_RETIRE&&park_calls==parks0+1);
+        assert(atomic_load(&accept.state)==SUNSTONE_NET_CALL_DONE&&!accept.result);
         assert(!disconnect_calls); /* unsolicited disconnect already brought wifi.link to LINK_DOWN */
         station_result=A733_STATION_MANAGEMENT;
         /* Poll 2: RECOVER_RETIRE calls retire_security. */
