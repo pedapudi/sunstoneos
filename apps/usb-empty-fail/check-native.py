@@ -99,7 +99,7 @@ for case in cases:
              'board_checks': 0, 'counter_reads': 0, 'terminal': None}
     names = ['os_service_open', 'board_service_deadline_register', 'board_live', 'ss_progress', 'a733_smp_counter', 'os_storage_settled',
              'ss_file_open', 'ss_file_read', 'ss_file_close', 'application_wait_event', 'ss_fail', 'ss_fail_value',
-             'ss_finish', 'os_usb_host_state', 'sunstone_crumb']
+             'ss_finish', 'os_usb_host_state']
     hooks = {image.address(name): name for name in names}
 
     def ret(value=0):
@@ -123,7 +123,7 @@ for case in cases:
             state['board_checks'] += 1
             ret(case != 'board-dead' and not state.get('board_lost') and
                 not (case == 'board-lost-checkpoint-ready' and state['board_checks'] >= 2))
-        elif name in ('ss_progress', 'sunstone_crumb'):
+        elif name == 'ss_progress':
             ret()
         elif name == 'a733_smp_counter':
             state['counter_reads'] += 1
