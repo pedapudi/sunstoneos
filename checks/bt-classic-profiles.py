@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Classic HID channel order, report framing, the SDP serial endpoint and
+"""Verify Classic HID channel order, report framing, A2DP streams, the SDP serial endpoint and
 the resident HFP gateway's reconnection between connections."""
 import argparse
 from pathlib import Path
@@ -8,6 +8,18 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = [
+    'drivers/bluetooth/bt_hid_host.c',
+    'drivers/bluetooth/bt_avdtp.c',
+    'drivers/bluetooth/bt_avrcp.c',
+    'drivers/bluetooth/bt_sdp_server.c',
+    'drivers/bluetooth/bt_l2cap.c',
+    'drivers/bluetooth/bt_h4.c',
+    'apps/os/bluetooth-classic-audio.c',
+    'include/bt_avdtp.h',
+    'include/bt_avrcp.h',
+    'include/bt_sdp_server.h',
+    'include/bt_l2cap.h',
+    'include/bt_h4.h',
     'checks/bt-classic-profiles.c',
     'checks/bt-classic-owner.c',
     'checks/bt-classic-reconnect.c',
@@ -23,7 +35,6 @@ CHECK_INPUTS = [
     'drivers/bluetooth/security-source.py',
     'drivers/bluetooth/security-source.json',
     'include/sunstone_classic.h',
-    'drivers/bluetooth/bt_hid_host.c',
     'drivers/bluetooth/bt_classic_inquiry.c',
     'drivers/bluetooth/bt_spp.c',
     'include/bt_hid_host.h',
@@ -53,12 +64,14 @@ def main():
     subprocess.run([sys.executable, ROOT / 'drivers/bluetooth/security-source.py',
                     '--source', options.security, '--output', security], check=True)
     owner = options.output.resolve() / 'classic-owner'
+    owner_drivers = [ROOT / 'drivers/bluetooth' / (name + '.c') for name in
+                     ('bt_hid_host', 'bt_avdtp', 'bt_avrcp', 'bt_sdp_server', 'bt_l2cap', 'bt_h4')]
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',
                     '-fsanitize=address,undefined', '-fno-pie', '-no-pie',
                     '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                     '-I', ROOT / 'checks/npu-startup-host', '-I', ROOT / 'include',
                     '-I', security, ROOT / 'checks/bt-classic-owner.c',
-                    ROOT / 'drivers/bluetooth/bt_hid_host.c', '-o', owner], check=True)
+                    '-Wno-misleading-indentation', *owner_drivers, '-o', owner], check=True)
     subprocess.run([owner], check=True)
     reconnect = options.output.resolve() / 'classic-reconnect'
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g',

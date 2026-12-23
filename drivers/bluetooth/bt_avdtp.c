@@ -617,6 +617,7 @@ int bt_avdtp_send(struct bt_avdtp *q,uint8_t *packet,size_t bytes,uint64_t deadl
     packet[12]=(uint8_t)frames;
     uint64_t serial;
     const int result=bt_l2cap_send(q->l2cap,q->media,packet,bytes,deadline,&serial);
+    if(result<0)return fail(q,BT_AVDTP_LOWER);
     if(result==1) {
         ++q->rtp.sequence;
         q->rtp.timestamp+=samples;

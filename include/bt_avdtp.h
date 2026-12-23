@@ -98,6 +98,7 @@ uint64_t bt_avdtp_deadline(const struct bt_avdtp *,uint64_t until);
 /* A caller-owned packet starts with BT_AVDTP_SBC_HEADER bytes for RTP/SBC,
  * followed by one to fifteen whole SBC frames. Send fills the header and the
  * lower worker copies the packet once. 1 queued, 0 backpressure, -1 refused.
+ * A local refusal leaves error clear. Security and lower failures set it.
  * The size limit is the connected peer's negotiated L2CAP media MTU. */
 size_t bt_avdtp_media_mtu(const struct bt_avdtp *);
 int bt_avdtp_send(struct bt_avdtp *,uint8_t *packet,size_t bytes,uint64_t deadline);

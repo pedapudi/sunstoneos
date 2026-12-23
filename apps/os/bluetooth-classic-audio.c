@@ -279,9 +279,16 @@ int os_classic_audio_pump(void)
         if (bt_avdtp_pump(avdtp) < 0) return -1;
         if (previous != avdtp->media_retired || before != avdtp->stream)
             ++audio.progress;
-        if (audio.profile == SS_CLASSIC_A2DP_SOURCE && audio.pending &&
-            avdtp->media_retired == audio.retire_after) {
-            audio.result = 0;
+        /* SUSPEND keeps the format. CLOSE and ABORT can leave signaling up
+         * while the peer replaces the media channel and its configuration. */
+        if (audio.configured && avdtp->stream != BT_AVDTP_STREAMING && avdtp->stream != BT_AVDTP_OPEN) {
+            audio.configured = 0;
+            if (avdtp->source) os_classic_set_tx_mtu(0);
+        }
+        /* The source has one packet in flight. Channel release retires
+         * failed packets too, but only a successful send advances the count. */
+        if (avdtp->source && audio.pending && (!avdtp->media || avdtp->media_retired == audio.retire_after)) {
+            audio.result = avdtp->media_retired != audio.retire_after;
             audio.have_result = 1;
         }
     }
@@ -321,6 +328,8 @@ int os_classic_audio_send(uint8_t *packet, size_t bytes, uint64_t deadline)
     if (audio.profile == SS_CLASSIC_A2DP_SOURCE) {
         if (audio.source->stream == BT_AVDTP_OPEN) return 0;
         result = bt_avdtp_send(audio.source, packet, bytes, deadline);
+        if (result < 0 && !audio.source->error)
+            return audio.publish(SS_CLASSIC_TRANSMITTED, 1, 0, NULL, 0);
         if (result == 1) audio.retire_after = audio.source->media_retired + 1;
     } else if (audio.profile == SS_CLASSIC_AVRCP && bytes == 2) {
         result = bt_avrcp_send(audio.control, packet[0], packet[1], deadline);

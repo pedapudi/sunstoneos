@@ -280,6 +280,12 @@ static int service(void *context, uint64_t acl, uint16_t uuid, uint8_t server)
     return psm(context, acl, 3, 0);
 }
 
+void os_classic_set_tx_mtu(size_t mtu)
+{
+    atomic_store_explicit(&classic.tx_mtu, mtu, memory_order_release);
+    atomic_store_explicit(&classic.accepting_io, mtu != 0, memory_order_release);
+}
+
 static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned restored,
                    const void *data, size_t bytes)
 {
@@ -300,15 +306,14 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
     if (type == SS_CLASSIC_CONNECTED) {
         size_t tx_mtu = classic.profile == SS_CLASSIC_HID ? SS_CLASSIC_L2CAP_MTU - 1 :
             classic.profile == SS_CLASSIC_SPP ? classic.serial.mtu :
-            classic.profile == SS_CLASSIC_A2DP_SOURCE ? d->payload_bytes :
             classic.profile == SS_CLASSIC_AVRCP ? 2u :
             classic.profile == SS_CLASSIC_HFP_AG && (classic.peer.hfp_features & SS_CLASSIC_HFP_VOICE_RECOGNITION) ? 1u : 0u;
         if (tx_mtu > d->payload_bytes) tx_mtu = d->payload_bytes;
-        atomic_store_explicit(&classic.tx_mtu, tx_mtu, memory_order_release);
-        atomic_store_explicit(&classic.accepting_io, tx_mtu != 0, memory_order_release);
+        os_classic_set_tx_mtu(tx_mtu);
+    } else if (type == SS_CLASSIC_AUDIO_CONFIG && classic.profile == SS_CLASSIC_A2DP_SOURCE) {
+        os_classic_set_tx_mtu(status);
     } else if (type == SS_CLASSIC_DISCONNECTED) {
-        atomic_store_explicit(&classic.accepting_io, 0, memory_order_release);
-        atomic_store_explicit(&classic.tx_mtu, 0, memory_order_release);
+        os_classic_set_tx_mtu(0);
     }
     atomic_store_explicit(&classic.head, head + 1, memory_order_release);
     /* Keep the handle protected through notification so the waiter cannot
@@ -1259,8 +1264,7 @@ static int advance(void)
         return 1;
     }
     if (closing_by && classic.state < CLOSING) {
-        atomic_store_explicit(&classic.accepting_io, 0, memory_order_release);
-        atomic_store_explicit(&classic.tx_mtu, 0, memory_order_release);
+        os_classic_set_tx_mtu(0);
         classic.state = CLOSING;
     }
     if (resident() && classic.state >= CONNECTING && classic.state <= ACTIVE && !close_by() &&
