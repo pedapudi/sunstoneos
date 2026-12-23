@@ -1,5 +1,4 @@
-/* Decode IDR, P, P on one open. HEVC submits the last P separately
- * so it must use the preceding call's reference picture. */
+/* Submit each HEVC P after the first pair separately to reuse both slots. */
 #include "return-check.h"
 #include "sunstone_app.h"
 #include <string.h>
@@ -13,6 +12,7 @@
 #define CHECK_MAIN h264_decode_main
 #define CHECK_INIT h264_decode_init
 #define CODEC SS_VIDEO_DECODE_H264
+#define FRAME_COUNT 3u
 #define FRAME_CAPACITY (1920u * 1080u * 3u / 2u)
 #else
 #define JPEG_INPUT 0u
@@ -20,9 +20,10 @@
 #define CHECK_MAIN hevc_decode_main
 #define CHECK_INIT hevc_decode_init
 #define CODEC SS_VIDEO_DECODE_HEVC
+#define FRAME_COUNT 4u
 #define FRAME_CAPACITY (2048u * 1080u * 3u / 2u)
 #endif
-#define REPORT_BYTES (sizeof(struct vdec_sequence_report) + JPEG_PIXELS + 3u * FRAME_CAPACITY)
+#define REPORT_BYTES (sizeof(struct vdec_sequence_report) + JPEG_PIXELS + FRAME_COUNT * FRAME_CAPACITY)
 const uint32_t ss_result_bytes = REPORT_BYTES;
 
 void CHECK_INIT(void);
@@ -55,17 +56,18 @@ void CHECK_MAIN(void)
         ss_progress();
         vTaskDelay(1);
     }
-    unsigned pictures = 3;
+    unsigned pictures = FRAME_COUNT;
     struct ss_video_decode_sequence job={
         .codec=CODEC,.input_base=(uintptr_t)in,.input_bytes=(uint32_t)stream_bytes,
         .output_base=(uintptr_t)out,.output_offset=sizeof(*report)
     };
 #ifdef SUNSTONE_VDEC_HEVC
-    /* Both P start code offsets are relative to the Annex B stream. */
-    uint32_t offsets[2];
+    /* The P start code offsets are relative to the Annex B stream. */
+    uint32_t offsets[3];
     if (stream_bytes <= sizeof(offsets)) ss_fail(2);
     memcpy(offsets, in, sizeof(offsets));
-    if (!offsets[0] || offsets[0] >= offsets[1] || offsets[1] >= stream_bytes - sizeof(offsets)) ss_fail(2);
+    if (!offsets[0] || offsets[0] >= offsets[1] || offsets[1] >= offsets[2] ||
+        offsets[2] >= stream_bytes - sizeof(offsets)) ss_fail(2);
     job.input_offset = sizeof(offsets);
     job.first_picture_bytes = offsets[0];
     job.input_bytes = offsets[1];
@@ -104,10 +106,12 @@ void CHECK_MAIN(void)
         copied += pictures;
         job.output_offset += pictures * done.picture_bytes;
         job.input_offset += job.input_bytes;
-        if (job.input_offset == stream_bytes) break;
-        job.input_bytes = (uint32_t)(stream_bytes - job.input_offset);
+        if (copied == FRAME_COUNT) break;
+#ifdef SUNSTONE_VDEC_HEVC
+        job.input_bytes = copied == 2 ? offsets[2] - offsets[1] : (uint32_t)(stream_bytes - job.input_offset);
         job.first_picture_bytes = 0;
         pictures = 1;
+#endif
     }
     report->closed = ss_video_decode_close();
     (void)ss_video_decode_fault(&report->fault,&report->fault_value);

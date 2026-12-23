@@ -156,15 +156,15 @@ static void begin_again(struct a733_hevc_run *run,struct a733_hevc_platform *pla
  assert(!a733_hevc_begin(run,a733_video_platform_hevc_ops(),platform,job,DEADLINE));
  assert(!memcmp(run,&before,sizeof(before)));
 }
-/* The third frame of a 2048x1080 IDR/P/P stream arrives on a separate call.
- * Its output replaces slot 0, keeping the P in slot 1 as the reference. */
+/* Each continuation replaces the slot opposite its reference. */
 static void continue_hd(struct hevc_model *m,struct a733_hevc_platform *platform,char **args)
 {
     size_t n;uint8_t *clip=load(args[0],&n);
     size_t first=strtoull(args[1],NULL,0),second=strtoull(args[2],NULL,0);
+    size_t third=strtoull(args[3],NULL,0);
     struct a733_hevc_plan pair;
-    assert(first<second&&second<n&&a733_hevc_parse(clip,second,first,workspace,sizeof(workspace),NULL,&pair));
-    struct a733_hevc_job j={.input=clip+second,.input_bytes=n-second,.continuation=1};
+    assert(first<second&&second<third&&third<n&&a733_hevc_parse(clip,second,first,workspace,sizeof(workspace),NULL,&pair));
+    struct a733_hevc_job j={.input=clip+second,.input_bytes=third-second,.continuation=1};
     assert(!a733_hevc_parse(clip+first,second-first,0,workspace,sizeof(workspace),&pair,&j.plan));
     assert(a733_hevc_parse(j.input,j.input_bytes,0,workspace,sizeof(workspace),&pair,&j.plan));
     struct a733_hevc_layout layout;assert(a733_hevc_layout(&j.plan,&layout));
@@ -184,11 +184,14 @@ static void continue_hd(struct hevc_model *m,struct a733_hevc_platform *platform
     assert(m->image[0][0xc4/4]==512*1088&&m->image[0][0xc8/4]==(2048|(1024u<<16)));
     assert(m->sram[0x400/4]==2&&m->sram[0x420/4]==1&&m->sram[0xc00/4]==1);
     assert(m->sram[0x414/4]-m->sram[0x410/4]==(2048*1088)>>8);
-    free(clip);puts("PASS 2048x1080 P after IDR/P, preceding reference only, aligned NV12, bounded motion vectors");
+    struct a733_hevc_plan last;
+    assert(a733_hevc_parse(clip+third,n-third,0,workspace,sizeof(workspace),&run.job.plan,&last));
+    assert(last.first_slot==1&&last.reference_poc==2&&last.pictures[0].poc==3);
+    free(clip);puts("PASS 2048x1080 P/P after IDR/P, preceding reference only, aligned NV12, bounded motion vectors");
 }
 int main(int argc,char **argv)
 {
-    assert(argc==7);size_t n;uint8_t *clip=load(argv[1],&n);
+    assert(argc==8);size_t n;uint8_t *clip=load(argv[1],&n);
     size_t first=strtoull(argv[2],NULL,0);
     assert(a733_hevc_parser_bytes()<=sizeof(workspace));
     struct a733_hevc_plan plan;assert(a733_hevc_parse(clip,n,first,workspace,sizeof(workspace),NULL,&plan));
