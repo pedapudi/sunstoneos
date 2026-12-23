@@ -391,6 +391,7 @@ static void count(_Atomic uint32_t *counter)
 {
     atomic_store_explicit(counter,atomic_load_explicit(counter,memory_order_relaxed)+1,memory_order_relaxed);
 }
+static void wake_reader(void);
 static void publish(uint32_t state)
 {
     if(state==SS_BLUETOOTH_READY){
@@ -402,6 +403,7 @@ static void publish(uint32_t state)
     if(state==SS_BLUETOOTH_READY)os_service_ready(OS_SERVICE_BLUETOOTH);
     else if(state==SS_BLUETOOTH_FAILED)os_service_absent(OS_SERVICE_BLUETOOTH);
     os_application_wake_main();
+    if(state==SS_BLUETOOTH_FAILED)wake_reader();
 }
 static void note(enum fault f,uint32_t detail)
 {
@@ -730,18 +732,16 @@ static void push(void)
     if(used>=ble.capacity){note(F_QUEUE,e->type);return;}
     if(e->type==SS_BLE_EVENT_SCAN_REPORT||e->type==SS_BLE_EVENT_SCAN_DONE){e->dropped=ble.dropped;ble.dropped=0;}
     if(data_kind(e->type))++ble.data_pushed;
-    atomic_store_explicit(&ble.head,head+1,memory_order_release);
+    atomic_store_explicit(&ble.head,head+1,memory_order_seq_cst);
     if(used+1>atomic_load_explicit(&bt.counts.events_max,memory_order_relaxed))
         atomic_store_explicit(&bt.counts.events_max,used+1,memory_order_relaxed);
     ble.pushed=1;
 }
 static void wake_reader(void)
 {
-    TaskHandle_t r=atomic_load_explicit(&ble.reader,memory_order_acquire);
-    if(!r){os_application_wake_main();return;}
-    os_application_wake_task(r);
-    /* Deadline waits belong to the main task. Any other reader sleeps on its own notification. */
-    if(r!=os_application_main_task())xTaskNotifyGive(r);
+    TaskHandle_t r=atomic_load_explicit(&ble.reader,memory_order_seq_cst);
+    if(r)os_application_wake_task(r);
+    else os_application_wake_main();
 }
 /* A link event, once its kind is not already queued. */
 static int link_event(unsigned i,unsigned kind,unsigned type,struct ss_ble_event **e)
@@ -1148,10 +1148,13 @@ static void configure(void)
     }
     if(bt.mask_step==2&&!ble.declared&&ble_config){
         if(!declaration_valid())ABANDON(F_DECLARATION,0);
-        if(!ble.ring)for(unsigned i=0;i<ble_config->links;++i)memset(link_at(i),0,offsetof(struct link,le));
-        ble.ring=ble_config->event_storage;ble.data_limit=ble_config->events;
-        ble.capacity=ble_config->events+(SS_BLE_LINK_EVENTS+ble_config->security*SS_BLE_SECURITY_EVENTS)*ble_config->links+1u+
-                     ((ble_config->roles&SS_BLE_PERIPHERAL)?2u:0u);
+        /* The reader can still be draining events from the previous controller. */
+        if(!ble.ring){
+            for(unsigned i=0;i<ble_config->links;++i)memset(link_at(i),0,offsetof(struct link,le));
+            ble.ring=ble_config->event_storage;ble.data_limit=ble_config->events;
+            ble.capacity=ble_config->events+(SS_BLE_LINK_EVENTS+ble_config->security*SS_BLE_SECURITY_EVENTS)*ble_config->links+1u+
+                         ((ble_config->roles&SS_BLE_PERIPHERAL)?2u:0u);
+        }
         if(bt_le_init(&ble.le,&bt.hci,COMMAND_US,&link_at(0)->le,ble_config->link_bytes,ble_config->links,ble_config->att_mtu)!=1)
             ABANDON(F_SETUP,2);
         if(ble_config->security){
@@ -1915,7 +1918,6 @@ void os_bluetooth_poll(void)
             end_scan();
             if(!bt.status.fault)note(F_RADIO,1);
             publish(SS_BLUETOOTH_FAILED);
-            if(ble.declared)wake_reader();
         }
         atomic_store_explicit(&bt.closed,bt.phase==CLOSED?1u:2u,memory_order_release);
     }
@@ -2365,14 +2367,40 @@ int ss_ble_bond_remove(unsigned address_type,const uint8_t address[6])
     os_owner_lend_end(lent);
     return result==BT_LE_BOND_REMOVED?1:result==BT_LE_BOND_ABSENT?0:-1;
 }
+/* The reader owns the ring across restarts. Only os_application_wait_ready registers a sleeping task.
+ * Order the first claim before checking head and the owner's push before checking reader. Otherwise
+ * the owner could wake main while a new worker misses the event. */
+static int event_reader(void)
+{
+    if(!wanted()||declaration_pending()||!ble_config)return 0;
+    TaskHandle_t self=xTaskGetCurrentTaskHandle(),reader=atomic_load_explicit(&ble.reader,memory_order_relaxed);
+    if(!reader)return atomic_compare_exchange_strong(&ble.reader,&reader,self);
+    return reader==self;
+}
+static int event_ready(void *context)
+{
+    (void)context;
+    if(os_application_live()<0||atomic_load_explicit(&bt.close_wanted,memory_order_acquire))return -1;
+    /* FAILED follows the last scan completion. Drain it before reporting the failure. */
+    const int failed=ble_ready()<0;
+    if(atomic_load_explicit(&ble.head,memory_order_seq_cst)!=atomic_load_explicit(&ble.tail,memory_order_relaxed))return 1;
+    return failed?-1:0;
+}
+int ss_ble_event_wait_until(uint64_t until_us)
+{
+    if(!event_reader())return -1;
+    for(;;){
+        const int expired=sunstone_deadline_now_us()>=until_us;
+        const int ready=event_ready(NULL);
+        if(ready||expired)return ready;
+        if(os_application_wait_ready(until_us,event_ready,NULL)==SUNSTONE_DEADLINE_ERROR)return -1;
+    }
+}
 int ss_ble_event(struct ss_ble_event *e)
 {
-    /* While a failed controller restarts too: the events that end its links are queued then. */
-    if(!e||!wanted()||!ble.ring)return 0;
-    if(!atomic_load_explicit(&ble.reader,memory_order_relaxed))
-        atomic_store_explicit(&ble.reader,xTaskGetCurrentTaskHandle(),memory_order_release);
+    if(!e||!event_reader())return 0;
     const unsigned tail=atomic_load_explicit(&ble.tail,memory_order_relaxed);
-    if(tail==atomic_load_explicit(&ble.head,memory_order_acquire))return 0;
+    if(tail==atomic_load_explicit(&ble.head,memory_order_seq_cst))return 0;
     struct ss_ble_event *from=&ble.ring[tail%ble.capacity];
     *e=*from;
     if(e->type==SS_BLE_EVENT_BONDED&&e->length){

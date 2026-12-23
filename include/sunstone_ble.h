@@ -3,9 +3,8 @@
 /* Bluetooth LE for applications (docs/designs/bluetooth-le-api.md). The Bluetooth controller service runs on the radio
  * owner task and does every HCI, L2CAP and ATT step; no application code runs there. The application posts requests,
  * each of which returns at once (1 posted, 0 busy: retry after the next event, -1 invalid or failed), and takes events
- * from one queue with ss_ble_event. One application task posts requests and takes events. Queuing an event wakes it: the
- * main task's ss_wait_until returns early, and any other task is given its notification (index 0), so that it sleeps in
- * ulTaskNotifyTake.
+ * from one queue with ss_ble_event. One application task posts requests and takes events. Both main and worker tasks can
+ * wait for events with ss_ble_event_wait_until. Notification index 0 belongs to the application.
  *
  * The controller starts for an application that declares Bluetooth; it needs the radio module's firmware files on the
  * volume (/sunstone/firmware/) and nothing else. The application declares what it
@@ -267,8 +266,12 @@ struct ss_ble_gatt_op {
 };
 int ss_ble_gatt(unsigned link, const struct ss_ble_gatt_op *op);
 
-/* 1 with the oldest queued event copied, 0 when none is queued. One task takes events; its first call makes it the one
- * that queuing wakes (before that, the application's main task). */
+/* The first task to wait or read after LE declaration owns the queue across controller restarts.
+ * Wait until an absolute deadline in microseconds as for ss_wait_until. Return 1 with the event
+ * still queued, 0 on timeout or -1 for another reader, failure or observed shutdown.
+ * Use finite deadlines to stop a worker. Finishing main does not wake it. */
+int ss_ble_event_wait_until(uint64_t until_us);
+/* Copy and remove the oldest event. Return 1 on success or 0 if empty or called by another task. */
 int ss_ble_event(struct ss_ble_event *event);
 
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE

@@ -29,10 +29,13 @@ static unsigned timer_reads;
 uint64_t sunstone_deadline_now_us(void){++timer_reads;return now;}
 uint64_t a733_counter_time_us(uint64_t t){return t;}
 void os_application_wake_main(void){}
-void os_application_wake_task(TaskHandle_t t){(void)t;}
+static unsigned worker,wakes;
+static TaskHandle_t current=&now;
+int os_application_live(void){return 1;}
+void os_application_wake_task(TaskHandle_t t){assert(t==current);++wakes;}
 TaskHandle_t os_application_main_task(void){return &now;}
 const struct a733_uart_port_data *a733_uart_port_data(unsigned port){(void)port;return 0;}
-TaskHandle_t xTaskGetCurrentTaskHandle(void){return &now;}
+TaskHandle_t xTaskGetCurrentTaskHandle(void){return current;}
 void os_service_ready(enum os_service s){(void)s;}
 static unsigned radio_absent,absent;
 void os_service_absent(enum os_service s)
@@ -283,8 +286,15 @@ static void stop_scan_during_setup(void)
 {
     const struct ss_ble_scan request={.interval=16,.window=8,.duration_ms=1000};
     struct ss_ble_event e;
+    ble.le.state=BT_LE_IDLE;
+    current=&worker;
+    assert(ss_ble_event_wait_until(now)==0);
     assert(ss_ble_scan(&request)==1&&ss_ble_scan_stop()==1);
-    scan_advance();
+    assert(ss_ble_event_wait_until(now+1000)==1&&wakes==1);
+    current=&now;
+    assert(ss_ble_event_wait_until(now)==-1&&!ss_ble_event(&e));
+    current=&worker;
+    assert(ss_ble_event_wait_until(now)==1);
     assert(!scan_commands&&ss_ble_event(&e)==1&&e.type==SS_BLE_EVENT_SCAN_DONE&&!e.status);
     assert(!ss_ble_event(&e));
 
@@ -345,7 +355,9 @@ static void no_radio(void)
     os_bluetooth_poll();
     assert(ss_bluetooth_status(&status)==1&&status.state==SS_BLUETOOTH_STARTING&&!os_bluetooth_closed());
     radio_absent=1;
+    wakes=0;
     os_bluetooth_poll();
+    assert(wakes==1&&ss_ble_event_wait_until(now)==-1);
     assert(ss_bluetooth_status(&status)==1&&status.state==SS_BLUETOOTH_FAILED&&absent==1&&os_bluetooth_closed()==1);
     assert(status.fault==F_RADIO&&status.restarts==bt.ready.restarts+2);
     assert(!status.firmware_us&&!status.open_us&&!status.ready_us&&!status.address_present);
@@ -378,6 +390,15 @@ void ss_wait_until(uint64_t until)
         serving();
         ble.le.state=BT_LE_IDLE;
     }
+}
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
+{
+    if(current==&worker){
+        /* The owner completes the cancelled scan just before the wait registers. */
+        os_bluetooth_poll();
+        assert(ready(context));
+    }else if(!ready(context))ss_wait_until(until);
+    return SUNSTONE_DEADLINE_NOTIFIED;
 }
 static const struct ss_ble_scan passive={.interval=16,.window=8,.duration_ms=1000};
 static uint64_t disable_without_credit(int cancel)
@@ -509,7 +530,9 @@ static void retained_scan(const char *when)
     assert(masks==1&&absent==1&&bt.phase==RETAINED&&os_bluetooth_closed()==-1);
     assert(ss_bluetooth_status(&s)&&s.state==SS_BLUETOOTH_FAILED&&!s.restarts);
     assert(s.fault==(blocked?F_DEADLINE:F_HCI)&&!atomic_load(&scan.wanted));
+    assert(ss_ble_event_wait_until(now)==1);
     assert(ss_ble_event(&e)&&e.type==SS_BLE_EVENT_SCAN_DONE&&e.status==0x1f);
+    assert(ss_ble_event_wait_until(now)==-1);
     assert(!atomic_load(&scan.running)&&ss_ble_scan(&passive)==-1);
     now+=RESTART_US;
     os_bluetooth_poll();

@@ -29,12 +29,16 @@ values without running application callbacks.
   procedure result. Bond removal waits for the owner to update the table.
 - **Events.** The service queues fixed-size records (`struct ss_ble_event`, a
   type, a link number and a payload of at most one ATT_MTU) in a ring of the
-  size the application declares. `ss_ble_event(&event)` takes the oldest record
-  and returns 0 when none is queued. The first task to call `ss_ble_event`
-  with a valid destination after the ring is initialized becomes its reader.
-  The owner wakes that reader when it queues events. The main task can use
-  `ss_wait_until`. A non-main reader receives a task notification. The owner
-  keeps reading the controller when the ring is full.
+  size the application declares. The first task to wait or read after LE
+  declaration owns the queue across controller restarts. Main or a worker
+  can call `ss_ble_event_wait_until(until_us)` with an absolute microsecond
+  deadline. It returns 1 for a queued event, 0 on timeout or −1 on error
+  or observed shutdown. The wait reports terminal controller failure once
+  the reader has drained the queue. `ss_ble_event(&event)` takes the oldest
+  record and returns 0 if the queue is empty or another task owns it.
+  The radio owner keeps reading the controller when the ring is full.
+  Use the wait call for LE events. Notification index 0 belongs to the
+  application.
 
 Zephyr and NimBLE run the application's code on the host's own thread: Zephyr
 through per-object callbacks (`bt_conn_cb`, `bt_gatt_discover_func_t`), NimBLE
