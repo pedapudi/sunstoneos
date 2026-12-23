@@ -554,7 +554,7 @@ static void released(void *context,unsigned device,uint64_t token)
 {(void)context;assert(device==OS_USB_SERIAL);os_usb_serial_native_release(token);}
 static void serial_step(void)
 {
-    assert(poll()>=0&&!n.failed);os_usb_serial_native_poll();os_usb_service_dispatch();
+    assert(poll()>=0&&!n.failed);os_usb_service_dispatch();os_usb_serial_native_poll();
 }
 static void serial_tree(uint64_t attached[4])
 {
@@ -569,9 +569,6 @@ static void serial_tree(uint64_t attached[4])
         struct dev *leaf=hub->child[port==4?1:port];
         slot_fields(leaf,port==4?0x14:port,hub->slot,leaf->port);
         assert(hub->configured&&hub->status_read&&leaf->configured);
-        /* Identification can precede completion of Configure Endpoint. */
-        if(!eps[leaf->slot][5].type)continue;
-        assert(eps[leaf->slot][3].type==7&&eps[leaf->slot][4].type==2&&eps[leaf->slot][5].type==6);
         assert(!attached[port-1]||attached[port-1]==id.attachment);
         attached[port-1]=after=id.attachment;
         if(attached[0]&&attached[1]&&attached[2]&&attached[3])return;
@@ -594,6 +591,8 @@ static void echoes(const uint64_t attached[4],unsigned sequence,int remove_hub)
         unsigned port=*(const uint8_t *)b.data;
         assert(port>=1&&port<=count&&attached[port-1]==b.attachment);
         assert(!(seen&BIT(port-1)));seen|=BIT(port-1);
+        struct dev *leaf=port==4?root->child[4]->child[1]:root->child[port];
+        assert(eps[leaf->slot][3].type==7&&eps[leaf->slot][4].type==2&&eps[leaf->slot][5].type==6);
         assert(ss_usb_serial_release(b.token)==1);
     }
     assert(seen==BIT(count)-1);

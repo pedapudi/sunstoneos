@@ -270,9 +270,9 @@ int a733_xhci_isoch_top_up(struct a733_xhci *);
 int a733_xhci_setup(struct a733_xhci *,unsigned address,const uint8_t[8],uint64_t deadline);
 int a733_xhci_transfer(struct a733_xhci *,unsigned address,unsigned endpoint,
     uint8_t *,unsigned bytes,uint64_t deadline);
-/* Already configured bulk/interrupt endpoint: publish and ring directly in
- * caller context under the native execution gate. No enumeration or command
- * work is advanced. One outstanding transfer per endpoint remains the bound. */
+/* Submit under the native execution gate. Ring configured bulk/interrupt
+ * endpoints immediately. During configuration, poll rings the queued transfer
+ * once the endpoint is ready. Only one transfer may be outstanding. */
 int a733_xhci_transfer_now(struct a733_xhci *,unsigned address,unsigned endpoint,
     uint8_t *,unsigned bytes,uint64_t deadline);
 /* Arm one matched bulk STALL for the mounted read-only storage consumer.

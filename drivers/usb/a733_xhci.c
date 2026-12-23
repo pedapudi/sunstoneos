@@ -1808,8 +1808,11 @@ int a733_xhci_transfer_now(struct a733_xhci *x,unsigned address,unsigned ep,uint
     if(!owner(x)||x->failed||!(ep&15))return 0;
     struct a733_xhci_device *d=device_address(x,address);
     struct a733_xhci_endpoint *e=d?endpoint(d,ep):NULL;
-    if(!e||!e->configured||d->port_ready!=3||d->recovering)return 0;
+    if(!e||d->detach||d->port_ready!=3||d->recovering)return 0;
     if(!a733_xhci_transfer(x,address,ep,buffer,bytes,deadline))return 0;
+    /* A serial attachment can be visible while Configure Endpoint is in
+     * flight. Leave the first transfer queued for the normal poll path. */
+    if(!e->configured)return 1;
     /* The direct sequence has its own admitted deadline. Other endpoints keep
      * their deadlines; poll recomputes their minimum before owner progress. */
     uint64_t previous=x->deadline;x->deadline=deadline;
