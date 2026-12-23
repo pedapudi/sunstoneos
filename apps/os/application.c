@@ -205,13 +205,17 @@ static void os_notify_waiter(struct os_waiter *w)
     w->gave=1;
     xTaskNotifyGiveIndexed(w->task,SS_NOTIFY_DEADLINE);
 }
+void os_application_wake_task_locked(TaskHandle_t task)
+{
+    unsigned found=0;
+    for(struct os_waiter *w=waiters;w;w=w->next)if(w->task==task){found=1;os_notify_waiter(w);}
+    if(!found&&task==main_task)atomic_store_explicit(&main_wake_pending,1,memory_order_release);
+}
 static void os_wake(TaskHandle_t task)
 {
     if(!task)return;
-    unsigned found=0;
     taskENTER_CRITICAL();
-    for(struct os_waiter *w=waiters;w;w=w->next)if(w->task==task){found=1;os_notify_waiter(w);}
-    if(!found&&task==main_task)atomic_store_explicit(&main_wake_pending,1,memory_order_release);
+    os_application_wake_task_locked(task);
     taskEXIT_CRITICAL();
 }
 /* The OS services that the application's end waits for (the NPU's retirement) wake the main task through here. */

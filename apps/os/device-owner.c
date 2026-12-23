@@ -101,13 +101,13 @@ void os_owner_finish(struct os_owner_call *c,int result)
     c->result=result;
     /* The work ahead of a later call ends with the last one: an owner with none queued has nothing committed. */
     struct os_owner *const o=c->owner;
+    TaskHandle_t waiter=c->waiter;
     taskENTER_CRITICAL();
     if(!o->head)o->committed_us=0;
-    taskEXIT_CRITICAL();
-    /* The call lives on the waiter's stack: nothing of it is touched after done. */
-    TaskHandle_t waiter=c->waiter;
+    /* Publishing done lets the caller reclaim c. The same lock protects its registered wait. */
     atomic_store_explicit(&c->done,1,memory_order_release);
-    os_application_wake_task(waiter);
+    os_application_wake_task_locked(waiter);
+    taskEXIT_CRITICAL();
 }
 struct os_owner_call *os_owner_next_until(struct os_owner *o,uint64_t until,int *stop)
 {

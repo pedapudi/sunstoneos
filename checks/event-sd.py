@@ -58,7 +58,7 @@ def main():
     kinds = {name.strip(): i for i, name in enumerate(owner[owner.index('{', a) + 1:owner.index('}', a)].split(','))}
     # The main task's OS wait, from apps/os/application.c; the harness supplies its state.
     application = (ROOT/'apps/os/application.c').read_text()
-    os_wait = application[application.index('struct os_waiter {'):application.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(application, n) for n in ('os_application_main_task', 'os_notify_waiter', 'os_wake', 'os_application_wake_task',
+    os_wait = application[application.index('struct os_waiter {'):application.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(application, n) for n in ('os_application_main_task', 'os_notify_waiter', 'os_application_wake_task_locked', 'os_wake', 'os_application_wake_task',
                          'os_wait_begin', 'os_wait_end', 'application_wait_event',
                          'call_unless', 'application_wait_until_unless', 'os_application_wait_unless'))
     production = (states+'\n'+group+'\n'+declared+'\n'+os_wait+'\n'+function(platform_source,'controller')+'\n'+

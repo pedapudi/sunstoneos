@@ -348,7 +348,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         'a733_clock_token_status': lambda m: ret(m, 0),       # A733_CLOCK_OK: the decoder's clock lease is held
         'board_live': lambda m: ret(m, 1),
         'os_stop_requested': lambda m: ret(m, state['requested']),
-        'os_application_wake_task': lambda m: ret(m),
+        'os_application_wake_task_locked': lambda m: ret(m),
         'vTaskEnterCritical': lambda m: ret(m),                  # the call queue's lock (os_owner_take)
         'vTaskExitCritical': lambda m: ret(m),
         'os_service_started': lambda m: ret(m, 1),               # the service has been opened, so its quiesce closes it

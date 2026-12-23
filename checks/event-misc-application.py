@@ -25,7 +25,7 @@ def main():
     parser.add_argument('--output',required=True,type=Path)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=False)
     source=(ROOT/'apps/os/application.c').read_text()
-    names=('notify_waiter_from_isr','os_notify_waiter','os_wake','os_wait_begin','os_wait_end',
+    names=('notify_waiter_from_isr','os_notify_waiter','os_application_wake_task_locked','os_wake','os_wait_begin','os_wait_end',
            'application_wait_event','call_unless','application_wait_until_unless','application_wait_for',
            'application_wait_until','ss_sleep_until',
            'os_application_wait_event','os_application_changed','os_application_changed_from_isr',
