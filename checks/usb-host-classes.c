@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* USB2 host topology and hub power against a ring-level model.
  * The actual USB2 platform, xHCI core, TinyUSB adapter and pinned TinyUSB hub,
- * CDC ACM, MSC and HID classes run unchanged. The controller model reads the
+ * CDC ACM, MSC, HID and gs_usb classes run unchanged. The controller model reads the
  * core's command and transfer rings and contexts from the DMA parent, resolves
  * each slot through its route string to a modeled USB device tree, and posts
  * events to the event ring the core programmed. No board or USB device is used. */
+#include "sunstone_can.h"
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_service.h"
 #include "sunstone_usb_serial.h"
@@ -110,7 +111,7 @@ static uint8_t *cpu(uint64_t pa,size_t bytes)
 }
 
 /* ---- Modeled USB devices ---- */
-enum { HUB=1,MSC,HID,ACM };
+enum { HUB=1,MSC,HID,ACM,CANDLELIGHT };
 struct dev {
     unsigned kind,speed,present,port,bus_powered,self_reported,max_power,protocol,ports;
     struct dev *parent,*child[UINT8_MAX+1];
@@ -143,6 +144,10 @@ static void describe(struct dev *d)
           5,0x24,0,0x20,1, 5,0x24,1,0,1, 4,0x24,2,2, 5,0x24,6,0,1,
           7,5,0x81,3,8,0,16, 9,4,1,0,2,10,0,0,0,
           7,5,2,2,64,0,0, 7,5,0x82,2,64,0,0);
+    }else if(d->kind==CANDLELIGHT){
+        put32(d->descriptor+8,0x23231209);
+        B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,2,0xff,0xff,0xff,0,
+          7,5,0x81,2,64,0,0, 7,5,2,2,64,0,0);
     }else if(d->kind==MSC){
         B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,2,8,6,0x50,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0);
     }else if(d->kind==HID){
@@ -298,6 +303,27 @@ static void hub_port_power(struct dev *h,unsigned port)
     if(h->child[port]&&h->child[port]->present&&!(h->status[port]&1)){h->status[port]|=1;h->change[port]|=1;}
 }
 static unsigned speed_bits(const struct dev *d){return d->speed==3?1024:d->speed==2?512:0;}
+/* Single-channel candleLight, classic CAN. The gs_usb setup packets select
+ * host format, device config, reset, timing limits, bit timing and start. */
+enum { CAN_RX_READY=1, CAN_ECHO_HELD, CAN_ECHO_READY };
+static unsigned can_step;
+static const uint8_t can_setup[][8]={
+    {0x41,0,1,0,0,0,4}, {0xc1,5,1,0,0,0,12}, {0x41,2,0,0,0,0,8},
+    {0xc1,4,0,0,0,0,40}, {0x41,1,0,0,0,0,20}, {0x41,2,0,0,0,0,8}
+};
+static void can_control(struct dev *d)
+{
+    const uint8_t *p=d->data;
+    assert(d->data_len==le16(d->setup+6));
+    if(d->setup[1]==0)assert(get32(p)==0xbeef);
+    if(d->setup[1]==2)assert(get32(p)==(can_step==5)&&!get32(p+4));
+    if(d->setup[1]==1){
+        uint64_t t1=(uint64_t)get32(p)+get32(p+4),t2=get32(p+8),sjw=get32(p+12),brp=get32(p+16);
+        assert(t1&&t1<=16&&t2&&t2<=8&&sjw&&sjw<=4&&sjw<=t2&&brp&&brp<=1024);
+        assert((1+t1+t2)*brp==48000000/500000);
+    }
+    ++can_step;
+}
 /* Returns 0 for a STALL handshake. */
 static int request(struct dev *d)
 {
@@ -321,13 +347,21 @@ static int request(struct dev *d)
     else if(d->kind==HUB&&s[0]==0xa3&&s[1]==0){
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
     }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=unfit("invalid-lun")?16:has("many-luns")?15:0;}
-    else if(s[0]&0x80)return 0;
+    else if(d->kind==CANDLELIGHT&&(s[0]&0x40)){
+        assert(d->configured&&can_step<6&&!memcmp(s,can_setup[can_step],8));
+        if(s[0]&0x80){
+            const uint32_t config[]={0,2,1},limits[]={0,48000000,1,16,1,8,4,1,1024,1};
+            for(unsigned i=0;i<length;i+=4)put32(d->data+i,(s[1]==5?config:limits)[i/4]);
+            d->data_len=length;
+        }
+    }else if(s[0]&0x80)return 0;
     return 1;
 }
 static void status_stage(struct dev *d)
 {
     const uint8_t *s=d->setup;unsigned value=le16(s+2),index=le16(s+4);
-    if(s[0]==0&&s[1]==9)d->configured=value;
+    if(d->kind==CANDLELIGHT&&(s[0]&0x40))can_control(d);
+    else if(s[0]==0&&s[1]==9)d->configured=value;
     else if(s[0]==1&&s[1]==11){assert(index<4);d->alternate[index]=value;}
     else if(d->kind==HUB&&s[0]==0x23&&s[1]==3&&value==8)hub_port_power(d,index);
     else if(d->kind==HUB&&s[0]==0x23&&s[1]==3&&value==4){
@@ -378,6 +412,21 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             else if(type==3){memcpy(d->data,buffer,length);d->data_len=length;complete(slot,dci,e,t,1,0);}
             else if(type==4){status_stage(d);complete(slot,dci,e,t,1,0);}
             else FAIL("TRB type %u on EP0",type);
+        }else if(d->kind==CANDLELIGHT){
+            if(e->type==2){
+                const uint8_t tx[16]={0x23,1,0,0,2,0,0,0,0xab,0xcd};
+                assert(can_step==6&&!d->echo&&length==20&&get32(buffer)!=UINT32_MAX);
+                assert(!memcmp(buffer+4,tx,sizeof(tx)));
+                memcpy(d->data,buffer,20);d->echo=CAN_RX_READY;
+                complete(slot,dci,e,t,1,0);
+            }else{
+                const uint8_t rx[20]={255,255,255,255,0x67,0x45,0x23,0x81,1,0,0,0,0xef};
+                assert(e->type==6&&length>=20);
+                if(!d->echo||d->echo==CAN_ECHO_HELD)return;
+                memcpy(buffer,d->echo==CAN_RX_READY?rx:d->data,20);
+                d->echo=d->echo==CAN_RX_READY?CAN_ECHO_HELD:0;
+                complete(slot,dci,e,t,length>20?13:1,length-20);
+            }
         }else if(d->kind==ACM){
             if(e->type==7)break;
             if(e->type==2){
@@ -600,12 +649,48 @@ static void echoes(const uint64_t attached[4],unsigned sequence,int remove_hub)
         size_t bytes;assert(ss_usb_serial_write_result(sequence+i,&bytes)==1&&bytes==1);
     }
 }
+static void can_poll(void)
+{
+    assert(poll()>=0&&!n.failed);os_usb_service_dispatch();
+}
+static void can_session(void)
+{
+    root=make(CANDLELIGHT,1,NULL,0);root->bus_powered=1;
+    os_usb_service_init(NULL,NULL);assert(a733_usb2_transport_init(&n));
+    finish_devices();start_core();attach_root();
+    const struct ss_can_config config={.bitrate=500000};
+    int result=0;
+    for(unsigned i=0;i<60000&&!result;++i){can_poll();result=ss_usb_can_open(&config);}
+    assert(result==1&&can_step==6);
+
+    const struct ss_can_frame tx={.id=0x123,.length=2,.data={0xab,0xcd}};
+    struct ss_can_frame rx;
+    assert(ss_usb_can_write(&tx)==1);
+    /* The adapter sends a received frame after accepting OUT. Withhold the
+     * matching echo until the application has consumed that frame. */
+    result=0;
+    for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_read(&rx);}
+    assert(result==1&&rx.flags==SS_CAN_EXTENDED&&rx.id==0x1234567&&rx.length==1&&rx.data[0]==0xef);
+    assert(root->echo==CAN_ECHO_HELD&&ss_usb_can_write_result()==0);
+    root->echo=CAN_ECHO_READY;result=0;
+    for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result();}
+    assert(result==1&&!root->echo&&ss_usb_can_read(&rx)==0);
+
+    unplug_root();
+    for(unsigned i=0;i<30000&&root->slot;++i)can_poll();
+    assert(!root->slot&&ss_usb_can_read(&rx)==-1);
+}
 int main(int argc,char **argv)
 {
     mode=argc>1?argv[1]:"nested-msc";
     setup();
     n.hub_tiers=(has("nested")&&!has("refused"))||has("third-tier")?2:1;
     n.bus_powered_hubs=has("bus-")&&!has("bus-refused");
+    if(has("gs-usb")){
+        can_session();
+        puts("PASS candleLight classic CAN at 500 kbit/s, extended receive, transmit completion on device echo and detach");
+        return 0;
+    }
     if(has("odd-")){
         /* The OS's host: a hub with a device the host cannot use on port 1 and a keyboard on port 3. Whatever is wrong
          * with the first, the host gives it up and the keyboard works, also when another device replaces the first. */
