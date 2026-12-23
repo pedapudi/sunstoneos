@@ -259,13 +259,14 @@ connection. Streaming commands are cancelled when the host stops asking
 for output. See [the console client](../tools/usb0_console.py) and
 [its command table](../apps/os/ssh-info.c).
 
-For SSH, the application calls `ss_ssh_serve`. The service starts its
-listener over Wi-Fi and uses the shared command engine. SSH adds interactive
-editing, command execution and file access, and can hand application commands
-to application tasks. The `ssh-shell` image adds Wi-Fi and Bluetooth
-management commands. When built with MicroPython it also includes the
-interpreter. USB provisioning through `setup` requires the SSH service to be
-linked, even though the USB command itself runs directly over the cable.
+For cable provisioning alone, configure with `-DSUNSTONE_MANAGEMENT=usb`.
+Use `-DSUNSTONE_MANAGEMENT=ssh` to add network login and file access.
+Both need the radio and run alongside the application.
+
+For application commands over SSH, keep `SUNSTONE_MANAGEMENT=none`,
+link `sunstone-a733-os-ssh` and call `ss_ssh_serve`. This also enables USB
+provisioning. The `ssh-shell` image uses this arrangement. To omit its
+interpreter, pass `-DSUNSTONE_MICROPYTHON=OFF`.
 [Board setup](designs/board-setup.md) describes card and USB provisioning.
 [SSH status](status/ssh.md) records OpenSSH host checks and the board-tested
 login, shell, application relay, SFTP and interpreter cases.
@@ -344,12 +345,6 @@ evidence](designs/gpu-compute-queue.md) describe board execution of queue
 workloads, including recorded recognition. For current accelerator coverage
 and remaining graphics and thermal qualification, see
 [GPU status](status/gpu.md).
-
-SSH login, SFTP, MicroPython and USB setup require a workload image with
-the corresponding service linked and configured. The board setup workflow uses
-`ssh-shell` for a managed shell. The [layering audit](layering-audit.md)
-identifies what must move into image or OS configuration to offer the same
-management workflow alongside a workload.
 
 ## Hardware facts
 
