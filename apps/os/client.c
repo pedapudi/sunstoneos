@@ -689,9 +689,11 @@ stopped:
      * loss in bits 21:11, the a733_usb2_platform.c fault line in bits 30:22 (each 0 when none); the state word's bits
      * 14:0 then go in the failure site's aux. */
     const uint32_t stop_value=host_stop_value(why);
+#ifndef SUNSTONE_A733_USB_FAILURE_TEST
     const uint32_t lines=UINT32_C(0x80000000)|(board.host.core.fault_line&0x7ffu)|(board.host.lost_line&0x7ffu)<<11|
         (board.host.platform.fault_line&0x1ffu)<<22;
     const int located=board.host.failed||board.host.platform.failed;
+#endif
     /* The host has failed for good: later opens fail. The failure is recorded below as the USB host's, a device fault:
      * a failed platform releases only its own claims, so the shared providers serve every other owner and the OS runs on. */
     os_service_absent(OS_SERVICE_USB_HOST);
