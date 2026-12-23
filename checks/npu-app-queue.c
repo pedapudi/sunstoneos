@@ -27,6 +27,11 @@ static uintptr_t task=1;
 static unsigned identities,core_checks;
 static struct ss_npu_fence injected;
 static uintptr_t identity(void *c){(void)c;++identities;return task;}
+static uintptr_t cancel_open(void *c)
+{
+    ss_npu_queue_service_fail(&q,0);
+    return identity(c);
+}
 static int on_core(void *c){(void)c;++core_checks;return 1;}
 static void request(void *c){(void)c;++requests;}
 static int open_backend(void *c,unsigned depth)
@@ -310,6 +315,15 @@ int main(int argc,char **argv)
     assert(!ss_npu_queue_service_tables(&q,handles,tensors,4,depth,tables,table_bytes-1));   /* one byte short of the ring: refused */
     assert(ss_npu_queue_service_tables(&q,handles,tensors,4,depth,tables,table_bytes));
     struct ss_npu_queue *pub=NULL;
+    if(mode==12){
+        /* Stop after the producer sees IDLE, before it publishes its identity. */
+        q.backend.identity=cancel_open;
+        assert(ss_npu_queue_open(3,0,&pub)==-1);
+        q.backend.identity=identity;
+        assert(ss_npu_queue_open(3,0,&pub)==-1&&ss_npu_queue_service_step(&q)==-1);
+        assert(!pub&&!requests&&!notifications&&!starts);
+        puts("PASS cancellation during open leaves the queue failed without posting a request");return 0;
+    }
     if(argc>1&&atoi(argv[1])==8){
         /* The ring holds the depth the application declared: one more is refused and exactly that many is accepted,
          * whatever that number is. */

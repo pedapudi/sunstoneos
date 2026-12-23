@@ -27,7 +27,9 @@ int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_n
         if(!q->producer)return -1;
         if(count)memcpy(q->requested,links,count*sizeof(*links));
         q->requested_links=count;
-        atomic_store_explicit(&q->state,OPEN_REQUEST,memory_order_release);
+        /* A stop can fail the idle queue while the producer copies links. */
+        if(!atomic_compare_exchange_strong_explicit(&q->state,&s,OPEN_REQUEST,
+            memory_order_release,memory_order_relaxed))return -1;
         q->backend.request(q->context);return 0;
     }
     if(!producer(q)||depth!=q->depth||sequences!=q->sequences)return -1;
@@ -138,7 +140,10 @@ int ss_npu_queue_service_edges(struct ss_npu_queue *q,const struct ss_npu_queue_
 }
 void ss_npu_queue_service_fail(struct ss_npu_queue *q,int isr)
 {
-    if(q&&atomic_exchange_explicit(&q->state,FAILED,memory_order_acq_rel)!=FAILED)
+    if(!q)return;
+    unsigned previous=atomic_exchange_explicit(&q->state,FAILED,memory_order_acq_rel);
+    /* OPEN_REQUEST publishes the producer. Until then no task can be waiting. */
+    if(previous!=UNBOUND&&previous!=IDLE&&previous!=FAILED)
         q->backend.notify(q->context,q->producer,isr);
 }
 /* A sequence shares its parts' lease and has no tensors of its own. */
