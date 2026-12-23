@@ -960,6 +960,32 @@ static void test_close(void)
     stcp_timers(S, now);
     CHECK(stcp_state(c) == STCP_CLOSED && stcp_error(c) == STCP_OK, "closed after 2 MSL");
     stcp_release(c);
+    /* A peer can ACK our FIN and never send its own. Only release makes this wait finite. */
+    for (unsigned release_first = 0; release_first < 2; ++release_first) {
+        fresh();
+        c = establish(true, true, 7, 1460, 1 << 16, 1 << 16);
+        stcp_shutdown(c);
+        drain();
+        if (release_first)
+            stcp_release(c);
+        pack(++P.ack, 0, NULL);
+        const uint64_t end = now + params.time_wait_us;
+        if (release_first) {
+            now = end - 1;
+            pack(P.ack, 0, NULL);
+            CHECK(stcp_timers(S, now) == end, "duplicate ACK cannot extend orphan lifetime");
+        } else {
+            now = end + 1;
+            stcp_timers(S, now);
+            peer_data("x", 1, 0);
+            char ch;
+            CHECK(stcp_recv(c, &ch, 1) == 1 && ch == 'x', "live reader after orphan interval");
+            stcp_release(c);
+        }
+        CHECK(stcp_next_deadline(S) == end && !(events_seen & STCP_EV_FREE), "orphan expiry armed");
+        stcp_timers(S, end + 1);
+        CHECK((events_seen & STCP_EV_FREE) && !stcp_pending(S), "expired orphan freed");
+    }
     /* Passive close: CLOSE-WAIT, then LAST-ACK, then closed. */
     fresh();
     c = establish(true, true, 7, 1460, 1 << 16, 1 << 16);
