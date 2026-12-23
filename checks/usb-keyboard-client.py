@@ -16,7 +16,7 @@ def main():
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    exe = host_rtos.build(out, ['checks/usb-keyboard-client.c', 'apps/os/quiesce.c', 'runtime/deadline.c'],
+    exe = host_rtos.build(out, ['checks/usb-keyboard-client.c', 'drivers/usb/host/hid.c', 'apps/os/quiesce.c', 'runtime/deadline.c'],
                           'keyboard', includes=[ROOT / 'apps/os', ROOT / 'apps/os/config'],
                           flags=['-pthread', '-ffunction-sections', '-fdata-sections'], link=['-Wl,--gc-sections'])
     result = host_rtos.run(exe)

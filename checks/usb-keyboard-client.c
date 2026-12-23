@@ -109,8 +109,9 @@ int board_live(void *p){(void)p;return 1;}
 #define BOARD_SERVICE_USB2 0
 #define BOARD_PROGRESS(service) ((void)(service))
 void a733_usb2_native_lost(struct a733_usb2_native *n){(void)n;}
+static struct ss_input_event latest;
 int os_usb_service_input(uint8_t instance,const struct ss_input_event *e)
-{assert(instance<A733_XHCI_HID_INTERFACES);(void)e;return 1;}
+{assert(instance<A733_XHCI_HID_INTERFACES);if(e)latest=*e;return 1;}
 /* The broker's attached classes (apps/os/usb-service.c), which the class calls answer from. */
 static atomic_uint attached;
 void os_usb_service_connected(unsigned devices){atomic_fetch_or(&attached,devices);}
@@ -174,8 +175,27 @@ static void test(void *unused)
     assert(ss_usb_storage_read(u.id,7,8,batch,sizeof(batch))==0);serve();
     board.host.msc_mounted=0;serve();
     assert(ss_usb_storage_read(u.id,7,8,batch,sizeof(batch))==-1);
-    atomic_store(&application_notifications,0);atomic_store(&owner_notifications,0);
     struct ss_key_report report;
+    /* A second keyboard changes a full six-key chord while the first
+     * keyboard still owns the unread snapshot. */
+    static const uint8_t descriptor[]={
+        5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,0x75,1,0x95,8,0x81,2,
+        0x95,1,0x75,8,0x81,1,0x95,6,0x25,0x65,0x19,0,0x29,0x65,0x81,0,0xc0};
+    struct sunstone_usb_hid second={0};
+    event.generation=8;attach();key(1);
+    assert(sunstone_usb_hid_mount(&second,2,1,9,descriptor,sizeof descriptor,8,usb_input,NULL));
+    const uint8_t full[]={0,0,5,6,7,8,9,10},shifted[]={2,0,5,6,7,8,9,4};
+    assert(sunstone_usb_hid_report(&second,9,full,sizeof full)==1);
+    assert(sunstone_usb_hid_report(&second,9,shifted,sizeof shifted)==1);
+    assert(latest.attachment==9&&latest.usage==4&&latest.value==1&&latest.modifiers==2);
+    assert(ss_key_report(&report)==1&&report.attachment==8&&report.data[2]==4);
+    keyboard_publish();
+    assert(ss_key_report(&report)==1&&report.attachment==9&&!memcmp(report.data,shifted,8));
+    assert(sunstone_usb_hid_unmount(&second,9));
+    key(0);assert(ss_key_report(&report)==1);detach();
+
+    event.generation=10;
+    atomic_store(&application_notifications,0);atomic_store(&owner_notifications,0);
     attach();key(1);key(0);
     assert(atomic_load(&application_notifications)==1);
     assert(ss_key_report(&report)==1&&report.data[2]==4);
@@ -265,7 +285,7 @@ static void test(void *unused)
     for(unsigned i=0;i<200000;++i){key(!(i&1));keyboard_publish();if(!(i&255))sched_yield();}
     atomic_store_explicit(&done,1,memory_order_release);
     assert(!pthread_join(thread,NULL));keyboard_publish();
-    assert(observed);puts("PASS: retained keyboard reports, detach and concurrent publication");
+    assert(observed);puts("PASS: simultaneous keyboard chords, retained keyboard reports, detach and concurrent publication");
 }
 int main(void)
 {
