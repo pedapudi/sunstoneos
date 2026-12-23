@@ -169,16 +169,14 @@ static int audio_wanted(void)
     return !(hfp->features & SS_CLASSIC_HFP_VOICE_RECOGNITION) || hfp->voice;
 }
 
-static int receive(void)
+/* Pass the active stream for capture. During teardown, release any queued packet
+ * even if the controller has yet to close its audio link. */
+static int receive(const struct bt_sco_link *link)
 {
     const struct bt_sco_packet *packet = bt_sco_receive(&hfp->sco);
     if (!packet) return 0;
     if (packet->link != hfp->stream) return -1;
-    const struct bt_sco_link *link = stream();
-    if (!link) return -1;
-    /* VOICE off can precede the controller's disconnect. Retire queued packets without publishing more PCM. */
-    const int capture = !hfp->closing && !hfp->ending && link->phase == BT_SCO_OPEN && audio_wanted();
-    if (capture) {
+    if (link && link->phase == BT_SCO_OPEN && audio_wanted()) {
         if (!hfp->announced) {
             const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
             if (sent < 0) return -1;
@@ -339,7 +337,7 @@ static int pump(struct bt_rfcomm *serial)
     /* The service level connection ends with its RFCOMM channel (HFP 1.9
      * section 4.3), when the peer or the link ends it. */
     if (hfp->closing || hfp->ending || ag->phase == BT_HFP_AG_CLOSING || ag->phase == BT_HFP_AG_CLOSED)
-        return receive() < 0 ? -1 : 0;
+        return receive(NULL) < 0 ? -1 : 0;
     if (ag->phase != BT_HFP_AG_READY)
         return ag->phase == BT_HFP_AG_INITIALIZING ? 0 : -1;
     if (!hfp->connected) {
@@ -367,7 +365,7 @@ static int pump(struct bt_rfcomm *serial)
             const int sent = publish(SS_CLASSIC_HFP_VOICE, active, NULL, 0);
             if (sent < 0) return -1;
             /* No room: the received audio is still taken, as the controller's records serve every Bluetooth device. */
-            if (!sent) return release_sent() < 0 || receive() < 0 ? -1 : 0;
+            if (!sent) return release_sent() < 0 || receive(link) < 0 ? -1 : 0;
             hfp->voice = active;
             ++hfp->progress;
         }
@@ -376,7 +374,7 @@ static int pump(struct bt_rfcomm *serial)
     if (!link || (link->phase == BT_SCO_CLOSED && (link->local_closed || link->fallback_allowed || hfp->rearmed))) {
         /* A closed slot reopens only after this owner closed it, for the
          * CVSD retry or for a new recognition, once its packets are released. */
-        if (receive() < 0 || release_sent() < 0) return -1;
+        if (receive(NULL) < 0 || release_sent() < 0) return -1;
         if (!wanted) return 0;
         if (link && link->fallback_allowed) hfp->fallback = 1;
         return open_audio(ag, voice) < 0 ? -1 : 0;
@@ -387,7 +385,7 @@ static int pump(struct bt_rfcomm *serial)
      * connection when the ACL goes. Recognition without audio hears nothing,
      * so it ends too, which the application is told. */
     if (link->phase == BT_SCO_CLOSED) {
-        if (receive() < 0 || release_sent() < 0) return -1;
+        if (receive(NULL) < 0 || release_sent() < 0) return -1;
         if (!wanted) hfp->rearmed = 1;
         else if (voice && !(ag->hf_features & BT_HFP_AG_HF_VOICE)) hfp->local_voice = 0;
         else if (voice && ag->recognition && bt_hfp_ag_voice(ag, 0) < 0) return -1;
@@ -396,12 +394,12 @@ static int pump(struct bt_rfcomm *serial)
     if (link->phase == BT_SCO_RETAINED) return -1;
     if (link->phase == BT_SCO_OPEN && !wanted) {
         /* Recognition ended: close the audio connection; silence still queued is dropped. */
-        if (release_sent() < 0 || receive() < 0) return -1;
+        if (release_sent() < 0 || receive(NULL) < 0) return -1;
         return bt_sco_close(&hfp->sco, hfp->stream, hfp->sco.acl->hci->transport.now +
                             2 * hfp->sco.binding.response_timeout_us) != 1 ? -1 : 0;
     }
-    if (link->phase != BT_SCO_OPEN) return receive() < 0 ? -1 : 0;
-    if (silence(link) < 0 || receive() < 0) return -1;
+    if (link->phase != BT_SCO_OPEN) return receive(NULL) < 0 ? -1 : 0;
+    if (silence(link) < 0 || receive(link) < 0) return -1;
     return 1;
 }
 
@@ -410,7 +408,7 @@ static int pump(struct bt_rfcomm *serial)
  * connection's opening deadline must not end a ready service. */
 int os_classic_hfp_pump(struct bt_rfcomm *serial)
 {
-    if (os_classic_hfp_broken(serial)) return receive() < 0 ? -1 : 0; /* its audio still closes */
+    if (os_classic_hfp_broken(serial)) return receive(NULL) < 0 ? -1 : 0; /* its audio still closes */
     const int r = pump(serial);
     if (r < 0 && hfp && !hfp->sco.error) {
         hfp->broken = 1;
@@ -423,7 +421,7 @@ static int drain_audio(void)
 {
     if (release_sent() < 0) return -1;
     while (bt_sco_receive(&hfp->sco))
-        if (receive() < 0) return -1;
+        if (receive(NULL) < 0) return -1;
     return 1;
 }
 

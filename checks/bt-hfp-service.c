@@ -220,6 +220,8 @@ int main(void)
     audio_link.acl_generation = 5;
     audio_link.phase = BT_SCO_OPEN;
     l2cap_broken = 1;
+    packet(48, 0);
+    assert(frames == 2);
     assert(os_classic_hfp_end(&serial, controller.transport.now + 4000) == 0);
     assert(closes == 2 && audio_link.phase == BT_SCO_DISCONNECT_QUEUED);
     assert(os_classic_hfp_end(&serial, controller.transport.now + 4000) == 0);
