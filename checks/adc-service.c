@@ -89,13 +89,18 @@ uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
 /* The converter: once enabled with the interrupt on, every selected channel converts and the handler runs. */
 static uint64_t wait_span;
+static unsigned sample=7;
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 {
     wait_span=until-now_us;
     if(!ready(context)&&converts&&(ctrl&CTRL_EN)&&gic_enabled){
         now_us+=37;
-        for(unsigned n=0;n<SS_ADC_CHANNELS;++n)if(cs_en&(1u<<n)){data[n]=100u*n+7u;ints|=1u<<n;}
-        if(ints&intc)os_adc_irq();
+        assert(!ints&&intc);
+        for(unsigned n=0;n<SS_ADC_CHANNELS;++n)if(cs_en&(1u<<n)){
+            data[n]=100u*n+sample;
+            ints|=1u<<n;
+            if(ints&intc)os_adc_irq();
+        }
     }
     if(ready(context))return 1;
     now_us=until;return 0;
@@ -126,7 +131,7 @@ int main(void)
 {
     assert(os_adc_start()==1);
     /* Its calls are certified to the open's bound: its leases, the register locks and the first conversions. */
-    assert(owner.bound_us>=CALIBRATION_ALLOWANCE_US+3u*OS_OWNER_LEASE_US);
+    assert(owner.bound_us>=SCAN_ALLOWANCE_US+3u*OS_OWNER_LEASE_US);
     /* Boot left the controller running (gate open, reset released, enabled): the open restarts it from reset. */
     bgr=BGR_GATE|BGR_RESET;ctrl|=CTRL_EN|CTRL_CONTINUOUS;cs_en=1;
     /* An open that is refused does not make the service ready. */
@@ -139,6 +144,12 @@ int main(void)
     uint16_t code[SS_ADC_CHANNELS]={0};
     assert(ss_adc_read(0x5,code)==1&&code[0]==7&&code[2]==207&&code[1]==0);
     assert(ss_adc_read(0x10,code)==-1);
+    /* Conversions since open left pending data. Wait for both requested channels, without restarting. */
+    ints=cs_en;sample=9;
+    assert(ss_adc_read_fresh(5,code)==1&&code[0]==9&&code[2]==209&&code[1]==0&&code[3]==0);
+    assert(traced==8&&trace[7]==4&&!intc&&reset_pulses==1&&wait_span==SCAN_ALLOWANCE_US+80);
+    assert(ss_adc_read_fresh(0x10,code)==-1&&!intc);
+    sample=7;
     struct ss_adc_info info;
     assert(ss_adc_info(&info)==1&&info.channels==0xf&&info.acquire_cycles==48&&info.period_cycles==480&&
         info.first_conversion_us==37&&!info.fault);
@@ -168,6 +179,11 @@ int main(void)
     xo_ctrl0=UINT32_C(0x10000002); /* 24 MHz */
     traced=0;
     assert(ss_adc_open(1,0)==1&&clock_held&&ss_adc_close()==1&&!clock_held);
+    traced=0;
+    assert(ss_adc_open(1,0)==1);
+    converts=0;ints=1;code[0]=42;
+    assert(ss_adc_read_fresh(1,code)==-1&&code[0]==42&&!clock_held&&!bgr&&!gic_enabled);
+    converts=1;
     /* A divider other than 1 or another mux is refused. */
     gpadc24m=UINT32_C(0x80000001);
     assert(ss_adc_open(1,0)==-1&&!clock_held&&!faults);

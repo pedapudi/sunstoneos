@@ -5,9 +5,8 @@
  * released, gate opened, acquisition time and sample divider, continuous mode, the channels, and ADC_EN last. Every
  * other register keeps its reset value, which is what the converter needs: auto-calibration on (GP_CTRL bit 23), the
  * per-channel rate bypassed (GP_SMP_BYP 1), the normal ADC selected (GP_ADC_SEL_EN 0) and the internal reference LDO
- * (GP_RVLT_SEL 1). The data interrupt is enabled only until every selected channel has converted once; its handler
- * then disables it and wakes the owner, so the open returns with a real conversion in every data register and the
- * converter raises no interrupt afterwards. A read copies the data registers.
+ * (GP_RVLT_SEL 1). Open and fresh reads arm the data interrupt for one conversion per requested channel.
+ * The converter runs continuously with its interrupt masked between requests.
  *
  * The controller's 24 MHz clock, GPADC0_24M (CCU+0xfc0), is shared with the thermal sensor, a core service that
  * ensures it is enabled at boot and holds it shared: this service only leases it shared and never writes it. The bus
@@ -44,13 +43,13 @@
 #define CONVERT_CYCLES 13u
 #define DEFAULT_ACQUIRE 48u   /* 0x2f + 1: 2 us */
 #define DEFAULT_PERIOD 480u   /* 0x1df + 1: 50 kHz */
-#define CALIBRATION_ALLOWANCE_US 10000u  /* a guess, not derived: see the first-conversion wait in open_op */
+#define SCAN_ALLOWANCE_US 10000u  /* see wait_samples */
 
 /* The longest call is the open (device-owner.h bound_us): the clock lease, the register-lock updates of the bring-up and of
  * the stop that undoes it, the stop's lease return, and the wait for the first conversions: the converter's calibration,
  * then each channel once at the slowest sample period (65536 cycles of the 24 MHz clock). */
-#define ADC_BOUND_US (3u*OS_OWNER_LEASE_US+6u*OS_OWNER_LOCK_US+CALIBRATION_ALLOWANCE_US+(SS_ADC_CHANNELS*65536u+23u)/24u)
-enum fault { F_NONE, F_CLOCK, F_SOURCE, F_RESET, F_GIC, F_FIRST, F_CLOSE };
+#define ADC_BOUND_US (3u*OS_OWNER_LEASE_US+6u*OS_OWNER_LOCK_US+SCAN_ALLOWANCE_US+(SS_ADC_CHANNELS*65536u+23u)/24u)
+enum fault { F_NONE, F_CLOCK, F_SOURCE, F_RESET, F_GIC, F_FIRST, F_CLOSE, F_FRESH };
 static struct os_owner owner={.bound_us=ADC_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(adc, owner_tcb);
@@ -59,21 +58,17 @@ static struct {
     struct a733_clock_token clock;
     uint32_t channels, acquire, period, first_us, fault, fault_detail;
     unsigned open;
-    atomic_uint live, seen;
+    atomic_uint pending;
 } adc;
 
 void os_adc_irq(void)
 {
     const uint32_t status=os_owner_rd(DATA_INTS)&ALL;
     os_owner_wr(DATA_INTS,status);
-    if(!atomic_load_explicit(&adc.live,memory_order_acquire)){os_owner_wr(DATA_INTC,0);return;}
-    const uint32_t want=adc.channels;
-    const uint32_t seen=atomic_fetch_or_explicit(&adc.seen,status&want,memory_order_acq_rel)|(status&want);
-    if(seen==want){
-        os_owner_wr(DATA_INTC,0);
-        atomic_store_explicit(&adc.live,0,memory_order_release);
-        os_owner_notify_from_isr(&owner);
-    }
+    const unsigned before=atomic_fetch_and_explicit(&adc.pending,~status,memory_order_acq_rel);
+    if(before&~status)return;
+    os_owner_wr(DATA_INTC,0);
+    if(before)os_owner_notify_from_isr(&owner);
 }
 
 static void note(unsigned step,uint32_t detail){if(!adc.fault){adc.fault=step;adc.fault_detail=detail;}}
@@ -88,7 +83,7 @@ static int hold_reset(void)
 }
 static int stop(void)
 {
-    atomic_store_explicit(&adc.live,0,memory_order_release);
+    atomic_store_explicit(&adc.pending,0,memory_order_release);
     adc.open=0;
     /* Even a failed update may have released reset or opened the gate before readback. */
     if(adc.clock.id&&!hold_reset())return unsafe();
@@ -96,7 +91,32 @@ static int stop(void)
     return 1;
 }
 static int all_seen(void *unused)
-{(void)unused;return atomic_load_explicit(&adc.seen,memory_order_acquire)==adc.channels;}
+{(void)unused;return !atomic_load_explicit(&adc.pending,memory_order_acquire);}
+
+static int wait_samples(uint32_t channels,int first)
+{
+    /* The interrupt runs on the owner's core. Discard old W1C flags before unmasking (manual 18.12.8.10,
+     * 18.12.8.13). A pending interrupt must not see a half-armed request or complete it with stale data. */
+    taskENTER_CRITICAL();
+    const uint64_t started=os_owner_now_us();
+    os_owner_wr(DATA_INTS,ALL);
+    atomic_store_explicit(&adc.pending,channels,memory_order_release);
+    os_owner_wr(DATA_INTC,channels);
+    if(first)os_owner_wr(CTRL,os_owner_rd(CTRL)|CTRL_EN);
+    taskEXIT_CRITICAL();
+
+    /* Even one channel may have just missed its slot. A full scan takes one period per open channel at
+     * 24 MHz (manual 18.12.5.2). Allow another 10 ms for IRQ delivery, owner scheduling and, on enable,
+     * automatic calibration. This is a fault timeout, not a measured upper bound on calibration. */
+    const uint64_t round_us=((uint64_t)__builtin_popcount(adc.channels)*adc.period+23u)/24u;
+    if(!os_owner_wait(all_seen,NULL,started+SCAN_ALLOWANCE_US+round_us)){
+        note(first?F_FIRST:F_FRESH,channels&~atomic_load_explicit(&adc.pending,memory_order_acquire));
+        (void)stop();
+        return 0;
+    }
+    if(first)adc.first_us=(uint32_t)(os_owner_now_us()-started);
+    return 1;
+}
 
 struct open_args { uint32_t channels, ohms; };
 static int open_op(void *p)
@@ -121,38 +141,20 @@ static int open_op(void *p)
     if(!os_owner_update(BGR,BGR_RESET,BGR_RESET)||!os_owner_update(BGR,BGR_GATE,BGR_GATE)){
         note(F_RESET,os_owner_rd(BGR));(void)stop();return -1;}
     adc.channels=a->channels;adc.acquire=acquire;adc.period=period;
-    atomic_store_explicit(&adc.seen,0,memory_order_relaxed);
     os_owner_wr(SR_CON,(period-1u)<<16|(acquire-1u));
     os_owner_wr(CTRL,(os_owner_rd(CTRL)&~(CTRL_MODE|CTRL_EN))|CTRL_CONTINUOUS);
     os_owner_wr(CS_EN,a->channels);
-    os_owner_wr(DATA_INTS,ALL);
-    os_owner_wr(DATA_INTC,a->channels);
-    atomic_store_explicit(&adc.live,1,memory_order_release);
     if(!os_owner_gic_enable(&line)){note(F_GIC,1);(void)stop();return -1;}
-    const uint64_t started=os_owner_now_us();
-    os_owner_wr(CTRL,os_owner_rd(CTRL)|CTRL_EN);
-    /* The wait for the first conversions ends on their interrupt; the bound only detects a converter that never
-     * converts. It has two parts.
-     * Derived: in continuous mode the converter takes one sample per period of the 24 MHz clock, channel by channel
-     * (manual 18.12.5.2; ADC_FIRST_DLY keeps its reset 0, so no sample is skipped), so the first value of every
-     * selected channel is in by channels x period cycles, rounded up to the next microsecond.
-     * Not derived: the converter calibrates itself at enable (GP_CTRL bit 23, kept at its reset 1) and neither the
-     * manual nor any board record gives that duration. CALIBRATION_ALLOWANCE_US is a guess: 10 ms is about 18000
-     * conversion times (0.542 us each), with no basis for saying how close it is to the real figure.
-     * first_conversion_us reports what each open took, so the first board run can replace the guess with a measured
-     * value and a stated margin. */
-    const uint64_t round_us=((uint64_t)__builtin_popcount(a->channels)*period+23u)/24u;
-    if(!os_owner_wait(all_seen,NULL,started+CALIBRATION_ALLOWANCE_US+round_us)){
-        note(F_FIRST,atomic_load_explicit(&adc.seen,memory_order_acquire));(void)stop();return -1;}
-    adc.first_us=(uint32_t)(os_owner_now_us()-started);
+    if(!wait_samples(a->channels,1))return -1;
     adc.open=1;
     return 1;
 }
 struct read_args { uint32_t channels; uint16_t *code; };
-static int read_op(void *p)
+static int read_op(void *p,int fresh)
 {
     const struct read_args *a=p;
     if(!adc.open||!a->channels||(a->channels&~adc.channels))return -1;
+    if(fresh&&!wait_samples(a->channels,0))return -1;
     for(unsigned n=0;n<SS_ADC_CHANNELS;++n)
         if(a->channels&(1u<<n))a->code[n]=(uint16_t)(os_owner_rd(CH_DATA(n))&0xfffu);
     return 1;
@@ -166,12 +168,12 @@ static int close_op(void *unused)
 
 /* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
  * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
-enum { CALL_OPEN, CALL_READ, CALL_CLOSE };
+enum { CALL_OPEN, CALL_READ, CALL_CLOSE, CALL_FRESH };
 static int dispatch(unsigned call,void *arg)
 {
     switch(call){
     case CALL_OPEN:return open_op(arg);
-    case CALL_READ:return read_op(arg);
+    case CALL_READ:case CALL_FRESH:return read_op(arg,call==CALL_FRESH);
     case CALL_CLOSE:return close_op(arg);
     }
     return -1;
@@ -197,11 +199,19 @@ int ss_adc_open(uint32_t channels,uint32_t source_ohms)
     struct open_args a={channels,source_ohms};
     return os_owner_open(&owner,CALL_OPEN,&a);
 }
-int ss_adc_read(uint32_t channels,uint16_t code[SS_ADC_CHANNELS])
+static int read_codes(unsigned call,uint32_t channels,uint16_t *code)
 {
     if(!code)return -1;
     struct read_args a={channels,code};
-    return os_owner_call(&owner,CALL_READ,&a);
+    return os_owner_call(&owner,call,&a);
+}
+int ss_adc_read(uint32_t channels,uint16_t code[SS_ADC_CHANNELS])
+{
+    return read_codes(CALL_READ,channels,code);
+}
+int ss_adc_read_fresh(uint32_t channels,uint16_t code[SS_ADC_CHANNELS])
+{
+    return read_codes(CALL_FRESH,channels,code);
 }
 int ss_adc_info(struct ss_adc_info *info)
 {

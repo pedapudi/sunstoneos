@@ -59,13 +59,11 @@ GPADC0 has seven 12-bit channels on dedicated analog pads. On this board, channe
 dividers, channel 4 reaches the display connector, and channels 5 and 6 are not connected
 (recorded by the retired standalone GPADC page, `git show 73bc531f8^:docs/adc-application.md`).
 
-An open does the following:
-
-1. It brings the converter up in continuous mode on the channels it was given.
-2. It enables the data interrupt until every selected channel has converted once.
-3. It returns.
-
-After the open, a read copies the data registers, and the converter raises no further interrupts.
+`ss_adc_open` starts continuous conversion and waits for every selected channel to produce a result.
+`ss_adc_read` copies the latest codes immediately. Use `ss_adc_read_fresh` to wait for a new conversion
+on each requested channel. A fresh read discards pending flags and arms the data interrupt only until
+the requested channels have reported. It leaves the scan running. The readings can be equal across
+calls, and channels are sampled at different times.
 
 The acquisition time is derived from the source resistance that the application passes. The manual requires it to be
 more than 10 RC, with a 6.4 pF sampling capacitor. The sample period is the reset default (50 kHz) unless the
@@ -77,12 +75,10 @@ the old standalone driver required.
 The 24 MHz clock GPADC0_24M is shared with the thermal sensor, which gates it on at boot. The service leases that
 clock shared and never writes it.
 
-The bound on the first conversions after enable has two parts. One is derived: in continuous mode the converter
-takes one sample per period, channel by channel, so every selected channel has a value after channels x period cycles
-of the 24 MHz clock. The other is a guess: the converter calibrates itself at enable, and neither the manual nor any
-board record gives how long that takes. The service allows 10 ms for it, about 18000 conversion times, with no basis
-for saying how close that is. `ss_adc_info().first_conversion_us` records what each open took, so the first board run
-can replace the guess with a measured value.
+The A733 manual (§18.12.5–8) and the pinned U-Boot `drivers/adc/sunxi_gpadc.c` describe
+the data-ready flags. U-Boot delays and checks one channel. The OS waits for interrupts with
+a deadline of one full scan plus 10 ms for scheduling and any startup calibration. Timeout
+closes the converter and leaves the caller’s buffer untouched.
 
 ### SPI
 
