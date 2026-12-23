@@ -32,7 +32,7 @@ static int io(struct a733_typec *s,unsigned reg,unsigned read,unsigned n)
     struct a733_typec_pd *p=&s->pd;int r;
     if(!p->transaction){
         uint64_t d;if(!a733_deadline_after(s->now,5000,&d))return -1;
-        if(!p->ready&&d>p->deadline)d=p->deadline;
+        if(p->state!=READY&&d>p->deadline)d=p->deadline;
         if(a733_twi_request_block(s->config.bus,0x22,(uint16_t)reg,read,p->data,n,d))return -1;
         p->transaction=1;return 0;
     }
@@ -93,6 +93,7 @@ static int received(struct a733_typec *s)
     /* PD2 8.3.3.2.6 and .8: the old contract holds until a replacement
      * completes. Get_Source_Cap restarts the exchange with the same offer. */
     if(p->state==READY&&!s->config.displayport){
+        if(!a733_deadline_after(s->now,1000000,&p->deadline))return -1;
         if(!n&&type==7){p->state=CAPS;return 1;}
         if(!n&&type>=8&&type<=11){p->state=REJECT;return 1;} /* No role swaps. */
         if(n!=1||type!=2)return -1;
@@ -168,7 +169,7 @@ int a733_typec_pd_service(struct a733_typec *s)
            !a733_deadline_after(s->now,120000,&p->resume_at))return -1;
         return 1;
     }
-    if(!p->ready&&s->now>=p->deadline)return -1;
+    if(p->state!=READY&&s->now>=p->deadline)return -1;
     if((p->tx_wait||p->state==REQUEST||p->state==VDM_WAIT)&&s->now>=p->wait_until)return -1;
     /* Interrupt masks stay source/CC-only; PD events are polled. AUTO_GCRC
      * acknowledges valid SOP packets in hardware without a scheduling delay. */
