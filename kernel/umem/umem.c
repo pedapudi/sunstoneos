@@ -20,7 +20,7 @@
 struct ent {
     uint8_t kind, policy, state, flags, access;
     uint16_t owner, last_owner;
-    uint32_t generation, prio;
+    uint32_t generation, prio, pending_maps;
     uint64_t base, bytes, prepared;
     union umem_cell *left, *right, *prev, *next;
     union umem_cell *maps;
@@ -586,7 +586,7 @@ int umem_free(struct umem *u, const struct umem_buf *b)
     C *c = b->cell;
     int r = UMEM_OK;
     if (!live(b)) r = UMEM_NOT_OWNED;
-    else if (c->e.state != UMEM_CPU) r = UMEM_BUSY;
+    else if (c->e.state != UMEM_CPU || c->e.pending_maps) r = UMEM_BUSY;
     else for (C *m = c->e.maps; m; m = m->m.next)
         if (m->m.ops->kind != UMEM_SPACE_CPU) { r = UMEM_BUSY; break; }
     while (!r && c->e.maps) r = retire_map(u, &c->e.maps);
@@ -639,38 +639,37 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
         (prot & ~(unsigned)(UMEM_PROT_READ | UMEM_PROT_WRITE)) || !(prot & UMEM_PROT_READ) ||
         (ops->kind != UMEM_SPACE_CPU && ops->kind != UMEM_SPACE_DEVICE)) return UMEM_INVALID;
     lock(u);
-    const C *c = b->cell;
-    int status = UMEM_OK;
-    if (!live(b) || offset > c->e.bytes || bytes > c->e.bytes - offset ||
-        ((c->e.flags & E_CPU_ONLY) && ops->kind == UMEM_SPACE_DEVICE)) status = UMEM_INVALID;
-    else if (!(c->e.flags & E_READY)) status = UMEM_BUSY;
-    if (status) {
-        unlock(u);
-        return status;
-    }
+    C *c = b->cell;
     uint64_t previous_meta = u->meta_bytes;
-    int r = ensure(u, 4);
-    C *m = r ? 0 : cell_get(u);
+    int r;
+    if (!live(b) || offset > c->e.bytes || bytes > c->e.bytes - offset ||
+        ((c->e.flags & E_CPU_ONLY) && ops->kind == UMEM_SPACE_DEVICE)) r = UMEM_INVALID;
+    else if (!(c->e.flags & E_READY) || c->e.pending_maps == UINT32_MAX) r = UMEM_BUSY;
+    else r = ensure(u, 4);
     if (previous_meta != u->meta_bytes) totals_changed(u);
+    if (r) {
+        unlock(u);
+        return r;
+    }
+    /* A page table edit may allocate from this ledger. Pin the extent across
+     * each unlocked callback until we can publish its mapping or release the cell. */
+    C *m = cell_get(u);
+    ++c->e.pending_maps;
     unlock(u);
-    if (r) return r;
     uint64_t a = 0;
     r = ops->map(space, b, offset, bytes, prot, &a);
     lock(u);
-    /* An unmapped extent can be trimmed while the callback runs. */
-    const int current = live(b);
-    if (r || !current || offset > c->e.bytes || bytes > c->e.bytes - offset) {
-        const int result = r ? r : !current ? UMEM_NOT_OWNED : UMEM_INVALID;
+    --c->e.pending_maps;
+    if (r) {
         cell_put(u, m);
         unlock(u);
-        if (!r && ops->unmap) ops->unmap(space, a, bytes);
-        return result;
+        return r;
     }
     m->m.kind = KIND_MAP; m->m.prot = (uint16_t)prot; m->m.address = a; m->m.bytes = bytes;
     m->m.space = space; m->m.ops = ops;
-    m->m.next = b->cell->e.maps;
-    b->cell->e.maps = m;
-    if (ops->kind == UMEM_SPACE_CPU && (prot & UMEM_PROT_WRITE)) b->cell->e.flags |= E_TOUCHED;
+    m->m.next = c->e.maps;
+    c->e.maps = m;
+    if (ops->kind == UMEM_SPACE_CPU && (prot & UMEM_PROT_WRITE)) c->e.flags |= E_TOUCHED;
     unlock(u);
     *address = a;
     return UMEM_OK;
@@ -697,7 +696,7 @@ int umem_trim(struct umem *u, const struct umem_buf *b, uint64_t new_bytes)
     if (!live(b)) r = UMEM_NOT_OWNED;
     else if (new_bytes > c->e.bytes) r = UMEM_INVALID;
     else if (new_bytes == c->e.bytes) r = UMEM_OK;
-    else if (c->e.state != UMEM_CPU || c->e.maps || !(c->e.flags & E_READY)) r = UMEM_BUSY;
+    else if (c->e.state != UMEM_CPU || c->e.pending_maps || c->e.maps || !(c->e.flags & E_READY)) r = UMEM_BUSY;
     else if ((r = ensure(u, 4)) == UMEM_OK) {
         C *tail = cell_get(u);
         tail->e.kind = KIND_EXTENT;

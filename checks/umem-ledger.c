@@ -463,43 +463,46 @@ static void case_maps(void)
 /* Another core frees the buffer, and may get its memory again, while a mapping is added or removed. */
 static struct umem_buf raced, reused;
 static struct fake_space raced_cpu = {.next = 0x4000};
-static void free_raced(void) { CHECK(umem_free(&ledger, &raced) == 0, "the other core frees", 0, 0); }
 static void reuse_raced(void)
 {
     uint64_t va;
-    free_raced();
+    CHECK(umem_free(&ledger, &raced) == 0, "the other core frees", 0, 0);
     raced_cpu = (struct fake_space){.next = 0x4000};   /* an identity map gives the same memory the same address */
     CHECK(alloc_ready(req(4 * MIB, 1), &reused) == 0 && reused.cell == raced.cell && reused.base == raced.base, "same memory", 0, 0);
     CHECK(umem_map(&ledger, &reused, &cpu_ops, &raced_cpu, 0, reused.bytes, UMEM_PROT_READ, &va) == 0, "its new mapping", 0, 0);
 }
-static int map_while_freed(void *s, const struct umem_buf *b, uint64_t offset, uint64_t bytes, unsigned prot, uint64_t *address)
-{ (void)s; (void)bytes; (void)prot; *address = b->base + offset; free_raced(); return UMEM_OK; }
-static const struct umem_space_ops record_ops = {UMEM_SPACE_DEVICE, map_while_freed, 0, 0, 0};
-static int map_while_trimmed(void *space, const struct umem_buf *b, uint64_t offset, uint64_t bytes,
-                             unsigned prot, uint64_t *address)
+static int map_with_pin(void *space, const struct umem_buf *b, uint64_t offset, uint64_t bytes,
+                        unsigned prot, uint64_t *address)
 {
-    CHECK(umem_trim(&ledger, b, MIB) == 0, "another user trims the unmapped extent", 0, 0);
-    return fs_map(space, b, offset, bytes, prot, address);
+    struct fake_space cpu = {0};
+    uint64_t va;
+    CHECK(umem_map(&ledger, b, &cpu_ops, &cpu, offset, bytes, prot, &va) == 0 &&
+          umem_unmap(&ledger, b, &cpu_ops, &cpu, va) == 0, "nested CPU mapping", 0, 0);
+    CHECK(umem_free(&ledger, b) == UMEM_BUSY && umem_trim(&ledger, b, MIB) == UMEM_BUSY,
+          "the outer mapping still pins the extent", 0, 0);
+    return space ? fs_map(space, b, offset, bytes, prot, address) : UMEM_HW;
 }
-static const struct umem_space_ops trim_ops = {UMEM_SPACE_DEVICE, map_while_trimmed, fs_unmap, 0, 0};
+static const struct umem_space_ops pin_ops = {UMEM_SPACE_DEVICE, map_with_pin, fs_unmap, 0, 0};
 static void case_map_races(void)
 {
     uint64_t va;
     model_reset(UMEM_MIN_CELLS);
     CHECK(alloc_ready(req(4 * MIB, 1), &raced) == 0, "alloc", 0, 0);
-    CHECK(umem_map(&ledger, &raced, &record_ops, 0, 0, MIB, UMEM_PROT_READ, &va) == UMEM_NOT_OWNED, "map of a freed buffer", 0, 0);
+    struct fake_space device = {0};
+    CHECK(umem_map(&ledger, &raced, &pin_ops, &device, 0, raced.bytes, UMEM_PROT_READ, &va) == 0 &&
+          umem_device_maps(&ledger, &raced) == 1 && !device.unmaps &&
+          umem_unmap(&ledger, &raced, &pin_ops, &device, va) == 0 && device.unmaps == 1,
+          "the device mapping survives until explicit unmap", 0, 0);
+    uint64_t spares = ledger.spare_count;
+    CHECK(umem_map(&ledger, &raced, &pin_ops, 0, 0, raced.bytes, UMEM_PROT_READ, &va) == UMEM_HW &&
+          ledger.spare_count == spares && umem_trim(&ledger, &raced, MIB) == 0 && umem_free(&ledger, &raced) == 0,
+          "a failed map releases its cell and pin", 0, 0);
     CHECK(alloc_ready(req(4 * MIB, 1), &raced) == 0 &&
           umem_map(&ledger, &raced, &cpu_ops, &raced_cpu, 0, raced.bytes, UMEM_PROT_READ, &va) == 0, "map", 0, 0);
     other_core = reuse_raced;
     CHECK(umem_unmap(&ledger, &raced, &cpu_ops, &raced_cpu, va) == UMEM_NOT_OWNED, "an old handle removes no new mapping", 0, 0);
     CHECK(umem_unmap(&ledger, &reused, &cpu_ops, &raced_cpu, va) == 0, "the new mapping is there", 0, 0);
     CHECK(umem_free(&ledger, &reused) == 0 && umem_check(&ledger) == 0, "check", 0, 0);
-    struct fake_space trimmed = {.next = 0x4000};
-    CHECK(alloc_ready(req(4 * MIB, 1), &raced) == 0 &&
-          umem_map(&ledger, &raced, &trim_ops, &trimmed, 0, raced.bytes, UMEM_PROT_READ, &va) == UMEM_INVALID,
-          "a concurrent trim invalidates the original full extent", 0, 0);
-    CHECK(trimmed.unmaps == 1 && umem_device_maps(&ledger, &raced) == 0 &&
-          umem_free(&ledger, &raced) == 0 && umem_check(&ledger) == 0, "undo the callback's mapping", 0, 0);
 }
 
 static void case_extent_holds(void)
