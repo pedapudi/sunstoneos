@@ -573,11 +573,14 @@ int main(void)
     mock_now = 1200;
     pvr_compute_fast_snapshot(&q, NULL);
     cleans64 = cache_cleans;
+    const uint64_t before_drain = svc.event_sequence;
     for (unsigned i = 64; i-- > 0;) {
         struct gpu_queue_record rec = {0};
         assert(pvr_compute_fast_collect(&q, 0, fences64[i].serial, fences64[i].sequence, &rec) == GPU_QUEUE_OK &&
                rec.sequence == i + 1);
+        assert(svc.event_sequence == before_drain + (i == 0));
     }
+    assert(pvr_compute_queue_clients_idle(&q));
     assert(cache_cleans == cleans64 && "uncached lease must do zero output invalidates");
     assert(!q.fast.used);
 
