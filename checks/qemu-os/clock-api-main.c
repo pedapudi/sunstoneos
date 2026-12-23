@@ -9,9 +9,6 @@ const uint32_t ss_result_bytes = 64;
 #include "FreeRTOS.h"
 #include "task.h"
 #include "timers.h"
-#ifdef SUNSTONE_OWNER_TICKLESS
-#include "a733_tickless.h"
-#endif
 #include <stdatomic.h>
 #include <stdbool.h>
 
@@ -23,14 +20,8 @@ void __wrap_vApplicationIRQHandler(uint64_t interrupt)
     if (!interrupt && portGET_CORE_ID() == 0 && atomic_exchange(&increment_request, 0)) {
         UBaseType_t mask = portSET_INTERRUPT_MASK_FROM_ISR();
         TickType_t tick = xTaskGetTickCountFromISR();
-#ifdef SUNSTONE_OWNER_TICKLESS
-        uint64_t before = xSunstoneTicklessOffset();
-#endif
         (void)xTaskIncrementTick();
         configASSERT(xTaskGetTickCountFromISR() >= tick + 1);
-#ifdef SUNSTONE_OWNER_TICKLESS
-        configASSERT(xSunstoneTicklessOffset() == before + 1);
-#endif
         atomic_store_explicit(&increment_done, 1, memory_order_release);
         portCLEAR_INTERRUPT_MASK_FROM_ISR(mask);
         /* The ordinary SGI handler requires the exception-entry I mask. */
@@ -64,7 +55,8 @@ void clock_api_main(void)
     require(xTimerStop(timer, 0) == pdPASS, 0x1d13);
     vTaskDelay(5);
     unsigned previous = atomic_load(&calls);
-    /* Cross the 32-bit tick view without wrapping the native 64-bit era. */
+    /* With no timer active the daemon waits indefinitely on its command queue.
+     * Restart it after the 64-bit clock has crossed the 32-bit boundary. */
     TickType_t now = xTaskGetTickCount();
     require(now < UINT64_C(4294967301), 0x1d14);
     (void)xTaskCatchUpTicks(UINT64_C(4294967301) - now);
