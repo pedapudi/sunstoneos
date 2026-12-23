@@ -1,7 +1,4 @@
-/* The two finite stream diagnostics use the video decoder service's normal
- * power, clock, interrupt, IOMMU and stop path. */
-#include "../vdec-check/return-check.h"
-
+/* The selected finite decoder uses the common owner, leases and stop path. */
 #if SUNSTONE_VDEC_CODEC == 264
 typedef struct a733_h264_job sequence_job;
 typedef struct a733_h264_run sequence_run;
@@ -31,9 +28,9 @@ enum { SEQUENCE_SPANS=sizeof(sequence_bytes)/sizeof(sequence_bytes[0]) };
 static struct {
     struct a733_iommu_span spans[SEQUENCE_SPANS];
     struct os_iommu_iova ranges[SEQUENCE_SPANS];
-    struct vdec_sequence_report *report;
+    uint8_t *output;
     sequence_run run;
-    unsigned pictures,completed,started,dma_pending;
+    unsigned pictures,completed,dma_pending;
 } sequence;
 
 static int sequence_has_ranges(void)
@@ -99,7 +96,7 @@ static int sequence_write(void *cookie,uintptr_t address,unsigned width,uint32_t
     if(sequence.completed>=sequence.pictures||
        a733_video_platform_write_policy(address,width,value,
            a733_video_platform_native_read,cookie,&mask)!=1)return -1;
-    sequence.report->frame[sequence.completed].trigger=ss_counter_ticks();
+    vd.done.frame[sequence.completed].trigger=ss_counter_ticks();
     return a733_video_unit_native_write(address,width,mask,value);
 }
 
@@ -114,7 +111,7 @@ static int sequence_publish(uint64_t token,unsigned picture,uint32_t status)
     sequence.dma_pending=1;
     const int retired=sequence_drained(token);
     if(retired!=1)return retired;
-    struct vdec_sequence_report *r=sequence.report;
+    vd_result *r=&vd.done;
     r->frame[picture].status=status;
     r->frame[picture].copied=ss_counter_ticks();
     r->pictures=++sequence.completed;
@@ -134,7 +131,7 @@ static int sequence_copy(void *cookie,uint64_t token,uint64_t deadline)
     if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)y,A733_H264_SLOT_BYTES)||
        !aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)c,A733_H264_SLOT_BYTES)||
        !sequence_tail(y,64*32,A733_H264_SLOT_BYTES)||!sequence_tail(c,32*16*2,A733_H264_SLOT_BYTES))return -1;
-    uint8_t *out=(uint8_t *)(sequence.report+1)+(size_t)picture*A733_H264_OUTPUT_BYTES;
+    uint8_t *out=sequence.output+(size_t)picture*A733_H264_OUTPUT_BYTES;
     for(unsigned row=0;row<32;++row)memcpy(out+row*48,y+row*64,48);
     for(unsigned plane=0;plane<2;++plane)
         for(unsigned row=0;row<16;++row)memcpy(out+1536+plane*384+row*24,c+plane*512+row*32,24);
@@ -149,7 +146,7 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes,
                           struct a733_h264_sequence *parsed)
 {
-    if(!bytes||bytes>A733_H264_INPUT_BYTES||!a733_h264_parse_sequence(input,bytes,parsed))return 0;
+    if(vd.job.first_picture_bytes||bytes>A733_H264_INPUT_BYTES||!a733_h264_parse_sequence(input,bytes,parsed))return 0;
     for(unsigned i=0;i<parsed->count;++i)
         if(parsed->pictures[i].width!=48||parsed->pictures[i].height!=32)return 0;
     job->input=input;
@@ -178,7 +175,7 @@ static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t d
     const uint8_t *out=sequence_alias(HEVC_OUTPUT0+picture);
     if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)out,A733_HEVC_OUTPUT_SLOT)||
        !sequence_tail(out,A733_HEVC_PICTURE_BYTES,A733_HEVC_OUTPUT_SLOT))return -1;
-    memcpy((uint8_t *)(sequence.report+1)+(size_t)picture*A733_HEVC_PICTURE_BYTES,out,A733_HEVC_PICTURE_BYTES);
+    memcpy(sequence.output+(size_t)picture*A733_HEVC_PICTURE_BYTES,out,A733_HEVC_PICTURE_BYTES);
     return sequence_publish(token,picture,sequence.run.status);
 }
 static int initialize_sequence(const struct a733_video_platform_config *config)
@@ -189,12 +186,8 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
 }
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
 {
-    if(bytes<=4||bytes>4+2u*A733_HEVC_INPUT_SLOT)return 0;
-    uint32_t first;
-    memcpy(&first,input,sizeof(first));
-    input+=4;
-    bytes-=4;
-    if(!first||first>=bytes)return 0;
+    const uint32_t first=vd.job.first_picture_bytes;
+    if(!first||first>=bytes||bytes>2u*A733_HEVC_INPUT_SLOT)return 0;
     const uint64_t ranges[]={0,first,first,bytes-first};
     const size_t parser_bytes=a733_hevc_parser_bytes();
     void *workspace=os_owner_memory(parser_bytes,0,OS_MEMORY_CACHED);
@@ -230,12 +223,19 @@ static int sequence_memory(sequence_job *job)
 #else
         if(i==HEVC_INPUT0||i==HEVC_INPUT1)access=A733_IOMMU_READ;
 #endif
-        void *memory=os_owner_memory_below(bytes,4096,OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
-        uint64_t iova=0;
-        if(!memory||os_iommu_iova(bytes,alignment,&iova,&sequence.ranges[i],A733_VIDEO_DEC_MASTERS,alignment)!=1)
+        /* Keep the fixed owner pages across opens. Restore zero padding
+         * and scratch on reuse. Close retires the IOVAs, not the pages. */
+        struct a733_iommu_span *span=&sequence.spans[i];
+        if(span->physical)memset(sequence_alias(i),0,bytes);
+        else{
+            void *memory=os_owner_memory_below(bytes,4096,OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
+            if(!memory)return 0;
+            *span=(struct a733_iommu_span){0,(uintptr_t)memory,bytes,access};
+        }
+        if(!sequence.ranges[i].masters&&
+           os_iommu_iova(bytes,alignment,&span->iova,&sequence.ranges[i],A733_VIDEO_DEC_MASTERS,alignment)!=1)
             return 0;
-        sequence.spans[i]=(struct a733_iommu_span){iova,(uintptr_t)memory,bytes,access};
-        job->buffers[i].iova=iova;
+        job->buffers[i].iova=span->iova;
         job->buffers[i].bytes=bytes;
     }
     return 1;
@@ -245,7 +245,7 @@ static int sequence_fail(unsigned step)
     /* An expired software wait does not prove VE DMA stopped. Retain its
      * spans and let the failure path hold the board until WDT0 resets it. */
     if(sequence.dma_pending)vd.platform.decoder.unit.uncertain=1;
-    return fail(step,(uint32_t)sequence.run.state<<16|sequence.run.index);
+    return fault(step,(uint32_t)sequence.run.state<<16|sequence.run.index);
 }
 static int sequence_arm(void)
 {
@@ -259,37 +259,32 @@ static int sequence_wait(unsigned picture)
 {
     (void)os_owner_wait(decode_ready,NULL,vd.limit);
     if(atomic_load_explicit(&vd.irq_seen,memory_order_acquire)!=1)return 0;
-    sequence.report->frame[picture].irq=vd.irq_ticks;
+    vd.done.frame[picture].irq=vd.irq_ticks;
     return 1;
 }
 
-static int do_decode(const struct ss_video_decode_jpeg *unused,uint64_t deadline)
+static int decode_pixels(const uint8_t *src,uint8_t *dst)
 {
-    (void)unused;
-    video_unit_clear(&vd.u);
-    vd.limit=deadline;
-    if(sequence.started||!timely())return refuse(VD_STEP_DECODE,0);
-    const struct sequence_io *io=&sequence_io;
-    if(!io->stream||!io->stream_bytes||!io->report)return refuse(VD_STEP_DECODE_INPUT,0);
-    sequence.report=io->report;
-    const uint64_t requested=ss_counter_ticks();
+    if(vd.platform.bound||vd.job.codec!=SUNSTONE_VDEC_CODEC)return refuse(VD_STEP_DECODE,0);
+    vd.done.requested=ss_counter_ticks();
     sequence_job job={0};
 #if SUNSTONE_VDEC_CODEC == 264
     struct a733_h264_sequence parsed;
-    if(!sequence_parse(&job,io->stream,io->stream_bytes,&parsed))
+    if(!sequence_parse(&job,src,vd.job.input_bytes,&parsed))
 #else
-    if(!sequence_parse(&job,io->stream,io->stream_bytes))
+    if(!sequence_parse(&job,src,vd.job.input_bytes))
 #endif
         return refuse(VD_STEP_DECODE_INPUT,1);
-    if(io->report_bytes<sizeof(*sequence.report)+(size_t)sequence.pictures*SEQUENCE_PICTURE_BYTES)
+    if(vd.job.output_bytes<(size_t)sequence.pictures*SEQUENCE_PICTURE_BYTES)
         return refuse(VD_STEP_DECODE_OUTPUT,0);
     uint32_t irq[3];
     if(!gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))
         return refuse(VD_STEP_DECODE_IRQ,0);
-    sequence.started=1;
     if(!sequence_memory(&job))return refuse(VD_STEP_DECODE_MEMORY,0);
-    sequence.report->requested=requested;
-    sequence.report->picture_bytes=SEQUENCE_PICTURE_BYTES;
+    sequence.run=(sequence_run){0};
+    sequence.completed=0;
+    sequence.output=dst;
+    vd.done.picture_bytes=SEQUENCE_PICTURE_BYTES;
 #if SUNSTONE_VDEC_CODEC == 264
     if(!sequence_start(&job,&parsed))return refuse(VD_STEP_DECODE_INPUT,2);
 #else

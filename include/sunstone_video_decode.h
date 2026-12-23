@@ -1,12 +1,12 @@
 #ifndef SUNSTONE_VIDEO_DECODE_H
 #define SUNSTONE_VIDEO_DECODE_H
-/* Video decoder class for baseline JPEG on VE0. The first ss_video_decode_open powers the decoder. One OS
+/* Video decoder class for VE0. The first ss_video_decode_open powers the decoder. One OS
  * device owner does every register access (apps/os/video_decode.c, apps/os/device-owner.h, docs/video-decode-os.md).
  * Open, decode and close block until the owner replies with 1 on success or -1 on refusal or failure.
  * The owner handles requests in arrival order. Calls after OS shutdown begins return -1.
  *
  * Open powers PCK600 domain 2 through the shared power-domain owner, cold-starts the decoder with PLL_VE0 at 624 MHz and
- * reads its identity. Each decode produces one picture. One open accepts multiple pictures in succession. */
+ * reads its identity. The image selects JPEG, H.264 or HEVC. A JPEG open accepts multiple pictures. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -48,6 +48,38 @@ int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job, st
                                       uint64_t deadline_us);
 /* Copy the latest service answer, which may belong to another caller. 1 copied, 0 none yet, -1 without the service. */
 int ss_video_decode_done(struct ss_video_decode_done *out);
+/* A sequence image accepts one Annex B sequence per open. After a successful
+ * decode, close and reopen before the next sequence. A validation refusal
+ * leaves the open available. Use the JPEG memory and deadline rules above.
+ * Keep the job, input and output alive until return and the input immutable.
+ *
+ * H.264 Baseline admits a 48 by 32 IDR and optional P picture, at most 8192
+ * bytes total. Set first_picture_bytes to zero. Each packed YU12 picture
+ * takes 2304 bytes. HEVC Main admits a 640 by 480 IDR and P pair, at most
+ * 524288 bytes total. Set first_picture_bytes to the offset of the P start
+ * code within the stream. Each packed NV12 picture takes 460800 bytes.
+ * Both require one slice per picture and the parser's supported syntax. */
+enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265 };
+struct ss_video_decode_sequence {
+    uint64_t input_base, output_base;
+    uint64_t input_offset, output_offset;
+    uint32_t input_bytes, output_bytes;
+    uint32_t codec, first_picture_bytes;
+};
+struct ss_video_decode_frame {
+    uint64_t trigger, irq, copied; /* system-counter ticks */
+    uint32_t status, reserved;
+};
+struct ss_video_decode_sequence_done {
+    uint32_t pictures, picture_bytes, stray; /* stray decoder interrupts since boot */
+    uint64_t requested;
+    struct ss_video_decode_frame frame[2];
+};
+/* Pictures start at output_offset and follow each other without padding.
+ * Supply a separate writable out until return. Only 1 publishes the answer.
+ * Discard the destination on failure, even if it contains a partial sequence. */
+int ss_video_decode_sequence_until(const struct ss_video_decode_sequence *job,
+                                   struct ss_video_decode_sequence_done *out, uint64_t deadline_us);
 /* 1 with the step and value of the check that refused or failed, 0 when none, -1 without the service. */
 int ss_video_decode_fault(uint32_t *step, uint32_t *value);
 #ifdef __cplusplus
