@@ -1497,6 +1497,13 @@ static int os_application_wait_unless(uint64_t until, int (*ready)(void))
 void ss_wait_until(uint64_t until)
 {
     assert(sim_now_us < until);
+    if (scenario == STEREO_STREAM && !audio->client.playback) {
+        pump_owner(4);
+        assert(audio->capture.active && audio->wire.channels == 1 && !hw_dma.ch[2].enable);
+        hw_deliver_i2s_period(0, 0, 128000);
+        pump_owner(4);
+        return;
+    }
     if (copy_has_pending_req() || atomic_load(&dma.copy.phase) == COPY_RUNNING) {
         if (dma.copy.op == COPY_REQ_SUBMIT)
             assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable);
@@ -1587,7 +1594,8 @@ static void test_loopback(void)
         if (scenario != MONO && scenario < STREAM) assert(result.copy_ticks && os_dma_return_ready());
         assert(task_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario >= STREAM) {
-            assert(phase == 7 && result.stream_periods == 4 && !result.mismatches && pin_lease_count == 2);
+            assert(phase == 7 && result.stream_periods == 4 && !result.mismatches);
+            assert(pin_lease_count == (scenario == STEREO_STREAM ? 3u : 2u));
         } else if (scenario != RX_STALL) {
             const unsigned words = scenario == MONO ? 4096u : 528u;
             assert(result.channels == (scenario == MONO ? 1 : 2));

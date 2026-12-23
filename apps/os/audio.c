@@ -493,7 +493,7 @@ static int local_open_and_start(void)
     const unsigned tx = audio->client.playback;
     const unsigned loop = SUNSTONE_I2S_LOOPBACK && tx;
     /* Keep the pads disconnected even if a boot stage selected I2S. */
-    const unsigned mux = loop ? 15u : 3u;
+    const unsigned mux = SUNSTONE_I2S_LOOPBACK ? 15u : 3u;
     const struct a733_pin_request_banked i2s_pins[3] = {
         {A733_PIN_B, 5, {0}, {mux, 0, 0}, 0, 0, 0},
         {A733_PIN_B, 6, {0}, {mux, 0, 0}, 0, 0, 0},

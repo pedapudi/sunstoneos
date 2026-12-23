@@ -76,6 +76,18 @@ static void report(unsigned words, unsigned tail)
 
 static void stream_check(void)
 {
+    if (result.channels == 2) {
+        /* Retire one mono RX period before stereo TX uses the same channel.
+         * The pads stay disabled, so the input has no specified sample values. */
+        const struct ss_audio_format format = {16000, 1, 16, 2048, 2048};
+        void *pcm;
+        size_t bytes;
+        if (ss_capture_open(&format) != 1) ss_fail(0xd32);
+        int rc = ss_capture(1, &pcm, &bytes);
+        if (!rc && ss_i2s_wait_until(ss_counter_ticks() / 24u + 1500000u) == 1)
+            rc = ss_capture(1, &pcm, &bytes);
+        if (rc != 1 || !pcm || bytes != 4096 || ss_capture_close() != 1) ss_fail(0xd33);
+    }
     const unsigned words = SS_I2S_PERIOD_WORDS;
     const unsigned periods = sizeof(i2s_received) / sizeof(*i2s_received) / words;
     /* Leave one stereo frame in the last data burst. Six padding words
