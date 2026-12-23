@@ -153,11 +153,10 @@ The application's code states what a run needs: the init hook places the main
 task and sets the supervision window, and the application opens the services
 and files it uses. Tables compiled from the application's name and the
 services the image links (`apps/os/image-tables.c`) supply startup,
-supervision and interrupt routing. The OS creates the service tasks, then
-the storage worker attempts the FAT32 mount and loads the radio's startup
-settings. The application main task
-waits for storage to settle, then runs its supported constructors and main
-function. A failed mount leaves the volume absent and file operations report
+supervision and interrupt routing. The storage worker probes the FAT32
+volume, reads [device settings](#choosing-device-support), launches enabled
+tasks and loads the radio settings. The application main task waits for
+storage to settle, then runs its supported constructors and main function. A failed mount leaves the volume absent and file operations report
 the failure. An OS-only image has no application main task.
 
 The boot record that the OS reads at start (`os_boot()`, `apps/os/os-boot.h`)

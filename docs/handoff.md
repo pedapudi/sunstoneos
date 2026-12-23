@@ -23,6 +23,9 @@ a missing network lease from a shell that has not started.
 [Device selection](os-image.md#choosing-device-support) covers display, CSI
 camera, PCIe with NVMe and deinterlacing. All four default on. Choose the
 build options for a smaller image or use `boot.txt` to skip tasks at startup.
+Port 3-1 verified `disable=display` on a RAM boot. QEMU verified that
+disabling all four groups removes four tasks. The physical card path is
+still untested.
 
 ## Host checks awaiting hardware
 

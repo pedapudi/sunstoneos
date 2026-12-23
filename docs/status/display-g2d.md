@@ -4,6 +4,11 @@ The OS image drives mini-HDMI through the display service and exposes G2D throug
 a separate application service. DSI and DisplayPort have component drivers.
 Their board connectors are listed as unavailable by the OS display service.
 
+For headless deployments, [omit display at build time or skip its task
+at boot](../os-image.md#choosing-device-support). On port 3-1 the RAM boot
+with `disable=display` returned `-1` for both output enumeration and the
+information query. Physical scanout still needs a connected monitor.
+
 ## Display outputs
 
 | Output | Implemented and host-checked scope | Physical scope |
@@ -90,7 +95,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-35 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+36 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -129,4 +134,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797967795111727318-09538317` | 2026-12-22 | 3-3 | `df2087c99cc2` | returned | passed | run_total 18.742 s, jobs 9, interrupts 9 IRQs, stray 0 IRQs, attachments 1, nv16_output 50176 words, nv16_mismatches 0 words, nv16_launch_to_irq 1038.54 µs, nv16_submit_to_done 1124.92 µs |
 | `1797982055395693644-c9bf8b12` | 2026-12-22 | 3-1 | `00ee5774379c` | returned | passed | run_total 22.522 s, pack_yu12 866.083 µs, irq_to_publication 1040 µs, decode 13648.1 µs, convert 7405.33 µs, decode_to_convert 33125.9 µs, wrong_pixels 0 |
 | `1798052119998292600-731c2db2` | 2026-12-23 | 3-1 | `c3adda2cdea1` | returned | passed | run_total 20.232 s, copies 3 frames, word_mismatches 0, iommu_attachments 1, engine_min 7813.79 us, engine_max 7817.08 us |
+| `1798056008477490454-14ed0540` | 2026-12-23 | 3-1 | `36fbd232e6bf` | returned | passed | run_total 18.327 s, refused_calls 2 calls |
 <!-- evidence-table:end -->

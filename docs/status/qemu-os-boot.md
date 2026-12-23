@@ -7,7 +7,10 @@ the linked image. It replaces the platform entry and hardware providers
 with implementations from [the virtual board](../qemu-os-board.md). The
 eight-core QEMU machine admits a version 3 bench contract and mounts a
 FAT32 image from RAM. It exercises startup through the first application
-task, supervision and fault reporting. Several cases also open a modeled
+task, supervision and fault reporting. Disabling all four
+[selectable device groups](../os-image.md#choosing-device-support) in
+`boot.txt` removes four tasks at application entry on the same image.
+Several cases also open a modeled
 RAM card through the SD owner to exercise storage admission and task
 placement.
 
