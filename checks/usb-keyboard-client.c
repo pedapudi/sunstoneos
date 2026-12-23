@@ -175,7 +175,7 @@ static void test(void *unused)
     /* Detaching another interface leaves the current snapshot intact. */
     event.generation=12;attach();key(1);
     struct sunstone_hid_event other=event;other.type=SUNSTONE_HID_ATTACH;
-    other.address=2;other.generation=13;other.usage=SUNSTONE_HID_KEYBOARD;
+    other.address=2;other.instance=HID_INTERFACES-1;other.generation=13;other.usage=SUNSTONE_HID_KEYBOARD;
     usb_input(NULL,&other);other.type=SUNSTONE_HID_DETACH;usb_input(NULL,&other);
     assert(ss_key_report(&report)==1&&report.attachment==12&&report.data[2]==4);
     key(0);assert(ss_key_report(&report)==1);

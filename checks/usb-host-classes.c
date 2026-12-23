@@ -151,8 +151,10 @@ static void describe(struct dev *d)
     }else if(d->kind==MSC){
         B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,2,8,6,0x50,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0);
     }else if(d->kind==HID){
-        B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,sizeof(hid_report),0,
-          7,5,0x81,3,8,0,10);
+        unsigned interfaces=has("deep-hid")&&d->parent!=root?9:1;
+        B(9,2,0,0,interfaces,1,0,attributes,power);
+        for(unsigned i=0;i<interfaces;++i)
+            B(9,4,i,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,sizeof(hid_report),0,7,5,0x81+i,3,8,0,10);
     }
 #undef B
     put32(c+2,(get32(c+2)&~0xffffu)|at);d->config_len=at;
@@ -496,7 +498,7 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
                 if(!changed)break;
                 complete(slot,dci,e,t,1,0);
             }else{
-                if(d->hid_sent>=d->hid_reports)break;
+                if(d->hid_sent>=d->hid_reports||dci!=2u*d->config[4]+1)break;
                 for(unsigned k=0;k<8;++k)buffer[k]=(uint8_t)(d->hid_sent*17+k+1);
                 ++d->hid_sent;complete(slot,dci,e,t,length>8?13:1,length-8);
             }
@@ -823,6 +825,36 @@ int main(int argc,char **argv)
         puts("PASS storage the host cannot use leaves the keyboard beside it working, and its port too");
         return 0;
     }
+    if(has("deep-hid")){
+        /* One keyboard stays connected while a composite device leaves with four hubs. */
+        n.hub_tiers=A733_XHCI_HUB_TIERS;n.bus_powered_hubs=1;
+        root=make(HUB,3,NULL,0);root->self_reported=1;root->ports=9;
+        make(HID,2,root,1);
+        struct dev *h=make(HUB,3,root,9);h->self_reported=1;
+        for(unsigned p=1;p<=3;++p){
+            h=make(HUB,3,h,p);
+            h->self_reported=p!=3;h->bus_powered=p==3;
+        }
+        struct dev *leaf=make(HID,1,h,4);leaf->bus_powered=1;
+        finish_devices();start_core();attach_root();
+        for(unsigned i=0;i<100000&&hid_attached<10&&!n.failed;++i)poll();
+        assert(!n.failed&&hid_attached==10);
+        slot_fields(leaf,0x43219,h->slot,4);
+        unsigned expected[5],count=0;
+        for(struct dev *d=leaf;d!=root;d=d->parent)expected[count++]=d->slot;
+        unplug_child(root,9);
+        for(unsigned i=0;i<30000&&disable_count<count&&!n.failed;++i)poll();
+        assert(!n.failed&&hid_detached==9&&disable_count==count&&!memcmp(expected,disables,sizeof expected));
+        for(struct dev *d=h;d!=root;d=d->parent){
+            memset(d->status,0,sizeof d->status);memset(d->change,0,sizeof d->change);
+            d->configured=d->status_read=0;
+        }
+        leaf->configured=0;replug_child(root,9);leaf->hid_reports=3;
+        for(unsigned i=0;i<60000&&!generic_inputs&&!n.failed;++i)poll();
+        assert(!n.failed&&hid_attached==19&&generic_inputs);
+        slot_fields(leaf,0x43219,h->slot,4);
+        puts("PASS five hub tiers, nine HID interfaces on one device, child-first removal and input after reconnect");return 0;
+    }
     if(has("wide-hub")){
         root=make(HUB,3,NULL,0);root->self_reported=1;root->ports=16;
         struct dev *leaf=make(HID,2,root,16);
@@ -920,7 +952,7 @@ int main(int argc,char **argv)
             n.hub_tiers=2;struct dev *h=make(HUB,3,root,1);h->self_reported=1;h->max_power=has("heavy")?200:100;
             leaf=make(MSC,3,h,2);leaf->max_power=500;
         }else if(has("bus-bus-tier")){
-            n.hub_tiers=2;struct dev *h=make(HUB,3,root,1);h->bus_powered=1;h->max_power=50;leaf=make(HID,1,h,2);
+            n.hub_tiers=2;struct dev *h=make(HUB,3,root,1);h->bus_powered=1;h->max_power=0;h->ports=1;leaf=make(HID,1,h,1);
         }else{leaf=make(HID,1,root,1);leaf->max_power=has("leaf-power")?200:100;}
         finish_devices();start_core();attach_root();
         if(has("leaf-power")){

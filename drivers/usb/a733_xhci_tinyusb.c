@@ -29,7 +29,7 @@ void a733_usb2_host_forget_observations(struct a733_usb2_native *n)
 #include "host/gs-usb.h"
 #endif
 #include "host/usbh_pvt.h"
-static struct sunstone_usb_hid (*generic_hid)[CFG_TUH_HID];
+static struct sunstone_usb_hid *generic_hid;
 static sunstone_hid_emit input_emit;
 static void *input_context;
 static uint64_t hid_generation;
@@ -352,7 +352,7 @@ static int prepare_device_tables(struct a733_usb2_native *n)
     const unsigned count=a733_xhci_device_count(&n->core);
     struct a733_usb2_hub *hubs=usb_host_zalloc(count*sizeof(*hubs));
     struct a733_usb2_descriptor *descriptors=usb_host_zalloc(count*sizeof(*descriptors));
-    generic_hid=usb_host_zalloc(count*sizeof(*generic_hid));
+    generic_hid=usb_host_zalloc(CFG_TUH_HID*sizeof(*generic_hid));
     if(!hubs||!descriptors||!generic_hid){
         usb_host_free(hubs);usb_host_free(descriptors);usb_host_free(generic_hid);generic_hid=NULL;
         return 0;
@@ -628,7 +628,10 @@ static int control_response(const struct a733_xhci_notice *e)
             /* Reserve the larger of bMaxPower and bHubContrCurrent for the hub
              * itself, then a unit load per downstream port (USB 2.0 section 11.13). */
             unsigned controller_ma=hub->max_power_ma>p[6]?hub->max_power_ma:p[6];
-            if(hub->bus_powered&&controller_ma+100u*p[2]>upstream_ma(n->control_device))return 0;
+            if(hub->bus_powered){
+                const struct a733_usb2_hub *parent=parent_hub(n->control_device);
+                if((parent&&parent->bus_powered)||controller_ma+100u*p[2]>upstream_ma(n->control_device))return 0;
+            }
             if(bytes==sizeof(hub->descriptor_prefix)&&bytes<total&&!hub->descriptor_bytes){
                 memcpy(hub->descriptor_prefix,p,bytes);hub->descriptor_bytes=(uint8_t)total;return 1;
             }
@@ -684,7 +687,8 @@ static int control_response(const struct a733_xhci_notice *e)
         unsigned speed=device->speed,is_hub=p[4]==9;
         /* A nested hub is a USB2 high-speed hub below another high-speed hub,
          * admitted while its tier stays within the configured hub_tiers. */
-        unsigned nested=n->control_device&&device->tier>=1&&device->tier<n->hub_tiers&&speed==3&&(p[6]==1||p[6]==2);
+        unsigned nested=n->control_device&&device->tier>=1&&device->tier<n->hub_tiers&&
+            device->tier<A733_XHCI_HUB_TIERS&&speed==3&&(p[6]==1||p[6]==2);
         if(!n->control_device&&n->platform.config.topology_mode&&
            is_hub!=(n->platform.config.topology_mode==2))return 0;
         /* The negotiated speed fixes the link and EP0 format. USB 3.x
@@ -879,8 +883,8 @@ void hcd_device_close(uint8_t port,uint8_t address)
      * TinyUSB's class-unmount callback runs before hcd_device_close. */
     if(address&&address<=a733_tinyusb_slot_count()){
         for(unsigned i=0;i<CFG_TUH_HID;++i){
-            struct sunstone_usb_hid *state=&generic_hid[address-1][i];
-            (void)sunstone_usb_hid_unmount(state,state->generation);
+            struct sunstone_usb_hid *state=&generic_hid[i];
+            if(state->address==address)(void)sunstone_usb_hid_unmount(state,state->generation);
         }
     }
 }
@@ -1077,7 +1081,7 @@ void tuh_hid_mount_cb(uint8_t address,uint8_t instance,const uint8_t *descriptor
 {
     if(owner()&&generic_at(address)){
         if(!address||address>a733_tinyusb_slot_count()||instance>=CFG_TUH_HID||hid_generation==UINT64_MAX){lost();return;}
-        struct sunstone_usb_hid *state=&generic_hid[address-1][instance];
+        struct sunstone_usb_hid *state=&generic_hid[instance];
         if(sunstone_usb_hid_mount(state,address,instance,++hid_generation,descriptor,bytes,
             A733_XHCI_TRANSFER_BYTES,input_emit,input_context))
             (void)a733_tinyusb_hid_receive(address,instance,state->input,(uint16_t)state->input_bytes);
@@ -1093,7 +1097,8 @@ void tuh_hid_report_received_cb(uint8_t address,uint8_t instance,const uint8_t *
 {
     if(!owner()){lost();return;}
     if(generic_at(address)&&address&&address<=a733_tinyusb_slot_count()&&instance<CFG_TUH_HID){
-        struct sunstone_usb_hid *state=&generic_hid[address-1][instance];
+        struct sunstone_usb_hid *state=&generic_hid[instance];
+        if(!state->mounted||state->address!=address){lost();return;}
         (void)sunstone_usb_hid_report(state,state->generation,report,bytes);
         (void)a733_tinyusb_hid_receive(address,instance,state->input,(uint16_t)state->input_bytes);return;
     }

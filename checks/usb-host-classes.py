@@ -16,7 +16,7 @@ CASES = ['gs-usb', 'gs-usb-fd', 'gs-usb-unplug', 'gs-usb-halt', 'wide-hub', 'nes
          'bus-hub', 'bus-self-tier', 'bus-refused', 'bus-budget', 'bus-controller-budget', 'bus-leaf-power', 'bus-status-mismatch',
          'bus-bus-tier', 'bus-self-tier-heavy',
          # The OS's host takes any device and gives up one it cannot use.
-         'odd-value', 'odd-class', 'odd-stall', 'unfit-invalid-lun', 'unfit-no-medium']
+         'odd-value', 'odd-class', 'odd-stall', 'unfit-invalid-lun', 'unfit-no-medium', 'deep-hid']
 
 
 def main():

@@ -22,6 +22,12 @@ call `tuh_hid_set_default_protocol(HID_PROTOCOL_REPORT)` before enumeration.
 TinyUSB's default Boot protocol would make a report-ID descriptor disagree with
 the received bytes. A failed protocol change must prevent decoder admission.
 
+TinyUSB assigns each HID interface a bus-wide instance number. The host
+reserves one decoder record per shared non-control endpoint, up to 255
+records because TinyUSB reserves instance 255 for failed lookups. The
+default image has 255 records. Other classes share the endpoint pool.
+The device descriptor parser and TinyUSB accept interface numbers 0 to 31.
+
 Each mounted interface binds its USB address, TinyUSB instance and nonzero
 attachment generation. The transport supplies a distinct generation when an
 address or interface is reused. Reports and detach operations with another

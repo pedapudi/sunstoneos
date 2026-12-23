@@ -36,6 +36,9 @@
 _Static_assert(A733_XHCI_DEVICE_BASE<=A733_XHCI_DATA_OFFSET&&A733_XHCI_TAIL_BASE<=A733_XHCI_MEMORY_BYTES,"control pages precede the data pool");
 #define A733_XHCI_DMA_ENDPOINTS (A733_XHCI_DEVICES*SUNSTONE_USB_HOST_ENDPOINTS)
 #define A733_XHCI_DMA_SHARED (A733_XHCI_DMA_ENDPOINTS-A733_XHCI_DEVICES)
+/* Each input interface needs a non-control endpoint. TinyUSB assigns a
+ * bus-wide uint8_t instance and reserves UINT8_MAX for lookup failure. */
+#define A733_XHCI_HID_INTERFACES (A733_XHCI_DMA_SHARED<UINT8_MAX?A733_XHCI_DMA_SHARED:UINT8_MAX)
 #define A733_XHCI_ISOCH_PACKET 4096u /* Page stride; service payload <=3072. */
 #define A733_XHCI_ISOCH_BUFFERS (A733_XHCI_DATA_BYTES/A733_XHCI_ISOCH_PACKET)
 #define A733_XHCI_ISOCH_MAX_TDS A733_USB_MAX_TRANSFER_TDS
@@ -177,7 +180,7 @@ static inline unsigned a733_xhci_device_count(const struct a733_xhci *x)
  * lease; init validates it and permanently transfers the parent to DEVICE.
  * Capability limits are observed before populating any hardware context.
  * Support uses standard USB2 protocol speed IDs, one direct device, or up to
- * two tiers of USB2 high-speed hubs (one SuperSpeed hub tier) with the
+ * five tiers of USB2 high-speed hubs (one SuperSpeed hub tier) with the
  * admitted leaves, and one isochronous IN stream. Streams remain unsupported.
  * Callbacks are bounded and non-reentrant; notice may enqueue a notification
  * but must not call any core API. All scalar offsets are relative to xHCI.

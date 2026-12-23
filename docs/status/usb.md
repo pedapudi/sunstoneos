@@ -62,12 +62,11 @@ failed host reports `SS_USB_HOST_FAILED`. Workers can [wait for USB changes](../
 and recheck pending operations after each wake. USB microphone capture has
 no active host class or application API. The camera API binds one camera at a time.
 
-The TYPEC24 host accepts one tier of high-speed USB2 hubs by default.
+The TYPEC24 host accepts up to five high-speed USB2 hubs in series by default.
 A [bus-powered hub](../usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 can supply 100 mA per port within the 500 mA total.
-To connect a second hub to the first, configure the image with
-`-DSUNSTONE_USB_HOST_HUB_TIERS=2`. Two bus-powered hubs cannot run in series.
-For four full-speed CDC-ACM devices across the two hubs, keep
+Two bus-powered hubs cannot run in series.
+For four full-speed CDC-ACM devices across two hubs, keep
 `SUNSTONE_USB_HOST_DEVICES` at 6 or more (default 127). The controller must
 also provide at least six slots. [Hub depth](../usb2-host.md#usb2-hub-depth-and-device-capacity)
 changes neither the DMA reservation nor the 500 mA source budget.

@@ -160,16 +160,16 @@ endif()
     cases=[]
     for name,setting,expected,tiers in (('default',None,127,None),('one',1,1,1),('all',127,127,2),
                                         ('zero',0,None,None),('above',128,None,None),('word','many',None,None),
-                                        ('third-tier',127,127,3)):
+                                        ('sixth-tier',127,127,6)):
         command=['cmake','-S',str(source),'-B',str(out/('cmake-'+name)),'-G','Unix Makefiles','-DCMAKE_MAKE_PROGRAM=/usr/bin/make',
-                 '-DCMAKE_C_COMPILER='+str(harness.CLANG),'-DEXPECTED='+str(expected),'-DEXPECTED_TIERS='+str(tiers or 1)]
+                 '-DCMAKE_C_COMPILER='+str(harness.CLANG),'-DEXPECTED='+str(expected),'-DEXPECTED_TIERS='+str(tiers or 5)]
         if name=='all':command.extend(['-DSUNSTONE_USB_PD_6W_QUALIFIED=ON','-DEXPECT_PD=ON'])
         if tiers is not None:command.append('-DSUNSTONE_USB_HOST_HUB_TIERS='+str(tiers))
         if setting is not None:command.append('-DSUNSTONE_USB_HOST_DEVICES='+str(setting))
         r=subprocess.run(command,capture_output=True,text=True)
         (out/('cmake-'+name+'.log')).write_text(r.stdout+r.stderr)
         if expected is None:assert r.returncode and '1 to 127' in r.stderr,r.stderr
-        elif tiers==3:assert r.returncode and 'must be 1 or 2' in r.stderr,r.stderr
+        elif tiers==6:assert r.returncode and 'must be 1 to 5' in r.stderr,r.stderr
         else:r.check_returncode()
         cases.append(name)
     return cases

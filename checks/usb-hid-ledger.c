@@ -9,7 +9,7 @@
 #include "../drivers/usb/a733_xhci_tinyusb.c"
 
 static struct a733_usb2_native native;
-static struct sunstone_usb_hid (*allocated)[CFG_TUH_HID];
+static struct sunstone_usb_hid *allocated;
 static unsigned mode,allocations,initializations,clock_calls,mounted,receives,lost_calls,check_tables;
 static unsigned slots;
 static struct a733_xhci_device devices[CFG_TUH_DEVICE_MAX];
@@ -38,7 +38,7 @@ void *__wrap_malloc(size_t bytes)
     if(allocations==1)assert(bytes==slots*sizeof(struct a733_usb2_hub));
     if(allocations==2)assert(bytes==slots*sizeof(struct a733_usb2_descriptor));
     if(allocations==3){
-        assert(bytes==slots*sizeof(*allocated));
+        assert(bytes==CFG_TUH_HID*sizeof(*allocated));
         taken=bytes;
         if(mode==1)return NULL;
     }
@@ -100,7 +100,7 @@ int main(int argc,char **argv)
             for(size_t i=0;i<taken;++i)assert(!((unsigned char *)allocated)[i]);
             native.descriptors[slots-1].generic.ready=1;
             tuh_hid_mount_cb((uint8_t)slots,CFG_TUH_HID-1,descriptor,sizeof descriptor);
-            struct sunstone_usb_hid *h=&allocated[slots-1][CFG_TUH_HID-1];
+            struct sunstone_usb_hid *h=&allocated[CFG_TUH_HID-1];
             assert(h->mounted&&h->address==slots&&h->instance==CFG_TUH_HID-1&&h->generation==1);
             assert(mounted==1&&receives==1);
             tuh_hid_umount_cb((uint8_t)slots,CFG_TUH_HID-1);

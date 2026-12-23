@@ -27,7 +27,7 @@ or boot keyboard on TYPEC24, directly or through one self-powered Gen1 hub.
 It also supports the USB2 companion root through the same COMB0 preparation. The USB2 profiles keep their existing admission and wire
 contracts.
 The OS accepts [bus-powered USB2 hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
-and self-powered hubs. The image can admit [a second tier](#usb2-hub-depth-and-device-capacity).
+and self-powered hubs. The OS admits [up to five hub tiers](#usb2-hub-depth-and-device-capacity).
 
 The storage profile uses one configuration, interface 0, alternate 0, two bulk
 endpoints. The host allocates capacity records using GET MAX LUN and probes
@@ -258,9 +258,7 @@ The native path links the pinned TinyUSB hub driver. It admits one directly
 attached high-speed USB2 hub with one downstream device in the single-leaf
 profile. The device may be a low-, full- or high-speed HID interface or a
 high-speed mass storage device.
-Leaves and hubs use separate TinyUSB address ranges. The legacy parser
-configures six leaf records and two hub records in TinyUSB. The generic OS
-host sizes both ranges from its xHCI device capacity. Enable Slot
+Leaves and hubs share one TinyUSB address range. Enable Slot
 completions bind physical slots independently of these logical addresses.
 
 A high-speed hub uses a transaction translator (TT) for low/full-speed traffic.
@@ -924,12 +922,11 @@ unqualified.
 ## USB2 hub depth and device capacity
 
 The [image setting](../cmake/usb-host-devices.cmake) `SUNSTONE_USB_HOST_HUB_TIERS`
-defaults to 1. With `-DSUNSTONE_USB_HOST_HUB_TIERS=2`, [OS startup](../apps/os/main.c)
-sets `board.host.hub_tiers = 2` after host initialization and before the first
-poll. Each hub must operate at high speed and advertise
+limits the number of hubs in series to a value from 1 to 5. The default is
+5, the USB 2.0 limit (section 4.1.1). Each hub must operate at high speed and advertise
 one or more transaction translators. The host checks each hub's configuration,
 device power status and upstream budget before it enables downstream
-ports. A third hub in series fails admission before configuration.
+ports. The host refuses any hub beyond the selected depth before configuration.
 
 Hubs and attached devices share the available slots. The lower of the
 image's device count and the controller's slot count sets the limit.
@@ -949,9 +946,8 @@ high-speed hub, so the parent is always the nearest high-speed hub.
 
 The TinyUSB adapter keeps one hub state per hub in `hubs[]`: identity, power
 status, powered ports, connected ports and the status-change transfer. A
-disconnect reported by either hub removes the device on that port. When the
-second-tier hub leaves, TinyUSB closes the hub and then its child; the core's
-detach of the hub already includes the child. The core tears down a child
+disconnect removes the device on that port and all its descendants.
+TinyUSB closes the hub before its children. The core tears down a child
 before its hub, and checks this by slot ownership instead of record order,
 because a child can hold a lower record than its hub after an earlier removal.
 A detaching hub whose child is not detaching is inconsistent and retains the
@@ -1167,6 +1163,8 @@ Successful cases cover:
 - storage and a low-speed keyboard, with single-TT and multi-TT hubs, below two
   hub tiers;
 - removal and replacement of the second-tier hub, and of its leaf alone;
+- input from the ninth HID interface of a composite device after removal
+  and reconnection of four hubs below the first hub.
 - a bus-powered hub serving a 100 mA keyboard, and a self-powered hub below a
   bus-powered hub serving a 500 mA storage device;
 - a device that answers what the host cannot use (a value, a class or a stall in its configuration), which the
@@ -1180,7 +1178,7 @@ pointer and the TDs skipped without events, a ring overrun at the enqueue positi
 oldest queued TD, the Event Ring Full code on the endpoint, retention 100 ms after the ring stops producing events,
 and an owner gap longer than that bound whose waiting events are processed first.
 
-Refusal cases cover a second tier without admission, a third tier, unadmitted
+Refusal cases cover hubs beyond a selected depth of one or two, unadmitted
 bus power, a seven-port bus-powered hub, an over-budget leaf and a mismatched
 power status. They also cover nested bus-powered hubs and an over-budget
 self-powered hub. Each case checks the stage at which the refusal occurs, and whether
