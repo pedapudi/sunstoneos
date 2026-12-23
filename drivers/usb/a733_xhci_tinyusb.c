@@ -326,8 +326,9 @@ static void forget(unsigned address)
             if(video){camera_disconnect((uint8_t)video->address);usb_host_free(video);}
             withdraw_msc(&n->descriptors[i].msc);
 #ifdef SUNSTONE_USB_CAN
-            /* Slot removal can precede TinyUSB's queued class close. */
-            gs_usb_disconnect(n->core.devices[i].address);
+            /* Only the first removal owns this address. A borrowed page
+             * can retain the cleared slot after TinyUSB reuses its address. */
+            if(n->descriptors[i].generic.ready)gs_usb_disconnect(n->core.devices[i].address);
 #endif
             usb_host_free(n->descriptors[i].generic.endpoint);
             memset(&n->descriptors[i],0,sizeof(n->descriptors[i]));
