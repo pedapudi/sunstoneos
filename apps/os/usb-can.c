@@ -1,50 +1,73 @@
 /* One application task exchanges frames with the USB owner. Neither borrows
  * the other's storage across a call. Only the owner touches USB transfers. */
 #include "sunstone_usb_service.h"
+#include "owner-memory.h"
 #include "../../drivers/usb/host/gs-usb.h"
 
 enum phase { CLOSED, OPENING, ACTIVE, CLOSING, FAILED, RESET_FAILED };
-enum tx_state { FREE, POSTED, SUBMITTED, SENT, REJECTED };
-/* Sixteen frames cover about 1 ms of full classic frames at 1 Mbit/s.
- * Keep receiving when full so an echo cannot wait behind the reader. */
-enum { RX_COUNT = 16 };
+/* Each USB address publishes a new identity on mount. The low bytes
+ * identify the address and interface in the same atomic snapshot. */
+static atomic_uint_fast64_t adapters[128];
+struct tx_slot { struct ss_can_frame frame; bool echoed; };
 static struct {
-    atomic_uint generation, session, phase, tx, read, written;
-    struct ss_can_config config;
-    struct ss_can_frame outgoing, incoming[RX_COUNT];
+    atomic_uint_fast64_t session;
+    atomic_uint phase, channels, read, written;
+    struct ss_usb_can_config config;
+    struct ss_can_frame *incoming;
+    struct tx_slot *outgoing;
+    atomic_uint posted, completed;
+    unsigned submitted, collected;
     /* A loss follows write position w. Store w + 1 in a wider type so
      * zero still means no loss when the unsigned counters wrap. */
     atomic_uint_fast64_t overflow;
 } can;
 
-void os_can_attached(int attached)
+void os_can_attached(uint8_t address, int interface_number)
 {
-    /* Odd generations are live. Old requests cannot reach a replacement
-     * even when the USB address and endpoint numbers are reused. */
-    unsigned g = atomic_load_explicit(&can.generation, memory_order_relaxed);
-    if ((g & 1u) == (unsigned)attached) return;
-    can.overflow = 0;
-    atomic_store_explicit(&can.generation, g + 1u, memory_order_release);
+    static uint64_t generation;
+    uint64_t id = 0;
+    if (interface_number >= 0) {
+        if (generation == (UINT64_MAX >> 16)) return;
+        id = (++generation << 16) | (unsigned)interface_number << 8 | address;
+    }
+    atomic_store_explicit(&adapters[address], id, memory_order_release);
     os_usb_changed();
+}
+
+int ss_usb_can_next(uint64_t after, struct ss_usb_can_adapter *adapter)
+{
+    if (!adapter || !os_usb_allowed() || os_usb_service_no_device() == SS_USB_HOST_FAILED) return -1;
+    uint64_t next = 0;
+    for (unsigned i = 1; i < 128; ++i) {
+        uint64_t id = atomic_load_explicit(&adapters[i], memory_order_relaxed);
+        if (id > after && (!next || id < next)) next = id;
+    }
+    if (!next) return 0;
+    *adapter = (struct ss_usb_can_adapter){next, (uint8_t)next, (uint8_t)(next >> 8)};
+    return 1;
 }
 
 static int current(void)
 {
-    unsigned g = atomic_load_explicit(&can.generation, memory_order_acquire);
-    return (g & 1u) && atomic_load_explicit(&can.session, memory_order_acquire) == g;
+    uint64_t id = atomic_load(&can.session);
+    unsigned address = (uint8_t)id;
+    return address && address < 128 && atomic_load(&adapters[address]) == id;
 }
 
-int os_can_request(struct ss_can_config *out)
+int os_can_request(struct ss_usb_can_config *out)
 {
-    /* A new session publishes its configuration after closing the old
-     * one. Read its phase only after acquiring the matching session. */
+    /* A detached stream can be closed and replaced between polls. Acquire
+     * the matching session before reading its open or close request. */
     if (!current()) return 0;
     unsigned phase = atomic_load_explicit(&can.phase, memory_order_acquire);
     if (phase == CLOSING) return -1;
     if (phase != OPENING && phase != ACTIVE) return 0;
-    *out = can.config;
-    return 1;
+    if (out) *out = can.config;
+    return (uint8_t)can.config.attachment;
 }
+
+void os_can_channels(unsigned channels) { can.channels = channels; }
+unsigned ss_usb_can_channels(void) { return current() ? can.channels : 0; }
 
 void os_can_state(int state)
 {
@@ -59,23 +82,39 @@ void os_can_state(int state)
     if (atomic_compare_exchange_strong(&can.phase, &before, after)) os_usb_changed();
 }
 
-int ss_usb_can_open(const struct ss_can_config *config)
+static int valid_depth(unsigned n) { return n && !(n & (n - 1)); }
+
+int ss_usb_can_open(const struct ss_usb_can_config *config)
 {
-    if (!config || !config->bitrate || config->listen_only > 1 || !os_usb_allowed() ||
-        os_usb_service_no_device() == SS_USB_HOST_FAILED) return -1;
+    if (!config || !config->bus.bitrate || config->bus.listen_only > 1 ||
+        config->channel > UINT8_MAX || !valid_depth(config->rx_frames) || !valid_depth(config->tx_frames) ||
+        !os_usb_allowed() || os_usb_service_no_device() == SS_USB_HOST_FAILED) return -1;
+    unsigned address = (uint8_t)config->attachment;
+    if (!address || address >= 128 || adapters[address] != config->attachment) return -1;
     unsigned phase = atomic_load_explicit(&can.phase, memory_order_acquire);
     if (phase != CLOSED) {
-        if (!current() || config->bitrate != can.config.bitrate ||
-            config->data_bitrate != can.config.data_bitrate ||
-            config->listen_only != can.config.listen_only) return -1;
+        const struct ss_usb_can_config *c = &can.config;
+        if (config->attachment != c->attachment || config->channel != c->channel ||
+            config->rx_frames != c->rx_frames || config->tx_frames != c->tx_frames ||
+            config->bus.bitrate != c->bus.bitrate || config->bus.data_bitrate != c->bus.data_bitrate ||
+            config->bus.listen_only != c->bus.listen_only) return -1;
         return phase == ACTIVE ? 1 : phase == OPENING ? 0 : -1;
     }
-    unsigned g = atomic_load_explicit(&can.generation, memory_order_acquire);
-    if (!(g & 1u)) return 0;
+    uint64_t bytes = (uint64_t)config->rx_frames * sizeof(*can.incoming) +
+                     (uint64_t)config->tx_frames * sizeof(*can.outgoing);
+    void *memory;
+    if (can.incoming || os_memory_held_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE,
+                                               &memory) != SS_MEMORY_OK) return -1;
+    can.incoming = memory;
+    can.outgoing = (struct tx_slot *)(can.incoming + config->rx_frames);
     can.config = *config;
-    atomic_store(&can.tx, FREE);
-    atomic_store(&can.read, atomic_load(&can.written));
-    atomic_store(&can.session, g);
+    can.channels = 0;
+    can.read = can.written;
+    /* Keep the sequence across sessions so delayed echoes cannot complete
+     * a write posted after close. */
+    can.collected = can.submitted = can.posted;
+    can.completed = can.collected;
+    can.session = config->attachment;
     atomic_store_explicit(&can.phase, OPENING, memory_order_release);
     os_usb_wake();
     return 0;
@@ -84,7 +123,7 @@ int ss_usb_can_open(const struct ss_can_config *config)
 int os_can_retire(int halted)
 {
     if (halted) {
-        os_can_attached(0);
+        can.session = 0;
         return 1;
     }
     unsigned phase = atomic_load_explicit(&can.phase, memory_order_acquire);
@@ -97,8 +136,11 @@ int os_can_retire(int halted)
 int ss_usb_can_close(void)
 {
     unsigned phase = atomic_load_explicit(&can.phase, memory_order_acquire);
-    if (phase == CLOSED) return 1;
-    if (!current()) {
+    if (phase == CLOSED || !current()) {
+        if (can.incoming && os_memory_held_release(can.incoming) != SS_MEMORY_OK) return -1;
+        can.incoming = NULL;
+        can.outgoing = NULL;
+        can.session = 0;
         atomic_store(&can.phase, CLOSED);
         return 1;
     }
@@ -119,47 +161,61 @@ static int active(void)
 
 int ss_usb_can_write(const struct ss_can_frame *frame)
 {
-    if (!active() || can.config.listen_only || !ss_can_valid_tx(frame, can.config.data_bitrate != 0)) return -1;
-    if (atomic_load_explicit(&can.tx, memory_order_acquire) != FREE) return 0;
-    can.outgoing = *frame;
-    atomic_store_explicit(&can.tx, POSTED, memory_order_release);
+    if (!active() || can.config.bus.listen_only ||
+        !ss_can_valid_tx(frame, can.config.bus.data_bitrate != 0)) return -1;
+    unsigned w = atomic_load_explicit(&can.posted, memory_order_relaxed);
+    if (w - can.collected == can.config.tx_frames) return 0;
+    struct tx_slot *slot = &can.outgoing[w & (can.config.tx_frames - 1)];
+    slot->frame = *frame;
+    slot->echoed = false;
+    atomic_store_explicit(&can.posted, w + 1, memory_order_release);
     os_usb_wake();
     return 1;
 }
 
-int os_can_take_tx(struct ss_can_frame *out)
+int os_can_take_tx(struct ss_can_frame *out, uint32_t *echo)
 {
-    if (atomic_load_explicit(&can.tx, memory_order_acquire) != POSTED ||
+    if (can.submitted == atomic_load_explicit(&can.posted, memory_order_acquire) ||
         atomic_load_explicit(&can.phase, memory_order_acquire) != ACTIVE) return 0;
-    *out = can.outgoing;
-    atomic_store_explicit(&can.tx, SUBMITTED, memory_order_release);
+    *out = can.outgoing[can.submitted & (can.config.tx_frames - 1)].frame;
+    /* Reserve the high bit so no echo uses the RX sentinel UINT32_MAX. */
+    *echo = can.submitted++ & INT32_MAX;
     return 1;
 }
 
-void os_can_sent(int ok)
+void os_can_echo(uint32_t echo, bool tx_busy)
 {
-    atomic_store_explicit(&can.tx, ok ? SENT : REJECTED, memory_order_release);
-    os_usb_changed();
+    unsigned first = atomic_load_explicit(&can.completed, memory_order_relaxed);
+    unsigned mask = can.config.tx_frames - 1;
+    if (echo <= INT32_MAX && ((echo - first) & INT32_MAX) < can.submitted - first)
+        can.outgoing[echo & mask].echoed = true;
+    /* Echoes can arrive out of order, even before the corresponding OUT
+     * completion. Only the last submitted frame can still be on USB. */
+    unsigned end = first;
+    while (end != can.submitted - tx_busy && can.outgoing[end & mask].echoed) ++end;
+    if (end != first) {
+        atomic_store_explicit(&can.completed, end, memory_order_release);
+        os_usb_changed();
+    }
 }
 
 int ss_usb_can_write_result(void)
 {
-    if (!active()) return -1;
-    unsigned tx = atomic_load_explicit(&can.tx, memory_order_acquire);
-    if (tx == POSTED || tx == SUBMITTED) return 0;
-    atomic_store_explicit(&can.tx, FREE, memory_order_release);
-    return tx == SENT ? 1 : -1;
+    if (!active() || can.collected == can.posted) return -1;
+    if (can.collected == atomic_load_explicit(&can.completed, memory_order_acquire)) return 0;
+    ++can.collected;
+    return 1;
 }
 
 void os_can_received(const struct ss_can_frame *frame)
 {
     unsigned w = atomic_load_explicit(&can.written, memory_order_relaxed);
-    if (w - atomic_load_explicit(&can.read, memory_order_acquire) == RX_COUNT) {
+    if (w - atomic_load_explicit(&can.read, memory_order_acquire) == can.config.rx_frames) {
         if (!atomic_exchange_explicit(&can.overflow, (uint_fast64_t)w + 1, memory_order_release))
             os_usb_changed();
         return;
     }
-    struct ss_can_frame *slot = &can.incoming[w % RX_COUNT];
+    struct ss_can_frame *slot = &can.incoming[w & (can.config.rx_frames - 1)];
     *slot = *frame;
     /* Either flag the next frame or let a reader report the gap once
      * the queue drains, even when the bus goes quiet. */
@@ -180,7 +236,7 @@ int ss_usb_can_read(struct ss_can_frame *frame)
         *frame = (struct ss_can_frame){.flags = SS_CAN_ERROR | SS_CAN_OVERFLOW};
         return 1;
     }
-    *frame = can.incoming[r % RX_COUNT];
+    *frame = can.incoming[r & (can.config.rx_frames - 1)];
     atomic_store_explicit(&can.read, r + 1, memory_order_release);
     return 1;
 }
