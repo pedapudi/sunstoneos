@@ -57,6 +57,7 @@ and address wrap before construction. [Command admission evidence](../evidence/d
 | VE0 restart with G2D active | [Alternating 1080p replay](../g2d-os.md#reusing-both-surfaces-across-a-decoder-restart) verified 60 frames over two opens. Decode through conversion averaged 20.454 ms and peaked at 21.646 ms. Including CRCs and restart, replay took 1.811 s (33.12 frames/s). [Record](../evidence/display-g2d.jsonl) `1797923489883984439-f3efc280`. |
 | Open, close and fill | Returning open and close. ARGB8888 fill matched the expected CRC and completed 11.5 µs after launch. |
 | Blit | Two jobs in one session, including ARGB8888 to BGRA8888. The blender zeroes fully transparent pixels. With rectangle cache maintenance the measured owner times were 1,031 µs for the first blit, including 359 µs for IOMMU attach, and 106 µs for the warm blit. |
+| Padded 1080p blit | Three copies from the center of a 2560 × 1440 source to a 1920 × 1080 output used independent strides of 10,368 and 7,744 bytes. The engine took 7.814–7.817 ms per copy. Every pixel and padding word matched as the physical buffers changed. [Evidence](../evidence/display-g2d.jsonl) `1798052119998292600-731c2db2`. |
 | Rotate | Exact 96 by 40 ARGB8888 rectangle at 0, 90, 180 and 270 degrees, including alpha-zero pixels. Use 0 degrees for an exact copy of data carried in 32-bit pixels. On 3-3, [horizontal, vertical and combined flips](../g2d-os.md#first-rotate-stage) at zero degrees preserved every byte. A blit between flips cleared transparent pixels. The application released both allocations after close. |
 | Flips after a 90-degree clockwise turn | On 3-3, [horizontal and vertical flips](../g2d-os.md#flips-after-a-clockwise-quarter-turn) reversed output columns and rows respectively. Both 40 by 96 ARGB8888 images matched every pixel. |
 | NV16 conversion | All four BT.601/BT.709 range tables matched the model for 640 by 480 NV16 to ARGB8888 at about 1,050 µs. Downscales to 320 by 240 and 224 by 224 matched on a frame with identical rows. On 3-3, [varying rows at 640 by 480](../g2d-os.md#nv16-scaling-with-varying-rows) matched every word at 224 by 224 with Lanczos vertical luma and linear vertical chroma filtering. |
@@ -89,7 +90,7 @@ Designs: [command span validation](../designs/display-command-admission.md) (`do
 Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-34 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+35 records in `docs/evidence/display-g2d.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -127,4 +128,5 @@ Board results are records in `docs/evidence/display-g2d.jsonl`; add one with `to
 | `1797957580594210160-3e6f74bb` | 2026-12-22 | 3-3 | `4e291547c0cf` | returned | passed | run_total 19.344 s, jobs 8, interrupts 8 IRQs, stray 0 IRQs, attachments 1, upscale_output 50176 words, upscale_mismatches 0 words, upscale_launch_to_irq 177.667 µs, upscale_submit_to_done 224.708 µs |
 | `1797967795111727318-09538317` | 2026-12-22 | 3-3 | `df2087c99cc2` | returned | passed | run_total 18.742 s, jobs 9, interrupts 9 IRQs, stray 0 IRQs, attachments 1, nv16_output 50176 words, nv16_mismatches 0 words, nv16_launch_to_irq 1038.54 µs, nv16_submit_to_done 1124.92 µs |
 | `1797982055395693644-c9bf8b12` | 2026-12-22 | 3-1 | `00ee5774379c` | returned | passed | run_total 22.522 s, pack_yu12 866.083 µs, irq_to_publication 1040 µs, decode 13648.1 µs, convert 7405.33 µs, decode_to_convert 33125.9 µs, wrong_pixels 0 |
+| `1798052119998292600-731c2db2` | 2026-12-23 | 3-1 | `c3adda2cdea1` | returned | passed | run_total 20.232 s, copies 3 frames, word_mismatches 0, iommu_attachments 1, engine_min 7813.79 us, engine_max 7817.08 us |
 <!-- evidence-table:end -->

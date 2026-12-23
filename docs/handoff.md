@@ -7,8 +7,10 @@ system, a USB development image or a host model. On port 3-1, 30 fps vision repl
 work. Port 3-3 closed a mono capture and reused its DMA channel for
 stereo playback with the header disabled. On 3-1 the [video engine](status/video.md)
 returned exact pixels for 720p High and 1080p Baseline H.264, and for
-2048 × 1080 HEVC. FFmpeg decoded the board's 36-frame 1080p High stream. Live inputs, external
-timing and fault recovery still need work.
+2048 × 1080 HEVC. FFmpeg decoded the board's 36-frame 1080p High stream.
+[G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
+without disturbing the destination padding. Live inputs, external timing
+and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
@@ -23,9 +25,9 @@ a missing network lease from a shell that has not started.
 Verify decoder [codec switching and continuation](video-decode-os.md) on the
 board. The HEVC check starts each submission with an IDR. Submit a dependent
 P picture alone to check that the previous reference survives across calls.
-Use a padded 1080p
-surface for the [G2D](status/display-g2d.md) copy and test 1080p60 HDMI
-with a monitor that advertises it.
+Test 1080p60 HDMI with a monitor that advertises it. The DisplayPort
+controller checks the requested mode against EDID. Its connection to
+Type-C negotiation and scanout remains open.
 
 [USB](status/usb.md) models cover deeper hubs, camera selection above 64 fps,
 multi-block disk reads and CAN adapter selection. Test reattachment with
