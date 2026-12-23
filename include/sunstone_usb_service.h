@@ -74,6 +74,8 @@ int os_usb_service_serial(const struct ss_usb_serial_buffer *buffer);
 unsigned os_usb_service_camera_depth(void);
 /* The application's selection (ss_usb_camera_select) as a mode whose zero fields mean any; all zero without one. */
 void os_usb_service_camera_want(struct ss_usb_camera_mode *want);
+/* Owner only. Report the selection that failed even if a new one has arrived. */
+void os_usb_service_camera_refused(const struct ss_usb_camera_mode *mode);
 /* The host owner publishes the attached camera's catalog (NULL clears it) for ss_usb_camera_modes and select. */
 struct sunstone_uvc_catalog;
 void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *catalog);

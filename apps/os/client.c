@@ -227,7 +227,6 @@ static void camera_poll(void)
     const struct sunstone_uvc_catalog *catalog=board.host.core_started?a733_usb2_camera_catalog(&board.host):NULL;
     if(!catalog!=!camera_published){os_usb_service_camera_catalog(catalog);camera_published=!!catalog;}
     if(!catalog){
-        if(camera_started)os_usb_service_disconnected(OS_USB_CAMERA);
         camera_started=camera_ended=0;return;
     }
     const unsigned depth=os_usb_service_camera_depth();
@@ -252,7 +251,9 @@ static void camera_poll(void)
             /* Stage 8: the camera lists no mode for the selection, or the retained pages cannot hold its frames. Any other
              * failure is the camera's as well: it refused or ended the stream. The host's other devices go on. */
             camera_ended=a733_usb2_camera_stage(&board.host)==8?2:1;
-            os_usb_service_disconnected(OS_USB_CAMERA);return;
+            if(camera_ended==2)os_usb_service_camera_refused(&camera_selected);
+            else os_usb_service_disconnected(OS_USB_CAMERA);
+            return;
         }
     }
     const struct sunstone_uvc_mode *mode=a733_usb2_camera_mode(&board.host);

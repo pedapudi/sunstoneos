@@ -17,6 +17,14 @@ static atomic_uint identity_count,serial_used;
 static struct { struct ss_usb_camera_frame value; } *camera;
 static atomic_uint *camera_states;
 static atomic_uint camera_slots,camera_opening;
+/* Bit 63 distinguishes the default selection from no refusal. Format
+ * occupies bits 55:48, width 47:32, height 31:16 and fps 15:0. */
+static atomic_ullong camera_want=1ull<<63,camera_refused;
+static unsigned long long camera_selection(const struct ss_usb_camera_mode *w)
+{
+    return 1ull<<63|(unsigned long long)w->format<<48|(unsigned long long)w->width<<32|
+        (unsigned long long)w->height<<16|w->fps_max;
+}
 enum { SERIAL_OPEN_IDLE,SERIAL_OPEN_CLAIMED,SERIAL_OPEN_PENDING,SERIAL_OPEN_DONE,SERIAL_OPEN_FAILED };
 static atomic_uint serial_open;
 static unsigned serial_retained;
@@ -68,7 +76,13 @@ int ss_input_open(uint32_t events)
 int os_usb_service_no_device(void)
 {return os_service_failed(OS_SERVICE_USB_HOST)?SS_USB_HOST_FAILED:SS_USB_NO_DEVICE;}
 static int absent(unsigned device)
-{return atomic_load_explicit(&disconnected,memory_order_acquire)&device?-1:os_usb_service_no_device();}
+{
+    if(device==OS_USB_CAMERA){
+        unsigned long long refused=atomic_load_explicit(&camera_refused,memory_order_acquire);
+        if(refused)return refused==atomic_load_explicit(&camera_want,memory_order_acquire)?-1:0;
+    }
+    return atomic_load_explicit(&disconnected,memory_order_acquire)&device?-1:os_usb_service_no_device();
+}
 unsigned os_usb_service_attached(void){return atomic_load_explicit(&connected,memory_order_acquire);}
 void os_usb_wake(void){if(ops.wake)ops.wake(context);}
 int ss_usb_serial_open(unsigned retained)
@@ -107,8 +121,6 @@ int ss_usb_camera_open(unsigned frames)
     atomic_store_explicit(&camera_slots,frames,memory_order_release);
     os_usb_wake();return 1;
 }
-/* The application's selection: bit 63 set, then format (bits 55:48), width (47:32), height (31:16) and fps (15:0). */
-static atomic_ullong camera_want;
 /* The attached camera's modes under a sequence count (odd while the host owner writes them), in the order
  * ss_usb_camera_modes lists them and ss_usb_camera_select prefers them: largest picture first, then the higher fps_max,
  * then the camera's order (sunstone_uvc_select's rule). Each keeps the rates it offers up to 64 fps (sunstone_uvc_rates);
@@ -137,7 +149,8 @@ void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c)
     }
     catalog.modes=count;
     atomic_fetch_add_explicit(&catalog.count,1,memory_order_release);
-    os_usb_changed();
+    if(!c&&os_usb_service_camera_depth())os_usb_service_disconnected(OS_USB_CAMERA);
+    else os_usb_changed();
 }
 /* The modes' sequence count when they are readable, or 0 while the owner writes them or none is published. */
 static unsigned catalog_begin(void)
@@ -180,10 +193,14 @@ int ss_usb_camera_select(const struct ss_usb_camera_mode *want,struct ss_usb_cam
         if(!catalog_end(before))found=w;
         else if(!listed)return -1;
     }
-    atomic_store_explicit(&camera_want,1ull<<63|(unsigned long long)w.format<<48|(unsigned long long)w.width<<32|
-        (unsigned long long)w.height<<16|w.fps_max,memory_order_release);
+    atomic_store_explicit(&camera_want,camera_selection(&w),memory_order_release);
     if(os_usb_service_camera_depth())os_usb_wake();
     *chosen=found;return 1;
+}
+void os_usb_service_camera_refused(const struct ss_usb_camera_mode *mode)
+{
+    atomic_store_explicit(&camera_refused,camera_selection(mode),memory_order_release);
+    os_usb_changed();
 }
 void os_usb_service_camera_want(struct ss_usb_camera_mode *want)
 {
@@ -202,6 +219,7 @@ void os_usb_service_connected(unsigned devices)
 void os_usb_service_disconnected(unsigned devices)
 {
     atomic_fetch_or_explicit(&disconnected,devices,memory_order_release);
+    if(devices&OS_USB_CAMERA)atomic_store_explicit(&camera_refused,0,memory_order_release);
     atomic_fetch_and_explicit(&connected,~devices,memory_order_release);
     if(devices&OS_USB_KEYBOARD)atomic_fetch_add_explicit(&input_epoch[0],1,memory_order_release);
     if(devices&OS_USB_MOUSE)atomic_fetch_add_explicit(&input_epoch[1],1,memory_order_release);

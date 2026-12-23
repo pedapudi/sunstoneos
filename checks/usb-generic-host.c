@@ -663,6 +663,8 @@ int main(int argc,char **argv)
             camera_opened=1;assert(ss_usb_camera_open(4)==1);
             for(unsigned k=0;k<20000&&!camera_ended;++k){poll();camera_poll();}
             assert(camera_ended==1&&!usb_failures&&!n.failed&&ss_usb_camera_acquire(&frame)==-1);
+            struct ss_usb_camera_mode chosen,want={.width=320};
+            assert(ss_usb_camera_select(&want,&chosen)==1&&ss_usb_camera_acquire(&frame)==-1);
             camera_poll();assert(!usb_failures&&a733_usb2_camera_stage(&n)==6);
             puts("PASS a camera that refuses its stream ends for its application only");return 0;
         }
@@ -680,10 +682,12 @@ int main(int argc,char **argv)
             assert(changes==2&&ss_usb_camera_acquire(&frame)==-1&&a733_usb2_camera_stage(&n)==8);
             before=wakes;
             assert(ss_usb_camera_select(&want,&chosen)==1&&wakes==before+1);
+            assert(ss_usb_camera_acquire(&frame)==0);
             for(unsigned k=0;k<20000&&!frame_sent&&!n.failed;++k){poll();camera_poll();}
             assert(!n.failed&&!usb_failures&&ss_usb_camera_acquire(&frame)==1);
             assert(frame.width==320&&frame.height==240&&frame.bytes==153600);
             assert(ss_usb_camera_release(frame.token)==1);os_usb_service_dispatch();assert(!usb_failures);
+            os_usb_service_camera_catalog(NULL);assert(ss_usb_camera_acquire(&frame)==-1);
             puts("PASS a refused VGA queue wakes the application and a smaller mode delivers a frame");
             return 0;
         }
