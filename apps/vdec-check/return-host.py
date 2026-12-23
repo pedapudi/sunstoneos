@@ -18,12 +18,13 @@ def decode(payload):
             or size != REFERENCE[codec][0] or len(payload) != REPORT_BYTES + count * size):
         raise ValueError('Invalid returning codec report geometry.')
     frames = []
+    # The interval starts at the first request or the preceding copy, including any gap between calls.
     begin = requested
     for index in range(count):
         trigger, irq, copied, status, reserved = FRAME.unpack_from(payload, HEADER.size + index * FRAME.size)
         pixels = payload[REPORT_BYTES + index * size:REPORT_BYTES + (index + 1) * size]
-        frames.append(dict(engine_us=(irq - trigger) / 24, programming_us=(trigger - begin) / 24,
-                           completion_to_copy_us=(copied - irq) / 24, request_us=(copied - begin) / 24,
+        frames.append(dict(engine_us=(irq - trigger) / 24, start_to_trigger_us=(trigger - begin) / 24,
+                           completion_to_copy_us=(copied - irq) / 24, start_to_copy_us=(copied - begin) / 24,
                            status=status, reserved=reserved, sha256=hashlib.sha256(pixels).hexdigest()))
         begin = copied
     pairs = [hashlib.sha256(payload[i:i+2*size]).hexdigest()
@@ -43,7 +44,7 @@ def failures(value):
     if value['pair_sha256'] != [expected, expected]:
         reasons.append('Both independent sequences must match the reference picture pair.')
     if value['stray'] or any(not row['status'] & 1 or row['status'] & 14 or row['reserved'] or
-                             min(row['programming_us'], row['engine_us'], row['completion_to_copy_us']) <= 0
+                             min(row['start_to_trigger_us'], row['engine_us'], row['completion_to_copy_us']) <= 0
                              for row in value['frames']):
         reasons.append('Invalid completion status, interrupt count or frame timestamps.')
     return reasons
