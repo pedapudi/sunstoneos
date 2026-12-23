@@ -280,6 +280,7 @@ static void write_recovery(uint8_t *buffer)
     write_fault(buffer, SUNXI_MMC_CARD);
     assert(a733_mmc_platform_recover(&m.platform, 9000000) == A733_MMC_INVALID);        /* the mode is still on */
     assert(a733_mmc_platform_irq(&m.platform, 0) && !m.platform.irq_mode);
+    assert(u.prog_busy && (*pmic_model_word(&m.power, 0x03400218) & 2u));
     m.platform.recover_errors = 0;
     /* The record's fields while the fault stands: the core's error, protocol step and interrupt status, the pieces written and the timing. */
     {
@@ -296,6 +297,7 @@ static void write_recovery(uint8_t *buffer)
         assert((aux & 511) == 96 && ((aux >> 9) & 15) == 9 /* bus error and summary */ && ((aux >> 13) & 3) == 3 /* a piece of 256 sectors */);
     }
     recover_to_ready(); assert(m.platform.core.card.timing == 3);                       /* the first error: tuned again */
+    assert(!u.prog_busy && !(*pmic_model_word(&m.power, 0x03400218) & 2u));
     assert(!(u.base.reg[0x5c / 4] & 0x80000331u) && (u.base.reg[0x144 / 4] & 0xbfu) == (0x80u | m.platform.core.card.sample_delay));      /* the old mode and the tuned delay are back */
     assert(m.platform.core.card.mode_log[0].error == SUNXI_MMC_CARD && m.platform.core.card.mode_log[0].protocol == 27 && m.platform.core.card.mode_log[0].interrupts == 0x8080u);
     assert(m.platform.core.card.mode_log[0].blocks == 96 && m.platform.core.card.mode_log[0].descriptor == 12);        /* where the transfer stopped */
