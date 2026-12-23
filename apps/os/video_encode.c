@@ -27,7 +27,6 @@
 #include "aarch64_device_memory.h"
 #include "iommu.h"
 #include "owner-memory.h"
-#include "large-dma.h"
 #include "a733_storage_digest.h"
 #include "quiesce.h"
 #include "sunstone_crumb.h"
@@ -469,11 +468,6 @@ static int drop_buffers(void)
     return os_large_drop(&ve.buffers[1])&&input;
 }
 
-static int valid_span(const struct os_large_hold *hold,uint64_t base,uint64_t offset,uint32_t bytes)
-{
-    return bytes&&base==hold->buffer.base&&offset<=hold->buffer.bytes&&bytes<=hold->buffer.bytes-offset;
-}
-
 /* Bind the stream's fixed pair on its first usable picture. The IOMMU
  * maps whole allocations, so their holds last through stream close. */
 static int prepare_buffers(const struct ve_slot *f,int jpeg)
@@ -486,10 +480,10 @@ static int prepare_buffers(const struct ve_slot *f,int jpeg)
     if(bound&&(in->buffer.base!=j->input_base||out->buffer.base!=j->output_base))
         return refuse(step,3);
     if((!bound&&!os_large_hold(j->input_base,SS_ACCESS_READ,in))||
-       !valid_span(in,j->input_base,j->input_offset,f->in_pages)){
+       !video_unit_span(in,j->input_base,j->input_offset,f->in_pages)){
         step=VE_STEP_ENCODE_INPUT;
     }else if((!bound&&!os_large_hold(j->output_base,SS_ACCESS_READ|SS_ACCESS_WRITE,out))||
-             !valid_span(out,j->output_base,j->output_offset,f->out_cap)){
+             !video_unit_span(out,j->output_base,j->output_offset,f->out_cap)){
         step=VE_STEP_ENCODE_OUTPUT;detail=jpeg?0:j->output_bytes;
     }else if(bound){
         return 1;

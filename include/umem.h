@@ -27,7 +27,7 @@ enum umem_status {
     UMEM_INVALID = -1,      /* malformed argument; nothing changed */
     UMEM_NO_SPACE = -2,     /* no extent satisfies the request; nothing changed */
     UMEM_NOT_OWNED = -3,    /* a stale or foreign handle */
-    UMEM_BUSY = -4,         /* a device mapping, a device-owned buffer or an unfinished preparation */
+    UMEM_BUSY = -4,         /* an active hold, device mapping, device-owned buffer or unfinished preparation */
     UMEM_NO_META = -5,      /* the ledger cannot find a page for its own entries */
     UMEM_HW = -6,           /* a hook refused; the ledger state stays consistent */
     UMEM_STALE = -7         /* the handle is out of date: the buffer was freed */
@@ -85,7 +85,8 @@ struct umem_hooks {
     int (*maintain)(void *ctx, enum umem_op op, uint64_t base, uint64_t bytes);
 };
 
-enum umem_space_kind { UMEM_SPACE_CPU = 1, UMEM_SPACE_DEVICE = 2 };
+/* A CPU hold blocks free until its owner drops it. It grants no device access. */
+enum umem_space_kind { UMEM_SPACE_CPU = 1, UMEM_SPACE_DEVICE = 2, UMEM_SPACE_CPU_HOLD = 3 };
 /* One address space: an application's EL0 tables, a GPU context, an NPU directory or an IOMMU bank. */
 struct umem_space_ops {
     unsigned kind;

@@ -910,7 +910,7 @@ int os_large_gpu_lease_drop(const void *context, uint64_t address)
         umem_unmap(&ledger, &b, &hold_space_ops, (void *)context, address) == UMEM_OK;
 }
 
-int os_large_hold(uint64_t address, unsigned required, struct os_large_hold *hold)
+static int hold_buffer(uint64_t address, unsigned required, struct os_large_hold *hold, const struct umem_space_ops *ops)
 {
     struct umem_extent extent;
     struct umem_buf buffer;
@@ -919,16 +919,27 @@ int os_large_hold(uint64_t address, unsigned required, struct os_large_hold *hol
     uint64_t mapped;
     /* The map publishes the hold only if the lookup's generation is still
      * live. The callback records the address and does not program hardware. */
-    if (umem_map(&ledger, &buffer, &hold_space_ops, hold, 0, extent.bytes,
+    if (umem_map(&ledger, &buffer, ops, hold, 0, extent.bytes,
                  UMEM_PROT_READ | (required & SS_ACCESS_WRITE ? UMEM_PROT_WRITE : 0), &mapped)) return 0;
-    *hold = (struct os_large_hold){.buffer = buffer, .access = extent.access & ~PRIVATE_ACCESS};
+    *hold = (struct os_large_hold){.buffer = buffer, .access = extent.access & ~PRIVATE_ACCESS, .ops = ops};
     return 1;
+}
+
+int os_large_hold(uint64_t address, unsigned required, struct os_large_hold *hold)
+{
+    return hold_buffer(address, required, hold, &hold_space_ops);
+}
+
+int os_large_cpu_hold(uint64_t address, unsigned required, struct os_large_hold *hold)
+{
+    static const struct umem_space_ops cpu = {UMEM_SPACE_CPU_HOLD, hold_map, 0, 0, 0};
+    return hold_buffer(address, required, hold, &cpu);
 }
 
 int os_large_drop(struct os_large_hold *hold)
 {
     if (!hold->buffer.cell) return 1;
-    if (umem_unmap(&ledger, &hold->buffer, &hold_space_ops, hold, hold->buffer.base)) return 0;
+    if (umem_unmap(&ledger, &hold->buffer, hold->ops, hold, hold->buffer.base)) return 0;
     *hold = (struct os_large_hold){0};
     return 1;
 }

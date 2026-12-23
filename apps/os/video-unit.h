@@ -11,6 +11,7 @@
 #include "a733_power_domains.h"
 #include "a733_video_unit.h"
 #include "device-owner.h"
+#include "large-dma.h"
 #include "os.h"
 
 /* The fault steps both services report (ss_video_decode_fault, ss_video_encode_fault); the rest are the service's. Steps
@@ -85,10 +86,10 @@ unsigned video_unit_close_begin(struct video_unit *);
 int video_unit_close_binding(struct video_unit *, uint64_t limit, unsigned faulted);
 void video_unit_closed(struct video_unit *);
 
-/* The application's memory that holds a job's extent: one it took with ss_memory_acquire, named by its base address, readable
- * (and writable when write) and holding bytes at offset. NULL when it holds none. */
-struct video_unit_slot {uint64_t base,bytes;unsigned access;};
-const struct video_unit_slot *video_unit_region(uint64_t base,uint64_t offset,uint32_t bytes,int write,struct video_unit_slot *);
+static inline int video_unit_span(const struct os_large_hold *hold,uint64_t base,uint64_t offset,uint32_t bytes)
+{
+    return bytes&&base==hold->buffer.base&&offset<=hold->buffer.bytes&&bytes<=hold->buffer.bytes-offset;
+}
 
 /* The binding's time and register-lock callbacks, and the lease clock the open's deadlines are read on. */
 uint64_t video_unit_lease_now(void);

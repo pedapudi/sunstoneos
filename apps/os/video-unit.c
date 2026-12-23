@@ -1,6 +1,5 @@
 /* What the video decoder and encoder services have in common (apps/os/video-unit.h). */
 #include "video-unit.h"
-#include "app_large.h"
 #include "board.h"
 #include "a733_fault_order.h"
 #include "a733_gpu_resources.h"
@@ -158,11 +157,3 @@ int video_unit_close_binding(struct video_unit *u,uint64_t limit,unsigned faulte
     }
 }
 void video_unit_closed(struct video_unit *u){atomic_store(&u->phase,VU_CLOSED);}
-
-const struct video_unit_slot *video_unit_region(uint64_t base,uint64_t offset,uint32_t bytes,int write,struct video_unit_slot *l)
-{
-    if(!base||!os_large_extent(base,&l->base,&l->bytes,&l->access)||l->base!=base||!(l->access&SS_ACCESS_READ)||
-       (write&&!(l->access&SS_ACCESS_WRITE))||!bytes)
-        return NULL;
-    return offset<=l->bytes&&bytes<=l->bytes-offset?l:NULL;
-}

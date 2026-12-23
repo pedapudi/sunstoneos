@@ -37,8 +37,8 @@ it comes among the CCU writes:
 - decode-drained-closes: an OPEN service whose decode drained. The application's close detaches the masters before
   any CCU write and is answered 1.
 - decode-detach-fails: as decode-timeout-closes, but the detach fails: the service stays FAULT (site 0x941).
-From an OPEN service the owner runs the JPEG executor, binding and INTID 81 handler. Hooks provide application
-memory, allocation and IOMMU operations. The decoder model sets completion at the trigger and fills the planes
+From an OPEN service the owner runs the JPEG executor, binding and INTID 81 handler. The linked ledger owns application
+memory. Hooks provide the private allocations and IOMMU operations. The decoder model sets completion at the trigger and fills the planes
 at the programmed stride before the handler runs.
 - decode-runs: a short destination leaves the reply untouched. Two requests receive separate replies, which must
   survive the next submission. A third requests the latest answer separately. Each picture must match the pinned
@@ -90,7 +90,8 @@ import struct
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP, UC_ARM64_REG_X0,
-                                 UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5)
+                                 UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
+                                 UC_ARM64_REG_X6, UC_ARM64_REG_X7)
 from harness import machine as harness_machine, flat_members, Image, hook_addresses, map_segments, save, skip_crumbs, TwoCores, halt_ceiling
 
 GATE_RUNS = [['--image', '{elf:ret-vdec}', '--output', '{output}']]
@@ -124,14 +125,14 @@ PLL_INHERITED = 1 << 24
 # the module gate open at mux 1, reset and bus gate released, the MBUS clock gate opened with its key.
 HOLD_B = {0x220: 0xf9204d00, 0xa88: 0x81000000, 0xa8c: 0x00040004, 0x5e4: 0x00040306, 0x5c0: 0x1101037f,
           0x5e0: 0xf1045803, 0x1b10: 0x00020000, 0x1918: 0x00030003, 0x1998: 0x00030000}
-LAYOUTS = {'a733_video_decoder', 'a733_video_unit', 'vdec_check_decode',
+LAYOUTS = {'umem_request', 'a733_video_decoder', 'a733_video_unit', 'vdec_check_decode',
            'ss_video_decode_done',
            'a733_video_platform_config', 'a733_clock_token', 'a733_gpu_resource_lease', 'a733_power_domain_row',
            'a733_gpu_resource_manager', 'a733_gpu_resource_client',
            'vdec_check_record', 'board_provider', 'a733_native_usb', 'a733_rail_leases', 'a733_power_domains',
            'a733_pmic', 'a733_pmic_config', 'a733_rail_token', 'a733_video_cold_record', 'a733_power_transition',
            'a733_power_service_config', 'video_decode_check_result', 'os_iommu_iova', 'os_owner', 'os_owner_call', 'vd_call', 'os_quiesce', 'ss_video_decode_jpeg'}
-# The decode case's memory: the application's two memory extents and the owner's allocations.
+# The decode case's memory: the application's two spans and the owner's allocations.
 REGIONS, ARENA = 0x61000000, 0x61200000
 IOVA_BASE = 0x10000000  # apps/os/iommu-space.h
 VERSION_E0, VERSION_E4 = 0x00033310, 0x00021320  # identity 0x0003331000021320, the board's (run 6b3ec3f5)
@@ -530,6 +531,33 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     }
 
 
+def application_buffers(uc, image, call, put, ret, start, access):
+    """Use the linked ledger so an attempted release sees the owner's actual holds."""
+    ledger = image.address('ledger', '/apps/os/large.c')
+    scratch, chunk = STACKS + 0x10000, 0x200000
+    regions, request = scratch + 128, scratch + 256
+    put(regions, start, 8)
+    put(regions + 8, len(access) * chunk, 8)
+    # umem_init takes nine arguments. The ninth is the number of ranges.
+    for reg, value in zip((UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_X6, UC_ARM64_REG_X7),
+                          (scratch+64, start, len(access), regions)):
+        uc.reg_write(reg, value)
+    put(STACKS + 0x80000, 1)
+    assert call(image.address('umem_init'), ledger, scratch, scratch+4096, 32) == 0
+    put(image.address('ledger_ready', '/apps/os/large.c'), 1)
+    services = ('os_gpu_client_memory', 'os_thermal_memory', 'os_dma_memory', 'os_result_memory', 'os_host_memory')
+    hook_addresses(uc, {image.address(n) for n in services if n in image.symbols}, lambda m, a, s, u: ret(m, 1))
+    assert call(image.address('os_large_prepare')) == 1
+    layout = image.layouts['umem_request']
+    for i, bits in enumerate(access):
+        put(request + layout['base'], start + i*chunk, 8)
+        put(request + layout['bytes'], chunk, 8)
+        put(request + layout['owner'], 1, 2)
+        put(request + layout['flags'], 1 | 8 | 16, 2)  # UMEM_AT | UMEM_RAW | UMEM_CPU_ONLY
+        put(request + layout['access'], bits, 1)
+        assert call(image.address('umem_alloc'), ledger, request, scratch+512) == 0
+
+
 def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field,
                     post, answer, mode):
     """The service's decode, from an OPEN service whose decoder is started (as after run 6b3ec3f5's open), through
@@ -547,18 +575,8 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     fspec.loader.exec_module(fixture)
     jpeg, reference = fixture.nonconstant(), fixture.nonconstant_reference()
     uc.mem_map(REGIONS, 0x400000)
-    extents = (REGIONS, REGIONS + 0x100000)     # the application's input and output memory, 1 MiB each
-
-    def extent(m):
-        # os_large_extent: the memory at one of the two bases, readable and writable (SS_ACCESS_READ | WRITE).
-        address = m.reg_read(UC_ARM64_REG_X0)
-        if address not in extents:
-            return ret(m, 0)
-        for register, value, n in ((UC_ARM64_REG_X1, address, 8), (UC_ARM64_REG_X2, 0x100000, 8),
-                                   (UC_ARM64_REG_X3, 3, 4)):
-            if m.reg_read(register):
-                put(m.reg_read(register), value, n)
-        ret(m, 1)
+    # The webcam keeps JPEG and pixels in disjoint parts of one CPU-only allocation.
+    application_buffers(uc, image, call, put, ret, REGIONS, [3])
     uc.mem_write(REGIONS, jpeg)
     uc.mem_write(REGIONS + 0x100000, b'\x5a' * host.PIXELS)
     put(unit_field('failed'), 0); put(unit_field('token'), VD_OWNER, 8)
@@ -640,8 +658,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         uc.mem_write(m.reg_read(UC_ARM64_REG_X1), bytes(40))
         ret(m, 1)
 
-    for symbol, callback in (('os_large_extent', extent),
-                             ('os_owner_memory_below', owner_memory), ('os_iommu_iova', iova),
+    for symbol, callback in (('os_owner_memory_below', owner_memory), ('os_iommu_iova', iova),
                              ('os_iommu_attach', attach), ('os_iommu_scan', scan),
                              ('os_iommu_release', release_range), ('os_iommu_map', remap),
                              ('os_owner_private_memory_release', release), ('aarch64_device_cache', cache)):
@@ -649,14 +666,14 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     def set_job(**fields):
         for field, value in fields.items():
             put(JOB + L['ss_video_decode_jpeg'][field], value, 8 if field.endswith(('base', 'offset')) else 4)
-    set_job(input_base=extents[0], output_base=extents[1], input_offset=0, output_offset=0, input_bytes=len(jpeg),
+    set_job(input_base=REGIONS, output_base=REGIONS, input_offset=0, output_offset=0x100000, input_bytes=len(jpeg),
             output_bytes=host.PIXELS)
     def fault_words():
         word = get(vd + layout['u.fault'], 8)
         return f'fault {word >> 32:#x} {word & 0xffffffff:#x}'
     task = image.address('os_video_decode_task', UNIT)
     problems = []
-    replies = extents[1] + 4096
+    replies = REGIONS + 0x100000 + 4096
     untouched = b'\xa5' * host.DONE_SIZE
     uc.mem_write(replies, untouched * 4)
     set_job(output_bytes=1)
@@ -752,6 +769,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         assert wait_until == deadline and wait_until - wait_at > 130_000
         state['time'] += 130_000
         context = uc.context_save()
+        assert call(image.address('os_large_release'), REGIONS, 0) & 0xffffffff == 0xfffffffc  # UMEM_BUSY
         if mode == 'mask-refused':
             # Reject only the handler's command. Close must issue its own disable.
             def mask(m, address, size, user):
@@ -816,6 +834,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
             problems.append('the log must end with the trigger, the disable and the acknowledgment')
         records.append({'spans': spans.copy(), 'log_sha256': hashlib.sha256(
                         b''.join(struct.pack('<2I', o, v) for o, v in log)).hexdigest()})
+    assert call(image.address('os_large_release'), REGIONS, 0) == 0
     if alloc['events'] != ['unmap', 'release', 'map']:
         problems.append(f'the second request must retire and replace only the input mapping: {alloc["events"]}')
     close()

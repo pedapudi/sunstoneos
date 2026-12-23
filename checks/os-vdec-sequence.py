@@ -108,13 +108,7 @@ def run(elf, codec, scenario, reference):
                                  first_picture_bytes=int.from_bytes(data[:prefix], 'little')).items():
             put(base.JOB + job[field], value, 8 if field.endswith(('base', 'offset')) else 4)
 
-        def extent(m):
-            address = m.reg_read(UC_ARM64_REG_X0)
-            assert address in (IN, OUT)
-            put(m.reg_read(UC_ARM64_REG_X1), address, 8)
-            put(m.reg_read(UC_ARM64_REG_X2), 0x200000, 8)
-            put(m.reg_read(UC_ARM64_REG_X3), 1 if address == IN else 3)
-            ret(m, 1)
+        base.application_buffers(uc, image, call, put, ret, IN, [1, 3])
 
         alloc = ARENA
         next_io = base.IOVA_BASE
@@ -171,7 +165,7 @@ def run(elf, codec, scenario, reference):
                 events.append('invalidate')
             ret(m, 1)
 
-        for name, fn in (('os_large_extent', extent), ('os_owner_memory_below', allocate), ('os_owner_memory', allocate),
+        for name, fn in (('os_owner_memory_below', allocate), ('os_owner_memory', allocate),
                          ('os_owner_private_memory_release', lambda m: ret(m, 1)),
                          ('os_iommu_iova', iova), ('os_iommu_attach', attach),
                          ('os_iommu_scan', scan), ('aarch64_device_cache', maintain)):
@@ -269,6 +263,9 @@ def run(elf, codec, scenario, reference):
                         engine.words[engine.count] = {264: 6, 'vga': 1200, 265: 80}[codec]
                         state['time'] += 17
                         context = uc.context_save()
+                        for address in (IN, OUT):
+                            status = call(image.address('os_large_release'), address, 0, stack=base.STACKS+0x40000)
+                            assert status & 0xffffffff == 0xfffffffc  # UMEM_BUSY
                         call(image.address('os_video_decode_irq'), stack=base.STACKS+0x40000)
                         uc.context_restore(context)
                         delivered += 1
@@ -389,6 +386,8 @@ def run(elf, codec, scenario, reference):
                     uc.mem_write(IN+16, data)
                     put(base.JOB + job['input_offset'], 16+prefix, 8)
                     decode()
+        for address in (IN, OUT):
+            assert call(image.address('os_large_release'), address, 0) == 0
         print(f'PASS {codec} {scenario}: {len(state["detaches"])} detaches')
 
     base.run_case(image,layout,enums,scenario,codec='hevc' if codec==265 else 'h264',decoder_model=engine,exercise=exercise)

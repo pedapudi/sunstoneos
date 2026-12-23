@@ -18,7 +18,6 @@
 #include "iommu.h"
 #include "media-deadline.h"
 #include "owner-memory.h"
-#include "app_large.h"
 #include "a733_storage_digest.h"
 #include "quiesce.h"
 #include "sunstone_crumb.h"
