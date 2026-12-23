@@ -19,11 +19,11 @@ static struct {
     struct bt_l2cap *lower;
     struct bt_avdtp *source, *sink;
     struct bt_avrcp *control;
-    struct bt_sdp_server sdp;
     struct bt_sdp_server_session *sessions;
     int (*publish)(enum ss_classic_event_type, unsigned, unsigned, const void *, size_t);
     int (*authorize)(void *, uint64_t, uint16_t, unsigned);
     void *context;
+    struct bt_sdp_server sdp;
     uint64_t link, close_by, progress, retire_after;
     unsigned profile, connected, configured, have_result, pending, result;
 } audio;
@@ -361,8 +361,20 @@ int os_classic_audio_close(uint64_t deadline)
         return -1;
     const int sdp = sdp_sessions(acl_closed);
     if (sdp < 0) return -1;
-    if (sdp || (avdtp && (avdtp->signal || avdtp->media)) || (audio.control && audio.control->channel))
+    if (sdp || audio.pending || (avdtp && (avdtp->signal || avdtp->media)) ||
+        (audio.control && audio.control->channel))
         return 0;
+    /* All callbacks have returned and L2CAP has released the channels and
+     * their backing. Keep the application storage, capabilities and callbacks. */
+    if (avdtp) {
+        memset((char *)avdtp + offsetof(struct bt_avdtp, link), 0,
+               sizeof(*avdtp) - offsetof(struct bt_avdtp, link));
+        avdtp->next_serial = 1;
+    }
+    if (audio.control)
+        memset((char *)audio.control + offsetof(struct bt_avrcp, channel), 0,
+               sizeof(*audio.control) - offsetof(struct bt_avrcp, channel));
+    memset((char *)&audio + offsetof(__typeof__(audio), sdp), 0, sizeof(audio) - offsetof(__typeof__(audio), sdp));
     return 1;
 }
 

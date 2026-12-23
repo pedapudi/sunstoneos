@@ -365,26 +365,32 @@ int bt_security_init(struct bt_security *s,struct bt_acl *a,TaskHandle_t task,
 void bt_security_abandon(struct bt_security *s){if(active==s)active=NULL;}
 static int vacant(struct bt_security *s)
 {
-    if(!live(s)||s->stopping||!s->configured||s->pending||s->count||s->allocated||s->entered)return 0;
+    if(!live(s)||!s->configured||s->pending||s->count||s->allocated||s->entered||s->acl->hci->security_ack_pending)return 0;
     for(unsigned i=0;i<s->acl->link_count;++i)
         if(s->acl->links[i].state!=BT_ACL_UNUSED||s->connections[i].attached||s->connections[i].references)return 0;
     return 1;
 }
 int bt_security_unbind(struct bt_security *s)
 {
-    if(!live(s)||s->stopping||!s->bound)return -1;
+    if(!live(s)||s->acl->stopping||!s->bound)return -1;
     if(!vacant(s))return 0;
+    /* A pairing timeout closes admission until its link and commands drain. */
+    s->stopping=0;
+    if(s->policy.page_scan){s->configured=0;s->configuration_stage=7;}
+    s->allocation=(struct net_buf){0};
+    memset(s->commands,0,sizeof(s->commands));
     memset(s->keys,0,s->key_count*sizeof(*s->keys));
     memset(&s->policy,0,sizeof(s->policy));
-    s->bound=0;s->configured=0;s->configuration_stage=7;
+    s->bound=0;
     return 1;
 }
 int bt_security_bind(struct bt_security *s,const struct bt_security_policy *policy)
 {
-    if(!vacant(s)||s->bound||!policy||!storage_disjoint(s,policy,sizeof(*policy))||
+    if(!vacant(s)||s->stopping||s->bound||!policy||!storage_disjoint(s,policy,sizeof(*policy))||
        policy->minimum_level<2||policy->minimum_level>3||policy->allow_just_works>1||
        policy->report_refusal>1||policy->page_scan>1||policy->pin[16]||policy->deadline<=s->now)return -1;
     unsigned any=0;for(unsigned i=0;i<6;++i)any|=policy->peer[i];if(!any)return -1;
+    s->trace=(struct ss_classic_pairing_trace){0};
     s->policy=*policy;s->deadline=policy->deadline;
     s->bound=1;s->configured=0;s->configuration_stage=6;
     return 1;

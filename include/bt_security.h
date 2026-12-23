@@ -56,7 +56,8 @@ int bt_security_init(struct bt_security *,struct bt_acl *,TaskHandle_t,
 int bt_security_import_bond(struct bt_security *,const struct ss_classic_bond *);
 /* Forget the policy's peer and every link key, and stop page scan, once no ACL link, connection or command of it remains:
  * 1 begun, 0 something remains, -1 invalid state. It is done when configured is 1 again. Bind then names the next peer as
- * init named the first, and runs only the configuration that depends on the peer: page scan. */
+ * init named the first and configures page scan if needed. After a pairing timeout,
+ * unbind can lift the security stop only while ACL service remains active. */
 int bt_security_unbind(struct bt_security *);
 void bt_security_abandon(struct bt_security *);
 int bt_security_bind(struct bt_security *,const struct bt_security_policy *);
@@ -66,8 +67,8 @@ int bt_security_bind(struct bt_security *,const struct bt_security_policy *);
 int bt_security_bond(struct bt_security *,uint64_t acl_generation,
                      struct ss_classic_bond *,unsigned *restored);
 /* Attach a reserved actual ACL generation before lower connection polling.
- * Handles are borrowed only from that exact connected slot. No key-slot
- * reclamation is admitted during the controller lifetime. The peer is attached
+ * Handles are borrowed only from that exact connected slot. Key slots
+ * remain reserved until unbind. The peer is attached
  * again after its earlier attempt closed before any handle existed, with no
  * key, borrow, result or queued command, or after bt_security_detach. Each reserved ACL
  * slot has a security connection in the declared storage. */

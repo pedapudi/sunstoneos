@@ -88,6 +88,20 @@ static int peer_slot(struct bt_acl *a,const uint8_t address[6],struct bt_acl_lin
     for(unsigned i=0;i<a->link_count;++i) if(a->links[i].state==BT_ACL_UNUSED) {*out=&a->links[i];return 1;}
     return 0;
 }
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+static void reset_diag(struct bt_acl *a)
+{
+    const struct bt_hci *h=a->hci;
+    a->diag=(struct bt_acl_tx_diag){0};
+    a->diag.requested_packet_types=acl_packet_types(h->identity.features);
+    for(unsigned i=0;i<8;++i)a->diag.local_features[i]=h->identity.features[i];
+    a->diag.status_link_quality=0xffu;a->diag.status_failed_contact=0xffu;
+    a->diag.status_rssi=0xffu;a->diag.status_tx_power_cur=0xffu;
+    a->diag.status_tx_power_max=0xffu;a->diag.status_role=0xffu;
+    a->diag.status_remote_features=0xffu;a->diag.status_remote_ext0=0xffu;
+    a->diag.status_remote_ext1=0xffu;
+}
+#endif
 int bt_acl_init(struct bt_acl *a,struct bt_hci *h,struct bt_acl_link *links,unsigned count)
 {
     if(!a || !h || h->self!=h || h->acl_owner || a->state!=BT_ACL_OFF ||
@@ -119,13 +133,7 @@ int bt_acl_init(struct bt_acl *a,struct bt_hci *h,struct bt_acl_link *links,unsi
         .mtu=le16(h->identity.buffer_size),.active_tx=BT_ACL_TX_SLOTS,
         .links=links,.link_count=count,.command_link=count,.state=BT_ACL_ACTIVE};
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
-    a->diag.requested_packet_types=acl_packet_types(h->identity.features);
-    for(unsigned i=0;i<8;++i)a->diag.local_features[i]=h->identity.features[i];
-    a->diag.status_link_quality=0xffu;a->diag.status_failed_contact=0xffu;
-    a->diag.status_rssi=0xffu;a->diag.status_tx_power_cur=0xffu;
-    a->diag.status_tx_power_max=0xffu;a->diag.status_role=0xffu;
-    a->diag.status_remote_features=0xffu;a->diag.status_remote_ext0=0xffu;
-    a->diag.status_remote_ext1=0xffu;
+    reset_diag(a);
 #endif
     return 1;
 }
@@ -206,7 +214,15 @@ int bt_acl_retire(struct bt_acl *a,uint64_t generation)
     if(!l || (l->state!=BT_ACL_CLOSED && (l->state!=BT_ACL_WAIT_REQUEST || l->request_serial))) return -1;
     for(unsigned i=0;i<BT_ACL_TX_SLOTS;++i)
         if(a->packets[i].state!=BT_ACL_TX_FREE && a->packets[i].link_generation==generation) return 0;
-    *l=(struct bt_acl_link){0};return 1;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    if(a->diag.active_cmd)return 0;
+#endif
+    *l=(struct bt_acl_link){0};
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+    for(unsigned i=0;i<a->link_count;++i)if(a->links[i].state!=BT_ACL_UNUSED)return 1;
+    reset_diag(a);
+#endif
+    return 1;
 }
 int bt_acl_disconnect(struct bt_acl *a,uint64_t generation,uint64_t deadline)
 {

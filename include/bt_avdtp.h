@@ -34,19 +34,21 @@ struct bt_avdtp {
     int (*policy)(void *,uint64_t,uint16_t,unsigned);
     void *context;
     int (*receive)(void *,const uint8_t *,size_t,unsigned frames,unsigned gap);
-    uint64_t link, signal, media, tx_serial, deadline, response_us, close_deadline;
+    uint64_t response_us;
+    struct bt_avdtp_media *slots;
+    unsigned slot_count, initialized, lower_checked;
+    uint8_t capabilities[4], source;
+    /* The Classic audio owner clears the link state below after channel retirement. */
+    uint64_t link, signal, media, tx_serial, deadline, close_deadline;
     uint64_t next_serial, dropped, invalid, gaps;
     uint64_t source_setup_by, request_by, remote_endpoints, media_retired;
     struct bt_avdtp_rtp rtp;
-    uint8_t capabilities[4], configuration[4], source_sbc_endpoint[4], response[BT_AVDTP_RESPONSE];
+    uint8_t configuration[4], source_sbc_endpoint[4], response[BT_AVDTP_RESPONSE];
     unsigned response_length, int_seid, closing, sequence_valid;
-    unsigned initialized, lower_checked;
-    uint8_t source, incoming, source_phase, remote_seid, label, request;
+    uint8_t incoming, source_phase, remote_seid, label, request;
     uint16_t sequence;
     enum bt_avdtp_stream stream;
     enum bt_avdtp_error error;
-    struct bt_avdtp_media *slots;
-    unsigned slot_count;
 };
 /* Zero-init before L2CAP. Acceptor-only A2DP1.3 sink over AVDTP1.3 with one
  * SBC endpoint, SEID1; this side sends no AVDTP commands. Capabilities use

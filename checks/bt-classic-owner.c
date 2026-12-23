@@ -345,6 +345,20 @@ static void a2dp_stream(enum audio_case scenario)
         assert(e && e->length == 4 && !memcmp(e->data, stream.configuration, 4));
         audio_event(SS_CLASSIC_AUDIO_CONFIG, 0);
         audio_event(SS_CLASSIC_AUDIO_DATA, 0);
+
+        /* The next peer reuses the callbacks but has no SDP or stream state. */
+        struct bt_sdp_server_session session = {0};
+        audio.sessions = &session;
+        l->timeout_us = CLASSIC_RTX_US;
+        page.state = BT_ACL_CLOSED;
+        channels[0].state = channels[1].state = BT_L2CAP_CLOSED;
+        channels[0].completion = channels[1].completion = BT_L2CAP_CONFIRMED;
+        assert(os_classic_audio_close(1000) == 0 && stream.tx_serial == l->tx[0].serial && audio.profile);
+        l->tx[0].state = BT_L2CAP_FAILED;
+        assert(os_classic_audio_close(1000) == 1);
+        assert(!stream.closing && !stream.link && stream.receive == audio_received && !audio.connected);
+        assert(os_classic_audio_begin(SS_CLASSIC_A2DP_SINK, classic.link + 1, NULL, 2000) == 1);
+        assert(audio.link == classic.link + 1 && audio.sdp.initialized && !audio.configured);
     }
     assert(!ss_classic_event() && classic.state == ACTIVE && l->state == BT_L2CAP_ACTIVE);
 done:

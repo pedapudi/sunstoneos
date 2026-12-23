@@ -493,6 +493,9 @@ static void measure_diagnostics(void)
     assert(a.diag.status_tx_power_max==0 && a.diag.tx_power_max==8);
     assert(a.diag.status_role==0 && a.diag.role==0);
     assert(!memcmp(a.diag.remote_ext_features0,ext0+5,8));
+    disconnect_event(&f,0x23);diag_step(&f,&a);
+    assert(bt_acl_retire(&a,l)==1 && !a.diag.done && !a.diag.tx_samples);
+    assert(a.diag.status_remote_ext0==0xffu && !memcmp(a.diag.local_features,local_feat,8));
 
     /* Unsupported commands skip cleanly with 0xff and nonzero status is non-fatal. */
     init(&f);initialize_all(&f);

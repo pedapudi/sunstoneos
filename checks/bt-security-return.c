@@ -362,8 +362,12 @@ static void expire_pairing(struct fixture *f,struct bt_acl *a,struct bt_security
         SS_CLASSIC_PAIR_KEY_NEGATIVE|SS_CLASSIC_PAIR_AUTH_COMPLETE) && s->trace.auth_status==0x02);
     assert(!s->count && !s->pending && !s->connections[0].authenticated && !s->connections[0].br.link_key);
     disconnect_event(f,0x23);astep(a);
-    assert(bt_acl_stop(a,3000)==1);
-    assert(bt_acl_quiescent(a)==1 && bt_security_quiescent(s)==1);
+    assert(bt_security_quiescent(s)==1 && !bt_security_unbind(s));
+    assert(bt_security_detach(s,gen)==1 && bt_acl_retire(a,gen)==1);
+    const struct bt_security_policy next={.peer={6,5,4,3,2,1},.minimum_level=3,.deadline=3000};
+    assert(bt_security_unbind(s)==1 && s->configured && !s->stopping);
+    assert(bt_security_bind(s,&next)==1 && !s->trace.steps);
+    assert(bt_security_service(s,3000)==1 && s->configured && !s->pending);
 }
 
 /* What a peer does, or its link's end at that moment, refuses that link only: the owner then disconnects it. */

@@ -10,7 +10,7 @@ static unsigned critical;
 #include <assert.h>
 #include <stdio.h>
 
-SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(1, 2, 1, 1, SS_CLASSIC_HFP_AG, 8, 64);
+SS_BLUETOOTH_CLASSIC_SYNC_PROFILES(1, 2, 1, 1, SS_CLASSIC_HFP_AG | SS_CLASSIC_HID | SS_CLASSIC_SPP, 8, 64);
 
 #define UNUSED_CALL(...) do { assert(!"unexpected call"); return -1; } while (0)
 
@@ -184,7 +184,7 @@ int os_classic_hfp_open(struct bt_rfcomm *serial, struct bt_rfcomm_registry *reg
                         uint8_t channel, unsigned features, uint64_t deadline)
 { (void)serial; (void)registry; (void)s; (void)channel; (void)features; (void)deadline; UNUSED_CALL(); }
 int os_classic_hfp_voice(unsigned on) { (void)on; UNUSED_CALL(); }
-unsigned os_classic_hfp_brsf(unsigned features) { (void)features; assert(!"unexpected call"); return 0; }
+unsigned os_classic_hfp_brsf(unsigned features) { return features; }
 unsigned os_classic_hfp_sco_fault(void) { return 0; }
 int os_classic_hfp_broken(const struct bt_rfcomm *serial) { return serial->phase == BT_RFCOMM_FAULT; }
 int bt_acl_incoming(struct bt_acl *a, uint64_t timeout) { (void)a; (void)timeout; UNUSED_CALL(); }
@@ -273,7 +273,12 @@ int bt_sdp_server_close(struct bt_sdp_server *s, uint64_t channel, uint64_t boun
 int bt_sdp_server_init(struct bt_sdp_server *s, struct bt_l2cap *l, const struct bt_sdp_ag_profile *p,
                        uint64_t response, uint64_t query, int (*policy)(void *, uint64_t, uint16_t, unsigned),
                        void *context, struct bt_sdp_server_session *sessions, unsigned count)
-{ (void)s; (void)l; (void)p; (void)response; (void)query; (void)policy; (void)context; (void)sessions; (void)count; UNUSED_CALL(); }
+{
+    (void)l; (void)response; (void)query; (void)policy; (void)context; (void)sessions; (void)count;
+    assert(!s->initialized && resident() && p->brsf_features == classic.peer.hfp_features);
+    s->initialized = 1;
+    return 1;
+}
 int bt_sdp_server_pump(struct bt_sdp_server *s) { (void)s; UNUSED_CALL(); }
 int bt_sdp_server_release_channel(struct bt_sdp_server *s, uint64_t channel) { (void)s; (void)channel; UNUSED_CALL(); }
 int bt_security_import_bond(struct bt_security *s, const struct ss_classic_bond *bond) { (void)s; (void)bond; UNUSED_CALL(); }
@@ -285,13 +290,15 @@ static unsigned unbinds, binds;
 int bt_security_unbind(struct bt_security *s)
 {
     assert(s == &classic.security && s->bound && s->configured && !attached && slot.state == BT_ACL_UNUSED);
-    s->bound = s->configured = 0;
+    s->bound = 0;
+    s->configured = !resident();
     ++unbinds;
     return 1;
 }
 int bt_security_bind(struct bt_security *s, const struct bt_security_policy *policy)
 {
-    assert(s == &classic.security && !s->bound && s->configured && policy->page_scan && policy->peer[5] == 2);
+    assert(s == &classic.security && !s->bound && s->configured && policy->page_scan == (unsigned)resident() &&
+           !memcmp(policy->peer, classic.peer.address, 6));
     s->bound = 1;
     s->configured = 0;
     ++binds;
@@ -304,7 +311,7 @@ int bt_spp_begin(struct bt_rfcomm *q, struct bt_rfcomm_registry *r, const struct
 { (void)q; (void)r; (void)s; (void)mtu; (void)receive; (void)receive_count; (void)transmit; (void)transmit_count; (void)deadline; UNUSED_CALL(); }
 int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoint[4], uint64_t deadline)
 { (void)profile; (void)link; (void)endpoint; (void)deadline; UNUSED_CALL(); }
-int os_classic_audio_endpoint_valid(unsigned profile, const uint8_t endpoint[4]) { return profile == SS_CLASSIC_HFP_AG && !endpoint[0]; }
+int os_classic_audio_endpoint_valid(unsigned profile, const uint8_t endpoint[4]) { return profile && !endpoint[0]; }
 int os_classic_audio_close(uint64_t by) { (void)by; UNUSED_CALL(); }
 int os_classic_audio_disconnected(void) { UNUSED_CALL(); }
 int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by) { (void)data; (void)bytes; (void)by; UNUSED_CALL(); }
@@ -711,6 +718,43 @@ int main(void)
     assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL);
     event = take(SS_CLASSIC_DISCOVERY_DONE);
     assert(!event->status && !event->restored);
+    release(event);
+
+    /* Switch from the gateway to HID and then a serial peer. The last
+     * admitted send must finish before the HID request can be retired. */
+    const struct ss_classic_peer keyboard = {.address = {3}, .minimum_security = 3};
+    assert(ss_classic_connect(&keyboard, SS_CLASSIC_HID, NULL, 0, 0, 60000000) == 1);
+    settle();
+    classic.security.configured = 1;
+    settle();
+    slot.state = BT_ACL_CONNECTED;
+    classic.hid.state = BT_HID_HOST_CLOSED;
+    classic.announced = classic.encrypted = classic.bonded = classic.connected = 1;
+    classic.state = ACTIVE;
+    os_classic_set_tx_mtu(8);
+    assert(enter(&classic.accepting_io));
+    settle();
+    assert(classic.state == DISCONNECTING);
+    slot.state = BT_ACL_CLOSED;
+    settle();
+    assert(attached && !ss_classic_event() && !ss_classic_tx_mtu());
+    atomic_store(&classic.output_pending, 1);
+    leave(NULL);
+    settle();
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(!event->status && !event->restored && !classic.output_pending && !classic.announced &&
+           !classic.encrypted && !classic.bonded && !classic.connected && !classic.hid.state);
+    assert(ss_classic_connect(&other, SS_CLASSIC_SPP, NULL, 0, 0, 60000000) == 1);
+    release(event);
+    settle();
+    classic.security.configured = 1;
+    settle();
+    assert(classic.state == CONNECTING && slot.peer.address[5] == 2);
+    slot.state = BT_ACL_CLOSED;
+    slot.status = 4;
+    settle();
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(event->status == 4 && !event->restored && !attached && !classic.security.bound);
     release(event);
 
     /* The OS's stop ends the service between connections. */
