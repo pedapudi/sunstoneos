@@ -13,7 +13,7 @@ for the tested scope.
 
 One application task selects capture or playback for the boot. Pass
 [ss_i2s_play](../include/sunstone_app.h) one or more whole frames of signed
-16-bit PCM, up to 4,096 bytes. The first request sets the rate and channel
+16-bit PCM, up to 8,176 bytes. The first request sets the rate and channel
 count. A stereo frame holds a left sample followed by a right sample.
 The call copies the samples directly into the reserved DMA pages, so the
 caller can reuse its source on return. The submitting task can call
@@ -64,7 +64,8 @@ transmit drain and retires both channels before publishing the capture.
 Build [the OS image](os-image.md#build-an-os-image) with
 `-DSUNSTONE_APPLICATION=i2s-loopback` and target
 `sunstone-a733-os-i2s-loopback`. Without inputs the application sends
-2,048 mono samples. Supply `--input stereo=PATH` with a one-byte file
+4,088 mono samples and eight silent words in one 8,192-byte transfer.
+Supply `--input stereo=PATH` with a one-byte file
 to cancel and restart with 257 stereo frames per clip. The application
 checks for the file by name. Confirm that [the decoder](../apps/i2s-loopback/host.py) reports
 `channels` as 2 for a stereo run. The 24 MHz counter measures request

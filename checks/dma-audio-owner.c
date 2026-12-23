@@ -1287,7 +1287,7 @@ static void test_output(void)
         assert(ss_i2s_play_done() == -1 && ss_i2s_play_stop() == -1 && ss_i2s_wait_until(sim_now_us) == -1);
         assert(ss_i2s_play(44100, 2, samples, sizeof(samples)) == -1);
         assert(ss_i2s_play(48000, 2, samples, 0) == -1);
-        assert(ss_i2s_play(48000, 2, samples, sizeof(samples) + 4u) == -1);
+        assert(ss_i2s_play(48000, 2, samples, 8176u + 4u) == -1);
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples) - 2u) == -1);
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 0);
@@ -1444,8 +1444,8 @@ void ss_wait_until(uint64_t until)
         return;
     }
     const unsigned channels = scenario == MONO ? 1u : 2u;
-    const unsigned samples = scenario == MONO ? 2048u : 514u;
-    const unsigned words = scenario == MONO ? 2056u : 528u;
+    const unsigned samples = scenario == MONO ? 4088u : 514u;
+    const unsigned words = scenario == MONO ? 4096u : 528u;
     if (!phase++) {
         pump_owner(4);
         assert((reg_i2s[I2S_CTL / 4u] & 0x10fu) == 0x10fu && reg_i2s[I2S_ICTL / 4u] == 0x88u);
@@ -1459,6 +1459,7 @@ void ss_wait_until(uint64_t until)
         const struct a733_dma_descriptor *rx = (const void *)pa_to_host(hw_dma.ch[2].active_desc, sizeof(*rx));
         assert(desc_word(rx, 1) == 0x02532010u && desc_word(tx, 2) == 0x02532020u);
         assert(desc_word(tx, 3) == words * 2 && desc_word(rx, 3) == words * 2 && desc_word(rx, 5) == DMA_LINK_END);
+        assert(desc_word(tx, 1) + words * 2 <= desc_word(rx, 2));
         int16_t *dst = (void *)pa_to_host(desc_word(rx, 2), words * 2);
         const int16_t *src = (const void *)pa_to_host(desc_word(tx, 1), words * 2);
         for (unsigned i = 0; i < words; ++i) {
@@ -1503,7 +1504,7 @@ static void test_loopback(void)
         if (scenario != MONO) assert(result.copy_ticks && os_dma_return_ready());
         assert(task_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario != RX_STALL) {
-            const unsigned words = scenario == MONO ? 2056u : 528u;
+            const unsigned words = scenario == MONO ? 4096u : 528u;
             assert(result.channels == (scenario == MONO ? 1 : 2));
             assert(result.queue_end.txcnt == (words - 64u) / result.channels && !result.queue_end.ista);
             assert((result.queue_end.txcnt + 1u) * result.channels + 128u - (result.queue_end.fsta >> 16) == words);
