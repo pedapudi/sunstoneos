@@ -80,11 +80,11 @@ measurement with a suitable load. No thermal policy drives the fan. PL7 status L
 
 The [GPADC class](../../include/sunstone_adc.h) opens channel masks on GPADC0
 and shares its 24 MHz clock with the thermal service. The first-conversion
-interrupt completes open once each selected channel has sampled. Subsequent
-reads copy the latest raw 12-bit codes while conversion runs continuously.
-The host model exercises startup, reads, close and failure paths. The
-`adc-read` fixture demonstrated initial conversion, raw reads and close
-for channels 0–4 on both boards. Channels 0–3 are the board selection inputs.
+interrupt completes open once each selected channel has sampled. Applications can copy the latest
+12-bit codes or wait for a new conversion on each requested channel.
+The host model covers stale flags, split interrupts and timeout cleanup.
+Both boards completed open, immediate reads and close on channels 0–4.
+Port 3-3 also completed a fresh read. Channels 0–3 are the board selection inputs.
 Channel 4 reaches the display connector, and channels 5–6 have no board
 route. Accuracy, independent reference measurement and fault recovery
 remain open. On a failed gate enable the owner reasserts reset and verifies
@@ -165,7 +165,7 @@ ladder. [Board wiring](../board-wiring.md)
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-37 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+38 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -206,4 +206,5 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1797456318355087858-8c8a1058` | 2026-12-16 | 3-3 | `663985acd642` | returned | passed | run_total 46.573 s, first_conversion 583 µs, channel_mask 31, reads 2 |
 | `1797468052492113956-bbecec81` | 2026-12-17 | 3-3 | `43f58bbfee91` | returned | passed | run_total 47.145 s, configurations 4 |
 | `1797468135672965182-d5485065` | 2026-12-17 | 3-1 | `76a42220b7de` | returned | failed | run_total 75.43 s, alarm_wait 3.0624 s, alarm_interrupts 1, service_fault 0 |
+| `1797988418746404818-fe19df69` | 2026-12-23 | 3-3 | `be4227c7e2ab` | returned | passed | run_total 18.19 s, first_conversion 1230 µs, channel_mask 31, latest_read 2556 ticks, fresh_read 3437 ticks |
 <!-- evidence-table:end -->

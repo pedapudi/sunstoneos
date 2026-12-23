@@ -488,6 +488,7 @@ define each call.
 | Video decoder and encoder | `ss_video_decode_*`, `ss_video_encode_*` | [sunstone_video_decode.h](../include/sunstone_video_decode.h), [sunstone_video_encode.h](../include/sunstone_video_encode.h) |
 | RAM-copy DMA | `ss_dma_*` | [sunstone_dma.h](../include/sunstone_dma.h) |
 | I2C, UART, RTC | `ss_i2c_*`, `ss_serial_*`, `ss_rtc_*` | [sunstone_i2c.h](../include/sunstone_i2c.h), [sunstone_serial.h](../include/sunstone_serial.h), [sunstone_rtc.h](../include/sunstone_rtc.h) |
+| Analog inputs | `ss_adc_open`, `ss_adc_read`, `ss_adc_read_fresh`, `ss_adc_info`, `ss_adc_close` | [sunstone_adc.h](../include/sunstone_adc.h) |
 | Header GPIO and PWM | `ss_gpio_*`, `ss_pwm_*`, `ss_pin_wait` | [sunstone_gpio.h](../include/sunstone_gpio.h), [sunstone_pwm.h](../include/sunstone_pwm.h) |
 | Radio and Bluetooth | `ss_radio_status`, `ss_bluetooth_status`; the LE and Classic calls | [sunstone_app.h](../include/sunstone_app.h), [sunstone_ble.h](../include/sunstone_ble.h), [sunstone_classic.h](../include/sunstone_classic.h) |
 
@@ -501,9 +502,13 @@ absolute deadline. A change between the attempt and the wait ends the wait
 immediately. Any class can wake the task, so retry the operation with the
 same deadline. A timeout leaves pending requests active.
 
-G2D, deinterlacing and ADC calls served synchronously by the shared device
-owner return when the request is complete. Check each API for ownership of
-buffers and completion events.
+Use `ss_adc_read` for the latest codes in a periodic control loop. Use
+`ss_adc_read_fresh` when you need a conversion completed after the request
+on each selected channel. A timeout closes the converter. The channels
+are sampled in turn. See [analog inputs](os-device-services.md#gpadc0).
+
+Synchronous G2D and deinterlacing calls return when the device owner has
+completed the request. Check each API for buffer ownership and completion events.
 
 ### Reading and publishing system information
 

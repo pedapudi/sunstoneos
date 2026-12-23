@@ -49,9 +49,7 @@ Most A733 boot images link `runtime/memory.c` and `runtime/memmove.c` for
 `memcpy`, `memmove` and `memset`. These are the board and device
 applications; the SMP diagnostic, supervised, observation and storage
 maintenance images; the kernel checks; the USB runtime, power and storage
-probe images; and the newlib images for native mimus recognition
-(`sunstone-a733-mimus-native`), the mimus board application, I2S
-transcription and Bluetooth recognition. In the newlib images the linker
+probe images, along with newlib images for recognition and audio capture. In the newlib images the linker
 resolves these symbols from the project objects, so it never extracts
 newlib's AArch64 copy and fill routines from `libc.a`. The same holds for
 `memcmp`, `strlen`, `strcmp`, `strchr`, `strcpy`, `strncpy` and

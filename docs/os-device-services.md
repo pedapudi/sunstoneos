@@ -65,7 +65,9 @@ on each requested channel. A fresh read discards pending flags and arms the data
 the requested channels have reported. It leaves the scan running. The readings can be equal across
 calls, and channels are sampled at different times.
 
-The acquisition time is derived from the source resistance that the application passes. The manual requires it to be
+The board’s divider pull-ups are at most 10 kΩ with 1% tolerance. A parallel pull-down
+can only lower the source resistance, so `adc-read` uses 10.1 kΩ for the unloaded board.
+For an external sensor, pass the largest source resistance across the selected inputs. The manual requires it to be
 more than 10 RC, with a 6.4 pF sampling capacitor. The sample period is the reset default (50 kHz) unless the
 acquisition time needs a longer one. The manual requires the period to exceed TACQ + 13 + 3 cycles.
 

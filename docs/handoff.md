@@ -47,7 +47,7 @@ passed all of them. Host models check software behavior. Only the
 | [GPU](status/gpu.md) | 21,600 exact Vulkan frames on two queues alongside 10,800 matching speech tiles, compute, two-client restart after injected timeout and checked recognition | Recovery with active DMA and lower job latency |
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
-| [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI controller transfers, timer and converter observations | External UART and SPI peers, signal measurements and recovery with real sensors |
+| [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI transfers, timers and immediate ADC reads. Port 3-3 also completed interrupt-driven fresh reads | External UART and SPI peers, signal measurements and recovery with real sensors |
 | [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover selection of identical serial devices. | Concurrent camera and control timing, removal under load and additional devices |
 | [Storage](status/storage.md) | 200 MHz SDR104 reads on both ports, scoped writes, remount, recovery after two resets and card boot | Interrupted installation, updated filesystem behavior and longer service operation |
 | [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and emulated voice during Wi-Fi uploads | External access-point loss, scan recovery under load, real headset capture and long sessions |
@@ -86,6 +86,12 @@ passed all of them. Host models check software behavior. Only the
 <a id="open-branches"></a>
 
 ## Development follow-ups
+
+**Build and tools.** Select an application by name or set
+`SUNSTONE_EXTERNAL_APPLICATIONS` for explicit checkouts. The gate accepts
+`--application`. Use the [latency application](designs/scheduler-partitioned.md)
+for control timing. Its report layout is unchanged. NPU model lists use
+JSON. The runner always enforces admission and rail preparation.
 
 **Application placement.** The OS preserves the affinity requested at init.
 Pin an NPU queue producer to `ss_npu_core()` before opening the queue.
