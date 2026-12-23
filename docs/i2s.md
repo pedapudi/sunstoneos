@@ -1,7 +1,7 @@
 # I2S0 on the 40-pin header
 
 I2S0 is the digital-audio controller routed to the 40-pin header.
-The integrated OS configures capture and finite output through the [shared DMA0/I2S0
+The integrated OS configures capture and output through the [shared DMA0/I2S0
 owner](i2s-stream.md). The pure format planner in
 [a733_i2s.c](../drivers/audio/a733_i2s.c) computes receive register settings,
 clock divisors, pin choices and DMA access width. Applications can capture
@@ -50,16 +50,34 @@ A successful `ss_i2s_play_done` also
 requires DMA retirement. External timing and the last data frame on PB7
 still need a logic analyzer.
 
+## Continuous playback
+
+Call `ss_i2s_write(rate_hz, channels, pcm)` with 1,024 signed 16-bit words
+per period (1,024 mono or 512 stereo frames). The first call starts playback.
+Submit a second period immediately. Each call returns 1 after copying the
+samples, 0 if busy or −1 on failure. Reuse the source on return. When both
+pages are full, call `ss_i2s_wait_until` for space, then submit the next
+period. Stop with `ss_i2s_play_stop` as for a clip. Stop discards pending
+audio. Wait for a return of 1 from the stop call before restarting.
+
+Each period occupies one of two DMA pages. The owner keeps the serializer
+running while it switches pages at DMA queue end. It releases the old page
+only after DMA goes idle and the next transfer starts. No silence separates
+periods. The FIFO must cover the interrupt and rearm time. A hardware
+underrun faults the audio service. If the producer misses a refill,
+the owner stops the run and `ss_i2s_play_done` returns −1. Acknowledge
+the stop before restarting.
+
 ## Internal playback check
 
 The [loopback application](../apps/i2s-loopback/main.c) sends signed 16-bit
-samples at 16 kHz through the finite output service. The diagnostic
-image leases PB5, PB6 and PB7 with their muxes disabled. It connects DOUT0
+samples at 16 kHz. The diagnostic image leases PB5, PB6 and PB7 with their
+muxes disabled. It connects DOUT0
 to DIN0 inside I2S0 using LOOP (A733 User Manual §17.1.8.1). DMA0 channel 2
-captures the complete padded transfer in the unused half of the
+captures a padded clip or four stream periods in the unused half of the
 playback allocation. The owner arms receive before transmit and enables
-both directions together. It stops receive at queue end, checks the usual
-transmit drain and retires both channels before publishing the capture.
+both directions together. It stops receive at queue end and retires both
+channels before publishing the capture. Only finite clips include a drain.
 
 Build [the OS image](os-image.md#build-an-os-image) with
 `-DSUNSTONE_APPLICATION=i2s-loopback` and target
@@ -70,6 +88,16 @@ to cancel and restart with 257 stereo frames per clip. The application
 checks for the file by name. Confirm that [the decoder](../apps/i2s-loopback/host.py) reports
 `channels` as 2 for a stereo run. The 24 MHz counter measures request
 through completion, including setup, drain and task wake.
+
+Supply `--input stream=PATH` with a one-byte file for continuous mono
+playback. The application stops during the second period and restarts
+with sample 1 in place of 12,345. It compares the first 4,096 received
+words with the integers 1 through 4,096. This checks three boundaries
+and reuse of both pages. The fifth DMA queue end leaves at most 129
+frames outstanding, so all four captured periods must have passed through
+the serializer. The application stops during the sixth period. Check
+`stream_periods` for 4 and `mismatches` for 0. This internal check leaves
+header timing and performance at other rates open.
 
 Each stereo request ends one frame into a new DMA burst. The check compares
 514 sample words in FIFO order, then six padding words and eight silent
@@ -206,7 +234,7 @@ and stop are described in [I2S0 receive stream](i2s-stream.md).
 ## Focused evidence
 
 The [shared owner check](../checks/dma-audio-owner.py) models the current finite
-and cyclic receive paths, finite output, DMA contention, cache operations, drain and fault
+and cyclic receive paths, finite and streaming output, DMA contention, cache operations, drain and fault
 handling. The [image check](../checks/os-image-audio.py) compares the admitted
 rate family with the pinned source and checks the linked state allocation.
 The [archived check record](evidence/i2s.jsonl) preserves measurements for
