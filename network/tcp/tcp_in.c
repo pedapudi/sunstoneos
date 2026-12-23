@@ -447,8 +447,11 @@ void stcp_conn_input(struct stcp_conn *c, const uint8_t *seg, size_t len, uint64
     bool fin_acked = c->fin_queued && c->tx_seq + c->tx_len + 1 == c->snd_una;
     switch (c->state) {
     case STCP_FIN_WAIT_1:
-        if (fin_acked)
+        if (fin_acked) {
             c->state = STCP_FIN_WAIT_2;
+            /* No keepalive probes in FIN-WAIT-2. Save a fixed deadline here, armed only after release. */
+            c->keepalive_at = now + c->stack->p.time_wait_us;
+        }
         break;
     case STCP_CLOSING:
         if (fin_acked) {
@@ -479,6 +482,4 @@ void stcp_conn_input(struct stcp_conn *c, const uint8_t *seg, size_t len, uint64
     fin_reached(c, now);
     if (c->state == STCP_CLOSING && fin_acked)
         stcp_enter_time_wait(c, now);
-    if (c->state == STCP_FIN_WAIT_1 && fin_acked)
-        c->state = STCP_FIN_WAIT_2;
 }

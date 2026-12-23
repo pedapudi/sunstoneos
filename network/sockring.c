@@ -209,9 +209,10 @@ void ss_kernel_init(struct ss_kernel *k, struct ss_shared *sh, uint8_t *tx, uint
 
 bool ss_kernel_read(struct ss_kernel *k)
 {
+    /* Acquire shutdown first so the TX index includes every write that preceded it. */
+    k->request_seen = atomic_load_explicit(&k->sh->app_request, memory_order_acquire);
     uint64_t tx = atomic_load_explicit(&k->sh->tx_prod, memory_order_acquire);
     uint64_t rx = atomic_load_explicit(&k->sh->rx_cons, memory_order_acquire);
-    k->request_seen = atomic_load_explicit(&k->sh->app_request, memory_order_acquire);
     /* Rule 2: the TX producer may run at most a ring ahead of what the kernel has taken, and never backwards; the RX
      * consumer may not pass what the kernel has written, nor go backwards. Unsigned differences test both. */
     if (tx - k->tx_seen > (uint64_t)k->tx_size - (k->tx_seen - k->tx_cons) || rx - k->rx_seen > k->rx_prod - k->rx_seen)

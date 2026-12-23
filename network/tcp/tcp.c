@@ -606,11 +606,23 @@ bool stcp_peer_fin(const struct stcp_conn *c) { return c->fin_in_order; }
 
 bool stcp_resets_pending(const struct stcp_stack *s) { return s->reset_count != 0; }
 
+/* Release and the ACK of our FIN can arrive in either order. If the timer heap cannot grow,
+ * discard an orphan now because there may never be another packet to trigger cleanup. */
+static void finish_event(struct stcp_conn *c)
+{
+    if (c->state == STCP_CLOSED && c->released && !c->pending) {
+        conn_free(c);
+        return;
+    }
+    stcp_deadline_sync(c);
+    if (c->released && c->state == STCP_FIN_WAIT_2 && c->heap_i == HEAP_NONE)
+        stcp_drop(c, STCP_ERR_MEMORY);
+}
+
 void stcp_release(struct stcp_conn *c)
 {
     c->released = true;
-    if (c->state == STCP_CLOSED && !c->pending)
-        conn_free(c);
+    finish_event(c);
 }
 
 /* Rings. */
@@ -725,7 +737,7 @@ uint64_t stcp_deadline(const struct stcp_conn *c)
         d = c->rtx_at;
     if (c->delack_at && c->delack_at < d)
         d = c->delack_at;
-    if (c->keepalive_at && c->keepalive_at < d)
+    if (c->keepalive_at && c->keepalive_at < d && (c->state != STCP_FIN_WAIT_2 || c->released))
         d = c->keepalive_at;
     if (c->pace_at && c->pace_at < d)
         d = c->pace_at;
@@ -735,6 +747,13 @@ uint64_t stcp_deadline(const struct stcp_conn *c)
 static void keepalive_timer(struct stcp_conn *c, uint64_t now)
 {
     const struct stcp_params *p = &c->stack->p;
+    if (c->state == STCP_FIN_WAIT_2) {
+        if (c->released) {
+            unpend(c);
+            stcp_close_with(c, STCP_ERR_TIMEOUT);
+        }
+        return;
+    }
     c->keepalive_at = 0;
     if (!c->keepalive || (c->state != STCP_ESTABLISHED && c->state != STCP_CLOSE_WAIT))
         return;
@@ -795,10 +814,7 @@ uint64_t stcp_timers(struct stcp_stack *s, uint64_t now)
         struct stcp_conn *c = expired;
         expired = c->expired_next;
         conn_timers(c, now);
-        if (c->state == STCP_CLOSED && c->released && !c->pending)
-            conn_free(c);
-        else
-            stcp_deadline_sync(c);
+        finish_event(c);
     }
     return s->heap_n ? s->heap[0]->heap_key : UINT64_MAX;
 }
@@ -880,10 +896,7 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
         if (!copied && stcp_checksum(src, dst, seg, len) != 0)
             return;
         stcp_conn_input(c, seg, len, now, copied);
-        if (c->state == STCP_CLOSED && c->released && !c->pending)
-            conn_free(c);
-        else
-            stcp_deadline_sync(c);
+        finish_event(c);
         return;
     }
     if (stcp_checksum(src, dst, seg, len) != 0)
@@ -910,10 +923,7 @@ void stcp_input(struct stcp_stack *s, uint32_t src, uint32_t dst, const uint8_t 
     table_insert(s, c);
     c->state = STCP_LISTEN;
     stcp_conn_input(c, seg, len, now, false);
-    if (c->state == STCP_CLOSED && c->released && !c->pending)
-        conn_free(c);
-    else
-        stcp_deadline_sync(c);
+    finish_event(c);
 }
 
 void stcp_listener_queue(struct stcp_conn *c);

@@ -159,12 +159,18 @@ static int opened(struct ss_tcp *t)
     return t->sock ? 1 : -1;
 }
 
-int ss_tcp_peer(struct ss_tcp *t, uint32_t *address, uint16_t *port, uint16_t *local_port)
+static int connection_open(struct ss_tcp *t)
 {
     if (t->call.op == SUNSTONE_NET_CALL_LISTEN || t->call.op == SUNSTONE_NET_CALL_ACCEPT) return -1;
     const int open = opened(t);
     if (open != 1) return open;
-    if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
+    return ss_sock_status(&t->ring) & SS_ST_ERROR ? -1 : 1;
+}
+
+int ss_tcp_peer(struct ss_tcp *t, uint32_t *address, uint16_t *port, uint16_t *local_port)
+{
+    const int open = connection_open(t);
+    if (open != 1) return open;
     const struct ss_shared *sh = t->ring.sh;
     if (address) *address = sh->peer_address;
     if (port) *port = sh->peer_port;
@@ -202,7 +208,7 @@ long ss_tcp_send(struct ss_tcp *t, const void *data, size_t bytes)
 {
     const int open = opened(t);
     if (open != 1) return open;
-    if (!bytes) return -1;
+    if (!bytes || (atomic_load_explicit(&t->ring.sh->app_request, memory_order_relaxed) & SS_REQ_SHUTDOWN)) return -1;
     t->waits &= ~SS_WAIT_TX;
     for (unsigned pass = 0; pass < 2; ++pass) {
         if (ss_sock_status(&t->ring) & SS_ST_ERROR) return -1;
@@ -211,6 +217,15 @@ long ss_tcp_send(struct ss_tcp *t, const void *data, size_t bytes)
         if (!pass && sleeps(t, SS_WAIT_TX)) return 0;
     }
     return 0;
+}
+
+int ss_tcp_shutdown_write(struct ss_tcp *t)
+{
+    const int open = connection_open(t);
+    if (open != 1) return open;
+    t->waits &= ~SS_WAIT_TX;
+    ss_sock_shutdown(&t->ring);
+    return 1;
 }
 
 static int served_call(void *context) { return !pending(context); }

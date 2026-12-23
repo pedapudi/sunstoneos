@@ -97,6 +97,10 @@ Each test prints the RFC sections it checks. Choices where the RFCs leave room, 
   1796880372080249827-5fe78a59 and 1796880172691683106-f5644b8a).
 - **Minimum retransmission timeout of 200 ms** (`linux:include/net/tcp.h:162`). RFC 6298 asks for 1 s. The chip's
   buffer releases stop for 12 to 49 ms at a time, so a shorter floor would fire spuriously.
+- **FIN-WAIT-2 after release.** After the peer acknowledges our FIN, an application can keep reading indefinitely.
+  Once the application releases the socket, TCP waits for the peer’s FIN only until one TIME-WAIT interval
+  (60 seconds by default) after the acknowledgement. This gives the peer the same grace period as a normal
+  close and prevents an absent FIN from tying up both rings forever. A later release permits immediate cleanup.
 - **Delayed ACK of at most 40 ms** (`linux:include/net/tcp.h:154`).
 - **Only the min_RTT test for retransmitted segments in RACK** (`linux:net/ipv4/tcp_input.c:1620-1646`). RFC 8985 also
   ignores a SACK whose timestamp echo predates the retransmission. A receiver echoes TS.Recent, which an out-of-order
