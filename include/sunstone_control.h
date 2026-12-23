@@ -54,24 +54,16 @@ unsigned ulSunstoneControlMetricRead(unsigned core, unsigned path, unsigned kind
                                     struct ss_control_metric *out);
 /* The latency (kind 0) or jitter (kind 1) histogram of a path, SS_CONTROL_BINS counts with width SS_CONTROL_BIN_TICKS. The task
  * path also has kind 2, the handler's entry delay after the deadline, and kind 3, the task start after the handler.
- * Histogram and the legacy statistics/context getters require caller synchronization
- * with their writers; stop plus Quiescent provides that synchronization. */
+ * Callers must synchronize histogram and statistics reads with their writers.
+ * After requesting stop, wait until Quiescent returns true. */
 const uint32_t *ulSunstoneControlHistogram(unsigned core, unsigned path, unsigned kind);
 /* Start `rate_hz[i]` on `cores[i]` (not core 0). Returns the number started. Call once, from a task. */
 unsigned ulSunstoneControlStart(const unsigned *cores, const unsigned *rate_hz, unsigned n);
 /* Request stop and wake each owner/task. The caller polls Quiescent; this
  * function does not wait. Owned stale timer interrupts remain handled. */
 void vSunstoneControlStop(void);
-struct ss_control_worst { uint32_t latency_ns, pmr; uint64_t elr, spsr, rpr, task, nesting, when_us; };
-/* The rank-th largest control-path latency of a core with the interrupted context (see runtime/control_irq.c). */
-unsigned ulSunstoneControlWorst(unsigned core, unsigned rank, struct ss_control_worst *out);
-/* The rank-th largest task-path handler entry delay of a core with the interrupted context. */
-unsigned ulSunstoneTaskEntryWorst(unsigned core, unsigned rank, struct ss_control_worst *out);
-/* Refills of the woken task's wake, by gap class (see runtime/control_irq.c): field 0 wakes, 1 L1D refills, 2 L2D refills. */
-uint64_t ulSunstoneTaskRefills(unsigned core, unsigned klass, unsigned field);
 /* Owner-work drains of a CPU: which 0 from interrupt exit, 1 skipped at exit by the mask guard, 2 from the tick, 3 service passes run. */
 uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which);
-unsigned ulSunstoneControlWfi(unsigned core, uint64_t *count, uint64_t *max_ticks, uint64_t *over5, const uint32_t **bins);
 unsigned long ulSunstoneIdleWaiting(unsigned core);
 unsigned long ulSunstoneIdlePulls(void);
 unsigned ulSunstoneControlStatsRead(unsigned core, unsigned path, struct ss_control_stats *out);
