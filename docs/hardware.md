@@ -24,7 +24,7 @@ An implementation or a host model alone establishes no physical operation.
 | Interrupt controller and timers | Interrupt dispatch, local one-shot timers, monotonic time, task deadlines | GICv3 distributor and redistributors, per-core timers and wake latency. [Scheduler](status/scheduler.md) · [Latency](status/latency.md) |
 | Clocks, resets, regulators, power domains | Dependency-aware enable, disable, rate control, power transitions | Confirm power ICs and safe board operating points; [State](status/power-thermal.md) |
 | Pin control and GPIO | Pin functions, levels, pulls, interrupts | Confirm header routing, voltage domains, shared-pin exclusions; [State](status/buses-rtc.md#pins) |
-| DMA and device address translation | Transfers, mapped buffers, cache synchronization, completion, recovery | Address widths and transfers above 4 GiB, alignment, ownership, IOMMU faults; [State](status/memory-dma.md#dma) |
+| DMA and device address translation | Transfers, mapped buffers, cache synchronization, completion, recovery | DMA0 RAM copies passed from main and from a worker. Check each device’s address limits and fault recovery. [State](status/memory-dma.md#dma) |
 | UART | Exposed serial channels, streams and loopback | Pin routing, baud rates, flow control, receive overrun; [State](status/buses-rtc.md#uart) |
 | I2C | Transactions and recovery on exposed and internal buses | Clock dependencies, power devices, sensor control; [State](status/buses-rtc.md#i2c) |
 | SPI | Transfers and exposed controller modes | Chip selects, DMA, shared pin functions; [State](status/buses-rtc.md#spi) |

@@ -3,7 +3,11 @@
 Build `sunstone-a733-os-dma-events` with `SUNSTONE_A733_OS=ON` and
 `SUNSTONE_APPLICATION=dma-events`. The returning image runs in RAM without
 input or storage writes. EL3 opens DMA0 before EL1 starts. The OS copy
-service uses channel 1.
+service uses channel 1. A worker owns the pages and waits for command
+replies and transfer completion with `ss_dma_wait_until`. The main task
+supervises the worker and checks retirement before publishing the result.
+The worker can run on any eligible core except the main task's core.
+The report does not track migrations.
 
 After the service opens and settles, the application observes one idle
 second with no wake, timeout or interrupt. It submits a full 4,096-byte

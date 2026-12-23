@@ -68,7 +68,7 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 | DMA0 I2S0 capture and retirement | Board, port 3-3 | Internal cyclic loopback covers cancel, drain, reopen and a held capture copy across overrun. A separate returning OS image captured 8,192 zero samples from biased I2S0 and restored pin, interrupt, clock and Secure DMA state. [Audio records](../evidence/audio.jsonl) |
 | High physical addresses | Board, port 3-1 | A ledger-backed workload completed 22,932 DMA0 copies with zero mismatches at data address `0x300600000`, with concurrent GPU and NPU work and normal return. G2D translation and SD read staging also passed at selected high addresses. This evidence applies to those images and placements. `1797229136034569685-8c043b82`. [Unified memory records](../evidence/unified-memory.jsonl) |
 | IOMMU remap and retirement | Board | G2D master 10 reused I/O addresses over alternating physical buffers with correct output and clean scans. Returning media fixtures cover VE0 masters 6 and 7 and DI301 master 9. [IOMMU records](../evidence/iommu.jsonl) · [Video](video.md) |
-| DMA0 RAM copies | Board, port 3-3 | The current owner completed 4,096- and 1,025-byte copies by interrupt, preserved the short copy’s destination suffix and retired before return to FEL. A 1,028-byte copy also completed during [stereo loopback](../evidence/audio.jsonl) (`1797978113374110375-4289bbcf`). [Memory and DMA records](../evidence/memory-dma.jsonl) |
+| DMA0 RAM copies | Board, port 3-3 | Main and a separate worker each completed 4,096- and 1,025-byte copies by interrupt in separate runs. The short copy preserved the destination suffix. Both runs retired DMA before returning to FEL. A 1,028-byte copy also completed during [stereo loopback](../evidence/audio.jsonl) (`1797978113374110375-4289bbcf`). [Memory and DMA records](../evidence/memory-dma.jsonl) |
 | DMA1 | Unimplemented | CPUS request routing, DRAM request encoding and controller ownership remain unresolved. [DMA1](../dma.md#dma1-request-routing-remains-unresolved) |
 
 ## Open work
@@ -94,7 +94,7 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 [DRAM bus priority](../evidence/dram-bus-priority.jsonl)
 
 <!-- evidence-table:begin -->
-29 records in `docs/evidence/memory-dma.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+30 records in `docs/evidence/memory-dma.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -127,4 +127,5 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 | `1793638990638144080-9a9aad2d` | 2026-11-02 | 3-1 | `42a609c0698d` | result-mismatch | passed | run_total 18.73 s, fault_status 0 x0d, fault_address 0 x80000000 |
 | `1794491111774670751-4e0e6e46` | 2026-11-12 | 3-3 | `a8e2fce081bd` | returned | passed | run_total 22.835 s |
 | `1797974350935192502-37147f9f` | 2026-12-22 | 3-3 | `fb89b08299f8` | returned | passed | run_total 20.688 s, copied 5121 bytes, suffix_unchanged 3071 bytes, job_irqs 2, idle_wakes 0, idle_window 1e+06 us, deadline_expiries 0 |
+| `1797985590417037461-747d324b` | 2026-12-23 | 3-3 | `2c28eefd9e9f` | returned | passed | run_total 20.436 s, copied 5121 bytes, suffix 3071 bytes, idle 1e+06 µs, idle_wakes 0, job_irqs 2, deadline_expiries 0 |
 <!-- evidence-table:end -->

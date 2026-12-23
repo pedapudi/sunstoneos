@@ -138,7 +138,9 @@ Prioritize physical containment and recovery. Defer coordinated clock
 switching during recognition until an application needs it.
 
 **OS services.** Applications can copy 1 to 4,096 bytes between reserved
-pages with `ss_dma_submit_bytes`. The full-page call still works.
+pages with `ss_dma_submit_bytes`. A [worker on 3-3](status/memory-dma.md#dma)
+opened the copy service, completed full and partial transfers by interrupt
+and retired it. Keep the submitting task alive through retirement.
 On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md).
 The main task cancelled playback, waited for retirement and started a
 second clip. Every sample matched in internal loopback. The submitting
@@ -155,11 +157,11 @@ rules. In the host model a held receive buffer and stalled write on one
 [USB serial port](usb-serial.md#addressing-serial-functions) leave other
 ports usable. Workers can wait for USB changes. Verify concurrent traffic
 and reset on a physical hub.
-The [application guide](application-guide.md) covers querying open files with
-`ss_file_fstat` and discovering the port assigned to a UDP socket with
-`ss_udp_local_port`. Host checks cover those calls, USB serial reattachment
-with a held view, UDP recovery by reopening the socket, and the shared
-[USB and SSH Wi-Fi settings path](status/radio.md#provisioning-and-status).
+The [USB and SSH consoles](designs/system-information.md) share `df` and
+[Wi-Fi settings](status/radio.md#provisioning-and-status). The [application
+guide](application-guide.md) covers the available space estimate, TCP peer
+addresses and UDP port lookup. Host checks cover these calls and waiting
+for Classic Bluetooth events in a worker. Check headset audio on hardware.
 
 **Integration.** Host checks cover rediscovery after allocation failure,
 headset audio boundaries between recognitions, rejection of invalid SD

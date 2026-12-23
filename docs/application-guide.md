@@ -112,6 +112,11 @@ the same receive, send and close. It returns at once and takes bytes before the
 peer has accepted. An attempt that fails is a failed connection (-1), and without
 a network it fails at once, so a task can do its work another way and try again
 later. The caller limits how long it waits for a peer that does not answer.
+Use `ss_tcp_peer(peer, &address, &port, &local_port)` to identify an accepted
+or outgoing connection. A return of 1 supplies host-order values. An outgoing
+destination can be known before the handshake finishes. A return of 0 means
+the socket is opening. Listeners and failed sockets return −1.
+
 `ss_net_lookup(name, timeout_us)` returns the IPv4 address that the network's DNS
 server has for a name, or 0; unlike the other calls it waits for its answer.
 
@@ -176,6 +181,13 @@ void example_main(void)
     ss_finish(&total, sizeof total);
 }
 ```
+
+Before recording, call `ss_storage_space(&space)` with a `struct ss_volume_space`.
+On success, `capacity_bytes` gives data capacity and `cluster_bytes` gives the
+allocation unit. Check `available_known` before using `available_bytes`.
+The estimate allows for buffered writes and reservations. FAT32 can report
+a stale free count, so always check writes. The [console](designs/system-information.md)
+shows the same information with `df`.
 
 For an input that needs a contiguous buffer, open it and call
 `ss_file_fstat(fd, &size, NULL)` to reuse the descriptor’s lookup. Acquire
@@ -252,10 +264,13 @@ up to the larger of 16 and the template's alignment, plus 16. An image with no
   to continue. For periodic work, use `ss_sleep_until` with a finite deadline
   in the same units. It waits through device hints and returns 1 at or after
   the deadline. Handle a return of 0 as a failed sleep.
-- **Device completions.** A caller-owned wait and a single-client mailbox can
-  have different recipients. USB host class and DMA application completions
-  wake the main task. TCP socket events and NPU queue events can wake their
-  owning worker. Check the header before moving a service call to a worker.
+- **Device completions.** Main and workers can wait for USB changes with
+  `ss_usb_wait_since`. The first task to open RAM copies owns both pages
+  through retirement. After a pending call, use `ss_dma_wait_until` and
+  retry the operation. A timeout leaves the pages with the DMA service.
+  TCP and NPU queues wake their owning tasks. One Classic Bluetooth consumer
+  can wait with `ss_classic_event_wait_until`, then borrow and release the
+  event. Let workers leave their waits before deleting them.
   [Notification indices and recipients](notifications.md)
 - **The end.** Only the main task may call `ss_finish`. Any application task
   may call `ss_fail`.
@@ -461,7 +476,7 @@ define each call.
 | Life cycle and supervision | `ss_progress`, `ss_finish`, `ss_fail`, `ss_fail_value` | [sunstone_app.h](../include/sunstone_app.h) |
 | Tasks, placement, time and CPU | `ss_main_task`, `ss_progress_window`, `ss_task_create_static_affinity_set`, `ss_main_core`, `ss_worker_cores`, `ss_npu_core`, `ss_wait_until`, `ss_sleep_until`, `ss_counter_ticks`, `ss_cpu_topology*`, `ss_work_split*`, `ss_cpu_observations`, `ss_clock_ready`, `ss_clock_info`, `ss_heap_peak` | [sunstone_app.h](../include/sunstone_app.h) |
 | Memory | `ss_memory_acquire`, `ss_memory_release`, `ss_pool_usage` (the OS-wide pools' in-use counts, for a leak check) | [sunstone_app.h](../include/sunstone_app.h) |
-| Files on the volume | `ss_storage_mounted`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_fstat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`; POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |
+| Files on the volume | `ss_storage_mounted`, `ss_storage_space`, `ss_file_open`, `ss_file_read`, `ss_file_write`, `ss_file_close`, `ss_file_stat`, `ss_file_fstat`, `ss_file_mkdir`, `ss_file_remove`, `ss_file_rename`; POSIX-like calls and newlib `fopen` in [sunstone_fs.h](../include/sunstone_fs.h) | [sunstone_storage.h](../include/sunstone_storage.h), [SD card](sd-card.md) |
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
 | System information and logs | `ss_obs_*`, `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire`; `ss_log_batch`, `ss_log_next` | [sunstone_obs.h](../include/sunstone_obs.h), [sunstone_log.h](../include/sunstone_log.h) |
 | Host channel over USB0 | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
