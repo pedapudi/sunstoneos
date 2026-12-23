@@ -47,7 +47,7 @@ static struct core_state {
     uint32_t rate_hz, paths;
     struct path control, task;   /* the interrupt handler's samples; the woken task's samples */
     TaskHandle_t task_handle;
-    uint64_t task_irq_count, fired_sequence, task_sequence;
+    uint64_t task_irq_count, task_sequence;
     uint64_t fired_deadline;     /* the deadline whose interrupt woke the task */
     uint64_t fired_entry;        /* the counter value at that interrupt's handler start */
 } __attribute__((aligned(64))) state[CORES];
@@ -215,7 +215,6 @@ static void handle_task_path(struct core_state *s)
     program_task(s->task.deadline, 1);
     s->fired_deadline = served;
     s->fired_entry = now;
-    ++s->fired_sequence;
     ++s->task_irq_count;
     s->task.missed += missed;
     const uint64_t late = now - served;
@@ -244,7 +243,7 @@ static void task_path(void *argument)
         /* The timestamp precedes this observer mask. Copy the matching timer
          * payload while API IRQs are excluded; higher control IRQs do not edit it. */
         const UBaseType_t mask = portSET_INTERRUPT_MASK();
-        const uint64_t sequence = s->fired_sequence, deadline = s->fired_deadline;
+        const uint64_t sequence = s->task_irq_count, deadline = s->fired_deadline;
         const uint64_t entry = s->fired_entry;
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
         const uint64_t skipped = s->task.missed;
@@ -449,8 +448,3 @@ const uint32_t *ulSunstoneControlHistogram(unsigned core, unsigned path, unsigne
     default: return p->gap_bin;
     }
 }
-/* Present only in a fork image built with SUNSTONE_OWNER_COUNTERS; the weak copy keeps other images linking. */
-__attribute__((weak)) uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which) { (void)cpu; (void)which; return 0; }
-/* Idle pull diagnostics of the partitioned scheduler; the weak copies keep the stock kernel linking. */
-__attribute__((weak)) unsigned long ulSunstoneIdleWaiting(unsigned core) { (void)core; return 0; }
-__attribute__((weak)) unsigned long ulSunstoneIdlePulls(void) { return 0; }

@@ -51,9 +51,5 @@ const uint32_t *ulSunstoneControlHistogram(unsigned core, unsigned path, unsigne
 /* Request stop and wake each owner/task. The caller polls Quiescent; this
  * function does not wait. Owned stale timer interrupts remain handled. */
 void vSunstoneControlStop(void);
-/* Owner-work drains of a CPU: which 0 from interrupt exit, 1 skipped at exit by the mask guard, 2 from the tick, 3 service passes run. */
-uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which);
-unsigned long ulSunstoneIdleWaiting(unsigned core);
-unsigned long ulSunstoneIdlePulls(void);
 unsigned ulSunstoneControlStatsRead(unsigned core, unsigned path, struct ss_control_stats *out);
 #endif

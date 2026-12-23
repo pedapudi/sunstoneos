@@ -283,7 +283,7 @@ struct ssKernelCPU {
 #else
     uint64_t control_seen[SS_OWNER_WORDS];
 #endif
-    unsigned long idle_pulls, idle_waiting;
+    unsigned long idle_pulls;
 #ifdef SS_OWNER_RUNTIME_STORAGE
     bool *command_no_wait, *command_delete;
     uint64_t *publication, *command_pending, *repair, *object_repair;
@@ -4011,20 +4011,14 @@ static struct ss_owner_task *ssKernelPullCandidate(struct ssKernelCPU *cpu, unsi
     }
     return NULL;
 }
-/* Moves started by idle pull since the start, and the times a CPU entered idle while an owner
- * held a ready task that CPU could run; diagnostics read them. Stored per core in ssKernelCPUs. */
-unsigned long ulSunstoneIdleWaiting(unsigned core)
-{
-    return core < configNUMBER_OF_CORES ? __atomic_load_n(&ssKernelCPUs[core].idle_waiting, __ATOMIC_RELAXED) : 0;
-}
-unsigned long ulSunstoneIdlePulls(void)
+/* Total moves started by idle pull, for the partitioned scheduler check. */
+unsigned long ss_kernel_idle_pulls(void)
 {
     unsigned long total = 0;
     for (unsigned c = 0; c < configNUMBER_OF_CORES; ++c)
         total += __atomic_load_n(&ssKernelCPUs[c].idle_pulls, __ATOMIC_RELAXED);
     return total;
 }
-unsigned long ss_kernel_idle_pulls(void) { return ulSunstoneIdlePulls(); }
 static SS_WAKE_COLD void ssKernelPullServeSlow(unsigned c, struct ssKernelCPU *cpu)
 {
     /* Only a core running a task can leave work waiting; a core entering idle selects at once. */
@@ -4107,7 +4101,6 @@ static SS_WAKE_COLD void ssKernelPullIdleEnter(unsigned c, struct ssKernelCPU *c
     }
     for (unsigned v = 0; v < configNUMBER_OF_CORES; ++v) {
         if (v == c || !(atomic_load_explicit(&ssKernelCPUs[v].pull_targets, memory_order_acquire) & bit)) continue;
-        __atomic_store_n(&cpu->idle_waiting, cpu->idle_waiting + 1, __ATOMIC_RELAXED);
         atomic_fetch_or_explicit(&ssKernelCPUs[v].pull_requests, bit, memory_order_acq_rel);
         ssKernelForce(v);
     }
