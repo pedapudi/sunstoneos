@@ -62,16 +62,18 @@ int ss_file_sync(int fd);
 int ss_file_stat(const char *path, uint64_t *size, int *directory);
 int ss_file_fstat(int fd, uint64_t *size, int *directory);
 int ss_file_mkdir(const char *path);
-/* Removes a file (-EISDIR for a directory); ss_file_rmdir removes an empty directory (-ENOTEMPTY, -ENOTDIR). */
+/* Removes a file (-EISDIR for a directory). */
 int ss_file_remove(const char *path);
+/* Removes an empty directory (-ENOTEMPTY, -ENOTDIR). An open listing or an unpublished child keeps it busy (-EBUSY). */
 int ss_file_rmdir(const char *path);
 /* Replaces to when it exists. */
 int ss_file_rename(const char *from, const char *to);
 /* A directory listing. ss_dir_open gives a directory descriptor (a negated errno value: -ENOENT, -ENOTDIR). ss_dir_read
- * gives the next entry other than "." and "..": 1 with its name (at most cap - 1 bytes and a NUL; -ENAMETOOLONG when it does
- * not fit), its size and whether it is a directory (size and directory may be NULL), or 0 at the end. ss_dir_close ends the
- * listing. Entries come in the order the volume stores them; an entry created or removed during the listing may or may not
- * appear. Directory descriptors are separate from file descriptors. */
+ * returns 1 with the next name, size and directory flag, or 0 at the end. The size and directory outputs may be NULL.
+ * A 256-byte buffer fits every FAT name including the NUL. If the name does not fit,
+ * ss_dir_read skips the entry and returns -ENAMETOOLONG. The listing omits "." and ".." and follows volume order.
+ * Entries created or removed during a listing may or may not appear. ss_dir_close ends the listing.
+ * Directory descriptors are separate from file descriptors. */
 int ss_dir_open(const char *path);
 int ss_dir_read(int dir, char *name, size_t cap, uint64_t *size, int *directory);
 int ss_dir_close(int dir);
