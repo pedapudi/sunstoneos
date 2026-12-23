@@ -54,9 +54,11 @@ int infer_run(const uint8_t expected[2], uint8_t actual[2])
 {
     /* The two images can give the same answer. Detect an unwritten byte
      * even when the preceding job produced the expected value. */
-    for (unsigned i = 0; i < OUTPUT_BYTES; ++i) output[i] = (uint8_t)~expected[i];
-    if (!ss_npu_queue_dirty(queue, graph, SS_NPU_INPUT, 0, 0, INPUT_BYTES) ||
-        !ss_npu_queue_dirty(queue, graph, SS_NPU_OUTPUT, 0, 0, OUTPUT_BYTES)) return -5;
+    if (expected) {
+        for (unsigned i = 0; i < OUTPUT_BYTES; ++i) output[i] = (uint8_t)~expected[i];
+        if (!ss_npu_queue_dirty(queue, graph, SS_NPU_OUTPUT, 0, 0, OUTPUT_BYTES)) return -5;
+    }
+    if (!ss_npu_queue_dirty(queue, graph, SS_NPU_INPUT, 0, 0, INPUT_BYTES)) return -5;
 
     /* Allow a late frame to finish. The 100 ms device timeout is
      * independent of the caller's 30 fps deadline. */
@@ -66,7 +68,7 @@ int infer_run(const uint8_t expected[2], uint8_t actual[2])
         ss_npu_queue_acquire(queue, fence) != 1 ||
         ss_npu_queue_release(queue, fence) != 1) return -7;
     memcpy(actual, output, OUTPUT_BYTES);
-    return memcmp(actual, expected, OUTPUT_BYTES) == 0;
+    return !expected || !memcmp(actual, expected, OUTPUT_BYTES);
 }
 
 int infer_close(void)

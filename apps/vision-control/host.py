@@ -38,7 +38,7 @@ def decode_control(raw):
                 deadlines_met=not (errors or late or skipped))
 
 # The board runner resolves this file and the controller replay at the submission's commit.
-HEADER = struct.Struct('<7i21I3Q')
+HEADER = struct.Struct('<7i21I3Q2I4Q')
 FRAMES = 1800
 PERIOD = 800000
 
@@ -49,16 +49,19 @@ def decode(raw):
     (gpu, infer, vision, adc, gpu_closed, infer_closed, vision_closed,
      warmed, on_time, late, dropped, failed, worst_slot, worst, wake, decode, scale, pack, npu,
      offset, expected, actual, throttled, jobs, gap, gpu_index, gpu_expected, gpu_actual,
-     ledger, heap, c_heap) = HEADER.unpack_from(raw)
+     ledger, heap, c_heap, live, output, sequence, assembled, gaps, no_slot) = HEADER.unpack_from(raw)
     control = decode_control(raw[HEADER.size:])
     status = dict(gpu=gpu, infer=infer, vision=vision, adc=adc, gpu_close=gpu_closed,
                   infer_close=infer_closed, vision_close=vision_closed)
     errors = [f'{key} returned {value}' for key, value in status.items() if value != 1]
     errors.extend(control['errors'])
-    left = FRAMES - on_time - late - dropped - failed
-    if warmed != 2 or failed or left or not (on_time + late):
-        errors.append('incomplete vision replay')
-    if worst_slot >= FRAMES or worst != wake + decode + scale + pack + npu or bool(late) != (worst > PERIOD):
+    completed = on_time + late
+    left = None if live else FRAMES - completed - dropped - failed
+    if warmed != 2 or failed or left or not completed:
+        errors.append('incomplete vision run')
+    if live and (live != 1 or sequence < completed + gaps + 1 or not assembled or output > 65535 or dropped):
+        errors.append('invalid camera result')
+    if worst_slot >= (completed if live else FRAMES) or worst != wake + decode + scale + pack + npu or bool(late) != (worst > PERIOD):
         errors.append('inconsistent frame timings')
     if not jobs:
         errors.append('no GPU completions')
@@ -66,15 +69,21 @@ def decode(raw):
     frames = dict(warmed=warmed, on_time=on_time, late=late, dropped=dropped, failed=failed,
                   unattempted=left, worst_slot=worst_slot, worst_us=worst / 24,
                   worst_stages_us={k: t / 24 for k, t in stages.items()})
+    if live:
+        frames.update(last_sequence=sequence, last_assembled_us=assembled,
+                      last_output=[output >> 8, output & 255], sequence_gaps=gaps,
+                      no_slot_drops=no_slot)
+        frames['worst_stages_us']['assembly_to_decode_start'] = frames['worst_stages_us'].pop('wake')
     if (not vision and infer == 1) or (not infer and vision == 1):
         frames.update(offset=offset, expected=expected, actual=actual)
     gpu_work = dict(jobs=jobs, max_gap_us=gap, progress_each_second=bool(jobs) and gap < 1000000)
     if gpu_expected != gpu_actual:
         gpu_work.update(index=gpu_index, expected=gpu_expected, actual=gpu_actual)
-    return dict(status=status, errors=errors, control=control, frames=frames, gpu=gpu_work,
+    met = not (late or gaps or no_slot) if live else on_time == FRAMES
+    return dict(source='uvc' if live else 'replay', status=status, errors=errors, control=control, frames=frames, gpu=gpu_work,
                 after_warmup_bytes=dict(ledger=ledger, heap=heap, c_heap=c_heap),
                 throttled_at_end=throttled,
-                deadlines_met=not errors and on_time == FRAMES and control['deadlines_met'])
+                deadlines_met=not errors and met and control['deadlines_met'])
 
 
 def failures(record):

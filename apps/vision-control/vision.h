@@ -7,7 +7,14 @@ enum { VISION_SIDE = 224, VISION_BYTES = 3 * VISION_SIDE * VISION_SIDE };
 
 /* One session per run. Close once after any open attempt. Stop on the first failure.
  * Each call returns 1 on success or a negative error code. */
-int vision_open(void);
+int vision_open(int live);
+/* After the two reference frames, replace picture 0 with each camera JPEG.
+ * Wait for a frame assembled in [from_us, until_us). Return 0 at the end
+ * of the window. The USB lease ends before this call returns. */
+struct capture {
+    uint64_t sequence, completed_us, no_slot_drops;
+};
+int vision_capture(struct capture *capture, uint64_t from_us, uint64_t until_us);
 /* Index 0 selects /input/jpeg and 1 selects /input/jpeg2.
  * Supply VISION_BYTES for contiguous row-major R, G and B planes.
  * The timestamps are system counter ticks on return from VE0 and G2D. */
