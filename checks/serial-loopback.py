@@ -13,6 +13,7 @@ Mutants, each of which must fail the decoder with the named departure:
 - trigger-one: the old one-character trigger on the 64-byte ports and every port, so the trigger case sees one interrupt per byte.
 - fifo16: a 16-byte FIFO, so the depth case sees 16 where 256 and 64 are predicted.
 - no-timeout: the receive timeout never fires, so the short burst is never reported.
+- missed-wake: the reader wakes at its deadline with the entire trigger burst in the ring.
 
 The image's interrupt route table (apps/os/image-tables.c) is also checked for the interrupt routes and the absence of
 serial storage.
@@ -56,10 +57,10 @@ def main():
     compiler = shutil.which('clang-21') or shutil.which('clang')
     exe = a.output / 'serial-loopback-model'
     run([compiler, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-g', '-Iinclude',
-         'apps/serial-loopback/main.c', 'checks/serial-loopback-model.c',
+         '-Ichecks/control-stop-config', 'apps/serial-loopback/main.c', 'checks/serial-loopback-model.c',
          'drivers/uart/a733_uart.c', 'drivers/uart/a733_uart_stream.c', '-o', str(exe)])
     results = {}
-    for mutant in ('none', 'trigger-one', 'fifo16', 'no-timeout'):
+    for mutant in ('none', 'trigger-one', 'fifo16', 'no-timeout', 'missed-wake'):
         out = a.output / f'record-{mutant}.bin'
         run([str(exe), str(out), mutant])
         decoded = host.decode(out.read_bytes())
@@ -70,9 +71,13 @@ def main():
     for mutant, needle in (('trigger-one', 'trigger case'), ('fifo16', 'TX FIFO depth'), ('no-timeout', 'timeout case')):
         found = results[mutant][1]
         assert any(needle in line for line in found), f'mutant {mutant} was not caught ({needle!r}): {found}'
+    late, failures = results['missed-wake']
+    trigger = late['records'][0]['trigger']
+    assert trigger['status'] == 2 and trigger['received'] == trigger['bytes'] and not trigger['mismatches']
+    assert len(failures) == 1 and 'trigger case' in failures[0], failures
     print('\n'.join(host.summary(decoded)))
     print('PASS serial-loopback run against the UART model matches the prediction on 4 configurations; '
-          '3 mutants (one-character trigger, 16-byte FIFO, no receive timeout) are each caught')
+          '4 mutants (one-character trigger, 16-byte FIFO, no receive timeout, missed wake) are each caught')
 
 
 if __name__ == '__main__':

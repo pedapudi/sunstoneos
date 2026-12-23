@@ -9,8 +9,9 @@
  * interrupt (the FIFO empty, cleared by reading IIR or writing THR), HALT.HTX and the level registers TFL and RFL.
  *
  * Usage: serial-loopback-model OUTPUT.bin [mutant]   where mutant is one of: none, trigger-one (the old 64-byte-port FCR),
- * fifo16 (a 16-byte FIFO), no-timeout (the receive timeout never fires). */
+ * fifo16 (a 16-byte FIFO), no-timeout (the receive timeout never fires), missed-wake (the reader sleeps to its deadline). */
 #include "sunstone_app.h"
+#include "task.h"
 void serial_loopback_main(void);
 #include "sunstone_serial.h"
 #include "a733_uart.h"
@@ -274,10 +275,26 @@ int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (
 int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 _Noreturn void ss_fail(uint32_t d) { fprintf(stderr, "ss_fail %#x\n", d); exit(2); }
 
+/* The lower-priority writer runs once the reader blocks on the same core. */
+static void (*writer)(void *);
+void *ss_task_create_static_affinity_set(void (*entry)(void *), const char *name, uint32_t words, void *arg,
+                                        unsigned long priority, void *stack, void *tcb, unsigned long affinity)
+{
+    assert(!writer && name && words && !arg && priority == 1 && stack && affinity == SS_CORE(2));
+    writer = entry;
+    return tcb;
+}
+void vTaskSuspend(TaskHandle_t task) { assert(!task); }
+
 uint32_t ss_serial_events(void) { return event_seq; }
 void ss_serial_wait(uint32_t seen, uint32_t wait_us)
 {
     const uint64_t until = now + (uint64_t)(wait_us ? wait_us : 1u) * 24u;
+    if (writer && event_seq == seen) {
+        writer(NULL);
+        writer = NULL;
+        if (!strcmp(mutant, "missed-wake")) advance(until);
+    }
     while (event_seq == seen && now < until) {
         uint64_t step = until;
         advance(step < now + 24u ? step : now + 24u);   /* the wait ends at the first event, tested every microsecond */
