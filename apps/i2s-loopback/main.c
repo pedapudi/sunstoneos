@@ -6,7 +6,7 @@
 
 int16_t i2s_received[LOOP_SAMPLES + LOOP_TAIL];
 struct i2s_tx_observation i2s_queue_end, i2s_drain;
-static int16_t pattern[LOOP_SAMPLES];
+static int16_t pattern[LOOP_SAMPLES + LOOP_TAIL];
 static struct {
     /* Both intervals fit in the two-second supervision window at 24 MHz. */
     uint32_t ticks, copy_ticks;
@@ -53,20 +53,49 @@ static void copy_during_play(size_t bytes, uint64_t start, uint64_t deadline)
     if (ss_dma_retire() != 1) ss_fail(0xd26);
 }
 
+static void report(unsigned words, unsigned tail)
+{
+    if (result.done == 1) {
+        result.queue_end = i2s_queue_end;
+        result.drain = i2s_drain;
+        /* Only finite clips allow leading idle words. */
+        while (!result.stream_periods && result.leading < tail && !i2s_received[result.leading]) ++result.leading;
+        const int16_t *pcm = i2s_received + result.leading;
+        result.first = pcm[0];
+        result.last = pcm[words - 1u];
+        for (unsigned i = 0; i < words; ++i)
+            if (pcm[i] != pattern[i]) {
+                if (!result.mismatches) result.first_mismatch = i;
+                ++result.mismatches;
+            }
+        for (unsigned i = words + result.leading; i < words + tail; ++i)
+            if (!i2s_received[i]) ++result.silent;
+    }
+    ss_finish(&result, sizeof(result));
+}
+
 static void stream_check(void)
 {
     const unsigned words = SS_I2S_PERIOD_WORDS;
     const unsigned periods = sizeof(i2s_received) / sizeof(*i2s_received) / words;
+    /* Leave one stereo frame in the last data burst. Six padding words
+     * and the silent burst then fit in the receive window. */
+    const unsigned tail = result.channels == 2 ? 14u : 0u;
+    const unsigned samples = periods * words - tail;
+    for (unsigned i = 0; i < samples; ++i) {
+        int sample = (int)i + 1;
+        pattern[i] = result.channels == 2 && (i & 1u) ? -sample : sample;
+    }
     const uint64_t start = ss_counter_ticks();
     const uint64_t deadline = start / 24u + 1500000u;
-    result.channels = 1;
     /* Cancel during period two, then restart and drain period four. */
     for (unsigned run = 0; run < 2; ++run) {
+        pattern[0] = run ? 1 : 12345;
         for (unsigned p = 0; p < (run ? periods : 2); ++p) {
-            for (unsigned i = 0; i < words; ++i)
-                pattern[i] = (int16_t)((run ? 1u : 12345u) + p * words + i);
-            result.queued = p + 1 == periods ? ss_i2s_write_last(16000, 1, pattern, words * sizeof(*pattern))
-                                            : ss_i2s_write(16000, 1, pattern);
+            const int16_t *pcm = pattern + p * words;
+            result.queued = p + 1 == periods
+                ? ss_i2s_write_last(16000, result.channels, pcm, (words - tail) * sizeof(*pcm))
+                : ss_i2s_write(16000, result.channels, pcm);
             if (result.queued != 1 || (p && ss_i2s_wait_until(deadline) != 1)) ss_fail(0xd30);
         }
         if (run) break;
@@ -75,25 +104,16 @@ static void stream_check(void)
     }
     result.ticks = (uint32_t)(ss_counter_ticks() - start);
     result.done = ss_i2s_play_done();
-    result.queue_end = i2s_queue_end;
-    result.drain = i2s_drain;
     result.stream_periods = periods;
-    result.first = i2s_received[0];
-    result.last = i2s_received[periods * words - 1];
-    for (unsigned i = 0; i < periods * words; ++i)
-        if (i2s_received[i] != (int16_t)(i + 1)) {
-            if (!result.mismatches) result.first_mismatch = i;
-            ++result.mismatches;
-        }
-    ss_finish(&result, sizeof(result));
+    report(samples, tail);
 }
 
 void i2s_loopback_main(void)
 {
     int directory;
-    if (ss_file_stat("/input/stream", NULL, &directory) == 0 && !directory) stream_check();
     const int stereo = ss_file_stat("/input/stereo", NULL, &directory) == 0 && !directory;
     result.channels = stereo ? 2 : 1;
+    if (ss_file_stat("/input/stream", NULL, &directory) == 0 && !directory) stream_check();
     /* The stereo request ends one frame into a new cache line and DMA
      * burst. Its six padding words precede the final silent burst. */
     const unsigned words = stereo ? 2u * 257u : LOOP_SAMPLES;
@@ -131,22 +151,5 @@ void i2s_loopback_main(void)
         if (result.done == 1) result.done = ss_i2s_play_done();
     }
     result.ticks = (uint32_t)(ss_counter_ticks() - start);
-    if (result.done == 1) {
-        result.queue_end = i2s_queue_end;
-        result.drain = i2s_drain;
-        /* Count initial idle words. Require the whole pattern followed
-         * by at least one silent word inside the finite RX window. */
-        while (result.leading < tail && !i2s_received[result.leading]) ++result.leading;
-        const int16_t *pcm = i2s_received + result.leading;
-        result.first = pcm[0];
-        result.last = pcm[words - 1u];
-        for (unsigned i = 0; i < words; ++i)
-            if (pcm[i] != pattern[i]) {
-                if (!result.mismatches) result.first_mismatch = i;
-                ++result.mismatches;
-            }
-        for (unsigned i = words + result.leading; i < words + tail; ++i)
-            if (!i2s_received[i]) ++result.silent;
-    }
-    ss_finish(&result, sizeof(result));
+    report(words, tail);
 }

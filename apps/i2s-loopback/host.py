@@ -17,12 +17,16 @@ def failures(record):
         return ['Playback and loopback capture did not complete.']
     errors = []
     if record['stream_periods']:
-        if (record['channels'] != 1 or record['stream_periods'] != 4 or record['mismatches'] or
-                (record['first'], record['last']) != (1, 4096)):
-            errors.append('The stream differs from the four ordered mono periods.')
-        if not 4104 - 129 <= record['queue_txcnt'] <= 4104 or record['queue_ista'] & 0x60:
+        channels = record['channels']
+        if channels not in (1, 2):
+            return ['Invalid stream channel count.']
+        last, silent, frames = (4096, 0, 4104) if channels == 1 else (-4082, 14, 2048)
+        if (record['stream_periods'] != 4 or record['mismatches'] or
+                (record['first'], record['last'], record['silent']) != (1, last, silent)):
+            errors.append('The stream differs from the four ordered periods and expected silence.')
+        if not frames - (128 // channels + 1) <= record['queue_txcnt'] <= frames or record['queue_ista'] & 0x60:
             errors.append('Playback did not reach the final queue end cleanly.')
-        if record['drain_txcnt'] < 4104 or record['drain_buffered_words'] or record['drain_ista'] & 0x20:
+        if record['drain_txcnt'] < frames or record['drain_buffered_words'] or record['drain_ista'] & 0x20:
             errors.append('Playback did not drain the final period and silent burst.')
         return errors
     if record['channels'] == 2:

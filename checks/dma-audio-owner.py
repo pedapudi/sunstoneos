@@ -54,11 +54,12 @@ def main():
         raise SystemExit(res.returncode)
     decoder = runpy.run_path(str(ROOT / 'apps/i2s-loopback/host.py'))
     data = reports.read_bytes()
-    assert len(data) == 7 * 48
-    for i in range(7):
+    assert len(data) == 8 * 48
+    for i in range(8):
         record = decoder['decode'](data[i * 48:(i + 1) * 48])
         assert record['channels'] == (1 if i in (0, 6) else 2), record
-        if i < 2:
+        assert record['stream_periods'] == (4 if i >= 6 else 0), record
+        if i < 2 or i >= 6:
             assert record['queue_buffered_words'] == 64 - record['channels'] and not record['drain_buffered_words']
         assert bool(decoder['failures'](record)) == (2 <= i < 6), record
     print(res.stdout.strip())
