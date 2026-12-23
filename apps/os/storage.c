@@ -269,6 +269,7 @@ static int validate(const struct os_file_request *r, bool borrowed)
 {
     if (!r || (unsigned)r->op > OS_FILE_SYNC) return -EINVAL;
     switch (r->op) {
+    case OS_FILE_SPACE: return 0;
     case OS_FILE_RENAME: if (!r->path2) return -EINVAL; /* fall through */
     case OS_FILE_OPEN: if (r->path2 && !rooted(r->path2)) return -EINVAL; /* fall through */
     case OS_FILE_OPENDIR: case OS_FILE_REMOVE: case OS_FILE_STAT:

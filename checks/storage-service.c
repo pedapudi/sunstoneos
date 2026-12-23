@@ -435,7 +435,7 @@ static void application_files(void)
     const unsigned initial_reads = reads, initial_writes = writes;
     assert(ss_storage_space(NULL) == -EINVAL && !ss_storage_space(&before));
     /* The USB and SSH df command uses the asynchronous queue for this same snapshot. */
-    struct os_file_request query = {.op = OS_FILE_SPACE};
+    struct os_file_request query = {.op = OS_FILE_SPACE, .fd = -1};
     void *ticket;
     assert(!ops->submit(ops->ctx, &query, &ticket) && !finish(ticket, &query));
     assert(query.space.capacity_bytes == before.capacity_bytes && query.space.cluster_bytes == before.cluster_bytes);
