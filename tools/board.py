@@ -2660,15 +2660,11 @@ def development(argv=None):
     parser.add_argument('--evidence', type=Path)
     parser.add_argument('--state', type=Path)
     parser.add_argument('--check-only', action='store_true')
-    parser.add_argument('--force', action='store_true')
-    parser.add_argument('--normalize-rails', action=argparse.BooleanOptionalAction)
     parser.add_argument('--preserve-dram', action='store_true')
     parser.add_argument('--preserve-budget-s', type=float)
     parser.add_argument('--rail-helper', type=Path, default=state.RAIL_HELPER)
     parser.add_argument('--fel', type=Path, default=state.FEL)
     args = parser.parse_args(argv)
-    if args.force or args.normalize_rails is False:
-        print('Legacy force/skip-normalize options cannot bypass runner admission.', file=sys.stderr)
     offline = args.check_only or args.state is not None
     if args.kind == 'rail-helper' and offline:
         parser.error('rail-helper requires a live runner session; no --state or --check-only')
