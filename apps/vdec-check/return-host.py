@@ -5,6 +5,8 @@ import struct
 HEADER = struct.Struct('<4I3i3IQ')
 FRAME = struct.Struct('<3Q2I')
 REPORT_BYTES = HEADER.size + 4 * FRAME.size
+JPEG_BYTES = 48 * 32 * 3 // 2
+JPEG_SHA256 = 'eada68215e5eb2522ba9751de74987eb1f51c948aa455740036460e9a4238296'
 HEVC_CONTINUATION = 'd0aec7b5b618278d0e6f308c1b355e8062faa2a87670b67ded6f8393e80e001a'
 REFERENCE = {
     264: (2304, '49c33941c0bb4f56cbd53fbe306117f9e6a93c63f17eb784ad662afc5a0b4e31'),
@@ -26,7 +28,10 @@ def decode(payload):
     magic, codec, sequences, size, opened, decoded, closed, fault, value, stray, requested = HEADER.unpack_from(payload)
     if magic != 0x52454456 or codec not in (264, 265):
         raise ValueError('Invalid returning codec identity.')
-    if not sequences and len(payload) == REPORT_BYTES:
+    start = REPORT_BYTES + (JPEG_BYTES if codec == 264 else 0)
+    if codec == 264 and hashlib.sha256(payload[REPORT_BYTES:start]).hexdigest() != JPEG_SHA256:
+        raise ValueError('JPEG pixels before the H.264 switch differ from the reference.')
+    if not sequences and len(payload) == start:
         return dict(codec=codec, sequences=0, pictures=0, picture_bytes=size,
                     open=opened, decode=decoded, close=closed, fault=fault, fault_value=value,
                     stray=stray, frames=[], sequence_sha256=[])
@@ -34,20 +39,20 @@ def decode(payload):
     group = 3 if codec == 264 else 2
     count = group + sequences - 1
     if (not sequences or count > 3
-            or size != REFERENCE[fixture][0] or len(payload) != REPORT_BYTES + count * size):
+            or size != REFERENCE[fixture][0] or len(payload) != start + count * size):
         raise ValueError('Invalid returning codec report geometry.')
     frames = []
     # The interval starts at the first request or the preceding copy, including any gap between calls.
     begin = requested
     for index in range(count):
         trigger, irq, copied, status, reserved = FRAME.unpack_from(payload, HEADER.size + index * FRAME.size)
-        pixels = payload[REPORT_BYTES + index * size:REPORT_BYTES + (index + 1) * size]
+        pixels = payload[start + index * size:start + (index + 1) * size]
         frames.append(dict(engine_us=(irq - trigger) / 24, start_to_trigger_us=(trigger - begin) / 24,
                            completion_to_copy_us=(copied - irq) / 24, start_to_copy_us=(copied - begin) / 24,
                            status=status, reserved=reserved, sha256=hashlib.sha256(pixels).hexdigest()))
         begin = copied
     step = group * size
-    digests = [hashlib.sha256(payload[i:i+step]).hexdigest() for i in range(REPORT_BYTES, len(payload), step)]
+    digests = [hashlib.sha256(payload[i:i+step]).hexdigest() for i in range(start, len(payload), step)]
     return dict(codec=codec, sequences=sequences, pictures=count, picture_bytes=size,
                 open=opened, decode=decoded, close=closed,
                 fault=fault, fault_value=value, stray=stray, frames=frames,

@@ -7,17 +7,22 @@
 #include "task.h"
 
 #ifdef SUNSTONE_VDEC_H264
+#include "fixture.h"
+#define JPEG_INPUT sizeof(vdec_check_fixture)
+#define JPEG_PIXELS (VDEC_CHECK_FIXTURE_WIDTH * VDEC_CHECK_FIXTURE_HEIGHT * 3u / 2u)
 #define CHECK_MAIN h264_decode_main
 #define CHECK_INIT h264_decode_init
 #define CODEC SS_VIDEO_DECODE_H264
 #define FRAME_CAPACITY (1920u * 1080u * 3u / 2u)
 #else
+#define JPEG_INPUT 0u
+#define JPEG_PIXELS 0u
 #define CHECK_MAIN hevc_decode_main
 #define CHECK_INIT hevc_decode_init
 #define CODEC SS_VIDEO_DECODE_HEVC
 #define FRAME_CAPACITY (2048u * 1080u * 3u / 2u)
 #endif
-#define REPORT_BYTES (sizeof(struct vdec_sequence_report) + 3u * FRAME_CAPACITY)
+#define REPORT_BYTES (sizeof(struct vdec_sequence_report) + JPEG_PIXELS + 3u * FRAME_CAPACITY)
 const uint32_t ss_result_bytes = REPORT_BYTES;
 
 void CHECK_INIT(void);
@@ -34,7 +39,8 @@ void CHECK_MAIN(void)
     int directory = 0;
     void *in = NULL, *out = NULL;
     if (ss_file_stat("/input/stream", &stream_bytes, &directory) || directory ||
-        !stream_bytes || stream_bytes > UINT32_MAX || ss_memory_acquire(stream_bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &in) != SS_MEMORY_OK ||
+        !stream_bytes || stream_bytes > UINT32_MAX ||
+        ss_memory_acquire(stream_bytes + JPEG_INPUT, SS_MEMORY_READ | SS_MEMORY_WRITE, &in) != SS_MEMORY_OK ||
         ss_memory_acquire(REPORT_BYTES, SS_MEMORY_READ | SS_MEMORY_WRITE, &out) != SS_MEMORY_OK)
         ss_fail(2);
     const int fd = ss_file_open("/input/stream", SS_FILE_READ);
@@ -64,8 +70,20 @@ void CHECK_MAIN(void)
     job.first_picture_bytes = offsets[0];
     job.input_bytes = offsets[1];
     pictures = 2;
+#else
+    /* Decode the JPEG into the report before reopening VE0 for H.264. */
+    memcpy((uint8_t *)in + stream_bytes, vdec_check_fixture, JPEG_INPUT);
+    const struct ss_video_decode_jpeg jpeg = {
+        .input_base=(uintptr_t)in, .input_offset=stream_bytes, .input_bytes=JPEG_INPUT,
+        .output_base=(uintptr_t)out, .output_offset=sizeof(*report), .output_bytes=JPEG_PIXELS
+    };
+    if (ss_video_decode_open_codec_until(SS_VIDEO_DECODE_JPEG, 0) != 1) ss_fail(4);
+    int decoded = ss_video_decode_jpeg_until(&jpeg, ss_counter_ticks() / 24 + 250000);
+    if (ss_video_decode_close() != 1) ss_fail(5);
+    if (decoded != 1) ss_fail(6);
+    job.output_offset += JPEG_PIXELS;
 #endif
-    report->opened = ss_video_decode_open();
+    report->opened = ss_video_decode_open_codec_until(CODEC, 0);
     unsigned copied = 0;
     while (report->opened == 1) {
         job.output_bytes = pictures * FRAME_CAPACITY;
