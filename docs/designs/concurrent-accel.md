@@ -161,6 +161,25 @@ store, so the interval also bounds the age of the completed conversion
 at the store. The analog sampling instant is unknown. The host replays
 the recorded ADC codes and checks every command. No pin carries the output.
 
+### Vision and control
+
+[vision-control](../../apps/vision-control/README.md) keeps the GPU and NPU
+startup order above. The producer on the NPU interrupt core opens
+[G2D](../g2d-os.md#vendor-sequence-and-the-native-diff) and
+[VE0](../video-decode-os.md) once. It waits for each device to return ownership
+before reusing a surface. A centered 896 × 896 crop gives an exact fourfold
+reduction. The CPU packs the full-range BT.601 result into the graph's three
+224 × 224 UINT8 planes in RGB order. It compares each input to the independent
+reference and overwrites both output bytes before every submission.
+
+After two warmup frames, a shared epoch starts 1,800 frame releases and
+60,000 fresh ADC conversions. CPU7 runs the controller. CPU6 checks independent
+vector sums. The longest interval without a checked sum includes startup and
+the final gap inside the minute. A gap under a second establishes the sustained
+progress criterion above. Frame age includes wake delay, conversion, input
+verification and inference. Drop an expired release instead of building a
+backlog. Count late results separately from drops and device failures.
+
 ### Passive cooling with live queues
 
 The optional small-job trial lowers the CPU software trip to 44 °C. It

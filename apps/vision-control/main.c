@@ -1,0 +1,204 @@
+/* One release clock for a camera replay, fresh ADC control and independent GPU jobs. */
+#include "control.h"
+#include "gpu.h"
+#include "infer.h"
+#include "input.h"
+#include "vision.h"
+#include "sunstone_app.h"
+#include "sunstone_task_capacity.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include <stdatomic.h>
+#include <string.h>
+
+enum { FPS = 30, FRAMES = 60 * FPS, PERIOD = 24000000 / FPS };
+static struct replay_report {
+    int32_t gpu, infer, vision, adc, gpu_closed, infer_closed, vision_closed;
+    uint32_t warmed, on_time, late, dropped, failed, worst_slot;
+    uint32_t worst, wake, decode, scale, pack_check, inference;
+    uint32_t offset, expected, actual, throttled;
+    struct gpu_result progress;
+    uint64_t ledger, heap, c_heap;
+    struct control_report control;
+} report;
+_Static_assert(offsetof(struct replay_report, control) == 136, "host.py header");
+const uint32_t ss_result_bytes = sizeof(report);
+struct control_report *const control_result = &report.control;
+static struct {
+    uint8_t tensor[2][VISION_BYTES], output[2][2];
+} refs;
+
+static TaskHandle_t main_task, camera, controller;
+static StaticTask_t camera_tcb, control_tcb;
+SS_LINKED_TASKS(camera, camera_tcb);
+SS_LINKED_TASKS(controller, control_tcb);
+static _Atomic uint64_t epoch_us;
+enum { READY = 1, CAMERA_DONE = 2, CONTROL_DONE = 4 };
+static _Atomic unsigned events;
+
+int load_input(const char *path, void *dst, size_t bytes)
+{
+    int fd = ss_file_open(path, SS_FILE_READ);
+    if (fd < 0) return 0;
+    uint64_t size;
+    int directory;
+    int ok = !ss_file_fstat(fd, &size, &directory) && !directory && size == bytes &&
+             ss_file_read(fd, 0, dst, bytes) == (long)bytes;
+    return !ss_file_close(fd) && ok;
+}
+
+static void signal_main(unsigned event)
+{
+    atomic_fetch_or_explicit(&events, event, memory_order_release);
+    xTaskNotifyGive(main_task);
+}
+
+static void await(unsigned mask, unsigned seconds)
+{
+    const uint64_t deadline = ss_counter_ticks() + seconds * 24000000ull;
+    while ((atomic_load_explicit(&events, memory_order_acquire) & mask) != mask) {
+        if (ss_counter_ticks() >= deadline) ss_fail_value(0x901, mask);
+        ss_progress();
+        (void)ulTaskNotifyTake(pdTRUE, 20);
+    }
+}
+
+static uint64_t start_time(void)
+{
+    uint64_t start;
+    while (!(start = atomic_load_explicit(&epoch_us, memory_order_acquire)))
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    return start;
+}
+
+static void control_worker(void *arg)
+{
+    (void)arg;
+    report.adc = control_run(start_time());
+    signal_main(CONTROL_DONE);
+    vTaskSuspend(NULL);
+}
+
+static int frame(uint8_t *input, unsigned slot, uint64_t due)
+{
+    unsigned index = slot & 1;
+    uint64_t decoded, scaled, wake = ss_counter_ticks();
+    report.vision = vision_frame(index, input, &decoded, &scaled);
+    if (report.vision != 1) return 0;
+    const uint8_t *reference = refs.tensor[index];
+    if (memcmp(input, reference, VISION_BYTES)) {
+        for (unsigned i = 0; i < VISION_BYTES; ++i) {
+            if (input[i] == reference[i]) continue;
+            report.offset = i;
+            report.expected = reference[i];
+            report.actual = input[i];
+            break;
+        }
+        report.vision = 0;
+        return 0;
+    }
+    uint64_t checked = ss_counter_ticks();
+    uint8_t actual[2];
+    report.infer = infer_run(refs.output[index], actual);
+    uint64_t end = ss_counter_ticks();
+    if (!report.infer) {
+        report.expected = refs.output[index][0] << 8 | refs.output[index][1];
+        report.actual = actual[0] << 8 | actual[1];
+    }
+    if (report.infer != 1) return 0;
+    if (!due) return 1; /* Warm both paths before starting the release clock. */
+    if (end - due > report.worst) {
+        report.worst_slot = slot;
+        report.worst = end - due;
+        report.wake = wake - due;
+        report.decode = decoded - wake;
+        report.scale = scaled - decoded;
+        report.pack_check = checked - scaled;
+        report.inference = end - checked;
+    }
+    if (end - due <= PERIOD) ++report.on_time;
+    else ++report.late;
+    return 1;
+}
+
+static void camera_worker(void *arg)
+{
+    (void)arg;
+    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    uint8_t *input;
+    report.infer = infer_open(&input);
+    if (report.infer != 1) goto close_infer;
+    report.vision = vision_open();
+    if (report.vision != 1) goto close_camera;
+    for (; report.warmed < 2; ++report.warmed)
+        if (!frame(input, report.warmed, 0)) goto close_camera;
+    signal_main(READY);
+    uint64_t due = start_time() * 24;
+    for (unsigned i = 0; i < FRAMES; ++i, due += PERIOD) {
+        if (!ss_sleep_until((due + 23) / 24)) {
+            report.vision = -14;
+        } else if (ss_counter_ticks() >= due + PERIOD) {
+            ++report.dropped; /* Never queue a stale frame behind the current release. */
+            continue;
+        } else if (frame(input, i, due)) continue;
+        ++report.failed;
+        break;
+    }
+close_camera:
+    report.vision_closed = vision_close();
+close_infer:
+    report.infer_closed = infer_close();
+    signal_main(READY | CAMERA_DONE);
+    vTaskSuspend(NULL);
+}
+
+void vision_control_init(void)
+{
+    static StackType_t camera_stack[4096], control_stack[1024];
+    if (ss_main_task(3, 65536, SS_CORE(6))) ss_fail(0x902);
+    unsigned npu = ss_npu_core();
+    if (npu >= 6 || !(ss_worker_cores() & SS_CORE(npu))) ss_fail(0x902);
+    camera = ss_task_create_static_affinity_set(camera_worker, "vision", 4096, NULL, 3,
+                                                camera_stack, &camera_tcb, SS_CORE(npu));
+    controller = ss_task_create_static_affinity_set(control_worker, "control", 1024, NULL, 5,
+                                                     control_stack, &control_tcb, SS_CORE(7));
+    if (!camera || !controller) ss_fail(0x903);
+}
+
+void vision_control_main(void)
+{
+    main_task = xTaskGetCurrentTaskHandle();
+    if (!load_input("/input/refs", &refs, sizeof(refs)) ||
+        !memcmp(refs.tensor[0], refs.tensor[1], VISION_BYTES)) ss_fail(0x904);
+    const uint64_t deadline = ss_counter_ticks() + 240000000;
+    while (!ss_clock_ready() || ss_throttled()) {
+        if (ss_counter_ticks() > deadline) ss_fail(0x905);
+        ss_progress();
+        vTaskDelay(1);
+    }
+    report.gpu = gpu_open();
+    if (report.gpu == 1) {
+        xTaskNotifyGive(camera);
+        await(READY, 10);
+        if (report.warmed == 2) {
+            struct ss_pool_usage usage;
+            ss_pool_usage(&usage);
+            report.ledger = usage.ledger_bytes;
+            report.heap = usage.heap_bytes;
+            report.c_heap = usage.c_heap_bytes;
+            ss_activity_begin();
+            const uint64_t start = ss_counter_ticks() / 24 + 10000;
+            atomic_store_explicit(&epoch_us, start, memory_order_release);
+            xTaskNotifyGive(controller);
+            xTaskNotifyGive(camera);
+            report.gpu = gpu_run(start * 24, start * 24 + FRAMES * PERIOD, &report.progress);
+            await(CAMERA_DONE | CONTROL_DONE, report.gpu == 1 ? 5 : 65);
+            report.throttled = ss_throttled();
+            ss_activity_end(report.gpu == 1 && report.adc == 1 && !report.failed);
+        }
+    }
+    report.gpu_closed = gpu_close();
+    ss_finish(&report, sizeof(report));
+}
+
+void platform_puts(const char *text) { (void)text; ss_fail(0x906); }

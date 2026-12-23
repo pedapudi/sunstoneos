@@ -6,6 +6,7 @@ OUTPUT must be a new directory. The file refs holds both RGB tensors in
 frame order followed by both two-byte simulator outputs in the same order.
 """
 import argparse
+import json
 from pathlib import Path
 import runpy
 import subprocess
@@ -47,6 +48,7 @@ def simulate(work):
     for i, result in enumerate(results):
         if result['read_back'] != tuple(jobs[i]['vector']):
             raise ValueError(f'frame {i} failed simulator readback')
+        print(result['outputs'][0].hex())
 
 
 def generate(out):
@@ -55,19 +57,20 @@ def generate(out):
     model = out / 'inputs' / NAME / 'model.nb'
     model.parent.mkdir(parents=True)
     model.write_bytes(NPU['pinned'](NPU['CACHE'] / ENTRY['nbg'], MODEL['model']['sha256'], NAME))
-    # Only the SDK scratch directory needs writes from the container's root user.
-    (out / 'sim').mkdir()
-    (out / 'sim').chmod(0o777)
+    artifacts = {NAME: dict(model=str(model), inputs=[], references=[])}
+    (out / 'artifacts.json').write_text(json.dumps(artifacts))
     image = NPU['load']('tools/npu-compiler.lock.json')['loaded_image_id']
-    subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
+    # The pinned SDK lives under /root. Keep its compiler outputs inside the container.
+    run = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
                     '--security-opt', 'no-new-privileges', '--memory', '6g', '--pids-limit', '512',
                     '-v', f'{ROOT}:/source:ro', '-v', f'{out}/inputs:/work/inputs:ro',
                     '-v', f'{out}/0.rgb:/work/0.rgb:ro', '-v', f'{out}/1.rgb:/work/1.rgb:ro',
-                    '-v', f'{out}/sim:/work/sim',
+                    '--tmpfs', '/work/sim:exec',
                     image, 'python3', '-B', '/source/apps/vision-control/reference.py', '--simulate', '/work'],
-                   check=True)
-    for i in range(2):
-        result = (out / 'sim' / NAME / 'jobs' / str(i) / 'output0.bin').read_bytes()
+                    check=True, stdout=subprocess.PIPE, text=True)
+    a, b = run.stdout.splitlines()
+    for i, value in enumerate((a, b)):
+        result = bytes.fromhex(value)
         if len(result) != 2:
             raise ValueError('expected two output bytes')
         (out / f'{i}.out').write_bytes(result)
