@@ -132,6 +132,12 @@ void *net_lwip_calloc(size_t count, size_t size)
     return size && count > SIZE_MAX / size ? NULL : net_lwip_malloc(count * size);
 }
 
+/* A DHCP renewal can change the route without triggering lwIP's address callback. */
+uint32_t net_gateway(const struct net *n)
+{
+    return n->addr ? lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(&g_netif))) : 0;
+}
+
 uint32_t net_dns_server(const struct net *n)
 {
     (void)n;
@@ -847,9 +853,7 @@ static void status_changed(struct netif *netif)
     } else if (!g_net->addr && os_log_milestone)
         os_log_milestone("address leased");
     sntp_online(&g_sntp, address != 0, g_net->now);
-    net_address_changed(g_net, address,
-                        address ? lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(netif))) : 0,
-                        address ? lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(netif))) : 0);
+    net_address_changed(g_net, address);
     discovery_sync();
 }
 
@@ -1141,7 +1145,9 @@ void net_lwip_link_up(struct net *n)
 
 int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6])
 {
-    if (dst == 0xffffffffu || (n->mask && (dst | n->mask) == 0xffffffffu && ((dst ^ n->addr) & n->mask) == 0)) {
+    const uint32_t mask = lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(&g_netif)));
+    const bool local = mask && ((dst ^ n->addr) & mask) == 0;
+    if (dst == 0xffffffffu || (local && (dst | mask) == 0xffffffffu)) {
         memset(mac, 0xff, 6);
         return 1;
     }
@@ -1150,7 +1156,7 @@ int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6])
         memcpy(mac, group, 6);
         return n->addr ? 1 : -1;
     }
-    uint32_t hop = n->mask && ((dst ^ n->addr) & n->mask) == 0 ? dst : n->gw;
+    uint32_t hop = local ? dst : net_gateway(n);
     if (!hop || !n->addr)
         return -1;
     ip4_addr_t a;
