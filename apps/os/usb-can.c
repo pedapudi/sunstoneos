@@ -12,7 +12,9 @@ static struct {
     atomic_uint generation, session, phase, tx, read, written;
     struct ss_can_config config;
     struct ss_can_frame outgoing, incoming[RX_COUNT];
-    int overflow;
+    /* A loss follows write position w. Store w + 1 in a wider type so
+     * zero still means no loss when the unsigned counters wrap. */
+    atomic_uint_fast64_t overflow;
 } can;
 
 void os_can_attached(int attached)
@@ -153,13 +155,17 @@ void os_can_received(const struct ss_can_frame *frame)
 {
     unsigned w = atomic_load_explicit(&can.written, memory_order_relaxed);
     if (w - atomic_load_explicit(&can.read, memory_order_acquire) == RX_COUNT) {
-        can.overflow = 1;
+        if (!atomic_exchange_explicit(&can.overflow, (uint_fast64_t)w + 1, memory_order_release))
+            os_usb_changed();
         return;
     }
     struct ss_can_frame *slot = &can.incoming[w % RX_COUNT];
     *slot = *frame;
-    if (can.overflow) slot->flags |= SS_CAN_OVERFLOW;
-    can.overflow = 0;
+    /* Either flag the next frame or let a reader report the gap once
+     * the queue drains, even when the bus goes quiet. */
+    if (atomic_load_explicit(&can.overflow, memory_order_relaxed) &&
+        atomic_exchange_explicit(&can.overflow, 0, memory_order_relaxed))
+        slot->flags |= SS_CAN_OVERFLOW;
     atomic_store_explicit(&can.written, w + 1, memory_order_release);
     os_usb_changed();
 }
@@ -168,7 +174,12 @@ int ss_usb_can_read(struct ss_can_frame *frame)
 {
     if (!frame || !active()) return -1;
     unsigned r = atomic_load_explicit(&can.read, memory_order_relaxed);
-    if (r == atomic_load_explicit(&can.written, memory_order_acquire)) return 0;
+    if (r == atomic_load_explicit(&can.written, memory_order_acquire)) {
+        uint_fast64_t gap = (uint_fast64_t)r + 1;
+        if (!atomic_compare_exchange_strong(&can.overflow, &gap, 0)) return 0;
+        *frame = (struct ss_can_frame){.flags = SS_CAN_ERROR | SS_CAN_OVERFLOW};
+        return 1;
+    }
     *frame = can.incoming[r % RX_COUNT];
     atomic_store_explicit(&can.read, r + 1, memory_order_release);
     return 1;
