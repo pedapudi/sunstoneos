@@ -386,11 +386,11 @@ def sftp_tests(out, key, port, root):
     (root / 'tail.bin').write_bytes(b'0123456789')
     c = Sftp(args)
     h = c.open(b'/tail.bin', 2)
-    w = c.write(h, 0, b'abc')
-    check('a partial overwrite keeps the original tail',
+    w = c.write(h, 0, b'axc') or c.write(h, 1, b'b')
+    check('an overlapping overwrite keeps the original tail',
           w == 0 and c.close(h) == 0 and (root / 'tail.bin').read_bytes() == b'abc3456789')
     h = c.open(b'/tail.bin', 2)
-    check('a write away from the end of the new file is refused as unsupported', c.write(h, 5, b'x') == 8)
+    check('a hole in a staged replacement is refused', c.write(h, 5, b'x') == 8)
     c.close(h)
     h = c.open(b'/../../tail.bin', 1)
     check('".." stops at the served root', h is not None)

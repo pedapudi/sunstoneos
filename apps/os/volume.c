@@ -94,9 +94,11 @@ static long files_read(void *ctx, int fd, uint64_t offset, void *data, size_t n)
 
 static long files_write(void *ctx, int fd, uint64_t offset, const void *data, size_t n)
 {
-    int64_t end = ss_lseek(of(ctx)->volume, fd, 0, SS_SEEK_CUR);   /* a writable descriptor stays at its end */
-    if (end < 0) return (long)end;
-    if (offset != UINT64_MAX && (uint64_t)end != offset) return -ENOTSUP;
+    if (offset != UINT64_MAX) {
+        if (offset > UINT32_MAX) return -ENOTSUP;
+        int64_t at = ss_lseek(of(ctx)->volume, fd, (int64_t)offset, SS_SEEK_SET);
+        if (at < 0) return at == -ESPIPE ? -ENOTSUP : (long)at;
+    }
     return (long)ss_write(of(ctx)->volume, fd, data, n);
 }
 

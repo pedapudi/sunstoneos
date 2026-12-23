@@ -326,7 +326,12 @@ static void check_ring(int force)
     assert(fwr_write(&f, scratch + 2 * unit, unit + FWR_SECTOR) == unit + FWR_SECTOR);
     assert(fwr_write(&f, scratch + full, 1) == 0);
     assert(fwr_service(&f, 0) == 0 && run.active && f.written_to == unit);
-    assert(fwr_wait(&f) == FWR_OK && f.written_to == 2 * unit);
+    /* Patch across the running write and the wrapped, buffered tail. */
+    memset(scratch + 2 * unit - 1, 0x87, FWR_SECTOR + 3);
+    assert(!fwr_overwrite(&f, 2 * unit - 1, scratch + 2 * unit - 1, FWR_SECTOR + 3));
+    assert(!run.active && f.written_to == 2 * unit && !f.has_entry);
+    assert(!fwr_read_open(&f, 2 * unit - 1, scratch + full, 2));
+    assert(scratch[full] == 0x87 && scratch[full + 1] == 0x87);
     if (force) {
         assert(fwr_service(&f, 1) == (int64_t)unit);
     } else {

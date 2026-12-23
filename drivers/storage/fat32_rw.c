@@ -276,7 +276,7 @@ static int mount_transaction(struct fwr_volume *v, const struct fwr_config *cfg)
 static int file_quiescent(const struct fwr_file *f)
 {
     if (f->failed) return 0;
-    if (f->size != f->synced_size) return 0;
+    if (f->size != f->synced_size || f->written_to != f->size) return 0;
     if (f->chained && (!f->has_entry || f->replace_pending)) return 0;
     return 1;
 }
@@ -1459,6 +1459,7 @@ static int truncate_transaction(struct fwr_file *f, uint64_t size)
         if ((r = fat_set(v, tail_after, EOC)) || (r = fat_flush(v))) return latch(f, r);
     }
     if (free_from && (r = free_chain(v, free_from))) return latch(f, r);
+    f->cursor_cluster = 0;
     f->first_cluster = new_first; f->chained = (uint32_t)keep; f->tail = keep ? tail_after : 0;
     f->size = f->synced_size = f->written_to = size;
     free(f->runs);
@@ -1487,6 +1488,86 @@ static int read_next(struct fwr_volume *v, uint32_t c, uint32_t *next)
     if (r) return r;
     return *next < 2 || *next >= v->clusters + 2 || *next == c ? FWR_CORRUPT : FWR_OK;
 }
+
+/* Appends preserve the cached prefix of the chain. Shrinking invalidates it. */
+static int writer_run(struct fwr_file *f, uint32_t index, uint32_t needed, uint32_t *c, uint32_t *count)
+{
+    if (index >= f->chained) return contig_from(f, index, c, count);
+    if (!f->cursor_cluster || index < f->cursor_index) {
+        f->cursor_cluster = f->first_cluster;
+        f->cursor_index = 0;
+    }
+    *count = 0;
+    for (;;) {
+        if (f->cursor_index >= index) {
+            if (!*count) *c = f->cursor_cluster;
+            if (f->cursor_cluster != *c + *count) break;
+            if (++*count == needed || f->cursor_index + 1 == f->chained) break;
+        }
+        uint32_t next;
+        int r = read_next(f->volume, f->cursor_cluster, &next);
+        if (r) return r;
+        f->cursor_cluster = next;
+        ++f->cursor_index;
+    }
+    return FWR_OK;
+}
+
+/* An open writer can span the published chain, flushed reservations and the
+ * ring. Reading through the directory would miss a pending replacement. */
+static int writer_range(struct fwr_file *f, uint64_t offset, const uint8_t *src, uint8_t *dst, size_t n)
+{
+    if (!f || offset > f->size || n > f->size - offset || (n && !src && !dst)) return FWR_INVALID;
+    int r = fwr_wait(f);
+    if (r) return r;
+    struct fwr_volume *v = f->volume;
+    uint64_t buffered = f->written_to & ~(uint64_t)(S - 1);
+    while (n && offset < buffered) {
+        uint32_t index = (uint32_t)(offset / v->csize), in = offset % v->csize;
+        uint32_t c, count;
+        size_t bytes = n < buffered - offset ? n : (size_t)(buffered - offset);
+        size_t lead = in % S;
+        if (lead || bytes < S) {
+            if (bytes > S - lead) bytes = S - lead;
+        } else bytes -= bytes % S;
+
+        uint32_t needed = ((uint64_t)in + bytes + v->csize - 1) / v->csize;
+        if ((r = writer_run(f, index, needed, &c, &count))) return latch(f, r);
+        uint64_t avail = (uint64_t)count * v->csize - in;
+        if (bytes > avail) bytes = (size_t)avail;
+        uint64_t sector = cluster_sector(v, c) + in / S;
+        if (bytes < S) {
+            uint8_t *edge = v->cfg.cluster_buffer;
+            if ((r = dev_read(v, sector, 1, edge))) return latch(f, r);
+            if (src) {
+                memcpy(edge + lead, src, bytes);
+                r = dev_write(v, sector, 1, edge, 1);
+            } else memcpy(dst, edge + lead, bytes);
+        } else {
+            r = src ? dev_write(v, sector, bytes / S, src, 1) : dev_read(v, sector, bytes / S, dst);
+        }
+        if (r) return latch(f, r);
+        if (src) src += bytes; else dst += bytes;
+        offset += bytes; n -= bytes;
+    }
+    /* The ring retains even the synced part of the final partial sector.
+     * An edit there must force a later flush even with no change of size. */
+    if (src && n && offset < f->written_to) f->written_to = offset;
+    while (n) {
+        size_t at = offset % f->capacity, bytes = f->capacity - at;
+        if (bytes > n) bytes = n;
+        if (src) { memcpy(f->buffer + at, src, bytes); src += bytes; }
+        else { memcpy(dst, f->buffer + at, bytes); dst += bytes; }
+        offset += bytes; n -= bytes;
+    }
+    return FWR_OK;
+}
+
+int fwr_overwrite(struct fwr_file *f, uint64_t offset, const void *data, size_t n)
+{ return writer_range(f, offset, data, NULL, n); }
+
+int fwr_read_open(struct fwr_file *f, uint64_t offset, void *out, size_t n)
+{ return writer_range(f, offset, NULL, out, n); }
 
 int fwr_read_cursor(struct fwr_volume *v, struct fwr_cursor *cur, const char *path, uint64_t offset, void *out, size_t n, size_t *got)
 {

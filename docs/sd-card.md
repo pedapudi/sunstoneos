@@ -324,9 +324,15 @@ An image cannot write until the owner holds a **bounds blob**, an object that na
 
 ## 10. The FAT32 layer
 
-`fat32_rw.c` is a write service for one FAT32 volume with 512-byte sectors, used by one task at a time (calls do not nest). Files are append-only: a file opened for writing continues at its end; replacing a file is a new file published by one directory-entry switch.
+`fat32_rw.c` is a write service for one FAT32 volume with 512-byte sectors, used by one task at a time (calls do not nest). A writer can overwrite bytes at any offset through the end of the file and append any extension. An append descriptor stays at the end.
 
-**Calls.** `fwr_mount`, `fwr_checkpoint`, `fwr_unmount`; `fwr_open` (create, append or replace), `fwr_write`, `fwr_service`, `fwr_sync`, `fwr_close`, `fwr_preallocate`, `fwr_truncate`; `fwr_read` and `fwr_read_cursor` (sequential reads that do not rescan the directory or the chain); `fwr_mkdir`, `fwr_unlink`, `fwr_rename`, `fwr_exists`. `include/sunstone_fs.h` wraps them in POSIX-like calls that return a non-negative value or a negated errno value: `ss_open`, `ss_write` (blocks only while the card is still writing the unit before the buffer's full one), `ss_write_nowait` (copies into the file's buffer and never touches the card), `ss_fs_service` (a writer task flushes every buffer that holds an allocation unit), `ss_read`, `ss_fsync`, `ss_close`, `ss_lseek`, `ss_ftruncate`, `ss_posix_fallocate`, `ss_rename`, `ss_unlink`, `ss_mkdir`, `ss_stat`.
+A power cut can leave an in-place update partly written. The update preserves the chain and file size.
+Reads on the same read-write descriptor include buffered edits. To publish a complete replacement in one
+directory-entry switch, open with `SS_FILE_TRUNCATE` and sync or close.
+
+The [FAT32 service](../include/fat32_rw.h) supports appends with `fwr_write` and edits with `fwr_overwrite`.
+The [POSIX-like calls](../include/sunstone_fs.h) expose both through `ss_write`. Only appends support
+`ss_write_nowait`, which copies bytes into the buffer without accessing the card.
 
 The SDK allocates descriptor records and saved paths when files open. Writable
 files use available caller-supplied buffers first and allocate backing from
@@ -341,7 +347,7 @@ A directory append that spans sectors writes the new end marker and subsequent
 sectors before publishing the entry set at the old end marker. Dirty-volume
 recovery clears entries left beyond the end marker by an interrupted append.
 
-**The write order.** `fwr_write` copies bytes into the file's RAM buffer and returns; the card is not touched. The service writes in pieces that end on **allocation unit** boundaries (the card's erase and program unit, read with ACMD13 from the SD Status register; 4 MiB, 8,192 sectors, on both cards), so that the card never programs a partial unit more than it must (`fat32_rw.c:flush_data`, `flush_unit`, `dev_write`). Clusters for a file are reserved in memory in advance (`reserve`, `ensure_reserved`); the FAT does not change until a sync. `fwr_sync` (`fat32_rw.c:fwr_sync`) writes, in this order:
+**The write order.** For appends and replacements, `fwr_write` copies bytes into the file's RAM buffer and returns; the card is not touched. The service writes in pieces that end on **allocation unit** boundaries (the card's erase and program unit, read with ACMD13 from the SD Status register; 4 MiB, 8,192 sectors, on both cards), so that the card never programs a partial unit more than it must (`fat32_rw.c:flush_data`, `flush_unit`, `dev_write`). Clusters for a file are reserved in memory in advance (`reserve`, `ensure_reserved`); the FAT does not change until a sync. `fwr_sync` (`fat32_rw.c:fwr_sync`) writes, in this order:
 
 1. **The volume dirty flag**, before the first metadata write of a session: bit 27 of FAT entry 1 is cleared in FAT 1 and then in FAT 2 (`set_flag`, `begin_meta`).
 2. **The data**, padded to a sector, into the reserved clusters. Those clusters are still free in the FAT, so a cut here loses only unsynced bytes (`flush_data`).
@@ -355,9 +361,9 @@ recovery clears entries left beyond the end marker by an interrupted append.
 - `fwr_service` writes aligned data into reserved clusters on devices without write-behind. On the SD owner's device it polls the previous run and starts the next one with `write_start`. Each run ends at or before the next flush-unit boundary or ring wrap. The caller fills the free space in the ring and waits only when the ring is full. A successful `write_status` releases the completed bytes for reuse. One run is in flight per volume. Other device calls, transactions, sync and close wait for it in `settle` so metadata writes follow their data.
 - `fwr_sync` returns: every byte accepted so far is on the card, the FAT chain is complete in both copies, and the directory entry holds the new size. The volume is still marked dirty and FSInfo may be stale.
 - `fwr_close` is a sync, then the file is released. `fwr_unmount` and `fwr_checkpoint` finish with FSInfo and the clean flag. If an operation failed after it began to write the FAT or a directory, they leave the volume marked dirty, so that the next mount recovers it.
-- **After a power cut**, everything up to the last completed sync is intact. A cut before step 3 leaves the file as it was; a cut inside step 3 leaves entries no chain reaches; a cut before step 4 leaves a longer chain than the entry's size, or an orphan chain for a new file. The next mount sees the dirty flag and recovers.
+- **During an append or replacement**, a power cut preserves the data from the last completed sync. A cut before step 3 leaves the file as it was; a cut inside step 3 leaves entries no chain reaches; a cut before step 4 leaves a longer chain than the entry's size, or an orphan chain for a new file. The next mount sees the dirty flag and recovers.
 
-**Why a cut leaves the old file or the new one.** Each durable step is written only after the step it depends on has returned, and each step changes what a reader can reach in one sector write or not at all:
+**Why a cut preserves the previous or new size.** Each durable step is written only after the step it depends on has returned, and each step changes what a reader can reach in one sector write or not at all:
 1. FAT[1]'s clean flag is cleared in FAT 1 and then FAT 2 before any other metadata write, so any volume whose metadata may be half written is marked dirty and the next mount recovers it.
 2. File data goes to sectors that hold no synced bytes, with one exception: when the synced size ends inside a sector, the next bytes rewrite that sector with the synced ones in front, so those bytes depend on the card completing a one-sector write, as steps 1 and 4 do. Write-behind does not change that: a unit in flight is unreachable until step 4.
 3. The chain is written next: the new entries, FAT 1 then FAT 2, and only then the link from the old tail to the first new cluster. Before the link, the new entries are an orphan chain; after it, the chain is whole.

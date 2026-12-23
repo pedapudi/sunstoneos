@@ -409,9 +409,10 @@ static bool serve(struct ssh_chan *ch)
         const uint8_t *data = ssh_get_string(&r, &n);
         if (r.bad) break;
         if (!h || h->dir) { status(f, id, FX_FAILURE); return true; }
+        if (off > UINT32_MAX) { status(f, id, FX_OP_UNSUPPORTED); return true; }
         if (!file(ch, (struct os_file_request){ .op = OS_FILE_WRITE, .fd = h->fd, .offset = off, .data = (void *)data,
                                                  .bytes = n }, NULL, &rc)) return false;
-        if (rc > 0) h->written += (uint64_t)rc;
+        if (rc > 0 && off + (uint64_t)rc > h->written) h->written = off + (uint64_t)rc;
         status(f, id, rc < 0 ? status_of((int)rc) : (size_t)rc == n ? FX_OK : FX_FAILURE);
         return true;
     }

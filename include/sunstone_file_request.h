@@ -4,8 +4,8 @@
 #include <stdbool.h>
 
 /* Blocking file operations use SS_FILE_* open flags. Paths are absolute and normalized, with no dot components
- * or repeated or trailing slash except for the root itself. Failures return a negated errno. A writable file
- * accepts bytes only at its end and returns -ENOTSUP at any other offset. */
+ * or repeated or trailing slash except for the root itself. Failures return a negated errno. Writes that leave a gap or
+ * move an append descriptor away from the end return -ENOTSUP. */
 struct os_file_stat {
     uint64_t size;
     uint64_t mtime;             /* Seconds since 1970, when has_mtime. */

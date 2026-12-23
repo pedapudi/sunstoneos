@@ -1,12 +1,9 @@
 #ifndef SUNSTONE_FS_H
 #define SUNSTONE_FS_H
 /* POSIX-like file calls for applications (docs/sd-card.md). They sit on the FAT32
- * write service (fat32_rw.h): writes go to a RAM buffer, the buffer flushes in allocation-unit
- * writes, and fsync is the durability point. Every call returns a non-negative value or a negated
- * errno value.
- *
- * Files are append-only: a file opened for writing continues at its end. Existing data is not
- * overwritten in place (O_TRUNC replaces the file; see rename and the replace rules below). */
+ * write service (fat32_rw.h). Appends use a RAM buffer and fsync makes edits durable.
+ * An in-place overwrite can reach the card in part. SS_O_TRUNC replaces the file
+ * at the first sync. Each call returns a non-negative value or a negated errno. */
 #include <stddef.h>
 #include <sys/types.h>
 #include <stdint.h>
@@ -62,19 +59,18 @@ int ss_open(struct ss_fs *, const char *path, int flags);
 /* Blocking write that flushes as the buffer fills. Returns a short write if the
  * FAT file size field can represent only part of the request. */
 ssize_t ss_write(struct ss_fs *, int fd, const void *data, size_t n);
-/* Real-time write: copies into the buffer and returns the number accepted (0 when full, which a
+/* Real-time append (-ENOTSUP away from the end) copies into the buffer and returns the number accepted (0 when full, which a
  * caller treats as would-block). It never touches the card. */
 ssize_t ss_write_nowait(struct ss_fs *, int fd, const void *data, size_t n);
 /* Writer task: flush every file whose buffer holds at least one allocation unit. Returns bytes flushed. */
 int64_t ss_fs_service(struct ss_fs *);
-/* Reads at the descriptor's position. A writable descriptor's position is the end of its file, so it reads nothing: open the
- * file again to read it. */
+/* Reads at the descriptor's position. SS_O_RDWR sees its own buffered edits. */
 ssize_t ss_read(struct ss_fs *, int fd, void *out, size_t n);
 int ss_fsync(struct ss_fs *, int fd);
 int ss_close(struct ss_fs *, int fd);
 /* The same, then wipe the writer's buffer, which held a secret: the descriptor may have had any of the pool's buffers. */
 int ss_close_secret(struct ss_fs *, int fd);
-/* Only position queries and SEEK_END on read descriptors: a writable descriptor stays at its end. */
+/* Writers can seek up to the file size. SS_O_APPEND stays at the end. */
 int64_t ss_lseek(struct ss_fs *, int fd, int64_t offset, int whence);
 int ss_ftruncate(struct ss_fs *, int fd, uint64_t size);
 /* posix_fallocate: space for [offset, offset + length) is reserved and the size extends to the end

@@ -5,8 +5,8 @@
  * Applications write through a RAM buffer. The service flushes data in writes that end on
  * allocation-unit boundaries, reserves clusters in memory (the FAT does not change until a
  * sync), and updates the FAT, the directory entry and the volume flags only at sync points,
- * in an order that leaves a recoverable volume after a power cut. Append-only files: there is
- * no seek into written data. Sectors are 512 bytes. The format follows the Microsoft FAT32
+ * in an order that leaves a recoverable volume after a power cut. In-place edits can survive
+ * a cut in part. Sectors are 512 bytes. The format follows the Microsoft FAT32
  * File System Specification (2000-12-06). One task owns a volume; calls do not nest. */
 #include <stddef.h>
 #include <stdint.h>
@@ -163,6 +163,7 @@ struct fwr_file {
     char name[FWR_NAME_MAX + 1];
     struct fwr_loc loc;
     uint32_t first_cluster, tail, chained;       /* chained clusters on disk */
+    uint32_t cursor_index, cursor_cluster;       /* position in the chained prefix for reads and edits */
     uint64_t synced_size, size;                  /* size in the directory entry; bytes accepted */
     uint64_t written_to;                         /* logical bytes on the card */
     /* Byte at file offset o resides at buffer[o % capacity]. The sector containing written_to
@@ -213,6 +214,11 @@ int fwr_open(struct fwr_volume *, struct fwr_file *, const char *path, unsigned 
 int fwr_rebuffer(struct fwr_file *, uint8_t *buffer, size_t capacity);
 /* Buffers up to n bytes from Normal memory without touching the card and returns the number accepted. */
 size_t fwr_write(struct fwr_file *, const void *data, size_t n);
+/* Read or edit an existing range of the open writer, including buffered data.
+ * Both can block for device I/O. An edit leaves file length and allocation
+ * unchanged. A failure may leave earlier sectors updated. */
+int fwr_overwrite(struct fwr_file *, uint64_t offset, const void *data, size_t n);
+int fwr_read_open(struct fwr_file *, uint64_t offset, void *out, size_t n);
 /* Writer-task call. With force it writes everything buffered and returns when the card has it. Otherwise it flushes aligned
  * data once at least one flush unit is buffered; on a device with write-behind (write_start) it only starts the run, never waits
  * for the card, and finishes an earlier run that the device has completed, so the caller goes on filling the buffer while the

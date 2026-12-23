@@ -410,8 +410,8 @@ closes their files, and the listening socket; the volume stays mounted until the
 | SFTP | Board file service | Gap |
 | --- | --- | --- |
 | `OPEN` for reading, `READ` at any offset, `CLOSE` | `ss_open`, `ss_lseek`, `ss_read`, `ss_close` | None |
-| `OPEN` with `CREAT`, `TRUNC` or `APPEND`, `WRITE` at the file's end | `ss_open`, `ss_write` | A `WRITE` elsewhere gets `SSH_FX_OP_UNSUPPORTED`, since writable files are append-only |
-| `OPEN` for writing an existing file without `TRUNC` or `APPEND` | A new file beside it, renamed over it at `CLOSE` by `ss_rename` | None for sequential writes; see below |
+| `OPEN` with `CREAT`, `TRUNC` or `APPEND`, `WRITE` | `ss_open`, `ss_lseek`, `ss_write` | Writes that leave gaps and writes before the end on append handles get `SSH_FX_OP_UNSUPPORTED` |
+| `OPEN` for writing an existing file without `TRUNC` or `APPEND` | A new file beside it, renamed over it at `CLOSE` by `ss_rename` | Writes can overlap within the replacement but cannot skip ahead |
 | `STAT`, `LSTAT`, `FSTAT` | `ss_stat`, `ss_fstat` | Size and type; no times. Permissions are reported as `0644` for files and `0755` for directories, the access the server grants |
 | `SETSTAT`, `FSETSTAT` | Size only | A size equal to the current size succeeds; any other size, and permissions, owners and times, get `SSH_FX_OP_UNSUPPORTED` |
 | `REMOVE`, `MKDIR`, `RENAME` | `ss_unlink` (a directory gets `EISDIR`), `ss_mkdir`, `ss_rename` | Rename of files within one directory only (`EXDEV` otherwise); a rename onto an existing name fails, as version 3 requires |
@@ -420,12 +420,11 @@ closes their files, and the listening socket; the volume stays mounted until the
 | `RMDIR`, `REALPATH` | `ss_rmdir`, which removes an empty directory only; path normalization in the server | None |
 
 OpenSSH 10's `scp` and `sftp put` open an existing destination for writing without `TRUNC`, write it from offset 0,
-and set its size to the bytes written before closing. An append-only file cannot take those writes, so the server
-writes them to a new file named after the destination with `.part-N` appended, the first such name not in use. At
-`CLOSE` it copies the original's bytes beyond the new file's end, unless the client set the size to the bytes
-written, and closes the new file, which the storage service then renames over the original. The service knows the
-file is a replacement from its `OPEN`, so it also removes it when the connection ends before `CLOSE`, or the OS stops,
-and the original stays as it was.
+and set its size before closing. To preserve the original across disconnects, the server stages writes
+in a new file named after the destination with `.part-N` appended, the first such name available.
+At `CLOSE` the server copies the original bytes beyond the replacement’s end unless the client set the size
+to the replacement’s length. The storage service closes the replacement and renames it over the original.
+If the connection ends before `CLOSE` or the OS stops, the service removes the temporary file and preserves the original.
 
 Paths are normalized before they reach the file interface: `.` and `..` are resolved and `..` stops at the served
 root. Requests are served one at a time in arrival order, and a reply is written completely before the next request is
