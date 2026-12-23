@@ -66,11 +66,11 @@ static void bulk_dma(const char *which)
     if(!strcmp(which,"detach")){
         unsigned slot=x.devices[0].slot;unplug(1);
         UNTIL(x.devices[0].detach==3);
-        assert(!(slots&BIT(slot))&&memory()==DEVICE_MEMORY_DEVICE);
+        assert(!(slots&BIT(slot))&&!x.devices[0].slot&&!get64(x.dcbaa+8*slot)&&memory()==DEVICE_MEMORY_DEVICE);
         uint8_t value=pages[0][0];
         now+=6000000;assert(step()!=A733_XHCI_RETAINED&&pages[0][0]==value);
         for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)assert(a733_xhci_dma_release(&x,1,0x81,tokens[i]));
-        UNTIL(!x.devices[0].slot);assert(memory()==DEVICE_MEMORY_DEVICE);
+        UNTIL(!x.devices[0].detach);assert(memory()==DEVICE_MEMORY_DEVICE);
         puts("PASS disabled slot defers page reuse until completed/reserved leases release");return;
     }
     for(unsigned i=0;i<A733_XHCI_ISOCH_BUFFERS;++i)assert(a733_xhci_dma_release(&x,1,0x81,tokens[i]));
@@ -141,7 +141,7 @@ static void iso_dma(const char *which)
     }
     for(unsigned k=0;k<700;++k)assert(a733_xhci_isoch_release(&x,1,0x81,tokens[k]));
     assert(!a733_xhci_isoch_release(&x,1,0x81,tokens[0]));
-    if(!strcmp(which,"iso-detach"))UNTIL(!x.devices[0].slot);
+    if(!strcmp(which,"iso-detach"))UNTIL(!x.devices[0].detach);
     puts("PASS HS three-transaction contexts/TRBs, 716800 retained bytes, ring wrapping and release after Disable Slot");
 }
 static void control_stall(void)
@@ -334,12 +334,13 @@ static void address_reuse(void)
     assert(a733_xhci_transfer(&x,3,0x81,old_page,512,now+1000000));expect(base,3,0x81,512);
     assert(a733_xhci_detach(&x,2));UNTIL(!x.devices[1].slot);
     assert(a733_xhci_detach(&x,3));UNTIL(x.devices[2].detach==3);
+    assert(!x.devices[2].slot&&!x.devices[2].parent);
     assert(a733_xhci_bind_child(&x,1,3,3,now+1000000));
     UNTIL(x.devices[1].port_ready==3);enumerate(3);open_bulk(3);
     assert(x.devices[1].address==3&&x.devices[2].address==3&&x.devices[2].detach==3);
     assert(a733_xhci_dma_acquire(&x,3,0x81,&new_page,&capacity,&new_token)==1&&new_page!=old_page);
     assert(!a733_xhci_dma_release(&x,2,0x81,old_token));
-    assert(a733_xhci_dma_release(&x,3,0x81,old_token));UNTIL(!x.devices[2].slot);
+    assert(a733_xhci_dma_release(&x,3,0x81,old_token));UNTIL(!x.devices[2].detach);
     assert(x.devices[1].address==3&&x.devices[1].port_ready==3);
     assert(a733_xhci_dma_release(&x,3,0x81,new_token));
     puts("PASS old lease token remains releasable after logical USB address reuse in another record");

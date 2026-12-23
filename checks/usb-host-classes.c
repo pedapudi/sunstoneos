@@ -228,13 +228,13 @@ static int described(struct dev *d,unsigned dci,unsigned type,unsigned packet,un
     return 0;
 }
 static int reachable(const struct dev *d){for(;d;d=d->parent)if(!d->present)return 0;return 1;}
-static unsigned halt_during_stop,first_slot=1;
+static unsigned halt_during_stop;
 static void command(const uint8_t *t,uint64_t pointer)
 {
     unsigned kind=(get32(t+12)>>10)&63,slot=get32(t+12)>>24,dci=(get32(t+12)>>16)&31,code=1;
     uint64_t parameter=get64(t);
     if(kind==9){
-        slot=first_slot;while(slot<=MAX_SLOTS&&(slot_used&BIT(slot)))++slot;
+        slot=1;while(slot<=MAX_SLOTS&&(slot_used&BIT(slot)))++slot;
         if(slot>MAX_SLOTS)code=9;else{slot_used|=BIT(slot);memset(eps[slot],0,sizeof(eps[slot]));}
     }else if(!(slot_used&BIT(slot)))FAIL("command %u for disabled slot %u",kind,slot);
     else if(kind==11||kind==12||kind==13){
@@ -752,12 +752,13 @@ static void can_session(void)
     }
     assert(found==1+can_fd&&adapter.interface_number==can_fd);
     if(can_fd){
-        /* A borrowed page keeps the disabled record alive. Let the controller
-         * give the replacement another slot at the same TinyUSB address. */
+        /* A borrowed page keeps the old record alive across reuse of
+         * both the TinyUSB address and the controller's slot ID. */
         uint8_t *page;unsigned capacity;uint64_t token;
         struct ss_usb_can_adapter old=adapter;
         assert(a733_xhci_dma_acquire(&n.core,old.address,0x81,&page,&capacity,&token)==1);
-        first_slot=can_device->slot+1;
+        unsigned slot=can_device->slot;
+        uint8_t *previous=output(slot);
         unplug_child(root,2);
         for(unsigned i=0;i<30000&&can_device->slot;++i)can_poll();
         assert(!can_device->slot);
@@ -765,11 +766,15 @@ static void can_session(void)
         for(unsigned i=0;i<60000&&ss_usb_can_next(old.attachment,&adapter)!=1;++i)can_poll();
         assert(adapter.attachment>old.attachment&&adapter.address==old.address);
         uint64_t replacement=adapter.attachment;
+        assert(can_device->slot==slot&&output(slot)!=previous);
+        uint8_t *current=output(slot);
         unplug_child(root,1);
         for(unsigned i=0;i<30000&&root->child[1]->slot;++i)can_poll();
         assert(!root->child[1]->slot);
         assert(ss_usb_can_next(0,&adapter)==1&&adapter.attachment==replacement);
         assert(a733_xhci_dma_release(&n.core,old.address,0x81,token)==1);
+        for(unsigned i=0;i<30000&&get32(previous+12);++i)can_poll();
+        assert(!get32(previous+12)&&output(slot)==current);
     }
     struct ss_usb_can_config config={.attachment=adapter.attachment,
         .bus={.bitrate=500000,.data_bitrate=can_fd?2000000:0},.rx_frames=32,.tx_frames=2};
