@@ -40,9 +40,8 @@ static int os_service_open(enum os_service s){(void)s;serial_started=1;return 0;
 static int readied;
 static void os_service_ready(enum os_service s){(void)s;readied=1;}
 static unsigned wakes;
-static void os_application_wake_task(TaskHandle_t t){(void)t;++wakes;}
-static void os_application_wake_task_from_isr(TaskHandle_t t,long *w){(void)t;*w=0;}
-static int os_application_wait_ready(uint64_t t,int (*p)(void *),void *c){(void)t;(void)p;(void)c;return 1;}
+static void os_application_serial_changed(void){++wakes;}
+static void os_application_serial_changed_from_isr(long *w){++wakes;*w=0;}
 #include "../apps/os/serial.c"
 
 static _Alignas(4096) StackType_t owner_stack[4096];

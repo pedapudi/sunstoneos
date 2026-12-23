@@ -12,7 +12,7 @@
  * Open, close, control and the start of a write are calls to the OS device owner: each returns when it is done, 1 done or
  * -1 refused or failed (a write returns 0 while the previous write's result is uncollected: repeat it after ss_serial_wait).
  * The other calls return at once. Nothing polls. The controller interrupt moves every byte: it reads the receive FIFO into the ring, writes the pending
- * transmit span into the TX FIFO, and wakes the application task. The OS owner does the register work that is not a
+ * transmit span into the TX FIFO, and wakes tasks in ss_serial_wait. The OS owner does the register work that is not a
  * byte transfer (open, close, control, starting a write), ends a write at its time, and sleeps on its notification and on the precise timer.
  * The receive FIFO trigger follows the baud rate (half full above 9600 baud, one character at or below), as the vendor
  * driver sets it; a shorter burst ends with the receive-timeout interrupt. A port whose state is uncertain is retained:
@@ -70,8 +70,11 @@ struct ss_serial_event {
 };
 /* Interrupt event number index (from 0) since open or the last SS_SERIAL_TRACE_CLEAR, kept up to the trace size of the open. 1 filled, 0 no such event yet, -1 not open. */
 int ss_serial_event(unsigned port, uint32_t index, struct ss_serial_event *event);
-/* Interrupts served on any port so far, and a sleep until that count differs from seen or wait_us passes: the pattern is
- * seen = ss_serial_events(); check state; ss_serial_wait(seen, us); wake-ups may coalesce. */
+/* Serial events on any port wake all tasks in ss_serial_wait. A reader and a separate writer can wait together.
+ * The receive ring and write result each have one consumer at a time. Read ss_serial_events(), check the
+ * relevant state, then call ss_serial_wait with that count and a timeout in microseconds if needed. Recheck
+ * after each wake or timeout. Events can coalesce, and a receive interrupt can advance the count both before
+ * and after the FIFO drain. */
 uint32_t ss_serial_events(void);
 void ss_serial_wait(uint32_t seen, uint32_t wait_us);
 

@@ -8,6 +8,9 @@
  * decodes it and compares it with the prediction (docs/designs/serial-class.md). */
 #include "sunstone_app.h"
 #include "sunstone_serial.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "sunstone_task_capacity.h"
 #include <string.h>
 
 void serial_loopback_main(void);
@@ -99,21 +102,42 @@ static void gather(struct case_record *c,unsigned port)
         if(c->kept<KEPT_EVENTS)c->event[c->kept++]=e;
     }
 }
-/* Send count bytes of the pattern and gather the answer: the write result, then the bytes at the ring, then the events the
- * interrupts logged. wait_us bounds the write and each of the two waits. */
+static StaticTask_t writer;
+SS_LINKED_TASKS(writer, writer);
+static StackType_t writer_stack[1024];
+static struct {unsigned port;uint32_t count,wait_us;} burst;
+static void send_trigger(void *arg)
+{
+    (void)arg;
+    /* The reader collects the write result after receiving the burst. */
+    (void)ss_serial_write(burst.port,pattern,burst.count,burst.wait_us);
+    vTaskSuspend(NULL);
+}
+
 static void run_case(struct case_record *c,unsigned port,uint32_t count,uint32_t wait_us,uint32_t want_back)
 {
     memset(c,0,sizeof(*c));
     c->bytes=count;
     if(control(port,SS_SERIAL_TRACE_CLEAR,0,NULL)!=1){c->status|=4;return;}
-    int s;
-    while((s=ss_serial_write(port,pattern,count,wait_us))==0)ss_serial_wait(ss_serial_events(),1000);
-    if(s<0){c->status|=4;return;}
-    struct write_wait w={port,&c->tx,0};
-    if(!until(write_done,&w,wait_us*2u)||w.status!=1||c->tx.status!=SS_SERIAL_TX_OK)c->status|=1;
     struct read_wait r={port,want_back,0};
     memset(received,0,sizeof(received));
-    if(!until(read_done,&r,wait_us))c->status|=2;
+    const int split=c==&report.record[0].trigger;
+    if(split){
+        /* On core 2 the priority-1 writer can run only once the priority-2 reader blocks.
+         * Allow twice the frame budget for sleep so data found at timeout fails the timing check. */
+        burst.port=port;burst.count=count;burst.wait_us=wait_us;
+        if(!ss_task_create_static_affinity_set(send_trigger,"uart-tx",sizeof(writer_stack)/sizeof(*writer_stack),
+                                              NULL,1,writer_stack,&writer,SS_CORE(2))){c->status|=4;return;}
+        const uint64_t start=ss_counter_ticks();
+        if(!until(read_done,&r,wait_us*2u)||ss_counter_ticks()-start>wait_us*24u)c->status|=2;
+    }else{
+        int s;
+        while((s=ss_serial_write(port,pattern,count,wait_us))==0)ss_serial_wait(ss_serial_events(),1000);
+        if(s<0){c->status|=4;return;}
+    }
+    struct write_wait w={port,&c->tx,0};
+    if(!until(write_done,&w,wait_us*2u)||w.status!=1||c->tx.status!=SS_SERIAL_TX_OK)c->status|=1;
+    if(!split&&!until(read_done,&r,wait_us))c->status|=2;
     c->received=r.have;
     for(uint32_t i=0;i<r.have;++i)if(received[i]!=pattern[i])++c->mismatches;
     gather(c,port);
