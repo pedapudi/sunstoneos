@@ -76,10 +76,12 @@ target_include_directories(sunstone-a733-os-bluetooth PRIVATE
 set_source_files_properties(${os_sbc_sources} TARGET_DIRECTORY sunstone-a733-os-bluetooth
   PROPERTIES COMPILE_DEFINITIONS SBC_HIGH_PRECISION=1 COMPILE_OPTIONS "-iquote;${SUNSTONE_BT_SBC_DIR}/sbc")
 
-set(SUNSTONE_A733_BLUETOOTH_UART_BAUD "3125000" CACHE STRING "OS Bluetooth UART baud rate (default 3125000; empty also selects 3125000)")
+# The controller and the SDIO loader share AIC8800_BT_UART_DEFAULT_BAUD.
+# Only measurement builds need a rate override.
+set(SUNSTONE_A733_BLUETOOTH_UART_BAUD "" CACHE STRING "Optional override of the Bluetooth UART rate in baud")
 set(bt_uart_baud "${SUNSTONE_A733_BLUETOOTH_UART_BAUD}")
 if(bt_uart_baud STREQUAL "")
-  set(bt_uart_baud "3125000")
+  return()
 endif()
 if(NOT bt_uart_baud MATCHES "^[1-9][0-9]+$"
    OR bt_uart_baud LESS 1500000 OR bt_uart_baud GREATER 3250000)

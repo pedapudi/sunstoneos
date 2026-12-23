@@ -36,6 +36,7 @@
 #include "owner-memory.h"
 #include "quiesce.h"
 #include "board.h"
+#include "aic8800_firmware.h"
 #include "a733_uart.h"
 #include "a733_uart_bus.h"
 #include "a733_clock_reference.h"

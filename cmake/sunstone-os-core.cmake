@@ -308,7 +308,7 @@ file(GLOB os_host_headers "${os_root}/apps/os/*.h" "${os_root}/drivers/usb/*.h" 
 list(APPEND os_host_inputs ${os_host_headers})
 file(GLOB_RECURSE os_network_headers "${os_root}/network/*.h")
 list(FILTER os_network_headers EXCLUDE REGEX "/network/include/")
-list(APPEND os_external_inputs ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
+list(APPEND os_external_inputs "${os_root}/include/aic8800_firmware.h" ${os_network_headers} "${os_root}/include/aic8800_netdev.h")
 # Storage also exposes the card record format to local applications.
 list(APPEND os_added apps/os/wifi-card-format.c apps/os/os-locale.c apps/os/settings-lock.c runtime/wallclock.c)
 if(SUNSTONE_RADIO)
@@ -386,7 +386,7 @@ if(SUNSTONE_ACCEL_PLL_WATCH AND NOT SUNSTONE_NPU)
   message(FATAL_ERROR "SUNSTONE_ACCEL_PLL_WATCH requires SUNSTONE_NPU=ON")
 endif()
 if(SUNSTONE_NPU)
-  list(APPEND os_added runtime/npu_app.c runtime/npu_app_queue.c apps/os/npu-queue.c
+  list(APPEND os_added apps/os/elastic-pool.c runtime/npu_app.c runtime/npu_app_queue.c apps/os/npu-queue.c
     apps/os/npu.c apps/os/npu-declaration.c apps/os/npu-graph-index.c apps/os/npu-client.c apps/os/npu-irq.c
     platform/a733/npu_native.c drivers/npu/a733_npu_runtime.c drivers/npu/a733_npu_runtime_interim.c drivers/npu/npu_pool.c drivers/npu/npu_declaration.c
     drivers/npu/npu_service.c drivers/npu/npu_queue.c drivers/npu/npu_runtime_queue.c drivers/npu/npu_idle.c drivers/npu/a733_npu_sequence.c drivers/npu/npu_runtime_sequence.c
@@ -834,7 +834,7 @@ foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE
   endif()
 endforeach()
 target_compile_definitions(sunstone-os-settings INTERFACE SUNSTONE_USB_LEDGER_MEMORY=1)
-if(SUNSTONE_BLUETOOTH)
+if(SUNSTONE_BLUETOOTH AND NOT bt_uart_baud STREQUAL "")
   # Include the controller rate in the image identity, which hashes the shared settings.
   target_compile_definitions(sunstone-os-settings INTERFACE SUNSTONE_A733_BLUETOOTH_UART_BAUD=${bt_uart_baud})
 endif()

@@ -23,9 +23,11 @@ a missing network lease from a shell that has not started.
 [Device selection](os-image.md#choosing-device-support) covers display, CSI
 camera, PCIe with NVMe and deinterlacing at build or boot. The build can
 also omit Bluetooth alone, the shared radio, GPU or NPU. All default on.
-Port 3-1 verified `disable=display` on a RAM boot. QEMU verified that
-disabling all four groups removes four tasks. The physical card path is
-still untested.
+Port 3-3 ran [hello-compute](status/application.md) from RAM with all eight
+groups omitted. Its 1 MiB input produced the expected checksum, and the board
+returned to FEL. Port 3-1 verified `disable=display` on a RAM boot. QEMU verified that
+disabling the four boot-selectable groups removes four tasks. Reading
+`boot.txt` from a physical card remains untested.
 
 ## Host checks awaiting hardware
 

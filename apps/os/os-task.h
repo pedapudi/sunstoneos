@@ -7,9 +7,9 @@
 #include "a733_rt_partition.h"
 #include "sunstone_task_stack.h"
 int os_scheduler_tasks_prepare(void);
-/* Elastic A55 pool for heavy movable OS owners (apps/os/services.c): cores 1..5 minus declared real-time cores,
+/* Elastic A55 pool for heavy movable OS owners (apps/os/elastic-pool.c): cores 1..5 minus declared real-time cores,
  * and minus core 1 (OS_NPU_CORE) while the NPU is open or statically declared. Weak declarations let standalone host
- * checks that do not link services.c fall back to a733_rt_effective_app_mask(). */
+ * checks that do not link elastic-pool.c fall back to a733_rt_effective_app_mask(). */
 uint32_t os_elastic_pool_mask(void) __attribute__((weak));
 void os_elastic_pool_register(TaskHandle_t task) __attribute__((weak));
 void os_elastic_pool_exclude_npu(int exclude) __attribute__((weak));

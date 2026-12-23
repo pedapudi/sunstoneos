@@ -11,7 +11,7 @@ import host_rtos
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['include/os_space.h', 'include/a733_smp_placement.h', 'include/os_priority_order.h',
-                'apps/os/os-services.h', 'checks/os-space-create.c', 'checks/host/host_rtos.c']
+                'apps/os/os-services.h', 'apps/os/elastic-pool.c', 'apps/os/npu-placement.h', 'include/sunstone_npu_queue.h', 'checks/os-space-create.c', 'checks/host/host_rtos.c']
 
 
 def main():
@@ -252,12 +252,8 @@ int main(void)
     lend_run = subprocess.run([str(lend_exe)], capture_output=True, text=True, env=harness.environment(), timeout=30)
     print(lend_run.stdout + lend_run.stderr, end='')
     lend_run.check_returncode()
-    # Elastic A55 pool registry (apps/os/services.c): NPU open excludes core 1 from every registered owner and close
+    # Elastic A55 pool registry (apps/os/elastic-pool.c): NPU open excludes core 1 from every registered owner and close
     # restores it; a declared NPU queue (ss_npu_queue_edges.count != 0) keeps core 1 excluded even when closed.
-    services_src = (ROOT / 'apps/os/services.c').read_text()
-    elastic_start = services_src.index('#define OS_ELASTIC_MAX')
-    elastic_end = services_src.index('/* Optional services', elastic_start)
-    elastic_code = services_src[elastic_start:elastic_end]
     for mode, declared, want_open, want_closed in (('dynamic', 0, '0x3Cu', '0x3Eu'), ('declared', 2, '0x3Cu', '0x3Cu')):
         src = args.output / ('elastic-pool-%s.c' % mode)
         src.write_text('''#include <assert.h>
@@ -265,7 +261,7 @@ int main(void)
 #include <stdint.h>
 #include <stdio.h>
 #define configNUMBER_OF_CORES 8
-#define OS_NPU_CORE 1u
+#define SUNSTONE_OS_TASK_H /* Model the scheduler operations below. */
 #define taskSCHEDULER_NOT_STARTED 0
 #define taskSCHEDULER_RUNNING 1
 typedef struct fake_task { uint32_t affinity; } *TaskHandle_t;
@@ -278,7 +274,7 @@ static void vTaskCoreAffinitySet(TaskHandle_t t, uint32_t mask) { assert(crit_de
 #include "a733_rt_partition.h"
 #include "sunstone_npu_queue.h"
 __attribute__((weak)) const struct ss_npu_queue_edges ss_npu_queue_edges = { NULL, %d };
-''' % declared + elastic_code + '''
+#include "elastic-pool.c"
 int main(void) {
     struct fake_task t1 = {0}, t2 = {0}, t3 = {0};
     assert(os_elastic_pool_mask() == %s);
@@ -295,11 +291,11 @@ int main(void) {
     assert(crit_depth == 0);
     return 0;
 }
-''' % (want_closed, want_closed, want_closed, want_open, want_open, want_open, want_open,
+''' % (declared, want_closed, want_closed, want_closed, want_open, want_open, want_open, want_open,
        want_closed, want_closed, want_closed, want_closed))
         exe = args.output / ('elastic-pool-%s' % mode)
         r = subprocess.run([str(harness.CLANG), '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', *harness.SANITIZE,
-                            '-DA733_SMP_ELASTIC_POOL=1', '-I' + str(ROOT / 'include'), str(src), '-o', str(exe)],
+                            '-DA733_SMP_ELASTIC_POOL=1', '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'), str(src), '-o', str(exe)],
                            capture_output=True, text=True, cwd=ROOT, env=harness.environment())
         print(r.stdout + r.stderr, end='')
         r.check_returncode()

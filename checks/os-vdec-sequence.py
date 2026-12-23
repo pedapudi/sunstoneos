@@ -364,7 +364,6 @@ def run(elf, codec, scenario, reference):
             hook_addresses(uc, {image.address('video_unit_open_pass')}, lambda m, a, s, u: restart(m))
             if 'buffer' in layout:
                 # In a combined image, cross a JPEG session before decoding again.
-                hook_addresses(uc, {image.address("video_unit_owner_us")}, lambda m, a, s, u: ret(m, state["time"]))
                 post('CALL_OPEN', state['time'] + base.OPEN_ALLOWANCE_US, selected=1)
                 call(task, 0)
                 assert answer() == (1, 1) and get(vd+layout['codec']) == 1

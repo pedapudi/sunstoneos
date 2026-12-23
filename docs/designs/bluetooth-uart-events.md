@@ -328,10 +328,10 @@ for 480 MHz and 12 for 600 MHz. That makes 3.125 Mbaud the highest exact
 host setting within that maximum. This calculation holds the PLL and
 its output dividers at their admitted settings. [Board clock audit](../clock-audit.md#memory-and-buses)
 
-Every OS image defaults `SUNSTONE_A733_BLUETOOTH_UART_BAUD` and
-`AIC8800_BT_UART_DEFAULT_BAUD` to 3,125,000 baud; an image can override
+The firmware loader and Bluetooth service share the 3,125,000 baud default
+from `AIC8800_BT_UART_DEFAULT_BAUD`. A measurement build can set
 `SUNSTONE_A733_BLUETOOTH_UART_BAUD` to any exact rate from 1,500,000 to
-3,250,000 baud for measurement. The standalone and attached headset profiles
+3,250,000 baud. The standalone and attached headset profiles
 keep their authenticated 1,500,000 baud setting explicitly. For any rate above
 1,500,000 baud, the radio owner takes a shared PLL_PERI0 lease and exclusive
 APB_UART and UART1 leases. It proves the selected leaf is active in integer

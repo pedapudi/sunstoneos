@@ -711,7 +711,9 @@ partition:
 2. **The files.** `apps/os/card.py files TARGET --firmware-for ELF
    --radio-profile PROFILE --file input/NAME=FILE ...` writes the radio firmware
    and profile under `/sunstone/firmware/` and each input under `/input/`, into
-   a mounted partition directory or a card image. `tools/sunstone.py card init`
+   a mounted partition directory or a card image. For a [build without a radio](os-image.md#choosing-device-support),
+   omit `--firmware-for` and `--radio-profile`. A Wi-Fi build without Bluetooth
+   still needs the shared firmware. `tools/sunstone.py card init`
    writes the Wi-Fi credentials, SSH keys and board name.
 3. **The boot.** On power-up stage 2 loads the slot and writes the contract with
    `boot_source` 1. The OS mounts the partition, starts the application, and

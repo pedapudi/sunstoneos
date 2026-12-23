@@ -11,6 +11,7 @@ prints the command. CMake resolves application checkouts when it runs.
 Build the target afterwards with the same PATH, for example
     PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build BUILD --target sunstone-a733-os -j8
 """
+from fnmatch import fnmatchcase
 import os
 from pathlib import Path
 import re
@@ -30,10 +31,15 @@ def command(source, build, extra, cache=dependencies.CACHE):
     # Respect the last -D and CMake's remembered device choices on reconfigure.
     settings = build / 'CMakeCache.txt'
     values = {}
-    if settings.is_file():
+    if '--fresh' not in extra and settings.is_file():
         values.update(re.findall(r'^(SUNSTONE_(?:GPU|RADIO|BLUETOOTH)):[^=]+=(.*)$', settings.read_text(), re.M))
     given = set()
-    for item in extra:
+    options = iter(extra)
+    for item in options:
+        if item in ('-D', '-U'):
+            item += next(options, '')
+        if item.startswith('-U'):
+            values = {key: value for key, value in values.items() if not fnmatchcase(key, item[2:])}
         match = re.fullmatch(r'-D(\w+)(?::[^=]*)?=(.*)', item)
         if match:
             name, value = match.groups()

@@ -2,16 +2,7 @@
 #define SUNSTONE_OS_NPU_H
 #include "npu_runtime.h"
 #include "sunstone_app.h"
-/* The image links no graph (applications register them at run time). */
-#ifndef OS_NPU_CORE /* the host build of the queue's open path (checks/os-npu-service.py) has one core */
-#define OS_NPU_CORE 1u
-#endif
-/* The core that the NPU's interrupt is routed to and on which the EL0 queue accepts a submission. It is the one source of
- * ss_npu_core (apps/os/application.c) and of the queue's own test (apps/os/npu-queue.c). */
-static inline unsigned os_npu_queue_core(void){return OS_NPU_CORE;}
-/* The affinity of the NPU's boot, client and runtime tasks (apps/os/npu.c): the interrupt's core, since the callbacks of
- * platform/a733/npu_irq.c refuse any other. */
-#define OS_NPU_AFFINITY (1u<<OS_NPU_CORE)
+#include "npu-placement.h"
 /* The NPU's memory is taken from the unified memory ledger at the service's first open (ss_npu_open; construct in
  * apps/os/npu.c): the reservation the runtime's layout of the declaration needs, as memory the application holds (its
  * tensor and ring windows are in it); the EL1-private state and metadata come from kernel-owned ledger memory. */

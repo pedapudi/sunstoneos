@@ -129,6 +129,12 @@ def main():
     args = ['-DFREERTOS_DIR=/elsewhere', '-DSUNSTONE_GPU:BOOL=OFF']
     command = configure.command(source, lean, args, cache)
     assert not any(arg.startswith(('-DSUNSTONE_RSN_DIR=', '-DSUNSTONE_GPU_FIRMWARE=', '-DSUNSTONE_BT_')) for arg in command)
+    for reset in (['--fresh'], ['-U', 'SUNSTONE_RADIO']):
+        try:
+            configure.command(source, lean, args + reset, cache)
+            raise AssertionError('re-enabling the radio should require its dependencies')
+        except dependencies.MissingDependency as error:
+            assert 'rsn' in str(error)
     passed.append('omitted devices need no firmware or radio libraries, including on reconfigure')
     try:
         configure.command(source, out / 'build', [], cache)

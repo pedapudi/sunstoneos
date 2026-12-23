@@ -19,7 +19,7 @@ Terms used throughout:
 - **Elastic A55 pool.** The A55 application cores (`A733_SMP_ELASTIC_MASK`, cores 1 to 5 by default) minus declared
   real-time cores (`ss_rt_cores`) and minus core 1 (`OS_NPU_CORE`) while the NPU is open or declares a direct queue
   (`ss_npu_queue_edges`). Heavy movable OS owners run here (`os_elastic_affinity()`, `os_elastic_track()` in
-  `apps/os/services.c`).
+  `apps/os/elastic-pool.c`).
 - **Movable service.** A service task whose handler exclusion holds across cores, so its interrupt stays statically
   routed to core 0 while the owner runs on the service mask or the elastic A55 pool.
 - **Bound service.** A service task pinned to core 0 (same-core IRQ exclusion or core-0 contract) or to `OS_NPU_CORE`.
@@ -47,7 +47,7 @@ Terms used throughout:
    `SUNSTONE_A733_ELASTIC_POOL=OFF`), no core is dedicated (`A733_SMP_DEDICATED_MASK = 0`), INTID 194 and INTID 35 route
    statically to core 0, and `board-radio`, `board-usb2`, `os-video-decode`, `os-video-encode`, `os-g2d`,
    `os-deinterlace`, `os-ssh` and `os-python` run on the elastic A55 pool (`os_elastic_affinity()`, tracked by
-   `apps/os/services.c`). Opening the NPU removes core 1 (`OS_NPU_CORE`) from every tracked elastic owner and closing
+   `apps/os/elastic-pool.c`). Opening the NPU removes core 1 (`OS_NPU_CORE`) from every tracked elastic owner and closing
    restores it; an image declaring `ss_npu_queue_edges` excludes core 1 from boot. `a733_radio_events_begin` checks
    INTID 194's route against `a733_radio_irq_core` and the running core against `a733_radio_owner_mask`
    (`A733_SMP_RADIO_OWNER_MASK`). Disabling `SUNSTONE_A733_ELASTIC_POOL` restores the pinned core-5 radio placement
