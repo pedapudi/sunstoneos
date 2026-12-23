@@ -137,6 +137,7 @@ void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c)
     }
     catalog.modes=count;
     atomic_fetch_add_explicit(&catalog.count,1,memory_order_release);
+    os_usb_changed();
 }
 /* The modes' sequence count when they are readable, or 0 while the owner writes them or none is published. */
 static unsigned catalog_begin(void)
@@ -181,6 +182,7 @@ int ss_usb_camera_select(const struct ss_usb_camera_mode *want,struct ss_usb_cam
     }
     atomic_store_explicit(&camera_want,1ull<<63|(unsigned long long)w.format<<48|(unsigned long long)w.width<<32|
         (unsigned long long)w.height<<16|w.fps_max,memory_order_release);
+    if(os_usb_service_camera_depth())os_usb_wake();
     *chosen=found;return 1;
 }
 void os_usb_service_camera_want(struct ss_usb_camera_mode *want)

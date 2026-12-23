@@ -45,7 +45,9 @@ void ss_obs_retire(struct ss_obs_writer *w)
 void usb2_native_mapping_check(void){assert(0);}
 void usb2_source_reference(uint32_t *p){(void)p;assert(0);}
 /* No input queue is opened: the classes reach this fixture's own input callback. */
-static unsigned camera_opened;
+static unsigned camera_opened,changes,wakes;
+static void changed(void *context){(void)context;++changes;}
+static void wake(void *context){(void)context;++wakes;}
 int os_memory_held_acquire(uint64_t bytes,unsigned access,void **base)
 {(void)access;assert(camera_opened);*base=calloc(1,bytes);assert(*base);return 0;}
 int os_memory_held_release(void *base){(void)base;assert(0);return -1;}
@@ -138,7 +140,7 @@ static void make_configuration(void)
         configuration[4]=2;
         const uint8_t vc[]={9,4,0,0,0,14,1,0,0,13,0x24,1,0x10,1,13,0,0,0,0,0,1,1};
         const uint8_t vs[]={9,4,1,0,0,14,2,0,0};
-        const uint8_t format[]={27,0x24,4,1,1,'Y','U','Y','2',0,0,0x10,0,0x80,0,0,0xaa,0,0x38,0x9b,0x71,16,1,0,0,0,0};
+        const uint8_t format[]={27,0x24,4,1,fixture_class==3?2:1,'Y','U','Y','2',0,0,0x10,0,0x80,0,0,0xaa,0,0x38,0x9b,0x71,16,1,0,0,0,0};
         uint8_t frame[30]={30,0x24,5,1,0,0x80,2,0xe0,1};
         put32(frame+9,147456000);put32(frame+13,147456000);
         put32(frame+17,614400);put32(frame+21,400000); /* A default interval that the list does not have. */frame[25]=1;put32(frame+26,333333);
@@ -150,6 +152,11 @@ static void make_configuration(void)
             frame[2]=7;append(mjpeg,sizeof(mjpeg));
         }else append(format,sizeof(format));
         append(frame,sizeof(frame));
+        if(fixture_class==3){
+            frame[3]=2;put32(frame+5,320u|(240u<<16));
+            put32(frame+9,36864000);put32(frame+13,36864000);put32(frame+17,153600);
+            append(frame,sizeof(frame));
+        }
         if(fixture_class==4){
             /* Keep descriptor order: remove the final alternate-zero interface
              * by rebuilding the stream section, preserving its class facts. */
@@ -181,7 +188,7 @@ static unsigned generic_control_data(uint8_t *p,unsigned count)
         unsigned size=request[3]==1?sizeof(dev):request[3]==2?configuration_bytes:request[3]==0x22?(hid_large?extended_hid_bytes:sizeof(keyboard_descriptor)):sizeof(language);
         assert(count<=size);memcpy(p,src,count);
     }else if(fixture_class>=3&&request[0]==0xa1&&request[1]==0x81){
-        assert(count==34);memcpy(p,probe,count);put32(p+18,614400);
+        assert(count==34);memcpy(p,probe,count);put32(p+18,probe[3]==2?153600:614400);
         put32(p+4,333330); /* The interval it will use, rounded from the one asked for. */put32(p+22,fixture_class==4?4096:3072);
     }else if(fixture_class==2){
         /* CP210x's initialization reads flow control and part identity. */
@@ -191,7 +198,7 @@ static unsigned generic_control_data(uint8_t *p,unsigned count)
 }
 static unsigned camera_payload(uint8_t *p,unsigned capacity)
 {
-    unsigned total=fixture_class==5?4:614400;
+    unsigned total=fixture_class==5?4:get32(probe+18);
     assert(capacity>=2);unsigned left=total-payload_bytes,bytes=capacity-2;
     if(bytes>left)bytes=left;p[0]=2;p[1]=(uint8_t)(bytes==left?2:0);
     for(unsigned i=0;i<bytes;++i)p[2+i]=(uint8_t)((payload_bytes+i)*17+3);
@@ -322,7 +329,11 @@ static void os_usb_camera_native_release(uint64_t);
 #include "usb-client-camera.inc"
 #undef board
 static void released(void *context,unsigned device,uint64_t token)
-{(void)context;assert(device==OS_USB_SERIAL);os_usb_serial_native_release(token);}
+{
+    (void)context;
+    if(device==OS_USB_CAMERA)os_usb_camera_native_release(token);
+    else {assert(device==OS_USB_SERIAL);os_usb_serial_native_release(token);}
+}
 static int write_serial(unsigned n,uint64_t sequence,const void *data,size_t bytes)
 {if(direct_write)assert(gate_held);return os_usb_serial_native_write(n,sequence,data,bytes);}
 extern bool model_usb_address_space(unsigned slots);
@@ -512,7 +523,7 @@ int main(int argc,char **argv)
     }
     fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
-    const struct os_usb_service_ops ops={.release=released,.write=write_serial,
+    const struct os_usb_service_ops ops={.release=released,.write=write_serial,.changed=changed,.wake=wake,
         .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL,
         .control=os_usb_serial_native_control,.configured=os_usb_serial_native_configured,.cancel=os_usb_serial_native_cancel};os_usb_service_init(&ops,NULL);
     strange=!strcmp(argv[1],"serial-strange-value")?1:!strcmp(argv[1],"serial-strange-class")?2:
@@ -657,19 +668,26 @@ int main(int argc,char **argv)
         }
         if(fixture_class==6){assert(a733_usb2_camera_start(&n)==-1&&!n.failed);puts("PASS explicit MJPEG selection refuses an unsupported encoding");return 0;}
         assert(a733_usb2_camera_start_depth(&n,A733_XHCI_ISOCH_BUFFERS)==-1);
-        const int refused=!strcmp(argv[1],"iso-depth-refused");
-        assert(a733_usb2_camera_start_depth(&n,refused?6:4)==1);
-        if(refused){
-            int r=1;
-            for(unsigned k=0;k<20000&&r==1&&!n.failed;++k){
-                poll();r=a733_usb2_camera_start_depth(&n,6);
-            }
-            assert(r==-1&&!n.failed&&!packets&&!a733_usb2_camera_mode(&n)&&a733_usb2_camera_stage(&n)==8);
-            /* Another selection starts again without the camera being plugged in again. */
-            assert(a733_usb2_camera_select(&n,SUNSTONE_UVC_YUYV,0,0,0)&&a733_usb2_camera_start_depth(&n,6)==1);
-            puts("PASS negotiated isochronous frame depth exceeding DMA page backing is refused");
+        if(!strcmp(argv[1],"iso-depth-refused")){
+            struct ss_usb_camera_frame frame;
+            struct ss_usb_camera_mode chosen,want={.width=320};
+            camera_poll();assert(changes==1&&ss_usb_camera_modes(NULL,0)==2);
+            unsigned before=control_count;
+            camera_opened=1;assert(ss_usb_camera_open(6)==1);
+            for(unsigned k=0;k<20000&&!camera_ended&&!n.failed;++k){poll();camera_poll();}
+            /* The larger mode ends after SET_CUR and GET_CUR. No COMMIT or second PROBE. */
+            assert(camera_ended==2&&!n.failed&&!packets&&control_count==before+2);
+            assert(changes==2&&ss_usb_camera_acquire(&frame)==-1&&a733_usb2_camera_stage(&n)==8);
+            before=wakes;
+            assert(ss_usb_camera_select(&want,&chosen)==1&&wakes==before+1);
+            for(unsigned k=0;k<20000&&!frame_sent&&!n.failed;++k){poll();camera_poll();}
+            assert(!n.failed&&!usb_failures&&ss_usb_camera_acquire(&frame)==1);
+            assert(frame.width==320&&frame.height==240&&frame.bytes==153600);
+            assert(ss_usb_camera_release(frame.token)==1);os_usb_service_dispatch();assert(!usb_failures);
+            puts("PASS a refused VGA queue wakes the application and a smaller mode delivers a frame");
             return 0;
         }
+        assert(a733_usb2_camera_start_depth(&n,4)==1);
         const struct sunstone_uvc_frame *f=NULL;
         if(fixture_class==5)assert(a733_usb2_camera_select(&n,SUNSTONE_UVC_MJPEG,0,0,0));
         for(unsigned k=0;k<20000&&!f&&!n.failed;++k){poll();f=a733_usb2_camera_acquire(&n);}
