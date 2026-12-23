@@ -111,9 +111,10 @@ static const struct twi twi9={UINT32_C(0x02519000),CCU+0xea4,52,100000,A733_CLOC
 
 /* The longest fixed call is the open or the start (device-owner.h bound_us): the power domain, the leases of the clock and
  * the pins and their return, the register-lock updates of the CSIC's gates and resets, the settles of the PLL, the TWI
- * and the sensor's stop, and the open-time chip-ID probe across both PWDN polarities (up to 52 ms of holds, 150 ms in
- * all). A start adds the time its caller gave it. */
-#define CAMERA_BOUND_US (OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US+150000u)
+ * and the sensor's stop. Probing both polarities can take five PWDN writes in addition to the four clock and pin
+ * lease operations. The 150 ms includes 52 ms of holds and six chip-ID reads of up to 10 ms each.
+ * A start adds the time its caller gave it. */
+#define CAMERA_BOUND_US (OS_OWNER_POWER_US+(4u+5u)*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US+150000u)
 static struct os_owner owner={.bound_us=CAMERA_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(camera, owner_tcb);
@@ -161,11 +162,12 @@ static int set(uintptr_t a,uint32_t mask,uint32_t value)
 
 /* --- pins ------------------------------------------------------------------------------------------------------- */
 /* PWDN asserted (sensor powered down) or released; polarity is the board default or what open's probe found. */
-static int pwdn(int asserted)
+static int pwdn(int asserted,uint64_t deadline)
 {
     const struct camera_gpio *g=&cam.bus->pwdn;
     const uint32_t mask=BIT(g->pin);
-    return os_owner_pins_write(&cam.pins,g->bank,mask,(asserted?cam.pwdn_active_high:!cam.pwdn_active_high)?mask:0);
+    const int high=asserted?cam.pwdn_active_high:!cam.pwdn_active_high;
+    return os_owner_pins_write(&cam.pins,g->bank,mask,high?mask:0,deadline);
 }
 /* The connector's pins, each in its function: ten CSI lanes, the sensor clock, PWDN as an output driven asserted, and
  * the I2C pair with the SoC pull-up. Drive levels follow the board device tree (MCLK 20 mA; TWI11 10 mA, TWI9 40 mA). */
@@ -226,13 +228,13 @@ static int s_now(void *c,uint64_t *now){(void)c;*now=os_owner_now_us();return 1;
 static int s_acquire(void *c,uint64_t deadline,uint64_t *token){(void)c;(void)deadline;*token=1;return 1;}
 static int s_line(void *c,uint64_t token,enum ov5640_line line,int asserted,uint64_t deadline)
 {
-    (void)c;(void)token;(void)deadline;
+    (void)c;(void)token;
     /* This board wires no reset line (ov5640_pwdn_only), so the driver never asks for it. */
     if(line!=OV5640_PWDN_LINE)return -1;
-    return pwdn(asserted)?1:-1;
+    return pwdn(asserted,deadline)?1:-1;
 }
 static int s_pwdn(void *c,uint64_t token,int asserted,uint64_t deadline)
-{(void)c;(void)token;(void)deadline;return pwdn(asserted)?1:-1;}
+{(void)c;(void)token;return pwdn(asserted,deadline)?1:-1;}
 static int s_read(void *c,uint64_t token,uint8_t address,uint16_t reg,uint8_t *value,uint64_t deadline)
 {
     (void)c;(void)token;
@@ -259,7 +261,7 @@ static int s_block(void *c,uint64_t token,uint8_t address,uint16_t reg,const uin
 /* The receiver, VIPP and DMA are armed before the driver's start reaches this step. */
 static int s_receiver(void *c,uint64_t token,uint64_t receiver,const struct camera_mode *mode,uint64_t deadline)
 {(void)c;(void)token;(void)receiver;(void)mode;(void)deadline;return 1;}
-static int s_release(void *c,uint64_t token,uint64_t deadline){(void)c;(void)token;(void)deadline;return pwdn(1)?1:-1;}
+static int s_release(void *c,uint64_t token,uint64_t deadline){(void)c;(void)token;return pwdn(1,deadline)?1:-1;}
 /* The bound on the sensor's stop: OV5640 writes 0x300e and 0x4202 and reads both back (4 transfers, 172 bit times);
  * OV5647 writes 0x4800, 0x4202 and 0x300d and reads all three back (6 transfers, 258 bit times). On the wire a write
  * is 38 bit times and a read 48. Each transfer ends in an interrupt that wakes this task, which a ready task of equal
@@ -306,22 +308,22 @@ static int probe_sensor(void)
     const unsigned polarities[2]={cam.bus->pwdn.active_high?1u:0u,cam.bus->pwdn.active_high?0u:1u};
     for(unsigned p=0;p<2;++p){
         cam.pwdn_active_high=polarities[p];
-        if(!pwdn(1))return -1;
+        if(!pwdn(1,OS_NO_DEADLINE_US))return -1;
         os_owner_sleep_us(5000);
-        if(!pwdn(0))return -1;
+        if(!pwdn(0,OS_NO_DEADLINE_US))return -1;
         os_owner_sleep_us(21000);
         uint16_t id=0;
         if(p==0&&probe_read_id(0x3cu,&id)==1&&id==0x5640u){
             cam.sensor_kind=SENSOR_OV5640;cam.info.sensor_id=0x5640u;
-            return pwdn(1)?1:-1;
+            return pwdn(1,OS_NO_DEADLINE_US)?1:-1;
         }
         if(probe_read_id(OV5647_I2C_ADDR,&id)==1&&id==OV5647_CHIP_ID){
             cam.sensor_kind=SENSOR_OV5647;cam.info.sensor_id=OV5647_CHIP_ID;
-            return pwdn(1)?1:-1;
+            return pwdn(1,OS_NO_DEADLINE_US)?1:-1;
         }
     }
     cam.pwdn_active_high=cam.bus->pwdn.active_high;
-    return pwdn(1)?0:-1;
+    return pwdn(1,OS_NO_DEADLINE_US)?0:-1;
 }
 
 /* --- clocks, resets and the analog PHY ---------------------------------------------------------------------------- */
@@ -856,7 +858,7 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
                ov5647_stop(&cam.sensor.ov5647,os_owner_now_us()+sensor_stop_us())==1)(void)sensor_run();
         }else if(cam.sensor.ov5640.state==OV5640_STREAMING&&
                  ov5640_stop(&cam.sensor.ov5640,os_owner_now_us()+sensor_stop_us())==1)(void)sensor_run();
-        if(!pwdn(1))note(F_SENSOR,0xfe);
+        if(!pwdn(1,OS_NO_DEADLINE_US))note(F_SENSOR,0xfe);
         cam.sensor_on=0;
     }
     if(!detach_capture(bad)){a->keep_memory=1;retain();return -1;}
@@ -1041,7 +1043,7 @@ static int stop_op(void *p)
          ov5640_close(&cam.sensor.ov5640,os_owner_now_us()+OS_OWNER_LEASE_US)==1&&sensor_run()==1);
     if(!stopped){
         note(F_SENSOR,0x300u|sensor_state());ok=0;
-        if(!pwdn(1))note(F_SENSOR,0xfe);  /* the driver faulted before its release: power the sensor down here */
+        if(!pwdn(1,OS_NO_DEADLINE_US))note(F_SENSOR,0xfe);  /* the driver faulted before its release: power the sensor down here */
     }
     cam.sensor_on=0;
     if(!detach_capture(bad)){retain();return -1;}

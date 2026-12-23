@@ -138,8 +138,8 @@ int os_owner_pins(uint64_t owner_id, const struct a733_pin_request_banked *, uns
     struct a733_pin_lease_banked *, int *retained);
 /* Return the pins to the state they held before the lease; 1 released. */
 int os_owner_pins_release(struct a733_pin_lease_banked *);
-/* Drive the leased GPIO outputs in mask of one bank to levels; 1 written and read back. */
-int os_owner_pins_write(const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask, uint32_t levels);
+/* Drive leased outputs and verify by readback. Stop at the earlier of until or the lease timeout. */
+int os_owner_pins_write(const struct a733_pin_lease_banked *, unsigned bank, uint32_t mask, uint32_t levels, uint64_t until);
 /* The programmed state of PMIC output rail (enum a733_rail) under a shared lease of it, which the caller keeps until
  * os_owner_rail_release so that no other owner switches the output off or changes it meanwhile: whether the output is
  * enabled and its decoded setpoint in microvolts. A PMIC read proves programmed values only, not the voltage on the

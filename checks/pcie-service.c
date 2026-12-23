@@ -490,8 +490,9 @@ int os_owner_pins_release(struct a733_pin_lease_banked *l)
     if(inject(RELEASE_PINS))return 0;
     perst_leased=0;l->id=0;return 1;
 }
-int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint32_t mask,uint32_t levels)
+int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint32_t mask,uint32_t levels,uint64_t until)
 {
+    assert(until==OS_NO_DEADLINE_US);
     assert(l->id==7&&perst_leased&&bank==A733_PIN_D&&(mask==B(22)||mask==B(23))&&!(levels&~mask));
     if(mask==B(23)){
         if(levels){assert(!perst_high&&!pwren_high);pwren_high=1;powered_at=now_us;}

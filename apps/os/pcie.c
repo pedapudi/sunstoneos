@@ -224,8 +224,8 @@ static int hold_reset(void)
         os_owner_wr(LTSSM,os_owner_rd(LTSSM)&~1u);
     }
     /* PERST# asserted, then the slot's power off (CEM: PERST# goes low before the power leaves its tolerance). */
-    if(port.perst.id&&(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),0)||
-                       !os_owner_pins_write(&port.perst,A733_PIN_D,B(PWREN),0))){note(F_PINS,1);return 0;}
+    if(port.perst.id&&(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),0,OS_NO_DEADLINE_US)||
+                       !os_owner_pins_write(&port.perst,A733_PIN_D,B(PWREN),0,OS_NO_DEADLINE_US))){note(F_PINS,1);return 0;}
     /* The subsystem's registers answer only while the SERDES clock runs, which a failed take_clock can leave off. */
     const int serdes=serdes_ready();
     if(serdes&&(os_owner_rd(SUBSYS_PCIE)&(7u<<16))==(7u<<16)){
@@ -355,12 +355,12 @@ int os_pcie_port_open(void)
     int retained=0;
     if(!os_owner_pins(OWNER_ID,pins,2,&port.perst,&retained)){note(F_PINS,(uint32_t)retained);(void)stop();return -1;}
     if(!hold_reset()){(void)stop();return -1;}
-    if(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PWREN),B(PWREN))){note(F_PINS,3);(void)stop();return -1;}
+    if(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PWREN),B(PWREN),OS_NO_DEADLINE_US)){note(F_PINS,3);(void)stop();return -1;}
     port.powered_at=os_owner_now_us();
     if(!bring_up()||!root_setup()){(void)stop();return -1;}
     const uint64_t hold_from=port.powered_at>port.locked_at?port.powered_at:port.locked_at;
     if(os_owner_now_us()<hold_from+PERST_HOLD_US)os_owner_sleep_us(hold_from+PERST_HOLD_US-os_owner_now_us());
-    if(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),B(PERST))){note(F_PINS,2);(void)stop();return -1;}
+    if(!os_owner_pins_write(&port.perst,A733_PIN_D,B(PERST),B(PERST),OS_NO_DEADLINE_US)){note(F_PINS,2);(void)stop();return -1;}
     const uint64_t released=os_owner_now_us();
     os_owner_wr(LTSSM,os_owner_rd(LTSSM)|1u);
     if(!os_pcie_settled(LINK,3,3,released+READY_US))return stop()?0:-1;

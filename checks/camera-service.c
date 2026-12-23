@@ -27,9 +27,11 @@ static unsigned os_pck_media_client(enum os_pck_media_client r){assert(r==OS_PCK
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
 #define configTICK_RATE_HZ 1000 /* include/FreeRTOSConfig.h; this check's FreeRTOS.h stub has no configuration */
 #include "a733_pins.h"
+static uint64_t now_us=1000;
 static int pwdn_level=-1, pins_held, pin_writes;
-int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
+int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels,uint64_t until)
 {
+    if(until<=now_us)return 0;
     assert(pins_held&&lease->id==1&&bank==A733_PIN_E&&mask==(1u<<6));
     pwdn_level=levels?1:0;++pin_writes;
     return 1;
@@ -90,7 +92,6 @@ static int csic_clocked(uintptr_t a)
 static const uint32_t ccu_route[4]={3u,BIT(8)|BIT(0),0x33u,BIT(16)|BIT(8)|BIT(0)};
 static int ccu_open_for_route(void)
 {for(unsigned i=0;i<4;++i)if(get(CSIC_CCU+4u*i)!=ccu_route[i])return 0;return 1;}
-static uint64_t now_us=1000;
 static unsigned ccu_writes, events;
 /* When the module clocks last opened, the CSIC CCU enables at the last CSI reset assertion, and a CSIC CCU that
  * ignores writes. */
@@ -625,6 +626,9 @@ int main(int argc,char **argv)
     /* Open: from the running state, gates closed and resets asserted, pins, resets released, analog setup, the I2C
      * interrupt, the sensor clock. */
     assert(ss_csi_camera_open(0,25000000u,&camera)==1&&owner_starts&&readied&&clock_held&&pins_held);
+    const int before=pin_writes;
+    assert(s_line(NULL,1,OV5640_PWDN_LINE,0,now_us)==-1&&s_pwdn(NULL,1,0,now_us)==-1);
+    assert(s_release(NULL,1,now_us)==-1&&pin_writes==before);
     printf("open order %s\n",trace);
     assert(!strcmp(trace,"hPrcaimS"));
     /* The CSIC CCU as the vendor leaves it for this route (apps/os/camera.c, ccu_open): mode 3, combo and parser 0,

@@ -263,15 +263,17 @@ int os_owner_pins_release(struct a733_pin_lease_banked *lease)
     *lease=(struct a733_pin_lease_banked){0};
     return 1;
 }
-int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels)
+int os_owner_pins_write(const struct a733_pin_lease_banked *lease,unsigned bank,uint32_t mask,uint32_t levels,uint64_t until)
 {
     uint64_t now;
     if(a733_counter_clock_now(&providers.shared.counter,&now)!=1)return 0;
-    const uint64_t limit=now+OS_OWNER_LEASE_US;
+    if(now>=until)return 0;
+    const uint64_t limit=until-now<OS_OWNER_LEASE_US?until:now+OS_OWNER_LEASE_US;
     for(;;){
         const enum a733_pins_result r=a733_pins_write_outputs(&providers.shared.pins,lease,bank,mask,levels,limit);
         if(r==A733_PINS_OK)return 1;
         if(r!=A733_PINS_BUSY||a733_counter_clock_now(&providers.shared.counter,&now)!=1||now>=limit)return 0;
+        if(limit-now<=50)return 0;
         os_owner_sleep_us(50);
     }
 }
