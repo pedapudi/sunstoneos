@@ -1556,7 +1556,7 @@ static void camera_control_done(void *context,unsigned result,size_t actual)
         }
         camera.control_pending=1;
         if(!transport_control(&host->transport,(uint8_t)camera.address,camera.negotiation.setup,
-            camera.negotiation.data,camera_control_done,NULL)){camera.failed=1;camera.starting=0;}
+            camera.negotiation.data,camera_control_done,NULL)){camera.control_pending=0;camera.failed=1;camera.starting=0;}
         return;
     }
     const struct sunstone_uvc_alt *a=&camera.negotiation.alt;
