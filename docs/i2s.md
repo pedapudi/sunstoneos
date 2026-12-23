@@ -96,8 +96,9 @@ words with the integers 1 through 4,096. This checks three boundaries
 and reuse of both pages. The fifth DMA queue end leaves at most 129
 frames outstanding, so all four captured periods must have passed through
 the serializer. The application stops during the sixth period. Check
-`stream_periods` for 4 and `mismatches` for 0. This internal check leaves
-header timing and performance at other rates open.
+`stream_periods` for 4 and `mismatches` for 0. [Internal loopback](evidence/audio.jsonl)
+verified this sequence at 16 kHz mono (record `1798000995892819586-72d6741a`).
+Stereo streaming, other rates and external clock timing remain unverified.
 
 Each stereo request ends one frame into a new DMA burst. The check compares
 514 sample words in FIFO order, then six padding words and eight silent
