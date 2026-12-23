@@ -170,7 +170,7 @@ def check_camera_window(out):
     else:
         raise AssertionError('short YU12 output accepted')
     for case, status, count in [('allocate', -6, 0), ('open', -7, 0), ('release', -5, 1),
-                                ('bad-slice', -10, 1), ('bad-shape', -10, 1), ('oversize', -10, 1),
+                                ('bad-slice', -10, 1), ('short-slice', -10, 1), ('bad-shape', -10, 1), ('oversize', -10, 1),
                                 ('decode', -8, 1), ('wrong-size', -9, 1), ('stale', -9, 1),
                                 ('late', 1, 1), ('disconnect', -2, 2), ('close', 1, 2)]:
         stats, saved, pixels, luma = host['unpack_result'](run(case))

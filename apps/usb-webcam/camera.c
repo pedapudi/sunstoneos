@@ -1,5 +1,5 @@
 #include "control.h"
-#include "sunstone_app.h"
+#include "sunstone_usb_camera.h"
 #include "sunstone_video_decode.h"
 
 #include <string.h>
@@ -66,18 +66,18 @@ void usb_webcam_decoder_close(struct control_result *result, void *work)
 static int gather(const struct ss_usb_camera_frame *frame, uint8_t *destination)
 {
     if (frame->format != SS_USB_FRAME_MJPEG || frame->width != 1920 || frame->height != 1080 ||
-        frame->bytes < 4 || frame->bytes > CONTROL_JPEG_BYTES) return 0;
-    size_t total = 0;
-    uint8_t first[2] = {0};
-    for (size_t i = 0; i < frame->slice_count; ++i) {
-        const struct ss_usb_frame_slice *slice = &frame->slices[i];
-        if (slice->bytes > frame->bytes - total) return 0;
-        for (size_t j = 0; j < slice->bytes && total + j < sizeof(first); ++j)
-            first[total + j] = slice->data[j];
-        if (destination && slice->bytes) memcpy(destination + total, slice->data, slice->bytes);
-        total += slice->bytes;
+        frame->bytes < 4) return 0;
+    if (destination) {
+        if (!ss_usb_camera_copy(frame, destination, CONTROL_JPEG_BYTES)) return 0;
+        return destination[0] == 0xff && destination[1] == 0xd8;
     }
-    return total == frame->bytes && first[0] == 0xff && first[1] == 0xd8;
+    /* Keep the first JPEG. The USB service checks slice lengths before
+     * publication, so later frames need only a marker check across slices. */
+    const struct ss_usb_frame_slice *s = frame->slices;
+    if (frame->bytes > CONTROL_JPEG_BYTES || !s || !frame->slice_count || !s->data || !s->bytes ||
+        s->data[0] != 0xff) return 0;
+    if (s->bytes > 1) return s->data[1] == 0xd8;
+    return frame->slice_count > 1 && s[1].bytes && s[1].data && s[1].data[0] == 0xd8;
 }
 
 /* Average nonoverlapping 8 by 8 blocks of the packed 1920 by 1080 Y plane.

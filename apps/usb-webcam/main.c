@@ -21,7 +21,7 @@
  *
  * Failures: 2 the camera disconnected, 3 a frame's slices disagree with its size, 4 a
  * release refused, 5 the negotiated frame is larger than the result, 6 the selection was refused, 7 no heap. */
-#include "sunstone_app.h"
+#include "sunstone_usb_camera.h"
 #include "control.h"
 
 #include <stdlib.h>
@@ -55,6 +55,11 @@ static unsigned copied, seen;
 static uint64_t *result;
 
 static _Noreturn void fail(uint32_t detail) { ss_fail_value(detail, copied | (seen < 0xffff ? seen : 0xffff) << 16); }
+
+static void release_frame(uint64_t token)
+{
+    if (ss_usb_camera_release(token) != 1) fail(4);
+}
 
 /* The mode /input/mode names, or all zero (the largest) without that file. */
 static struct ss_usb_camera_mode wanted(void)
@@ -98,7 +103,7 @@ static int next_frame(struct ss_usb_camera_frame *frame, uint64_t not_before_us)
         if (r == 1) {
             ++seen;
             if (now_us() >= not_before_us) return 1;
-            if (ss_usb_camera_release(frame->token) != 1) fail(4);
+            release_frame(frame->token);
             continue;
         }
         if (now_us() >= give_up) return 0;
@@ -132,28 +137,26 @@ void usb_webcam_main(void)
         if (!out) {
             record_modes(&want);
             const size_t largest = frame.max_bytes > frame.bytes ? frame.max_bytes : frame.bytes;
-            if (largest > FRAME_ROOM) fail(5);
+            if (largest > FRAME_ROOM) {
+                release_frame(frame.token);
+                fail(5);
+            }
             result[3] = frame.max_bytes;
             capacity = largest <= FRAME_ROOM / FRAMES ? FRAMES * largest : FRAME_ROOM;
             uint64_t *grown = realloc(result, HEADER + LIST + capacity);
-            if (!grown) fail(7);
+            if (!grown) {
+                release_frame(frame.token);
+                fail(7);
+            }
             result = grown;
             out = (uint8_t *)result + HEADER + LIST;
         }
-        if (frame.bytes > capacity - used) {
-            ss_usb_camera_release(frame.token);
-            break;
-        }
-        size_t bytes = 0;
-        for (size_t i = 0; i < frame.slice_count; ++i) {
-            const struct ss_usb_frame_slice *slice = &frame.slices[i];
-            if (slice->bytes > frame.bytes - bytes) fail(3);
-            memcpy(out + used + bytes, slice->data, slice->bytes);
-            bytes += slice->bytes;
-            ss_progress();
-        }
-        if (bytes != frame.bytes) fail(3);
-        if (ss_usb_camera_release(frame.token) != 1) fail(4);
+        const size_t bytes = frame.bytes;
+        const int valid = ss_usb_camera_copy(&frame, out + used, capacity - used);
+        release_frame(frame.token);
+        if (bytes > capacity - used) break;
+        if (!valid) fail(3);
+        ss_progress();
         give_up = now_us() + NEXT_US;
         uint64_t *record = &result[6 + 4 * copied];
         record[0] = frame.sequence;
