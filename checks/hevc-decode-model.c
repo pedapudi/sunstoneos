@@ -46,7 +46,7 @@ static int read_hevc(void *v,uintptr_t address,uint32_t *out)
         if(m->decoding){m->decoding=0;m->status|=m->variant==1?3:m->variant==2?5:1;}
         *out=m->status|(m->variant==8&&m->picture?(1u<<20):0);return 1;
     }
-    if(address==VE+0x53c){assert(m->common.lock&&m->triggered[m->picture]);*out=m->variant==3?79:80;return 1;}
+    if(address==VE+0x53c){assert(m->common.lock&&m->triggered[m->picture]);*out=m->variant==9?544:m->variant==3?79:80;return 1;}
     return read_reg(v,address,out);
 }
 static int write_hevc(void *v,uintptr_t address,unsigned width,uint32_t value)
@@ -77,7 +77,7 @@ static uint8_t *load(const char *path,size_t *n)
 static void refused(const char *name,const uint8_t *b,size_t n,size_t first,void *w,size_t wb)
 {
     struct a733_hevc_plan plan,before;memset(&before,0xa5,sizeof(before));plan=before;
-    if(a733_hevc_parse(b,n,first,w,wb,&plan)||memcmp(&plan,&before,sizeof(plan))){fprintf(stderr,"accepted %s\n",name);abort();}
+    if(a733_hevc_parse(b,n,first,w,wb,NULL,&plan)||memcmp(&plan,&before,sizeof(plan))){fprintf(stderr,"accepted %s\n",name);abort();}
     printf("PASS parse refusal: %s\n",name);
 }
 /* First two zero bytes followed by a byte above 3: an unescaped pair. */
@@ -89,12 +89,12 @@ static size_t zero_pair(const uint8_t *b,size_t from,size_t to)
 static void parse_cases(const uint8_t *clip,size_t n,size_t first)
 {
     uint8_t *b=malloc(n+16);assert(b);struct a733_hevc_plan plan;
-    assert(a733_hevc_parse(clip,n,first,workspace,sizeof(workspace),&plan));
+    assert(a733_hevc_parse(clip,n,first,workspace,sizeof(workspace),NULL,&plan));
     const struct a733_hevc_plan clean=plan;
     size_t idr=plan.pictures[0].offset,idr_end=idr+plan.pictures[0].bytes,p=plan.pictures[1].offset;
     /* Slice data past the header may carry a valid escape, but not 03 04. */
     memcpy(b,clip,n);size_t at=idr+100;b[at-1]=0x55;b[at]=b[at+1]=0;b[at+2]=3;b[at+3]=1;
-    assert(a733_hevc_parse(b,n,first,workspace,sizeof(workspace),&plan)&&!memcmp(&plan,&clean,sizeof(plan)));
+    assert(a733_hevc_parse(b,n,first,workspace,sizeof(workspace),NULL,&plan)&&!memcmp(&plan,&clean,sizeof(plan)));
     printf("PASS parse admission: escaped slice data\n");
     b[at+3]=4;refused("emulation-prevention byte followed by 4",b,n,first,workspace,sizeof(workspace));
     memcpy(b,clip,n);at=zero_pair(b,idr+8,idr_end);assert(at);
@@ -104,7 +104,7 @@ static void parse_cases(const uint8_t *clip,size_t n,size_t first)
     memcpy(b,clip,n);b[p+1]|=0x08;refused("nonzero P layer",b,n,first,workspace,sizeof(workspace));
     memcpy(b,clip,n);b[p+1]=(uint8_t)((b[p+1]&~7u)|2);refused("P temporal layer",b,n,first,workspace,sizeof(workspace));
     memcpy(b,clip,n);b[idr]=(uint8_t)((b[idr]&0x81)|(19<<1));
-    assert(a733_hevc_parse(b,n,first,workspace,sizeof(workspace),&plan)&&plan.pictures[0].nal_type==19);
+    assert(a733_hevc_parse(b,n,first,workspace,sizeof(workspace),NULL,&plan)&&plan.pictures[0].nal_type==19);
     printf("PASS parse admission: IDR_W_RADL\n");
     memcpy(b,clip,n);b[idr]=(uint8_t)((b[idr]&0x81)|(1<<1));refused("non-IRAP first slice",b,n,first,workspace,sizeof(workspace));
     const uint8_t aud[]={0,0,1,0x46,1,0x50};memcpy(b,clip,n);memcpy(b+n,aud,sizeof(aud));
@@ -156,12 +156,42 @@ static void begin_again(struct a733_hevc_run *run,struct a733_hevc_platform *pla
  assert(!a733_hevc_begin(run,a733_video_platform_hevc_ops(),platform,job,DEADLINE));
  assert(!memcmp(run,&before,sizeof(before)));
 }
+/* The third frame of a 2048x1080 IDR/P/P stream arrives on a separate call.
+ * Its output replaces slot 0, keeping the P in slot 1 as the reference. */
+static void continue_hd(struct hevc_model *m,struct a733_hevc_platform *platform,char **args)
+{
+    size_t n;uint8_t *clip=load(args[0],&n);
+    size_t first=strtoull(args[1],NULL,0),second=strtoull(args[2],NULL,0);
+    struct a733_hevc_plan pair;
+    assert(first<second&&second<n&&a733_hevc_parse(clip,second,first,workspace,sizeof(workspace),NULL,&pair));
+    struct a733_hevc_job j={.input=clip+second,.input_bytes=n-second,.continuation=1};
+    assert(!a733_hevc_parse(clip+first,second-first,0,workspace,sizeof(workspace),&pair,&j.plan));
+    assert(a733_hevc_parse(j.input,j.input_bytes,0,workspace,sizeof(workspace),&pair,&j.plan));
+    struct a733_hevc_layout layout;assert(a733_hevc_layout(&j.plan,&layout));
+    assert(layout.luma==2048*1088&&layout.ctbs==544&&layout.bytes[HEVC_MV0]==90112);
+    for(unsigned i=0;i<HEVC_BUFFERS;++i)
+        j.buffers[i]=(struct a733_hevc_span){0x20000000+i*0x400000,layout.bytes[i]};
+    struct a733_hevc_run run={0};
+    j.buffers[HEVC_OUTPUT0].bytes-=4096;
+    assert(!a733_hevc_begin(&run,a733_video_platform_hevc_ops(),platform,&j,DEADLINE));
+    j.buffers[HEVC_OUTPUT0].bytes+=4096;
+    assert(a733_hevc_begin(&run,a733_video_platform_hevc_ops(),platform,&j,DEADLINE));
+    m->header_bits[0]=j.plan.pictures[0].header_bits;
+    int result=0;
+    for(unsigned i=0;i<8000&&!result;++i)result=a733_hevc_poll(&run);
+    assert((m->image[0][0]&0x600000)==0x200000);
+    assert(result==1&&m->image[0][0x508/4]==(2048|(1080u<<16))&&m->image[0][0x55c/4]==0);
+    assert(m->image[0][0xc4/4]==512*1088&&m->image[0][0xc8/4]==(2048|(1024u<<16)));
+    assert(m->sram[0x400/4]==2&&m->sram[0x420/4]==1&&m->sram[0xc00/4]==1);
+    assert(m->sram[0x414/4]-m->sram[0x410/4]==(2048*1088)>>8);
+    free(clip);puts("PASS 2048x1080 P after IDR/P, preceding reference only, aligned NV12, bounded motion vectors");
+}
 int main(int argc,char **argv)
 {
-    assert(argc==4);size_t n;uint8_t *clip=load(argv[1],&n);
+    assert(argc==7);size_t n;uint8_t *clip=load(argv[1],&n);
     size_t first=strtoull(argv[2],NULL,0);
     assert(a733_hevc_parser_bytes()<=sizeof(workspace));
-    struct a733_hevc_plan plan;assert(a733_hevc_parse(clip,n,first,workspace,sizeof(workspace),&plan));
+    struct a733_hevc_plan plan;assert(a733_hevc_parse(clip,n,first,workspace,sizeof(workspace),NULL,&plan));
     parse_cases(clip,n,first);
     static struct hevc_storage storage;storage_cases(&storage,clip,n,&plan);
     static const char *const names[]={"nominal IDR then P after ACK","finish with error retained",
@@ -169,7 +199,7 @@ int main(int argc,char **argv)
         "unsupported identity before memory","copy refusal retained","flush error retained",
         "P picture busy at entry retained"};
     FILE *out=NULL;
-    for(unsigned variant=0;variant<sizeof(names)/sizeof(*names);++variant){
+    for(unsigned variant=0;variant<=sizeof(names)/sizeof(*names);++variant){
         static struct hevc_model m;memset(&m,0,sizeof(m));m.variant=variant;
         setup(&m.common,variant==5?UINT64_C(0x3332100021321):UINT64_C(0x3331000021320));
         m.header_bits[0]=plan.pictures[0].header_bits;m.header_bits[1]=plan.pictures[1].header_bits;
@@ -187,6 +217,7 @@ int main(int argc,char **argv)
         struct a733_hevc_platform_ops ops={now,admit_hevc,memory_hevc,copied_hevc,enter,leave,read_hevc,write_hevc};
         struct a733_hevc_platform platform;memset(&platform,0,sizeof(platform));
         assert(a733_hevc_platform_init(&platform,&c,&ops,&m));
+        if(variant==9){continue_hd(&m,&platform,argv+4);continue;}
         struct a733_hevc_run run={0};
         struct a733_hevc_job bad=storage.job;bad.buffers[HEVC_MV1].iova=bad.buffers[HEVC_MV0].iova+4096;
         assert(!a733_hevc_begin(&run,a733_video_platform_hevc_ops(),&platform,&bad,DEADLINE));

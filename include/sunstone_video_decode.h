@@ -6,12 +6,15 @@
  * The owner handles requests in arrival order. Calls after OS shutdown begins return -1.
  *
  * Open powers PCK600 domain 2 through the shared power-domain owner, cold-starts the decoder with PLL_VE0 at 624 MHz and
- * reads its identity. The image selects JPEG, H.264 or HEVC. One open accepts multiple jobs. */
+ * reads its identity. Each open selects one linked codec for all jobs until close. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Open: power, cold start and identity. */
+/* Close successfully before switching codecs. Open without an explicit codec
+ * selects the first linked decoder in the order JPEG, H.264, HEVC. */
+enum { SS_VIDEO_DECODE_JPEG=1 };
+int ss_video_decode_open_codec_until(unsigned codec,uint64_t deadline_us);
 int ss_video_decode_open(void);
 int ss_video_decode_open_until(uint64_t deadline_us);
 /* Close: the quiesce (module gate, bus gate, reset, then PLL_VE0 disabled; domain 2 stays ON). That is the entry state of the
@@ -19,7 +22,7 @@ int ss_video_decode_open_until(uint64_t deadline_us);
  * close runs the same steps once and returns -1 with the fault kept (ss_video_decode_fault); the decoder then stays closed
  * for the rest of the board's power lifetime, and the application can end normally. */
 int ss_video_decode_close(void);
-/* One baseline JPEG picture (8-bit YCbCr 4:2:0 or horizontal 4:2:2, one interleaved scan, at most 1920 by 1080), read from input_bytes
+/* One baseline JPEG picture (8-bit YCbCr 4:2:0 or horizontal 4:2:2, one interleaved scan, up to 16384 per side and 16 MiB input), read from input_bytes
  * bytes at input_offset of the application's memory at input_base, decoded into packed active YU12 (the width by
  * height Y plane, then the Cb plane and the Cr plane, each (width+1)/2 by (height+1)/2) written at output_offset of
  * the writable memory at output_base, which must hold output_bytes >= the active bytes. Each base is the address
@@ -48,28 +51,29 @@ int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job, st
                                       uint64_t deadline_us);
 /* Copy the latest service answer, which may belong to another caller. 1 copied, 0 none yet, -1 without the service. */
 int ss_video_decode_done(struct ss_video_decode_done *out);
-/* Submit one independent Annex B sequence per call. After success or a
- * validation refusal, the same open accepts another sequence starting
- * with an IDR picture. Use the JPEG memory and deadline rules above.
- * Keep the job, input and output alive until return and the input immutable.
+/* Submit complete Annex B pictures in decoding order. Start with an IDR
+ * and parameter sets. A subsequent call on the same open may continue with
+ * P pictures that reference their predecessors. Serialize calls for one
+ * stream. Keep the input immutable until return. Use the JPEG memory and
+ * deadline rules above. The input limit is 16 MiB per call. Close before
+ * changing coded dimensions.
  *
- * H.264 Baseline admits a 48 by 32 IDR and optional P picture, at most 8192
- * bytes total and 4096 per slice. Set first_picture_bytes to zero. Each packed YU12 picture
- * takes 2304 bytes.
+ * H.264 accepts up to 16 progressive pictures per call through 1920 by 1088
+ * coded, including 1920 by 1080 with cropping. Set first_picture_bytes to
+ * zero. The parser accepts Baseline and High with CAVLC, one short-term
+ * reference and no custom scaling or weighting. The slice NAL must fit the
+ * next power of two covering one coded YU12 frame with luma stride rounded
+ * to 32 bytes (minimum 4096, maximum 4 MiB). Output is packed visible YU12.
  *
- * The H.264 image also accepts SS_VIDEO_DECODE_H264_VGA. Concatenate a
- * 640 by 480 Baseline IDR and up to 15 progressive P pictures, each referencing
- * the preceding picture. Each access unit starts with the same SPS and PPS
- * (four-byte start code on the SPS) and takes at most 524288 bytes. Number
- * pictures from zero without gaps. Set first_picture_bytes to zero. Each
- * packed YU12 picture takes 460800 bytes. Close before changing sizes.
- *
- * HEVC Main admits a 640 by 480 IDR and an optional P picture, at most
- * 262144 bytes per picture including headers. Set first_picture_bytes to
- * input_bytes for an IDR alone or to the offset of the P start code for a
- * pair. Each packed NV12 picture takes 460800 bytes.
+ * HEVC Main 8-bit accepts progressive 4:2:0, CTB64, width below 8192 and
+ * height through 4352, without cropping. Supply VPS, SPS, PPS and IDR.
+ * Set first_picture_bytes to input_bytes or the optional P start code offset.
+ * To continue on this open, pass one P referencing its predecessor and set
+ * first_picture_bytes to zero. A fresh IDR request replaces the parameter
+ * sets even on rejection. Input slots grow after drain for larger slices.
+ * Each packed NV12 picture takes width * height * 3/2 bytes.
  * All require one slice per picture and the parser's supported syntax. */
-enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265, SS_VIDEO_DECODE_H264_VGA=2641 };
+enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265 };
 #define SS_VIDEO_DECODE_MAX_PICTURES 16
 struct ss_video_decode_sequence {
     uint64_t input_base, output_base;
@@ -83,6 +87,7 @@ struct ss_video_decode_frame {
 };
 struct ss_video_decode_sequence_done {
     uint32_t pictures, picture_bytes, stray; /* stray decoder interrupts since boot */
+    uint32_t width, height; /* visible pixels */
     uint64_t requested;
     struct ss_video_decode_frame frame[SS_VIDEO_DECODE_MAX_PICTURES];
 };

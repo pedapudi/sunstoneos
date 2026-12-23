@@ -224,19 +224,20 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     def put(address, value, n=4): uc.mem_write(address, int(value).to_bytes(n, 'little'))
     def get(address, n=4): return int.from_bytes(uc.mem_read(address, n), 'little')
     config = vd + layout['config']
-    decoder = vd + layout['platform.decoder']
+    decoder = vd + layout['platform']
     unit = decoder + L['a733_video_decoder']['unit']
     def unit_field(field): return unit + L['a733_video_unit'][field]
     def config_field(field): return config + L['a733_video_platform_config'][field]
 
     owner = image.address('owner', UNIT)
 
-    def post(op, deadline=0, job=None, out=0):
+    def post(op, deadline=0, job=None, out=0, selected=0):
         """Queue an application call for the owner, as os_owner_call does, and return its address."""
         c, a = L['os_owner_call'], L['vd_call']
         for field, value, n in (('op', enums[op], 4), ('arg', VCALL, 8), ('result', 0xffffffff, 4), ('done', 0, 4),
                                 ('waiter', 0, 8), ('owner', owner, 8), ('next', 0, 8)):
             put(CALL + c[field], value, n)
+        put(VCALL + a['codec'], selected)
         put(VCALL + a['job'], job or 0, 8); put(VCALL + a['deadline'], deadline, 8); put(VCALL + a['out'], out, 8)
         put(owner + L['os_owner']['head'], CALL, 8); put(owner + L['os_owner']['tail'], CALL, 8)
         return CALL
@@ -416,7 +417,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
         assert state['translations'] == 0, (name, 'the refused client reached mapping admission')
         put(config_field('power_client'), PCK_CLIENT_ID)
     init = 'a733_video_platform_init' if codec is None else f'a733_{codec}_platform_init'
-    ops = image.address('platform_ops', UNIT) if codec is None else image.address('initialize_sequence.ops')
+    ops = image.address('platform_ops', UNIT) if codec is None else image.address('ops', f'/apps/os/video_decode_{codec}.c')
     assert call(image.address(init), decoder, config, ops, 0) == 1, (name, 'the binding refused its configuration')
     # The init checks the pages, so no hold that follows walks a page table.
     assert state['translations'] == MAPPED_PAGES, (name, 'the init must check the pages', state['translations'])
@@ -609,8 +610,10 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         address = m.reg_read(UC_ARM64_REG_X0)
         return (0xc0, *(get(address + 8 * k, 8) for k in range(3)), get(address + 24))
 
-    def unmap(m):
-        at, _ = reserved[m.reg_read(UC_ARM64_REG_X0)]
+    def release_range(m):
+        record = m.reg_read(UC_ARM64_REG_X0)
+        at, _ = reserved.pop(record)
+        put(record + L['os_iommu_iova']['masters'], 0, 2)
         span = next(span for span in alloc['spans'] if span[1] == at)
         alloc['events'].append('unmap')
         alloc['spans'].remove(span)
@@ -621,7 +624,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         assert m.reg_read(UC_ARM64_REG_X2) == 0xc0
         assert any(span[1] == at and span[3] <= size for at, size in reserved.values())
         alloc['events'].append('map')
-        alloc['spans'][:] = sorted([*alloc['spans'], span], key=lambda item: item[1])
+        alloc['spans'].insert(0, span)  # Only the input grows in this stream.
         ret(m, 1)
 
     def release(m):
@@ -640,7 +643,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     for symbol, callback in (('os_large_extent', extent),
                              ('os_owner_memory_below', owner_memory), ('os_iommu_iova', iova),
                              ('os_iommu_attach', attach), ('os_iommu_scan', scan),
-                             ('os_iommu_unmap', unmap), ('os_iommu_map', remap),
+                             ('os_iommu_release', release_range), ('os_iommu_map', remap),
                              ('os_owner_private_memory_release', release), ('aarch64_device_cache', cache)):
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
     def set_job(**fields):
@@ -786,8 +789,11 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
             problems.append(f'frame {frame} pixels or their hash differ from the reference')
         if done != {'magic': host.DONE_MAGIC, 'width': 48, 'height': 32, 'output_bytes': host.PIXELS}:
             problems.append(f'frame {frame} answer {done}')
+        # Compare the addresses programmed for this frame with the live mappings.
+        vld = ve.words[0x128]
+        addresses = [(vld & 0x0ffffff0) | (vld & 15) << 28, ve.words[0x1cc], ve.words[0x1d0]]
         want_spans = [(0xc0, a, n, access) for a, n, access in
-                      zip(host.STREAM_IOVAS, (4096 if frame == 1 else 8192, 4096, 4096), (1, 2, 2))]
+                      zip(addresses, (4096 if frame == 1 else 8192, 4096, 4096), (1, 2, 2))]
         if [(m_, i, n, a) for m_, i, _, n, a in spans] != want_spans:
             problems.append(f'frame {frame} IOMMU spans {spans}')
         if alloc['scans'][-2:] != [6, 7] or len(alloc['scans']) != 2 * frame:
@@ -874,7 +880,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, post, answer, 
         problems.append('an unanswered row leaves nothing written and no close')
     if state['translations'] != MAPPED_PAGES:
         problems.append(f"the pages are checked once, {MAPPED_PAGES} translations: {state['translations']}")
-    unit = vd + layout['platform.decoder'] + L['a733_video_decoder']['unit']
+    unit = vd + layout['platform'] + L['a733_video_decoder']['unit']
     if get(unit + L['a733_video_unit']['deadline'], 8) or get(unit + L['a733_video_unit']['failed']):
         problems.append('the refused open must leave the binding with no deadline and not failed, so a reopen runs')
     return {'case': 'row-wait-deadline' if at_deadline else 'row-wait', 'waits_us': rows, 'passes': len(state['waits']), 'elapsed_us': state['time'],

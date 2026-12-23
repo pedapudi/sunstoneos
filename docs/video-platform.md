@@ -173,8 +173,9 @@ back.
 
 The package disables the decoder by selecting mode seven before reset, then
 selects MPEG mode zero for legacy JPEG. It establishes top-level output defaults,
-disables scaling and rotation, and clears the width-extension fields for the
-first profile's maximum width of 1920. Identity-dependent defaults are preserved.
+disables scaling and rotation, and selects the [width mode](vendor-firmware/data/jpeg-decode.json).
+Within an open JPEG session, the binding updates the mode when a frame
+crosses a width threshold. Identity-dependent defaults are preserved.
 The native implementation combines consecutive read-modify-write operations
 when they produce the same final field values; reset pulses retain their order.
 

@@ -184,6 +184,31 @@ int main(int argc,char**argv)
             unsigned accesses=m.reads+m.writes;
             assert(a733_video_jpeg_poll(&run)==-1&&m.reads+m.writes==accesses);
         }
+        if(!test&&argc==3){
+            /* Feed parsed geometry to the register model on the same open.
+             * The model does not read entropy data or write the planes. */
+            struct a733_video_jpeg pic=run.picture;
+            const struct {unsigned width,height,stride,rows,mode;} images[]={
+                {1080,1920,1088,1920,0},{2049,1081,2080,1088,1},{4096,2160,4096,2176,3},
+                {16384,16384,16384,16384,3},{2048,32,2048,32,0}};
+            job.chroma_iova=0xa0000000;
+            for(unsigned i=0;i<sizeof(images)/sizeof(*images);++i){
+                pic.width=images[i].width;pic.height=images[i].height;
+                job.luma_bytes=images[i].stride*images[i].rows;
+                job.chroma_bytes=job.luma_bytes/2;
+                m.writes=0;
+                run=(struct a733_video_jpeg_run){0};
+                assert(a733_video_jpeg_begin_parsed(&run,a733_video_platform_jpeg_ops(),&p,&job,&pic,100000));
+                assert(a733_video_jpeg_advance(&run,1000)==1);
+                assert(run.stride==images[i].stride&&run.rows==images[i].rows);
+                assert(((m.ve[0]>>21)&3)==images[i].mode&&m.ve[0xc4/4]==job.luma_bytes/4);
+            }
+            --job.chroma_bytes;
+            m.writes=0;
+            run=(struct a733_video_jpeg_run){0};
+            assert(a733_video_jpeg_begin_parsed(&run,a733_video_platform_jpeg_ops(),&p,&job,&pic,100000));
+            assert(a733_video_jpeg_advance(&run,1000)==-1&&!m.writes);
+        }
         assert(clocks.holders[0].token.id==c.clock.id&&pck_client.lease.token==power_token);
     }
     free(bytes);puts("PASS: native VE binding model, real token authentication, identity-before-reset, reset delay, retained faults and independent drain, 24/26MHz DCXO reference admission and DCXO/reference refusals, transient registry contention and retained persistent contention. No devices accessed.");

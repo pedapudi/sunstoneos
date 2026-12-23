@@ -1,8 +1,10 @@
 # Video, image codecs and deinterlacing
 
-Applications can decode baseline JPEG or a [short H.264 or HEVC sequence](../video-decode-os.md#decode-an-h264-or-hevc-sequence).
-The image selects one decoder. Applications can also encode JPEG and H.264
-and use the DI301 deinterlacer.
+An image can link any combination of JPEG, H.264 and HEVC decoders.
+Applications [select one codec per open](../video-decode-os.md) and close
+the decoder before switching. The linked owner passed a switch through
+a JPEG session in emulation. Switching still needs board verification.
+Applications can also encode JPEG and H.264 and use the DI301 deinterlacer.
 
 ## Capabilities
 
@@ -12,9 +14,9 @@ and use the DI301 deinterlacer.
 | VE0 JPEG resolution changes | One session on 3-1 decoded 48×32, 1920×1080 and 48×32 images. All three matched the reference output. | [Captured stream](../evidence/video.jsonl), `1797996480035962783-c33fec40`. The corrected host decoder verified the closed state offline. |
 | VE0 restart with G2D open | Port 3-1 converted 60 alternating 1080p JPEGs across two decoder sessions. G2D reused the same YU12 and RGB surfaces. All guards and checksums matched. | [Replay](display-g2d.md#g2d) measured 33.12 frames/s including validation. |
 | VE0 cold start | Port 3-1 at the vendor 624 MHz operating point | Open configures PLL_VE0 with N=78 and P0=3. A clean close permits a new JPEG open on the board. [PLL design](../designs/video-pll.md) |
-| Baseline JPEG decode | 64 exact 48-by-32 frames under one public API open on port 3-1 | The first owner request took 642.0 µs. Warm application requests took a median of 343.8 µs through pixel publication, with a median of 12.8 µs from trigger to IRQ. The API admits up to 1920 by 1080. [Decoder service](../video-decode-os.md#board-stages) |
-| H.264 decode | Port 3-1 decoded a 640-by-480 Baseline IDR and two dependent P pictures in 6.842 ms from request to final copy. All three matched the packed YU12 reference. Two 48-by-32 pairs also passed on one open. | [Video evidence](../evidence/video.jsonl). The VGA API accepts up to 16 pictures. Sustained decoding and [wider profiles](../video-codecs.md#full-codec-support-remains-required) remain open. |
-| HEVC decode | On 3-1, repeated calls on one open reproduced the 640-by-480 Main 8-bit IDR alone and the IDR/P pair in packed NV12. | [Video evidence](../evidence/video.jsonl). Each call starts with an IDR. For a single picture, set `first_picture_bytes` to the input length. |
+| Baseline JPEG decode | 64 exact 48-by-32 frames under one public API open on port 3-1 | The first owner request took 642.0 µs. Warm application requests took a median of 343.8 µs through pixel publication, with a median of 12.8 µs from trigger to IRQ. Host checks cover larger images and portrait geometry. [Decoder service](../video-decode-os.md#board-stages) |
+| H.264 decode | Port 3-1 decoded a 640-by-480 Baseline IDR and two dependent P pictures in 6.842 ms from request to final copy. All three matched the packed YU12 reference. Two 48-by-32 pairs also passed on one open. | [Video evidence](../evidence/video.jsonl). Host checks cover 1080p Baseline and 720p High streams. Larger pictures and continuation across calls still need board verification. |
+| HEVC decode | On 3-1, repeated calls on one open reproduced the 640-by-480 Main 8-bit IDR alone and the IDR/P pair in packed NV12. | [Video evidence](../evidence/video.jsonl). The [host model](../../checks/hevc-decode-model.c) checks register programming for a 2048 × 1080 P picture following a separate IDR/P pair. |
 | DI301 WEAVE | Standalone diagnostic on port 3-1 with one exact 640-by-480 NV12 frame | All 460,800 bytes matched. START to IRQ took 1.710 ms. Programming through output copy took 12.138 ms. [DI301 evidence](../evidence/deinterlace-native.jsonl) |
 | DI301 WEAVE and MOTION service | Public API check on port 3-3 with 640-by-480 NV12 inputs and a moving bar | WEAVE recombined alternating rows. MOTION preserved top-field rows, interpolated bottom-field chroma and interpolated bottom-field luma where motion was detected. With fresh history it interpolated all bottom-field luma rows. Output field timing remains open. [OS deinterlacer](../os-device-services.md#di301-deinterlacer) |
 | VE1 cold start | Port 3-1 at the vendor 624 MHz operating point | Open acquires power domain 3 and programs PLL_VE1. [Encoder design](../designs/video-encode.md#the-cold-start-of-the-encoder) |
@@ -48,7 +50,7 @@ has stopped DMA and returned the output to the CPU.
 
 1. Qualify sustained live JPEG decoding with varying lengths, dimensions
    and buffer growth. Check fault recovery on the board.
-2. Extend HEVC beyond a pair and qualify longer H.264 groups, sustained
+2. Qualify longer HEVC and H.264 groups, sustained
    decode, broader profiles and recovery under load.
 3. Establish the MOTION output's field timing and behavior for both field
    orders. Temporal noise reduction and film detection need service

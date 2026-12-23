@@ -11,8 +11,12 @@ VE0 at `0x01c0e000` uses PCK600 domain 2. See the
 and [interrupt routing table](../apps/os/image-tables.c).
 
 An open powers and clocks the decoder and admits its hardware identity.
-One open accepts successive baseline JPEG frames or independent H.264 or
-HEVC sequences for the configured codec. The board has reopened JPEG after a clean close. The
+One open accepts jobs for one codec. To switch, call `ss_video_decode_close`
+and check for success before calling `ss_video_decode_open_codec_until` with
+`SS_VIDEO_DECODE_JPEG`, `SS_VIDEO_DECODE_H264` or `SS_VIDEO_DECODE_HEVC`.
+The owner rejects a different codec while open. Close retires the DMA mappings
+before another codec can reuse the engine. Switching releases the previous
+codec's frame buffers. The board has reopened JPEG after a clean close. The
 [linked owner check](../checks/os-vdec-sequence.py) covers sequence
 reopen and retention on timeout, stale interrupt or a late fault. A fault
 after programming begins makes the decoder unavailable for the rest of
@@ -59,7 +63,7 @@ that deadline so a later open can resume the row request.
 ## JPEG frames share one open and reuse DMA mappings
 
 Input is a baseline 8-bit YCbCr JPEG with one interleaved scan, up to
-1920 by 1080 pixels. VE0 produces planar 4:2:0 from either 4:2:0 or horizontal
+16 MiB and 16,384 pixels per side. VE0 produces planar 4:2:0 from either 4:2:0 or horizontal
 4:2:2 input. The [4:2:2 programming check](video-codecs.md#instruction-comparisons-verify-preparation-and-programming)
 covers register settings and allocation. For a saved 1080p 4:2:2 frame,
 the [board replay](status/display-g2d.md#g2d) checked each luma sample
@@ -72,11 +76,11 @@ for DMA.
 
 Masters 6 and 7 share the IOMMU directory. The input span is read-only
 and the padded luma and chroma spans are write-only. Each span has its own
-guarded device-address aperture. The owner allocates cached pages as needed.
-When a larger frame needs more space, it removes the old translation after
-the preceding frame drains, returns those pages to the ledger and installs
-the new pages at the same device address. Growth is bounded by the JPEG
-input limit and the padded geometry of the largest supported frame.
+guarded device-address range sized to the cached pages it needs. The owner
+reuses each buffer until it needs more space. After the preceding frame
+drains, the owner retires the old translation before releasing its pages.
+The replacement can have a different device address. A request needs room
+for the padded planes as well as the application’s packed output.
 
 The owner cleans the input pages before programming the decoder. It cleans
 and invalidates the padded output spans before launch, then enables INTID 81
@@ -170,38 +174,38 @@ per-frame measurement. See the [64-frame video record](evidence/video.jsonl).
 
 ## Decode an H.264 or HEVC sequence
 
-JPEG is the default. To select a different parser for the image, call
-`sunstone_video_decoder(h264)` or `sunstone_video_decoder(hevc)` before
-`add_sunstone_application` and list `sunstone-a733-os-video-decode` under
-`LIBRARIES`. Each image links one decoder. HEVC needs the pinned parser and
+List `sunstone-a733-os-video-decode` under `LIBRARIES`. The service provides
+JPEG by default. To choose codecs, call `sunstone_video_decoder(jpeg h264 hevc)`
+before `add_sunstone_application` and omit any codecs the image does not need.
+`ss_video_decode_open` selects the first linked codec in the order JPEG, H.264,
+HEVC. HEVC needs the pinned parser and
 reader sources. Set `SUNSTONE_HEVC_SOURCE` and `SUNSTONE_HEVC_READER_SOURCE`
 to the `hevc-decode` and `h264-high` directories under the source cache.
 
-Call `ss_video_decode_sequence_until` with an Annex B stream in application
-memory and room for consecutive pictures. Each P picture uses the preceding
-picture as its reference. The [API](../include/sunstone_video_decode.h)
-specifies the slice and size limits. After a successful call the owner
-keeps the engine and mappings ready for the next call. Each sequence has
-its own deadline and starts with an IDR. References do not carry over
-between calls. Close before changing H.264 resolution. Rebuild applications
-with the current header so the result has room for 16 picture timestamps.
+Call `ss_video_decode_sequence_until` with complete Annex B pictures and
+room for consecutive outputs. Start a stream with parameter sets and an
+IDR picture. Each P picture references its predecessor, including across
+calls on one open. Serialize submissions to preserve stream order.
+Close before changing coded dimensions. The [API](../include/sunstone_video_decode.h)
+reports the visible width, height and byte count per picture.
 
 | Codec | Input | Output per picture | `first_picture_bytes` |
 | --- | --- | --- | --- |
-| H.264 Baseline | 48 × 32 IDR with optional P | 2,304 bytes of packed YU12 | 0 |
-| `SS_VIDEO_DECODE_H264_VGA` | 640 × 480 Baseline IDR followed by up to 15 P pictures | 460,800 bytes of packed YU12 | 0 |
-| HEVC Main 8-bit | 640 × 480 IDR with optional P | 460,800 bytes of packed NV12 | `input_bytes` for an IDR alone, otherwise the offset of the P start code |
+| H.264 Baseline or High | Up to 16 progressive pictures per call, coded through 1920 × 1088 | Packed YU12, 3 bytes per 2 visible pixels | 0 |
+| HEVC Main 8-bit | VPS, SPS, PPS and IDR with optional P, then one P per call | Packed NV12, 1.5 bytes per pixel | Input length for IDR alone, P start code offset for a pair, zero for continuation |
 
-For VGA H.264, concatenate one slice per picture. Repeat the same SPS and PPS
-before each slice, with a four-byte start code on the SPS. Number the
-pictures from zero without gaps. The owner checks every header before
-programming VE0. It alternates two reference slots and refills the input
-after each picture drains. The 16-picture limit fits the four-bit frame
-numbers without wrapping.
+H.264 accepts one CAVLC slice per picture. It supports one short-term
+reference, consecutive frame numbers, picture order count type 2 or
+type 0 with counts increasing by two, and the High profile 8×8 transform
+used by the board encoder. Omit repeated parameter sets or keep their
+decoded settings unchanged. The owner checks every header before
+programming VE0 and keeps both coded frame slots for prediction.
+For 1920 × 1080 output it retains 1088 coded rows and copies only
+the visible rows, totaling 3,110,400 bytes.
 
 The [returning application](../apps/vdec-check/return-check.c) takes
 `/input/stream`. For H.264 use the IDR and two P pictures generated by
-[`fixture(2641)`](../checks/os-vdec-sequence.py). For HEVC prepend the
+[`fixture('vga')`](../checks/os-vdec-sequence.py). For HEVC prepend the
 first picture length as a four-byte little-endian word. The app skips
 that prefix and submits the IDR or pair twice. For the IDR alone, keep
 only the prefix and the first picture. The [host decoder](../apps/vdec-check/return-host.py)
