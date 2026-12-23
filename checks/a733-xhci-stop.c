@@ -196,7 +196,7 @@ int main(int argc,char **argv)
                 for(unsigned k=0;k<512;++k)assert(data[k]==0x7d);
                 unsigned io=accesses,calls=live_calls;
                 assert(a733_xhci_dma_release(&x,address,0x81,token)&&accesses==io&&calls==live_calls);
-                assert(x.devices[0].detach==3&&x.devices[0].slot);puts("PASS borrowed pages survive controller DONE until broker release");return 0;
+                assert(x.devices[0].detach==3&&!x.devices[0].slot);puts("PASS borrowed pages survive controller DONE until broker release");return 0;
             }
             if(is("recovery-stop")){
                 assert(a733_xhci_clear_bulk(&x,address,0x81,now+1000000));

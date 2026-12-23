@@ -808,13 +808,13 @@ command and waits for its completion:
 
 A TD still outstanding after its endpoint stops or halts must be addressed by
 the endpoint's TR Dequeue Pointer; the controller then no longer executes it.
-Only the Disable Slot completion clears the device's DCBAA entry and zeroes its
-input and output contexts, ring and bounce pages, including the extra bulk
-pair when that device held it. The device record keeps its fixed page
-addresses, and the 128 KiB parent remains DEVICE-owned. After the last root
-teardown the port is unannounced; a later connection sends a new ATTACH notice
-and enumerates again on the same pages and slot numbers. A cleared child record
-can be bound again by `a733_xhci_bind_child`.
+Disable Slot completion clears the device's DCBAA entry and frees the slot
+for reassignment. The core keeps the old record until the last borrowed page
+returns, then clears its contexts, rings and bounce pages. The record keeps
+its fixed page addresses. The controller retains the parent DMA allocation.
+After root teardown, the next connection generates a fresh ATTACH notice
+and starts enumeration. The core can bind a cleared child record again
+through `a733_xhci_bind_child`.
 
 A USB Transaction Error or Split Transaction Error halts the endpoint. The
 core starts Reset Endpoint and Set TR Dequeue when it consumes the error event.

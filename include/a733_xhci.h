@@ -96,7 +96,9 @@ struct a733_xhci_device {
     /* Halted endpoints this attachment: the count, and the last one's completion code, endpoint address and endpoint
      * context state when its event arrived. */
     unsigned halts,halt_code,halt_endpoint,halt_state;
-    unsigned detach,stopping; /* detach:1 stopping endpoints,2 disabling slot; stopping:endpoint index+1. */
+    /* detach: 1 stopping endpoints, 2 disabling slot, 3 slot released but record retained.
+     * stopping is the endpoint index plus one. */
+    unsigned detach,stopping;
     uint8_t setup[8];
     struct a733_xhci_endpoint ep0,*endpoints;
     unsigned endpoint_count,endpoint_capacity;

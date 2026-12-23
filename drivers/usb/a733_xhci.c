@@ -394,7 +394,6 @@ static int reclaim(struct a733_xhci *x,unsigned j)
         x->isoch.depth=x->isoch.endpoint=0;
         usb_host_free(x->isoch.td);x->isoch.td=NULL;
     }
-    if(d->slot)put64(x->dcbaa+8*d->slot,0);
     memset(p+input_offset(j),0,8192);
     for(unsigned i=0;i<DEVICE_ENDPOINTS;++i){
         memset(p+ring_offset(j,i),0,4096);
@@ -746,9 +745,8 @@ static int transfer_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
 {
     unsigned slot=event->control>>24,number=(event->control>>16)&31,code=event->status>>24,residual=event->status&0xffffff;
     uint64_t pointer=(uint64_t)event->parameter_lo|((uint64_t)event->parameter_hi<<32);
-    struct a733_xhci_device *d=NULL;
-    for(unsigned i=0;i<a733_xhci_device_count(x);++i)if(x->devices[i].slot==slot)d=&x->devices[i];
-    if((event->control&BIT(2))||!slot||!d)return 0;
+    struct a733_xhci_device *d=slot_record(x,slot);
+    if((event->control&BIT(2))||!d)return 0;
     if(x->isoch.device==(unsigned)(d-x->devices)+1&&number&&d->endpoints[x->isoch.endpoint].number==number)
         return isoch_event(x,d,&d->endpoints[x->isoch.endpoint],code,residual,pointer);
     if(d->detach)return detached_event(d,number,code,pointer);
@@ -850,7 +848,8 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
        (kind!=C_ENABLE&&slot!=d->slot))return 0;
     x->command_kind=0;x->command_pointer=0;
     if(kind==C_ENABLE) {
-        for(unsigned i=0;i<a733_xhci_device_count(x);++i)if(x->devices[i].slot==slot)return 0;d->slot=slot;put64(x->dcbaa+8*slot,d->device_pa);d->port_ready=2;return 1;
+        if(slot_record(x,slot))return 0;
+        d->slot=slot;put64(x->dcbaa+8*slot,d->device_pa);d->port_ready=2;return 1;
     }
     if(!barrier(x))return 0;
     if((kind==C_STOP&&d->detach)||(kind==C_RESET_ENDPOINT&&d->stopping)){
@@ -881,6 +880,10 @@ static int command_event(struct a733_xhci *x,const struct a733_xhci_trb *event)
             if(id&&(id-1)/A733_XHCI_ENDPOINTS==j&&
                (x->isoch.held[i]==DMA_QUEUED||x->isoch.held[i]==DMA_ISO_QUEUED))buffer_give(&x->isoch,i);
         }
+        /* xHCI 1.2 section 4.6.4 returns the slot immediately. Leases
+         * retain the software record, independent of both slot IDs. */
+        put64(x->dcbaa+8*slot,0);
+        d->slot=d->parent=0;
         d->detach=3;
         return x->stop_phase||borrowed(x,j)?1:reclaim(x,j);
     }
