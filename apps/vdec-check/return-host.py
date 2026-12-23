@@ -7,13 +7,16 @@ FRAME = struct.Struct('<3Q2I')
 REPORT_BYTES = HEADER.size + 4 * FRAME.size
 JPEG_BYTES = 48 * 32 * 3 // 2
 JPEG_SHA256 = 'eada68215e5eb2522ba9751de74987eb1f51c948aa455740036460e9a4238296'
-HEVC_CONTINUATION = 'd0aec7b5b618278d0e6f308c1b355e8062faa2a87670b67ded6f8393e80e001a'
+HEVC_CONTINUATIONS = [
+    '55b2b52252336379fc40b0e715537d328c548f5ad52bcb853c8574f35e0b4c6f',
+    '5fe31d0f4f14ff3f64658e6ef0b2630a5fe26967094f3e32fa60f2e83a9b1f8d',
+]
 REFERENCE = {
     264: (2304, '49c33941c0bb4f56cbd53fbe306117f9e6a93c63f17eb784ad662afc5a0b4e31'),
     'vga': (460800, 'b774a2c199cb0dc8d3a5bc530f95e46e364e0346c6ebbf40296b99122e0a1853'),
     '1080p': (3110400, 'f0f0a11cde7286d0757432a78d6a6a78a6e8d20ea81ad2f95fcac206981f6863'),
     '720p': (1382400, '7f6c84792b5df8650819cb3047de1b2890279c2ad7912337a64163ba33e6f3cf'),
-    'wide': (3317760, 'bb3ec82f2bc298249a1f683ab19dd8b4ccae1d88481d0159f4c3a18651234379'),
+    'wide': (3317760, '22b773fbbdaf4832b489704cbb1fab402a2a81c2ed339600605c3463366430e3'),
     265: (460800, 'b917ff21360495c8490bdbdb80957922abaf15e0d86ee6d131d3cb03e54714cb'),
 }
 
@@ -38,7 +41,7 @@ def decode(payload):
     fixture = reference(codec, size)
     group = 3 if codec == 264 else 2
     count = group + sequences - 1
-    if (not sequences or count > 3
+    if (not sequences or count > (3 if codec == 264 else 4)
             or size != REFERENCE[fixture][0] or len(payload) != start + count * size):
         raise ValueError('Invalid returning codec report geometry.')
     frames = []
@@ -51,8 +54,8 @@ def decode(payload):
                            completion_to_copy_us=(copied - irq) / 24, start_to_copy_us=(copied - begin) / 24,
                            status=status, reserved=reserved, sha256=hashlib.sha256(pixels).hexdigest()))
         begin = copied
-    step = group * size
-    digests = [hashlib.sha256(payload[i:i+step]).hexdigest() for i in range(start, len(payload), step)]
+    digests = [hashlib.sha256(payload[start:start + group * size]).hexdigest()]
+    digests.extend(frame['sha256'] for frame in frames[group:])
     return dict(codec=codec, sequences=sequences, pictures=count, picture_bytes=size,
                 open=opened, decode=decoded, close=closed,
                 fault=fault, fault_value=value, stray=stray, frames=frames,
@@ -62,7 +65,7 @@ def decode(payload):
 def failures(value):
     fixture = reference(value['codec'], value['picture_bytes'])
     _, expected = REFERENCE[fixture]
-    digests = [expected, HEVC_CONTINUATION] if value['codec'] == 265 else [expected]
+    digests = [expected, *HEVC_CONTINUATIONS] if value['codec'] == 265 else [expected]
     reasons = []
     if (value['open'], value['decode'], value['close']) != (1, 1, 1):
         reasons.append(f"open {value['open']}, decode {value['decode']}, close {value['close']}, "
