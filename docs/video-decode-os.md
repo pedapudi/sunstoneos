@@ -1,7 +1,7 @@
 # Video decoder in the OS image
 
 Applications link `sunstone-a733-os-video-decode` and call the
-[decoder API](../include/sunstone_video_decode.h) for baseline JPEG.
+[decoder API](../include/sunstone_video_decode.h) for JPEG, H.264 or HEVC.
 One device owner in the elastic A55 pool serializes open, decode and close.
 These calls block and return 1 on success or -1 on refusal or failure. The
 image routes INTID 81 to CPU 0. The owner uses the shared encoder and decoder
@@ -11,8 +11,10 @@ VE0 at `0x01c0e000` uses PCK600 domain 2. See the
 and [interrupt routing table](../apps/os/image-tables.c).
 
 An open powers and clocks the decoder and admits its hardware identity.
-One open accepts successive baseline JPEG frames. After a clean close
-the service can open again. That path has host model coverage. A fault
+One open accepts successive baseline JPEG frames or one H.264 or HEVC
+sequence. The board has reopened JPEG after a clean close. The
+[linked owner check](../checks/os-vdec-sequence.py) covers sequence
+reopen and retention on timeout, stale interrupt or a late fault. A fault
 after programming begins makes the decoder unavailable for the rest of
 the power lifetime.
 
@@ -166,14 +168,27 @@ submission through pixel publication. Their median trigger-to-IRQ time was
 Host verification, CPU clock setup, cold open and close are outside the
 per-frame measurement. See the [64-frame video record](evidence/video.jsonl).
 
-The `h264-decode` and `hevc-decode` application targets select a codec at
-build time and compile the corresponding executor into the same OS owner.
-They use the internal sequence check interface in place of the public JPEG
-job. The H.264 image checks a fixed 48-by-32 Baseline IDR/P pair in packed
-YU12. The HEVC image checks a fixed 640-by-480 Main 8-bit IDR/P pair in
-packed NV12. Both preserve the first reference across the P picture, verify
-the pixels against independent output, and close before returning to ROM.
-The board records also cover release of the reserved IOMMU ranges at close.
-See [the build selection](../cmake/a733-os.cmake),
-[the sequence owner code](../apps/os/video_decode_sequence.h) and
-[the video evidence](evidence/video.jsonl).
+## Decode an H.264 or HEVC sequence
+
+JPEG is the default. To select a different parser for the image, call
+`sunstone_video_decoder(h264)` or `sunstone_video_decoder(hevc)` before
+`add_sunstone_application` and list `sunstone-a733-os-video-decode` under
+`LIBRARIES`. Each image links one decoder. HEVC needs the pinned parser and
+reader sources. Set `SUNSTONE_HEVC_SOURCE` and `SUNSTONE_HEVC_READER_SOURCE`
+to the `hevc-decode` and `h264-high` directories under the source cache.
+
+Call `ss_video_decode_sequence_until` with an Annex B stream in application
+memory and room for consecutive pictures. The owner retains the first
+reference through the P picture. The [API](../include/sunstone_video_decode.h)
+specifies the slice and size limits. Close after success. Only a clean
+close permits another open.
+
+| Codec | Input | Output per picture | `first_picture_bytes` |
+| --- | --- | --- | --- |
+| H.264 Baseline | 48 × 32 IDR with optional P | 2,304 bytes of packed YU12 | 0 |
+| HEVC Main 8-bit | 640 × 480 IDR and P | 460,800 bytes of packed NV12 | Offset of the P start code |
+
+The [returning application](../apps/vdec-check/return-check.c) reads the
+HEVC offset from a four-byte little-endian prefix and skips the prefix
+when submitting the stream. Both [board records](evidence/video.jsonl)
+cover a single pair, exact pixels and release of the IOMMU ranges on close.

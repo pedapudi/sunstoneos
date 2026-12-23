@@ -169,16 +169,23 @@ startup order above. The producer on the NPU interrupt core opens
 [VE0](../video-decode-os.md) once. It waits for each device to return ownership
 before reusing a surface. A centered 896 × 896 crop gives an exact fourfold
 reduction. The CPU packs the full-range BT.601 result into the graph's three
-224 × 224 UINT8 planes in RGB order. It compares each input to the independent
-reference and overwrites both output bytes before every submission.
+224 × 224 UINT8 planes in RGB order. On saved frames the producer verifies each tensor against an independent
+reference and overwrites both output bytes before submission.
 
-After two warmup frames, a shared epoch starts 1,800 frame releases and
+After two checked warmup frames, replay starts 1,800 frame releases and
 60,000 fresh ADC conversions. CPU7 runs the controller. CPU6 checks independent
 vector sums. The longest interval without a checked sum includes startup and
 the final gap inside the minute. A gap under a second establishes the sustained
 progress criterion above. Frame age includes wake delay, conversion, input
 verification and inference. Drop an expired release instead of building a
 backlog. Count late results separately from drops and device failures.
+
+[Live mode](../../apps/vision-control/README.md#use-a-usb-webcam) starts
+the same GPU and control work after receiving a camera frame. Each new
+JPEG reuses the first input buffer. The application returns USB ownership
+before submitting to VE0. The clock starts at USB assembly and includes
+the wait for the worker and the copy. The application reports the last
+two model output bytes without comparing them to the saved answers.
 
 ### Passive cooling with live queues
 

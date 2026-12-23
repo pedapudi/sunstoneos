@@ -15,7 +15,10 @@ cmake --build "$B" --target sunstone-a733-os
 
 Use the [board queue](../../docs/board-runner.md) with the returning ELF,
 `--kind npu --decoder apps/vision-control/host.py --reference docs/designs/concurrent-accel.md#vision-and-control`
-and four inputs.
+and the four replay inputs below. Allow `--run-seconds 120`. Both modes
+link the USB camera service, so the [runner](../../docs/board-runner.md)
+requires `--approved-by coordinator` after USB review. Only live mode
+starts the USB host.
 
 ```sh
 --input models="$R/pack/models.region" --input jpeg="$R/0.jpg" --input jpeg2="$R/1.jpg" --input refs="$R/refs"
@@ -26,3 +29,18 @@ Inspect `deadlines_met`, GPU progress and the stage times of the oldest frame.
 If retirement prevents publication, use the OS failure record. Replay covers
 neither live capture nor actuator timing. Both images yield the same two
 output bytes, so this workload cannot measure classification accuracy.
+
+## Use a USB webcam
+
+Connect a webcam that supports 1920 × 1080 MJPEG at 30 fps on TYPEC24.
+Keep the four inputs for the two checked warmup frames. Create the marker
+with `printf 'uvc\n' > "$R/camera"` and add `--input camera="$R/camera"`.
+A malformed marker or an unavailable camera fails the run. The first frame
+primes capture. Frames assembled before the shared start time are discarded.
+
+For live frames, inspect `processed_fps`, `sequence_gaps` and `no_slot_drops`.
+Age runs from USB assembly to inference completion, including the copy.
+A minute passes the timing check only with at least 1,800 on-time results,
+no late results, gaps or reported assembly drops, and on-time control.
+The drop count covers stream startup too. USB cannot report losses at
+the sensor. `last_output` gives the last two model bytes without a reference.

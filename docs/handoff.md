@@ -4,7 +4,9 @@
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On port 3-1, 30 fps vision replay and
 1 kHz control met every deadline for one minute while the GPU ran independent
-work. Port 3-3 streamed audio across DMA buffers. Live inputs, external
+work. Port 3-3 drained the final audio period in internal loopback.
+On 3-1 the [decoder API](video-decode-os.md#decode-an-h264-or-hevc-sequence)
+returned exact H.264 and HEVC picture pairs. Live inputs, external
 timing and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
@@ -113,8 +115,9 @@ DMA still needs proof.
 completed 1,800 saved frames on 3-1. The slowest took 19.750 ms, including
 13.472 ms in JPEG decode. All 60,000 fresh ADC commands matched replay
 and reached RAM within 80.292 µs. The GPU checked 533,954 jobs. The two
-distinct inputs yield the same model output. Use a live source and a model
-with discriminating outputs before drawing conclusions about accuracy.
+distinct inputs yield the same model output. The [live mode](../apps/vision-control/README.md#use-a-usb-webcam)
+links and passes a host model. Check it with a 1080p MJPEG webcam on
+TYPEC24. Accuracy requires a model that distinguishes the inputs.
 
 In a separate run the [1 kHz controller](status/latency.md)
 waited for a new ADC conversion at each release and wrote 60,000 commands
@@ -171,6 +174,8 @@ On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md).
 The main task cancelled playback, waited for retirement and started a
 second clip. Every sample matched in internal loopback. The submitting
 task can use `ss_i2s_wait_until` for capture, playback or cancellation.
+Use `ss_i2s_write_last` for the final full or partial period. A partial
+period and external timing still need physical checks.
 [PCM readers](designs/app-abi.md#replay-recorded-pcm-independently-of-i2s-capture)
 borrow recorded samples without reserving the capture device.
 
@@ -198,11 +203,10 @@ RTC, UART and Bluetooth LE. Port 3-3
 passed [UART2 internal loopback](status/buses-rtc.md#uart) with separate
 reader and writer tasks.
 
-**Integration.** Host checks cover rediscovery after allocation failure,
-headset audio boundaries between recognitions, rejection of invalid SD
-reads before the first transfer and GPU deadlines during interrupt delivery
-and at the final serial number. The cable-enabled `usb-webcam` image links.
-Rebuild applications against the updated camera frame structure.
+**Integration.** Host checks cover DHCP renewal with a changed router,
+discarding queued headset packets on a broken control channel and
+rejecting invalid FAT32 links. Physical SD read recovery remains open.
+Do not infer DMA retirement from reserved IDST bits.
 
 1. **Recover SSH after Wi-Fi loss.** Use a controlled access point and
    an image with `SUNSTONE_MANAGEMENT=ssh` and an existing login. Observe

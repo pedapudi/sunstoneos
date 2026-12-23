@@ -503,12 +503,12 @@ define each call.
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
 | System information and logs | `ss_obs_*`, `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire`; `ss_log_batch`, `ss_log_next` | [sunstone_obs.h](../include/sunstone_obs.h), [sunstone_log.h](../include/sunstone_log.h) |
 | Host channel over USB0 | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
-| USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h) |
+| USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h), [copy a borrowed frame](../include/sunstone_usb_camera.h) |
 | Audio | `ss_capture_open`, `ss_capture`, [PCM replay](../include/sunstone_replay.h), experimental [I2S playback](i2s.md) with `ss_i2s_play`, `ss_i2s_wait_until`, `ss_i2s_play_done` and `ss_i2s_play_stop` | [sunstone_app.h](../include/sunstone_app.h) |
 | NPU | `ss_npu_open`, `ss_npu_model_*`, `ss_npu_run`, `ss_npu_register_graph`, `ss_npu_close`; the queue `ss_npu_queue_*` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_npu_queue.h](../include/sunstone_npu_queue.h) |
 | GPU compute | `gpu_queue_*` | [gpu_queue.h](../include/gpu_queue.h) |
 | G2D | `ss_g2d_*` | [sunstone_g2d.h](../include/sunstone_g2d.h) |
-| Video decoder and encoder | `ss_video_decode_*`, `ss_video_encode_*` | [sunstone_video_decode.h](../include/sunstone_video_decode.h), [sunstone_video_encode.h](../include/sunstone_video_encode.h) |
+| Video decoder and encoder | `ss_video_decode_*`, `ss_video_encode_*` | [select a decoder](video-decode-os.md#decode-an-h264-or-hevc-sequence), [sunstone_video_decode.h](../include/sunstone_video_decode.h), [sunstone_video_encode.h](../include/sunstone_video_encode.h) |
 | RAM-copy DMA | `ss_dma_*` | [sunstone_dma.h](../include/sunstone_dma.h) |
 | I2C, UART, RTC | `ss_i2c_*`, `ss_serial_*`, `ss_rtc_*` | [sunstone_i2c.h](../include/sunstone_i2c.h), [sunstone_serial.h](../include/sunstone_serial.h), [sunstone_rtc.h](../include/sunstone_rtc.h) |
 | Analog inputs | `ss_adc_open`, `ss_adc_read`, `ss_adc_read_fresh`, `ss_adc_info`, `ss_adc_close` | [sunstone_adc.h](../include/sunstone_adc.h) |

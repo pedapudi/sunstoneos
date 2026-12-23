@@ -1,8 +1,8 @@
 # Video, image codecs and deinterlacing
 
-The OS exposes baseline JPEG decode, JPEG and H.264 encode, and DI301
-deinterlacing through application APIs. H.264 and HEVC decode run in
-codec-specific OS diagnostic images.
+Applications can decode baseline JPEG or a [short H.264 or HEVC sequence](../video-decode-os.md#decode-an-h264-or-hevc-sequence).
+The image selects one decoder. Applications can also encode JPEG and H.264
+and use the DI301 deinterlacer.
 
 ## Capabilities
 
@@ -13,8 +13,8 @@ codec-specific OS diagnostic images.
 | VE0 restart with G2D open | Port 3-1 converted 60 alternating 1080p JPEGs across two decoder sessions. G2D reused the same YU12 and RGB surfaces. All guards and checksums matched. | [Replay](display-g2d.md#g2d) measured 33.12 frames/s including validation. |
 | VE0 cold start | Port 3-1 at the vendor 624 MHz operating point | Open configures PLL_VE0 with N=78 and P0=3. A clean close permits a new JPEG open on the board. [PLL design](../designs/video-pll.md) |
 | Baseline JPEG decode | 64 exact 48-by-32 frames under one public API open on port 3-1 | The first owner request took 642.0 µs. Warm application requests took a median of 343.8 µs through pixel publication, with a median of 12.8 µs from trigger to IRQ. The API admits up to 1920 by 1080. [Decoder service](../video-decode-os.md#board-stages) |
-| H.264 decode | OS diagnostic on port 3-1 with an exact 48-by-32 Baseline IDR/P pair in packed YU12 | Trigger to IRQ took 8.25 and 6.88 µs. The diagnostic wrapper admits the small profile. Wider executor profiles have host coverage. [Codec inventory](../video-codecs.md#full-codec-support-remains-required) |
-| HEVC decode | OS diagnostic on port 3-1 with an exact 640-by-480 Main 8-bit IDR/P pair in packed NV12 | Trigger to IRQ took 414.21 and 390.25 µs. [Video evidence](../evidence/video.jsonl) |
+| H.264 decode | Public API on port 3-1 with an exact 48-by-32 Baseline IDR/P pair in packed YU12 | Trigger to IRQ took 8.500 and 6.542 µs. Wider executor profiles have host coverage. [Codec inventory](../video-codecs.md#full-codec-support-remains-required) |
+| HEVC decode | Public API on port 3-1 with an exact 640-by-480 Main 8-bit IDR/P pair in packed NV12 | Trigger to IRQ took 414.625 and 388.500 µs. [Video evidence](../evidence/video.jsonl) |
 | DI301 WEAVE | Standalone diagnostic on port 3-1 with one exact 640-by-480 NV12 frame | All 460,800 bytes matched. START to IRQ took 1.710 ms. Programming through output copy took 12.138 ms. [DI301 evidence](../evidence/deinterlace-native.jsonl) |
 | DI301 WEAVE and MOTION service | Public API check on port 3-3 with 640-by-480 NV12 inputs and a moving bar | WEAVE recombined alternating rows. MOTION preserved top-field rows, interpolated bottom-field chroma and interpolated bottom-field luma where motion was detected. With fresh history it interpolated all bottom-field luma rows. Output field timing remains open. [OS deinterlacer](../os-device-services.md#di301-deinterlacer) |
 | VE1 cold start | Port 3-1 at the vendor 624 MHz operating point | Open acquires power domain 3 and programs PLL_VE1. [Encoder design](../designs/video-encode.md#the-cold-start-of-the-encoder) |
@@ -48,8 +48,8 @@ has stopped DMA and returned the output to the CPU.
 
 1. Qualify sustained live JPEG decoding with varying lengths, dimensions
    and buffer growth. Check fault recovery on the board.
-2. Add a public H.264 and HEVC stream interface and qualify sustained decode,
-   broader codec profiles and modes, and recovery under load.
+2. Extend H.264 and HEVC beyond one sequence per open. Qualify sustained
+   decode, broader profiles and recovery under load.
 3. Establish the MOTION output's field timing and behavior for both field
    orders. Temporal noise reduction and film detection need service
    interfaces and physical qualification.
@@ -66,7 +66,7 @@ The [video decoder PLL design](../designs/video-pll.md) links to the PLL evidenc
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-30 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+32 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -100,4 +100,6 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1797255642790784268-baf0766c` | 2026-12-14 | 3-3 | `96a265ac6891` | returned | failed | run_total 46.38 s, weave_mismatches 0 bytes, motion_first 9357 bytes, motion_second 7504 bytes |
 | `1797255878073446650-5c806405` | 2026-12-14 | 3-3 | `3168c718af60` | returned | failed | run_total 34.421 s, weave_mismatches 0 bytes, motion_first 9357 bytes, motion_second 7504 bytes, first_luma_rows 240, second_luma_rows 44, chroma_rows_each 120 |
 | `1797996480035962783-c33fec40` | 2026-12-23 | 3-1 | `a49b48328ecd` | returned | passed | run_total 18.66 s, frames 3, first_request 526.083 µs, large_request 50190.1 µs, last_request 7907.5 µs, large_trigger_to_irq 11243.5 µs |
+| `1798002867455070511-de06eb5d` | 2026-12-23 | 3-1 | `5159b33db0ea` | returned | passed | run_total 18.353 s, pictures 2 frames, idr_irq 8.5 µs, p_irq 6.542 µs |
+| `1798002898887961672-00657ced` | 2026-12-23 | 3-1 | `b1f29dbf0277` | returned | passed | run_total 18.75 s, pictures 2 frames, idr_irq 414.625 µs, p_irq 388.5 µs |
 <!-- evidence-table:end -->

@@ -220,10 +220,10 @@ SunstoneOS.
 | H.264 encode | Baseline/Main/High, level 4.2, up to 4K at 30 fps | Public OS encoder for fixed-QP High-profile streams, demonstrated at VGA and 720p. Rate control and other profiles remain open. The manual’s level and resolution combination needs clarification. |
 | H.265 encode | Main, level 5 Main Tier, 4K at 30 fps | Encoder libraries present. Native unsupported. |
 | MJPEG decode | Up to 16384 by 16384, 1080p at 60 fps | Public OS baseline JPEG decoder accepts YCbCr 4:2:0 and horizontal 4:2:2 through 1920 by 1080. Board evidence covers 64 exact 48-by-32 frames under one open. |
-| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | OS diagnostic produced exact 640-by-480 Main 8-bit IDR/P output. Other geometries, Main 10 and other stream features need implementation and qualification. |
+| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) produced exact 640-by-480 Main 8-bit IDR/P output. Other geometries, Main 10 and other stream features need implementation and qualification. |
 | VP9 decode | Profiles 0/2, level 6.1, 8192 by 8192 at 24 fps | `libawvp9HwAL.so`. Native unsupported. |
 | AVS2 decode | 8192 by 4608 at 24 fps | `libawavs2.so`. Native unsupported. |
-| H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | OS diagnostic produced exact 48-by-32 Baseline IDR/P output. The driver also contains wider profiles with host coverage. Full-HD High allocates up to three reference slots plus one destination. The diagnostic uses the bounded Baseline parser and fixed geometry. |
+| H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) produced exact 48-by-32 Baseline IDR/P output. The driver also contains wider profiles with host coverage. Full-HD High allocates up to three reference slots plus one destination. The public API uses the bounded Baseline parser and fixed geometry. |
 | H.263, MPEG-4 SP/ASP level 5, XVID, Sorenson decode | 1080p at 60 fps | MPEG-4 family libraries present. Per-format paths need derivation. |
 | MPEG-1/2 decode | 1080p at 60 fps | `libawmpeg2.so`. Native unsupported. |
 | VP8 decode | 1080p at 60 fps | `libawvp8.so`. Native unsupported. |

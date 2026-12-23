@@ -11,6 +11,10 @@ disabled. [SD card reference](../sd-card.md) · [Storage inventory](../storage.m
 On a card boot the storage worker mounts FAT32 over SMHC0 and serializes file
 requests from applications and system services. A bench boot mounts the volume
 from DRAM, and an application can open the card separately as a block device.
+The [FAT32 read cursor](../../checks/fat32-read-cursor.py) rejects links to
+the same cluster or outside the volume while seeking and copying. It does
+not detect longer cycles. A failed read can leave a partial copy in memory.
+
 One FreeRTOS SD owner operates the controller in either case. Its write fence
 admits the card's FAT32 partition at or after sector 139,264 and temporarily
 admits the header and payload of one explicit boot update target. Physical

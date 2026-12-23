@@ -76,6 +76,9 @@ first request (11 bytes). The second sent all three commands (23 bytes).
 The controller stayed responsive and the accept list stayed empty.
 [Record](../evidence/radio.jsonl) `1797924684646958123-c75fbb9d`.
 Loss of the HCI link and cancellation during Wi-Fi traffic remain open.
+If the headset control channel breaks, the [HFP service](../../apps/os/bluetooth-classic-hfp.c)
+discards queued voice packets during teardown. PCM already delivered to a
+reader remains available. This boundary has host coverage.
 
 During a separate 600 s HFP check on 3-3 with an emulated peer, two 30 s
 Wi-Fi uploads overlapped voice activations. The link stayed up. The owner
@@ -124,7 +127,10 @@ settings writers can wait while the radio starts.
 The owner publishes association and address changes together. USB `net`
 also reports whether SSH has a listener or encountered a startup error.
 A bound listener can outlive the current network lease. Check the address
-before trying to connect.
+before trying to connect. When DHCP renews the same address with a
+different subnet or router, [new connections](../../checks/net-task.c)
+use the current lwIP interface settings. The host check keeps the existing
+connection open and observes ARP for the new gateway.
 
 If the link drops again after authorization but before the network resumes,
 the owner keeps the interface offline, retires the keys and scans again

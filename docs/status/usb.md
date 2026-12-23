@@ -35,7 +35,13 @@ The OS uses one TinyUSB host stack. Its APIs in
 [`sunstone_app.h`](../../include/sunstone_app.h) provide keyboard and mouse
 events, read-only Bulk-Only Transport (BOT) storage with 512-byte sectors,
 [serial control by attachment](../usb-serial.md#addressing-serial-functions)
-and UVC mode selection and frame acquisition. In the host model, holding
+and UVC mode selection and frame acquisition. To pass a borrowed frame to
+a decoder, [copy its slices](../../include/sunstone_usb_camera.h) into
+application storage and release its token even if the copy fails.
+The [vision application](../../apps/vision-control/README.md#use-a-usb-webcam)
+uses this path. Live inference still needs a camera check.
+
+In the host model, holding
 a receive buffer and delaying a write on one port left three others free
 to exchange data. The checks cover cancellation, forwarding between ports,
 detach during transmit and stale handles after address reuse. Each port

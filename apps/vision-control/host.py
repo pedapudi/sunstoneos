@@ -61,7 +61,8 @@ def decode(raw):
         errors.append('incomplete vision run')
     if live and (live != 1 or sequence < completed + gaps + 1 or not assembled or output > 65535 or dropped):
         errors.append('invalid camera result')
-    if worst_slot >= (completed if live else FRAMES) or worst != wake + decode + scale + pack + npu or bool(late) != (worst > PERIOD):
+    if (worst_slot >= (completed if live else FRAMES) or worst != wake + decode + scale + pack + npu
+            or bool(late) != (worst > PERIOD)):
         errors.append('inconsistent frame timings')
     if not jobs:
         errors.append('no GPU completions')
@@ -70,7 +71,8 @@ def decode(raw):
                   unattempted=left, worst_slot=worst_slot, worst_us=worst / 24,
                   worst_stages_us={k: t / 24 for k, t in stages.items()})
     if live:
-        frames.update(last_sequence=sequence, last_assembled_us=assembled,
+        frames.update(processed_fps=completed / 60 if not errors else None,
+                      last_sequence=sequence, last_assembled_us=assembled,
                       last_output=[output >> 8, output & 255], sequence_gaps=gaps,
                       no_slot_drops=no_slot)
         frames['worst_stages_us']['assembly_to_decode_start'] = frames['worst_stages_us'].pop('wake')
@@ -79,7 +81,7 @@ def decode(raw):
     gpu_work = dict(jobs=jobs, max_gap_us=gap, progress_each_second=bool(jobs) and gap < 1000000)
     if gpu_expected != gpu_actual:
         gpu_work.update(index=gpu_index, expected=gpu_expected, actual=gpu_actual)
-    met = not (late or gaps or no_slot) if live else on_time == FRAMES
+    met = on_time >= FRAMES and not (late or gaps or no_slot)
     return dict(source='uvc' if live else 'replay', status=status, errors=errors, control=control, frames=frames, gpu=gpu_work,
                 after_warmup_bytes=dict(ledger=ledger, heap=heap, c_heap=c_heap),
                 throttled_at_end=throttled,
