@@ -56,7 +56,10 @@ that needs the LPC workaround or the old CANtact Pro command is unsupported.
 Repeat open with the same settings until it completes. Save
 `ss_usb_generation()` before checking for work and use `ss_usb_wait_since`
 with a deadline when idle. Check `SS_CAN_ERROR` and `SS_CAN_OVERFLOW`
-before interpreting payloads. A write completes on a matching device echo.
+before interpreting payloads. If the receive queue fills and drops frames,
+the next frame it accepts carries `SS_CAN_OVERFLOW`. If the reader drains
+the queue first, it receives a zero-length frame with both flags set.
+A write completes on a matching device echo.
 If the echo times out, close the session. The frame may already have reached
 the bus. A failed reset leaves controller state uncertain.
 

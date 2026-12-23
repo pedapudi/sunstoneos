@@ -740,9 +740,20 @@ static void can_session(void)
     if(can_fd)assert(rx.flags==(SS_CAN_EXTENDED|SS_CAN_FD|SS_CAN_BRS|SS_CAN_ESI)&&rx.length==64&&rx.data[63]==0x42);
     else assert(rx.flags==SS_CAN_EXTENDED&&rx.length==1);
     assert(root->echo==CAN_ECHO_HELD&&ss_usb_can_write_result()==0);
+    /* Fill the FD receive queue before the echo reports overflow.
+     * No later bus traffic can carry the warning. */
+    unsigned burst=can_fd?16:0;
+    for(unsigned j=0;j<burst;++j){
+        root->echo=CAN_RX_READY;
+        for(unsigned i=0;i<20000&&root->echo==CAN_RX_READY;++i)can_poll();
+        assert(root->echo==CAN_ECHO_HELD);
+    }
     root->echo=CAN_ECHO_READY;result=0;
     for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result();}
-    assert(result==1&&!root->echo&&ss_usb_can_read(&rx)==1);
+    assert(result==1&&!root->echo);
+    for(unsigned j=0;j<burst;++j)
+        assert(ss_usb_can_read(&rx)==1&&rx.length==64&&!(rx.flags&SS_CAN_OVERFLOW));
+    assert(ss_usb_can_read(&rx)==1);
     assert(rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW)&&!rx.length&&ss_usb_can_read(&rx)==0);
     if (!has("unplug")) {
         /* Finish just after posting a second frame. Do not submit it, and wait
