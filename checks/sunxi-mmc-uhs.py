@@ -81,8 +81,6 @@ ops = text[BOARD + 'drivers/mmc/core/mmc_ops.c']
 start = ops.index('static const u8 tuning_blk_pattern_4bit[]')
 linux_pattern = [int(x, 16) for x in re.findall(r'0x([0-9a-f]{2})', ops[start:ops.index('};', start)])]
 assert len(linux_pattern) == 64
-(a.output / 'tuning-pattern.h').write_text(
-    'static const uint8_t pattern[64] = {' + ', '.join(map(hex, linux_pattern)) + '};\n')
 # Board kernel sunxi-mmc: CMD11 voltage-switch flag, DAT3 and switch-done check,
 # PF pin state for 1.8 V, sweep of 64 delays with 20 CMD19 and threshold 12.
 vendor, vh = text[BOARD + 'bsp/drivers/mmc/sunxi-mmc.c'], text[BOARD + 'bsp/drivers/mmc/sunxi-mmc.h']
@@ -171,6 +169,7 @@ assert rows == {'400k': dict(cmd_drv_ph=1, dat_drv_ph=0, sam_ph_dat=0, sam_ph_cm
                 '52M': dict(cmd_drv_ph=1, dat_drv_ph=1, sam_ph_dat=1, sam_ph_cmd=1), '104M': dict(cmd_drv_ph=1, dat_drv_ph=0, sam_ph_dat=0, sam_ph_cmd=0),
                 '208M': dict(cmd_drv_ph=1, dat_drv_ph=0, sam_ph_dat=0, sam_ph_cmd=0)}, rows
 (a.output / 'vendor-phases.h').write_text('/* generated from the pinned board kernel by checks/sunxi-mmc-uhs.py */\n'
+    'static const uint8_t linux_pattern[64] = {' + ', '.join(map(hex, linux_pattern)) + '};\n'
     'static const struct { unsigned cmd, dat, sam_dat, sam_cmd; } vendor_phase[] = {\n' + ''.join(
         '    {%d, %d, %d, %d}, /* %s */\n' % (r['cmd_drv_ph'], r['dat_drv_ph'], r['sam_ph_dat'], r['sam_ph_cmd'], n) for n, r in rows.items()) + '};\n')
 reference = a.read_reference.read_bytes()
