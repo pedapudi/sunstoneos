@@ -2,6 +2,10 @@
 #include "sunstone_app.h"
 #include "sunstone_dma.h"
 #include "report.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "sunstone_task_capacity.h"
+#include <stdatomic.h>
 #include <string.h>
 
 /* The report is larger than the 48-byte fixed record. */
@@ -10,46 +14,45 @@ const uint32_t ss_result_bytes=sizeof(struct dma_event_result);
 void dma_events_main(void);
 void dma_events_init(void);
 static uint64_t now(void){return ss_counter_ticks()/24;}
-static void wait(void)
+static StaticTask_t worker;
+SS_LINKED_TASKS(dma_client, worker);
+static StackType_t stack[2048];
+static struct dma_event_result result;
+static atomic_uint completed;
+
+static void wait_reply(void)
 {
-    /* The RAM-copy owner's publications wake the main task; the wait has no deadline of its own. */
-    ss_progress();ss_wait_until(UINT64_MAX);
-}
-static void sleep_until(uint64_t until)
-{
-    for(;;){
-        uint64_t t=now();if(t>=until)return;
-        ss_progress();ss_wait_until(until);
-    }
+    if (ss_dma_wait_until(UINT64_MAX) != 1) ss_fail(0xd11);
 }
 static void accepted(int (*operation)(void),unsigned site)
 {
     int r;
-    while(!(r=operation()))wait();
+    while(!(r=operation()))wait_reply();
     if(r<0)ss_fail(site);
 }
 static void top(void)
 {
     char line[256];
     const char expected[]="CLOCK cpu_l_mhz=1794 cpu_b_mhz=2002 cpu_l_mv=1000 cpu_b_mv=1050 ";
-    while(!ss_clock_ready()||ss_throttled())wait();
+    while(!ss_clock_ready()||ss_throttled()){ ss_progress(); ss_wait_until(UINT64_MAX); }
     if(ss_clock_info(line,sizeof(line))<(int)(sizeof(expected)-1)||memcmp(line,expected,sizeof(expected)-1))ss_fail(0xd03);
 }
 void dma_events_init(void)
 {
     ss_main_task(2, 16384, SS_CORE(6));
 }
-void dma_events_main(void)
+static void transfer(void *receiver)
 {
-    top();
-    struct dma_event_result result={.magic=UINT64_C(0x31545645414d444f),.version=2};
+    result=(struct dma_event_result){.magic=UINT64_C(0x31545645414d444f),.version=2};
     struct ss_dma_buffers buffers;
-    int r;while(!(r=ss_dma_open(&buffers)))wait();if(r<0||buffers.bytes!=4096)ss_fail(0xd05);
+    int r;while(!(r=ss_dma_open(&buffers)))wait_reply();if(r<0||buffers.bytes!=4096)ss_fail(0xd05);
     /* Let the OPEN publication leave the worker's notification before the
      * declared one-second no-event observation window. */
-    sleep_until(now()+DMA_EVENT_IDLE_US);
+    if(!ss_sleep_until(now()+DMA_EVENT_IDLE_US))ss_fail(0xd06);
     if(!ss_dma_owner_stats(&result.before)||!result.before.waiting)ss_fail(0xd06);
-    result.idle_begin_us=now();sleep_until(result.idle_begin_us+DMA_EVENT_IDLE_US);result.idle_end_us=now();
+    result.idle_begin_us=now();
+    if(!ss_sleep_until(result.idle_begin_us+DMA_EVENT_IDLE_US))ss_fail(0xd07);
+    result.idle_end_us=now();
     if(!ss_dma_owner_stats(&result.after)||!result.after.waiting||
        result.after.wakes!=result.before.wakes||result.after.idle_timeouts!=result.before.idle_timeouts||
        result.after.irqs!=result.before.irqs)ss_fail(0xd07);
@@ -61,7 +64,7 @@ void dma_events_main(void)
         for(unsigned i=0;i<buffers.bytes;++i){source[i]=(uint8_t)(i*17u+job*31u);destination[i]=0xa5;}
         /* End the second transfer one byte into a cache line. Dirty bytes after it must survive. */
         const uint32_t bytes=job?1025u:buffers.bytes;
-        while(!(r=ss_dma_submit_bytes(bytes)))wait();
+        while(!(r=ss_dma_submit_bytes(bytes)))wait_reply();
         if(r<0)ss_fail(0xd08);
         accepted(ss_dma_complete,0xd09);
         for(unsigned i=0;i<buffers.bytes;++i)
@@ -73,6 +76,23 @@ void dma_events_main(void)
         ++result.jobs;result.compared_bytes+=bytes;accepted(ss_dma_reap,0xd0b);
     }
     accepted(ss_dma_close,0xd0c);accepted(ss_dma_retire,0xd0d);
+    atomic_store_explicit(&completed,1,memory_order_release);
+    xTaskNotifyGive((TaskHandle_t)receiver);
+    for (;;) vTaskSuspend(NULL);
+}
+
+void dma_events_main(void)
+{
+    top();
+    /* Two idle intervals, two 500 ms DMA timeouts and a second for setup and retirement. */
+    const uint64_t end=now()+2*DMA_EVENT_IDLE_US+2000000;
+    if (!ss_task_create_static_affinity_set(transfer,"dma-copy",sizeof(stack)/sizeof(*stack),
+            xTaskGetCurrentTaskHandle(),2,stack,&worker,ss_worker_cores())) ss_fail(0xd12);
+    while (!atomic_load_explicit(&completed,memory_order_acquire)) {
+        if (now()>=end) ss_fail(0xd13);
+        ss_progress();
+        (void)ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(250));
+    }
     if(!ss_dma_owner_stats(&result.stopped)||!result.stopped.retired||
        result.stopped.irqs-result.after.irqs<DMA_EVENT_JOBS)ss_fail(0xd0e);
     ss_activity_end(1);ss_finish(&result,sizeof(result));
