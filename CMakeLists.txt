@@ -200,9 +200,12 @@ include(cmake/radio-station.cmake)
 foreach(checkout IN LISTS SUNSTONE_EXTERNAL_APPLICATIONS)
   include("${checkout}/sunstoneos/cmake/targets.cmake" OPTIONAL)
 endforeach()
-include(cmake/gpu.cmake)
-include(cmake/gpu-irq.cmake)
-include(cmake/gpu-vm-memory.cmake)
+# A cached firmware path must not make a GPU-free build depend on the emulator fixtures.
+if(NOT DEFINED SUNSTONE_GPU OR SUNSTONE_GPU)
+  include(cmake/gpu.cmake)
+  include(cmake/gpu-irq.cmake)
+  include(cmake/gpu-vm-memory.cmake)
+endif()
 
 
 

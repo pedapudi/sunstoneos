@@ -339,7 +339,10 @@ static const struct linked_device linked[] = {
 #ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
     {"video-encode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_ENCODE},
 #endif
-    {"gpu-queue",OS_OBS_ENGINE,OS_SERVICE_GPU}, {"usb2",OS_OBS_USB,OS_SERVICE_USB_HOST}
+#ifndef SUNSTONE_OMIT_GPU
+    {"gpu-queue",OS_OBS_ENGINE,OS_SERVICE_GPU},
+#endif
+    {"usb2",OS_OBS_USB,OS_SERVICE_USB_HOST}
 };
 static struct ss_obs_writer linked_rows[COUNT(linked)];
 static struct os_obs_device pmic_device, usb0_device;

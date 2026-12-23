@@ -260,9 +260,11 @@ static uint64_t stop_detail;
  * needed: after board_fail, supervise() never calls board_resident_renew. */
 uint64_t board_resident_stop_detail(void)
 {
+#ifndef SUNSTONE_OMIT_GPU
     unsigned gpu=os_gpu_queue_state();
     if(gpu==2||(gpu==1&&stop_detail==OS_TASK_APPLICATION+1))
         return OS_STOP_DETAIL_GPU_LOSS;
+#endif
     return stop_detail;
 }
 int os_watchdog_policy(void *supervisor,int running);
