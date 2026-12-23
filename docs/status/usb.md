@@ -53,8 +53,11 @@ detach during transmit and stale handles after address reuse. Each port
 can hold one receive buffer. Rebuild clients for the extended identity
 and receive structures. Pending keyboard snapshots coalesce per interface.
 The [keyboard check](../../checks/usb-keyboard-client.py) confirms that
-detaching one keyboard preserves a pending release from another. Use
-`ss_input_event` for individual transitions.
+detaching one keyboard preserves a pending release from another.
+`ss_input_event` discards queued presses and motion from a detached
+interface. It delivers queued releases with the original attachment ID
+before reporting the last disconnect. A full queue can drop releases.
+Track [overflow](../../include/sunstone_app.h) with `ss_input_dropped`.
 Physical testing with multiple devices remains open. Device discovery is
 independent of which class opens the host. A class call without its device
 returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A

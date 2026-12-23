@@ -13,7 +13,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 | --- | --- |
 | I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation and overrun. It verifies rollback after partial clock setup and failed DMA submission, including a cyclic failure after enable. A channel that ignores disable fails shutdown after a 10 ms drain timeout in the model. Port 3-3 completed one 2,048-frame mono receive with the pads disabled, closed it and reused DMA0 channel 0 for stereo playback. External samples and cyclic operation still need physical checks. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
 | I2S0 finite output | Applications submit whole mono or stereo frames and can reuse the source immediately. The host model switches from 16-bit stereo playback to mono capture with 24 valid bits per 32-bit word, then submits 256-word playback periods. On 3-3, [internal loopback](../i2s.md#internal-playback-check) verified the full 8,176-byte mono payload, 4,096-byte clips in both modes and 257 stereo frames followed by 14 silent words at 16 kHz. The [owner model](../../checks/dma-audio-owner.py) covers source reuse, a single frame, cancellation before and after startup, restart and failed drain. With the pins disabled, 3-3 also verified a concurrent DMA0 copy, cancellation during playback and immediate restart with a different first sample. Header timing and audible output remain open. [Audio records](../evidence/audio.jsonl) |
-| I2S0 continuous output | At 16 kHz, [internal loopback on 3-3](../i2s.md#internal-playback-check) verified cancellation, restart and FIFO drain for 4,096 mono samples and 2,041 stereo frames. The partial stereo period ended with the expected 14 silent words. Flags were clear at queue end and showed underrun at drain. Its onset and header timing remain unverified. |
+| I2S0 continuous output | At 16 kHz, [internal loopback on 3-3](../i2s.md#internal-playback-check) verified cancellation, restart and FIFO drain for 4,096 mono samples and 2,041 stereo frames. Switching from 16 kHz mono receive to 44.1 kHz stereo playback also delivered all 2,041 frames and the expected 14 silent words. Flags were clear at queue end and showed underrun at drain. Its onset and header timing remain unverified. |
 | I2S0 internal loopback on port 3-3 | A standalone board diagnostic copied 72 receive periods in three 16 kHz mono, 32-bit rounds and exercised cyclic cancellation, drain and raw-ring overrun. The controller routed its transmit pattern internally. [Audio evidence](../evidence/audio.jsonl) |
 | I2S0 biased header input on port 3-3 | A returning OS fixture captured 8,192 zero samples in four 4,096-byte periods at 16 kHz mono. Open took 738 µs and capture through stop took 514.143 ms for 512 ms of nominal audio. The fixture drained DMA0 and returned to ROM. The pull-down on the empty input supplied defined silence. [Audio evidence](../evidence/audio.jsonl) |
 | Application PCM replay | An application can replay recorded PCM from memory at the original sample rate while I2S capture stays open. Host checks model the I2S device. The OS can exercise the external speech recognizer with recorded 16 kHz mono input while microphone hardware is unavailable. [Replay check](../../checks/os-audio-replay.py) · [Replay API](../../include/sunstone_replay.h) |
@@ -24,7 +24,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 The host model switched from 48 kHz stereo playback to 44.1 kHz capture
 with 24 valid bits in a 32-bit container, then back to the first clock
 family. The [rate check](../../checks/i2s-rates-reference.py) covers both
-sets of clock divisors. The 44.1 kHz clock still needs physical verification.
+sets of clock divisors. Clock timing at the header remains unmeasured.
 
 ## Open work
 
@@ -55,7 +55,7 @@ sets of clock divisors. The 44.1 kHz clock still needs physical verification.
 return for each result.
 
 <!-- evidence-table:begin -->
-22 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+23 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -81,4 +81,5 @@ return for each result.
 | `1798002697794311735-65b784d5` | 2026-12-23 | 3-3 | `6420f67a8928` | returned | passed | run_total 18.334 s, stream_periods 4, first 1, last 4096, mismatches 0, queue_txcnt 4031, queue_ista 0, queue_buffered_words 72, drain_txcnt 4160, drain_ista 80, drain_buffered_words 0, elapsed 320679 µs |
 | `1798004993082480735-2ed0246e` | 2026-12-23 | 3-3 | `bf0ef9b29ea5` | returned | passed | run_total 18.357 s, frames 2041 frames, silent 14 words, queue_txcnt 2011, drain_txcnt 2076, mismatches 0 |
 | `1798006619168099515-21089f6b` | 2026-12-23 | 3-3 | `df939c4b78c3` | returned | passed | run_total 18.492 s, capture 2048 frames, playback 2041 frames, silent 14 words, mismatches 0, queue_txcnt 2011, drain_txcnt 2076 |
+| `1798063947231156289-c37868f0` | 2026-12-23 | 3-3 | `dc4942e1fcb2` | returned | passed | run_total 18.35 s, playback 1.4019e+06 ticks, mismatches 0, silent 14 words, queue_txcnt 2011, drain_txcnt 2076, drain_buffered 0 words |
 <!-- evidence-table:end -->

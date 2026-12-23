@@ -4,10 +4,10 @@
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On port 3-1, 30 fps vision replay and
 1 kHz control met every deadline for one minute while the GPU ran independent
-work. Port 3-3 closed a mono capture and reused its DMA channel for
-stereo playback with the header disabled. On 3-1 the [video engine](status/video.md)
+work. Port 3-3 reused the DMA channel from a 16 kHz mono capture for
+44.1 kHz stereo playback in internal loopback. On 3-1 the [video engine](status/video.md)
 returned exact pixels for 720p High and 1080p Baseline H.264, and for
-2048 × 1080 HEVC across two calls on one open. FFmpeg decoded the board's 36-frame 1080p High stream.
+four 2048 × 1080 HEVC pictures across three calls on one open. FFmpeg decoded the board's 36-frame 1080p High stream.
 [G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
 without disturbing the destination padding. Live inputs, external timing
 and fault recovery still need work.
@@ -26,20 +26,20 @@ also omit Bluetooth alone, the shared radio, GPU or NPU. All default on.
 Port 3-3 ran [hello-compute](status/application.md) from RAM with all eight
 groups omitted. Its 1 MiB input produced the expected checksum, and the board
 returned to FEL. Port 3-1 verified `disable=display` on a RAM boot. QEMU verified that
-disabling the four boot-selectable groups removes four tasks. Reading
-`boot.txt` from a physical card remains untested.
+disabling the four boot-selectable groups removes four tasks. Use `lsdev`
+to see which linked tasks boot settings disabled. Host checks cover that
+output. Reading `boot.txt` from a physical card remains untested.
 
 ## Host checks awaiting hardware
 
-Extend HEVC coverage beyond one dependent picture in the second call.
 Test 1080p60 HDMI with a monitor that advertises it. The DisplayPort
 controller checks the requested mode against EDID. Its connection to
 Type-C negotiation and scanout remains open.
 
 [USB](status/usb.md) models cover deeper hubs, camera selection above 64 fps,
-multi-block disk reads and CAN adapter selection. Test reattachment with
-borrowed buffers. [I2S](i2s.md) can change formats after drain and select
-the 44.1 kHz family. Verify clocks at the pins. Check Bluetooth peer changes
+multi-block disk reads, CAN adapter selection and releases when one of
+two keyboards disconnects. Test reattachment with borrowed buffers.
+Verify [I2S](i2s.md) clocks at the pins. Check Bluetooth peer changes
 after final disconnect. On [microSD](status/storage.md), in-place writes
 can survive a power loss in part. Use staged replacement for atomic updates.
 

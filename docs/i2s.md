@@ -92,7 +92,7 @@ the stop before restarting.
 ## Internal playback check
 
 The [loopback application](../apps/i2s-loopback/main.c) sends signed 16-bit
-samples at 16 kHz. The image disables the pin muxes on PB5 and PB6, PB7 during
+samples at 16 kHz by default. The image disables the pin muxes on PB5 and PB6, PB7 during
 playback and PB8 during capture. Playback connects DOUT0 to DIN0 inside I2S0 using LOOP (A733 User Manual §17.1.8.1). DMA0 channel 2
 captures a padded clip or four stream periods in the unused half of the
 playback allocation. The owner arms receive before transmit and enables
@@ -126,6 +126,12 @@ four periods, zero mismatches and the requested channel count.
   (4081, −4082). Six padding words and eight silent words fill the
   receive window. Check for `silent` equal to 14. See [stereo loopback
   evidence](evidence/audio.jsonl), record `1798004993082480735-2ed0246e`.
+- Add a third one-byte file with `--input 44100=PATH` to switch from
+  16 kHz mono capture to 44.1 kHz stereo playback. Check the playback
+  timer as well as the samples. On port 3-3, cancellation, restart and
+  drain took 1,401,903 ticks (58.4 ms). At 16 kHz the four restarted
+  periods alone would take 128 ms. [Audio evidence](evidence/audio.jsonl)
+  records this run as `1798063947231156289-c37868f0`.
 
 At queue end the decoder allows up to one FIFO and one frame in flight.
 TXCNT must lie between 3,975 and 4,104 for mono or 1,983 and 2,048 for
