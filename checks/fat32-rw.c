@@ -738,6 +738,12 @@ static int cmd_coalesce(const char *img, uint64_t base, uint64_t sectors, uint32
     cur = (struct fwr_cursor){0};
     CHECK(fwr_read_cursor(&v, &cur, "/frag.bin", 0, NULL, 0, &got));
     expect_read(&v, &cur, "/frag.bin", 3, size, size - 3, (uint32_t[]){2, 6, 7, 1}, 4);
+    /* A self-link must not return the first cluster again at the second offset. */
+    assert(v.window_first == 0 && cur.first < v.window_valid_sectors * (FWR_SECTOR / 4));
+    for (unsigned i = 0; i < 4; ++i) window[4 * cur.first + i] = (uint8_t)(cur.first >> (8 * i));
+    uint8_t byte = 0xa7;
+    assert(fwr_read_cursor(&v, &cur, "/frag.bin", v.csize, &byte, 1, &got) == FWR_CORRUPT);
+    assert(got == 0 && byte == 0xa7);
     CHECK(fwr_unmount(&v));
     puts("coalesced contiguous whole sectors and read partial edges across contiguous and fragmented files");
     return 0;

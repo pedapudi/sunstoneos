@@ -997,6 +997,7 @@ int fwr_cursor_refresh(struct fwr_volume *v, struct fwr_cursor *cur, const char 
     int r = lookup(v, path, &size, &is_dir, &first);
     if (r) return r;
     if (is_dir) return FWR_IS_DIR;
+    if (size && (first < 2 || first >= v->clusters + 2)) return FWR_CORRUPT;
     *cur = (struct fwr_cursor){.stamp = v->dir_generation + 1, .size = size, .first = first, .cluster = first};
     ++v->wear.read_resolves;
     return FWR_OK;
@@ -1478,6 +1479,15 @@ int fwr_read(struct fwr_volume *v, const char *path, uint64_t offset, void *out,
     return fwr_read_cursor(v, &cursor, path, offset, out, n, got);
 }
 
+/* A link needed to satisfy the file size must lead to another data cluster. */
+static int read_next(struct fwr_volume *v, uint32_t c, uint32_t *next)
+{
+    ++v->wear.read_chain_steps;
+    int r = fat_get(v, c, next);
+    if (r) return r;
+    return *next < 2 || *next >= v->clusters + 2 || *next == c ? FWR_CORRUPT : FWR_OK;
+}
+
 int fwr_read_cursor(struct fwr_volume *v, struct fwr_cursor *cur, const char *path, uint64_t offset, void *out, size_t n, size_t *got)
 {
     int r = fwr_cursor_refresh(v, cur, path);
@@ -1491,9 +1501,7 @@ int fwr_read_cursor(struct fwr_volume *v, struct fwr_cursor *cur, const char *pa
     if (want < at) { c = cur->first; at = 0; }
     for (; at < want; ++at) {
         uint32_t next;
-        ++v->wear.read_chain_steps;
-        if ((r = fat_get(v, c, &next))) return r;
-        if (next >= EOC_MIN || next < 2 || next == BAD) return FWR_CORRUPT;
+        if ((r = read_next(v, c, &next))) return r;
         c = next;
     }
     cur->cluster = c; cur->index = at;       /* a failed read below leaves the cursor at a valid cluster of this file */
@@ -1509,8 +1517,7 @@ int fwr_read_cursor(struct fwr_volume *v, struct fwr_cursor *cur, const char *pa
         uint32_t last = c;
         while (avail < limit) {
             uint32_t next;
-            ++v->wear.read_chain_steps;
-            if ((r = fat_get(v, last, &next))) return r;
+            if ((r = read_next(v, last, &next))) return r;
             if (next != last + 1) break;
             last = next; avail += v->csize;
         }
@@ -1527,9 +1534,7 @@ int fwr_read_cursor(struct fwr_volume *v, struct fwr_cursor *cur, const char *pa
         c = last;
         if (n && pos % v->csize == 0) {
             uint32_t next;
-            ++v->wear.read_chain_steps;
-            if ((r = fat_get(v, last, &next))) return r;
-            if (next >= EOC_MIN || next < 2 || next == BAD) return FWR_CORRUPT;
+            if ((r = read_next(v, last, &next))) return r;
             c = next;
         }
     }
