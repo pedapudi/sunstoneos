@@ -94,7 +94,7 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 [DRAM bus priority](../evidence/dram-bus-priority.jsonl)
 
 <!-- evidence-table:begin -->
-30 records in `docs/evidence/memory-dma.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+31 records in `docs/evidence/memory-dma.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -128,4 +128,5 @@ hardware access. [IOMMU](../iommu.md) · [DMA memory](../dma-memory.md)
 | `1794491111774670751-4e0e6e46` | 2026-11-12 | 3-3 | `a8e2fce081bd` | returned | passed | run_total 22.835 s |
 | `1797974350935192502-37147f9f` | 2026-12-22 | 3-3 | `fb89b08299f8` | returned | passed | run_total 20.688 s, copied 5121 bytes, suffix_unchanged 3071 bytes, job_irqs 2, idle_wakes 0, idle_window 1e+06 us, deadline_expiries 0 |
 | `1797985590417037461-747d324b` | 2026-12-23 | 3-3 | `2c28eefd9e9f` | returned | passed | run_total 20.436 s, copied 5121 bytes, suffix 3071 bytes, idle 1e+06 µs, idle_wakes 0, job_irqs 2, deadline_expiries 0 |
+| `1797991683794349139-64b8d53c` | 2026-12-23 | 3-3 | `bfdc61e7ca6e` | returned | passed | run_total 20.894 s, copied 5121 bytes, prefix 157 bytes, suffix 2914 bytes, idle 1e+06 µs, idle_wakes 0, job_irqs 2, deadline_expiries 0 |
 <!-- evidence-table:end -->
