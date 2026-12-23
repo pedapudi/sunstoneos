@@ -126,7 +126,7 @@ int a733_hevc_parse(const uint8_t *b,size_t n,size_t first,void *memory,size_t b
    if(!p||!s||!sps_valid(s)||!pps_valid(p)||!h->first_slice_segment_in_pic_flag||h->dependent_slice_segment_flag||
     h->segment_address||!h->pic_output_flag||h->type!=(inter?GST_H265_P_SLICE:GST_H265_I_SLICE)||h->num_ref_idx_l0_active_minus1||
     h->num_ref_idx_l1_active_minus1||h->num_long_term_sps||h->num_long_term_pics||h->collocated_ref_idx||
-    h->num_entry_point_offsets||h->NumPocTotalCurr!=(inter?1:0))return 0;
+    h->num_entry_point_offsets||!!h->NumPocTotalCurr!=inter)return 0;
    w->plan.width=s->pic_width_in_luma_samples;w->plan.height=s->pic_height_in_luma_samples;
    if(previous&&(previous->width!=w->plan.width||previous->height!=w->plan.height))return 0;
    uint32_t poc=0;
@@ -137,8 +137,11 @@ int a733_hevc_parse(const uint8_t *b,size_t n,size_t first,void *memory,size_t b
      * reconstruction, including when pic_order_cnt_lsb wraps. */
     uint32_t mask=(1u<<(s->log2_max_pic_order_cnt_lsb_minus4+4))-1;
     uint32_t delta=(h->pic_order_cnt_lsb-w->plan.reference_poc)&mask;
+    /* With no list modification and exactly one active L0 entry, only
+     * the first negative reference reaches Cedrus. x265 also lists older
+     * pictures in the short-term set even with a single active reference. */
     if(!delta||delta>mask/2||w->plan.reference_poc>INT32_MAX-delta||
-     ref->NumNegativePics!=1||ref->NumPositivePics||!ref->UsedByCurrPicS0[0]||
+     !ref->NumNegativePics||ref->NumPositivePics||!ref->UsedByCurrPicS0[0]||
      ref->DeltaPocS0[0]!=-(int32_t)delta)return 0;
     poc=w->plan.reference_poc+delta;
    }else if(h->pic_order_cnt_lsb)return 0;

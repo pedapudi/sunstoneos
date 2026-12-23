@@ -195,7 +195,7 @@ with the current header so the result has room for 16 picture timestamps.
 | --- | --- | --- | --- |
 | H.264 Baseline | 48 × 32 IDR with optional P | 2,304 bytes of packed YU12 | 0 |
 | `SS_VIDEO_DECODE_H264_VGA` | 640 × 480 Baseline IDR followed by up to 15 P pictures | 460,800 bytes of packed YU12 | 0 |
-| HEVC Main 8-bit | 640 × 480 IDR with optional P | 460,800 bytes of packed NV12 | `input_bytes` for an IDR alone, otherwise the offset of the P start code |
+| HEVC Main 8-bit | VPS, SPS, PPS and IDR with optional P, then one P per call | Packed NV12, 1.5 bytes per pixel | Input length for IDR alone, P start code offset for a pair, zero for continuation |
 
 For VGA H.264, concatenate one slice per picture. Repeat the same SPS and PPS
 before each slice, with a four-byte start code on the SPS. Number the
