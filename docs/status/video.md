@@ -9,6 +9,7 @@ codec-specific OS diagnostic images.
 | Capability | Board-demonstrated scope | Measurement or limit |
 | --- | --- | --- |
 | JPEG to G2D | [Frame 32](display-g2d.md#g2d) from a saved 1080p USB capture. Luma was within one code of the software decode. Chroma was within one code of the paired source row range. | Decode 13.667 ms, scale to 480 × 270 in 7.406 ms, handoff and CRC 12.084 ms. This single frame gives no sustained rate. |
+| VE0 JPEG resolution changes | One session on 3-1 decoded 48×32, 1920×1080 and 48×32 images. All three matched the reference output. | [Captured stream](../evidence/video.jsonl), `1797996480035962783-c33fec40`. The corrected host decoder verified the closed state offline. |
 | VE0 restart with G2D open | Port 3-1 converted 60 alternating 1080p JPEGs across two decoder sessions. G2D reused the same YU12 and RGB surfaces. All guards and checksums matched. | [Replay](display-g2d.md#g2d) measured 33.12 frames/s including validation. |
 | VE0 cold start | Port 3-1 at the vendor 624 MHz operating point | Open configures PLL_VE0 with N=78 and P0=3. A clean close permits a new JPEG open on the board. [PLL design](../designs/video-pll.md) |
 | Baseline JPEG decode | 64 exact 48-by-32 frames under one public API open on port 3-1 | The first owner request took 642.0 µs. Warm application requests took a median of 343.8 µs through pixel publication, with a median of 12.8 µs from trigger to IRQ. The API admits up to 1920 by 1080. [Decoder service](../video-decode-os.md#board-stages) |
@@ -65,7 +66,7 @@ The [video decoder PLL design](../designs/video-pll.md) links to the PLL evidenc
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-29 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+30 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -98,4 +99,5 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1797043995395227495-7c445d49` | 2026-12-12 | 3-1 | `86020129a1fa` | returned | passed | run_total 24.33 s, idr_trigger_to_irq 416 µs, p_trigger_to_irq 389.7 µs |
 | `1797255642790784268-baf0766c` | 2026-12-14 | 3-3 | `96a265ac6891` | returned | failed | run_total 46.38 s, weave_mismatches 0 bytes, motion_first 9357 bytes, motion_second 7504 bytes |
 | `1797255878073446650-5c806405` | 2026-12-14 | 3-3 | `3168c718af60` | returned | failed | run_total 34.421 s, weave_mismatches 0 bytes, motion_first 9357 bytes, motion_second 7504 bytes, first_luma_rows 240, second_luma_rows 44, chroma_rows_each 120 |
+| `1797996480035962783-c33fec40` | 2026-12-23 | 3-1 | `a49b48328ecd` | returned | passed | run_total 18.66 s, frames 3, first_request 526.083 µs, large_request 50190.1 µs, last_request 7907.5 µs, large_trigger_to_irq 11243.5 µs |
 <!-- evidence-table:end -->

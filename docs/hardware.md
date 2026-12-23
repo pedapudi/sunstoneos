@@ -27,6 +27,7 @@ An implementation or a host model alone establishes no physical operation.
 | DMA and device address translation | Transfers, mapped buffers, cache synchronization, completion, recovery | DMA0 copied full pages and a range with different source and destination offsets. Check each device’s address limits and fault recovery. [State](status/memory-dma.md#dma) |
 | UART | Exposed serial channels, streams and loopback | Pin routing, baud rates, flow control, receive overrun; [State](status/buses-rtc.md#uart) |
 | I2C | Transactions and recovery on exposed and internal buses | Clock dependencies, power devices, sensor control; [State](status/buses-rtc.md#i2c) |
+| External CAN | [USB gs_usb, SLCAN and SPI3 MCP2515 with GPIO interrupt](can.md) | Host models only. Verify physical adapters and bus traffic. |
 | SPI | Transfers and exposed controller modes | Chip selects, DMA, shared pin functions; [State](status/buses-rtc.md#spi) |
 | PWM and ADC | Applicable waveform and sampling interfaces | Routed channels, clocking, signal verification; [State](status/buses-rtc.md#pwm-and-adc) |
 | SD, eMMC, UFS, SPI storage | Block access and recovery where populated or exposed; eMMC and UFS media absent on both current boards | Preserve the existing contents of both microSD cards and follow the write targets in goal.md section 4; qualify SD and applicable SPI storage, boot conflicts, voltage, capacity and power-loss behavior; [State](status/storage.md) |

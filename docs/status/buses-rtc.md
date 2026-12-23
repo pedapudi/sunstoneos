@@ -122,6 +122,10 @@ The OS FIFO service leaves DMA integration and cache visibility open.
 [SPI controller and routes](../spi.md),
 [SPI3 record `1797254642717007998-087979c9`](../evidence/buses-rtc.jsonl)
 
+The [MCP2515 driver](../can.md#connect-an-mcp2515) uses SPI3 and an optional
+GPIO interrupt. A register model covers the driver. External CAN traffic
+needs an attached controller and transceiver.
+
 ## RTC and watchdog
 
 The [RTC class](../../include/sunstone_rtc.h) owns the calendar and one
@@ -131,7 +135,10 @@ the alarm, waits for the interrupt line to drop and restores the saved alarm
 registers before publishing completion. Calendar set, alarm delivery,
 post-alarm reads and retention across a supervised return to ROM have
 physical evidence. A crystal-mode alarm also passed on port 3-1 with the
-crystal already selected. The explicit RC-to-crystal switch kept the
+crystal already selected. Both the main task and a worker observed the
+same alarm after the owner restored the registers
+([two subscribers](../evidence/buses-rtc.jsonl), `1797996425710240710-3e04142a`).
+The explicit RC-to-crystal switch kept the
 calendar continuous on port 3-3. An independent timebase is needed to
 attribute the measured RTC rate error.
 Cold-start crystal selection, backup-powered retention, wake and calibration
@@ -170,7 +177,7 @@ ladder. [Board wiring](../board-wiring.md)
 Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses-rtc.jsonl); add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-39 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+40 records in `docs/evidence/buses-rtc.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -213,4 +220,5 @@ Board results are records in [`docs/evidence/buses-rtc.jsonl`](../evidence/buses
 | `1797468135672965182-d5485065` | 2026-12-17 | 3-1 | `76a42220b7de` | returned | failed | run_total 75.43 s, alarm_wait 3.0624 s, alarm_interrupts 1, service_fault 0 |
 | `1797988418746404818-fe19df69` | 2026-12-23 | 3-3 | `be4227c7e2ab` | returned | passed | run_total 18.19 s, first_conversion 1230 µs, channel_mask 31, latest_read 2556 ticks, fresh_read 3437 ticks |
 | `1797990347041713989-2bd2b66f` | 2026-12-23 | 3-3 | `6c87493e1c60` | returned | passed | run_total 18.181 s, configurations 4, trigger_bytes 128, mismatches 0, rx_trigger_irqs 1 |
+| `1797996425710240710-3e04142a` | 2026-12-23 | 3-1 | `d156bd140875` | returned | passed | run_total 23.445 s, final_irqs 1, final_wait 3.99936 s, irq_to_done 122.75 µs, main_after_done 16.042 µs, worker_after_done 7 µs |
 <!-- evidence-table:end -->

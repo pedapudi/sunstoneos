@@ -48,7 +48,7 @@ passed all of them. Host models check software behavior. Only the
 | [NPU](status/npu.md) | Resident inference during rendering, two-fetch Swish and multiply, backpressure, idle clock gating and clock changes across local stops | Five speech transcripts differ from CPU. Qualify production graphs across fetches and recovery under load. Clock gating leaves the power domain on |
 | [Driver timing](status/driver-realtime-audit.md) and [device classes](status/device-classes.md) | Owners handle requests, interrupts and deadlines. Class APIs cover selected device families. | Bound time in queues, distinguish wait timeout from device retirement and report failures to callers |
 | [Buses and RTC](status/buses-rtc.md) | Internal UART loopback, SPI transfers, timers and immediate ADC reads. Port 3-3 also completed interrupt-driven fresh reads | External UART and SPI peers, signal measurements and recovery with real sensors |
-| [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover selection of identical serial devices. | Concurrent camera and control timing, removal under load and additional devices |
+| [USB](status/usb.md) | USB0 exchange, host serial, keyboard and 1080p30 MJPEG capture. Host checks cover [USB and header CAN](can.md). | Concurrent camera and control timing, removal under load and additional devices |
 | [Storage](status/storage.md) | 200 MHz SDR104 reads on both ports, scoped writes, remount, recovery after two resets and card boot | Interrupted installation, updated filesystem behavior and longer service operation |
 | [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and emulated voice during Wi-Fi uploads | External access-point loss, scan recovery under load, real headset capture and long sessions |
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
@@ -145,6 +145,11 @@ halt still requires sensor shutdown after DMA and CPU retirement.
 Prioritize physical containment and recovery. Defer coordinated clock
 switching during recognition until an application needs it.
 
+**Board results.** Port 3-3 verified the full [8,176-byte mono payload](status/audio.md)
+in internal loopback. On 3-1 two tasks observed the [same RTC alarm](status/buses-rtc.md#rtc-and-watchdog).
+The [JPEG decoder](status/video.md) changed resolution twice in one session.
+The corrected host decoder verified clean shutdown from the saved capture.
+
 **OS services.** Use `ss_dma_submit(src_offset, dst_offset, bytes)` for
 copies between reserved pages. A [worker on 3-3](status/memory-dma.md#dma)
 copied a full page and a shifted range by interrupt. Both margins stayed
@@ -168,6 +173,9 @@ across two self-powered hubs. In the host model all four echoed their first
 write immediately after discovery. Three kept working while the second hub
 was removed. The fourth returned with a new identity. [Physical testing](https://github.com/pedapudi/sunstoneos/issues/18)
 still needs both hubs, simultaneous traffic and a device reset under load.
+[CAN](can.md) needs physical peers for USB candleLight, serial SLCAN and
+SPI3 MCP2515. The controller models cover those paths, including a transfer
+error coinciding with USB cancellation.
 The [USB and SSH consoles](designs/system-information.md) share `df` and
 [Wi-Fi settings](status/radio.md#provisioning-and-status). Host checks
 cover TCP end of stream versus failure, [Bluetooth stream closure and
@@ -218,8 +226,9 @@ Rebuild applications against the updated camera frame structure.
 [UART](https://github.com/pedapudi/sunstoneos/issues/14) still needs an external
 loopback. [Tickless idle](https://github.com/pedapudi/sunstoneos/issues/16)
 reduced [quiet timer interrupts](status/latency.md#cpu0-one-shot-timer-wakes).
-The periodic clock test covers explicit tick advances. It cannot establish
-their behavior on the native counter clock, hardware residency or energy use.
+On the [native counter clock](status/scheduler.md), catch-up services overdue
+local alarms without adding elapsed time twice. QEMU covers a missed timer
+and low-word rollover. Idle residency and energy use remain unmeasured.
 [Larger SD reads](https://github.com/pedapudi/sunstoneos/issues/17) passed
 a read-only comparison on 3-1. Keep the 2,040-sector default. The
 8,192-sector limit gained 2.5% throughput but required 3 MiB plus 4 KiB
@@ -228,7 +237,8 @@ more staging memory and raised the longest request from 11.936 to
 or the final identity lookup retired the media without another read or
 interrupt rearm. The owner keeps the earliest
 observed stop deadline through interrupt masking, close and retention.
-Verify physical DMA containment separately.
+The controller drains late read errors before re-identification. Verify physical
+DMA containment separately.
 
 Follow the [landing workflow](landing.md) for integration. The
 [development flow review](reviews/development-flow.md) explains how to

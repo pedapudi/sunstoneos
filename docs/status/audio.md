@@ -12,7 +12,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 | Path | Evidence and limits |
 | --- | --- |
 | I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation and overrun. It verifies rollback after partial clock setup and failed DMA submission, including a cyclic failure after enable. A channel that ignores disable fails shutdown after a 10 ms drain timeout in the model. The current owner still needs physical qualification. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
-| I2S0 finite output | Applications submit whole 16-bit mono or stereo frames up to 8,176 bytes and can reuse the source immediately. On 3-3, [internal loopback](../i2s.md#internal-playback-check) verified 4,096-byte clips in both modes and 257 stereo frames followed by 14 silent words at 16 kHz. The [owner model](../../checks/dma-audio-owner.py) covers source reuse, a single frame, cancellation before and after startup, restart and failed drain. With the pins disabled, 3-3 also verified a concurrent DMA0 copy, cancellation during playback and immediate restart with a different first sample. Header timing and audible output remain open. [Audio records](../evidence/audio.jsonl) |
+| I2S0 finite output | Applications submit whole 16-bit mono or stereo frames up to 8,176 bytes and can reuse the source immediately. On 3-3, [internal loopback](../i2s.md#internal-playback-check) verified the full 8,176-byte mono payload, 4,096-byte clips in both modes and 257 stereo frames followed by 14 silent words at 16 kHz. The [owner model](../../checks/dma-audio-owner.py) covers source reuse, a single frame, cancellation before and after startup, restart and failed drain. With the pins disabled, 3-3 also verified a concurrent DMA0 copy, cancellation during playback and immediate restart with a different first sample. Header timing and audible output remain open. [Audio records](../evidence/audio.jsonl) |
 | I2S0 internal loopback on port 3-3 | A standalone board diagnostic copied 72 receive periods in three 16 kHz mono, 32-bit rounds and exercised cyclic cancellation, drain and raw-ring overrun. The controller routed its transmit pattern internally. [Audio evidence](../evidence/audio.jsonl) |
 | I2S0 biased header input on port 3-3 | A returning OS fixture captured 8,192 zero samples in four 4,096-byte periods at 16 kHz mono. Open took 738 µs and capture through stop took 514.143 ms for 512 ms of nominal audio. The fixture drained DMA0 and returned to ROM. The pull-down on the empty input supplied defined silence. [Audio evidence](../evidence/audio.jsonl) |
 | Application PCM replay | An application can replay recorded PCM from memory at the original sample rate while I2S capture stays open. Host checks model the I2S device. The OS can exercise the external speech recognizer with recorded 16 kHz mono input while microphone hardware is unavailable. [Replay check](../../checks/os-audio-replay.py) · [Replay API](../../include/sunstone_replay.h) |
@@ -49,7 +49,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 return for each result.
 
 <!-- evidence-table:begin -->
-17 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+18 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -70,4 +70,5 @@ return for each result.
 | `1797976366229575515-cb6e3a26` | 2026-12-22 | 3-3 | `046c97780884` | returned | passed | run_total 18.229 s, channels 2, samples 514, silent 14, mismatches 0, queue_count 227, queue_buffered 72 words, drain_count 292, drain_buffered 0 words, elapsed 19036.2 us |
 | `1797978113374110375-4289bbcf` | 2026-12-22 | 3-3 | `5a0543d97659` | returned | passed | run_total 18.295 s, copy_bytes 1028 bytes, copy_ticks 13997 ticks, elapsed_ticks 461310 ticks, samples 514, mismatches 0, leading 0, silent 14, queue_count 227, queue_buffered 72 words, drain_count 292, drain_buffered 0 words |
 | `1797983798661576732-c6d12616` | 2026-12-22 | 3-3 | `da82f77d7ee7` | returned | passed | run_total 18.111 s, copy_ticks 13610, elapsed_ticks 468942, mismatches 0, leading 0, silent 14, queue_count 227, queue_buffered 72 words, drain_count 292, drain_buffered 0 words |
+| `1797996402795870699-4a90291f` | 2026-12-23 | 3-3 | `60b2639ae137` | returned | passed | run_total 18.193 s, samples 4088, silent_words 8, transfer 8192 B, mismatches 0, leading_words 0, elapsed 260179 µs, queued_fifo 72 words, drained_fifo 0 words, drained_count 4152 words |
 <!-- evidence-table:end -->

@@ -23,6 +23,11 @@ PPI30 on CPUs 1–7 and retain periodic release from CPU0. Selected
 measurement builds also keep CPU0 periodic. [Native OS build selection](../../cmake/sunstone-os-core.cmake) ·
 [Scheduler implementation](../../kernel/scheduler/freertos.c)
 
+On the native counter clock, `xTaskCatchUpTicks()` services overdue local
+deadlines without adding elapsed time twice. The [two-core check](../../checks/scheduler-idle-timer-qemu.c)
+covers a missed alarm and rollover of the low 32 bits. The periodic
+clock still advances by the supplied tick count.
+
 Tick waits and precise waits share the owner's deadline heap when the
 counter time base is available. Tick waits use the counter at their
 tick boundary, and precise waits use the requested counter deadline.

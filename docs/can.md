@@ -1,0 +1,86 @@
+# CAN over USB or the 40-pin header
+
+Choose the driver by the adapter's firmware and connection. All three use
+[the same frame and bit-rate types](../include/sunstone_can.h). One task owns
+each session. The drivers run in SunstoneOS and need no Linux runtime.
+
+| Connection | Application interface | Scope verified on the host |
+| --- | --- | --- |
+| candleLight or compatible USB firmware | [ss_usb_can](../include/sunstone_can.h) | Channel zero on one adapter. Classic CAN through the USB host stack. CAN FD timing and frames at the protocol layer. |
+| USB serial adapter with streaming SLCAN firmware | [ss_slcan](../include/sunstone_slcan.h) | Classic CAN. Four CDC ACM adapters across two hubs, including hub removal and return. |
+| MCP2515 module on SPI3 with optional GPIO interrupt | [ss_mcp2515](../include/sunstone_mcp2515.h) | Classic CAN. The register model covers receive, transmit, errors, interrupts and shutdown. |
+
+All three need a physical adapter and a second CAN node for qualification.
+The [protocol checks](../checks/can.py) and [USB controller model](../checks/usb-host-classes.c)
+cannot establish electrical timing, sustained bus load or firmware compatibility.
+
+## Connect an MCP2515
+
+The header exposes SPI3 and GPIO. Use an external CAN controller and
+transceiver. Keep CANH and CANL on the transceiver side. The header uses
+[3.3 V logic](board-wiring.md#the-40-pin-header-uses-33-v-logic).
+Check the module's logic levels, including the interrupt pull-up.
+
+| Module | Header position |
+| --- | --- |
+| SI, SO, SCK | 19, 21, 23 respectively |
+| CS | 24 for CS0 or 26 for CS1 |
+| INT, active low | 22 (PD0) in this example |
+| GND | 6 |
+
+Reserve [SPI3](status/buses-rtc.md#spi) and the interrupt pin for the
+session. Match the oscillator frequency printed on the module. For a 16 MHz
+module listening at 500 kbit/s, use the following settings.
+
+```c
+#include "sunstone_mcp2515.h"
+
+const struct ss_can_config bus = {.bitrate = 500000, .listen_only = 1};
+int opened = ss_mcp2515_open(&bus, 16000000, 0, 22);
+```
+
+After a successful open, drain reads and collect any pending write result
+before calling `ss_mcp2515_wait`. Pass zero for the interrupt pin if
+polling. A write makes one attempt. Inspect the result before sending again.
+Listen-only mode can report invalid traffic. Check the return from close
+before assuming the module has stopped transmitting.
+
+## Use a USB adapter
+
+For `gs_usb`, set the nominal bit rate and, for CAN FD, a nonzero data
+bit rate. The [driver](../drivers/usb/host/gs-usb.c) checks the USB IDs,
+interface zero, bulk endpoints and reported controller features. Firmware
+that needs the LPC workaround or the old CANtact Pro command is unsupported.
+Repeat open with the same settings until it completes. Save
+`ss_usb_generation()` before checking for work and use `ss_usb_wait_since`
+with a deadline when idle. Check `SS_CAN_ERROR` and `SS_CAN_OVERFLOW`
+before interpreting payloads. A write completes on a matching device echo.
+If the echo times out, close the session. The frame may already have reached
+the bus. A failed reset leaves controller state uncertain.
+
+For SLCAN, [select each serial attachment](usb-serial.md#addressing-serial-functions)
+and configure its line first. Give each attachment its own zeroed
+`struct ss_slcan`. Use increasing write sequence numbers across all ports.
+Drain each borrowed serial buffer through `ss_slcan_read` before releasing it.
+Check adapter replies separately. A completed USB write only confirms
+delivery to the serial interface. Adapters must support the requested
+commands, including `L` for listen-only operation.
+
+After unplug, discard the old session. For SLCAN collect outstanding write
+results before clearing its slot. Open the replacement by its new attachment.
+
+## Protocol sources
+
+The following open-source drivers supplied protocol references only. No
+code from these files is linked into the image.
+
+| Linux source | License | SHA-256 |
+| --- | --- | --- |
+| [gs_usb, v6.12](https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/net/can/usb/gs_usb.c) | GPL-2.0-only | `9f533256512c342fa74dc0bd54b43de9bfc55049ba23c6b7cb79d518b6c74b55` |
+| [slcan, v6.17](https://raw.githubusercontent.com/torvalds/linux/v6.17/drivers/net/can/slcan/slcan-core.c) | GPL-2.0-or-later | `c7922e1bd2952b4f8f1cac21355121ff5410701f04180302dd94518c17caf726` |
+| [mcp251x, v6.17](https://raw.githubusercontent.com/torvalds/linux/v6.17/drivers/net/can/spi/mcp251x.c) | GPL-2.0-only | `6e66343f0e44cdfb9bf06b44611afdf1ced118f6e89381806d61802c39094567` |
+
+The [MCP2515 data sheet](https://ww1.microchip.com/downloads/aemDocuments/documents/APID/ProductDocuments/DataSheets/MCP2515-Family-Data-Sheet-DS20001801K.pdf)
+describes bit timing, interrupt flags and listen-only behavior. The
+[CANUSB manual](https://www.canusb.com/files/canusb_manual_10c.pdf)
+describes the serial commands and responses.
