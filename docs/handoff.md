@@ -32,6 +32,9 @@ Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 Port 3-1 proved boot-once. Its independent power-on check remains open.
+The [hub and keyboard](status/usb.md) are on 3-1. The host mounted the
+keyboard on downstream port 3. Input through the hub and hotplug remain open.
+The ESP32-S3 is directly attached to 3-3.
 No MIPI camera or panel is attached. The board has no built-in microphone.
 
 ## Subsystem status

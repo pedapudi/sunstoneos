@@ -18,6 +18,7 @@ peripherals in the host tests attach to the board's TYPEC24. See the
 | USB 2.0 UVC enumeration and streaming | Port 3-1 with a webcam on TYPEC24 captured 640 × 480 YUYV frames of 614,400 bytes in 230 isochronous slices. The camera listed 34 modes. Continuous MJPEG at 1920 × 1080 and 30 frames/s passed with 1 ms interrupt moderation. Sampled frames decoded. | [USB evidence](../evidence/usb.jsonl) (`1797263931740738906-f156f33a`, `1797266169341284703-50787437`, `1797271593800000911-953551d7`) |
 | UVC disconnect and reattachment | Six returning runs on 3-1 resumed 1920 × 1080 MJPEG after an unplug and replug during streaming. Each reported 60 frames after reattachment, with sequence numbers restarting at 1 and zero slice mismatches or refused releases. The absent interval includes the manual unplug time. | [USB evidence](../evidence/usb.jsonl) (`1797789738527875870-cdafeb12` and the other webcam hotplug entries) |
 | Boot keyboard events | Port 3-1 with the keyboard already attached to TYPEC24 delivered 17 press and release events in order, with zero dropped events, in a returning run. | [USB evidence](../evidence/usb.jsonl) (`1797791610197313000-702ae108`) |
+| USB2 hub and keyboard | On 3-1 the host configured a high-speed hub and mounted a low-speed keyboard on downstream port 3. The hub reported self power. The direct keyboard run above covers key events. Through-hub input and bus-powered hubs still need hardware checks. | [USB evidence](../evidence/usb.jsonl) (`1798008818209329769-67b14497`) |
 
 ## Host and Type-C
 
@@ -26,8 +27,8 @@ selected [OS configuration](../../apps/os/main.c) uses the independent USB2 PHY
 and INTID 187. The FUSB302 classifies the attachment and the GPIO owner
 controls the PL8/SY6280 VBUS switch under independent progress and
 attachment leases. The board configuration allows a 500 mA source budget.
-It admits an ordinary sink and the Rd/Rd attachment pattern exercised by
-the ESP32-S3. Source authority is withdrawn on disconnect or VBUS loss.
+The USB2 profile accepts an ordinary sink, a sink with a cable termination
+(Rd/Ra) and the Rd/Rd pattern exercised by the ESP32-S3. Source authority is withdrawn on disconnect or VBUS loss.
 VBUS comparator status alone cannot measure delivered current or establish
 overload behavior. See [Type-C power](../typec.md).
 
@@ -223,7 +224,7 @@ The table below indexes [board USB records](../evidence/usb.jsonl).
 [USB0 service models](../evidence/usb-service.jsonl) document software evidence.
 
 <!-- evidence-table:begin -->
-56 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+62 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -283,4 +284,10 @@ The table below indexes [board USB records](../evidence/usb.jsonl).
 | `1797791312486296719-2cec1120` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 766, absent_span 5.933 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 72.312 s |
 | `1797791393009154628-310f089d` | 2026-12-20 | 3-1 | `aad29412bd21` | returned | passed | frames_before_unplug 1719, absent_span 3.967 s, frames_after_replug 60, slice_mismatches 0, refused_releases 0, run_total 102.442 s |
 | `1797791610197313000-702ae108` | 2026-12-20 | 3-1 | `8e2e7618cdda` | returned | passed | attach_after_start 0.578 s, events 17, dropped 0, run_total 57.199 s |
+| `1798007507576470915-6aefe022` | 2026-12-23 | 3-1 | `e4da45827679` | returned | inconclusive | run_total 19.409 s, observation 1500 ms, devices 0 |
+| `1798007653106304498-8e86f033` | 2026-12-23 | 3-3 | `e4da45827679` | returned | passed | run_total 19.266 s, observation 1500 ms, devices 1 |
+| `1798007827510491497-9c457c9d` | 2026-12-23 | 3-1 | `5766b8bc2ffe` | returned | inconclusive | run_total 19.439 s, observation 1500 ms, devices 0, flags 416 |
+| `1798008129284968760-a140e04d` | 2026-12-23 | 3-1 | `db9435167bf4` | returned | passed | run_total 19.337 s, observation 1500 ms, devices 0, flags 400 |
+| `1798008466849915531-30068184` | 2026-12-23 | 3-1 | `173e2050c738` | returned | passed | run_total 19.486 s, observation 1500 ms, devices 1, slots 64 |
+| `1798008818209329769-67b14497` | 2026-12-23 | 3-1 | `18138290de28` | returned | passed | run_total 24.495 s, observation 6500 ms, devices 2, powered_ports 5, connected_ports 2, keyboard_route 3 |
 <!-- evidence-table:end -->
