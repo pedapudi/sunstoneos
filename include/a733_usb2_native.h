@@ -29,6 +29,7 @@ struct a733_usb2_generic {
     uint8_t classes[32];
     uint16_t reports[32];
     struct a733_usb2_generic_endpoint *endpoint;
+    struct sunstone_uvc_catalog *video;
     unsigned halt_clears; /* CLEAR_FEATURE(ENDPOINT_HALT) requests the device accepted. */
 };
 struct a733_usb2_descriptor {
@@ -80,6 +81,7 @@ struct a733_usb2_native {
     enum a733_usb2_device_kind kind;
     struct a733_usb2_hub *hubs;
     struct a733_usb2_descriptor *descriptors;
+    unsigned camera_revision;
     /* Admission options set before the first poll. hub_tiers N (at most
      * A733_XHCI_HUB_TIERS) admits USB2 high-speed hubs nested down to tier N-1
      * below the root-port hub; bus_powered_hubs admits USB2 hubs
@@ -145,7 +147,7 @@ int a733_usb2_read_result(struct a733_usb2_native *,uint8_t out[512]);
 /* The kind of the mounted leaf, NONE when there is none or it was removed. Same actual owner task. */
 enum a733_usb2_device_kind a733_usb2_device_kind(struct a733_usb2_native *);
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *);
-/* How far the camera got, for failure reports: 0 no video configuration accepted, 1 its UVC descriptors parsed, 2 the
+/* How far the camera got, for failure reports: 0 no camera configured, 2 the
  * device configured, 3 probe and commit under way, 4 streaming with no frame completed, 5 a frame completed, 6 failed
  * before streaming (negotiation, endpoint or stream start), 7 failed while streaming, 8 the selected mode is not in
  * the catalog or its negotiated frames do not fit the retained isochronous pages (nothing streams). */
@@ -156,7 +158,7 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *,unsigned retained);
  * from the camera's catalog: the largest match, at its highest rate unless fps names one). Without a selection the
  * camera's largest mode. 1 kept, 0 refused (bad arguments). */
 int a733_usb2_camera_select(struct a733_usb2_native *,unsigned format,unsigned width,unsigned height,unsigned fps);
-/* The attached camera's mode catalog once its descriptors are parsed, else NULL. */
+/* The configured cameras in attachment order, valid until the next host poll. */
 const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *);
 /* The probe/commit outcome (dwMaxVideoFrameSize in maximum, dwMaxPayloadTransferSize in payload) while streaming, or
  * after a negotiated mode was refused because its frames do not fit the retained pages; else NULL. */

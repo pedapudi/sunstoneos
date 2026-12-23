@@ -617,12 +617,12 @@ int ss_usb_camera_open(unsigned frames);
 /* One mode the attached camera lists (its MJPEG and uncompressed YUY2 frame descriptors); format SS_USB_FRAME_*, fps_max
  * from its shortest frame interval, rounded to whole frames per second. */
 struct ss_usb_camera_mode { uint32_t format, width, height, fps_max; };
-/* The attached camera's modes, largest first (then the higher rate). Returns the count (may exceed max), 0 while it is
- * still being identified, SS_USB_NO_DEVICE when none is attached, -1 refused. */
+/* All attached cameras' modes, largest first (then higher rate and attachment order). Returns the total count
+ * (may exceed max), 0 during publication, SS_USB_NO_DEVICE when none is attached, -1 refused. */
 int ss_usb_camera_modes(struct ss_usb_camera_mode *modes, unsigned max);
 /* Choose the stream mode. A zero field means "any": format 0 any format, width and height 0 the largest, fps 0 the
- * highest that size allows. Of the camera's modes that match, the largest is chosen and returned in *chosen. Returns 1,
- * or -1 when the camera lists no match. Before an attachment it is kept and applied at attach (*chosen is then *want);
+ * highest that size allows. The largest match across cameras is returned in *chosen. Returns 1,
+ * or -1 when no attached camera lists a match. Before an attachment it is kept and applied at attach (*chosen is then *want);
  * while streaming it takes effect at the next start. Without a selection the stream takes the camera's largest mode.
  * One line for the largest: ss_usb_camera_select(&(struct ss_usb_camera_mode){0}, &mode). */
 int ss_usb_camera_select(const struct ss_usb_camera_mode *want, struct ss_usb_camera_mode *chosen);

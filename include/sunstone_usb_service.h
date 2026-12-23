@@ -76,9 +76,9 @@ unsigned os_usb_service_camera_depth(void);
 void os_usb_service_camera_want(struct ss_usb_camera_mode *want);
 /* Owner only. Report the selection that failed even if a new one has arrived. */
 void os_usb_service_camera_refused(const struct ss_usb_camera_mode *mode);
-/* The host owner publishes the attached camera's catalog (NULL clears it) for ss_usb_camera_modes and select. */
+/* Publish the camera list (NULL clears it). On 0 a reader will wake the owner to publish again. */
 struct sunstone_uvc_catalog;
-void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *catalog);
+int os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *catalog);
 int os_usb_service_frame(const struct ss_usb_camera_frame *frame);
 void os_usb_service_write_complete(unsigned port, uint64_t sequence, int status, size_t actual);
 #endif

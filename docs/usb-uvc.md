@@ -5,8 +5,20 @@ supports MJPEG and YUYV frame descriptors, version-dependent probe controls,
 and USB 2 isochronous or bulk streaming endpoint selection. See the
 [USB status](status/usb.md) for physical camera coverage.
 
-The owner task parses descriptors with `sunstone_uvc_descriptors`. It selects a
-mode and drives `sunstone_uvc_negotiate_begin` and
+The owner keeps one catalog per configured camera. The 4,096-byte host
+enumeration buffer bounds the number of frame descriptors, intervals and
+endpoints. All supported modes within that buffer participate in selection.
+The application can request a shorter list and still receives the total count.
+
+One stream runs at a time. The host selects the largest matching picture
+across cameras. For pictures of equal area, it prefers the mode with the
+higher peak rate in whole frames per second. Ties follow attachment
+order and then descriptor order. Attaching a camera preserves a running
+stream. If the active camera disconnects, the host applies the request
+to the remaining cameras after all borrowed frames return. Multiple cameras
+and high frame rates have host coverage only.
+
+The owner drives `sunstone_uvc_negotiate_begin` and
 `sunstone_uvc_negotiate_complete` through asynchronous transport controls.
 Each positive result supplies the next setup packet, data buffer and length.
 Negotiation sends SET_CUR PROBE, GET_CUR PROBE and SET_CUR COMMIT. An
@@ -14,8 +26,8 @@ isochronous endpoint or a nonzero alternate also uses SET_INTERFACE. A bulk
 endpoint on alternate zero is already active after SET_CONFIGURATION. USB 2.0
 section 9.4.10 permits a default-only interface to STALL SET_INTERFACE.
 The probe sizes are 26 bytes before UVC 1.1, 34 bytes for UVC 1.1 and 48 bytes
-for UVC 1.5. The accepted format, frame and interval must match the selected
-mode. Isochronous selection chooses the smallest alternate setting that holds
+for UVC 1.5. The camera must accept the selected format and frame. It may round the
+requested interval. Isochronous selection chooses the smallest alternate setting that holds
 the device's negotiated maximum payload.
 
 After initialization, the owner calls `sunstone_uvc_expect_mode` with the
@@ -47,7 +59,7 @@ The application calls `ss_usb_camera_open` with the number of completed
 frames it needs to retain. The class adds one slot for the frame under
 assembly. Applications share the lease state and receive read-only frame and
 slice metadata. The first acquire opens one retained frame if the application
-supplies no declaration. Each frame can reference at most 1024 USB page
+supplies no declaration. Each frame can reference at most 1,536 USB page
 leases. The negotiated frame size bounds its bytes. The shared USB page
 pool also limits how many frames can remain intact at a given resolution
 and packet size. Probe rejects a depth that cannot fit even if each transfer
@@ -57,9 +69,8 @@ boundaries: a short USB packet or negotiated maximum payload terminates a payloa
 The transport adapter supplies start and end markers through the fragment entry
 point.
 
-Raw frame delivery retains the original USB buffers. The native camera owner can
-select MJPEG explicitly before starting. The default camera demo prefers VGA YUYV
-when available.
+Raw frame delivery retains the original USB buffers. Applications can request
+MJPEG or YUYV before starting.
 
 The host test checks probe sizes, bandwidth selection, actual retained image
 bytes, detach ownership, overflow, malformed payloads and queue backpressure.
@@ -78,17 +89,13 @@ unverified. The image byte and failure tests use synthetic payloads.
 
 Raw reports and captures remain outside source control. The source record
 `usb-uvc-sources.json` pins their URLs, revisions, hashes and license boundaries.
-no host check and no host check reproduce
-the numerical fixtures from those pinned files. Pass the descriptor source's
-SHA-256 as the descriptor extractor's second argument. Format the resulting
-headers with clang-format before comparing them with the tracked fixtures.
 
 The bulk fragment entry point retains each transfer fragment separately. It
 parses the UVC header at payload start and applies EOF only at payload end.
 The transport identifies payload boundaries from short packets or the negotiated
 maximum payload length, exposed as `sunstone_uvc_negotiation.payload`. A
 replenished transport pool must preserve every packet referenced by an acquired
-frame. Physical operation still requires a supervised camera run.
+frame. Physical bulk transfer testing remains open.
 
 ## Source
 

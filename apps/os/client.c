@@ -212,7 +212,8 @@ static int usb_serial_depth(void *unused,unsigned retained)
 static void os_usb_camera_native_release(uint64_t);
 /* A failed stream stays closed until reattachment. A mode refusal also
  * allows the application to select another mode on the same camera. */
-static int camera_started,camera_published,camera_ended;
+static int camera_started,camera_ended;
+static unsigned camera_published;
 static struct ss_usb_camera_mode camera_selected;
 static uint64_t camera_token;
 static struct camera_lease {
@@ -222,10 +223,17 @@ static struct camera_lease {
 } *camera_lease;
 static void camera_poll(void)
 {
-    /* The catalog is the application's to read from the moment the camera's descriptors are parsed, opened or not. Without
-     * a camera there is none, also before the controller starts, which it does at a device's attachment. */
+    /* Publish all configured cameras before open. A second camera can
+     * satisfy a pending request but cannot replace a running stream. */
     const struct sunstone_uvc_catalog *catalog=board.host.core_started?a733_usb2_camera_catalog(&board.host):NULL;
-    if(!catalog!=!camera_published){os_usb_service_camera_catalog(catalog);camera_published=!!catalog;}
+    if(camera_published!=board.host.camera_revision){
+        if(os_usb_service_camera_catalog(catalog))camera_published=board.host.camera_revision;
+        else if(!catalog&&camera_started)os_usb_service_disconnected(OS_USB_CAMERA);
+        if(catalog&&a733_usb2_camera_stage(&board.host)==2){
+            if(camera_started)os_usb_service_disconnected(OS_USB_CAMERA);
+            camera_started=camera_ended=0;
+        }
+    }
     if(!catalog){
         camera_started=camera_ended=0;return;
     }
