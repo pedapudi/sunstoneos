@@ -1,7 +1,9 @@
 #ifndef SUNSTONE_DMA_H
 #define SUNSTONE_DMA_H
 #include <stdint.h>
-/* The application main task owns two reserved pages. Open, fill, submit,
+/* The first application task to open the service owns both reserved pages
+ * through retirement, including across close and reopen. Keep that task
+ * alive until retirement or OS stop on failure. Open, fill, submit,
  * wait for completion, inspect the result and reap before reuse. Keep both
  * pages untouched from the first submit until ss_dma_complete returns 1.
  * Close before retirement. Calls return 1 on success, 0 while pending
@@ -13,6 +15,11 @@ int ss_dma_open(struct ss_dma_buffers *out);
 int ss_dma_submit_bytes(uint32_t bytes);
 int ss_dma_submit(void);
 int ss_dma_complete(void);
+/* After a pending call, wait to an absolute ss_counter_ticks()/24 deadline
+ * (UINT64_MAX for no deadline). Returns 1 to retry the same operation,
+ * 0 on timeout or -1 on failure. A timeout neither cancels the operation
+ * nor grants access to the buffers. */
+int ss_dma_wait_until(uint64_t until_us);
 int ss_dma_reap(void);
 int ss_dma_close(void);
 int ss_dma_retire(void);
@@ -20,9 +27,8 @@ int ss_dma_retire(void);
  * not grant buffers or prove hardware completion. waiting is the worker's
  * indefinite-wait intent; retired is the complete class retirement proof,
  * including its pool bootstrap, not only the service worker's stop.
- * The registered application task may query a constructed service after
- * startup is ready or failed, including after retirement and before quiesce
- * is requested.
+ * Main and the task that opened the service may query these counters
+ * after admission and before quiesce. Only main may query after retirement.
  * Returns 1 copied, 0 refused; refusal leaves out unchanged. No device I/O. */
 struct ss_dma_owner_stats {
     uint64_t waits,wakes,idle_us,idle_notifications,idle_timeouts,deadline_expiries,irqs;
