@@ -89,7 +89,13 @@ int os_stop_request(enum os_stop_target t)
     return 1;
 }
 int os_cpu_return_devices_ready(void)
-{return os_npu_retirement_check();}
+{
+#ifdef SUNSTONE_OMIT_NPU
+    return 1;
+#else
+    return os_npu_retirement_check();
+#endif
+}
 /* A stop's end of a secondary core: interrupts masked, its timers and its GIC group off, so it takes no interrupt and
  * writes no breadcrumb again, and WFI. The core stays at EL1 (an EL3 entry would mark the fault page,
  * apps/os/services.c board_resident_renew) until the reset or the removal of power. */

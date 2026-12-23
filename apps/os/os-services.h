@@ -52,6 +52,11 @@
 #else
 #define OS_WITH_GPU OS_ALWAYS
 #endif
+#ifdef SUNSTONE_OMIT_NPU
+#define OS_WITH_NPU(...)
+#else
+#define OS_WITH_NPU OS_ALWAYS
+#endif
 #ifdef SUNSTONE_OMIT_DISPLAY
 #define OS_WITH_DISPLAY(...)
 #else
@@ -95,7 +100,7 @@
     X(LARGE, "large", os_large, os_large_start, OS_ALWAYS, 0, OS_CORE) \
     X(CE, "ce", os_ce, os_ce_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(TLBI, "tlbi", os_tlbi, os_tlbi_start, OS_WITH_TLBI, 1, OS_CORE) \
-    X(NPU, "npu", os_npu, os_npu_start, OS_ALWAYS, 4, OS_OPTIONAL) \
+    X(NPU, "npu", os_npu, os_npu_start, OS_WITH_NPU, 4, OS_OPTIONAL) \
     X(AUDIO, "audio", os_audio, os_capture_start, OS_ALWAYS, 0, OS_OPTIONAL) \
     X(DMA, "dma", os_dma, os_dma_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(RADIO, "radio", os_radio, os_radio_start, OS_ALWAYS, 0, OS_OPTIONAL) \

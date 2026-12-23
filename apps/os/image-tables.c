@@ -50,7 +50,8 @@ int os_scheduler_tasks_prepare(void)
 #endif
 /* One record for each PCK consumer in this image (the client numbers are the board's, include/a733_board.h). */
 static struct a733_gpu_resource_client pck_clients[
-    3 /* USB2, NPU, G2D */
+    2 /* USB2, G2D */
+    OS_WITH_NPU(+1)
     OS_WITH_GPU(+1)
     OS_WITH_DEINTERLACE(+1)
     OS_WITH_DISPLAY(+1)
@@ -76,7 +77,7 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
 {
     size_t count=0;
     pck_clients[count++].id=A733_BOARD_USB2_PCK_CLIENT;
-    pck_clients[count++].id=A733_BOARD_NPU_PCK_CLIENT;
+    OS_WITH_NPU(pck_clients[count++].id=A733_BOARD_NPU_PCK_CLIENT;)
     OS_WITH_GPU(pck_clients[count++].id=OS_GPU_CLIENT;)
     register_media_pck(OS_PCK_G2D,&count);
     OS_WITH_DEINTERLACE(register_media_pck(OS_PCK_DEINTERLACE,&count);)
@@ -187,9 +188,9 @@ const struct a733_irq_route a733_irq_routes[] = {
      * enables the line. */
     {230,0,0xd8,os_typec_irq},
     {187,0,0xd8,board_host_irq},
-    /* The NPU's line, in every image; the hardware-facts probe takes it itself. */
+    /* The hardware-facts probe takes the NPU line itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
-    {97,OS_NPU_CORE,0xd8,os_npu_irq},
+    OS_WITH_NPU({97,OS_NPU_CORE,0xd8,os_npu_irq},)
 #endif
     /* SMHC0, the microSD card's controller: its SD0 owner (apps/os/sd_owner.c) is in every image. */
     {193,0,0xd8,os_sd_irq},

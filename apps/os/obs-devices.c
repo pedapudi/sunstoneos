@@ -330,7 +330,8 @@ struct linked_device {
     enum os_service service;
 };
 static const struct linked_device linked[] = {
-    {"thermal",OS_OBS_SENSOR,OS_SERVICE_THERMAL}, {"sd",OS_OBS_STORAGE,OS_SERVICE_SD}, {"npu",OS_OBS_ENGINE,OS_SERVICE_NPU},
+    {"thermal",OS_OBS_SENSOR,OS_SERVICE_THERMAL}, {"sd",OS_OBS_STORAGE,OS_SERVICE_SD},
+    OS_WITH_NPU({"npu",OS_OBS_ENGINE,OS_SERVICE_NPU},)
     {"audio",OS_OBS_AUDIO,OS_SERVICE_AUDIO}, {"dma",OS_OBS_DMA,OS_SERVICE_DMA},
     {"radio",OS_OBS_RADIO,OS_SERVICE_RADIO},
     OS_WITH_BLUETOOTH({"bluetooth",OS_OBS_RADIO,OS_SERVICE_BLUETOOTH},)

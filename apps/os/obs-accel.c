@@ -174,6 +174,9 @@ int os_obs_accels_start(void)
 #ifdef SUNSTONE_OMIT_GPU
         if (i==GPU) continue;
 #endif
+#ifdef SUNSTONE_OMIT_NPU
+        if (i==NPU) continue;
+#endif
         struct ss_obs_def d={paths[i],{fields,sizeof fields/sizeof *fields},read_engine,&engines[i],NULL};
         if (os_obs_register(&d,&engines[i].owner)) return 0;
     }

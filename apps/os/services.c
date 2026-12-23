@@ -21,6 +21,7 @@ extern const struct ss_npu_queue_edges ss_npu_queue_edges __attribute__((weak));
 uint64_t os_storage_settled_us(void) __attribute__((weak));
 uint64_t a733_smp_counter(void);
 
+#ifndef SUNSTONE_OMIT_NPU
 /* Elastic A55 pool for heavy movable OS owners (docs/designs/service-placement.md): cores 1..5 minus declared
  * real-time cores, and minus core 1 (OS_NPU_CORE) while the NPU is open or statically declared. */
 #define OS_ELASTIC_MAX 16u
@@ -91,6 +92,7 @@ void os_elastic_pool_exclude_npu(int exclude)
     (void)mask;
 #endif
 }
+#endif
 /* Optional services (apps/os/os.h). The state of each: 0 closed, 1 opened and coming up, 2 running, 3 failed. A core
  * service is running from boot: its start entry already ran, and its failure to start failed the boot. A device fault
  * later makes either kind failed (3, apps/os/quiesce.c): its callers then see "no device" and the OS runs on. */
@@ -197,7 +199,7 @@ static int services_watched(uint64_t now,unsigned *first,unsigned watched)
         const uint64_t window=i==OS_TASK_APPLICATION?os_application_window_us:os_task_rows[i].window_us;
         /* The finite caller publishes only after actual local stop. Its
          * suspended terminal state needs no artificial heartbeat. */
-        if(i==OS_TASK_NPU&&os_npu_complete())continue;
+        OS_WITH_NPU(if(i==OS_TASK_NPU&&os_npu_complete())continue;)
         TaskHandle_t owner=atomic_load_explicit(&blocked_owner[i],memory_order_acquire);
         if(owner){
             /* A service's owner never changes once set, and a slot never changes owner once bound, so the owner's
