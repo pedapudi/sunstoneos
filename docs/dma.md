@@ -207,14 +207,15 @@ management unit (IOMMU), cache ownership, or conflicts with other active channel
 The application can assign RAM copies to main or one worker. The task that
 opens the service uses `ss_dma_wait_until` for both command replies and
 transfer completion. After each wait it retries the pending operation.
-Under the [copy protocol](../include/sunstone_dma.h), `ss_dma_submit_bytes(n)`
-copies the first `n` bytes and `ss_dma_submit()` copies all 4,096 bytes.
+Under the [copy protocol](../include/sunstone_dma.h),
+`ss_dma_submit(src_offset, dst_offset, bytes)` copies a range between
+two 4,096-byte pages. Use `ss_dma_submit(0, 0, buffers.bytes)` for a full page.
 The pinned driver’s `sun6i_dma_prep_dma_memcpy` uses a linear descriptor
 with request 0, burst 8 and 4-byte widths. The OS keeps the exact byte
-count and uses the widest supported width that divides it. For linear
+count and uses the widest width that divides both offsets and the count. For linear
 memory the controller aligns its own bursts (A733 User Manual V1.00,
 §13.1.4.7). Cache maintenance covers whole 64-byte lines. Cleaning the
-destination before invalidating it preserves the rest of the final line.
+destination before invalidating it preserves untouched bytes in the first and last lines.
 
 The core-0 owner task ([apps/os/dma.c](../apps/os/dma.c)) serializes channel 0
 (I2S0 RX) and channel 1 (4 KiB RAM copy) and handles INTID 143 directly:

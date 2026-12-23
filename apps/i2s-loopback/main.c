@@ -42,7 +42,7 @@ static void copy_during_play(size_t bytes, uint64_t start, uint64_t deadline)
     while (!(rc = ss_dma_open(&b)) && ss_counter_ticks() / 24u < deadline) ss_wait_until(deadline);
     if (rc != 1 || b.bytes < bytes) ss_fail(0xd20);
     memcpy(b.source, pattern, bytes);
-    while (!(rc = ss_dma_submit_bytes(bytes)) && ss_counter_ticks() / 24u < deadline) ss_wait_until(deadline);
+    while (!(rc = ss_dma_submit(0, 0, bytes)) && ss_counter_ticks() / 24u < deadline) ss_wait_until(deadline);
     if (rc != 1) ss_fail(0xd21);
     await_copy(ss_dma_complete, deadline, 0xd22);
     result.copy_ticks = (uint32_t)(ss_counter_ticks() - start);

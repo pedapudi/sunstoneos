@@ -31,7 +31,6 @@
 #include "dma_address_width.h"
 #include "owner-memory.h"
 #include "sunstone_dma.h"
-#include "sunstone_cache_line.h"
 #include "sunstone_deadline.h"
 #include <string.h>
 
@@ -88,13 +87,13 @@ static struct {
     uint8_t *copy_data;       /* 2 * 4096 B: source, destination */
     struct a733_dma_descriptor *copy_desc; /* 1 * 4096 B below A733_DMA0_DESCRIPTOR_LIMIT */
     uint64_t copy_src_pa, copy_dst_pa, copy_desc_pa;
-    /* The application task publishes op and bytes once. The owner acknowledges the request
-     * separately from hardware completion and retains its cache span until drain. */
+    /* Acknowledgement and completion are separate. The request stays
+     * immutable through COPY_RUNNING, including the final invalidate. */
     struct {
         _Atomic(TaskHandle_t) client;
         atomic_uint phase, request;
         enum copy_req_op op;
-        uint32_t bytes, cache_bytes;
+        uint32_t src, dst, bytes;
         unsigned claimed, was_opened;
         uint32_t saved_desc;
         uint64_t deadline_us;
@@ -479,6 +478,13 @@ static int dma_close_all(void)
 }
 
 /* --- channel 1 RAM-copy service (owner task side) ------------------------------------------------------------------- */
+/* Both pages belong to the transfer. Maintain only the lines that touch
+ * each range, preserving dirty bytes on both sides of the destination. */
+static int copy_cache(enum aarch64_cache_op op, uint32_t offset)
+{
+    return aarch64_device_cache_rect(op, (uintptr_t)(dma.copy_data + offset), dma.copy.bytes, dma.copy.bytes, 1);
+}
+
 static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
 {
     *active_out = 0;
@@ -508,7 +514,7 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
                     dma_fault(DMA_F_CH_STOP, 2);
                     return 0;
                 }
-                if (!os_dma0_cache(AARCH64_CACHE_INVALIDATE, dma.copy_data + DMA0_COPY_BYTES, dma.copy.cache_bytes)) {
+                if (!copy_cache(AARCH64_CACHE_INVALIDATE, DMA0_COPY_BYTES + dma.copy.dst)) {
                     dma_fault(DMA_F_CACHE, 2);
                     return 0;
                 }
@@ -543,19 +549,17 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
     case COPY_REQ_SUBMIT:
         if (phase != COPY_READY || !dma.copy.claimed) break;
         {
-            const uint32_t bytes = dma.copy.bytes;
-            const unsigned width = (bytes & 1u) ? 1 : (bytes & 2u) ? 2 : 4;
+            const uint32_t alignment = dma.copy.src | dma.copy.dst | dma.copy.bytes;
+            const unsigned width = (alignment & 1u) ? 1 : (alignment & 2u) ? 2 : 4;
             const struct a733_dma_segment seg = {
-                .source = {.address = dma.copy_src_pa, .width = width, .burst = 8},
-                .destination = {.address = dma.copy_dst_pa, .width = width, .burst = 8},
-                .bytes = bytes,
+                .source = {.address = dma.copy_src_pa + dma.copy.src, .width = width, .burst = 8},
+                .destination = {.address = dma.copy_dst_pa + dma.copy.dst, .width = width, .burst = 8},
+                .bytes = dma.copy.bytes,
             };
             if (a733_dma_build(dma.copy_desc, 1, dma.copy_desc_pa, &seg, 1) != A733_DMA_OK)
                 break;
-            /* The last line can contain dirty bytes beyond the transfer. Preserve them before invalidating. */
-            dma.copy.cache_bytes = (bytes + SS_CACHE_LINE - 1u) & ~(SS_CACHE_LINE - 1u);
-            if (!os_dma0_cache(AARCH64_CACHE_CLEAN, dma.copy_data, dma.copy.cache_bytes) ||
-                !os_dma0_cache(AARCH64_CACHE_CLEAN_INVALIDATE, dma.copy_data + DMA0_COPY_BYTES, dma.copy.cache_bytes) ||
+            if (!copy_cache(AARCH64_CACHE_CLEAN, dma.copy.src) ||
+                !copy_cache(AARCH64_CACHE_CLEAN_INVALIDATE, DMA0_COPY_BYTES + dma.copy.dst) ||
                 !os_dma0_cache(AARCH64_CACHE_CLEAN, dma.copy_desc, A733_DMA_DESCRIPTOR_BYTES)) {
                 dma_fault(DMA_F_CACHE, 1);
                 return 0;
@@ -734,18 +738,20 @@ static int copy_caller_ok(void)
            !os_quiesce_requested(&os_dma_owner.quiesce) && !os_dma0_is_failed();
 }
 
-static int copy_post(enum copy_req_op op, uint32_t bytes)
+static int copy_post(enum copy_req_op op, uint32_t src, uint32_t dst, uint32_t bytes)
 {
     if (!copy_caller_ok()) return -1;
     const unsigned request = atomic_load_explicit(&dma.copy.request, memory_order_acquire);
     if (request != COPY_IDLE) {
-        if (op != dma.copy.op || bytes != dma.copy.bytes) return -1;
+        if (op != dma.copy.op || src != dma.copy.src || dst != dma.copy.dst || bytes != dma.copy.bytes) return -1;
         if (request == COPY_PENDING) return 0;
         atomic_store_explicit(&dma.copy.request, COPY_IDLE, memory_order_relaxed);
         return request == COPY_ACCEPTED ? 1 : -1;
     }
     if (atomic_load_explicit(&dma.copy.phase, memory_order_acquire) == COPY_RUNNING) return -1;
     dma.copy.op = op;
+    dma.copy.src = src;
+    dma.copy.dst = dst;
     dma.copy.bytes = bytes;
     atomic_store_explicit(&dma.copy.request, COPY_PENDING, memory_order_release);
     os_dma0_notify();
@@ -765,19 +771,18 @@ int ss_dma_open(struct ss_dma_buffers *out)
             return -1;
         }
     }
-    const int r = copy_post(COPY_REQ_OPEN, 0);
+    const int r = copy_post(COPY_REQ_OPEN, 0, 0, 0);
     if (r != 1) return r;
     *out = (struct ss_dma_buffers){dma.copy_data, dma.copy_data + DMA0_COPY_BYTES, DMA0_COPY_BYTES, 0};
     return 1;
 }
 
-int ss_dma_submit_bytes(uint32_t bytes)
+int ss_dma_submit(uint32_t src, uint32_t dst, uint32_t bytes)
 {
-    if (!bytes || bytes > DMA0_COPY_BYTES) return -1;
-    return copy_post(COPY_REQ_SUBMIT, bytes);
+    if (!bytes || bytes > DMA0_COPY_BYTES || src > DMA0_COPY_BYTES - bytes || dst > DMA0_COPY_BYTES - bytes)
+        return -1;
+    return copy_post(COPY_REQ_SUBMIT, src, dst, bytes);
 }
-
-int ss_dma_submit(void) { return ss_dma_submit_bytes(DMA0_COPY_BYTES); }
 
 int ss_dma_complete(void)
 {
@@ -809,9 +814,9 @@ int ss_dma_wait_until(uint64_t until_us)
     return ready;
 }
 
-int ss_dma_reap(void) { return copy_post(COPY_REQ_REAP, 0); }
+int ss_dma_reap(void) { return copy_post(COPY_REQ_REAP, 0, 0, 0); }
 
-int ss_dma_close(void) { return copy_post(COPY_REQ_CLOSE, 0); }
+int ss_dma_close(void) { return copy_post(COPY_REQ_CLOSE, 0, 0, 0); }
 
 int ss_dma_retire(void)
 {

@@ -546,7 +546,7 @@ static int dma_poll(struct dma *d, int start)
         break;
     }
     case DMA_SUBMIT:
-        r = ss_dma_submit();
+        r = ss_dma_submit(0, 0, d->buffers.bytes);
         if (r == 1) { d->submitted = now(); d->stage = DMA_WAIT; }
         break;
     case DMA_WAIT:

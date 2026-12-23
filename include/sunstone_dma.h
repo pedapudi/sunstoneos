@@ -7,13 +7,13 @@
  * wait for completion, inspect the result and reap before reuse. Keep both
  * pages untouched from the first submit until ss_dma_complete returns 1.
  * Close before retirement. Calls return 1 on success, 0 while pending
- * (retry the same operation and size), and -1 on refusal or failure. */
+ * (retry the same operation and arguments), and -1 on refusal or failure. */
 struct ss_dma_buffers { void *source, *destination; uint32_t bytes, reserved; };
 int ss_dma_open(struct ss_dma_buffers *out);
-/* Copy the first 1..buffers.bytes bytes. The destination suffix is unchanged.
- * ss_dma_submit copies the full buffer. Submission acknowledges the request. */
-int ss_dma_submit_bytes(uint32_t bytes);
-int ss_dma_submit(void);
+/* Copy bytes from source + src_offset to destination + dst_offset. Both
+ * ranges must be nonempty and fit their pages. The rest of the destination
+ * stays unchanged. Success acknowledges submission, before completion. */
+int ss_dma_submit(uint32_t src_offset, uint32_t dst_offset, uint32_t bytes);
 int ss_dma_complete(void);
 /* After a pending call, wait to an absolute ss_counter_ticks()/24 deadline
  * (UINT64_MAX for no deadline). Returns 1 to retry the same operation,

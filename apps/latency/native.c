@@ -28,7 +28,7 @@ static void dma_progress(void)
         uint8_t *source=copy.buffers.source;
         for(unsigned i=0;i<copy.buffers.bytes;++i)source[i]=(uint8_t)(i^copy.jobs);
         copy.stage=DMA_SUBMIT;break;}
-    case DMA_SUBMIT:r=ss_dma_submit();if(r==1)copy.stage=DMA_WAIT;break;
+    case DMA_SUBMIT:r=ss_dma_submit(0,0,copy.buffers.bytes);if(r==1)copy.stage=DMA_WAIT;break;
     case DMA_WAIT:
         r=ss_dma_complete();
         if(r==1){

@@ -57,7 +57,7 @@ void *ss_task_create_static_affinity_set(void (*fn)(void *),const char *name,uin
 }
 static uint64_t time_us;
 static unsigned selected,site,phase,pending,answered,jobs,snapshots;
-static uint32_t copy_bytes;
+static uint32_t src,dst,copy_bytes;
 static unsigned char source[4096],destination[4096];
 static struct dma_event_result captured;
 uint64_t ss_counter_ticks(void){return time_us*24;}
@@ -73,7 +73,7 @@ int ss_dma_wait_until(uint64_t until){
     assert(pending && until==UINT64_MAX);
     time_us+=250;
     if(selected==2&&pending==6)return -1;
-    if(pending==3){memcpy(destination,source,copy_bytes);if(selected==1)destination[37]^=1;}
+    if(pending==3){memcpy(destination+dst,source+src,copy_bytes);if(selected==1&&jobs)destination[37]^=1;}
     answered=pending;pending=0;return 1;
 }
 static int operation(unsigned op){
@@ -82,7 +82,10 @@ static int operation(unsigned op){
     pending=op;return 0;
 }
 int ss_dma_open(struct ss_dma_buffers *out){int r=operation(1);if(r)*out=(struct ss_dma_buffers){source,destination,4096,0};return r;}
-int ss_dma_submit_bytes(uint32_t n){assert(n==(jobs?1025:4096));copy_bytes=n;return operation(2);}
+int ss_dma_submit(uint32_t from,uint32_t to,uint32_t n){
+    assert(from==(jobs?77:0)&&to==(jobs?157:0)&&n==(jobs?1025:4096));
+    src=from;dst=to;copy_bytes=n;return operation(2);
+}
 int ss_dma_complete(void){int r=operation(3);if(r)++jobs;return r;}
 int ss_dma_reap(void){return operation(4);}
 int ss_dma_close(void){return operation(5);}

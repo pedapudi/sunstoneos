@@ -11,8 +11,8 @@ The report does not track migrations.
 
 After the service opens and settles, the application observes one idle
 second with no wake, timeout or interrupt. It submits a full 4,096-byte
-copy and a 1,025-byte copy with different patterns. It checks all 5,121
-copied bytes and the 3,071 untouched bytes in the second destination.
+copy and a 1,025-byte copy from offset 77 to offset 157. It checks all
+5,121 copied bytes and both untouched margins in the second destination.
 Each job must complete by interrupt without a deadline expiry. The owner
 must drain the channel and retire before the image returns.
 

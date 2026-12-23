@@ -379,6 +379,15 @@ int aarch64_device_cache(enum aarch64_cache_op op, uintptr_t base, size_t bytes)
     return 1;
 }
 
+int aarch64_device_cache_rect(enum aarch64_cache_op op, uintptr_t base, size_t bytes, size_t stride, size_t rows)
+{
+    assert(rows == 1 && stride == bytes && bytes == dma.copy.bytes);
+    const uint32_t offset = op == AARCH64_CACHE_CLEAN ? dma.copy.src : DMA0_COPY_BYTES + dma.copy.dst;
+    assert(base == (uintptr_t)dma.copy_data + offset);
+    const uintptr_t first = base & ~(uintptr_t)63;
+    return aarch64_device_cache(op, first, (base + bytes - first + 63u) & ~(size_t)63);
+}
+
 int sunstone_deadline_wait_until(uint64_t until)
 {
     last_wait_until = until;
@@ -778,7 +787,7 @@ static void test_ram_copy_lifecycle(void)
     assert(ss_dma_wait_until(UINT64_MAX) == 1);
     cur_task = main_task_handle;
     assert(ss_dma_open(&bufs) == -1 && !bufs.source);
-    assert(ss_dma_wait_until(UINT64_MAX) == -1 && ss_dma_submit() == -1);
+    assert(ss_dma_wait_until(UINT64_MAX) == -1 && ss_dma_submit(0, 0, 1) == -1);
     cur_task = worker;
     assert(ss_dma_open(&bufs) == 1 && bufs.bytes == 4096u && bufs.source && bufs.destination);
     assert(svc_ready[OS_SERVICE_DMA] == 1 && dma.irq_started == 1 && hw_irq_masked_flag == 1);
@@ -794,27 +803,33 @@ static void test_ram_copy_lifecycle(void)
     const unsigned locks_before = lock_enters;
     const unsigned updates_before = shared_updates;
 
-    assert(ss_dma_submit_bytes(0) == -1 && ss_dma_submit_bytes(bufs.bytes + 1) == -1);
-    const unsigned lengths[] = {4096, 1, 66, 1025};
-    for (unsigned job = 0; job < sizeof lengths / sizeof *lengths; ++job) {
-        const unsigned n = lengths[job];
+    assert(ss_dma_submit(0, 0, 0) == -1 && ss_dma_submit(0, 0, bufs.bytes + 1) == -1);
+    assert(ss_dma_submit(UINT32_MAX, 0, 2) == -1 && ss_dma_submit(0, bufs.bytes - 1, 2) == -1);
+    const struct { unsigned from, to, bytes, width_code; } jobs[] = {
+        {0, 0, 4096, 2}, {4095, 0, 1, 0}, {66, 4028, 68, 1}, {128, 127, 64, 0}
+    };
+    for (unsigned job = 0; job < sizeof jobs / sizeof *jobs; ++job) {
+        const unsigned n = jobs[job].bytes, from = jobs[job].from, to = jobs[job].to;
         uint8_t *src = bufs.source, *dst = bufs.destination;
         for (unsigned i = 0; i < bufs.bytes; ++i) {
             src[i] = (uint8_t)(i * 19u + job * 41u);
             dst[i] = 0xa5u;
         }
-        assert(ss_dma_submit_bytes(n) == 0);
-        assert(ss_dma_submit_bytes(n == 1 ? 2 : 1) == -1);
+        assert(ss_dma_submit(from, to, n) == 0);
+        assert(ss_dma_submit(from, to, n == 1 ? 2 : 1) == -1);
+        if (job) assert(ss_dma_submit(from - 1, to, n) == -1);
         assert(ss_dma_wait_until(UINT64_MAX) == 1);
         assert(ss_dma_close() == -1);
-        assert(ss_dma_submit_bytes(n) == 1);
+        if (to) assert(ss_dma_submit(from, to - 1, n) == -1);
+        assert(ss_dma_submit(from, to, n) == 1);
         assert(ss_dma_complete() == 0);
         assert(ss_dma_wait_until(sim_now_us + 1000) == 1);
         assert(ss_dma_complete() == 1);
-        assert(dma.copy.cache_bytes == ((n + 63u) & ~63u));
+        const uint32_t config = desc_word(dma.copy_desc, 0);
+        assert(((config >> 9) & 3) == jobs[job].width_code && ((config >> 25) & 3) == jobs[job].width_code);
         assert(desc_word(dma.copy_desc, 3) == n);
         for (unsigned i = 0; i < bufs.bytes; ++i)
-            assert(dst[i] == (i < n ? (uint8_t)(i * 19u + job * 41u) : 0xa5u));
+            assert(dst[i] == (i >= to && i < to + n ? (uint8_t)((from + i - to) * 19u + job * 41u) : 0xa5u));
         assert(ss_dma_reap() == 0);
         pump_owner(4);
         assert(ss_dma_reap() == 1);
@@ -1080,11 +1095,11 @@ static void test_concurrent_i2s_and_copy(void)
             src[i] = (uint8_t)(i * 11u + round * 7u);
             dst[i] = 0u;
         }
-        assert(ss_dma_submit() == 0);
+        assert(ss_dma_submit(0, 0, bufs.bytes) == 0);
         pump_owner(2);
         hw_deliver_i2s_period(round * 2048u, 0, 128000);
         pump_owner(6);
-        assert(ss_dma_submit() == 1);
+        assert(ss_dma_submit(0, 0, bufs.bytes) == 1);
         assert(ss_dma_complete() == 1);
         for (unsigned i = 0; i < bufs.bytes; ++i)
             assert(dst[i] == (uint8_t)(i * 11u + round * 7u));
@@ -1098,7 +1113,7 @@ static void test_concurrent_i2s_and_copy(void)
     }
 
     /* Active stop of BOTH channels simultaneously during OS stop. */
-    assert(ss_dma_submit() == 0);
+    assert(ss_dma_submit(0, 0, bufs.bytes) == 0);
     inject_copy_stall = 1; /* keep ch1 actively running when OS stop arrives */
     pump_owner(4);
     assert(hw_dma.ch[0].enable == 1u && hw_dma.ch[1].enable == 1u);
@@ -1121,9 +1136,9 @@ static void verify_copy_still_works(void)
     assert(ss_dma_open(&bufs) == 1);
     memset(bufs.source, 0x3cu, bufs.bytes);
     memset(bufs.destination, 0x00u, bufs.bytes);
-    assert(ss_dma_submit() == 0);
+    assert(ss_dma_submit(0, 0, bufs.bytes) == 0);
     pump_owner(4);
-    assert(ss_dma_submit() == 1);
+    assert(ss_dma_submit(0, 0, bufs.bytes) == 1);
     pump_owner(4);
     assert(ss_dma_complete() == 1);
     assert(((uint8_t *)bufs.destination)[123] == 0x3cu);
@@ -1238,9 +1253,9 @@ static void test_dma_faults_and_stats_distinction(void)
     pump_owner(4);
     assert(ss_dma_open(&bufs) == 1);
     inject_copy_stall = 1;
-    assert(ss_dma_submit() == 0);
+    assert(ss_dma_submit(0, 0, bufs.bytes) == 0);
     pump_owner(4);
-    assert(ss_dma_submit() == 1);
+    assert(ss_dma_submit(0, 0, bufs.bytes) == 1);
     assert(ss_dma_complete() == 0);
     /* Advance past DMA0_COPY_TIMEOUT_US (500 ms). */
     sim_now_us += DMA0_COPY_TIMEOUT_US + 1000u;

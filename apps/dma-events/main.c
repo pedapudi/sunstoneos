@@ -62,13 +62,15 @@ static void transfer(void *receiver)
         if(!ss_dma_owner_stats(&started))ss_fail(0xd0f);
         uint8_t *source=buffers.source,*destination=buffers.destination;
         for(unsigned i=0;i<buffers.bytes;++i){source[i]=(uint8_t)(i*17u+job*31u);destination[i]=0xa5;}
-        /* End the second transfer one byte into a cache line. Dirty bytes after it must survive. */
-        const uint32_t bytes=job?1025u:buffers.bytes;
-        while(!(r=ss_dma_submit_bytes(bytes)))wait_reply();
+        /* Different offsets inside different lines. Preserve both dirty margins. */
+        const uint32_t src=job?77u:0u,dst=job?157u:0u,bytes=job?1025u:buffers.bytes;
+        while(!(r=ss_dma_submit(src,dst,bytes)))wait_reply();
         if(r<0)ss_fail(0xd08);
         accepted(ss_dma_complete,0xd09);
-        for(unsigned i=0;i<buffers.bytes;++i)
-            if(destination[i]!=(i<bytes?(uint8_t)(i*17u+job*31u):0xa5u))ss_fail_value(0xd0a,i);
+        for(unsigned i=0;i<buffers.bytes;++i){
+            const uint8_t expected=i>=dst&&i<dst+bytes?(uint8_t)((src+i-dst)*17u+job*31u):0xa5u;
+            if(destination[i]!=expected)ss_fail_value(0xd0a,i);
+        }
         if(!ss_dma_owner_stats(&completed)||completed.irqs<=started.irqs||
            completed.deadline_expiries!=started.deadline_expiries)ss_fail(0xd10);
         result.job_irqs[job]=completed.irqs-started.irqs;
