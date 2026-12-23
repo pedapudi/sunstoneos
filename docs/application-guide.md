@@ -107,6 +107,10 @@ static void echo(void *unused)
 }
 ```
 
+The echo server closes on any negative result. If a reply ends with the
+peer’s FIN, accept it only when `ss_tcp_receive` returns `SS_TCP_EOF`.
+A return of `-1` means failure, even if some bytes arrived.
+
 `ss_tcp_connect(address, port, bytes)` opens a connection to an IPv4 address, for
 the same receive, send and close. It returns at once and takes bytes before the
 peer has accepted. An attempt that fails is a failed connection (-1), and without

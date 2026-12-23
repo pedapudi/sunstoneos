@@ -246,9 +246,10 @@ network, while a TCP connect attempt fails if the owner has no usable address.
 TCP accepts partial writes. UDP accepts a whole datagram or queues nothing.
 TCP and UDP receive can arm a notification on an empty ring. A blocked UDP
 send arms a notification for enough space for its entire record or socket
-failure. TCP receive reports orderly end of stream and connection failure as
-the same result (`-1`). Close waits for the owner to reclaim the handle. DNS
-lookup waits with a caller-supplied expiry.
+failure. TCP receive drains queued bytes before reporting orderly end of
+stream (`SS_TCP_EOF`) or failure (`-1`). If the socket reports both a FIN and
+an error, receive reports the error. Close waits for the owner to reclaim
+the handle. DNS lookup waits with a caller-supplied expiry.
 
 ## lwIP's timers run as one-shot deadlines
 
