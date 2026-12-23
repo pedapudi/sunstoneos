@@ -41,14 +41,7 @@ extern struct { uint64_t epoch, startup_deadline, redistributor, reserved[13]; }
 #define CORES 8u        /* control cores 1 to 7; index by core */
 #define BINS SS_CONTROL_BINS
 
-/* The largest control-path latencies of a core with the state of the interrupted code: where it was (ELR_EL1,
- * SPSR_EL1 — the exception level and DAIF bits it held), its mask (ICC_PMR_EL1), the running priority (ICC_RPR_EL1),
- * the task register and the core's critical nesting. The handler reads them only for a new top-4 entry. */
-#define WORST 4u
-struct worst { uint32_t latency, pmr; uint64_t elr, spsr, rpr, task, nesting, when; };
 struct path {
-    uint64_t wfi_count, wfi_late_max, wfi_over5; /* control path only: interrupts that ended a wfi */
-    uint32_t wfi_bin[SS_CONTROL_BINS];
     uint64_t period, deadline, last_entry;
     uint64_t count, missed;
     uint32_t seq, latency_max, jitter_max;
@@ -63,8 +56,6 @@ static struct core_state {
     uint64_t published[2];
     uint32_t rate_hz, paths;
     struct path control, task;   /* the interrupt handler's samples; the woken task's samples */
-    struct worst worst[WORST];
-    struct worst entry_worst[WORST]; /* task path: the largest handler entry delays with the interrupted context */
     struct ss_ring ring;
     uint64_t consumed, gaps;
     uint32_t expected;
@@ -72,8 +63,6 @@ static struct core_state {
     uint64_t task_irq_count, fired_sequence, task_sequence;
     uint64_t fired_deadline;     /* the deadline whose interrupt woke the task */
     uint64_t fired_entry;        /* the counter value at that interrupt's handler start */
-    uint64_t fired_l1, fired_l2; /* L1D and L2D refill counts at that handler start */
-    uint64_t refill_n[2], refill_l1[2], refill_l2[2]; /* by gap class: 0 at most 10 us, 1 longer: wakes and refills during the gap */
 } __attribute__((aligned(64))) state[CORES];
 
 static unsigned measurement_mode, requested_mask, stop_requested, consumer_parked;
@@ -140,36 +129,6 @@ static void stop_local(struct core_state *s, unsigned acknowledge)
     __asm__ volatile("msr daif, %0" :: "r"(previous) : "memory");
 #endif
 }
-static void read_refills(uint64_t *l1, uint64_t *l2)
-{
-#ifdef SUNSTONE_CONTROL_TEST
-    *l1 = *l2 = 0;
-#else
-    __asm__ volatile("mrs %0, pmevcntr0_el0\n mrs %1, pmevcntr1_el0" : "=r"(*l1), "=r"(*l2));
-#endif
-}
-static int ended_wfi(void)
-{
-#ifdef SUNSTONE_CONTROL_TEST
-    return 0;
-#else
-    uint64_t elr;
-    __asm__ volatile("mrs %0, elr_el1" : "=r"(elr));
-    return *(const volatile uint32_t *)(uintptr_t)(elr - 4u) == 0xd503207fu;
-#endif
-}
-static void save_context(struct worst *w, uint32_t late, uint64_t now)
-{
-#ifdef SUNSTONE_CONTROL_TEST
-    w->pmr = 0; w->rpr = 0; w->elr = 0; w->spsr = 0; w->task = 0; w->nesting = 0;
-#else
-    uint64_t pmr, rpr;
-    __asm__ volatile("mrs %0, icc_pmr_el1\n mrs %1, icc_rpr_el1\n mrs %2, elr_el1\n mrs %3, spsr_el1\n mrs %4, tpidrro_el0"
-                     : "=r"(pmr), "=r"(rpr), "=r"(w->elr), "=r"(w->spsr), "=r"(w->task));
-    w->pmr = (uint32_t)pmr; w->rpr = rpr; w->nesting = xPortCoreStates[this_core()].ullCriticalNesting;
-#endif
-    w->latency = late; w->when = now;
-}
 
 /* Record one entry of a path: latency against the deadline it served, jitter against the previous entry. */
 static void record(struct path *p, uint64_t now, uint64_t deadline, unsigned missed)
@@ -208,14 +167,6 @@ static void arm(struct core_state *s)
     s->control.deadline = now + s->control.period;
     s->task.deadline = now + s->task.period + s->task.period / 2u;
     s->control.last_entry = s->task.last_entry = 0;
-#ifndef SUNSTONE_CONTROL_TEST
-    /* Only the task path reads PMU refill counters. */
-    if (s->paths & 2u) {
-        uint64_t en;
-        __asm__ volatile("msr pmevtyper0_el0, %1\n msr pmevtyper1_el0, %2\n msr pmuserenr_el0, %3\n mrs %0, pmcntenset_el0\n orr %0, %0, #3\n msr pmcntenset_el0, %0\n mrs %0, pmcr_el0\n orr %0, %0, #1\n msr pmcr_el0, %0\n isb"
-                         : "=&r"(en) : "r"((uint64_t)0x03), "r"((uint64_t)0x17), "r"((uint64_t)1) : "memory");
-    }
-#endif
     if (s->paths & 1u) program(s->control.deadline, 1); else program(0, 0);
     if (s->paths & 2u) program_task(s->task.deadline, 1); else program_task(0, 0);
     __atomic_store_n(&s->armed, 1u, __ATOMIC_RELEASE);
@@ -262,18 +213,6 @@ static void handle(struct core_state *s)
     ss_account_rt_publish(this_core(), SS_ACCOUNT_CONTROL_ISR, now, s->control.count,
                           s->control.latency_max, s->control.jitter_max, s->control.missed);
 #endif
-    if (ended_wfi()) {
-        const uint64_t late = now - served;
-        ++s->control.wfi_count;
-        if (late > s->control.wfi_late_max) s->control.wfi_late_max = late;
-        if (late > 120) ++s->control.wfi_over5;
-        ++s->control.wfi_bin[late / SS_CONTROL_BIN_TICKS < BINS ? late / SS_CONTROL_BIN_TICKS : BINS - 1u];
-    }
-    const uint64_t late = now - served;
-    unsigned low = 0;
-    for (unsigned i = 1; i < WORST; ++i) if (s->worst[i].latency < s->worst[low].latency) low = i;
-    if (late > s->worst[low].latency)
-        save_context(&s->worst[low], late > UINT32_MAX ? UINT32_MAX : (uint32_t)late, now);
     if (!(measurement_mode & SS_CONTROL_HISTOGRAM_ONLY))
         (void)ss_ring_put(&s->ring, (struct ss_ring_sample){ s->control.seq++, (uint32_t)(now - served), now });
     __atomic_store_n(&s->published[0], s->control.count, __ATOMIC_RELEASE);
@@ -291,7 +230,6 @@ static void handle_task_path(struct core_state *s)
     program_task(s->task.deadline, 1);
     s->fired_deadline = served;
     s->fired_entry = now;
-    read_refills(&s->fired_l1, &s->fired_l2);
     ++s->fired_sequence;
     ++s->task_irq_count;
     s->task.missed += missed;
@@ -299,9 +237,6 @@ static void handle_task_path(struct core_state *s)
     const uint32_t entry = late > UINT32_MAX ? UINT32_MAX : (uint32_t)late;
     ++s->task.entry_bin[entry / SS_CONTROL_BIN_TICKS < BINS ? entry / SS_CONTROL_BIN_TICKS : BINS - 1u];
     if (entry > s->task.entry_max) s->task.entry_max = entry;
-    unsigned low = 0;
-    for (unsigned i = 1; i < WORST; ++i) if (s->entry_worst[i].latency < s->entry_worst[low].latency) low = i;
-    if (entry > s->entry_worst[low].latency) save_context(&s->entry_worst[low], entry, now);
     BaseType_t woken = pdFALSE;
     if (s->task_handle) vTaskNotifyGiveFromISR(s->task_handle, &woken);
     portYIELD_FROM_ISR(woken);
@@ -325,7 +260,7 @@ static void task_path(void *argument)
          * payload while API IRQs are excluded; higher control IRQs do not edit it. */
         const UBaseType_t mask = portSET_INTERRUPT_MASK();
         const uint64_t sequence = s->fired_sequence, deadline = s->fired_deadline;
-        const uint64_t entry = s->fired_entry, fired_l1 = s->fired_l1, fired_l2 = s->fired_l2;
+        const uint64_t entry = s->fired_entry;
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
         const uint64_t skipped = s->task.missed;
 #endif
@@ -340,10 +275,6 @@ static void task_path(void *argument)
         const uint32_t g = gap > UINT32_MAX ? UINT32_MAX : (uint32_t)gap;
         ++s->task.gap_bin[g / SS_CONTROL_BIN_TICKS < BINS ? g / SS_CONTROL_BIN_TICKS : BINS - 1u];
         if (g > s->task.gap_max) s->task.gap_max = g;
-        uint64_t l1, l2;
-        read_refills(&l1, &l2);
-        const unsigned k = g > 240u ? 1u : 0u;
-        ++s->refill_n[k]; s->refill_l1[k] += (uint32_t)(l1 - fired_l1); s->refill_l2[k] += (uint32_t)(l2 - fired_l2);
         record(&s->task, now, deadline, 0);
 #ifdef SUNSTONE_SYSINFO_ACCOUNT
         ss_account_rt_publish(this_core(), SS_ACCOUNT_CONTROL_TASK, now, s->task.count,
@@ -563,12 +494,6 @@ static uint32_t ticks_to_ns(unsigned core, uint32_t ticks)
     if (ns > UINT32_MAX) { error(&state[core], SS_CONTROL_ERROR_NS_RANGE); return UINT32_MAX; }
     return (uint32_t)ns;
 }
-static uint64_t ticks_to_us(uint64_t ticks)
-{
-    const uint64_t frequency = __atomic_load_n(&frequency_hz, __ATOMIC_ACQUIRE);
-    if (!frequency) return 0;
-    return a733_counter_time_us(ticks);
-}
 unsigned ulSunstoneControlMetricRead(unsigned core, unsigned path, unsigned kind,
                                     struct ss_control_metric *out)
 {
@@ -613,52 +538,8 @@ const uint32_t *ulSunstoneControlHistogram(unsigned core, unsigned path, unsigne
     default: return p->gap_bin;
     }
 }
-/* Rank r (0 largest) of the task path's handler entry delays with the interrupted context. */
-unsigned ulSunstoneTaskEntryWorst(unsigned core, unsigned rank, struct ss_control_worst *out)
-{
-    if (core < FIRST_CORE || core >= FIRST_CORE + CORES - 1u || rank >= WORST || !state[core].rate_hz) return 0;
-    const struct worst *copy[WORST];
-    for (unsigned i = 0; i < WORST; ++i) copy[i] = &state[core].entry_worst[i];
-    for (unsigned i = 0; i < WORST; ++i)
-        for (unsigned j = i + 1; j < WORST; ++j)
-            if (copy[j]->latency > copy[i]->latency) { const struct worst *t = copy[i]; copy[i] = copy[j]; copy[j] = t; }
-    const struct worst *w = copy[rank];
-    if (!w->latency) return 0;
-    out->latency_ns = ticks_to_ns(core, w->latency); out->pmr = w->pmr; out->elr = w->elr; out->spsr = w->spsr;
-    out->rpr = w->rpr; out->task = w->task; out->nesting = w->nesting; out->when_us = ticks_to_us(w->when);
-    return 1;
-}
-/* Rank r (0 largest) of the worst control-path latencies of a core; fields in the order of struct ss_control_worst. */
-unsigned ulSunstoneControlWorst(unsigned core, unsigned rank, struct ss_control_worst *out)
-{
-    if (core < FIRST_CORE || core >= FIRST_CORE + CORES - 1u || rank >= WORST || !state[core].rate_hz) return 0;
-    const struct worst *copy[WORST];
-    for (unsigned i = 0; i < WORST; ++i) copy[i] = &state[core].worst[i];
-    for (unsigned i = 0; i < WORST; ++i)
-        for (unsigned j = i + 1; j < WORST; ++j)
-            if (copy[j]->latency > copy[i]->latency) { const struct worst *t = copy[i]; copy[i] = copy[j]; copy[j] = t; }
-    const struct worst *w = copy[rank];
-    if (!w->latency) return 0;
-    out->latency_ns = ticks_to_ns(core, w->latency); out->pmr = w->pmr; out->elr = w->elr; out->spsr = w->spsr;
-    out->rpr = w->rpr; out->task = w->task; out->nesting = w->nesting; out->when_us = ticks_to_us(w->when);
-    return 1;
-}
 /* Present only in a fork image built with SUNSTONE_OWNER_COUNTERS; the weak copy keeps other images linking. */
 __attribute__((weak)) uint64_t ulSunstoneOwnerCounters(unsigned cpu, unsigned which) { (void)cpu; (void)which; return 0; }
-/* Interrupts of a control core that ended a wfi: count, longest and count over 5 us, and the histogram. */
-unsigned ulSunstoneControlWfi(unsigned core, uint64_t *count, uint64_t *max_ticks, uint64_t *over5, const uint32_t **bins)
-{
-    if (core < FIRST_CORE || core >= FIRST_CORE + CORES - 1u || !state[core].rate_hz || !(state[core].paths & 1u)) return 0;
-    *count = state[core].control.wfi_count; *max_ticks = state[core].control.wfi_late_max; *over5 = state[core].control.wfi_over5;
-    *bins = state[core].control.wfi_bin;
-    return 1;
-}
 /* Idle pull diagnostics of the partitioned scheduler; the weak copies keep the stock kernel linking. */
 __attribute__((weak)) unsigned long ulSunstoneIdleWaiting(unsigned core) { (void)core; return 0; }
 __attribute__((weak)) unsigned long ulSunstoneIdlePulls(void) { return 0; }
-/* Mean refills during the gap, by gap class (0 at most 10 us, 1 longer): field 0 count, 1 L1D refills, 2 L2D refills. */
-uint64_t ulSunstoneTaskRefills(unsigned core, unsigned klass, unsigned field)
-{
-    if (core < FIRST_CORE || core >= FIRST_CORE + CORES - 1u || klass > 1u || field > 2u) return 0;
-    return field == 0 ? state[core].refill_n[klass] : field == 1 ? state[core].refill_l1[klass] : state[core].refill_l2[klass];
-}

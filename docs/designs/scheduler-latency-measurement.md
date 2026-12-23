@@ -409,8 +409,7 @@ The aligned control tail occupies 17,536 bytes. Without scheduler tracing the
 complete report occupies 81,408 bytes; with the declared version-five tracing
 capacities it occupies 131,072 bytes. The run has 131,072 result bytes and a
 fifteen-second run budget (`SUNSTONE_LATENCY_RUN_US`). Control qualification rejects PMU
-accounting and per-span PMU recording because their counters conflict with the
-task-path refill measurement.
+accounting and per-span PMU recording.
 
 The decoder validates identities, sample totals, histogram endpoints and
 shutdown acknowledgments. It compares deadline-to-task-start latency at the
