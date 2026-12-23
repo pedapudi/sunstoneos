@@ -157,6 +157,12 @@ int main(void)
     assert(os_classic_hfp_pump(&serial, &audio_end) >= 0 && audio_end == 0x08);
     assert(received.state == BT_SCO_FREE && frames == 1 && !os_classic_hfp_broken(&serial));
 
+    /* A failed setup has a status, with no disconnection reason. */
+    audio_link = (struct bt_sco_link){.generation = worker.stream, .phase = BT_SCO_CLOSED, .status = 0x08};
+    assert(os_classic_hfp_pump(&serial, &audio_end) >= 0 && audio_end == 0x08);
+    audio_link.status = 0x11; /* Unsupported feature or parameter value. */
+    assert(os_classic_hfp_pump(&serial, &audio_end) >= 0 && audio_end == SS_CLASSIC_PROFILE_REFUSED);
+
     setup(1);
     opens = configurations = frames = 0;
     room = 1;

@@ -383,8 +383,13 @@ static int pump(struct bt_rfcomm *serial, unsigned *audio_end)
      * Continuous capture needs the owner's normal disconnect and reconnect. */
     if (link->phase == BT_SCO_CLOSED) {
         if (receive(NULL) < 0 || release_sent() < 0) return -1;
-        if (!voice) *audio_end = link->reason ? link->reason : SS_CLASSIC_PROFILE_REFUSED;
-        else if (!wanted) hfp->rearmed = 1;
+        if (!voice) {
+            /* Before Disconnection Complete, setup can already report a
+             * connection timeout (0x08) or LMP response timeout (0x22). */
+            if (link->reason) *audio_end = link->reason;
+            else if (link->status == 0x08 || link->status == 0x22) *audio_end = link->status;
+            else *audio_end = SS_CLASSIC_PROFILE_REFUSED;
+        } else if (!wanted) hfp->rearmed = 1;
         else if (!(ag->hf_features & BT_HFP_AG_HF_VOICE)) hfp->local_voice = 0;
         else if (ag->recognition && bt_hfp_ag_voice(ag, 0) < 0) return -1;
         return 0;
