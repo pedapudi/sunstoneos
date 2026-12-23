@@ -253,12 +253,22 @@ int sunxi_mmc_expire_transfer(struct sunxi_mmc *h, uint64_t now)
 int sunxi_mmc_recoverable(const struct sunxi_mmc *h)
 {
     return UHS_ON && h && h->initialized && h->state == SUNXI_MMC_FAULT && h->config.kind == SUNXI_MMC_SD &&
+           !(h->protocol == P_READ && !h->dma_write && (h->result.interrupts & (ERRORS & ~SUNXI_SMHC_ERRORS))) &&
            h->config.sd_profile == UHS && (h->result.error == SUNXI_MMC_CONTROLLER || h->result.error == SUNXI_MMC_CARD || h->result.error == SUNXI_MMC_TIMEOUT);
 }
 int sunxi_mmc_restart(struct sunxi_mmc *h, unsigned ceiling, enum sunxi_mmc_mode_reason why, uint64_t deadline)
 {
     if (!UHS_ON || !h || !h->initialized || h->entered || h->config.kind != SUNXI_MMC_SD || h->config.sd_profile != UHS || ceiling > 3 ||
         deadline <= h->last_us || !h->config.ops.sd_module || (h->state != SUNXI_MMC_READY && !sunxi_mmc_recoverable(h))) return 0;
+    /* The owner has masked the interrupt and waited for the handler. Record
+     * any late read status against that fault before setup polls interrupts
+     * for the first clock update. Removal and other terminal bits stay fatal. */
+    if (IRQ_ON && h->state == SUNXI_MMC_FAULT && h->protocol == P_READ && !h->dma_write && h->irq_taken) {
+        h->entered = 1;
+        h->result.interrupts |= h->irq_taken(h->irq_context);
+        h->entered = 0;
+        if (!sunxi_mmc_recoverable(h)) return 0;
+    }
     struct sunxi_mmc fresh = {0};
     fresh.config = h->config; fresh.initialized = 1; fresh.irq_taken = h->irq_taken; fresh.irq_context = h->irq_context; fresh.last_us = h->last_us;
     fresh.borrowed = h->borrowed; fresh.borrowed_bytes = h->borrowed_bytes;

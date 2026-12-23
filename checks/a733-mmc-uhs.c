@@ -347,11 +347,24 @@ static void recovery_budget(uint8_t *buffer)
     }
     assert(r == A733_MMC_INVALID && calls == A733_MMC_RECOVERIES && m.platform.core.card.timing == 0 && m.platform.core.state == SUNXI_MMC_FAULT);
 }
+static uint32_t take_irq(void *context)
+{
+    uint32_t *pending = context, bits = *pending;
+    *pending = 0;
+    return bits;
+}
 static void runtime_recovery(uint8_t *buffer)
 {
     /* One error: identify again at the same ceiling, SDR104 tuned again, with no PF write, CMD11 or bank restore. */
     begin(1, 1, 3); assert(settle() == A733_MMC_READY); read_ok(buffer);
-    unsigned cmd19 = u.cmd19; u.read_fail = 1; failed_read(buffer); recover_to_ready();
+    /* Model the owner's interrupt latch independently of the card's FIFO.
+     * A data timeout arrived after the core saw the CRC error, before masking. */
+    uint32_t pending = 0;
+    assert(sunxi_mmc_set_irq(&m.platform.core, take_irq, &pending));
+    unsigned cmd19 = u.cmd19; u.read_fail = 1; failed_read(buffer);
+    pending = 1u << 9;
+    recover_to_ready();
+    assert(!pending && (m.platform.core.card.mode_log[0].interrupts & 0x280u) == 0x280u);
     assert(m.platform.core.card.timing == 3 && m.platform.core.card.mode_steps == 1 && m.platform.core.card.mode_log[0].reason == SUNXI_MMC_MODE_RETUNE);
     assert(u.cmd19 > cmd19 && pf_writes == 1 && u.cmd11 == 1 && !restore_writes && m.platform.signal == 2 && m.platform.core.card.reentered);
     read_ok(buffer); assert(m.platform.recover_errors == 0);
@@ -361,6 +374,12 @@ static void runtime_recovery(uint8_t *buffer)
     assert(m.platform.core.card.mode_steps == 3 && m.platform.core.card.mode_log[2].reason == SUNXI_MMC_MODE_ERRORS && m.platform.core.card.mode_log[2].from == 3);
     assert(pf_writes == 1 && u.cmd11 == 1 && !restore_writes);
     read_ok(buffer);
+    /* A late card removal must still prevent a restart, even after the
+     * software latch has been consumed. */
+    u.read_fail = 1; failed_read(buffer);
+    pending = 1u << 31;
+    assert(a733_mmc_platform_recover(&m.platform, 9000000) == A733_MMC_INVALID);
+    assert(!pending && m.platform.core.borrowed == buffer && !sunxi_mmc_recoverable(&m.platform.core));
     /* An error storm in the tuned modes walks down SDR104, SDR50, SDR25: the card has SDR50 and every fast read fails. */
     begin(1, 1, 3); u.sdr50 = 1; assert(settle() == A733_MMC_READY); u.read_fail_fast = 1;
     for (unsigned i = 0; i < 8 && m.platform.core.card.timing >= 2; ++i) { failed_read(buffer); recover_to_ready(); }
