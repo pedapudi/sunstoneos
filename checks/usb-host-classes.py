@@ -11,7 +11,7 @@ GATE_RUNS = [
     ['--output', '{output}', '--port', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/portable/GCC/AArch64'],
 ]
 
-CASES = ['wide-hub', 'nested-acm', 'nested-msc', 'nested-many-luns', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
+CASES = ['gs-usb', 'wide-hub', 'nested-acm', 'nested-msc', 'nested-many-luns', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
          'nested-refused', 'third-tier',
          'bus-hub', 'bus-self-tier', 'bus-refused', 'bus-budget', 'bus-leaf-power', 'bus-status-mismatch',
          'bus-bus-tier', 'bus-self-tier-heavy',
@@ -33,6 +33,7 @@ def main():
     tiny = a.sources/'tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973/src'
     freertos = a.sources/'FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/include'
     units = [root/u for u in ['checks/usb-host-classes.c', 'apps/os/usb-service.c', 'drivers/usb/host/serial-native.c',
+        'apps/os/usb-can.c', 'drivers/usb/host/gs-usb.c', 'drivers/usb/host/gs-wire.c',
         'drivers/usb/a733_usb2_platform.c', 'drivers/usb/a733_xhci.c',
         'drivers/usb/a733_xhci_tinyusb.c', 'drivers/usb/a733_usb3_phy.c', 'drivers/power/a733_pmic.c',
         'drivers/power/a733_rail_leases.c', 'drivers/clock/a733_clock_leases.c', 'drivers/pinctrl/a733_pins.c',
@@ -41,6 +42,7 @@ def main():
     classes = ['tusb.c', 'host/usbh.c', 'common/tusb_fifo.c', 'class/msc/msc_host.c', 'class/hid/hid_host.c']
     inputs = {}
     for path in sorted(set(units+[root/'checks/a733-pmic.c', root/'drivers/usb/host/tusb_config.h',
+            root/'drivers/usb/host/gs-usb.h', root/'drivers/usb/host/gs-wire.h',
             root/'drivers/usb/host/hub.patch', root/'drivers/usb/host/superspeed.py', root/'drivers/usb/host/cadence-source.py', Path(__file__).resolve(),
             tiny/'host/hub.c', *[tiny/c for c in classes]]+list((root/'include').glob('*.h')))):
         inputs[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -64,7 +66,7 @@ def main():
     includes = [root/'drivers/usb/host', out/'tinyusb-ss', root/'include', root/'checks', tiny/'host', out]
     flags = [compiler, '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
              '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer',
-             '-DSUNSTONE_USB_OS_HOST=1']+['-I'+str(i) for i in includes+[root/'platform/a733-smp-cached', root/'checks/host', freertos]]
+             '-DSUNSTONE_USB_OS_HOST=1', '-DSUNSTONE_USB_CAN=1']+['-I'+str(i) for i in includes+[root/'platform/a733-smp-cached', root/'checks/host', freertos]]
     run('cdc', [sys.executable, root/'drivers/usb/host/serial-source.py', '--source', tiny/'class/cdc/cdc_host.c', '--output', out/'cdc.c'])
     run('host-build', flags+['-iquote'+str(tiny/'class/cdc')]+units+[root/'drivers/usb/host'/c for c in ('hid.c', 'uvc.c', 'serial.c')]
         +[out/'cdc.c', out/'hub-native.c']+[out/'tinyusb-ss'/c for c in classes]+['-o', out/'classes'])
@@ -84,7 +86,7 @@ def main():
     result = {'result': 'PASS', 'cases': a.cases, 'hardware_access': False,
               'compiler': subprocess.check_output([str(compiler), '--version'], text=True),
               'binary_sha256': hashlib.sha256((out/'classes').read_bytes()).hexdigest(),
-              'scope': 'Actual USB2 platform, xHCI core, TinyUSB adapter and pinned hub, CDC ACM, MSC and HID classes '
+              'scope': 'Actual USB2 platform, xHCI core, TinyUSB adapter and pinned hub, CDC ACM, MSC, HID and gs_usb classes '
                        'against a ring-level controller and USB device model. Electrical power, '
                        'DMA visibility and physical devices are not established.'}
     (out/'result.json').write_text(json.dumps(result, indent=2)+'\n')
