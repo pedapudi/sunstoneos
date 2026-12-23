@@ -807,7 +807,14 @@ int main(void)
         timeline_word = q.timeline_serial;
         mock_now += 50;
         pvr_compute_fast_snapshot(&q, NULL);
+        /* Collect slots 63 and 0 first. FIFO collection must skip both holes. */
+        for (unsigned i = 15; i <= 16; ++i) {
+            struct gpu_queue_record rec = {0};
+            assert(pvr_compute_fast_collect(&q, 0, f64[i].serial, f64[i].sequence, &rec) == GPU_QUEUE_OK &&
+                   rec.sequence == 48 + i + 1);
+        }
         for (unsigned i = 0; i < 64; ++i) {
+            if (i == 15 || i == 16) continue;
             struct gpu_queue_record rec = {0};
             assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK && rec.sequence == 48 + i + 1);
         }
