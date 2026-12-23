@@ -537,6 +537,9 @@ void a733_smp_diagnostic_start(void)
     if(!pool||!a733_usb2_native_init(&board.host,hc,&providers.shared.locks,board.handles[BOARD_SLOT_USB2],pool,
        &providers.shared.clocks,&providers.shared.rails,&providers.shared.pmic,&providers.shared.gpu,
        &board.typec.provider))platform_panic("board usb2",8);
+#ifdef SUNSTONE_USB_HOST_HUB_TIERS
+    board.host.hub_tiers=SUNSTONE_USB_HOST_HUB_TIERS;
+#endif
     if(!board_host_irq_bind())platform_panic("board usb2 irq",8);
     /* The PMIC service reports progress to the supervisor (1 s window). */
     const struct a733_power_service_config service={A733_BOARD_PMIC_OWNER,1000000u/configTICK_RATE_HZ,500000u};

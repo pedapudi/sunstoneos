@@ -3,6 +3,7 @@
 # nonzero wire addresses. The controller reports its usable slot count later.
 include_guard(GLOBAL)
 set(SUNSTONE_USB_HOST_DEVICES 127 CACHE STRING "Backing for USB device records in the OS image (1 to 127)")
+set(SUNSTONE_USB_HOST_HUB_TIERS 1 CACHE STRING "Maximum depth of self-powered USB 2.0 hubs (1 or 2)")
 
 # Compile the count into the targets that size or check the arena: the OS core, the USB2 host stack and the settings that
 # applications inherit. All three must agree, so one setting defines it for every image of a build directory.
@@ -11,6 +12,11 @@ function(sunstone_usb_host_devices)
      SUNSTONE_USB_HOST_DEVICES GREATER 127)
     message(FATAL_ERROR "SUNSTONE_USB_HOST_DEVICES is a USB address count, 1 to 127 (USB 2.0 section 4.1.1)")
   endif()
+  if(NOT SUNSTONE_USB_HOST_HUB_TIERS MATCHES "^[12]$")
+    message(FATAL_ERROR "SUNSTONE_USB_HOST_HUB_TIERS must be 1 or 2")
+  endif()
+  set_property(SOURCE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../apps/os/main.c" TARGET_DIRECTORY sunstone-a733-os-core
+    APPEND PROPERTY COMPILE_DEFINITIONS SUNSTONE_USB_HOST_HUB_TIERS=${SUNSTONE_USB_HOST_HUB_TIERS}u)
   foreach(target IN LISTS ARGN)
     get_target_property(kind ${target} TYPE)
     if(kind STREQUAL "INTERFACE_LIBRARY")
