@@ -1063,15 +1063,7 @@ def main(argv=None):
                     slots.release(cost)
             with ThreadPoolExecutor(workers) as pool:
                 for task in batch:
-                    # Only the dispatcher acquires permits. Charge each nested pool
-                    # against the same worker budget as single-process checks.
-                    cost = 1
-                    if task['script'] == 'irq-general-regs.py':
-                        cost = min(workers, image_builds)
-                        task['command'].extend(['--jobs', str(cost)])
-                    elif task['script'] == 'scheduler-control-linked.py' and '--perturb' in task['command']:
-                        cost = min(workers, 8)  # measured QEMU concurrency in gate-slots.json
-                        task['command'].extend(['--jobs', str(cost)])
+                    cost = task['cost']
                     for _ in range(cost):
                         slots.acquire()
                     if wait_for_host(task['name']):
@@ -1085,10 +1077,22 @@ def main(argv=None):
             for task in tasks:
                 start(task)
         else:
-            # The parallel checks start longest first, by the host seconds that the latest earlier gates recorded (earlier_timings);
-            # a check with no recorded time starts first. The order changes no check's inputs or verdict.
+            # Start wider pools first so a check needing every slot never waits
+            # behind single-worker checks while their slots drain one at a time.
+            for task in tasks:
+                workers = 1 if task['serial'] else jobs
+                if task['script'] == 'irq-general-regs.py':
+                    cost = min(workers, image_builds)
+                elif task['script'] == 'scheduler-control-linked.py' and '--perturb' in task['command']:
+                    cost = min(workers, 8)  # measured QEMU concurrency in gate-slots.json
+                else:
+                    task['cost'] = 1
+                    continue
+                task['cost'] = cost
+                task['command'].extend(['--jobs', str(cost)])
             known = earlier_timings(build_root, output)
-            parallel = sorted((t for t in tasks if not t['serial']), key=lambda t: -known.get(t['name'], float('inf')))
+            parallel = sorted((t for t in tasks if not t['serial']),
+                              key=lambda t: (t['cost'], known.get(t['name'], float('inf'))), reverse=True)
             run_group(parallel, jobs)
             run_group([t for t in tasks if t['serial']], 1)
         return time.monotonic() - started
