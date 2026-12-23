@@ -122,8 +122,7 @@ static struct os_audio_state {
     /* Scalar ss_capture_open / ss_capture state. */
     struct {
         atomic_uint opened, request, done;
-        uint8_t *pcm;
-        size_t bytes, capacity;
+        size_t bytes;
         unsigned active, sequence;
         uint64_t first_written;
     } capture;
@@ -1107,7 +1106,7 @@ int os_audio_stream_configure(const struct os_audio_stream_config *c)
 {
     if (!audio || !c || os_audio_failed() || os_quiesce_requested(&audio_quiesce) ||
         !audio->client.period_bytes || audio->client.buffer || audio->client.playback ||
-        atomic_load_explicit(&audio->requested, memory_order_acquire) ||
+        atomic_load_explicit(&audio->requested, memory_order_relaxed) != atomic_load_explicit(&audio->stopped, memory_order_acquire) ||
         c->format.bits != audio->client.format.bits ||
         c->period_bytes != audio->client.period_bytes || c->cyclic != audio->client.cyclic)
         return 0;
@@ -1312,9 +1311,12 @@ static int capture_open_op(const struct capture_open_args *a)
     if (!validate_profile(&c, &wire, &frames) || periods > a->capacity / period) return -1;
     if (!parent_up()) return -1;
     apply_client(&c, &wire, frames, NULL);
-    audio->capture.pcm = a->pcm;
+    /* Reset sequence numbers on the owner. Until this point an owner
+     * step that saw the old open can only see its completed request. */
+    audio->capture.sequence = 0;
+    atomic_store_explicit(&audio->capture.request, 0, memory_order_relaxed);
+    atomic_store_explicit(&audio->capture.done, 0, memory_order_relaxed);
     audio->capture.bytes = bytes;
-    audio->capture.capacity = a->capacity;
     atomic_store_explicit(&audio->capture.opened, 1, memory_order_release);
     return 1;
 }
@@ -1349,6 +1351,20 @@ int os_audio_capture_open(const struct ss_audio_format *f, uint8_t *pcm, size_t 
     return r;
 }
 
+int os_audio_capture_close(uint8_t *base)
+{
+    if (!audio || !atomic_load_explicit(&audio->capture.opened, memory_order_acquire)) return -1;
+    /* Only the caller submits requests. finish_run publishes done after
+     * the last copy and local_close. Both counters are zero before use. */
+    const int done = i2s_finished();
+    if (done != 1) return done;
+    if (os_memory_held_release(base) != SS_MEMORY_OK) return -1;
+    audio->client.buffer = NULL;
+    atomic_store_explicit(&audio->waiter, NULL, memory_order_relaxed);
+    atomic_store_explicit(&audio->capture.opened, 0, memory_order_release);
+    return 1;
+}
+
 int os_audio_capture_read(uint32_t sequence, void **pcm, size_t *bytes)
 {
     if (!audio || os_audio_failed() || !atomic_load_explicit(&audio->capture.opened, memory_order_acquire))
@@ -1361,7 +1377,7 @@ int os_audio_capture_read(uint32_t sequence, void **pcm, size_t *bytes)
         os_dma0_notify();
     }
     if (atomic_load_explicit(&audio->capture.done, memory_order_acquire) != sequence) return 0;
-    *pcm = audio->capture.pcm;
+    *pcm = audio->client.buffer;
     *bytes = audio->capture.bytes;
     return 1;
 }

@@ -9,9 +9,15 @@ audio or request experimental playback. External clock input, wider TDM
 frames and device power transitions remain open. See [audio status](status/audio.md)
 for the tested scope.
 
+One application task uses I2S0. After the last capture, call
+`ss_capture_close()` to release the samples and their writable headroom.
+If it returns 0, wait for capture to finish and retry. A return of 1
+allows a new capture format or playback. The first playback fixes the
+output format and excludes further capture for this boot.
+
 ## Finite output
 
-One application task selects capture or playback for the boot. Pass
+Pass
 [ss_i2s_play](../include/sunstone_app.h) one or more whole frames of signed
 16-bit PCM, up to 8,176 bytes. The first request sets the rate and channel
 count. A stereo frame holds a left sample followed by a right sample.

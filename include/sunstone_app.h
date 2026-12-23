@@ -249,8 +249,8 @@ int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
 /* Experimental I2S0 output on header pins 12 (BCLK), 35 (LRCK) and 40 (DOUT).
- * One task selects I2S0 playback or microphone capture per boot. The first
- * playback binds the rate and channel count. Supply one or more complete
+ * One task uses I2S0. Close capture before playback. The first
+ * playback binds the rate and channels for this boot. Supply complete
  * signed 16-bit frames, mono or interleaved stereo, up to 8176 bytes.
  * The caller can reuse pcm on return. The OS pads with silence to eight
  * sample words and adds eight more silent words before draining the FIFO.
@@ -285,10 +285,10 @@ int ss_i2s_play_stop(void);
  * Recheck play_done, play_stop or ss_capture for the result. Timing out
  * leaves the request active. */
 int ss_i2s_wait_until(uint64_t until_us);
-/* The first I2S open fixes the format for this boot. Use 16-bit samples,
+/* The capture format stays fixed until close. Use 16-bit samples,
  * one or two channels, a supported rate between 8000 and 192000 Hz and
  * 1 <= min_frames <= max_frames. Each capture fills max_frames frames.
- * The first open allocates the buffer and starts the stream. Returns 1 on
+ * Open allocates the buffer. The first request starts input. Returns 1 on
  * success or a matching repeat open, -1 on failure.
  * For independent replay of recorded PCM, include sunstone_replay.h. */
 int ss_capture_open(const struct ss_audio_format *format);
@@ -297,6 +297,10 @@ int ss_capture_open(const struct ss_audio_format *format);
  * Returns 0 while pending and -1 on failure or before open. */
 #define SS_CAPTURE_HEADROOM 64u
 int ss_capture(uint32_t sequence, void **pcm, size_t *bytes);
+/* Returns 1 when closed (including already closed), 0 while capture is
+ * pending, -1 on failure. Close does not cancel a request. Success invalidates
+ * PCM and headroom pointers. A new open can restart at sequence 1. */
+int ss_capture_close(void);
 /* Host channel. A request carries an operation number below 0x80 other than
  * the OS reports 0x05 to 0x08: the application owns the rest. The OS passes the next request only after the USB transfer of the
  * previous reply has completed, so each request also confirms delivery of

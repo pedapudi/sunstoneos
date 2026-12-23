@@ -5,5 +5,7 @@
  * format and its PCM buffer (capacity bytes, whole stream periods), opens the audio service and waits for the owner to
  * configure the stream: 1 opened, -1 refused or the stream failed to come up. */
 int os_audio_capture_open(const struct ss_audio_format *,uint8_t *pcm,size_t capacity);
+/* Release the held allocation including headroom once the owner has stopped writing. */
+int os_audio_capture_close(uint8_t *base);
 int os_audio_capture_read(uint32_t sequence,void **pcm,size_t *bytes);
 #endif

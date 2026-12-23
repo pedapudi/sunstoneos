@@ -214,7 +214,8 @@ int os_memory_held_acquire(size_t bytes, unsigned rights, void **out)
     *out = p;
     return SS_MEMORY_OK;
 }
-int os_memory_held_release(void *base) { (void)base; return SS_MEMORY_OK; }
+static void *released_buffer;
+int os_memory_held_release(void *base) { released_buffer = base; return SS_MEMORY_OK; }
 
 static int board_live(void *unused) { (void)unused; return 1; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return cur_task; }
@@ -694,6 +695,7 @@ static void reset_all(void)
     audio_quiesce.device = OS_QUIESCE_DEVICE(OS_SERVICE_AUDIO);
     memset(&opened, 0, sizeof(opened));
     capture_bound = 0;
+    released_buffer = NULL;
 
     /* Reset hardware registers to valid EL3-adopted state (apps/os/dma-open.c). */
     reg_xo = UINT32_C(0x10000002);                     /* DCXO enabled + stable, 24 MHz */
@@ -1226,6 +1228,7 @@ static void test_audio_fault_containment(void)
     pump_owner(4);
     assert(sim_now_us - before == DMA0_STOP_TIMEOUT_US);
     assert(os_audio_failed() && hw_dma.ch[0].enable && !atomic_load(&audio_quiesce.contained));
+    assert(ss_capture_close() == -1 && !released_buffer);
     trigger_os_stop();
     assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_FAULT);
     puts("PASS test 7: partial clock and DMA starts leave ch1 working, stuck ch0 fails shutdown");
@@ -1282,6 +1285,24 @@ static void test_output(void)
     for (unsigned mode = GOOD; mode <= STOP_FAILED; ++mode) {
         reset_all();
         boot_services(1);
+        if (mode == GOOD) {
+            /* Reuse sequence 1 at a new rate, then switch to stereo playback. */
+            for (unsigned rate = 16000; rate <= 32000; rate *= 2) {
+                const struct ss_audio_format fmt = {rate, 1, 16, 2048, 2048};
+                void *pcm;
+                size_t bytes;
+                assert(ss_capture_open(&fmt) == 1);
+                assert(ss_capture(1, &pcm, &bytes) == 0 && ss_capture_close() == 0);
+                pump_owner(4);
+                assert(ss_capture_close() == 0);
+                hw_deliver_i2s_period(0, 0, 2048000000u / rate);
+                pump_owner(4);
+                assert(ss_capture(1, &pcm, &bytes) == 1 && bytes == 4096);
+                assert(ss_i2s_play(48000, 2, samples, sizeof samples) == -1);
+                assert(ss_capture_close() == 1 && released_buffer == (uint8_t *)pcm - SS_CAPTURE_HEADROOM);
+                assert(ss_capture(1, &pcm, &bytes) == -1 && ss_i2s_wait_until(sim_now_us) == -1);
+            }
+        }
         cfg.periods = 1;
         assert(!os_audio_stream_configure(&cfg));
         assert(ss_i2s_play_done() == -1 && ss_i2s_play_stop() == -1 && ss_i2s_wait_until(sim_now_us) == -1);
