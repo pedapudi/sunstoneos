@@ -47,7 +47,9 @@ copied result retains up to two blocks for diagnostics.
 DSI conversion takes explicit high-speed and low-speed clock rates and passes
 the resulting timing through the PLL, packet and TCON checks. Unsupported
 geometry, lanes, polarity, clock factors and transport features receive
-explicit refusal results.
+explicit refusal results. The board routes four lanes from DSI1. Its timing
+controller, TCON_LCD1, supports up to 1080p60 (A733 User Manual V1.00,
+section 15.1.1).
 No new clock or voltage operating point is selected.
 
 ## The selected panel remains separate from board wiring
@@ -91,10 +93,9 @@ tests of the electrical interface, commands, backlight or visible pixels.
 The application API in [sunstone_display_service.h](../include/sunstone_display_service.h)
 uses the owner in [display.c](../apps/os/display.c). The owner uses the common
 EDID block parser directly and reads at most the base block plus three
-extensions. It requires an HDMI vendor block and matches the sink's modes to
-exact 720p60 timing. On mode set it samples hot plug and reads EDID again.
-While on, listing outputs samples HPD and mode enumeration uses the owner's
-cached timings. A sampled disconnect updates connection status but neither
-stops scanout nor clears that cache. Reconnection can therefore expose the
-previous sink's modes until a fresh mode set. The service has no hot-plug
-interrupt. [Current output evidence](status/display-g2d.md#display-outputs)
+extensions. It requires an HDMI vendor block and filters the advertised
+timings by the [supported modes and link clock](os-device-services.md#display-outputs).
+On mode set it samples hot plug and reads EDID again. A sampled disconnect
+clears the timing cache and triggers shutdown. A reconnect requires a fresh
+mode set. The service has no hot-plug interrupt.
+[Current output evidence](status/display-g2d.md#display-outputs)

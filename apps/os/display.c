@@ -61,17 +61,12 @@ enum fault {
  * leases of the clocks and DE_SYS and their return, the register-lock updates of the CCU steps, the EDID (a byte takes about
  * 1 ms, the first that fails 10 ms), the PHY's and TCON's settles (20 ms each, six), the source's 50 ms start delay and
  * a live mode change (three frames to disable the layer, two to observe frame end and one after each stop
- * if the new mode also fails to start). */
-#define DISPLAY_BOUND_US (OS_OWNER_POWER_US+8u*OS_OWNER_LEASE_US+24u*OS_OWNER_LOCK_US+EDID_MAX*1000u+10000u+6u*20000u+50000u+7u*20000u)
+ * if the new mode also fails to start). The longest frame is 2750 x 1125 / 73.9375 MHz (<42 ms) at VIC 32. */
+#define DISPLAY_BOUND_US (OS_OWNER_POWER_US+8u*OS_OWNER_LEASE_US+24u*OS_OWNER_LOCK_US+EDID_MAX*1000u+10000u+6u*20000u+50000u+7u*42000u)
 static struct os_owner owner={.bound_us=DISPLAY_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(display, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
-/* 720p60, the one mode the HDMI images ran (CTA-861 VIC 4); its PHY settings come from the vendor table rows for a
- * 24 or 26 MHz oscillator. Another mode is another PLL clock point. */
-static const struct sunstone_display_mode p720={74250000,1280,720,110,40,220,5,5,20,
-    SUNSTONE_MODE_HSYNC_POSITIVE|SUNSTONE_MODE_VSYNC_POSITIVE};
-#define VIC 4u
 static struct os_owner_domain vo1_domain;
 static struct {
     struct a733_clock_token vo1, de;
@@ -83,6 +78,7 @@ static struct {
     struct ss_display_info info;
     struct sunstone_display_mode modes[MODES];
     unsigned mode_count;
+    const struct sunstone_display_mode *active;
     uint32_t bytes_per_pixel, frame_us, blank_us, command_iova;
     /* Hold every mapped allocation until the DE is reset and detached. */
     struct os_large_hold surfaces[OS_DISPLAY_MAPPINGS];
@@ -285,7 +281,14 @@ static int edid_byte(unsigned position,uint8_t *out)
 static void visit(void *context,const struct sunstone_display_mode *m)
 {
     (void)context;
-    if(!sunstone_display_mode_equal(m,&p720))return;
+    /* The fixed packet and TCON settings require progressive 16:9,
+     * positive syncs and one of the two RGB8 PHY clocks below. */
+    switch(sunstone_display_cta_vic(m)){
+    case 4: case 19:                         /* 720p60/50 */
+    case 16: case 31: case 32: case 33: case 34: /* 1080p60/50/24/25/30 */
+        break;
+    default:return;
+    }
     for(unsigned i=0;i<hd.mode_count;++i)
         if(sunstone_display_mode_equal(&hd.modes[i],m)){hd.modes[i].flags|=m->flags&SUNSTONE_MODE_PREFERRED;return;}
     if(hd.mode_count<MODES)hd.modes[hd.mode_count++]=*m;
@@ -317,7 +320,14 @@ static int read_edid(void)
     }
     hd.info.edid_bytes=blocks*SUNSTONE_EDID_BLOCK_BYTES;
     hd.info.edid_modes=(uint32_t)info.mode_count;hd.info.edid_hdmi=info.hdmi;
-    if(!info.hdmi||(info.max_tmds_hz&&info.max_tmds_hz<p720.pixel_hz))hd.mode_count=0;
+    /* The vendor block may follow the timings. RGB8 uses one TMDS clock per pixel. */
+    if(!info.hdmi)hd.mode_count=0;
+    if(info.max_tmds_hz){
+        unsigned kept=0;
+        for(unsigned i=0;i<hd.mode_count;++i)
+            if(hd.modes[i].pixel_hz<=info.max_tmds_hz)hd.modes[kept++]=hd.modes[i];
+        hd.mode_count=kept;
+    }
     return 1;
 }
 
@@ -369,7 +379,7 @@ static int de_up(void)
  * but disabled, layers 1 to 3 cleared, the blender on pipe 0 over an opaque black background. */
 static int de_setup(uint32_t format)
 {
-    const uint32_t size=(uint32_t)(p720.width-1u)|(uint32_t)(p720.height-1u)<<16;
+    const uint32_t size=(uint32_t)(hd.active->width-1u)|(uint32_t)(hd.active->height-1u)<<16;
     static const struct step top[]={
         {0x8000,0x10010,0x10010},{0x8004,0x10010,0x10010},{0x8008,0x11,0x11},{0x8010,0xf0,0x40},
         {0x802c,0xf000,0x1000},{0x8034,0xf,0xb},{0x8054,~0u,0x1000},{0x8080,0xffff0000,0x08000000}
@@ -409,13 +419,13 @@ static int hdmi_video(void)
         if(!hfield(a+1,0xff,c&255)||!hfield(a,0xff,c>>8))return 0;
     }
     if(!hfield(0x4101,0xf3,0x41))return 0;
-    const struct sunstone_display_mode *m=&p720;
+    const struct sunstone_display_mode *m=hd.active;
     const unsigned hblank=m->hfront+m->hsync+m->hback,vblank=m->vfront+m->vsync+m->vback;
     const struct step timing[]={
         {0x1001,0xff,m->width&255},{0x1002,0x1f,m->width>>8},{0x1003,0xff,hblank&255},{0x1004,0x1f,hblank>>8},
         {0x1005,0xff,m->height&255},{0x1006,0x1f,m->height>>8},{0x1007,0xff,vblank},{0x1008,0xff,m->hfront&255},
         {0x1009,0x1f,m->hfront>>8},{0x100a,0xff,m->hsync&255},{0x100b,1,m->hsync>>8},{0x100c,0xff,m->vfront},
-        {0x100d,0x3f,m->vsync},{0x101c,0xff,VIC}
+        {0x100d,0x3f,m->vsync},{0x101c,0xff,sunstone_display_cta_vic(m)}
     };
     /* The source writes the input configuration again after the timing to latch it. */
     return hfields(timing,14)&&hfield(0x4001,0x7f,0x68)&&hfield(0x1000,0xfb,0x78);
@@ -445,15 +455,16 @@ static int phy_write(uint8_t address,uint16_t value)
     if(!phy_i2c_done())return 0;
     return (uint16_t)(os_owner_rd8(HDMI+0x3024)<<8|os_owner_rd8(HDMI+0x3025))==value;
 }
-/* PHY PLL from the DCXO: N 0x5a (26 MHz) or 0x62 (24 MHz), P0 31: 26 MHz x 91 / 32 = 73.9375 MHz or 24 MHz x 99 / 32 =
- * 74.25 MHz (vendor phy_top.c table rows). The rest as the vendor's top_phy_config. */
+/* Vendor phy_top.c: the 74.25 and 148.5 MHz rows share the VCO
+ * (26 MHz x 91 or 24 MHz x 99). P0 encodes the divider minus one. */
+static uint32_t pll_div(void){return hd.active->pixel_hz==148500000?16u:32u;}
 static uint32_t pll_n(void){return hd.dcxo_hz==26000000?0x5a:0x62;}
 /* The pixel rate the PLL makes and the frame and vertical-blank times at it, rounded up. */
 static void rates(void)
 {
-    const struct sunstone_display_mode *m=&p720;
+    const struct sunstone_display_mode *m=hd.active;
     const uint64_t htotal=m->width+m->hfront+m->hsync+m->hback,vtotal=m->height+m->vfront+m->vsync+m->vback;
-    hd.info.pixel_hz=(uint32_t)((uint64_t)hd.dcxo_hz*(pll_n()+1u)/32u);
+    hd.info.pixel_hz=(uint32_t)((uint64_t)hd.dcxo_hz*(pll_n()+1u)/pll_div());
     hd.frame_us=(uint32_t)(htotal*vtotal*1000000u/hd.info.pixel_hz)+1u;
     hd.blank_us=(uint32_t)(htotal*(vtotal-m->height)*1000000u/hd.info.pixel_hz)+1u;
 }
@@ -461,7 +472,7 @@ static int hdmi_phy(void)
 {
     const uint32_t n=pll_n();
     const struct step pll[]={
-        {0x20,2,0},{0x20,0x20,0},{0x20,0xc0,0},{0x20,0xff00,n<<8},{0x20,0x7f0000,0x1f0000},
+        {0x20,2,0},{0x20,0x20,0},{0x20,0xc0,0},{0x20,0xff00,n<<8},{0x20,0x7f0000,(pll_div()-1u)<<16},
         {0x28,~0u,0x00035000},{0x2c,~0u,0x80000000},{0x30,~0u,0x30000000},
         {0x20,1u<<31,1u<<31},{0x20,1u<<30,1u<<30},{0x24,0x80,0x80},{0x20,1u<<29,1u<<29}
     };
@@ -478,10 +489,14 @@ static int hdmi_phy(void)
         return note(F_PHY_PLL,3);
     os_owner_wr8(HDMI+0x3034,0x10);
     if(!hfield(0x3020,0x7f,0x69))return note(F_PHY_PLL,4);
-    /* The 720p MPLL settings and the TX drive (vendor 720p rows). */
+    /* phy_snps.c: sun60i_mpll_rep0 RGB8 rows share the 25-165 MHz sun60i_drive settings. */
     static const uint8_t address[6]={6,0x10,0x11,0x19,0x0e,9};
-    static const uint16_t value[6]={0x0002,0x1142,0x0214,7,0x8160,0x8188};
-    for(unsigned i=0;i<6;++i)if(!phy_write(address[i],value[i]))return note(F_PHY_I2C,i);
+    static const uint16_t value[][6]={
+        {0x0002,0x1142,0x0214,7,0x8160,0x8188},
+        {0x0001,0x2080,0x020a,7,0x8160,0x8188}
+    };
+    const uint16_t *row=value[hd.active->pixel_hz==148500000];
+    for(unsigned i=0;i<6;++i)if(!phy_write(address[i],row[i]))return note(F_PHY_I2C,i);
     if(!hfield(0x3000,0x10,0)||!hfield(0x3000,8,8))return note(F_PHY_LOCK,0);
     /* The source samples the PHY lock every 5 us for 2.5 ms; two consecutive samples. */
     if(!sample(HDMI+0x3004,1,1,5,2500)){return note(F_PHY_LOCK,1);}
@@ -492,7 +507,7 @@ static int hdmi_phy(void)
 /* TCON TV0 timing for the mode, the DE as its source, HDMI fed from TV0 with the PHY clock. */
 static int tv_setup(void)
 {
-    const struct sunstone_display_mode *m=&p720;
+    const struct sunstone_display_mode *m=hd.active;
     const uint32_t htotal=m->width+m->hfront+m->hsync+m->hback,vtotal=m->height+m->vfront+m->vsync+m->vback;
     const uint32_t delay=vtotal-m->height-5u>31u?31u:vtotal-m->height-5u;
     const struct step tv[]={
@@ -667,9 +682,11 @@ static int set_mode_op(void *p)
     if(!hdmi_up())return -1;
     if(!connected()){hdmi_down();return note(F_DISCONNECTED,0)-1;}
     if(!read_edid()){hdmi_down();return -1;}
-    unsigned found=0;
-    for(unsigned i=0;i<hd.mode_count;++i)found|=sunstone_display_mode_equal(&hd.modes[i],a->mode);
-    if(!found){hdmi_down();return note(F_MODE,hd.mode_count)-1;}
+    unsigned i=0;
+    while(i<hd.mode_count&&!sunstone_display_mode_equal(&hd.modes[i],a->mode))++i;
+    if(i==hd.mode_count){hdmi_down();return note(F_MODE,hd.mode_count)-1;}
+    /* Only an idle output rereads EDID, so the owner keeps the timing through shutdown. */
+    hd.active=&hd.modes[i];
     hd.bytes_per_pixel=a->format==SS_DISPLAY_XRGB8888?4u:2u;
     rates();
     hd.info.format=a->format;hd.info.flips=hd.info.flip_us=hd.info.vblanks=hd.info.underflows=0;
@@ -698,7 +715,7 @@ static int show_op(void *p)
 {
     const struct port_args *a=p;
     if(!is_hdmi(a->output)||!hd.on||probe(0)!=SS_DISPLAY_CONNECTED)return -1;
-    const struct sunstone_display_mode *m=&p720;
+    const struct sunstone_display_mode *m=hd.active;
     const uint64_t row=(uint64_t)m->width*hd.bytes_per_pixel,bytes=(uint64_t)a->stride*(m->height-1u)+row;
     if(hd.layer==LAYER_PENDING)return -1;
     if((a->pixels&3)||(a->stride&3)||a->stride<row)return note(F_MEMORY,0)-1;

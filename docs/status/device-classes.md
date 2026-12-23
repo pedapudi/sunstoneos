@@ -29,7 +29,7 @@ physical evidence. [USB status](usb.md),
 | CSI camera | implemented and host-checked | OV5640 YUV422 to NV16 and OV5647 RAW10 to single-plane Bayer words, using four capture slots | [CSI camera](../os-device-services.md#csi-camera), `checks/camera-service.py` |
 | ISP0 live RAW processing | open | demosaic, color processing and sensor feedback | [Camera and ISP status](camera-isp.md) |
 | Display connector and panel classes | host-checked | EDID parser checked with 20,000 mutated inputs under sanitizers | `device-classes-host-checks` in [device-classes.jsonl](../evidence/device-classes.jsonl) |
-| Native mini-HDMI | implemented and host-checked | EDID-filtered 720p60 scanout from application buffers, in XRGB8888 or RGB565 | [Display outputs](../os-device-services.md#display-outputs), `checks/display-service.py` |
+| Native mini-HDMI | implemented and host-checked | EDID-filtered 720p60 and 1080p60 scanout from application buffers, in XRGB8888 or RGB565 | [Display outputs](../os-device-services.md#display-outputs), `checks/display-service.py` |
 | USB HID, serial, UVC and Type-C | implemented, host-checked and board-demonstrated within the cited scope | keyboard input, YUYV and MJPEG webcam, CDC-ACM and FUSB302 source power | [USB status](usb.md), [USB records](../evidence/usb.jsonl) |
 | Physical measurements across device classes | open | CSI timing and drain, visible HDMI pixels, representative USB load and power | `device-classes-physical-measurements` (not run) |
 
@@ -40,7 +40,7 @@ physical evidence. [USB status](usb.md),
    restart. Then connect live RAW input to ISP0 and qualify its output and
    drain. The sensor adapters still lack application exposure, gain and
    white-balance controls.
-2. Show a known pattern on a 720p60 HDMI sink, verify page flips and teardown,
+2. Show a known pattern on a 1080p60 HDMI sink, verify page flips and teardown,
    then admit additional modes against measured clock and sink behavior.
    DSI needs a selected panel. The LCD planner currently refuses the
    1280-line LG panel, and the PLL planner refuses the Innolux 56.9 MHz mode.

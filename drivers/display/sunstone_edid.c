@@ -30,6 +30,12 @@ static const struct cta_mode cta[] = {
  {96,{594000000,3840,2160,1056,88,296,8,10,72,PP}},
  {97,{594000000,3840,2160,176,88,296,8,10,72,PP}},
 };
+unsigned sunstone_display_cta_vic(const struct sunstone_display_mode *m)
+{
+    for(size_t i=0;i<sizeof(cta)/sizeof(*cta);++i)
+        if(sunstone_display_mode_equal(m,&cta[i].mode))return cta[i].vic;
+    return 0;
+}
 static unsigned le16(const uint8_t *p){return p[0]|((unsigned)p[1]<<8);}
 static int checksum(const uint8_t *p,size_t n)
 {unsigned sum=0;for(size_t i=0;i<n;++i)sum+=p[i];return !(sum&255);}

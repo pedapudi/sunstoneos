@@ -61,6 +61,9 @@ enum sunstone_edid_result { SUNSTONE_EDID_OK=1, SUNSTONE_EDID_ARGUMENT=-1,
     SUNSTONE_EDID_HEADER=-2, SUNSTONE_EDID_LENGTH=-3, SUNSTONE_EDID_CHECKSUM=-4,
     SUNSTONE_EDID_BLOCK=-5, SUNSTONE_EDID_TIMING=-6 };
 typedef void (*sunstone_display_mode_visit)(void *, const struct sunstone_display_mode *);
+/* First CTA video identification code matching the timing, or zero. Timings
+ * shared by multiple picture aspects need separate aspect information. */
+unsigned sunstone_display_cta_vic(const struct sunstone_display_mode *);
 /* Check a full base block and return its advertised total block count. */
 int sunstone_display_edid_blocks(const uint8_t *, unsigned *blocks);
 /* Parse one checksummed block in acquisition order. Start with zeroed info.

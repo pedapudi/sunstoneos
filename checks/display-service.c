@@ -78,7 +78,7 @@ static int stale_finish,wrong_address,race_frame,missing_frame,lose_timing;
 static uint64_t disabled_us;
 static unsigned buffer_holds;
 static uint32_t command_page[1024] __attribute__((aligned(4096)));
-static uint8_t app_memory[8u<<20] __attribute__((aligned(1u<<21)));
+static uint8_t app_memory[16u<<20] __attribute__((aligned(1u<<21)));
 static uint8_t more_memory[4][4u<<20] __attribute__((aligned(1u<<21)));
 static unsigned app_access=SS_ACCESS_READ|SS_ACCESS_WRITE;
 #define CMD_IOVA 0x10000000u
@@ -114,7 +114,9 @@ static uint32_t *reg(uintptr_t a)
 static int phy_locked(void)
 {
     static const uint8_t address[6]={6,0x10,0x11,0x19,0x0e,9};
-    static const uint16_t value[6]={0x0002,0x1142,0x0214,7,0x8160,0x8188};
+    static const uint16_t low[]={0x0002,0x1142,0x0214,7,0x8160,0x8188};
+    static const uint16_t high[]={0x0001,0x2080,0x020a,7,0x8160,0x8188};
+    const uint16_t *value=hdmi_b[0x101c]==16?high:low;
     for(unsigned i=0;i<6;++i)if(phy_internal[address[i]]!=value[i])return 0;
     return (hdmi_b[0x3000]&8)&&(phy_w[0x20/4]&0xe8000000)==0xe8000000;
 }
@@ -234,6 +236,12 @@ static void frame_end(void)
         const uint32_t header=de_top[0x154/4];
         assert(header==CMD_IOVA&&de_top[0x158/4]==0&&de_top[0x15c/4]==32);
         assert(h[0]==CMD_IOVA+32&&h[1]==20&&h[2]==1&&h[3]==OVL&&!h[4]&&!h[5]&&!h[6]&&!h[7]);
+        if(hdmi_b[0x101c]==16){
+            assert((phy_w[0x20/4]&0x7fff00)==0x0f5a00);
+            assert(hdmi_b[0x1001]==128&&hdmi_b[0x1002]==7&&hdmi_b[0x1007]==45&&hdmi_b[0x1008]==88);
+            assert(tv_w[0x9c/4]==(1919u<<16|1079u)&&tv_w[0xa0/4]==(2199u<<16|191u)&&tv_w[0x98/4]==2250);
+            assert(h[9]==(1919u|1079u<<16)&&h[9]==de_top[0x148/4]&&h[11]==7680);
+        }
         for(unsigned i=0;i<5;++i)ovl_w[i]=h[8+i];
         if(wrong_address)ovl_w[4]^=4;
         if(!(h[8]&1)){++layer_disables;disabled_us=now_us;blank_frames=0;}
@@ -424,8 +432,9 @@ int os_large_drop(struct os_large_hold *hold)
 }
 int aarch64_device_cache_rect(enum aarch64_cache_op op,uintptr_t first,size_t row_bytes,size_t stride,size_t rows)
 {
-    const size_t pitch=hd.info.format==SS_DISPLAY_RGB565?2560u:5120u;
-    assert(op==AARCH64_CACHE_CLEAN&&row_bytes==pitch&&stride==pitch&&rows==720u&&first);
+    const int full=hdmi_b[0x101c]==16;
+    const size_t pitch=(full?1920u:1280u)*(hd.info.format==SS_DISPLAY_RGB565?2u:4u);
+    assert(op==AARCH64_CACHE_CLEAN&&row_bytes==pitch&&stride==pitch&&rows==(full?1080u:720u)&&first);
     if(fail_clean)return 0;
     ++cleans;return 1;
 }
@@ -521,23 +530,29 @@ int main(void)
     assert(domain10_on&&domain10_requests==1&&domain10_seq&&domain10_seq<vo1_assert&&cldo2_reads==1);
     check_down();
 
-    /* Modes: every EDID byte over DDC; of 1080p (preferred) and 720p, the one the service drives. */
+    /* Keep preferred 1080p60 once, then 720p60. */
+    const struct sunstone_display_mode p720={74250000,1280,720,110,40,220,5,5,20,3};
+    const struct sunstone_display_mode p1080={148500000,1920,1080,88,44,148,4,5,36,3};
     struct sunstone_display_mode modes[4];
-    assert(ss_display_modes(0,modes,4)==1&&ddc_reads==256);
-    assert(sunstone_display_mode_equal(&modes[0],&p720)&&!(modes[0].flags&SUNSTONE_MODE_PREFERRED));
+    assert(ss_display_modes(0,modes,4)==2&&ddc_reads==256);
+    assert(sunstone_display_mode_equal(&modes[0],&p1080)&&(modes[0].flags&SUNSTONE_MODE_PREFERRED));
+    assert(sunstone_display_mode_equal(&modes[1],&p720)&&!(modes[1].flags&SUNSTONE_MODE_PREFERRED));
     struct ss_display_info info;
     assert(ss_display_info(0,&info)==1&&!info.fault&&info.edid_bytes==256&&info.edid_modes==3&&info.edid_hdmi);
     check_down();
     assert(ss_display_modes(1,modes,4)==-1&&ss_display_modes(7,modes,4)==-1);
 
-    /* Refusals before any write to the DE: an unsupported mode, an unknown format. */
-    struct sunstone_display_mode p1080={148500000,1920,1080,88,44,148,4,5,36,3};
+    /* A 100 MHz TMDS limit in the later HDMI block excludes only 1080p60. */
+    uint8_t *cta_block=edid+128;
+    cta_block[7]=0x60|7;cta_block[14]=20;cta_block[2]=15;sum_block(cta_block);
+    assert(ss_display_modes(0,modes,4)==1&&sunstone_display_mode_equal(&modes[0],&p720));
     assert(ss_display_set_mode(0,&p1080,SS_DISPLAY_XRGB8888)==-1);
     assert(ss_display_info(0,&info)==1&&info.fault==F_MODE&&!de_assert);
     check_down();
     assert(ss_display_set_mode(0,&p720,3)==-1);
 
-    /* Set 720p60. */
+    /* Set 720p60 on the original sink. */
+    make_edid(1);
     seq=0;vo1_assert=vo1_release_seq=0;
     {const int r=ss_display_set_mode(0,&modes[0],SS_DISPLAY_XRGB8888);if(r!=1)fprintf(stderr,"fault %u %#x\n",hd.info.fault,hd.info.fault_detail);assert(r==1);}
     /* The first DE_SYS use asserts the shared reset before domain 1 powers, as the DE's own reset. */
@@ -598,7 +613,7 @@ int main(void)
     /* While on, listing and modes read the live state without a reset. */
     const unsigned asserted=vo1_asserts;
     assert(ss_display_outputs(out)==3&&out[0].on&&out[0].state==SS_DISPLAY_CONNECTED&&vo1_asserts==asserted);
-    assert(ss_display_modes(0,modes,4)==1);
+    assert(ss_display_modes(0,modes,4)==2);
 
     /* Cache failures leave no mapping. A missing submit window retains
      * mappings already installed, including the old scanout allocations. */
@@ -714,7 +729,7 @@ int main(void)
     hpd_level=1;
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
     const unsigned admitted=ddc_reads;
-    assert(ss_display_modes(0,modes,4)==1&&ddc_reads==admitted);
+    assert(ss_display_modes(0,modes,4)==2&&ddc_reads==admitted);
     hpd_level=0;
     assert(ss_display_modes(0,modes,4)==-1&&ddc_reads==admitted);
     assert(ss_display_info(0,&info)==1&&info.fault==F_DISCONNECTED&&!info.edid_bytes);
@@ -826,6 +841,7 @@ int main(void)
     hpd_level=1;
     run_app();
     assert(report.output==0&&report.info.flips==FLIPS&&!report.info.fault&&report.off_status==1);
+    assert(sunstone_display_mode_equal(&report.chosen,&p1080)&&report.info.pixel_hz==147875000);
     assert(report.release_status==SS_MEMORY_OK&&releases==1);
     check_down();
     fail_detach=1;

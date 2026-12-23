@@ -440,10 +440,12 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   (u-boot `__sunxi_hdmi_init_resource`). Without the routing, the controller's first register access stalls the bus
   until the watchdog resets the board (run 1797258793203367683-e443d16a). With it, the controller answers (run
   1797259092521154405-97b538b4).
-- The modes are the EDID's timings that the service can drive, on an HDMI sink. That is 720p60 only, the one mode the
-  standalone HDMI images ran. Its PHY PLL settings are the vendor's table rows for the board's 26 MHz oscillator, which
-  give 73.9375 MHz rather than the nominal 74.25 MHz (`ss_display_info().pixel_hz`). Every other mode needs a new PLL
-  clock point.
+- The service accepts HDMI sinks advertising 720p at 50 or 60 Hz or 1080p at
+  24, 25, 30, 50 or 60 Hz. Each timing must match the CTA table and fit the
+  sink's reported maximum TMDS clock. With the board's 26 MHz oscillator,
+  the vendor PLL settings produce 73.9375 and 147.875 MHz for the nominal
+  74.25 and 148.5 MHz clocks. `ss_display_info().pixel_hz` reports the
+  calculated rate.
 - Setting a mode brings up the display engine first: a use of DE_SYS, PCK domain 1 through the power-domain
   owner, the DE resets and its 600 MHz clock. Then it programs the controller, the PHY and TCON TV0, starts TV0, waits
   the vendor's 50 ms and checks the PHY lock, the link and TV0's underflow flags before it clears the AV mute. The
@@ -466,7 +468,7 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
 
 If CLDO2 is out of range or the domain-10 row is refused, the output reports UNAVAILABLE. The display shares DE_SYS
 with the G2D and the deinterlacer ([Sharing DE_SYS](#sharing-de_sys)). DSI (no panel is fitted) and DisplayPort (Type-C
-alternate mode) report UNAVAILABLE. The host fixture covers the 720p60
-scanout sequence. The board run that reached the HDMI controller establishes
+alternate mode) report UNAVAILABLE. The host fixture covers 720p60 and 1080p60
+scanout. The board run that reached the HDMI controller establishes
 register access. Visible sink output, flip timing and scanout retirement
 still need board evidence. [Display status](status/display-g2d.md#display-outputs).
