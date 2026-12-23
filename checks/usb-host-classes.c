@@ -5,7 +5,7 @@
  * core's command and transfer rings and contexts from the DMA parent, resolves
  * each slot through its route string to a modeled USB device tree, and posts
  * events to the event ring the core programmed. No board or USB device is used. */
-#include "sunstone_can.h"
+#include "sunstone_slcan.h"
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_service.h"
 #include "sunstone_usb_serial.h"
@@ -430,13 +430,21 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
         }else if(d->kind==ACM){
             if(e->type==7)break;
             if(e->type==2){
-                assert(length==1&&!d->echo&&buffer[0]==(d->parent==root?d->port:4));
-                d->echo=buffer[0];complete(slot,dci,e,t,1,0);
+                assert(!d->echo);
+                if(length==7){
+                    assert(!memcmp(buffer,"C\rS6\rO\r",7));
+                    memset(d->data,'\r',3);d->echo=3;
+                }else{
+                    unsigned port=d->parent==root?d->port:4;
+                    assert(length==8&&!memcmp(buffer,"t00",3)&&buffer[3]=='0'+port&&buffer[7]=='\r');
+                    memcpy(d->data,buffer,length);d->echo=length;
+                }
+                complete(slot,dci,e,t,1,0);
             }else{
-                assert(e->type==6&&length>1);
+                assert(e->type==6&&length>d->echo);
                 if(!d->echo)return; /* Keep the IN transfer pending until OUT arrives. */
-                buffer[0]=(uint8_t)d->echo;d->echo=0;
-                complete(slot,dci,e,t,13,length-1);
+                memcpy(buffer,d->data,d->echo);
+                complete(slot,dci,e,t,13,length-d->echo);d->echo=0;
             }
         }else if(e->type==2||e->type==6){
             if(e->type==2){assert(length==31);memcpy(d->cbw,buffer,31);d->msc_phase=get32(d->cbw+8)?1:2;complete(slot,dci,e,t,1,0);continue;}
@@ -624,11 +632,36 @@ static void serial_tree(uint64_t attached[4])
     }
     FAIL("four serial devices did not attach");
 }
-static void echoes(const uint64_t attached[4],unsigned sequence,int remove_hub)
+static struct ss_slcan ports[4];
+static unsigned sequence;
+static void slcan_open(const uint64_t attached[4],unsigned first)
 {
-    const unsigned count=remove_hub?3:4;
-    const uint8_t data[]={1,2,3,4};
-    for(unsigned i=0;i<count;++i)assert(ss_usb_serial_write_to(attached[i],sequence+i,data+i,1)==1);
+    const struct ss_can_config config={.bitrate=500000};
+    for(unsigned i=first;i<4;++i)assert(ss_slcan_open(&ports[i],attached[i],&config,++sequence)==1);
+    os_usb_service_dispatch();
+    unsigned pending=BIT(4)-BIT(first);
+    for(unsigned i=0;i<60000&&pending;++i){
+        serial_step();
+        struct ss_usb_serial_buffer b;
+        if(ss_usb_serial_acquire(&b)!=1)continue;
+        unsigned p=first;
+        while(p<4&&attached[p]!=b.attachment)++p;
+        assert(p<4&&(pending&BIT(p))&&ss_slcan_result(&ports[p])==1);
+        struct ss_can_frame frame;
+        size_t offset=0;
+        for(unsigned j=0;j<3;++j)assert(ss_slcan_read(ports,4,&b,&offset,&frame)==2);
+        assert(offset==b.bytes&&ss_usb_serial_release(b.token)==1);
+        pending&=~BIT(p);
+    }
+    assert(!pending);
+}
+static void echoes(const uint64_t attached[4],int remove_hub)
+{
+    const unsigned count=remove_hub?3:4,base=sequence;
+    for(unsigned i=0;i<count;++i){
+        struct ss_can_frame frame={.id=i+1,.length=1,.data={base+i}};
+        assert(ss_slcan_write(&ports[i],&frame,++sequence)==1);
+    }
     os_usb_service_dispatch();
     if(remove_hub)unplug_child(root,4);
     unsigned seen=0;
@@ -636,8 +669,11 @@ static void echoes(const uint64_t attached[4],unsigned sequence,int remove_hub)
         serial_step();
         struct ss_usb_serial_buffer b;
         if(ss_usb_serial_acquire(&b)!=1)continue;
-        assert(b.bytes==1);
-        unsigned port=*(const uint8_t *)b.data;
+        struct ss_can_frame frame;
+        size_t offset=0;
+        assert(ss_slcan_read(ports,4,&b,&offset,&frame)==1&&offset==b.bytes);
+        unsigned port=frame.id;
+        assert(!frame.flags&&frame.length==1&&frame.data[0]==base+port-1);
         assert(port>=1&&port<=count&&attached[port-1]==b.attachment);
         assert(!(seen&BIT(port-1)));seen|=BIT(port-1);
         struct dev *leaf=port==4?root->child[4]->child[1]:root->child[port];
@@ -645,9 +681,7 @@ static void echoes(const uint64_t attached[4],unsigned sequence,int remove_hub)
         assert(ss_usb_serial_release(b.token)==1);
     }
     assert(seen==BIT(count)-1);
-    for(unsigned i=0;i<count;++i){
-        size_t bytes;assert(ss_usb_serial_write_result(sequence+i,&bytes)==1&&bytes==1);
-    }
+    for(unsigned i=0;i<count;++i)assert(ss_slcan_result(&ports[i])==1);
 }
 static void can_poll(void)
 {
@@ -753,16 +787,18 @@ int main(int argc,char **argv)
         finish_devices();start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
         attach_root();
         uint64_t attached[4]={0};
-        serial_tree(attached);slot_fields(tier,4,0,0);echoes(attached,1,0);
+        serial_tree(attached);slot_fields(tier,4,0,0);slcan_open(attached,0);echoes(attached,0);
         uint64_t old=attached[3];attached[3]=0;
-        echoes(attached,5,1);
+        echoes(attached,1);
         for(unsigned i=0;i<30000&&tier->slot;++i)serial_step();
         assert(!tier->slot&&!tier->child[1]->slot&&disable_count==2);
         tier->status_read=tier->status[1]=tier->change[1]=tier->child[1]->configured=0;
         replug_child(root,4);serial_tree(attached);
         assert(attached[3]>old);
-        echoes(attached,8,0);
-        puts("PASS four full-speed CDC ACM echoes across two hubs, sibling traffic during removal and fresh attachment");
+        assert(ss_slcan_close(&ports[3],++sequence)==-1);
+        ports[3]=(struct ss_slcan){0};
+        slcan_open(attached,3);echoes(attached,0);
+        puts("PASS four SLCAN echoes over CDC ACM across two hubs, sibling traffic during removal and fresh attachment");
         return 0;
     }
     if(has("nested")||has("third-tier")){

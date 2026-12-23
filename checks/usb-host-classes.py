@@ -33,7 +33,7 @@ def main():
     tiny = a.sources/'tinyusb-d668b0abb7219b9ce324fa88d46604bb9e869973/src'
     freertos = a.sources/'FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/include'
     units = [root/u for u in ['checks/usb-host-classes.c', 'apps/os/usb-service.c', 'drivers/usb/host/serial-native.c',
-        'apps/os/usb-can.c', 'drivers/usb/host/gs-usb.c', 'drivers/usb/host/gs-wire.c',
+        'apps/os/usb-can.c', 'drivers/can/slcan.c', 'drivers/usb/host/gs-usb.c', 'drivers/usb/host/gs-wire.c',
         'drivers/usb/a733_usb2_platform.c', 'drivers/usb/a733_xhci.c',
         'drivers/usb/a733_xhci_tinyusb.c', 'drivers/usb/a733_usb3_phy.c', 'drivers/power/a733_pmic.c',
         'drivers/power/a733_rail_leases.c', 'drivers/clock/a733_clock_leases.c', 'drivers/pinctrl/a733_pins.c',
