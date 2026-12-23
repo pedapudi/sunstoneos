@@ -10,14 +10,14 @@ declares and supplies the shared event and payload storage it can consume.
 
 The Bluetooth service starts at the application's first Bluetooth call
 (`apps/os/bluetooth.c`). The application chooses Classic or LE. The radio
-owner's one H4 connection serves
-the selected host. The Classic security worker binds one peer at a time.
-`ss_classic_disconnect` of an HFP gateway releases its peer: the connection
-ends, the key is erased and page scan stops, and after the final
-`DISCONNECTED` the application may connect or discover another peer. The other
-profiles serve one peer until the radio restarts. The separate audio-headset service was retired on
-2026-12-13: a headset is a Hands-Free peer of this interface's HFP gateway
-(`ss_classic_peer.hfp_features`, [HFP](../bluetooth-hfp.md)).
+owner serves one Classic peer at a time. After `SS_CLASSIC_DISCONNECTED`
+with `restored` equal to zero, the application may discover or connect
+another peer on any declared profile. The owner retires outstanding
+transfers and clears its link keys before publishing that event.
+
+The HFP gateway keeps its peer and key during automatic reconnection.
+A disconnect event with `SS_CLASSIC_RECONNECTING` reports this temporary
+loss. Call `ss_classic_disconnect` to end the service and stop page scan.
 
 ## Connecting and reading input
 
@@ -140,8 +140,8 @@ The application declares its synchronous link capacity with
 The radio owner checks that the HCI command list and buffer limits support
 synchronous audio. Before connecting, it sets the event mask, reads the
 controller's connection-accept timeout, and enables and reads back
-synchronous flow control and erroneous-data reporting. The owner leaves
-page scan disabled because this profile uses an outgoing ACL connection.
+synchronous flow control and erroneous-data reporting. The owner enables
+page scan after security setup so the headset can reconnect.
 The radio owner serves Bluetooth after its Wi-Fi pass, so a UART interrupt can
 wait for a whole pass. During an upload, a pass takes longer than the 410 µs
 that half the FIFO needs to fill at 3.125 Mbaud. A late service loses no bytes:

@@ -247,9 +247,9 @@ struct ss_classic_peer {
 };
 
 /* Start an outgoing Classic ACL and select a profile on the existing radio task.
- * One peer is bound at a time. After ss_classic_disconnect of a gateway, its
- * final DISCONNECTED frees the service for another; other profiles serve one
- * peer until the radio restarts.
+ * One peer is bound at a time. After DISCONNECTED with restored 0, the
+ * application may discover or connect another peer on any declared profile.
+ * The HFP gateway retains its peer until ss_classic_disconnect.
  * minimum_security is 2 (encrypted) or 3 (authenticated). Restore before ACL
  * creation from an app-owned bond list. When restore_only is set, the app
  * receives no profile data unless encryption used the stored key.
@@ -348,7 +348,7 @@ struct ss_classic_tx_diag {
     uint8_t reserved[4];
 };
 _Static_assert(sizeof(struct ss_classic_tx_diag) == 328, "Classic TX diagnostic layout");
-/* Copy the completed SPP measurement after the DISCONNECTED event.
+/* Copy the completed SPP measurement after DISCONNECTED and before the next request.
  * Empty windows start when the receive ledger consumes its last credit
  * and end when the UART accepts a new grant. Only intervals followed by
  * another data frame are counted. This cannot measure peer receive time. */

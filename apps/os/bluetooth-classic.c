@@ -557,7 +557,6 @@ uint32_t os_classic_fault_site(void)
  * (section 6.3) with the features its +BRSF answer gives. */
 static int begin_incoming(void)
 {
-    if (bt_acl_incoming(&classic.acl, INCOMING_RESPONSE_US) != 1) return -1;
     const unsigned brsf = os_classic_hfp_brsf(classic.peer.hfp_features);
     const struct bt_sdp_ag_profile ag = {.handle = 0x10000u, .version = 0x0109u,
         .rfcomm_channel = OS_CLASSIC_HFP_CHANNEL, .brsf_features = brsf,
@@ -570,9 +569,11 @@ static int begin_incoming(void)
 static int begin_security(void)
 {
     const struct ss_bluetooth_classic *d = os_classic_declaration;
-    /* A released gateway keeps its SDP record, incoming service and security module. */
+    /* ACL admission is configured before the first page, even when the
+     * application selects the gateway later. Its SDP features belong to this request. */
     const int again = classic.security.self != NULL;
-    if (resident() && !again && begin_incoming() != 1) return -1;
+    if (!again && os_classic_hfp_selected() && bt_acl_incoming(&classic.acl, INCOMING_RESPONSE_US) != 1) return -1;
+    if (resident() && begin_incoming() != 1) return -1;
     /* The resident gateway's page scan starts after the security module's
      * Secure Connections setup, which the controller refuses while it scans. */
     struct bt_security_policy policy = {.deadline = classic.deadline, .report_refusal = 1, .page_scan = resident(),
@@ -968,11 +969,8 @@ static int close_profile(uint64_t by)
         if (s->phase != BT_SDP_CLOSING && bt_sdp_close(s, by) != 1) return -1;
         return 0;
     }
-    if (resident() && !final_close()) return os_classic_hfp_end(&classic.serial, by);
-    if (os_classic_hfp_selected()) {
-        const int closed = os_classic_hfp_close(classic.profile == SS_CLASSIC_HFP_AG ? &classic.serial : NULL, by);
-        if (closed != 1 || classic.profile == SS_CLASSIC_HFP_AG) return closed;
-    }
+    if (resident())
+        return final_close() ? os_classic_hfp_close(&classic.serial, by) : os_classic_hfp_end(&classic.serial, by);
     if (classic.hid.state == BT_HID_HOST_OPEN || classic.hid.state == BT_HID_HOST_OPENING ||
         classic.hid.state == BT_HID_HOST_LISTENING) {
         if (bt_hid_host_close(&classic.hid, by) != 1) return -1;
@@ -1121,6 +1119,11 @@ static int retire_link(void)
     if (retired != 1) return retired;
     classic.link = 0;
     classic.detached = 0;
+    classic.auth_started = classic.unsecured = classic.encrypted = classic.bonded = classic.connected = 0;
+    classic.incoming = classic.announced = 0;
+    classic.tx_serial = classic.teardown_by = 0;
+    classic.hid = (struct bt_hid_host){0};
+    atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
     return 1;
 }
 
@@ -1144,13 +1147,7 @@ static int recover(uint64_t now)
         const int released = bt_sdp_server_release_channel(&classic.server, q->channel);
         if (released != 1) return released;
     }
-    const int retired = retire_link();
-    if (retired != 1) return retired;
-    classic.auth_started = classic.unsecured = classic.encrypted = classic.bonded = classic.connected = 0;
-    classic.incoming = 0;
-    classic.teardown_by = 0;
-    atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
-    return 1;
+    return retire_link();
 }
 
 /* Answer the Hands-Free unit's SDP queries and free each session its peer
@@ -1211,7 +1208,8 @@ static int page_peer(uint64_t operation_by)
 static void restart(void)
 {
     classic.state = INITIAL;
-    classic.discovering = 0;
+    classic.discovering = classic.profile = 0;
+    memset(&classic.peer, 0, sizeof(classic.peer));
     if (!classic.closing) atomic_store_explicit(&classic.closing_by, 0, memory_order_release);
     retire_request();
 }
@@ -1236,14 +1234,17 @@ static int release_peer(void)
     if (!classic.security.configured) return 0;
     if (classic.security.bound) return bt_security_unbind(&classic.security);
     if (final_close()) return finish();
-    if (enqueue(SS_CLASSIC_DISCONNECTED, 0, 0, &classic.security.trace, sizeof(classic.security.trace)) != 1)
-        return 0;
-    memset(&classic.peer, 0, sizeof(classic.peer));
-    classic.profile = classic.attempt = classic.outage = classic.paging = 0;
+    /* Only this owner enqueues. Reserve space before retiring the request
+     * so a task woken by the event can immediately bind another peer. */
+    if (atomic_load_explicit(&classic.head, memory_order_relaxed) -
+        atomic_load_explicit(&classic.tail, memory_order_acquire) == os_classic_declaration->events) return 0;
+    const unsigned status = resident() ? 0 : classic.disconnect_status;
+    classic.server = (struct bt_sdp_server){0};
+    classic.attempt = classic.outage = classic.paging = 0;
     classic.retry_at = 0;
     classic.disconnect_status = 0;
     restart();
-    return 1;
+    return enqueue(SS_CLASSIC_DISCONNECTED, status, 0, &classic.security.trace, sizeof(classic.security.trace));
 }
 
 static int advance(void)
@@ -1316,6 +1317,11 @@ static int advance(void)
                 classic.discovering = req == DISCOVER_REQUEST;
                 classic.peer = request.peer;
                 classic.profile = request.profile;
+#ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
+                atomic_store_explicit(&classic.spp_measurement_ready, 0, memory_order_release);
+                classic.spp_measurement = (struct ss_classic_spp_measurement){0};
+                classic.tx_diag_done = 0;
+#endif
                 classic.restore_only = request.restore_only;
                 classic.bonds = request.bonds;
                 classic.operation_by = request.deadline;
@@ -1332,17 +1338,9 @@ static int advance(void)
     case INQUIRING:
         break;
     case SECURE_SETUP:
-        if (classic.security.configured && resident()) {
+        if (classic.security.configured) {
             const int paged = page_peer(classic.operation_by);
             if (paged != 1) return paged;
-            classic.state = CONNECTING;
-        } else if (classic.security.configured) {
-            struct bt_acl_peer p = {.page_scan_mode = classic.peer.page_scan_mode,
-                .role_switch = classic.peer.role_switch, .clock_offset = classic.peer.clock_offset};
-            memcpy(p.address, classic.peer.address, sizeof(p.address));
-            int r = bt_acl_connect(&classic.acl, &p, classic.operation_by, &classic.link);
-            if (r != 1) return r;
-            if (bt_security_attach(&classic.security, classic.link) != 1) return -1;
             if (classic.peer.accept_hid_channels &&
                 bt_hid_host_listen(&classic.hid, &classic.l2cap, classic.link,
                                    classic.operation_by, hid_event, NULL) != 1)
@@ -1364,8 +1362,7 @@ static int advance(void)
     case ACTIVE:
         if (classic.hid.state == BT_HID_HOST_CLOSED || (!resident() && classic.serial.phase == BT_RFCOMM_CLOSED) ||
             ((classic.profile & AUDIO_PROFILES) && os_classic_audio_disconnected())) {
-            const uint64_t by = limit(now, CLASSIC_RTX_US);
-            atomic_store_explicit(&classic.closing_by, by, memory_order_release);
+            close_connecting(now, 0);
             return 1;
         }
         return send_output();
@@ -1398,7 +1395,7 @@ static int advance(void)
         if (l && l->state != BT_ACL_CLOSED) {
             if (l->state != BT_ACL_CONNECTED) {
                 /* An attempt still resolving ends on its own before the next. */
-                if (resident() && !final_close()) return 0;
+                if (!final_close()) return 0;
                 if (!classic.acl.stopping && bt_acl_stop(&classic.acl, by) != 1) return -1;
                 return 0;
             }
@@ -1412,6 +1409,11 @@ static int advance(void)
         const uint64_t by = close_by();
         if (by && now >= by) return -1;
         if (link() && link()->state != BT_ACL_CLOSED) return 0;
+        /* A send admitted before link loss may still be copying its frame.
+         * Wait for it before discarding output or changing the profile. */
+        atomic_store_explicit(&classic.accepting_io, 0, memory_order_seq_cst);
+        atomic_store_explicit(&classic.tx_mtu, 0, memory_order_release);
+        if (atomic_load_explicit(&classic.callers, memory_order_seq_cst)) return 0;
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         if (classic.spp_measurement.rfcomm_mtu) {
             if (!classic.tx_diag_done) {
@@ -1433,10 +1435,15 @@ static int advance(void)
             classic.state = RECOVERING;
             return 1;
         }
-        if (enqueue(SS_CLASSIC_DISCONNECTED, classic.disconnect_status, 0,
-                    &classic.security.trace, sizeof(classic.security.trace)) != 1) return 0;
-        classic.state = TERMINAL;
-        break;
+        if (final_close()) { classic.state = TERMINAL; return 1; }
+        /* A failed page can leave a HID listener, and a forced disconnect
+         * can leave channels whose closure the ACL has only now confirmed. */
+        const int closed = close_profile(limit(now, TEARDOWN_US));
+        if (closed != 1) return closed;
+        const int retired = retire_link();
+        if (retired != 1) return retired;
+        classic.state = RELEASING;
+        return 1;
     }
     case RECOVERING: {
         const int r = recover(now);
@@ -1639,7 +1646,7 @@ uint64_t os_classic_progress(void)
         classic.serial.next_serial, classic.serial.phase, classic.discovery.phase,
         classic.inquiry.state, classic.inquiry.tag, classic.inquiry.reports, classic.inquiry.count,
         classic.inquiry.rnr_tried,
-        classic.security.configuration_stage, classic.security.tag, classic.security.configured,
+        classic.security.configuration_stage, classic.security.tag, classic.security.configured, classic.security.bound,
 #ifdef SUNSTONE_A733_BLUETOOTH_MEASURE
         classic.acl.diag.step, classic.acl.diag.active_cmd,
         classic.acl.diag.waiting_event, classic.acl.diag.done, classic.tx_diag_done,
@@ -1692,7 +1699,8 @@ static void leave(const int *entered)
 {
     (void)entered;
     atomic_fetch_sub_explicit(&classic.callers, 1, memory_order_seq_cst);
-    if (!atomic_load_explicit(&classic.ready, memory_order_seq_cst)) os_classic_notify();
+    if (!atomic_load_explicit(&classic.ready, memory_order_seq_cst) ||
+        !atomic_load_explicit(&classic.accepting_io, memory_order_seq_cst)) os_classic_notify();
 }
 #define CLASSIC_CALL(state) const int entered __attribute__((cleanup(leave))) = enter(&classic.state)
 

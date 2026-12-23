@@ -25,7 +25,9 @@ struct bt_avrcp {
     int (*operate)(void *, enum bt_avrcp_operation, unsigned released);
     void (*completed)(void *, enum bt_avrcp_operation, unsigned released, enum bt_avrcp_status);
     void *context;
-    uint64_t channel, link, response_us, request_by, reply_by, close_by, tx_serial;
+    uint64_t response_us;
+    /* The Classic audio owner clears the channel state below after retirement. */
+    uint64_t channel, link, request_by, reply_by, close_by, tx_serial;
     /* Longest supported AV/C reply is the six-byte header plus five operands. */
     uint8_t reply[11], reply_length, next_label, operand;
     uint8_t incoming, closing, faulted, lower_checked;
