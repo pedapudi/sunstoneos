@@ -802,7 +802,8 @@ int main(int argc,char **argv)
         assert(cstart(640,480)==1&&cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
         assert(camera.ops->stop(camera.context,0)==1&&ss_csi_camera_close()==1);
         /* A failed open can also need every clock update from cold start through teardown. */
-        assert(owner.bound_us>=OS_OWNER_POWER_US+ccu_writes*OS_OWNER_LOCK_US+9u*OS_OWNER_LEASE_US);
+        assert(owner.bound_us>=OS_OWNER_POWER_US+ccu_writes*OS_OWNER_LOCK_US+9u*OS_OWNER_LEASE_US+
+               2u*TWI_SETTLE_US+150000u);
         assert(!(get(PLL_VIDEO0)&UINT32_C(0xbc000000))&&(get(PLL_VIDEO0)&BIT(30))&&!clock_held);
     }
     /* A lock that never comes: open fails after the vendor's 100 reads, the PLL is turned off again, nothing is held. */

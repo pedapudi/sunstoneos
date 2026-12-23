@@ -116,7 +116,8 @@ static const struct twi twi9={UINT32_C(0x02519000),CCU+0xea4,52,100000,A733_CLOC
  * A cold open locks the register bank for 2 bus gates, 7 resets, 10 PLL updates, 9 releases, 2 TWI updates and
  * the sensor clock. A late failure also needs the 7 resets and 3 PLL updates in teardown. A start adds the time
  * its caller gave it. */
-#define CAMERA_BOUND_US (OS_OWNER_POWER_US+(4u+5u)*OS_OWNER_LEASE_US+(31u+10u)*OS_OWNER_LOCK_US+150000u)
+#define TWI_SETTLE_US 50000u
+#define CAMERA_BOUND_US (OS_OWNER_POWER_US+(4u+5u)*OS_OWNER_LEASE_US+(31u+10u)*OS_OWNER_LOCK_US+2u*TWI_SETTLE_US+150000u)
 static struct os_owner owner={.bound_us=CAMERA_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(camera, owner_tcb);
@@ -496,7 +497,7 @@ static int calibrated(void){return (rd(TOP+4)&UINT32_C(0x1f0008))==UINT32_C(0x10
  * bound the header I2C service (apps/os/i2c.c) uses. */
 static int twi_idle(void *unused){(void)unused;return a733_i2c_engine_idle(&cam.engine);}
 static int twi_reset_done(void *unused){(void)unused;return a733_i2c_engine_reset_done(&cam.engine);}
-#define TWI_SETTLE(condition) os_owner_settle(condition,NULL,os_owner_now_us()+50000u,20)
+#define TWI_SETTLE(condition) os_owner_settle(condition,NULL,os_owner_now_us()+TWI_SETTLE_US,20)
 static int twi_open(uint32_t input_hz)
 {
     uint32_t word,rate;
