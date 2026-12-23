@@ -9,6 +9,9 @@ typedef struct a733_h264_run sequence_run;
 #define SEQ_STATUS 0x228u
 #define SEQ_COMMAND 0x224u
 #define SEQ_BUSY A733_H264_BUSY_MASK
+enum { VGA_Y=640*480, VGA_C=VGA_Y/2, VGA_C_SLOT=(VGA_C+4095)&~4095 };
+static const uint32_t vga_bytes[]={A733_H264_VGA_INPUT_BYTES,2*VGA_Y,2*VGA_C_SLOT,0x22000,
+                                   2*A733_H264_VGA_MV_SLOT_BYTES,A733_H264_NEIGHBOR_BYTES};
 static const uint32_t sequence_bytes[]={8192,8192,8192,0x21000,8192,0xc000};
 #else
 typedef struct a733_hevc_job sequence_job;
@@ -30,6 +33,9 @@ static struct {
     struct os_iommu_iova ranges[SEQUENCE_SPANS];
     uint8_t *output;
     sequence_run run;
+#if SUNSTONE_VDEC_CODEC == 264
+    uint32_t frame_bytes[SS_VIDEO_DECODE_MAX_PICTURES];
+#endif
     unsigned pictures,completed,dma_pending;
 } sequence;
 
@@ -126,6 +132,18 @@ static int sequence_copy(void *cookie,uint64_t token,uint64_t deadline)
     const int retired=sequence_drained(token);
     if(retired!=1)return retired;
     const unsigned picture=sequence.run.picture_index;
+    if(sequence.run.job.profile==A733_H264_VGA_STREAM){
+        const unsigned slot=picture&1;
+        const uint8_t *y=sequence_alias(A733_H264_Y)+slot*VGA_Y;
+        const uint8_t *c=sequence_alias(A733_H264_C)+slot*VGA_C_SLOT;
+        if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)y,VGA_Y)||
+           !aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)c,VGA_C_SLOT)||
+           !sequence_tail(c,VGA_C,VGA_C_SLOT))return -1;
+        uint8_t *out=sequence.output+(size_t)picture*A733_H264_VGA_OUTPUT_BYTES;
+        memcpy(out,y,VGA_Y);
+        memcpy(out+VGA_Y,c,VGA_C);
+        return sequence_publish(token,picture,sequence.run.status);
+    }
     const uint8_t *y=sequence_alias(A733_H264_Y)+picture*A733_H264_SLOT_BYTES;
     const uint8_t *c=sequence_alias(A733_H264_C)+picture*A733_H264_SLOT_BYTES;
     if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)y,A733_H264_SLOT_BYTES)||
@@ -143,19 +161,83 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
         video_unit_enter,video_unit_leave,a733_video_platform_native_read,sequence_write};
     return a733_h264_platform_init(&vd.platform,config,&ops,NULL);
 }
+/* Each access unit repeats the parameter sets. Emulation prevention
+ * excludes the SPS start code from the encoded slice. Validate the whole
+ * group before admitting its IDR, including the frame numbers of all P slices. */
+static int parse_vga(sequence_job *job,const uint8_t *input,size_t bytes)
+{
+    size_t config=0;
+    unsigned count=0;
+    if(bytes<5||bytes>SS_VIDEO_DECODE_MAX_PICTURES*A733_H264_VGA_INPUT_BYTES||
+       input[0]||input[1]||input[2]||input[3]!=1)return 0;
+    for(size_t at=0;at<bytes;){
+        if(count==SS_VIDEO_DECODE_MAX_PICTURES||!timely()||stopping())return 0;
+        size_t end=at+5;
+        while(end+4<bytes){
+            if(end-at>A733_H264_VGA_INPUT_BYTES)return 0;
+            if(!input[end]&&!input[end+1]&&!input[end+2]&&input[end+3]==1&&(input[end+4]&31)==7)break;
+            ++end;
+        }
+        if(end+4>=bytes)end=bytes;
+        struct a733_h264_picture picture;
+        size_t prefix;
+        if(!a733_h264_parse_stream(A733_H264_VGA_STREAM,input+at,end-at,count,&picture,&prefix))return 0;
+        if(count&&(prefix!=config||memcmp(input,input+at,config)))return 0;
+        config=prefix;
+        sequence.frame_bytes[count++]=end-at;
+        at=end;
+    }
+    job->profile=A733_H264_VGA_STREAM;
+    job->input=input;
+    job->input_bytes=A733_H264_VGA_INPUT_BYTES;
+    sequence.pictures=count;
+    vd.done.picture_bytes=A733_H264_VGA_OUTPUT_BYTES;
+    return 1;
+}
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes,
                           struct a733_h264_sequence *parsed)
 {
-    if(vd.job.first_picture_bytes||bytes>A733_H264_INPUT_BYTES||!a733_h264_parse_sequence(input,bytes,parsed))return 0;
+    if(vd.job.first_picture_bytes)return 0;
+    if(vd.job.codec==SS_VIDEO_DECODE_H264_VGA)return parse_vga(job,input,bytes);
+    if(vd.job.codec!=SS_VIDEO_DECODE_H264||bytes>A733_H264_INPUT_BYTES||!a733_h264_parse_sequence(input,bytes,parsed))return 0;
     for(unsigned i=0;i<parsed->count;++i)
         if(parsed->pictures[i].width!=48||parsed->pictures[i].height!=32)return 0;
     job->input=input;
     job->input_bytes=bytes;
     sequence.pictures=parsed->count;
+    vd.done.picture_bytes=A733_H264_OUTPUT_BYTES;
     return 1;
+}
+static void vga_fill(void)
+{
+    const struct a733_h264_picture *p=&sequence.run.picture;
+    memcpy(sequence_alias(A733_H264_INPUT),sequence.run.job.input+p->slice_offset,p->slice_bytes);
+}
+static int vga_next(void)
+{
+    /* COPIED follows both drain checks. Refill just the input slot, preserving
+     * the previous picture, its motion vectors and the shared decoder state. */
+    sequence_run *run=&sequence.run;
+    const size_t previous=run->picture.slice_bytes;
+    run->job.input+=run->frame_bytes;
+    if(a733_h264_stream_next(run,sequence.frame_bytes[sequence.completed],sequence.completed)!=1)return 0;
+    uint8_t *input=sequence_alias(A733_H264_INPUT);
+    const size_t bytes=run->picture.slice_bytes;
+    vga_fill();
+    if(bytes<previous)memset(input+bytes,0,previous-bytes);
+    const size_t changed=bytes>previous?bytes:previous;
+    return aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)input,(changed+63)&~(size_t)63);
 }
 static int sequence_start(sequence_job *job,const struct a733_h264_sequence *parsed)
 {
+    if(job->profile==A733_H264_VGA_STREAM){
+        if(!a733_h264_stream_begin(&sequence.run,a733_video_platform_h264_ops(),&vd.platform,job,
+                                   sequence.frame_bytes[0],vd.limit))return 0;
+        vga_fill();
+        for(unsigned i=0;i<2;++i)
+            memset(sequence_alias(A733_H264_C)+i*VGA_C_SLOT+VGA_C,VD_POISON,VGA_C_SLOT-VGA_C);
+        return 1;
+    }
     for(unsigned i=0;i<parsed->count;++i){
         const struct a733_h264_picture *p=&parsed->pictures[i];
         memcpy(sequence_alias(A733_H264_INPUT)+i*A733_H264_SLOT_BYTES,job->input+p->slice_offset,p->slice_bytes);
@@ -164,7 +246,6 @@ static int sequence_start(sequence_job *job,const struct a733_h264_sequence *par
     }
     return a733_h264_begin(&sequence.run,a733_video_platform_h264_ops(),&vd.platform,job,vd.limit);
 }
-#define SEQUENCE_PICTURE_BYTES A733_H264_OUTPUT_BYTES
 #else
 static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t deadline)
 {
@@ -187,7 +268,7 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
 {
     const uint32_t first=vd.job.first_picture_bytes;
-    if(!first||first>=bytes||bytes>2u*A733_HEVC_INPUT_SLOT)return 0;
+    if(vd.job.codec!=SS_VIDEO_DECODE_HEVC||!first||first>=bytes||bytes>2u*A733_HEVC_INPUT_SLOT)return 0;
     const uint64_t ranges[]={0,first,first,bytes-first};
     const size_t parser_bytes=a733_hevc_parser_bytes();
     void *workspace=os_owner_memory(parser_bytes,0,OS_MEMORY_CACHED);
@@ -197,6 +278,7 @@ static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
     job->input=input;
     job->input_bytes=bytes;
     sequence.pictures=2;
+    vd.done.picture_bytes=A733_HEVC_PICTURE_BYTES;
     return 1;
 }
 static int sequence_start(sequence_job *job)
@@ -209,13 +291,16 @@ static int sequence_start(sequence_job *job)
     }
     return a733_hevc_begin(&sequence.run,a733_video_platform_hevc_ops(),&vd.platform,job,vd.limit);
 }
-#define SEQUENCE_PICTURE_BYTES A733_HEVC_PICTURE_BYTES
 #endif
 
 static int sequence_memory(sequence_job *job)
 {
+    const uint32_t *sizes=sequence_bytes;
+#if SUNSTONE_VDEC_CODEC == 264
+    if(job->profile==A733_H264_VGA_STREAM)sizes=vga_bytes;
+#endif
     for(unsigned i=0;i<SEQUENCE_SPANS;++i){
-        const uint32_t bytes=sequence_bytes[i];
+        const uint32_t bytes=sizes[i];
         unsigned alignment=4096,access=A733_IOMMU_READ|A733_IOMMU_WRITE;
 #if SUNSTONE_VDEC_CODEC == 264
         if(i==A733_H264_NEIGHBOR)alignment=16384;
@@ -223,9 +308,14 @@ static int sequence_memory(sequence_job *job)
 #else
         if(i==HEVC_INPUT0||i==HEVC_INPUT1)access=A733_IOMMU_READ;
 #endif
-        /* Keep the fixed owner pages across opens. Restore zero padding
-         * and scratch on reuse. Close retires the IOVAs, not the pages. */
+        /* The H.264 profiles differ at the first span. Refuse a size change
+         * while mapped. After close, replace mismatched pages individually
+         * so an allocation failure can leave either size at each index. */
         struct a733_iommu_span *span=&sequence.spans[i];
+        if(span->physical&&span->bytes!=bytes){
+            if(sequence.ranges[i].masters||!os_owner_private_memory_release(sequence_alias(i)))return 0;
+            span->physical=0;
+        }
         if(span->physical)memset(sequence_alias(i),0,bytes);
         else{
             void *memory=os_owner_memory_below(bytes,4096,OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
@@ -265,7 +355,7 @@ static int sequence_wait(unsigned picture)
 
 static int decode_pixels(const uint8_t *src,uint8_t *dst)
 {
-    if(vd.platform.bound||vd.job.codec!=SUNSTONE_VDEC_CODEC)return refuse(VD_STEP_DECODE,0);
+    if(vd.platform.bound)return refuse(VD_STEP_DECODE,0);
     vd.done.requested=ss_counter_ticks();
     sequence_job job={0};
 #if SUNSTONE_VDEC_CODEC == 264
@@ -275,7 +365,7 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
     if(!sequence_parse(&job,src,vd.job.input_bytes))
 #endif
         return refuse(VD_STEP_DECODE_INPUT,1);
-    if(vd.job.output_bytes<(size_t)sequence.pictures*SEQUENCE_PICTURE_BYTES)
+    if(vd.job.output_bytes<(size_t)sequence.pictures*vd.done.picture_bytes)
         return refuse(VD_STEP_DECODE_OUTPUT,0);
     uint32_t irq[3];
     if(!gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))
@@ -284,7 +374,6 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
     sequence.run=(sequence_run){0};
     sequence.completed=0;
     sequence.output=dst;
-    vd.done.picture_bytes=SEQUENCE_PICTURE_BYTES;
 #if SUNSTONE_VDEC_CODEC == 264
     if(!sequence_start(&job,&parsed))return refuse(VD_STEP_DECODE_INPUT,2);
 #else
@@ -318,7 +407,9 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
                 vd.platform.decoder.unit.deadline=0;
                 return 1;
             }
-#if SUNSTONE_VDEC_CODEC == 265
+#if SUNSTONE_VDEC_CODEC == 264
+            if(job.profile==A733_H264_VGA_STREAM&&vga_next())continue;
+#else
             if(a733_hevc_next(&sequence.run))continue;
 #endif
             return sequence_fail(VD_STEP_DECODE_STATUS);
