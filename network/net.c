@@ -394,8 +394,10 @@ uint32_t net_address(const struct net *n) { return n->addr; }
 
 void net_address_changed(struct net *n, uint32_t addr)
 {
-    if (n->addr && n->addr != addr && n->tcp)
+    if (n->addr && n->addr != addr && n->tcp) {
         drop_connections(n, false);
+        net_arp_changed(n); /* UDP records can no longer wait on the cleared ARP entries. */
+    }
     n->addr = addr;
 }
 

@@ -356,16 +356,18 @@ static size_t udp_dgram(uint8_t *u, uint32_t src, uint32_t dst, uint16_t sport, 
     return 8 + n;
 }
 
-static void arp_reply(uint64_t now)
+static void arp_reply_from(uint32_t peer, uint64_t now)
 {
     uint8_t f[42];
     memcpy(f, mac, 6), memcpy(f + 6, gw_mac, 6), wr16(f + 12, 0x0806);
     uint8_t *a = f + 14;
     wr16(a, 1), wr16(a + 2, 0x0800), a[4] = 6, a[5] = 4, wr16(a + 6, 2);
-    memcpy(a + 8, gw_mac, 6), wr32(a + 14, GW), memcpy(a + 18, mac, 6), wr32(a + 24, ADDR);
+    memcpy(a + 8, gw_mac, 6), wr32(a + 14, peer), memcpy(a + 18, mac, 6), wr32(a + 24, ADDR);
     net_rx(net, f, sizeof f, now);
     net_rx_end(net, now);
 }
+
+static void arp_reply(uint64_t now) { arp_reply_from(GW, now); }
 
 static void notify(void *s) { net_notify(net, s); }
 
@@ -1624,17 +1626,34 @@ static void test_link_loss_and_recovery(void)
     wakes_before = wakes;
     nframes = 0;
     net_pass(net, 130800300);
+    /* Both the echo in lwIP and the application's UDP record wait on the same ARP entry. */
+    udp_s = net_udp_open(net, 5050, &so);
+    CHECK(udp_s);
+    attach(&cu, udp_s);
+    CHECK(ss_sock_sendto(&cu, GW + 1, 5051, "old", 3) == 3);
+    const unsigned at = nframes;
+    net_echo(net, GW + 1, got_dns, &er, 130800300);
+    net_pass(net, 130800300);
+    CHECK(nframes > at && rd16(frames[at] + 12) == 0x0806 && rd32(frames[at] + 38) == GW + 1);
+    CHECK(!atomic_load(&cu.sh->tx_cons));
     incoming_handshake(130800301);
     dhcp_answer(6, NULL, 0, 130800303);
+    net_query_cancel(net, &er);
     net_pass(net, 130800303);
+    CHECK(atomic_load(&cu.sh->tx_cons) == SS_RECORD_HEADER + 3 && !(ss_sock_status(&cu) & SS_ST_ERROR));
+    /* A late reply must not send the queued echo from the withdrawn address. */
+    arp_reply_from(GW + 1, 130800304);
+    net_pass(net, 130800304);
+    CHECK(nframes == 1 && dhcp_sent_type() == 1);
     CHECK(!net_address(net));
     CHECK(wakes > wakes_before && (ss_sock_status(&ct) & SS_ST_ERROR) &&
           (ss_sock_status(&ct) >> SS_ST_ERROR_SHIFT) == STCP_ERR_LINK_LOST);
     CHECK(!(ss_sock_status(&listener) & SS_ST_ERROR));
     CHECK(!net_tcp_accept(lis_s));
     net_sock_close(tcp2);
+    net_sock_close(udp_s);
 
-    accept_after_discovery(lis_s, dns_srv, 130800303);
+    accept_after_discovery(lis_s, dns_srv, 130800304);
 
     /* A second association starts when the allocator cannot supply DHCP's UDP socket.
      * No peer traffic or application command wakes the task to repair the failure. */
