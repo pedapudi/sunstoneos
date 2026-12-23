@@ -1,5 +1,5 @@
-/* Three opaque blits of the same rectangle, alternating two disjoint pairs of mapped regions: four 2 MiB blocks taken
- * with ss_memory_acquire. */
+/* Copy a 1080p rectangle from a 1440p surface to a padded destination.
+ * Alternate two physical pairs through the same device addresses. */
 #include "sunstone_app.h"
 #include "sunstone_g2d.h"
 #include <stdint.h>
@@ -8,10 +8,15 @@ void g2d_check_init(void);
 void g2d_check_main(void);
 
 enum {
-    REGIONS = 4, PAIRS = REGIONS / 2, OPS = 3, WORDS = (2u << 20) / sizeof(uint32_t),
-    WIDTH = 395, HEIGHT = 257, STRIDE = WIDTH + 16, FIRST = 16,
-    SX = 108, SY = 13, DX = 8, DY = 44, COPY_W = 282, COPY_H = 114
+    REGIONS = 4, PAIRS = REGIONS / 2, OPS = 3, FIRST = 16,
+    WIDTH = 1920, HEIGHT = 1080, STRIDE = WIDTH + 16,
+    SOURCE_WIDTH = 2560, SOURCE_HEIGHT = 1440, SOURCE_STRIDE = SOURCE_WIDTH + 32,
+    SX = (SOURCE_WIDTH - WIDTH) / 2, SY = (SOURCE_HEIGHT - HEIGHT) / 2
 };
+static unsigned words(unsigned index)
+{
+    return FIRST + ((index & 1) ? SOURCE_STRIDE * SOURCE_HEIGHT : STRIDE * HEIGHT);
+}
 #define MAGIC UINT32_C(0x41564f49) /* "IOVA" */
 
 struct operation {
@@ -32,11 +37,10 @@ const uint32_t ss_result_bytes = sizeof(struct result);
 
 static struct result report = {.magic = MAGIC, .bytes = sizeof(report)};
 
-/* One 2 MiB block, which the CPU fills and checks and the engine reads or writes; null when none is free. */
-static uint32_t *region(void)
+static uint32_t *region(unsigned index)
 {
     void *base = NULL;
-    return ss_memory_acquire(WORDS * sizeof(uint32_t), SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ?
+    return ss_memory_acquire(words(index) * sizeof(uint32_t), SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ?
         base : NULL;
 }
 
@@ -50,19 +54,19 @@ static uint32_t pixel(unsigned region_id, unsigned generation, unsigned i)
 
 static void fill(uint32_t *p, unsigned index, unsigned generation)
 {
-    for(unsigned i = 0; i < WORDS; ++i) p[i] = pixel(index, generation, i);
+    for(unsigned i = 0; i < words(index); ++i) p[i] = pixel(index, generation, i);
 }
 
-/* Check every word, including untouched regions, the surface margins and the remainder of the 2 MiB region. */
+/* Check every word, including the other pair, leading guards and row padding. */
 static unsigned mismatches(const uint32_t *p, unsigned index, unsigned generation)
 {
     unsigned count = 0;
-    for(unsigned i = 0; i < WORDS; ++i) {
+    for(unsigned i = 0; i < words(index); ++i) {
         uint32_t expect = pixel(index, generation, i);
         if(!(index & 1) && generation && i >= FIRST) {
             const unsigned y = (i - FIRST) / STRIDE, x = (i - FIRST) % STRIDE;
-            if(y >= DY && y < DY + COPY_H && x >= DX && x < DX + COPY_W)
-                expect = pixel(index + 1, generation, FIRST + (y - DY + SY) * STRIDE + x - DX + SX);
+            if(x < WIDTH)
+                expect = pixel(index + 1, generation, FIRST + (y + SY) * SOURCE_STRIDE + x + SX);
         }
         count += p[i] != expect;
     }
@@ -76,12 +80,13 @@ void g2d_check_main(void)
     uint32_t *regions[REGIONS];
     unsigned generation[PAIRS] = {0};
     for(unsigned i = 0; i < REGIONS; ++i) {
-        regions[i] = region();
+        regions[i] = region(i);
         if(!regions[i]) {
             ss_finish(&report, sizeof(report));
             return;
         }
         fill(regions[i], i, 0);
+        ss_progress();
     }
 
     struct ss_g2d_info info;
@@ -93,11 +98,13 @@ void g2d_check_main(void)
             generation[pair] = i + 1;
             fill(regions[dest], dest, generation[pair]);
             fill(regions[src], src, generation[pair]);
-            const struct ss_g2d_surface in = {.base = (uintptr_t)regions[src], .offset = FIRST * sizeof(uint32_t),
-                .width = WIDTH, .height = HEIGHT, .stride = STRIDE * sizeof(uint32_t)};
-            struct ss_g2d_job job = {.op = SS_G2D_BLIT, .source = in, .output = in,
-                .sx = SX, .sy = SY, .dx = DX, .dy = DY, .w = COPY_W, .h = COPY_H};
-            job.output.base = (uintptr_t)regions[dest];
+            struct ss_g2d_job job = {
+                .op = SS_G2D_BLIT, .sx = SX, .sy = SY, .w = WIDTH, .h = HEIGHT,
+                .source = {.base = (uintptr_t)regions[src], .offset = FIRST * sizeof(uint32_t),
+                    .width = SOURCE_WIDTH, .height = SOURCE_HEIGHT, .stride = SOURCE_STRIDE * sizeof(uint32_t)},
+                .output = {.base = (uintptr_t)regions[dest], .offset = FIRST * sizeof(uint32_t),
+                    .width = WIDTH, .height = HEIGHT, .stride = STRIDE * sizeof(uint32_t)}
+            };
             struct ss_g2d_done done = {0};
             struct operation *op = &report.ops[i];
             op->result = ss_g2d_run(&job, &done);
@@ -116,6 +123,7 @@ void g2d_check_main(void)
             for(unsigned n = 0; n < REGIONS; ++n) {
                 op->mismatches[n] = mismatches(regions[n], n, generation[n / 2]);
                 errors += op->mismatches[n];
+                ss_progress();
             }
             if(errors) break;
         }

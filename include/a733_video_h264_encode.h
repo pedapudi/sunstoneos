@@ -8,10 +8,10 @@
 #define A733_H264_ENCODE_GOP_FRAMES 30u
 /* ENC STMVSIZE at 0xb8c takes the ring capacity in bits. DMA backing is page-aligned. */
 #define A733_H264_ENCODE_MAX_RING_BYTES (UINT32_MAX / 8u & ~4095u)
-/* The picture sizes the executor admits. The pinned library fails to initialise below 72 by 48 and its harness has only been
- * compared from 96 by 48 up, so smaller pictures are refused; the largest is the 36,864 macroblocks of H.264 level 5.2
- * (4096 by 2304). Odd sides are refused: the stream crops in units of two pixels. */
-#define A733_H264_ENCODE_MIN_WIDTH 96u
+/* h264CheckCapability (libvenc_codec.so, 0x1fcc0..0x1fccc) requires
+ * width > 71 and height > 47. Crops use two-pixel units. Table A-1
+ * of H.264 limits a level 5.2 picture to 36,864 macroblocks. */
+#define A733_H264_ENCODE_MIN_WIDTH 72u
 #define A733_H264_ENCODE_MIN_HEIGHT 48u
 #define A733_H264_ENCODE_MAX_MACROBLOCKS 36864u
 /* Byte sizes of the device-side buffers of a picture size, from the library's allocation code (H264InitVer2 at 0x24b8c,

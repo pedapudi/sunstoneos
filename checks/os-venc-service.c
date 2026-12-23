@@ -431,7 +431,7 @@ static void test(void *arg){
     open_service(open);
     CHECK(model_opens==1);
     struct ss_video_encode_caps caps;CHECK(ss_video_encode_caps(&caps)==1);
-    CHECK(caps.codecs==3&&caps.h264_width_min==96&&caps.h264_height_min==48&&caps.h264_max_macroblocks==36864);
+    CHECK(caps.codecs==3&&caps.h264_width_min==72&&caps.h264_height_min==48&&caps.h264_max_macroblocks==36864);
     struct ss_video_encode_done a[16];int r[16];
     if(padded_jpeg||padded_h264){
         struct ss_video_encode_job j=job(0,padded_width,padded_height,
@@ -525,7 +525,7 @@ static void test(void *arg){
         for(unsigned k=0;k<9;++k)CHECK(r[k]==1);
         /* Refusals: each is one picture answered -1 with the step, and the stream goes on. */
         static const struct {unsigned w,h,flags,quality;const char *why;} bad[]={{642-1,480,0,0,"odd width"},{640,47,0,0,"below the minimum height"},
-            {94,48,0,0,"below the minimum width"},{320,240,0,0,"another size"},{640,480,0,26,"a quality"}};
+            {70,48,0,0,"below the minimum width"},{320,240,0,0,"another size"},{640,480,0,26,"a quality"}};
         for(unsigned i=0;i<5;++i){
             struct ss_video_encode_job j=job(9+i,bad[i].w,bad[i].h,SS_VIDEO_CODEC_H264,0);j.quality=bad[i].quality;
             fill(9+i,640,480,1);CHECK(ss_video_encode_submit(&j)==1);

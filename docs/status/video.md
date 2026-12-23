@@ -15,13 +15,13 @@ Applications can also encode JPEG and H.264 and use the DI301 deinterlacer.
 | VE0 restart with G2D open | Port 3-1 converted 60 alternating 1080p JPEGs across two decoder sessions. G2D reused the same YU12 and RGB surfaces. All guards and checksums matched. | [Replay](display-g2d.md#g2d) measured 33.12 frames/s including validation. |
 | VE0 cold start | Port 3-1 at the vendor 624 MHz operating point | Open configures PLL_VE0 with N=78 and P0=3. A clean close permits a new JPEG open on the board. [PLL design](../designs/video-pll.md) |
 | Baseline JPEG decode | 64 exact 48-by-32 frames under one public API open on port 3-1 | The first owner request took 642.0 µs. Warm application requests took a median of 343.8 µs through pixel publication, with a median of 12.8 µs from trigger to IRQ. Host checks cover larger images and portrait geometry. [Decoder service](../video-decode-os.md#board-stages) |
-| H.264 decode | Port 3-1 decoded a 640-by-480 Baseline IDR and two dependent P pictures in 6.842 ms from request to final copy. All three matched the packed YU12 reference. Two 48-by-32 pairs also passed on one open. | [Video evidence](../evidence/video.jsonl). Host checks cover 1080p Baseline and 720p High streams. Larger pictures and continuation across calls still need board verification. |
-| HEVC decode | On 3-1, repeated calls on one open reproduced the 640-by-480 Main 8-bit IDR alone and the IDR/P pair in packed NV12. | [Video evidence](../evidence/video.jsonl). The [host model](../../checks/hevc-decode-model.c) checks register programming for a 2048 × 1080 P picture following a separate IDR/P pair. |
+| H.264 decode | On 3-1, the IDR and two P pictures matched FFmpeg byte for byte for 720p High from the board encoder and 1080p Constrained Baseline with eight cropped rows. | [Video evidence](../evidence/video.jsonl) `1798051384249629973-d643f36a` and `1798051450904449385-9ed985ec`. Continuation across calls needs board verification. |
+| HEVC decode | Port 3-1 returned exact NV12 pixels for a Main 8-bit 2048 × 1080 IDR/P pair twice on one open. | [Video evidence](../evidence/video.jsonl) `1798051493169353219-1565e609`. The [host model](../../checks/hevc-decode-model.c) also covers continuation with a dependent P picture. |
 | DI301 WEAVE | Standalone diagnostic on port 3-1 with one exact 640-by-480 NV12 frame | All 460,800 bytes matched. START to IRQ took 1.710 ms. Programming through output copy took 12.138 ms. [DI301 evidence](../evidence/deinterlace-native.jsonl) |
 | DI301 WEAVE and MOTION service | Public API check on port 3-3 with 640-by-480 NV12 inputs and a moving bar | WEAVE recombined alternating rows. MOTION preserved top-field rows, interpolated bottom-field chroma and interpolated bottom-field luma where motion was detected. With fresh history it interpolated all bottom-field luma rows. Output field timing remains open. [OS deinterlacer](../os-device-services.md#di301-deinterlacer) |
 | VE1 cold start | Port 3-1 at the vendor 624 MHz operating point | Open acquires power domain 3 and programs PLL_VE1. [Encoder design](../designs/video-encode.md#the-cold-start-of-the-encoder) |
 | JPEG encode | Public API on port 3-1 with NV12, NV21, I420 and YV12 inputs across a test grid through 1080p | Quality 75 streaming reached 871 pictures/s at VGA and 296 pictures/s at 720p. [Encoder design](../designs/video-encode.md#the-service-and-the-interface) |
-| H.264 encode | Public API on port 3-1 with fixed-QP High-profile VGA and 720p streams | Streams reached 871 pictures/s at VGA and 316 pictures/s at 720p. FFmpeg decoded all pictures in the tested streams. [Video evidence](../evidence/video.jsonl) |
+| H.264 encode | Fixed-QP High at VGA, 720p and 1080p on 3-1. FFmpeg decoded all 36 pictures at 1080p with minimum luma PSNR of 41.69 dB. | The 1080p queue delivered 143.3 pictures/s during encoding. [Video evidence](../evidence/video.jsonl) `1798051547635271126-36a00f5c`. This excludes source generation, capture and transport. |
 
 The [encoder API](../../include/sunstone_video_encode.h) provides blocking
 open and close and an ordered submit/reap queue for one producer task. The
@@ -68,7 +68,7 @@ The [video decoder PLL design](../designs/video-pll.md) links to the PLL evidenc
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-36 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+40 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -108,4 +108,8 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1798005297827132139-993a98db` | 2026-12-23 | 3-1 | `a5e692dffd6c` | returned | passed | run_total 19.279 s, sequences 2, pictures 4 frames, stray_irq 0 |
 | `1798006386039714287-8a437e2a` | 2026-12-23 | 3-1 | `36f440eaaace` | returned | passed | run_total 19.091 s, pictures 3 frames, idr_irq 663.5 µs, p1_irq 685.167 µs, p2_irq 691.75 µs, request_to_copy 6841.54 µs, stray_irq 0 |
 | `1798045092125268868-b68b4da4` | 2026-12-23 | 3-1 | `f27ade8fb5ee` | returned | passed | run_total 19.329 s, pictures 2, picture_bytes 460800, first_request_to_copy 1830.88 µs, stray_irqs 0 |
+| `1798051384249629973-d643f36a` | 2026-12-23 | 3-1 | `d62276a3d134` | returned | passed | run_total 22.628 s, pictures 3 frames, picture_bytes 1.3824e+06 B, request_to_final_copy 12092.4 us, stray_irqs 0 |
+| `1798051450904449385-9ed985ec` | 2026-12-23 | 3-1 | `d62276a3d134` | returned | passed | run_total 22.789 s, pictures 3 frames, picture_bytes 3.1104e+06 B, request_to_final_copy 23237.5 us, stray_irqs 0 |
+| `1798051493169353219-1565e609` | 2026-12-23 | 3-1 | `2d8cad6a4d1d` | returned | passed | run_total 24.246 s, pictures 4 frames, picture_bytes 3.31776e+06 B, request_to_final_copy 21464.4 us, stray_irqs 0 |
+| `1798051547635271126-36a00f5c` | 2026-12-23 | 3-1 | `410940c4c0f3` | returned | passed | run_total 21.214 s, pictures 36 frames, output_bytes 1.49197e+06 B, stream_rate 143.3 fps, luma_psnr_min 41.69 dB, latency_median 6962.7 us |
 <!-- evidence-table:end -->

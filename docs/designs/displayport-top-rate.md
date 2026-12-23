@@ -4,13 +4,15 @@ Status: implemented and host-tested. No board run qualifies the rate; the
 retained image has no qualified normal return and stays blocked from
 scheduling.
 
-The fixed four-lane native DisplayPort profile uses 5.4 Gb/s per lane, also
+The four-lane native DisplayPort profile uses 5.4 Gb/s per lane, also
 called HBR2. The pinned Trilinear controller reports that maximum through
 `trilinear_get_max_rate()`, and the pinned Cadence PHY supplies the matching
-rate sequence and signal-level table. Native output is 1280 by 720 at 60 Hz,
-with a 74.25 MHz pixel clock and RGB888 on the link.
+rate sequence and signal-level table. The pixel source selects a progressive 720p or
+1080p CTA timing. The controller checks the exact timing against EDID
+and asks the source to confirm that it has armed that mode before stream
+enable. The link carries RGB888.
 
-The source manifest is `apps/displayport/sources.json`, at Linux revision
+The source manifest is `drivers/display/displayport-sources.json`, at Linux revision
 `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`; source code executes through the
 FreeRTOS adapters. The source maximum comes from `trilinear_dp14.c`, the PHY
 tables from `sunxi-cadence-combophy.c`, and training-pattern selection from
@@ -24,10 +26,14 @@ automatic rate fallback. Channel equalization selects training pattern 3 when
 the sink advertises it and pattern 2 otherwise. The receiver enters training
 before the source.
 
-For the fixed output, the vendor's calculations give bandwidth code 20, MVID
-74250, NVID 540000, transfer-unit word `0x09060040` and secondary-data window
-945. The transfer-unit word describes six whole symbols and nine sixteenths per
-64-symbol unit; the source calculation truncates the fraction.
+The [EDID check](../../checks/display-edid.c) verifies the transport words
+at both pixel clocks. The link uses bandwidth code 20 and NVID 540000.
+Trilinear truncates the fractional symbol count to sixteenths.
+
+| Timing | MVID | Transfer unit | Secondary window in link clocks |
+| --- | ---: | --- | ---: |
+| 720p60 | 74250 | `0x09060040` | 945 |
+| 1080p60 | 148500 | `0x030d0040` | 349 |
 
 An immutable linked rate marker identifies 5400 Mb/s to host preparation.
 Physical analog and SERDES authority must explicitly cover that rate. The

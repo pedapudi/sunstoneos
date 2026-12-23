@@ -5,9 +5,9 @@ kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On port 3-1, 30 fps vision replay and
 1 kHz control met every deadline for one minute while the GPU ran independent
 work. Port 3-3 closed a mono capture and reused its DMA channel for
-stereo playback with the header disabled. On 3-1 the [decoder API](video-decode-os.md#decode-an-h264-or-hevc-sequence)
-returned exact pixels for a 640 × 480 H.264 IDR and two dependent P pictures.
-It also decoded a standalone HEVC IDR twice on one open. Live inputs, external
+stereo playback with the header disabled. On 3-1 the [video engine](status/video.md)
+returned exact pixels for 720p High and 1080p Baseline H.264, and for
+2048 × 1080 HEVC. FFmpeg decoded the board's 36-frame 1080p High stream. Live inputs, external
 timing and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
@@ -20,10 +20,10 @@ a missing network lease from a shell that has not started.
 
 ## Host checks awaiting hardware
 
-The [decoder service](video-decode-os.md) can switch codecs after close.
-The host model accepted saved 720p H.264 High output from the board encoder,
-cropped 1080p Baseline and a 2048 × 1080 HEVC continuation. Check the decoded
-pixels on the board before relying on these streams. Use a padded 1080p
+Verify decoder [codec switching and continuation](video-decode-os.md) on the
+board. The HEVC check starts each submission with an IDR. Submit a dependent
+P picture alone to check that the previous reference survives across calls.
+Use a padded 1080p
 surface for the [G2D](status/display-g2d.md) copy and test 1080p60 HDMI
 with a monitor that advertises it.
 

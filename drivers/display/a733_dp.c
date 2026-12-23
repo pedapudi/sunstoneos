@@ -68,20 +68,18 @@ enum sunstone_display_mode_status a733_dp_mode_valid(const struct sunstone_displ
 {
  if(!sunstone_display_mode_valid(m))return SUNSTONE_MODE_INVALID;
  if(m->flags&SUNSTONE_MODE_INTERLACED)return SUNSTONE_MODE_INTERLACE;
- const struct sunstone_display_mode supported={74250000,1280,720,110,40,220,5,5,20,
-     SUNSTONE_MODE_HSYNC_POSITIVE|SUNSTONE_MODE_VSYNC_POSITIVE};
- return sunstone_display_mode_equal(m,&supported)?SUNSTONE_MODE_OK:SUNSTONE_MODE_UNSUPPORTED_PROFILE;
+ return a733_tv_mode_valid(m)?SUNSTONE_MODE_OK:SUNSTONE_MODE_UNSUPPORTED_PROFILE;
 }
 static void match_mode(void *context,const struct sunstone_display_mode *m)
 {
- int *found=context;
- if(!*found&&a733_dp_mode_valid(m)==SUNSTONE_MODE_OK)*found=1;
+ const struct sunstone_display_mode **wanted=context;
+ if(*wanted&&sunstone_display_mode_equal(*wanted,m))*wanted=NULL;
 }
 static int edid(struct a733_dp *d)
 {
  struct sunstone_edid_info info={0};
  unsigned blocks=1;
- int found=0;
+ const struct sunstone_display_mode *wanted=&d->config.mode;
  for(unsigned block=0;block<blocks;block++){
   uint8_t data[SUNSTONE_EDID_BLOCK_BYTES];
   uint8_t segment=(uint8_t)(block/2),offset=(uint8_t)(block*SUNSTONE_EDID_BLOCK_BYTES);
@@ -96,14 +94,14 @@ static int edid(struct a733_dp *d)
   }
   if(!block&&sunstone_display_edid_blocks(data,&blocks)!=SUNSTONE_EDID_OK)
    return a733_dp_fault(d,A733_DP_EDID);
-  if(sunstone_display_edid_block(data,block,&info,match_mode,&found)!=SUNSTONE_EDID_OK)
+  if(sunstone_display_edid_block(data,block,&info,match_mode,&wanted)!=SUNSTONE_EDID_OK)
    return a733_dp_fault(d,A733_DP_EDID);
   if(d->result.edid_bytes<sizeof(d->result.edid)){
    memcpy(d->result.edid+d->result.edid_bytes,data,sizeof(data));
    d->result.edid_bytes+=sizeof(data);
   }
  }
- return found?1:a733_dp_fault(d,A733_DP_EDID);
+ return wanted?a733_dp_fault(d,A733_DP_EDID):1;
 }
 static int trained(const uint8_t *s,unsigned eq)
 {for(unsigned i=0;i<4;i++)if(((s[i/2]>>((i&1)*4))&(eq?7:1))!=(eq?7:1))return 0;return !eq||(s[2]&1);}
@@ -136,7 +134,29 @@ static int training(struct a733_dp *d,unsigned eq)
 int a733_dp_init(struct a733_dp *d,const struct a733_dp_config *c)
 {
  if(!d||!c||!a733_extents_disjoint_checked((uintptr_t)d,sizeof(*d),(uintptr_t)c,sizeof(*c))||d->self||!c->owner||!c->deadline||c->polarity<1||c->polarity>2||c->apb_hz<10000000||c->apb_hz>400000000||c->apb_hz%1000000||!c->ops.armed||!c->ops.read||!c->ops.write||!c->ops.barrier||!c->ops.now||!c->ops.wait)return 0;
+ if(a733_dp_mode_valid(&c->mode)!=SUNSTONE_MODE_OK)return 0;
  d->self=d;d->config=*c;d->result.retained=1;return 1;
+}
+/* Trilinear DP14, RGB888 over four HBR2 lanes. Use link symbols
+ * in kHz, truncating the TU fraction to sixteenths as the source does. */
+static int video_timing(struct a733_dp *d)
+{
+ const struct sunstone_display_mode *m=&d->config.mode;
+ const unsigned pixel=m->pixel_hz/1000,link=A733_DP_LINK_RATE_MBPS*100;
+ const unsigned hs=m->hsync+m->hback,vs=m->vsync+m->vback;
+ const unsigned symbols=pixel*8*24/(4*link/1000); /* thousandths per 64 symbols */
+ const unsigned tu=64|(symbols/1000)<<16|((symbols%1000)*16/1000)<<24;
+ const struct {unsigned r,v;} video[]={
+  {TR_SRC0_MAIN_STREAM_HTOTAL,m->width+m->hfront+hs},{TR_SRC0_MAIN_STREAM_VTOTAL,m->height+m->vfront+vs},
+  {TR_SRC0_MAIN_STREAM_POLAR,3},{TR_SRC0_MAIN_STREAM_HSW,m->hsync},{TR_SRC0_MAIN_STREAM_VSW,m->vsync},
+  {TR_SRC0_MAIN_STREAM_HRES,m->width},{TR_SRC0_MAIN_STREAM_VRES,m->height},
+  {TR_SRC0_MAIN_STREAM_HSTART,hs},{TR_SRC0_MAIN_STREAM_VSTART,vs},
+  {TR_SRC0_MAIN_STREAM_MISC0,0x20},{TR_SRC0_MAIN_STREAM_MISC1,0},
+  {TR_SRC0_MVID,pixel},{TR_SRC0_NVID,link},{TR_SRC0_USER_PIXEL_CNT,1},{TR_SRC0_USER_DATA_CNT,(m->width*3u+3)/4},
+  {TR_SRC0_MAIN_STREAM_INTERLACE,0},{TR_SRC0_SECOND_DATA_WINDOW,hs*(link/2)/pixel},{TR_SRC0_TU_CONFIG,tu},
+  {TR_SEC0_AUDIO_ENABLE,0},{TR_SECOND_STREAM_ENABLE,0}};
+ for(unsigned i=0;i<sizeof(video)/sizeof(*video);i++)if(!wr(d,video[i].r,video[i].v))return 0;
+ return 1;
 }
 int a733_dp_prepare(struct a733_dp *d)
 {
@@ -162,16 +182,7 @@ int a733_dp_prepare(struct a733_dp *d)
  uint8_t clear=0;
  if(!dpcd_write(d,0x102,&clear,1)||!wr(d,TR_TRAINING_PATTERN_SET,0)||!wr(d,TR_SCRAMBLING_DISABLE,0))goto bad;
  d->result.stage=5;
- const struct {unsigned r,v;} video[]={
-  {TR_SRC0_MAIN_STREAM_HTOTAL,1650},{TR_SRC0_MAIN_STREAM_VTOTAL,750},{TR_SRC0_MAIN_STREAM_POLAR,3},
-  {TR_SRC0_MAIN_STREAM_HSW,40},{TR_SRC0_MAIN_STREAM_VSW,5},{TR_SRC0_MAIN_STREAM_HRES,1280},{TR_SRC0_MAIN_STREAM_VRES,720},
-  {TR_SRC0_MAIN_STREAM_HSTART,260},{TR_SRC0_MAIN_STREAM_VSTART,25},{TR_SRC0_MAIN_STREAM_MISC0,0x20},{TR_SRC0_MAIN_STREAM_MISC1,0},
-  /* Pinned timestamp, secondary-window and transfer-unit calculations for
-   * 74.25 MHz RGB888 at four lanes and 5.4 Gb/s; fractional TU is truncated. */
-  {TR_SRC0_MVID,74250},{TR_SRC0_NVID,A733_DP_LINK_RATE_MBPS*100},{TR_SRC0_USER_PIXEL_CNT,1},{TR_SRC0_USER_DATA_CNT,960},
-  {TR_SRC0_MAIN_STREAM_INTERLACE,0},{TR_SRC0_SECOND_DATA_WINDOW,945},{TR_SRC0_TU_CONFIG,0x09060040},
-  {TR_SEC0_AUDIO_ENABLE,0},{TR_SECOND_STREAM_ENABLE,0}};
- for(unsigned i=0;i<sizeof(video)/sizeof(*video);i++)if(!wr(d,video[i].r,video[i].v))goto bad;
+ if(!video_timing(d))goto bad;
  d->result.state=A733_DP_READY;d->entered=0;return 1;
  badsink:a733_dp_fault(d,A733_DP_SINK);
  bad:if(!d->failed)a733_dp_fault(d,A733_DP_STATUS);d->entered=0;return 0;
@@ -180,7 +191,7 @@ int a733_dp_start(struct a733_dp *d)
 {
  if(!d||d->self!=d||d->entered||d->result.state!=A733_DP_READY||!live(d))return 0;
  d->entered=1;
- if(d->config.ops.armed(d->config.context)!=1){d->entered=0;return a733_dp_fault(d,A733_DP_SOURCE);}
+ if(d->config.ops.armed(d->config.context,&d->config.mode)!=1){d->entered=0;return a733_dp_fault(d,A733_DP_SOURCE);}
  if(!dpcd_read(d,0x202,d->result.link_status,6)||!trained(d->result.link_status,1)||!wr(d,TR_VIDEO_STREAM_ENABLE,1)||d->config.ops.barrier(d->config.context)!=1){d->entered=0;return a733_dp_fault(d,A733_DP_STATUS);}
  d->stream_started=1;d->result.state=A733_DP_ACTIVE;d->entered=0;return 1;
 }

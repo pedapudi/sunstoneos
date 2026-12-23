@@ -26,6 +26,7 @@
 #include "sunstone_deadline.h"
 #include "sunstone_board.h"
 #include "sunstone_display_service.h"
+#include "a733_display_modes.h"
 #include "a733_clock_reference.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -281,14 +282,7 @@ static int edid_byte(unsigned position,uint8_t *out)
 static void visit(void *context,const struct sunstone_display_mode *m)
 {
     (void)context;
-    /* The fixed packet and TCON settings require progressive 16:9,
-     * positive syncs and one of the two RGB8 PHY clocks below. */
-    switch(sunstone_display_cta_vic(m)){
-    case 4: case 19:                         /* 720p60/50 */
-    case 16: case 31: case 32: case 33: case 34: /* 1080p60/50/24/25/30 */
-        break;
-    default:return;
-    }
+    if(!a733_tv_mode_valid(m))return;
     for(unsigned i=0;i<hd.mode_count;++i)
         if(sunstone_display_mode_equal(&hd.modes[i],m)){hd.modes[i].flags|=m->flags&SUNSTONE_MODE_PREFERRED;return;}
     if(hd.mode_count<MODES)hd.modes[hd.mode_count++]=*m;

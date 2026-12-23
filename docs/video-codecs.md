@@ -1,13 +1,11 @@
 # A733 video and image codecs
 
-SunstoneOS exposes baseline JPEG decode and JPEG and H.264 encode through
-public FreeRTOS application interfaces. The [decoder service](video-decode-os.md)
-uses the JPEG parser, hardware-table builder and register executor described
-here. It powers the decoder, owns the interrupt and IOMMU mappings, and copies
-decoded pixels to application memory after completion. H.264 and HEVC decode
-use the same OS owner in separate diagnostic builds. The
-[video status](status/video.md) gives the evidence and scope of each board
-result.
+The [decoder service](video-decode-os.md) supports JPEG, H.264 and
+HEVC. One FreeRTOS owner manages VE0 power, interrupts and IOMMU
+mappings, and returns pixels after completion. Applications can link
+multiple decoders and switch codecs after close. The [encoder](designs/video-encode.md)
+uses VE1 for JPEG and H.264. See [video status](status/video.md) for
+board results.
 
 This document is for engineers implementing FreeRTOS device drivers. A video
 engine (VE) contains several codec register groups. An IOMMU master identifies a
@@ -217,13 +215,13 @@ SunstoneOS.
 | Direction and family | Advertised profile or limit | Runtime reference and native status |
 | --- | --- | --- |
 | JPEG encode | Baseline, 64-megapixel snapshots, 4K at 15 fps; 4:2:0/4:2:2/4:4:4, grayscale | Public OS encoder for NV12, NV21, I420 and YV12. Board test grid spans 64 by 64 through 1920 by 1080, with quality settings from 10 to 99. |
-| H.264 encode | Baseline/Main/High, level 4.2, up to 4K at 30 fps | Public OS encoder for fixed-QP High-profile streams, demonstrated at VGA and 720p. Rate control and other profiles remain open. The manual’s level and resolution combination needs clarification. |
+| H.264 encode | Baseline/Main/High, level 4.2, up to 4K at 30 fps | Public OS encoder for fixed-QP High-profile streams, demonstrated at VGA, 720p and 1080p. Rate control and other profiles remain open. The manual’s level and resolution combination needs clarification. |
 | H.265 encode | Main, level 5 Main Tier, 4K at 30 fps | Encoder libraries present. Native unsupported. |
 | MJPEG decode | Up to 16384 by 16384, 1080p at 60 fps | The OS accepts baseline YCbCr 4:2:0 and horizontal 4:2:2. [Board evidence](status/video.md) covers sizes through 1920 by 1080. |
-| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) produced exact 640-by-480 Main 8-bit IDR/P output. The driver accepts other sizes and retains the preceding picture across calls. Board verification remains open for both. Main 10 remains unsupported. |
+| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) produced exact Main 8-bit IDR/P output at 640 × 480 and 2048 × 1080. Retaining the preceding picture across calls has host coverage. Main 10 remains unsupported. |
 | VP9 decode | Profiles 0/2, level 6.1, 8192 by 8192 at 24 fps | `libawvp9HwAL.so`. Native unsupported. |
 | AVS2 decode | 8192 by 4608 at 24 fps | `libawavs2.so`. Native unsupported. |
-| H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) produced exact 48-by-32 Baseline IDR/P and 640-by-480 IDR/P/P output. The parser accepts progressive Baseline and High with CAVLC and one reference through 1920 × 1088 coded. Larger pictures, CABAC and multiple references remain open. |
+| H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) returned exact pixels through 1080p Baseline and 720p High. The parser accepts progressive Baseline and High with CAVLC and one reference through 1920 × 1088 coded. Larger pictures, CABAC and multiple references remain open. |
 | H.263, MPEG-4 SP/ASP level 5, XVID, Sorenson decode | 1080p at 60 fps | MPEG-4 family libraries present. Per-format paths need derivation. |
 | MPEG-1/2 decode | 1080p at 60 fps | `libawmpeg2.so`. Native unsupported. |
 | VP8 decode | 1080p at 60 fps | `libawvp8.so`. Native unsupported. |

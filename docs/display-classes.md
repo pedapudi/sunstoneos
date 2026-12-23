@@ -40,9 +40,10 @@ samples. The OS display service uses its own hot-plug and EDID handling.
 
 An explicit mode request never selects a different timing as a fallback. Automatic
 selection checks preferred modes first, then the remaining discovered timings.
-Admission does not program a clock. The DisplayPort component admits its
-720p60 profile by visiting timings as it reads each advertised block. Its
-copied result retains up to two blocks for diagnostics.
+Admission does not program a clock. The DisplayPort component checks the
+requested timing as it reads every advertised block. HDMI and DisplayPort
+accept 720p at 50 or 60 Hz and 1080p at 24, 25, 30, 50 or 60 Hz.
+DisplayPort keeps the first two blocks for diagnostics.
 
 DSI conversion takes explicit high-speed and low-speed clock rates and passes
 the resulting timing through the PLL, packet and TCON checks. Unsupported

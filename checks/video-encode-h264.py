@@ -38,13 +38,13 @@ CHECK_INPUTS = ['drivers/video/a733_video_h264_encode.c', 'include/a733_video_h2
                 'tools/h264-encode-trace.py', 'drivers/video/a733_video_jpeg_encode.c']
 EXECUTOR = 'drivers/video/a733_video_h264_encode.c'
 # (width, height, stride, format)
-GRID = ([(w, h, w, 0) for w, h in [(96, 48), (96, 96), (100, 50), (130, 66), (144, 96), (160, 96), (176, 144), (192, 128), (194, 96),
+GRID = ([(w, h, w, 0) for w, h in [(72, 48), (96, 96), (100, 50), (130, 66), (144, 96), (160, 96), (176, 144), (192, 128), (194, 96),
                                    (208, 96), (226, 96), (256, 144), (320, 240), (352, 288), (384, 216), (512, 384), (640, 360), (640, 480),
                                    (704, 576), (800, 600), (960, 540), (1024, 768), (1280, 720), (1280, 960), (1920, 1080),
                                    (1920, 1088), (2048, 1152), (2560, 1440), (3840, 2160), (4096, 2304), (98, 64), (2000, 100)]]
         + [(640, 480, 640, f) for f in (1, 2, 3)]
         + [(640, 480, 704, 0), (1280, 720, 1536, 2), (100, 50, 112, 3), (96, 96, 128, 1)])
-REFUSED = [(94, 96, 94, 0), (96, 46, 96, 0), (97, 96, 97, 0), (96, 97, 96, 0), (640, 480, 639, 0), (640, 480, 640, 4), (0, 480, 0, 0),
+REFUSED = [(70, 48, 70, 0), (96, 46, 96, 0), (97, 96, 97, 0), (96, 97, 96, 0), (640, 480, 639, 0), (640, 480, 640, 4), (0, 480, 0, 0),
            (4098, 2304, 4098, 0), (4096, 2306, 4096, 0), (8192, 4320, 8192, 0), (640, 480, 8193, 0)]
 MUTANTS = [
     ('the chroma plane of 64-row groups', '(((h16+127u)&~127u)*pitch)>>1', '(((h16+63u)&~63u)*pitch)>>1'),
@@ -73,7 +73,7 @@ MUTANTS = [
     ('the chroma source from the width, not the stride', 'luma=job->stride*h', 'luma=w*h'),
     ('the third source plane a half beyond the second', 'input+luma+luma/4u', 'input+luma+luma/2u'),
     ('an odd side admitted', '((width|height)&1u)||', ''),
-    ('a width below 96 admitted', 'width<A733_H264_ENCODE_MIN_WIDTH||', ''),
+    ('a width below 72 admitted', 'width<A733_H264_ENCODE_MIN_WIDTH||', ''),
     ('a size above the level limit admitted', '>A733_H264_ENCODE_MAX_MACROBLOCKS)return 0', '>4u*A733_H264_ENCODE_MAX_MACROBLOCKS)return 0'),
 ]
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

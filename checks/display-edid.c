@@ -58,8 +58,9 @@ struct aux_model {
     uint64_t now;
     unsigned address, segment, offset, block, reply_count, reply_bytes, requests;
     unsigned pending_byte, mot;
+    uint32_t video[0x904/4];
 };
-static int armed(void *ctx){(void)ctx;return 0;} /* the check never starts the stream */
+static int armed(void *ctx,const struct sunstone_display_mode *m){(void)ctx;(void)m;return 0;} /* the check never starts the stream */
 static int barrier(void *ctx){(void)ctx;return 1;}
 static int clock_us(void *ctx,uint64_t *now){*now=++((struct aux_model *)ctx)->now;return 1;}
 static int wait_us(void *ctx,uint32_t us,uint64_t deadline)
@@ -88,6 +89,10 @@ static int write_reg(void *ctx,uintptr_t address,unsigned width,uint32_t value)
 {
     struct aux_model *m=ctx;
     assert(width==4);
+    if(address>=A733_DP_BASE+TR_SECOND_STREAM_ENABLE&&address<=A733_DP_BASE+TR_SEC0_AUDIO_ENABLE){
+        m->video[(address-A733_DP_BASE)/4]=value;
+        return 1;
+    }
     switch(address-A733_DP_BASE){
     case TR_AUX_ADDRESS: m->address=value;return 1;
     case TR_AUX_WRITE_FIFO: m->pending_byte=value;return 1;
@@ -118,18 +123,29 @@ static int write_reg(void *ctx,uintptr_t address,unsigned width,uint32_t value)
     default: assert(0);return 0;
     }
 }
-static void check_aux(int want,unsigned blocks)
+static void check_aux(struct sunstone_display_mode mode,int want,unsigned blocks)
 {
     struct aux_model model={0};
     struct a733_dp controller={0};
     const struct a733_dp_config config={
         .ops={armed,read_reg,write_reg,barrier,clock_us,wait_us},.context=&model,
-        .owner=1,.deadline=10000000,.polarity=1,.apb_hz=24000000,
+        .mode=mode,.owner=1,.deadline=10000000,.polarity=1,.apb_hz=24000000,
     };
     assert(a733_dp_init(&controller,&config));
     assert(edid(&controller)==want&&model.block==blocks&&!model.mot);
     assert(model.requests==blocks*9+(blocks>2?blocks-2:0));
-    if(want)assert(controller.result.edid_bytes==256&&!memcmp(controller.result.edid,source,256));
+    if(want){
+        assert(controller.result.edid_bytes==256&&!memcmp(controller.result.edid,source,256));
+        assert(video_timing(&controller));
+        const uint32_t *v=model.video;
+        int hd=mode.width==1920;
+        assert(v[TR_SRC0_MAIN_STREAM_HTOTAL/4]==(hd?2200u:1650u));
+        assert(v[TR_SRC0_MAIN_STREAM_VTOTAL/4]==(hd?1125u:750u));
+        assert(v[TR_SRC0_MVID/4]==(hd?148500u:74250u)&&v[TR_SRC0_NVID/4]==540000);
+        assert(v[TR_SRC0_USER_DATA_CNT/4]==(hd?1440u:960u));
+        assert(v[TR_SRC0_SECOND_DATA_WINDOW/4]==(hd?349u:945u));
+        assert(v[TR_SRC0_TU_CONFIG/4]==(hd?0x030d0040u:0x09060040u));
+    }
     else assert(controller.result.error==A733_DP_EDID&&controller.result.retained);
 }
 int main(void)
@@ -154,16 +170,25 @@ int main(void)
     assert(sunstone_display_get_modes(&connector,1,scratch,sizeof(scratch),&modes));
     assert(sunstone_display_choose(&connector,&modes,NULL,&selected)==SUNSTONE_MODE_OK);
     assert(selected.width==1280&&selected.height==720);
+    const struct sunstone_display_mode original=selected;
     ++generation;
     assert(sunstone_display_detect(&connector,2));
     assert(sunstone_display_choose(&connector,&modes,NULL,&selected)==SUNSTONE_MODE_LINK);
 
-    check_aux(1,BLOCKS);
+    check_aux(original,1,BLOCKS);
+    uint8_t *last=source+(BLOCKS-1)*BLOCK;
+    last[5]=0x90; /* Preferred VIC 16 replaces VIC 4. */
+    seal(last);
+    check_aux(original,0,BLOCKS);
+    assert(sunstone_display_get_modes(&connector,3,scratch,sizeof(scratch),&modes));
+    assert(sunstone_display_choose(&connector,&modes,NULL,&selected)==SUNSTONE_MODE_OK);
+    assert(selected.width==1920&&selected.height==1080);
+    check_aux(selected,1,BLOCKS);
     source[sizeof(source)-1]^=1;
     assert(sunstone_display_edid_scan(source,sizeof(source),&info,NULL,NULL)==SUNSTONE_EDID_CHECKSUM);
     assert(info.mode_count==BLOCKS-1);
-    check_aux(0,BLOCKS);
+    check_aux(selected,0,BLOCKS);
     source[BLOCK-1]^=1;
-    check_aux(0,1);
-    puts("PASS 256 EDID blocks, 255 timings, final-block DP admission, checksum and length refusals");
+    check_aux(selected,0,1);
+    puts("PASS 256 EDID blocks, 255 timings, 720p and 1080p DP transport words, checksum and length refusals");
 }

@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef SUNSTONE_A733_DP_H
 #define SUNSTONE_A733_DP_H
+#include "sunstone_display.h"
 #include <stdint.h>
 #include <stddef.h>
 #define A733_DP_BASE UINT32_C(0x05740000)
 #define A733_DP_PAD_BASE UINT32_C(0x05760000)
 #define A733_DP_TV_BASE UINT32_C(0x05731000)
 #define A733_DP_TOP_BASE UINT32_C(0x05510000)
-/* Closed profile: four DP-only lanes, 5.4Gb/s, RGB888 720p60, one immutable
+/* Four DP-only lanes, 5.4 Gb/s, RGB888 720p or 1080p, one immutable
  * DE1 RGB565 surface. Source-dependent physical admission belongs to native
  * construction. Callback success is exactly1; failure permanently retains. */
 enum a733_dp_error { A733_DP_OK,A733_DP_ARGUMENT,
@@ -25,7 +26,8 @@ struct a733_dp_result {
 };
 _Static_assert(sizeof(struct a733_dp_result)==352,"DP copied controller result");
 struct a733_dp_ops {
-    int (*armed)(void *); /* 1 once the display engine scanning out the surface is armed (immutable): the stream may start. */
+    /* Return 1 only when scanout is armed for this exact timing. */
+    int (*armed)(void *,const struct sunstone_display_mode *);
     int (*read)(void *,uintptr_t,unsigned,uint32_t *);
     int (*write)(void *,uintptr_t,unsigned,uint32_t);
     int (*barrier)(void *);
@@ -37,6 +39,7 @@ struct a733_dp_config {
     void *context;
     uint64_t owner,deadline;
     uint32_t polarity,apb_hz;
+    struct sunstone_display_mode mode; /* authorized source timing, checked against EDID */
 };
 struct a733_dp {
     struct a733_dp *self;

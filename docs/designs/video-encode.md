@@ -2,7 +2,7 @@
 
 The OS encoder service uses PLL_VE1 at 624 MHz and receives completion on
 INTID 80. Board runs cover cold start, JPEG encoding and H.264 streams at
-640 by 480 and 1280 by 720. The [video status](../status/video.md) identifies
+640 by 480, 1280 by 720 and 1920 by 1080. The [video status](../status/video.md) identifies
 the evidence and its scope.
 
 ## Purpose and shape
@@ -319,10 +319,11 @@ The device idles 25 us between pictures. The digest of the file is now optional 
 `H264EncEncodeVer2`) in isolated Unicorn for a picture of any size, stride and format, with the parameters of the stage 1 reference: CAVLC, fixed
 QP 26, 30 frames a second, one reference picture, a 2,000,000 bits a second rate, the level that the picture needs, a 4 MiB output ring (a 1 MiB ring
 fails the library's own free-space guard) and, by default, profile 100. It is the stage 3 reference model of 2026-10-21 with its inputs generated. It
-records every register write, every allocation and, after each picture, the memory. A picture from 96 by 48 up to 4096 by 2304 encodes (an IDR and a P
-picture: 72 writes each). The library fails to initialise at 64 by 64, 96 by 32 and 2048 by 16 (it accepts 72 by 96 and 96 by 48); the executor starts at 96 by 48 as a limit of this stage, and the
-level table of the model ends at 36,864 macroblocks (level 5.2), so those are the executor's limits, refused rather than approximated. The sides must be
-even, because the stream crops in units of two pixels.
+records every register write, every allocation and, after each picture, the memory.
+The pinned encoder checks for width above 71 and height above 47 in
+`h264CheckCapability` at `0x1fcc0`. The service accepts even sides from
+72 × 48 because 4:2:0 crops use two-pixel units. The level table ends
+at 36,864 macroblocks (level 5.2).
 
 The executor (`drivers/video/a733_video_h264_encode.c`) takes everything from the picture, and `checks/video-encode-h264.py` requires it to equal
 the library for 39 pictures (sizes that are and are not multiples of 16, strides beyond the width, the four formats; the buffer sizes, the 68
@@ -348,7 +349,7 @@ mw and mh in macroblocks, and pitch = w16 rounded up to 32:
 | Miscellaneous | 500 + 12 * mh (0x25324) |
 
 The library allocates the auxiliary buffers only when a field it sets at open (offset 0x268 of its state) exceeds 5,734, and the second line buffer only when that
-field exceeds 131,087 or the width reaches 2048. The harness leaves the field above both for every size of the grid, including 96 by 48. I did not identify what the field
+field exceeds 131,087 or the width reaches 2048. The harness leaves the field above both for every size of the grid, including 72 by 48. I did not identify what the field
 holds (it is not the pixel count); the executor is the configuration in which both are allocated.
 
 ### What the device writes into the miscellaneous buffer, and what it does not need
