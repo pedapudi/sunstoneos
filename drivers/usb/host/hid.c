@@ -219,6 +219,14 @@ static void union_state(const struct sunstone_usb_hid *h,uint8_t keys[32],uint32
         *buttons|=h->layout->report[r].buttons;
     }
 }
+static void ordinary_keys(struct sunstone_usb_hid *h,unsigned id,const uint8_t held[32],const uint8_t other[32],int press)
+{
+    for(unsigned i=0;i<32;++i){
+        if(i==0xe0/8)continue; /* Modifier byte */
+        for(unsigned changed=held[i]&~other[i];changed;changed&=changed-1)
+            event(h,SUNSTONE_HID_KEY,id,8*i+__builtin_ctz(changed),press,0,0,0);
+    }
+}
 int sunstone_usb_hid_report(struct sunstone_usb_hid *h,uint64_t generation,const uint8_t *p,size_t bytes)
 {
     if(!h||!h->mounted||generation!=h->generation||!p||!bytes)return 0;
@@ -257,7 +265,11 @@ int sunstone_usb_hid_report(struct sunstone_usb_hid *h,uint64_t generation,const
     if(x<INT32_MIN||x>INT32_MAX||y<INT32_MIN||y>INT32_MAX||wheel<INT32_MIN||wheel>INT32_MAX)return 0;
     union_state(h,before,&old_buttons);memcpy(layout->report[r].keys,keys,32);layout->report[r].buttons=buttons;
     union_state(h,after,&new_buttons);
-    for(unsigned u=4;u<256;++u)if(bit(before,u)!=bit(after,u))event(h,SUNSTONE_HID_KEY,id,u,bit(after,u),0,0,0);
+    /* Free slots in the six-key snapshot and update modifiers before
+     * reporting new presses from the same chord. */
+    ordinary_keys(h,id,before,after,0);
+    for(unsigned u=0xe0;u<=0xe7;++u)if(bit(before,u)!=bit(after,u))event(h,SUNSTONE_HID_KEY,id,u,bit(after,u),0,0,0);
+    ordinary_keys(h,id,after,before,1);
     for(unsigned u=0;u<32;++u)if(((old_buttons^new_buttons)>>u)&1)event(h,SUNSTONE_HID_BUTTON,id,u+1,(new_buttons>>u)&1,0,0,0);
     if(x||y||wheel)event(h,SUNSTONE_HID_MOTION,id,0,0,(int)x,(int)y,(int)wheel);
     return 1;
