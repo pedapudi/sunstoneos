@@ -432,13 +432,18 @@ static int irq_resume(void)
 }
 
 
+/* A failed restart or an uncollected DMA read leaves the session unsafe
+ * for further I/O. Only a proven close can release the DMA memory. */
+static void retire_media(void)
+{
+    bounds.state = A733_BOUNDS_CLOSED;
+    atomic_store_explicit(&write_policy, SD_MEDIA_RETIRED, memory_order_release);
+}
 /* A recovery that did not complete (stages 37 to 40) leaves the fault that began it: os_sd_diag[1] is the core's error, protocol step and interrupt status at the first failed
  * request, and os_sd_diag[2] the platform's result in 2:0, its fault flag and the rest as sd_note.h os_sd_recover_aux lays them out, for the record's aux field. */
 static int recover_fail(unsigned stage, enum a733_mmc_platform_result r)
 {
-    /* A failed restart leaves the media identity or controller state uncertain. Retire the existing device. */
-    bounds.state = A733_BOUNDS_CLOSED;
-    atomic_store_explicit(&write_policy, SD_MEDIA_RETIRED, memory_order_release);
+    retire_media();
     int rc = DIAG(stage, first_fault_detail);
     os_sd_diag[2] = os_sd_recover_aux((unsigned)r, platform.fault ? 1u : 0u, (board_live_refusal() >> 28) & 7u, now_us() >= OS_NO_DEADLINE_US ? 1u : 0u,
                                       first_fault_piece, first_fault_idst, r != A733_MMC_PENDING && r != A733_MMC_BUSY);
@@ -512,12 +517,17 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
         if (r == A733_MMC_ERROR && attempt < A733_MMC_RECOVERIES && recover_blocking()) continue;      /* identify again or step down, then the same request again */
         break;
     }
-    if (r != A733_MMC_COMPLETE) return DIAG(31, PLATX(r));
+    if (r != A733_MMC_COMPLETE) {
+        /* A stop can deny recovery before the first restart. */
+        retire_media();
+        return DIAG(31, PLATX(r));
+    }
     do {
-        if(!sd_time_left(deadline))return DIAG(32,PLATX(A733_MMC_ERROR));
+        if (!sd_time_left(deadline)) { r = A733_MMC_ERROR; break; }
         r=a733_mmc_platform_take(&platform,&result,sd_deadline(deadline));
     } while(r==A733_MMC_BUSY);
     if (r == A733_MMC_READY && result.error == SUNXI_MMC_OK && result.received == count * 512u) return 1;
+    retire_media();
     return DIAG(32, PLATX(r));
 }
 static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
