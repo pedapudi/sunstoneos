@@ -43,8 +43,6 @@ int ss_fs_init_files(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size
     *fs = (struct ss_fs){.volume = v, .pool = pool, .pool_buffers = pool_buffers, .buffer_bytes = buffer_bytes};
     return 0;
 }
-int ss_fs_init(struct ss_fs *fs, struct fwr_volume *v, uint8_t *pool, size_t buffer_bytes)
-{ return ss_fs_init_files(fs, v, pool, buffer_bytes, SS_FS_MAX_FILES); }
 
 #define FD_BASE 3
 static struct ss_fs_file *get(struct ss_fs *fs, int fd)

@@ -16,9 +16,6 @@
 /* The first size of a write buffer that comes from the heap; it grows with what the file buffers, up to buffer_bytes. */
 #define SS_FS_FIRST_BUFFER 4096u
 
-/* Number of buffers supplied to the legacy ss_fs_init entry point. */
-#define SS_FS_MAX_FILES 8u
-
 /* open flags (the values newlib uses on AArch64 bare metal) */
 #define SS_O_RDONLY 0x0000
 #define SS_O_WRONLY 0x0001
@@ -47,8 +44,6 @@ struct ss_fs {
 
 struct ss_stat { uint64_t size; int is_directory; };
 
-/* Legacy initializer for a pool of SS_FS_MAX_FILES buffers. */
-int ss_fs_init(struct ss_fs *, struct fwr_volume *, uint8_t *pool, size_t buffer_bytes);
 /* Supply an optional pool of pool_buffers write buffers, each buffer_bytes long.
  * Write opens use the pool first, then allocate from the heap. A pool buffer is buffer_bytes
  * long; a heap buffer starts at SS_FS_FIRST_BUFFER and grows as the file buffers more, up to

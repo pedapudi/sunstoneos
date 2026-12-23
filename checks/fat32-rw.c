@@ -273,8 +273,6 @@ static int cmd_accounting(const char *img, uint64_t base, uint64_t sectors, uint
     return bad || writes_without_yield ? 1 : 0;
 }
 
-static uint8_t posix_pool[SS_FS_MAX_FILES][1 << 16] __attribute__((aligned(64)));
-
 static int file_equals(struct fwr_volume *v, const char *path, uint64_t seed, uint64_t size)
 {
     uint8_t got[4096], want[4096];
@@ -385,8 +383,10 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     model_regions();
     struct fwr_config cfg = make_config(base, sectors, au, 256);
     static struct fwr_volume v; static struct ss_fs fs;
+    static uint8_t pool[8][1 << 16] __attribute__((aligned(64)));
     assert(!fwr_mount(&v, &cfg));
-    assert(!ss_fs_init(&fs, &v, &posix_pool[0][0], sizeof posix_pool[0]));
+    assert(!ss_fs_init_files(&fs, &v, &pool[0][0], sizeof pool[0],
+                             sizeof pool / sizeof pool[0]));
     unsigned fails = 0;
 #define T(cond, what) do { if (!(cond)) { printf("posix FAIL %s\n", what); ++fails; } } while (0)
     uint8_t buf[3000];
