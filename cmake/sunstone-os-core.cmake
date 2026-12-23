@@ -202,7 +202,7 @@ set(os_added apps/os/main.c apps/os/admission.c apps/os/identity.c apps/os/dram-
 # writes only inside the card's fence, built from the card's partition table (drivers/storage/a733_storage_fence.c).
 list(APPEND os_added apps/os/sd_owner.c drivers/storage/a733_storage_bounds.c drivers/storage/a733_storage_fence.c drivers/storage/storage_wait.c)
 # The USB host and its class services take their non-cacheable memory from the ledger (apps/os/usb-memory.c).
-list(APPEND os_added apps/os/usb-memory.c)
+list(APPEND os_added apps/os/usb-memory.c apps/os/usb-can.c drivers/can/slcan.c drivers/can/mcp2515.c)
 # The device services that the standalone images used to drive (docs/os-device-services.md), each an optional service
 # whose owner runs the application's calls (apps/os/device-owner.c).
 list(APPEND os_added apps/os/device-owner.c apps/os/adc.c)
@@ -250,7 +250,8 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/drivers/usb/host/ser
   --source "${TINYUSB_DIR}/src/class/cdc/cdc_host.c" --output "${os_cdc_source}" COMMAND_ERROR_IS_FATAL ANY)
 set(os_host_class_sources "${os_root}/drivers/usb/host/hid.c" "${os_root}/drivers/usb/host/serial.c"
   "${os_root}/drivers/usb/host/uvc.c" "${os_root}/drivers/usb/host/uvc-camera.c"
-  "${os_root}/drivers/usb/host/serial-native.c")
+  "${os_root}/drivers/usb/host/serial-native.c"
+  "${os_root}/drivers/usb/host/gs-usb.c" "${os_root}/drivers/usb/host/gs-wire.c")
 set(os_host_sources "${os_root}/drivers/usb/a733_xhci_tinyusb.c" "${os_usb_host}/hub-native.c"
   "${os_host_tiny}/tusb.c" "${os_host_tiny}/host/usbh.c" "${os_host_tiny}/class/msc/msc_host.c"
   "${os_host_tiny}/class/hid/hid_host.c" "${os_host_tiny}/common/tusb_fifo.c")
@@ -260,7 +261,7 @@ set_property(TARGET a733-os-usb2-host PROPERTY COMPILE_OPTIONS -march=armv8-a -m
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse
   "$<$<COMPILE_LANGUAGE:C>:SHELL:-Xclang -fstack-clash-protection -mstack-probe-size=4096;-Wframe-larger-than=8192;-Werror=frame-larger-than>")
 target_compile_options(a733-os-usb2-host PRIVATE -include "${os_root}/apps/os/host-symbols.h")
-target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_OS_HOST=1
+target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_CAN=1
   SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
 set_source_files_properties("${os_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
   PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
@@ -684,7 +685,7 @@ if(SUNSTONE_UMEM_TEST_WINDOW)
 endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, a733-os-usb2-host above)
 # with the interrupt-completed host; an application opens them. Their memory is the ledger's.
-target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_HOST_MEMORY=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_CAN=1 SUNSTONE_USB_HOST_MEMORY=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_A733_RADIO_IRQ=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1

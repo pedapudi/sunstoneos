@@ -11,7 +11,7 @@ GATE_RUNS = [
     ['--output', '{output}', '--port', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/portable/GCC/AArch64'],
 ]
 
-CASES = ['gs-usb', 'wide-hub', 'nested-acm', 'nested-msc', 'nested-many-luns', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
+CASES = ['gs-usb', 'gs-usb-unplug', 'gs-usb-halt', 'wide-hub', 'nested-acm', 'nested-msc', 'nested-many-luns', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
          'nested-refused', 'third-tier',
          'bus-hub', 'bus-self-tier', 'bus-refused', 'bus-budget', 'bus-leaf-power', 'bus-status-mismatch',
          'bus-bus-tier', 'bus-self-tier-heavy',
@@ -80,7 +80,7 @@ def main():
             raise SystemExit(f'{case} failed; see {out/(case+".log")}')
     # The same adapter and core compile for the native target.
     native = [compiler, '--target=aarch64-none-elf', '-march=armv8-a', '-mstrict-align', '-mgeneral-regs-only',
-              '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-builtin', '-DSUNSTONE_USB_OS_HOST=1']+['-I'+str(i) for i in includes+[root/'runtime/include', root/'platform/a733', freertos, a.port]]
+              '-std=gnu11', '-O2', '-g', '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-builtin', '-DSUNSTONE_USB_OS_HOST=1', '-DSUNSTONE_USB_CAN=1']+['-I'+str(i) for i in includes+[root/'runtime/include', root/'platform/a733', freertos, a.port]]
     for i, unit in enumerate([root/'drivers/usb/a733_xhci.c', root/'drivers/usb/a733_xhci_tinyusb.c']):
         run('native-'+str(i), native+['-c', unit, '-o', out/('native-'+str(i)+'.o')])
     result = {'result': 'PASS', 'cases': a.cases, 'hardware_access': False,

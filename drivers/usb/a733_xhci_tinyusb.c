@@ -1216,7 +1216,7 @@ enum { HALT_IDLE,HALT_CLEAR_DUE,HALT_CLEARING,HALT_REARM_DUE,HALT_REARMED };
 #define HALT_RECORDS A733_XHCI_DMA_ENDPOINTS
 #define HALT_RETRY_MAX_MS 1000u
 static struct halt_record {
-    unsigned used,state,address,endpoint,direct,bytes,moved,retry_ms;
+    unsigned used,state,address,endpoint,direct,bytes,moved,retry_ms,cancelled;
     uint8_t *buffer;
     uint64_t retry_at,ticket;
     struct a733_xhci_notice event;
@@ -1269,7 +1269,9 @@ static int halt_notice(const struct a733_xhci_notice *event)
     if(kind!=TUSB_XFER_BULK&&kind!=TUSB_XFER_INTERRUPT)return 0;
     if(h->state!=HALT_IDLE&&h->state!=HALT_REARMED){lost();return 1;}
     if(event->bytes>h->bytes-h->moved){lost();return 1;}
-    h->moved+=event->bytes;h->event=*event;h->state=HALT_CLEAR_DUE;h->retry_at=0;return 1;
+    h->moved+=event->bytes;h->event=*event;
+    if(h->cancelled){halt_finish(h,3);return 1;}
+    h->state=HALT_CLEAR_DUE;h->retry_at=0;return 1;
 }
 static void halt_cleared(tuh_xfer_t *xfer)
 {
@@ -1292,7 +1294,13 @@ static void halt_cleared(tuh_xfer_t *xfer)
 static int halt_abort(unsigned address,unsigned endpoint,unsigned deliver)
 {
     struct halt_record *h=halt_find(address,endpoint);
-    if(!h||h->state==HALT_IDLE||h->state==HALT_REARMED)return 0;
+    if(!h)return 0;
+    if(h->state==HALT_IDLE||h->state==HALT_REARMED){
+        /* An error can beat Stop Endpoint. The core reports that error
+         * after reset. Never rearm a transfer its caller cancelled. */
+        if(deliver)h->cancelled=1;
+        return 0;
+    }
     if(deliver)halt_finish(h,3);else {h->state=HALT_IDLE;h->moved=0;h->retry_ms=0;}
     return 1;
 }

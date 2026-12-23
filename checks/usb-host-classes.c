@@ -223,6 +223,7 @@ static int described(struct dev *d,unsigned dci,unsigned type,unsigned packet,un
     return 0;
 }
 static int reachable(const struct dev *d){for(;d;d=d->parent)if(!d->present)return 0;return 1;}
+static unsigned halt_during_stop;
 static void command(const uint8_t *t,uint64_t pointer)
 {
     unsigned kind=(get32(t+12)>>10)&63,slot=get32(t+12)>>24,dci=(get32(t+12)>>16)&31,code=1;
@@ -273,15 +274,27 @@ static void command(const uint8_t *t,uint64_t pointer)
         else{
             /* Stop on a TD posts Stopped; with no TD, Stopped - Length Invalid. */
             const uint8_t *trb=cpu(e->deq,16);unsigned ready=(get32(trb+12)&1)==e->cycle;
-            event(32,e->deq,ready?26:27,ready?get32(trb+8)&0x1ffff:0,dci,slot);
-            e->state=3;
+            if(ready&&e->type==6&&has("gs-usb-halt")){
+                /* The transfer fails just ahead of Stop Endpoint. */
+                event(32,e->deq,4,get32(trb+8)&0x1ffff,dci,slot);
+                e->state=2;code=19;++halt_during_stop;
+            }else{
+                event(32,e->deq,ready?26:27,ready?get32(trb+8)&0x1ffff:0,dci,slot);
+                e->state=3;
+            }
+            e->kick=0;
         }
         put32(c,(get32(c)&~7u)|e->state);put64(c+8,e->deq|e->cycle);
     }else if(kind==10){
         if(disable_count<8)disables[disable_count++]=slot;
         if(slots[slot]&&slots[slot]->slot==slot)slots[slot]->slot=0;
         slots[slot]=NULL;slot_used&=~BIT(slot);memset(eps[slot],0,sizeof(eps[slot]));
-    }else if(kind==16){eps[slot][dci].deq=parameter&~UINT64_C(15);eps[slot][dci].cycle=parameter&1;}
+    }else if(kind==16){
+        uint8_t *c=output(slot)+64*dci;
+        assert((get32(c)&7)==3);
+        put64(c+8,parameter);
+        eps[slot][dci].deq=parameter&~UINT64_C(15);eps[slot][dci].cycle=parameter&1;
+    }
     else FAIL("unexpected command %u",kind);
     event(33,pointer,code,0,0,slot);
 }
@@ -348,7 +361,7 @@ static int request(struct dev *d)
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
     }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=unfit("invalid-lun")?16:has("many-luns")?15:0;}
     else if(d->kind==CANDLELIGHT&&(s[0]&0x40)){
-        assert(d->configured&&can_step<6&&!memcmp(s,can_setup[can_step],8));
+        assert(d->configured&&can_step<=6&&!memcmp(s,can_setup[can_step==6?2:can_step],8));
         if(s[0]&0x80){
             const uint32_t config[]={0,2,1},limits[]={0,48000000,1,16,1,8,4,1,1024,1};
             for(unsigned i=0;i<length;i+=4)put32(d->data+i,(s[1]==5?config:limits)[i/4]);
@@ -424,6 +437,7 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
                 assert(e->type==6&&length>=20);
                 if(!d->echo||d->echo==CAN_ECHO_HELD)return;
                 memcpy(buffer,d->echo==CAN_RX_READY?rx:d->data,20);
+                if(d->echo==CAN_ECHO_READY)buffer[10]=1; /* RX overflow reported with the echo. */
                 d->echo=d->echo==CAN_RX_READY?CAN_ECHO_HELD:0;
                 complete(slot,dci,e,t,length>20?13:1,length-20);
             }
@@ -708,8 +722,18 @@ static void can_session(void)
     assert(root->echo==CAN_ECHO_HELD&&ss_usb_can_write_result()==0);
     root->echo=CAN_ECHO_READY;result=0;
     for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result();}
-    assert(result==1&&!root->echo&&ss_usb_can_read(&rx)==0);
-
+    assert(result==1&&!root->echo&&ss_usb_can_read(&rx)==1);
+    assert(rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW)&&!rx.length&&ss_usb_can_read(&rx)==0);
+    if (!has("unplug")) {
+        /* Finish just after posting a second frame. Do not submit it, and wait
+         * for the pending IN to drain and the adapter to acknowledge RESET. */
+        assert(ss_usb_can_write(&tx)==1);
+        os_usb_service_retire();os_usb_service_dispatch();
+        assert(!os_usb_service_idle());
+        for(unsigned i=0;i<20000&&!os_usb_service_idle();++i)can_poll();
+        assert(os_usb_service_idle()&&can_step==7&&!root->echo);
+        assert(halt_during_stop==(unsigned)has("gs-usb-halt"));
+    }
     unplug_root();
     for(unsigned i=0;i<30000&&root->slot;++i)can_poll();
     assert(!root->slot&&ss_usb_can_read(&rx)==-1);

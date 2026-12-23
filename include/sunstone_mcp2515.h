@@ -15,7 +15,7 @@ extern "C" {
  * deliver invalid traffic (MCP2515 data sheet section 10.3).
  * Open and close return 1 on success or -1 on failure. Close abandons any
  * pending transmission, which might already have reached the bus. A failed
- * close cannot establish that the external controller is silent. */
+ * open or close cannot establish that the external controller is silent. */
 int ss_mcp2515_open(const struct ss_can_config *config, uint32_t oscillator_hz,
                     unsigned cs, unsigned int_pin);
 int ss_mcp2515_close(void);

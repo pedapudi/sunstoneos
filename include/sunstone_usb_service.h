@@ -39,6 +39,13 @@ struct os_usb_serial_port {
 };
 void os_usb_service_serial_ports(struct os_usb_serial_port *ports);
 void os_usb_service_serial_identity(unsigned port,const struct ss_usb_serial_identity *identity);
+/* Class admission, USB owner notification and application notification. */
+int os_usb_allowed(void);
+void os_usb_wake(void);
+void os_usb_changed(void);
+/* Request controller reset before reporting a clean application drain.
+ * Once xHCI is halted no class can issue further requests. */
+int os_can_retire(int halted);
 void os_usb_service_init(const struct os_usb_service_ops *ops, void *context);
 /* The USB host's device classes, as bits: the masks of os_usb_service_connected and os_usb_service_disconnected, and
  * the device of the release callback. */

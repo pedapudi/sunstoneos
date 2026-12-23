@@ -15,7 +15,7 @@ void gs_usb_poll(void);
 
 void os_can_attached(int attached);
 int os_can_request(struct ss_can_config *out); /* 1 open, 0 closed, -1 closing */
-void os_can_state(int state); /* 1 running, 0 stopped, -1 failed */
+void os_can_state(int state); /* 1 running, 0 stopped, -1 failed, -2 reset failed */
 int os_can_take_tx(struct ss_can_frame *out);
 void os_can_sent(int ok);
 void os_can_received(const struct ss_can_frame *frame);

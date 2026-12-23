@@ -160,7 +160,7 @@ static void configure(void)
     if (!usb->ops->control(usb, gs.address, setup, payload, control_done, NULL)) {
         gs.control_busy = false;
         gs.phase = gs.phase == STOP ? RESET_FAILED : FAILED;
-        os_can_state(-1);
+        os_can_state(gs.phase == RESET_FAILED ? -2 : -1);
     } else if (gs.phase == START)
         gs.started = true; /* Even a lost status stage can leave the bus active. */
 }
@@ -189,7 +189,14 @@ static bool traffic(void)
         uint32_t echo;
         if (gs.rx_bytes && gs_decode(&frame, &echo, gs.rx, gs.rx_bytes, fd())) {
             if (echo == UINT32_MAX) os_can_received(&frame);
-            else if (gs.tx_bytes && echo == echo_id) gs.echoed = true;
+            else {
+                if (gs.tx_bytes && echo == echo_id) gs.echoed = true;
+                /* The adapter can report lost RX frames on a TX echo. */
+                if (frame.flags & SS_CAN_OVERFLOW)
+                    os_can_received(&(struct ss_can_frame){.flags = SS_CAN_ERROR | SS_CAN_OVERFLOW});
+            }
+        } else if (gs.rx_bytes && (gs.rx_bytes < 10 || !gs.rx[9])) {
+            os_can_received(&(struct ss_can_frame){.flags = SS_CAN_ERROR});
         }
         gs.rx_bytes = 0;
         gs.rx_busy = usb->ops->submit(usb, gs.address, gs.in, gs.rx,
@@ -252,7 +259,7 @@ void gs_usb_poll(void)
     if (gs.phase == IDLE) {
         if (request < 0) os_can_state(0);
     } else if (gs.phase == FAILED || gs.phase == RESET_FAILED) {
-        os_can_state(-1);
+        os_can_state(gs.phase == RESET_FAILED ? -2 : -1);
     } else {
         configure();
     }
