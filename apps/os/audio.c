@@ -126,7 +126,7 @@ static struct os_audio_state {
 
 /* The diagnostic image wires DOUT0 to DIN0 inside I2S0 (manual §17.1.8.1).
  * Channel 2 receives into the unused second half of the four-period buffer.
- * The first half holds the TX period and its trailing burst. */
+ * The first half holds the TX clip and its trailing burst. */
 enum { LOOP_RX = 2 };
 static struct {
     uint32_t saved;
@@ -1104,7 +1104,11 @@ int os_audio_stream_start(void)
 
 int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes)
 {
-    if (!audio || os_application_live() != 1 || !pcm || !bytes || bytes > OS_AUDIO_CAPTURE_PERIOD_BYTES ||
+    /* The first two contiguous pages hold one DMA transfer. Reserve its
+     * final silent burst so the last data frame clears the serializer. */
+    const size_t burst = TX_BURST_WORDS * sizeof(*pcm);
+    const size_t capacity = 2u * OS_AUDIO_CAPTURE_PERIOD_BYTES;
+    if (!audio || os_application_live() != 1 || !pcm || !bytes || bytes > capacity - burst ||
         channels < 1u || channels > 2u || bytes % (channels * sizeof(*pcm)) ||
         os_audio_failed() || os_audio_quiesce_requested()) return -1;
     if (!audio->client.playback) {
@@ -1117,11 +1121,8 @@ int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t 
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     if (atomic_load_explicit(&audio->stopped, memory_order_acquire) != run) return 0;
 
-    /* Copy once into the private DMA pages. The unused next slot has room
-     * for a final silent burst to shift the last data frame out. */
     uint8_t *dst = period_buffers();
     if (!dst) return -1;
-    const size_t burst = TX_BURST_WORDS * sizeof(*pcm);
     audio->tx_bytes = ((bytes + burst - 1u) / burst + 1u) * burst;
     memcpy(dst, pcm, bytes);
     memset(dst + bytes, 0, audio->tx_bytes - bytes);

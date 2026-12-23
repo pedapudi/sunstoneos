@@ -53,8 +53,7 @@ struct os_audio_stream_config {
      * Physical cyclic use requires measured DMA completion/reuse ordering (docs/i2s.md). */
     unsigned cyclic;
     size_t buffer_bytes; /* Complete span, including the period records. */
-    /* Configure only. In place of a receive ring, ss_i2s_play supplies
-     * up to period_bytes of PCM per request. */
+    /* Configure only. Playback uses two periods for PCM and trailing silence. */
     unsigned playback;
 };
 /* One delivered period. data lies in the client's buffer and stays valid

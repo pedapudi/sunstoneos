@@ -20,7 +20,7 @@ def failures(record):
         # At least 199 frames at queue end, allowing one already in flight.
         if not 0 < record['copy_ticks'] < 198 * (24000000 // 16000):
             errors.append('The copy did not establish overlap with the stereo transfer.')
-    endpoints = {1: (23093, -32400), 2: (1, -2048 - 29 * 256)}
+    endpoints = {1: (23093, -23736), 2: (1, -2048 - 29 * 256)}
     if record['mismatches'] or (record['first'], record['last']) != endpoints.get(record['channels']):
         errors.append('The received period differs from the transmitted samples.')
     if (not record['silent'] or record['leading'] + record['silent'] != (14 if record['channels'] == 2 else 8) or

@@ -251,7 +251,7 @@ size_t ss_heap_peak(void);
 /* Experimental I2S0 output on header pins 12 (BCLK), 35 (LRCK) and 40 (DOUT).
  * One task selects I2S0 playback or microphone capture per boot. The first
  * playback binds the rate and channel count. Supply one or more complete
- * signed 16-bit frames, mono or interleaved stereo, up to 4096 bytes.
+ * signed 16-bit frames, mono or interleaved stereo, up to 8176 bytes.
  * The caller can reuse pcm on return. The OS pads with silence to eight
  * sample words and adds eight more silent words before draining the FIFO.
  * Use ss_i2s_wait_until from the submitting task to await completion.
