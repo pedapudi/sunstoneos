@@ -1390,6 +1390,29 @@ static void test_output(void)
     }
     reset_all();
     boot_services(1);
+    /* Queue a one-word ending before startup. Its padded transfer adds
+     * 16 frames, even though the first DMA still owns the other slot. */
+    assert(ss_i2s_write(16000, 1, samples) == 1);
+    assert(ss_i2s_write_last(16000, 1, samples, sizeof samples) == -1);
+    assert(ss_i2s_write_last(16000, 1, samples, 2) == 1);
+    pump_owner(4);
+    reg_i2s[I2S_TXCNT / 4u] = 960;
+    hw_dma.ch[0].enable = 0;
+    hw_dma.ch[0].pending = 4;
+    pump_owner(4);
+    const struct a733_dma_descriptor *last = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*last));
+    const int16_t *tail = (const void *)pa_to_host(desc_word(last, 1), 32);
+    assert(desc_word(last, 3) == 32 && tail[0] == 1 && !ss_i2s_wait_until(sim_now_us));
+    for (unsigned i = 1; i < 16; ++i) assert(!tail[i]);
+    hw_dma.ch[0].enable = 0;
+    hw_dma.ch[0].pending = 4;
+    pump_owner(4);
+    assert(!ss_i2s_play_done() && !reg_i2s[I2S_ICTL / 4u]);
+    reg_i2s[I2S_TXCNT / 4u] = 1040;
+    reg_i2s[I2S_FSTA / 4u] = 128u << 16;
+    sim_now_us = audio->period_deadline_us;
+    pump_owner(4);
+    assert(ss_i2s_play_done() == 1);
     assert(ss_i2s_write(16000, 1, samples) == 1);
     pump_owner(4);
     reg_i2s[I2S_TXCNT / 4u] = 960;
@@ -1443,7 +1466,7 @@ static int os_application_wait_unless(uint64_t until, int (*ready)(void))
         return SUNSTONE_DEADLINE_NOTIFIED;
     }
     if (atomic_load(&audio->halted) == audio->run && audio->running) {
-        if (loopback) assert(hw_dma.ch[0].enable && (hw_dma.ch[2].enable || (scenario == STREAM && phase == 6)));
+        if (loopback) assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable);
         pump_owner(4);
         assert(ready());
     } else if (!ready()) ss_wait_until(until);
@@ -1460,32 +1483,29 @@ void ss_wait_until(uint64_t until)
         pump_owner(4);
         return;
     }
-    if (scenario == STREAM) {
+    if (scenario == STREAM && phase < 5) {
         pump_owner(4);
         assert(ss_i2s_write(16000, 1, pattern) == 0);
         const unsigned period = phase ? phase - 1 : 0;
         const struct a733_dma_descriptor *tx = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*tx));
         const struct a733_dma_descriptor *rx = (const void *)pa_to_host(hw_dma.ch[2].active_desc, sizeof(*rx));
         assert(hw_dma.ch[0].enable && (reg_i2s[I2S_CTL / 4u] & 7u) == 7u);
-        assert(reg_i2s[I2S_ICTL / 4u] == 0x88u && desc_word(tx, 3) == 2048 && desc_word(rx, 3) == 8192);
-        if (period < 4) {
-            memcpy(pa_to_host(desc_word(rx, 2) + period * 2048, 2048), pa_to_host(desc_word(tx, 1), 2048), 2048);
-        } else {
-            hw_dma.ch[2].enable = 0;
-            hw_dma.ch[2].pending = 4;
-            pump_owner(4);
-            assert((reg_i2s[I2S_CTL / 4u] & 7u) == 5u && reg_i2s[I2S_ICTL / 4u] == 0x80u);
-        }
+        const unsigned tail = period == 3 ? 8 : 0;
+        assert(reg_i2s[I2S_ICTL / 4u] == 0x88u && desc_word(tx, 3) == 2048 + 2 * tail && desc_word(rx, 3) == 8192);
+        const int16_t *src = (const void *)pa_to_host(desc_word(tx, 1), 2048 + 2 * tail);
+        memcpy(pa_to_host(desc_word(rx, 2) + period * 2048, 2048), src, 2048);
+        for (unsigned i = 0; i < tail; ++i) assert(!src[1024 + i]);
+        if (!period) tx_start_us = sim_now_us;
         ++phase;
-        sim_now_us += period ? 64000 : 60000;
+        sim_now_us += (period ? 64000 : 60000) + tail * 1000000 / 16000;
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending = 4;
-        reg_i2s[I2S_TXCNT / 4u] = (period + 1) * 1024 - 64;
+        reg_i2s[I2S_TXCNT / 4u] = (period + 1) * 1024 + tail - 64;
         reg_i2s[I2S_FSTA / 4u] = 65u << 16;
         pump_owner(4);
         return;
     }
-    const unsigned channels = scenario == MONO ? 1u : 2u;
+    const unsigned channels = scenario == MONO || scenario == STREAM ? 1u : 2u;
     const unsigned samples = scenario == MONO ? 4088u : 514u;
     const unsigned words = scenario == MONO ? 4096u : 528u;
     if (!phase++) {
@@ -1517,7 +1537,7 @@ void ss_wait_until(uint64_t until)
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending = 4;
         reg_i2s[I2S_FSTA / 4u] = (128u - (64u - channels)) << 16;
-    } else if (phase == 2) {
+    } else if (phase == (scenario == STREAM ? 6 : 2)) {
         assert(reg_i2s[I2S_ICTL / 4u] == 8u && active_pin_leases);
         sim_now_us += 4000u / channels;
         reg_i2s[I2S_FSTA / 4u] = 128u << 16;
@@ -1526,7 +1546,7 @@ void ss_wait_until(uint64_t until)
             hw_dma.ch[2].pending = 4;
         }
     } else {
-        assert(phase == 3);
+        assert(phase == (scenario == STREAM ? 7 : 3));
         sim_now_us = audio->period_deadline_us;
         reg_i2s[I2S_ISTA / 4u] = BIT(6);
     }
@@ -1546,7 +1566,7 @@ static void test_loopback(void)
         if (scenario != MONO && scenario != STREAM) assert(result.copy_ticks && os_dma_return_ready());
         assert(task_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario == STREAM) {
-            assert(phase == 6 && result.stream_periods == 4 && !result.mismatches && pin_lease_count == 2);
+            assert(phase == 7 && result.stream_periods == 4 && !result.mismatches && pin_lease_count == 2);
         } else if (scenario != RX_STALL) {
             const unsigned words = scenario == MONO ? 4096u : 528u;
             assert(result.channels == (scenario == MONO ? 1 : 2));

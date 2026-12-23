@@ -104,7 +104,8 @@ static struct os_audio_state {
     unsigned contained, stop_done;
 
     /* Active run tracking (owner task only). */
-    unsigned run, slot, tx_draining;
+    unsigned run, slot;
+    enum { TX_MORE, TX_LAST, TX_DRAIN } tx_phase;
     uint64_t first, frames, period_deadline_us;
     uint32_t pkg_last;
     uint64_t packages, raw_next, cyclic_since_us, cyclic_obs_us, cyclic_window_us;
@@ -115,7 +116,7 @@ static struct os_audio_state {
     uint64_t read, base;
     struct os_audio_period *ring;
     _Atomic(TaskHandle_t) waiter;
-    uint32_t tx_bytes, tx_stream;
+    uint32_t tx_bytes, tx_stream, tx_last_bytes;
     atomic_uint tx_free;
 
     /* Scalar ss_capture_open / ss_capture state. */
@@ -586,7 +587,7 @@ static int local_open_and_start(void)
         audio->period_deadline_us = now + audio->cyclic_window_us;
     } else {
         const unsigned width = audio->plan.dma_width;
-        audio->tx_draining = 0;
+        audio->tx_phase = audio->tx_stream ? TX_MORE : TX_LAST;
         if (!prepare_finite_slot(0)) return audio_fault(AUD_F_DMA_CH, 6);
         if (loop) {
             const uint64_t desc = audio->descs_pa + A733_DMA_DESCRIPTOR_BYTES;
@@ -819,15 +820,16 @@ static void step_finite(int irq_event)
         }
     }
     const unsigned tx_frames = tx ? audio->tx_bytes / audio->plan.frame_bytes : 0;
-    if (tx && audio->tx_draining) {
+    if (tx && audio->tx_phase == TX_DRAIN) {
         if (!timed_out) return;
         const struct i2s_tx_observation end = observe_tx();
         if (SUNSTONE_I2S_LOOPBACK) i2s_drain = end;
         /* Only now can underrun mean the silent tail ran out. The counter
-         * can advance beyond it, so require a lower bound and an empty FIFO. */
+         * can advance beyond it. Compare modulo 2^32 against all submitted
+         * frames, since only the final FIFO drain separates the readings. */
         if ((end.ista & BIT(5)) || ((end.fsta >> 16) & 255u) != TX_FIFO_WORDS)
             (void)audio_fault(AUD_F_FIFO, 5);
-        else if (end.txcnt < tx_frames)
+        else if ((uint32_t)(end.txcnt - audio->frames) > INT32_MAX)
             (void)audio_fault(AUD_F_TX_DRAIN_COUNT, end.txcnt);
         else if (SUNSTONE_I2S_LOOPBACK && !loop_rx.complete)
             (void)audio_fault(AUD_F_TIMEOUT, 20);
@@ -842,7 +844,7 @@ static void step_finite(int irq_event)
     if (!(pending & 4u)) return;
 
     if (tx) {
-        if (!audio->tx_stream && !i2s_drq(0)) { (void)audio_fault(AUD_F_I2S_CFG, 5); return; }
+        if (audio->tx_phase == TX_LAST && !i2s_drq(0)) { (void)audio_fault(AUD_F_I2S_CFG, 5); return; }
         /* Queue end proves the full descriptor transferred (§13.1.4.3).
          * At most a full FIFO and one frame in flight can remain. Bound
          * the lag by capacity because FSTA can change after reading TXCNT.
@@ -858,7 +860,7 @@ static void step_finite(int irq_event)
             (void)audio_fault(AUD_F_TX_QUEUE_COUNT, queued.txcnt);
             return;
         }
-        if (audio->tx_stream) {
+        if (audio->tx_phase == TX_MORE) {
             /* Keep DRQ and the serializer running from the FIFO. Only
              * release the old page after DMA has gone idle and the next
              * transfer is armed. A missed refill cancels this run. */
@@ -869,16 +871,26 @@ static void step_finite(int irq_event)
                 return;
             }
             const unsigned old = audio->slot;
-            if (next != TX_FULL || !os_dma0_ch_stop(DMA0_CH_AUDIO, audio->saved_desc) ||
-                !arm_finite_slot(old ^ 1u)) { (void)audio_fault(AUD_F_DMA_CH, 24); return; }
+            if (next != TX_FULL || !os_dma0_ch_stop(DMA0_CH_AUDIO, audio->saved_desc)) {
+                (void)audio_fault(AUD_F_DMA_CH, 24);
+                return;
+            }
+            /* TX_FULL publishes the final byte count with the samples.
+             * Keep both slots closed until the final drain retires. */
+            if (audio->tx_last_bytes) {
+                audio->tx_phase = TX_LAST;
+                audio->tx_bytes = audio->tx_last_bytes;
+            }
+            if (!arm_finite_slot(old ^ 1u)) { (void)audio_fault(AUD_F_DMA_CH, 24); return; }
             if (i2s_rd(I2S_ISTA) & 0x60u) { (void)audio_fault(AUD_F_FIFO, 6); return; }
+            if (audio->tx_phase == TX_LAST) return;
             atomic_store_explicit(&audio->tx_free, old, memory_order_release);
             audio_wake();
             return;
         }
         /* The time source rounds down to whole microseconds, so add one
          * after rounding the maximum drain duration up. */
-        audio->tx_draining = 1;
+        audio->tx_phase = TX_DRAIN;
         audio->period_deadline_us = os_owner_now_us() + 1u +
             (drain_frames * 1000000u + audio->wire.rate_hz - 1u) / audio->wire.rate_hz;
         return;
@@ -971,7 +983,8 @@ void os_audio_owner_step(int irq_event, int *active_out, uint64_t *deadline_out)
     }
 
     if (atomic_load_explicit(&audio->halted, memory_order_acquire) == audio->run) {
-        if (audio->tx_stream && (i2s_rd(I2S_ISTA) & 0x60u)) (void)audio_fault(AUD_F_FIFO, 6);
+        const unsigned errors = audio->tx_phase == TX_DRAIN ? BIT(5) : 0x60u;
+        if (audio->tx_stream && (i2s_rd(I2S_ISTA) & errors)) (void)audio_fault(AUD_F_FIFO, 6);
         else finish_run();
         return;
     }
@@ -1127,7 +1140,9 @@ int os_audio_stream_start(void)
     return os_audio_failed() ? -1 : 1;
 }
 
-static int play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes, unsigned stream)
+enum play_mode { PLAY_CLIP, PLAY_PERIOD, PLAY_LAST };
+
+static int play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes, enum play_mode mode)
 {
     /* The first two pages hold one clip with trailing silence or one
      * streaming period per page. */
@@ -1144,23 +1159,31 @@ static int play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t 
         if (!os_audio_stream_configure(&config)) return -1;
     } else if (audio->wire.rate_hz != rate_hz || audio->wire.channels != channels) return -1;
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
-    if (audio->tx_stream) {
-        if (!stream || atomic_load_explicit(&audio->halted, memory_order_acquire) == run) return 0;
-        unsigned slot = atomic_load_explicit(&audio->tx_free, memory_order_acquire);
+    const size_t transfer = mode == PLAY_PERIOD ? bytes : ((bytes + burst - 1u) / burst + 1u) * burst;
+    const int refill = audio->tx_stream && !audio->tx_last_bytes;
+    unsigned slot = 0;
+    if (refill) {
+        if (mode == PLAY_CLIP || atomic_load_explicit(&audio->halted, memory_order_acquire) == run) return 0;
+        slot = atomic_load_explicit(&audio->tx_free, memory_order_acquire);
         if (slot >= TX_FULL) return slot == TX_FULL ? 0 : -1;
-        memcpy(audio->period_bufs + slot * audio->period_stride, pcm, bytes);
-        return atomic_compare_exchange_strong_explicit(&audio->tx_free, &slot, TX_FULL,
-                                                       memory_order_release, memory_order_relaxed) ? 1 : -1;
+    } else {
+        if (atomic_load_explicit(&audio->stopped, memory_order_acquire) != run) return 0;
+        if (!period_buffers()) return -1;
     }
-    if (atomic_load_explicit(&audio->stopped, memory_order_acquire) != run) return 0;
-
-    uint8_t *dst = period_buffers();
-    if (!dst) return -1;
-    audio->tx_stream = stream;
-    atomic_store_explicit(&audio->tx_free, 1, memory_order_relaxed);
-    audio->tx_bytes = stream ? bytes : ((bytes + burst - 1u) / burst + 1u) * burst;
+    uint8_t *dst = audio->period_bufs + slot * audio->period_stride;
     memcpy(dst, pcm, bytes);
-    memset(dst + bytes, 0, audio->tx_bytes - bytes);
+    if (transfer > bytes) memset(dst + bytes, 0, transfer - bytes);
+    if (refill) {
+        if (mode == PLAY_LAST) audio->tx_last_bytes = transfer;
+        if (atomic_compare_exchange_strong_explicit(&audio->tx_free, &slot, TX_FULL,
+                                                    memory_order_release, memory_order_relaxed)) return 1;
+        audio->tx_last_bytes = 0;
+        return -1;
+    }
+    audio->tx_stream = mode == PLAY_PERIOD;
+    audio->tx_last_bytes = 0;
+    atomic_store_explicit(&audio->tx_free, 1, memory_order_relaxed);
+    audio->tx_bytes = transfer;
     atomic_store_explicit(&audio->waiter, xTaskGetCurrentTaskHandle(), memory_order_relaxed);
     int rc = os_audio_stream_start();
     if (rc != 1 && !os_audio_failed()) audio->tx_stream = 0;
@@ -1169,12 +1192,18 @@ static int play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t 
 
 int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes)
 {
-    return play(rate_hz, channels, pcm, bytes, 0);
+    return play(rate_hz, channels, pcm, bytes, PLAY_CLIP);
 }
 
 int ss_i2s_write(uint32_t rate_hz, unsigned channels, const int16_t pcm[SS_I2S_PERIOD_WORDS])
 {
-    return play(rate_hz, channels, pcm, SS_I2S_PERIOD_WORDS * sizeof(*pcm), 1);
+    return play(rate_hz, channels, pcm, SS_I2S_PERIOD_WORDS * sizeof(*pcm), PLAY_PERIOD);
+}
+
+int ss_i2s_write_last(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes)
+{
+    if (bytes > SS_I2S_PERIOD_WORDS * sizeof(*pcm)) return -1;
+    return play(rate_hz, channels, pcm, bytes, PLAY_LAST);
 }
 
 int ss_i2s_play_done(void)
@@ -1203,8 +1232,8 @@ int ss_i2s_play_stop(void)
 static int i2s_finished(void)
 {
     if (os_audio_failed() || os_audio_quiesce_requested() || os_application_live() != 1) return -1;
-    if (audio->tx_stream && atomic_load_explicit(&audio->halted, memory_order_relaxed) !=
-                            atomic_load_explicit(&audio->requested, memory_order_relaxed)) {
+    if (audio->tx_stream && !audio->tx_last_bytes &&
+        atomic_load_explicit(&audio->halted, memory_order_relaxed) != atomic_load_explicit(&audio->requested, memory_order_relaxed)) {
         unsigned slot = atomic_load_explicit(&audio->tx_free, memory_order_acquire);
         return slot == TX_STARVED ? -1 : slot != TX_FULL;
     }
