@@ -227,6 +227,8 @@ def gate_environment(source, cache, build_root):
     compilers on PATH and no bytecode files in the source."""
     host_space.use_disk_tmp(build_root)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+    # Resolve sanitizer traces locally. Negative tests can block waiting for a remote symbol server.
+    env['DEBUGINFOD_URLS'] = ''
     env['SUNSTONEOS_DIR'] = str(source)
     # Undefined behaviour ends a host test: without this, clang's sanitizer prints a report and the test still passes.
     env['UBSAN_OPTIONS'] = 'halt_on_error=1:print_stacktrace=1'
@@ -1092,7 +1094,7 @@ def main(argv=None):
         return time.monotonic() - started
 
     (output / 'environment.txt').write_text(
-        ''.join(key + '=' + env[key] + '\n' for key in ('PATH', 'SUNSTONEOS_DIR', 'PYTHONDONTWRITEBYTECODE', 'TMPDIR') if key in env) +
+        ''.join(key + '=' + env[key] + '\n' for key in ('PATH', 'SUNSTONEOS_DIR', 'PYTHONDONTWRITEBYTECODE', 'TMPDIR', 'DEBUGINFOD_URLS') if key in env) +
         'cwd=' + str(source) + '\nstdin=/dev/null\nconfigure steps run ' + str(cfg) + '; checks do not source it\n')
     note('mode: ' + ('fail-fast' if fail_fast else 'keep-going, %d parallel checks, memory guard %g GiB'
                      % (jobs, args.min_available_gb)) + ('' if args.full else ', slot %d of %d, %s, -j %d' % (

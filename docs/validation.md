@@ -587,7 +587,8 @@ follow:
   Clang and GCC print an undefined-behavior report and the program still exits
   with status 0. `SANITIZE` is the complete flag list for new checks.
   `environment()` adds `UBSAN_OPTIONS=halt_on_error=1` for child processes as a
-  second guard.
+  second guard. The gate clears `DEBUGINFOD_URLS` for its children so that
+  stack traces use local symbols without waiting for a remote server.
 - **Negative cases name their refusal.** `refused(action, reason, kind)` passes
   only when `action()` raises `kind` (by default `ValueError`) with `reason` in
   its message. An accepted input fails the case, and any other exception

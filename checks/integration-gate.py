@@ -1008,6 +1008,7 @@ with open(sys.argv[1], 'w') as handle:
     def test_checks_run_in_parallel_and_qemu_checks_run_alone(self):
         self.full_catalogue()
         self.env['GATE_TEST_SLEEP'] = '0.4'
+        self.env['DEBUGINFOD_URLS'] = 'inherited'
         result = self.run_gate('--reason', 'Parallel', '--full', '--jobs', '4')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         spans = self.intervals()
@@ -1018,6 +1019,7 @@ with open(sys.argv[1], 'w') as handle:
         self.assertFalse(any(self.overlap(a, b) for a in serial for b in spans if a is not b))
         environment = (self.sandbox / 'build/gate-case/environment.txt').read_text()
         self.assertIn('PATH=' + str(self.sandbox / 'host/usr/lib/llvm-21/bin'), environment)
+        self.assertIn('DEBUGINFOD_URLS=\n', environment)
 
     def test_images_build_side_by_side_with_their_share_of_the_cores(self):
         self.full_catalogue()
