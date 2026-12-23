@@ -289,7 +289,7 @@ int a733_video_decoder_close(struct a733_video_decoder *p,uint64_t d,unsigned fa
  * Remaining updates combine package RMW operations with the same final fields.
  * A reset pulse is NOT a drain mechanism: authority must already prove drain.
  */
-static int prep_step(struct a733_video_decoder *p,unsigned codec)
+static int prep_step(struct a733_video_decoder *p,unsigned codec,uint32_t mode)
 {
     struct a733_video_unit *u=&p->unit;
     unsigned local=p->version==UINT64_C(0x3331000021320);
@@ -316,16 +316,27 @@ static int prep_step(struct a733_video_decoder *p,unsigned codec)
     case 13:return update(u,VE+0x50,15,0);
     case 14:return update(u,VE+0x54,UINT32_MAX,0);
     case 15:return p->version==UINT64_C(0x3052000012011)?1:update(u,VE,0x400,0x400);
-    case 16:return update(u,VE,0x600000,0); /* width <=1920 */
+    case 16:return update(u,VE,0x600000,mode);
     case 17:return update(u,VE,0x130000,0x130000); /* Package DRAM mode5. */
     default:return 0;
     }
 }
-static int prepare(struct a733_video_decoder *p,uint64_t token,const void *j,uint64_t d,unsigned codec)
+static int prepare(struct a733_video_decoder *p,uint64_t token,const void *j,uint64_t d,unsigned codec,uint32_t width)
 {
     struct a733_video_unit *u=&p->unit;
     if(u->failed||!p->checked||token!=u->token||d!=u->deadline||!timely(u))return fail(u);
-    if(p->prepared)return 1;
+    /* libVE VeReset (0x7b30, 0x7dbc) uses the picture width. HEVC also sets
+     * bit 21 at exactly 2048 (CedarC h265_register.c:1029). A drained
+     * session can cross either threshold without resetting the engine. */
+    const uint32_t mode=width>=4096 ? BIT(21)|BIT(22) :
+                        width>2048||(codec==4&&width==2048) ? BIT(21) : 0;
+    if(p->prepared){
+        if(p->width_mode==mode)return 1;
+        int r=lock(u);if(r!=1)return r;
+        if(!update(u,VE,0x600000,mode))return fail(u);
+        p->width_mode=mode;
+        return unlock(u);
+    }
     if(!p->version) {
         int r=lock(u);if(r!=1)return r;
         if(!a733_video_unit_identity(u,&p->version))return fail(u);
@@ -341,10 +352,10 @@ static int prepare(struct a733_video_decoder *p,uint64_t token,const void *j,uin
     }
     if(p->step==2&&u->last_now<p->reset_until)return 0;
     int r=lock(u);if(r!=1)return r;
-    if(!prep_step(p,codec))return fail(u);
+    if(!prep_step(p,codec,mode))return fail(u);
     ++p->step;
     if(unlock(u)!=1)return -1;
-    if(p->step==18)p->prepared=1;
+    if(p->step==18){p->width_mode=mode;p->prepared=1;}
     return p->prepared?1:0;
 }
 /* Identity reads are allowed after start; codec reads only after preparation. */
@@ -409,7 +420,7 @@ static int jpeg_prepare(void *v,uint64_t token,const struct a733_video_jpeg_job 
  const struct a733_video_jpeg *pic,uint32_t stride,uint32_t rows,uint64_t d)
 {
     struct a733_video_platform *p=v;const struct jpeg_memory_job job={j,pic,stride,rows};
-    return prepare(&p->decoder,token,&job,d,0);
+    return prepare(&p->decoder,token,&job,d,0,pic->width);
 }
 static int jpeg_read(void *v,uint64_t token,uint32_t off,uint32_t *out,uint64_t d)
 {
@@ -514,7 +525,7 @@ static int h264_prepare(void *v,uint64_t t,const struct a733_h264_job *j,uint64_
 {
     struct a733_h264_platform *p=v;
     if(!p||!j||!p->bound||!h264_same_job(&p->job,j))return -1;
-    return prepare(&p->decoder,t,&p->job,d,1);
+    return prepare(&p->decoder,t,&p->job,d,1,0);
 }
 static int h264_read(void *v,uint64_t t,uint32_t off,uint32_t *x,uint64_t d)
 {
@@ -586,7 +597,7 @@ static int hevc_prepare(void *v,uint64_t t,const struct a733_hevc_job *j,uint64_
 {
     struct a733_hevc_platform *p=v;
     if(!p||!j||!p->bound||!hevc_same_job(&p->job,j))return -1;
-    return prepare(&p->decoder,t,&p->job,d,4);
+    return prepare(&p->decoder,t,&p->job,d,4,0);
 }
 static int hevc_read(void *v,uint64_t t,uint32_t off,uint32_t *x,uint64_t d)
 {struct a733_hevc_platform *p=v;return codec_read(&p->decoder,t,off,x,d,off==0x538||off==0x53c);}

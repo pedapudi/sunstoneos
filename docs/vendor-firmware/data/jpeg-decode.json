@@ -8,6 +8,10 @@
     "JpegMallocFrmBuffer 0x2384..0x23c4, 0x26ac..0x270c": "For admitted identities and YU12 request 1, the decoder selects planar output code 2 and calls GetBufferSize with format 1. It sets the flag at context offset 0x7c0 that bypasses software conversion at 0x1d28.",
     "JpegHwDec 0x46b0..0x47bc, 0x47ec..0x4804, 0x4558..0x4578": "For identities above 0x1638 and types 2 or 3 the control at 0x114 is 0x40180. Type 0 uses 0x180. Both enable interrupts with mask 0x7c and use the requested planar format and allocation."
   },
+  "libVE.so": {
+    "sha256": "3af49a5eb24f6832518a858274fb206d60e490985bff02f5d5be36d053f65be4",
+    "VeReset 0x7b30..0x7b50, 0x7dbc..0x7df4": "In legacy decoder mode the picture width selects bits 21 and 22 of the top word. Bit 21 is set above 2048 pixels and bit 22 from 4096 pixels."
+  },
   "libvideoengine.so": {
     "sha256": "abfea1fa75f6a3ca5413d16eb69fcb87692f3e3b6552d83a222a998e909cef82",
     "GetBufferSize 0x3684..0x371c, 0x37c8..0x37e8": "Format 1 aligns both dimensions to the supplied alignment. Each chroma plane takes one quarter of the padded luma bytes with half the luma stride."

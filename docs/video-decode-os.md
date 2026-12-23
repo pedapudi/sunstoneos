@@ -63,7 +63,7 @@ that deadline so a later open can resume the row request.
 ## JPEG frames share one open and reuse DMA mappings
 
 Input is a baseline 8-bit YCbCr JPEG with one interleaved scan, up to
-1920 by 1080 pixels. VE0 produces planar 4:2:0 from either 4:2:0 or horizontal
+16 MiB and 16,384 pixels per side. VE0 produces planar 4:2:0 from either 4:2:0 or horizontal
 4:2:2 input. The [4:2:2 programming check](video-codecs.md#instruction-comparisons-verify-preparation-and-programming)
 covers register settings and allocation. For a saved 1080p 4:2:2 frame,
 the [board replay](status/display-g2d.md#g2d) checked each luma sample
@@ -76,11 +76,11 @@ for DMA.
 
 Masters 6 and 7 share the IOMMU directory. The input span is read-only
 and the padded luma and chroma spans are write-only. Each span has its own
-guarded device-address aperture. The owner allocates cached pages as needed.
-When a larger frame needs more space, it removes the old translation after
-the preceding frame drains, returns those pages to the ledger and installs
-the new pages at the same device address. Growth is bounded by the JPEG
-input limit and the padded geometry of the largest supported frame.
+guarded device-address range sized to the cached pages it needs. The owner
+reuses each buffer until it needs more space. After the preceding frame
+drains, the owner retires the old translation before releasing its pages.
+The replacement can have a different device address. A request needs room
+for the padded planes as well as the application’s packed output.
 
 The owner cleans the input pages before programming the decoder. It cleans
 and invalidates the padded output spans before launch, then enables INTID 81
