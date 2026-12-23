@@ -823,7 +823,8 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
 {
     if (!pvr_compute_fast_lock(q)) return GPU_QUEUE_BUSY;
     if (atomic_load(&q->lost)) { pvr_compute_fast_unlock(q); return GPU_QUEUE_FAULT; }
-    const uint32_t pending = atomic_load_explicit(&q->clients[client].pending, memory_order_relaxed);
+    struct pvr_compute_queue_client *owner = &q->clients[client];
+    const uint32_t pending = atomic_load_explicit(&owner->pending, memory_order_relaxed);
     const uint32_t target = serial ? serial : pending;
     struct pvr_compute_fast_entry *e = NULL;
     if (target && q->fast.capacity) {
@@ -831,7 +832,7 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
         if (slot->serial == target && slot->client == client && (!serial || slot->sequence == sequence))
             e = slot;
     }
-    int result = GPU_QUEUE_REFUSED;
+    int result = GPU_QUEUE_REFUSED, drained = 0;
 #ifdef SUNSTONE_A733_OS
     unsigned wake_owner = 0;
 #endif
@@ -859,21 +860,20 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     if (e->serial == 1 && e->fault == GPU_QUEUE_HANG) out->reserved = q->fast.peer_observation;
 #endif
 #ifdef SUNSTONE_GPU_FAST_TIMING
-    atomic_store_explicit(&q->clients[client].last_irq, e->fault ? 0 :
+    atomic_store_explicit(&owner->last_irq, e->fault ? 0 :
         atomic_load_explicit(&e->irq_counter, memory_order_relaxed),
         memory_order_release);
 #endif
     e->serial = 0; --q->fast.used;
-    if (q->transport_owner) atomic_fetch_sub(&q->transport_owner->attached_owed, 1);
     if (!q->fast.used && !atomic_load(&q->recovering) &&
         (q->phase == PVR_COMPUTE_QUEUE_IN_FLIGHT || q->phase == PVR_COMPUTE_QUEUE_READY)) {
         q->phase = PVR_COMPUTE_QUEUE_READY; q->owed = 0;
     }
-    struct pvr_compute_queue_client_view v;
-    (void)pvr_compute_queue_client_view(q, client, &v);
+    /* Direct submit and collect serialize count updates under the transport lock. */
+    const unsigned remaining = atomic_load_explicit(&owner->client_owed, memory_order_relaxed) - 1;
     if (target == pending) {
         uint32_t next = 0;
-        if (atomic_load_explicit(v.client_owed, memory_order_relaxed) > 1) {
+        if (remaining) {
             const struct pvr_compute_fast_entry *sequential = &q->fast.entry[target % q->fast.capacity];
             if (sequential->serial == target + 1 && sequential->client == client) {
                 next = sequential->serial;
@@ -885,10 +885,14 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
                 }
             }
         }
-        atomic_store_explicit(&q->clients[client].pending, next, memory_order_release);
+        atomic_store_explicit(&owner->pending, next, memory_order_release);
     }
-    if (atomic_fetch_sub(v.client_owed, 1) == 1)
-        atomic_store(v.slot_state, atomic_load(&q->fast.enabled) ? PVR_COMPUTE_QUEUE_IDLE : PVR_COMPUTE_QUEUE_CLOSED);
+    /* Finish checks slot state after seeing zero owed. Publish it first. */
+    drained = !remaining;
+    if (drained)
+        atomic_store(&owner->slot_state, atomic_load(&q->fast.enabled) ? PVR_COMPUTE_QUEUE_IDLE : PVR_COMPUTE_QUEUE_CLOSED);
+    atomic_store(&owner->client_owed, remaining);
+    if (q->transport_owner) atomic_fetch_sub(&q->transport_owner->attached_owed, 1);
 done:
 #ifdef SUNSTONE_A733_OS
     wake_owner = result == PVR_COMPUTE_FAST_PENDING &&
@@ -897,7 +901,7 @@ done:
     pvr_compute_fast_unlock(q);
 #ifdef SUNSTONE_A733_OS
     if (wake_owner) xTaskNotifyGive(q->service->worker);
-    if (result == GPU_QUEUE_OK || result == GPU_QUEUE_FAULT) pvr_gpu_service_notify_clients(q->service);
+    if (drained) pvr_gpu_service_notify_clients(q->service);
 #endif
     return result;
 }
