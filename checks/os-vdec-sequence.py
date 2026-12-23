@@ -2,6 +2,7 @@
 """Execute the linked finite H.264 and HEVC owners from open through picture retirement."""
 import argparse
 import functools
+import hashlib
 import importlib.util
 import json
 import struct
@@ -68,30 +69,44 @@ members = functools.lru_cache(base.members)
 
 def run(elf, codec, scenario, reference):
     layout, enums = members(elf)
-    image = Image(elf, base.LAYOUTS)
+    image = Image(elf, base.LAYOUTS | {'ss_video_decode_sequence', 'ss_video_decode_sequence_done'})
     engine = Codec(codec)
     data, default_ref = fixture(codec)
     pixels = default_ref if default_ref is not None else reference
-    picture_bytes = host.REFERENCE[codec][0]
+    picture_bytes, digest = host.REFERENCE[codec]
+    assert len(pixels) == 2 * picture_bytes and hashlib.sha256(pixels).hexdigest() == digest
 
     def exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field, post, answer):
         uc.mem_map(IN, 0x200000)
         uc.mem_map(OUT, 0x200000)
-        uc.mem_map(ARENA, 0x400000)
+        uc.mem_map(ARENA, 0x600000)
+        prefix = 4 if codec == 265 else 0
+        reply = IN + 0x100000
+        size = image.sizes['ss_video_decode_sequence_done']
+        sentinel = b'\xa5' * size
+        done = image.layouts['ss_video_decode_sequence_done']
+        job = image.layouts['ss_video_decode_sequence']
         uc.mem_write(IN, data)
-        uc.mem_write(OUT, host.HEADER.pack(0x51454456, codec, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-        # The stream and the report buffer as vdec_check_sequence records them for the owner (struct sequence_io in
-        # apps/os/video_decode.c: stream, stream_bytes, report, report_bytes). The compiler splits the static into one
-        # object per member, sequence_io.0 to sequence_io.3.
-        for k, value in enumerate((IN, len(data), OUT, host.REPORT_BYTES+2*picture_bytes)):
-            put(image.address(f'sequence_io.{k}'), value, 8)
+        uc.mem_write(reply, sentinel)
+        for field, value in dict(input_base=IN, output_base=OUT, input_offset=prefix, output_offset=64,
+                                 input_bytes=len(data)-prefix, output_bytes=len(pixels), codec=codec,
+                                 first_picture_bytes=int.from_bytes(data[:prefix], 'little')).items():
+            put(base.JOB + job[field], value, 8 if field.endswith(('base', 'offset')) else 4)
+
+        def extent(m):
+            address = m.reg_read(UC_ARM64_REG_X0)
+            assert address in (IN, OUT)
+            put(m.reg_read(UC_ARM64_REG_X1), address, 8)
+            put(m.reg_read(UC_ARM64_REG_X2), 0x100000, 8)
+            put(m.reg_read(UC_ARM64_REG_X3), 1 if address == IN else 3)
+            ret(m, 1)
+
         alloc = ARENA
         next_io = base.IOVA_BASE
         spans = []
         reserved = {}
         state['decode_ranges'] = reserved
         scans = []
-        cache = []
         events = []
 
         def allocate(m):
@@ -99,7 +114,7 @@ def run(elf, codec, scenario, reference):
             count = m.reg_read(UC_ARM64_REG_X0)
             at = alloc
             alloc += (count+4095)&~4095
-            assert alloc < ARENA + 0x400000, hex(alloc)
+            assert alloc < ARENA + 0x600000, hex(alloc)
             ret(m, at)
 
         def iova(m):
@@ -123,7 +138,7 @@ def run(elf, codec, scenario, reference):
             assert {span[0] for span in spans} == apertures.keys()
             assert all(0 < span[2] <= apertures[span[0]] for span in spans)
             events.append('attach')
-            ret(m, 1)
+            ret(m, -1 if refuse_attach else 1)
 
         def scan(m):
             master = m.reg_read(UC_ARM64_REG_X0)
@@ -135,14 +150,12 @@ def run(elf, codec, scenario, reference):
             ret(m, 0 if scenario == 'late-fault' and len(scans) == 7 else 1)
 
         def maintain(m):
-            args = tuple(m.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
-            cache.append(args)
-            if args[0] == 2:
+            if m.reg_read(UC_ARM64_REG_X0) == 2:
                 assert scans[-2:] == [6, 7]
                 events.append('invalidate')
             ret(m, 1)
 
-        for name, fn in (('os_owner_memory_below', allocate), ('os_owner_memory', allocate),
+        for name, fn in (('os_large_extent', extent), ('os_owner_memory_below', allocate), ('os_owner_memory', allocate),
                          ('os_owner_private_memory_release', lambda m: ret(m, 1)),
                          ('os_iommu_iova', iova), ('os_iommu_attach', attach),
                          ('os_iommu_scan', scan), ('aarch64_device_cache', maintain)):
@@ -150,87 +163,141 @@ def run(elf, codec, scenario, reference):
                 hook_addresses(uc, {image.address(name)}, lambda m, a, s, u, callback=fn: callback(m))
 
         d = image.layouts['a733_video_decoder']
-        for name, value in (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1)):
-            put(decoder+d[name], value)
-        put(decoder+d['version'], base.VERSION_E0 << 32 | base.VERSION_E4, 8)
-        put(unit_field('token'), base.VD_OWNER, 8)
-        for name, value in (('pll_inherited', base.PLL_INHERITED), ('pll_state', 1), ('pll_started', 1),
-                            ('pll_locked', 1), ('pll_done', 1)):
-            put(unit_field(name), value)
+
+        def started():
+            ccu.words.update(base.HOLD_B)
+            for name, value in (('admitted', 1), ('requested', 1), ('cold_step', 5), ('checked', 1)):
+                put(decoder+d[name], value)
+            put(decoder+d['version'], base.VERSION_E0 << 32 | base.VERSION_E4, 8)
+            put(unit_field('token'), base.VD_OWNER, 8)
+            for name, value in (('pll_inherited', base.PLL_INHERITED), ('pll_state', 1), ('pll_started', 1),
+                                ('pll_locked', 1), ('pll_done', 1)):
+                put(unit_field(name), value)
+
+        started()
         put(vd+layout['initialized'], 1)
         put(vd+layout['u.phase'], enums['VU_OPEN'])
-        post('CALL_DECODE', 240_000)
         task = image.address('os_video_decode_task', base.UNIT)
-        call(task, 0)
-        gic = others['gic']
-        delivered = 0
-        while not answer()[0]:
-            until, _ = state['waits'][-1]
-            if until == 240_000:
-                assert engine.triggers == delivered + 1 and gic.words[0x108] & (1 << 17)
-                events.append('interrupt-wait')
-                if scenario == 'timeout' and delivered == 1:
-                    state['time'] = until
-                else:
-                    pos = delivered * picture_bytes
-                    if codec == 264:
-                        y, c = spans[1][1]+delivered*4096, spans[2][1]+delivered*4096
-                        frame = 0x400+delivered*32
-                        assert (engine.sram[frame+12], engine.sram[frame+16]) == (
-                            spans[1][0]+delivered*4096, spans[2][0]+delivered*4096)
-                        for row in range(32):
-                            uc.mem_write(y+row*64,pixels[pos+row*48:pos+(row+1)*48])
-                        for plane in range(2):
-                            for row in range(16):
-                                off = pos+1536+plane*384+row*24
-                                uc.mem_write(c+plane*512+row*32,pixels[off:off+24])
-                    else:
-                        addr = spans[2+delivered][0]
-                        assert engine.sram[0x400+delivered*32+16] == addr >> 8
-                        uc.mem_write(spans[2+delivered][1],pixels[pos:pos+picture_bytes])
-                    engine.words[engine.status] = 1
-                    engine.words[engine.count] = 6 if codec == 264 else 80
-                    state['time'] += 17
-                    context = uc.context_save()
-                    call(image.address('os_video_decode_irq'), stack=base.STACKS+0x40000)
-                    uc.context_restore(context)
-                    delivered += 1
-            else:
-                state['time'] = max(state['time'], until)
-            ret(uc, 0)
-            uc.emu_start(uc.reg_read(UC_ARM64_REG_PC), base.SENTINEL, count=5_000_000)
+        deadline = 240_000
+        refuse_attach = False
 
-        result = answer()[1] & 0xffffffff
-        before_close = len(ccu.writes)
-        input_slots = 1 if codec == 264 else 2
-        assert spans and all(s[3] == 1 for s in spans[:input_slots]) and all(s[3] == 3 for s in spans[input_slots:])
-        expected_irqs = 1 if scenario in ('timeout', 'stale-irq') else 2
-        expected_triggers = 1 if scenario == 'stale-irq' else 2
-        assert scans == [6,7]*(2*expected_irqs) and delivered == expected_irqs
-        assert engine.triggers == expected_triggers and events.count('interrupt-wait') == expected_triggers
-        post('CALL_CLOSE')
-        call(task, 0)
-        if scenario != 'complete':
-            step = {'timeout': 'VD_STEP_DECODE_TIMEOUT', 'late-fault': 'VD_STEP_DECODE_RUN',
-                    'stale-irq': 'VD_STEP_DECODE_GIC'}[scenario]
-            assert result == 0xffffffff and answer()[1] & 0xffffffff == 0xffffffff
-            assert not state['detaches'] and get(unit_field('uncertain')) == 1
-            assert get(vd+layout['u.phase']) == enums['VU_FAULT']
-            assert get(vd+layout['u.fault'], 8) >> 32 == enums[step]
-            assert get(OUT+8) == 1
-            assert bytes(uc.mem_read(OUT+host.REPORT_BYTES,picture_bytes)) == pixels[:picture_bytes]
-        else:
-            assert result == 1 and answer()[1] == 1
-            assert get(vd+layout['u.phase']) == enums['VU_CLOSED']
-            assert state['detaches'] == [(0xc0,len(ccu.writes))] and len(ccu.writes)>before_close
-            assert all(get(record + image.layouts['os_iommu_iova']['masters'], 2) == 0 for record in reserved)
-            assert scans == [6,7]*5
-            assert ccu.words[0xa88] == 0x01000000 and ccu.words[0xa8c] == 0
-            put(OUT+20, 1)
-            put(OUT+24, 1)
-            report = host.decode(bytes(uc.mem_read(OUT, host.REPORT_BYTES+2*picture_bytes)))
-            assert not host.failures(report), host.failures(report)
-        print(f'PASS {codec} {scenario}: {get(OUT+8)} published pictures, {len(state["detaches"])} detaches')
+        def submit():
+            post('CALL_DECODE', deadline, base.JOB, reply)
+            call(task, 0)
+
+        if scenario == 'complete':
+            put(base.JOB + job['output_bytes'], len(pixels)-1)
+            submit()
+            assert answer() == (1, -1) and not reserved and uc.mem_read(reply, size) == sentinel
+            put(base.JOB + job['output_bytes'], len(pixels))
+
+        def decode():
+            submit()
+            gic = others['gic']
+            delivered = 0
+            while not answer()[0]:
+                until, _ = state['waits'][-1]
+                if until == deadline:
+                    assert engine.triggers == delivered + 1 and gic.words[0x108] & (1 << 17)
+                    events.append('interrupt-wait')
+                    if scenario == 'timeout' and delivered == 1:
+                        state['time'] = until
+                    else:
+                        pos = delivered * picture_bytes
+                        if codec == 264:
+                            y, c = spans[1][1]+delivered*4096, spans[2][1]+delivered*4096
+                            frame = 0x400+delivered*32
+                            assert (engine.sram[frame+12], engine.sram[frame+16]) == (
+                                spans[1][0]+delivered*4096, spans[2][0]+delivered*4096)
+                            for row in range(32):
+                                uc.mem_write(y+row*64,pixels[pos+row*48:pos+(row+1)*48])
+                            for plane in range(2):
+                                for row in range(16):
+                                    off = pos+1536+plane*384+row*24
+                                    uc.mem_write(c+plane*512+row*32,pixels[off:off+24])
+                        else:
+                            addr = spans[2+delivered][0]
+                            assert engine.sram[0x400+delivered*32+16] == addr >> 8
+                            uc.mem_write(spans[2+delivered][1],pixels[pos:pos+picture_bytes])
+                        engine.words[engine.status] = 1
+                        engine.words[engine.count] = 6 if codec == 264 else 80
+                        state['time'] += 17
+                        context = uc.context_save()
+                        call(image.address('os_video_decode_irq'), stack=base.STACKS+0x40000)
+                        uc.context_restore(context)
+                        delivered += 1
+                else:
+                    state['time'] = max(state['time'], until)
+                ret(uc, 0)
+                uc.emu_start(uc.reg_read(UC_ARM64_REG_PC), base.SENTINEL, count=5_000_000)
+
+            result = answer()[1]
+            before_close = len(ccu.writes)
+            input_slots = 1 if codec == 264 else 2
+            assert spans and all(s[3] == 1 for s in spans[:input_slots]) and all(s[3] == 3 for s in spans[input_slots:])
+            expected_irqs = 1 if scenario in ('timeout', 'stale-irq') else 2
+            expected_triggers = 1 if scenario == 'stale-irq' else 2
+            assert scans == [6,7]*(2*expected_irqs) and delivered == expected_irqs
+            assert engine.triggers == expected_triggers and events.count('interrupt-wait') == expected_triggers
+            post('CALL_CLOSE')
+            call(task, 0)
+            if scenario != 'complete':
+                step = {'timeout': 'VD_STEP_DECODE_TIMEOUT', 'late-fault': 'VD_STEP_DECODE_RUN',
+                        'stale-irq': 'VD_STEP_DECODE_GIC'}[scenario]
+                assert result == -1 and answer()[1] == -1
+                assert not state['detaches'] and get(unit_field('uncertain')) == 1
+                assert get(vd+layout['u.phase']) == enums['VU_FAULT']
+                assert get(vd+layout['u.fault'], 8) >> 32 == enums[step]
+                assert uc.mem_read(reply, size) == sentinel
+                assert bytes(uc.mem_read(OUT+64,picture_bytes)) == pixels[:picture_bytes]
+            else:
+                assert result == 1 and answer()[1] == 1
+                assert get(vd+layout['u.phase']) == enums['VU_CLOSED']
+                assert state['detaches'][-1] == (0xc0, len(ccu.writes)) and len(ccu.writes)>before_close
+                assert all(get(record + image.layouts['os_iommu_iova']['masters'], 2) == 0 for record in reserved)
+                assert scans == [6,7]*5
+                assert ccu.words[0xa88] == 0x01000000 and ccu.words[0xa8c] == 0
+                assert get(reply + done['pictures']) == 2 and get(reply + done['picture_bytes']) == picture_bytes
+                assert not get(reply + done['stray']) and uc.mem_read(OUT+64, len(pixels)) == pixels
+                begin = get(reply + done['requested'], 8)
+                for frame in range(2):
+                    at = reply + done['frame'] + frame * host.FRAME.size
+                    trigger, irq, copied, status, unused = host.FRAME.unpack(uc.mem_read(at, host.FRAME.size))
+                    assert begin < trigger < irq < copied and status & 15 == 1 and not unused
+                    begin = copied
+
+        decode()
+        if scenario == 'complete':
+            # Model the cold start only. The real close and open must retire
+            # the job and require a fresh attachment, even at the same IOVAs.
+            def restart(m):
+                started()
+                ret(m, 1)
+
+            hook_addresses(uc, {image.address('video_unit_leases')}, lambda m, a, s, u: ret(m, 1))
+            hook_addresses(uc, {image.address('video_unit_open_pass')}, lambda m, a, s, u: restart(m))
+            for refuse_attach in (False, True):
+                spans.clear()
+                reserved.clear()
+                scans.clear()
+                events.clear()
+                next_io = base.IOVA_BASE
+                engine.triggers = 0
+                deadline = state['time'] + 240_000
+                post('CALL_OPEN', state['time'] + base.OPEN_ALLOWANCE_US)
+                call(task, 0)
+                assert answer() == (1, 1)
+                uc.mem_write(reply, sentinel)
+                uc.mem_write(OUT+64, bytes(len(pixels)))
+                if refuse_attach:
+                    submit()
+                    assert answer() == (1, -1) and 'attach' in events and not engine.triggers
+                    assert uc.mem_read(reply, size) == sentinel
+                else:
+                    uc.mem_write(IN+16, data)
+                    put(base.JOB + job['input_offset'], 16+prefix, 8)
+                    decode()
+        print(f'PASS {codec} {scenario}: {len(state["detaches"])} detaches')
 
     base.run_case(image,layout,enums,scenario,codec='h264' if codec==264 else 'hevc',decoder_model=engine,exercise=exercise)
 
