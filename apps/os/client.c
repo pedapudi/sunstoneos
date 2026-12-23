@@ -210,11 +210,10 @@ uint32_t os_usb_host_state(void);
 static int usb_serial_depth(void *unused,unsigned retained)
 {(void)unused;return os_usb_serial_native_depth(retained);}
 static void os_usb_camera_native_release(uint64_t);
-/* camera_published: the catalog the application can read is the driver's. camera_ended: the stream cannot start, and the
- * application's acquire answers -1 without failing the host; 1 until the camera is attached again, 2 also until another
- * mode is selected than the one that was refused (camera_refused). */
-static int camera_started,camera_connected,camera_published,camera_ended;
-static struct ss_usb_camera_mode camera_refused;
+/* A failed stream stays closed until reattachment. A mode refusal also
+ * allows the application to select another mode on the same camera. */
+static int camera_started,camera_published,camera_ended;
+static struct ss_usb_camera_mode camera_selected;
 static uint64_t camera_token;
 static struct camera_lease {
     const struct sunstone_uvc_frame *frame;
@@ -228,34 +227,40 @@ static void camera_poll(void)
     const struct sunstone_uvc_catalog *catalog=board.host.core_started?a733_usb2_camera_catalog(&board.host):NULL;
     if(!catalog!=!camera_published){os_usb_service_camera_catalog(catalog);camera_published=!!catalog;}
     if(!catalog){
-        if(camera_connected)os_usb_service_disconnected(OS_USB_CAMERA);
-        camera_connected=camera_started=camera_ended=0;return;
+        camera_started=camera_ended=0;return;
     }
-    struct ss_usb_camera_mode want;os_usb_service_camera_want(&want);
-    if(camera_ended==2&&memcmp(&want,&camera_refused,sizeof want))camera_ended=0;
     const unsigned depth=os_usb_service_camera_depth();
-    if(!depth||camera_ended)return;
+    if(!depth||camera_ended==1)return;
     if(!camera_lease){
         camera_lease=os_owner_memory((uint64_t)depth*sizeof(*camera_lease),0,OS_MEMORY_CACHED);
         if(!camera_lease){usb_fail();return;}
     }
     if(!camera_started){
-        if(!a733_usb2_camera_select(&board.host,want.format==SS_USB_FRAME_MJPEG?SUNSTONE_UVC_MJPEG:
-           want.format==SS_USB_FRAME_YUYV?SUNSTONE_UVC_YUYV:0,want.width,want.height,want.fps_max)){usb_fail();return;}
+        /* Reapplying a selection clears its asynchronous PROBE refusal.
+         * Let the pending negotiation finish before considering a new one. */
+        if(a733_usb2_camera_stage(&board.host)==3)return;
+        struct ss_usb_camera_mode want;os_usb_service_camera_want(&want);
+        if(memcmp(&want,&camera_selected,sizeof want)){
+            if(!a733_usb2_camera_select(&board.host,want.format==SS_USB_FRAME_MJPEG?SUNSTONE_UVC_MJPEG:
+               want.format==SS_USB_FRAME_YUYV?SUNSTONE_UVC_YUYV:0,want.width,want.height,want.fps_max)){usb_fail();return;}
+            camera_selected=want;camera_ended=0;
+        }
+        if(camera_ended)return;
         int r=a733_usb2_camera_start_depth(&board.host,depth);
         if(r<0){
             /* Stage 8: the camera lists no mode for the selection, or the retained pages cannot hold its frames. Any other
              * failure is the camera's as well: it refused or ended the stream. The host's other devices go on. */
-            camera_refused=want;camera_ended=a733_usb2_camera_stage(&board.host)==8?2:1;
-            os_usb_service_disconnected(OS_USB_CAMERA);return;
+            camera_ended=a733_usb2_camera_stage(&board.host)==8?2:1;
+            if(camera_ended==2)os_usb_service_camera_refused(&camera_selected);
+            else os_usb_service_disconnected(OS_USB_CAMERA);
+            return;
         }
-        camera_started=r;
     }
     const struct sunstone_uvc_mode *mode=a733_usb2_camera_mode(&board.host);
-    if(!mode){if(camera_connected)os_usb_service_disconnected(OS_USB_CAMERA);camera_connected=0;camera_started=0;return;}
+    if(!mode){if(camera_started)os_usb_service_disconnected(OS_USB_CAMERA);camera_started=0;return;}
     struct sunstone_camera_mode camera_mode;
     if(sunstone_uvc_camera_mode(mode,&camera_mode)!=1){usb_fail();return;}
-    if(!camera_connected){os_usb_service_connected(OS_USB_CAMERA);camera_connected=1;}
+    if(!camera_started){os_usb_service_connected(OS_USB_CAMERA);camera_started=1;}
     for(unsigned slot=0;slot<depth;++slot)if(!camera_lease[slot].frame){
         const struct sunstone_uvc_frame *frame=a733_usb2_camera_acquire(&board.host);if(!frame)return;
         struct camera_lease *lease=&camera_lease[slot];
