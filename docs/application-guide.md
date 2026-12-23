@@ -223,12 +223,14 @@ partition starts after the card's boot area, as on every card the tools
 prepare; the OS writes nowhere else on the card. `ss_storage_mounted` reports
 which.
 
-A directory is listed with `ss_dir_open`, `ss_dir_read` (name, size, whether it is
-a directory) and `ss_dir_close`; `ss_file_mkdir`, `ss_file_remove`, `ss_file_rmdir`
-and `ss_file_rename` change it. `ss_file_sync` makes what a writer has written
-durable without closing it. An open writer costs memory in proportion to what the
-file has buffered: its flush buffer starts at 4 KiB and reaches 16 MiB only for a
-file that buffers more than a 4 MiB allocation unit, so many small files can be
+List a directory with `ss_dir_open`, `ss_dir_read` and `ss_dir_close`.
+Allow 256 bytes for each name. A short buffer skips the entry and returns
+`-ENAMETOOLONG`. Close every listing before removing the directory, even
+after reaching its end. An open writer also reserves its filename and
+parent directory. Use `ss_file_sync` to publish its data before closing it.
+
+The flush buffer starts at 4 KiB per writer. It reaches 16 MiB only for a file
+that buffers more than a 4 MiB allocation unit, so many small files can be
 open at once.
 
 ## One application has many tasks
@@ -247,6 +249,8 @@ open at once.
   `ss_task_create_static_affinity_set`. The scheduler tags them as application
   tasks when the init hook or an application task creates them.
   The tag sets default affinity and lets the OS stop the tasks together.
+  Let workers return from OS waits before deleting them. A pending wait
+  keeps its registration on the worker’s stack.
   Dynamic task creation allocates the TCB and a stack above an unmapped guard
   page. An application that supplies a static stack owns its backing and must
   size it for its own frames and thread-local data. Application code creates
@@ -276,11 +280,15 @@ up to the larger of 16 and the template's alignment, plus 16. An image with no
   the deadline. Handle a return of 0 as a failed sleep.
 - **Device completions.** Main and workers can wait for USB changes with
   `ss_usb_wait_since`. The first task to open RAM copies owns both pages
-  through retirement. After a pending call, use `ss_dma_wait_until` and
-  retry the operation. A timeout leaves the pages with the DMA service.
+  through retirement. Pass source offset, destination offset and length in
+  bytes to `ss_dma_submit`. After a pending call, use `ss_dma_wait_until`
+  and retry with the same arguments. A timeout leaves both pages with DMA.
   TCP and NPU queues wake their owning tasks. To wait for UART traffic,
   read `ss_serial_events()`, check your port and pass the saved count to
-  `ss_serial_wait`. Recheck after waking because another port can wake you.
+  `ss_serial_wait`. GPIO uses the same sequence with `ss_pin_events` and
+  `ss_pin_wait`. A change on any port wakes all subscribers of that class.
+  Workers can also call `ss_rtc_wait` after another task arms the alarm.
+  Check `ss_rtc_alarm` after waking and collect the result before rearming.
 - **Bluetooth events.** Use one reader for the lifetime of the LE queue.
   Call `ss_ble_event_wait_until` with an absolute deadline, then
   `ss_ble_event` to copy the event. Classic uses `ss_classic_event_wait_until`

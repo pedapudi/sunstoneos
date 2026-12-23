@@ -298,7 +298,9 @@ size_t ss_classic_tx_mtu(void);
 
 /* For HID, send a report-protocol output report. For SPP, send one RFCOMM data
  * frame up to ss_classic_tx_mtu() bytes. For an A2DP source, send whole SBC
- * frames in the negotiated format. For AVRCP, send the operation byte and the
+ * frames after SS_CLASSIC_AUDIO_CONFIG, within the payload limit in its
+ * status. A nonzero TRANSMITTED status reports a failed A2DP send.
+ * For AVRCP, send the operation byte and the
  * released flag. For HFP with voice recognition, send one byte: 1 starts it
  * (+BVRA: 1), 0 ends it (+BVRA: 0); SS_CLASSIC_HFP_VOICE reports the change,
  * and there is no TRANSMITTED event. The owner copies the request before submission. TRANSMITTED

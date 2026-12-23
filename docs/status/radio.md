@@ -89,7 +89,14 @@ In a separate case, the main task drains a final scan result before it
 sees the controller failure. [TCP checks](../network-tcp.md) cover a client
 ending its request while keeping the reply stream open, and cleanup
 when the application releases a socket and the peer never closes.
-These paths still need physical peers.
+After the final bytes, `ss_tcp_receive` reports orderly closure as
+`SS_TCP_EOF` and failure as `-1`. These paths still need physical peers.
+
+The [Classic host model](../../checks/bt-classic-owner.c) checks a peer
+closing A2DP during a send and reopening a sink at a different sample rate.
+The [AVRCP model](../../checks/bt-avrcp.c) checks a controller credit
+arriving 101 ms after reply submission. The 100 ms reply deadline applies
+until L2CAP accepts the packet. Verify both cases with a physical peer.
 
 ## Provisioning and status
 

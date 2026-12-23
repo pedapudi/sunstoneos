@@ -77,6 +77,12 @@ overlap with loader close. [Owner audit](../designs/failure-return-audit.md) · 
 | Bench microSD boot-area writer | Board on 3-3 | Backed-up writes of helpers, the DRAM restore record and the first stage read back without mismatches. Sector zero stayed intact and FAT32 mounted. | [DRAM restore runbook](../board-runbooks/card-dram-restore.md), `1797798466874671417-8249fcea`, `1797798526215196210-c4feff35`, `1797800411330158132-96ddf06c` |
 | Autonomous power-on into a flagged stop-on-finish slot | Board on 3-3 | At first FEL contact after the power cycle, GP2 was `0x0c0240b1`, LAST `0x01115000`, FAULT zero and FAR `0x7d1c0955`. Port 3-1 passed boot-once and awaits a power cycle. | [Card boot design](../designs/card-boot.md#stage-4-autonomous-power-on), [`card-boot-stage4-power-up-3-3`](../evidence/card-fel-recovery.jsonl) |
 
+The [FAT model](../../checks/fat32-rw.c) checks pending writes through
+long names and short aliases, including creation inside an otherwise
+empty directory. The [volume service](../../apps/os/volume.c) also
+refuses to remove a directory with an open listing. These cases have
+host coverage on a RAM volume.
+
 ## Open work
 
 1. Confirm autonomous power-on on port 3-1 from the flagged stop-on-finish

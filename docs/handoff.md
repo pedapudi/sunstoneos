@@ -145,10 +145,10 @@ halt still requires sensor shutdown after DMA and CPU retirement.
 Prioritize physical containment and recovery. Defer coordinated clock
 switching during recognition until an application needs it.
 
-**OS services.** Applications can copy 1 to 4,096 bytes between reserved
-pages with `ss_dma_submit_bytes`. A [worker on 3-3](status/memory-dma.md#dma)
-opened the copy service, completed full and partial transfers by interrupt
-and retired it. Keep the submitting task alive through retirement.
+**OS services.** Use `ss_dma_submit(src_offset, dst_offset, bytes)` for
+copies between reserved pages. A [worker on 3-3](status/memory-dma.md#dma)
+copied a full page and a shifted range by interrupt. Both margins stayed
+intact. Keep the submitting task alive through retirement.
 On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md).
 The main task cancelled playback, waited for retirement and started a
 second clip. Every sample matched in internal loopback. The submitting
@@ -166,10 +166,11 @@ rules. In the host model a held receive buffer and stalled write on one
 ports usable. Workers can wait for USB changes. Verify concurrent traffic
 and reset on a physical hub.
 The [USB and SSH consoles](designs/system-information.md) share `df` and
-[Wi-Fi settings](status/radio.md#provisioning-and-status). The [application
-guide](application-guide.md) covers TCP half-close and Bluetooth LE
-event waits. LE workers now use `ss_ble_event_wait_until` and keep their
-own notification index 0. Both paths have host coverage. Port 3-3 also
+[Wi-Fi settings](status/radio.md#provisioning-and-status). Host checks
+cover TCP end of stream versus failure, [Bluetooth stream closure and
+reopening](status/radio.md), and [FAT names and directory lifetimes](status/storage.md).
+The [application guide](application-guide.md) covers worker waits for GPIO,
+RTC, UART and Bluetooth LE. Port 3-3
 passed [UART2 internal loopback](status/buses-rtc.md#uart) with separate
 reader and writer tasks.
 
