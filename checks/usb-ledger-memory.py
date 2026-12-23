@@ -127,7 +127,7 @@ def native_cases(image,count):
 
 
 def cmake_cases(out):
-    """cmake/usb-host-devices.cmake: the default, an accepted setting on all three targets, and the out-of-range settings."""
+    """Check shared device capacity and the hub depth selected at OS startup."""
     source=out/'cmake-source';source.mkdir()
     (source/'empty.c').write_text('void unused(void) {}\n')
     text='''cmake_minimum_required(VERSION 3.20)
@@ -137,6 +137,10 @@ add_library(sunstone-a733-os-core OBJECT empty.c)
 add_library(a733-board-usb2-host OBJECT empty.c)
 add_library(sunstone-os-settings INTERFACE)
 sunstone_usb_host_devices(sunstone-a733-os-core a733-board-usb2-host sunstone-os-settings)
+get_source_file_property(tiers "@ROOT@/apps/os/main.c" COMPILE_DEFINITIONS)
+if(NOT tiers STREQUAL "SUNSTONE_USB_HOST_HUB_TIERS=${EXPECTED_TIERS}u")
+  message(FATAL_ERROR "OS startup has the wrong hub depth: ${tiers}")
+endif()
 foreach(target sunstone-a733-os-core a733-board-usb2-host)
   get_target_property(value ${target} COMPILE_DEFINITIONS)
   if(NOT value STREQUAL "SUNSTONE_USB_HOST_DEVICES=${EXPECTED}u")
@@ -150,14 +154,17 @@ endif()
 '''.replace('@ROOT@',str(ROOT))
     (source/'CMakeLists.txt').write_text(text)
     cases=[]
-    for name,setting,expected in (('default',None,127),('one',1,1),('all',127,127),('zero',0,None),('above',128,None),
-                                  ('word','many',None)):
+    for name,setting,expected,tiers in (('default',None,127,None),('one',1,1,1),('all',127,127,2),
+                                        ('zero',0,None,None),('above',128,None,None),('word','many',None,None),
+                                        ('third-tier',127,127,3)):
         command=['cmake','-S',str(source),'-B',str(out/('cmake-'+name)),'-G','Unix Makefiles','-DCMAKE_MAKE_PROGRAM=/usr/bin/make',
-                 '-DCMAKE_C_COMPILER='+str(harness.CLANG),'-DEXPECTED='+str(expected)]
+                 '-DCMAKE_C_COMPILER='+str(harness.CLANG),'-DEXPECTED='+str(expected),'-DEXPECTED_TIERS='+str(tiers or 1)]
+        if tiers is not None:command.append('-DSUNSTONE_USB_HOST_HUB_TIERS='+str(tiers))
         if setting is not None:command.append('-DSUNSTONE_USB_HOST_DEVICES='+str(setting))
         r=subprocess.run(command,capture_output=True,text=True)
         (out/('cmake-'+name+'.log')).write_text(r.stdout+r.stderr)
         if expected is None:assert r.returncode and '1 to 127' in r.stderr,r.stderr
+        elif tiers==3:assert r.returncode and 'must be 1 or 2' in r.stderr,r.stderr
         else:r.check_returncode()
         cases.append(name)
     return cases

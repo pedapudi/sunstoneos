@@ -48,9 +48,19 @@ independent of which class opens the host. A class call without its device
 returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A
 failed host reports `SS_USB_HOST_FAILED`. Workers can [wait for USB changes](../application-guide.md)
 and recheck pending operations after each wake. USB microphone capture has
-no active host class or application API. The camera API binds one camera at a time. The normal board
-configuration selects USB2 host mode and allows a directly attached
-self-powered hub. Gen1, extra hub modes and the PD DisplayPort source
+no active host class or application API. The camera API binds one camera at a time.
+
+The TYPEC24 host accepts one tier of self-powered high-speed hubs by default.
+To connect a second hub to the first, configure the image with
+`-DSUNSTONE_USB_HOST_HUB_TIERS=2`. Both hubs need local power.
+For four full-speed CDC-ACM devices across the two hubs, keep
+`SUNSTONE_USB_HOST_DEVICES` at 6 or more (default 127). The controller must
+also provide at least six slots. [Hub depth](../usb2-host.md#usb2-hub-depth-and-device-capacity)
+changes neither the DMA reservation nor the 500 mA source budget.
+Cold boot with the complete tree and reconnecting the second hub during
+traffic remain unverified on the board.
+
+Gen1, extra hub modes and the PD DisplayPort source
 profile have separate driver options and model evidence. They require an
 explicit profile, admitted topology and, for SuperSpeed or DisplayPort,
 COMB0 ownership. See the [class design](../designs/usb-host-classes.md) and

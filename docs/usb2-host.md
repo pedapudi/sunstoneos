@@ -26,11 +26,10 @@ profile adds one SuperSpeed Gen1 Bulk-Only Transport (BOT) mass-storage device
 or boot keyboard on TYPEC24, directly or through one self-powered Gen1 hub.
 It also supports the USB2 companion root through the same COMB0 preparation. The USB2 profiles keep their existing admission and wire
 contracts.
-Two further USB2 modes are implemented as admission options, which the host configuration
-(`struct a733_usb2_native`) selects before the first poll. They admit a second tier of high-speed hubs
-and bus-powered hubs within the USB 2.0 current budget. No image selects them yet;
-see [Two hub tiers](#two-usb2-hub-tiers-share-the-three-device-records)
-and [Bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget).
+The OS can admit [two tiers of self-powered USB2 hubs](#usb2-hub-depth-and-device-capacity).
+The driver also supports [bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
+under a separate option that the OS leaves disabled.
+
 The storage profile uses one configuration, interface 0, alternate 0, two bulk
 endpoints. The host allocates capacity records using GET MAX LUN and probes
 each reported unit. A stalled GET MAX LUN means one unit. The four-bit LUN
@@ -923,17 +922,23 @@ Endpoint and Disable Slot commands. It covers these cases:
 Controller timing, DMA visibility and physical disconnect behavior remain
 unqualified.
 
-## Two USB2 hub tiers share the three device records
+## USB2 hub depth and device capacity
 
-A host configuration that sets `hub_tiers` to N in `struct a733_usb2_native`, at most
-`A733_XHCI_HUB_TIERS` (5, the USB 2.0 limit of five hubs in series and the
-five port nibbles of an xHCI route string), admits USB2 high-speed hubs nested
-down to tier N-1 below the root-port hub. Each nested hub's device
-descriptor must declare the single-TT or multi-TT high-speed protocol, and every
-other hub rule above applies to it unchanged. A hub below tier N-1, a
-full-speed hub and a SuperSpeed hub below another hub close the host. Both
-hubs and one leaf use the three xHCI device records, so the second tier serves
-one leaf.
+The [image setting](../cmake/usb-host-devices.cmake) `SUNSTONE_USB_HOST_HUB_TIERS`
+defaults to 1. With `-DSUNSTONE_USB_HOST_HUB_TIERS=2`, [OS startup](../apps/os/main.c)
+sets `board.host.hub_tiers = 2` after host initialization and before the first
+poll. Each hub must operate at high speed, use local power and advertise
+one or more transaction translators. The host checks each hub's configuration,
+device power status and local supply status before it enables downstream
+ports. A third hub in series fails admission before configuration.
+
+Hubs and attached devices share the available slots. The lower of the
+image's device count and the controller's slot count sets the limit.
+Two hubs and four CDC-ACM devices need six slots.
+The default [DMA allocation](usb-host-dma.md) for six records
+provides six control endpoints and 18 additional endpoints. Each hub needs
+one interrupt endpoint. Each serial device uses two bulk endpoints and
+can have an interrupt endpoint, for a total of up to 14 additional endpoints.
 
 The xHCI core binds each child to its parent hub's slot and port. The child's
 route string holds one port number per tier, as xHCI 1.2 section 4.5.2
