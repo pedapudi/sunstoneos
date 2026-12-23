@@ -306,8 +306,15 @@ def failures(d, write_log=None):
          f"0x5e4 written {d['mclk_written']:#x}, read back {d['mclk_readback']:#x}, predicted 0x40306 beside bit 0, both")
     want(d['gates_a1'][2] & 1 << 18 and d['gates_a1'][:2] == d['gates_entry'][:2], f"A1 gates {d['gates_a1']}")
     want(3 <= d['lock_reads'] <= 100, f"lock reads {d['lock_reads']}")
-    want(d['cold_phase'] == 5 and d['failed'] == 0,
-         f"cold phase {d['cold_phase']}, failed {'/'.join(d['failed_flags']) or 0}")
+    # The final record comes from close. A clean close rearms the decoder
+    # at COLD_ENTRY. The single-frame image stopped at COLD_DONE.
+    expected_phase = 5 if d['stage'] == 2 else 0
+    want(d['cold_phase'] == expected_phase and d['failed'] == 0,
+         f"cold phase {d['cold_phase']}, expected {expected_phase}, binding flags {d['failed']:#x}")
+    times = d['times']
+    want(0 < times['entry_at'] <= times['entered_at'] <= times['on_at'] <= times['hold_a_at'] <=
+         times['locked_at'] <= times['hold_b_at'] <= times['close_at'] <= times['closed_at'],
+         'missing or unordered decoder startup and close times')
     want(d['version'] in VERSIONS and d['feature'] in (0, 0x16670040),
          f"identity {d['version']:#018x}, feature {d['feature']:#x}")
     want(s['pll_ve0'] == 0xf9204d00, f"PLL_VE0 started {s['pll_ve0']:#010x}, predicted 0xf9204d00")
