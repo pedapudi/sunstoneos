@@ -231,12 +231,13 @@ static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
     }
     if(!hevc_parser||!a733_hevc_parse(input,bytes,vd.seq_job.first_picture_bytes,hevc_parser,
                                        parser_bytes,previous,&job->plan))return 0;
+    const struct a733_hevc_plan *active=&sequence.run.job.plan;
+    if(vd.attached&&(job->plan.width!=active->width||job->plan.height!=active->height))return 0;
     struct a733_hevc_layout layout;
     if(!a733_hevc_layout(&job->plan,&layout))return 0;
     for(unsigned i=0;i<HEVC_BUFFERS;++i){
         if(vd.attached&&i<=HEVC_INPUT1&&layout.bytes[i]<=vd.spans[i].bytes)
             layout.bytes[i]=vd.spans[i].bytes;
-        if(vd.attached&&layout.bytes[i]!=vd.spans[i].bytes)return 0;
         sequence_bytes[i]=layout.bytes[i];
     }
     job->input=input;
@@ -276,11 +277,15 @@ static int sequence_memory(sequence_job *job)
 #else
         if(i==HEVC_INPUT0||i==HEVC_INPUT1)access=A733_IOMMU_READ;
 #endif
-        /* Replace a span only after close has retired its mapping. */
         struct a733_iommu_span *span=&vd.spans[i];
+        struct os_iommu_iova *range=&vd.ranges[i];
         if(span->physical&&span->bytes!=bytes){
-            if(vd.ranges[i].masters||!os_owner_private_memory_release(sequence_alias(i)))return 0;
-            span->physical=0;
+            /* After drain the next slice may need a larger read-only input.
+             * Keep every reference and scratch span mapped until close. */
+            if(vd.attached&&access!=A733_IOMMU_READ)return 0;
+            if(range->masters&&os_iommu_release(range)!=1)return -1;
+            if(!os_owner_private_memory_release(sequence_alias(i)))return -1;
+            *span=(struct a733_iommu_span){0};
         }
         if(span->physical){
             if(!job->continuation)memset(sequence_alias(i),0,bytes);
@@ -290,9 +295,10 @@ static int sequence_memory(sequence_job *job)
             if(!memory)return 0;
             *span=(struct a733_iommu_span){0,(uintptr_t)memory,bytes,access};
         }
-        if(!vd.ranges[i].masters&&
-           os_iommu_iova(bytes,alignment,&span->iova,&vd.ranges[i],A733_VIDEO_DEC_MASTERS,alignment)!=1)
-            return 0;
+        if(!range->masters){
+            if(os_iommu_iova(bytes,alignment,&span->iova,range,A733_VIDEO_DEC_MASTERS,alignment)!=1)return 0;
+            if(vd.attached&&os_iommu_map(span,1,A733_VIDEO_DEC_MASTERS)!=1)return -1;
+        }
         job->buffers[i].iova=span->iova;
         job->buffers[i].bytes=bytes;
     }
@@ -333,7 +339,8 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
     uint32_t irq[3];
     if(!vd_gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))
         return refuse(VD_STEP_DECODE_IRQ,0);
-    if(!sequence_memory(&job))return refuse(VD_STEP_DECODE_MEMORY,0);
+    const int mapped=sequence_memory(&job);
+    if(mapped!=1)return mapped<0?vd_fault(VD_STEP_DECODE_MEMORY,0):refuse(VD_STEP_DECODE_MEMORY,0);
     sequence.run=(sequence_run){0};
     sequence.completed=0;
     sequence.output=dst;
@@ -360,7 +367,7 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
         if(rc==1){
             if(sequence.completed==sequence.pictures){
                 /* The final copy passed both drain checks and the executor's
-                 * deadline check. Keep VE0 prepared and its fixed spans mapped
+                 * deadline check. Keep VE0 prepared and its reference spans mapped
                  * until close. Only the job and its deadline end here. */
                 vd.platform.SEQ_PLATFORM.bound=0;
                 vd.platform.SEQ_PLATFORM.decoder.unit.deadline=0;

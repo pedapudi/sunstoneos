@@ -55,7 +55,8 @@ int ss_video_decode_done(struct ss_video_decode_done *out);
  * and parameter sets. A subsequent call on the same open may continue with
  * P pictures that reference their predecessors. Serialize calls for one
  * stream. Keep the input immutable until return. Use the JPEG memory and
- * deadline rules above. Close before changing coded dimensions.
+ * deadline rules above. The input limit is 16 MiB per call. Close before
+ * changing coded dimensions.
  *
  * H.264 accepts up to 16 progressive pictures per call through 1920 by 1088
  * coded, including 1920 by 1080 with cropping. Set first_picture_bytes to
@@ -69,9 +70,8 @@ int ss_video_decode_done(struct ss_video_decode_done *out);
  * Set first_picture_bytes to input_bytes or the optional P start code offset.
  * To continue on this open, pass one P referencing its predecessor and set
  * first_picture_bytes to zero. A fresh IDR request replaces the parameter
- * sets even on rejection. Close before changing geometry or growing a slice
- * beyond its mapped input slot (at least 256 KiB, rounded up to fit the
- * initial slice). Each packed NV12 picture takes width * height * 3/2 bytes.
+ * sets even on rejection. Input slots grow after drain for larger slices.
+ * Each packed NV12 picture takes width * height * 3/2 bytes.
  * All require one slice per picture and the parser's supported syntax. */
 enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265 };
 #define SS_VIDEO_DECODE_MAX_PICTURES 16
