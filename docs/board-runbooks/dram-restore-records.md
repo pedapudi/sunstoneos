@@ -143,7 +143,7 @@ $PY tools/prepare-ddr.py --variant pstate0 --output ~/.cache/sunstoneos/build/a7
    replaces (the current records have generation 1):
 
    ```sh
-   $PY tools/training-record.py from-capture --recapture --capture $S/p0-capture-1 \
+   $PY tools/training-record.py from-capture --capture $S/p0-capture-1 \
      --restore-set $SET --boot0 ~/.cache/sunstoneos/sources/board-boot/boot0_sdcard_orangepizero3w.fex \
      --generation 2 --output $S/record.bin
    ```
@@ -158,12 +158,9 @@ $PY tools/prepare-ddr.py --variant pstate0 --output ~/.cache/sunstoneos/build/a7
 6. Run `tools/run-ddr.py --fel $FEL` in a new lifetime; it must print
    `PASS: DRAM restored`.
 
-Without `--recapture`, `from-capture` accepts only the eight
-P-state-0-only reference captures of the restore set's analysis, and
-requires each value to equal the frozen analysis. With it, the capture must
-also be bound to its DDR run: the capture's SRAM mailbox, USB device and
-node identity must equal the DDR run's, so the values come from that
-P-state-0-only training.
+The record builder checks the SRAM mailbox against the training result in
+the capture. If the capture refers to a separate DDR run, the mailbox,
+USB device and node identity must match that run.
 
 ## When a record is stale
 

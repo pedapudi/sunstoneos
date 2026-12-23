@@ -8,10 +8,10 @@ images without opening a USB device.
 `tools/dev-run.py` is a compatibility wrapper around this runner. Its existing
 `cpu-return`, `gpu-return`, `npu` and `rail-helper` commands remain available;
 `usb-class` selects the native USB probe route described below.
-`--state` always selects offline preparation; force and skip-normalization
-options cannot bypass admission. Offline application checks use `board.py check
-IMAGE --kind cpu-return --state CAPTURE --evidence OUTPUT`; native probes keep
-the default `probe` kind. `tools/board_readme.py --manifest BUILD_MANIFEST
+`--state` always selects offline preparation. Offline application checks use
+`board.py check IMAGE --kind cpu-return --state CAPTURE --evidence OUTPUT`.
+Native probes keep the default `probe` kind.
+`tools/board_readme.py --manifest BUILD_MANIFEST
 --image IMAGE_ELF` writes the image path, hash, queue command and failure
 decoder into a README from the build manifest.
 

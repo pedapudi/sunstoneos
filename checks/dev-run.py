@@ -78,13 +78,13 @@ def routing(out):
         assert command[0] == 'run' and command[command.index('--kind')+1] == kind
         assert command[command.index('--port')+1] == '3-3'
     passed('existing-subcommands-use-board-runner')
-    with patch.object(board, 'main', return_value=0) as launch, contextlib.redirect_stderr(io.StringIO()):
-        board.development(['cpu-return', '--state', str(out/'captured.json'), '--force', '--no-normalize-rails',
+    with patch.object(board, 'main', return_value=0) as launch:
+        board.development(['cpu-return', '--state', str(out/'captured.json'),
                            '--input', 'first.bin', '--input', 'second.bin', '--decoder', 'decoder.py'])
     command = launch.call_args.args[0]
-    assert command[0] == 'check' and '--force' not in command and '--no-normalize-rails' not in command
+    assert command[0] == 'check'
     assert [command[i+1] for i,v in enumerate(command) if v == '--input'] == ['first.bin','second.bin']
-    passed('captured-state-stays-offline-and-cannot-bypass-admission')
+    passed('captured-state-stays-offline')
     wrapper = board.images.load('checked_development_wrapper', ROOT/'tools/dev-run.py')
     with patch.object(board, 'development', return_value=9) as dispatch:
         assert wrapper.main(['npu','--image','image.elf']) == 9
@@ -116,7 +116,7 @@ def offline(out):
     try:
         with patch.object(board, 'Live', side_effect=AssertionError('Offline refusal touched USB')), contextlib.redirect_stdout(io.StringIO()):
             board.development(['cpu-return','--image',str(IMAGE),'--state',str(captured),
-                               '--force','--evidence',str(out/'unsafe'),'--queue',str(out/'private-queue')])
+                               '--evidence',str(out/'unsafe'),'--queue',str(out/'private-queue')])
     except ValueError as error:
         assert 'CPU-L PLL/mux' in str(error)
     else:

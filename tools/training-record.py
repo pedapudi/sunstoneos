@@ -3,7 +3,7 @@
 
   build --input SPEC.json --output RECORD.bin
   from-capture --capture DIR --restore-set SET --boot0 BOOT0 --output RECORD.bin
-               --generation N [--recapture]
+               --generation N
   parse --record RECORD.bin
   plan --record RECORD.bin --allocation ALLOC.json --card-image IMAGE --output DIR
   invalidate --allocation ALLOC.json --card-image IMAGE --output DIR
@@ -74,13 +74,9 @@ def valid_temperature(temperature_mc, temperature_limit_mc):
             and 1 <= temperature_limit_mc <= MAX_TEMP_BAND_MC)
 
 
-def from_capture(directory, set_path, boot0_path, generation, recapture=False,
+def from_capture(directory, set_path, boot0_path, generation, *,
                  temperature_mc=TEMP_UNKNOWN_MC, temperature_limit_mc=None):
-    """Build from a complete P-state-0 capture of a supported board.
-
-    Capture values supply the trained state. The recapture option is accepted
-    for command compatibility; neither mode requires a historical path or values.
-    """
+    """Build from a complete P-state-0 capture of a supported board."""
     if temperature_limit_mc is None:
         temperature_limit_mc = 0 if temperature_mc == TEMP_UNKNOWN_MC else DEFAULT_TEMP_BAND_MC
     if not valid_temperature(temperature_mc, temperature_limit_mc):
@@ -457,8 +453,6 @@ def main(argv=None):
     for option in ("capture", "restore-set", "boot0", "output"):
         p.add_argument("--" + option, type=Path, required=True)
     p.add_argument("--generation", type=int, required=True)
-    p.add_argument("--recapture", action="store_true",
-                   help="a later P-state-0-only capture of a board the restore set covers")
     p.add_argument("--temperature-mc", type=int, default=TEMP_UNKNOWN_MC,
                    help="THS DDR capture temperature in mC (default: unknown sentinel)")
     p.add_argument("--temperature-limit-mc", type=int, default=None,
@@ -478,8 +472,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command in ("build", "from-capture"):
-            spec = (from_capture(args.capture, args.restore_set, args.boot0, args.generation, args.recapture,
-                                 args.temperature_mc, args.temperature_limit_mc)
+            spec = (from_capture(args.capture, args.restore_set, args.boot0, args.generation,
+                                 temperature_mc=args.temperature_mc, temperature_limit_mc=args.temperature_limit_mc)
                     if args.command == "from-capture" else json.loads(args.input.read_text()))
             record = build(spec)
             if args.command == "from-capture" and len(record) > RECORD_LIMIT:
