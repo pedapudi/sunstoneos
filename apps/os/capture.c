@@ -4,7 +4,7 @@
 #include "audio-stream.h"
 #include "owner-memory.h"
 
-/* One application task owns the I2S format and the buffer held for this boot. */
+/* One application task owns the I2S format and the buffer until close. */
 static struct {struct ss_audio_format format;uint8_t *buffer;} opened;
 /* The PCM buffer for capacity bytes after the headroom, mapped for the application. */
 static uint8_t *take(size_t capacity)
@@ -37,7 +37,7 @@ static int same(const struct ss_audio_format *a,const struct ss_audio_format *b)
 int ss_capture_open(const struct ss_audio_format *f)
 {
     if(!f||os_application_live()!=1)return -1;
-    if(opened.format.rate_hz)return same(f,&opened.format)?1:-1;
+    if(opened.buffer)return same(f,&opened.format)?1:-1;
     /* The I2S stream is bound for 16-bit samples (os_capture_start). */
     if(f->bits!=16||f->rate_hz<8000||f->rate_hz>192000||!f->channels||f->channels>2||
        !f->min_frames||f->min_frames>f->max_frames)return -1;
@@ -51,6 +51,14 @@ int ss_capture_open(const struct ss_audio_format *f)
     if(os_audio_capture_open(f,buffer+SS_CAPTURE_HEADROOM,capacity)!=1){(void)os_memory_held_release(buffer);return -1;}
     opened.buffer=buffer;opened.format=*f;
     return 1;
+}
+int ss_capture_close(void)
+{
+    if(os_application_live()!=1)return -1;
+    if(!opened.buffer)return 1;
+    const int result=os_audio_capture_close(opened.buffer);
+    if(result==1)opened.buffer=NULL;
+    return result;
 }
 int ss_capture(uint32_t sequence,void **pcm,size_t *bytes)
 {

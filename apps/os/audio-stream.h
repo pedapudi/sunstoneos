@@ -81,10 +81,10 @@ static inline size_t os_audio_stream_buffer_bytes(size_t pcm, uint32_t periods)
 /* Start entry, EL1 before the scheduler: validate the configuration and bind
  * the clock, pins, DMA service and interrupt for it. 1 opened, 0 refused. */
 int os_audio_stream_open(const struct os_audio_stream_config *);
-/* The client task, once, before the first run of a stream opened without a
- * ring: the rate, channels and ring. bits, period_bytes and cyclic must equal
- * the open's. 1 configured; 0 refused, also once a ring is set or a run has
- * started. */
+/* Set the rate and channels for playback or bind a receive ring. The
+ * stream must be idle and unbound, as it is after ss_capture_close.
+ * bits, period_bytes and cyclic must match the boot binding. Returns 1
+ * on success and 0 on refusal. */
 int os_audio_stream_configure(const struct os_audio_stream_config *);
 /* Start a run once the previous run has stopped. Unreleased periods of the
  * previous run are released. 1 started or already running, 0 the previous

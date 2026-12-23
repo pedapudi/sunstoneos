@@ -41,6 +41,7 @@ int os_audio_capture_open(const struct ss_audio_format *f,uint8_t *pcm,size_t ca
     check(f->bits==16&&pcm==storage+SS_CAPTURE_HEADROOM&&capacity==OS_AUDIO_CAPTURE_PERIOD_BYTES,12);
     return 1;
 }
+int os_audio_capture_close(uint8_t *base){return os_memory_held_release(base)==SS_MEMORY_OK?1:-1;}
 int os_audio_capture_read(uint32_t seq,void **pcm,size_t *bytes)
 {
     if(seq!=1)return -1;
