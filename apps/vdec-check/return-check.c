@@ -1,5 +1,5 @@
 /* The OS decoder's finite H.264 and HEVC check (SUNSTONE_APPLICATION h264-decode or hevc-decode, cmake/a733-os.cmake):
- * it decodes the two-picture fixture of the file /input/stream and returns the report with both pictures' pixels, which
+ * it decodes /input/stream twice under one open and returns all four pictures in submission order, which
  * apps/vdec-check/return-host.py decodes. The stream is the H.264 fixture as it is (input.h264 of the h264-interframes
  * evidence), or for HEVC the first picture's byte count as a little-endian 32-bit word followed by the two-picture
  * HEVC stream (two-pictures.hevc of the hevc-decode evidence; checks/os-vdec-sequence.py fixture() builds the same).
@@ -19,9 +19,10 @@
 #define CHECK_INIT hevc_decode_init
 #define PICTURE_BYTES 460800u
 #endif
-/* The report and the packed pixels of the fixture's two pictures (return-host.py), which the service writes behind it. */
+/* Distinct output ranges let the host detect a missing second copy. */
 #define PICTURES 2u
-#define REPORT_BYTES (sizeof(struct vdec_sequence_report) + PICTURES * (size_t)PICTURE_BYTES)
+#define PAIR_BYTES (PICTURES * PICTURE_BYTES)
+#define REPORT_BYTES (sizeof(struct vdec_sequence_report) + 2u * PAIR_BYTES)
 const uint32_t ss_result_bytes = REPORT_BYTES;
 
 void CHECK_INIT(void);
@@ -43,9 +44,9 @@ void CHECK_MAIN(void)
         ss_fail(2);
     const int fd = ss_file_open("/input/stream", SS_FILE_READ);
     if (fd < 0 || ss_file_read(fd, 0, in, (size_t)stream_bytes) != (long)stream_bytes) ss_fail(2);
-    (void)ss_file_close(fd);
+    if (ss_file_close(fd)) ss_fail(2);
     struct vdec_sequence_report *report = out;
-    *report=(struct vdec_sequence_report){.magic=VDEC_SEQUENCE_MAGIC,.codec=SUNSTONE_VDEC_CODEC};
+    *report=(struct vdec_sequence_report){.magic=VDEC_SEQUENCE_MAGIC,.codec=SUNSTONE_VDEC_CODEC,.picture_bytes=PICTURE_BYTES};
     /* The clock owner reports ready before the device is opened. */
     const uint64_t ready_deadline = ss_counter_ticks() + UINT64_C(48000000);
     while (!ss_clock_ready() || ss_throttled()) {
@@ -55,7 +56,7 @@ void CHECK_MAIN(void)
     }
     struct ss_video_decode_sequence job={
         .codec=SUNSTONE_VDEC_CODEC,.input_base=(uintptr_t)in,.input_bytes=(uint32_t)stream_bytes,
-        .output_base=(uintptr_t)out,.output_offset=sizeof(*report),.output_bytes=PICTURES*PICTURE_BYTES
+        .output_base=(uintptr_t)out,.output_offset=sizeof(*report),.output_bytes=PAIR_BYTES
     };
 #if SUNSTONE_VDEC_CODEC == 265
     if(stream_bytes<=4)ss_fail(2);
@@ -63,19 +64,23 @@ void CHECK_MAIN(void)
     job.input_offset=4;
     job.input_bytes-=4;
 #endif
-    struct ss_video_decode_sequence_done done;
     report->opened = ss_video_decode_open();
-    report->decoded = report->opened == 1 ? ss_video_decode_sequence_until(&job,&done,0) : -1;
-    if(report->decoded==1){
-        report->pictures=done.pictures;
-        report->picture_bytes=done.picture_bytes;
-        report->requested=done.requested;
-        report->stray=done.stray;
-        memcpy(report->frame,done.frame,sizeof(done.frame));
+    for (unsigned i = 0; report->opened == 1 && i < 2; ++i) {
+        struct ss_video_decode_sequence_done done;
+        ss_progress();
+        report->decoded = ss_video_decode_sequence_until(&job, &done, ss_counter_ticks() / 24 + 250000);
+        if (report->decoded != 1) break;
+        if (done.pictures != PICTURES || done.picture_bytes != PICTURE_BYTES) {
+            report->decoded = -2;
+            break;
+        }
+        if (!i) report->requested = done.requested;
+        report->stray = done.stray;
+        memcpy(report->frame + i * PICTURES, done.frame, sizeof(done.frame));
+        ++report->sequences;
+        job.output_offset += PAIR_BYTES;
     }
     report->closed = ss_video_decode_close();
     (void)ss_video_decode_fault(&report->fault,&report->fault_value);
-    const uint64_t bytes = sizeof(*report) + (uint64_t)report->pictures * report->picture_bytes;
-    if (bytes > REPORT_BYTES) ss_fail(4);
-    ss_finish(report,(size_t)bytes);
+    ss_finish(report, sizeof(*report) + report->sequences * PAIR_BYTES);
 }
