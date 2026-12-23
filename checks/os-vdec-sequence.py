@@ -87,7 +87,6 @@ def run(elf, codec, scenario, reference):
         done = image.layouts['ss_video_decode_sequence_done']
         job = image.layouts['ss_video_decode_sequence']
         uc.mem_write(IN, data)
-        uc.mem_write(reply, sentinel)
         for field, value in dict(input_base=IN, output_base=OUT, input_offset=prefix, output_offset=64,
                                  input_bytes=len(data)-prefix, output_bytes=len(pixels), codec=codec,
                                  first_picture_bytes=int.from_bytes(data[:prefix], 'little')).items():
@@ -182,6 +181,11 @@ def run(elf, codec, scenario, reference):
         refuse_attach = False
 
         def submit():
+            scans.clear()
+            events.clear()
+            engine.triggers = 0
+            uc.mem_write(reply, sentinel)
+            uc.mem_write(OUT+64, bytes(len(pixels)))
             post('CALL_DECODE', deadline, base.JOB, reply)
             call(task, 0)
 
@@ -191,7 +195,10 @@ def run(elf, codec, scenario, reference):
             assert answer() == (1, -1) and not reserved and uc.mem_read(reply, size) == sentinel
             put(base.JOB + job['output_bytes'], len(pixels))
 
-        def decode():
+        def decode(close=True):
+            reuse = bool(spans)
+            writes = len(engine.writes)
+            clocks = len(ccu.writes)
             submit()
             gic = others['gic']
             delivered = 0
@@ -239,8 +246,12 @@ def run(elf, codec, scenario, reference):
             expected_triggers = 1 if scenario == 'stale-irq' else 2
             assert scans == [6,7]*(2*expected_irqs) and delivered == expected_irqs
             assert engine.triggers == expected_triggers and events.count('interrupt-wait') == expected_triggers
-            post('CALL_CLOSE')
-            call(task, 0)
+            if reuse:
+                assert not state['detaches'] and before_close == clocks
+                assert all(off != 4 for off, _ in engine.writes[writes:])  # VE0 local reset
+            if close:
+                post('CALL_CLOSE')
+                call(task, 0)
             if scenario != 'complete':
                 step = {'timeout': 'VD_STEP_DECODE_TIMEOUT', 'late-fault': 'VD_STEP_DECODE_RUN',
                         'stale-irq': 'VD_STEP_DECODE_GIC'}[scenario]
@@ -251,12 +262,7 @@ def run(elf, codec, scenario, reference):
                 assert uc.mem_read(reply, size) == sentinel
                 assert bytes(uc.mem_read(OUT+64,picture_bytes)) == pixels[:picture_bytes]
             else:
-                assert result == 1 and answer()[1] == 1
-                assert get(vd+layout['u.phase']) == enums['VU_CLOSED']
-                assert state['detaches'][-1] == (0xc0, len(ccu.writes)) and len(ccu.writes)>before_close
-                assert all(get(record + image.layouts['os_iommu_iova']['masters'], 2) == 0 for record in reserved)
-                assert scans == [6,7]*5
-                assert ccu.words[0xa88] == 0x01000000 and ccu.words[0xa8c] == 0
+                assert result == 1
                 assert get(reply + done['pictures']) == 2 and get(reply + done['picture_bytes']) == picture_bytes
                 assert not get(reply + done['stray']) and uc.mem_read(OUT+64, len(pixels)) == pixels
                 begin = get(reply + done['requested'], 8)
@@ -265,7 +271,23 @@ def run(elf, codec, scenario, reference):
                     trigger, irq, copied, status, unused = host.FRAME.unpack(uc.mem_read(at, host.FRAME.size))
                     assert begin < trigger < irq < copied and status & 15 == 1 and not unused
                     begin = copied
+                if not close:
+                    assert get(vd+layout['u.phase']) == enums['VU_OPEN']
+                    return
+                assert answer()[1] == 1
+                assert get(vd+layout['u.phase']) == enums['VU_CLOSED']
+                assert state['detaches'][-1] == (0xc0, len(ccu.writes)) and len(ccu.writes)>before_close
+                assert all(get(record + image.layouts['os_iommu_iova']['masters'], 2) == 0 for record in reserved)
+                assert scans == [6,7]*5
+                assert ccu.words[0xa88] == 0x01000000 and ccu.words[0xa8c] == 0
 
+        if scenario == 'complete':
+            decode(close=False)
+            # Change both the caller's input address and the job deadline.
+            # The fixed spans stay attached and VE0 stays prepared.
+            uc.mem_write(IN+32, data)
+            put(base.JOB + job['input_offset'], 32+prefix, 8)
+            deadline = state['time'] + 240_000
         decode()
         if scenario == 'complete':
             # Model the cold start only. The real close and open must retire
@@ -279,16 +301,11 @@ def run(elf, codec, scenario, reference):
             for refuse_attach in (False, True):
                 spans.clear()
                 reserved.clear()
-                scans.clear()
-                events.clear()
                 next_io = base.IOVA_BASE
-                engine.triggers = 0
                 deadline = state['time'] + 240_000
                 post('CALL_OPEN', state['time'] + base.OPEN_ALLOWANCE_US)
                 call(task, 0)
                 assert answer() == (1, 1)
-                uc.mem_write(reply, sentinel)
-                uc.mem_write(OUT+64, bytes(len(pixels)))
                 if refuse_attach:
                     submit()
                     assert answer() == (1, -1) and 'attach' in events and not engine.triggers
