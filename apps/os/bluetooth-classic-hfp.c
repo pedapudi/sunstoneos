@@ -316,7 +316,7 @@ int os_classic_hfp_broken(const struct bt_rfcomm *serial)
                    (hfp->stream && stream() && bt_sco_overdue(&hfp->sco, stream())));
 }
 
-static int pump(struct bt_rfcomm *serial)
+static int pump(struct bt_rfcomm *serial, unsigned *audio_end)
 {
     if (!hfp || serial->phase == BT_RFCOMM_OFF) return 0;
     struct bt_hfp_ag *ag = &hfp->ag;
@@ -379,16 +379,19 @@ static int pump(struct bt_rfcomm *serial)
         if (link && link->fallback_allowed) hfp->fallback = 1;
         return open_audio(ag, voice) < 0 ? -1 : 0;
     }
-    /* The headset refused or ended the audio connection, or a lost link did;
-     * with link loss its Disconnection Complete may come before the ACL's. The
-     * gateway keeps the service level connection, and the owner ends the
-     * connection when the ACL goes. Recognition without audio hears nothing,
-     * so it ends too, which the application is told. */
+    /* Only a new recognition can reopen audio on this control channel.
+     * Continuous capture needs the owner's normal disconnect and reconnect. */
     if (link->phase == BT_SCO_CLOSED) {
         if (receive(NULL) < 0 || release_sent() < 0) return -1;
-        if (!wanted) hfp->rearmed = 1;
-        else if (voice && !(ag->hf_features & BT_HFP_AG_HF_VOICE)) hfp->local_voice = 0;
-        else if (voice && ag->recognition && bt_hfp_ag_voice(ag, 0) < 0) return -1;
+        if (!voice) {
+            /* Before Disconnection Complete, setup can already report a
+             * connection timeout (0x08) or LMP response timeout (0x22). */
+            if (link->reason) *audio_end = link->reason;
+            else if (link->status == 0x08 || link->status == 0x22) *audio_end = link->status;
+            else *audio_end = SS_CLASSIC_PROFILE_REFUSED;
+        } else if (!wanted) hfp->rearmed = 1;
+        else if (!(ag->hf_features & BT_HFP_AG_HF_VOICE)) hfp->local_voice = 0;
+        else if (ag->recognition && bt_hfp_ag_voice(ag, 0) < 0) return -1;
         return 0;
     }
     if (link->phase == BT_SCO_RETAINED) return -1;
@@ -406,10 +409,11 @@ static int pump(struct bt_rfcomm *serial)
 /* The profile is open (1) from the service level connection on: with voice
  * recognition the audio waits for an activation that may never come, and the
  * connection's opening deadline must not end a ready service. */
-int os_classic_hfp_pump(struct bt_rfcomm *serial)
+int os_classic_hfp_pump(struct bt_rfcomm *serial, unsigned *audio_end)
 {
+    *audio_end = 0;
     if (os_classic_hfp_broken(serial)) return receive(NULL) < 0 ? -1 : 0; /* its audio still closes */
-    const int r = pump(serial);
+    const int r = pump(serial, audio_end);
     if (r < 0 && hfp && !hfp->sco.error) {
         hfp->broken = 1;
         return 0;

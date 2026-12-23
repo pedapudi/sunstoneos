@@ -874,10 +874,11 @@ static int profiles(void)
         bt_sdp_pump(&classic.discovery) < 0)
         return link_fault(SS_CLASSIC_PROTOCOL_ERROR);
     if (classic.profile == SS_CLASSIC_HFP_AG) {
-        const int r = os_classic_hfp_pump(&classic.serial);
-        if (os_classic_hfp_broken(&classic.serial) && !link_ended() &&
+        unsigned audio_end;
+        const int r = os_classic_hfp_pump(&classic.serial, &audio_end);
+        if ((audio_end || os_classic_hfp_broken(&classic.serial)) && !link_ended() &&
             classic.state >= DISCOVERING && classic.state <= ACTIVE) {
-            close_connecting(classic.acl.hci->transport.now, SS_CLASSIC_OPERATION_TIMEOUT);
+            close_connecting(classic.acl.hci->transport.now, audio_end ? audio_end : SS_CLASSIC_OPERATION_TIMEOUT);
             return 1;
         }
         if (serial_open_failed()) return 1;
