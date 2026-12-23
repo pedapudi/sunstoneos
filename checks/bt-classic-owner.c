@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+static unsigned critical;
+#define taskENTER_CRITICAL() (++critical)
+#define taskEXIT_CRITICAL() (--critical)
 #include "../apps/os/bluetooth-classic.c"
 #include <assert.h>
 
@@ -32,6 +35,32 @@ int bt_sdp_server_admit(void *server, uint64_t link, uint16_t psm, unsigned inco
 static struct bt_hci controller;
 static unsigned notice, refusal, secure;
 static struct bt_acl_link page;
+
+static unsigned worker, registered, woke, stopping;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &worker; }
+TaskHandle_t os_application_main_task(void) { return &notice; }
+int os_application_live(void) { return stopping ? -1 : 1; }
+void os_application_wake_task(TaskHandle_t task)
+{
+    assert(critical && task == &worker && ss_classic_event());
+    woke = registered;
+}
+
+int os_application_wait_unless(uint64_t until, int (*ready)(void))
+{
+    assert(!critical && until == 200);
+    if (!worker) {
+        /* A wake before registration is discarded. The predicate must catch it. */
+        assert(enqueue(SS_CLASSIC_HFP_PCM, 0, 0, NULL, 0) == 1);
+        assert(!woke && ready());
+    } else {
+        registered = 1;
+        assert(!ready());
+        assert(enqueue(SS_CLASSIC_HFP_PCM, 0, 0, NULL, 0) == 1 && woke);
+        registered = 0;
+    }
+    return SUNSTONE_DEADLINE_NOTIFIED;
+}
 
 void os_application_wake_main(void)
 {
@@ -571,5 +600,16 @@ int main(void)
     spp_tx_pipeline();
     voice_request_makes_progress();
     request_meets_restart();
+    for (worker = 0; worker < 2; ++worker) {
+        const unsigned wakes = notice;
+        assert(ss_classic_event_wait_until(200) == 1 && notice == wakes + 1);
+        assert(!event_waiter && !critical);
+        event = ss_classic_event();
+        assert(event && event->type == SS_CLASSIC_HFP_PCM);
+        assert(ss_classic_event_release(event) == 1 && !ss_classic_event());
+    }
+    assert(ss_classic_event_wait_until(100) == 0 && !event_waiter);
+    stopping = 1;
+    assert(ss_classic_event_wait_until(UINT64_MAX) == -1 && !event_waiter);
     return 0;
 }

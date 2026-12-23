@@ -82,6 +82,11 @@ server channel through SDP and exchanges data over RFCOMM. A confirmed
 RFCOMM opening refusal closes the L2CAP channel and ACL link, then reports
 `SS_CLASSIC_PROFILE_REFUSED`.
 
+Assign one task to consume Classic events. The main task or a worker can
+call `ss_classic_event_wait_until` with an absolute microsecond deadline
+to sleep while the queue is empty. The main task also receives the usual
+wake hint on each enqueue.
+
 Borrow an event with `ss_classic_event` and release it with
 `ss_classic_event_release`. An application can copy the data before release
 if it needs to retain a report. Releasing a bond event clears its key from

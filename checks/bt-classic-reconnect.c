@@ -3,6 +3,9 @@
  * one DISCONNECTED an outage, paging on BlueZ's backoff after a failed page
  * or link loss, waiting for the peer's own connection after it ended the
  * connection, and the application's final close. */
+static unsigned critical;
+#define taskENTER_CRITICAL() (++critical)
+#define taskEXIT_CRITICAL() (--critical)
 #include "../apps/os/bluetooth-classic.c"
 #include <assert.h>
 #include <stdio.h>
@@ -18,6 +21,8 @@ static unsigned refusing; /* another device asked for a connection, and its refu
 static unsigned pages, listens, ends, recoveries, disconnects, listeners;
 static unsigned retire_during_close;
 
+TaskHandle_t os_application_main_task(void) { return NULL; }
+void os_application_wake_task(TaskHandle_t task) { (void)task; assert(0); }
 void os_application_wake_main(void) {}
 void os_classic_notify(void) {}
 uint64_t sunstone_deadline_now_us(void)
