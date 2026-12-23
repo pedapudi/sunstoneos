@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build vision-control replay inputs from the two archived g2d-check runs.
+"""Build vision-control replay inputs from a camera capture and the SDK photograph.
 
 Run reference.py OUTPUT with the pinned NPU compiler image loaded in Docker.
 OUTPUT must be a new directory. The file refs holds both RGB tensors in
@@ -16,23 +16,38 @@ NPU = runpy.run_path(str(ROOT / 'tools/npu-conformance.py'))
 NAME = 'shufflenet-v2-published'
 ENTRY = NPU['load'](NPU['REFERENCES'])['models'][NAME]
 MODEL = next(m for m in NPU['load'](NPU['CATALOGUE'])['models'] if m['name'] == NAME)
-# Pin the entire capture so each JPEG stays paired with its VE0 planes.
-CAPTURES = (
-    ('1797920440697655134-ae2e65e2', 'dd83cd0f74d1ee15eb5fb74eaf272026c1b65ff03663be59ebe24a73d3ad15fd'),
-    ('1797920665544171161-e695ac3f', '278a9e572cb549c02b2b3d881770c29a4acfa9c31b9174d0fdf30c36105bfef5'),
-)
+# Pin the entire capture so the desk JPEG stays paired with its VE0 planes.
+RUN = '1797920440697655134-ae2e65e2'
+DIGEST = 'dd83cd0f74d1ee15eb5fb74eaf272026c1b65ff03663be59ebe24a73d3ad15fd'
+
+
+def dog(out):
+    import numpy as np
+
+    photo = NPU['CACHE'] / ENTRY['inputs'][0]
+    data = NPU['pinned'](photo, MODEL['inputs'][0]['reference']['sha256'], NAME)
+    rgb = np.frombuffer(data, np.uint8).reshape(3, 224, 224).transpose(1, 2, 0)
+    # Each 8x8 JPEG block gets one constant sample, so only its DC term
+    # survives. Align the photo to a 16x16 MCU for both chroma planes.
+    ffmpeg = ['ffmpeg', '-v', 'error', '-threads', '1', '-filter_threads', '1']
+    subprocess.run(ffmpeg + ['-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '224x224', '-i', '-',
+                   '-vf', 'scale=112:112:flags=area,format=yuvj420p,scale=896:896:flags=neighbor,pad=1920:1080:512:96',
+                   '-threads', '1', '-huffman', 'default', '-q:v', '1', str(out / '1.jpg')],
+                   input=rgb.tobytes(), check=True)
+    return subprocess.run(ffmpeg + ['-i', str(out / '1.jpg'), '-f', 'rawvideo', '-'],
+                          stdout=subprocess.PIPE, check=True).stdout
 
 
 def frames(out):
     import numpy as np
 
     g2d = runpy.run_path(str(ROOT / 'apps/g2d-check/host.py'))
-    for i, (run, digest) in enumerate(CAPTURES):
-        capture = NPU['CACHE'] / 'board-queue/entries' / run / 'run/output.bin'
-        raw = NPU['pinned'](capture, digest, run)
-        size = g2d['JPEG_HEADER'].unpack_from(raw)[1]
-        (out / f'{i}.jpg').write_bytes(raw[-size:])
-        planes = np.frombuffer(raw, np.uint8, g2d['YU12_SIZE'], 512).astype(np.int32)
+    capture = NPU['CACHE'] / 'board-queue/entries' / RUN / 'run/output.bin'
+    raw = NPU['pinned'](capture, DIGEST, RUN)
+    size = g2d['JPEG_HEADER'].unpack_from(raw)[1]
+    (out / '0.jpg').write_bytes(raw[-size:])
+    for i, frame in enumerate((raw[512:512 + g2d['YU12_SIZE']], dog(out))):
+        planes = np.frombuffer(frame, np.uint8).astype(np.int32)
         y = planes[:g2d['Y_SIZE']].reshape(1080, 1920)
         uv = planes[g2d['Y_SIZE']:].reshape(2, 540, 960)
         # Center crop before 4:1 scaling and full-range BT.601 conversion.
@@ -75,6 +90,8 @@ def generate(out):
             raise ValueError('expected two output bytes')
         (out / f'{i}.out').write_bytes(result)
         print(f'frame {i} output {result.hex()}')
+    if a == b:
+        raise ValueError('replay requires distinct simulator outputs')
     files = ['0.rgb', '1.rgb', '0.out', '1.out']
     (out / 'refs').write_bytes(b''.join((out / f).read_bytes() for f in files))
     for f in ['0.jpg', '1.jpg', *files, 'refs']:

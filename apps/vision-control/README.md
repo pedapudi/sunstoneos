@@ -1,7 +1,12 @@
 # Run vision and control together
 
-Use the two saved 1080p captures named in [reference.py](reference.py) and
-the [pinned NPU simulator](../../docs/npu.md). Set `B` to a build directory
+Replay alternates a 1080p webcam view of a desk with the SDK dog photograph.
+[reference.py](reference.py) uses FFmpeg to encode the photograph as a
+1080p JPEG and decode its reference planes. For the desk it uses the
+archived JPEG and VE0 planes. The [pinned NPU simulator](../../docs/npu.md)
+must produce different outputs for the two processed images.
+
+Set `B` to a build directory
 under `~/.cache/sunstoneos/build` and `R` to a new directory on tmpfs.
 
 ```sh
@@ -27,8 +32,10 @@ starts the USB host.
 The decoder reports correctness errors separately from missed deadlines.
 Inspect `deadlines_met`, GPU progress and the stage times of the oldest frame.
 If retirement prevents publication, use the OS failure record. Replay covers
-neither live capture nor actuator timing. Both images yield the same two
-output bytes, so this workload cannot measure classification accuracy.
+neither live capture nor actuator timing. Alternating outputs expose a
+stale result from the previous frame. The [model](../../docs/npu-complete-nn.md)
+has no documented class labels, so a match cannot establish classification
+accuracy.
 
 ## Use a USB webcam
 
