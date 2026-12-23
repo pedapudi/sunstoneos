@@ -33,12 +33,14 @@ arm, close or service fault. Coordinate those operations with readers
 that need the result. The [RTC host check](../../checks/os-rtc-fault-return.py)
 exercises a worker waiting through a timeout and a service fault.
 
-`apps/rtc-alarm` reads the retained calendar, sets day 20770 at 04:00:00
-and checks the readback. It arms two successive alarms for one and three
-RTC seconds. The report includes the second alarm and the final calendar.
-The owner allows eight seconds for the three-second alarm because the RC
-can run slow. The application reports progress at most 0.5 s apart while
-waiting for an alarm.
+The [alarm application](../../apps/rtc-alarm/main.c) keeps the retained
+calendar and arms successive alarms for one and three RTC seconds.
+On the second alarm, a higher-priority worker and the main task wait on
+the same core. Both must enter their last wait before the interrupt and
+read the same interrupt timestamp after completion. The owner allows
+eight seconds for a slow RC clock. The application waits up to nine
+seconds so the [decoder](../../apps/rtc-alarm/host.py) can distinguish
+delivery within eight seconds from a result collected at timeout.
 
 ## The board fits a 32.768 kHz crystal
 
