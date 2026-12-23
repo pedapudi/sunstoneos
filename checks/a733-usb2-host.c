@@ -329,7 +329,7 @@ static void wire(void)
             const struct a733_xhci_trb *cmd=&x->commands[(x->command_pointer-x->command_pa)/16];
             uint64_t param=(uint64_t)cmd->parameter_lo|((uint64_t)cmd->parameter_hi<<32);
             uint8_t *context=d->device+e->number*x->context_bytes;
-            assert(!e->caller&&!n.read_complete&&n.read_pending);
+            assert(!e->caller&&!n.read_complete&&n.read_device);
             if(bot_fault==7){a733_typec_revoke(&role);return;}
             if(bot_fault==6)return;
             if(bot_wait!=x->command_pointer){bot_wait=x->command_pointer;bot_delays=2;}
@@ -356,7 +356,7 @@ static void wire(void)
             event(33,x->command_pointer+(bot_fault==8?16:0),bot_fault==9?19:1,0,0,d->slot);return;
         }
         if(stall_seen&&(x->command_kind==14||x->command_kind==16)){
-            assert(!n.msc_mounted&&!n.bot_stage&&!n.bot_phase&&!d->endpoints[0].caller);
+            assert(!n.msc_mounted&&!n.descriptors[0].msc.stage&&!n.descriptors[0].msc.phase&&!d->endpoints[0].caller);
             if(stalled_caller)assert(*stalled_caller==stalled_original);
             if(stall_case==8){a733_typec_revoke(&role);return;}
             if(stall_case==6)return; /* Original request deadline, no renewed bound. */
@@ -450,7 +450,7 @@ static void wire(void)
                 if(bot_stalls&&(request[0]==0x21||request[0]==2)){
                     assert(bot_controls<3&&!request[2]&&!request[3]&&!request[5]&&!request[6]&&!request[7]);
                     if(!bot_controls)assert(request[0]==0x21&&request[1]==0xff&&!request[4]);
-                    else assert(request[0]==2&&request[1]==1&&request[4]==(bot_controls==1?n.msc_in:n.msc_out));
+                    else assert(request[0]==2&&request[1]==1&&request[4]==(bot_controls==1?n.read_device->in:n.read_device->out));
                     ++bot_controls;
                     if(bot_fault==10+bot_controls){
                         put32(d->device+x->context_bytes,2);event(32,e->pending_trb,6,8,1,d->slot);return;
@@ -485,7 +485,7 @@ static void wire(void)
         else if(cbw[15]==0x25){assert(e->length==8);const uint8_t capacity[]={0,0,0,127,0,0,2,0};memcpy(e->bounce,capacity,8);}
         else if(cbw[15]==0x28){assert(e->length==512);for(unsigned k=0;k<512;++k)e->bounce[k]=(uint8_t)(k*17+3);if(short_data)residual=1;}
         else{assert(cbw[15]==3||cbw[15]==0x12);memset(e->bounce,0,e->length);}
-        if(bot_case&&i&&n.read_pending&&cbw[15]==0x28&&
+        if(bot_case&&i&&n.read_device&&cbw[15]==0x28&&
            ((!bot_stalls&&((bot_case==1&&e->direction&&e->length==512)||(bot_case==2&&!e->direction)||(bot_case==3&&e->length==13)))||
             (bot_fault==1&&bot_stalls==1&&bot_reads==2&&e->direction&&e->length==512))){
             ++bot_stalls;put32(d->device+e->number*x->context_bytes,2);
@@ -672,7 +672,7 @@ static void unplug_root(void)
     }
     assert(!n.failed&&!n.core.failed&&polls<100&&disables==(hub_mode?2u:1u)&&parent_state()==DEVICE_MEMORY_DEVICE);
     for(unsigned j=0;j<a733_xhci_device_count(&n.core);++j)assert(!n.core.devices[j].port_ready&&!n.core.devices[j].slot);
-    assert(!n.mounted&&a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.msc_seen&&!n.hubs[0].present);
+    assert(!n.mounted&&a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.read_device&&!n.hubs[0].present);
 }
 /* The next connection is announced again and enumerates on the same pages. */
 static void replug_root(void)
@@ -695,7 +695,7 @@ static void unplug_child(void)
     for(unsigned i=0;i<20000&&!n.failed&&(n.mounted||child->port_ready);++i)poll();
     assert(!n.failed&&!n.core.failed&&!n.mounted&&!child->port_ready&&!child->slot&&disables==1&&!removals);
     assert(n.core.devices[0].port_ready==3&&n.core.devices[0].hub_configured&&n.hubs[0].present&&!n.hubs[0].connected_ports);
-    assert(a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.msc_seen&&parent_state()==DEVICE_MEMORY_DEVICE);
+    assert(a733_usb2_device_kind(&n)==A733_USB2_DEVICE_NONE&&!n.read_device&&parent_state()==DEVICE_MEMORY_DEVICE);
     for(unsigned i=0;i<a733_xhci_endpoint_count(child);++i)assert(!child->endpoints[i].caller);
 }
 static void replug_child(void)
@@ -713,16 +713,24 @@ static int hid_wait(unsigned count)
     for(unsigned i=0;i<50&&!n.failed;++i)poll();
     return hid_reports>=want&&!n.failed;
 }
+static struct a733_usb2_unit first_unit(void)
+{
+    struct a733_usb2_unit u;
+    assert(a733_usb2_unit(&n,0,&u)&&u.blocks==128&&u.block_bytes==512&&!u.lun);
+    return u;
+}
+static int read_sector(uint32_t lba,uint64_t deadline)
+{return a733_usb2_read_blocks(&n,first_unit().id,lba,1,512,deadline);}
 static void read_again(void)
 {
-    uint8_t sector[512];assert(a733_usb2_read_sector(&n,7,m.now+500000));
+    uint8_t sector[512];assert(read_sector(7,m.now+500000));
     for(unsigned i=0;i<10000&&!n.read_complete&&!n.failed;++i)poll();
-    assert(!n.failed&&a733_usb2_read_result(&n,sector)==1);
+    assert(!n.failed&&a733_usb2_read_result(&n,sector,sizeof(sector))==1);
     for(unsigned i=0;i<512;++i)assert(sector[i]==(uint8_t)(i*17+3));
 }
 static void mounted(void)
-{for(unsigned i=0;i<10000&&!n.mounted&&!n.failed;++i)poll();if(!n.mounted||n.failed||commands!=(hub_mode?8u:4u))fprintf(stderr,"mount failed mounted%u failed%u phase%u now%llu cmds%u xfers%u kind%u hub addr%u ports%u power%u local%u mask%x port%u defer%u requested%u root slot%u addr%u ready%u hubcfg%u ep0%u ctl%u child slot%u addr%u ready%u\n",n.mounted,n.failed,n.core.phase,(unsigned long long)m.now,commands,transfers,n.kind,n.hubs[0].address,n.hubs[0].ports,n.hubs[0].device_power,n.hubs[0].local_power,n.hubs[0].powered_ports,n.hubs[0].selected_port,n.hubs[0].status_deferred,n.hubs[0].status_requested,n.core.devices[0].slot,n.core.devices[0].address,n.core.devices[0].port_ready,n.core.devices[0].hub_configured,n.core.devices[0].endpoints[0].pending,n.core.devices[0].control_stage,n.core.devices[1].slot,n.core.devices[1].address,n.core.devices[1].port_ready);
- assert(n.mounted&&!n.failed&&n.blocks==128&&n.block_bytes==512&&commands==(hub_mode?8u:4u));}
+{for(unsigned i=0;i<10000&&!n.mounted&&!n.failed;++i)poll();if(!n.mounted||n.failed||commands!=(hub_mode?8u:4u))fprintf(stderr,"mount failed mounted%u failed%u phase%u now%llu cmds%u xfers%u kind%u hub addr%u ports%u power%u local%u mask%x port%u defer%u requested%u root slot%u addr%u ready%u hubcfg%u ep0%u ctl%u child slot%u addr%u ready%u\n",n.mounted,n.failed,n.core.phase,(unsigned long long)m.now,commands,transfers,a733_usb2_device_kind(&n),n.hubs[0].address,n.hubs[0].ports,n.hubs[0].device_power,n.hubs[0].local_power,n.hubs[0].powered_ports,n.hubs[0].selected_port,n.hubs[0].status_deferred,n.hubs[0].status_requested,n.core.devices[0].slot,n.core.devices[0].address,n.core.devices[0].port_ready,n.core.devices[0].hub_configured,n.core.devices[0].endpoints[0].pending,n.core.devices[0].control_stage,n.core.devices[1].slot,n.core.devices[1].address,n.core.devices[1].port_ready);
+ assert(n.mounted&&!n.failed&&first_unit().id&&commands==(hub_mode?8u:4u));}
 /* Controller halt/IRQ proof is the caller precondition of platform_stop.
  * This fixture checks the real local provider after each startup publication.
  * xHCI and Type-C completion have independent native fixtures. */
@@ -1021,9 +1029,9 @@ int main(int argc,char **argv)
                 if(wrong_leaf_slot){assert(n.failed&&n.core.failed);if(f)assert(!fclose(f));puts("PASS wrong-slot child completion retains");return 0;}
                 assert(taken&&a733_xhci_device_speed(&n.core,hid_address_seen)==device_speed);
             }
-        }else{uint8_t sector[512];assert(a733_usb2_read_sector(&n,7,m.now+500000));
+        }else{uint8_t sector[512];assert(read_sector(7,m.now+500000));
             for(unsigned i=0;i<10000&&!n.read_complete&&!n.failed;++i)poll();
-            assert(!n.failed&&a733_usb2_read_result(&n,sector)==1);
+            assert(!n.failed&&a733_usb2_read_result(&n,sector,sizeof(sector))==1);
             for(unsigned i=0;i<512;++i)assert(sector[i]==(uint8_t)(i*17+3));
             if(f)assert(fwrite(sector,1,sizeof(sector),f)==sizeof(sector));
         }
@@ -1046,18 +1054,18 @@ int main(int argc,char **argv)
         for(unsigned i=0;i<24000&&!n.mounted&&!n.failed;++i)poll();
         assert(stall_seen&&stall_events==1);
         if(stall_case>=2&&stall_case<=8){
-            assert(n.failed&&n.core.failed&&!n.mounted&&a733_usb2_read_result(&n,sector)<0);
+            assert(n.failed&&n.core.failed&&!n.mounted&&a733_usb2_read_result(&n,sector,sizeof(sector))<0);
             for(unsigned i=0;i<512;++i)assert(sector[i]==0x5a);
             enum device_memory_state state;struct device_memory_extent extent;
             assert(device_memory_describe(&n.private_pool,n.memory,&extent,&state)&&state==DEVICE_MEMORY_RETAINED);
             assert(!n.core.devices[0].endpoints[0].caller);
             puts("PASS uncertain/stale EP0 recovery retains before class fallback or caller copy");return 0;
         }
-        assert(n.mounted&&!n.failed&&n.blocks==128&&n.block_bytes==512&&commands==6&&recovery_commands==2);
-        assert(tuh_msc_get_maxlun(n.address)==1);
-        assert(a733_usb2_read_sector(&n,7,m.now+500000));
+        assert(n.mounted&&!n.failed&&first_unit().id&&commands==6&&recovery_commands==2);
+        assert(tuh_msc_get_maxlun(first_unit().address)==1);
+        assert(read_sector(7,m.now+500000));
         for(unsigned i=0;i<10000&&!n.read_complete&&!n.failed;++i)poll();
-        assert(n.read_complete&&!n.failed&&a733_usb2_read_result(&n,sector)==1);
+        assert(n.read_complete&&!n.failed&&a733_usb2_read_result(&n,sector,sizeof(sector))==1);
         for(unsigned i=0;i<512;++i)assert(sector[i]==(uint8_t)(i*17+3));
         if(argc>2){FILE *f=fopen(argv[2],"wb");assert(f&&fwrite(sector,1,512,f)==512&&!fclose(f));}
         if(irq_model)assert(irq_begins&&irq_releases&&!n.core.irq_service);
@@ -1120,31 +1128,31 @@ int main(int argc,char **argv)
             else if(strstr(mode,"wrong-port"))event(34,UINT64_C(3)<<24,1,0,0,0);
             else n.core.generation=72;
             for(unsigned i=0;i<4&&!n.failed;++i)poll();assert(n.failed&&n.core.failed);
-            assert(a733_usb2_read_result(&n,sector)<0);for(unsigned i=0;i<512;++i)assert(sector[i]==0x5a);
+            assert(a733_usb2_read_result(&n,sector,sizeof(sector))<0);for(unsigned i=0;i<512;++i)assert(sector[i]==0x5a);
             puts("PASS SS disconnect/unknown port/stale generation retains before callback and copy");return 0;
         }
-        assert(a733_usb2_read_sector(&n,0,m.now+5000000));
-        for(unsigned i=0;i<20000&&!n.read_complete&&!n.failed;++i)poll();assert(!n.failed&&a733_usb2_read_result(&n,sector)==1);
+        assert(read_sector(0,m.now+5000000));
+        for(unsigned i=0;i<20000&&!n.read_complete&&!n.failed;++i)poll();assert(!n.failed&&a733_usb2_read_result(&n,sector,sizeof(sector))==1);
         for(unsigned i=0;i<512;++i)assert(sector[i]==(uint8_t)(i*17+3));
         if(argc>2){FILE *f=fopen(argv[2],"wb");assert(f&&fwrite(sector,1,512,f)==512&&!fclose(f));}
         puts("PASS actual Cadence orientation sequence and SS TinyUSB BOS/ISOCH/SEL/companion/BOT with copied sector");return 0;
     }
     uint8_t result[512];memset(result,0x5a,sizeof(result));
     if(hub_fault_case==1){
-        assert(a733_usb2_read_sector(&n,7,m.now+500000));hold_bulk=1;
+        assert(read_sector(7,m.now+500000));hold_bulk=1;
         for(unsigned i=0;i<10;++i)assert(poll()>=0&&!n.failed);
-        unplug_child();assert(a733_usb2_read_result(&n,result)<0);
+        unplug_child();assert(a733_usb2_read_result(&n,result,sizeof(result))<0);
         for(unsigned i=0;i<512;++i)assert(result[i]==0x5a);
         replug_child();read_again();
         puts("PASS hub child disconnect disables only its slot without sector copy; a replacement child enumerates and reads");return 0;
     }
     if(hub_fault_case){
         hub_after_fault=hub_fault_case;
-        assert(a733_usb2_read_sector(&n,7,m.now+500000));hold_bulk=1;
+        assert(read_sector(7,m.now+500000));hold_bulk=1;
         hub_changes=1;hub_changed_port=hub_after_fault==2?hub_port+1:hub_port;
         hub_bitmap=hub_after_fault==3?1:1u<<hub_changed_port;
         for(unsigned i=0;i<20000&&!n.failed;++i)poll();
-        assert(n.failed&&n.core.failed&&a733_usb2_read_result(&n,result)<0);
+        assert(n.failed&&n.core.failed&&a733_usb2_read_result(&n,result,sizeof(result))<0);
         for(unsigned i=0;i<512;++i)assert(result[i]==0x5a);
         for(unsigned j=0;j<a733_xhci_device_count(&n.core);++j)for(unsigned i=0;i<a733_xhci_endpoint_count(&n.core.devices[j]);++i)
             assert(!n.core.devices[j].endpoints[i].caller&&n.core.devices[j].endpoints[i].aborted);
@@ -1167,18 +1175,18 @@ int main(int argc,char **argv)
         assert(poll()>=0&&n.core.event_index!=at);
     }
     if(overflow){
-        assert(a733_usb2_read_sector(&n,7,m.now+500000));hold_bulk=1;
+        assert(read_sector(7,m.now+500000));hold_bulk=1;
         event(37,0,21,0,0,0);
         uint64_t limit=(m.now>imod_at?m.now:imod_at)+200;
         while(!n.failed&&m.now<limit)(void)poll();
         assert(n.failed&&n.core.failed);
-        assert(a733_usb2_read_result(&n,result)<0);
+        assert(a733_usb2_read_result(&n,result,sizeof(result))<0);
         for(unsigned i=0;i<512;++i)assert(result[i]==0x5a);
         puts("PASS IRQ event-ring full retains DMA before class completion/caller copy");return 0;
     }
-    assert(a733_usb2_read_sector(&n,7,m.now+500000));
+    assert(read_sector(7,m.now+500000));
     if(root_unplug){
-        unplug_root();assert(!n.read_complete&&a733_usb2_read_result(&n,result)<0);
+        unplug_root();assert(!n.read_complete&&a733_usb2_read_result(&n,result,sizeof(result))<0);
         for(unsigned j=0;j<512;++j)assert(result[j]==0x5a);
         if(teardown_stuck){puts("PASS root teardown without command completions retains the session 5 s after the disconnect");return 0;}
         replug_root();read_again();
@@ -1193,7 +1201,7 @@ int main(int argc,char **argv)
         struct a733_xhci_endpoint *e=NULL;
         for(unsigned i=1;i<a733_xhci_endpoint_count(&n.core.devices[0]);++i)if(n.core.devices[0].endpoints[i].address==2)e=&n.core.devices[0].endpoints[i];
         assert(e&&e->pending==2);const unsigned before=commands,trb=e->index;
-        assert(a733_xhci_abort(&n.core,n.address,2)&&!n.core.failed);
+        assert(a733_xhci_abort(&n.core,n.read_device->address,2)&&!n.core.failed);
         for(unsigned i=0;i<1000&&e->pending&&!n.core.failed;++i)(void)poll();
         const uint8_t *c=n.core.devices[0].device+e->number*n.core.context_bytes;
         assert(!n.core.failed&&!e->pending&&!e->pending_trb&&commands==before+2&&(get32(c)&7)==3&&
@@ -1218,7 +1226,7 @@ int main(int argc,char **argv)
     if(bot_case){
         assert(bot_stalls==(bot_fault==1?2u:1u));
         if(bot_fault){
-            assert(n.failed&&n.core.failed&&!n.read_complete&&a733_usb2_read_result(&n,result)<0);
+            assert(n.failed&&n.core.failed&&!n.read_complete&&a733_usb2_read_result(&n,result,sizeof(result))<0);
             for(unsigned j=0;j<512;++j)assert(result[j]==0x5a);
             enum device_memory_state state;struct device_memory_extent extent;
             assert(device_memory_describe(&n.private_pool,n.memory,&extent,&state)&&state==DEVICE_MEMORY_RETAINED);
@@ -1230,10 +1238,10 @@ int main(int argc,char **argv)
     }
     if(strcmp(mode,"read")){
         (void)a733_usb2_host_poll(&n);assert(n.failed&&n.core.failed);
-        assert(a733_usb2_read_result(&n,result)<0);for(unsigned j=0;j<512;++j)assert(result[j]==0x5a);
+        assert(a733_usb2_read_result(&n,result,sizeof(result))<0);for(unsigned j=0;j<512;++j)assert(result[j]==0x5a);
         enum device_memory_state s;struct device_memory_extent e;assert(device_memory_describe(&n.private_pool,n.memory,&e,&s)&&s==DEVICE_MEMORY_RETAINED);
         printf("PASS %s retains DMA and refuses caller output\n",mode);return 0;}
-    assert(n.read_complete&&!n.failed&&a733_usb2_read_result(&n,result)==1);
+    assert(n.read_complete&&!n.failed&&a733_usb2_read_result(&n,result,sizeof(result))==1);
     for(unsigned j=0;j<512;++j)assert(result[j]==(uint8_t)(j*17+3));
     if(irq_model)assert(irq_begins&&irq_releases&&!(registers[0x1020/4]&1));
     /* The burst kept a re-begun service open past the moderation interval: IP asserted for events it had consumed,

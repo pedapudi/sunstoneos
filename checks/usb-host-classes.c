@@ -117,6 +117,7 @@ struct dev {
     struct dev *parent,*child[UINT8_MAX+1];
     unsigned status[UINT8_MAX+1],change[UINT8_MAX+1],configured,alternate[4],slot;
     uint8_t setup[8],data[512];unsigned data_len;
+    unsigned block_bytes;
     uint8_t cbw[31];unsigned echo,status_read,msc_phase,hid_reports,hid_sent;
     uint8_t descriptor[18],config[256];unsigned config_len;
 };
@@ -477,9 +478,13 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             if(e->type==2){assert(length==31);memcpy(d->cbw,buffer,31);d->msc_phase=get32(d->cbw+8)?1:2;complete(slot,dci,e,t,1,0);continue;}
             if(d->msc_phase==1){
                 unsigned op=d->cbw[15];memset(buffer,0,length);
-                if(op==0x25){const uint8_t capacity[]={0,0,0,(uint8_t)(127+d->cbw[13]),0,0,2,0};memcpy(buffer,capacity,8);}
+                unsigned bytes=d->block_bytes?d->block_bytes:512;
+                if(op==0x25){buffer[3]=127+d->cbw[13];buffer[6]=bytes>>8;buffer[7]=bytes;}
                 else if(op==3){assert((unfit("no-medium")||(has("many-luns")&&d->cbw[13]==1))&&length==18);buffer[0]=0x70;buffer[2]=2;buffer[12]=0x3a;}
-                else if(op==0x28)for(unsigned k=0;k<512;++k)buffer[k]=(uint8_t)(k*17+3+d->cbw[13]);
+                else if(op==0x28){
+                    assert(length==bytes*(d->cbw[22]*256u+d->cbw[23]));
+                    for(unsigned k=0;k<length;++k)buffer[k]=(uint8_t)(k*17+3+d->cbw[13]+k/bytes);
+                }
                 d->msc_phase=2;complete(slot,dci,e,t,1,0);
             }else{
                 assert(length==13);memset(buffer,0,13);put32(buffer,0x53425355);put32(buffer+4,get32(d->cbw+4));
@@ -571,7 +576,7 @@ static enum device_memory_state parent_state(void)
 static void until_mounted(void)
 {
     for(unsigned i=0;i<60000&&!n.mounted&&!n.failed;++i)poll();
-    if(!n.mounted||n.failed)FAIL("not mounted: failed %u kind %u now %llu",n.failed,n.kind,(unsigned long long)m.now);
+    if(!n.mounted||n.failed)FAIL("not mounted: failed %u kind %u now %llu",n.failed,a733_usb2_device_kind(&n),(unsigned long long)m.now);
 }
 static void retained(void)
 {
@@ -589,9 +594,11 @@ static void unplug_root(void){root->present=0;root_enabled=0;reg[0x440/4]|=BIT(1
 static void read_lun(unsigned lun)
 {
     uint8_t sector[512];memset(sector,0x5a,sizeof(sector));
-    assert(lun?a733_usb2_read_lun_sector(&n,lun,7,m.now+2000000):a733_usb2_read_sector(&n,7,m.now+2000000));
+    struct a733_usb2_unit u;
+    assert(a733_usb2_unit(&n,lun?lun-1:0,&u)&&u.lun==lun&&u.blocks==128+lun&&u.block_bytes==512);
+    assert(a733_usb2_read_blocks(&n,u.id,7,1,sizeof(sector),m.now+2000000));
     for(unsigned i=0;i<20000&&!n.read_complete&&!n.failed;++i)poll();
-    if(n.failed||a733_usb2_read_result(&n,sector)!=1)FAIL("sector read failed");
+    if(n.failed||a733_usb2_read_result(&n,sector,sizeof(sector))!=1)FAIL("sector read failed");
     for(unsigned k=0;k<512;++k)assert(sector[k]==(uint8_t)(k*17+3+lun));
 }
 static void read_sector(void){read_lun(0);}
@@ -804,6 +811,33 @@ int main(int argc,char **argv)
         puts("PASS a device the host cannot use leaves the keyboard beside it working, and its port too");
         return 0;
     }
+    if(has("two-disks")){
+        root=make(HUB,3,NULL,0);root->self_reported=1;
+        struct dev *small=make(MSC,3,root,1),*large=make(MSC,3,root,2);
+        large->block_bytes=4096;
+        finish_devices();start_core();attach_root();
+        struct a733_usb2_unit a,b;
+        for(unsigned i=0;i<60000&&!n.failed&&!a733_usb2_unit(&n,1,&b);++i)poll();
+        assert(a733_usb2_unit(&n,0,&a)&&a733_usb2_unit(&n,1,&b));
+        assert(n.msc_mounted==2&&a.block_bytes==512&&b.block_bytes==4096&&a.id!=b.id);
+        uint8_t data[4096];
+        assert(!a733_usb2_read_blocks(&n,a.id,121,8,sizeof(data),m.now+2000000));
+        assert(!a733_usb2_read_blocks(&n,b.id,0,2,8192,m.now+2000000));
+        assert(a733_usb2_read_blocks(&n,a.id,120,8,sizeof(data),m.now+2000000));
+        for(unsigned i=0;i<20000&&!n.read_complete&&!n.failed;++i)poll();
+        assert(a733_usb2_read_result(&n,data,sizeof(data))==1&&small->cbw[20]==120);
+        for(unsigned k=0;k<sizeof(data);++k)assert(data[k]==(uint8_t)(k*17+3+k/512));
+        unplug_child(root,1);
+        for(unsigned i=0;i<30000&&small->slot&&!n.failed;++i)poll();
+        assert(!small->slot&&n.msc_mounted==1&&a733_usb2_read_blocks(&n,b.id,127,1,sizeof(data),m.now+2000000));
+        for(unsigned i=0;i<20000&&!n.read_complete&&!n.failed;++i)poll();
+        assert(a733_usb2_read_result(&n,data,sizeof(data))==1&&large->cbw[20]==127);
+        for(unsigned k=0;k<sizeof(data);++k)assert(data[k]==(uint8_t)(k*17+3));
+        replug_child(root,1);
+        for(unsigned i=0;i<60000&&!n.failed&&!a733_usb2_unit(&n,1,&b);++i)poll();
+        assert(a733_usb2_unit(&n,1,&b)&&!a733_usb2_read_blocks(&n,a.id,0,1,512,m.now+2000000));
+        puts("PASS two disks, eight-block READ10, 4 KiB sibling after unplug and stale ID rejection");return 0;
+    }
     if(has("unfit-")){
         /* Storage with more units than BOT 1.0 section 3.2 allows, or a card reader with no card: the host does not mount it.
          * The keyboard beside it works, and so does storage that replaces it on the port. */
@@ -882,11 +916,9 @@ int main(int argc,char **argv)
         }
         read_sector();
         if(has("many-luns")){
-            assert(a733_usb2_luns(&n)==16);
-            assert(a733_usb2_lun_sectors(&n,0)==128&&a733_usb2_lun_sectors(&n,1)==0);
-            assert(a733_usb2_lun_sectors(&n,15)==143&&a733_usb2_lun_sectors(&n,16)==0);
-            assert(!a733_usb2_read_lun_sector(&n,1,0,m.now+2000000));
-            assert(!a733_usb2_read_lun_sector(&n,16,0,m.now+2000000));
+            struct a733_usb2_unit u;
+            assert(!a733_usb2_unit(&n,15,&u)&&a733_usb2_unit(&n,0,&u));
+            assert(!a733_usb2_read_blocks(&n,u.id+1,0,1,512,m.now+2000000));
             read_lun(15);
         }
         if(has("leaf-unplug")){

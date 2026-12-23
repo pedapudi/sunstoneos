@@ -109,11 +109,11 @@ static int platform_outside(void *cookie,const void *p,size_t z)
 static int core_outside(void *cookie,const void *p,size_t z)
 {
     struct a733_usb2_native *n=cookie;
-    /* TinyUSB and the application sector are CPU-only copied buffers. */
-    int own_sector=p==n->sector&&z<=sizeof(n->sector);
+    /* TinyUSB and the storage read buffer are CPU-only copied buffers. */
+    int own_read=p==n->read_data&&z<=sizeof(n->read_data);
     int own_core=p==&n->core&&z==sizeof(n->core);
     int own_dma=p==(void *)n->backing.cpu&&z==n->backing.bytes;
-    return (own_sector||own_core||own_dma||a733_ranges_disjoint(n,sizeof(*n),p,z))&&
+    return (own_read||own_core||own_dma||a733_ranges_disjoint(n,sizeof(*n),p,z))&&
         a733_ranges_disjoint(n->locks,sizeof(*n->locks),p,z)&&a733_ranges_disjoint(n->parent_pool,sizeof(*n->parent_pool),p,z)&&
         (own_dma||a733_ranges_disjoint((void *)n->backing.cpu,n->backing.bytes,p,z))&&
         a733_clock_storage_disjoint(n->platform.clocks,p,z)&&

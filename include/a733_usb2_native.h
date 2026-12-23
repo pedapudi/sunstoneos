@@ -31,7 +31,15 @@ struct a733_usb2_generic {
     struct a733_usb2_generic_endpoint *endpoint;
     unsigned halt_clears; /* CLEAR_FEATURE(ENDPOINT_HALT) requests the device accepted. */
 };
+struct a733_usb2_msc {
+    uint64_t attachment;
+    unsigned address,in,out,luns;
+    uint32_t tag,total,received;
+    unsigned phase,opcode,stage,endpoint,requested,status;
+    uint8_t *buffer;
+};
 struct a733_usb2_descriptor {
+    struct a733_usb2_msc msc;
     struct ss_obs_writer observation;
     struct a733_usb2_ss ss;
     struct a733_usb2_generic generic;
@@ -77,7 +85,6 @@ struct a733_usb2_native {
     struct device_memory_lease parent,memory;
     struct device_memory_extent backing;
     uint64_t last_now,read_deadline;
-    enum a733_usb2_device_kind kind;
     struct a733_usb2_hub *hubs;
     struct a733_usb2_descriptor *descriptors;
     /* Admission options set before the first poll. hub_tiers N (at most
@@ -86,19 +93,16 @@ struct a733_usb2_native {
      * without local power within the upstream current budget. */
     unsigned hub_tiers,bus_powered_hubs;
     struct sunstone_usb_transport transport;
-    unsigned msc_seen,msc_mounted,msc_in,msc_out;
-    unsigned initialized,core_started,stack_started,failed,address,mounted,
-        read_pending,read_complete,read_failed;
+    unsigned initialized,core_started,stack_started,failed,mounted,msc_mounted;
     unsigned stop_phase;
-    uint64_t stop_deadline;
-    uint32_t blocks,block_bytes,bot_tag,bot_total,bot_received;
-    unsigned msc_luns,read_lun;
-    unsigned bot_phase,bot_opcode,bot_stage,bot_endpoint,bot_requested,bot_status;
+    uint64_t stop_deadline,msc_generation;
+    struct a733_usb2_msc *read_device;
+    unsigned read_complete,read_failed,read_lun,read_bytes;
     unsigned bot_recovery,bot_retried; /* One reset/retry per mounted READ10. */
-    uint8_t *bot_buffer,*control_buffer;
+    uint8_t *control_buffer;
     unsigned control_bytes,control_address,control_device;
     uint8_t control_setup[8];
-    _Alignas(64) uint8_t sector[512];
+    _Alignas(64) uint8_t read_data[A733_XHCI_TRANSFER_BYTES];
 };
 /* Privileged boot constructor, EL1 before the scheduler. Reserve a permanent
  * NC parent through the actual shared allocator; initialize a private child
@@ -131,17 +135,16 @@ void a733_usb2_native_leave(struct a733_usb2_native *);
  * Zero means invalid. A deadline does not establish hardware completion. */
 uint64_t a733_usb2_host_deadline(struct a733_usb2_native *);
 int a733_usb2_host_work_pending(struct a733_usb2_native *);
-/* Number of reported logical units. Capacity is zero for an unavailable unit
- * or a unit with a block size other than 512 bytes. Owner task only. */
-unsigned a733_usb2_luns(struct a733_usb2_native *);
-uint32_t a733_usb2_lun_sectors(struct a733_usb2_native *,unsigned lun);
-/* Read one logical 512-byte sector. Driver-owned backing persists;
- * no caller address reaches DMA. Result copies only after successful READ10
- * data plus command status and a fresh live attachment observation. */
-int a733_usb2_read_lun_sector(struct a733_usb2_native *,unsigned lun,uint32_t lba,uint64_t deadline);
-/* Compatibility entry for LUN 0. */
-int a733_usb2_read_sector(struct a733_usb2_native *,uint32_t lba,uint64_t deadline);
-int a733_usb2_read_result(struct a733_usb2_native *,uint8_t out[512]);
+/* Owner only. Index counts readable units. The ID expires on detach. */
+struct a733_usb2_unit {
+    uint64_t id;
+    uint32_t blocks,block_bytes,address,lun;
+};
+int a733_usb2_unit(struct a733_usb2_native *,unsigned index,struct a733_usb2_unit *);
+/* One READ10 at a time. Only the owner copies the completed data after
+ * validated status and a fresh live attachment observation. */
+int a733_usb2_read_blocks(struct a733_usb2_native *,uint64_t id,uint32_t lba,unsigned count,size_t bytes,uint64_t deadline);
+int a733_usb2_read_result(struct a733_usb2_native *,uint8_t *out,size_t capacity);
 /* The kind of the mounted leaf, NONE when there is none or it was removed. Same actual owner task. */
 enum a733_usb2_device_kind a733_usb2_device_kind(struct a733_usb2_native *);
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *);

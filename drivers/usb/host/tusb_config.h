@@ -13,7 +13,7 @@
 /* One TinyUSB device and hub state per xHCI device record. */
 #define CFG_TUH_DEVICE_MAX A733_XHCI_DEVICES
 #define CFG_TUH_HUB A733_XHCI_DEVICES
-#define CFG_TUH_MSC 1
+#define CFG_TUH_MSC 1 /* Enable the class. TinyUSB sizes its MSC tables by CFG_TUH_DEVICE_MAX. */
 #define CFG_TUH_HID 8
 #define CFG_TUH_CDC A733_XHCI_DEVICES /* SS_USB_SERIAL_PORTS */
 #define CFG_TUH_CDC_FTDI 1

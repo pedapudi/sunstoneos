@@ -36,7 +36,7 @@ overload behavior. See [Type-C power](../typec.md).
 
 The OS uses one TinyUSB host stack. Its APIs in
 [`sunstone_app.h`](../../include/sunstone_app.h) provide keyboard and mouse
-events, read-only Bulk-Only Transport (BOT) storage with 512-byte sectors,
+events, [read-only storage](../usb2-host.md) with reads of up to 4 KiB across adjacent blocks,
 [serial control by attachment](../usb-serial.md#addressing-serial-functions)
 and UVC mode selection and frame acquisition. To pass a borrowed frame to
 a decoder, [copy its slices](../../include/sunstone_usb_camera.h) into
