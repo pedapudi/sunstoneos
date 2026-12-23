@@ -108,6 +108,7 @@ const struct ss_application ss_application = {0};
 __attribute__((used,retain,aligned(8))) uint8_t ss_result_record[OS_RESULT_FIXED_BYTES];
 /* The start entries and supervised tasks of the OS services (apps/os/os-services.h). */
 OS_START_PROTOTYPES
+const char *const os_linked_names[OS_SERVICE_COUNT]=OS_LINKED_NAMES;
 /* Register the provider rows before scheduling. Only allocate the tasks after the volume's
  * boot options are known. A missing task leaves the device closed and its calls return -1. */
 void os_device_tasks_start(unsigned disabled)

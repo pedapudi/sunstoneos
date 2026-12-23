@@ -533,7 +533,7 @@ list(APPEND os_sources ${os_added} ${os_network_task})
 list(REMOVE_DUPLICATES os_sources)
 add_library(sunstone-a733-os-core OBJECT EXCLUDE_FROM_ALL ${os_sources})
 target_compile_definitions(sunstone-a733-os-core INTERFACE ${os_omitted})
-set_property(SOURCE "${os_root}/apps/os/obs-devices.c" "${os_root}/apps/os/ssh-info.c"
+set_property(SOURCE "${os_root}/apps/os/ssh-info.c"
   APPEND PROPERTY COMPILE_DEFINITIONS ${os_omitted})
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)

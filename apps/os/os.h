@@ -34,6 +34,7 @@ int os_thermal_throttled(void);
 /* The services, their ids (OS_SERVICE_*), their start entries, whether each is a core or an optional service, and the
  * supervised tasks' ids (OS_TASK_*) come from one declaration (apps/os/os-services.h). */
 #include "os-services.h"
+extern const char *const os_linked_names[OS_SERVICE_COUNT];
 /* An optional service's life (apps/os/services.c). Its start entry creates its tasks at boot; its hardware is touched
  * only after the first open, which the application makes by calling the service (ss_npu_open, ss_capture_open, a
  * socket call, ...). A core service is open from boot.

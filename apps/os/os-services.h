@@ -202,6 +202,9 @@ enum { OS_TASK_APPLICATION = 5, OS_SUPERVISED_ROWS(OS_TASK_ID_) OS_TASKS };
 #define OS_START_PROTOTYPES OS_SERVICE_ROWS(OS_START_PROTOTYPE_)
 #define OS_START_ENTRY_(NAME, name, prefix, start, with, owners, class) with({name, prefix##_pins, start},)
 #define OS_START_TABLE OS_SERVICE_ROWS(OS_START_ENTRY_)
+/* Only the final image sees the full set of application-selected providers. */
+#define OS_LINKED_NAME_(NAME, name, prefix, start, with, owners, class) with([OS_SERVICE_##NAME] = name,)
+#define OS_LINKED_NAMES {OS_SERVICE_ROWS(OS_LINKED_NAME_) [OS_SERVICE_USB_HOST] = "usb2"}
 #define OS_SERVICE_CLASS_(NAME, name, prefix, start, with, owners, class) [OS_SERVICE_##NAME] = (class),
 #define OS_SERVICE_CLASSES {OS_SERVICE_ROWS(OS_SERVICE_CLASS_) [OS_SERVICE_USB_HOST] = OS_OPTIONAL}
 

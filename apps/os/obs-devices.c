@@ -346,30 +346,22 @@ void os_obs_device_boot(unsigned disabled, unsigned failed)
 }
 
 struct linked_device {
-    const char *name;
-    enum os_obs_device_class class_id;
     enum os_service service;
+    enum os_obs_device_class class_id;
     unsigned boot_flag;
 };
 static const struct linked_device linked[] = {
-    OS_WITH_DISPLAY({"display",OS_OBS_DISPLAY,OS_SERVICE_DISPLAY,OS_DISABLE_DISPLAY},)
-    OS_WITH_CAMERA({"camera",OS_OBS_CAMERA,OS_SERVICE_CAMERA,OS_DISABLE_CAMERA},)
-    OS_WITH_PCIE({"pcie",OS_OBS_PCIE,OS_SERVICE_PCIE,OS_DISABLE_PCIE},)
-    OS_WITH_DEINTERLACE({"deinterlace",OS_OBS_ENGINE,OS_SERVICE_DEINTERLACE,OS_DISABLE_DEINTERLACE},)
-    {"adc",OS_OBS_SENSOR,OS_SERVICE_ADC,0}, {"spi",OS_OBS_SPI,OS_SERVICE_SPI,0},
-    {"thermal",OS_OBS_SENSOR,OS_SERVICE_THERMAL,0}, {"sd",OS_OBS_STORAGE,OS_SERVICE_SD,0},
-    OS_WITH_NPU({"npu",OS_OBS_ENGINE,OS_SERVICE_NPU,0},)
-    {"audio",OS_OBS_AUDIO,OS_SERVICE_AUDIO,0}, {"dma",OS_OBS_DMA,OS_SERVICE_DMA,0},
-    OS_WITH_RADIO({"radio",OS_OBS_RADIO,OS_SERVICE_RADIO,0},)
-    OS_WITH_BLUETOOTH({"bluetooth",OS_OBS_RADIO,OS_SERVICE_BLUETOOTH,0},)
-#ifdef SUNSTONE_A733_OS_VIDEO_DECODE
-    {"video-decode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_DECODE,0},
-#endif
-#ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
-    {"video-encode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_ENCODE,0},
-#endif
-    OS_WITH_GPU({"gpu-queue",OS_OBS_ENGINE,OS_SERVICE_GPU,0},)
-    {"usb2",OS_OBS_USB,OS_SERVICE_USB_HOST,0}
+    {OS_SERVICE_DISPLAY,OS_OBS_DISPLAY,OS_DISABLE_DISPLAY},
+    {OS_SERVICE_CAMERA,OS_OBS_CAMERA,OS_DISABLE_CAMERA},
+    {OS_SERVICE_PCIE,OS_OBS_PCIE,OS_DISABLE_PCIE},
+    {OS_SERVICE_DEINTERLACE,OS_OBS_ENGINE,OS_DISABLE_DEINTERLACE},
+    {OS_SERVICE_ADC,OS_OBS_SENSOR,0}, {OS_SERVICE_SPI,OS_OBS_SPI,0},
+    {OS_SERVICE_THERMAL,OS_OBS_SENSOR,0}, {OS_SERVICE_SD,OS_OBS_STORAGE,0},
+    {OS_SERVICE_NPU,OS_OBS_ENGINE,0}, {OS_SERVICE_GPU,OS_OBS_ENGINE,0},
+    {OS_SERVICE_AUDIO,OS_OBS_AUDIO,0}, {OS_SERVICE_DMA,OS_OBS_DMA,0},
+    {OS_SERVICE_RADIO,OS_OBS_RADIO,0}, {OS_SERVICE_BLUETOOTH,OS_OBS_RADIO,0},
+    {OS_SERVICE_VIDEO_DECODE,OS_OBS_ENGINE,0}, {OS_SERVICE_VIDEO_ENCODE,OS_OBS_ENGINE,0},
+    {OS_SERVICE_USB_HOST,OS_OBS_USB,0}
 };
 static struct ss_obs_writer linked_rows[COUNT(linked)];
 static struct os_obs_device pmic_device, usb0_device;
@@ -391,9 +383,11 @@ static int controllers(void)
 {
     for (size_t i=0; i<COUNT(linked); ++i) {
         const struct linked_device *d=&linked[i];
-        char path[sizeof("device/")+strlen(d->name)];
+        const char *name=os_linked_names[d->service];
+        if (!name) continue;
+        char path[sizeof("device/")+strlen(name)];
         memcpy(path,"device/",sizeof("device/")-1);
-        memcpy(path+sizeof("device/")-1,d->name,strlen(d->name)+1);
+        memcpy(path+sizeof("device/")-1,name,strlen(name)+1);
         struct ss_obs_def def={.path=path, .schema={linked_fields,d->boot_flag?COUNT(linked_fields):2},
             .read=read_linked, .ctx=(void *)(uintptr_t)i};
         if (os_obs_register(&def,&linked_rows[i])) return 0;
