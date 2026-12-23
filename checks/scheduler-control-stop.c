@@ -38,10 +38,7 @@ static unsigned nested_observed;
 static unsigned native_irqs[32];
 
 #define SUNSTONE_CONTROL_TEST 1
-#ifndef SS_CONTROL_SOURCE
-#define SS_CONTROL_SOURCE "../runtime/control_irq.c"
-#endif
-#include SS_CONTROL_SOURCE
+#include "../runtime/control_irq.c"
 
 unsigned ss_control_test_core(void) { return model_core; }
 void ss_control_test_sgi(unsigned core)
@@ -95,6 +92,7 @@ static void *thread_entry(void *argument)
     model_task = argument;
     model_core = model_task->core;
     model_task->entry(model_task->argument);
+    atomic_store_explicit(&model_task->frame_ack, 1, memory_order_release);
     return NULL;
 }
 TaskHandle_t xTaskCreateStaticAffinitySet(void (*entry)(void *), const char *name,
@@ -139,23 +137,17 @@ BaseType_t xTaskNotifyGive(TaskHandle_t task)
 }
 void vTaskNotifyGiveFromISR(TaskHandle_t task, BaseType_t *woken)
 { (void)xTaskNotifyGive(task); *woken = pdTRUE; }
-void vTaskDelay(TickType_t ticks)
-{
-    struct timespec interval = {0, (long)ticks * 1000000};
-    nanosleep(&interval, NULL);
-}
 void vTaskSuspend(TaskHandle_t task)
-{ (void)task; atomic_store_explicit(&model_task->suspended, 1, memory_order_release); pthread_exit(NULL); }
-eTaskState eTaskGetState(TaskHandle_t task)
-{ return atomic_load_explicit(&task->suspended, memory_order_acquire) ? eSuspended : eBlocked; }
-#ifdef SUNSTONE_LATENCY
+{
+    (void)task;
+    atomic_store_explicit(&model_task->suspended, 1, memory_order_release);
+}
 bool ss_latency_task_suspended(void *handle)
 {
     TaskHandle_t task = handle;
     return atomic_load_explicit(&task->suspended, memory_order_acquire) &&
            atomic_load_explicit(&task->frame_ack, memory_order_acquire);
 }
-#endif
 
 static void deliver(unsigned core, unsigned interrupt)
 {
@@ -218,10 +210,8 @@ static void wait_paused(void)
 }
 static void finish_tasks(void)
 {
-#if ( INCLUDE_eTaskGetState == 1 )
     const uint64_t until = wall_ns() + 2000000000u;
     while (!ulSunstoneControlTasksSuspended()) { hang_guard(until, "task suspension"); sched_yield(); }
-#endif
     for (unsigned i = 0; i < model_task_count; ++i) {
         TaskHandle_t task = model_tasks[i];
         assert(!pthread_join(task->thread, NULL));
@@ -271,17 +261,10 @@ static void arithmetic(void)
     memset(bins, 0, sizeof(bins)); bins[SS_CONTROL_BINS - 1] = 10000;
     assert(percentile_ticks(bins, 10000, 2000) == 2000);
 }
-static void overflow_only(void)
-{
-    struct path p = {.period = 5, .deadline = UINT64_MAX - 2};
-    uint64_t served;
-    unsigned missed;
-    assert(advance(&p, UINT64_MAX - 1, &served, &missed) == -1);
-}
 static void task_stop(void)
 {
     const unsigned cores[] = {1}, rates[] = {1000}, paths[] = {2};
-    assert(ulSunstoneControlStartPathsMode(cores, rates, paths, 1, SS_CONTROL_HISTOGRAM_ONLY) == 1);
+    assert(ulSunstoneControlStartPaths(cores, rates, paths, 1) == 1);
     pending_sgis();
     fire(1, 1, 12);
     wait_count(1, 1, 1);
@@ -299,7 +282,7 @@ static void task_stop(void)
     vSunstoneControlStop(); wait_quiescent();
     struct ss_control_progress progress;
     assert(ulSunstoneControlProgressRead(&progress));
-    assert(progress.quiescent_mask == 2 && progress.consumer_parked && progress.count[1][1] == 1);
+    assert(progress.quiescent_mask == 2 && progress.count[1][1] == 1);
     const unsigned native_before = native_irqs[TASK_INTID] + native_irqs[INTID];
     deliver(1, TASK_INTID); deliver(1, INTID);
     assert(native_irqs[TASK_INTID] + native_irqs[INTID] == native_before);
@@ -309,18 +292,18 @@ static void task_stop(void)
 static void unarmed_stop(void)
 {
     const unsigned cores[] = {7}, rates[] = {10000}, paths[] = {1};
-    assert(ulSunstoneControlStartPathsMode(cores, rates, paths, 1, SS_CONTROL_HISTOGRAM_ONLY) == 1);
+    assert(ulSunstoneControlStartPaths(cores, rates, paths, 1) == 1);
     assert(model_task_count == 0);
     vSunstoneControlStop();
     deliver(7, INTID);
     wait_quiescent();
     assert(state[7].control.count == 0 && !native_irqs[INTID]);
-    assert(!ulSunstoneControlStartPathsMode(cores, rates, paths, 1, SS_CONTROL_HISTOGRAM_ONLY));
+    assert(!ulSunstoneControlStartPaths(cores, rates, paths, 1));
 }
 static void last_task_write(void)
 {
     const unsigned cores[] = {1}, rates[] = {1000}, paths[] = {2};
-    assert(ulSunstoneControlStartPathsMode(cores, rates, paths, 1, SS_CONTROL_HISTOGRAM_ONLY) == 1);
+    assert(ulSunstoneControlStartPaths(cores, rates, paths, 1) == 1);
     pending_sgis();
     atomic_store_explicit(&pause_after_copy, 1, memory_order_release);
     fire(1, 1, 12); wait_paused();
@@ -339,7 +322,7 @@ static void last_task_write(void)
 static void nested_control_stop(void)
 {
     const unsigned cores[] = {1}, rates[] = {1000}, paths[] = {3};
-    assert(ulSunstoneControlStartPathsMode(cores, rates, paths, 1, SS_CONTROL_HISTOGRAM_ONLY) == 1);
+    assert(ulSunstoneControlStartPaths(cores, rates, paths, 1) == 1);
     pending_sgis();
     atomic_store_explicit(&nested_stop, 1, memory_order_release);
     fire(1, 1, 12);
@@ -355,7 +338,7 @@ static void nested_control_stop(void)
 static void coalesced_notification(void)
 {
     const unsigned cores[] = {1}, rates[] = {1000}, paths[] = {2};
-    assert(ulSunstoneControlStartPathsMode(cores, rates, paths, 1, SS_CONTROL_HISTOGRAM_ONLY) == 1);
+    assert(ulSunstoneControlStartPaths(cores, rates, paths, 1) == 1);
     pending_sgis();
     atomic_store_explicit(&pause_after_notify, 1, memory_order_release);
     fire(1, 1, 12); wait_paused();
@@ -368,33 +351,21 @@ static void coalesced_notification(void)
     assert(!state[1].task.count);
     finish_tasks();
 }
-static void consumer_stop(void)
-{
-    const unsigned cores[] = {1}, rates[] = {1000}, paths[] = {1};
-    assert(ulSunstoneControlStartPaths(cores, rates, paths, 1) == 1);
-    pending_sgis();
-    for (unsigned n = 0; n < 64; ++n) fire(1, 0, 8);
-    vSunstoneControlStop(); pending_sgis(); wait_quiescent();
-    assert(state[1].control.count == 64 && state[1].consumed == 64);
-    assert(!state[1].gaps && !state[1].ring.dropped);
-    assert(histogram_count(state[1].control.latency_bin) == 64);
-    assert(histogram_count(state[1].control.jitter_bin) == 63);
-    finish_tasks();
-}
 static void start_validation(void)
 {
-    const unsigned cores[] = {7}, rates[] = {1000}, zero_rate[] = {0}, excessive_rate[] = {24000001}, empty_paths[] = {0};
+    const unsigned cores[] = {7}, rates[] = {1000}, zero_rate[] = {0}, excessive_rate[] = {24000001};
+    const unsigned empty_paths[] = {0}, paths[] = {3};
     assert(!ulSunstoneControlStartPaths(cores, rates, empty_paths, 1));
-    assert(!ulSunstoneControlStart(cores, zero_rate, 1));
-    assert(!ulSunstoneControlStart(cores, excessive_rate, 1));
+    assert(!ulSunstoneControlStartPaths(cores, zero_rate, paths, 1));
+    assert(!ulSunstoneControlStartPaths(cores, excessive_rate, paths, 1));
     assert(!model_task_count);
-    assert(ulSunstoneControlStart(cores, rates, 1) == 1 && state[7].paths == 3);
+    assert(ulSunstoneControlStartPaths(cores, rates, paths, 1) == 1 && state[7].paths == 3);
     pending_sgis(); vSunstoneControlStop(); pending_sgis(); wait_quiescent(); finish_tasks();
 }
 static void unselected_stale(void)
 {
     const unsigned cores[] = {1}, rates[] = {1000}, paths[] = {2};
-    assert(ulSunstoneControlStartPathsMode(cores, rates, paths, 1, SS_CONTROL_HISTOGRAM_ONLY) == 1);
+    assert(ulSunstoneControlStartPaths(cores, rates, paths, 1) == 1);
     deliver(1, INTID);
     assert(!atomic_load_explicit(&model_enable[1][0], memory_order_relaxed));
     atomic_store_explicit(&model_enable[1][0], 1, memory_order_relaxed);
@@ -406,6 +377,7 @@ static void unselected_stale(void)
 static void qualification(unsigned mode)
 {
     assert(latency_control_start(mode));
+    assert(model_task_count == (mode == LATENCY_CONTROL_BUSY ? LATENCY_CONTROL_COUNT : 0));
     pending_sgis();
     const uint64_t until = wall_ns() + 2000000000u;
     while (!latency_control_ready()) { hang_guard(until, "control start"); sched_yield(); }
@@ -434,7 +406,9 @@ static void qualification(unsigned mode)
         assert(row->core == i + 1 && row->published_control == 10001 && !row->error_flags);
         assert(histogram_count(row->histogram[LATENCY_CONTROL_IRQ_JITTER]) == 10000);
         assert(row->stats[0].count == 10001 && !row->stats[0].missed);
+        assert(!row->stats[0].consumed && !row->stats[0].gaps && !row->stats[0].dropped);
         if (mode == LATENCY_CONTROL_BUSY) {
+            assert(row->stats[1].consumed == 10000 && !row->stats[1].gaps && !row->stats[1].dropped);
             assert(row->published_task == 10000 && row->stats[1].count == 10000);
             assert(histogram_count(row->histogram[LATENCY_CONTROL_TASK_LATENCY]) == 10000);
             assert(histogram_count(row->histogram[LATENCY_CONTROL_TASK_GAP]) == 10000);
@@ -447,20 +421,15 @@ static void qualification(unsigned mode)
 }
 static void suspension_frame_ack(void)
 {
-    struct control_test_task consumer = {0}, path = {0};
-    atomic_store_explicit(&consumer.suspended, 1, memory_order_release);
+    struct control_test_task path = {0};
     atomic_store_explicit(&path.suspended, 1, memory_order_release);
-    consumer_handle = &consumer;
     frequency_hz = 24000000;
-    stop_requested = consumer_parked = 1;
+    stop_requested = 1;
     requested_mask = 1u << 1;
     state[1].requested = state[1].isr_stopped = state[1].task_parked = 1;
     state[1].paths = 3;
     state[1].task_handle = &path;
     assert(ulSunstoneControlQuiescent());
-    assert(eTaskGetState(&consumer) == eSuspended && eTaskGetState(&path) == eSuspended);
-    assert(!ulSunstoneControlTasksSuspended());
-    atomic_store_explicit(&consumer.frame_ack, 1, memory_order_release);
     assert(!ulSunstoneControlTasksSuspended());
     atomic_store_explicit(&path.frame_ack, 1, memory_order_release);
     assert(ulSunstoneControlTasksSuspended());
@@ -470,17 +439,14 @@ int main(int argc, char **argv)
     assert(argc == 2);
     for (unsigned c = 0; c < 8; ++c) pthread_mutex_init(&irq_lock[c], NULL);
     if (!strcmp(argv[1], "arithmetic")) arithmetic();
-    else if (!strcmp(argv[1], "overflow-only")) overflow_only();
     else if (!strcmp(argv[1], "task-stop")) task_stop();
     else if (!strcmp(argv[1], "unarmed-stop")) unarmed_stop();
     else if (!strcmp(argv[1], "last-task-write")) last_task_write();
     else if (!strcmp(argv[1], "nested-control-stop")) nested_control_stop();
     else if (!strcmp(argv[1], "coalesced-notification")) coalesced_notification();
-    else if (!strcmp(argv[1], "consumer-stop")) consumer_stop();
     else if (!strcmp(argv[1], "start-validation")) start_validation();
     else if (!strcmp(argv[1], "unselected-stale")) unselected_stale();
     else if (!strcmp(argv[1], "empty-stop")) { vSunstoneControlStop(); assert(ulSunstoneControlQuiescent()); }
-    else if (!strcmp(argv[1], "suspended-query-disabled")) assert(!ulSunstoneControlTasksSuspended());
     else if (!strcmp(argv[1], "suspension-frame-ack")) suspension_frame_ack();
     else if (!strcmp(argv[1], "qualification-idle")) qualification(LATENCY_CONTROL_IDLE);
     else if (!strcmp(argv[1], "qualification-busy")) qualification(LATENCY_CONTROL_BUSY);

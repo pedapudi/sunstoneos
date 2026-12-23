@@ -280,7 +280,7 @@ list(APPEND os_host_inputs ${os_host_headers})
 # at the service's first open from the files under /sunstone/firmware/ on the volume (apps/os/radio.c).
 list(APPEND os_added apps/os/radio.c drivers/net/a733_radio_events.c)
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
-  if(SUNSTONE_CONTROL_IRQ OR SUNSTONE_IRQ_COUNT OR SUNSTONE_LATENCY)
+  if(SUNSTONE_IRQ_COUNT OR SUNSTONE_LATENCY)
     message(FATAL_ERROR "Bluetooth measurements need an image without other IRQ measurement modes")
   endif()
   list(APPEND os_added apps/os/bluetooth-measure.c)
@@ -534,10 +534,6 @@ set(SUNSTONE_PREWAIT_US 100 CACHE STRING "Longest unmasked wait for the task loc
 if(SUNSTONE_LOCK_PREWAIT)
   list(APPEND os_sources "${os_root}/runtime/lock_prewait.c")
 endif()
-option(SUNSTONE_CONTROL_IRQ "Hard real-time control interrupts above the kernel API mask (measurement)" OFF)
-if(SUNSTONE_CONTROL_IRQ)
-  list(APPEND os_sources "${os_root}/runtime/control_irq.c")
-endif()
 set(SUNSTONE_TLBI_ISSUER "" CACHE STRING "A task that issues broadcast TLB invalidations from one core (measurement): 0 wake only, 1 TLBI VAE1IS, 2 TLBI ASIDE1IS, 3 TLBI VMALLE1IS")
 set(SUNSTONE_TLBI_PERIOD_TICKS "1" CACHE STRING "Kernel ticks between the invalidations of SUNSTONE_TLBI_ISSUER")
 set(SUNSTONE_TLBI_CORE "5" CACHE STRING "The core that issues them")
@@ -671,7 +667,7 @@ target_link_options(sunstone-a733-os-core PRIVATE -nostdlib -static -Wl,--gc-sec
   "-Wl,-T,${os_build}/link-os.ld" -Wl,--discard-locals)
 sunstone_smp_compile(sunstone-a733-os-core)
 # Control images own PPI30 separately.
-if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_CONTROL_IRQ OR SUNSTONE_LATENCY_CONTROL OR
+if(NOT (SUNSTONE_CPU0_PERIODIC_TICK OR SUNSTONE_LATENCY_CONTROL OR
         SUNSTONE_A733_PERF_SESSION OR SUNSTONE_LATENCY_CAUSE))
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_CPU0_ONESHOT=1)
 endif()
@@ -784,13 +780,6 @@ target_link_options(sunstone-a733-os-core PRIVATE "-Wl,-Map,${os_build}/image.ma
 # bounds object is linked: the OS core, not the board applications that compile the same source in this directory.
 set_source_files_properties("${os_root}/drivers/storage/a733_mmc_platform_native.c" PROPERTIES COMPILE_DEFINITIONS
   "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,sunstone-a733-os-core>:A733_MMC_BOUNDED_WRITER=1>")
-if(SUNSTONE_CONTROL_IRQ)
-  if(SUNSTONE_LATENCY OR SUNSTONE_IRQ_COUNT)
-    message(FATAL_ERROR "The control interrupts, the latency recorder and the interrupt counter each wrap vApplicationIRQHandler")
-  endif()
-  target_link_options(sunstone-a733-os-core PRIVATE -Wl,--wrap=vApplicationIRQHandler)
-  set_source_files_properties("${os_root}/runtime/control_irq.c" PROPERTIES COMPILE_OPTIONS -mgeneral-regs-only)
-endif()
 if(SUNSTONE_LOCK_PREWAIT)
   target_link_options(sunstone-a733-os-core PRIVATE -Wl,--wrap=uxPortSetInterruptMask -Wl,--wrap=vTaskEnterCritical -Wl,--wrap=vTaskSuspendAll)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_PREWAIT_DEPTH=${SUNSTONE_PREWAIT_DEPTH}u SUNSTONE_PREWAIT_US=${SUNSTONE_PREWAIT_US}u)

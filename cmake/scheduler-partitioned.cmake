@@ -95,7 +95,7 @@ function(sunstone_scheduler_partitioned_bind target output)
   # periodic scheduler ticks"); a platform that never publishes the counter time base keeps CPU0's periodic release.
   # Two builds own PPI 30 on CPUs 1-7 themselves: the control interrupt measurement and the QEMU checks that set
   # the target property SUNSTONE_TIMER_PPI_CHECK.
-  set(local_timers "$<NOT:$<OR:$<BOOL:${SUNSTONE_CONTROL_IRQ}>,$<BOOL:${SUNSTONE_LATENCY_CONTROL}>,$<BOOL:$<TARGET_PROPERTY:SUNSTONE_TIMER_PPI_CHECK>>>>")
+  set(local_timers "$<NOT:$<OR:$<BOOL:${SUNSTONE_LATENCY_CONTROL}>,$<BOOL:$<TARGET_PROPERTY:SUNSTONE_TIMER_PPI_CHECK>>>>")
   target_compile_definitions(${target} PRIVATE "$<${local_timers}:SUNSTONE_LOCAL_TIMERS=1>")
   target_compile_options(${target} PRIVATE -march=armv8.1-a+lse)
 endfunction()

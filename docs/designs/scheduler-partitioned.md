@@ -723,17 +723,14 @@ writes store which value, which values the raised mask lets through, that a read
 then write keeps the value) and that the handler source calls no kernel function
 and holds no priority literal.
 
-`runtime/control_irq.c` (`SUNSTONE_CONTROL_IRQ`, default off, a measurement option)
-drives it from the EL1 virtual timer (PPI 27) of cores 1 to 5, one rate each at 1, 2,
-4, 8 and 10 kHz. The handler reads the counter, re-arms the compare value from the
-previous deadline so the period does not drift. It records latency (entry minus the programmed deadline) and period jitter in per-core histograms with one counter tick (41.7 ns) per bin, and puts a sample into a single-producer single-consumer ring
-(`runtime/control_ring.h`). A task drains the rings and checks sequence numbers; a
-full ring drops the new sample and counts it. A core arms its own timer from its
-first interrupt after the request, because only that core can configure its
-redistributor and timer. Core 0 keeps the task-deadline timer. The comparison task
-path runs on the same cores: the EL1 physical timer (PPI 30) at the API floor
-(`A733_GIC_TASK_PATH_STORED`) fires half a period after the control handler and
-wakes a pinned priority 5 task with `vTaskNotifyGiveFromISR`.
+The [latency workload](scheduler-latency-measurement.md#the-control-phase-retains-enough-samples-for-the-requested-percentile)
+reserves both timers on cores 1 through 7 with `SUNSTONE_LATENCY_CONTROL`.
+Each core arms its timers on SGI0. The virtual timer handler (PPI 27)
+measures entry delay and period jitter in four-tick histogram bins.
+It advances the compare from the previous deadline to avoid drift.
+In the busy workload the physical timer (PPI 30) runs at the API floor,
+offset by half a period, and wakes a pinned priority 5 task.
+CPU0 retains its scheduler timers.
 
 ## Waiting for the task lock with the mask open
 
@@ -1037,8 +1034,8 @@ The control-interrupt and latency diagnostics that use the periodic tick also
 retain it. When a platform publishes an epoch and leaves CPU0 periodic, the
 secondaries can still own their compares. With no epoch, the periodic tick
 advances global time and checks the owner deadlines and slices it must release
-via SGIs. QEMU wake tests (`SUNSTONE_TIMER_PPI_CHECK`) and control-interrupt
-fixtures (`SUNSTONE_CONTROL_IRQ`, `SUNSTONE_LATENCY_CONTROL`) can also reserve
+via SGIs. QEMU wake tests (`SUNSTONE_TIMER_PPI_CHECK`) and the control
+measurement (`SUNSTONE_LATENCY_CONTROL`) can also reserve
 the secondary timers for measurement. The partitioned scheduler rejects
 `configUSE_TICKLESS_IDLE`.
 
