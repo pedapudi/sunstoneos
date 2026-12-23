@@ -4,21 +4,24 @@ import struct
 
 HEADER = struct.Struct('<14I')
 DEVICE = struct.Struct('<IBBBBHH')
+CAPACITY = 127  # Fixed device array in the diagnostic result.
 FIELDS = ('version', 'flags', 'revision', 'max_slots', 'max_ports', 'slots', 'root_port', 'portsc', 'event_trbs',
           'slot_capacity', 'endpoint_contexts', 'dma_endpoints', 'isoch_tds', 'count')
 DEVICE_FIELDS = ('route', 'slot', 'address', 'speed', 'device_class', 'vendor_id', 'product_id')
 
 
 def decode(payload):
-    if len(payload) < HEADER.size:
-        raise ValueError('Truncated USB inventory header')
+    if len(payload) != HEADER.size + CAPACITY * DEVICE.size:
+        raise ValueError('Expected a complete fixed-size USB inventory')
     result = dict(zip(FIELDS, HEADER.unpack_from(payload)))
-    if result['version'] != 1 or result['flags'] & ~3:
+    if result['version'] != 3 or result['flags'] & ~7:
         raise ValueError('Unsupported USB inventory format')
-    entries = payload[HEADER.size:]
-    if len(entries) != result['count'] * DEVICE.size:
-        raise ValueError('USB inventory size and device count differ')
+    if result['slot_capacity'] != CAPACITY or result['count'] > CAPACITY:
+        raise ValueError('USB inventory capacity or device count disagrees with the record layout')
+    end = HEADER.size + result['count'] * DEVICE.size
+    entries = payload[HEADER.size:end]
     result['devices'] = [dict(zip(DEVICE_FIELDS, entry)) for entry in DEVICE.iter_unpack(entries)]
+    result['keyboard_mounted'] = bool(result['flags'] & 4)
     result['typec_attachment'] = bool(result['flags'] & 1)
     result['controller_capabilities_read'] = bool(result['flags'] & 2)
     result['controller_capacity_check'] = ('reported' if result['controller_capabilities_read'] else

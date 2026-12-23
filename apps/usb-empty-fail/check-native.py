@@ -1,16 +1,12 @@
 #!/usr/bin/env python3
 """Execute the linked application launcher and empty-port diagnostic.
 
-The scheduler, clock, board liveness, the storage service's settling and its
-file calls are modeled. The image's main_entry, its readiness wait, the
-checkpoint predicate, the application's empty main, the launcher's read of
-/input/observation, its inventory, its one-second owner wake measurement and
-its attached-port report execute. The model's owners wake a fixed number of
-times during the window; the failure value must carry exactly those counts,
-saturated, and the detail the FUSB302 Device ID. With an attachment, the
-launcher must finish with the host task's port report exactly, or fail 0x792
-with the host state once three seconds pass without a mount. No USB device or
-register is accessed.
+The model supplies scheduling, clock readings, board liveness, storage
+and the USB owner's reports. The linked launcher opens the USB service,
+waits for readiness, reads /input/observation and returns the inventory
+after the requested interval. Without an observation it measures owner
+wake counts for one second or returns the attached-port report. No USB
+device or register is accessed.
 """
 import argparse
 import hashlib
@@ -38,14 +34,16 @@ cases = ['ready', 'no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint
          'attached-mounted', 'attached-mounts-later', 'attached-no-mount', 'cc-rd-ra', 'attached-in-window',
          'inventory-empty', 'inventory-attached', 'inventory-zero', 'observation-short']
 ATTACHED = ('attached-mounted', 'attached-mounts-later', 'attached-no-mount')
+# Fixed array with a high-speed hub and a keyboard on its second port.
 INVENTORY_RESULTS = {
-    'inventory-empty': struct.pack('<14I', 1, 0, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 128, 0),
-    'inventory-attached': struct.pack('<15I8B', 1, 3, 0x31a, 64, 2, 64, 1, 3, 641, 127, 31, 508, 128, 1,
-                                     0, 1, 1, 1, 0, 0x40, 0x30, 0x3a, 0x10),
+    'inventory-empty': struct.pack('<14I', 3, 0, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 254, 0).ljust(1580, b'\0'),
+    'inventory-attached': (struct.pack('<14I', 3, 7, 0x31a, 64, 2, 64, 1, 3, 767, 127, 31, 508, 254, 2) +
+                           struct.pack('<IBBBBHH', 0, 1, 127, 3, 9, 0x1234, 1) +
+                           struct.pack('<IBBBBHH', 2, 2, 1, 1, 0, 0x1234, 2)).ljust(1580, b'\0'),
 }
 HOST_STATE = 0x00812361
 # One ESP32-S3 USB-Serial/JTAG record: full speed, CDC comm (2), CDC data (10) and vendor (255) interfaces.
-ESP32 = (bytes([1, 1, 0, 3]) + (7).to_bytes(4, 'little') + bytes.fromhex('120100020ef0014040303a1001010001020301') +
+ESP32 = (bytes([1, 1, 0, 3]) + (7).to_bytes(4, 'little') + bytes.fromhex('12010002ef02014040303a10010101020301') +
          bytes([2, 10, 255, 0, 0, 0, 0, 0]))
 # Owner wakes the model adds during the window (Type-C, power, host), and the failure value they must produce.
 WAKES = {'ready': (0, 0, 0), 'tick-polling': (1000, 1000, 20000), 'window-board-lost': (0, 0, 0), 'cc-rd-ra': (0, 0, 0),
@@ -75,18 +73,15 @@ for case in cases:
         return image.address(name, '/apps/os/application.c')
 
     board = image.address('board')
-    checkpoints = {'no-checkpoints': 0, 'host-only': 1, 'typec-only': 2, 'extra-checkpoint': 7,
+    checkpoints = {'no-checkpoints': 0, 'host-only': 1, 'typec-only': 2, 'extra-checkpoint': 9,
                    'attached-mounted': 13, 'attached-mounts-later': 5, 'attached-no-mount': 5}.get(case, 3)
-    if case == 'extra-checkpoint':
-        checkpoints = 9  # a mount bit without a started controller is not ready
     checkpoint_address = image.address('usb_failure_checkpoints', '/apps/os/client.c')
     report = image.address('port_report', '/apps/os/client.c')
-    record = ESP32[8:]
     put(report, 1, 1)
     put(report + 1, 1, 1)
     put(report + 2, DEVICE_ID, 1)
     put(report + 4, 0x31a, 4)
-    u.mem_write(report + 8, record)
+    u.mem_write(report + 8, ESP32)
     put(checkpoint_address, checkpoints)
     # /input/observation: the observation's length in microseconds, four little-endian bytes (absent: no inventory).
     observation = (struct.pack('<I', 0) if case == 'inventory-zero' else b'\x40\x42' if case == 'observation-short' else
@@ -102,7 +97,7 @@ for case in cases:
     put(provider + image.layouts['a733_typec']['candidate'], cc[2])
     state = {'clock_us': 1000000, 'registered': 0, 'waits': 0, 'delays': 0,
              'board_checks': 0, 'counter_reads': 0, 'terminal': None}
-    names = ['board_service_deadline_register', 'board_live', 'ss_progress', 'a733_smp_counter', 'os_storage_settled',
+    names = ['os_service_open', 'board_service_deadline_register', 'board_live', 'ss_progress', 'a733_smp_counter', 'os_storage_settled',
              'ss_file_open', 'ss_file_read', 'ss_file_close', 'application_wait_event', 'ss_fail', 'ss_fail_value',
              'ss_finish', 'os_usb_host_state', 'sunstone_crumb']
     hooks = {image.address(name): name for name in names}
@@ -121,6 +116,9 @@ for case in cases:
         if name == 'board_service_deadline_register':
             state['registered'] += 1
             ret(case != 'deadline-registration-failed')
+        elif name == 'os_service_open':
+            assert arg == image.enums['OS_SERVICE_USB_HOST'], (case, arg)
+            ret()
         elif name == 'board_live':
             state['board_checks'] += 1
             ret(case != 'board-dead' and not state.get('board_lost') and
@@ -216,14 +214,17 @@ for case in cases:
         inventory = decode(bytes.fromhex(state['finished']))
         assert not failures(inventory), (case, inventory)
         if case == 'inventory-attached':
-            assert inventory['devices'][0]['product_id'] == 0x103a
+            hub, keyboard = inventory['devices']
+            assert hub['device_class'] == 9 and hub['route'] == 0
+            assert keyboard['route'] == 2 and keyboard['product_id'] == 2 and inventory['keyboard_mounted']
             assert failures({**inventory, 'max_ports': 3})
             assert failures({**inventory, 'max_slots': 63})
+        else:
+            assert not inventory['devices'] and not inventory['keyboard_mounted']
     elif expected == 'finished':
-        # The record ends with six 6-byte endpoint entries, padded to the structure's 4-byte alignment.
-        size = (image.layouts['a733_usb2_device_report']['endpoint'] + 36 + 3) & ~3
+        size = image.sizes['a733_usb2_device_report']
         header = bytes([1, 1, DEVICE_ID, 0]) + (0x31a).to_bytes(4, 'little')
-        assert state['finished'] == (header + record + bytes(size - len(record))).hex(), (case, state)
+        assert state['finished'] == (header + ESP32.ljust(size, b'\0')).hex(), (case, state)
     if case == 'attached-no-mount':
         assert state['report_limit'] == 4000000, state
         assert state['detail'] == 0x792 | DEVICE_ID << 16 and state['value'] == HOST_STATE, (case, state)
