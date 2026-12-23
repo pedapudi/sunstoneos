@@ -248,9 +248,10 @@ static const struct ss_ble_event *next(uint64_t until)
     for (;;) {
         while (ss_ble_event(&event) == 1)
             if (!background(&event)) return &event;
-        struct ss_bluetooth_status s;
-        if (ss_bluetooth_status(&s) != 1 || s.state == SS_BLUETOOTH_FAILED) return 0;
-        wait(until);
+        ss_progress();
+        int ready = ss_ble_event_wait_until(until);
+        if (!ready) ss_fail(4);
+        if (ready < 0) return 0;
     }
 }
 static void scan(uint64_t until)
@@ -558,8 +559,7 @@ void bt_check_le_credit(void)
         if (ss_ble_scan(&request) != 1) ss_fail(10);
         /* Allow 2 s per command plus scheduling and the second scan's 100 ms. */
         const uint64_t until = start + (i ? 7000000 : 5000000);
-        while (!ss_ble_event(&event)) wait(until);
-        if (event.type != SS_BLE_EVENT_SCAN_DONE) ss_fail(12);
+        if (!next(until) || event.type != SS_BLE_EVENT_SCAN_DONE) ss_fail(12);
         out.elapsed_us[i] = now() - start;
         out.status[i] = event.status;
         const uint64_t after = transmitted();
