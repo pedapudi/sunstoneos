@@ -14,6 +14,8 @@
 #define INCLUDE_xTaskAbortDelay 1
 #define configUSE_TASK_PREEMPTION_DISABLE 1
 #ifdef SS_QEMU_IDLE_TIMER
+/* The first counter tick wraps the low word. */
+#define configINITIAL_TICK_COUNT UINT32_MAX
 #define INCLUDE_xTaskGetIdleTaskHandle 1
 #undef configUSE_PASSIVE_IDLE_HOOK
 #define configUSE_PASSIVE_IDLE_HOOK 1

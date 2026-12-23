@@ -3465,7 +3465,7 @@
  
  #endif /* INCLUDE_xTaskGetIdleTaskHandle */
  /*----------------------------------------------------------*/
-@@ -4731,29 +2137,16 @@
+@@ -4731,29 +2137,20 @@
  
  BaseType_t xTaskCatchUpTicks( TickType_t xTicksToCatchUp )
  {
@@ -3495,8 +3495,12 @@
 +traceENTER_xTaskCatchUpTicks( xTicksToCatchUp );
 +configASSERT(!ssKernelCPUs[ssKernelCPUId()].preempt);
 +UBaseType_t irq = portSET_INTERRUPT_MASK();
-+atomic_fetch_add_explicit(&ssKernelTime, (uint64_t)xTicksToCatchUp, memory_order_acq_rel);
-+for (unsigned cpu = 0; cpu < configNUMBER_OF_CORES; ++cpu) ssKernelForce(cpu);
++/* The counter kept running while IRQs were masked. Each remote CPU
++ * already has its own compare. Only a software clock needs a step. */
++if (!ssKernelCounterKeys()) {
++    atomic_fetch_add_explicit(&ssKernelTime, (uint64_t)xTicksToCatchUp, memory_order_acq_rel);
++    for (unsigned cpu = 0; cpu < configNUMBER_OF_CORES; ++cpu) ssKernelForce(cpu);
++}
 +ssKernelService();
 +bool result = ssKernelCPUs[ssKernelCPUId()].reschedule;
 +portCLEAR_INTERRUPT_MASK(irq);
@@ -3505,7 +3509,7 @@
  }
  /*----------------------------------------------------------*/
  
-@@ -4761,415 +2154,17 @@
+@@ -4761,415 +2158,17 @@
  
      BaseType_t xTaskAbortDelay( TaskHandle_t xTask )
      {
@@ -3926,7 +3930,7 @@
  }
  /*-----------------------------------------------------------*/
  
-@@ -5178,31 +2173,17 @@
+@@ -5178,31 +2177,17 @@
      void vTaskSetApplicationTaskTag( TaskHandle_t xTask,
                                       TaskHookFunction_t pxHookFunction )
      {
@@ -3969,7 +3973,7 @@
  
  #endif /* configUSE_APPLICATION_TASK_TAG */
  /*-----------------------------------------------------------*/
-@@ -5211,27 +2190,16 @@
+@@ -5211,27 +2194,16 @@
  
      TaskHookFunction_t xTaskGetApplicationTaskTag( TaskHandle_t xTask )
      {
@@ -4007,7 +4011,7 @@
  
  #endif /* configUSE_APPLICATION_TASK_TAG */
  /*-----------------------------------------------------------*/
-@@ -5240,31 +2208,16 @@
+@@ -5240,31 +2212,16 @@
  
      TaskHookFunction_t xTaskGetApplicationTaskTagFromISR( TaskHandle_t xTask )
      {
@@ -4049,7 +4053,7 @@
  
  #endif /* configUSE_APPLICATION_TASK_TAG */
  /*-----------------------------------------------------------*/
-@@ -5274,34 +2227,10 @@
+@@ -5274,34 +2231,10 @@
      BaseType_t xTaskCallApplicationTaskHook( TaskHandle_t xTask,
                                               void * pvParameter )
      {
@@ -4088,7 +4092,7 @@
  
  #endif /* configUSE_APPLICATION_TASK_TAG */
  /*-----------------------------------------------------------*/
-@@ -5394,132 +2323,19 @@
+@@ -5394,132 +2327,19 @@
  #else /* if ( configNUMBER_OF_CORES == 1 ) */
      void vTaskSwitchContext( BaseType_t xCoreID )
      {
@@ -4228,7 +4232,7 @@
  }
  /*-----------------------------------------------------------*/
  
-@@ -5527,29 +2343,9 @@
+@@ -5527,29 +2347,9 @@
                                       const TickType_t xItemValue,
                                       const TickType_t xTicksToWait )
  {
@@ -4261,7 +4265,7 @@
  }
  /*-----------------------------------------------------------*/
  
-@@ -5559,309 +2355,93 @@
+@@ -5559,309 +2359,93 @@
                                            TickType_t xTicksToWait,
                                            const BaseType_t xWaitIndefinitely )
      {
@@ -4625,7 +4629,7 @@
  }
  /*-----------------------------------------------------------*/
  
-@@ -5869,25 +2449,16 @@
+@@ -5869,25 +2453,16 @@
  
      UBaseType_t uxTaskGetTaskNumber( TaskHandle_t xTask )
      {
@@ -4661,7 +4665,7 @@
  
  #endif /* configUSE_TRACE_FACILITY */
  /*-----------------------------------------------------------*/
-@@ -5897,18 +2468,16 @@
+@@ -5897,18 +2472,16 @@
      void vTaskSetTaskNumber( TaskHandle_t xTask,
                               const UBaseType_t uxHandle )
      {
@@ -4690,7 +4694,7 @@
  
  #endif /* configUSE_TRACE_FACILITY */
  /*-----------------------------------------------------------*/
-@@ -5960,7 +2529,7 @@
+@@ -5960,7 +2533,7 @@
                   * the ready list at the idle priority contains one more task than the
                   * number of idle tasks, which is equal to the configured numbers of cores
                   * then a task other than the idle task is ready to execute. */
@@ -4699,7 +4703,7 @@
                  {
                      taskYIELD();
                  }
-@@ -6050,7 +2619,7 @@
+@@ -6050,7 +2623,7 @@
               * the ready list at the idle priority contains one more task than the
               * number of idle tasks, which is equal to the configured numbers of cores
               * then a task other than the idle task is ready to execute. */
@@ -4708,7 +4712,7 @@
              {
                  taskYIELD();
              }
-@@ -6129,5 +2698,9 @@
+@@ -6129,5 +2702,9 @@
               * NOTE: vApplicationPassiveIdleHook() MUST NOT, UNDER ANY CIRCUMSTANCES,
               * CALL A FUNCTION THAT MIGHT BLOCK. */
 +#ifdef SUNSTONE_CPU0_ONESHOT
@@ -4718,7 +4722,7 @@
 +#endif
          }
          #endif /* #if ( ( configNUMBER_OF_CORES > 1 ) && ( configUSE_PASSIVE_IDLE_HOOK == 1 ) ) */
-@@ -6196,20 +2769,17 @@
+@@ -6196,20 +2773,17 @@
                                              BaseType_t xIndex,
                                              void * pvValue )
      {
@@ -4750,7 +4754,7 @@
  
  #endif /* configNUM_THREAD_LOCAL_STORAGE_POINTERS */
  /*-----------------------------------------------------------*/
-@@ -6219,28 +2789,23 @@
+@@ -6219,28 +2793,23 @@
      void * pvTaskGetThreadLocalStoragePointer( TaskHandle_t xTaskToQuery,
                                                 BaseType_t xIndex )
      {
@@ -4796,7 +4800,7 @@
  
  #endif /* configNUM_THREAD_LOCAL_STORAGE_POINTERS */
  /*-----------------------------------------------------------*/
-@@ -6267,111 +2832,11 @@
+@@ -6267,111 +2836,11 @@
  #endif /* portUSING_MPU_WRAPPERS */
  /*-----------------------------------------------------------*/
  
@@ -4910,7 +4914,7 @@
  }
  /*-----------------------------------------------------------*/
  
-@@ -6382,143 +2847,10 @@
+@@ -6382,143 +2851,10 @@
                         BaseType_t xGetFreeStackSpace,
                         eTaskState eState )
      {
@@ -5058,7 +5062,7 @@
  
  #endif /* configUSE_TRACE_FACILITY */
  /*-----------------------------------------------------------*/
-@@ -6589,11 +2921,16 @@
+@@ -6589,11 +2925,16 @@
   * applications that expect an 8-bit return type. */
      configSTACK_DEPTH_TYPE uxTaskGetStackHighWaterMark2( TaskHandle_t xTask )
      {
@@ -5076,7 +5080,7 @@
  
          /* uxTaskGetStackHighWaterMark() and uxTaskGetStackHighWaterMark2() are
           * the same except for their return type.  Using configSTACK_DEPTH_TYPE
-@@ -6602,7 +2939,7 @@
+@@ -6602,7 +2943,7 @@
           * backward compatibility for applications that expect an 8-bit return
           * type. */
  
@@ -5085,7 +5089,7 @@
          configASSERT( pxTCB != NULL );
  
          #if portSTACK_GROWTH < 0
-@@ -6617,10 +2954,11 @@
+@@ -6617,10 +2958,11 @@
  
          uxReturn = prvTaskCheckFreeStackSpace( pucEndOfStack );
  
@@ -5100,7 +5104,7 @@
  
  #endif /* INCLUDE_uxTaskGetStackHighWaterMark2 */
  /*-----------------------------------------------------------*/
-@@ -6629,13 +2967,18 @@
+@@ -6629,13 +2971,18 @@
  
      UBaseType_t uxTaskGetStackHighWaterMark( TaskHandle_t xTask )
      {
@@ -5121,7 +5125,7 @@
          configASSERT( pxTCB != NULL );
  
          #if portSTACK_GROWTH < 0
-@@ -6650,10 +2993,11 @@
+@@ -6650,10 +2997,11 @@
  
          uxReturn = ( UBaseType_t ) prvTaskCheckFreeStackSpace( pucEndOfStack );
  
@@ -5136,7 +5140,7 @@
  
  #endif /* INCLUDE_uxTaskGetStackHighWaterMark */
  /*-----------------------------------------------------------*/
-@@ -6713,26 +3057,6 @@
+@@ -6713,26 +3061,6 @@
  #endif /* INCLUDE_vTaskDelete */
  /*-----------------------------------------------------------*/
  
@@ -5163,7 +5167,7 @@
  
  #if ( ( INCLUDE_xTaskGetCurrentTaskHandle == 1 ) || ( configUSE_RECURSIVE_MUTEXES == 1 ) ) || ( configNUMBER_OF_CORES > 1 )
  
-@@ -6755,50 +3079,17 @@
+@@ -6755,50 +3083,17 @@
      #else /* #if ( configNUMBER_OF_CORES == 1 ) */
          TaskHandle_t xTaskGetCurrentTaskHandle( void )
          {
@@ -5221,7 +5225,7 @@
  
  #endif /* ( ( INCLUDE_xTaskGetCurrentTaskHandle == 1 ) || ( configUSE_RECURSIVE_MUTEXES == 1 ) ) */
  /*-----------------------------------------------------------*/
-@@ -6807,38 +3098,10 @@
+@@ -6807,38 +3102,10 @@
  
      BaseType_t xTaskGetSchedulerState( void )
      {
@@ -5264,7 +5268,7 @@
  
  #endif /* ( ( INCLUDE_xTaskGetSchedulerState == 1 ) || ( configUSE_TIMERS == 1 ) ) */
  /*-----------------------------------------------------------*/
-@@ -6847,101 +3110,9 @@
+@@ -6847,101 +3114,9 @@
  
      BaseType_t xTaskPriorityInherit( TaskHandle_t const pxMutexHolder )
      {
@@ -5369,7 +5373,7 @@
  
  #endif /* configUSE_MUTEXES */
  /*-----------------------------------------------------------*/
-@@ -6950,92 +3121,9 @@
+@@ -6950,92 +3125,9 @@
  
      BaseType_t xTaskPriorityDisinherit( TaskHandle_t const pxMutexHolder )
      {
@@ -5465,7 +5469,7 @@
  
  #endif /* configUSE_MUTEXES */
  /*-----------------------------------------------------------*/
-@@ -7045,117 +3133,10 @@
+@@ -7045,117 +3137,10 @@
      void vTaskPriorityDisinheritAfterTimeout( TaskHandle_t const pxMutexHolder,
                                                UBaseType_t uxHighestPriorityWaitingTask )
      {
@@ -5587,7 +5591,7 @@
  
  #endif /* configUSE_MUTEXES */
  /*-----------------------------------------------------------*/
-@@ -7168,27 +3149,10 @@
+@@ -7168,27 +3153,10 @@
   */
      void vTaskYieldWithinAPI( void )
      {
@@ -5619,7 +5623,7 @@
  #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
  
  /*-----------------------------------------------------------*/
-@@ -7231,50 +3195,13 @@
+@@ -7231,50 +3199,13 @@
  
      void vTaskEnterCritical( void )
      {
@@ -5677,7 +5681,7 @@
  
  #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
  
-@@ -7284,31 +3211,13 @@
+@@ -7284,31 +3215,13 @@
  
      UBaseType_t vTaskEnterCriticalFromISR( void )
      {
@@ -5716,7 +5720,7 @@
  
  #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
  /*-----------------------------------------------------------*/
-@@ -7362,61 +3271,14 @@
+@@ -7362,61 +3275,14 @@
  
      void vTaskExitCritical( void )
      {
@@ -5786,7 +5790,7 @@
  
  #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
  /*-----------------------------------------------------------*/
-@@ -7425,44 +3287,14 @@
+@@ -7425,44 +3291,14 @@
  
      void vTaskExitCriticalFromISR( UBaseType_t uxSavedInterruptStatus )
      {
@@ -5839,7 +5843,7 @@
  
  #endif /* #if ( configNUMBER_OF_CORES > 1 ) */
  /*-----------------------------------------------------------*/
-@@ -7854,19 +3686,14 @@
+@@ -7854,19 +3690,14 @@
  
  TickType_t uxTaskResetEventItemValue( void )
  {
@@ -5867,7 +5871,7 @@
  }
  /*-----------------------------------------------------------*/
  
-@@ -7874,23 +3701,9 @@
+@@ -7874,23 +3705,9 @@
  
      TaskHandle_t pvTaskIncrementMutexHeldCount( void )
      {
@@ -5894,7 +5898,7 @@
  
  #endif /* configUSE_MUTEXES */
  /*-----------------------------------------------------------*/
-@@ -7901,98 +3714,9 @@
+@@ -7901,98 +3718,9 @@
                                        BaseType_t xClearCountOnExit,
                                        TickType_t xTicksToWait )
      {
@@ -5996,7 +6000,7 @@
  
  #endif /* configUSE_TASK_NOTIFICATIONS */
  /*-----------------------------------------------------------*/
-@@ -8005,108 +3729,12 @@
+@@ -8005,108 +3733,12 @@
                                         uint32_t * pulNotificationValue,
                                         TickType_t xTicksToWait )
      {
@@ -6111,7 +6115,7 @@
  
  #endif /* configUSE_TASK_NOTIFICATIONS */
  /*-----------------------------------------------------------*/
-@@ -8119,114 +3747,11 @@
+@@ -8119,114 +3751,11 @@
                                     eNotifyAction eAction,
                                     uint32_t * pulPreviousNotificationValue )
      {
@@ -6231,7 +6235,7 @@
  
  #endif /* configUSE_TASK_NOTIFICATIONS */
  /*-----------------------------------------------------------*/
-@@ -8240,175 +3765,9 @@
+@@ -8240,175 +3769,9 @@
                                            uint32_t * pulPreviousNotificationValue,
                                            BaseType_t * pxHigherPriorityTaskWoken )
      {
@@ -6410,7 +6414,7 @@
  
  #endif /* configUSE_TASK_NOTIFICATIONS */
  /*-----------------------------------------------------------*/
-@@ -8419,128 +3778,10 @@
+@@ -8419,128 +3782,10 @@
                                          UBaseType_t uxIndexToNotify,
                                          BaseType_t * pxHigherPriorityTaskWoken )
      {
@@ -6543,7 +6547,7 @@
  
  #endif /* configUSE_TASK_NOTIFICATIONS */
  /*-----------------------------------------------------------*/
-@@ -8550,36 +3791,9 @@
+@@ -8550,36 +3795,9 @@
      BaseType_t xTaskGenericNotifyStateClear( TaskHandle_t xTask,
                                               UBaseType_t uxIndexToClear )
      {
@@ -6583,7 +6587,7 @@
  
  #endif /* configUSE_TASK_NOTIFICATIONS */
  /*-----------------------------------------------------------*/
-@@ -8590,31 +3804,9 @@
+@@ -8590,31 +3808,9 @@
                                              UBaseType_t uxIndexToClear,
                                              uint32_t ulBitsToClear )
      {
@@ -6618,7 +6622,7 @@
  
  #endif /* configUSE_TASK_NOTIFICATIONS */
  /*-----------------------------------------------------------*/
-@@ -8623,39 +3815,9 @@
+@@ -8623,39 +3819,9 @@
  
      configRUN_TIME_COUNTER_TYPE ulTaskGetRunTimeCounter( const TaskHandle_t xTask )
      {
@@ -6661,7 +6665,7 @@
  
  #endif /* if ( configGENERATE_RUN_TIME_STATS == 1 ) */
  /*-----------------------------------------------------------*/
-@@ -8664,39 +3826,11 @@
+@@ -8664,39 +3830,11 @@
  
      configRUN_TIME_COUNTER_TYPE ulTaskGetRunTimePercent( const TaskHandle_t xTask )
      {
@@ -6706,7 +6710,7 @@
  
  #endif /* if ( configGENERATE_RUN_TIME_STATS == 1 ) */
  /*-----------------------------------------------------------*/
-@@ -8705,43 +3839,13 @@
+@@ -8705,43 +3843,13 @@
  
      configRUN_TIME_COUNTER_TYPE ulTaskGetIdleRunTimeCounter( void )
      {
@@ -6757,7 +6761,7 @@
  
  #endif /* if ( ( configGENERATE_RUN_TIME_STATS == 1 ) && ( INCLUDE_xTaskGetIdleTaskHandle == 1 ) ) */
  /*-----------------------------------------------------------*/
-@@ -8750,159 +3854,14 @@
+@@ -8750,159 +3858,14 @@
  
      configRUN_TIME_COUNTER_TYPE ulTaskGetIdleRunTimePercent( void )
      {
@@ -6921,7 +6925,7 @@
  
  #if ( portUSING_MPU_WRAPPERS == 1 )
  
-@@ -9018,6 +3977,21 @@
+@@ -9018,6 +3981,21 @@
   */
  void vTaskResetState( void )
  {
@@ -6943,7 +6947,7 @@
      BaseType_t xCoreID;
  
      /* Task control block. */
-@@ -9066,5 +4040,6 @@
+@@ -9066,5 +4044,6 @@
          }
      }
      #endif /* #if ( configGENERATE_RUN_TIME_STATS == 1 ) */
