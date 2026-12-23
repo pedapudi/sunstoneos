@@ -235,7 +235,8 @@ int main(void)
     assert(ss_tcp_receive(one, data, sizeof(data)) == 0);
     peer[0].kernel.status |= SS_ST_EOF;
     receive(&peer[0], "last");
-    assert(woken() && ss_tcp_receive(one, data, sizeof(data)) == 4 && ss_tcp_receive(one, data, sizeof(data)) == -1);
+    assert(woken() && ss_tcp_receive(one, data, sizeof(data)) == 4 && !memcmp(data, "last", 4));
+    assert(ss_tcp_receive(one, data, sizeof(data)) == SS_TCP_EOF);
 
     /* A full buffer takes part of the bytes, then none until the peer has taken some. */
     assert(ss_tcp_send(one, "0123456789abcdefXYZ", 19) == 16 && ss_tcp_send(one, "XYZ", 3) == 0 && !woken());
@@ -256,8 +257,10 @@ int main(void)
     ss_tcp_close(one);
     assert(peer[0].closed && os_waits == waited + 1 && woken() >= 2);
     sent(&peer[0], "XYZ");
-    peer[1].kernel.status |= SS_ST_ERROR;
-    publish(&peer[1]);
+    /* A failure after FIN still leaves queued bytes readable, then overrides EOF. */
+    peer[1].kernel.status |= SS_ST_EOF | SS_ST_ERROR;
+    receive(&peer[1], "end");
+    assert(ss_tcp_receive(two, data, sizeof(data)) == 3 && !memcmp(data, "end", 3));
     assert(ss_tcp_receive(two, data, sizeof(data)) == -1 && ss_tcp_send(two, "X", 1) == -1);
     assert(ss_tcp_peer(two, &address, NULL, NULL) == -1 && ss_tcp_shutdown_write(two) == -1);
     refuse = 1; /* The radio has ended. */
@@ -310,7 +313,7 @@ int main(void)
     remote.kernel.status |= SS_ST_CONNECTED | SS_ST_EOF;
     receive(&remote, "world");
     assert(woken() && ss_tcp_receive(out, data, sizeof(data)) == 5 && !memcmp(data, "world", 5));
-    assert(ss_tcp_receive(out, data, sizeof(data)) == -1);
+    assert(ss_tcp_receive(out, data, sizeof(data)) == SS_TCP_EOF);
     ss_tcp_close(out);
     assert(remote.closed && woken());
     /* Closed before the network task opened it, refused by the peer, and without a network. */

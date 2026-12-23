@@ -35,8 +35,10 @@ int ss_tcp_peer(struct ss_tcp *connection, uint32_t *address, uint16_t *port, ui
  * most timeout_us, in an OS wait that touches no notification of the calling task. 0: no such name, no answer in time, no network, or a name that is empty
  * or longer than 253 bytes. */
 uint32_t ss_net_lookup(const char *name, uint64_t timeout_us);
-/* Received bytes, at most bytes of them: their count, 0 none yet, -1 the peer has sent its last byte or the connection
- * failed. */
+#define SS_TCP_EOF (-2L)
+/* Return the number of bytes copied, up to bytes, or 0 to wait for a notification.
+ * After all queued bytes, return -1 on failure or SS_TCP_EOF on orderly peer shutdown.
+ * A connection error takes precedence over a peer FIN. */
 long ss_tcp_receive(struct ss_tcp *connection, void *data, size_t bytes);
 /* Return the number of bytes queued, 0 if none fit, or -1 on failure or after write shutdown. */
 long ss_tcp_send(struct ss_tcp *connection, const void *data, size_t bytes);

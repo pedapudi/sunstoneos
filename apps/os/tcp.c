@@ -198,7 +198,8 @@ long ss_tcp_receive(struct ss_tcp *t, void *data, size_t bytes)
         const uint32_t status = ss_sock_status(&t->ring);
         const size_t n = ss_sock_recv(&t->ring, data, bytes);
         if (n) return (long)n;
-        if (status & (SS_ST_EOF | SS_ST_ERROR)) return -1;
+        if (status & SS_ST_ERROR) return -1;
+        if (status & SS_ST_EOF) return SS_TCP_EOF;
         if (!pass && sleeps(t, SS_WAIT_RX)) return 0;
     }
     return 0;
