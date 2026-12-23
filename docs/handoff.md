@@ -18,6 +18,22 @@ and [image build](os-image.md). For a deployed board, start with
 [USB console](designs/system-information.md#diagnostics-over-usb) to distinguish
 a missing network lease from a shell that has not started.
 
+## Host checks awaiting hardware
+
+The [decoder service](video-decode-os.md) can switch codecs after close.
+The host model accepted saved 720p H.264 High output from the board encoder,
+cropped 1080p Baseline and a 2048 × 1080 HEVC continuation. Check the decoded
+pixels on the board before relying on these streams. Use a padded 1080p
+surface for the [G2D](status/display-g2d.md) copy and test 1080p60 HDMI
+with a monitor that advertises it.
+
+[USB](status/usb.md) models cover deeper hubs, camera selection above 64 fps,
+multi-block disk reads and CAN adapter selection. Test reattachment with
+borrowed buffers. [I2S](i2s.md) can change formats after drain and select
+the 44.1 kHz family. Verify clocks at the pins. Check Bluetooth peer changes
+after final disconnect. On [microSD](status/storage.md), in-place writes
+can survive a power loss in part. Use staged replacement for atomic updates.
+
 ## Board state and recovery
 
 <a id="coordinator-launch-and-capture"></a>
