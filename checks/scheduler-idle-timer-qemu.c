@@ -13,7 +13,8 @@
  *     exception without SGI 0 or selecting idle.
  *  3. Desynchronized hardware timer state (ENABLE cleared, IMASK set, wrong
  *     CVAL while the software shadow still matches) on secondary CPU1: must be
- *     repaired before returning to EL0 passive idle WFI.
+ *     repaired before returning to EL0 passive idle WFI. With a missed alarm,
+ *     catch-up must service the expired wait without an interrupt on CPU0.
  *  4. Remote deadline migrated onto CPU1 while CPU1 is selecting idle: must
  *     arm CNTP on the adopting non-switching SGI exit and wake on time.
  *  5. CPU0 active idle servicing a remote wake whose SGI arrived during its own
@@ -43,6 +44,7 @@ enum phase {
 static volatile enum phase phase;
 static bool injected, early_finished, hold_finished, slept_future;
 static unsigned expired;
+static TimeOut_t timeout;
 static uint64_t early_key, idle_key;
 static uint64_t mf_key;
 static volatile uint32_t mf_armed, mf_triggered, mf_selected_idle;
@@ -298,7 +300,8 @@ static void cpu1_corruptor(void *unused)
                     timer_compare() == key && (timer_control() & 3) == 1,
                     "CPU1 selection did not arm the remaining wait");
             const uint32_t round = cpu1_round;
-            if (round == 0) {
+            const TickType_t start = xTaskGetTickCount();
+            if (round == 0 || round == 3) {
                 /* Clear ENABLE while the software shadow still holds key. */
                 __asm__ volatile("msr cntp_ctl_el0, xzr\n isb" ::: "memory");
             } else if (round == 1) {
@@ -309,8 +312,20 @@ static void cpu1_corruptor(void *unused)
                 const uint64_t stale = key + 1000 * ticks_per_ms();
                 __asm__ volatile("msr cntp_cval_el0, %0\n isb" :: "r"(stale) : "memory");
             }
-            __atomic_store_n(&cpu1_corrupted, 1, __ATOMIC_RELEASE);
+            /* In the final round miss the alarm while interrupts are masked. */
+            if (round == 3) while (counter() < key) __asm__ volatile("yield");
             __asm__ volatile("msr daifclr, #2" ::: "memory");
+            if (round == 3) {
+                const uint64_t before = counter();
+                const TickType_t now = xTaskGetTickCount();
+                require(xTaskCatchUpTicks(now - start) == pdTRUE &&
+                        __atomic_load_n(&cpu1_woke, __ATOMIC_ACQUIRE), "catch-up missed overdue wait");
+                const TickType_t elapsed = xTaskGetTickCount() - now;
+                /* A partial period at entry can add one tick. */
+                require(now - start > 1 && elapsed <= (counter() - before) / ticks_per_ms() + 1,
+                        "catch-up counted masked time twice");
+            }
+            __atomic_store_n(&cpu1_corrupted, 1, __ATOMIC_RELEASE);
         } else if (phase == IDLE_CONTROL_WAKE) {
             const uint64_t limit = ctrl_far_key;
             while (__atomic_load_n(&ctrl_step, __ATOMIC_ACQUIRE) < 1 && counter() < limit)
@@ -371,8 +386,12 @@ static void wait_at_idle(void *unused)
     (void)unused;
     /* Phase 0: CPU0 deferred PPI30, active idle future + overdue desync. */
     phase = FUTURE;
-    idle_key = counter() + 5 * ticks_per_ms();
+    TickType_t remaining = 5;
+    idle_key = counter() + remaining * ticks_per_ms();
     require(ss_kernel_notify_take_until(0, idle_key) == 2, "future wait did not expire");
+    require(timeout.xTimeOnEntering == UINT32_MAX && xTaskGetTickCount() > UINT32_MAX &&
+            xTaskCheckForTimeOut(&timeout, &remaining) == pdTRUE && remaining == 0,
+            "tick timeout lost across low-word rollover");
     require(injected && slept_future, "future idle checkpoint was not exercised");
     phase = DUE;
     injected = false;
@@ -391,23 +410,26 @@ static void wait_at_idle(void *unused)
     require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 4,
             "mandatory-frame deadline did not expire");
 
-    /* Phase 2: Desynchronized cache repaired before WFI on secondary CPU1. */
+    /* Phase 2: CPU1 repairs stale compares before idle and catches up a missed alarm. */
     phase = CPU1_DESYNC;
-    for (uint32_t round = 0; round < 3; ++round) {
+    for (uint32_t round = 0; round < 4; ++round) {
         cpu1_round = round;
         __atomic_store_n(&cpu1_corrupted, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&cpu1_woke, 0, __ATOMIC_RELAXED);
+        const uint32_t sgi = __atomic_load_n(&qemu_smp_sgi_irqs[0], __ATOMIC_RELAXED);
         cpu1_key = counter() + 3 * ticks_per_ms();
         xTaskNotifyGive((TaskHandle_t)&cpu1_waiter_tcb);
         const uint64_t limit = cpu1_key + 12 * ticks_per_ms();
-        while (!__atomic_load_n(&cpu1_woke, __ATOMIC_ACQUIRE)) {
+        while (!__atomic_load_n(&cpu1_woke, __ATOMIC_ACQUIRE) ||
+               !__atomic_load_n(&cpu1_corrupted, __ATOMIC_ACQUIRE)) {
             require(counter() < limit, "CPU1 desynchronized timer not repaired before WFI");
             __asm__ volatile("yield");
         }
-        require(__atomic_load_n(&cpu1_corrupted, __ATOMIC_ACQUIRE) == 1,
-                "CPU1 corruptor did not run");
+        if (round == 3)
+            require(__atomic_load_n(&qemu_smp_sgi_irqs[0], __ATOMIC_RELAXED) == sgi,
+                    "counter catch-up interrupted CPU0");
     }
-    require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 7,
+    require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 8,
             "CPU1 desync rounds did not all expire");
 
     /* Phase 3: Deadline published remotely while CPU1 is selecting idle. */
@@ -439,7 +461,7 @@ static void wait_at_idle(void *unused)
                 "remote deadline published during idle selection did not wake");
         __asm__ volatile("yield");
     }
-    require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 8,
+    require(__atomic_load_n(&expired, __ATOMIC_RELAXED) == 9,
             "migrated deadline did not expire");
 
     /* Phase 4: Remote wake SGI discarded during CPU0 active idle's control drain,
@@ -475,10 +497,10 @@ static void wait_at_idle(void *unused)
             "idle expiry far waiter expired before woken task ran");
     require(__atomic_load_n(&exp_woke, __ATOMIC_ACQUIRE) == 1 &&
             __atomic_load_n(&exp_injected, __ATOMIC_ACQUIRE) == 1 &&
-            __atomic_load_n(&expired, __ATOMIC_RELAXED) == 10,
+            __atomic_load_n(&expired, __ATOMIC_RELAXED) == 11,
             "idle-service expiry phase did not exercise service window");
 
-    platform_puts("PASS idle timer: deferred PPI30, mandatory-frame expiry, CPU0/CPU1 desync repair, remote idle-select wake and active-idle service wake\n");
+    platform_puts("PASS idle timer: low-word rollover, counter catch-up, deferred PPI30, mandatory-frame expiry, CPU0/CPU1 desync repair, remote idle-select wake and active-idle service wake\n");
     platform_exit(0);
 }
 
@@ -531,6 +553,7 @@ void kernel_main(void)
                 mig_waiter_stack, &mig_waiter_tcb, 1) != NULL, "create mig waiter");
     require(xTaskCreateStaticAffinitySet(idle_wake_worker, "idlwake", 1024, NULL, 5,
                 idle_wake_stack, &idle_wake_tcb, 1) != NULL, "create idle wake worker");
+    vTaskSetTimeOutState(&timeout);
     vTaskStartScheduler();
     require(false, "scheduler returned");
 }

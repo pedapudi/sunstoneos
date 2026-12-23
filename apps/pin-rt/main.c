@@ -255,7 +255,7 @@ static void edge_run(struct edge_run *r,unsigned load)
         pull=pull==SS_GPIO_PULL_DOWN?SS_GPIO_PULL_UP:SS_GPIO_PULL_DOWN;
         const uint32_t want=pull==SS_GPIO_PULL_UP?1u:0u;
         const uint64_t t_cmd=ss_counter_ticks();
-        const uint32_t tick_cmd=(uint32_t)xTaskGetTickCount();
+        const TickType_t tick_cmd=xTaskGetTickCount();
         if(ss_gpio_pull(IN_PIN,pull)!=1){r->status|=1;break;}
         /* wait for the edge of this toggle: an event after the previous ones, or 5 ms */
         const uint64_t end=ss_counter_ticks()+24u*5000u;
@@ -270,7 +270,7 @@ static void edge_run(struct edge_run *r,unsigned load)
             ss_pin_wait(sq,1000);
         }
         const uint64_t w=ss_counter_ticks();
-        const uint32_t tick_now=(uint32_t)xTaskGetTickCount();
+        const TickType_t tick_now=xTaskGetTickCount();
         if(!got){
             r->status|=2;
             ss_progress();

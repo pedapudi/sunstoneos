@@ -1034,17 +1034,22 @@ Control-interrupt builds and selected latency diagnostics also retain it.
 With local timers enabled, each core reads elapsed time from the
 architectural counter even when CPU0 receives periodic interrupts. The
 port's `xTaskIncrementTick()` checks for due work on CPU0. Time advances
-through idle without software compensation. `xTaskCatchUpTicks()` updates
-only the software tick count and cannot advance counter-based deadlines.
+through idle and while interrupts are masked. `xTaskCatchUpTicks()` services
+overdue local waits and slices. The counter already includes the elapsed
+ticks, so the call leaves the clock and deadline keys unchanged. Other
+cores service their own compares.
 
 Control measurements (`SUNSTONE_LATENCY_CONTROL`) and QEMU timer tests
 (`SUNSTONE_TIMER_PPI_CHECK`) reserve the secondary timers. Without local
 timers, CPU0 advances the software tick count and checks all cores for
-expired deadlines and slices. The [QEMU OS clock check](../../checks/qemu-clock-api.py)
-exercises this path, including explicit tick advances and software timer
-restart across 2³² ticks with a 64-bit tick type. It does not exercise
-narrow tick rollover. The [one-shot idle check](../../checks/scheduler-idle-timer-qemu.c)
-uses local timers. The partitioned scheduler rejects FreeRTOS
+expired deadlines and slices. On this clock, `xTaskCatchUpTicks()` adds
+the supplied tick count and signals every core to check for due work.
+The [QEMU OS clock check](../../checks/qemu-clock-api.py) exercises explicit
+advances and software timer restart across 2³² ticks.
+
+The AArch64 port uses 64-bit ticks. The [one-shot idle check](../../checks/scheduler-idle-timer-qemu.c)
+checks a timeout across rollover of the low 32 bits and wakes an overdue
+waiter after a missed alarm. The partitioned scheduler rejects FreeRTOS
 `configUSE_TICKLESS_IDLE`.
 
 On a notification timeout the owner finishes the wait before it makes the
