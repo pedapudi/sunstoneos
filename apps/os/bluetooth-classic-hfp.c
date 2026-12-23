@@ -6,7 +6,6 @@
 #include "bt_sdp.h"
 #include "bt_security.h"
 #include "owner-memory.h"
-#include <stdatomic.h>
 
 /* Loss markers keep the HCI no-data indication in the low two bits. */
 #define HFP_LOST 2u
@@ -34,8 +33,8 @@ static struct hfp_worker {
     /* The silence unit being sent; offset 0 starts a new one. */
     uint8_t silence[BT_MSBC_FRAME];
     unsigned silence_offset;
-    /* The application's voice recognition request: 0 none, 1 off, 2 on. */
-    _Atomic unsigned voice_request;
+    /* Only the Classic owner forwards requests here. 0 none, 1 off, 2 on. */
+    unsigned voice_request;
 } *hfp;
 
 static __typeof__(hfp->msbc) msbc; /* Kept for the next controller start. */
@@ -264,7 +263,7 @@ int os_classic_hfp_service(void)
 int os_classic_hfp_voice(unsigned on)
 {
     if (!hfp || !(hfp->features & SS_CLASSIC_HFP_VOICE_RECOGNITION) || on > 1) return -1;
-    atomic_store_explicit(&hfp->voice_request, on + 1, memory_order_release);
+    hfp->voice_request = on + 1;
     return 1;
 }
 
@@ -353,12 +352,13 @@ static int pump(struct bt_rfcomm *serial, unsigned *audio_end)
          * application does not take is dropped and marked (audio()). */
         ag->voice_admit = 1;
         const unsigned remote = (ag->hf_features & BT_HFP_AG_HF_VOICE) != 0;
-        const unsigned request = atomic_exchange_explicit(&hfp->voice_request, 0, memory_order_acq_rel);
-        if (request && !remote) hfp->local_voice = request - 1;
-        else if (request && request - 1 != ag->recognition) {
-            const int queued = bt_hfp_ag_voice(ag, request - 1);
+        /* A pending +BVRA or OK can still change recognition on acceptance. */
+        if (hfp->voice_request && !(remote && ag->response_length)) {
+            const unsigned on = hfp->voice_request - 1;
+            if (!remote) hfp->local_voice = on;
+            const int queued = !remote || on == ag->recognition ? 1 : bt_hfp_ag_voice(ag, on);
             if (queued < 0) return -1;
-            if (!queued) atomic_store_explicit(&hfp->voice_request, request, memory_order_release);
+            if (queued) hfp->voice_request = 0;
         }
         const unsigned active = remote ? ag->recognition : hfp->local_voice;
         if (active != hfp->voice) {
@@ -525,7 +525,7 @@ int os_classic_hfp_recover(void)
     hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->rearmed = hfp->broken = 0;
     hfp->dropped = hfp->dropped_cvsd_bytes = 0;
     hfp->silence_offset = 0;
-    atomic_store_explicit(&hfp->voice_request, 0, memory_order_release);
+    hfp->voice_request = 0;
     ++hfp->progress;
     return 1;
 }
