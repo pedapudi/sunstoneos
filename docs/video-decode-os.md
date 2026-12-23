@@ -213,9 +213,10 @@ the cropped final rows. The board's High stream enables the 8×8 transform
 in AVC_PPS bit 0 (`h264_hal.h`). It follows the same power and interrupt
 sequence as Baseline. The two frame slots use the coded dimensions.
 
-For HEVC prepend the
-first picture length as a four-byte little-endian word. The app skips
-that prefix and submits the IDR or pair twice. For the IDR alone, keep
-only the prefix and the first picture. The [host decoder](../apps/vdec-check/return-host.py)
-checks every output against the reference digest. See the [board records](evidence/video.jsonl)
-for H.264 (`1798006386039714287-8a437e2a`) and HEVC (`1798005297827132139-993a98db`).
+For HEVC use the 2048 × 1080 three-picture stream from
+[`hevc-decode-model.py`](../checks/hevc-decode-model.py). Prepend two
+little-endian 32-bit offsets from the start of the Annex B stream to
+the P start codes. The application submits the IDR and first P together,
+then the second P alone on the same open. The
+[host decoder](../apps/vdec-check/return-host.py) compares both NV12
+outputs with FFmpeg’s reference digests.

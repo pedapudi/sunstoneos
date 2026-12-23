@@ -1,7 +1,5 @@
-/* Submit one H.264 group (IDR, P, P) or the same HEVC sequence twice on one open.
- * /input/stream holds an Annex B H.264 group or the
- * little-endian first picture length followed by the HEVC stream.
- * Return the packed pictures in order for return-host.py to check. */
+/* Decode IDR, P, P on one open. HEVC submits the last P separately
+ * so it must use the preceding call's reference picture. */
 #include "return-check.h"
 #include "sunstone_app.h"
 #include <string.h>
@@ -12,20 +10,14 @@
 #define CHECK_MAIN h264_decode_main
 #define CHECK_INIT h264_decode_init
 #define CODEC SS_VIDEO_DECODE_H264
-#define PICTURES 3u
 #define FRAME_CAPACITY (1920u * 1080u * 3u / 2u)
-#define SEQUENCES 1u
 #else
 #define CHECK_MAIN hevc_decode_main
 #define CHECK_INIT hevc_decode_init
 #define CODEC SS_VIDEO_DECODE_HEVC
-#define PICTURES 2u
 #define FRAME_CAPACITY (2048u * 1080u * 3u / 2u)
-#define SEQUENCES 2u
 #endif
-#define GROUP_BYTES (PICTURES * FRAME_CAPACITY)
-#define REPORT_BYTES (sizeof(struct vdec_sequence_report) + SEQUENCES * GROUP_BYTES)
-_Static_assert(PICTURES * SEQUENCES <= 4, "frame stamps fit in the report");
+#define REPORT_BYTES (sizeof(struct vdec_sequence_report) + 3u * FRAME_CAPACITY)
 const uint32_t ss_result_bytes = REPORT_BYTES;
 
 void CHECK_INIT(void);
@@ -57,37 +49,47 @@ void CHECK_MAIN(void)
         ss_progress();
         vTaskDelay(1);
     }
-    unsigned pictures=PICTURES;
+    unsigned pictures = 3;
     struct ss_video_decode_sequence job={
         .codec=CODEC,.input_base=(uintptr_t)in,.input_bytes=(uint32_t)stream_bytes,
         .output_base=(uintptr_t)out,.output_offset=sizeof(*report)
     };
 #ifdef SUNSTONE_VDEC_HEVC
-    if(stream_bytes<=4)ss_fail(2);
-    memcpy(&job.first_picture_bytes,in,4);
-    job.input_offset=4;
-    job.input_bytes-=4;
-    if(job.first_picture_bytes==job.input_bytes)pictures=1;
+    /* Both P start code offsets are relative to the Annex B stream. */
+    uint32_t offsets[2];
+    if (stream_bytes <= sizeof(offsets)) ss_fail(2);
+    memcpy(offsets, in, sizeof(offsets));
+    if (!offsets[0] || offsets[0] >= offsets[1] || offsets[1] >= stream_bytes - sizeof(offsets)) ss_fail(2);
+    job.input_offset = sizeof(offsets);
+    job.first_picture_bytes = offsets[0];
+    job.input_bytes = offsets[1];
+    pictures = 2;
 #endif
-    job.output_bytes=GROUP_BYTES;
     report->opened = ss_video_decode_open();
-    for (unsigned i = 0; report->opened == 1 && i < SEQUENCES; ++i) {
+    unsigned copied = 0;
+    while (report->opened == 1) {
+        job.output_bytes = pictures * FRAME_CAPACITY;
         struct ss_video_decode_sequence_done done;
         ss_progress();
         report->decoded = ss_video_decode_sequence_until(&job, &done, ss_counter_ticks() / 24 + 250000);
         if (report->decoded != 1) break;
         if (done.pictures != pictures || !done.picture_bytes || done.picture_bytes > FRAME_CAPACITY ||
-            (i && report->picture_bytes != done.picture_bytes)) {
+            (copied && report->picture_bytes != done.picture_bytes)) {
             report->decoded = -2;
             break;
         }
-        job.output_bytes = pictures * done.picture_bytes;
         report->picture_bytes = done.picture_bytes;
-        if (!i) report->requested = done.requested;
+        if (!copied) report->requested = done.requested;
         report->stray = done.stray;
-        memcpy(report->frame + i * pictures, done.frame, pictures * sizeof(done.frame[0]));
+        memcpy(report->frame + copied, done.frame, pictures * sizeof(done.frame[0]));
         ++report->sequences;
-        job.output_offset += job.output_bytes;
+        copied += pictures;
+        job.output_offset += pictures * done.picture_bytes;
+        job.input_offset += job.input_bytes;
+        if (job.input_offset == stream_bytes) break;
+        job.input_bytes = (uint32_t)(stream_bytes - job.input_offset);
+        job.first_picture_bytes = 0;
+        pictures = 1;
     }
     report->closed = ss_video_decode_close();
     (void)ss_video_decode_fault(&report->fault,&report->fault_value);
