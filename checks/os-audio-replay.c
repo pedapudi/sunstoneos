@@ -54,7 +54,7 @@ void audio_replay_run(unsigned selected)
     const uint8_t *samples=input+44;
     const void *pcm=NULL;
     size_t bytes=0;
-    struct ss_audio_format format={16000,1,16,1,1024};
+    struct ss_audio_format format={16000,1,16,1,1024, 0};
     struct ss_replay reader={0};
     now=deadline=0;
     if(selected==0){

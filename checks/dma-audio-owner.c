@@ -888,19 +888,19 @@ static void test_scalar_capture(void)
         boot_services(1);
 
         /* Bad formats refused BEFORE touching hardware or faulting audio. */
-        const struct ss_audio_format bad_bits = {16000, 1, 24, 16000, 16000};
-        const struct ss_audio_format bad_rate = {22050, 1, 16, 16000, 16000};
-        const struct ss_audio_format bad_ch   = {16000, 3, 16, 16000, 16000};
+        const struct ss_audio_format bad_bits = {16000, 1, 24, 16000, 16000, 0};
+        const struct ss_audio_format bad_rate = {22050, 1, 16, 16000, 16000, 0};
+        const struct ss_audio_format bad_ch   = {16000, 3, 16, 16000, 16000, 0};
         assert(ss_capture_open(&bad_bits) == -1);
         assert(ss_capture_open(&bad_rate) == -1);
         assert(ss_capture_open(&bad_ch) == -1);
         assert(mmio_reads == 0 && mmio_writes == 0 && !os_audio_failed());
 
-        const struct ss_audio_format fmt = {16000u, 1u, 16u, lengths[li], lengths[li]};
+        const struct ss_audio_format fmt = {16000u, 1u, 16u, lengths[li], lengths[li], 0};
         assert(ss_capture_open(&fmt) == 1);
         /* Identical repeated open returns 1; different format returns -1. */
         assert(ss_capture_open(&fmt) == 1);
-        const struct ss_audio_format diff = {48000u, 1u, 16u, lengths[li], lengths[li]};
+        const struct ss_audio_format diff = {48000u, 1u, 16u, lengths[li], lengths[li], 0};
         assert(ss_capture_open(&diff) == -1);
 
         /* Fill caller 64-byte headroom with sentinel. */
@@ -959,7 +959,7 @@ static void test_stream_finite_and_ring(void)
 
     uint8_t *ring_buf = arena_alloc(4u * 4096u, 4096u);
     const struct os_audio_stream_config cfg = {
-        .format = {48000u, 2u, 16u, {0}},
+        .format = {48000u, 2u, 16u, 0, 0},
         .period_bytes = 4096u,
         .periods = 2u,
         .buffer = ring_buf,
@@ -1007,7 +1007,7 @@ static void test_stream_cyclic(void)
 
     uint8_t *ring_buf = arena_alloc(5u * 4096u, 4096u);
     const struct os_audio_stream_config cfg = {
-        .format = {16000u, 1u, 16u, {0}},
+        .format = {16000u, 1u, 16u, 0, 0},
         .period_bytes = 4096u,
         .periods = 4u,
         .buffer = ring_buf,
@@ -1083,7 +1083,7 @@ static void test_concurrent_i2s_and_copy(void)
 
     uint8_t *ring_buf = arena_alloc(5u * 4096u, 4096u);
     const struct os_audio_stream_config cfg = {
-        .format = {16000u, 1u, 16u, {0}},
+        .format = {16000u, 1u, 16u, 0, 0},
         .period_bytes = 4096u, .periods = 4u,
         .buffer = ring_buf, .buffer_bytes = 5u * 4096u,
     };
@@ -1160,7 +1160,7 @@ static void check_partial_start(unsigned clock_step, unsigned cyclic)
     inject_irq_readback = !clock_step && !cyclic;
     inject_initial_package = !clock_step && cyclic;
     const struct os_audio_stream_config cfg = {
-        .format = {16000u, 1u, 16u, {0}}, .period_bytes = 4096u, .periods = 4u,
+        .format = {16000u, 1u, 16u, 0, 0}, .period_bytes = 4096u, .periods = 4u,
         .buffer = arena_alloc(5u * 4096u, 4096u), .buffer_bytes = 5u * 4096u, .cyclic = cyclic,
     };
     assert(os_audio_stream_open(&cfg) == 1);
@@ -1184,7 +1184,7 @@ static void test_audio_fault_containment(void)
     reset_all();
     boot_services(1);
     inject_pll_no_lock = 1;
-    const struct ss_audio_format fmt = {16000u, 1u, 16u, 16000u, 16000u};
+    const struct ss_audio_format fmt = {16000u, 1u, 16u, 16000u, 16000u, 0};
     assert(ss_capture_open(&fmt) == -1);
     assert(os_audio_failed() && svc_absent[OS_SERVICE_AUDIO] == 1 && !os_dma0_is_failed());
     assert((reg_ccu[0x280u / 4u] & BIT(31)) == 0 && active_pin_leases == 0);
@@ -1278,7 +1278,7 @@ static void test_output(void)
     int16_t samples[2048];
     for (unsigned i = 0; i < 2048; ++i) samples[i] = (int16_t)(i + 1u);
     struct os_audio_stream_config cfg = {
-        .format = {48000u, 2u, 16u, {0}}, .period_bytes = sizeof(samples), .playback = 1,
+        .format = {48000u, 2u, 16u, 0, 0}, .period_bytes = sizeof(samples), .playback = 1,
     };
     enum { GOOD, DELAYED, SHORT, STUCK, NO_PROGRESS, TOO_EARLY, TOO_LATE,
            UNDERRUN, LATE_UNDERRUN, CANCEL, PIN_BUSY, STOP_FAILED };
@@ -1288,7 +1288,7 @@ static void test_output(void)
         if (mode == GOOD) {
             /* Reuse sequence 1 at a new rate, then switch to stereo playback. */
             for (unsigned rate = 16000; rate <= 32000; rate *= 2) {
-                const struct ss_audio_format fmt = {rate, 1, 16, 2048, 2048};
+                const struct ss_audio_format fmt = {rate, 1, 16, 2048, 2048, 0};
                 void *pcm;
                 size_t bytes;
                 assert(ss_capture_open(&fmt) == 1);
@@ -1313,7 +1313,7 @@ static void test_output(void)
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 1);
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples)) == 0);
         assert(ss_i2s_play(48000, 1, samples, sizeof(samples)) == -1);
-        const struct ss_audio_format mic = {16000, 1, 16, 2048, 2048};
+        const struct ss_audio_format mic = {16000, 1, 16, 2048, 2048, 0};
         assert(os_audio_capture_open(&mic, (uint8_t *)samples, sizeof(samples)) == -1);
         /* Simulate stale count and errors inherited at open. */
         reg_i2s[I2S_TXCNT / 4u] = 4096;
@@ -1405,6 +1405,38 @@ static void test_output(void)
             sim_now_us = audio->period_deadline_us;
             pump_owner(4);
             assert(ss_i2s_play_done() == 1 && task_wakes == before_audio + 3);
+
+            /* Rebind the drained stereo clip to raw mono capture, then
+             * reuse its samples in a stream with 256-word periods. */
+            struct ss_audio_format wide = {48000, 1, 32, 1023, 1023, 33};
+            void *pcm;
+            size_t bytes;
+            assert(ss_capture_open(&wide) == -1);
+            wide.valid_bits = 24;
+            assert(ss_capture_open(&wide) == 1 && ss_i2s_play_done() == -1);
+            assert(ss_capture(1, &pcm, &bytes) == 0);
+            pump_owner(4);
+            assert(reg_i2s[I2S_FMT0 / 4] == 0x1f77 && (desc_word(d, 0) & 0x06000600) == 0x04000400);
+            hw_deliver_i2s_period(0, 0, 21334);
+            pump_owner(4);
+            assert(ss_capture(1, &pcm, &bytes) == 1 && bytes == 4092);
+            assert(((uint32_t *)pcm)[0] == 0x0032000d);
+            uint32_t captured[256];
+            memcpy(captured, pcm, sizeof captured);
+            assert(ss_capture_close() == 1);
+            assert(ss_i2s_submit(&wide, captured, 1020, SS_I2S_PERIOD) == -1);
+            assert(ss_i2s_submit(&wide, captured, 1024, SS_I2S_PERIOD) == 1);
+            assert(ss_i2s_submit(&wide, captured, 512, SS_I2S_PERIOD) == -1);
+            wide.valid_bits = 32;
+            assert(ss_i2s_submit(&wide, captured, 4, SS_I2S_LAST) == -1);
+            wide.valid_bits = 24;
+            assert(ss_i2s_submit(&wide, captured, 4, SS_I2S_LAST) == 1);
+            pump_owner(4);
+            assert(desc_word(d, 3) == 1024 && !memcmp(src, captured, sizeof captured));
+            assert((desc_word(d, 0) & 0x06000600) == 0x04000400);
+            assert(!ss_i2s_play_stop());
+            pump_owner(4);
+            assert(ss_i2s_play_stop() == 1 && ss_capture_open(&mic) == 1 && ss_capture_close() == 1);
         }
         assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[0].irq_en);
         trigger_os_stop();

@@ -10,7 +10,7 @@ sleeps until the next notification or active deadline.
 
 ## The public API captures one finite window per request
 
-The OS binds a 16-bit stream at startup. `ss_capture_open` validates the
+The OS reserves stream state at startup. `ss_capture_open` validates the
 format, allocates a reusable application buffer with 64 bytes of writable
 headroom and starts the parent clock and DMA service. The first `ss_capture`
 request acquires the I2S0 clock and the PB5, PB6 and PB8 pins, then starts

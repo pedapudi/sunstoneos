@@ -4,10 +4,9 @@
  *
  * One client opens the stream once, before the scheduler starts, with a
  * format, a period size and, optionally, a ring of periods in a buffer that it
- * supplies. The binding fixes the sample container (bits) and period capacity.
- * A client that opened the stream without a ring
- * gives it the rate, channels and ring once, at run time before the first run
- * (os_audio_stream_configure). The client then starts and stops runs and reads
+ * supplies. The binding fixes period capacity. An idle client without a
+ * ring can select playback or bind a receive ring at run time
+ * (os_audio_stream_configure). The client starts and stops runs and reads
  * and releases periods. Each run restarts the frame count at zero.
  *
  * The DMA0 interrupt (INTID 143) wakes the shared DMA0/I2S0 owner task on core 0.
@@ -35,7 +34,7 @@
 struct os_audio_format {
     uint32_t rate_hz;
     uint8_t channels, bits;
-    uint8_t reserved[2];
+    uint8_t valid_bits, reserved;
 };
 struct os_audio_stream_config {
     struct os_audio_format format;
@@ -81,9 +80,9 @@ static inline size_t os_audio_stream_buffer_bytes(size_t pcm, uint32_t periods)
 /* Start entry, EL1 before the scheduler: validate the configuration and bind
  * the clock, pins, DMA service and interrupt for it. 1 opened, 0 refused. */
 int os_audio_stream_open(const struct os_audio_stream_config *);
-/* Set the rate and channels for playback or bind a receive ring. The
+/* Set the format for playback or bind a receive ring. The
  * stream must be idle and unbound, as it is after ss_capture_close.
- * bits, period_bytes and cyclic must match the boot binding. Returns 1
+ * period_bytes and cyclic must match the boot binding. Returns 1
  * on success and 0 on refusal. */
 int os_audio_stream_configure(const struct os_audio_stream_config *);
 /* Start a run once the previous run has stopped. Unreleased periods of the
