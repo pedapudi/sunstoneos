@@ -142,14 +142,14 @@ static const struct regval off[] = {
     {0x4800, 0x25}, {0x4202, 0x0f}, {0x300d, 0x01},
 };
 
-int ov5647_mode_get(struct camera_mode *mode, enum ov5647_size size)
+int ov5647_mode_get(struct camera_mode *mode, enum ov5647_size size, uint32_t xclk_hz)
 {
-    if (!mode || (unsigned)size >= COUNT(modes)) return -1;
-    /* Scale the reference pixel rate to the connector MCLK. Two DDR lanes
+    if (!mode || (unsigned)size >= COUNT(modes) || (xclk_hz != 25000000u && xclk_hz != 24000000u)) return -1;
+    /* Scale the reference pixel rate to the stated XCLK. Two DDR lanes
      * carry four bits per link clock, ten bits per Bayer sample. */
-    const uint32_t pixel = modes[size].pixel_hz_25mhz / 25u * 24u;
+    const uint32_t pixel = modes[size].pixel_hz_25mhz / 25u * (xclk_hz / 1000000u);
     *mode = (struct camera_mode){
-        .xclk_hz = 24000000u, .link_hz = pixel * 10u / 4u, .pixel_hz = pixel,
+        .xclk_hz = xclk_hz, .link_hz = pixel * 10u / 4u, .pixel_hz = pixel,
         .width = modes[size].width, .height = modes[size].height,
         .htotal = modes[size].htotal, .vtotal = modes[size].vtotal,
         .lanes = 2u, .virtual_channel = 0u, .csi_data_type = 0x2bu,
@@ -181,19 +181,20 @@ static int write_reg(struct ov5647 *s, uint16_t reg, uint8_t v)
 }
 
 int ov5647_init(struct ov5647 *s, const struct ov5647_ops *ops, void *context,
-                enum ov5647_size size, int color_bars)
+                enum ov5647_size size, uint32_t xclk_hz, int color_bars)
 {
-    if (!s || !ops || (unsigned)size >= COUNT(modes) || s->initialized || s->state != OV5647_NEW ||
+    struct camera_mode mode;
+    if (!s || !ops || ov5647_mode_get(&mode, size, xclk_hz) != 1 || s->initialized || s->state != OV5647_NEW ||
         (color_bars != 0 && color_bars != 1) ||
         a733_ranges_overlap_or_wrap(s, sizeof(*s), ops, sizeof(*ops)) ||
         (context && a733_ranges_overlap_or_wrap(s, sizeof(*s), context, 1)) ||
         !ops->now_us || !ops->acquire || !ops->pwdn || !ops->read ||
         !ops->write || !ops->receiver || !ops->release) return -1;
     *s = (struct ov5647){
-        .ops = *ops, .context = context,
+        .ops = *ops, .context = context, .mode = mode,
         .test_pattern = (uint8_t)color_bars, .initialized = 1,
     };
-    return ov5647_mode_get(&s->mode, size);
+    return 1;
 }
 
 static int begin(struct ov5647 *s, enum ov5647_state state, uint64_t deadline)

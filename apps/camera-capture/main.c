@@ -51,7 +51,7 @@ void camera_capture_main(void)
 {
     report.magic=UINT64_C(0x435f4152454d4143);
     struct sunstone_camera camera;
-    report.open_status=ss_csi_camera_open(CONNECTOR,&camera);
+    report.open_status=ss_csi_camera_open(CONNECTOR,25000000u,&camera);
     if(report.open_status==1){
         const struct sunstone_camera_ops *ops=camera.ops;
         struct sunstone_camera_mode m;

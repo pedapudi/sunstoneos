@@ -6,7 +6,7 @@
   "sha256": "c99a6c3b9c60b7c1655c690cc5acc4a13e20a222fe840386efc99545c45c1873",
   "license": "GPL-2.0-only",
   "execution": "Native FreeRTOS sensor driver; Linux is a source reference only.",
-  "adaptation": "four RAW10 tables, ID, power delay and CSI stream sequences; bounded retained-fault callbacks replace Linux OS interfaces. No physical qualification.",
+  "adaptation": "Four RAW10 tables, ID, power delay and CSI stream sequences. Linux accepts 25 MHz only. The optional 24 MHz estimate assumes unchanged PLL ratios. Bounded retained-fault callbacks replace Linux OS interfaces. No physical qualification.",
   "controller_bounds": {
     "url": "https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/vin/vin-vipp/sunxi_scaler.c",
     "revision": "2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f",

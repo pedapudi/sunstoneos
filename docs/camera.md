@@ -208,9 +208,13 @@ The [OV5647 driver](../drivers/camera/ov5647.c) supplies CSI-2 data type
 `0x2b` for RAW10. The service probes both supported power-down polarities
 for OV5647. The Raspberry Pi v1.3 module uses an active-high supply enable
 on the connector control pin. Its onboard crystal changes the physical link
-rate. Enumeration uses the board's 24 MHz MCLK, scaling the four Linux
-v6.12 mode rates by 24/25. A module with a 25 MHz crystal runs at the
-original rates. Verify module wiring and timing before use.
+rate. Pass the OV5647 module's clock frequency in Hz to
+`ss_csi_camera_open`. Power-down polarity alone cannot identify the clock.
+Linux v6.12 accepts only 25 MHz, the clock selected by the capture example
+for OV5647. For a sensor wired to the connector clock, selecting 24 MHz
+scales the nominal rates by 24/25. This is an unverified extrapolation.
+Enumeration and start use nominal intervals. Verify actual frame timing
+on the module. The connector still supplies 24 MHz in both cases.
 [OV5647 source record](../drivers/camera/sensor-sources.json)
 
 ## Applications acquire frames from the DMA ring

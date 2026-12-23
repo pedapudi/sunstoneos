@@ -493,7 +493,10 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
 {
     sensor_model=kind;
     boot_state(PLL_ON,1);
-    assert(ss_csi_camera_open(0,&camera)==1&&clock_held&&pins_held);
+    const uint32_t xclk=kind==MODEL_OV5647_RPI?25000000u:24000000u;
+    const uint32_t pixel=xclk==25000000u?55000000u:52800000u;
+    assert(ss_csi_camera_open(0,xclk,&camera)==1&&clock_held&&pins_held);
+    assert(ss_csi_camera_open(0,49000000u-xclk,&camera)==-1);
     assert(!strcmp(trace,"hPrcaimS"));
     assert(pwdn_level==expected_pwdn_down()&&!sensor_writes);
     struct ss_csi_camera_info info;
@@ -502,7 +505,8 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     struct sunstone_camera_mode m;
     assert(camera.ops->enumerate(camera.context,0,&m)==1);
     assert(m.width==640&&m.height==480&&m.format==SUNSTONE_CAMERA_SBGGR10&&m.interval_num&&m.interval_den);
-    assert(m.interval_den/m.interval_num>=55u&&camera.ops->enumerate(camera.context,4,&m)==0);
+    assert((uint64_t)m.interval_num*pixel==(uint64_t)m.interval_den*1852*504);
+    assert(camera.ops->enumerate(camera.context,4,&m)==0);
     assert(cstart(640,480)==-1&&!held_memory);
     /* Start VGA RAW10. */
     memset(trace,0,sizeof trace);events=0;
@@ -510,6 +514,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(!strcmp(trace,"ISdps")&&pwdn_level==model_active_pwdn_level());
     assert(ss_csi_camera_info(&info)==1&&!info.fault&&info.width==640&&info.height==480&&
            info.format==SUNSTONE_CAMERA_SBGGR10&&info.sensor_id==0x5647u&&info.settle==46u);
+    assert(info.pixel_hz==pixel&&info.link_hz==pixel*10u/4u&&cam.sensor.ov5647.mode.xclk_hz==xclk);
     printf("ov5647 (%s): settle %u cycles, link %u Hz, pixel %u Hz, frame %u us\n",
         label,info.settle,info.link_hz,info.pixel_hz,cam.frame_us);
     /* 46 cycles lies inside the D-PHY settle window for both 24 MHz MCLK (132 MHz) and 25 MHz crystal (137.5 MHz). */
@@ -558,6 +563,11 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(cstart_fmt(640,480,SUNSTONE_CAMERA_SBGGR10)==1&&cnext(&f)==1&&
            camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
     if(kind==MODEL_OV5647){
+        /* Same chip ID and PWDN, but a module with its own crystal. */
+        assert(ss_csi_camera_close()==1&&ss_csi_camera_open(0,25000000u,&camera)==1);
+        assert(camera.ops->start(camera.context,&m,now_us+2000000u)==-1&&!held_memory);
+        assert(camera.ops->enumerate(camera.context,0,&m)==1);
+        assert((uint64_t)m.interval_num*55000000u==(uint64_t)m.interval_den*1852*504);
         static const unsigned sizes[][4]={{1296,972,1896,1435},{1920,1080,2416,1104},{2592,1944,2844,1968}};
         for(unsigned i=0;i<3;++i){
             assert(camera.ops->enumerate(camera.context,i+1,&m)==1);
@@ -583,7 +593,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
 static void test_retained(const char *failure)
 {
     boot_state(PLL_ON,1);
-    assert(ss_csi_camera_open(0,&camera)==1);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==1);
     if(!strcmp(failure,"partial-start")){
         dma_stuck=1; /* Refuse IRQ routing after arming DMA, then ignore the channel disable. */
         assert(cstart(640,480)==-1&&fault_step==F_GIC&&(get(DMA+0x200)&1u));
@@ -601,7 +611,7 @@ static void test_retained(const char *failure)
         else assert(fault_step==F_IOMMU&&cam.info.iommu_fault==(scan_result==0?2u:0u));
     }
     assert(!get(DMA_ACTIVE)&&held_memory&&attached&&cam.phase==RETAINED&&clock_held&&pins_held);
-    assert(ss_csi_camera_close()==-1&&ss_csi_camera_open(0,&camera)==-1);
+    assert(ss_csi_camera_close()==-1&&ss_csi_camera_open(0,25000000u,&camera)==-1);
     printf("PASS retained camera after %s failure\n",failure);
 }
 
@@ -611,11 +621,11 @@ int main(int argc,char **argv)
     if(argc==2){test_retained(argv[1]);return 0;}
     /* An open that fails starts the service and does not make it ready; a refusal that left nothing held is no fault. */
     boot_state(PLL_OFF,1);pll_locks=0;
-    assert(ss_csi_camera_open(0,&camera)==-1&&owner_starts&&!readied&&!faults);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==-1&&owner_starts&&!readied&&!faults);
     boot_state(PLL_ON,1);
     /* Open: from the running state, gates closed and resets asserted, pins, resets released, analog setup, the I2C
      * interrupt, the sensor clock. */
-    assert(ss_csi_camera_open(0,&camera)==1&&owner_starts&&readied&&clock_held&&pins_held);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==1&&owner_starts&&readied&&clock_held&&pins_held);
     printf("open order %s\n",trace);
     assert(!strcmp(trace,"hPrcaimS"));
     /* The CSIC CCU as the vendor leaves it for this route (apps/os/camera.c, ccu_open): mode 3, combo and parser 0,
@@ -630,7 +640,7 @@ int main(int argc,char **argv)
     assert(get(CSI_CLK)==(BIT(31)|UINT32_C(5)<<24)&&get(ISP_CLK)==(BIT(31)|UINT32_C(4)<<24));
     assert(get(CSI_MASTER(1))==BIT(31)&&(get(MBUS_ENABLES)&0x300u)==0x300u&&get(CSI_BGR)==(BIT(0)|BIT(16)));
     assert((get(TOP)&UINT32_C(0x67001f0f))==0xb0f&&!get(PORT(0))&&!get(DMA)&&!gic_dma&&gic_i2c&&pwdn_level==1);
-    assert(ss_csi_camera_open(0,&camera)==1&&ss_csi_camera_open(1,&camera)==-1);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==1&&ss_csi_camera_open(1,25000000u,&camera)==-1);
     /* The inventory: the sensor's sizes the receiver takes, as NV16. */
     struct sunstone_camera_mode m;
     unsigned modes=0,vga=0;
@@ -748,7 +758,7 @@ int main(int argc,char **argv)
     /* A stop of the OS ends a stream and closes the camera. The application's memory is not given back. */
     assert(cstart(640,480)==1&&cnext(&f)==1&&end()==1&&cam.phase==CLOSED&&!sensor_streaming&&!attached&&!clock_held&&!pins_held);
     held_memory=0;
-    assert(end()==1&&ss_csi_camera_open(0,&camera)==1&&cstart(640,480)==1&&camera.ops->stop(camera.context,0)==1);
+    assert(end()==1&&ss_csi_camera_open(0,25000000u,&camera)==1&&cstart(640,480)==1&&camera.ops->stop(camera.context,0)==1);
     /* Close: everything back to reset with its clock gated, leases returned. */
     assert(ss_csi_camera_close()==1&&!clock_held&&!pins_held&&!gic_i2c&&!engine_on);
     /* The CSIC CCU enables closed before the reset, the clock-mode word left at its reset value. */
@@ -758,7 +768,7 @@ int main(int argc,char **argv)
     assert(ss_csi_camera_close()==1);
     /* A DMA error ends the stream: next fails with the status, stop still returns everything. */
     boot_state(PLL_ON,1);
-    assert(ss_csi_camera_open(0,&camera)==1&&cstart(640,480)==1);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==1&&cstart(640,480)==1);
     inject_error=frames_made+2;
     assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
     assert(cnext(&f)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_STREAM&&(info.fault_detail&BIT(6)));
@@ -766,12 +776,12 @@ int main(int argc,char **argv)
     assert(camera.ops->stop(camera.context,0)==1&&!held_memory&&ss_csi_camera_close()==1);
     /* No sensor answers: start fails, the sensor stays powered down and the memory and mappings are returned. */
     sensor_model=MODEL_NONE;boot_state(PLL_ON,1);
-    assert(ss_csi_camera_open(0,&camera)==1&&camera.ops->enumerate(camera.context,0,&m)==0&&cstart(640,480)==-1);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==1&&camera.ops->enumerate(camera.context,0,&m)==0&&cstart(640,480)==-1);
     assert(ss_csi_camera_info(&info)==1&&info.fault==F_SENSOR_BUS&&!info.sensor_id&&!held_memory&&!attached&&pwdn_level==1&&!gic_dma);
     assert(cam.phase==OPEN&&ss_csi_camera_close()==1&&!clock_held);
     /* Unknown chip ID at 0x36: not identified, no register writes, start fails cleanly. */
     sensor_model=MODEL_BAD_ID;boot_state(PLL_ON,1);
-    assert(ss_csi_camera_open(0,&camera)==1&&camera.ops->enumerate(camera.context,0,&m)==0&&!sensor_writes);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==1&&camera.ops->enumerate(camera.context,0,&m)==0&&!sensor_writes);
     assert(cstart_fmt(640,480,SUNSTONE_CAMERA_SBGGR10)==-1&&!sensor_writes&&!held_memory&&!attached);
     assert(ss_csi_camera_close()==1&&!clock_held);
     /* OV5647: both active-high PWDN (bare sensor wiring) and active-low PWDN / active-high enable (RPi Camera v1.3). */
@@ -783,7 +793,7 @@ int main(int argc,char **argv)
     static const int cold[2]={PLL_OFF,PLL_OTHER};
     for(unsigned i=0;i<2;++i){
         boot_state(cold[i],1);
-        assert(ss_csi_camera_open(0,&camera)==1&&!strcmp(trace,"hvPrcaimS"));
+        assert(ss_csi_camera_open(0,25000000u,&camera)==1&&!strcmp(trace,"hvPrcaimS"));
         assert(ss_csi_camera_info(&info)==1&&info.pll==2&&info.pll_lock_us>=30u+6u+20u&&info.pll_lock_us<200u);
         assert((os_owner_rd(PLL_VIDEO0)&UINT32_C(0xfc70ffe2))==PLL_WORD_324&&!(get(PLL_VIDEO0+12)&UINT32_C(0x0a000000)));
         assert(cstart(640,480)==1&&cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
@@ -792,29 +802,29 @@ int main(int argc,char **argv)
     }
     /* A lock that never comes: open fails after the vendor's 100 reads, the PLL is turned off again, nothing is held. */
     boot_state(PLL_OFF,1);pll_locks=0;
-    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_PLL);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_PLL);
     assert(!(get(PLL_VIDEO0)&UINT32_C(0xbc000000))&&!clock_held&&!pins_held&&cam.phase==CLOSED);
     /* A CSIC CCU that ignores writes: the open stops at the first enable that does not read back (POST0, step 3, the
      * word read 0) before any PHY access, and returns everything. */
     boot_state(PLL_ON,1);ccu_dead=1;
-    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_CSIC_CCU);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_CSIC_CCU);
     printf("dead CSIC CCU: fault %u detail %#x, trace %s\n",info.fault,info.fault_detail,trace);
     assert(info.fault_detail==3u<<24&&!strchr(trace,'a')&&!clock_held&&!pins_held&&cam.phase==CLOSED);
     /* The VI domain off and its master gates shut at boot: the row turns the domain on before any CCU write, and the
      * open opens the gates. */
     boot_state(PLL_ON,0);put(AHB_GATES,0);put(MBUS_GATES,0);
-    assert(ss_csi_camera_open(0,&camera)==1&&vi_on&&(get(AHB_GATES)&BIT(2))&&(get(MBUS_GATES)&BIT(24)));
+    assert(ss_csi_camera_open(0,25000000u,&camera)==1&&vi_on&&(get(AHB_GATES)&BIT(2))&&(get(MBUS_GATES)&BIT(24)));
     assert(ss_csi_camera_close()==1);
     /* The owner refuses the row: refused before any CCU write or lease. */
     boot_state(PLL_ON,0);domain_refused=1;
-    assert(ss_csi_camera_open(0,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_POWER&&
+    assert(ss_csi_camera_open(0,25000000u,&camera)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_POWER&&
         info.fault_detail==5u<<24&&!ccu_writes&&!clock_held&&!vi_on);
     /* A start that fails while the DMA still writes: the memory and its mappings are kept. */
     sensor_model=MODEL_NONE;boot_state(PLL_ON,1);
-    assert(ss_csi_camera_open(0,&camera)==1);put(DMA_ACTIVE,1);
+    assert(ss_csi_camera_open(0,25000000u,&camera)==1);put(DMA_ACTIVE,1);
     assert(cstart(640,480)==-1&&held_memory&&attached&&cam.phase==RETAINED);
     /* What the camera keeps is this device's fault: reported once, and the service then offers no camera. */
-    assert(faults==1&&fault_step==cam.info.fault&&ss_csi_camera_open(0,&camera)==-1);
+    assert(faults==1&&fault_step==cam.info.fault&&ss_csi_camera_open(0,25000000u,&camera)==-1);
     puts("PASS camera-service");
     return 0;
 }

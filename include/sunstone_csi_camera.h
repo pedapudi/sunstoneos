@@ -34,8 +34,12 @@ extern "C" {
  * on I2C by chip ID (returning it to power-down afterward so it stays powered down until start), and fill *camera with
  * the contract's operations. If no sensor answers, open still succeeds (sensor_id 0) and start reports F_SENSOR_BUS.
  * -1 when the connector does not exist, another connector is open, or a step failed (ss_csi_camera_info names it).
- * Opening the open connector again returns 1 with the same operations. */
-int ss_csi_camera_open(unsigned connector, struct sunstone_camera *camera);
+ * State the OV5647 module's XCLK in Hz. Use 25000000 for an onboard 25 MHz crystal.
+ * 24000000 selects experimental timing for a module driven by the connector.
+ * This does not change the connector clock. OV5640 always uses the 24 MHz connector clock.
+ * Intervals and sensor rates are nominal. Pass a zero interval to accept the selected mode's timing.
+ * Reopening requires the same connector and XCLK selection. */
+int ss_csi_camera_open(unsigned connector, uint32_t ov5647_xclk_hz, struct sunstone_camera *camera);
 /* What the service did: the first failure (0 none; the enum in apps/os/camera.c) and its detail, the running mode, the
  * receiver's settle count and the clocks it was derived from, frame counts, the DMA status bits seen, times, how the
  * open found PLL_VIDEO0, the identified chip ID and the running frame format fourcc. */
