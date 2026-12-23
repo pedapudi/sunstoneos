@@ -125,6 +125,7 @@ static struct {
     struct a733_i2c_engine engine;
     enum sensor_kind sensor_kind, active_sensor;
     unsigned pwdn_active_high;
+    uint32_t ov5647_xclk_hz;
     union { struct ov5640 ov5640; struct ov5647 ov5647; } sensor;
     struct camera_mode mode;
     enum phase phase;
@@ -553,10 +554,13 @@ static int give_up(void){if(!teardown())retain();return -1;}
 /* --- open ----------------------------------------------------------------------------------------------------------- */
 static const struct twi *bus_twi(const struct camera_sensor_bus *b)
 {return b->i2c_controller==A733_TWI_MAIN11?&twi11:b->i2c_controller==A733_TWI_MAIN9?&twi9:NULL;}
+struct open_args { unsigned connector; uint32_t ov5647_xclk_hz; };
 static int open_op(void *p)
 {
-    const unsigned connector=*(const unsigned *)p;
-    if(cam.phase==OPEN||cam.phase==STREAMING)return connector==cam.connector?1:-1;
+    const struct open_args *args=p;
+    const unsigned connector=args->connector;
+    if(cam.phase==OPEN||cam.phase==STREAMING)
+        return connector==cam.connector&&args->ov5647_xclk_hz==cam.ov5647_xclk_hz?1:-1;
     if(cam.phase==RETAINED)return -1;
     const struct sunstone_board_description *board=sunstone_board_orangepi_zero3w();
     if(connector>=board->camera_count||connector>=SS_CSI_CAMERA_CONNECTORS)return -1;
@@ -566,6 +570,10 @@ static int open_op(void *p)
      * 24 MHz sensor clock, PWDN present and no reset line. Either OV5640 (0x3c) or OV5647 (0x36) may be attached. */
     if(!t||b->port>1||b->parser!=b->port||b->lanes!=2||b->virtual_channel||b->xclk_hz!=24000000u||
        !b->pwdn.present||b->reset.present||b->mclk<1||b->mclk>2)return -1;
+    /* PWDN polarity identifies the control level only. The sensor may
+     * use a local oscillator independently of the connector MCLK. */
+    if(args->ov5647_xclk_hz!=b->xclk_hz&&args->ov5647_xclk_hz!=25000000u)return -1;
+    cam.ov5647_xclk_hz=args->ov5647_xclk_hz;
     cam.info=(struct ss_csi_camera_info){.connector=connector,.slots=SLOTS};
     cam.bus=b;cam.twi=t;cam.connector=connector;cam.pwdn_active_high=b->pwdn.active_high;
     cam.sensor_kind=SENSOR_NONE;cam.active_sensor=SENSOR_NONE;
@@ -634,7 +642,7 @@ static int mode_of(enum sensor_kind kind,unsigned size,struct camera_mode *m)
     if(kind==SENSOR_OV5640){
         if(size>=OV5640_SIZES||ov5640_mode_get(m,(enum ov5640_size)size,OV5640_UYVY,0)!=1)return 0;
     }else if(kind==SENSOR_OV5647){
-        if(size>=OV5647_SIZES||ov5647_mode_get(m,(enum ov5647_size)size)!=1)return 0;
+        if(size>=OV5647_SIZES||ov5647_mode_get(m,(enum ov5647_size)size,cam.ov5647_xclk_hz)!=1)return 0;
     }else return 0;
     return m->width<=2592u&&!(m->width&15u)&&m->height<=1944u&&!(m->height&1u);
 }
@@ -925,7 +933,7 @@ static int start_op(void *p)
     if(kind==SENSOR_OV5647){
         struct ov5647_ops ops={s_now,s_acquire,s_pwdn,s_read,s_write,s_receiver,s_release};
         cam.sensor.ov5647=(struct ov5647){0};
-        if(ov5647_init(&cam.sensor.ov5647,&ops,NULL,cam.mode.size,0)!=1)return start_fail(a,F_SENSOR,1);
+        if(ov5647_init(&cam.sensor.ov5647,&ops,NULL,cam.mode.size,cam.mode.xclk_hz,0)!=1)return start_fail(a,F_SENSOR,1);
         if(ov5647_open(&cam.sensor.ov5647,a->deadline)!=1)return start_fail(a,F_SENSOR,2);
     }else{
         struct ov5640_ops ops={s_now,s_acquire,s_line,s_read,s_write,s_receiver,s_release,s_block};
@@ -1199,10 +1207,11 @@ static int csi_stop(void *c,uint64_t deadline)
 }
 static const struct sunstone_camera_ops csi_ops={csi_enumerate,csi_start,csi_next,csi_release,csi_stop};
 
-int ss_csi_camera_open(unsigned connector,struct sunstone_camera *camera)
+int ss_csi_camera_open(unsigned connector,uint32_t ov5647_xclk_hz,struct sunstone_camera *camera)
 {
     if(!camera)return -1;
-    const int r=os_owner_open(&owner,CALL_OPEN,&connector);
+    struct open_args args={connector,ov5647_xclk_hz};
+    const int r=os_owner_open(&owner,CALL_OPEN,&args);
     if(r==1)*camera=(struct sunstone_camera){&csi_ops,NULL};
     return r;
 }
