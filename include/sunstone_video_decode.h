@@ -54,9 +54,9 @@ int ss_video_decode_done(struct ss_video_decode_done *out);
  * Keep the job, input and output alive until return and the input immutable.
  *
  * H.264 Baseline admits a 48 by 32 IDR and optional P picture, at most 8192
- * bytes total. Set first_picture_bytes to zero. Each packed YU12 picture
+ * bytes total and 4096 per slice. Set first_picture_bytes to zero. Each packed YU12 picture
  * takes 2304 bytes. HEVC Main admits a 640 by 480 IDR and P pair, at most
- * 524288 bytes total. Set first_picture_bytes to the offset of the P start
+ * 262144 bytes per picture including headers. Set first_picture_bytes to the offset of the P start
  * code within the stream. Each packed NV12 picture takes 460800 bytes.
  * Both require one slice per picture and the parser's supported syntax. */
 enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265 };
