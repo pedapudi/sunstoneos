@@ -423,7 +423,7 @@ window of at least 12 taps and retunes at 150 MHz after a narrow 200 MHz window.
 
 ## 12. How to test a change
 
-**Host checks.** Each runs without the board; run `python3 checks/<name>.py --output DIR` (or `--evidence DIR` for those that take it). Each contains mutations that must fail the check.
+**Host checks.** Run `python3 checks/<name>.py --output DIR` without a board. Some checks take `--evidence DIR` instead.
 
 | Layer | Check |
 | --- | --- |

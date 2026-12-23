@@ -202,6 +202,7 @@ static void ladder(struct uhs *u, struct sunxi_mmc *h)
 }
 int main(void)
 {
+    assert(!memcmp(pattern, linux_pattern, sizeof pattern));
     struct uhs *u = calloc(1, sizeof(*u)); struct sunxi_mmc h; assert(u);
     /* 150 MHz from 300 MHz: switch order, timing and a centered sample delay. */
     begin(u, &h, 3); drive(u, &h); assert(h.state == SUNXI_MMC_READY);
