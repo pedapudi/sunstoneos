@@ -42,12 +42,11 @@ _Noreturn void platform_panic(const char *file,unsigned line){fprintf(stderr,"pa
 static TaskHandle_t caller=(void *)1;
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return caller;}
 int sunstone_deadline_register(void){return 1;}
-void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[4096];return stack;}
-TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
-    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
+TaskHandle_t os_guarded_task_create_runtime(TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StaticTask_t *task,UBaseType_t affinity,StackType_t **stack)
 {
-    (void)words;(void)stack;
-    assert(!space&&entry==camera_task&&!strcmp(name,"os-camera")&&!arg&&priority==4&&affinity==1&&task==&owner_tcb);
+    assert(words==4096&&stack);
+    assert(entry==camera_task&&!strcmp(name,"os-camera")&&!arg&&priority==4&&affinity==1&&task==&owner_tcb);
     return task;
 }
 
@@ -618,6 +617,7 @@ static void test_retained(const char *failure)
 int main(int argc,char **argv)
 {
     assert(os_camera_start()==1&&owner.bound_us>=OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US);
+    assert(!owner.task&&os_camera_launch()==1&&owner.task==&owner_tcb);
     if(argc==2){test_retained(argv[1]);return 0;}
     /* An open that fails starts the service and does not make it ready; a refusal that left nothing held is no fault. */
     boot_state(PLL_OFF,1);pll_locks=0;

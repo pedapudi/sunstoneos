@@ -207,11 +207,29 @@ list(APPEND os_added apps/os/usb-memory.c apps/os/usb-can.c drivers/can/slcan.c 
 # whose owner runs the application's calls (apps/os/device-owner.c).
 list(APPEND os_added apps/os/device-owner.c apps/os/adc.c)
 list(APPEND os_added apps/os/spi.c drivers/spi/a733_spi.c)
-list(APPEND os_added apps/os/camera.c drivers/camera/ov5640.c drivers/camera/ov5647.c)
-list(APPEND os_added apps/os/deinterlace.c)
+# Give each selectable group its own object target. Changing the source list of the core would
+# invalidate every object sharing its Makefile flags. DE_SYS and the USB PHY still serve other users.
 list(APPEND os_added apps/os/de-sys.c)
-list(APPEND os_added apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)
-list(APPEND os_added apps/os/display.c apps/os/display-power.c drivers/display/sunstone_edid.c)
+set(os_peripherals)
+set(os_omitted)
+macro(sunstone_device name description)
+  option(SUNSTONE_${name} "${description}" ON)
+  if(SUNSTONE_${name})
+    string(TOLOWER "sunstone-a733-os-${name}" device_target)
+    set(device_sources ${ARGN})
+    list(TRANSFORM device_sources PREPEND "${os_root}/")
+    add_library(${device_target} OBJECT EXCLUDE_FROM_ALL ${device_sources})
+    target_link_libraries(${device_target} PRIVATE sunstone-os-settings)
+    list(APPEND os_external_inputs ${device_sources})
+    list(APPEND os_peripherals ${device_target})
+  else()
+    list(APPEND os_omitted SUNSTONE_OMIT_${name}=1)
+  endif()
+endmacro()
+sunstone_device(CAMERA "CSI camera and sensors" apps/os/camera.c drivers/camera/ov5640.c drivers/camera/ov5647.c)
+sunstone_device(DEINTERLACE "DI301 deinterlacer" apps/os/deinterlace.c)
+sunstone_device(PCIE "PCIe root port and NVMe" apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)
+sunstone_device(DISPLAY "External display outputs" apps/os/display.c apps/os/display-power.c drivers/display/sunstone_edid.c)
 # The OS image's layout: text, read-only data with the boot record, RAM and the application image area.
 apply_build_patch("${os_build}/link-os.ld" "${os_root}/apps/os/link.ld" "${os_root}/apps/os/link.patch")
 list(APPEND os_patches "${os_root}/apps/os/link.patch")
@@ -570,6 +588,7 @@ endif()
 list(APPEND os_sources ${os_added} ${os_network_task})
 list(REMOVE_DUPLICATES os_sources)
 add_library(sunstone-a733-os-core OBJECT EXCLUDE_FROM_ALL ${os_sources})
+target_compile_definitions(sunstone-a733-os-core INTERFACE ${os_omitted})
 
 # Either codec needs the shared video unit. Each codec publishes its startup entry to the image tables.
 add_library(sunstone-a733-os-video-core OBJECT EXCLUDE_FROM_ALL
@@ -900,7 +919,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${os_inputs})
 set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_INPUTS "${os_inputs}")
 set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_LINK_SCRIPT "${os_build}/link-os.ld")
 set_property(TARGET sunstone-a733-os-core PROPERTY SUNSTONE_DEVICE_OBJECTS
-  a733-os-usb2-host sunstone-a733-os-sd sunstone-a733-os-storage)
+  a733-os-usb2-host sunstone-a733-os-sd sunstone-a733-os-storage ${os_peripherals})
 
 if(SUNSTONE_GPU_TIMING)
   target_compile_definitions(sunstone-a733-os-core PUBLIC SUNSTONE_GPU_TIMING=1)

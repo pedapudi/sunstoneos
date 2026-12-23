@@ -1,21 +1,20 @@
-# One OS image holds every service
-
-**Status: implemented.** Every OS image links every service except the three
-with large dependencies, and the application uses a service by calling it.
+# Device selection in one OS image
 
 ## Decision
 
-A compile-time option per service multiplies the builds and checks, and every
-pairing the options forbid is a combination no check covers. No shipped
-configuration needs more than one OS, so one image contains every service:
+One image supports the board's devices by default. A fixed installation
+can [omit independent device groups](../os-image.md#choosing-device-support)
+to save image space. A shared image can skip their tasks at boot. Services
+that supply other drivers stay in the core.
 
 - **Core services start at boot** and **optional services start on the
   application's first open or call** (`OS_SERVICE_ROWS` in
   [apps/os/os-services.h](../../apps/os/os-services.h);
   [services](app-abi.md#services-start-at-boot-or-at-first-use)). An optional
-  service creates its tasks at boot and touches its hardware only after its
-  open. A service whose hardware
-  is absent fails its open, never the boot.
+  service touches its hardware only after its open. The four selectable
+  groups register their providers before the scheduler starts. The storage
+  owner launches enabled tasks after reading `boot.txt`. Missing hardware
+  fails the open.
 - **Board facts are compile-time constants** of the board port
   ([include/a733_board.h](../../include/a733_board.h)), each with its source.
   Drivers configure the hardware from them.
@@ -30,7 +29,7 @@ The removed options are listed, each with what replaced it, in
 `checks/removed-options.py`, which fails when a tracked file still tests one of
 them.
 
-## Options that remain
+## Other build options
 
 | Option | Why it is a build option |
 | --- | --- |
@@ -88,7 +87,7 @@ service together.
 
 ## Real-time cost
 
-An optional service that is never opened costs its code size and its idle
-tasks; nothing polls. An opened service's tasks, interrupts and supervision
-windows are the same as when it was a build option. Service ids are fixed, so
-the supervisor indexes the same arrays in every image.
+Unopened device owners sleep. Skipping a task saves its stack and startup
+work. The image reserves scheduler and deadline capacity for all linked
+owners, so the same firmware can boot with any subset enabled. Fixed
+service IDs keep the supervisor and driver libraries in agreement.

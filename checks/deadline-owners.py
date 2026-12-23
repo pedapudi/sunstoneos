@@ -377,12 +377,15 @@ def analyse(image):
     application_roots = [image.byname[APPLICATION_ROOT][0]] + [start for _, start in rows if image.name(start) == 'os_application_start']
     terms, unresolved = {}, []
     latency_roots = image.byname.get(LATENCY_ROOT, [])[:1]
-    boundary = frozenset(list(starts.values()) + application_roots + latency_roots)
+    # The mount owner calls these after reading boot.txt. Their tasks still belong to their device.
+    launches = {name: image.byname.get('os_' + name + '_launch', []) for name in starts}
+    boundary = frozenset(list(starts.values()) + application_roots + latency_roots +
+                         [addr for group in launches.values() for addr in group])
     named_terms = [('application', application_roots), ('board', image.byname[BOARD_ROOT][:1])]
     if latency_roots:
         named_terms.append(('latency', latency_roots))
     for name, start in list(starts.items()) + [(n, None) for n, _ in named_terms]:
-        roots = [start] if start else dict(named_terms)[name]
+        roots = [start] + launches[name] if start else dict(named_terms)[name]
         found, missing = image.tasks(roots, boundary)
         terms[name] = found
         unresolved += missing

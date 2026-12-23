@@ -17,6 +17,10 @@ int os_service_open(enum os_service);
 void os_service_ready(enum os_service);
 void os_service_absent(enum os_service);
 void vTaskSuspend(TaskHandle_t);
+static int scheduled,launch,waits;
+#define taskSCHEDULER_RUNNING 1
+#define xTaskGetSchedulerState() scheduled
+static int os_storage_mounted(void);
 #include "calls.inc"   /* the call queue and its stop, from apps/os/device-owner.c (checks/device-owner.py) */
 
 static jmp_buf asleep;
@@ -24,6 +28,12 @@ static int stopping,started;
 static unsigned wakes,ran,closes;
 static int close_result=1;
 static struct os_owner owner;
+static int os_storage_mounted(void)
+{
+    ++waits;
+    if(launch)owner.task=&owner;
+    return -1; /* No card still means default devices. */
+}
 int os_stop_requested(void){return stopping;}
 int os_service_started(enum os_service s){assert(s==OS_SERVICE_PCIE);return started;}
 /* The service's state as services.c keeps it: opened once (0 while coming up), ready when its owner says so, and absent for
@@ -73,8 +83,13 @@ int main(int count,char **arguments)
     assert(count==2);
     const char which=arguments[1][0];
     assert(os_owner_register(&owner,OS_QUIESCE_PCIE,OS_SERVICE_PCIE)==1);
-    assert(os_owner_call(&owner,1,&ten)==-1&&!ran);
-    owner.task=&owner;
+    assert(os_owner_call(&owner,1,&ten)==-1&&!ran&&!waits);
+    scheduled=1;
+    assert(!os_owner_start(&owner)&&waits==1&&!opens);
+    assert(os_owner_call(&owner,1,&ten)==-1&&!ran&&waits==2&&!wakes);
+    launch=1;
+    assert(owner_task(&owner)==&owner&&waits==3);
+    assert(owner_task(&owner)==&owner&&waits==3);
     if(which=='b'){
         /* No deadline slot is left: the owner can run no call. The call that was queued returns -1, later calls return -1
          * without a wake, the device is never touched, the service is unavailable, and a stop finds the owner done. */

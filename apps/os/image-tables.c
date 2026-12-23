@@ -7,6 +7,8 @@
 #include "irq_table.h"
 #include "a733_smp_placement.h"
 #include "board.h"
+#include "device-boot.h"
+#include "sunstone_log.h"
 
 /* Enforce the dependency-derived priority table at build time (apps/os/os-services.h). */
 OS_OWNER_PRIORITY_ASSERTS(configMAX_PRIORITIES)
@@ -46,17 +48,12 @@ int os_scheduler_tasks_prepare(void)
 #endif
 /* One record for each PCK consumer in this image (the client numbers are the board's, include/a733_board.h). */
 static struct a733_gpu_resource_client pck_clients[
-    3 /* USB2, NPU, G2D */
-    +1
-    +1 /* the deinterlacer (apps/os/deinterlace.c) */
-    +1 /* display */
-    +1 /* the CSI camera (apps/os/camera.c) */
-#ifdef SUNSTONE_A733_OS_VIDEO_DECODE
-    +1
-#endif
-#ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
-    +1
-#endif
+    4 /* USB2, NPU, GPU, G2D */
+    OS_WITH_DEINTERLACE(+1)
+    OS_WITH_DISPLAY(+1)
+    OS_WITH_CAMERA(+1)
+    OS_WITH_VIDEO_DECODE(+1)
+    OS_WITH_VIDEO_ENCODE(+1)
 ];
 static unsigned media_pck_clients[OS_PCK_MEDIA_COUNT];
 unsigned os_pck_media_client(enum os_pck_media_client role){return media_pck_clients[role];}
@@ -79,9 +76,9 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     pck_clients[count++].id=A733_BOARD_NPU_PCK_CLIENT;
     pck_clients[count++].id=OS_GPU_CLIENT;
     register_media_pck(OS_PCK_G2D,&count);
-    register_media_pck(OS_PCK_DEINTERLACE,&count);
-    register_media_pck(OS_PCK_DISPLAY,&count);
-    register_media_pck(OS_PCK_CAMERA,&count);
+    OS_WITH_DEINTERLACE(register_media_pck(OS_PCK_DEINTERLACE,&count);)
+    OS_WITH_DISPLAY(register_media_pck(OS_PCK_DISPLAY,&count);)
+    OS_WITH_CAMERA(register_media_pck(OS_PCK_CAMERA,&count);)
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
     register_media_pck(OS_PCK_VIDEO_DECODE,&count);
 #endif
@@ -107,6 +104,18 @@ const struct ss_application ss_application = {0};
 __attribute__((used,retain,aligned(8))) uint8_t ss_result_record[OS_RESULT_FIXED_BYTES];
 /* The start entries and supervised tasks of the OS services (apps/os/os-services.h). */
 OS_START_PROTOTYPES
+/* Register the provider rows before scheduling. Only allocate the tasks after the volume's
+ * boot options are known. A missing task leaves the device closed and its calls return -1. */
+void os_device_tasks_start(unsigned disabled)
+{
+    (void)disabled;
+#define LAUNCH(name, flag) if (!(disabled & OS_DISABLE_##flag) && !os_##name##_launch()) os_log_milestone(#name " task failed")
+    OS_WITH_DISPLAY(LAUNCH(display, DISPLAY);)
+    OS_WITH_CAMERA(LAUNCH(camera, CAMERA);)
+    OS_WITH_PCIE(LAUNCH(pcie, PCIE);)
+    OS_WITH_DEINTERLACE(LAUNCH(deinterlace, DEINTERLACE);)
+#undef LAUNCH
+}
 /* One deadline slot for each task of the image that can register a deadline owner (apps/os/os-services.h,
  * OS_DEADLINE_OWNERS; runtime/deadline.c). Only these tables see every service the image links. */
 #ifdef SUNSTONE_DEADLINE_IMAGE_SLOTS
@@ -242,15 +251,15 @@ const struct a733_irq_route a733_irq_routes[] = {
     /* SPI3 (GIC_SPI 27), the header's SPI: its owner enables the line at open (apps/os/spi.c). */
     {59,0,0xd8,os_spi_irq_3},
     /* DI301 (GIC_SPI 52): its owner enables the line from the open to the close (apps/os/deinterlace.c). */
-    {84,0,0xd8,os_deinterlace_irq},
+    OS_WITH_DEINTERLACE({84,0,0xd8,os_deinterlace_irq},)
     /* PCIE0 SII (GIC_SPI 152): the attached device's INTx; its owner enables the line while a driver of the device
      * waits for it (apps/os/pcie.c os_pcie_intx). */
-    {184,0,0xd8,os_pcie_irq},
+    OS_WITH_PCIE({184,0,0xd8,os_pcie_irq},)
     /* The CSI camera (apps/os/camera.c): capture DMA0 (vinc00, GIC_SPI 117) and the connectors' sensor buses TWI11
      * (GIC_SPI 22) and TWI9 (GIC_SPI 20). Its owner enables the lines of the open connector. */
-    {149,0,0xd8,os_camera_irq},{54,0,0xd8,os_camera_i2c_irq},{52,0,0xd8,os_camera_i2c_irq},
+    OS_WITH_CAMERA({149,0,0xd8,os_camera_irq},{54,0,0xd8,os_camera_i2c_irq},{52,0,0xd8,os_camera_i2c_irq},)
     /* TCON TV0 (GIC_SPI 57), the display's vertical blank: its owner enables the line while a mode is set (apps/os/display.c). */
-    {89,0,0xd8,os_display_irq},
+    OS_WITH_DISPLAY({89,0,0xd8,os_display_irq},)
 #ifdef SUNSTONE_A733_HW_FACTS
     {97,0,0xd8,os_hw_facts_irq},{143,0,0xd8,os_hw_facts_irq},{95,0,0xd8,os_hw_facts_irq},
 #endif

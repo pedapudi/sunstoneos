@@ -1,8 +1,10 @@
 # Device services and ownership in the OS image
 
 Applications use these native services through the public headers below. The
-OS creates the selected owner tasks at boot through
-`OS_SERVICE_ROWS`. The owners bring up their hardware on demand. The application guide also covers other
+OS registers linked owners at boot through `OS_SERVICE_ROWS` and reads
+[device settings](os-image.md#choosing-device-support) before launching
+the selectable tasks. Owners bring up hardware on demand.
+The application guide also covers other
 services, including USB host, whose tasks use a separate composition.
 [Application guide](application-guide.md),
 [OS service rows](../apps/os/os-services.h),

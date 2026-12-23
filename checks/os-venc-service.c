@@ -96,6 +96,7 @@ int os_application_wait_overdue(int (*ready)(void *),void *context){
 /* The device owner (apps/os/device-owner.c): its call queue, its waits, its clock lease, its GIC steps and its domain's leases are
  * the real ones, which checks/video-encode-service.py cuts out of the source. */
 #include "os_priority_order.h"
+int os_storage_mounted(void){return 1;}
 #include "owner.inc"
 
 /* As runtime/deadline.c: 0 for a time that the counter cannot express. */

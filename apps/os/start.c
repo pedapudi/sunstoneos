@@ -2,8 +2,8 @@
  * application hooks at their existing points: pins before provider
  * construction, start after shared task binding, both before the scheduler.
  * Each hook runs every entry in list order and fails on the first refusal,
- * so main.c keeps its panic codes. An optional service's entry declares its pins and creates its tasks; its hardware
- * waits for the service's first open (apps/os/os.h). */
+ * so main.c keeps its panic codes. Boot-selectable devices register their providers here.
+ * The storage worker launches enabled owners before application main (device-boot.h). */
 #include "os.h"
 #include "cpu-return.h"
 #include "board.h"

@@ -251,6 +251,7 @@ void qemu_os_app_entry(const char *name)
     put(&l, " throttled="); put_dec(&l, (uint64_t)ss_throttled());
     put(&l, " t_us="); put_dec(&l, now_us());
     /* The volume's state when the application starts: 1 mounted, else the failed step (apps/os/storage.c). */
+    put(&l, " tasks="); put_dec(&l, uxTaskGetNumberOfTasks());
     put(&l, " storage="); put_dec(&l, (uint64_t)(int64_t)os_storage_mounted() & 0xffffffffu);
     put(&l, " stack="); put_hex(&l, (uintptr_t)&l);
     flush(&l);

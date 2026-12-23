@@ -28,6 +28,7 @@
  * and the next frame is already overwriting it. Nothing polls while frames stream. */
 #include "os.h"
 #include "device-owner.h"
+#include "device-boot.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_deadline.h"
@@ -1075,8 +1076,6 @@ static int end(void)
     return close_op(NULL)==1?stopped:-1;
 }
 
-/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
- * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
 enum { CALL_START, CALL_TAKE, CALL_RELEASE, CALL_STOP, CALL_OPEN, CALL_CLOSE };
 static int dispatch(unsigned call,void *arg)
 {
@@ -1118,8 +1117,15 @@ int os_camera_start(void)
     if(!os_owner_domain_register(&cam.domain,&owner,0,OWNER_ID))return 0;
     if(!os_owner_register(&owner,OS_QUIESCE_CAMERA,OS_SERVICE_CAMERA))return 0;
     owner.priority=OS_PRIORITY_CAMERA;
-    owner.task=os_guarded_task_create_affinity(camera_task,"os-camera",4096,NULL,owner.priority,&owner_tcb,1);
-    return owner.task!=NULL;
+    return 1;
+}
+int os_camera_launch(void)
+{
+    StackType_t *stack;
+    TaskHandle_t task=os_guarded_task_create_runtime(camera_task,"os-camera",4096,NULL,
+        owner.priority,&owner_tcb,1,&stack);
+    atomic_store_explicit(&owner.task,task,memory_order_release);
+    return task!=NULL;
 }
 
 /* --- the application's side: the camera contract ------------------------------------------------------------------- */

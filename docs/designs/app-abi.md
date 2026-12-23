@@ -83,8 +83,11 @@ count. The board also creates its own tasks in `apps/os/main.c`. The optional
 `USB_HOST` service groups the Type-C, port-power and USB2 tasks. The
 `RADIO` row uses the board radio owner and network client.
 
-- **Boot.** The start list reserves pins and constructs linked owners before
-  the scheduler starts. Core rows include thermal, the memory ledger, the SD
+- **Boot.** The start list declares pins and registers owners before the
+  scheduler starts. The [boot-selectable groups](../os-image.md#choosing-device-support)
+  create their tasks after the volume probe. If task creation fails the OS
+  logs the failure and the device stays closed.
+  Core rows include thermal, the memory ledger, the SD
   owner, storage and the console. PMIC, USB0 and the supervisor also start at
   boot. Failure to construct an owner can fail boot even for an optional
   service. For example, failure to allocate the SSH owner task fails its start

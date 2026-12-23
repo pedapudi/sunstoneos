@@ -70,6 +70,46 @@ effective settings and OS inputs into the build identity.
 The link check verifies the start and supervision tables, interrupt
 routes, image identity and the application's external symbol references.
 
+## Choosing device support
+
+For a product that never uses a monitor, add `-DSUNSTONE_DISPLAY=OFF` to
+the configure command. Restore it with `-DSUNSTONE_DISPLAY=ON`. The build
+directory remembers the setting. These four groups default to enabled.
+
+| Build option | Name in boot.txt | What it controls |
+| --- | --- | --- |
+| `SUNSTONE_DISPLAY` | `display` | External display service, including HDMI. G2D and GPU compute stay available. |
+| `SUNSTONE_CAMERA` | `camera` | CSI camera and sensor drivers. USB webcams stay available. |
+| `SUNSTONE_PCIE` | `pcie` | PCIe root port and NVMe. USB host support stays available. |
+| `SUNSTONE_DEINTERLACE` | `deinterlace` | DI301 deinterlacer, independent of video decoding. |
+
+Turning a group off omits its objects, start entry and interrupt routes.
+An application that calls a missing driver cannot link. Smaller images
+use fewer sectors inside the existing boot slot. The partition sizes stay
+the same.
+
+To use one image on several boards, put one line in `/sunstone/boot.txt`
+on the card's FAT32 data partition. For example, to skip the monitor and
+CSI camera on the next boot, use
+
+```text
+disable=display,camera
+```
+
+For a RAM launch, pass the file with `--input boot.txt=PATH` to the
+board runner. This places it at `/input/boot.txt` for that run.
+Choose any subset, with no spaces or duplicates. A final LF or CRLF
+is optional. A missing file or volume starts all linked groups. An invalid
+file logs `boot.txt ignored` and discards the whole list. Remove the file
+to restore the defaults. Boot options can only disable linked services.
+
+The OS reads the file once after mounting, before application main. It
+skips each disabled owner's task and its 4,096-word stack (32 KiB on
+AArch64). Opens and queued calls to that owner return `-1`. The code,
+static data and pre-scheduler registrations remain. An application worker
+started early can wait for the mount decision on its first call. Enabled,
+unopened devices already sleep, so expect little change in idle CPU use.
+
 ## Running and stopping
 
 An OS image runs until it is stopped: by `reboot`, `reboot usb` or `halt`
@@ -166,9 +206,7 @@ deadline-owner count and whether it is core or optional, and
 start list and supervision table are derived from these rows, and the host
 models include the header instead of copying it.
 
-Each start entry also carries its number of deadline owners: the tasks that its
-start function creates, directly or through the tasks it creates, and that
-register a precise-wait slot (`sunstone_deadline_register`,
+Each service declares how many of its tasks can register a precise-wait slot (`sunstone_deadline_register`,
 `runtime/deadline.c`). The image's own tables hold the slots, sized by
 `OS_DEADLINE_OWNERS`, because only they see the services that the
 application's options link; `apps/os/os-services.h` lists the terms of that

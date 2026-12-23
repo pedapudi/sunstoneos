@@ -42,12 +42,11 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t m){assert(m&&mutex_taken);mutex_take
 void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
 int sunstone_deadline_register(void){return 1;}
-void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[4096];return stack;}
-TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
-    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
+TaskHandle_t os_guarded_task_create_runtime(TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StaticTask_t *task,UBaseType_t affinity,StackType_t **stack)
 {
-    (void)words;(void)stack;
-    assert(!space&&entry==deinterlace_task&&!strcmp(name,"os-deinterlace")&&!arg&&priority==4&&
+    assert(words==4096&&stack);
+    assert(entry==deinterlace_task&&!strcmp(name,"os-deinterlace")&&!arg&&priority==4&&
            affinity==a733_rt_effective_app_mask()&&task==&owner_tcb);
     return task;
 }
@@ -421,6 +420,7 @@ static void run_ok(const struct ss_deinterlace_job *j,struct ss_deinterlace_done
 int main(void)
 {
     assert(os_deinterlace_start()==1&&registered&&owner.bound_us>=OS_OWNER_POWER_US+4u*OS_OWNER_LEASE_US);
+    assert(!owner.task&&os_deinterlace_launch()==1&&owner.task==&owner_tcb);
     uint8_t *in=take(0x400000,SS_ACCESS_READ|SS_ACCESS_WRITE),*out=take(0x200000,SS_ACCESS_READ|SS_ACCESS_WRITE);
     uint8_t *ro=take(0x200000,SS_ACCESS_READ);
     struct ss_deinterlace_done d;

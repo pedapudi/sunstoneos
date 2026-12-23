@@ -1,6 +1,7 @@
 /* The display service's shared providers (apps/os/display-power.h), the same calls G2D makes (apps/os/g2d.c): the rail
  * ledger, the PMIC, the power-domain owner's row for domain 1, the OS IOMMU and the owner memory. */
 #include "display-power.h"
+#include "device-owner.h"
 #include "os.h"
 #include "application.h"
 #include "board.h"
@@ -16,7 +17,6 @@
 #define OWNER UINT64_C(0x5344495300000001) /* "DIS", lease owner of the rails and the domain row */
 #define MASTER 8u                          /* the DE's IOMMU master (sun60iw2p1.dtsi de@5000000: iommus <&mmu_aw 8 1>) */
 #define COMMAND_BYTES 4096u
-static void *const *owner_task;
 static struct a733_power_domain_row row;
 static struct a733_rail_token rail;
 static uint32_t *command;
@@ -25,12 +25,11 @@ static uint32_t command_iova;
 static struct {uint64_t base,bytes;struct os_iommu_iova range;uint32_t iova;} maps[OS_DISPLAY_MAPPINGS];
 static unsigned attached,requested;
 
-static void wake_owner(void *unused){(void)unused;if(*owner_task)xTaskNotifyGive((TaskHandle_t)*owner_task);}
-int os_display_power_start(void *const *task)
+int os_display_power_start(struct os_owner *owner)
 {
-    owner_task=task;
     if(!a733_power_domain_row_init(&row,&providers.domains,1,OWNER,&rail))return 0;
-    row.wake=wake_owner;
+    row.wake=os_owner_domain_wake;
+    row.wake_context=owner;
     return 1;
 }
 static uint64_t now_us(void){return sunstone_deadline_now_us();}

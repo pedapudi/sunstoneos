@@ -27,6 +27,7 @@
  * bit, and its interrupt (INTID 184, "sii" in the vendor device tree) wakes the owner. */
 #include "os.h"
 #include "device-owner.h"
+#include "device-boot.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_deadline.h"
@@ -461,8 +462,6 @@ static int config_op(void *p)
 }
 static int close_op(void *unused){(void)unused;const int nvme=os_nvme_stop();return stop()&&nvme?1:-1;}
 
-/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
- * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
 enum { CALL_OPEN, CALL_CONFIG, CALL_CLOSE };
 static int dispatch(unsigned call,void *arg)
 {
@@ -490,8 +489,15 @@ int os_pcie_start(void)
 {
     if(!os_owner_register(&os_pcie_owner,OS_QUIESCE_PCIE,OS_SERVICE_PCIE))return 0;
     os_pcie_owner.priority=OS_PRIORITY_PCIE;
-    os_pcie_owner.task=os_guarded_task_create_affinity(pcie_task,"os-pcie",4096,NULL,os_pcie_owner.priority,&owner_tcb,1);
-    return os_pcie_owner.task!=NULL;
+    return 1;
+}
+int os_pcie_launch(void)
+{
+    StackType_t *stack;
+    TaskHandle_t task=os_guarded_task_create_runtime(pcie_task,"os-pcie",4096,NULL,
+        os_pcie_owner.priority,&owner_tcb,1,&stack);
+    atomic_store_explicit(&os_pcie_owner.task,task,memory_order_release);
+    return task!=NULL;
 }
 
 int ss_pcie_open(void)

@@ -8,8 +8,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Before the scheduler: register the domain-1 row, whose answers wake *owner_task (notification index 0). */
-int os_display_power_start(void *const *owner_task);
+struct os_owner;
+/* Before the scheduler: register the domain-1 row, whose answers wake the owner. */
+int os_display_power_start(struct os_owner *owner);
 /* The supplies the outputs need while any block is up: DCDC2 and CLDO2 leased shared and the power owner's verification
  * of DCDC2. 1 held; 0 refused, with the provider's answer in *detail. The PCK lease comes with the domain-10 row
  * (apps/os/device-owner.h). */

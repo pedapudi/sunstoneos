@@ -31,7 +31,8 @@
 #define OS_OWNER_POWER_US (A733_POWER_SUPPLY_BUDGET_US+A733_POWER_PCK_BOUND_US+2u*(1000000u/configTICK_RATE_HZ))
 struct os_owner_call;
 struct os_owner {
-    TaskHandle_t task;
+    /* Published once. Provider callbacks may run before storage has launched this task. */
+    _Atomic(TaskHandle_t) task;
     unsigned priority;
     struct os_owner_call *head, *tail;
     struct os_quiesce quiesce;
@@ -172,6 +173,7 @@ struct os_owner_domain {
 };
 /* Before the scheduler (the service's start entry, before the power service first runs): register the row for
  * owner_id; the owner answers it by notifying the device owner's task. 1 registered. */
+void os_owner_domain_wake(void *context);
 int os_owner_domain_register(struct os_owner_domain *, const struct os_owner *, unsigned domain, uint64_t owner_id);
 /* The first two stages of os_owner_domain_hold, for a device whose own open sequence requests the row itself (the video decoder and
  * encoder, apps/os/video-unit.c): the DCDC2 rail lease, and the PCK bus lease for the service's PCK client. 1 held; 0 refused

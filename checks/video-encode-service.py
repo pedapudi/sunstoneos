@@ -63,7 +63,7 @@ out.mkdir(parents=True, exist_ok=False)
 owner = (ROOT / 'apps/os/device-owner.c').read_text()
 cuts = (('struct os_owner_call {', 'uint32_t os_owner_rd(uintptr_t a)'), ('static uint64_t lease_now(void)', '/* The register lock is held'),
         ('int os_owner_clock(uint64_t', 'int os_owner_clock_release('), ('int os_owner_gic_enable(', '/* Power domains (device-owner.h)'),
-        ('static void domain_wake(', 'int os_owner_domain_on('))
+        ('void os_owner_domain_wake(', 'int os_owner_domain_on('))
 (out / 'owner.inc').write_text(''.join(owner[owner.index(a):owner.index(b)] for a, b in cuts))
 includes = [out, ROOT / 'apps/os', ROOT / 'checks', ROOT / 'apps/os/config', ROOT / 'platform/a733-smp-cached',
             ROOT / 'drivers/usb', ROOT / 'network/include', ROOT / 'platform/qemu-smp']

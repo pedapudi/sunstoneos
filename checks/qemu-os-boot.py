@@ -787,9 +787,13 @@ def main():
 
     # The volume is where the input came from: the same boot with a volume that lacks /input/data ends in the
     # application's own failure (apps/hello-compute/main.c, ss_fail(2) when the open fails).
-    c = run_case('volume-without-input', os_elf, scenario(usb_ready_ms=usb_delay_ms), files=[('/input/other', data)])
+    # The same image and boot, with the four optional device tasks disabled before main.
+    full_tasks = int(c.main['tasks'])
+    c = run_case('volume-without-input', os_elf, scenario(usb_ready_ms=usb_delay_ms),
+                 files=[('/input/boot.txt', b'disable=display,camera,pcie,deinterlace\n')])
     c.failed_with('APPLICATION')
     c.require(c.main is not None and c.finished is None, 'the application finished without its input file')
+    c.require(int(c.main['tasks']) == full_tasks - 4, 'boot.txt did not suppress four device tasks')
     # A contract whose volume lies below the ledger's floor (apps/os/admission.c OS_VOLUME_FLOOR) is refused before the
     # OS starts: the board's launcher reports the refusal.
     c = run_case('volume-below-floor-refused', os_elf, scenario(usb_ready_ms=usb_delay_ms), volume_base=0x46000000)

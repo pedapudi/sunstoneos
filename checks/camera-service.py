@@ -7,7 +7,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/camera.c', 'apps/os/device-owner.h', 'checks/inline-owner.h', 'include/sunstone_csi_camera.h', 'include/sunstone_camera.h',
+CHECK_INPUTS = ['apps/os/device-boot.h', 'apps/os/camera.c', 'apps/os/device-owner.h', 'checks/inline-owner.h', 'include/sunstone_csi_camera.h', 'include/sunstone_camera.h',
                 'drivers/camera/ov5640.c', 'drivers/camera/ov5640_tables.h', 'include/ov5640.h',
                 'drivers/camera/ov5647.c', 'include/ov5647.h',
                 'include/a733_camera_common.h', 'drivers/board/orangepi_zero3w.c']

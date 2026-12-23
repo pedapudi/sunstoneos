@@ -19,6 +19,7 @@
  * the first bring-up and stays ON, as domain 1 does for G2D. DSI and DisplayPort report UNAVAILABLE. */
 #include "os.h"
 #include "device-owner.h"
+#include "device-boot.h"
 #include "display-power.h"
 #include "large-dma.h"
 #include "os-task.h"
@@ -779,8 +780,6 @@ static int info_op(void *p)
     return 1;
 }
 
-/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
- * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
 enum { CALL_OUTPUTS, CALL_MODES, CALL_SET_MODE, CALL_SHOW, CALL_OFF, CALL_INFO };
 static int dispatch(unsigned call,void *arg)
 {
@@ -810,12 +809,19 @@ int os_display_start(void)
     hd.hdmi_port=SS_DISPLAY_OUTPUTS;
     for(unsigned i=0;port(i);++i)
         if(port(i)->connector==SUNSTONE_DISPLAY_HDMI&&port(i)->controller==0){hd.hdmi_port=i;break;}
-    if(!os_display_power_start((void *const *)&owner.task)||
+    if(!os_display_power_start(&owner)||
        !os_owner_domain_register(&vo1_domain,&owner,10,DOMAIN_OWNER))return 0;
     if(!os_owner_register(&owner,OS_QUIESCE_DISPLAY,OS_SERVICE_DISPLAY))return 0;
     owner.priority=OS_PRIORITY_DISPLAY;
-    owner.task=os_guarded_task_create_affinity(display_task,"os-display",4096,NULL,owner.priority,&owner_tcb,1);
-    return owner.task!=NULL;
+    return 1;
+}
+int os_display_launch(void)
+{
+    StackType_t *stack;
+    TaskHandle_t task=os_guarded_task_create_runtime(display_task,"os-display",4096,NULL,
+        owner.priority,&owner_tcb,1,&stack);
+    atomic_store_explicit(&owner.task,task,memory_order_release);
+    return task!=NULL;
 }
 
 /* The probes (the outputs, the modes) read the sink through the controller before any mode is set: the service starts

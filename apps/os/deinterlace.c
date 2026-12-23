@@ -25,6 +25,7 @@
  * close. */
 #include "os.h"
 #include "device-owner.h"
+#include "device-boot.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
 #include "sunstone_deadline.h"
@@ -489,8 +490,6 @@ static int run_op(void *p)
     return ok?1:-1;
 }
 
-/* The application's calls, by a direct call on their kind: the owner task is in every image, so an indirect call
- * there would have no linked target in an image whose application makes none (apps/os/device-owner.h). */
 enum { CALL_OPEN, CALL_RUN, CALL_CLOSE };
 static int dispatch(unsigned call,void *arg)
 {
@@ -515,9 +514,16 @@ int os_deinterlace_start(void)
     if(!os_owner_domain_register(&di.domain,&owner,1,OWNER_ID))return 0;
     if(!os_owner_register(&owner,OS_QUIESCE_DEINTERLACE,OS_SERVICE_DEINTERLACE))return 0;
     owner.priority=OS_PRIORITY_DEINTERLACE;
-    owner.task=os_guarded_task_create_affinity(deinterlace_task,"os-deinterlace",4096,NULL,owner.priority,&owner_tcb,os_elastic_affinity());
-    os_elastic_track(owner.task);
-    return owner.task!=NULL;
+    return 1;
+}
+int os_deinterlace_launch(void)
+{
+    StackType_t *stack;
+    TaskHandle_t task=os_guarded_task_create_runtime(deinterlace_task,"os-deinterlace",4096,NULL,
+        owner.priority,&owner_tcb,os_elastic_affinity(),&stack);
+    os_elastic_track(task);
+    atomic_store_explicit(&owner.task,task,memory_order_release);
+    return task!=NULL;
 }
 
 int ss_deinterlace_open(void)

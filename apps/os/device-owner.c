@@ -1,5 +1,6 @@
 /* Device owners (apps/os/device-owner.h): the call queue and the owner-side helpers. */
 #include "device-owner.h"
+#include "storage.h"
 #include "os.h"
 #include "application.h"
 #include "board.h"
@@ -28,15 +29,28 @@ struct os_owner_call {
 static int call_done(void *c)
 {return (int)atomic_load_explicit(&((struct os_owner_call *)c)->done,memory_order_acquire);}
 static uint64_t add_saturating(uint64_t a,uint64_t b){return b>UINT64_MAX-a?UINT64_MAX:a+b;}
+/* An init hook can create workers that run before application main and before boot.txt has
+ * been read. Wait for the decision, including when there is no volume. Never wait in init. */
+static TaskHandle_t owner_task(const struct os_owner *o)
+{
+    if(!o)return NULL;
+    TaskHandle_t task=atomic_load_explicit(&o->task,memory_order_acquire);
+    if(!task&&xTaskGetSchedulerState()==taskSCHEDULER_RUNNING){
+        (void)os_storage_mounted();
+        task=atomic_load_explicit(&o->task,memory_order_acquire);
+    }
+    return task;
+}
 int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra_us)
 {
-    if(!o||!o->task)return -1;
+    TaskHandle_t task=owner_task(o);
+    if(!task)return -1;
     struct os_owner_call c={.op=op,.arg=arg,.result=-1,.waiter=xTaskGetCurrentTaskHandle(),.owner=o};
     atomic_init(&c.done,0);
     const uint64_t now=sunstone_deadline_now_us();
     uint64_t until=UINT64_MAX;
     /* A caller above the owner lends it its priority until the call returns (include/os_priority_order.h). */
-    const int lent=os_owner_lend(o->task,o->priority);
+    const int lent=os_owner_lend(task,o->priority);
     taskENTER_CRITICAL();
     if(atomic_load_explicit(&o->unserved,memory_order_relaxed)){taskEXIT_CRITICAL();os_owner_lend_end(lent);return -1;}
     /* This call ends within its bound after the work ahead of it, which ends by the bounds of its own calls. */
@@ -46,7 +60,7 @@ int os_owner_call_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra_us
     if(o->tail)o->tail->next=&c;else o->head=&c;
     o->tail=&c;
     taskEXIT_CRITICAL();
-    xTaskNotifyGive(o->task);
+    xTaskNotifyGive(task);
     /* The waiter registers before it tests the flag, and the owner sets the flag before it wakes: one of the two sees
      * the other (os_application_wait_ready). A wait runs to the time it was certified for and no longer: an owner that
      * has not finished by then hangs, and the wait that follows carries no certificate (os_application_wait_overdue). */
@@ -62,7 +76,7 @@ int os_owner_call(struct os_owner *o,unsigned op,void *arg){return os_owner_call
 static enum os_service owner_service(const struct os_owner *o){return (enum os_service)(o->quiesce.device-1u);}
 int os_owner_start(struct os_owner *o)
 {
-    return o&&o->task&&os_service_open(owner_service(o))>=0;
+    return owner_task(o)&&os_service_open(owner_service(o))>=0;
 }
 int os_owner_open_for(struct os_owner *o,unsigned op,void *arg,uint64_t extra_us)
 {
@@ -353,10 +367,11 @@ int os_owner_gic_disable(const struct gicv3_spi *g)
 
 /* Power domains (device-owner.h): the G2D service's order (apps/os/g2d.c), with each wait on the owner's notification,
  * which the power-domain owner gives through the row's wake and the stop gives through the quiesce step. */
-static void domain_wake(void *context)
+void os_owner_domain_wake(void *context)
 {
     const struct os_owner *o=context;
-    if(o&&o->task)xTaskNotifyGive(o->task);
+    TaskHandle_t task=o?atomic_load_explicit(&o->task,memory_order_acquire):NULL;
+    if(task)xTaskNotifyGive(task);
 }
 /* A wait ends too when the owner's stop has been requested: the call then fails and the stop closes the device. */
 static int owner_stopping(const struct os_owner_domain *d){return d->owner&&os_quiesce_requested(&d->owner->quiesce);}
@@ -379,7 +394,7 @@ static uint64_t power_now_us(void)
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t owner_id)
 {
     if(!d||!o||!a733_power_domain_row_init(&d->row,&providers.domains,domain,owner_id,&d->rail))return 0;
-    d->row.wake=domain_wake;
+    d->row.wake=os_owner_domain_wake;
     d->row.wake_context=(void *)o;
     d->owner=o;
     return 1;

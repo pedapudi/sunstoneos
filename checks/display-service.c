@@ -35,12 +35,11 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t m){assert(m&&mutex_taken);mutex_take
 void platform_panic(const char *file,unsigned line){fprintf(stderr,"panic %s:%u\n",file,line);abort();}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
 int sunstone_deadline_register(void){return 1;}
-void *os_guarded_task_stack(uint32_t words){(void)words;static StackType_t stack[4096];return stack;}
-TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t entry,const char *name,uint32_t words,
-    void *arg,UBaseType_t priority,StackType_t *stack,StaticTask_t *task,UBaseType_t affinity)
+TaskHandle_t os_guarded_task_create_runtime(TaskFunction_t entry,const char *name,uint32_t words,
+    void *arg,UBaseType_t priority,StaticTask_t *task,UBaseType_t affinity,StackType_t **stack)
 {
-    (void)words;(void)stack;
-    assert(!space&&entry==display_task&&!strcmp(name,"os-display")&&!arg&&priority==4&&affinity==1&&task==&owner_tcb);
+    assert(words==4096&&stack);
+    assert(entry==display_task&&!strcmp(name,"os-display")&&!arg&&priority==4&&affinity==1&&task==&owner_tcb);
     return task;
 }
 static const struct sunstone_display_port ports[]={
@@ -301,7 +300,7 @@ int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_servi
 {assert(o==&owner&&who==OS_QUIESCE_DISPLAY&&service==OS_SERVICE_DISPLAY);return 1;}
 
 /* The providers. */
-int os_display_power_start(void *const *task){assert(task==(void *const *)&owner.task);return 1;}
+int os_display_power_start(struct os_owner *o){assert(o==&owner);return 1;}
 int os_display_supply(uint32_t *detail){*detail=0;assert(!supply_held);supply_held=1;++supply_count;return 1;}
 void os_display_supply_release(void){assert(supply_held);supply_held=0;}
 /* CLDO2 as the PMIC reads it: enabled at selector 13, 1.8 V (a733_pmic.c: 500 + 100 x code mV). */
@@ -517,6 +516,7 @@ int main(void)
     hdmi_b[0x7e0c]=7;hdmi_b[0x1001]=0x55;
     make_edid(1);
     assert(os_display_start()==1&&hd.hdmi_port==0&&owner.bound_us>=OS_OWNER_POWER_US+EDID_MAX*1000u);
+    assert(!owner.task&&os_display_launch()==1&&owner.task==&owner_tcb);
 
     /* Outputs: HDMI connected from the hot-plug line, read from reset; the others unavailable; all down after. */
     struct ss_display_output out[SS_DISPLAY_OUTPUTS];

@@ -4,8 +4,7 @@
  * (apps/os/image-tables.c), the supervision table and the progress the supervisor requires (apps/os/services.c), and the
  * image's deadline-owner slots (OS_DEADLINE_OWNERS).
  *
- * Every linked service is available to the application: there is nothing to declare or grant. A core service that fails
- * to start fails the boot, because the OS cannot run without it. An optional service creates its tasks at boot and
+ * A core service that fails to start fails the boot. An optional service creates its tasks at boot unless disabled and
  * touches its hardware only after os_service_open; one whose hardware is absent fails its open and never the boot.
  *
  * Python reads the rows as written: one X(...) per line, arguments separated by commas, no nested parentheses except in
@@ -42,11 +41,32 @@
 #else
 #define OS_WITH_SSH(...)
 #endif
+/* The four independent device groups can also be left out of the image entirely. */
+#ifdef SUNSTONE_OMIT_DISPLAY
+#define OS_WITH_DISPLAY(...)
+#else
+#define OS_WITH_DISPLAY OS_ALWAYS
+#endif
+#ifdef SUNSTONE_OMIT_CAMERA
+#define OS_WITH_CAMERA(...)
+#else
+#define OS_WITH_CAMERA OS_ALWAYS
+#endif
+#ifdef SUNSTONE_OMIT_PCIE
+#define OS_WITH_PCIE(...)
+#else
+#define OS_WITH_PCIE OS_ALWAYS
+#endif
+#ifdef SUNSTONE_OMIT_DEINTERLACE
+#define OS_WITH_DEINTERLACE(...)
+#else
+#define OS_WITH_DEINTERLACE OS_ALWAYS
+#endif
 /* X(NAME, name, prefix, start, with, owners, class): a service (OS_SERVICE_NAME is its id) and its entry of the fixed
  * start list, in list order, before the application's own (apps/os/start.c). The entry's functions are
- * prefix_pins and start; they run before the scheduler, declare the service's pins and create its
- * tasks. class is OS_CORE or OS_OPTIONAL (above). owners is the number of tasks the entry can create whose entry function
- * registers a deadline owner (sunstone_deadline_register): the tasks its start function creates, and the tasks those tasks
+ * prefix_pins and start. They register pins and providers before the scheduler. Boot-selectable services defer task
+ * creation to prefix_launch. class is OS_CORE or OS_OPTIONAL. owners counts tasks that register a deadline owner
+ * (sunstone_deadline_register): the tasks the service creates, and the tasks those tasks
  * create. The count assumes that each creation call creates one task. checks/deadline-owners.py derives the same number
  * from the linked code of each image and refuses a column that differs. The dma row creates the single owner task
  * shared by DMA0 and I2S0 audio capture (apps/os/dma.c, apps/os/audio.c), so audio counts 0. The npu row counts the queue's idle power owner, which the queue's open starts.
@@ -83,10 +103,10 @@
     X(SSH, "ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS, OS_OPTIONAL) \
     X(ADC, "adc", os_adc, os_adc_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(SPI, "spi", os_spi, os_spi_start, OS_ALWAYS, 1, OS_OPTIONAL) \
-    X(DEINTERLACE, "deinterlace", os_deinterlace, os_deinterlace_start, OS_ALWAYS, 1, OS_OPTIONAL) \
-    X(PCIE, "pcie", os_pcie, os_pcie_start, OS_ALWAYS, 1, OS_OPTIONAL) \
-    X(CAMERA, "camera", os_camera, os_camera_start, OS_ALWAYS, 1, OS_OPTIONAL) \
-    X(DISPLAY, "display", os_display, os_display_start, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(DEINTERLACE, "deinterlace", os_deinterlace, os_deinterlace_start, OS_WITH_DEINTERLACE, 1, OS_OPTIONAL) \
+    X(PCIE, "pcie", os_pcie, os_pcie_start, OS_WITH_PCIE, 1, OS_OPTIONAL) \
+    X(CAMERA, "camera", os_camera, os_camera_start, OS_WITH_CAMERA, 1, OS_OPTIONAL) \
+    X(DISPLAY, "display", os_display, os_display_start, OS_WITH_DISPLAY, 1, OS_OPTIONAL) \
     X(CONSOLE, "console", os_console, os_console_start, OS_ALWAYS, 0, OS_CORE)
 /* Every row has an id in every image, linked or not, so that the core and the separately built service libraries
  * agree on the numbers. The optional service of the board's USB host tasks follows the rows' ids. */
