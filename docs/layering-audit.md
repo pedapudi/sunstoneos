@@ -6,7 +6,7 @@ application tasks. [The image guide](os-image.md) covers the base image and
 application selection. [The application interface](designs/app-abi.md)
 defines the calls and linked declarations.
 
-## Current merged boundary
+## Layer responsibilities
 
 | Layer | Owns |
 | --- | --- |
@@ -15,19 +15,29 @@ defines the calls and linked declarations.
 | Image and launch | Link composition, launch contract, host channel and generic result decoding |
 | Application | Models, program code, task placement, input formats, policies and result decoding |
 
-The base image builds from `sunstone-a733-os-core` without an application
+The [core build](../cmake/sunstone-os-core.cmake) needs no application
 checkout. [CMake](../cmake/external-applications.cmake) registers explicit
 checkouts and resolves a default path only for the selected application.
-Mimus supplies its recognizer and GPU kernel from its own repository.
-[Image selection](../cmake/a733-os.cmake) and [the source record](../apps/mimus/source.json)
+For example, the [Mimus checkout](../apps/mimus/source.json) supplies its
+recognizer and GPU kernel. The [image selector](../cmake/a733-os.cmake)
+groups single-source applications and specifies hardware test exceptions.
+The [image build](../cmake/sunstone-image.cmake) links each common service once.
 
-The boot contract supplies the source and the bench volume geometry. The
-storage worker publishes the mount result before application main. The
-application declares its placement and supervision window and calls the
-linked services it uses. USB0 dispatches OS and application operations and
-reads the generic result after halt. [Startup tables](../apps/os/image-tables.c),
-[application lifecycle](../apps/os/application.c) and
-[host interface](../include/sunstone_host.h)
+[Device selection](os-image.md#choosing-device-support) allows the build
+to omit GPU, NPU, Bluetooth or the shared radio. Omitting the radio also
+removes Bluetooth and Wi-Fi. SSH and the video codecs link separately.
+
+The boot contract identifies the boot source and bench volume geometry.
+[Startup tables](../apps/os/image-tables.c) define service startup and
+interrupt routing. The [NPU placement check](../checks/latency-npu.py)
+compares the interrupt route with the owner task in the linked image.
+
+[Application startup](../apps/os/application.c) waits for the storage
+worker to publish the mount result, including failure. The application
+declares its placement and supervision window. [USB0](../apps/os/usb0.c)
+dispatches OS and application requests. The [host](../include/sunstone_host.h)
+can read the generic result once the application finishes. Reading physical
+memory requires a quiescent halt.
 
 GPU compute takes a trusted program, memory leases and generic job
 descriptors. The NPU service owns model resources, execution and retirement.
@@ -47,23 +57,19 @@ buffers before release.
 for creation, notification and shutdown. The [supervisor](../apps/os/os-services.h)
 uses distinct IDs. Keep the two sets separate when adding a task.
 
-The [image selector](../cmake/a733-os.cmake) groups single-source
-applications and specifies hardware test exceptions. External applications
-can register independently. The [image build](../cmake/sunstone-image.cmake)
-links each common service once, even if a registration names it explicitly.
-
 ## Remaining integration work
 
 ### Management alongside a workload
 
-The OS can add cable setup or a card-backed SSH listener to a workload
-through [image configuration](designs/ssh.md#2-layers-and-placement).
-Applications that register their own commands retain control of SSH
-startup. The [USB console](../apps/os/ssh-info.c) offers setup when the
-image links the local handler.
+Every image offers [USB diagnostics](designs/system-information.md#diagnostics-over-usb).
+[Management options](os-image.md#usb-console-and-ssh) add cable provisioning
+or SSH alongside the application. Applications that register their own
+commands control SSH startup.
 
-Verify setup, diagnostics and file upload while a board runs a
-workload. Test cable recovery, halt and reboot with Wi-Fi unavailable.
+Verify setup, diagnostics and file upload during a workload. Test cable
+recovery, halt and reboot without Wi-Fi. To verify [network recovery](status/ssh.md),
+check `wifi status` and `net` over USB at link loss and return. Run a fresh
+SSH command at the reacquired address. The listener can outlive the lease.
 
 ### Independent USB serial devices
 
@@ -78,12 +84,7 @@ Verify simultaneous traffic through a physical hub. Hold one receive
 buffer, stall a write and reset that device while checking the other
 devices for lost or misdirected data. [Host coverage](status/usb.md)
 
-### Service composition and media buffers
-
-The [core build](../cmake/sunstone-os-core.cmake) compiles audio, GPU, NPU
-and radio with the rest of the core. The [NPU placement check](../checks/latency-npu.py)
-compares the interrupt route with the owner task in the linked image.
-SSH and the video codecs remain optional.
+### Media buffers
 
 The [JPEG decoder](../apps/os/video_decode.c) keeps its input stable after
 header validation and packs the active rows into application memory.
