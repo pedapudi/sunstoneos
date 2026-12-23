@@ -172,7 +172,7 @@ struct fwr_file {
     struct fwr_run *runs;                        /* reserved, not yet chained, in file order */
     uint32_t run_count, run_capacity, pending_clusters;
     uint32_t lookup_run, lookup_base;            /* cached run and its index among pending clusters */
-    uint8_t replace_pending;                     /* FWR_O_REPLACE not yet published */
+    uint8_t replace_pending;                     /* loc.entry still owns the chain to replace */
     /* A write-behind run (volume->flushing == this file) ends at file offset flight_to. */
     uint64_t flight_to, flight_sector;
     uint32_t flight_sectors;
