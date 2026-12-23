@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Build vision-control replay inputs from the two archived g2d-check runs.
+
+Run reference.py OUTPUT with the pinned NPU compiler image loaded in Docker.
+OUTPUT must be a new directory. The file refs holds both RGB tensors in
+frame order followed by both two-byte simulator outputs in the same order.
+"""
+import argparse
+from pathlib import Path
+import runpy
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[2]
+NPU = runpy.run_path(str(ROOT / 'tools/npu-conformance.py'))
+NAME = 'shufflenet-v2-published'
+ENTRY = NPU['load'](NPU['REFERENCES'])['models'][NAME]
+MODEL = next(m for m in NPU['load'](NPU['CATALOGUE'])['models'] if m['name'] == NAME)
+# Pin the entire capture so each JPEG stays paired with its VE0 planes.
+CAPTURES = (
+    ('1797920440697655134-ae2e65e2', 'dd83cd0f74d1ee15eb5fb74eaf272026c1b65ff03663be59ebe24a73d3ad15fd'),
+    ('1797920665544171161-e695ac3f', '278a9e572cb549c02b2b3d881770c29a4acfa9c31b9174d0fdf30c36105bfef5'),
+)
+
+
+def frames(out):
+    import numpy as np
+
+    g2d = runpy.run_path(str(ROOT / 'apps/g2d-check/host.py'))
+    for i, (run, digest) in enumerate(CAPTURES):
+        capture = NPU['CACHE'] / 'board-queue/entries' / run / 'run/output.bin'
+        raw = NPU['pinned'](capture, digest, run)
+        size = g2d['JPEG_HEADER'].unpack_from(raw)[1]
+        (out / f'{i}.jpg').write_bytes(raw[-size:])
+        planes = np.frombuffer(raw, np.uint8, g2d['YU12_SIZE'], 512).astype(np.int32)
+        y = planes[:g2d['Y_SIZE']].reshape(1080, 1920)
+        uv = planes[g2d['Y_SIZE']:].reshape(2, 540, 960)
+        # Center crop before 4:1 scaling and full-range BT.601 conversion.
+        bgra = g2d['scaled_bgra'](y[92:988, 512:1408], *uv[:, 46:494, 256:704])
+        # The graph's UINT8 scale is 1/255 with zero point 0. Keep the RGB codes.
+        rgb = bgra[:, :, 2::-1].transpose(2, 0, 1).tobytes()
+        (out / f'{i}.rgb').write_bytes(rgb)
+
+
+def simulate(work):
+    jobs = [dict(vector=[(work / f'{i}.rgb').read_bytes()]) for i in range(2)]
+    results, _ = NPU['simulate'](NPU['Processes'](), work, NAME, dict(ENTRY, catalogue=MODEL), jobs)
+    for i, result in enumerate(results):
+        if result['read_back'] != tuple(jobs[i]['vector']):
+            raise ValueError(f'frame {i} failed simulator readback')
+
+
+def generate(out):
+    out.mkdir(mode=0o700, parents=True)
+    frames(out)
+    model = out / 'inputs' / NAME / 'model.nb'
+    model.parent.mkdir(parents=True)
+    model.write_bytes(NPU['pinned'](NPU['CACHE'] / ENTRY['nbg'], MODEL['model']['sha256'], NAME))
+    # Only the SDK scratch directory needs writes from the container's root user.
+    (out / 'sim').mkdir()
+    (out / 'sim').chmod(0o777)
+    image = NPU['load']('tools/npu-compiler.lock.json')['loaded_image_id']
+    subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
+                    '--security-opt', 'no-new-privileges', '--memory', '6g', '--pids-limit', '512',
+                    '-v', f'{ROOT}:/source:ro', '-v', f'{out}/inputs:/work/inputs:ro',
+                    '-v', f'{out}/0.rgb:/work/0.rgb:ro', '-v', f'{out}/1.rgb:/work/1.rgb:ro',
+                    '-v', f'{out}/sim:/work/sim',
+                    image, 'python3', '-B', '/source/apps/vision-control/reference.py', '--simulate', '/work'],
+                   check=True)
+    for i in range(2):
+        result = (out / 'sim' / NAME / 'jobs' / str(i) / 'output0.bin').read_bytes()
+        if len(result) != 2:
+            raise ValueError('expected two output bytes')
+        (out / f'{i}.out').write_bytes(result)
+        print(f'frame {i} output {result.hex()}')
+    files = ['0.rgb', '1.rgb', '0.out', '1.out']
+    (out / 'refs').write_bytes(b''.join((out / f).read_bytes() for f in files))
+    for f in ['0.jpg', '1.jpg', *files, 'refs']:
+        print(NPU['sha256']((out / f).read_bytes()), f)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('--simulate', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    (simulate if args.simulate else generate)(args.output.resolve())
