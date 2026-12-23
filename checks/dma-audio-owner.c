@@ -520,7 +520,7 @@ void os_owner_wr(uintptr_t a, uint32_t v)
         }
         if (off == I2S_ICTL && !(v & BIT(7)) && (reg_i2s[off / 4u] & BIT(7)) && underrun_at_drq_disable)
             reg_i2s[I2S_ISTA / 4u] |= BIT(6);
-        if (off == I2S_ICTL && (v & BIT(7))) {
+        if (off == I2S_ICTL && (v & BIT(7)) && !(reg_i2s[off / 4u] & BIT(7))) {
             assert(hw_dma.ch[0].enable && !(reg_i2s[I2S_CTL / 4u] & BIT(2)));
             reg_i2s[I2S_FSTA / 4u] = 120u << 16; /* first burst before TXEN */
         }
@@ -1388,6 +1388,22 @@ static void test_output(void)
         assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[0].irq_en);
         trigger_os_stop();
     }
+    reset_all();
+    boot_services(1);
+    assert(ss_i2s_write(16000, 1, samples) == 1);
+    pump_owner(4);
+    reg_i2s[I2S_TXCNT / 4u] = 960;
+    hw_dma.ch[0].enable = 0;
+    hw_dma.ch[0].pending = 4;
+    pump_owner(4);
+    assert(ss_i2s_wait_until(sim_now_us) == -1 && ss_i2s_play_done() == -1);
+    assert(ss_i2s_write(16000, 1, samples) == -1 && ss_i2s_play_stop() == 1);
+    assert(ss_i2s_play(16000, 1, samples, sizeof samples) == 1);
+    pump_owner(4);
+    assert(!ss_i2s_play_stop());
+    pump_owner(4);
+    assert(ss_i2s_play_stop() == 1);
+    trigger_os_stop();
     puts("PASS test 9: TX PCM and silence, shared DMA, tail drain, cancellation and fault retention");
 }
 
@@ -1395,11 +1411,12 @@ static void test_output(void)
 #include "../apps/i2s-loopback/main.c"
 static FILE *reports;
 static jmp_buf finished;
-static enum { MONO, STEREO, SWAPPED, BAD_LAST, BAD_TAIL, RX_STALL } scenario;
+static enum { MONO, STEREO, SWAPPED, BAD_LAST, BAD_TAIL, RX_STALL, STREAM } scenario;
 int ss_file_stat(const char *path, uint64_t *size, int *directory)
 {
-    assert(!strcmp(path, "/input/stereo"));
     *directory = 0;
+    if (!strcmp(path, "/input/stream")) return scenario == STREAM ? 0 : -1;
+    assert(!strcmp(path, "/input/stereo"));
     return scenario == MONO ? -1 : 0;
 }
 static unsigned phase;
@@ -1426,7 +1443,7 @@ static int os_application_wait_unless(uint64_t until, int (*ready)(void))
         return SUNSTONE_DEADLINE_NOTIFIED;
     }
     if (atomic_load(&audio->halted) == audio->run && audio->running) {
-        if (loopback) assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable);
+        if (loopback) assert(hw_dma.ch[0].enable && (hw_dma.ch[2].enable || (scenario == STREAM && phase == 6)));
         pump_owner(4);
         assert(ready());
     } else if (!ready()) ss_wait_until(until);
@@ -1440,6 +1457,31 @@ void ss_wait_until(uint64_t until)
         if (dma.copy.op == COPY_REQ_SUBMIT)
             assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable);
         ++sim_now_us;
+        pump_owner(4);
+        return;
+    }
+    if (scenario == STREAM) {
+        pump_owner(4);
+        assert(ss_i2s_write(16000, 1, pattern) == 0);
+        const unsigned period = phase ? phase - 1 : 0;
+        const struct a733_dma_descriptor *tx = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*tx));
+        const struct a733_dma_descriptor *rx = (const void *)pa_to_host(hw_dma.ch[2].active_desc, sizeof(*rx));
+        assert(hw_dma.ch[0].enable && (reg_i2s[I2S_CTL / 4u] & 7u) == 7u);
+        assert(reg_i2s[I2S_ICTL / 4u] == 0x88u && desc_word(tx, 3) == 2048 && desc_word(rx, 3) == 8192);
+        if (period < 4) {
+            memcpy(pa_to_host(desc_word(rx, 2) + period * 2048, 2048), pa_to_host(desc_word(tx, 1), 2048), 2048);
+        } else {
+            hw_dma.ch[2].enable = 0;
+            hw_dma.ch[2].pending = 4;
+            pump_owner(4);
+            assert((reg_i2s[I2S_CTL / 4u] & 7u) == 5u && reg_i2s[I2S_ICTL / 4u] == 0x80u);
+        }
+        ++phase;
+        sim_now_us += period ? 64000 : 60000;
+        hw_dma.ch[0].enable = 0;
+        hw_dma.ch[0].pending = 4;
+        reg_i2s[I2S_TXCNT / 4u] = (period + 1) * 1024 - 64;
+        reg_i2s[I2S_FSTA / 4u] = 65u << 16;
         pump_owner(4);
         return;
     }
@@ -1495,15 +1537,17 @@ void ss_wait_until(uint64_t until)
 static void test_loopback(void)
 {
     loopback = 1;
-    for (scenario = MONO; scenario <= RX_STALL; ++scenario) {
+    for (scenario = MONO; scenario <= STREAM; ++scenario) {
         reset_all();
         boot_services(1);
         memset(&result, 0, sizeof(result));
         phase = 0;
         if (!setjmp(finished)) i2s_loopback_main();
-        if (scenario != MONO) assert(result.copy_ticks && os_dma_return_ready());
+        if (scenario != MONO && scenario != STREAM) assert(result.copy_ticks && os_dma_return_ready());
         assert(task_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
-        if (scenario != RX_STALL) {
+        if (scenario == STREAM) {
+            assert(phase == 6 && result.stream_periods == 4 && !result.mismatches && pin_lease_count == 2);
+        } else if (scenario != RX_STALL) {
             const unsigned words = scenario == MONO ? 4096u : 528u;
             assert(result.channels == (scenario == MONO ? 1 : 2));
             assert(result.queue_end.txcnt == (words - 64u) / result.channels && !result.queue_end.ista);
@@ -1521,7 +1565,7 @@ static void test_loopback(void)
         assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE);
     }
     loopback = 0;
-    puts("PASS test 10: internal loopback application, mono, stereo, swapped slots, corruption and missing RX completion");
+    puts("PASS test 10: internal loopback application, finite clips, corruption, missing RX completion and double-buffered restart");
 }
 
 int main(int argc, char **argv)

@@ -1,6 +1,6 @@
 #ifndef SUNSTONE_OS_AUDIO_STREAM_H
 #define SUNSTONE_OS_AUDIO_STREAM_H
-/* I2S0 capture and finite output stream of the integrated OS image (apps/os/audio.c).
+/* I2S0 capture and output stream of the integrated OS image (apps/os/audio.c).
  *
  * One client opens the stream once, before the scheduler starts, with a
  * format, a period size and, optionally, a ring of periods in a buffer that it
@@ -53,7 +53,7 @@ struct os_audio_stream_config {
      * Physical cyclic use requires measured DMA completion/reuse ordering (docs/i2s.md). */
     unsigned cyclic;
     size_t buffer_bytes; /* Complete span, including the period records. */
-    /* Configure only. Playback uses two periods for PCM and trailing silence. */
+    /* Configure only. Playback reserves two pages for clips or streaming PCM. */
     unsigned playback;
 };
 /* One delivered period. data lies in the client's buffer and stays valid

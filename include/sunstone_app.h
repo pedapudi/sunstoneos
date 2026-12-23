@@ -260,6 +260,14 @@ size_t ss_heap_peak(void);
  * no run. Completion does not certify the signal at the external pins. */
 int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes);
 int ss_i2s_play_done(void);
+/* Continuous playback with two slots. Pass one period of 1024 signed
+ * sample words per call. The first starts playback. Queue the second
+ * immediately, then refill before each playing period finishes its DMA
+ * transfer. Returns 1 copied, 0 full or stopping, -1 invalid or failed.
+ * If the producer falls behind, play_done returns -1. Use play_stop to
+ * retire the stream before restarting. Stop discards queued samples. */
+#define SS_I2S_PERIOD_WORDS 1024u
+int ss_i2s_write(uint32_t rate_hz, unsigned channels, const int16_t pcm[SS_I2S_PERIOD_WORDS]);
 /* Cancel from the submitting task. Repeat after a wake until 1 (stopped,
  * safe to submit another clip) or -1 (failure or no clip). A return of 0
  * means teardown is pending. A cancelled clip never reports play_done == 1.
@@ -267,7 +275,8 @@ int ss_i2s_play_done(void);
 int ss_i2s_play_stop(void);
 /* Wait for the submitting task's latest playback, stop or capture request.
  * Use an absolute microsecond deadline as for ss_wait_until. Returns 1
- * when the request has ended, 0 on timeout, -1 on error or no request.
+ * on room for another stream period or completion of a stop, clip or
+ * capture, 0 on timeout, -1 on error or no request.
  * Recheck play_done, play_stop or ss_capture for the result. Timing out
  * leaves the request active. */
 int ss_i2s_wait_until(uint64_t until_us);

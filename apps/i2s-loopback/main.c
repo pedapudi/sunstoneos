@@ -12,7 +12,8 @@ static struct {
     uint32_t ticks, copy_ticks;
     int16_t queued, done;
     uint8_t leading, channels;
-    uint16_t mismatches, first_mismatch, silent;
+    uint16_t mismatches, first_mismatch;
+    uint8_t silent, stream_periods;
     int16_t first, last;
     struct i2s_tx_observation queue_end, drain;
 } result;
@@ -52,9 +53,43 @@ static void copy_during_play(size_t bytes, uint64_t start, uint64_t deadline)
     if (ss_dma_retire() != 1) ss_fail(0xd26);
 }
 
+static void stream_check(void)
+{
+    const unsigned words = SS_I2S_PERIOD_WORDS;
+    const unsigned periods = sizeof(i2s_received) / sizeof(*i2s_received) / words;
+    const uint64_t start = ss_counter_ticks();
+    const uint64_t deadline = start / 24u + 1500000u;
+    result.channels = 1;
+    /* Stop during period two. After restart, wait for one queue end
+     * beyond the capture so even a full TX FIFO has sent its last word. */
+    for (unsigned run = 0; run < 2; ++run) {
+        for (unsigned p = 0; p < (run ? periods + 2 : 2); ++p) {
+            for (unsigned i = 0; i < words; ++i)
+                pattern[i] = (int16_t)((run ? 1u : 12345u) + p * words + i);
+            result.queued = ss_i2s_write(16000, 1, pattern);
+            if (result.queued != 1 || (p && ss_i2s_wait_until(deadline) != 1)) ss_fail(0xd30);
+        }
+        if (ss_i2s_play_done() || ss_i2s_play_stop() != 0 || ss_i2s_wait_until(deadline) != 1 ||
+            ss_i2s_play_stop() != 1 || ss_i2s_play_done() != -1) ss_fail(0xd31);
+    }
+    result.ticks = (uint32_t)(ss_counter_ticks() - start);
+    result.done = 1;
+    result.queue_end = i2s_queue_end;
+    result.stream_periods = periods;
+    result.first = i2s_received[0];
+    result.last = i2s_received[periods * words - 1];
+    for (unsigned i = 0; i < periods * words; ++i)
+        if (i2s_received[i] != (int16_t)(i + 1)) {
+            if (!result.mismatches) result.first_mismatch = i;
+            ++result.mismatches;
+        }
+    ss_finish(&result, sizeof(result));
+}
+
 void i2s_loopback_main(void)
 {
     int directory;
+    if (ss_file_stat("/input/stream", NULL, &directory) == 0 && !directory) stream_check();
     const int stereo = ss_file_stat("/input/stereo", NULL, &directory) == 0 && !directory;
     result.channels = stereo ? 2 : 1;
     /* The stereo request ends one frame into a new cache line and DMA
