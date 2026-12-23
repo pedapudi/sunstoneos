@@ -153,6 +153,8 @@ enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p
         return A733_MMC_PENDING;
     }
     if(scenario>=22){
+        /* The stop is already visible when the failed DMA poll returns. */
+        if(scenario==22){requested=1;closing=clock_us+1250;return A733_MMC_ERROR;}
         /* Fail the DMA read, then stop during identification or the card lookup.
          * Time remains for cleanup, but the owner must admit no more recovery work. */
         if(!recoveries)return A733_MMC_ERROR;
@@ -382,22 +384,22 @@ int main(int argc,char **argv)
         size_t got;
         int rc=fwr_read_cursor(&volume,&cursor,"/data",0,out+1,sizeof out-2,&got);
         if(scenario==19||scenario>=22){
-            assert(rc==FWR_IO && !got && starts==1);
+            assert(rc==FWR_IO && !got && starts==1 && media_retired() && bounds.state==A733_BOUNDS_CLOSED);
             if(scenario>=22){
-                assert(last_count==8192 && irq_suspends==1 && recoveries==1 && restarts==1 && polls==2 && !takes);
-                assert(requested && clock_us<closing && media_retired() && bounds.state==A733_BOUNDS_CLOSED);
-                if(scenario>=23){
-                    descriptor_lease.pool=(uintptr_t)&descriptor_pool;
-                    const uint64_t original=closing;
-                    os_sd_close_owner();
-                    if(scenario==23)assert(clock_us==original && retained==2 && polls==4);
-                    if(scenario==24)assert(clock_us==550 && retained==1 && polls==3);
-                    /* Identification can also finish in time for containment. */
-                    if(scenario==26)assert(clock_us<original && retained==2 && polls==3);
-                    if(scenario==30)assert(clock_us<original && retained==1 && polls==2);
-                    assert(close_calls==1 && starts==1 && !takes && !released);
-                    assert(opened && !close_proven && buffers==last_dma && descriptor_lease.pool);
-                }
+                assert(last_count==8192 && !takes && requested && clock_us<closing);
+                if(scenario==22)assert(!irq_suspends && !recoveries && !restarts && polls==1);
+                else assert(irq_suspends==1 && recoveries==1 && restarts==1 && polls==2);
+                descriptor_lease.pool=(uintptr_t)&descriptor_pool;
+                const uint64_t original=closing;
+                os_sd_close_owner();
+                if(scenario==22)assert(retained==1 && polls==1);
+                if(scenario==23)assert(clock_us==original && retained==2 && polls==4);
+                if(scenario==24)assert(clock_us==550 && retained==1 && polls==3);
+                /* Identification can also finish in time for containment. */
+                if(scenario==26)assert(clock_us<original && retained==2 && polls==3);
+                if(scenario==30)assert(clock_us<original && retained==1 && polls==2);
+                assert(close_calls==1 && starts==1 && !takes && !released);
+                assert(opened && !close_proven && buffers==last_dma && descriptor_lease.pool);
             } else assert(takes==1);
             for(size_t i=0;i<sizeof out;++i)assert(out[i]==0xa5);
         } else {

@@ -19,7 +19,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--output',type=Path,required=True)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=True)
     source=(ROOT/'apps/os/large_sd.c').read_text()
-    helpers='\n'.join(owner_check.function(source,n) for n in ['dma_sync','media_retired','sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_sleep','sd_pause','recover_fail','recover_blocking'])
+    helpers='\n'.join(owner_check.function(source,n) for n in ['dma_sync','media_retired','sd_closing','sd_deadline','sd_attempt_deadline','read_attempt_us','sd_time_left','sd_admission','sd_sleep','sd_pause','retire_media','recover_fail','recover_blocking'])
     helpers+='\n'+owner_check.function((ROOT/'drivers/storage/sunxi_mmc.c').read_text(),'sunxi_mmc_au_sectors')
     drive=source.index('struct drive {')
     helpers+='\n'+source[drive:source.index('};',drive)+2]+'\n'
