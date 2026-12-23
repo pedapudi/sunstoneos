@@ -1,13 +1,8 @@
 #ifndef SUNSTONE_RTC_H
 #define SUNSTONE_RTC_H
-/* RTC class: absolute time and one non-waking alarm. Every image starts the RTC owner, and every application may call it.
- * The RTC runs from the internal RC oscillator the board starts with; the OS never changes the clock source, and the
- * RC rate is not asserted: ss_rtc_alarm reports the system-counter ticks across the alarm interval, from which the
- * caller derives the measured RTC second. Every call except ss_rtc_alarm and ss_rtc_wait runs on the RTC's owner task and
- * returns when it has run: 1 done, -1 refused or failed; none returns 0 any more, and a caller that repeats a call while
- * it returns 0 works unchanged. Calls of several tasks queue in the order they arrive; ss_rtc_measure holds the owner for the
- * n RTC seconds it times. The alarm interrupt (INTID 228) is taken by the OS owner task, which acknowledges it and wakes the
- * task that armed the alarm. */
+/* Calendar and one shared alarm. The owner handles hardware calls in arrival order.
+ * Each returns 1 on success or -1 on refusal or failure. A measurement holds the
+ * owner for the interval it times. Tasks can check and wait for the alarm independently. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -57,14 +52,14 @@ int ss_rtc_read(struct ss_rtc_time *time, uint64_t *ticks);
 /* Arm the alarm that many RTC seconds ahead (at least 1; hours or days work, up to the calendar's 65535-day counter);
  * it returns once armed. -1 while an alarm is armed (one at a time), or when the target day is beyond the counter. */
 int ss_rtc_arm(unsigned seconds);
-/* 1 once the alarm has fired (or timed out) and the RTC is restored; 0 while armed; -1 when none is armed, or when a fault
- * ended the armed one (the service is closed or retained; ss_rtc_fault gives the step). The fault also wakes the task that
- * armed it, so ss_rtc_wait returns. */
+/* Copy the last completed alarm and return 1, or return 0 while armed and -1 when
+ * there is no alarm. Close and service faults discard the alarm. A successful arm
+ * replaces the previous result, so collect it before another task rearms. */
 int ss_rtc_alarm(struct ss_rtc_alarm *alarm);
-/* Sleep until the armed alarm has ended, at most wait_us. It returns at once when the last alarm has ended already. */
+/* Any task may wait up to wait_us. Completion, close or failure wakes all waiting
+ * tasks. Returns immediately unless armed. Recheck ss_rtc_alarm after each wake. */
 void ss_rtc_wait(uint32_t wait_us);
-/* The service's first failure since the image started: 1 with its step, 0 none, -1 not declared. A failure whose
- * close succeeded leaves the service CLOSED, so the application reads the step here and returns it in its record. */
+/* 1 with the first failure step since open, 0 otherwise. Close preserves the step. */
 int ss_rtc_fault(uint32_t *step);
 int ss_rtc_close(void);
 #ifdef __cplusplus
