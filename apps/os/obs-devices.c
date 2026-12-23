@@ -332,7 +332,8 @@ struct linked_device {
 static const struct linked_device linked[] = {
     {"thermal",OS_OBS_SENSOR,OS_SERVICE_THERMAL}, {"sd",OS_OBS_STORAGE,OS_SERVICE_SD}, {"npu",OS_OBS_ENGINE,OS_SERVICE_NPU},
     {"audio",OS_OBS_AUDIO,OS_SERVICE_AUDIO}, {"dma",OS_OBS_DMA,OS_SERVICE_DMA},
-    {"radio",OS_OBS_RADIO,OS_SERVICE_RADIO}, {"bluetooth",OS_OBS_RADIO,OS_SERVICE_BLUETOOTH},
+    {"radio",OS_OBS_RADIO,OS_SERVICE_RADIO},
+    OS_WITH_BLUETOOTH({"bluetooth",OS_OBS_RADIO,OS_SERVICE_BLUETOOTH},)
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
     {"video-decode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_DECODE},
 #endif

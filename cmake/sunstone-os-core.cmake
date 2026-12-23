@@ -47,9 +47,6 @@ if(DEFINED CACHE{SUNSTONE_A733_OS_CPU_RETURN})
   endif()
   unset(SUNSTONE_A733_OS_CPU_RETURN CACHE)
 endif()
-# SUNSTONE_A733_OS_RADIO_SCAN, SUNSTONE_A733_OS_CLASSIC_PROFILES and SUNSTONE_A733_OS_GPU are removed the same way:
-# every OS image links the radio owner, its Wi-Fi station, the Bluetooth controller with the Classic profiles, and the
-# GPU queue, and each starts on its first open (apps/os/os-services.h).
 foreach(removed SUNSTONE_A733_OS_RADIO_SCAN SUNSTONE_A733_OS_CLASSIC_PROFILES SUNSTONE_A733_OS_GPU)
   if(DEFINED CACHE{${removed}})
     unset(${removed} CACHE)
@@ -230,6 +227,30 @@ sunstone_device(CAMERA "CSI camera and sensors" apps/os/camera.c drivers/camera/
 sunstone_device(DEINTERLACE "DI301 deinterlacer" apps/os/deinterlace.c)
 sunstone_device(PCIE "PCIe root port and NVMe" apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)
 sunstone_device(DISPLAY "External display outputs" apps/os/display.c apps/os/display-power.c drivers/display/sunstone_edid.c)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+sunstone_device(BLUETOOTH "Bluetooth LE and Classic profiles"
+  apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
+  drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c drivers/bluetooth/bt_gatts.c
+  drivers/bluetooth/bt_le_security.c drivers/bluetooth/bt_smp.c drivers/bluetooth/bt_smp_crypto.c
+  drivers/bluetooth/sunstone_ble_bonds.c drivers/bluetooth/sunstone_hogp.c
+  apps/os/bluetooth-classic.c apps/os/bluetooth-classic-audio.c
+  apps/os/bluetooth-classic-hfp.c
+  drivers/bluetooth/bt_security.c drivers/bluetooth/bt_acl.c drivers/bluetooth/bt_l2cap.c
+  drivers/bluetooth/bt_sdp.c drivers/bluetooth/bt_sdp_server.c drivers/bluetooth/bt_rfcomm.c
+  drivers/bluetooth/bt_hfp_ag.c drivers/bluetooth/bt_sco.c
+  drivers/bluetooth/bt_hid_host.c drivers/bluetooth/bt_spp.c
+  drivers/bluetooth/bt_classic_inquiry.c drivers/bluetooth/bt_avdtp.c drivers/bluetooth/bt_avrcp.c
+  drivers/bluetooth/bt_msbc.c)
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  if(NOT SUNSTONE_BLUETOOTH OR SUNSTONE_IRQ_COUNT OR SUNSTONE_LATENCY)
+    message(FATAL_ERROR "Bluetooth measurements require Bluetooth and no other IRQ measurement modes")
+  endif()
+  target_sources(sunstone-a733-os-bluetooth PRIVATE "${os_root}/apps/os/bluetooth-measure.c")
+  list(APPEND os_external_inputs "${os_root}/apps/os/bluetooth-measure.c")
+endif()
+if(SUNSTONE_BLUETOOTH)
+  include("${CMAKE_CURRENT_LIST_DIR}/bluetooth.cmake")
+endif()
 # The OS image's layout: text, read-only data with the boot record, RAM and the application image area.
 apply_build_patch("${os_build}/link-os.ld" "${os_root}/apps/os/link.ld" "${os_root}/apps/os/link.patch")
 list(APPEND os_patches "${os_root}/apps/os/link.patch")
@@ -238,7 +259,6 @@ list(APPEND os_generated "${os_build}/link-os.ld")
 # PHY tables taken from the pinned vendor source, the xHCI adapter, and the input, serial and camera class services,
 # which call the OS's USB service (apps/os/usb-service.c). The host's exports are namespaced (apps/os/host-symbols.h)
 # so that they never meet the USB0 device stack's.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(os_usb_host "${os_build}/usb-host")
 file(MAKE_DIRECTORY "${os_usb_host}")
 apply_build_patch("${os_usb_host}/hub-native.c" "${TINYUSB_DIR}/src/host/hub.c" "${os_root}/drivers/usb/host/hub.patch")
@@ -298,43 +318,8 @@ list(APPEND os_host_inputs ${os_host_headers})
 # The radio service is in every image: the board's radio composition (apps/os/board-radio.c), built on the radio owner task
 # at the service's first open from the files under /sunstone/firmware/ on the volume (apps/os/radio.c).
 list(APPEND os_added apps/os/radio.c drivers/net/a733_radio_events.c)
-if(SUNSTONE_A733_BLUETOOTH_MEASURE)
-  if(SUNSTONE_IRQ_COUNT OR SUNSTONE_LATENCY)
-    message(FATAL_ERROR "Bluetooth measurements need an image without other IRQ measurement modes")
-  endif()
-  list(APPEND os_added apps/os/bluetooth-measure.c)
-endif()
 # The radio owner's progress observer and the Wi-Fi settings on the card.
 list(APPEND os_added apps/os/wifi_card.c apps/os/wifi-card-format.c apps/os/radio_scan.c apps/os/os-locale.c apps/os/settings-lock.c)
-# The Bluetooth controller service runs on the radio owner (apps/os/bluetooth.c, docs/designs/bluetooth-bringup.md).
-# It is in every image and starts on its first open.
-list(APPEND os_added apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
-  drivers/bluetooth/bt_unique.c drivers/bluetooth/bt_gatt.c drivers/bluetooth/bt_gatts.c
-  drivers/bluetooth/bt_le_security.c drivers/bluetooth/bt_smp.c drivers/bluetooth/bt_smp_crypto.c
-  drivers/bluetooth/sunstone_ble_bonds.c drivers/bluetooth/sunstone_hogp.c)
-# Bluetooth can pair before the Wi-Fi supplicant has an allocation context.
-file(READ "${os_root}/sources.lock.json" os_source_lock)
-string(JSON os_tinycrypt_dir GET "${os_source_lock}" bluetooth-tinycrypt directory)
-string(JSON os_tinycrypt_files GET "${os_source_lock}" bluetooth-tinycrypt files)
-string(JSON os_tinycrypt_count LENGTH "${os_tinycrypt_files}")
-math(EXPR os_tinycrypt_last "${os_tinycrypt_count}-1")
-set(os_tinycrypt "${SUNSTONE_SOURCE_CACHE}/${os_tinycrypt_dir}")
-if(NOT IS_DIRECTORY "${os_tinycrypt}")
-  message(FATAL_ERROR "Fetch the Bluetooth AES backend with tools/fetch-sources.py bluetooth-tinycrypt")
-endif()
-foreach(index RANGE 0 ${os_tinycrypt_last})
-  string(JSON name MEMBER "${os_tinycrypt_files}" ${index})
-  string(JSON expected GET "${os_tinycrypt_files}" "${name}")
-  set(input "${os_tinycrypt}/${name}")
-  file(SHA256 "${input}" actual)
-  if(NOT actual STREQUAL expected)
-    message(FATAL_ERROR "Pinned Bluetooth AES backend differs: ${name}")
-  endif()
-  list(APPEND os_external_inputs "${input}")
-  if(name MATCHES "\\.c$")
-    list(APPEND os_sources "${input}")
-  endif()
-endforeach()
 # The data stage's measurement peer (tools/lan_peer.py) is found by a UDP broadcast. Some access points drop
 # broadcasts between stations; a build for such a network names the peer's IPv4 address here, and each second ask
 # goes to it. Leave it empty in any build whose image is kept or shared: the address is the local network's.
@@ -410,66 +395,6 @@ list(APPEND os_external_inputs ${os_npu_headers}
   "${os_root}/platform/a733/npu_irq.c" "${os_root}/include/a733_npu_irq.h"
   "${os_root}/drivers/npu/nbg_command.h")
 set(os_include_dirs)
-# The Bluetooth controller service's Classic profiles, in every image: the BR/EDR workers, their pinned
-# Zephyr security sources and the HFP gateway's mSBC codec with its pinned libsbc sources, all in the core with the
-# controller service on the radio owner (docs/designs/bluetooth-bringup.md). The pins are in drivers/bluetooth.
-set(SUNSTONE_BT_SECURITY_DIR "" CACHE PATH "Pinned Zephyr BR/EDR security source directory")
-set(SUNSTONE_BT_SBC_DIR "" CACHE PATH "Pinned BlueZ libsbc2.0 source directory")
-set(os_sbc_sources)
-if(NOT (SUNSTONE_BT_SECURITY_DIR AND SUNSTONE_BT_SBC_DIR))
-  message(FATAL_ERROR "The OS image links the Classic profiles: name the pinned Bluetooth security and SBC inputs "
-    "(SUNSTONE_BT_SECURITY_DIR, SUNSTONE_BT_SBC_DIR)")
-endif()
-list(APPEND os_added apps/os/bluetooth-classic.c apps/os/bluetooth-classic-audio.c
-  apps/os/bluetooth-classic-hfp.c
-  drivers/bluetooth/bt_security.c drivers/bluetooth/bt_acl.c drivers/bluetooth/bt_l2cap.c
-  drivers/bluetooth/bt_sdp.c drivers/bluetooth/bt_sdp_server.c drivers/bluetooth/bt_rfcomm.c
-  drivers/bluetooth/bt_hfp_ag.c drivers/bluetooth/bt_sco.c
-  drivers/bluetooth/bt_hid_host.c drivers/bluetooth/bt_spp.c
-  drivers/bluetooth/bt_classic_inquiry.c drivers/bluetooth/bt_avdtp.c drivers/bluetooth/bt_avrcp.c
-  drivers/bluetooth/bt_msbc.c)
-list(APPEND os_external_inputs
-  "${os_root}/apps/os/bluetooth-classic.h" "${os_root}/apps/os/bluetooth-classic-audio.h"
-  "${os_root}/apps/os/bluetooth-classic-hfp.h"
-  "${os_root}/include/sunstone_classic.h"
-  "${os_root}/include/sunstone_bonds.h")
-set(os_bluetooth "${os_build}/bluetooth")
-execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/drivers/bluetooth/security-source.py"
-  --source "${SUNSTONE_BT_SECURITY_DIR}" --output "${os_bluetooth}" RESULT_VARIABLE os_security_status)
-if(NOT os_security_status EQUAL 0)
-  message(FATAL_ERROR "Pinned Bluetooth security source verification failed")
-endif()
-file(READ "${os_root}/drivers/bluetooth/security-source.json" os_security_record)
-string(JSON os_security_count LENGTH "${os_security_record}" sources)
-math(EXPR os_security_last "${os_security_count}-1")
-foreach(index RANGE 0 ${os_security_last})
-  string(JSON name MEMBER "${os_security_record}" sources ${index})
-  list(APPEND os_external_inputs "${SUNSTONE_BT_SECURITY_DIR}/${name}")
-endforeach()
-list(APPEND os_sources "${os_bluetooth}/zephyr-ssp.c" "${os_bluetooth}/zephyr-keys_br.c"
-  "${os_bluetooth}/zephyr-security-level.c")
-list(APPEND os_external_inputs "${os_root}/drivers/bluetooth/security-source.json"
-  "${os_root}/drivers/bluetooth/security-source.py"
-  "${os_bluetooth}/zephyr-security-wire.h")
-# The pinned libsbc sources, checked against drivers/bluetooth/msbc-source.json.
-file(READ "${os_root}/drivers/bluetooth/msbc-source.json" os_sbc_manifest)
-string(JSON os_sbc_count LENGTH "${os_sbc_manifest}" sources)
-math(EXPR os_sbc_last "${os_sbc_count}-1")
-foreach(index RANGE 0 ${os_sbc_last})
-  string(JSON name GET "${os_sbc_manifest}" sources ${index} path)
-  string(JSON expected GET "${os_sbc_manifest}" sources ${index} sha256)
-  file(SHA256 "${SUNSTONE_BT_SBC_DIR}/${name}" actual)
-  if(NOT actual STREQUAL expected)
-    message(FATAL_ERROR "Pinned libsbc input differs: ${name}")
-  endif()
-  list(APPEND os_external_inputs "${SUNSTONE_BT_SBC_DIR}/${name}")
-endforeach()
-list(APPEND os_external_inputs "${os_root}/drivers/bluetooth/msbc-source.json")
-# The libsbc license (LGPL-2.1-or-later) and its pinned source record stay beside the build that links the codec.
-file(COPY "${SUNSTONE_BT_SBC_DIR}/COPYING.LIB" "${os_root}/drivers/bluetooth/msbc-source.json"
-  DESTINATION "${os_bluetooth}/msbc-license")
-set(os_sbc_sources "${SUNSTONE_BT_SBC_DIR}/sbc/sbc.c" "${SUNSTONE_BT_SBC_DIR}/sbc/sbc_primitives.c")
-list(APPEND os_sources ${os_sbc_sources})
 # A76 placement, the CPU clock owner and the performance-mode service are in every image; the top operating points come
 # from the chip's speed bin (apps/os/cpu.c). The admission record reads the CPU clock words once before the scheduler.
 list(APPEND os_added apps/os/cpu.c drivers/clock/a733_cpu_clock.c apps/os/perf.c drivers/power/a733_perf_mode.c)
@@ -589,6 +514,11 @@ list(APPEND os_sources ${os_added} ${os_network_task})
 list(REMOVE_DUPLICATES os_sources)
 add_library(sunstone-a733-os-core OBJECT EXCLUDE_FROM_ALL ${os_sources})
 target_compile_definitions(sunstone-a733-os-core INTERFACE ${os_omitted})
+set_property(SOURCE "${os_root}/apps/os/obs-devices.c" "${os_root}/apps/os/ssh-info.c"
+  APPEND PROPERTY COMPILE_DEFINITIONS ${os_omitted})
+if(SUNSTONE_A733_BLUETOOTH_MEASURE)
+  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
+endif()
 
 # Either codec needs the shared video unit. Each codec publishes its startup entry to the image tables.
 add_library(sunstone-a733-os-video-core OBJECT EXCLUDE_FROM_ALL
@@ -639,11 +569,13 @@ if(EXISTS "${os_monocypher}/monocypher.c")
     network/ssh/ssh_identity.c
     # The board's settings commands, which the service runs in a task of its own for every application.
     apps/os/ssh-settings.c apps/os/ssh-wifi-settings.c)
-  # The bt command declares the image's BLE central. An application with its own declaration cannot share it.
-  set(os_ssh_bt "${os_root}/apps/os/ssh-bluetooth-settings.c")
-  add_library(sunstone-a733-os-ssh-bluetooth OBJECT EXCLUDE_FROM_ALL "${os_ssh_bt}")
-  target_link_libraries(sunstone-a733-os-ssh-bluetooth PRIVATE sunstone-os-settings)
-  target_include_directories(sunstone-a733-os-ssh-bluetooth PRIVATE "${os_root}/network" "${os_root}/network/ssh")
+  if(SUNSTONE_BLUETOOTH)
+    # The bt command declares the image's BLE central. An application with its own declaration cannot share it.
+    set(os_ssh_bt "${os_root}/apps/os/ssh-bluetooth-settings.c")
+    add_library(sunstone-a733-os-ssh-bluetooth OBJECT EXCLUDE_FROM_ALL "${os_ssh_bt}")
+    target_link_libraries(sunstone-a733-os-ssh-bluetooth PRIVATE sunstone-os-settings)
+    target_include_directories(sunstone-a733-os-ssh-bluetooth PRIVATE "${os_root}/network" "${os_root}/network/ssh")
+  endif()
   list(TRANSFORM os_ssh_sources PREPEND "${os_root}/")
   list(APPEND os_ssh_sources "${os_monocypher}/monocypher.c" "${os_monocypher}/optional/monocypher-ed25519.c")
   add_library(sunstone-a733-os-ssh OBJECT EXCLUDE_FROM_ALL ${os_ssh_sources})
@@ -745,29 +677,6 @@ target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_SYSINFO=1 SUNS
   SUNSTONE_SYSINFO_ACCOUNT=1 SUNSTONE_SYSINFO_NET=1
   "$<$<BOOL:${SUNSTONE_SYSINFO_NO_RT_TASK_TIME}>:SUNSTONE_SYSINFO_NO_RT_TASK_TIME=1>")
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_SYSINFO=1)
-target_include_directories(sunstone-a733-os-core PRIVATE "${os_tinycrypt}/lib/include")
-if(SUNSTONE_A733_BLUETOOTH_MEASURE)
-  target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)
-endif()
-set(SUNSTONE_A733_BLUETOOTH_UART_BAUD "3125000" CACHE STRING "OS Bluetooth UART baud rate (default 3125000; empty also selects 3125000)")
-set(bt_uart_baud "${SUNSTONE_A733_BLUETOOTH_UART_BAUD}")
-if(bt_uart_baud STREQUAL "")
-  set(bt_uart_baud "3125000")
-endif()
-if(NOT bt_uart_baud MATCHES "^[1-9][0-9]+$"
-   OR bt_uart_baud LESS 1500000 OR bt_uart_baud GREATER 3250000)
-  message(FATAL_ERROR "Bluetooth UART rate selection needs a rate from 1500000 to 3250000 baud")
-endif()
-# A733 APB_UART can divide either nominal PLL_PERI0 leaf by an integer from one through 32.
-math(EXPR bt_uart_clock "16 * ${bt_uart_baud}")
-math(EXPR bt_uart_480_rem "480000000 % ${bt_uart_clock}")
-math(EXPR bt_uart_600_rem "600000000 % ${bt_uart_clock}")
-if(NOT bt_uart_480_rem EQUAL 0 AND NOT bt_uart_600_rem EQUAL 0)
-  message(FATAL_ERROR "The Bluetooth baud rate needs an exact divisor of a nominal APB_UART parent")
-endif()
-target_compile_definitions(sunstone-a733-os-core PRIVATE
-  SUNSTONE_A733_BLUETOOTH_UART_BAUD=${bt_uart_baud})
-target_include_directories(sunstone-a733-os-core PRIVATE "${os_bluetooth}")
 if(SUNSTONE_A733_CPU_TOPOLOGY)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_CPU_TOPOLOGY=1)
 endif()
@@ -777,11 +686,6 @@ endif()
 if(os_include_dirs)
   target_include_directories(sunstone-a733-os-core PRIVATE ${os_include_dirs})
 endif()
-# The HFP gateway's wideband codec (drivers/bluetooth/bt_msbc.c) and its pinned libsbc are in the core with the other
-# Classic workers.
-target_include_directories(sunstone-a733-os-core PRIVATE "${SUNSTONE_BT_SBC_DIR}")
-set_source_files_properties(${os_sbc_sources} TARGET_DIRECTORY sunstone-a733-os-core
-  PROPERTIES COMPILE_DEFINITIONS SBC_HIGH_PRECISION=1 COMPILE_OPTIONS "-iquote;${SUNSTONE_BT_SBC_DIR}/sbc")
 target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwip" "${lwip_port_headers}" "${os_lwip}/include"
   "${os_root}/network/ssh")
 # lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
@@ -900,6 +804,10 @@ foreach(property COMPILE_OPTIONS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE
   endif()
 endforeach()
 target_compile_definitions(sunstone-os-settings INTERFACE SUNSTONE_USB_LEDGER_MEMORY=1)
+if(SUNSTONE_BLUETOOTH)
+  # Include the controller rate in the image identity, which hashes the shared settings.
+  target_compile_definitions(sunstone-os-settings INTERFACE SUNSTONE_A733_BLUETOOTH_UART_BAUD=${bt_uart_baud})
+endif()
 include("${CMAKE_CURRENT_LIST_DIR}/usb-host-devices.cmake")
 sunstone_usb_host_devices(sunstone-a733-os-core a733-os-usb2-host sunstone-os-settings)
 # Keep libraries with their existing device owner. The main core is built even

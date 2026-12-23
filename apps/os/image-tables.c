@@ -193,7 +193,7 @@ const struct a733_irq_route a733_irq_routes[] = {
     /* UART1: the Bluetooth controller service's H4 port (apps/os/bluetooth.c). The service runs on the radio owner;
      * in elastic pool mode the line routes statically to core 0 (A733_SMP_BLUETOOTH_IRQ_CORE) and the handler wakes
      * the owner across cores under the kernel's interrupt lock. */
-    {35,A733_SMP_BLUETOOTH_IRQ_CORE,0xd8,os_bluetooth_irq},
+    OS_WITH_BLUETOOTH({35,A733_SMP_BLUETOOTH_IRQ_CORE,0xd8,os_bluetooth_irq},)
     /* Every linked service's line is routed here, and each owner enables its line at start or at open. A line whose owner
      * never starts stays quiet: its controller is unpowered or held in reset until the owner starts it. The radio module's
      * line goes to A733_SMP_RADIO_IRQ_CORE, the radio owner's core unless the build splits them; the handler notifies the

@@ -41,7 +41,11 @@
 #else
 #define OS_WITH_SSH(...)
 #endif
-/* The four independent device groups can also be left out of the image entirely. */
+#ifdef SUNSTONE_OMIT_BLUETOOTH
+#define OS_WITH_BLUETOOTH(...)
+#else
+#define OS_WITH_BLUETOOTH OS_ALWAYS
+#endif
 #ifdef SUNSTONE_OMIT_DISPLAY
 #define OS_WITH_DISPLAY(...)
 #else
@@ -89,7 +93,7 @@
     X(AUDIO, "audio", os_audio, os_capture_start, OS_ALWAYS, 0, OS_OPTIONAL) \
     X(DMA, "dma", os_dma, os_dma_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(RADIO, "radio", os_radio, os_radio_start, OS_ALWAYS, 0, OS_OPTIONAL) \
-    X(BLUETOOTH, "bluetooth", os_bluetooth, os_bluetooth_start, OS_ALWAYS, 0, OS_OPTIONAL) \
+    X(BLUETOOTH, "bluetooth", os_bluetooth, os_bluetooth_start, OS_WITH_BLUETOOTH, 0, OS_OPTIONAL) \
     X(I2C, "i2c", os_i2c, os_i2c_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(SERIAL, "serial", os_serial, os_serial_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(HIO, "hio", os_hio, os_hio_start, OS_ALWAYS, 1, OS_OPTIONAL) \

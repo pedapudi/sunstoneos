@@ -502,7 +502,9 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("net", "show Wi-Fi, SSH service status and socket counts; -a lists every socket", "[-a] [OBJECT]"),
     {.name="wifi", .help="show the Wi-Fi network, signal, channel, address and time online",
      .step=wifi_step, .stop=wifi_stop, .usage="[status]"},
+#ifndef SUNSTONE_OMIT_BLUETOOTH
     CMD("bt", "show Bluetooth controller state", VIEW),
+#endif
     CMD("dmesg", "show retained boot and runtime messages", ""),
     CMD("log", "read the log (follow with -f over SSH only)", "[-f [-i SECONDS]]"),
     {.name="reboot", .help="stop the board and boot the card again; reboot usb returns to the USB loader", .step=stop_step, .usage="[usb]"},
