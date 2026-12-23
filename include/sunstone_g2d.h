@@ -100,7 +100,7 @@ struct ss_g2d_closed {
 };
 /* A surface: width by height pixels starting offset bytes into memory the application took with ss_memory_acquire
  * (sunstone_app.h); base is the address that call returned. Rows are stride bytes apart. The output's memory must be
- * writable.
+ * writable. Each surface must fit in its allocation, including all stride bytes of the final row.
  * format is one of the eight 32-bit RGB orders (0 ARGB8888 to 7 BGRX8888, the vendor's codes), 4 bytes a pixel, or a
  * YUV format, a source of SS_G2D_CONVERT only. SS_G2D_FORMAT_NV16 has one byte of luma a pixel at offset, and a
  * second plane of interleaved chroma pairs, one pair for two pixels, chroma_stride bytes a row, at chroma_offset in
@@ -141,27 +141,28 @@ enum { SS_G2D_CSC_BT601_LIMITED = 1, SS_G2D_CSC_BT601_FULL = 2, SS_G2D_CSC_BT709
 /* One operation. The rest of the output is unchanged. From submission until
  * completion or fault drain, the application must leave the source bytes and
  * every 64-byte cache line intersecting the output rectangle unwritten.
+ * Fill and blit rectangles can span up to 2048 pixels per axis on larger surfaces.
  * - Fill writes color (ARGB, 32 bits) to the w by h rectangle at dx, dy of an ARGB8888 output; source, sx and sy are
  *   zero.
  * - Blit copies the w by h rectangle at sx, sy of the source to dx, dy of the output, converting from the source's
- *   format to the output's (the native builder's copy). The source and the output have the same width,
- *   height and stride; they may name the same memory. color is zero. The engine reads the source through a read-only
- *   mapping. A source pixel whose alpha byte is 0 is written as 0x00000000: use a blit where alpha is coverage. What a
+ *   format to the output's. Each surface has its own width, height and stride. The rectangles may share
+ *   an allocation. Results are undefined if they overlap. color is zero.
+ *   A source pixel whose alpha byte is 0 is written as 0x00000000. Use a blit where alpha is coverage. What a
  *   conversion writes to an X byte (formats 4 to 7) is not yet established on the board.
  * - Rotate copies the w by h rectangle at sx, sy of the source to dx, dy of the output through the rotate module
  *   (docs/g2d-os.md#rotate-module). Rotate clockwise by degrees (0, 90, 180 or 270), then apply flip in the
  *   output rectangle. SS_G2D_FLIP_H reverses columns and SS_G2D_FLIP_V reverses rows. For a 90-degree turn
  *   with SS_G2D_FLIP_H, source pixel (x, y) maps to (y, x) relative to the rectangle origins.
  *   The source and output share a format but each has its own width, height and stride.
- *   The output rectangle is h by w for 90 and 270 degrees. The output stride
+ *   The rectangle can span up to 4096 pixels per axis. The output size is h by w for 90 and 270 degrees. The output stride
  *   is a multiple of 8 bytes. color is zero, and the result is undefined where the two rectangles share memory.
  *   Every pixel is copied exactly, its alpha byte included: a rotate at 0 degrees is the exact copy, for camera
  *   frames and packed sensor data.
  * - Convert reads the w by h rectangle at sx, sy of a YUV source, converts it from the colour space csc
  *   (SS_G2D_CSC_*) to the output's RGB order, and scales it to the ow by oh rectangle at dx, dy of the output
- *   (docs/g2d-os.md#camera-frame-conversion). sx is even. A packed source's w is even and at most 2048, and its
- *   downscale ratio must be below 16 in both directions. YU12 also requires even sy, disjoint source and output
- *   surfaces, input up to 7680 and output up to 2048 pixels per axis and output/input ratios from 1/16 to 32.
+ *   (docs/g2d-os.md#camera-frame-conversion). Each axis allows up to 7680 input and 2048 output pixels
+ *   with an output/input ratio from 1/16 to 32. sx is even. A packed source's w is even and at most 2048,
+ *   and its downscale ratio must be below 16 in both directions. YU12 also requires even sy and disjoint surfaces.
  *   color, degrees and flip are zero.
  * degrees and flip are zero for a fill and a blit; ow, oh and csc are zero for every operation but a convert. */
 struct ss_g2d_job {

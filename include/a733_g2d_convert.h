@@ -24,8 +24,6 @@
 #define A733_G2D_YUV422_PACKED_FIRST UINT32_C(0x20)
 #define A733_G2D_YUV422_PACKED_LAST UINT32_C(0x23)
 #define A733_G2D_YUV420_PLANAR UINT32_C(0x2a)
-/* The size fields hold the size minus one in 13 bits. */
-#define A733_G2D_CONVERT_MAX 8192u
 /* The scaler's widest input after the coarse decimation (g2d_ovl_v_calc_coarse). */
 #define A733_G2D_VSU_MAX_INPUT 2048u
 /* The four YUV-to-RGB tables, by the source's colour space; the RGB output is full range. */
@@ -48,10 +46,10 @@ const int32_t *a733_g2d_csc_table(uint32_t csc);
 /* The command page into memory (capacity 4096, 32-byte aligned) for the page at device address rcq_iova (4096-byte
  * aligned). 1, or 0 with nothing written for a job the vendor refuses or the registers cannot hold:
  * - a format other than planar 4:2:0 or the semi-planar and packed 4:2:2 codes, an out_format above 7, an unknown csc;
- * - w, h, ow or oh 0 or above 8192; an odd sx (the chroma pair would split);
+ * - sizes or ratios outside A733 Manual 14.5, or an odd sx (the chroma pair would split);
  * - a packed source with an odd w, a w above 2048 (the vendor decimates no packed source, and the scaler reads at most
  *   2048 columns), or a chroma address or stride;
- * - planar 4:2:0 with an odd sy, or with sizes or ratios outside the A733 manual section 14.5 limits;
+ * - planar 4:2:0 with an odd sy;
  * - a stride narrower than its rectangle (chroma bytes per row are ceil(w/2) for each planar channel,
  *   twice that for interleaved pairs), or cr set for 4:2:2;
  * - an address not 4-byte aligned, or a rectangle's first byte at or above 2^32. */

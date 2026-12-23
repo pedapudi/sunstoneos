@@ -44,7 +44,8 @@ def main():
         baseline[name] = dict(path=destination, sha256=hashlib.sha256(source).hexdigest())
     cc = str(harness.CLANG)
     common = [cc, '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-              *harness.SANITIZE, '-ffunction-sections', '-fdata-sections',
+              '-DA733_G2D_SOURCE_IOVA=0x10000000', '-DA733_G2D_OUTPUT_IOVA=0x10400000',
+              '-DA733_G2D_RCQ_IOVA=0x10800000', *harness.SANITIZE, '-ffunction-sections', '-fdata-sections',
               '-I'+str(ROOT/'include'), '-I'+str(ROOT/'drivers/g2d')]
     previous = args.output/'previous.o'
     # The baseline driver named the operation record a733_g2d_session; it uses only the operation words.
@@ -52,7 +53,7 @@ def main():
          str(baseline[G2D]['path']), '-o', str(previous)])
     fixture = ROOT/'checks/display-command-admission.c'
     old = args.output/'baseline-check'
-    run([common[0], '-Da733_g2d_session=a733_g2d_operation', *common[1:], str(fixture),
+    run([common[0], '-DCHECK_BASELINE', '-Da733_g2d_session=a733_g2d_operation', *common[1:], str(fixture),
          str(baseline[G2D]['path']),
          str(previous), '-Wl,--gc-sections', '-o', str(old)])
     run([str(old), 'overlap'], expected_failure=True)

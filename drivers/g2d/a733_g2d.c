@@ -186,15 +186,15 @@ static void block(uint8_t *memory,uint32_t rcq,unsigned h,unsigned at,unsigned s
     struct head *head=(void *)memory;
     head[h]=(struct head){rcq+at,size,1,offset};
 }
-int a733_g2d_commands(void *memory,size_t capacity,const struct a733_g2d_operation *s)
-{
-    return a733_g2d_commands_at(memory,capacity,s,A733_G2D_SOURCE_IOVA,A733_G2D_OUTPUT_IOVA,A733_G2D_RCQ_IOVA);
-}
 int a733_g2d_commands_at(void *memory,size_t capacity,const struct a733_g2d_operation *s,
     uint32_t source_iova,uint32_t output_iova,uint32_t rcq_iova)
 {
     if(!memory||(uintptr_t)memory%32||capacity!=4096||(rcq_iova&4095)||(source_iova&3)||(output_iova&3)||
        a733_ranges_overlap_or_wrap(memory,capacity,s,sizeof(*s))||!a733_g2d_geometry_valid(s))return 0;
+    /* Only low address words are programmed. Both complete surface spans
+     * must fit, including the last row, before computing either origin. */
+    if((uint64_t)s->stride*s->height>(UINT64_C(1)<<32)-output_iova||
+       (uint64_t)s->source_stride*s->source_height>(UINT64_C(1)<<32)-source_iova)return 0;
     memset(memory,0,capacity);uint8_t *p=memory;
     struct g2d_mixer_ovl_v_reg *v=(void *)(p+128);
     struct g2d_mixer_bld_reg *b=(void *)(p+384);
@@ -209,8 +209,8 @@ int a733_g2d_commands_at(void *memory,size_t capacity,const struct a733_g2d_oper
     /* g2d_vlayer_set: format, alpha mode, plane alpha and enable. */
     v->ovl_attr.dwval=UINT32_C(0xff000001)|(s->op==1?16:0)|(s->format<<8);
     v->ovl_mem.dwval=source_size;v->ovl_winsize.dwval=source_size;
-    v->ovl_mem_pitch0=s->stride;
-    v->ovl_mem_low_addr0=source_iova+s->sy*s->stride+s->sx*4;
+    v->ovl_mem_pitch0=s->op==A733_G2D_FILL?s->stride:s->source_stride;
+    v->ovl_mem_low_addr0=source_iova+s->sy*s->source_stride+s->sx*4;
     v->ovl_fill_color=s->color;
     b->bld_en_ctrl.dwval=0x101;b->mem_size[0].dwval=size;
     b->out_size.dwval=size;b->bld_ctrl.dwval=0x00010001; /* COPY */
@@ -221,13 +221,13 @@ int a733_g2d_commands_at(void *memory,size_t capacity,const struct a733_g2d_oper
         _Static_assert(sizeof(*u)==32,"UI2 RCQ slot ends before VSU");
         u->ovl_attr.dwval=UINT32_C(0xff000011);
         u->ovl_mem.dwval=size;u->ovl_winsize.dwval=size;
-        u->ovl_mem_pitch0=s->stride;u->ovl_fill_color=s->color;
+        u->ovl_mem_pitch0=s->source_stride;u->ovl_fill_color=s->color;
         if(s->op==A733_G2D_SRCOVER_IMAGE){
             /* G2D_MIXER_ALPHA multiplies foreground pixel and plane alpha.
              * The background reads its per-pixel alpha from the same upload. */
             v->ovl_attr.dwval=(s->alpha<<24)|4|1;
             u->ovl_attr.dwval=UINT32_C(0xff000001);
-            u->ovl_mem_low_addr0=source_iova+s->by*s->stride+s->bx*4;
+            u->ovl_mem_low_addr0=source_iova+s->by*s->source_stride+s->bx*4;
         }
         b->bld_en_ctrl.dwval=0x301;b->mem_size[1].dwval=size;
         b->bld_ctrl.dwval=0x03010301; /* SRCOVER; straight output. */

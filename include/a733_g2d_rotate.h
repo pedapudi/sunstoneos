@@ -16,8 +16,8 @@
 /* ROT_INT: the finish-interrupt enable (bit 16) and the finish status (bit 0, cleared by writing the read word back). */
 #define A733_G2D_ROT_INT_ENABLE UINT32_C(0x10000)
 #define A733_G2D_ROT_INT_DONE UINT32_C(1)
-/* The size fields hold w - 1 and h - 1 in 13 bits. */
-#define A733_G2D_ROT_MAX 8192u
+/* A733 User Manual 14.5 limits rotation to 4096 pixels per axis. */
+#define A733_G2D_ROT_MAX 4096u
 #define A733_G2D_ROT_FLIP_H 1u
 #define A733_G2D_ROT_FLIP_V 2u
 /* 24 words: the control word, the format, the size, 3 pitches, 6 address words, the output size, 3 pitches,
@@ -37,7 +37,7 @@ struct a733_g2d_rotate {
 /* The words of the job into out, A733_G2D_ROT_WORDS of them, offsets relative to the G2D base; the count, or 0 for a
  * job the vendor refuses or the registers cannot hold, with out unchanged:
  * - a format above 7, degrees other than 0, 90, 180 or 270, a flip above 3;
- * - w or h 0 or above 8192, or a rectangle wider than its stride;
+ * - w or h 0 or above 4096, or a rectangle wider than its stride;
  * - an input or output origin not 4-byte aligned, or an output stride not 8-byte aligned (both refused by the
  *   vendor, g2d_rotate.c 223-226, 296-299 and 314-317);
  * - an origin at or above 2^40. */
