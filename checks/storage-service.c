@@ -27,7 +27,6 @@
 
 static FILE *disk;
 static uint64_t sectors;
-/* Nine files, beyond the eight buffers of the FAT layer's legacy initializer, all open at once with nothing declared. */
 enum { FILE_SLOTS = 9, FLUSH_BYTES = 8192 };
 static unsigned writes, reads, behind_writes;
 static bool flight;
