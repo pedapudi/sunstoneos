@@ -3,6 +3,11 @@
 /* The buffers and IOVA spans that checks/hevc-decode-model.c hands the decoder binding: the storage of the retired
  * standalone HEVC image, kept as the model's fixture. */
 #include "a733_video_hevc.h"
+/* Measured VGA fixture sizes, independent of the driver layout. */
+#define A733_HEVC_INPUT_SLOT 262144u
+#define A733_HEVC_OUTPUT_SLOT 462848u
+#define A733_HEVC_MV_SLOT 16384u
+#define A733_HEVC_PICTURE_BYTES 460800u
 #include "a733_iommu.h"
 #include "device_memory_pool.h"
 /* Write-back RAM holds the upload and the two copied pictures; the CPU alone

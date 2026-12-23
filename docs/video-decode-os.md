@@ -192,7 +192,7 @@ reports the visible width, height and byte count per picture.
 | Codec | Input | Output per picture | `first_picture_bytes` |
 | --- | --- | --- | --- |
 | H.264 Baseline or High | Up to 16 progressive pictures per call, coded through 1920 × 1088 | Packed YU12, 3 bytes per 2 visible pixels | 0 |
-| HEVC Main 8-bit | 640 × 480 IDR with optional P | 460,800 bytes of packed NV12 | `input_bytes` for an IDR alone, otherwise the offset of the P start code |
+| HEVC Main 8-bit | VPS, SPS, PPS and IDR with optional P, then one P per call | Packed NV12, 1.5 bytes per pixel | Input length for IDR alone, P start code offset for a pair, zero for continuation |
 
 H.264 accepts one CAVLC slice per picture. It supports one short-term
 reference, consecutive frame numbers, picture order count type 2 or

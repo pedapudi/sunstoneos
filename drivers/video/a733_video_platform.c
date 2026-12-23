@@ -597,7 +597,7 @@ static int hevc_prepare(void *v,uint64_t t,const struct a733_hevc_job *j,uint64_
 {
     struct a733_hevc_platform *p=v;
     if(!p||!j||!p->bound||!hevc_same_job(&p->job,j))return -1;
-    return prepare(&p->decoder,t,&p->job,d,4,0);
+    return prepare(&p->decoder,t,&p->job,d,4,j->plan.width);
 }
 static int hevc_read(void *v,uint64_t t,uint32_t off,uint32_t *x,uint64_t d)
 {struct a733_hevc_platform *p=v;return codec_read(&p->decoder,t,off,x,d,off==0x538||off==0x53c);}

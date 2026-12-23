@@ -82,7 +82,13 @@ def main():
     model=out/'hevc-decode-model'
     run(flags+['-Wall','-Wextra','-Werror','-Wl,--gc-sections',*[ROOT/x for x in SOURCES],*objects,'-o',model],out/'build.log')
     trace_path=out/'trace.json'
-    stdout=run([model,clip,first,trace_path],out/'model.log')
+    hd=out/'three.hevc'
+    run([a.ffmpeg,'-nostdin','-v','error','-f','lavfi','-i','testsrc2=size=2048x1080:rate=6',
+        '-frames:v','3','-c:v','libx265','-x265-params',
+        'pools=none:frame-threads=1:bframes=0:ref=1:weightp=0:wpp=0:info=0:scenecut=0','-f','hevc',hd],out/'encode.log')
+    offsets=[m.start() for m in re.finditer(b'\0\0\0?\1\x02\x01',hd.read_bytes())]
+    assert len(offsets)==2
+    stdout=run([model,clip,first,trace_path,hd,*offsets],out/'model.log')
     trace=json.loads(trace_path.read_text());pictures=trace['pictures'];buffers=trace['buffers']
     slices,sps=slice_headers(a.ffmpeg,clip,out/'trace-headers.log')
     assert len(slices)==2 and len(pictures)==2

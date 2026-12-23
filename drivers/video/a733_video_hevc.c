@@ -15,10 +15,10 @@ static int read_reg(struct a733_hevc_run *r,uint32_t off,uint32_t *value)
 static uint32_t pages(uint32_t n){return (n+4095u)&~4095u;}
 int a733_hevc_layout(const struct a733_hevc_plan *p,struct a733_hevc_layout *l)
 {
- /* CedarC h265_register.c selects the wide VE mode at 2048. The A733
-  * datasheet bounds height at 4352. CTB64 and these bounds keep all
-  * lengths below 32 bits, including the padded linear NV12 picture. */
- if(!p||!l||!p->width||p->width>=2048||!p->height||p->height>4352||
+ /* The A733 datasheet specifies up to 8192 by 4352. CedarC uses
+  * 13-bit picture dimensions, so omit width 8192. With CTB64 this
+  * gives at most 128 x 68 blocks and 8192 x 4352 padded luma bytes. */
+ if(!p||!l||!p->width||p->width>=8192||!p->height||p->height>4352||
     ((p->width|p->height)&7u)||!p->count||p->count>2)return 0;
  l->stride=(p->width+31u)&~31u;
  l->luma=l->stride*((p->height+31u)&~31u);
