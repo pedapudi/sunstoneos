@@ -7,7 +7,7 @@
 struct os_volume_dir {
     struct os_volume_dir *next;
     int id;
-    struct ss_dir position;
+    struct ss_dir cursor;
 };
 
 static struct os_volume *of(void *ctx) { return ctx; }
@@ -139,7 +139,7 @@ static int files_opendir(void *ctx, const char *path)
     if (access < 0) return access;
     struct os_volume_dir *d = f->alloc(NULL, sizeof *d);
     if (!d) return -ENOMEM;
-    int rc = ss_opendir(f->volume, path, &d->position);
+    int rc = ss_opendir(f->volume, path, &d->cursor);
     if (rc < 0) { f->release(NULL, d, sizeof *d); return rc; }
     do d->id = (int)(f->next_dir++ & 0x7fffffffu); while (*find_dir(f, d->id));
     d->next = f->dirs;
@@ -152,7 +152,7 @@ static int files_readdir(void *ctx, int dir, char *name, size_t cap, struct os_f
     struct os_volume_dir *d = *find_dir(of(ctx), dir);
     if (!d) return -EBADF;
     struct ss_stat s;
-    int rc = ss_readdir(of(ctx)->volume, &d->position, name, cap, &s);
+    int rc = ss_readdir(of(ctx)->volume, &d->cursor, name, cap, &s);
     if (rc == 1) to_stat(&s, st);
     return rc;
 }
@@ -192,8 +192,15 @@ static int files_mkdir(void *ctx, const char *path)
 
 static int files_rmdir(void *ctx, const char *path)
 {
-    int rc = path_access(of(ctx), path, PATH_WRITE);
-    return rc < 0 ? rc : ss_rmdir(of(ctx)->volume, path);
+    struct os_volume *f = of(ctx);
+    uint32_t cluster = 0;
+    int rc = path_access(f, path, PATH_WRITE);
+    if (!rc) rc = os_volume_directory(f, path, &cluster);
+    if (rc < 0) return rc;
+    if (!cluster) return -ENOENT;
+    for (struct os_volume_dir *d = f->dirs; d; d = d->next)
+        if (d->cursor.position.first == cluster) return -EBUSY;
+    return ss_unlink(f->volume, path);
 }
 
 static int files_rename(void *ctx, const char *from, const char *to)

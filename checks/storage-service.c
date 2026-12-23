@@ -501,6 +501,9 @@ static void application_files(void)
     assert(listing >= 0 && ss_dir_read(listing, name, 2, NULL, NULL) == -ENAMETOOLONG && !ss_dir_close(listing));
     assert(ss_dir_open("/absent.d") == -ENOENT && ss_dir_open("/listed.bin") == -ENOTDIR);
     assert(ss_file_remove("/listed.d") == -EISDIR && ss_file_rmdir("/listed.bin") == -ENOTDIR);
+    listing = ss_dir_open("/listed.d");
+    assert(listing >= 0 && !ss_dir_read(listing, name, sizeof name, NULL, NULL));
+    assert(ss_file_rmdir("/LISTED.D") == -EBUSY && !ss_dir_close(listing));
     assert(!ss_file_remove("/listed.bin") && !ss_file_rmdir("/listed.d") && !os_storage_open_files());
     assert(ss_dir_open("/listed.d") == -ENOENT);
 }

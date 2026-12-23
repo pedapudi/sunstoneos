@@ -339,7 +339,6 @@ static int name_equal(const char *a, const char *b)
 /* The entry at position `index` of a directory sector run, in directory order. */
 struct scan {
     const char *name;              /* match by long or short name */
-    const uint8_t *sfn;            /* match by 11-byte short name */
     unsigned need;                 /* free slots wanted; 0: none */
     int found;
     struct fwr_loc loc;
@@ -408,8 +407,7 @@ static int scan_dir(struct fwr_volume *v, uint32_t dir, struct scan *sc)
                 ++sc->count;
                 int long_ok = lfn_total && lfn_expected == 0 && lfn_n == lfn_total && lfn_sum == sfn_checksum(e);
                 int match = 0;
-                if (sc->sfn) match = memcmp(sc->sfn, e, 11) == 0;
-                else if (sc->name) {
+                if (sc->name) {
                     char shown[16], longname[FWR_NAME_MAX + 1];
                     short_display(e, shown);
                     match = name_equal(sc->name, shown);
@@ -880,6 +878,14 @@ static int slot_write(struct fwr_volume *v, struct scan *sc, const struct newent
     return FWR_OK;
 }
 
+/* Until first publication, a writer reserves its name without a directory slot. */
+static int pending_name(struct fwr_volume *v, uint32_t dir, const char *name)
+{
+    for (struct fwr_file *f = v->files; f; f = f->next)
+        if (!f->has_entry && f->directory == dir && name_equal(f->name, name)) return 1;
+    return 0;
+}
+
 /* Create a directory entry for `name` in `dir`. Fails with FWR_EXISTS when the name exists. */
 static int entry_create(struct fwr_volume *v, uint32_t dir, const char *name, uint8_t attr, uint32_t first,
                         uint32_t size, struct fwr_slot *sfn_slot)
@@ -894,7 +900,7 @@ static int entry_create(struct fwr_volume *v, uint32_t dir, const char *name, ui
         make_basis(name, sfn);
         int ok = 0;
         for (unsigned tail = 1; tail < 1000000 && !ok; ++tail) {
-            uint8_t cand[11]; memcpy(cand, sfn, 11);
+            uint8_t cand[32] = {0}; memcpy(cand, sfn, 11);
             char digits[8]; unsigned nd = 0;
             for (unsigned t = tail; t; t /= 10) digits[nd++] = (char)('0' + t % 10);
             unsigned stem = 0; while (stem < 8 && cand[stem] != ' ') ++stem;
@@ -902,7 +908,10 @@ static int entry_create(struct fwr_volume *v, uint32_t dir, const char *name, ui
             memset(cand + stem, ' ', 8 - stem);
             cand[stem] = '~';
             for (unsigned k = 0; k < nd; ++k) cand[stem + 1 + k] = (uint8_t)digits[nd - 1 - k];
-            sc = (struct scan){.sfn = cand};
+            char shown[16];
+            short_display(cand, shown);
+            if (pending_name(v, dir, shown)) continue;
+            sc = (struct scan){.name = shown};
             if ((r = scan_dir(v, dir, &sc))) return r;
             if (!sc.found) { memcpy(sfn, cand, 11); ok = 1; }
         }
@@ -1008,6 +1017,7 @@ static int mkdir_transaction(struct fwr_volume *v, const char *path)
     struct scan sc = {.name = leaf};
     if ((r = scan_dir(v, dir, &sc))) return r;
     if (sc.found) return FWR_EXISTS;
+    if (pending_name(v, dir, leaf)) return FWR_BUSY;
     if ((r = begin_meta(v))) return r;
     uint32_t c;
     if ((r = alloc_one(v, &c))) return r;
@@ -1039,13 +1049,13 @@ static int unlink_transaction(struct fwr_volume *v, const char *path)
     if ((r = scan_dir(v, dir, &sc))) return r;
     if (!sc.found) return FWR_NOT_FOUND;
     if (open_file_at(v, &sc.loc.sfn)) return FWR_BUSY;
-    for (struct fwr_file *f = v->files; f; f = f->next)
-        if (f->replace_pending && f->directory == dir && name_equal(f->name, leaf)) return FWR_BUSY;
     uint32_t first = entry_cluster(sc.loc.entry);
     if (sc.loc.entry[11] & 0x10) {
         struct scan inner = {0};
         if (!first || (r = scan_dir(v, first, &inner))) return r ? r : FWR_CORRUPT;
         if (inner.count) return FWR_NOT_EMPTY;
+        for (struct fwr_file *f = v->files; f; f = f->next)
+            if (f->directory == first) return FWR_BUSY;
     }
     if ((r = entry_delete(v, &sc.loc))) return r;
     return first ? free_chain(v, first) : FWR_OK;
@@ -1085,13 +1095,17 @@ int fwr_open(struct fwr_volume *v, struct fwr_file *f, const char *path, unsigne
     memcpy(f->name, leaf, strlen(leaf) + 1);
     struct scan sc = {.name = leaf};
     if ((r = scan_dir(v, f->directory, &sc))) return r;
-    for (struct fwr_file *o = v->files; o; o = o->next)
-        if (o->directory == f->directory && name_equal(o->name, leaf)) return FWR_BUSY;
-    if (sc.found && open_file_at(v, &sc.loc.sfn)) return FWR_BUSY;      /* open under its other name */
-    if (sc.found && (sc.loc.entry[11] & 0x18)) return FWR_INVALID;      /* directory or volume label */
-    if (mode & FWR_O_REPLACE) {
-        f->replace_pending = 1;
-    } else if (sc.found) {
+    if (sc.found) {
+        if (open_file_at(v, &sc.loc.sfn)) return FWR_BUSY;
+        if (sc.loc.entry[11] & 0x18) return FWR_INVALID;
+        f->loc = sc.loc;
+        f->has_entry = 1;
+        f->replace_pending = !!(mode & FWR_O_REPLACE);
+    } else {
+        if (pending_name(v, f->directory, leaf)) return FWR_BUSY;
+        if (!(mode & (FWR_O_CREATE | FWR_O_REPLACE))) return FWR_NOT_FOUND;
+    }
+    if (sc.found && !f->replace_pending) {
         if (!(mode & FWR_O_APPEND)) return FWR_EXISTS;
         uint32_t first = entry_cluster(sc.loc.entry), size = le32(sc.loc.entry + 28);
         uint64_t needed = ((uint64_t)size + v->csize - 1) / v->csize;
@@ -1105,7 +1119,6 @@ int fwr_open(struct fwr_volume *v, struct fwr_file *f, const char *path, unsigne
             c = next;
         }
         if ((size == 0 && first) || n != needed || (first && c)) return FWR_CORRUPT;
-        f->loc = sc.loc; f->has_entry = 1;
         f->first_cluster = first; f->chained = n; f->tail = tail;
         f->synced_size = f->size = f->written_to = size;
         if (size % S) {
@@ -1113,7 +1126,7 @@ int fwr_open(struct fwr_volume *v, struct fwr_file *f, const char *path, unsigne
             size_t index = (size - size % S) % capacity;
             if ((r = dev_read(v, sec, 1, buffer + index))) return r;
         }
-    } else if (!(mode & FWR_O_CREATE)) return FWR_NOT_FOUND;
+    }
     link_file(f);
     if (prealloc_bytes && (r = fwr_preallocate(f, prealloc_bytes))) { unlink_file(f); return r; }
     return FWR_OK;
@@ -1374,27 +1387,6 @@ static int chain_new(struct fwr_file *f)
     return FWR_OK;
 }
 
-static int publish_replace(struct fwr_file *f)
-{
-    struct fwr_volume *v = f->volume;
-    struct scan sc = {.name = f->name};
-    int r = scan_dir(v, f->directory, &sc);
-    if (r) return r;
-    if (!sc.found) {
-        if ((r = entry_create(v, f->directory, f->name, 0x20, f->first_cluster, (uint32_t)f->size, &f->loc.sfn))) return r;
-    } else {
-        if (sc.loc.entry[11] & 0x18) return FWR_INVALID;
-        if (open_file_at(v, &sc.loc.sfn)) return FWR_BUSY;
-        uint32_t old = entry_cluster(sc.loc.entry);
-        if ((r = begin_meta(v))) return r;
-        f->loc = sc.loc;
-        if ((r = entry_update(v, &sc.loc.sfn, f->first_cluster, (uint32_t)f->size))) return r;   /* the one-sector switch */
-        if (old && (r = free_chain(v, old))) return r;
-    }
-    f->has_entry = 1; f->replace_pending = 0; f->synced_size = f->size;
-    return FWR_OK;
-}
-
 static int sync_transaction(struct fwr_file *f)
 {
     if (!f || f->closed) return FWR_INVALID;
@@ -1403,15 +1395,21 @@ static int sync_transaction(struct fwr_file *f)
     int r = (int)flush_data(f, 1);
     if (r < 0) return latch(f, r);
     if ((r = chain_new(f))) return latch(f, r);
-    if (f->replace_pending) r = publish_replace(f);
-    else if (!f->has_entry) {
+    if (!f->has_entry) {
         r = entry_create(v, f->directory, f->name, 0x20, f->first_cluster, (uint32_t)f->size, &f->loc.sfn);
-        if (!r) { f->has_entry = 1; f->synced_size = f->size; }
-    } else if (f->size != f->synced_size) {
+    } else if (f->replace_pending || f->size != f->synced_size) {
+        /* A zero-byte replacement has no new chain to mark the volume dirty. */
+        if (f->replace_pending && (r = begin_meta(v))) return latch(f, r);
         r = entry_update(v, &f->loc.sfn, f->first_cluster, (uint32_t)f->size);
-        if (!r) f->synced_size = f->size;
+        if (!r && f->replace_pending) {
+            uint32_t old = entry_cluster(f->loc.entry);
+            if (old) r = free_chain(v, old);
+        }
     }
     if (r) return latch(f, r);
+    f->has_entry = 1;
+    f->replace_pending = 0;
+    f->synced_size = f->size;
     v->wear.syncs++;
     return FWR_OK;
 }
@@ -1554,8 +1552,7 @@ static int rename_transaction(struct fwr_volume *v, const char *from, const char
     if ((r = scan_dir(v, d1, &dst))) return r;
     if (dst.found && src.loc.sfn.sector == dst.loc.sfn.sector && src.loc.sfn.index == dst.loc.sfn.index) return FWR_OK;
     if (open_file_at(v, &src.loc.sfn) || (dst.found && open_file_at(v, &dst.loc.sfn))) return FWR_BUSY;
-    for (struct fwr_file *f = v->files; f; f = f->next)
-        if (f->directory == d1 && (name_equal(f->name, l1) || name_equal(f->name, l2))) return FWR_BUSY;
+    if (!dst.found && pending_name(v, d2, l2)) return FWR_BUSY;
     if (dst.found && (dst.loc.entry[11] & 0x18)) return FWR_UNSUPPORTED;
     uint32_t first = entry_cluster(src.loc.entry), size = le32(src.loc.entry + 28);
     if ((r = begin_meta(v))) return r;

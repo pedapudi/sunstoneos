@@ -89,7 +89,8 @@ int ss_mkdir(struct ss_fs *, const char *path);
 int ss_stat(struct ss_fs *, const char *path, struct ss_stat *);
 /* A directory listing (opendir and readdir): the caller holds the position, so a listing takes no descriptor and needs
  * no close. ss_readdir gives the next entry other than "." and ".." with its name and status: 1, 0 at the end, or a negated
- * errno value (-ENAMETOOLONG when the name does not fit cap bytes with its NUL). */
+ * errno value. On -ENAMETOOLONG the listing advances past the entry. A buffer of FWR_NAME_MAX + 1 bytes (256)
+ * fits every name including the NUL. */
 struct ss_dir { struct fwr_dir position; };
 int ss_opendir(struct ss_fs *, const char *path, struct ss_dir *);
 int ss_readdir(struct ss_fs *, struct ss_dir *, char *name, size_t cap, struct ss_stat *);

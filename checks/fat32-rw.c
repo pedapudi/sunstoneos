@@ -515,6 +515,30 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     for (unsigned i = 0; i < LISTED; ++i) { char path[300]; snprintf(path, sizeof path, "/list/%s", listed[i]); T(ss_unlink(&fs, path) == 0, "unlink listed"); }
     T(ss_rmdir(&fs, "/list/sub") == 0 && ss_rmdir(&fs, "/list") == 0, "rmdir empty");
     T(ss_opendir(&fs, "/list", &dir) == -ENOENT, "removed directory");
+    /* The first sync publishes the name. The parent and name must survive until then. */
+    const int replace = SS_O_WRONLY | SS_O_CREAT | SS_O_TRUNC;
+    T(!ss_mkdir(&fs, "/d"), "mkdir for pending writer");
+    fd = ss_open(&fs, "/d/a", SS_O_WRONLY | SS_O_CREAT);
+    T(fd >= 3 && ss_write(&fs, fd, "A", 1) == 1, "buffer child");
+    T(ss_rmdir(&fs, "/d") == -EBUSY && ss_mkdir(&fs, "/d/A") == -EBUSY, "reserve parent and leaf");
+    T(!ss_close(&fs, fd) && !fwr_read(&v, "/d/a", 0, got, 1, &g) && g == 1 && got[0] == 'A', "publish child");
+
+    /* A generated short alias must not take a pending name or a published long name. */
+    a = ss_open(&fs, "/REPORT~1.TXT", replace);
+    b = ss_open(&fs, "/report2027.txt", replace);
+    T(a >= 3 && b >= 3 && ss_write(&fs, a, "A", 1) == 1 && ss_write(&fs, b, "B", 1) == 1, "buffer both names");
+    T(!ss_close(&fs, b) && !ss_close(&fs, a), "publish long name first");
+    T(!fwr_read(&v, "/report2027.txt", 0, got, 1, &g) && g == 1 && got[0] == 'B', "preserve long file");
+    T(!fwr_read(&v, "/REPORT~1.TXT", 0, got, 1, &g) && g == 1 && got[0] == 'A', "preserve short file");
+    a = ss_open(&fs, "/Foo~1.txt", replace);
+    T(a >= 3 && !ss_close(&fs, a) && !ss_mkdir(&fs, "/Foo .txt") &&
+      !ss_stat(&fs, "/FOO~2.TXT", &st) && st.is_directory, "skip alias matching a long name");
+
+    fd = ss_open(&fs, "/REPORT~2.TXT", SS_O_WRONLY | SS_O_TRUNC);
+    T(fd >= 3 && ss_rename(&fs, "/report2027.txt", "/moved") == -EBUSY &&
+      ss_unlink(&fs, "/report2027.txt") == -EBUSY &&
+      ss_open(&fs, "/report2027.txt", replace) == -EBUSY, "reserve both spellings during replacement");
+    T(!ss_close(&fs, fd) && !ss_stat(&fs, "/report2027.txt", &st) && !st.size, "empty replacement by alias");
     assert(!fwr_unmount(&v));
     printf("posix checks done fails=%u\n", fails);
     return fails != 0;
