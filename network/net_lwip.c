@@ -844,9 +844,24 @@ static err_t netif_setup(struct netif *netif)
     return ERR_OK;
 }
 
+static void clear_arp(void)
+{
+    etharp_cleanup_netif(&g_netif);
+    memset(g_arp_used, 0, sizeof g_arp_used);
+}
+
 static void status_changed(struct netif *netif)
 {
     const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
+    if (g_net->addr && g_net->addr != address) {
+        /* Both ARP and the device control queue hold packets with the old source address. */
+        clear_arp();
+        g_net->control_head = g_net->control_tail;
+        /* lwIP announces a replacement before this callback. Restore that ARP after the flush.
+         * On withdrawal DHCP starts discovery after the callback returns. */
+        if (address)
+            etharp_gratuitous(netif);
+    }
     if (!address) {
         g_dhcp_traced = 0;
         sunstone_dns_set_servers(NULL, 0);
@@ -1124,8 +1139,7 @@ void net_lwip_link_down(struct net *n)
     netif_set_link_down(&g_netif);
     dhcp_stop(&g_netif);
     netif_set_addr(&g_netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
-    etharp_cleanup_netif(&g_netif);
-    memset(g_arp_used, 0, sizeof g_arp_used);
+    clear_arp();
     while (echoes) {
         struct echo_wait *w = echoes;
         echoes = w->next;
