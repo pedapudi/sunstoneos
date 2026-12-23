@@ -47,7 +47,8 @@ int os_classic_hfp_service(void);
  * binding failure was an interrupt waiting past its bound (bit 14) and the
  * IDENTITY check (enum bt_sco_identity_site, bits 16-18). */
 unsigned os_classic_hfp_sco_fault(void);
-int os_classic_hfp_pump(struct bt_rfcomm *);
+/* A nonzero audio_end reports why continuous capture ended. */
+int os_classic_hfp_pump(struct bt_rfcomm *, unsigned *audio_end);
 /* This connection can only end; the gateway serves the headset's next one. */
 int os_classic_hfp_broken(const struct bt_rfcomm *);
 int os_classic_hfp_close(struct bt_rfcomm *, uint64_t deadline);

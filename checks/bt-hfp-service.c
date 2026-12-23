@@ -111,7 +111,8 @@ static void wake(void)
     uint64_t before;
     do {
         before = os_classic_hfp_progress();
-        assert(os_classic_hfp_pump(&serial) >= 0);
+        unsigned audio_end;
+        assert(os_classic_hfp_pump(&serial, &audio_end) >= 0 && !audio_end);
     } while (os_classic_hfp_progress() != before);
 }
 static void packet(unsigned length, unsigned status)
@@ -146,6 +147,15 @@ int main(void)
     audio_link.phase = BT_SCO_OPEN;
     packet(48, 0);
     assert(configurations == 1 && frames == 1 && !voices && !losses && !closes);
+
+    /* SCO timed out while RFCOMM stayed open. Retire the last packet and
+     * give the owner the link-loss reason for its reconnect policy. */
+    audio_link.phase = BT_SCO_CLOSED;
+    audio_link.reason = 0x08;
+    received.state = BT_SCO_RECEIVED;
+    unsigned audio_end;
+    assert(os_classic_hfp_pump(&serial, &audio_end) >= 0 && audio_end == 0x08);
+    assert(received.state == BT_SCO_FREE && frames == 1 && !os_classic_hfp_broken(&serial));
 
     setup(1);
     opens = configurations = frames = 0;
