@@ -45,6 +45,8 @@ at the programmed stride before the handler runs.
   reference and its digest. The check covers mapping growth, cache operations, fault scans, interrupt masking,
   register writes and detach before clock shutdown. The fourth picture needs a fresh attach after a clean close
   and a modeled clock and power restart, even when the same IOVAs and pages are reused.
+- decode-mask-refused: a refused interrupt mask prevents pixel publication. Fault close must disable the line
+  and reset the decoder before detaching its masters.
 - decode-attach-retained: an IOMMU attachment failure leaves both masters attached until fault close resets VE0.
 - decode-reattach-retained: the same failure on the second attach must prevent the next trigger.
 - decode-unattached: a stale binding mapping flag cannot authorize a trigger without an owner attachment.
@@ -420,7 +422,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     assert state['translations'] == MAPPED_PAGES, (name, 'the init must check the pages', state['translations'])
     if exercise:
         return exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field, post, answer)
-    if decode in ('run', 'attach-retained', 'reattach-retained', 'unattached'):
+    if decode in ('run', 'attach-retained', 'reattach-retained', 'unattached', 'mask-refused'):
         return decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder,
                                unit_field, post, answer, decode)
     if row_wait:
@@ -747,12 +749,27 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         assert wait_until == deadline and wait_until - wait_at > 130_000
         state['time'] += 130_000
         context = uc.context_save()
+        if mode == 'mask-refused':
+            # Reject only the handler's command. Close must issue its own disable.
+            def mask(m, address, size, user):
+                if get(vd + layout['armed']):
+                    ret(m, 0)
+            hook_addresses(uc, {image.address('gicv3_spi_mask')}, mask)
         call(image.address('os_video_decode_irq'), stack=STACKS + 0xc0000)
         uc.context_restore(context)
         state['slice_done'] = False
         ret(uc, 0)
         uc.emu_start(uc.reg_read(UC_ARM64_REG_PC), SENTINEL, count=5_000_000)
         output = bytes(uc.mem_read(REGIONS + 0x100000, host.PIXELS))
+        if mode == 'mask-refused':
+            if answer() != (1, -1) or get(vd + layout['u.fault'], 8) >> 32 != enums['VD_STEP_DECODE_GIC']:
+                problems.append(f'mask refusal must fault the decode: {answer()}, {fault_words()}')
+            if output != b'\x5a' * host.PIXELS or uc.mem_read(reply, host.DONE_SIZE) != untouched:
+                problems.append('mask refusal published pixels or completion')
+            if (gic.words.get(0x108, 0) & 1 << 17 or len(ccu.writes) <= before or
+                    state['detaches'][prior:] != [(0xc0, len(ccu.writes))]):
+                problems.append('fault close must disable INTID 81 and reset VE0 before detach')
+            return {'case': 'decode-' + mode, 'passed': not problems, 'problems': problems}
         done = {k: get(vd + layout['done.' + k]) for k in ('magic', 'width', 'height', 'output_bytes')}
         done_sha = bytes(uc.mem_read(vd + layout['done.sha256'], 32)).hex()
         if answer() != (1, 1):
@@ -966,7 +983,7 @@ def main():
     rows.append(row)
     if not row['passed']:
         failures.append('decode-runs')
-    for mode in ('attach-retained', 'reattach-retained', 'unattached'):
+    for mode in ('attach-retained', 'reattach-retained', 'unattached', 'mask-refused'):
         row = run_case(image, layout, enums, 'decode-' + mode, decode=mode)
         rows.append(row)
         if not row['passed']:

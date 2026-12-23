@@ -67,7 +67,7 @@ struct vdec_check_record {
      * two VE+0x804 words. */
     struct a733_video_cold_record cold;
     /* Decoder identity at VE +0xf0, +0xe0 and +0xe4, read once started; the admitted compound version (0 when
-     * refused); the cold-start phase reached (5 started) and whether the binding failed. */
+     * refused); the current cold-start phase (5 started, 0 after clean close) and whether the binding failed. */
     uint32_t feature, identity_high, identity_low, version_high, version_low, cold_phase, failed;
     /* The domain-2 row's answer and the power authority word read at that answer; 1 when the owner measured
      * transitions back to back (stage 1). */

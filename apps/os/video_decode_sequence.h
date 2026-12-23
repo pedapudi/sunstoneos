@@ -258,7 +258,6 @@ static int sequence_arm(void)
 static int sequence_wait(unsigned picture)
 {
     (void)os_owner_wait(decode_ready,NULL,vd.limit);
-    if(!atomic_load_explicit(&vd.irq_seen,memory_order_acquire))return 0;
     if(atomic_load_explicit(&vd.irq_seen,memory_order_acquire)!=1)return 0;
     sequence.report->frame[picture].irq=vd.irq_ticks;
     return 1;

@@ -128,7 +128,7 @@ FAILED_FLAGS = ('failed', 'mutex-held', 'uncertain', 'late')
 def decode(payload):
     (magic, stage, status, open_result, close_result, fault_step, fault_value, decode_result, clock_ready, frames,
      clock0, clock1, clock_ticks) = HEADER.unpack_from(payload)
-    if magic != CHECK_MAGIC or stage not in (2, 3):
+    if magic != CHECK_MAGIC or stage not in (2, 3, 4):
         raise ValueError('vdec-check result has an unknown header.')
     expected = SIZE if stage == 2 else SIZE + FRAMES * FRAME_TIMING.size
     if len(payload) != expected or frames > FRAMES or (stage == 2 and frames):
@@ -146,12 +146,12 @@ def decode(payload):
     out['done'] = done
     r = unpack(payload, HEADER.size + DONE_SIZE, RECORD)
     pixels = payload[HEADER.size + DONE_SIZE + RECORD_SIZE:SIZE]
-    if stage == 3:
+    if stage >= 3:
         times = list(FRAME_TIMING.iter_unpack(payload[SIZE:]))[:frames]
         requests = [req / TICKS_PER_US for req, _ in times]
         engine = [irq / TICKS_PER_US for _, irq in times]
         out['stream'] = {'frames': frames, 'request_us': requests, 'trigger_to_irq_us': engine}
-        if frames > 1:
+        if stage == 3 and frames > 1:
             out['stream'].update(first_request_us=requests[0], warm_request_p50_us=median(requests[1:]),
                                  warm_request_max_us=max(requests[1:]), warm_engine_p50_us=median(engine[1:]))
 
@@ -255,12 +255,12 @@ def decode_failures(d, write_log=None):
     want(not (dec['gic'][0] | dec['gic'][1] | dec['gic'][2]) & INTID_81, f"INTID 81 after the decode {dec['gic']}")
     want(dec['scan'] == [1, 1], f"IOMMU scans {dec['scan']}, faults {dec['iommu_fault']}")
     want(dec['guard'] == 0, f"guard {dec['guard']:#x}")
-    want(dec['iova'] == (STREAM_IOVAS if d['stage'] == 3 else IOVAS) and dec['mapped'] == [4096] * 3, f"buffers {[hex(a) for a in dec['iova']]} {dec['mapped']}")
+    want(dec['iova'] == (STREAM_IOVAS if d['stage'] >= 3 else IOVAS) and dec['mapped'] == [4096] * 3, f"buffers {[hex(a) for a in dec['iova']]} {dec['mapped']}")
     want((dec['width'], dec['height'], dec['stride'], dec['rows'], dec['file_bytes'], dec['output_bytes']) ==
          (48, 32, 64, 32, 520, PIXELS), 'picture geometry differs')
-    if d['stage'] == 3:
+    if d['stage'] >= 3:
         stream = d['stream']
-        want(stream['frames'] == FRAMES and all(req >= irq > 0 for req, irq in
+        want(stream['frames'] == (3 if d['stage'] == 4 else FRAMES) and all(req >= irq > 0 for req, irq in
              zip(stream['request_us'], stream['trigger_to_irq_us'])), f"verified stream frames {stream['frames']}")
     if write_log is not None:
         out += log_failures(dec, write_log)
@@ -306,8 +306,15 @@ def failures(d, write_log=None):
          f"0x5e4 written {d['mclk_written']:#x}, read back {d['mclk_readback']:#x}, predicted 0x40306 beside bit 0, both")
     want(d['gates_a1'][2] & 1 << 18 and d['gates_a1'][:2] == d['gates_entry'][:2], f"A1 gates {d['gates_a1']}")
     want(3 <= d['lock_reads'] <= 100, f"lock reads {d['lock_reads']}")
-    want(d['cold_phase'] == 5 and d['failed'] == 0,
-         f"cold phase {d['cold_phase']}, failed {'/'.join(d['failed_flags']) or 0}")
+    # The final record comes from close. A clean close rearms the decoder
+    # at COLD_ENTRY. The single-frame image stopped at COLD_DONE.
+    expected_phase = 5 if d['stage'] == 2 else 0
+    want(d['cold_phase'] == expected_phase and d['failed'] == 0,
+         f"cold phase {d['cold_phase']}, expected {expected_phase}, binding flags {d['failed']:#x}")
+    times = d['times']
+    want(0 < times['entry_at'] <= times['entered_at'] <= times['on_at'] <= times['hold_a_at'] <=
+         times['locked_at'] <= times['hold_b_at'] <= times['close_at'] <= times['closed_at'],
+         'missing or unordered decoder startup and close times')
     want(d['version'] in VERSIONS and d['feature'] in (0, 0x16670040),
          f"identity {d['version']:#018x}, feature {d['feature']:#x}")
     want(s['pll_ve0'] == 0xf9204d00, f"PLL_VE0 started {s['pll_ve0']:#010x}, predicted 0xf9204d00")

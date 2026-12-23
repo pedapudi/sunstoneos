@@ -1,4 +1,4 @@
-/* Decode a fixed JPEG stream and return the first frame's register record
+/* Decode a JPEG stream and return the first frame's register record
  * with the request and engine timings for each verified frame. */
 #include "sunstone_app.h"
 #include "FreeRTOS.h"
@@ -6,6 +6,7 @@
 #include "sunstone_video_decode.h"
 #include "fixture.h"
 #include "record.h"
+#include <errno.h>
 #include <string.h>
 
 void vdec_check_main(void);
@@ -62,6 +63,15 @@ static uint8_t *memory(size_t bytes)
     return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ? base : NULL;
 }
 
+/* Frame 32 from the 1080p webcam capture. The digest covers the packed
+ * YU12 planes from board replay 1797920665544171161-e695ac3f. */
+#define CAMERA_BYTES 133587u
+#define CAMERA_PIXELS (1920u * 1080u * 3u / 2u)
+static const uint8_t camera_sha256[32] = {
+    0x7f,0x77,0x2b,0xf1,0x29,0x94,0x52,0x33,0x79,0x2a,0x5a,0x62,0xc3,0x71,0x94,0xe5,
+    0xa0,0x60,0x19,0x1f,0x29,0x07,0x5b,0xc4,0x28,0x57,0x7b,0x86,0x4c,0x85,0x87,0xaf
+};
+
 void vdec_check_init(void)
 {
     ss_main_task(2, 65536, SS_CORE(2));
@@ -70,7 +80,21 @@ void vdec_check_main(void)
 {
     static struct video_decode_check_result result;
     result.magic = VD_CHECK_MAGIC;
-    result.stage = 3;
+    uint64_t size;
+    int status = ss_file_stat("/input/jpeg", &size, NULL);
+    if (status != -ENOENT && (status || size != CAMERA_BYTES)) ss_fail(1);
+    const int replay = status == 0;
+    const unsigned frames = replay ? 3 : VD_CHECK_FRAMES;
+    result.stage = replay ? 4 : 3;
+    uint8_t *input = memory(VDEC_CHECK_FIXTURE_BYTES + (replay ? CAMERA_BYTES : 0));
+    uint8_t *output = memory(replay ? CAMERA_PIXELS : VD_CHECK_PIXELS);
+    if (input) memcpy(input, vdec_check_fixture, VDEC_CHECK_FIXTURE_BYTES);
+    if (input && replay) {
+        int fd = ss_file_open("/input/jpeg", SS_FILE_READ);
+        if (fd < 0) ss_fail(2);
+        long n = ss_file_read(fd, 0, input + VDEC_CHECK_FIXTURE_BYTES, CAMERA_BYTES);
+        if (ss_file_close(fd) || n != CAMERA_BYTES) ss_fail(3);
+    }
     static struct vdec_check_record first;
     unsigned recorded_first = 0;
     const uint64_t began = ss_counter_ticks();
@@ -84,23 +108,28 @@ void vdec_check_main(void)
     clock_words(result.clock);
     result.open_result = (uint32_t)ss_video_decode_open();
     if ((int)result.open_result == 1) {
-        uint8_t *input = memory(VDEC_CHECK_FIXTURE_BYTES), *output = memory(VD_CHECK_PIXELS);
         if (input && output) {
-            memcpy(input, vdec_check_fixture, VDEC_CHECK_FIXTURE_BYTES);
-            const struct ss_video_decode_jpeg job = {(uintptr_t)input, (uintptr_t)output, 0, 0,
-                VDEC_CHECK_FIXTURE_BYTES, VD_CHECK_PIXELS};
-            for (unsigned i = 0; i < VD_CHECK_FRAMES; ++i) {
+            for (unsigned i = 0; i < frames; ++i) {
+                const int camera = replay && i == 1;
+                const struct ss_video_decode_jpeg job = {(uintptr_t)input, (uintptr_t)output,
+                    camera ? VDEC_CHECK_FIXTURE_BYTES : 0, 0, camera ? CAMERA_BYTES : VDEC_CHECK_FIXTURE_BYTES,
+                    camera ? CAMERA_PIXELS : VD_CHECK_PIXELS};
                 struct ss_video_decode_done done = {0};
-                memset(output, VD_CHECK_UNWRITTEN, VD_CHECK_PIXELS);
+                memset(output, VD_CHECK_UNWRITTEN, job.output_bytes);
+                ss_progress();
                 const uint64_t submitted = ss_counter_ticks();
-                const int r = ss_video_decode_jpeg_result_until(&job, &done, 0);
+                const int r = ss_video_decode_jpeg_result_until(&job, &done, submitted / 24 + 250000);
                 result.decode_result = (uint32_t)r;
                 if (r != 1) break;
+                if (done.width != (camera ? 1920u : VDEC_CHECK_FIXTURE_WIDTH) ||
+                    done.height != (camera ? 1080u : VDEC_CHECK_FIXTURE_HEIGHT) ||
+                    done.output_bytes != job.output_bytes) break;
                 if (!i) {
                     result.done = done;
                     memcpy(result.pixels, output, VD_CHECK_PIXELS);
                     recorded_first = vdec_check_record(&first) == 1;
-                } else if (memcmp(output, result.pixels, VD_CHECK_PIXELS)) {
+                } else if (camera ? memcmp(done.sha256, camera_sha256, sizeof(camera_sha256)) :
+                                    memcmp(output, result.pixels, VD_CHECK_PIXELS)) {
                     result.decode_result = (uint32_t)-1;
                     break;
                 }
@@ -116,7 +145,7 @@ void vdec_check_main(void)
         }
         result.close_result = (uint32_t)ss_video_decode_close();
         result.status = !input || !output ? VD_CHECK_NO_MEMORY :
-            result.frames != VD_CHECK_FRAMES ? VD_CHECK_DECODE_FAILED :
+            result.frames != frames ? VD_CHECK_DECODE_FAILED :
             (int)result.close_result == 1 ? VD_CHECK_DECODED : VD_CHECK_CLOSE_FAILED;
     } else {
         /* After a fault the close runs the service's one fault close, which keeps the fault and lets the application
