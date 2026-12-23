@@ -37,6 +37,8 @@ static void request(void *c){(void)c;++requests;}
 static int open_backend(void *c,unsigned depth)
 {
     (void)c;assert(depth==3);
+    /* The unused tensor area is writable by the application before open. */
+    memset(q.at,0xa5,q.table_bytes-(size_t)(q.at-q.tables));
     for(unsigned i=0;i<(sparse?PACK:2);++i){
         unsigned char *source=input[i];
         if((linked&&i==1)||(sparse&&i==PACK-1))source=output[0];
@@ -404,8 +406,10 @@ int main(int argc,char **argv)
 #ifdef SUNSTONE_NPU_WAKE_TIMING
     assert(q.wake.resumed&&ss_npu_queue_wait(&q,f4)==1&&!q.wake.resumed);
 #endif
+    identities=core_checks=0;
     assert(ss_npu_queue_acquire(&q,f2)==1&&output[1][0]==29);
     assert(ss_npu_queue_acquire(&q,f3)==1&&output[0][0]==17&&cache_calls==6);
+    assert(identities==2&&core_checks==2);
     assert(ss_npu_queue_release(&q,f2)&&ss_npu_queue_release(&q,f3)&&ss_npu_queue_release(&q,f4));
     assert(ss_npu_queue_acquire(&q,f3)==-1);
     assert(ss_npu_queue_tensor(&q,a,SS_NPU_INPUT,0,&tensor));
