@@ -218,7 +218,7 @@ SunstoneOS.
 | H.264 encode | Baseline/Main/High, level 4.2, up to 4K at 30 fps | Public OS encoder for fixed-QP High-profile streams, demonstrated at VGA, 720p and 1080p. Rate control and other profiles remain open. The manual’s level and resolution combination needs clarification. |
 | H.265 encode | Main, level 5 Main Tier, 4K at 30 fps | Encoder libraries present. Native unsupported. |
 | MJPEG decode | Up to 16384 by 16384, 1080p at 60 fps | The OS accepts baseline YCbCr 4:2:0 and horizontal 4:2:2. [Board evidence](status/video.md) covers sizes through 1920 by 1080. |
-| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) produced exact Main 8-bit IDR/P output at 640 × 480 and 2048 × 1080. Retaining the preceding picture across calls has host coverage. Main 10 remains unsupported. |
+| H.265 decode | Main/Main10, level 5.2, 8192 by 4352 at 24 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) produced exact Main 8-bit IDR/P output at 640 × 480 and 2048 × 1080. At 2048 × 1080 the board also decoded a dependent P picture in the next call with exact output. Main 10 remains unsupported. |
 | VP9 decode | Profiles 0/2, level 6.1, 8192 by 8192 at 24 fps | `libawvp9HwAL.so`. Native unsupported. |
 | AVS2 decode | 8192 by 4608 at 24 fps | `libawavs2.so`. Native unsupported. |
 | H.264 decode | Baseline/Main/High, level 5.1, 4096 by 2304 at 30 fps | The [sequence API](video-decode-os.md#decode-an-h264-or-hevc-sequence) returned exact pixels through 1080p Baseline and 720p High. The parser accepts progressive Baseline and High with CAVLC and one reference through 1920 × 1088 coded. Larger pictures, CABAC and multiple references remain open. |

@@ -7,7 +7,7 @@ system, a USB development image or a host model. On port 3-1, 30 fps vision repl
 work. Port 3-3 closed a mono capture and reused its DMA channel for
 stereo playback with the header disabled. On 3-1 the [video engine](status/video.md)
 returned exact pixels for 720p High and 1080p Baseline H.264, and for
-2048 × 1080 HEVC. FFmpeg decoded the board's 36-frame 1080p High stream.
+2048 × 1080 HEVC across two calls on one open. FFmpeg decoded the board's 36-frame 1080p High stream.
 [G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
 without disturbing the destination padding. Live inputs, external timing
 and fault recovery still need work.
@@ -20,11 +20,14 @@ and [image build](os-image.md). For a deployed board, start with
 [USB console](designs/system-information.md#diagnostics-over-usb) to distinguish
 a missing network lease from a shell that has not started.
 
+[Device selection](os-image.md#choosing-device-support) covers display, CSI
+camera, PCIe with NVMe and deinterlacing. All four default on. Choose the
+build options for a smaller image or use `boot.txt` to skip tasks at startup.
+
 ## Host checks awaiting hardware
 
-Verify decoder [codec switching and continuation](video-decode-os.md) on the
-board. The HEVC check starts each submission with an IDR. Submit a dependent
-P picture alone to check that the previous reference survives across calls.
+Verify [codec switching](video-decode-os.md) on the board and extend HEVC
+coverage beyond one dependent picture in the second call.
 Test 1080p60 HDMI with a monitor that advertises it. The DisplayPort
 controller checks the requested mode against EDID. Its connection to
 Type-C negotiation and scanout remains open.
