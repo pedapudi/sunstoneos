@@ -26,7 +26,7 @@ struct ent {
     union umem_cell *maps;
 };
 struct map_rec {
-    uint8_t kind;
+    uint8_t kind, unmapped;
     uint16_t prot;
     uint64_t address, bytes;
     void *space;
@@ -565,6 +565,20 @@ int umem_touch(struct umem *u, const struct umem_buf *b)
     return UMEM_OK;
 }
 
+/* Keep the lease until both steps succeed. A failed flush leaves only the flush to retry. */
+static int retire_map(struct umem *u, C **link)
+{
+    C *cell = *link;
+    struct map_rec *m = &cell->m;
+    if (m->ops->quiesced && !m->ops->quiesced(m->space)) return UMEM_BUSY;
+    if (!m->unmapped && m->ops->unmap && m->ops->unmap(m->space, m->address, m->bytes)) return UMEM_HW;
+    m->unmapped = 1;
+    if (m->ops->flush && m->ops->flush(m->space, m->address, m->bytes)) return UMEM_HW;
+    *link = m->next;
+    cell_put(u, cell);
+    return UMEM_OK;
+}
+
 int umem_free(struct umem *u, const struct umem_buf *b)
 {
     if (!u || !live(b)) return UMEM_NOT_OWNED;
@@ -575,15 +589,8 @@ int umem_free(struct umem *u, const struct umem_buf *b)
     else if (c->e.state != UMEM_CPU) r = UMEM_BUSY;
     else for (C *m = c->e.maps; m; m = m->m.next)
         if (m->m.ops->kind != UMEM_SPACE_CPU) { r = UMEM_BUSY; break; }
+    while (!r && c->e.maps) r = retire_map(u, &c->e.maps);
     if (!r) {
-        for (C *m = c->e.maps; m;) {
-            C *next = m->m.next;
-            if (m->m.ops->unmap) m->m.ops->unmap(m->m.space, m->m.address, m->m.bytes);
-            if (m->m.ops->flush) m->m.ops->flush(m->m.space, m->m.address, m->m.bytes);
-            cell_put(u, m);
-            m = next;
-        }
-        c->e.maps = 0;
         uint64_t dirty = c->e.policy == UMEM_WB && (c->e.flags & (E_DIRTY | E_TOUCHED));
         uint16_t owner = c->e.owner;
         /* umem_describe reads the fields without the lock: it must see the buffer stale before any of them changes. */
@@ -675,15 +682,7 @@ int umem_unmap(struct umem *u, const struct umem_buf *b, const struct umem_space
     lock(u);
     C **link = &b->cell->e.maps, *m = live(b) ? *link : 0;
     while (m && !(m->m.space == space && m->m.ops == ops && m->m.address == address)) { link = &m->m.next; m = *link; }
-    int r = UMEM_OK;
-    if (!m) r = UMEM_NOT_OWNED;
-    else if (ops->quiesced && !ops->quiesced(space)) r = UMEM_BUSY;
-    else {
-        if (ops->unmap) ops->unmap(space, address, m->m.bytes);
-        if (ops->flush) ops->flush(space, address, m->m.bytes);
-        *link = m->m.next;
-        cell_put(u, m);
-    }
+    int r = m ? retire_map(u, link) : UMEM_NOT_OWNED;
     unlock(u);
     return r;
 }
