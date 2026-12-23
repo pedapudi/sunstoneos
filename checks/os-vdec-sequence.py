@@ -60,7 +60,7 @@ def fixture(codec):
     if codec == 264:
         return ((CACHE/'h264-interframes-20261019/input.h264').read_bytes(),
                 (CACHE/'h264-interframes-20261019/reference.yuv').read_bytes())
-    if codec == 2641:
+    if codec == 'vga':
         # Recreate the first group from the six-frame reference, including
         # the encoder's lookahead. Keep only the parameter sets and slices.
         clip = subprocess.check_output(('/usr/bin/ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
@@ -89,7 +89,7 @@ def run(elf, codec, scenario, reference):
     data, default_ref = fixture(codec)
     pixels = default_ref if default_ref is not None else reference
     picture_bytes, digest = host.REFERENCE[codec]
-    pictures = 3 if codec == 2641 else 2
+    pictures = 3 if codec == 'vga' else 2
     assert len(pixels) == pictures * picture_bytes and hashlib.sha256(pixels).hexdigest() == digest
 
     def exercise(uc, image, layout, enums, state, put, get, ret, call, enter, ccu, others, vd, decoder, unit_field, post, answer):
@@ -104,7 +104,7 @@ def run(elf, codec, scenario, reference):
         job = image.layouts['ss_video_decode_sequence']
         uc.mem_write(IN, data)
         for field, value in dict(input_base=IN, output_base=OUT, input_offset=prefix, output_offset=64,
-                                 input_bytes=len(data)-prefix, output_bytes=len(pixels), codec=codec,
+                                 input_bytes=len(data)-prefix, output_bytes=len(pixels), codec=264 if codec == 'vga' else codec,
                                  first_picture_bytes=int.from_bytes(data[:prefix], 'little')).items():
             put(base.JOB + job[field], value, 8 if field.endswith(('base', 'offset')) else 4)
 
@@ -206,7 +206,7 @@ def run(elf, codec, scenario, reference):
             post('CALL_DECODE', deadline, base.JOB, reply)
             call(task, 0)
 
-        if codec == 2641:
+        if codec == 'vga':
             # A different SPS in the last picture must refuse the entire group.
             last = data.rindex(b'\0\0\0\1\x67') + 7
             uc.mem_write(IN+last, bytes([data[last]+1]))
@@ -219,7 +219,7 @@ def run(elf, codec, scenario, reference):
             assert answer() == (1, -1) and not reserved and uc.mem_read(reply, size) == sentinel
             put(base.JOB + job['output_bytes'], len(pixels))
 
-        def decode(close=True, pictures=pictures):
+        def decode(close=True, pictures=pictures, first=0):
             reuse = bool(spans)
             writes = len(engine.writes)
             clocks = len(ccu.writes)
@@ -234,15 +234,17 @@ def run(elf, codec, scenario, reference):
                     if scenario == 'timeout' and delivered == 1:
                         state['time'] = until
                     else:
-                        pos = delivered * picture_bytes
-                        if codec == 2641:
-                            slot = delivered & 1
+                        pos = (first + delivered) * picture_bytes
+                        if codec == 'vga':
+                            slot = (first + delivered) & 1
                             y, c = slot*307200, slot*155648
                             frame = 0x400+slot*32
                             assert (engine.sram[frame+12], engine.sram[frame+16]) == (spans[1][0]+y, spans[2][0]+c)
-                            if delivered:
+                            if first + delivered:
                                 assert engine.sram[0x640] == (slot^1)*2
-                            nal = data.split(b'\0\0\0\1')[3+delivered*3]
+                                ref = pos - picture_bytes
+                                assert uc.mem_read(spans[1][1] + (slot^1)*307200, 307200) == pixels[ref:ref+307200]
+                            nal = data.split(b'\0\0\0\1')[3+(first+delivered)*3]
                             assert engine.words[0x238] == len(nal)*8 and uc.mem_read(spans[0][1], len(nal)) == nal
                             uc.mem_write(spans[1][1]+y, pixels[pos:pos+307200])
                             uc.mem_write(spans[2][1]+c, pixels[pos+307200:pos+picture_bytes])
@@ -262,7 +264,7 @@ def run(elf, codec, scenario, reference):
                             assert engine.sram[0x400+delivered*32+16] == addr >> 8
                             uc.mem_write(spans[2+delivered][1],pixels[pos:pos+picture_bytes])
                         engine.words[engine.status] = 1
-                        engine.words[engine.count] = {264: 6, 2641: 1200, 265: 80}[codec]
+                        engine.words[engine.count] = {264: 6, 'vga': 1200, 265: 80}[codec]
                         state['time'] += 17
                         context = uc.context_save()
                         call(image.address('os_video_decode_irq'), stack=base.STACKS+0x40000)
@@ -301,7 +303,10 @@ def run(elf, codec, scenario, reference):
                 assert get(reply + done['pictures']) == pictures and get(reply + done['picture_bytes']) == picture_bytes
                 copied_bytes = pictures * picture_bytes
                 assert not get(reply + done['stray'])
-                assert uc.mem_read(OUT+64, len(pixels)) == pixels[:copied_bytes].ljust(len(pixels), b'\0')
+                if codec == 'vga':
+                    assert (get(reply + done['width']), get(reply + done['height'])) == (640, 480)
+                offset = first * picture_bytes
+                assert uc.mem_read(OUT+64, len(pixels)) == pixels[offset:offset+copied_bytes].ljust(len(pixels), b'\0')
                 begin = get(reply + done['requested'], 8)
                 for frame in range(pictures):
                     at = reply + done['frame'] + frame * host.FRAME.size
@@ -318,7 +323,7 @@ def run(elf, codec, scenario, reference):
                 assert scans == [6,7]*(2*pictures+1)
                 assert ccu.words[0xa88] == 0x01000000 and ccu.words[0xa8c] == 0
 
-        if scenario == 'complete' and codec != 2641:
+        if scenario == 'complete' and codec != 'vga':
             if codec == 265:
                 # Submit just the IDR with room for exactly one picture, then the pair.
                 put(base.JOB + job['input_bytes'], int.from_bytes(data[:prefix], 'little'))
@@ -333,8 +338,20 @@ def run(elf, codec, scenario, reference):
             uc.mem_write(IN+32, data)
             put(base.JOB + job['input_offset'], 32+prefix, 8)
             deadline = state['time'] + 240_000
-        decode()
-        if scenario == 'complete' and codec != 2641:
+        if codec == 'vga':
+            # Continue with raw P slices. The IDR reference must survive the call boundary.
+            start = b'\0\0\0\1'
+            units = data.split(start)
+            put(base.JOB + job['input_bytes'], len(start.join(units[:4])))
+            decode(close=False, pictures=1)
+            tail = start + units[6] + start + units[9]
+            uc.mem_write(IN, tail)
+            put(base.JOB + job['input_bytes'], len(tail))
+            deadline = state['time'] + 240_000
+            decode(pictures=2, first=1)
+        else:
+            decode()
+        if scenario == 'complete' and codec != 'vga':
             # Model the cold start only. The real close and open must retire
             # the job and require a fresh attachment, even at the same IOVAs.
             def restart(m):
@@ -376,7 +393,7 @@ def main():
         result = subprocess.run(('/usr/bin/ffmpeg','-v','error','-i',str(CACHE/'hevc-decode-20261020/two-pictures.hevc'),
                                  '-pix_fmt','nv12','-f','rawvideo','pipe:1'),check=True,capture_output=True)
         reference = result.stdout
-    run(args.h264,2641,'complete',reference)
+    run(args.h264,'vga','complete',reference)
     for codec, elf in ((264,args.h264),(265,args.hevc)):
         for scenario in ('complete','timeout','late-fault','stale-irq'):
             run(elf,codec,scenario,reference)
