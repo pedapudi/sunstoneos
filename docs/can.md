@@ -6,7 +6,7 @@ each session. The drivers run in SunstoneOS and need no Linux runtime.
 
 | Connection | Application interface | Scope verified on the host |
 | --- | --- | --- |
-| candleLight or compatible USB firmware | [ss_usb_can](../include/sunstone_can.h) | Channel zero on one adapter. Classic CAN through the USB host stack. CAN FD timing and frames at the protocol layer. |
+| candleLight or compatible USB firmware | [ss_usb_can](../include/sunstone_can.h) | Channel zero on one adapter. Classic CAN and 64-byte CAN FD frames with bit rate switching through the USB host stack. |
 | USB serial adapter with streaming SLCAN firmware | [ss_slcan](../include/sunstone_slcan.h) | Classic CAN. Four CDC ACM adapters across two hubs, including hub removal and return. |
 | MCP2515 module on SPI3 with optional GPIO interrupt | [ss_mcp2515](../include/sunstone_mcp2515.h) | Classic CAN. The register model covers receive, transmit, errors, interrupts and shutdown. |
 
@@ -48,7 +48,9 @@ before assuming the module has stopped transmitting.
 ## Use a USB adapter
 
 For `gs_usb`, set the nominal bit rate and, for CAN FD, a nonzero data
-bit rate. The [driver](../drivers/usb/host/gs-usb.c) checks the USB IDs,
+bit rate. Set `SS_CAN_FD` on each FD frame. Add `SS_CAN_BRS` to switch to
+the data bit rate during its data phase.
+The [driver](../drivers/usb/host/gs-usb.c) checks the USB IDs,
 interface zero, bulk endpoints and reported controller features. Firmware
 that needs the LPC workaround or the old CANtact Pro command is unsupported.
 Repeat open with the same settings until it completes. Save

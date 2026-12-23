@@ -316,26 +316,31 @@ static void hub_port_power(struct dev *h,unsigned port)
     if(h->child[port]&&h->child[port]->present&&!(h->status[port]&1)){h->status[port]|=1;h->change[port]|=1;}
 }
 static unsigned speed_bits(const struct dev *d){return d->speed==3?1024:d->speed==2?512:0;}
-/* Single-channel candleLight, classic CAN. The gs_usb setup packets select
- * host format, device config, reset, timing limits, bit timing and start. */
+/* Single-channel candleLight. Only FD requests extended limits and sets
+ * the data bit timing. Both modes finish with a channel reset. */
 enum { CAN_RX_READY=1, CAN_ECHO_HELD, CAN_ECHO_READY };
 static unsigned can_step;
+static int can_fd;
 static const uint8_t can_setup[][8]={
     {0x41,0,1,0,0,0,4}, {0xc1,5,1,0,0,0,12}, {0x41,2,0,0,0,0,8},
-    {0xc1,4,0,0,0,0,40}, {0x41,1,0,0,0,0,20}, {0x41,2,0,0,0,0,8}
+    {0xc1,4,0,0,0,0,40}, {0xc1,11,0,0,0,0,72}, {0x41,1,0,0,0,0,20},
+    {0x41,10,0,0,0,0,20}, {0x41,2,0,0,0,0,8}, {0x41,2,0,0,0,0,8}
 };
 static void can_control(struct dev *d)
 {
     const uint8_t *p=d->data;
+    unsigned request=d->setup[1];
     assert(d->data_len==le16(d->setup+6));
-    if(d->setup[1]==0)assert(get32(p)==0xbeef);
-    if(d->setup[1]==2)assert(get32(p)==(can_step==5)&&!get32(p+4));
-    if(d->setup[1]==1){
+    if(request==0)assert(get32(p)==0xbeef);
+    if(request==2)assert(get32(p)==(can_step==7)&&get32(p+4)==(can_step==7&&can_fd?256u:0u));
+    if(request==1||request==10){
         uint64_t t1=(uint64_t)get32(p)+get32(p+4),t2=get32(p+8),sjw=get32(p+12),brp=get32(p+16);
         assert(t1&&t1<=16&&t2&&t2<=8&&sjw&&sjw<=4&&sjw<=t2&&brp&&brp<=1024);
-        assert((1+t1+t2)*brp==48000000/500000);
+        if(request==10)assert(t1<=6&&t2<=2&&brp<=4);
+        assert((1+t1+t2)*brp==48000000/(request==10?2000000:500000));
     }
     ++can_step;
+    if(!can_fd&&(can_step==4||can_step==6))++can_step;
 }
 /* Returns 0 for a STALL handshake. */
 static int request(struct dev *d)
@@ -361,10 +366,13 @@ static int request(struct dev *d)
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
     }else if(d->kind==MSC&&s[0]==0xa1&&s[1]==0xfe){d->data_len=1;d->data[0]=unfit("invalid-lun")?16:has("many-luns")?15:0;}
     else if(d->kind==CANDLELIGHT&&(s[0]&0x40)){
-        assert(d->configured&&can_step<=6&&!memcmp(s,can_setup[can_step==6?2:can_step],8));
+        assert(d->configured&&can_step<=8&&!memcmp(s,can_setup[can_step],8));
         if(s[0]&0x80){
-            const uint32_t config[]={0,2,1},limits[]={0,48000000,1,16,1,8,4,1,1024,1};
-            for(unsigned i=0;i<length;i+=4)put32(d->data+i,(s[1]==5?config:limits)[i/4]);
+            const uint32_t config[]={0,2,1},limits[]={can_fd?0x500u:0,48000000,1,16,1,8,4,1,1024,1};
+            /* Linux gs_usb consumes only the last eight words of BT_CONST_EXT. */
+            const uint32_t extended[]={[10]=1,6,1,2,4,1,4,1};
+            const uint32_t *reply=s[1]==5?config:s[1]==11?extended:limits;
+            for(unsigned i=0;i<length;i+=4)put32(d->data+i,reply[i/4]);
             d->data_len=length;
         }
     }else if(s[0]&0x80)return 0;
@@ -426,20 +434,25 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             else if(type==4){status_stage(d);complete(slot,dci,e,t,1,0);}
             else FAIL("TRB type %u on EP0",type);
         }else if(d->kind==CANDLELIGHT){
+            unsigned bytes=can_fd?76:20;
             if(e->type==2){
                 const uint8_t tx[16]={0x23,1,0,0,2,0,0,0,0xab,0xcd};
-                assert(can_step==6&&!d->echo&&length==20&&get32(buffer)!=UINT32_MAX);
-                assert(!memcmp(buffer+4,tx,sizeof(tx)));
-                memcpy(d->data,buffer,20);d->echo=CAN_RX_READY;
+                assert(can_step==8&&!d->echo&&length==bytes&&get32(buffer)!=UINT32_MAX);
+                if(can_fd){
+                    assert(get32(buffer+4)==0x123&&get32(buffer+8)==0x0006000f);
+                    for(unsigned i=0;i<64;++i)assert(buffer[12+i]==i);
+                }else assert(!memcmp(buffer+4,tx,sizeof(tx)));
+                memcpy(d->data,buffer,bytes);d->echo=CAN_RX_READY;
                 complete(slot,dci,e,t,1,0);
             }else{
-                const uint8_t rx[20]={255,255,255,255,0x67,0x45,0x23,0x81,1,0,0,0,0xef};
-                assert(e->type==6&&length>=20);
+                const uint8_t rx[76]={255,255,255,255,0x67,0x45,0x23,0x81,
+                                      can_fd?15:1,0,can_fd?14:0,0,0xef,[75]=0x42};
+                assert(e->type==6&&length>=bytes);
                 if(!d->echo||d->echo==CAN_ECHO_HELD)return;
-                memcpy(buffer,d->echo==CAN_RX_READY?rx:d->data,20);
-                if(d->echo==CAN_ECHO_READY)buffer[10]=1; /* RX overflow reported with the echo. */
+                memcpy(buffer,d->echo==CAN_RX_READY?rx:d->data,bytes);
+                if(d->echo==CAN_ECHO_READY)buffer[10]|=1; /* RX overflow reported with the echo. */
                 d->echo=d->echo==CAN_RX_READY?CAN_ECHO_HELD:0;
-                complete(slot,dci,e,t,length>20?13:1,length-20);
+                complete(slot,dci,e,t,length>bytes?13:1,length-bytes);
             }
         }else if(d->kind==ACM){
             if(e->type==7)break;
@@ -703,22 +716,29 @@ static void can_poll(void)
 }
 static void can_session(void)
 {
+    can_fd=has("gs-usb-fd");
     root=make(CANDLELIGHT,1,NULL,0);root->bus_powered=1;
     os_usb_service_init(NULL,NULL);assert(a733_usb2_transport_init(&n));
     finish_devices();start_core();attach_root();
-    const struct ss_can_config config={.bitrate=500000};
+    const struct ss_can_config config={.bitrate=500000,.data_bitrate=can_fd?2000000:0};
     int result=0;
     for(unsigned i=0;i<60000&&!result;++i){can_poll();result=ss_usb_can_open(&config);}
-    assert(result==1&&can_step==6);
+    assert(result==1&&can_step==8);
 
-    const struct ss_can_frame tx={.id=0x123,.length=2,.data={0xab,0xcd}};
+    struct ss_can_frame tx={.id=0x123,.length=2,.data={0xab,0xcd}};
+    if(can_fd){
+        tx.flags=SS_CAN_FD|SS_CAN_BRS;tx.length=64;
+        for(unsigned i=0;i<64;++i)tx.data[i]=i;
+    }
     struct ss_can_frame rx;
     assert(ss_usb_can_write(&tx)==1);
     /* The adapter sends a received frame after accepting OUT. Withhold the
      * matching echo until the application has consumed that frame. */
     result=0;
     for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_read(&rx);}
-    assert(result==1&&rx.flags==SS_CAN_EXTENDED&&rx.id==0x1234567&&rx.length==1&&rx.data[0]==0xef);
+    assert(result==1&&rx.id==0x1234567&&rx.data[0]==0xef);
+    if(can_fd)assert(rx.flags==(SS_CAN_EXTENDED|SS_CAN_FD|SS_CAN_BRS|SS_CAN_ESI)&&rx.length==64&&rx.data[63]==0x42);
+    else assert(rx.flags==SS_CAN_EXTENDED&&rx.length==1);
     assert(root->echo==CAN_ECHO_HELD&&ss_usb_can_write_result()==0);
     root->echo=CAN_ECHO_READY;result=0;
     for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result();}
@@ -731,7 +751,7 @@ static void can_session(void)
         os_usb_service_retire();os_usb_service_dispatch();
         assert(!os_usb_service_idle());
         for(unsigned i=0;i<20000&&!os_usb_service_idle();++i)can_poll();
-        assert(os_usb_service_idle()&&can_step==7&&!root->echo);
+        assert(os_usb_service_idle()&&can_step==9&&!root->echo);
         assert(halt_during_stop==(unsigned)has("gs-usb-halt"));
     }
     unplug_root();
@@ -746,7 +766,8 @@ int main(int argc,char **argv)
     n.bus_powered_hubs=has("bus-")&&!has("bus-refused");
     if(has("gs-usb")){
         can_session();
-        puts("PASS candleLight classic CAN at 500 kbit/s, extended receive, transmit completion on device echo and detach");
+        printf("PASS candleLight %s, extended receive, transmit completion on device echo and detach\n",
+               can_fd?"CAN FD at 500 kbit/s and 2 Mbit/s with BRS":"classic CAN at 500 kbit/s");
         return 0;
     }
     if(has("odd-")){
