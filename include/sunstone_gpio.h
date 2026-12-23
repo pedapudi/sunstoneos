@@ -67,8 +67,11 @@ int ss_gpio_info(unsigned header, struct ss_gpio_info *info);
 /* Release the pin in the state it had before open. */
 int ss_gpio_close(unsigned header);
 
-/* Interrupt events served by this class and the PWM class so far, and a sleep until that count differs from seen or wait_us
- * passes: seen = ss_pin_events(); check state; ss_pin_wait(seen, us). Wake-ups may coalesce. */
+/* Sample ss_pin_events() before checking the pins. If no work is ready, pass that value to ss_pin_wait.
+ * Each GPIO edge interrupt advances the count once and wakes every waiting task, even when a ring is full.
+ * The wait returns immediately if the count has changed. Otherwise it waits up to wait_us microseconds
+ * (1 if zero). Recheck after each return because wakes can coalesce or come early.
+ * Tasks that share a pin must coordinate reads from its single event ring. */
 uint32_t ss_pin_events(void);
 void ss_pin_wait(uint32_t seen, uint32_t wait_us);
 

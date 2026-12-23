@@ -12,7 +12,7 @@
 #include "../apps/os/device-owner.h"
 
 #define SUNSTONE_OS_H
-#define SUNSTONE_OS_APPLICATION_H
+#include "../apps/os/application.h"
 #define SUNSTONE_OS_SPACE_H
 #define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
 
@@ -24,11 +24,24 @@ static struct { struct { struct a733_counter_clock counter; struct a733_clock_le
 void os_hio_task(void *);
 void board_fail_at(uint32_t site,uint32_t value,const void *caller)
 {(void)site;(void)value;(void)caller;abort();}
-TaskHandle_t xTaskGetCurrentTaskHandle(void){return (void *)1;}
-static void os_application_wake_task_from_isr(TaskHandle_t t,long *w)
-{(void)t;*w=0;}
-static int os_application_wait_ready(uint64_t t,int (*p)(void *),void *c){(void)t;(void)p;(void)c;return 1;}
 #include "../apps/os/hio.c"
+
+static uint32_t publications;
+void os_application_changed_from_isr(enum wake_source source,long *woken)
+{
+    assert(source==WAIT_GPIO&&*woken==pdFALSE);
+    ++publications;
+    assert(ss_pin_events()==publications);
+}
+int os_application_wait_event(enum wake_source source,uint64_t until,int (*ready)(void *),void *context)
+{
+    assert(source==WAIT_GPIO&&until>sunstone_deadline_now_us());
+    assert(!ready(context));
+    os_hio_irq();
+    assert(ready(context));
+    return SUNSTONE_DEADLINE_NOTIFIED;
+}
+_Noreturn void ss_fail(uint32_t site){(void)site;abort();}
 
 static _Alignas(4096) StackType_t owner_stack[4096];
 static uint32_t reserved_words;
@@ -175,7 +188,11 @@ int main(void)
     assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==available_bytes);
     struct ss_gpio_event event;
     uint32_t lost;
-    for(unsigned i=0;i<6;++i){pending=BIT(9);os_hio_irq();}
+    for(unsigned i=0;i<6;++i){
+        pending=BIT(9);
+        ss_pin_wait(ss_pin_events(),5000);
+        assert(publications==i+1);
+    }
     assert(ss_gpio_lost(10,&lost)==1&&lost==2);
     assert(ss_gpio_event(10,4,&event)==0);
     /* Taking events 0 and 1 gives their places back: the next two edges are recorded, and none is lost. */
@@ -249,6 +266,6 @@ int main(void)
     release_error=0;
     assert(ss_gpio_open(6,&input)==-1);
     assert(munmap(slots,header_bytes)==0);
-    puts("Header I/O: ten declared pins, 65,537 GPIO events, read-only application view, long watch and PWM capture, duration and timer limits, full-duty PWM periods passed");
+    puts("Header I/O: ten declared pins, 65,537 GPIO events, edge and overflow wake-ups, long watch and PWM capture, duration and timer limits, full-duty PWM periods passed");
     return 0;
 }

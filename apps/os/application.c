@@ -185,7 +185,7 @@ unsigned sunstone_deadline_notify_index(void)
 struct os_waiter {
     TaskHandle_t task;
     unsigned gave;
-    enum wake_source { WAIT_TASK, WAIT_TIME, WAIT_USB, WAIT_SERIAL } source;
+    enum wake_source source;
     struct os_waiter *next;
 };
 static struct os_waiter *waiters;
@@ -283,12 +283,19 @@ uint64_t ss_counter_ticks(void)
 {
     uint64_t now;__asm__ volatile("isb\n mrs %0,cntpct_el0":"=r"(now)::"memory");return now;
 }
-static void wake_subscribers(enum wake_source source)
+void os_application_changed(enum wake_source source)
 {
     taskENTER_CRITICAL();
     for(struct os_waiter *w=waiters;w;w=w->next)
         if(w->source==source)os_notify_waiter(w);
     taskEXIT_CRITICAL();
+}
+void os_application_changed_from_isr(enum wake_source source,long *woken)
+{
+    UBaseType_t mask=taskENTER_CRITICAL_FROM_ISR();
+    for(struct os_waiter *w=waiters;w;w=w->next)
+        if(w->source==source)notify_waiter_from_isr(w,woken);
+    taskEXIT_CRITICAL_FROM_ISR(mask);
 }
 
 static _Atomic uint64_t usb_generation;
@@ -299,7 +306,7 @@ static int usb_generation_changed(void *context)
 void os_application_usb_changed(void)
 {
     atomic_fetch_add_explicit(&usb_generation,1,memory_order_release);
-    wake_subscribers(WAIT_USB);
+    os_application_changed(WAIT_USB);
     os_wake(main_task);
 }
 /* Register before reading the predicate so an event either changes the
@@ -338,10 +345,14 @@ static int application_wait_until_unless(uint64_t until,int (*unless)(void))
 }
 static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
 
-int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
+int os_application_wait_event(enum wake_source source,uint64_t until,int (*ready)(void *),void *context)
 {
     if(!ready)return SUNSTONE_DEADLINE_ERROR;
-    return application_wait_event(until,ready,context,WAIT_TASK,1);
+    return application_wait_event(until,ready,context,source,1);
+}
+int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context)
+{
+    return os_application_wait_event(WAIT_TASK,until,ready,context);
 }
 /* The wait of a caller that is past the time it certified for a call that is still not done: its device owner hangs.
  * Nothing certifies this wait, so that the supervisor, which found the last one run out, stops renewing the watchdogs and
@@ -362,14 +373,14 @@ static int time_generation_changed(void *context)
 /* The network task publishes the generation before waking its subscribers. */
 void os_time_changed(void)
 {
-    wake_subscribers(WAIT_TIME);
+    os_application_changed(WAIT_TIME);
 }
 
 int ss_time_wait(uint64_t generation,uint64_t until_us)
 {
     while(!time_generation_changed(&generation)){
         if(sunstone_deadline_now_us()>=until_us)return 0;
-        if(application_wait_event(until_us,time_generation_changed,&generation,WAIT_TIME,1)==SUNSTONE_DEADLINE_ERROR)return 0;
+        if(os_application_wait_event(WAIT_TIME,until_us,time_generation_changed,&generation)==SUNSTONE_DEADLINE_ERROR)return 0;
     }
     return 1;
 }
@@ -492,26 +503,23 @@ static int serial_changed(void *seen){return ss_serial_events()!=*(const uint32_
 void os_application_serial_changed(void)
 {
     atomic_fetch_add_explicit(&serial_generation,1,memory_order_release);
-    wake_subscribers(WAIT_SERIAL);
+    os_application_changed(WAIT_SERIAL);
 }
 void os_application_serial_changed_from_isr(long *woken)
 {
     atomic_fetch_add_explicit(&serial_generation,1,memory_order_release);
-    UBaseType_t mask=taskENTER_CRITICAL_FROM_ISR();
-    for(struct os_waiter *w=waiters;w;w=w->next)
-        if(w->source==WAIT_SERIAL)notify_waiter_from_isr(w,woken);
-    taskEXIT_CRITICAL_FROM_ISR(mask);
+    os_application_changed_from_isr(WAIT_SERIAL,woken);
 }
 void ss_serial_wait(uint32_t seen,uint32_t wait_us)
 {
     const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);
-    if(application_wait_event(until,serial_changed,&seen,WAIT_SERIAL,1)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
+    if(os_application_wait_event(WAIT_SERIAL,until,serial_changed,&seen)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
 }
 void ss_usb_wait_since(uint64_t generation,uint64_t until_us)
 {
     /* Main already receives every USB hint, including those kept before registration. */
     enum wake_source source=xTaskGetCurrentTaskHandle()==main_task?WAIT_TASK:WAIT_USB;
-    if(application_wait_event(until_us,usb_generation_changed,&generation,source,1)==SUNSTONE_DEADLINE_ERROR)
+    if(os_application_wait_event(source,until_us,usb_generation_changed,&generation)==SUNSTONE_DEADLINE_ERROR)
         ss_fail(0x757);
 }
 void ss_usb_wait(uint32_t wait_us)
