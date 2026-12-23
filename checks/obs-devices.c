@@ -1,5 +1,9 @@
 /* Native producer schemas, missing samples and attachment reuse. The fixture
  * supplies owner state and reads it through the public registry interface. */
+/* Select providers for the image table only. The separately compiled
+ * registry must see this image's choices even when its own flags differ. */
+#define SUNSTONE_A733_OS_VIDEO_DECODE 1
+#define SUNSTONE_OMIT_GPU 1
 #include "os_obs_devices.h"
 #include "obs-view.h"
 #include "sunstone_obs_owner.h"

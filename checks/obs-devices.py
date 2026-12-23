@@ -15,8 +15,7 @@ def main():
     binary = host_rtos.build(
         args.output, ['checks/obs-devices.c', 'apps/os/obs-devices.c', 'runtime/obs.c',
                       'drivers/thermal/a733_thermal.c', 'apps/os/obs-view.c', 'drivers/usb/host/serial.c'], 'obs-devices',
-        defines=['SUNSTONE_COUNTER_MODEL=1', 'SUNSTONE_SYSINFO=1', 'SUNSTONE_A733_OS_VIDEO_DECODE=1', 'SUNSTONE_OMIT_GPU=1'],
-        includes=[ROOT/'apps/os', ROOT/'apps/os/config',
+        defines=['SUNSTONE_COUNTER_MODEL=1', 'SUNSTONE_SYSINFO=1'], includes=[ROOT/'apps/os', ROOT/'apps/os/config',
         ROOT/'platform/a733-smp-cached', ROOT/'drivers/usb', ROOT/'network/include'], flags=['-pthread', '-Wmissing-field-initializers'], shim=False)
     host_rtos.run(binary).check_returncode()
 
