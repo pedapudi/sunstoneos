@@ -51,7 +51,7 @@ static int vui(struct bits *b)
     if(get(b,1)){get(b,3);get(b,1);if(get(b,1)){get(b,8);get(b,8);get(b,8);}}
     if(get(b,1)){if(ue(b)>5||ue(b)>5)return 0;}
     if(get(b,1)){if(!get(b,32)||!get(b,32))return 0;get(b,1);}
-    /* HRD scheduling has no consumer in this one-picture mode. */
+    /* The service has no HRD timing consumer. */
     if(get(b,1)||get(b,1))return 0;
     get(b,1);
     if(get(b,1)){
@@ -101,7 +101,9 @@ static int layout(struct a733_h264_job *job,uint32_t sizes[A733_H264_BUFFERS])
     sizes[A733_H264_INPUT]=input;
     sizes[A733_H264_Y]=2*page(y);
     sizes[A733_H264_C]=2*page(y/2);
-    sizes[A733_H264_PICTURE_INFO]=page(18*4096+128*(c->height<480?480:c->height))+4096;
+    /* Keep the Cedrus scratch minimum and the trailing page used at Full HD. */
+    uint32_t scratch=18*4096+128*c->height;
+    sizes[A733_H264_PICTURE_INFO]=page(scratch<130*1024?130*1024:scratch)+4096;
     sizes[A733_H264_MV]=2*page(2*job->mv_field);
     sizes[A733_H264_NEIGHBOR]=0xc000;
     return 1;
