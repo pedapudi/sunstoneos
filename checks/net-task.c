@@ -1462,7 +1462,12 @@ static void accept_after_discovery(struct net_sock *listener, uint32_t dns_srv, 
     net_pass(net, now + 4001);
     struct net_sock *fresh = net_tcp_accept(listener);
     CHECK(fresh != NULL);
-    if (fresh) net_sock_close(fresh);
+    if (fresh) {
+        struct ss_sock a;
+        attach(&a, fresh);
+        CHECK(a.sh->peer_address == GW && a.sh->peer_port == 50000 && a.sh->local_port == 2222);
+        net_sock_close(fresh);
+    }
 }
 
 static void test_link_loss_and_recovery(void)
@@ -1493,6 +1498,7 @@ static void test_link_loss_and_recovery(void)
     CHECK(tcp_s && udp_s && lis_s);
     struct ss_sock ct, cu;
     attach(&ct, tcp_s);
+    CHECK(ct.sh->peer_address == GW && ct.sh->peer_port == 80 && ct.sh->local_port >= 49152);
     attach(&cu, udp_s);
     CHECK(ss_sock_wait_prepare(&ct, SS_WAIT_RX));
     CHECK(ss_sock_wait_prepare(&cu, SS_WAIT_RX));

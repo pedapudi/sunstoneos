@@ -981,6 +981,13 @@ void stcp_addresses(const struct stcp_conn *c, uint32_t *local, uint32_t *remote
     *remote = c->raddr;
 }
 
+void stcp_peer(const struct stcp_conn *c, uint32_t *address, uint16_t *port, uint16_t *local_port)
+{
+    *address = c->raddr;
+    *port = c->rport;
+    *local_port = c->lport;
+}
+
 enum stcp_state stcp_state(const struct stcp_conn *c) { return c->state; }
 enum stcp_error stcp_error(const struct stcp_conn *c) { return c->error; }
 

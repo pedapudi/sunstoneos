@@ -138,6 +138,7 @@ size_t stcp_output(struct stcp_conn *c, uint8_t *buf, size_t room, uint64_t now_
 size_t stcp_output_reset(struct stcp_stack *s, uint8_t *buf, size_t room, uint32_t *src, uint32_t *dst);
 bool stcp_resets_pending(const struct stcp_stack *s);
 void stcp_addresses(const struct stcp_conn *c, uint32_t *local, uint32_t *remote);
+void stcp_peer(const struct stcp_conn *c, uint32_t *address, uint16_t *port, uint16_t *local_port);
 
 /* Timers: runs every expired deadline and returns the earliest one left, or UINT64_MAX. The connections are kept in a
  * heap ordered by their earliest deadline, so the call costs time in proportion to the deadlines that expired, plus

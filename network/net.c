@@ -189,6 +189,8 @@ static bool sock_map(struct net_sock *s, uint8_t *tx, uint32_t tx_size, uint8_t 
     if (!s->sh)
         return false;
     ss_kernel_init(&s->k, s->sh, tx, tx_size, rx, rx_size);
+    if (s->kind == SK_TCP)
+        stcp_peer(s->c, &s->sh->peer_address, &s->sh->peer_port, &s->sh->local_port);
     s->mapped = true;
     poll_add(s);
     mark_dirty(s);

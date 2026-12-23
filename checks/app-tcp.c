@@ -108,10 +108,21 @@ static void serve(void)
         give(c, &listener);
     } else if (c->op == SUNSTONE_NET_CALL_ACCEPT) {
         assert(c->sock == &listener);
-        if (accepted < queued) give(c, &peer[accepted++]);
+        if (accepted < queued) {
+            give(c, &peer[accepted++]);
+            c->shared->peer_address = 0xc0000200 + accepted;
+            c->shared->peer_port = 50000 + accepted;
+            c->shared->local_port = 80;
+        }
     } else if (c->op == SUNSTONE_NET_CALL_CONNECT) {
         assert(c->address == 0xc0000201 && c->port == 8080 && c->ring_bytes == RING);
-        if (!offline) { remote = (struct net_sock){0}; give(c, &remote); }
+        if (!offline) {
+            remote = (struct net_sock){0};
+            give(c, &remote);
+            c->shared->peer_address = c->address;
+            c->shared->peer_port = c->port;
+            c->shared->local_port = 54321;
+        }
     } else if (c->op == SUNSTONE_NET_CALL_UDP) {
         assert(c->ring_bytes == udp_ring && c->port == udp_port);
         if (!udp_taken) {
@@ -199,7 +210,13 @@ int main(void)
     assert(woken() && ss_tcp_accept(l, &one) == 1 && one);
     assert(ss_tcp_accept(l, &two) == 0 && posted);
     serve();
+    uint32_t address;
+    uint16_t peer_port, local_port;
+    assert(ss_tcp_peer(l, &address, NULL, NULL) == -1);
     assert(woken() && ss_tcp_accept(l, &two) == 1 && two && two != one);
+    assert(ss_tcp_peer(one, &address, &peer_port, &local_port) == 1);
+    assert(address == 0xc0000201 && peer_port == 50001 && local_port == 80);
+    assert(ss_tcp_peer(two, &address, NULL, NULL) == 1 && address == 0xc0000202);
     assert(ss_tcp_accept(l, &two) == 0 && !posted && !woken());
 
     /* The network is lost after a connection arrived and takes it away: the next one is still accepted, and a listener
@@ -241,6 +258,7 @@ int main(void)
     peer[1].kernel.status |= SS_ST_ERROR;
     publish(&peer[1]);
     assert(ss_tcp_receive(two, data, sizeof(data)) == -1 && ss_tcp_send(two, "X", 1) == -1);
+    assert(ss_tcp_peer(two, &address, NULL, NULL) == -1);
     refuse = 1; /* The radio has ended. */
     ss_tcp_close(two);
     refuse = 0;
@@ -277,7 +295,10 @@ int main(void)
     (void)woken();
     struct ss_tcp *out = ss_tcp_connect(0xc0000201, 8080, RING);
     assert(out && ss_tcp_send(out, "hello", 5) == 0 && ss_tcp_receive(out, data, sizeof(data)) == 0 && !woken());
+    assert(ss_tcp_peer(out, &address, NULL, NULL) == 0);
     serve();
+    assert(ss_tcp_peer(out, &address, &peer_port, &local_port) == 1);
+    assert(address == 0xc0000201 && peer_port == 8080 && local_port == 54321);
     assert(woken() && ss_tcp_send(out, "hello", 5) == 5 && ss_tcp_receive(out, data, sizeof(data)) == 0);
     sent(&remote, "hello");
     remote.kernel.status |= SS_ST_CONNECTED;
