@@ -17,7 +17,7 @@ static struct {
     bool mounted, control_busy, rx_busy, tx_busy;
     enum phase phase;
     struct ss_can_config config;
-    uint8_t control[72], nominal[20], data[20], rx[76], tx[76];
+    uint8_t control[72], clock[4], nominal[20], data[20], rx[76], tx[76];
     size_t expected, rx_bytes, tx_bytes;
     bool failed, echoed, started;
 } gs;
@@ -89,15 +89,13 @@ static enum phase limits(void)
     if ((gs.config.listen_only && !(features & LISTEN_ONLY)) ||
         (features & LPC_QUIRK) || (fd() && !(features & CAN_FD)))
         return FAILED;
-    if (fd() && gs.phase == LIMITS && (features & EXTENDED)) return LIMITS_EXT;
     uint8_t *clock = gs.control + 4;
     if (!gs_timing(clock, gs.config.bitrate, gs.nominal)) return FAILED;
-    if (fd()) {
-        /* Extended limits share the nominal clock, with eight more fields
-         * after the 40-byte nominal reply. */
-        if (gs.phase == LIMITS_EXT) memcpy(clock + 4, gs.control + 40, 32);
-        if (!gs_timing(clock, gs.config.data_bitrate, gs.data)) return FAILED;
+    if (fd() && (features & EXTENDED)) {
+        memcpy(gs.clock, clock, sizeof(gs.clock));
+        return LIMITS_EXT;
     }
+    if (fd() && !gs_timing(clock, gs.config.data_bitrate, gs.data)) return FAILED;
     return NOMINAL;
 }
 
@@ -115,8 +113,13 @@ static void control_done(void *context, unsigned result, size_t actual)
     case FORMAT: gs.phase = CONFIG; break;
     case CONFIG: gs.phase = gs.control[3] < 3 ? RESET : FAILED; break;
     case RESET: gs.phase = LIMITS; break;
-    case LIMITS:
-    case LIMITS_EXT: gs.phase = limits(); break;
+    case LIMITS: gs.phase = limits(); break;
+    case LIMITS_EXT:
+        /* Only the eight data limits at offset 40 come from BT_CONST_EXT.
+         * Prepend the shared BT_CONST clock for gs_timing. */
+        memcpy(gs.control + 36, gs.clock, sizeof(gs.clock));
+        gs.phase = gs_timing(gs.control + 36, gs.config.data_bitrate, gs.data) ? NOMINAL : FAILED;
+        break;
     case NOMINAL: gs.phase = fd() ? DATA : START; break;
     case DATA: gs.phase = START; break;
     case START: gs.phase = READY; break;
