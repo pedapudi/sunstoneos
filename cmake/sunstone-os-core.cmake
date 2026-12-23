@@ -97,15 +97,6 @@ if(SUNSTONE_A733_OS_GPU_BISECT)
   set(os_gpu_bisect_definitions SUNSTONE_A733_OS_GPU_BISECT=1
     OS_GPU_BISECT_STAGE=${os_bisect_stage} OS_GPU_BISECT_LIMIT=${os_bisect_limit}u)
 endif()
-# The GPU compute queue is in every OS image; it powers up on its first open.
-set(SUNSTONE_GPU_FIRMWARE "" CACHE FILEPATH "Pinned A733 GPU firmware")
-if(NOT SUNSTONE_GPU_FIRMWARE)
-  message(FATAL_ERROR "The OS image links the GPU queue: name the pinned GPU firmware (SUNSTONE_GPU_FIRMWARE)")
-endif()
-file(SHA256 "${SUNSTONE_GPU_FIRMWARE}" os_gpu_firmware_hash)
-if(NOT os_gpu_firmware_hash STREQUAL "1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2")
-  message(FATAL_ERROR "GPU firmware identity refused")
-endif()
 set(os_root "${SUNSTONE_SOURCE_ROOT}")
 set(os_build "${CMAKE_CURRENT_BINARY_DIR}/os-image")
 file(MAKE_DIRECTORY "${os_build}")
@@ -401,53 +392,68 @@ list(APPEND os_added apps/os/cpu.c drivers/clock/a733_cpu_clock.c apps/os/perf.c
 list(APPEND os_external_inputs "${os_root}/include/a733_cpu_clock.h" "${os_root}/include/a733_perf_mode.h"
   "${os_root}/include/a733_clock_reference.h")
 set(os_recognition_core 6)
-if(SUNSTONE_GPU_TIMING)
-  list(APPEND os_added apps/os/gpu-timing.c)
-  if(SUNSTONE_GPU_NSI_PMU)
-    list(APPEND os_added drivers/gpu/a733_gpu_nsi_pmu.c)
-    list(APPEND os_external_inputs "${os_root}/include/a733_gpu_nsi_pmu.h")
+option(SUNSTONE_GPU "Link the PowerVR compute queue and firmware" ON)
+if(SUNSTONE_GPU)
+  set(SUNSTONE_GPU_FIRMWARE "" CACHE FILEPATH "Pinned A733 GPU firmware")
+  if(NOT SUNSTONE_GPU_FIRMWARE)
+    message(FATAL_ERROR "The OS image links the GPU queue: name the pinned GPU firmware (SUNSTONE_GPU_FIRMWARE)")
   endif()
-  list(APPEND os_external_inputs "${os_root}/include/gpu_queue_timing.h")
+  file(SHA256 "${SUNSTONE_GPU_FIRMWARE}" os_gpu_firmware_hash)
+  if(NOT os_gpu_firmware_hash STREQUAL "1db1c399c17401d1f79d46c880db81c724d748c784d4639433b076aba2f9c0d2")
+    message(FATAL_ERROR "GPU firmware identity refused")
+  endif()
+  if(SUNSTONE_GPU_TIMING)
+    list(APPEND os_added apps/os/gpu-timing.c)
+    if(SUNSTONE_GPU_NSI_PMU)
+      list(APPEND os_added drivers/gpu/a733_gpu_nsi_pmu.c)
+      list(APPEND os_external_inputs "${os_root}/include/a733_gpu_nsi_pmu.h")
+    endif()
+    list(APPEND os_external_inputs "${os_root}/include/gpu_queue_timing.h")
+  endif()
+  # The GPU runtime: the service, compute queue and the A733 platform,
+  # backend and firmware memory, as the accelerator image composes them. The
+  # service's compute objects come with it.
+  list(APPEND os_added apps/os/gpu.c apps/os/gpu-share.c
+    platform/a733/gpu_reserved.c platform/a733/gpu_queue.c
+    drivers/gpu/pvr_fw_heap.c
+    platform/a733/gpu_memory.c platform/a733/gpu_vm_memory.c
+    platform/a733/gpu_backend.c drivers/gpu/a733_gpu_power.c drivers/gpu/a733_gpu_platform.c
+    drivers/gpu/a733_gpu_platform_native.c drivers/gpu/pvr_compute_mode.c
+    drivers/gpu/pvr_compute_job.c drivers/gpu/pvr_compute_programs.c
+    drivers/gpu/pvr_compute_context.c drivers/gpu/gpu_queue.c
+    drivers/gpu/pvr_compute_queue.c runtime/gpu_call.S drivers/gpu/pvr_cccb.c drivers/gpu/pvr_gpu_vm.c
+    drivers/gpu/pvr_render_target.c drivers/gpu/pvr_render_context.c
+    drivers/gpu/pvr_gpu_service.c drivers/gpu/pvr_gpu_flush.c drivers/gpu/pvr_firmware.c
+    drivers/gpu/pvr_mips.c drivers/gpu/pvr_fw_state.c drivers/gpu/pvr_ccb.c drivers/gpu/pvr_gpu_start.c
+    drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c
+    drivers/gpu/pvr_gpu_events.c)
+  if(SUNSTONE_GPU_RENDER)
+    list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c
+      drivers/gpu/pvr_job_stream.c drivers/gpu/pvr_job_submit.c drivers/gpu/pvr_job_sync.c)
+  endif()
+  if(SUNSTONE_GPU_VULKAN)
+    list(APPEND os_added platform/a733/gpu_vulkan.c platform/a733/gpu_vulkan_space.c
+      platform/a733/gpu_vulkan_target.c platform/a733/gpu_vulkan_engine.c platform/a733/gpu_space.c
+      drivers/gpu/pvr_gpu_vm_space.c drivers/gpu/pvr_vk_sync.c)
+  endif()
+  # The GPU service's performance-mode hooks, which the OS performance service drives.
+  list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
+  if(SUNSTONE_ACCEL_NSI_COUNTERS)
+    list(APPEND os_added drivers/dram/a733_nsi_counters.c drivers/dram/a733_nsi_counters_guard.c
+      platform/a733/nsi_counters_os.c)
+    list(APPEND os_external_inputs "${os_root}/include/a733_nsi_counters.h")
+  endif()
+  sunstone_write_if_changed("${os_build}/gpu-firmware.S"
+    ".section .rodata.gpu_firmware,\"a\"\n.balign 16\n.global gpu_firmware\ngpu_firmware:\n.incbin \"${SUNSTONE_GPU_FIRMWARE}\"\n.global gpu_firmware_end\ngpu_firmware_end:\n")
+  list(APPEND os_sources "${os_build}/gpu-firmware.S")
+  file(GLOB os_gpu_headers "${os_root}/include/pvr_*.h" "${os_root}/include/a733_gpu_*.h")
+  list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers}
+    "${os_root}/drivers/gpu/pvr_compute_usc.inc")
+elseif(SUNSTONE_GPU_RENDER OR SUNSTONE_GPU_VULKAN OR SUNSTONE_GPU_TIMING OR SUNSTONE_GPU_FAST_TIMING
+       OR SUNSTONE_A733_OS_GPU_BISECT OR SUNSTONE_A733_OS_GPU_RECOVERY_TEST
+       OR SUNSTONE_ACCEL_NSI_COUNTERS OR SUNSTONE_ACCEL_PLL_WATCH)
+  message(FATAL_ERROR "GPU rendering and GPU diagnostics require SUNSTONE_GPU=ON")
 endif()
-# The GPU runtime: the service, compute queue and the A733 platform,
-# backend and firmware memory, as the accelerator image composes them. The
-# service's compute objects come with it.
-list(APPEND os_added apps/os/gpu.c apps/os/gpu-share.c
-  platform/a733/gpu_reserved.c platform/a733/gpu_queue.c
-  drivers/gpu/pvr_fw_heap.c
-  platform/a733/gpu_memory.c platform/a733/gpu_vm_memory.c
-  platform/a733/gpu_backend.c drivers/gpu/a733_gpu_power.c drivers/gpu/a733_gpu_platform.c
-  drivers/gpu/a733_gpu_platform_native.c drivers/gpu/pvr_compute_mode.c
-  drivers/gpu/pvr_compute_job.c drivers/gpu/pvr_compute_programs.c
-  drivers/gpu/pvr_compute_context.c drivers/gpu/gpu_queue.c
-  drivers/gpu/pvr_compute_queue.c runtime/gpu_call.S drivers/gpu/pvr_cccb.c drivers/gpu/pvr_gpu_vm.c
-  drivers/gpu/pvr_render_target.c drivers/gpu/pvr_render_context.c
-  drivers/gpu/pvr_gpu_service.c drivers/gpu/pvr_gpu_flush.c drivers/gpu/pvr_firmware.c
-  drivers/gpu/pvr_mips.c drivers/gpu/pvr_fw_state.c drivers/gpu/pvr_ccb.c drivers/gpu/pvr_gpu_start.c
-  drivers/gpu/pvr_gpu_control.c drivers/gpu/pvr_gpu_stop.c
-  drivers/gpu/pvr_gpu_events.c)
-if(SUNSTONE_GPU_RENDER)
-  list(APPEND os_added platform/a733/gpu_render.c drivers/gpu/pvr_replay.c
-    drivers/gpu/pvr_job_stream.c drivers/gpu/pvr_job_submit.c drivers/gpu/pvr_job_sync.c)
-endif()
-if(SUNSTONE_GPU_VULKAN)
-  list(APPEND os_added platform/a733/gpu_vulkan.c platform/a733/gpu_vulkan_space.c
-    platform/a733/gpu_vulkan_target.c platform/a733/gpu_vulkan_engine.c platform/a733/gpu_space.c
-    drivers/gpu/pvr_gpu_vm_space.c drivers/gpu/pvr_vk_sync.c)
-endif()
-# The GPU service's performance-mode hooks, which the OS performance service drives.
-list(APPEND os_added drivers/gpu/a733_gpu_performance.c drivers/gpu/pvr_gpu_clock.c)
-if(SUNSTONE_ACCEL_NSI_COUNTERS)
-  list(APPEND os_added drivers/dram/a733_nsi_counters.c drivers/dram/a733_nsi_counters_guard.c
-    platform/a733/nsi_counters_os.c)
-  list(APPEND os_external_inputs "${os_root}/include/a733_nsi_counters.h")
-endif()
-sunstone_write_if_changed("${os_build}/gpu-firmware.S"
-  ".section .rodata.gpu_firmware,\"a\"\n.balign 16\n.global gpu_firmware\ngpu_firmware:\n.incbin \"${SUNSTONE_GPU_FIRMWARE}\"\n.global gpu_firmware_end\ngpu_firmware_end:\n")
-list(APPEND os_sources "${os_build}/gpu-firmware.S")
-file(GLOB os_gpu_headers "${os_root}/include/pvr_*.h" "${os_root}/include/a733_gpu_*.h")
-list(APPEND os_external_inputs "${SUNSTONE_GPU_FIRMWARE}" ${os_gpu_headers}
-  "${os_root}/drivers/gpu/pvr_compute_usc.inc")
 list(APPEND os_include_dirs "${os_build}")
 list(APPEND os_added apps/os/quiesce.c apps/os/cpu-return.c)
 list(APPEND os_include_dirs "${os_build}")
@@ -691,7 +697,11 @@ target_include_directories(sunstone-a733-os-core PRIVATE "${os_root}/network/lwi
 # lwIP's own warnings are not this repository's (checks/net-task.py builds it the same way).
 set_source_files_properties(${os_network_task} TARGET_DIRECTORY sunstone-a733-os-core
   PROPERTIES COMPILE_OPTIONS "-Wno-error")
-target_compile_definitions(sunstone-a733-os-core PRIVATE PVR_GPU_PERFORMANCE=1)
+if(SUNSTONE_GPU)
+  target_compile_definitions(sunstone-a733-os-core PRIVATE PVR_GPU_PERFORMANCE=1)
+else()
+  target_compile_definitions(sunstone-a733-os-core PUBLIC SUNSTONE_OMIT_GPU=1)
+endif()
 if(SUNSTONE_A733_OS_SD_SDR104_200)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_OS_SD_SDR104_200=1)
 endif()

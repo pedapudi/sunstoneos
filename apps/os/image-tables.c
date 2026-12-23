@@ -36,9 +36,11 @@ const unsigned os_stack_task_base __attribute__((used, retain)) =
 int os_scheduler_tasks_prepare(void)
 {
     unsigned count = os_stack_task_base;
+#ifndef SUNSTONE_OMIT_GPU
     unsigned peers;
     if (!os_application_gpu_peer_capacity(&peers) || peers > UINT_MAX - count) return 0;
     count += peers;
+#endif
     for (const unsigned *part = __start_sunstone_task_counts; part != __stop_sunstone_task_counts; ++part) {
         if (*part > UINT_MAX - count) return 0;
         count += *part;
@@ -48,7 +50,8 @@ int os_scheduler_tasks_prepare(void)
 #endif
 /* One record for each PCK consumer in this image (the client numbers are the board's, include/a733_board.h). */
 static struct a733_gpu_resource_client pck_clients[
-    4 /* USB2, NPU, GPU, G2D */
+    3 /* USB2, NPU, G2D */
+    OS_WITH_GPU(+1)
     OS_WITH_DEINTERLACE(+1)
     OS_WITH_DISPLAY(+1)
     OS_WITH_CAMERA(+1)
@@ -74,7 +77,7 @@ int os_board_providers_init(const struct a733_native_usb_config *config,void (*f
     size_t count=0;
     pck_clients[count++].id=A733_BOARD_USB2_PCK_CLIENT;
     pck_clients[count++].id=A733_BOARD_NPU_PCK_CLIENT;
-    pck_clients[count++].id=OS_GPU_CLIENT;
+    OS_WITH_GPU(pck_clients[count++].id=OS_GPU_CLIENT;)
     register_media_pck(OS_PCK_G2D,&count);
     OS_WITH_DEINTERLACE(register_media_pck(OS_PCK_DEINTERLACE,&count);)
     OS_WITH_DISPLAY(register_media_pck(OS_PCK_DISPLAY,&count);)
@@ -213,7 +216,7 @@ const struct a733_irq_route a733_irq_routes[] = {
     /* The GPU (GIC_SPI 63) on the service core, where os_gpu_queue_start_entry runs its worker. The hardware-facts probe
      * takes the line itself. */
 #ifndef SUNSTONE_A733_HW_FACTS
-    {95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},
+    OS_WITH_GPU({95,A733_SMP_SERVICE_CORE,0xd8,os_gpu_queue_irq},)
 #endif
     /* The header GPIO class's one bank (GPIOD, non-secure, INTID 105): its owner enables the line at the first edge pin's open. */
     {105,0,0xd8,os_hio_irq},

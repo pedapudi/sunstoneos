@@ -631,7 +631,9 @@ int os_large_prepare(void)
 {
     if (admitted) return large_failed(1);
     if (!ledger_prepare()) return large_failed(3);
+#ifndef SUNSTONE_OMIT_GPU
     os_gpu_client_memory();
+#endif
     if (!os_thermal_memory()) return large_failed(10);
     /* DMA0's pool is built before the scheduler and backs the RAM-copy channel with pages the application writes
      * (apps/os/dma.c), so they are taken here. */

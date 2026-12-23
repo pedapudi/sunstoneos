@@ -46,6 +46,12 @@
 #else
 #define OS_WITH_BLUETOOTH OS_ALWAYS
 #endif
+/* Device groups that can be left out of the image entirely. */
+#ifdef SUNSTONE_OMIT_GPU
+#define OS_WITH_GPU(...)
+#else
+#define OS_WITH_GPU OS_ALWAYS
+#endif
 #ifdef SUNSTONE_OMIT_DISPLAY
 #define OS_WITH_DISPLAY(...)
 #else
@@ -101,7 +107,7 @@
     X(G2D, "g2d", os_g2d, os_g2d_start, OS_ALWAYS, 1, OS_OPTIONAL) \
     X(VIDEO_DECODE, "video-decode", os_video_decode, os_video_decode_start, OS_WITH_VIDEO_DECODE, 1, OS_OPTIONAL) \
     X(VIDEO_ENCODE, "video-encode", os_video_encode, os_video_encode_start, OS_WITH_VIDEO_ENCODE, 1, OS_OPTIONAL) \
-    X(GPU, "gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_ALWAYS, 1, OS_OPTIONAL) \
+    X(GPU, "gpu-queue", os_gpu_queue, os_gpu_queue_start_entry, OS_WITH_GPU, 1, OS_OPTIONAL) \
     X(SD, "sd", os_sd, os_sd_start, OS_ALWAYS, 1, OS_CORE) \
     X(STORAGE, "storage", os_storage, os_storage_start, OS_ALWAYS, 0, OS_CORE) \
     X(SSH, "ssh", os_ssh, os_ssh_start, OS_WITH_SSH, OS_SSH_DEADLINE_OWNERS, OS_OPTIONAL) \

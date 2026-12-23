@@ -24,6 +24,7 @@
 #include "sunstone_ble.h"
 #include "sunstone_deadline.h"
 #include "wallclock.h"
+#ifndef SUNSTONE_OMIT_GPU
 #include "gpu-share.h"
 #include "owner-memory.h"
 #include "pvr_compute_queue.h"
@@ -90,6 +91,7 @@ int os_application_gpu_share_bind(struct pvr_compute_queue *q)
     peer_queue = q;
     return 1;
 }
+#endif
 #include "boot.h"
 #include "sunstone_usb_service.h"
 #ifdef SUNSTONE_NEWLIB
@@ -111,6 +113,7 @@ extern void (*const __app_task_init_end[])(void) __attribute__((weak));
 /* The main task, for the virtual board's tests that give it a notification the OS would not (platform/qemu-os). */
 TaskHandle_t os_application_main_task(void){return main_task;}
 static _Atomic uint64_t main_ticks;  /* the counter as main_entry calls the application's main; 0 before */
+#ifndef SUNSTONE_OMIT_GPU
 static const struct gpu_peer *current_peer(void)
 {
     if(gpu_peer_count){
@@ -123,6 +126,11 @@ static const struct gpu_peer *current_peer(void)
 uint32_t ss_main_core(void){const struct gpu_peer *peer=current_peer();return peer?peer->core:main_core;}
 uint32_t ss_worker_cores(void){return current_peer()?0:worker_cores;}
 uint32_t ss_npu_core(void){return current_peer()?SS_NPU_CORE_NONE:npu_core;}
+#else
+uint32_t ss_main_core(void){return main_core;}
+uint32_t ss_worker_cores(void){return worker_cores;}
+uint32_t ss_npu_core(void){return npu_core;}
+#endif
 /* The cores that an application whose main task runs on main_core may use for its other tasks (ss_worker_cores): the
  * other Cortex-A55 cores, and from an A76 main task every other core. The application's task creations choose their
  * affinity; the mask says where they may go. */
@@ -569,6 +577,7 @@ int os_application_pins(struct a733_pin_handoff *pins)
 {
     return pins!=NULL;
 }
+#ifndef SUNSTONE_OMIT_GPU
 static void peer_entry(void *context)
 {
     struct gpu_peer *peer = context;
@@ -599,6 +608,7 @@ static int peer_finished(void)
         if (!atomic_load_explicit(&gpu_peers[i].done, memory_order_acquire)) return 0;
     return 1;
 }
+#endif
 static void main_entry(void *unused)
 {
     (void)unused;
@@ -613,9 +623,11 @@ static void main_entry(void *unused)
     /* Opted-in constructors run with the same task and TLS as main. */
     for (void (*const *entry)(void) = __app_task_init_start; entry != __app_task_init_end; ++entry)
         (*entry)();
+#ifndef SUNSTONE_OMIT_GPU
     atomic_store_explicit(&peer_ready, 1, memory_order_release);
     for (unsigned i = 0; i < gpu_peer_count; ++i)
         xTaskNotifyGiveIndexed(gpu_peers[i].task, SS_NOTIFY_DEADLINE);
+#endif
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
     /* Only this diagnostic waits for empty-port service startup. Keep the
      * private owner predicate out of the application's public ABI. */
@@ -750,6 +762,7 @@ int os_application_prepare(void)
     if(!stack_bytes[0])stack_bytes[0]=65536u;
     void *stacks[sizeof stack_bytes/sizeof stack_bytes[0]];
     unsigned stack_count=1;
+#ifndef SUNSTONE_OMIT_GPU
     const struct ss_gpu_share *declarations;
     unsigned count;
     if (!peer_declarations(&declarations, &count) || count != gpu_peer_count) return 0;
@@ -763,7 +776,9 @@ int os_application_prepare(void)
         worker_cores &= ~(1u << peer->core);
         stack_bytes[stack_count++] = declaration->stack_bytes;
     }
+#endif
     if (!os_large_application_stacks(stack_bytes, stacks, stack_count)) return 0;
+#ifndef SUNSTONE_OMIT_GPU
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
@@ -773,6 +788,7 @@ int os_application_prepare(void)
             stacks[i + 1], &peer->task_state, (UBaseType_t)1 << peer->core);
         if (!peer->task) return 0;
     }
+#endif
     if(!os_quiesce_register(&application_quiesce))return 0;
     /* Created with the application's tag, at the priority of the placement. */
     main_task=os_task_create_static_affinity_set(os_large_task_tag(),main_entry,ss_application.name,
@@ -823,13 +839,17 @@ static int npu_retired(void){return os_npu_complete();}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
     if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished())ss_fail(0x756);
+#ifndef SUNSTONE_OMIT_GPU
     application_wait_for(peer_finished,0x75d);
     if(!os_gpu_queue_quiesce())ss_fail(0x75e);
+#endif
     /* The GPU and the NPU retire here: they stop only through the application's own close, which a stop's device
      * classes (apps/os/cpu-return.c) need, also when the stop comes long after the finish. The NPU's wait is bounded by
      * the application's declared window (ss_progress_window). */
     const uint64_t window_end=a733_smp_counter()/24+os_application_window_us;
+#ifndef SUNSTONE_OMIT_GPU
     if(!os_gpu_retire())ss_fail(0x757);
+#endif
     os_usb_service_retire();
     application_wait_for(os_usb_service_idle,0x758);
     /* The volume keeps serving SSH and the shell; the OS stop unmounts it (apps/os/storage.c storage_quiesce_step). */
