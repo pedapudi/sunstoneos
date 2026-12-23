@@ -24,19 +24,19 @@ struct a733_hevc_picture {
  uint32_t offset,bytes,header_bits,poc,type,nal_type;
  uint32_t sps,pcm,pps0,pps1,slice0,slice1,slice2;
 };
-struct a733_hevc_plan { struct a733_hevc_picture pictures[2]; };
-_Static_assert(sizeof(struct a733_hevc_plan)==26*sizeof(uint32_t),"HEVC plan holds only uint32_t words");
+struct a733_hevc_plan { uint32_t count;struct a733_hevc_picture pictures[2]; };
+_Static_assert(sizeof(struct a733_hevc_plan)==27*sizeof(uint32_t),"HEVC plan holds only uint32_t words");
 /* CPU header parsing only. The fixed mode is one VPS, SPS and PPS, an IDR
- * picture and one P picture referencing it: progressive Main 4:2:0 8-bit,
+ * picture and optionally one P picture referencing it: progressive Main 4:2:0 8-bit,
  * 640x480, CTB64, one independent slice per picture, no tiles, wavefronts,
- * scaling lists, PCM, long-term references or weighted prediction. ranges are
- * the stream's two picture extents; the IDR range ends with its slice and the
- * P range starts with its start code. The whole plan validates before any
+ * scaling lists, PCM, long-term references or weighted prediction. The first
+ * picture length includes the parameter sets and ends at the P start code
+ * or the end of the stream. The whole plan validates before any
  * publication or device use. Failure leaves the output untouched. The
  * workspace is private, at least a733_hevc_parser_bytes() and serialized. */
 #define A733_HEVC_PARSER_BYTES 589824u /* Bound on a733_hevc_parser_bytes(). */
 size_t a733_hevc_parser_bytes(void);
-int a733_hevc_parse(const uint8_t *,size_t,const uint64_t ranges[4],
+int a733_hevc_parse(const uint8_t *,size_t,size_t first_picture_bytes,
  void *,size_t,struct a733_hevc_plan *);
 /* Each picture's slice NAL sits at the start of its zero-padded INPUT slot.
  * Each picture writes its own OUTPUT and MV slot; NEIGHBOR and ENTRY are shared

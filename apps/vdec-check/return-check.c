@@ -1,6 +1,6 @@
-/* Submit one VGA H.264 group (IDR, P, P) or the same HEVC pair twice on one open.
+/* Submit one VGA H.264 group (IDR, P, P) or the same HEVC sequence twice on one open.
  * /input/stream holds concatenated SPS/PPS-prefixed H.264 access units or the
- * little-endian first picture length followed by the two-picture HEVC stream.
+ * little-endian first picture length followed by the HEVC stream.
  * Return the packed pictures in order for return-host.py to check. */
 #include "return-check.h"
 #include "sunstone_app.h"
@@ -56,33 +56,36 @@ void CHECK_MAIN(void)
         ss_progress();
         vTaskDelay(1);
     }
+    unsigned pictures=PICTURES;
     struct ss_video_decode_sequence job={
         .codec=CODEC,.input_base=(uintptr_t)in,.input_bytes=(uint32_t)stream_bytes,
-        .output_base=(uintptr_t)out,.output_offset=sizeof(*report),.output_bytes=GROUP_BYTES
+        .output_base=(uintptr_t)out,.output_offset=sizeof(*report)
     };
 #if SUNSTONE_VDEC_CODEC == 265
     if(stream_bytes<=4)ss_fail(2);
     memcpy(&job.first_picture_bytes,in,4);
     job.input_offset=4;
     job.input_bytes-=4;
+    if(job.first_picture_bytes==job.input_bytes)pictures=1;
 #endif
+    job.output_bytes=pictures*PICTURE_BYTES;
     report->opened = ss_video_decode_open();
     for (unsigned i = 0; report->opened == 1 && i < SEQUENCES; ++i) {
         struct ss_video_decode_sequence_done done;
         ss_progress();
         report->decoded = ss_video_decode_sequence_until(&job, &done, ss_counter_ticks() / 24 + 250000);
         if (report->decoded != 1) break;
-        if (done.pictures != PICTURES || done.picture_bytes != PICTURE_BYTES) {
+        if (done.pictures != pictures || done.picture_bytes != PICTURE_BYTES) {
             report->decoded = -2;
             break;
         }
         if (!i) report->requested = done.requested;
         report->stray = done.stray;
-        memcpy(report->frame + i * PICTURES, done.frame, PICTURES * sizeof(done.frame[0]));
+        memcpy(report->frame + i * pictures, done.frame, pictures * sizeof(done.frame[0]));
         ++report->sequences;
-        job.output_offset += GROUP_BYTES;
+        job.output_offset += job.output_bytes;
     }
     report->closed = ss_video_decode_close();
     (void)ss_video_decode_fault(&report->fault,&report->fault_value);
-    ss_finish(report, sizeof(*report) + report->sequences * GROUP_BYTES);
+    ss_finish(report, job.output_offset);
 }

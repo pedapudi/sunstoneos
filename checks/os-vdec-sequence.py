@@ -219,7 +219,7 @@ def run(elf, codec, scenario, reference):
             assert answer() == (1, -1) and not reserved and uc.mem_read(reply, size) == sentinel
             put(base.JOB + job['output_bytes'], len(pixels))
 
-        def decode(close=True):
+        def decode(close=True, pictures=pictures):
             reuse = bool(spans)
             writes = len(engine.writes)
             clocks = len(ccu.writes)
@@ -299,7 +299,9 @@ def run(elf, codec, scenario, reference):
             else:
                 assert result == 1
                 assert get(reply + done['pictures']) == pictures and get(reply + done['picture_bytes']) == picture_bytes
-                assert not get(reply + done['stray']) and uc.mem_read(OUT+64, len(pixels)) == pixels
+                copied_bytes = pictures * picture_bytes
+                assert not get(reply + done['stray'])
+                assert uc.mem_read(OUT+64, len(pixels)) == pixels[:copied_bytes].ljust(len(pixels), b'\0')
                 begin = get(reply + done['requested'], 8)
                 for frame in range(pictures):
                     at = reply + done['frame'] + frame * host.FRAME.size
@@ -317,7 +319,15 @@ def run(elf, codec, scenario, reference):
                 assert ccu.words[0xa88] == 0x01000000 and ccu.words[0xa8c] == 0
 
         if scenario == 'complete' and codec != 2641:
-            decode(close=False)
+            if codec == 265:
+                # Submit just the IDR with room for exactly one picture, then the pair.
+                put(base.JOB + job['input_bytes'], int.from_bytes(data[:prefix], 'little'))
+                put(base.JOB + job['output_bytes'], picture_bytes)
+                decode(close=False, pictures=1)
+                put(base.JOB + job['input_bytes'], len(data)-prefix)
+                put(base.JOB + job['output_bytes'], len(pixels))
+            else:
+                decode(close=False)
             # Change both the caller's input address and the job deadline.
             # The fixed spans stay attached and VE0 stays prepared.
             uc.mem_write(IN+32, data)

@@ -96,15 +96,15 @@ static void registers(struct a733_hevc_picture *o,const GstH265SPS *s,
  FLAG(h->type==GST_H265_P_SLICE,VE_DEC_H265_DEC_SLICE_HDR_INFO1_FLAG_SLICE_NOT_LOW_DELAY);
  o->slice2=0;
 }
-int a733_hevc_parse(const uint8_t *b,size_t n,const uint64_t r[4],void *memory,size_t bytes,struct a733_hevc_plan *out)
+int a733_hevc_parse(const uint8_t *b,size_t n,size_t first,void *memory,size_t bytes,struct a733_hevc_plan *out)
 {
- if(!b||!r||!out||!memory||bytes<sizeof(struct workspace)||(uintptr_t)memory%_Alignof(struct workspace)||
- !n||n>524288||r[0]||!r[1]||r[1]>262144||r[2]!=r[1]||!r[3]||r[3]>262144||r[2]+r[3]!=n)return 0;
+ if(!b||!out||!memory||bytes<sizeof(struct workspace)||(uintptr_t)memory%_Alignof(struct workspace)||
+ !first||first>n||first>A733_HEVC_INPUT_SLOT||n-first>A733_HEVC_INPUT_SLOT)return 0;
  struct workspace *w=memory;memset(w,0,sizeof(*w));size_t at=0;unsigned stage=0;
  while(at<n){
   unsigned pre=prefix(b+at,n-at);if(!pre)return 0;size_t data=at+pre,end=data;
   while(end<n&&!prefix(b+end,n-end))++end;
-  if(end-data<3||end-data>262144||b[data]&0x80||((b[data]&1)<<5)|(b[data+1]>>3)||!escaped(b+data,end-data))return 0;
+  if(end-data<3||end-data>A733_HEVC_INPUT_SLOT||b[data]&0x80||((b[data]&1)<<5)|(b[data+1]>>3)||!escaped(b+data,end-data))return 0;
   unsigned type=(b[data]>>1)&63;if((b[data+1]&7)!=1)return 0;
   GstH265NalUnit nal={.type=type,.temporal_id_plus1=1,.size=(guint)(end-data),.offset=(guint)data,
    .sc_offset=(guint)at,.valid=1,.data=(guint8 *)(uintptr_t)b,.header_bytes=2};
@@ -113,7 +113,7 @@ int a733_hevc_parse(const uint8_t *b,size_t n,const uint64_t r[4],void *memory,s
   else if(stage==2){if(type!=34||gst_h265_parser_parse_pps(&w->parser,&nal,&w->pps)!=GST_H265_PARSER_OK||!pps_valid(&w->pps))return 0;}
   else if(stage<5){
    unsigned i=stage-3;if((!i&&type!=19&&type!=20)||(i&&type!=1)||
-    (i?at!=r[2]:end!=r[1])||gst_h265_parser_parse_slice_hdr(&w->parser,&nal,&w->slice)!=GST_H265_PARSER_OK)return 0;
+    (!i&&end!=first)||gst_h265_parser_parse_slice_hdr(&w->parser,&nal,&w->slice)!=GST_H265_PARSER_OK)return 0;
    GstH265SliceHdr *h=&w->slice;GstH265PPS *p=h->pps;GstH265SPS *s=p?p->sps:NULL;
    if(!p||!s||!sps_valid(s)||!pps_valid(p)||!h->first_slice_segment_in_pic_flag||h->dependent_slice_segment_flag||
     h->segment_address||!h->pic_output_flag||h->type!=(i?GST_H265_P_SLICE:GST_H265_I_SLICE)||h->num_ref_idx_l0_active_minus1||
@@ -133,5 +133,6 @@ int a733_hevc_parse(const uint8_t *b,size_t n,const uint64_t r[4],void *memory,s
   }else return 0;
   ++stage;at=end;
  }
- if(stage!=5)return 0;*out=w->plan;return 1;
+ if(stage<4)return 0;
+ w->plan.count=stage-3;*out=w->plan;return 1;
 }

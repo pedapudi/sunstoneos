@@ -74,10 +74,10 @@ static uint8_t *load(const char *path,size_t *n)
     *n=(size_t)bytes;return p;
 }
 /* Refusal leaves the output untouched. */
-static void refused(const char *name,const uint8_t *b,size_t n,const uint64_t r[4],void *w,size_t wb)
+static void refused(const char *name,const uint8_t *b,size_t n,size_t first,void *w,size_t wb)
 {
     struct a733_hevc_plan plan,before;memset(&before,0xa5,sizeof(before));plan=before;
-    if(a733_hevc_parse(b,n,r,w,wb,&plan)||memcmp(&plan,&before,sizeof(plan))){fprintf(stderr,"accepted %s\n",name);abort();}
+    if(a733_hevc_parse(b,n,first,w,wb,&plan)||memcmp(&plan,&before,sizeof(plan))){fprintf(stderr,"accepted %s\n",name);abort();}
     printf("PASS parse refusal: %s\n",name);
 }
 /* First two zero bytes followed by a byte above 3: an unescaped pair. */
@@ -86,34 +86,33 @@ static size_t zero_pair(const uint8_t *b,size_t from,size_t to)
     for(size_t i=from;i+3<to;++i)if(!b[i]&&!b[i+1]&&b[i+2]>3)return i;
     return 0;
 }
-static void parse_cases(const uint8_t *clip,size_t n,const uint64_t r[4])
+static void parse_cases(const uint8_t *clip,size_t n,size_t first)
 {
     uint8_t *b=malloc(n+16);assert(b);struct a733_hevc_plan plan;
-    assert(a733_hevc_parse(clip,n,r,workspace,sizeof(workspace),&plan));
+    assert(a733_hevc_parse(clip,n,first,workspace,sizeof(workspace),&plan));
     const struct a733_hevc_plan clean=plan;
     size_t idr=plan.pictures[0].offset,idr_end=idr+plan.pictures[0].bytes,p=plan.pictures[1].offset;
     /* Slice data past the header may carry a valid escape, but not 03 04. */
     memcpy(b,clip,n);size_t at=idr+100;b[at-1]=0x55;b[at]=b[at+1]=0;b[at+2]=3;b[at+3]=1;
-    assert(a733_hevc_parse(b,n,r,workspace,sizeof(workspace),&plan)&&!memcmp(&plan,&clean,sizeof(plan)));
+    assert(a733_hevc_parse(b,n,first,workspace,sizeof(workspace),&plan)&&!memcmp(&plan,&clean,sizeof(plan)));
     printf("PASS parse admission: escaped slice data\n");
-    b[at+3]=4;refused("emulation-prevention byte followed by 4",b,n,r,workspace,sizeof(workspace));
+    b[at+3]=4;refused("emulation-prevention byte followed by 4",b,n,first,workspace,sizeof(workspace));
     memcpy(b,clip,n);at=zero_pair(b,idr+8,idr_end);assert(at);
-    b[at+2]=2;refused("unescaped 0x000002 in slice data",b,n,r,workspace,sizeof(workspace));
-    memcpy(b,clip,n);b[idr_end-1]=0;refused("zero final slice byte",b,n,r,workspace,sizeof(workspace));
-    memcpy(b,clip,n);b[4]|=0x80;refused("forbidden zero bit",b,n,r,workspace,sizeof(workspace));
-    memcpy(b,clip,n);b[p+1]|=0x08;refused("nonzero P layer",b,n,r,workspace,sizeof(workspace));
-    memcpy(b,clip,n);b[p+1]=(uint8_t)((b[p+1]&~7u)|2);refused("P temporal layer",b,n,r,workspace,sizeof(workspace));
+    b[at+2]=2;refused("unescaped 0x000002 in slice data",b,n,first,workspace,sizeof(workspace));
+    memcpy(b,clip,n);b[idr_end-1]=0;refused("zero final slice byte",b,n,first,workspace,sizeof(workspace));
+    memcpy(b,clip,n);b[4]|=0x80;refused("forbidden zero bit",b,n,first,workspace,sizeof(workspace));
+    memcpy(b,clip,n);b[p+1]|=0x08;refused("nonzero P layer",b,n,first,workspace,sizeof(workspace));
+    memcpy(b,clip,n);b[p+1]=(uint8_t)((b[p+1]&~7u)|2);refused("P temporal layer",b,n,first,workspace,sizeof(workspace));
     memcpy(b,clip,n);b[idr]=(uint8_t)((b[idr]&0x81)|(19<<1));
-    assert(a733_hevc_parse(b,n,r,workspace,sizeof(workspace),&plan)&&plan.pictures[0].nal_type==19);
+    assert(a733_hevc_parse(b,n,first,workspace,sizeof(workspace),&plan)&&plan.pictures[0].nal_type==19);
     printf("PASS parse admission: IDR_W_RADL\n");
-    memcpy(b,clip,n);b[idr]=(uint8_t)((b[idr]&0x81)|(1<<1));refused("non-IRAP first slice",b,n,r,workspace,sizeof(workspace));
+    memcpy(b,clip,n);b[idr]=(uint8_t)((b[idr]&0x81)|(1<<1));refused("non-IRAP first slice",b,n,first,workspace,sizeof(workspace));
     const uint8_t aud[]={0,0,1,0x46,1,0x50};memcpy(b,clip,n);memcpy(b+n,aud,sizeof(aud));
-    uint64_t extra[4]={r[0],r[1],r[2],r[3]+sizeof(aud)};refused("trailing access unit delimiter",b,n+sizeof(aud),extra,workspace,sizeof(workspace));
-    uint64_t shifted[4]={0,r[1]+1,r[1]+1,r[3]-1};refused("picture boundary inside the P start code",clip,n,shifted,workspace,sizeof(workspace));
-    uint64_t gap[4]={0,r[1],r[1]+1,r[3]-1};refused("noncontiguous ranges",clip,n,gap,workspace,sizeof(workspace));
-    uint64_t cut[4]={0,r[1],r[2],8};refused("P slice header truncated",clip,(size_t)(r[2]+8),cut,workspace,sizeof(workspace));
-    refused("short workspace",clip,n,r,workspace,a733_hevc_parser_bytes()-1);
-    refused("misaligned workspace",clip,n,r,workspace+1,sizeof(workspace)-1);
+    refused("trailing access unit delimiter",b,n+sizeof(aud),first,workspace,sizeof(workspace));
+    refused("picture boundary inside the P start code",clip,n,first+1,workspace,sizeof(workspace));
+    refused("P slice header truncated",clip,first+8,first,workspace,sizeof(workspace));
+    refused("short workspace",clip,n,first,workspace,a733_hevc_parser_bytes()-1);
+    refused("misaligned workspace",clip,n,first,workspace+1,sizeof(workspace)-1);
     free(b);
 }
 /* Storage maps allocator physical addresses that differ from CPU addresses. */
@@ -160,10 +159,10 @@ static void begin_again(struct a733_hevc_run *run,struct a733_hevc_platform *pla
 int main(int argc,char **argv)
 {
     assert(argc==4);size_t n;uint8_t *clip=load(argv[1],&n);
-    uint64_t r[4]={0,strtoull(argv[2],NULL,0),strtoull(argv[2],NULL,0),0};r[3]=n-r[1];
+    size_t first=strtoull(argv[2],NULL,0);
     assert(a733_hevc_parser_bytes()<=sizeof(workspace));
-    struct a733_hevc_plan plan;assert(a733_hevc_parse(clip,n,r,workspace,sizeof(workspace),&plan));
-    parse_cases(clip,n,r);
+    struct a733_hevc_plan plan;assert(a733_hevc_parse(clip,n,first,workspace,sizeof(workspace),&plan));
+    parse_cases(clip,n,first);
     static struct hevc_storage storage;storage_cases(&storage,clip,n,&plan);
     static const char *const names[]={"nominal IDR then P after ACK","finish with error retained",
         "data request retained","short CTB count retained","deadline while busy retained",

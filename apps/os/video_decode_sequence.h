@@ -250,7 +250,7 @@ static int sequence_start(sequence_job *job,const struct a733_h264_sequence *par
 static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t deadline)
 {
     (void)cookie;(void)deadline;
-    if(picture>1||picture!=sequence.completed)return -1;
+    if(picture>=sequence.pictures||picture!=sequence.completed)return -1;
     const int retired=sequence_drained(token);
     if(retired!=1)return retired;
     const uint8_t *out=sequence_alias(HEVC_OUTPUT0+picture);
@@ -267,17 +267,15 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
 }
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
 {
-    const uint32_t first=vd.job.first_picture_bytes;
-    if(vd.job.codec!=SS_VIDEO_DECODE_HEVC||!first||first>=bytes||bytes>2u*A733_HEVC_INPUT_SLOT)return 0;
-    const uint64_t ranges[]={0,first,first,bytes-first};
+    if(vd.job.codec!=SS_VIDEO_DECODE_HEVC)return 0;
     const size_t parser_bytes=a733_hevc_parser_bytes();
     void *workspace=os_owner_memory(parser_bytes,0,OS_MEMORY_CACHED);
     if(!workspace)return 0;
-    const int parsed=a733_hevc_parse(input,bytes,ranges,workspace,parser_bytes,&job->plan);
+    const int parsed=a733_hevc_parse(input,bytes,vd.job.first_picture_bytes,workspace,parser_bytes,&job->plan);
     if(!os_owner_private_memory_release(workspace)||!parsed)return 0;
     job->input=input;
     job->input_bytes=bytes;
-    sequence.pictures=2;
+    sequence.pictures=job->plan.count;
     vd.done.picture_bytes=A733_HEVC_PICTURE_BYTES;
     return 1;
 }

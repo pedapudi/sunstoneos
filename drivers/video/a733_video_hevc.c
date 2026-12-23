@@ -21,17 +21,20 @@ int a733_hevc_begin(struct a733_hevc_run *r,const struct a733_hevc_ops *ops,void
  /* Fresh zeroed storage is required. A nonzero deadline marks every accepted
   * begin, even before acquire returns a token. Retained runs cannot restart. */
  if(!r||r->deadline||!ops||!ops->now_us||!ops->acquire||!ops->prepare||!ops->read||!ops->write||!ops->copied||
- !job||!job->input||!job->input_bytes||job->input_bytes>524288||!deadline)return 0;
+ !job||!job->input||!job->input_bytes||job->input_bytes>2u*A733_HEVC_INPUT_SLOT||!deadline||
+ !job->plan.count||job->plan.count>2)return 0;
  for(unsigned i=0;i<HEVC_BUFFERS;++i){uint64_t a=job->buffers[i].iova,n=job->buffers[i].bytes;
   if(!a||a%4096||n!=required[i]||a>UINT64_C(0x100000000)-n)return 0;
   for(unsigned j=0;j<i;++j)if(a<job->buffers[j].iova+job->buffers[j].bytes&&job->buffers[j].iova<a+n)return 0;
  }
- for(unsigned i=0;i<2;++i){const struct a733_hevc_picture *p=&job->plan.pictures[i];
-  if(p->offset>job->input_bytes||!p->bytes||p->bytes>262144||p->bytes>job->input_bytes-p->offset||
+ size_t end=0;
+ for(unsigned i=0;i<job->plan.count;++i){const struct a733_hevc_picture *p=&job->plan.pictures[i];
+  if(p->offset<end||p->offset>job->input_bytes||!p->bytes||p->bytes>A733_HEVC_INPUT_SLOT||p->bytes>job->input_bytes-p->offset||
    !p->header_bits||p->header_bits>=p->bytes*8||p->type!=(i?1u:2u)||
    (i?(!p->poc||p->poc>32767||p->nal_type!=1):(p->poc||(p->nal_type!=19&&p->nal_type!=20))))return 0;
+  end=p->offset+p->bytes;
  }
- if(job->plan.pictures[0].offset+job->plan.pictures[0].bytes>job->plan.pictures[1].offset)return 0;
+ if(end!=job->input_bytes)return 0;
  memset(r,0,sizeof(*r));r->job=*job;r->ops=*ops;r->context=ctx;r->deadline=deadline;r->state=HEVC_ACQUIRE;return 1;
 }
 /* Cedrus cedrus_h265_setup order: bitstream window from the slot start, CTB
@@ -46,7 +49,7 @@ static int initial(struct a733_hevc_run *r)
  case 0:off=0x544;value=0;break;
  case 1:off=0x548;value=r->job.plan.pictures[pic].bytes*8;break;
  case 2:off=0x540;value=UINT32_C(0x70000000)|(uint32_t)(input>>8);break;
- case 3:off=0x54c;value=(uint32_t)((input+262144-1)>>8);break;
+ case 3:off=0x54c;value=(uint32_t)((input+A733_HEVC_INPUT_SLOT-1)>>8);break;
  case 4:off=0x52c;value=0;break;
  case 5:off=0x568;value=0;break;
  case 6:off=0x56c;value=0;break;
@@ -131,4 +134,7 @@ int a733_hevc_poll(struct a733_hevc_run *r)
  }
 }
 int a733_hevc_next(struct a733_hevc_run *r)
-{if(!r||r->state!=HEVC_COPIED||r->picture)return 0;r->picture=1;r->index=r->flushed=r->flush_bits=0;r->state=HEVC_CHECK;return 1;}
+{
+ if(!r||r->state!=HEVC_COPIED||r->picture||r->job.plan.count!=2)return 0;
+ r->picture=1;r->index=r->flushed=r->flush_bits=0;r->state=HEVC_CHECK;return 1;
+}
