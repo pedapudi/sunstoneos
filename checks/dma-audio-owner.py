@@ -54,8 +54,8 @@ def main():
         raise SystemExit(res.returncode)
     decoder = runpy.run_path(str(ROOT / 'apps/i2s-loopback/host.py'))
     data = reports.read_bytes()
-    assert len(data) == 8 * 48
-    for i in range(8):
+    assert len(data) == 9 * 48
+    for i in range(9):
         record = decoder['decode'](data[i * 48:(i + 1) * 48])
         assert record['channels'] == (1 if i in (0, 6) else 2), record
         assert record['stream_periods'] == (4 if i >= 6 else 0), record

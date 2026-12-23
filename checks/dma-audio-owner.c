@@ -1498,11 +1498,12 @@ static void test_output(void)
 #include "../apps/i2s-loopback/main.c"
 static FILE *reports;
 static jmp_buf finished;
-static enum { MONO, STEREO, SWAPPED, BAD_LAST, BAD_TAIL, RX_STALL, STREAM, STEREO_STREAM } scenario;
+static enum { MONO, STEREO, SWAPPED, BAD_LAST, BAD_TAIL, RX_STALL, STREAM, STEREO_STREAM, STEREO_44100 } scenario;
 int ss_file_stat(const char *path, uint64_t *size, int *directory)
 {
     *directory = 0;
     if (!strcmp(path, "/input/stream")) return scenario >= STREAM ? 0 : -1;
+    if (!strcmp(path, "/input/44100")) return scenario == STEREO_44100 ? 0 : -1;
     assert(!strcmp(path, "/input/stereo"));
     return scenario == MONO || scenario == STREAM ? -1 : 0;
 }
@@ -1540,9 +1541,9 @@ static int os_application_wait_unless(uint64_t until, int (*ready)(void))
 void ss_wait_until(uint64_t until)
 {
     assert(sim_now_us < until);
-    if (scenario == STEREO_STREAM && !audio->client.playback) {
+    if (scenario >= STEREO_STREAM && !audio->client.playback) {
         pump_owner(4);
-        assert(audio->capture.active && audio->wire.channels == 1 && !hw_dma.ch[2].enable);
+        assert(audio->capture.active && audio->wire.channels == 1 && audio->wire.rate_hz == 16000 && !hw_dma.ch[2].enable);
         hw_deliver_i2s_period(0, 0, 128000);
         pump_owner(4);
         return;
@@ -1555,9 +1556,11 @@ void ss_wait_until(uint64_t until)
         return;
     }
     const unsigned channels = scenario == MONO || scenario == STREAM ? 1u : 2u;
+    const unsigned rate = scenario == STEREO_44100 ? 44100u : 16000u;
     if (scenario >= STREAM && phase < 5) {
         pump_owner(4);
-        assert(ss_i2s_write(16000, channels, pattern) == 0);
+        assert(audio->wire.rate_hz == rate && ss_i2s_write(rate, channels, pattern) == 0);
+        if (rate == 44100) assert(reg_ccu[0x1200/4] == (BIT(31) | 3) && reg_i2s[I2S_CLK/4] == (5u << 4));
         const unsigned period = phase ? phase - 1 : 0;
         const struct a733_dma_descriptor *tx = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*tx));
         const struct a733_dma_descriptor *rx = (const void *)pa_to_host(hw_dma.ch[2].active_desc, sizeof(*rx));
@@ -1569,10 +1572,10 @@ void ss_wait_until(uint64_t until)
         for (unsigned i = 0; i < tail; ++i) assert(!src[1024 + i]);
         if (!period) tx_start_us = sim_now_us;
         ++phase;
-        sim_now_us += ((period ? 64000 : 60000) + tail * 1000000 / 16000) / channels;
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending = 4;
         reg_i2s[I2S_TXCNT / 4u] = ((period + 1) * 1024 + tail - 64) / channels;
+        sim_now_us = tx_start_us + (reg_i2s[I2S_TXCNT / 4u] * 1000000ull + rate - 1) / rate;
         reg_i2s[I2S_FSTA / 4u] = (64u + channels) << 16;
         pump_owner(4);
         return;
@@ -1604,13 +1607,13 @@ void ss_wait_until(uint64_t until)
         if (scenario == BAD_TAIL) dst[words - 1] ^= 1;
         tx_start_us = sim_now_us;
         /* A frame is in flight and the FIFO holds the remaining words. */
-        sim_now_us += (words - 64u) * 1000000u / (16000u * channels);
+        sim_now_us += (words - 64u) * 1000000u / (rate * channels);
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending = 4;
         reg_i2s[I2S_FSTA / 4u] = (128u - (64u - channels)) << 16;
     } else if (phase == (scenario >= STREAM ? 6 : 2)) {
         assert(reg_i2s[I2S_ICTL / 4u] == 8u && active_pin_leases);
-        sim_now_us += 4000u / channels;
+        sim_now_us += (64u / channels * 1000000u + rate - 1) / rate;
         reg_i2s[I2S_FSTA / 4u] = 128u << 16;
         if (scenario != RX_STALL) {
             hw_dma.ch[2].enable = 0;
@@ -1621,14 +1624,14 @@ void ss_wait_until(uint64_t until)
         sim_now_us = audio->period_deadline_us;
         reg_i2s[I2S_ISTA / 4u] = BIT(6);
     }
-    reg_i2s[I2S_TXCNT / 4u] = (uint32_t)((sim_now_us - tx_start_us) * 16000u / 1000000u);
+    reg_i2s[I2S_TXCNT / 4u] = (uint32_t)((sim_now_us - tx_start_us) * rate / 1000000u);
     pump_owner(4);
 }
 
 static void test_loopback(void)
 {
     loopback = 1;
-    for (scenario = MONO; scenario <= STEREO_STREAM; ++scenario) {
+    for (scenario = MONO; scenario <= STEREO_44100; ++scenario) {
         reset_all();
         boot_services(1);
         memset(&result, 0, sizeof(result));
@@ -1638,7 +1641,7 @@ static void test_loopback(void)
         assert(task_wakes && result.queued == 1 && result.done == (scenario == RX_STALL ? -1 : 1));
         if (scenario >= STREAM) {
             assert(phase == 7 && result.stream_periods == 4 && !result.mismatches);
-            assert(pin_lease_count == (scenario == STEREO_STREAM ? 3u : 2u));
+            assert(pin_lease_count == (scenario >= STEREO_STREAM ? 3u : 2u));
         } else if (scenario != RX_STALL) {
             const unsigned words = scenario == MONO ? 4096u : 528u;
             assert(result.channels == (scenario == MONO ? 1 : 2));
