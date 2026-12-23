@@ -19,6 +19,7 @@ enum {
 static struct {
     unsigned spi, pin, ready, failed, listen, pending, rx1_first;
     uint32_t edge;
+    uint8_t deferred_rx;
 } device;
 
 static int transfer(const uint8_t *tx, unsigned n, uint8_t *rx, unsigned m)
@@ -159,12 +160,17 @@ int ss_mcp2515_write_result(void)
 
 int ss_mcp2515_read(struct ss_can_frame *f)
 {
-    uint8_t status[2];
-    if (!device.ready || device.failed || !f || !read_regs(CANINTF, status, 2)) return -1;
+    if (!device.ready || device.failed || !f) return -1;
+    /* A full buffer stays locked until we read it. After reporting an
+     * error, serve a waiting frame before sampling errors again. */
+    uint8_t status[2] = {device.deferred_rx, 0};
+    if (!device.deferred_rx && !read_regs(CANINTF, status, 2)) return -1;
+    device.deferred_rx = 0;
     unsigned flags = status[0], overflow = status[1] & OVERRUN;
     unsigned errors = flags & (ERR | MESSAGE_ERR);
     if (errors || overflow) {
         if ((errors && !clear(CANINTF, errors)) || (overflow && !clear(EFLG, overflow))) return -1;
+        device.deferred_rx = flags & (RX0 | RX1);
         *f = (struct ss_can_frame){.flags=SS_CAN_ERROR | (overflow ? SS_CAN_OVERFLOW : 0),
                                    .length=2, .data={status[1], flags}};
         return 1;
