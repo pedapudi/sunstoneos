@@ -7,6 +7,19 @@
 #include <stdint.h>
 struct os_usb_owner_wakes { atomic_uint_fast64_t typec, power, host; atomic_uint look; };
 extern struct os_usb_owner_wakes os_usb_owner_wakes;
+#include "a733_typec.h"
+void os_usb_failure_checkpoint(unsigned);
+/* Only the provider has a coherent view of the CC pair and the reasons for returning to LOOK. */
+static inline void os_usb_observe_look(const struct a733_typec *port)
+{
+    if(port->state!=A733_TYPEC_LOOK)return;
+    unsigned drops=0;
+    for(unsigned i=0;i<sizeof(port->dropped)/sizeof(port->dropped[0]);++i)
+        if(port->dropped[i])drops|=1u<<i;
+    if(!port->wait_irq&&!drops)return;
+    atomic_store_explicit(&os_usb_owner_wakes.look,port->cc[0]<<4|port->cc[1]<<6|drops<<8,memory_order_release);
+    os_usb_failure_checkpoint(2);
+}
 /* The typec, power and host counts, the FUSB302 Device ID the provider read (0 before its ID state), then the
  * provider's last CC classification: CC1 in bits 1:0 and CC2 in bits 3:2 (0 open, 1 Rd, 2 Ra), the candidate polarity
  * in bits 5:4 (0 none). The launcher reads these; it writes nothing. */

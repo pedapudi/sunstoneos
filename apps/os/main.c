@@ -13,9 +13,6 @@
 #include "a733_smp_placement.h"
 #include "a733_rt_partition.h"
 extern int os_usb_quiesce_start(void) __attribute__((weak));
-#ifdef SUNSTONE_A733_USB_FAILURE_TEST
-extern void os_usb_failure_checkpoint(unsigned);
-#endif
 #include "host_irq.h"
 #include "sunstone_crumb.h"
 #include "sunstone_log.h"
@@ -229,18 +226,7 @@ static void typec(void *unused)
         static unsigned told;
         if(!told&&board.typec.provider.dropped[5]){told=1;os_log_milestone("USB-C power did not rise, retrying");}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
-        /* Only the provider has a coherent view of both CC pins and the reasons
-         * for returning to LOOK. Publish those together, without another I2C read. */
-        const struct a733_typec *port=&board.typec.provider;
-        if(port->state==A733_TYPEC_LOOK){
-            unsigned drops=0;
-            for(unsigned i=0;i<sizeof(port->dropped)/sizeof(port->dropped[0]);++i)
-                if(port->dropped[i])drops|=1u<<i;
-            if(port->wait_irq||drops){
-                atomic_store_explicit(&os_usb_owner_wakes.look,port->cc[0]<<4|port->cc[1]<<6|drops<<8,memory_order_release);
-                os_usb_failure_checkpoint(2);
-            }
-        }
+        os_usb_observe_look(&board.typec.provider);
 #endif
         BOARD_PROGRESS(BOARD_SERVICE_TYPEC);
         typec_provider_wait(started);

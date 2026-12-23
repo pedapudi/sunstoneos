@@ -6,13 +6,15 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/board-slots.h', 'apps/os/client.c', 'apps/os/main.c', 'apps/os/quiesce.h', 'include/a733_fault_order.h',
+CHECK_INPUTS = ['apps/os/owner-wakes.h', 'include/a733_typec.h', 'apps/os/board-slots.h', 'apps/os/client.c', 'apps/os/main.c', 'apps/os/quiesce.h', 'include/a733_fault_order.h',
                 'checks/os-quiesce-radio.py', 'apps/os/quiesce.c', 'apps/os/radio.c', 'apps/os/radio_scan.c',
                 'apps/os/board-radio.c', 'apps/os/radio-bench.c']
 
 PRELUDE = r'''
 #define SUNSTONE_A733_USB_FAILURE_TEST 1
 #include "board-slots.h"
+#include "owner-wakes.h"
+struct os_usb_owner_wakes os_usb_owner_wakes;
 #include "quiesce.h"
 #include "os-services.h"
 #include "a733_fault_block.h"
@@ -39,7 +41,7 @@ static uint64_t os_stop_deadline_us(void) {return published_deadline;}
 static int a733_typec_native_stop_request(void *typec,uint64_t deadline);
 /* A revoke wakes both Type-C owners (platform/a733/typec_native.c revoked). */
 static unsigned revokes;
-static void a733_typec_revoke(void *provider) {(void)provider;++revokes;}
+void a733_typec_revoke(struct a733_typec *provider) {(void)provider;++revokes;}
 static int a733_typec_native_stop_result(void *typec);
 static struct {
  void *handles[BOARD_SLOT_COUNT]; atomic_uint result; struct { uint64_t deadline_us; } session;
@@ -47,7 +49,7 @@ static struct {
    struct {unsigned stop_phase,failed; uint32_t fault_order; enum a733_fault_block block;} platform;} host;
  /* The Type-C stop's progress words that the USB stop's step-6 wait reports (apps/os/client.c usb_return_poll). */
  struct {unsigned marker,opened; uint32_t fault_order; enum a733_fault_block block; atomic_uint provider_stopped,power_stopped; unsigned stop_phase;
-   struct {unsigned state,shutdown_attempted,measuring,transaction; atomic_uint revoked,entered;} provider; struct {unsigned state;} bus;} typec;
+   struct a733_typec provider; struct {unsigned state;} bus;} typec;
 } board;
 #ifndef SUNSTONE_CRUMB_FAIL_BOARD
 #define SUNSTONE_CRUMB_FAIL_BOARD 1u
@@ -111,9 +113,17 @@ static void reset_usb(void)
 int main(void)
 {
     assert(!os_usb_failure_ready());os_usb_failure_checkpoint(1);assert(!os_usb_failure_ready());
-    os_usb_failure_checkpoint(2);assert(os_usb_failure_ready());
-    os_usb_failure_checkpoint(1);assert(os_usb_failure_ready());
-    assert(application_wakes==2);
+    struct a733_typec port={.state=A733_TYPEC_LOOK};
+    os_usb_observe_look(&port);assert(!os_usb_failure_ready());
+    port.wait_irq=1;os_usb_observe_look(&port);assert(os_usb_failure_ready());
+    os_usb_observe_look(&port);assert(application_wakes==2);
+    /* A sink that never takes power returns to LOOK without an IRQ wait. */
+    atomic_store(&usb_failure_checkpoints,1);
+    port.wait_irq=0;port.dropped[5]=1;port.cc[0]=1;port.cc[1]=2;
+    os_usb_observe_look(&port);assert(os_usb_failure_ready()&&application_wakes==3);
+    assert(atomic_load(&os_usb_owner_wakes.look)==0x2090);
+    atomic_store(&usb_failure_checkpoints,0);
+    os_usb_failure_checkpoint(16);assert(os_usb_failure_ready()&&application_wakes==4);
     /* Every lifetime registers the owner (power-plan D1: a resident stop steps it too). */
     returning=0;assert(os_usb_quiesce_start()&&registered==1);
     returning=1;
@@ -320,10 +330,6 @@ def usb(out):
     assert 'if(os_quiesce_requested(&usb_quiesce))goto stopped;' in source
     assert 'if(os_quiesce_requested(&usb_quiesce))break;' in source
     patch = (ROOT / 'apps/os/main.c').read_text()
-    # Checkpoint 2: the provider waits in LOOK on its toggle interrupt, or has abandoned a toggle result (a733_typec dropped[]).
-    assert ('if(board.typec.provider.state==A733_TYPEC_LOOK&&(board.typec.provider.wait_irq||board.typec.provider.dropped[0]||\n'
-            '           board.typec.provider.dropped[1]||board.typec.provider.dropped[2]||board.typec.provider.dropped[3]||'
-            'board.typec.provider.dropped[4]))os_usb_failure_checkpoint(2);') in patch
     # The Type-C provider and power task keep polling while a return's deadline is unpublished: they monitor an
     # energized output on a 10 ms freshness lease, shorter than the supervisor's 20 ms cadence (apps/os/typec-wait.h).
     assert patch.count('os_returning()&&os_stop_requested()&&!os_stop_deadline_us()') == 0
