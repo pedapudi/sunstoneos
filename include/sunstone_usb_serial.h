@@ -67,8 +67,8 @@ void os_usb_serial_native_cancel(unsigned port,unsigned config);
 void os_usb_serial_native_poll(void);
 /* Port 0's state for a failure report: attached (bit 0) and the identity step (2:1). */
 unsigned os_usb_serial_native_state(void);
-void os_usb_serial_native_quiesced(unsigned port);
-void os_usb_serial_native_quiesce(uint8_t address);
+/* Owner snapshot of USB addresses whose slots may still perform DMA. */
+void os_usb_serial_native_quiesce(const bool live[128]);
 /* Original owner after controller DMA stops; suppresses receive refill. */
 void os_usb_serial_native_stopped(void);
 /* Drain old controller events before clearing retired slots; outstanding

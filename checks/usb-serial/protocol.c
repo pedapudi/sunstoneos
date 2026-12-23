@@ -157,7 +157,7 @@ static void finish(uint64_t seq,unsigned status) {
 }
 static void drain(uint8_t a) {
  device[a].armed=NULL;
- os_usb_serial_native_quiesce(a);
+ os_usb_serial_native_quiesce((bool[128]){0});
  assert(!device[a].used[0]&&!device[a].used[1]);
 }
 static void streams(void) {
@@ -226,7 +226,7 @@ static void streams(void) {
  attach(3);receive(3,6);
  struct ss_usb_serial_buffer held;
  assert(ss_usb_serial_acquire(&held)==1&&held.attachment==device[3].attachment);
- cdch_close(3);device[3].armed=NULL;os_usb_serial_native_quiesce(3);
+ cdch_close(3);device[3].armed=NULL;os_usb_serial_native_quiesce((bool[128]){0});
  enumerate(1);assert(!device[1].armed);cdch_close(1);
  enumerate(4);assert(!device[4].armed);
  assert(held.data[0]==3&&held.data[1]==6&&ss_usb_serial_release(held.token)==1);

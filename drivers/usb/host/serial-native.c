@@ -251,19 +251,15 @@ int os_usb_serial_native_configured(unsigned n) {
 }
 
 extern void sunstone_cdch_control_quiesced(uint8_t);
-void os_usb_serial_native_quiesced(unsigned n) {
- if(!ports || n>=SS_USB_SERIAL_PORTS || ports[n].attached) return;
+static void quiesced(unsigned n) {
  if(ports[n].write_sequence) write_done(&ports[n],2,0);
  ports[n].config.busy=false; ports[n].config.result=-1;
  sunstone_cdch_control_quiesced((uint8_t)n); ss_usb_serial_quiesced(n);
- if(ports[n].draining) {
-  ports[n].draining=false;
-  if(!stopping) (void)sunstone_cdch_rx_start((uint8_t)n);
- }
+ ports[n].draining=false;
+ if(!stopping) (void)sunstone_cdch_rx_start((uint8_t)n);
 }
-void os_usb_serial_native_quiesce(uint8_t address) {
- if(!ports) return;
- for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) if(ports[n].address==address) os_usb_serial_native_quiesced(n);
+void os_usb_serial_native_quiesce(const bool live[128]) {
+ for(unsigned n=0;n<port_count;n++) if(ports[n].draining && !live[ports[n].address]) quiesced(n);
 }
 /* Original host task, only after the controller halt proof. Detaching the
  * software class and completing canceled OUT work permits ordinary token
@@ -271,8 +267,8 @@ void os_usb_serial_native_quiesce(uint8_t address) {
 void os_usb_serial_native_stopped(void) {
  if(stopping || !transport) return;
  stopping=true;
- for(unsigned n=0;n<SS_USB_SERIAL_PORTS;n++) {
+ for(unsigned n=0;n<port_count;n++) {
   if(ports[n].attached) ss_usb_serial_detach(n);
-  os_usb_serial_native_quiesced(n);
+  quiesced(n);
  }
 }

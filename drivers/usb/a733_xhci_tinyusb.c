@@ -1166,18 +1166,16 @@ static void transport_retire(void)
     /* CDC RX is submitted by its upstream class, outside transport_requests.
      * Disable Slot (detach 3) proves drain even while application leases keep
      * the record reserved; no missing callback is treated as DMA completion. */
-    for(unsigned address=1;address<=a733_tinyusb_slot_count();++address){
-        unsigned active=0;
-        for(unsigned j=0;j<a733_xhci_device_count(&host->core);++j){const struct a733_xhci_device *d=&host->core.devices[j];
-            if(d->address==address&&d->slot&&d->detach!=3)active=1;}
-        if(!active)os_usb_serial_native_quiesce((uint8_t)address);
+    bool live[128]={0}; /* USB addresses are seven bits, independent of the slot count. */
+    for(unsigned j=0;j<a733_xhci_device_count(&host->core);++j){
+        const struct a733_xhci_device *d=&host->core.devices[j];
+        if(d->slot&&d->detach!=3)live[d->address]=true;
     }
+    os_usb_serial_native_quiesce(live);
     for(unsigned i=0;i<32;++i){
-        struct transport_request *r=&transport_requests[i];if(!r->used)continue;
-        unsigned live=0;
-        for(unsigned j=0;j<a733_xhci_device_count(&host->core);++j){const struct a733_xhci_device *d=&host->core.devices[j];
-            if(d->address==r->address&&d->slot&&d->detach!=3)live=1;}
-        if(!live){sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;if(complete)complete(context,2,0);}
+        struct transport_request *r=&transport_requests[i];
+        if(!r->used||live[r->address])continue;
+        sunstone_usb_complete complete=r->complete;void *context=r->context;r->used=0;if(complete)complete(context,2,0);
     }
 }
 

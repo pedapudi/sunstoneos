@@ -140,7 +140,15 @@ static void four_ports(void) {
  assert(published.attachment==service[0].id.attachment&&published.data[0]==20);
  os_usb_serial_native_release(published.token);
  target=0;
- for(unsigned n=1;n<4;n++){ss_usb_serial_detach(n);os_usb_serial_native_quiesce((uint8_t)(n+1));}
+ /* Two departing ports have active DMA. Only address 2 has completed Disable Slot. */
+ uint64_t cookie;size_t cap;
+ assert(ss_usb_serial_rx_buffer(1,&cookie,&cap)&&ss_usb_serial_rx_buffer(2,&cookie,&cap));
+ unsigned before=releases;
+ for(unsigned n=1;n<4;n++)ss_usb_serial_detach(n);
+ os_usb_serial_native_quiesce((bool[128]){[1]=true,[3]=true});
+ assert(releases==before+1&&!sunstone_serial_prepare(2,3,0x81,2));
+ os_usb_serial_native_quiesce((bool[128]){[1]=true});
+ assert(releases==before+2);
  assert(disconnected==1&&service[0].id.attachment==2);
 }
 int main(void) {
@@ -183,7 +191,7 @@ int main(void) {
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p&&!ss_usb_serial_waiting_page(0));
  ss_usb_serial_detach(0); assert(disconnected==1 && releases==prior && !published_identity.attachment);
  assert(!sunstone_serial_prepare(0,1,0x81,2));
- os_usb_serial_native_quiesce(1); assert(releases==prior+1);
+ os_usb_serial_native_quiesce((bool[128]){0}); assert(releases==prior+1);
  assert(sunstone_serial_prepare(0,1,0x81,2)); assert(ss_usb_serial_attach(0,2,64,false));
  /* The reattached device has no serial number: it connects at once with a new attachment number. */
  serial_index=0; os_usb_serial_native_poll();
