@@ -88,9 +88,10 @@ static struct {
     uint8_t *copy_data;       /* 2 * 4096 B: source, destination */
     struct a733_dma_descriptor *copy_desc; /* 1 * 4096 B below A733_DMA0_DESCRIPTOR_LIMIT */
     uint64_t copy_src_pa, copy_dst_pa, copy_desc_pa;
-    /* Main publishes op and bytes once. The owner acknowledges the request
+    /* The application task publishes op and bytes once. The owner acknowledges the request
      * separately from hardware completion and retains its cache span until drain. */
     struct {
+        _Atomic(TaskHandle_t) client;
         atomic_uint phase, request;
         enum copy_req_op op;
         uint32_t bytes, cache_bytes;
@@ -344,11 +345,17 @@ static int copy_has_pending_req(void)
     return atomic_load_explicit(&dma.copy.request, memory_order_acquire) == COPY_PENDING;
 }
 
+static void copy_wake(void)
+{
+    TaskHandle_t client = atomic_load_explicit(&dma.copy.client, memory_order_acquire);
+    if (client) os_application_wake_task(client);
+}
+
 static void copy_finish_req(int result)
 {
     if (copy_has_pending_req())
         atomic_store_explicit(&dma.copy.request, result > 0 ? COPY_ACCEPTED : COPY_REFUSED, memory_order_release);
-    os_application_wake_main();
+    copy_wake();
 }
 
 static int dma_fault(unsigned step, uint32_t detail)
@@ -507,7 +514,7 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
                 }
                 os_accel_event(OS_ACCEL_DMA, OS_ACCEL_COMPLETE, 0);
                 atomic_store_explicit(&dma.copy.phase, COPY_RESULT_OK, memory_order_release);
-                os_application_wake_main();
+                copy_wake();
                 return 1;
             }
         }
@@ -516,7 +523,7 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
         return 0;
     }
 
-    /* 2. Process one queued command from the application main task. */
+    /* 2. Process one queued command from the application task. */
     if (!copy_has_pending_req()) return 0;
     int res = -1;
     switch (dma.copy.op) {
@@ -722,14 +729,14 @@ int os_dma_return_ready(void)
 
 static int copy_caller_ok(void)
 {
-    return os_dma_owner.task && dma.copy_data &&
-           os_application_main_task() && xTaskGetCurrentTaskHandle() == os_application_main_task() &&
-           !os_dma_return_ready() && !os_quiesce_requested(&os_dma_owner.quiesce);
+    TaskHandle_t client = atomic_load_explicit(&dma.copy.client, memory_order_acquire);
+    return client && client == xTaskGetCurrentTaskHandle() && !os_dma_return_ready() &&
+           !os_quiesce_requested(&os_dma_owner.quiesce) && !os_dma0_is_failed();
 }
 
 static int copy_post(enum copy_req_op op, uint32_t bytes)
 {
-    if (!copy_caller_ok() || os_dma0_is_failed()) return -1;
+    if (!copy_caller_ok()) return -1;
     const unsigned request = atomic_load_explicit(&dma.copy.request, memory_order_acquire);
     if (request != COPY_IDLE) {
         if (op != dma.copy.op || bytes != dma.copy.bytes) return -1;
@@ -747,8 +754,17 @@ static int copy_post(enum copy_req_op op, uint32_t bytes)
 
 int ss_dma_open(struct ss_dma_buffers *out)
 {
-    if (!out || !copy_caller_ok() || os_dma0_is_failed()) return -1;
-    if (!os_service_started(OS_SERVICE_DMA) && os_service_open(OS_SERVICE_DMA) < 0) return -1;
+    if (!out || !os_dma_owner.task || !dma.copy_data || !xTaskGetApplicationTaskTag(NULL)) return -1;
+    /* Claim before touching the single request slot. An open racing retirement
+     * must observe the retirement published before the client was cleared. */
+    TaskHandle_t empty = NULL;
+    if (atomic_compare_exchange_strong_explicit(&dma.copy.client, &empty, xTaskGetCurrentTaskHandle(),
+                                               memory_order_acq_rel, memory_order_acquire)) {
+        if (!copy_caller_ok() || (!os_service_started(OS_SERVICE_DMA) && os_service_open(OS_SERVICE_DMA) < 0)) {
+            atomic_store_explicit(&dma.copy.client, NULL, memory_order_release);
+            return -1;
+        }
+    }
     const int r = copy_post(COPY_REQ_OPEN, 0);
     if (r != 1) return r;
     *out = (struct ss_dma_buffers){dma.copy_data, dma.copy_data + DMA0_COPY_BYTES, DMA0_COPY_BYTES, 0};
@@ -765,10 +781,32 @@ int ss_dma_submit(void) { return ss_dma_submit_bytes(DMA0_COPY_BYTES); }
 
 int ss_dma_complete(void)
 {
-    if (!copy_caller_ok() || os_dma0_is_failed()) return -1;
+    if (!copy_caller_ok()) return -1;
     const unsigned phase = atomic_load_explicit(&dma.copy.phase, memory_order_acquire);
     if (phase == COPY_RUNNING) return 0;
     return phase == COPY_RESULT_OK ? 1 : -1;
+}
+
+/* An acknowledgement lets the caller collect its command even while DMA
+ * runs. Once collected, only the transfer ending can finish a copy wait. */
+static int copy_ready(void)
+{
+    if (os_dma0_is_failed() || os_quiesce_requested(&os_dma_owner.quiesce) || os_application_live() != 1)
+        return -1;
+    unsigned request = atomic_load_explicit(&dma.copy.request, memory_order_acquire);
+    if (request != COPY_IDLE) return request != COPY_PENDING;
+    return atomic_load_explicit(&dma.copy.phase, memory_order_acquire) != COPY_RUNNING;
+}
+
+int ss_dma_wait_until(uint64_t until_us)
+{
+    if (!copy_caller_ok()) return -1;
+    int ready;
+    while (!(ready = copy_ready())) {
+        if (os_owner_now_us() >= until_us) return 0;
+        if (os_application_wait_unless(until_us, copy_ready) == SUNSTONE_DEADLINE_ERROR) return -1;
+    }
+    return ready;
 }
 
 int ss_dma_reap(void) { return copy_post(COPY_REQ_REAP, 0); }
@@ -782,6 +820,7 @@ int ss_dma_retire(void)
         atomic_load_explicit(&dma.copy.phase, memory_order_acquire) != COPY_CLOSED || !dma.copy.was_opened)
         return -1;
     atomic_store_explicit(&dma.copy_retired, 1, memory_order_release);
+    atomic_store_explicit(&dma.copy.client, NULL, memory_order_release);
     return 1;
 }
 
@@ -804,7 +843,9 @@ int os_dma_stats_snapshot(struct ss_dma_owner_stats *out)
 
 int ss_dma_owner_stats(struct ss_dma_owner_stats *out)
 {
-    if (!out || !os_application_main_task() || xTaskGetCurrentTaskHandle() != os_application_main_task() ||
+    TaskHandle_t self = xTaskGetCurrentTaskHandle();
+    if (!out || !self || (self != os_application_main_task() &&
+        self != atomic_load_explicit(&dma.copy.client, memory_order_acquire)) ||
         os_quiesce_requested(&os_dma_owner.quiesce))
         return 0;
     return os_dma_stats_snapshot(out);

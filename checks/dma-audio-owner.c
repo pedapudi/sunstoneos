@@ -72,7 +72,7 @@ int os_memory_held_release(void *base);
 static void xTaskNotifyGive(TaskHandle_t t);
 static int board_live(void *unused);
 static TaskHandle_t os_application_main_task(void);
-static void os_application_wake_main(void);
+static int xTaskGetApplicationTaskTag(TaskHandle_t task);
 static void os_application_wake_task(TaskHandle_t t);
 static int os_application_live(void);
 static int os_application_wait_unless(uint64_t until, int (*ready)(void));
@@ -140,7 +140,7 @@ static int loopback, underrun_at_drq_disable;
 /* --- Hardware model state ------------------------------------------------------------------------------------------- */
 static uint64_t sim_now_us;
 static unsigned mmio_reads, mmio_writes, at_calls, lock_enters, shared_updates;
-static unsigned cache_cleans, cache_invalidates, owner_notifies, main_wakes, task_wakes;
+static unsigned cache_cleans, cache_invalidates, owner_notifies, task_wakes;
 static unsigned pin_lease_count, active_pin_leases;
 static int inject_pin_fail, inject_pll_no_lock, inject_gate_timeout, inject_i2s_overrun;
 static int inject_copy_stall, inject_cyclic_postcheck_fail, inject_deadline_error;
@@ -219,8 +219,13 @@ int os_memory_held_release(void *base) { (void)base; return SS_MEMORY_OK; }
 static int board_live(void *unused) { (void)unused; return 1; }
 TaskHandle_t xTaskGetCurrentTaskHandle(void) { return cur_task; }
 static TaskHandle_t os_application_main_task(void) { return main_task_handle; }
-static void os_application_wake_main(void) { ++main_wakes; }
-static void os_application_wake_task(TaskHandle_t t) { (void)t; ++task_wakes; }
+static TaskHandle_t worker = (TaskHandle_t)(uintptr_t)0x1002;
+static int xTaskGetApplicationTaskTag(TaskHandle_t task)
+{
+    assert(!task);
+    return cur_task == main_task_handle || cur_task == worker;
+}
+static void os_application_wake_task(TaskHandle_t t) { assert(t == cur_task); ++task_wakes; }
 static int os_application_live(void) { return app_live; }
 static void xTaskNotifyGive(TaskHandle_t t) { (void)t; ++owner_notifies; }
 static int os_service_open(enum os_service s) { assert(s < OS_SERVICE_COUNT); svc_opened[s] = 1; return 0; }
@@ -638,7 +643,7 @@ static void reset_all(void)
     pa_override = 0;
     sim_now_us = 1000000u;
     mmio_reads = mmio_writes = at_calls = lock_enters = shared_updates = 0;
-    cache_cleans = cache_invalidates = owner_notifies = main_wakes = task_wakes = 0;
+    cache_cleans = cache_invalidates = owner_notifies = task_wakes = 0;
     pin_lease_count = active_pin_leases = 0;
     inject_pin_fail = inject_pll_no_lock = inject_gate_timeout = inject_i2s_overrun = 0;
     inject_copy_stall = inject_cyclic_postcheck_fail = inject_deadline_error = 0;
@@ -765,8 +770,16 @@ static void test_ram_copy_lifecycle(void)
     boot_services(1);
 
     struct ss_dma_buffers bufs = {0};
+    cur_task = os_dma_owner.task;
+    assert(ss_dma_open(&bufs) == -1 && !svc_opened[OS_SERVICE_DMA]);
+    cur_task = worker;
     assert(ss_dma_open(&bufs) == 0);
-    pump_owner(4);
+    assert(ss_dma_wait_until(sim_now_us) == 0);
+    assert(ss_dma_wait_until(UINT64_MAX) == 1);
+    cur_task = main_task_handle;
+    assert(ss_dma_open(&bufs) == -1 && !bufs.source);
+    assert(ss_dma_wait_until(UINT64_MAX) == -1 && ss_dma_submit() == -1);
+    cur_task = worker;
     assert(ss_dma_open(&bufs) == 1 && bufs.bytes == 4096u && bufs.source && bufs.destination);
     assert(svc_ready[OS_SERVICE_DMA] == 1 && dma.irq_started == 1 && hw_irq_masked_flag == 1);
     assert(at_calls > 0 && lock_enters == 1);
@@ -792,10 +805,11 @@ static void test_ram_copy_lifecycle(void)
         }
         assert(ss_dma_submit_bytes(n) == 0);
         assert(ss_dma_submit_bytes(n == 1 ? 2 : 1) == -1);
-        pump_owner(4);
+        assert(ss_dma_wait_until(UINT64_MAX) == 1);
         assert(ss_dma_close() == -1);
         assert(ss_dma_submit_bytes(n) == 1);
-        pump_owner(4);
+        assert(ss_dma_complete() == 0);
+        assert(ss_dma_wait_until(sim_now_us + 1000) == 1);
         assert(ss_dma_complete() == 1);
         assert(dma.copy.cache_bytes == ((n + 63u) & ~63u));
         assert(desc_word(dma.copy_desc, 3) == n);
@@ -818,7 +832,12 @@ static void test_ram_copy_lifecycle(void)
     pump_owner(4);
     assert(ss_dma_retire() == -1); /* Collect the acknowledged close first. */
     assert(ss_dma_close() == 1);
+    cur_task = main_task_handle;
+    assert(ss_dma_retire() == -1);
+    cur_task = worker;
     assert(ss_dma_retire() == 1);
+    cur_task = main_task_handle;
+    assert(ss_dma_open(&bufs) == -1 && !atomic_load(&dma.copy.client));
     assert(ss_dma_owner_stats(&s1) == 1 && s1.retired == 1);
 
     /* Stats guard checks: wrong caller, NULL, quiesce requested. */
@@ -1291,6 +1310,7 @@ static void test_output(void)
             continue;
         }
         if (mode == GOOD) verify_copy_still_works();
+        const unsigned before_audio = task_wakes;
         hw_dma.ch[0].enable = 0;
         hw_dma.ch[0].pending |= 4u;
         /* A full 128-word FIFO plus one frame in flight leaves 65 of
@@ -1324,13 +1344,13 @@ static void test_output(void)
         if (mode == GOOD) {
             /* A single stereo frame fits before the first clock. The caller
              * can recycle its source, and a busy submit must leave it intact. */
-            assert(task_wakes == 1);
+            assert(task_wakes == before_audio + 1);
             /* Cancellation before the owner runs also wakes the submitter.
              * No hardware starts, and a new request can use the same pages. */
             assert(ss_i2s_play(48000, 2, samples, sizeof samples) == 1);
             assert(!ss_i2s_play_stop());
             pump_owner(4);
-            assert(task_wakes == 2 && ss_i2s_play_stop() == 1 && ss_i2s_play_done() == -1);
+            assert(task_wakes == before_audio + 2 && ss_i2s_play_stop() == 1 && ss_i2s_play_done() == -1);
             assert(!hw_dma.ch[0].enable && !active_pin_leases);
             int16_t frame[2] = {13, -7};
             assert(ss_i2s_play(48000, 2, frame, sizeof frame) == 1);
@@ -1348,7 +1368,7 @@ static void test_output(void)
             reg_i2s[I2S_TXCNT / 4u] = 8;
             sim_now_us = audio->period_deadline_us;
             pump_owner(4);
-            assert(ss_i2s_play_done() == 1 && task_wakes == 3);
+            assert(ss_i2s_play_done() == 1 && task_wakes == before_audio + 3);
         }
         assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[0].irq_en);
         trigger_os_stop();
@@ -1382,7 +1402,14 @@ void ss_finish(const void *record, size_t bytes)
 void ss_fail(uint32_t detail) { fprintf(stderr, "loopback failure %#x\n", detail); abort(); }
 static int os_application_wait_unless(uint64_t until, int (*ready)(void))
 {
-    /* A worker can receive completion just before it registers to wait. */
+    /* Deliver either the command reply or the IRQ before the worker
+     * registers. The predicate must catch each missed notification. */
+    if (cur_task == worker) {
+        unsigned before = task_wakes;
+        pump_owner(1);
+        assert(task_wakes == before + 1 && ready());
+        return SUNSTONE_DEADLINE_NOTIFIED;
+    }
     if (atomic_load(&audio->halted) == audio->run && audio->running) {
         if (loopback) assert(hw_dma.ch[0].enable && hw_dma.ch[2].enable);
         pump_owner(4);
