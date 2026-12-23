@@ -1107,6 +1107,9 @@ static void test_dhcp_schedule(void)
     CHECK(net_address(net) == ADDR + 1);
     dhcp_answer(5, NULL, 0, 377002);
     CHECK(net_pass(net, 377002) == 60375002 && net_address(net) == ADDR);
+    CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806 && rd32(frames[0] + 28) == ADDR &&
+          rd32(frames[0] + 38) == ADDR);
+    nframes = 0;
     net_destroy(net);
     CHECK(memory.bytes == 0);
 
@@ -1637,9 +1640,19 @@ static void test_link_loss_and_recovery(void)
     CHECK(nframes > at && rd16(frames[at] + 12) == 0x0806 && rd32(frames[at] + 38) == GW + 1);
     CHECK(!atomic_load(&cu.sh->tx_cons));
     incoming_handshake(130800301);
+    /* An echo to a resolved peer already reached the control ring when the device stalled. */
+    room = 0;
+    CHECK(!net_control_pending(net));
+    net_echo(net, GW, got_dns, &dr, 130800302);
+    CHECK(net_control_pending(net));
     dhcp_answer(6, NULL, 0, 130800303);
     net_query_cancel(net, &er);
+    net_query_cancel(net, &dr);
     net_pass(net, 130800303);
+    CHECK(nframes == 0);
+    room = 64;
+    net_pass(net, 130800303);
+    CHECK(nframes == 1 && dhcp_sent_type() == 1);
     CHECK(atomic_load(&cu.sh->tx_cons) == SS_RECORD_HEADER + 3 && !(ss_sock_status(&cu) & SS_ST_ERROR));
     /* A late reply must not send the queued echo from the withdrawn address. */
     arp_reply_from(GW + 1, 130800304);

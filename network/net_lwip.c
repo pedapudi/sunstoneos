@@ -853,9 +853,15 @@ static void clear_arp(void)
 static void status_changed(struct netif *netif)
 {
     const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
-    /* ARP holds complete packets. A late reply could send one from the previous address. */
-    if (g_net->addr && g_net->addr != address)
+    if (g_net->addr && g_net->addr != address) {
+        /* Both ARP and the device control queue hold packets with the old source address. */
         clear_arp();
+        g_net->control_head = g_net->control_tail;
+        /* lwIP announces a replacement before this callback. Restore that ARP after the flush.
+         * On withdrawal DHCP starts discovery after the callback returns. */
+        if (address)
+            etharp_gratuitous(netif);
+    }
     if (!address) {
         g_dhcp_traced = 0;
         sunstone_dns_set_servers(NULL, 0);
