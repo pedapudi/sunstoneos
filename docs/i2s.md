@@ -98,30 +98,35 @@ checks for the file by name. Confirm that [the decoder](../apps/i2s-loopback/hos
 `channels` as 2 for a stereo run. The 24 MHz counter measures request
 through completion, including setup, drain and task wake.
 
-Supply `--input stream=PATH` with a one-byte file for continuous mono
-playback. The application stops during the second period and restarts
-with sample 1 in place of 12,345. It compares the first 4,096 received
-words with the integers 1 through 4,096. This checks three boundaries
-and reuse of both pages. The fourth period ends with eight silent words
-outside the receive window. At the final DMA queue end, up to 129 frames
-can remain in the FIFO and serializer. The decoder checks that TXCNT
-lies between 3,975 and 4,104 at queue end and reaches at least 4,104
-with the FIFO empty at drain. Check `stream_periods` for 4, `last` for
-4,096 and `mismatches` for 0. The [16 kHz mono loopback](evidence/audio.jsonl)
-verified the final sample and drain (record `1798002697794311735-65b784d5`).
-The drain check allows underrun after a clean queue end because the
-frame clock continues with an empty FIFO. The two status readings cannot
-establish when the underrun occurred or verify the silent words.
-Stereo streaming, other rates and external clock timing remain unverified.
+Supply a one-byte file with `--input stream=PATH` to cancel during the
+second period and restart with sample 1 in place of 12,345. Check for
+four periods, zero mismatches and the requested channel count.
 
-Each stereo request ends one frame into a new DMA burst. The check compares
+- With `stream` alone, the application compares 4,096 mono samples with
+  the integers 1 through 4,096. The eight silent words fall outside the
+  receive window. [Mono loopback evidence](evidence/audio.jsonl) includes
+  the final sample and drain (record `1798002697794311735-65b784d5`).
+- With both `stream` and `stereo`, playback sends three periods of 512
+  frames and a final 505 frames. Left samples are positive odd numbers
+  and right samples are negative even numbers, from (1, −2) through
+  (4081, −4082). Six padding words and eight silent words fill the
+  receive window. Check for `silent` equal to 14.
+
+At queue end the decoder allows up to one FIFO and one frame in flight.
+TXCNT must lie between 3,975 and 4,104 for mono or 1,983 and 2,048 for
+stereo. At drain it must reach at least 4,104 or 2,048 respectively
+with the FIFO empty. The drain check allows underrun after a clean queue
+end because the clock continues with an empty FIFO. The two readings
+cannot establish when the underrun occurred.
+
+Each stereo clip ends one frame into a new DMA burst. The check compares
 514 sample words in FIFO order, then six padding words and eight silent
 words (528 words, 264 frames). Positive left samples and negative right samples advance by
 different steps. Any swapped slots, initial idle words or missing tail
 words fail the stereo check. Mono permits initial idle words if at least
 one silent word follows the final sample.
 
-In stereo mode, DMA0 channel 1 copies the 1,028-byte pattern between its
+During a stereo clip, DMA0 channel 1 copies the 1,028-byte pattern between its
 reserved pages. The application requests playback before opening the copy
 channel. The owner handles one copy command and services audio before it
 can accept the next command. This puts the copy submission after audio
