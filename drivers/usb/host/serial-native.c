@@ -52,7 +52,7 @@ int os_usb_serial_native_depth(unsigned retained) {
  return 1;
 }
 bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out) {
- if(stopping || !transport || n>=SS_USB_SERIAL_PORTS || ports[n].draining || ports[n].write_sequence || ports[n].config.busy) return false;
+ if(!address || address>127 || stopping || !transport || n>=SS_USB_SERIAL_PORTS || ports[n].draining || ports[n].write_sequence || ports[n].config.busy) return false;
  /* Retired callbacks retain the old address until quiescence and release. */
  if(!ss_usb_serial_backend(n,&buffer_ops,NULL)) return false;
  if(port_count<=n) port_count=n+1;

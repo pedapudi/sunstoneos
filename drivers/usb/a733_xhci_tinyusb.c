@@ -1390,18 +1390,18 @@ static void transport_done(tuh_xfer_t *xfer)
     if(complete)complete(context,xfer->result==XFER_RESULT_SUCCESS?0:xfer->result==XFER_RESULT_STALLED?1:
         xfer->result==XFER_RESULT_TIMEOUT||xfer->result==XFER_RESULT_ABORTED?3:2,actual);
 }
-static struct transport_request *transport_request(struct sunstone_usb_transport *t,sunstone_usb_complete complete,void *context)
+static struct transport_request *transport_request(struct sunstone_usb_transport *t,uint8_t address,sunstone_usb_complete complete,void *context)
 {
-    if(!owner()||t!=&host->transport||transport_ticket==UINTPTR_MAX)return NULL;
+    if(address>127||!owner()||t!=&host->transport||transport_ticket==UINTPTR_MAX)return NULL;
     for(unsigned i=0;i<32;++i)if(!transport_requests[i].used){
-        transport_requests[i]=(struct transport_request){.used=1,.ticket=++transport_ticket,.complete=complete,.context=context};return &transport_requests[i];}
+        transport_requests[i]=(struct transport_request){.used=1,.address=address,.ticket=++transport_ticket,.complete=complete,.context=context};return &transport_requests[i];}
     return NULL;
 }
 static int transport_control(struct sunstone_usb_transport *t,uint8_t address,const uint8_t setup[8],uint8_t *buffer,sunstone_usb_complete complete,void *context)
 {
     if(!setup)return 0;
-    struct transport_request *r=transport_request(t,complete,context);if(!r)return 0;
-    r->address=address;memcpy(&r->setup,setup,8);
+    struct transport_request *r=transport_request(t,address,complete,context);if(!r)return 0;
+    memcpy(&r->setup,setup,8);
     tuh_xfer_t xfer={.daddr=address,.ep_addr=0,.setup=&r->setup,.buffer=buffer,.complete_cb=transport_done,.user_data=r->ticket};
     if(!tuh_control_xfer(&xfer)){r->used=0;return 0;}return 1;
 }
@@ -1414,8 +1414,8 @@ static int transport_open(struct sunstone_usb_transport *t,uint8_t address,const
 static int transport_submit(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep,uint8_t *buffer,size_t bytes,sunstone_usb_complete complete,void *context)
 {
     if(bytes>UINT16_MAX)return 0;
-    struct transport_request *r=transport_request(t,complete,context);if(!r)return 0;
-    r->address=address;r->endpoint=ep;
+    struct transport_request *r=transport_request(t,address,complete,context);if(!r)return 0;
+    r->endpoint=ep;
     tuh_xfer_t xfer={.daddr=address,.ep_addr=ep,.buffer=buffer,.buflen=(uint16_t)bytes,.complete_cb=transport_done,.user_data=r->ticket};
     if(!tuh_edpt_xfer(&xfer)){r->used=0;return 0;}return 1;
 }
@@ -1431,8 +1431,8 @@ static int transport_release(struct sunstone_usb_transport *t,uint8_t address,ui
 static int transport_submit_direct(struct sunstone_usb_transport *t,uint8_t address,uint8_t ep,uint8_t *buffer,size_t bytes,sunstone_usb_complete complete,void *context)
 {
     if(!ep||(ep&128)||bytes>A733_XHCI_TRANSFER_BYTES)return 0;
-    struct transport_request *r=transport_request(t,complete,context);if(!r)return 0;
-    r->address=address;r->endpoint=ep;r->direct=1;
+    struct transport_request *r=transport_request(t,address,complete,context);if(!r)return 0;
+    r->endpoint=ep;r->direct=1;
     uint64_t d=deadline();
     if(!d||!a733_xhci_transfer_now(&host->core,address,ep,buffer,(unsigned)bytes,d)){r->used=0;return 0;}
     halt_submitted(address,ep,buffer,(unsigned)bytes,1);return 1;

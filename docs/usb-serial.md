@@ -74,10 +74,12 @@ the original DMA layout intact. Each view has a distinct token, so releasing a
 previous packet cannot release a subsequent packet in the same buffer.
 
 Disconnect invalidates ready data and retains both outstanding DMA and held
-application views. A proven controller drain calls
-`os_usb_serial_native_quiesce(address)` before retiring DMA slots and control
-state. A replacement device can enumerate at the same index while the
-application holds a view. Reception resumes on the current interface after
+application views. The host owner scans the controller slots once per pass
+and calls `os_usb_serial_native_quiesce(live)`. The snapshot marks each USB
+address whose slots can still perform DMA. The serial driver retires DMA
+and control state only after the address clears. A replacement device can
+enumerate at the same index while the application holds a view.
+Reception resumes on the current interface after
 the application releases the view and the transport drains old completions.
 Timeouts alone do not establish quiescence.
 

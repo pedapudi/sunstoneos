@@ -156,6 +156,7 @@ int main(void) {
  struct sunstone_usb_transport t={.ops=&ops,.generation=1};
  assert(os_usb_serial_native_start(&t)==1&&service);
  assert(os_usb_serial_native_start(&t)==1); /* The same owner keeps the catalog. */
+ assert(!sunstone_serial_prepare(0,128,0x81,2));
  assert(sunstone_serial_prepare(0,1,0x81,2));
  assert(ss_usb_serial_attach(0,1,64,true)); identity_and_lines();
  uint64_t cookie; size_t cap; uint8_t *p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p==pages[0]);
