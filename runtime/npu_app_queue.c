@@ -41,11 +41,11 @@ static int within(struct ss_npu_tensor t,struct ss_npu_cache_span s)
 {return t.data&&t.bytes&&!((uintptr_t)t.data&63)&&t.bytes<=SIZE_MAX-63&&
     ((t.bytes+63)&~(size_t)63)<=s.bytes&&(uintptr_t)t.data>=s.cpu&&
     (uintptr_t)t.data-s.cpu<=s.bytes-((t.bytes+63)&~(size_t)63);}
-/* The next n bytes of the tables, zeroed, 8-aligned; the caller checked that the tensor count fits, which bounds the tables. */
+/* service_tables clears the reservation once. The caller checks the tensor budget. */
 static void *carve(struct ss_npu_queue *q,size_t n)
 {
     n=(n+7u)&~(size_t)7;
-    void *p=q->at;q->at+=n;memset(p,0,n);return p;
+    void *p=q->at;q->at+=n;return p;
 }
 int ss_npu_queue_service_tables(struct ss_npu_queue *q,unsigned handles,size_t tensors,size_t links,unsigned depth,
                                 void *memory,size_t bytes)
@@ -80,8 +80,10 @@ int ss_npu_queue_service_handle(struct ss_npu_queue *q,const struct ss_npu_tenso
     q->tensors_used+=ni+no;
     memcpy(h->input,in,ni*sizeof(*in));memcpy(h->output,out,no*sizeof(*out));
     h->inputs=ni;h->outputs=no;h->read=read;h->write=write;
-    for(unsigned i=0;i<ni;++i)h->dirty[SS_NPU_INPUT][i].end=in[i].bytes;
-    for(unsigned i=0;i<no;++i)h->dirty[SS_NPU_OUTPUT][i].end=out[i].bytes;
+    /* EL0 can write the pool between reservation and open. */
+    memset(h->alias,0,ni*sizeof(*h->alias));
+    for(unsigned i=0;i<ni;++i)h->dirty[SS_NPU_INPUT][i]=(struct ss_npu_dirty_range){0,in[i].bytes};
+    for(unsigned i=0;i<no;++i)h->dirty[SS_NPU_OUTPUT][i]=(struct ss_npu_dirty_range){0,out[i].bytes};
     return 1;
 }
 static int overlaps(struct ss_npu_cache_span a,struct ss_npu_cache_span b)
@@ -334,19 +336,22 @@ int ss_npu_queue_status(struct ss_npu_queue *q,struct ss_npu_fence f)
     if(!producer(q)||f.queue!=q||!f.value||f.value>atomic_load_explicit(&q->published,memory_order_acquire))return -1;
     return fence_result(q,f.value);
 }
-int ss_npu_queue_acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
+/* Both callers have checked the producer. Recheck failure before touching the group. */
+static int acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
 {
-    if(!ready(q)||!handle||handle>q->handles)return -1;
+    if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY||!handle||handle>q->handles)return -1;
     struct ss_npu_queue_group *g=&q->group[q->handle[handle-1].group];
     if(atomic_load_explicit(&q->completed,memory_order_acquire)<g->last_use)return 0;
     if(g->device_owned)transfer_group(q,g,0);
     return 1;
 }
+int ss_npu_queue_acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
+{return producer(q)?acquire_handle(q,handle):-1;}
 int ss_npu_queue_acquire(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
     int r=ss_npu_queue_status(q,f);if(r!=1)return r;
     if(f.value<=atomic_load_explicit(&q->released,memory_order_relaxed))return -1;
-    return ss_npu_queue_acquire_handle(q,q->entry[(f.value-1)%q->depth].handle);
+    return acquire_handle(q,q->entry[(f.value-1)%q->depth].handle);
 }
 int ss_npu_queue_release(struct ss_npu_queue *q,struct ss_npu_fence f)
 {
