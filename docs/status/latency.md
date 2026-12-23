@@ -238,14 +238,18 @@ between the images also affect timing.
 [Vision and control](../designs/concurrent-accel.md#vision-and-control)
 on port 3-1 met both deadlines throughout a minute of saved 1080p input.
 The desk and dog images produced alternating results. All 1,800 matched
-the simulator in at most 19.708 ms. Slot 660 spent 13.430 ms in decode,
-2.833 ms in conversion, 0.495 ms packing and checking, and 2.948 ms
+the simulator in at most 19.699 ms. Slot 714 spent 13.419 ms in decode,
+2.834 ms in conversion, 0.496 ms packing and checking, and 2.948 ms
 in NPU submission through result comparison. Wake took 2 µs.
-The GPU checked 534,480 sums of vector pairs with gaps up to 216 µs.
-All 60,000 fresh ADC commands matched, with at most 81 µs to the RAM
+The GPU checked 534,518 sums of vector pairs with gaps up to 218 µs.
+All 60,000 fresh ADC commands matched, with at most 80 µs to the RAM
 store. After warmup the system ledger held 91,963,392 bytes and kernel
-heap usage was 272,432 bytes. These counts overlap. See
-[record](../evidence/latency.jsonl) `1798066857797563183-a2b2ca13`.
+heap usage was 272,432 bytes. These counts overlap.
+
+[Runs](../evidence/latency.jsonl) `1798069011948862428-45200339` and
+`1798069706658523291-b7c7e792` used identical inputs before and after the
+buffer and queue changes. Both met every deadline with the same warm
+memory counts. One pair cannot establish a speedup.
 
 ## Capabilities
 
@@ -291,7 +295,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-36 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+37 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -331,4 +335,5 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1798001529039858603-2744ad4f` | 2026-12-23 | 3-1 | `84e71c4b5e65` | returned | passed | run_total 82.136 s, on_time 1800 frames, late 0 frames, dropped 0 frames, failed 0 frames, oldest 19749.8 µs, oldest_wake 1.958 µs, oldest_decode 13472.3 µs, oldest_scale 2834.88 µs, oldest_pack_check 494.583 µs, oldest_infer 2946.04 µs, matched 60000 commands, skipped 0 releases, late_store 0 commands, control_wake_max 1.208 µs, control_store_max 80.292 µs, gpu 533954 jobs, gpu_gap_max 221 µs, warm_ledger 9.20494e+07 bytes, warm_heap 269072 bytes, warm_c_heap 0 bytes |
 | `1798066857797563183-a2b2ca13` | 2026-12-23 | 3-1 | `d6885c7a56a1` | returned | passed | run_total 82.164 s, on_time 1800 frames, late 0 frames, dropped 0 frames, failed 0 frames, oldest 19707.8 µs, oldest_wake 2 µs, oldest_decode 13429.5 µs, oldest_scale 2833.21 µs, oldest_pack_check 494.75 µs, oldest_infer 2948.29 µs, matched 60000 commands, skipped 0 releases, late_store 0 commands, control_wake_max 1.542 µs, control_store_max 80.333 µs, gpu 534480 jobs, gpu_gap_max 216 µs, warm_ledger 9.19634e+07 bytes, warm_heap 272432 bytes, warm_c_heap 0 bytes |
 | `1798069011948862428-45200339` | 2026-12-23 | 3-1 | `c4fd6fb613a6` | returned | passed | run_total 82.048 s, on_time 1800 frames, late 0 frames, dropped 0 frames, failed 0 frames, oldest 19700.1 µs, oldest_wake 1.833 µs, oldest_decode 13429.3 µs, oldest_scale 2824.08 µs, oldest_pack_check 494.5 µs, oldest_infer 2950.38 µs, matched 60000 commands, skipped 0 releases, late_store 0 commands, control_wake_max 1.208 µs, control_store_max 79.458 µs, gpu 534517 jobs, gpu_gap_max 217 µs, warm_ledger 9.19634e+07 bytes, warm_heap 272432 bytes, warm_c_heap 0 bytes |
+| `1798069706658523291-b7c7e792` | 2026-12-23 | 3-1 | `5e1cd4ba70ff` | returned | passed | run_total 82.12 s, on_time 1800 frames, late 0 frames, dropped 0 frames, failed 0 frames, oldest 19698.4 µs, oldest_wake 1.792 µs, oldest_decode 13418.7 µs, oldest_scale 2834.12 µs, oldest_pack_check 495.75 µs, oldest_infer 2948.04 µs, matched 60000 commands, skipped 0 releases, late_store 0 commands, control_wake_max 1.208 µs, control_store_max 79.875 µs, gpu 534518 jobs, gpu_gap_max 218 µs, warm_ledger 9.19634e+07 bytes, warm_heap 272432 bytes, warm_c_heap 0 bytes |
 <!-- evidence-table:end -->

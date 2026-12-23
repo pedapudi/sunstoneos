@@ -37,8 +37,10 @@ controller checks the requested mode against EDID. Its connection to
 Type-C negotiation and scanout remains open.
 
 [USB](status/usb.md) models cover deeper hubs, camera selection above 64 fps,
-multi-block disk reads, CAN adapter selection and releases when one of
-two keyboards disconnects. Test reattachment with borrowed buffers.
+multi-block disk reads, CAN adapter selection and replacing one of six held
+keys while changing modifiers. Test reattachment with borrowed buffers.
+The CSI model checks both sensor drivers. Pin retries stop at the sensor
+deadline. Check power-down polarity and timing on a connected module.
 Verify [I2S](i2s.md) clocks at the pins. Check Bluetooth peer changes
 after final disconnect. On [microSD](status/storage.md), in-place writes
 can survive a power loss in part. Use staged replacement for atomic updates.
@@ -145,10 +147,11 @@ DMA still needs proof.
 
 **Sustained concurrency.** [Vision and control](designs/concurrent-accel.md#vision-and-control)
 alternated two saved 1080p scenes on 3-1. All 1,800 results matched the
-simulator, with the slowest frame taking 19.708 ms. All 60,000 fresh ADC
-commands matched replay and reached RAM within 81 µs. The GPU checked
-534,480 jobs. The [run](status/latency.md) used revision `7eb7b1798`,
-before the queue and memory fixes. Check [live mode](../apps/vision-control/README.md#use-a-usb-webcam)
+simulator, with the slowest frame taking 19.698 ms. All 60,000 fresh ADC
+commands matched replay and reached RAM within 80 µs. The GPU checked
+534,518 jobs. The [run](status/latency.md) used revision `9be48a7ce`,
+which holds caller buffers through decode and copies contiguous planes
+in one pass. Check [live mode](../apps/vision-control/README.md#use-a-usb-webcam)
 with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
 requires a model with documented classes and labeled inputs.
 
