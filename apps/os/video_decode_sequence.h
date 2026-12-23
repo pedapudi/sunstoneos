@@ -310,7 +310,14 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
         const int rc=SEQ_POLL(&sequence.run);
         if(rc<0)return sequence_fail(VD_STEP_DECODE_RUN);
         if(rc==1){
-            if(sequence.completed==sequence.pictures)return 1;
+            if(sequence.completed==sequence.pictures){
+                /* The final copy passed both drain checks and the executor's
+                 * deadline check. Keep VE0 prepared and its fixed spans mapped
+                 * until close. Only the job and its deadline end here. */
+                vd.platform.bound=0;
+                vd.platform.decoder.unit.deadline=0;
+                return 1;
+            }
 #if SUNSTONE_VDEC_CODEC == 265
             if(a733_hevc_next(&sequence.run))continue;
 #endif

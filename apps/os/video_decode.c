@@ -641,9 +641,8 @@ static int do_close(void)
     }
 #ifdef SUNSTONE_VDEC_CODEC
     /* A faulted IOMMU can retain ranges even after a successful detach.
-     * Only retire the binding for reuse once all reservations are gone. */
+     * Only allow reopen once all reservations are gone. */
     if(sequence_has_ranges())return fail(VD_STEP_CLOSE_DETACH,3);
-    if(!faulted)vd.platform.bound=0;
 #endif
     RECORD(vd.info.fault_closed=faulted;
         if(!read_words(vd.info.closed)){copy_record();return fail(VD_STEP_CLOSED_WORDS,0);}
