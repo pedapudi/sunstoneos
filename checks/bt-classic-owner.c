@@ -3,6 +3,7 @@ static unsigned critical;
 #define taskENTER_CRITICAL() (++critical)
 #define taskEXIT_CRITICAL() (--critical)
 #include "../apps/os/bluetooth-classic.c"
+#include "../apps/os/bluetooth-classic-audio.c"
 #include <assert.h>
 
 SS_BLUETOOTH_CLASSIC_PROFILES_TX(1, 2, 1, SS_CLASSIC_HID | SS_CLASSIC_SPP, 2, 12, 64);
@@ -15,20 +16,11 @@ int os_classic_hfp_voice(unsigned on) { voice_asked = on + 1; return voice_resul
 unsigned os_classic_hfp_sco_fault(void) { return 0; }
 int os_classic_hfp_broken(const struct bt_rfcomm *serial) { return serial->phase == BT_RFCOMM_FAULT; }
 uint64_t os_classic_hfp_progress(void) { return 0; }
-uint64_t os_classic_audio_progress(void) { return 0; }
-uint64_t os_classic_audio_deadline(uint64_t until) { return until; }
-uint64_t bt_sdp_server_deadline(const struct bt_sdp_server *s, uint64_t until) { (void)s; return until; }
 int os_classic_hfp_listen(struct bt_rfcomm *serial, struct bt_rfcomm_registry *registry, uint64_t link,
                           unsigned features, uint64_t deadline)
 {
     (void)serial; (void)registry; (void)link; (void)features; (void)deadline;
     assert(!"No HFP listener without the gateway");
-    return -1;
-}
-int bt_sdp_server_admit(void *server, uint64_t link, uint16_t psm, unsigned incoming)
-{
-    (void)server; (void)link; (void)psm; (void)incoming;
-    assert(!"No SDP record without the gateway");
     return -1;
 }
 
@@ -83,7 +75,6 @@ uint64_t sunstone_deadline_now_us(void)
 }
 void bt_security_abandon(struct bt_security *s) { (void)s; }
 void os_classic_hfp_ended(void) {}
-void os_classic_audio_ended(void) {}
 
 int bt_security_expect(struct bt_security *s, uint64_t id)
 {
@@ -105,15 +96,6 @@ int bt_security_authorized(struct bt_security *s, uint64_t link_id,
 {
     assert(s == &classic.security && link_id == classic.link && generation && sc);
     return (int)secure;
-}
-
-int os_classic_audio_admit(uint64_t link_id, uint16_t psm_id, unsigned incoming)
-{
-    (void)link_id;
-    (void)psm_id;
-    (void)incoming;
-    assert(!"HID admission must not call the audio worker");
-    return -1;
 }
 
 int bt_security_refusal(struct bt_security *s, uint64_t id)
@@ -147,23 +129,6 @@ int bt_sdp_begin(struct bt_sdp *s, struct bt_l2cap *q, uint64_t link, uint16_t u
     (void)uuid;
     (void)deadline;
     assert(!"No service discovery may follow a failed page");
-    return -1;
-}
-
-int os_classic_audio_endpoint_valid(unsigned profile, const uint8_t endpoint[4])
-{
-    (void)profile;
-    assert(!(endpoint[0] | endpoint[1] | endpoint[2] | endpoint[3]));
-    return 1;
-}
-
-int os_classic_audio_begin(unsigned profile, uint64_t link, const uint8_t endpoint[4], uint64_t deadline)
-{
-    (void)profile;
-    (void)link;
-    (void)endpoint;
-    (void)deadline;
-    assert(!"No audio worker may start without a live ACL");
     return -1;
 }
 
@@ -244,26 +209,6 @@ static void profile_cancellation(void)
     assert(os_classic_deadline(UINT64_MAX) > 3);
 }
 
-int os_classic_audio_send(uint8_t *data, size_t bytes, uint64_t by)
-{
-    (void)data; (void)bytes; (void)by;
-    assert(!"SPP test must not call audio send");
-    return -1;
-}
-
-int bt_l2cap_storage_disjoint(const struct bt_l2cap *q, const void *p, size_t n)
-{
-    (void)q; (void)p; (void)n;
-    return 1;
-}
-
-int bt_l2cap_send(struct bt_l2cap *q, uint64_t channel, const uint8_t *p, size_t n, uint64_t by, uint64_t *serial)
-{
-    (void)q; (void)channel; (void)p; (void)n; (void)by; (void)serial;
-    assert(!"SPP test must not call HID L2CAP send");
-    return -1;
-}
-
 int bt_rfcomm_send(struct bt_rfcomm *q, const uint8_t *p, size_t n, uint64_t bound, uint64_t *serial)
 {
     assert(q == &classic.serial && p && n && bound && serial);
@@ -319,6 +264,92 @@ int bt_rfcomm_release_result(struct bt_rfcomm *q, uint64_t serial)
         }
     }
     return -1;
+}
+
+static void audio_event(enum ss_classic_event_type type, unsigned status)
+{
+    const struct ss_classic_event *e = ss_classic_event();
+    assert(e && e->type == type && e->status == status);
+    assert(ss_classic_event_release(e) == 1);
+}
+
+enum audio_case { SOURCE_CLOSE, SINK_REOPEN, SOURCE_LOWER_ERROR };
+
+static void a2dp_stream(enum audio_case scenario)
+{
+    const unsigned source = scenario != SINK_REOPEN;
+    struct bt_l2cap_channel channels[2] = {
+        {.generation = 1, .link = classic.link, .psm = BT_AVDTP_PSM, .state = BT_L2CAP_OPEN, .remote_mtu = 672},
+        {.generation = 2, .link = classic.link, .psm = BT_AVDTP_PSM, .state = BT_L2CAP_OPEN, .remote_mtu = 48},
+    };
+    struct bt_l2cap_link lower = {.assembling = BT_L2CAP_PDUS};
+    struct bt_l2cap *l = &classic.l2cap;
+    *l = (struct bt_l2cap){.state = BT_L2CAP_ACTIVE, .acl = &classic.acl, .links = &lower, .channels = channels,
+                           .channel_count = 2, .next_serial = 1, .ertx_us = CLASSIC_ERTX_US};
+    struct bt_avdtp stream = {.l2cap = l, .source = source, .link = classic.link, .signal = 1, .media = 2,
+        .initialized = 1, .stream = BT_AVDTP_STREAMING, .policy = authorized, .response_us = AVDTP_RESPONSE_US,
+        .configuration = {0x18, 0x15, 2, 53}, .receive = audio_received};
+    controller.transport.now = 100;
+    page.state = BT_ACL_CONNECTED;
+    secure = 1;
+    classic.profile = audio.profile = source ? SS_CLASSIC_A2DP_SOURCE : SS_CLASSIC_A2DP_SINK;
+    classic.state = ACTIVE;
+    audio.link = classic.link;
+    audio.lower = l;
+    audio.publish = enqueue;
+    if (source) audio.source = &stream;
+    else audio.sink = &stream;
+    audio.sdp = (struct bt_sdp_server){.initialized = 1, .l2cap = l};
+    assert(os_classic_audio_pump() == 1);
+    audio_event(SS_CLASSIC_CONNECTED, 0);
+    audio_event(SS_CLASSIC_AUDIO_CONFIG, source ? 35 : 0);
+
+    /* Two 18-byte SBC frames at 48 kHz exceed the peer's 35-byte payload. */
+    const uint8_t frames[36] = {0x9c, 0xf1, 5, [18] = 0x9c, 0xf1, 5};
+    if (scenario == SOURCE_LOWER_ERROR) {
+        l->next_serial = UINT64_MAX;
+        assert(ss_classic_send(frames, 18, 1000) == 1 && send_output() < 0);
+        assert(stream.error == BT_AVDTP_LOWER && l->error == BT_L2CAP_CAPACITY && !ss_classic_event());
+        goto done;
+    }
+    if (source) {
+        assert(ss_classic_tx_mtu() == 35 && ss_classic_send(frames, sizeof(frames), 1000) == -1);
+        assert(ss_classic_send(frames, 17, 1000) == 1 && send_output() == 1);
+        audio_event(SS_CLASSIC_TRANSMITTED, 1);
+        assert(ss_classic_send(frames, 18, 1000) == 1 && send_output() == 1);
+        assert(l->tx[0].channel == stream.media && l->tx[0].state == BT_L2CAP_TRANSMITTING);
+        assert(ss_classic_send(frames, 18, 1000) == 1 && !send_output());
+    }
+    /* Peer CLOSE while one send is in L2CAP and another awaits dispatch. */
+    l->rx[0] = (struct bt_l2cap_pdu){.channel = 1, .state = BT_L2CAP_RECEIVED, .serial = l->next_serial++,
+                                     .length = 7, .bytes = {[4] = 0, 8, 4}};
+    assert(!os_classic_audio_pump() && stream.stream == BT_AVDTP_CLOSING && !ss_classic_tx_mtu());
+    if (source) l->tx[0].state = BT_L2CAP_FAILED;
+    channels[1].state = BT_L2CAP_CLOSED;
+    channels[1].completion = BT_L2CAP_CONFIRMED;
+    assert(!os_classic_audio_pump() && !stream.media && !os_classic_audio_disconnected());
+    if (source) {
+        assert(send_output() == 1 && !atomic_load(&classic.output_pending));
+        audio_event(SS_CLASSIC_TRANSMITTED, 1);
+        audio_event(SS_CLASSIC_TRANSMITTED, 1);
+    } else {
+        /* The next stream starts at 44.1 kHz with data already waiting. */
+        channels[1] = channels[0];
+        channels[1].generation = stream.media = 3;
+        stream.stream = BT_AVDTP_STREAMING;
+        memcpy(stream.configuration, (uint8_t[]){0x28, 0x15, 2, 53}, 4);
+        l->rx[0] = (struct bt_l2cap_pdu){.channel = 3, .state = BT_L2CAP_RECEIVED, .serial = l->next_serial++,
+            .length = 4 + 13 + 18, .bytes = {[4] = 0x80, [16] = 1, 0x9c, 0xb1, 5}};
+        assert(os_classic_audio_pump() == 1);
+        const struct ss_classic_event *e = ss_classic_event();
+        assert(e && e->length == 4 && !memcmp(e->data, stream.configuration, 4));
+        audio_event(SS_CLASSIC_AUDIO_CONFIG, 0);
+        audio_event(SS_CLASSIC_AUDIO_DATA, 0);
+    }
+    assert(!ss_classic_event() && classic.state == ACTIVE && l->state == BT_L2CAP_ACTIVE);
+done:
+    os_classic_audio_ended();
+    *l = (struct bt_l2cap){0};
 }
 
 static void spp_tx_pipeline(void)
@@ -597,6 +628,16 @@ int main(void)
     assert(profile_security() == 1);
     assert(psm(NULL, classic.link, BT_HID_CONTROL_PSM, 1) == -1);
     profile_cancellation();
+    struct ss_bluetooth_classic audio_profiles = ss_bluetooth_classic;
+    audio_profiles.profiles = SS_CLASSIC_A2DP_SOURCE | SS_CLASSIC_A2DP_SINK;
+    audio_profiles.channels = 3;
+    os_classic_declaration = &audio_profiles;
+    controller.transport.binding.uart = &uart;
+    a2dp_stream(SOURCE_CLOSE);
+    a2dp_stream(SINK_REOPEN);
+    a2dp_stream(SOURCE_LOWER_ERROR);
+    controller.transport.binding.uart = NULL;
+    os_classic_declaration = &ss_bluetooth_classic;
     spp_tx_pipeline();
     voice_request_makes_progress();
     request_meets_restart();

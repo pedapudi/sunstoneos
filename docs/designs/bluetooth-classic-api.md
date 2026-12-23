@@ -114,9 +114,13 @@ copyright notices and source pins are in [NOTICE](../../NOTICE) and
 
 The A2DP source and sink negotiate the Subband Codec (SBC) configuration over
 the Audio/Video Distribution Transport Protocol (AVDTP). The SDK delivers the
-four SBC information bytes in the audio configuration event. For a source, its
-status field gives the maximum SBC payload the remote transport accepts.
-The application can submit whole SBC frames. A sink receives whole frames
+four SBC information bytes in `SS_CLASSIC_AUDIO_CONFIG` before data on each
+stream, including when the peer keeps the signaling channel open between streams.
+For a source, the event status and `ss_classic_tx_mtu()` give the smaller of
+the declared payload size and the peer’s limit after the audio headers.
+Submit whole SBC frames within that limit. A nonzero `SS_CLASSIC_TRANSMITTED`
+status reports a failed send, including a queued packet lost on stream closure.
+A sink receives whole frames
 with the frame count and the number of missing RTP packets before the event.
 If the sink's peer disconnects during setup or streaming, the owner retires
 the closed channels and publishes the HCI reason. If the opening time budget

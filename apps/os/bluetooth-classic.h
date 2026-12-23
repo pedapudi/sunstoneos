@@ -35,5 +35,6 @@ uint32_t os_classic_fault_site(void);
 uint64_t os_classic_progress(void);
 uint64_t os_classic_deadline(uint64_t until);
 void os_classic_notify(void);
+void os_classic_set_tx_mtu(size_t mtu);
 
 #endif
