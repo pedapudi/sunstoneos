@@ -268,6 +268,11 @@ int ss_i2s_play_done(void);
  * retire the stream before restarting. Stop discards queued samples. */
 #define SS_I2S_PERIOD_WORDS 1024u
 int ss_i2s_write(uint32_t rate_hz, unsigned channels, const int16_t pcm[SS_I2S_PERIOD_WORDS]);
+/* Submit the last period in place of write, with one or more whole frames
+ * up to SS_I2S_PERIOD_WORDS. Same return values as write. The OS pads and
+ * drains as for a clip. After acceptance, wait_until waits for completion.
+ * Check play_done before starting the next run. */
+int ss_i2s_write_last(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes);
 /* Cancel from the submitting task. Repeat after a wake until 1 (stopped,
  * safe to submit another clip) or -1 (failure or no clip). A return of 0
  * means teardown is pending. A cancelled clip never reports play_done == 1.

@@ -60,21 +60,23 @@ static void stream_check(void)
     const uint64_t start = ss_counter_ticks();
     const uint64_t deadline = start / 24u + 1500000u;
     result.channels = 1;
-    /* Stop during period two. After restart, wait for one queue end
-     * beyond the capture so even a full TX FIFO has sent its last word. */
+    /* Cancel during period two, then restart and drain period four. */
     for (unsigned run = 0; run < 2; ++run) {
-        for (unsigned p = 0; p < (run ? periods + 2 : 2); ++p) {
+        for (unsigned p = 0; p < (run ? periods : 2); ++p) {
             for (unsigned i = 0; i < words; ++i)
                 pattern[i] = (int16_t)((run ? 1u : 12345u) + p * words + i);
-            result.queued = ss_i2s_write(16000, 1, pattern);
+            result.queued = p + 1 == periods ? ss_i2s_write_last(16000, 1, pattern, words * sizeof(*pattern))
+                                            : ss_i2s_write(16000, 1, pattern);
             if (result.queued != 1 || (p && ss_i2s_wait_until(deadline) != 1)) ss_fail(0xd30);
         }
+        if (run) break;
         if (ss_i2s_play_done() || ss_i2s_play_stop() != 0 || ss_i2s_wait_until(deadline) != 1 ||
             ss_i2s_play_stop() != 1 || ss_i2s_play_done() != -1) ss_fail(0xd31);
     }
     result.ticks = (uint32_t)(ss_counter_ticks() - start);
-    result.done = 1;
+    result.done = ss_i2s_play_done();
     result.queue_end = i2s_queue_end;
+    result.drain = i2s_drain;
     result.stream_periods = periods;
     result.first = i2s_received[0];
     result.last = i2s_received[periods * words - 1];

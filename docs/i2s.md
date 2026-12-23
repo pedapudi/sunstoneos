@@ -57,8 +57,17 @@ per period (1,024 mono or 512 stereo frames). The first call starts playback.
 Submit a second period immediately. Each call returns 1 after copying the
 samples, 0 if busy or −1 on failure. Reuse the source on return. When both
 pages are full, call `ss_i2s_wait_until` for space, then submit the next
-period. Stop with `ss_i2s_play_stop` as for a clip. Stop discards pending
-audio. Wait for a return of 1 from the stop call before restarting.
+period.
+
+For the final period, call `ss_i2s_write_last(rate_hz, channels, pcm, bytes)`
+in place of `ss_i2s_write`. Supply one or more whole frames up to 1,024
+sample words. The OS pads the last burst and appends eight silent words
+as for a clip. After the call returns 1, use `ss_i2s_wait_until` to wait
+for the drain. A return of 1 from `ss_i2s_play_done` means the stream
+finished and the next run can start.
+
+To discard pending audio, call `ss_i2s_play_stop` as for a clip. Wait
+for a return of 1 from the stop call before restarting.
 
 Each period occupies one of two DMA pages. The owner keeps the serializer
 running while it switches pages at DMA queue end. It releases the old page
@@ -77,7 +86,7 @@ to DIN0 inside I2S0 using LOOP (A733 User Manual §17.1.8.1). DMA0 channel 2
 captures a padded clip or four stream periods in the unused half of the
 playback allocation. The owner arms receive before transmit and enables
 both directions together. It stops receive at queue end and retires both
-channels before publishing the capture. Only finite clips include a drain.
+channels before publishing the capture.
 
 Build [the OS image](os-image.md#build-an-os-image) with
 `-DSUNSTONE_APPLICATION=i2s-loopback` and target
@@ -93,11 +102,12 @@ Supply `--input stream=PATH` with a one-byte file for continuous mono
 playback. The application stops during the second period and restarts
 with sample 1 in place of 12,345. It compares the first 4,096 received
 words with the integers 1 through 4,096. This checks three boundaries
-and reuse of both pages. The fifth DMA queue end leaves at most 129
-frames outstanding, so all four captured periods must have passed through
-the serializer. The application stops during the sixth period. Check
-`stream_periods` for 4 and `mismatches` for 0. [Internal loopback](evidence/audio.jsonl)
-verified this sequence at 16 kHz mono (record `1798000995892819586-72d6741a`).
+and reuse of both pages. The fourth period ends with eight silent words
+outside the receive window. At the final DMA queue end, up to 129 frames
+can remain in the FIFO and serializer. The decoder checks that TXCNT
+lies between 3,975 and 4,104 at queue end and reaches at least 4,104
+with the FIFO empty at drain. Check `stream_periods` for 4, `last` for
+4,096 and `mismatches` for 0.
 Stereo streaming, other rates and external clock timing remain unverified.
 
 Each stereo request ends one frame into a new DMA burst. The check compares

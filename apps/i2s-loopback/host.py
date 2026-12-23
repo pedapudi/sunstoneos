@@ -6,10 +6,7 @@ def decode(payload):
     fields = ('ticks', 'copy_ticks', 'queued', 'done', 'leading', 'channels', 'mismatches', 'first_mismatch', 'silent', 'stream_periods', 'first', 'last',
               'queue_txcnt', 'queue_ista', 'queue_fsta', 'drain_txcnt', 'drain_ista', 'drain_fsta')
     record = dict(zip(fields, struct.unpack('<IIhhBBHHBBhh6I', payload)))
-    if record['stream_periods']:
-        for name in ('drain_txcnt', 'drain_ista', 'drain_fsta'):
-            del record[name]
-    for phase in (('queue',) if record['stream_periods'] else ('queue', 'drain')):
+    for phase in ('queue', 'drain'):
         free = (record[phase + '_fsta'] >> 16) & 255
         record[phase + '_buffered_words'] = 128 - free
     return record
@@ -23,8 +20,10 @@ def failures(record):
         if (record['channels'] != 1 or record['stream_periods'] != 4 or record['mismatches'] or
                 (record['first'], record['last']) != (1, 4096)):
             errors.append('The stream differs from the four ordered mono periods.')
-        if not 5120 - 129 <= record['queue_txcnt'] <= 5120 or record['queue_ista'] & 0x60:
-            errors.append('Playback did not reach the fifth queue end cleanly.')
+        if not 4104 - 129 <= record['queue_txcnt'] <= 4104 or record['queue_ista'] & 0x60:
+            errors.append('Playback did not reach the final queue end cleanly.')
+        if record['drain_txcnt'] < 4104 or record['drain_buffered_words'] or record['drain_ista'] & 0x20:
+            errors.append('Playback did not drain the final period and silent burst.')
         return errors
     if record['channels'] == 2:
         # At least 199 frames at queue end, allowing one already in flight.
