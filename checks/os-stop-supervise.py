@@ -8,8 +8,8 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['apps/os/cpu-return.c', 'apps/os/cpu-return.h', 'apps/os/application.c', 'apps/os/quiesce.c', 'apps/os/quiesce.h',
-                'checks/os-stop-supervise.c', 'checks/os-failure-step.py']
+CHECK_INPUTS = ['apps/os/cpu-return.c', 'apps/os/cpu-return.h', 'apps/os/board-slots.h', 'apps/os/application.c',
+                'apps/os/quiesce.c', 'apps/os/quiesce.h', 'checks/os-stop-supervise.c', 'checks/os-failure-step.py']
 
 
 def main():
@@ -28,13 +28,15 @@ def main():
         'int os_application_stopped(void)' + source.function(application, 'os_application_stopped') +
         '\nstatic enum os_quiesce_result application_quiesce_step(struct os_quiesce *q)' +
         source.function(application, 'application_quiesce_step') +
+        '\nint os_stop_request(enum os_stop_target t)' + source.function(stop, 'os_stop_request') +
+        '\nint os_stop_critical(uint32_t site,uint32_t value,const void *caller)' + source.function(stop, 'os_stop_critical') +
         '\nint os_stop_halted(void)' + source.function(stop, 'os_stop_halted') +
         '\nint os_stop_snapshot_ready(void)' + source.function(stop, 'os_stop_snapshot_ready') +
         '\nint os_stop_supervise(void *supervisor)' + source.function(stop, 'os_stop_supervise') + '\n')
     subprocess.run(['clang-21', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'), '-I' + str(out),
                     str(ROOT / 'checks/os-stop-supervise.c'), str(ROOT / 'apps/os/quiesce.c'), '-o', str(out / 'stop')], check=True)
-    for case in ('healthy', 'overrun', 'contained', 'uncontained', 'late-fault'):
+    for case in ('healthy', 'overrun', 'contained', 'uncontained', 'late-fault', 'critical'):
         subprocess.run([str(out / 'stop'), case], check=True)
 
 
