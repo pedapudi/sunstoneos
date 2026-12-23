@@ -15,7 +15,7 @@ import result_cache
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['apps/radio-scan/main.c', 'apps/os/radio_scan.c',
-                'apps/os/application.c', 'include/sunstone_app.h', 'runtime/deadline.c',
+                'apps/os/application.c', 'apps/os/application.h', 'include/sunstone_app.h', 'runtime/deadline.c',
                 'apps/os/radio.h', 'checks/event-radio-scan.c', 'checks/event-radio-scan.py', 'checks/result_cache.py']
 GATE_RUNS = [['--output', '{output}']]
 
@@ -82,7 +82,7 @@ def main():
         ('tick-rounded-deadline', app, producer_unit, runtime_unit.replace(
             'if(application_wait_until(until)==', 'if(application_wait_until((until/1000+1)*1000)=='), 18),
     ]
-    checker = result_cache.checker(Path(__file__), ROOT/'checks/event-radio-scan.c', ROOT/'checks/host_rtos.py', ROOT/'checks/harness.py',
+    checker = result_cache.checker(Path(__file__), ROOT/'apps/os/application.h', ROOT/'checks/event-radio-scan.c', ROOT/'checks/host_rtos.py', ROOT/'checks/harness.py',
                                    *sorted(f for f in (ROOT/'checks/host').rglob('*') if f.is_file()),
                                    extra=(result_cache.compiler(host_rtos.CLANG, host_rtos.FLAGS),))
     recorded = 0

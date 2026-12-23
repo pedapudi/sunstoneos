@@ -16,10 +16,10 @@ retire a borrowed USB buffer.
 The host check `checks/event-misc-application.py` executes the production wait
 functions, the FreeRTOS host port and the precise deadline runtime. Its idle
 observer finds the main task blocked throughout the first second without an
-event. A publication at two seconds completes the wait. A second case publishes
-between the initial predicate test and notification registration. Reintroducing
-a tick delay makes the idle case fail. `checks/app-usb-service.py` checks the
-single retirement publication after the final lease release.
+event. A publication at two seconds completes the wait. Another case publishes
+during deadline certification. The serial and GPIO cases check that the
+main task and a worker wake together only for the source they selected.
+`checks/app-usb-service.py` checks the single retirement publication after the final lease release.
 
 These checks model event producers and the clock. They do not qualify
 physical USB interrupts, GPU completion timing or idle power.

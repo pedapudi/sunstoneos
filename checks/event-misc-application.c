@@ -1,6 +1,7 @@
 /* Real application wait functions, with FreeRTOS task switching and the real
  * deadline runtime. Device producers and the board's liveness are modeled here. */
 #include "host_rtos.h"
+#include "../apps/os/application.h"
 #include "application-limits.h"   /* OS_NO_DEADLINE_US, from apps/os/os.h (checks/event-misc-application.py) */
 #include "sunstone_deadline.h"
 #include "sunstone_notify.h"
@@ -40,8 +41,8 @@ static int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t c
 {++certificates;const uint64_t w=os_application_window_us;uint64_t limit=until>UINT64_MAX-w?UINT64_MAX:until+w;
  return board_service_blocked_until(service,limit<cutoff?limit:cutoff);}
 static int board_live(void *unused){assert(!unused);return 1;}
-static void ss_progress(void){++progresses;}
-static _Noreturn void ss_fail(uint32_t site){fprintf(stderr,"failure %u\n",site);abort();}
+void ss_progress(void){++progresses;}
+_Noreturn void ss_fail(uint32_t site){fprintf(stderr,"failure %u\n",site);abort();}
 unsigned sunstone_deadline_notify_index(void){return SS_NOTIFY_DEADLINE;}
 static uint64_t time_generation;
 static int publish_before_registration;
@@ -91,11 +92,23 @@ static void serial_irq(void *unused)
     os_application_serial_changed_from_isr(&woken);
     portYIELD_FROM_ISR(woken);
 }
+static int gpio_edge;
+static int gpio_ready(void *unused){(void)unused;return gpio_edge;}
+static void gpio_irq(void *unused)
+{
+    (void)unused;
+    BaseType_t woken=pdFALSE;
+    gpio_edge=1;
+    os_application_changed_from_isr(WAIT_GPIO,&woken);
+    portYIELD_FROM_ISR(woken);
+}
 static void serial_worker(void *unused)
 {
     (void)unused;
     ss_serial_wait(ss_serial_events(),5000);
     assert(host_time_us()==1000&&!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+    assert(os_application_wait_event(WAIT_GPIO,5000,gpio_ready,NULL)==SUNSTONE_DEADLINE_NOTIFIED);
+    assert(host_time_us()==2000);
     complete=1;
     vTaskSuspend(NULL);
 }
@@ -111,9 +124,14 @@ static void serial_owner(void *unused)
     assert(host_task_create("reader",serial_worker,NULL,5));
     host_irq_at(1000,serial_irq,NULL);
     ss_serial_wait(ss_serial_events(),5000);
-    assert(complete&&host_time_us()==1000&&!waiters);
+    assert(!complete&&host_time_us()==1000);
+    host_irq_at(1500,serial_irq,NULL);
+    host_irq_at(2000,gpio_irq,NULL);
+    assert(os_application_wait_event(WAIT_GPIO,5000,gpio_ready,NULL)==SUNSTONE_DEADLINE_NOTIFIED);
+    assert(complete&&host_time_us()==2000&&!waiters);
     assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
-    host_irq_at(2000,serial_irq,NULL);
+    host_irq_at(2500,gpio_irq,NULL);
+    host_irq_at(2700,serial_irq,NULL);
     assert(application_wait_until(3000)==SUNSTONE_DEADLINE_EXPIRED&&!main_wake_pending);
 }
 static void publish_usb(void *unused)
@@ -238,7 +256,7 @@ int main(int argc,char **argv)
     if(argc>1&&!strcmp(argv[1],"serial")){
         past=1;
         host_rtos_run(serial_owner,NULL,4,6000000);
-        puts("PASS serial interrupt wakes both registered tasks and leaves later waits alone");
+        puts("PASS serial and GPIO interrupts wake both subscribers and leave unrelated waits alone");
         return 0;
     }
     if(argc>1&&!strcmp(argv[1],"usb")){

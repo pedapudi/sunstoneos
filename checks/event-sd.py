@@ -15,7 +15,7 @@ CHECK_INPUTS = ['apps/os/sd_owner.c', 'apps/os/large_sd.c',
                 'drivers/storage/a733_mmc_platform.c', 'runtime/deadline.c',
                 'include/sunstone_notify.h', 'apps/os/image-tables.c',
                 'checks/event-sd.c', 'checks/event-sd.py', 'checks/os-quiesce-storage.py', 'apps/os/sd_hw.h',
-                'apps/os/services.c', 'apps/os/application.c', 'apps/os/os-services.h']
+                'apps/os/services.c', 'apps/os/application.c', 'apps/os/application.h', 'apps/os/os-services.h']
 
 
 def function(source, name):

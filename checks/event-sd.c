@@ -118,7 +118,7 @@ int sunxi_mmc_recoverable(const struct sunxi_mmc *p){(void)p;return 0;}
 /* The service supervisor (apps/os/services.c) for the progress cases (modes 15 and 16), as checks/deadline-host.c runs
  * it. The application's progress window is 1 s. */
 #define SUNSTONE_OS_H
-#define SUNSTONE_OS_APPLICATION_H
+#include "../apps/os/application.h"
 #include "../apps/os/os-services.h"
 #define OS_RENEW_US 1000000u
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)     /* include/sunstone_deadline.h */
@@ -126,13 +126,13 @@ struct os_task_row { const char *name; uint64_t window_us; };
 const struct os_task_row os_task_rows[OS_TASKS]={
     {"pmic",1000000},{"usb0",1000000},{"typec",1000000},{"power",1000000},
     {"usb2",1000000},{"application",1000000},OS_TASK_TABLE};
-static int os_application_finished(void){return 0;}
-static int os_application_stopped(void){return 0;}
+int os_application_finished(void){return 0;}
+int os_application_stopped(void){return 0;}
 static int os_watchdog_reload(void *owner){(void)owner;return 1;}
 int os_watchdog_policy(void *owner,int running){(void)owner;(void)running;return 1;}
 static int os_npu_complete(void){return 0;}
 static void application_main(void){}
-static const struct { void (*main)(void); } ss_application={application_main};
+const struct ss_application ss_application={.main=application_main};
 /* The GPU queue is in every image; no queue is open here, so its state is idle (0). */
 #define OS_STOP_DETAIL_GPU_LOSS UINT64_C(0x4750554c)
 static unsigned os_gpu_queue_state(void){return 0;}

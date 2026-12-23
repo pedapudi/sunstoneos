@@ -2,7 +2,7 @@
  * Device/report/entropy effects are model boundaries, not board evidence. The application has no finish time: its
  * waits end at their own deadline, at the OS's no-deadline value for UINT64_MAX, or at an OS wake. */
 #include "host_rtos.h"
-#include "sunstone_app.h"
+#include "../apps/os/application.h"
 #include "sunstone_notify.h"
 #include "sunstone_deadline.h"
 #include <assert.h>

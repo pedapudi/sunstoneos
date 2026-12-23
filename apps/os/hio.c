@@ -74,7 +74,6 @@ struct slot {
     uint32_t result_acquire,result_write,result_irq,result_release;   /* the last pin-manager results: 255 not called */
     struct ss_gpio_config config;
     uint32_t fault,fault_detail;
-    TaskHandle_t waiter;
     /* edge pins: a ring of event_capacity events in ledger memory (read-write for the application). The handler stores
      * event number event_count there, in slot event_count modulo the capacity; the application takes events in order
      * (ss_gpio_event), and event_taken is the number of the first one it has not taken. The ring holds the events from
@@ -93,7 +92,6 @@ struct call {
     const void *in;
     void *out;
     uint32_t *taken;        /* OP_WATCH */
-    TaskHandle_t waiter;    /* the calling task, which an open pin's edges wake */
 };
 static struct slot *slots;
 static size_t slot_count;
@@ -197,10 +195,10 @@ void os_hio_irq(void)
             s->events[n%s->event_capacity]=(struct ss_gpio_event){ticks,(level>>s->pin->pin)&1u,(uint32_t)n};
             atomic_store_explicit(&s->event_count,n+1,memory_order_release);
         }else atomic_fetch_add_explicit(&s->event_lost,1,memory_order_relaxed);
-        _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
-        os_application_wake_task_from_isr(s->waiter,(long *)&woken);
     }
     atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
+    _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
+    os_application_changed_from_isr(WAIT_GPIO,(long *)&woken);
     portYIELD_FROM_ISR(woken);
 }
 
@@ -239,7 +237,7 @@ static void gic_line(int on)
     }
 }
 static void close_gpio(struct slot *);
-static void open_gpio(struct slot *s,size_t index,const struct ss_gpio_config *c,TaskHandle_t waiter)
+static void open_gpio(struct slot *s,size_t index,const struct ss_gpio_config *c)
 {
     atomic_store_explicit(&s->phase,OPENING,memory_order_release);
     s->config=*c;s->events=NULL;s->event_capacity=0;s->result_write=s->result_irq=s->result_release=255u;
@@ -256,7 +254,6 @@ static void open_gpio(struct slot *s,size_t index,const struct ss_gpio_config *c
         if(atomic_load_explicit(&s->phase,memory_order_acquire)!=FAULT)atomic_store_explicit(&s->phase,CLOSED,memory_order_release);
         return;
     }
-    s->waiter=waiter;
     if(c->mode==SS_GPIO_EDGE){
         atomic_fetch_or_explicit(&edge_mask,UINT32_C(1)<<s->pin->pin,memory_order_acq_rel);
         if(atomic_fetch_add_explicit(&irq_users,1,memory_order_acq_rel)==0)gic_line(1);
@@ -400,7 +397,7 @@ static int run(unsigned op,const struct call *c)
     case OP_OPEN_GPIO:
         if(phase==GPIO_OPEN)return 1;
         if(phase!=CLOSED)return -1;
-        open_gpio(s,c->slot,c->in,c->waiter);
+        open_gpio(s,c->slot,c->in);
         return atomic_load_explicit(&s->phase,memory_order_acquire)==GPIO_OPEN?1:-1;
     case OP_OPEN_PWM:
         if(phase==PWM_OPEN)return 1;
@@ -586,7 +583,6 @@ int os_hio_start(void)
 /* Its hardware is per pin: the first open of a pin starts the service. */
 static int call(unsigned op,struct call c)
 {
-    c.waiter=xTaskGetCurrentTaskHandle();
     /* The caller's own time: a watch samples for its window, a capture waits for the falling edge and then for the rising
      * one, each for the timeout it gave (in counter ticks). */
     const uint64_t extra=op==OP_WATCH?c.b:op==OP_PWM_CAPTURE?2u*(uint64_t)c.a/TICKS_PER_US:0;
@@ -699,8 +695,9 @@ int ss_pwm_capture(unsigned header,struct ss_pwm_capture *capture,uint32_t timeo
 }
 int ss_pwm_close(unsigned header){return ss_gpio_close(header);}
 uint32_t ss_pin_events(void){return atomic_load_explicit(&event_seq,memory_order_acquire);}
-static int changed(void *seen){return atomic_load_explicit(&event_seq,memory_order_acquire)!=*(const uint32_t *)seen;}
+static int changed(void *seen){return ss_pin_events()!=*(const uint32_t *)seen;}
 void ss_pin_wait(uint32_t seen,uint32_t wait_us)
 {
-    if(os_application_wait_ready(sunstone_deadline_now_us()+(wait_us?wait_us:1),changed,&seen)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
+    const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);
+    if(os_application_wait_event(WAIT_GPIO,until,changed,&seen)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
 }
