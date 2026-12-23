@@ -144,12 +144,13 @@ caught a peer completion pending. Recovery from a stalled GPU with active
 DMA still needs proof.
 
 **Sustained concurrency.** [Vision and control](designs/concurrent-accel.md#vision-and-control)
-completed 1,800 saved frames on 3-1. The slowest took 19.750 ms, including
-13.472 ms in JPEG decode. All 60,000 fresh ADC commands matched replay
-and reached RAM within 80.292 µs. The GPU checked 533,954 jobs. The two
-distinct inputs yield the same model output. The [live mode](../apps/vision-control/README.md#use-a-usb-webcam)
-links and passes a host model. Check it with a 1080p MJPEG webcam on
-TYPEC24. Accuracy requires a model that distinguishes the inputs.
+alternated two saved 1080p scenes on 3-1. All 1,800 results matched the
+simulator, with the slowest frame taking 19.708 ms. All 60,000 fresh ADC
+commands matched replay and reached RAM within 81 µs. The GPU checked
+534,480 jobs. The [run](status/latency.md) used revision `7eb7b1798`,
+before the queue and memory fixes. Check [live mode](../apps/vision-control/README.md#use-a-usb-webcam)
+with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
+requires a model with documented classes and labeled inputs.
 
 In a separate run the [1 kHz controller](status/latency.md)
 waited for a new ADC conversion at each release and wrote 60,000 commands

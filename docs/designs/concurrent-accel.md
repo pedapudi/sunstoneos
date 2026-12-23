@@ -170,7 +170,10 @@ startup order above. The producer on the NPU interrupt core opens
 before reusing a surface. A centered 896 × 896 crop gives an exact fourfold
 reduction. The CPU packs the full-range BT.601 result into the graph's three
 224 × 224 UINT8 planes in RGB order. On saved frames the producer verifies each tensor against an independent
-reference and overwrites both output bytes before submission.
+reference and overwrites both output bytes before submission. Replay alternates
+a desk and a dog. The simulator returns `ff00` for the desk and `00ff` for
+the dog, so a result left over from the preceding frame fails the comparison.
+The model does not document its class labels.
 
 After two checked warmup frames, replay starts 1,800 frame releases and
 60,000 fresh ADC conversions. CPU7 runs the controller. CPU6 checks independent
