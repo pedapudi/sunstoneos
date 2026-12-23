@@ -42,7 +42,6 @@ class GateTests(unittest.TestCase):
         self.calls = self.sandbox / 'calls.jsonl'
         self.env = dict(os.environ, GATE_TEST_CALLS=str(self.calls), GATE_TEST_TIMES=str(self.sandbox / 'times.jsonl'),
                         PYTHONDONTWRITEBYTECODE='1', SUNSTONE_GATE_PRIORITY='worker', SUNSTONE_HOST_SPACE='off')   # a sandbox in a scratch directory (tools/host_space.py)
-        self.env.pop('EXAMPLE_DIR', None)
         self.env.pop('SUNSTONE_EXTERNAL_APPLICATIONS', None)
         # These tools only record arguments. No build, emulator or device is used.
         stub = '''#!/usr/bin/env python3
@@ -118,9 +117,6 @@ if any(x in args for x in os.environ.get('GATE_TEST_INCONCLUSIVE', '').split(','
         source = self.sandbox / name
         source.mkdir()
         (source / 'CMakeLists.txt').write_text('project(gate-test)\n')
-        record = source / 'apps/example/source.json'
-        record.parent.mkdir(parents=True)
-        record.write_text('{"application_directory": "sunstoneos"}\n')
         selector = source / 'checks/affected.py'
         selector.parent.mkdir()
         selector.write_text('''from types import SimpleNamespace
@@ -186,7 +182,7 @@ def plan(value=None, changed=None, index=None):
         subprocess.run(['git', 'add', '.'], cwd=self.example, check=True, capture_output=True)
         subprocess.run(['git', '-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid',
                         'commit', '-q', '-m', 'Add application'], cwd=self.example, check=True, capture_output=True)
-        self.env['EXAMPLE_DIR'] = str(self.example)
+        self.env['SUNSTONE_EXTERNAL_APPLICATIONS'] = str(self.example)
         return self.example / 'sunstoneos/tools/check-example-smp.py'
 
     def records(self):
@@ -296,8 +292,7 @@ with open(sys.argv[1], 'w') as handle:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.records()
         self.assertEqual([c[0] for c in calls], ['cfg.sh', 'cmake', 'python'])
-        # The OS-core build overrides the EXAMPLE_DIR that cfg.sh passes.
-        self.assertEqual(calls[0][-1], '-DEXAMPLE_DIR=')
+        self.assertEqual(calls[0][-1], '-DSUNSTONE_EXTERNAL_APPLICATIONS=')
         self.assertIn('-DPython3_EXECUTABLE=' + str(self.sandbox / 'venv/bin/python'), calls[0])
         self.assertEqual(calls[1][calls[1].index('--target') + 1:], ['kernel-check', '-j', JOBS])
         self.assertEqual(calls[2][1], 'tools/check-kernel.py')
@@ -311,9 +306,9 @@ with open(sys.argv[1], 'w') as handle:
         core, example = self.build('central'), self.build('example')
         python_option = '-DPython3_EXECUTABLE=' + str(self.sandbox / 'venv/bin/python')
         self.assertEqual(calls[0][1:], [str(self.tree), str(core), '-DSUNSTONE_APPLICATION=', python_option,
-                                      '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DEXAMPLE_DIR='])
+                                      '-DSUNSTONE_EXTERNAL_APPLICATIONS='])
         self.assertEqual(calls[1][calls[1].index('--target') + 1:], ['kernel-check', '-j', JOBS])
-        self.assertEqual(calls[2][1:], [str(self.tree), str(example), python_option, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DEXAMPLE_DIR=',
+        self.assertEqual(calls[2][1:], [str(self.tree), str(example), python_option,
                                       '-DSUNSTONE_EXTERNAL_APPLICATIONS=' + str(self.example),
                                       '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=example'])
         self.assertEqual(calls[3][calls[3].index('--target') + 1:],
@@ -321,18 +316,6 @@ with open(sys.argv[1], 'w') as handle:
         self.assertEqual(calls[4][1], 'tools/check-kernel.py')
         self.assertEqual(calls[5][calls[5].index('--image') + 1], str(example / 'smp-example-model.elf'))
         self.assertEqual(calls[5][1], str(checker))
-
-    def test_provenance_record_is_not_an_application_alias(self):
-        record = self.source / 'apps/pcie-test/source.json'
-        record.parent.mkdir(parents=True)
-        record.write_text('{"repository": "https://example.invalid/reference"}\n')
-        subprocess.run(['git', 'add', '.'], cwd=self.source, check=True, capture_output=True)
-        subprocess.run(['git', '-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid',
-                        'commit', '-q', '-m', 'Add provenance record'], cwd=self.source, check=True, capture_output=True)
-        self.env['PCIE_TEST_DIR'] = str(self.sandbox / 'not-an-application')
-        result = self.run_gate('--reason', 'Application alias admission', '--check', 'kernel')
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse(any('PCIE_TEST_DIR' in arg for call in self.records() for arg in call))
 
     def test_multiple_external_applications_keep_separate_builds(self):
         self.enable_example()
@@ -345,9 +328,8 @@ with open(sys.argv[1], 'w') as handle:
         subprocess.run(['git', 'add', '.'], cwd=second, check=True, capture_output=True)
         subprocess.run(['git', '-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid',
                         'commit', '-q', '-m', 'Add second application'], cwd=second, check=True, capture_output=True)
-        self.env.pop('EXAMPLE_DIR')
-        self.env['SUNSTONE_EXTERNAL_APPLICATIONS'] = str(self.example) + ';' + str(second)
-        result = self.run_gate('--reason', 'Separate external applications',
+        self.env['SUNSTONE_EXTERNAL_APPLICATIONS'] = str(second)
+        result = self.run_gate('--reason', 'Separate external applications', '--application', str(self.example),
                                '--check', 'example-smp', '--check', 'second-smp')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.records()
@@ -383,7 +365,7 @@ with open(sys.argv[1], 'w') as handle:
         calls = self.records()
         configured = [call for call in calls if call[0] == 'cfg.sh']
         self.assertEqual(len(configured), 2)
-        self.assertIn('-DEXAMPLE_DIR=', configured[0])
+        self.assertIn('-DSUNSTONE_EXTERNAL_APPLICATIONS=', configured[0])
         self.assertIn('-DSUNSTONE_APPLICATION=', configured[0])
         self.assertIn('-DSUNSTONE_APPLICATION=example', configured[1])
 
@@ -393,7 +375,7 @@ with open(sys.argv[1], 'w') as handle:
         calls = self.records()
         self.assertEqual(len(calls), 2)
         self.assertIn('-DSUNSTONE_IRQ_FP_UNSAVED=ON', calls[0])
-        self.assertIn('-DEXAMPLE_DIR=', calls[0])
+        self.assertIn('-DSUNSTONE_EXTERNAL_APPLICATIONS=', calls[0])
         self.assertIn('-DSUNSTONE_APPLICATION=', calls[0])
         self.assertEqual(calls[0][2], str(self.build('os-sup')))
 
@@ -834,7 +816,7 @@ with open(sys.argv[1], 'w') as handle:
         calls = self.records()
         self.assertFalse(any('smp-example-model' in call for call in calls))
         self.assertEqual(sum(c[0] == 'cfg.sh' for c in calls), 1 + OS_VARIANTS)  # core and every OS variant
-        self.assertTrue(all('-DEXAMPLE_DIR=' in c for c in calls if c[0] == 'cfg.sh'))
+        self.assertTrue(all('-DSUNSTONE_EXTERNAL_APPLICATIONS=' in c for c in calls if c[0] == 'cfg.sh'))
 
     def test_external_change_during_steps_fails(self):
         self.enable_example()

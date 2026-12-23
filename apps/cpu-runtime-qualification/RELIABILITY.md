@@ -65,7 +65,7 @@ Build from the repository root:
 ```sh
 cpu_build="$HOME/.cache/sunstoneos/build/cpu-reliability-1031"
 "$HOME/.cache/sunstoneos/bin/cfg.sh" "$PWD" "$cpu_build/reliability" \
-  -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON \
+  -DSUNSTONE_A733_OS=ON \
   -DSUNSTONE_APPLICATION=cpu-reliability \
   -DSUNSTONE_APPLICATION_cpu-reliability_ROOT="$PWD/apps/cpu-runtime-qualification"
 cmake --build "$cpu_build/reliability" --target sunstone-a733-os -j8

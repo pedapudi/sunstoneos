@@ -129,7 +129,8 @@ implementation.
 ## Build and compare recorded inputs
 
 Configure the [SMP runtime dependencies](smp-runtime.md#build-and-focused-evidence)
-and the pinned `MIMUS_DIR` in the existing Clang build. Prepare inputs with
+and set `SUNSTONE_EXTERNAL_APPLICATIONS` to the pinned mimus checkout.
+Prepare inputs with
 [the application tools](mimus.md) and retain a host reference for that bundle.
 
 ```sh
@@ -256,8 +257,9 @@ match the frozen host reference, before success is published. Any transport,
 identity, deadline, journal or parity failure retains ownership and requires
 manual recovery. It issues no reset or retry.
 
-Configure the root project with pinned `MIMUS_DIR`, `NEWLIB_ROOT`,
-`NEWLIB_SMP_ROOT`, `FREERTOS_DIR` and `TINYUSB_DIR`; select supervised mode when
+Set `SUNSTONE_EXTERNAL_APPLICATIONS` to the pinned mimus checkout and
+configure the root project with `NEWLIB_ROOT`, `NEWLIB_SMP_ROOT`, `FREERTOS_DIR`
+and `TINYUSB_DIR`. Select supervised mode when
 required, then build `sunstone-a733-mimus-native`. Earlier native watchdog
 lifecycle and packaging evidence remains under
 `~/.cache/sunstoneos/evidence/mimus-native-20261017-lifecycle/`. Recorded input

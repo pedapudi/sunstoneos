@@ -93,7 +93,7 @@ From the repository root:
 ```sh
 cache="$HOME/.cache/sunstoneos"
 build="$cache/build/stage2"
-"$cache/bin/cfg.sh" "$PWD" "$build" -DMIMUS_DIR= -DSUNSTONE_A733_STAGE2=ON
+"$cache/bin/cfg.sh" "$PWD" "$build" -DSUNSTONE_A733_STAGE2=ON
 cmake --build "$build" --target a733-stage2 a733-stage2-armed-stop a733-stage2-expiry-stop -j8
 python="$cache/venv/bin/python3"
 "$python" -B checks/stage2-entry.py --build "$build" --output NEW1

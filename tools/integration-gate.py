@@ -61,7 +61,7 @@ DEPENDENCIES = {'kernel': 'kernel-check', 'soak8': 'smp8-soak-model'}
 CORE_SCRIPTS = ('shared-helpers', 'evidence-records', 'check-index', 'pmic-tree', 'power-domains-tree')
 CORE_CHECKS = (*DEPENDENCIES, *CORE_SCRIPTS)
 INCONCLUSIVE_EXIT = 75        # checks/harness.py: the host stopped the run twice; the check says nothing about the code
-def external_applications(source, paths):
+def external_applications(paths):
     """Load each selected application's own build targets and check commands."""
     applications = {}
     for path in dict.fromkeys(Path(p).resolve() for p in paths if p):
@@ -155,13 +155,6 @@ def placeholders(command):
     """The (kind, name) pairs a registered command asks for: {elf:IMAGE}, {build:IMAGE}, {bundle:NAME} and {fixture:NAME}."""
     return sorted({(m.group(1), m.group(2)) for part in command
                    for m in re.finditer(r'\{(elf|build|bundle|fixture):([A-Za-z0-9_-]+)\}', part)})
-
-
-def compatibility_variables(source):
-    """Optional application source records define legacy NAME_DIR selectors."""
-    return [path.parent.name.upper().replace('-', '_') + '_DIR'
-            for path in sorted((source / 'apps').glob('*/source.json'))
-            if 'application_directory' in json.loads(path.read_text())]
 
 
 def tree_state(source):
@@ -539,12 +532,10 @@ def main(argv=None):
         prose, serial = dict(getattr(module, 'PROSE_CHECKS', {})), set(getattr(module, 'SERIAL_CHECKS', ()))
     except Exception:
         pass
-    selectors = compatibility_variables(source)
     paths = list(args.application)
     paths += [p for p in os.environ.get('SUNSTONE_EXTERNAL_APPLICATIONS', '').split(';') if p]
-    paths += [os.environ[key] for key in selectors if os.environ.get(key)]
     try:
-        configured = external_applications(source, paths)
+        configured = external_applications(paths)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error('invalid external application: ' + str(error))
     application_checks = {check: name for name, app in configured.items() for check in app['checks']}
@@ -863,8 +854,8 @@ def main(argv=None):
         core_targets, targets_to_build = [], list(targets)
         # Image generators use the same dependency environment as the checks.
         # CMake's PATH search can otherwise select a Python without elftools.
-        core_options = ['-DPython3_EXECUTABLE=' + str(python), '-DSUNSTONE_EXTERNAL_APPLICATIONS=',
-                        *['-D' + key + '=' for key in selectors]]
+        python_option = '-DPython3_EXECUTABLE=' + str(python)
+        core_options = [python_option, '-DSUNSTONE_EXTERNAL_APPLICATIONS=']
         if targets_to_build or args.full or bundles:
             # Override any external selections supplied by the host configuration. The bundle builders read the compile
             # flags of this build (tools/returning_build.py).
@@ -961,7 +952,7 @@ def main(argv=None):
         for name in (configured if args.full else applications):
             directory, selected = application_builds[name], applications.get(name, [])
             selected = list(dict.fromkeys(['sunstone-a733-os', *selected]))
-            if not run(name + '-configure', [cfg, source, directory, *core_options,
+            if not run(name + '-configure', [cfg, source, directory, python_option,
                        '-DSUNSTONE_EXTERNAL_APPLICATIONS=' + str(configured[name]['root']),
                        '-DSUNSTONE_A733_OS=ON', '-DSUNSTONE_APPLICATION=' + name]):
                 skip(name + '-build', name + '-configure did not pass')

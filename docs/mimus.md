@@ -5,9 +5,8 @@ recognition engine and formatter come from the same repository's firmware
 components. SunstoneOS provides the [application kit](designs/app-abi.md)
 and device services.
 
-Set `MIMUS_DIR` to the pinned checkout and select
-`SUNSTONE_APPLICATION=mimus` to register it with `add_sunstone_application()`
-and build `sunstone-a733-os.elf`. Leave both empty for an OS-only build.
+Set `SUNSTONE_APPLICATION=mimus` to build `sunstone-a733-os.elf` with
+the pinned checkout. Leave `SUNSTONE_APPLICATION` empty for an OS-only build.
 [Build commands](os-image.md#build-an-os-image) cover application selection.
 Mimus also provides a `sunstoneos/CMakeLists.txt` entry accepting
 `SUNSTONEOS_DIR`.

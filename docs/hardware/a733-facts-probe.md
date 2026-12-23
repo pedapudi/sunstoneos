@@ -113,7 +113,7 @@ Build the image:
 
 ```sh
 cfg=$HOME/.cache/sunstoneos/bin/cfg.sh; build=$HOME/.cache/sunstoneos/build/hw-facts-1101/board
-"$cfg" "$PWD" "$build" -DMIMUS_DIR= -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hw-facts \
+"$cfg" "$PWD" "$build" -DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=hw-facts \
   -DSUNSTONE_A733_CPU_TOPOLOGY=ON -DSUNSTONE_A733_HW_FACTS=ON
 cmake --build "$build" --target sunstone-a733-os-hw-facts -j12
 ```
