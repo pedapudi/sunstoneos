@@ -26,9 +26,8 @@ profile adds one SuperSpeed Gen1 Bulk-Only Transport (BOT) mass-storage device
 or boot keyboard on TYPEC24, directly or through one self-powered Gen1 hub.
 It also supports the USB2 companion root through the same COMB0 preparation. The USB2 profiles keep their existing admission and wire
 contracts.
-The OS can admit [two tiers of self-powered USB2 hubs](#usb2-hub-depth-and-device-capacity).
-The driver also supports [bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
-under a separate option that the OS leaves disabled.
+The OS accepts [bus-powered USB2 hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
+and self-powered hubs. The image can admit [a second tier](#usb2-hub-depth-and-device-capacity).
 
 The storage profile uses one configuration, interface 0, alternate 0, two bulk
 endpoints. The host allocates capacity records using GET MAX LUN and probes
@@ -282,14 +281,14 @@ hub tiers. Richer configurations and additional hub interfaces close the
 host. Single-result configurations still refuse another connected
 leaf. The separate combined workload below admits two distinct leaf classes.
 
-The hub must declare self power, report current self-powered status through the
+A self-powered hub must declare self power, report current self-powered status through the
 standard device GET_STATUS, and report a present local supply with no overcurrent
-through class hub GET_STATUS. A host configuration that admits bus-powered hubs applies the
+through class hub GET_STATUS. For a bus-powered hub the OS applies the
 rules in [Bus-powered hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
 instead.
 These descriptor/status observations do not measure electrical power or establish
 that a particular accessory is safe. Physical admission still needs a suitable
-self-powered hub, its supply and the reviewed board/Type-C source path.
+hub, any external supply it needs and the reviewed board/Type-C source path.
 
 A narrow patch to the actual pinned hub class sets the hub-descriptor request's
 complete type/index value to `0x2900` and inserts both initial power-status reads.
@@ -927,9 +926,9 @@ unqualified.
 The [image setting](../cmake/usb-host-devices.cmake) `SUNSTONE_USB_HOST_HUB_TIERS`
 defaults to 1. With `-DSUNSTONE_USB_HOST_HUB_TIERS=2`, [OS startup](../apps/os/main.c)
 sets `board.host.hub_tiers = 2` after host initialization and before the first
-poll. Each hub must operate at high speed, use local power and advertise
+poll. Each hub must operate at high speed and advertise
 one or more transaction translators. The host checks each hub's configuration,
-device power status and local supply status before it enables downstream
+device power status and upstream budget before it enables downstream
 ports. A third hub in series fails admission before configuration.
 
 Hubs and attached devices share the available slots. The lower of the
@@ -960,7 +959,7 @@ host.
 
 ## Bus-powered hubs stay within the upstream current budget
 
-A host configuration that sets `bus_powered_hubs` admits USB2 hubs whose configuration
+The OS sets `bus_powered_hubs` to admit USB2 hubs whose configuration
 descriptor reports bus power (`bmAttributes` 0x80). The adapter applies the
 current limits of USB 2.0 sections 7.2.1 and 11.13 to every USB2 device:
 
@@ -970,8 +969,9 @@ current limits of USB 2.0 sections 7.2.1 and 11.13 to every USB2 device:
   configuration whose `bMaxPower` exceeds its port's supply is refused before
   SET_CONFIGURATION.
 - **Bus-powered hub total.** The hub's configuration current excludes its
-  downstream ports, each of which may draw 100 mA. The hub's `bMaxPower` plus
-  100 mA for every port must fit within its own upstream supply. A seven-port
+  downstream ports, each of which may draw 100 mA. The host reserves the larger of
+  `bMaxPower` (converted to mA) and `bHubContrCurrent` for the hub. That
+  amount plus 100 mA per port must fit within the upstream supply. A seven-port
   bus-powered hub on the root port therefore fails, and a bus-powered hub below
   another bus-powered hub fails for any port count.
 - **Reported status.** Standard GET_STATUS must report the same power source as

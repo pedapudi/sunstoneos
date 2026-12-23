@@ -625,9 +625,10 @@ static int control_response(const struct a733_xhci_notice *e)
             if(p[0]!=total||p[1]!=0x29||!p[2]||chars&~255u||(chars&3)>1||((chars>>3)&3)>1||
                bitmap>hub->packet||(p[7]&1))return 0;
             if(hub->protocol==2&&!hub->alt_selected)return 0;
-            /* A bus-powered hub's configuration current excludes its ports,
-             * each of which may draw one unit load (USB 2.0 section 11.13). */
-            if(hub->bus_powered&&hub->max_power_ma+100u*p[2]>upstream_ma(n->control_device))return 0;
+            /* Reserve the larger of bMaxPower and bHubContrCurrent for the hub
+             * itself, then a unit load per downstream port (USB 2.0 section 11.13). */
+            unsigned controller_ma=hub->max_power_ma>p[6]?hub->max_power_ma:p[6];
+            if(hub->bus_powered&&controller_ma+100u*p[2]>upstream_ma(n->control_device))return 0;
             if(bytes==sizeof(hub->descriptor_prefix)&&bytes<total&&!hub->descriptor_bytes){
                 memcpy(hub->descriptor_prefix,p,bytes);hub->descriptor_bytes=(uint8_t)total;return 1;
             }

@@ -10,10 +10,8 @@
 
 void usb_empty_fail_main(void);
 void usb_empty_fail_init(void);
-/* The port report and the inventory exceed the fixed 48-byte record. The launcher builds the port report in 256 bytes;
- * the inventory (apps/os/client.c os_usb_inventory_result, version 2) is the 1580-byte device inventory, the found-state
- * entry count and up to 1400 eight-byte found-state entries. */
-const uint32_t ss_result_bytes = 1580 + 4 + 1400 * 8;
+/* Reserve space for the larger of the fixed inventory and the 256-byte port report. */
+const uint32_t ss_result_bytes = 1580;
 
 void usb_empty_fail_init(void)
 {

@@ -357,7 +357,7 @@ static int request(struct dev *d)
     else if(s[0]==0x80&&s[1]==0){d->status_read=1;d->data_len=2;d->data[0]=(uint8_t)d->self_reported;d->data[1]=0;}
     else if(d->kind==HUB&&s[0]==0xa0&&s[1]==6){
         unsigned map=d->ports/8+1,total=7+2*map;
-        const uint8_t prefix[]={ (uint8_t)total,0x29,(uint8_t)d->ports,0x49,0,10,0 };
+        const uint8_t prefix[]={ (uint8_t)total,0x29,(uint8_t)d->ports,0x49,0,10,has("controller-budget")?150:0 };
         d->data_len=length<total?length:total;
         memcpy(d->data,prefix,sizeof(prefix));
         memset(d->data+7,0,map);memset(d->data+7+map,UINT8_MAX,map);
@@ -912,7 +912,7 @@ int main(int argc,char **argv)
     if(has("bus-")){
         /* Bus-powered root-port hub; USB 2.0 section 7.2.1 budgets. */
         root=make(HUB,3,NULL,0);root->bus_powered=1;root->self_reported=0;root->max_power=100;
-        if(has("budget"))root->ports=7;
+        if(has("bus-budget"))root->ports=7;
         if(has("status-mismatch"))root->self_reported=1;
         struct dev *leaf;
         if(has("nested")){/* not reached: nested cases above */}

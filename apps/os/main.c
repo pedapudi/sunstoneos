@@ -230,7 +230,8 @@ static void typec(void *unused)
         if(!told&&board.typec.provider.dropped[5]){told=1;os_log_milestone("USB-C power did not rise, retrying");}
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
         if(board.typec.provider.state==A733_TYPEC_LOOK&&(board.typec.provider.wait_irq||board.typec.provider.dropped[0]||
-           board.typec.provider.dropped[1]||board.typec.provider.dropped[2]||board.typec.provider.dropped[3]||board.typec.provider.dropped[4]))os_usb_failure_checkpoint(2);
+           board.typec.provider.dropped[1]||board.typec.provider.dropped[2]||board.typec.provider.dropped[3]||board.typec.provider.dropped[4]||
+           board.typec.provider.dropped[5]))os_usb_failure_checkpoint(2);
 #endif
         BOARD_PROGRESS(BOARD_SERVICE_TYPEC);
         typec_provider_wait(started);
@@ -537,6 +538,7 @@ void a733_smp_diagnostic_start(void)
     if(!pool||!a733_usb2_native_init(&board.host,hc,&providers.shared.locks,board.handles[BOARD_SLOT_USB2],pool,
        &providers.shared.clocks,&providers.shared.rails,&providers.shared.pmic,&providers.shared.gpu,
        &board.typec.provider))platform_panic("board usb2",8);
+    board.host.bus_powered_hubs=1;
 #ifdef SUNSTONE_USB_HOST_HUB_TIERS
     board.host.hub_tiers=SUNSTONE_USB_HOST_HUB_TIERS;
 #endif

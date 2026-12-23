@@ -20,7 +20,7 @@ def decode(payload):
     if result['host_failed']:
         if result['count']:
             raise ValueError('Failed USB host reported configured devices')
-    elif result['slot_capacity'] != CAPACITY or result['count'] > CAPACITY:
+    elif not 1 <= result['slot_capacity'] <= CAPACITY or result['count'] > result['slot_capacity']:
         raise ValueError('USB inventory capacity or device count disagrees with the record layout')
     end = HEADER.size + result['count'] * DEVICE.size
     entries = payload[HEADER.size:end]
