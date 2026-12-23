@@ -137,12 +137,12 @@ int main(void){
  for(unsigned phase=0;phase<3;phase++)for(unsigned costly=0;costly<2;costly++)for(unsigned expire=0;expire<2;expire++){
   struct a733_video_decoder p={.checked=1,.mapped=1,.version=UINT64_C(0x3332100021321),.step=1};
   p.unit.token=42;p.unit.deadline=100000;ticks=2400+(phase==2?23:phase);cost=costly?37:0;releases=0;
-  assert(prepare(&p,42,NULL,p.unit.deadline,0)==0&&p.step==2&&reset_ticks);
+  assert(prepare(&p,42,NULL,p.unit.deadline,0,640)==0&&p.step==2&&reset_ticks);
   uint64_t target=p.reset_until;ticks=(target-1)*24;
   if(expire)p.unit.deadline=us();
-  assert(prepare(&p,42,NULL,p.unit.deadline,0)==(expire?-1:0)&&!releases);
+  assert(prepare(&p,42,NULL,p.unit.deadline,0,640)==(expire?-1:0)&&!releases);
   if(expire){assert(p.unit.failed);continue;}
-  ticks+=24;assert(prepare(&p,42,NULL,p.unit.deadline,0)==0&&p.step==3&&releases==1);
+  ticks+=24;assert(prepare(&p,42,NULL,p.unit.deadline,0,640)==0&&p.step==3&&releases==1);
  }
  puts("PASS actual video reset preparation, fractional/costly hold and original deadline");
 }
