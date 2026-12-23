@@ -1,4 +1,6 @@
-/* The selected finite decoder uses the common owner, leases and stop path. */
+/* Compile once per linked sequence decoder. Each executor keeps its typed job
+ * and callbacks, sharing only the serialized owner and its DMA reservations. */
+#include "video_decode_private.h"
 #if SUNSTONE_VDEC_CODEC == 264
 typedef struct a733_h264_job sequence_job;
 typedef struct a733_h264_run sequence_run;
@@ -29,8 +31,6 @@ static const uint32_t sequence_bytes[]={A733_HEVC_INPUT_SLOT,A733_HEVC_INPUT_SLO
 #endif
 enum { SEQUENCE_SPANS=sizeof(sequence_bytes)/sizeof(sequence_bytes[0]) };
 static struct {
-    struct a733_iommu_span spans[SEQUENCE_SPANS];
-    struct os_iommu_iova ranges[SEQUENCE_SPANS];
     uint8_t *output;
     sequence_run run;
 #if SUNSTONE_VDEC_CODEC == 264
@@ -39,41 +39,26 @@ static struct {
     unsigned pictures,completed,dma_pending;
 } sequence;
 
-static int sequence_has_ranges(void)
-{
-    for(unsigned i=0;i<SEQUENCE_SPANS;++i)
-        if(sequence.ranges[i].masters)return 1;
-    return 0;
-}
-
 static uint8_t *sequence_alias(unsigned i)
 {
-    return (uint8_t *)(uintptr_t)sequence.spans[i].physical;
+    return (uint8_t *)(uintptr_t)vd.spans[i].physical;
 }
 static int sequence_admit(void *cookie,const struct a733_video_platform_config *c,
                           const sequence_job *job,uint64_t deadline,uint64_t *token)
 {
     (void)cookie;(void)job;(void)deadline;
-    return admit_decoder(c,token);
+    return vd_admit(c,token);
 }
 static int sequence_attach(void *cookie,uint64_t token,const sequence_job *job,uint64_t deadline)
 {
     (void)cookie;(void)deadline;
     if(token!=VD_TOKEN||!job||vd.attached)return -1;
     for(unsigned i=0;i<SEQUENCE_SPANS;++i)
-        if(job->buffers[i].iova!=sequence.spans[i].iova||job->buffers[i].bytes!=sequence.spans[i].bytes)
+        if(job->buffers[i].iova!=vd.spans[i].iova||job->buffers[i].bytes!=vd.spans[i].bytes)
             return -1;
-    const int attached=os_iommu_attach(A733_VIDEO_DEC_MASTERS,sequence.spans,SEQUENCE_SPANS);
+    const int attached=os_iommu_attach(A733_VIDEO_DEC_MASTERS,vd.spans,SEQUENCE_SPANS);
     vd.attached=attached==1||attached==OS_IOMMU_ATTACH_RETAINED;
     return attached==1?1:-1;
-}
-
-static int sequence_faults_clear(void)
-{
-    struct a733_iommu_owner_fault faults[2];
-    const int first=os_iommu_scan(6,&faults[0]);
-    const int second=os_iommu_scan(7,&faults[1]);
-    return first==1&&second==1;
 }
 
 /* The executor first observes completion and the final MB/CTB count, disables
@@ -87,7 +72,7 @@ static int sequence_drained(uint64_t token)
     const int read=a733_video_platform_native_read(NULL,VE+SEQ_STATUS,&status);
     (void)video_unit_leave(NULL);
     if(read!=1||(status&(SEQ_BUSY|15u)))return -1;
-    if(!sequence_faults_clear())return -1;
+    if(!vd_faults_clear())return -1;
     sequence.dma_pending=0;
     return 1;
 }
@@ -102,7 +87,7 @@ static int sequence_write(void *cookie,uintptr_t address,unsigned width,uint32_t
     if(sequence.completed>=sequence.pictures||
        a733_video_platform_write_policy(address,width,value,
            a733_video_platform_native_read,cookie,&mask)!=1)return -1;
-    vd.done.frame[sequence.completed].trigger=ss_counter_ticks();
+    vd.seq_done.frame[sequence.completed].trigger=ss_counter_ticks();
     return a733_video_unit_native_write(address,width,mask,value);
 }
 
@@ -117,7 +102,7 @@ static int sequence_publish(uint64_t token,unsigned picture,uint32_t status)
     sequence.dma_pending=1;
     const int retired=sequence_drained(token);
     if(retired!=1)return retired;
-    vd_result *r=&vd.done;
+    struct ss_video_decode_sequence_done *r=&vd.seq_done;
     r->frame[picture].status=status;
     r->frame[picture].copied=ss_counter_ticks();
     r->pictures=++sequence.completed;
@@ -159,7 +144,7 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
 {
     static const struct a733_h264_platform_ops ops={video_unit_now,sequence_admit,sequence_attach,sequence_copy,
         video_unit_enter,video_unit_leave,a733_video_platform_native_read,sequence_write};
-    return a733_h264_platform_init(&vd.platform,config,&ops,NULL);
+    return a733_h264_platform_init(&vd.platform.SEQ_PLATFORM,config,&ops,NULL);
 }
 /* Each access unit repeats the parameter sets. Emulation prevention
  * excludes the SPS start code from the encoded slice. Validate the whole
@@ -191,21 +176,21 @@ static int parse_vga(sequence_job *job,const uint8_t *input,size_t bytes)
     job->input=input;
     job->input_bytes=A733_H264_VGA_INPUT_BYTES;
     sequence.pictures=count;
-    vd.done.picture_bytes=A733_H264_VGA_OUTPUT_BYTES;
+    vd.seq_done.picture_bytes=A733_H264_VGA_OUTPUT_BYTES;
     return 1;
 }
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes,
                           struct a733_h264_sequence *parsed)
 {
-    if(vd.job.first_picture_bytes)return 0;
-    if(vd.job.codec==SS_VIDEO_DECODE_H264_VGA)return parse_vga(job,input,bytes);
-    if(vd.job.codec!=SS_VIDEO_DECODE_H264||bytes>A733_H264_INPUT_BYTES||!a733_h264_parse_sequence(input,bytes,parsed))return 0;
+    if(vd.seq_job.first_picture_bytes)return 0;
+    if(vd.seq_job.codec==SS_VIDEO_DECODE_H264_VGA)return parse_vga(job,input,bytes);
+    if(vd.seq_job.codec!=SS_VIDEO_DECODE_H264||bytes>A733_H264_INPUT_BYTES||!a733_h264_parse_sequence(input,bytes,parsed))return 0;
     for(unsigned i=0;i<parsed->count;++i)
         if(parsed->pictures[i].width!=48||parsed->pictures[i].height!=32)return 0;
     job->input=input;
     job->input_bytes=bytes;
     sequence.pictures=parsed->count;
-    vd.done.picture_bytes=A733_H264_OUTPUT_BYTES;
+    vd.seq_done.picture_bytes=A733_H264_OUTPUT_BYTES;
     return 1;
 }
 static void vga_fill(void)
@@ -231,7 +216,7 @@ static int vga_next(void)
 static int sequence_start(sequence_job *job,const struct a733_h264_sequence *parsed)
 {
     if(job->profile==A733_H264_VGA_STREAM){
-        if(!a733_h264_stream_begin(&sequence.run,a733_video_platform_h264_ops(),&vd.platform,job,
+        if(!a733_h264_stream_begin(&sequence.run,a733_video_platform_h264_ops(),&vd.platform.SEQ_PLATFORM,job,
                                    sequence.frame_bytes[0],vd.limit))return 0;
         vga_fill();
         for(unsigned i=0;i<2;++i)
@@ -244,7 +229,7 @@ static int sequence_start(sequence_job *job,const struct a733_h264_sequence *par
         memset(sequence_alias(A733_H264_Y)+i*A733_H264_SLOT_BYTES+64*32,VD_POISON,A733_H264_SLOT_BYTES-64*32);
         memset(sequence_alias(A733_H264_C)+i*A733_H264_SLOT_BYTES+32*16*2,VD_POISON,A733_H264_SLOT_BYTES-32*16*2);
     }
-    return a733_h264_begin(&sequence.run,a733_video_platform_h264_ops(),&vd.platform,job,vd.limit);
+    return a733_h264_begin(&sequence.run,a733_video_platform_h264_ops(),&vd.platform.SEQ_PLATFORM,job,vd.limit);
 }
 #else
 static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t deadline)
@@ -263,20 +248,20 @@ static int initialize_sequence(const struct a733_video_platform_config *config)
 {
     static const struct a733_hevc_platform_ops ops={video_unit_now,sequence_admit,sequence_attach,sequence_copy,
         video_unit_enter,video_unit_leave,a733_video_platform_native_read,sequence_write};
-    return a733_hevc_platform_init(&vd.platform,config,&ops,NULL);
+    return a733_hevc_platform_init(&vd.platform.SEQ_PLATFORM,config,&ops,NULL);
 }
 static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
 {
-    if(vd.job.codec!=SS_VIDEO_DECODE_HEVC)return 0;
+    if(vd.seq_job.codec!=SS_VIDEO_DECODE_HEVC)return 0;
     const size_t parser_bytes=a733_hevc_parser_bytes();
     void *workspace=os_owner_memory(parser_bytes,0,OS_MEMORY_CACHED);
     if(!workspace)return 0;
-    const int parsed=a733_hevc_parse(input,bytes,vd.job.first_picture_bytes,workspace,parser_bytes,&job->plan);
+    const int parsed=a733_hevc_parse(input,bytes,vd.seq_job.first_picture_bytes,workspace,parser_bytes,&job->plan);
     if(!os_owner_private_memory_release(workspace)||!parsed)return 0;
     job->input=input;
     job->input_bytes=bytes;
     sequence.pictures=job->plan.count;
-    vd.done.picture_bytes=A733_HEVC_PICTURE_BYTES;
+    vd.seq_done.picture_bytes=A733_HEVC_PICTURE_BYTES;
     return 1;
 }
 static int sequence_start(sequence_job *job)
@@ -287,7 +272,7 @@ static int sequence_start(sequence_job *job)
         memset(sequence_alias(HEVC_OUTPUT0+i)+A733_HEVC_PICTURE_BYTES,VD_POISON,
                A733_HEVC_OUTPUT_SLOT-A733_HEVC_PICTURE_BYTES);
     }
-    return a733_hevc_begin(&sequence.run,a733_video_platform_hevc_ops(),&vd.platform,job,vd.limit);
+    return a733_hevc_begin(&sequence.run,a733_video_platform_hevc_ops(),&vd.platform.SEQ_PLATFORM,job,vd.limit);
 }
 #endif
 
@@ -309,9 +294,9 @@ static int sequence_memory(sequence_job *job)
         /* The H.264 profiles differ at the first span. Refuse a size change
          * while mapped. After close, replace mismatched pages individually
          * so an allocation failure can leave either size at each index. */
-        struct a733_iommu_span *span=&sequence.spans[i];
+        struct a733_iommu_span *span=&vd.spans[i];
         if(span->physical&&span->bytes!=bytes){
-            if(sequence.ranges[i].masters||!os_owner_private_memory_release(sequence_alias(i)))return 0;
+            if(vd.ranges[i].masters||!os_owner_private_memory_release(sequence_alias(i)))return 0;
             span->physical=0;
         }
         if(span->physical)memset(sequence_alias(i),0,bytes);
@@ -320,8 +305,8 @@ static int sequence_memory(sequence_job *job)
             if(!memory)return 0;
             *span=(struct a733_iommu_span){0,(uintptr_t)memory,bytes,access};
         }
-        if(!sequence.ranges[i].masters&&
-           os_iommu_iova(bytes,alignment,&span->iova,&sequence.ranges[i],A733_VIDEO_DEC_MASTERS,alignment)!=1)
+        if(!vd.ranges[i].masters&&
+           os_iommu_iova(bytes,alignment,&span->iova,&vd.ranges[i],A733_VIDEO_DEC_MASTERS,alignment)!=1)
             return 0;
         job->buffers[i].iova=span->iova;
         job->buffers[i].bytes=bytes;
@@ -332,41 +317,41 @@ static int sequence_fail(unsigned step)
 {
     /* An expired software wait does not prove VE DMA stopped. Retain its
      * spans and let the failure path hold the board until WDT0 resets it. */
-    if(sequence.dma_pending)vd.platform.decoder.unit.uncertain=1;
-    return fault(step,(uint32_t)sequence.run.state<<16|sequence.run.index);
+    if(sequence.dma_pending)vd.platform.SEQ_PLATFORM.decoder.unit.uncertain=1;
+    return vd_fault(step,(uint32_t)sequence.run.state<<16|sequence.run.index);
 }
 static int sequence_arm(void)
 {
     uint32_t irq[3];
-    if(!gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))return 0;
+    if(!vd_gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))return 0;
     atomic_store_explicit(&vd.irq_seen,0,memory_order_relaxed);
     atomic_store_explicit(&vd.armed,1,memory_order_release);
     return os_owner_gic_enable(&vd.gic);
 }
 static int sequence_wait(unsigned picture)
 {
-    (void)os_owner_wait(decode_ready,NULL,vd.limit);
+    (void)os_owner_wait(vd_ready,NULL,vd.limit);
     if(atomic_load_explicit(&vd.irq_seen,memory_order_acquire)!=1)return 0;
-    vd.done.frame[picture].irq=vd.irq_ticks;
+    vd.seq_done.frame[picture].irq=vd.irq_ticks;
     return 1;
 }
 
 static int decode_pixels(const uint8_t *src,uint8_t *dst)
 {
-    if(vd.platform.bound)return refuse(VD_STEP_DECODE,0);
-    vd.done.requested=ss_counter_ticks();
+    if(vd.platform.SEQ_PLATFORM.bound)return refuse(VD_STEP_DECODE,0);
+    vd.seq_done.requested=ss_counter_ticks();
     sequence_job job={0};
 #if SUNSTONE_VDEC_CODEC == 264
     struct a733_h264_sequence parsed;
-    if(!sequence_parse(&job,src,vd.job.input_bytes,&parsed))
+    if(!sequence_parse(&job,src,vd.seq_job.input_bytes,&parsed))
 #else
-    if(!sequence_parse(&job,src,vd.job.input_bytes))
+    if(!sequence_parse(&job,src,vd.seq_job.input_bytes))
 #endif
         return refuse(VD_STEP_DECODE_INPUT,1);
-    if(vd.job.output_bytes<(size_t)sequence.pictures*vd.done.picture_bytes)
+    if(vd.seq_job.output_bytes<(size_t)sequence.pictures*vd.seq_done.picture_bytes)
         return refuse(VD_STEP_DECODE_OUTPUT,0);
     uint32_t irq[3];
-    if(!gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))
+    if(!vd_gic_words(irq)||((irq[0]|irq[1]|irq[2])&VD_INTID_BIT))
         return refuse(VD_STEP_DECODE_IRQ,0);
     if(!sequence_memory(&job))return refuse(VD_STEP_DECODE_MEMORY,0);
     sequence.run=(sequence_run){0};
@@ -378,7 +363,7 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
     if(!sequence_start(&job))return refuse(VD_STEP_DECODE_INPUT,2);
 #endif
     for(unsigned i=0;i<SEQUENCE_SPANS;++i){
-        const struct a733_iommu_span *s=&sequence.spans[i];
+        const struct a733_iommu_span *s=&vd.spans[i];
         if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)s->physical,s->bytes))
             return refuse(VD_STEP_DECODE_MEMORY,i);
     }
@@ -401,8 +386,8 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
                 /* The final copy passed both drain checks and the executor's
                  * deadline check. Keep VE0 prepared and its fixed spans mapped
                  * until close. Only the job and its deadline end here. */
-                vd.platform.bound=0;
-                vd.platform.decoder.unit.deadline=0;
+                vd.platform.SEQ_PLATFORM.bound=0;
+                vd.platform.SEQ_PLATFORM.decoder.unit.deadline=0;
                 return 1;
             }
 #if SUNSTONE_VDEC_CODEC == 264
@@ -420,3 +405,5 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
         }
     }
 }
+
+const struct vd_sequence_ops SEQ_OPS={initialize_sequence,decode_pixels};

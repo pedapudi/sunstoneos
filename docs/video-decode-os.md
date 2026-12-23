@@ -11,8 +11,12 @@ VE0 at `0x01c0e000` uses PCK600 domain 2. See the
 and [interrupt routing table](../apps/os/image-tables.c).
 
 An open powers and clocks the decoder and admits its hardware identity.
-One open accepts successive baseline JPEG frames or independent H.264 or
-HEVC sequences for the configured codec. The board has reopened JPEG after a clean close. The
+One open accepts jobs for one codec. To switch, call `ss_video_decode_close`
+and check for success before calling `ss_video_decode_open_codec_until` with
+`SS_VIDEO_DECODE_JPEG`, `SS_VIDEO_DECODE_H264` or `SS_VIDEO_DECODE_HEVC`.
+The owner rejects a different codec while open. Close retires the DMA mappings
+before another codec can reuse the engine. Switching releases the previous
+codec's frame buffers. The board has reopened JPEG after a clean close. The
 [linked owner check](../checks/os-vdec-sequence.py) covers sequence
 reopen and retention on timeout, stale interrupt or a late fault. A fault
 after programming begins makes the decoder unavailable for the rest of
@@ -170,10 +174,11 @@ per-frame measurement. See the [64-frame video record](evidence/video.jsonl).
 
 ## Decode an H.264 or HEVC sequence
 
-JPEG is the default. To select a different parser for the image, call
-`sunstone_video_decoder(h264)` or `sunstone_video_decoder(hevc)` before
-`add_sunstone_application` and list `sunstone-a733-os-video-decode` under
-`LIBRARIES`. Each image links one decoder. HEVC needs the pinned parser and
+List `sunstone-a733-os-video-decode` under `LIBRARIES`. The service provides
+JPEG by default. To choose codecs, call `sunstone_video_decoder(jpeg h264 hevc)`
+before `add_sunstone_application` and omit any codecs the image does not need.
+`ss_video_decode_open` selects the first linked codec in the order JPEG, H.264,
+HEVC. HEVC needs the pinned parser and
 reader sources. Set `SUNSTONE_HEVC_SOURCE` and `SUNSTONE_HEVC_READER_SOURCE`
 to the `hevc-decode` and `h264-high` directories under the source cache.
 

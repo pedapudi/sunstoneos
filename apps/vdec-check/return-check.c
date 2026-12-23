@@ -8,7 +8,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
-#if SUNSTONE_VDEC_CODEC == 264
+#ifdef SUNSTONE_VDEC_H264
 #define CHECK_MAIN h264_decode_main
 #define CHECK_INIT h264_decode_init
 #define CODEC SS_VIDEO_DECODE_H264_VGA
@@ -61,7 +61,7 @@ void CHECK_MAIN(void)
         .codec=CODEC,.input_base=(uintptr_t)in,.input_bytes=(uint32_t)stream_bytes,
         .output_base=(uintptr_t)out,.output_offset=sizeof(*report)
     };
-#if SUNSTONE_VDEC_CODEC == 265
+#ifdef SUNSTONE_VDEC_HEVC
     if(stream_bytes<=4)ss_fail(2);
     memcpy(&job.first_picture_bytes,in,4);
     job.input_offset=4;

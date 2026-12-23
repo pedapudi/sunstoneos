@@ -6,12 +6,15 @@
  * The owner handles requests in arrival order. Calls after OS shutdown begins return -1.
  *
  * Open powers PCK600 domain 2 through the shared power-domain owner, cold-starts the decoder with PLL_VE0 at 624 MHz and
- * reads its identity. The image selects JPEG, H.264 or HEVC. One open accepts multiple jobs. */
+ * reads its identity. Each open selects one linked codec for all jobs until close. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Open: power, cold start and identity. */
+/* Close successfully before switching codecs. Open without an explicit codec
+ * selects the first linked decoder in the order JPEG, H.264, HEVC. */
+enum { SS_VIDEO_DECODE_JPEG=1 };
+int ss_video_decode_open_codec_until(unsigned codec,uint64_t deadline_us);
 int ss_video_decode_open(void);
 int ss_video_decode_open_until(uint64_t deadline_us);
 /* Close: the quiesce (module gate, bus gate, reset, then PLL_VE0 disabled; domain 2 stays ON). That is the entry state of the

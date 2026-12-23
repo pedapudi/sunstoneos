@@ -224,7 +224,7 @@ def run_case(image, layout, enums, name, stuck=None, uncertain=False, applicatio
     def put(address, value, n=4): uc.mem_write(address, int(value).to_bytes(n, 'little'))
     def get(address, n=4): return int.from_bytes(uc.mem_read(address, n), 'little')
     config = vd + layout['config']
-    decoder = vd + layout['platform.decoder']
+    decoder = vd + layout['platform']
     unit = decoder + L['a733_video_decoder']['unit']
     def unit_field(field): return unit + L['a733_video_unit'][field]
     def config_field(field): return config + L['a733_video_platform_config'][field]
@@ -874,7 +874,7 @@ def row_wait_case(uc, image, layout, enums, state, put, get, ret, post, answer, 
         problems.append('an unanswered row leaves nothing written and no close')
     if state['translations'] != MAPPED_PAGES:
         problems.append(f"the pages are checked once, {MAPPED_PAGES} translations: {state['translations']}")
-    unit = vd + layout['platform.decoder'] + L['a733_video_decoder']['unit']
+    unit = vd + layout['platform'] + L['a733_video_decoder']['unit']
     if get(unit + L['a733_video_unit']['deadline'], 8) or get(unit + L['a733_video_unit']['failed']):
         problems.append('the refused open must leave the binding with no deadline and not failed, so a reopen runs')
     return {'case': 'row-wait-deadline' if at_deadline else 'row-wait', 'waits_us': rows, 'passes': len(state['waits']), 'elapsed_us': state['time'],

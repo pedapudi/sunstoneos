@@ -203,7 +203,7 @@ def run(elf, codec, scenario, reference):
             engine.triggers = 0
             uc.mem_write(reply, sentinel)
             uc.mem_write(OUT+64, bytes(len(pixels)))
-            post('CALL_DECODE', deadline, base.JOB, reply)
+            post('CALL_SEQUENCE', deadline, base.JOB, reply)
             call(task, 0)
 
         if codec == 2641:
