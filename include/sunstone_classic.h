@@ -280,9 +280,13 @@ int ss_classic_connect_discovered(const uint8_t uuid[16], unsigned periods,
  * to stop it early, and ss_classic_connect with the chosen address afterwards. */
 int ss_classic_discover(const struct ss_classic_discovery *, uint64_t timeout_us);
 
-/* The application's single task borrows the oldest queued event until it calls
- * release. Copy key updates before releasing them. Borrowing is copy-free;
- * only the application task may persist a bond using the file SDK. */
+/* One consumer (main or a worker) waits, borrows and releases events.
+ * Wait to an absolute microsecond deadline as for ss_wait_until. Return 1
+ * when an event is available, 0 on timeout or -1 on error or shutdown.
+ * Waiting leaves the oldest event queued until the consumer releases it. */
+int ss_classic_event_wait_until(uint64_t until_us);
+/* Borrow without copying. Copy key updates before release if the
+ * application will save them through the bond file API. */
 const struct ss_classic_event *ss_classic_event(void);
 int ss_classic_event_release(const struct ss_classic_event *);
 

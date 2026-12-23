@@ -9,7 +9,7 @@
 #include "bt_spp.h"
 #include "bt_sco.h"
 #include "bt_sdp_server.h"
-#include "owner-memory.h"
+#include "application.h"
 #include "sunstone_classic.h"
 #include "sunstone_deadline.h"
 #include "a733_range.h"
@@ -19,7 +19,7 @@
 
 extern const struct ss_bluetooth_classic ss_bluetooth_classic __attribute__((weak));
 const struct ss_bluetooth_classic *os_classic_declaration = &ss_bluetooth_classic;
-extern void os_application_wake_main(void);
+static TaskHandle_t event_waiter;
 
 /* RECOVERING and WAITING serve the resident HFP gateway between connections. */
 enum state { INITIAL, INQUIRING, SECURE_SETUP, CONNECTING, DISCOVERING,
@@ -311,6 +311,12 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
         atomic_store_explicit(&classic.tx_mtu, 0, memory_order_release);
     }
     atomic_store_explicit(&classic.head, head + 1, memory_order_release);
+    /* Keep the handle protected through notification so the waiter cannot
+     * return and retire its task while the owner still holds the handle. */
+    taskENTER_CRITICAL();
+    if (event_waiter && event_waiter != os_application_main_task())
+        os_application_wake_task(event_waiter);
+    taskEXIT_CRITICAL();
     os_application_wake_main();
     return 1;
 }
@@ -1788,6 +1794,41 @@ const struct ss_classic_event *ss_classic_event(void)
     const uint64_t tail = atomic_load_explicit(&classic.tail, memory_order_relaxed);
     if (tail == atomic_load_explicit(&classic.head, memory_order_acquire)) return NULL;
     return &os_classic_declaration->event_storage[tail % os_classic_declaration->events];
+}
+
+static int event_ready(void)
+{
+    if (os_application_live() < 0) return -1;
+    return ss_classic_event() != NULL;
+}
+
+int ss_classic_event_wait_until(uint64_t until_us)
+{
+    if (!os_classic_selected()) return -1;
+    taskENTER_CRITICAL();
+    if (event_waiter) {
+        taskEXIT_CRITICAL();
+        return -1;
+    }
+    event_waiter = xTaskGetCurrentTaskHandle();
+    taskEXIT_CRITICAL();
+
+    /* The OS rechecks the queue after registering the task. An earlier
+     * enqueue is visible there even if its wake found no registered wait. */
+    int result;
+    for (;;) {
+        const int expired = sunstone_deadline_now_us() >= until_us;
+        result = event_ready();
+        if (result || expired) break;
+        if (os_application_wait_unless(until_us, event_ready) == SUNSTONE_DEADLINE_ERROR) {
+            result = -1;
+            break;
+        }
+    }
+    taskENTER_CRITICAL();
+    event_waiter = NULL;
+    taskEXIT_CRITICAL();
+    return result;
 }
 
 int ss_classic_event_release(const struct ss_classic_event *event)
