@@ -1,6 +1,7 @@
 /* Registry commands run as nonblocking SSH steps. A step consumes at most
  * one object or log record; an SSH window can divide a row at any byte. */
 #include "ssh-info.h"
+#include "storage.h"
 #include "obs-text.h"
 #include "sunstone_log.h"
 #include "cpu-return.h"
@@ -73,7 +74,9 @@ struct info_run {
         bool following, batch_open, armed;
     } *log;
     const char *pending;
-    struct text head;   /* the net command's interface lines, sent before its socket summary */
+    struct text head;   /* df output or the interface lines before the net socket summary */
+    const struct os_file_ops *files;
+    void *ticket;
     size_t bytes, sent;
     int status;
     bool error, waiting, rates, baseline, forever, usage, summary;
@@ -96,6 +99,7 @@ static void stop(struct ssh_cmd *cmd)
         free(r->log->output.s);
         free(r->log);
     }
+    if (r->ticket) r->files->cancel(r->files->ctx, r->ticket);
     os_obs_view_close(r->view);
     free(r->head.s);
     free(r);
@@ -154,6 +158,15 @@ static void message(struct info_run *r, int status, const char *s)
 static void start(struct info_run *r, struct ssh_cmd *cmd)
 {
     const char *name = ssh_cmd_arg(cmd, 0), *path = NULL;
+    if (!strcmp(name, "df")) {
+        if (ssh_cmd_argc(cmd) != 1) goto usage;
+        /* The console also runs during mount. Never wait for storage in the shell task. */
+        if (os_storage_settled()) r->files = os_storage_file_queue();
+        struct os_file_request query = { .op = OS_FILE_SPACE };
+        if (!r->files || r->files->submit(r->files->ctx, &query, &r->ticket))
+            message(r, 1, "volume unavailable\n");
+        return;
+    }
     bool log = !strcmp(name, "log"), dmesg = !strcmp(name, "dmesg"), follow = false;
     bool timed = !strcmp(name, "top") || !strcmp(name, "accel");
     bool have_interval = false, have_count = false, net = !strcmp(name, "net"), all = false;
@@ -308,6 +321,12 @@ static int next_log(struct info_run *r, struct ssh_cmd *cmd)
 
 static int status_wait(struct ssh_cmd *cmd, uint64_t *deadline);
 
+static void send_head(struct info_run *r)
+{
+    if (r->head.error) message(r, 1, "out of memory\n");
+    else { r->pending = r->head.s; r->bytes = r->head.len; }
+}
+
 static int step(struct ssh_cmd *cmd)
 {
     if (ssh_cmd_interrupted(cmd)) { stop(cmd); return 130; }
@@ -323,6 +342,21 @@ static int step(struct ssh_cmd *cmd)
         if (rc != SSH_CMD_MORE) stop(cmd);
         return rc;
     }
+    if (r->ticket) {
+        struct os_file_request reply;
+        long result;
+        if (!r->files->poll(r->files->ctx, r->ticket, &reply, &result)) return SSH_CMD_MORE;
+        r->ticket = NULL;
+        if (result) message(r, 1, "volume unavailable\n");
+        else {
+            word(&r->head, "/ capacity "); number(&r->head, reply.space.capacity_bytes);
+            word(&r->head, " bytes\n  cluster "); number(&r->head, reply.space.cluster_bytes);
+            word(&r->head, " bytes\n  available (estimate) ");
+            if (reply.space.available_known) { number(&r->head, reply.space.available_bytes); word(&r->head, " bytes\n"); }
+            else word(&r->head, "unknown\n");
+            send_head(r);
+        }
+    }
     if (r->summary) {
         /* Read the interface and listener state before listing sockets. */
         if (status_wait(cmd, &r->status_call)) return SSH_CMD_MORE;
@@ -331,8 +365,7 @@ static int step(struct ssh_cmd *cmd)
         os_net_status_text(&r->head, &status);
         ssh_status_text(&r->head, &status);
         r->summary = false;
-        if (r->head.error) message(r, 1, "out of memory\n");
-        else { r->pending = r->head.s; r->bytes = r->head.len; }
+        send_head(r);
     }
     if (!r->bytes) {
         int rc = r->log ? next_log(r, cmd) : next_view(r, cmd);
@@ -349,7 +382,7 @@ static int step(struct ssh_cmd *cmd)
         r->sent += n;
         if (r->sent == r->bytes) {
             r->sent = r->bytes = 0;
-            if (r->error) { int status = r->status; stop(cmd); return status; }
+            if (r->error || r->files) { int status = r->status; stop(cmd); return status; }
             resume(cmd);
         }
     }
@@ -457,6 +490,7 @@ const struct ssh_command os_ssh_info_commands[] = {
     CMD("ps", "list tasks and their states", VIEW),
     CMD("top", "follow CPU, task and interrupt load", "[-i SECONDS] [-n SAMPLES] [OBJECT]"),
     CMD("free", "show allocator and heap usage", VIEW),
+    CMD("df", "show volume capacity, cluster size and estimated available bytes", ""),
     CMD("lsdev", "list linked devices and accelerators", VIEW),
     CMD("lsusb", "list attached USB devices", VIEW),
     CMD("sensors", "read sensor values and freshness", VIEW),

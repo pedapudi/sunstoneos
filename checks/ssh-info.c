@@ -1,6 +1,7 @@
 /* Exercise the production registry, log batch and shell step against a client
  * window one byte wide. Time advances only when the fixture allows it. */
 #include "ssh-info.h"
+#include "storage.h"
 #include "ssh-status.h"
 #include "wifi-status.h"
 #include "cpu-return.h"
@@ -478,6 +479,61 @@ static void usages(void)
     }
 }
 
+/* A delayed owner reply, followed by a one-byte output window. */
+static struct ss_volume_space space;
+static bool pending, ready, mounted;
+int os_storage_settled(void) { return 1; }
+static int submit(void *ctx, const struct os_file_request *r, void **ticket)
+{
+    assert(!ctx && !pending && r->op == OS_FILE_SPACE);
+    pending = true;
+    *ticket = &space;
+    return 0;
+}
+static int poll(void *ctx, void *ticket, struct os_file_request *out, long *result)
+{
+    assert(!ctx && pending && ticket == &space);
+    if (!ready) return 0;
+    pending = false;
+    out->space = space;
+    *result = 0;
+    return 1;
+}
+static void cancel(void *ctx, void *ticket)
+{
+    assert(!ctx && pending && ticket == &space);
+    pending = false;
+}
+const struct os_file_ops *os_storage_file_queue(void)
+{
+    static const struct os_file_ops ops = {.submit=submit, .poll=poll, .cancel=cancel};
+    return mounted ? &ops : NULL;
+}
+static void df(void)
+{
+    struct ssh_cmd cmd = COMMAND("df");
+    run(&cmd, 1);
+    assert(!strcmp(cmd.output, "volume unavailable\n"));
+    mounted = true;
+    const struct ssh_command *def = command("df");
+    cmd = COMMAND("df");
+    assert(def->step(&cmd) == SSH_CMD_MORE && pending && !cmd.used);
+    def->stop(&cmd);
+    assert(!pending);
+    cmd = COMMAND("df");
+    cmd.local = true;
+    assert(def->step(&cmd) == SSH_CMD_MORE && pending);
+    ready = true;
+    space = (struct ss_volume_space){.capacity_bytes=1ull<<36, .cluster_bytes=16384};
+    run(&cmd, 0);
+    assert(!strcmp(cmd.output, "/ capacity 68719476736 bytes\n  cluster 16384 bytes\n  available (estimate) unknown\n"));
+    space.available_known = 1;
+    space.available_bytes = 1ull<<34;
+    cmd = COMMAND("df");
+    run(&cmd, 0);
+    assert(strstr(cmd.output, "available (estimate) 17179869184 bytes\n") && !pending);
+}
+
 /* The wifi command prints the radio owner's latest record. */
 static void wifi(void)
 {
@@ -611,6 +667,7 @@ static void wifi_snapshot(void)
 
 int main(void)
 {
+    df();
     net();
     usages();
     wifi();

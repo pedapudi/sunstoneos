@@ -126,6 +126,31 @@ static struct job *take_handle(int fd, bool directory)
     return j;
 }
 
+static int volume_space(struct ss_volume_space *out)
+{
+    const struct fwr_volume *v = mount->volume->volume;
+    *out = (struct ss_volume_space){ .capacity_bytes = (uint64_t)v->clusters * v->csize, .cluster_bytes = v->csize };
+    if (!writable) {
+        out->available_known = 1;
+        return 0;
+    }
+    /* The count includes pending reservations until sync chains them into the FAT. A stale hint can
+     * underflow during allocation or disagree with a reservation. Leave the estimate unknown in either case. */
+    uint32_t available = v->free_clusters;
+    if (v->incomplete || available > v->clusters) return 0;
+    for (const struct fwr_file *f = v->files; f; f = f->next) {
+        /* Buffered bytes can precede the first reservation or extend beyond it. */
+        const uint64_t needed = (f->size + v->csize - 1) / v->csize;
+        uint32_t pending = f->pending_clusters;
+        if (needed > f->chained + pending) pending = (uint32_t)(needed - f->chained);
+        if (pending > available) return 0;
+        available -= pending;
+    }
+    out->available_bytes = (uint64_t)available * v->csize;
+    out->available_known = 1;
+    return 0;
+}
+
 static long execute(struct os_file_request *r)
 {
     const struct os_file_system *f = &mount->fs;
@@ -153,6 +178,7 @@ static long execute(struct os_file_request *r)
     case OS_FILE_MKDIR: return f->mkdir(ctx, r->path);
     case OS_FILE_RMDIR: return f->rmdir(ctx, r->path);
     case OS_FILE_RENAME: return f->rename(ctx, r->path, r->path2);
+    case OS_FILE_SPACE: return volume_space(&r->space);
     case OS_FILE_SYNC: return ss_fsync(mount->volume, r->fd);
     }
     return -EINVAL;
@@ -348,7 +374,8 @@ static int poll(void *unused, void *ticket, struct os_file_request *out, long *r
     if (*result == 1 && j->request.op == OS_FILE_READDIR) bytes = strlen(j->request.data) + 1;
     if (bytes && (!out || !out->data || bytes > out->bytes)) *result = -ENOBUFS;
     else if (bytes && out->data != j->request.data) memcpy(out->data, j->request.data, bytes);
-    if (out) out->st = j->request.st;
+    if (out && j->request.op == OS_FILE_SPACE) out->space = j->request.space;
+    else if (out) out->st = j->request.st;
     release_job(j);
     return 1;
 }
@@ -932,6 +959,16 @@ int os_storage_clean(void) { return clean; }
 
 /* --- the application kit (include/sunstone_storage.h) ------------------------------------------------------------- */
 int ss_storage_mounted(void) { return os_storage_mounted(); }
+
+int ss_storage_space(struct ss_volume_space *out)
+{
+    if (!out) return -EINVAL;
+    struct job j = { .request.op = OS_FILE_SPACE };
+    int rc = call_borrowed(&j);
+    if (!rc) *out = j.request.space;
+    return rc;
+}
+
 int ss_file_open(const char *path, unsigned flags) { return sync_open(NULL, path, flags); }
 long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes) { return sync_read(NULL, fd, offset, data, bytes); }
 long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes) { return sync_write(NULL, fd, offset, data, bytes); }

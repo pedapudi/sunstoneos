@@ -19,6 +19,7 @@ tools/sunstone.py usb --port P run help
 tools/sunstone.py usb --port P run 'help wifi'
 tools/sunstone.py usb --port P run 'wifi status'
 tools/sunstone.py usb --port P run 'info app'
+tools/sunstone.py usb --port P run df
 tools/sunstone.py usb --port P run dmesg
 ```
 
@@ -31,6 +32,12 @@ request deadline expires. Registry reads such as `info app`, `rt` and
 `sensors` read published snapshots. Applications can publish health
 records under their linked application namespace, so a robot controller
 can expose its control-cycle or sensor state before network login.
+
+Over USB or SSH, `df` shows the mounted FAT32 volume's capacity, cluster
+size and estimated available space in bytes. It reports the card partition
+on a card boot and the RAM volume on a bench boot. An unavailable volume
+returns status 1. An unknown free count leaves the other figures visible.
+The [estimate](../sd-card.md#the-storage-service) can be stale.
 
 `dmesg` and plain `log` dump the retained log. Use `top -n N` for a
 bounded series of samples. The host command defaults to a 10 s timeout,

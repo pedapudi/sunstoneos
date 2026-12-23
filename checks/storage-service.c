@@ -431,12 +431,35 @@ static void login_with_many_readers(const struct os_file_system *f, const char *
 /* The application's interface (include/sunstone_storage.h): a counter file written, read back and renamed over. */
 static void application_files(void)
 {
+    struct ss_volume_space before, space;
+    const unsigned initial_reads = reads, initial_writes = writes;
+    assert(ss_storage_space(NULL) == -EINVAL && !ss_storage_space(&before));
+    /* The USB and SSH df command uses the asynchronous queue for this same snapshot. */
+    struct os_file_request query = {.op = OS_FILE_SPACE};
+    void *ticket;
+    assert(!ops->submit(ops->ctx, &query, &ticket) && !finish(ticket, &query));
+    assert(query.space.capacity_bytes == before.capacity_bytes && query.space.cluster_bytes == before.cluster_bytes);
+    assert(query.space.available_known == before.available_known && query.space.available_bytes == before.available_bytes);
+    assert(reads == initial_reads && writes == initial_writes);
+    assert(before.cluster_bytes == 4096 && before.capacity_bytes >= 65525ull * 4096 && before.capacity_bytes < (512u << 20));
+    assert(before.available_known == !bench);
+    if (bench || !grant) assert(!before.available_bytes);
     if (!grant) {
         assert(ss_file_open("/count", SS_FILE_WRITE | SS_FILE_CREATE) == -EROFS);
         return;
     }
     int fd = ss_file_open("/count.tmp", SS_FILE_WRITE | SS_FILE_CREATE | SS_FILE_TRUNCATE);
-    assert(fd >= 0 && ss_file_write(fd, UINT64_MAX, "7", 1) == 1 && !ss_file_close(fd));
+    assert(fd >= 0 && ss_file_write(fd, UINT64_MAX, "7", 1) == 1);
+    if (!bench) {
+        /* One buffered byte needs one cluster. Sync reserves ahead, then close releases the unused clusters. */
+        assert(!ss_storage_space(&space) && space.available_known);
+        assert(space.available_bytes + before.cluster_bytes == before.available_bytes);
+        assert(!ss_file_sync(fd) && !ss_storage_space(&space) && space.available_known);
+        assert(space.available_bytes + (16u << 20) == before.available_bytes);
+    }
+    assert(!ss_file_close(fd));
+    assert(!ss_storage_space(&space) && space.available_known == !bench);
+    if (!bench) assert(space.available_bytes + before.cluster_bytes == before.available_bytes);
     assert(!ss_file_rename("/count.tmp", "/count"));
     uint64_t size = 0;
     int directory = 1;
@@ -594,6 +617,7 @@ static void run(void *unused)
     stop_retire();
     assert(os_storage_clean());
     assert(!owner_bytes && !os_storage_file_queue() && os_storage_mounted() == -ENODEV);
+    assert(ss_storage_space(&(struct ss_volume_space){0}) == -ENODEV);
     assert(ops->submit(ops->ctx, &r, &ticket) == -ENODEV);
     assert((writes != 0) == (grant && !bench));
     assert(main_wakes == 1);   /* the settled mount woke the application's main task once */

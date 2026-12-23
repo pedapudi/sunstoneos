@@ -33,7 +33,7 @@ struct os_file_system {
 enum os_file_op {
     OS_FILE_OPEN, OS_FILE_READ, OS_FILE_WRITE, OS_FILE_CLOSE, OS_FILE_STAT,
     OS_FILE_FSTAT, OS_FILE_OPENDIR, OS_FILE_READDIR, OS_FILE_CLOSEDIR,
-    OS_FILE_REMOVE, OS_FILE_MKDIR, OS_FILE_RMDIR, OS_FILE_RENAME, OS_FILE_SYNC
+    OS_FILE_REMOVE, OS_FILE_MKDIR, OS_FILE_RMDIR, OS_FILE_RENAME, OS_FILE_SPACE, OS_FILE_SYNC
 };
 
 /* An OPEN with path2 makes path a replacement for path2: closing the descriptor renames the file over path2. If the
@@ -49,7 +49,10 @@ struct os_file_request {
     uint64_t offset;
     void *data;
     size_t bytes;
-    struct os_file_stat st;
+    union {
+        struct os_file_stat st;
+        struct ss_volume_space space;  /* OS_FILE_SPACE takes no operands. */
+    };
 };
 
 /* submit copies its operands and returns 0 with a ticket, or a negative errno. poll returns 0 while pending,
