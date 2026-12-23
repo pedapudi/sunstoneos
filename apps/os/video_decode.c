@@ -640,8 +640,9 @@ static int do_close(void)
         vd.attached=0;
     }
 #ifdef SUNSTONE_VDEC_CODEC
-    /* Only a clean reset, final fault scan and detach retire the retained
-     * job. The next open must bind a new job and attach both masters. */
+    /* A faulted IOMMU can retain ranges even after a successful detach.
+     * Only retire the binding for reuse once all reservations are gone. */
+    if(sequence_has_ranges())return fail(VD_STEP_CLOSE_DETACH,3);
     if(!faulted)vd.platform.bound=0;
 #endif
     RECORD(vd.info.fault_closed=faulted;
