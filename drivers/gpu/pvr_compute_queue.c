@@ -827,8 +827,10 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     const uint32_t pending = atomic_load_explicit(&owner->pending, memory_order_relaxed);
     const uint32_t target = serial ? serial : pending;
     struct pvr_compute_fast_entry *e = NULL;
+    unsigned index = 0;
     if (target && q->fast.capacity) {
-        struct pvr_compute_fast_entry *slot = &q->fast.entry[(target - 1) % q->fast.capacity];
+        index = (target - 1) % q->fast.capacity;
+        struct pvr_compute_fast_entry *slot = &q->fast.entry[index];
         if (slot->serial == target && slot->client == client && (!serial || slot->sequence == sequence))
             e = slot;
     }
@@ -873,16 +875,14 @@ int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint3
     const unsigned remaining = atomic_load_explicit(&owner->client_owed, memory_order_relaxed) - 1;
     if (target == pending) {
         uint32_t next = 0;
-        if (remaining) {
-            const struct pvr_compute_fast_entry *sequential = &q->fast.entry[target % q->fast.capacity];
-            if (sequential->serial == target + 1 && sequential->client == client) {
-                next = sequential->serial;
-            } else {
-                for (unsigned i = 0; i < q->fast.capacity; ++i) {
-                    const struct pvr_compute_fast_entry *entry = &q->fast.entry[i];
-                    if (entry->serial && entry->client == client && (!next || entry->serial < next))
-                        next = entry->serial;
-                }
+        /* Submission cannot pass a live slot. Walking forward from the
+         * oldest owed serial therefore visits this client's jobs in order. */
+        for (unsigned n = 1; remaining && n < q->fast.capacity; ++n) {
+            if (++index == q->fast.capacity) index = 0;
+            const struct pvr_compute_fast_entry *entry = &q->fast.entry[index];
+            if (entry->serial && entry->client == client) {
+                next = entry->serial;
+                break;
             }
         }
         atomic_store_explicit(&owner->pending, next, memory_order_release);
