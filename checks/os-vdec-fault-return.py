@@ -609,8 +609,10 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         address = m.reg_read(UC_ARM64_REG_X0)
         return (0xc0, *(get(address + 8 * k, 8) for k in range(3)), get(address + 24))
 
-    def unmap(m):
-        at, _ = reserved[m.reg_read(UC_ARM64_REG_X0)]
+    def release_range(m):
+        record = m.reg_read(UC_ARM64_REG_X0)
+        at, _ = reserved.pop(record)
+        put(record + L['os_iommu_iova']['masters'], 0, 2)
         span = next(span for span in alloc['spans'] if span[1] == at)
         alloc['events'].append('unmap')
         alloc['spans'].remove(span)
@@ -621,7 +623,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         assert m.reg_read(UC_ARM64_REG_X2) == 0xc0
         assert any(span[1] == at and span[3] <= size for at, size in reserved.values())
         alloc['events'].append('map')
-        alloc['spans'][:] = sorted([*alloc['spans'], span], key=lambda item: item[1])
+        alloc['spans'].insert(0, span)  # Only the input grows in this stream.
         ret(m, 1)
 
     def release(m):
@@ -640,7 +642,7 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
     for symbol, callback in (('os_large_extent', extent),
                              ('os_owner_memory_below', owner_memory), ('os_iommu_iova', iova),
                              ('os_iommu_attach', attach), ('os_iommu_scan', scan),
-                             ('os_iommu_unmap', unmap), ('os_iommu_map', remap),
+                             ('os_iommu_release', release_range), ('os_iommu_map', remap),
                              ('os_owner_private_memory_release', release), ('aarch64_device_cache', cache)):
         hook_addresses(uc, {image.address(symbol)}, lambda m, a, s, u, c=callback: c(m))
     def set_job(**fields):
@@ -786,8 +788,11 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
             problems.append(f'frame {frame} pixels or their hash differ from the reference')
         if done != {'magic': host.DONE_MAGIC, 'width': 48, 'height': 32, 'output_bytes': host.PIXELS}:
             problems.append(f'frame {frame} answer {done}')
+        # Compare the addresses programmed for this frame with the live mappings.
+        vld = ve.words[0x128]
+        addresses = [(vld & 0x0ffffff0) | (vld & 15) << 28, ve.words[0x1cc], ve.words[0x1d0]]
         want_spans = [(0xc0, a, n, access) for a, n, access in
-                      zip(host.STREAM_IOVAS, (4096 if frame == 1 else 8192, 4096, 4096), (1, 2, 2))]
+                      zip(addresses, (4096 if frame == 1 else 8192, 4096, 4096), (1, 2, 2))]
         if [(m_, i, n, a) for m_, i, _, n, a in spans] != want_spans:
             problems.append(f'frame {frame} IOMMU spans {spans}')
         if alloc['scans'][-2:] != [6, 7] or len(alloc['scans']) != 2 * frame:

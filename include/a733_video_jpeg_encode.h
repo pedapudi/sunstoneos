@@ -16,8 +16,8 @@ enum { A733_JPEG_FORMAT_NV12 = 0, A733_JPEG_FORMAT_NV21 = 1, A733_JPEG_FORMAT_I4
  * the same, and so are those for 99 and 100), so this driver refuses what it would only approximate. */
 #define A733_JPEG_ENCODE_QUALITY_MIN 10u
 #define A733_JPEG_ENCODE_QUALITY_MAX 99u
-/* The largest side: the 16-bit fields of the size words (ENCPP+0x00, +0x2c, in 8-pixel units) allow far more; the manual's
- * 64-megapixel snapshot is what the part is rated for (docs/video-codecs.md). */
+/* The driver admits a square envelope based on the 64-megapixel snapshot
+ * rating (A733 manual 14.1.2). Wider encoder input remains unverified. */
 #define A733_JPEG_ENCODE_MAX_SIDE 8192u
 #define A733_JPEG_ENCODE_MAX_PIXELS (64u<<20)
 /* One picture. width and height are the picture's, which the file header carries; stride is the pitch of the planes in bytes,

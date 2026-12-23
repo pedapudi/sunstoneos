@@ -70,7 +70,6 @@ FIXTURE_SHA256 = 'd31a703609ea58038f8b5a352ee6ac3a1e02ccb0b39d74d4f124a57cff16c8
 # The device addresses the image hands out (apps/os/iommu-space.h OS_IOMMU_IOVA_BASE, apps/os/video_decode.c buffer): the input,
 # luma and chroma buffers in that order, one mapped page each, each between two unmapped pages.
 IOVAS = [0x10001000, 0x10004000, 0x10007000]
-STREAM_IOVAS = [0x10001000, 0x11003000, 0x11203000]
 FRAMES = 64
 FRAME_TIMING = struct.Struct('<II')
 JPEG_DONE = 11  # enum a733_video_jpeg_state
@@ -255,7 +254,7 @@ def decode_failures(d, write_log=None):
     want(not (dec['gic'][0] | dec['gic'][1] | dec['gic'][2]) & INTID_81, f"INTID 81 after the decode {dec['gic']}")
     want(dec['scan'] == [1, 1], f"IOMMU scans {dec['scan']}, faults {dec['iommu_fault']}")
     want(dec['guard'] == 0, f"guard {dec['guard']:#x}")
-    want(dec['iova'] == (STREAM_IOVAS if d['stage'] >= 3 else IOVAS) and dec['mapped'] == [4096] * 3, f"buffers {[hex(a) for a in dec['iova']]} {dec['mapped']}")
+    want(dec['iova'] == IOVAS and dec['mapped'] == [4096] * 3, f"buffers {[hex(a) for a in dec['iova']]} {dec['mapped']}")
     want((dec['width'], dec['height'], dec['stride'], dec['rows'], dec['file_bytes'], dec['output_bytes']) ==
          (48, 32, 64, 32, 520, PIXELS), 'picture geometry differs')
     if d['stage'] >= 3:

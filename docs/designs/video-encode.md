@@ -270,7 +270,7 @@ and 35.13 (0.01 dB). The earlier 0.83 dB chroma miss was the standard rounding's
 
 ## The grid: any size, quality and format
 
-The part takes any picture whose sides are 1 to 8,192 (at most 64 megapixels), a stride of at least the width, one of the four 4:2:0 formats
+The driver accepts pictures with sides of 1 to 8,192 pixels (at most 64 megapixels), a stride of at least the width, one of the four 4:2:0 formats
 (NV12, NV21, I420, YV12) and a quality from 10 to 99; `ss_video_encode_caps` reports it, and a job outside it is refused with the step
 `ENCODE_PARAMS`. The library raises a quality below 10 to 10 and lowers 100 to 99, so the driver refuses what it would approximate.
 
@@ -465,9 +465,9 @@ the parameter sets left out, the completion not acknowledged) must each fail a c
 Two limits bind stage 2: no fixed picture size, and the decoder and encoder in one image.
 
 **Geometry, quality and format as functions.** Every register that the VGA trace fixes is a function of the job: width,
-height, strides, pixel format, quality and the buffer addresses. The hardware limits come from the part (the manual: 64
-megapixels in a snapshot; 4K at 15 frames per second), checked against the library's own size test (`jpegInitSize`), and the
-interface reports them through `ss_video_encode_caps`. The derivation, before any board run:
+height, strides, pixel format, quality and the buffer addresses. The A733 manual rates the encoder for 64-megapixel snapshots and
+4K at 15 frames per second. The driver reports its 8,192-pixel side limit
+through `ss_video_encode_caps`. The manual gives no separate side limit.
 
 1. Trace the pinned vendor library (`JpegEncEncode`) under the instruction emulator that produced the VGA trace, for a grid of
    sizes (multiples and non-multiples of 16, odd and very wide shapes), every pixel format the library accepts and

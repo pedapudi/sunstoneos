@@ -79,7 +79,7 @@ struct a733_video_jpeg_run {
 };
 /* Fresh zeroed storage, one privileged serialized caller, no callback reentry.
  * One job per begin; a retained readout may continue with
- * a733_video_jpeg_next. Restricts execution to <=1920x1080 and <=16MiB input,
+ * a733_video_jpeg_next. Restricts execution to <=16384x16384 and <=16MiB input,
  * 32-bit IOVAs, planar YU12, no scaling/rotation/VCU. Copies job/ops.
  * Does not authorize physical execution without the documented providers.
  */
