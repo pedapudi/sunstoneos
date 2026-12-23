@@ -6,7 +6,7 @@
  * The owner handles requests in arrival order. Calls after OS shutdown begins return -1.
  *
  * Open powers PCK600 domain 2 through the shared power-domain owner, cold-starts the decoder with PLL_VE0 at 624 MHz and
- * reads its identity. The image selects JPEG, H.264 or HEVC. A JPEG open accepts multiple pictures. */
+ * reads its identity. The image selects JPEG, H.264 or HEVC. One open accepts multiple jobs. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -48,9 +48,9 @@ int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job, st
                                       uint64_t deadline_us);
 /* Copy the latest service answer, which may belong to another caller. 1 copied, 0 none yet, -1 without the service. */
 int ss_video_decode_done(struct ss_video_decode_done *out);
-/* A sequence image accepts one Annex B sequence per open. After a successful
- * decode, close and reopen before the next sequence. A validation refusal
- * leaves the open available. Use the JPEG memory and deadline rules above.
+/* Submit one independent Annex B sequence per call. After success or a
+ * validation refusal, the same open accepts another sequence starting
+ * with an IDR picture. Use the JPEG memory and deadline rules above.
  * Keep the job, input and output alive until return and the input immutable.
  *
  * H.264 Baseline admits a 48 by 32 IDR and optional P picture, at most 8192
