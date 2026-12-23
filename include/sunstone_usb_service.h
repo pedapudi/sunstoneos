@@ -69,7 +69,8 @@ int os_usb_service_idle(void);
 /* What keeps the service from idle, for the return's failure record: bits 1:0 the OR of write states, 3:2 the OR of control
  * request states, 4 a serial lease held, 5 a camera lease held. */
 unsigned os_usb_service_busy(void);
-int os_usb_service_input(const struct ss_input_event *event);
+/* USB owner only. Pass NULL after the interface's final releases on detach. */
+int os_usb_service_input(uint8_t instance,const struct ss_input_event *event);
 int os_usb_service_serial(const struct ss_usb_serial_buffer *buffer);
 unsigned os_usb_service_camera_depth(void);
 /* The application's selection (ss_usb_camera_select) as a mode whose zero fields mean any; all zero without one. */

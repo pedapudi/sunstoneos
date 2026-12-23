@@ -29,19 +29,20 @@ static unsigned long long camera_selection(const struct ss_usb_camera_mode *w)
 enum { SERIAL_OPEN_IDLE,SERIAL_OPEN_CLAIMED,SERIAL_OPEN_PENDING,SERIAL_OPEN_DONE,SERIAL_OPEN_FAILED };
 static atomic_uint serial_open;
 static unsigned serial_retained;
-/* The queue's events and their epochs, which ss_input_open takes from the ledger. value is published last: the USB task
- * reads mask and epoch only after it sees value. mask is the depth less one. */
+/* Publish value after mask and the interface indices. TinyUSB assigns a
+ * bus-wide byte index per HID interface and reserves UINT8_MAX for failure.
+ * The attachment number changes whenever an index is reused. */
 static struct {
     atomic_uint write,read,opening;
     atomic_uint_fast64_t dropped;
     unsigned mask;
+    uint8_t *instance;
+    atomic_uint_fast64_t attachment[UINT8_MAX];
     _Atomic(struct ss_input_event *) value;
 } input;
 static uint64_t last_config;
 static atomic_uint connected,disconnected,retiring;
 static atomic_uint retirement_published;
-static atomic_uint input_epoch[2];
-static unsigned *event_epoch;
 static uint64_t serial_token,camera_token,last_tx;
 static struct os_usb_service_ops ops;
 static void *context;
@@ -65,10 +66,10 @@ int ss_input_open(uint32_t events)
         return atomic_load_explicit(&input.value,memory_order_acquire)&&input.mask==events-1?1:-1;
     const uint64_t values=(uint64_t)events*sizeof(struct ss_input_event);
     void *m;
-    if(os_memory_held_acquire(values+(uint64_t)events*sizeof(*event_epoch),SS_MEMORY_READ,&m)!=SS_MEMORY_OK){
+    if(os_memory_held_acquire(values+(uint64_t)events*sizeof(*input.instance),SS_MEMORY_READ,&m)!=SS_MEMORY_OK){
         atomic_store_explicit(&input.opening,0,memory_order_release);return -1;
     }
-    input.mask=events-1;event_epoch=(unsigned *)(void *)((uint8_t *)m+values);
+    input.mask=events-1;input.instance=(uint8_t *)m+values;
     atomic_store_explicit(&input.value,(struct ss_input_event *)m,memory_order_release);return 1;
 }
 /* A class call whose device is not attached answers at once: -1 after the device it used has gone, SS_USB_NO_DEVICE
@@ -238,17 +239,20 @@ void os_usb_service_disconnected(unsigned devices)
     atomic_fetch_or_explicit(&disconnected,devices,memory_order_release);
     if(devices&OS_USB_CAMERA)atomic_store_explicit(&camera_refused,0,memory_order_release);
     atomic_fetch_and_explicit(&connected,~devices,memory_order_release);
-    if(devices&OS_USB_KEYBOARD)atomic_fetch_add_explicit(&input_epoch[0],1,memory_order_release);
-    if(devices&OS_USB_MOUSE)atomic_fetch_add_explicit(&input_epoch[1],1,memory_order_release);
     for(unsigned i=0;devices&OS_USB_SERIAL&&i<serial_SLOTS;++i){unsigned ready=1;
         atomic_compare_exchange_strong_explicit(&serial[i].state,&ready,3,memory_order_acq_rel,memory_order_acquire);}
     for(unsigned i=0;devices&OS_USB_CAMERA&&i<camera_SLOTS;++i){unsigned ready=1;
         atomic_compare_exchange_strong_explicit(&camera_states[i],&ready,3,memory_order_acq_rel,memory_order_acquire);}
     os_usb_changed();
 }
-int os_usb_service_input(const struct ss_input_event *e)
+int os_usb_service_input(uint8_t instance,const struct ss_input_event *e)
 {
-    if(!e||(e->kind!=SS_INPUT_KEY&&e->kind!=SS_INPUT_POINTER))return -1;
+    if(instance==UINT8_MAX)return -1;
+    if(!e){
+        atomic_store_explicit(&input.attachment[instance],0,memory_order_release);
+        return 1;
+    }
+    if(!e->attachment||(e->kind!=SS_INPUT_KEY&&e->kind!=SS_INPUT_POINTER))return -1;
     if(atomic_load_explicit(&retiring,memory_order_acquire))return 1;
     struct ss_input_event *value=atomic_load_explicit(&input.value,memory_order_acquire);
     if(!value)return 1;   /* no reader before ss_input_open: the event is dropped */
@@ -258,23 +262,33 @@ int os_usb_service_input(const struct ss_input_event *e)
         atomic_fetch_add_explicit(&input.dropped,1,memory_order_relaxed);
         return 1;
     }
-    event_epoch[w&input.mask]=atomic_load_explicit(&input_epoch[e->kind==SS_INPUT_POINTER],memory_order_acquire);
+    atomic_store_explicit(&input.attachment[instance],e->attachment,memory_order_relaxed);
+    input.instance[w&input.mask]=instance;
     value[w&input.mask]=*e;atomic_store_explicit(&input.write,w+1,memory_order_release);os_usb_changed();return 1;
 }
 int ss_input_event(struct ss_input_event *e)
 {
     struct ss_input_event *value=atomic_load_explicit(&input.value,memory_order_acquire);
     if(!e||!value||!os_usb_allowed())return -1;
+    /* A disconnect publishes the final releases before clearing connected. */
+    const unsigned devices=OS_USB_KEYBOARD|OS_USB_MOUSE;
+    int empty=os_usb_service_attached()&devices?0:absent(devices);
     unsigned r=atomic_load_explicit(&input.read,memory_order_relaxed);
     unsigned w=atomic_load_explicit(&input.write,memory_order_acquire);
     while(r!=w){
         struct ss_input_event v=value[r&input.mask];
-        unsigned epoch=event_epoch[r&input.mask];
+        uint8_t instance=input.instance[r&input.mask];
         atomic_store_explicit(&input.read,++r,memory_order_release);
-        if(epoch==atomic_load_explicit(&input_epoch[v.kind==SS_INPUT_POINTER],memory_order_acquire)&&os_usb_allowed()){*e=v;return 1;}
+        if(v.attachment!=atomic_load_explicit(&input.attachment[instance],memory_order_acquire)){
+            /* A reader may already have seen a press. Keep only releases
+             * and clear the detached interface's held-state snapshots. */
+            if(v.value||!v.usage)continue;
+            v.buttons=v.modifiers=0;
+        }
+        if(!os_usb_allowed())return -1;
+        *e=v;return 1;
     }
-    if(atomic_load_explicit(&connected,memory_order_acquire)&(OS_USB_KEYBOARD|OS_USB_MOUSE))return 0;
-    return absent(OS_USB_KEYBOARD|OS_USB_MOUSE);
+    return empty;
 }
 int ss_input_dropped(uint64_t *events)
 {

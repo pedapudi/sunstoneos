@@ -421,12 +421,14 @@ static void usb_input(void *unused,const struct sunstone_hid_event *e)
     }
     if(!hid[slot].capabilities||hid[slot].report.address!=e->address||hid[slot].report.attachment!=e->generation)return;
     if(e->type==SUNSTONE_HID_DETACH){
+        if(os_usb_service_input(e->instance,NULL)!=1)usb_fail();
         hid[slot].capabilities=0;
         unsigned connected=0;for(unsigned i=0;i<HID_INTERFACES;++i)connected|=hid[i].capabilities;
         if(hid[slot].dirty){hid[slot].dirty=0;--keyboard_pending.dirty;}
         if(keyboard_pending.attachment==e->generation)keyboard_pending.invalidate=1;
         keyboard_publish();
-        os_usb_service_disconnected((connected&1?0:OS_USB_KEYBOARD)|(connected&2?0:OS_USB_MOUSE));return;
+        unsigned lost=e->usage&~connected;
+        os_usb_service_disconnected((lost&1?OS_USB_KEYBOARD:0)|(lost&2?OS_USB_MOUSE:0));return;
     }
     uint8_t *keys=hid[slot].report.data;
     struct ss_input_event event={.attachment=e->generation,.sequence=++sequence,
@@ -451,7 +453,7 @@ static void usb_input(void *unused,const struct sunstone_hid_event *e)
         }
         event.buttons=hid[slot].buttons;
     }
-    if(os_usb_service_input(&event)!=1)usb_fail();
+    if(os_usb_service_input(e->instance,&event)!=1)usb_fail();
 }
 static void serve(void)
 {
