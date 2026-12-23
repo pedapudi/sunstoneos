@@ -25,7 +25,7 @@ static TaskHandle_t queue_owner[A733_PLATFORM_LOCK_COUNT];
 uint64_t ullPortInterruptNesting;
 volatile uint64_t ullCriticalNesting;
 uint64_t typec_test_time=100;
-volatile unsigned typec_block_only;
+volatile unsigned typec_block_only,typec_pd_ack;
 volatile unsigned typec_fault_case,typec_mmio_count,typec_translation_count,typec_checkpoint_id;
 volatile unsigned typec_wire_fault,typec_partner_cc=1,typec_external_vbus,typec_vbus_stuck,typec_delay_stop;
 volatile uint64_t typec_monitor_request;
@@ -105,6 +105,8 @@ static void finish_setup(void)
         .provider_task=(void *)1,.power_task=(void *)3,
         .electrical={.usb2_only=1,.owner=42,.generation=51,.source_min_mv=4750,
         .source_max_mv=5250,.source_ma=500,.zero_threshold_max_mv=600,.device_id=0x80}};
+    typec_checkpoint(5);
+    if(typec_fault_case>=20)config.electrical.source_ma=1200;
     assert(a733_typec_native_init(&port,&config));
     assert(!a733_typec_native_init(&copied,&config));
     scheduler=1;typec_checkpoint(9);
@@ -194,6 +196,24 @@ unsigned typec_native_check(void)
 {
     setup();finish_setup();unsigned look_saved=0,safe_saved=0,bounced=0;
     if(typec_stop_case)return stop_check();
+    if(typec_fault_case>=20){
+        struct a733_typec_config bad=port.provider.config;
+        bad.source_max_mv=5251;
+        assert(!a733_typec_init(&copied.provider,&bad));
+        /* The peer marks PS_RDY or Reject when the driver reads the last byte of its GoodCRC. */
+        for(unsigned i=0;i<40000&&!typec_pd_ack;i++){
+            if(port.provider.prepared)sleep_to_next();
+            assert(service(1)>=0&&!port.provider.published.pd_ma);
+        }
+        assert(typec_pd_ack==(typec_fault_case==22?4u:6u));
+        paced(A733_TYPEC_FRESH_US);
+        assert(a733_typec_snapshot(&port.provider,&token,typec_test_time+1000)==1);
+        assert(token.pd_ma==(typec_fault_case==20?1200u:typec_fault_case==21?900u:0u));
+        assert(a733_typec_validate(&port.provider,&token,typec_test_time+1000)==1);
+        struct a733_typec_dp_token dp;
+        assert(a733_typec_dp_snapshot(&port.provider,&dp,typec_test_time+1000)==0);
+        return 0;
+    }
     for(unsigned i=0;i<40000&&!token.provider;i++){
         typec_checkpoint(10+port.stage);
         if(typec_stop_case)return stop_check();
@@ -291,7 +311,7 @@ unsigned typec_native_check(void)
     }
     assert(typec_fault_case!=19);
     if(typec_fault_case==18)assert(port.provider.cc[0]==1&&port.provider.cc[1]==2&&!port.provider.debug_accessory);
-    assert(token.provider==(uintptr_t)&port.provider&&token.polarity==(typec_fault_case==1?2u:1u));
+    assert(token.provider==(uintptr_t)&port.provider&&token.polarity==(typec_fault_case==1?2u:1u)&&!token.pd_ma);
     assert(port.provider.dropped[4]==(typec_fault_case==11)&&!port.provider.fault_record);
     assert(port.provider.dropped[1]==(typec_fault_case==12));
     assert(port.provider.dropped[5]==(typec_fault_case==16));
