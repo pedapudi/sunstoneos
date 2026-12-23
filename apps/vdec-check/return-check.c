@@ -11,7 +11,7 @@
 #if SUNSTONE_VDEC_CODEC == 264
 #define CHECK_MAIN h264_decode_main
 #define CHECK_INIT h264_decode_init
-#define CODEC SS_VIDEO_DECODE_H264_VGA
+#define CODEC SS_VIDEO_DECODE_H264
 #define PICTURES 3u
 #define SEQUENCES 1u
 #else
