@@ -325,6 +325,10 @@ static void forget(unsigned address)
             struct sunstone_uvc_catalog *video=n->descriptors[i].generic.video;
             if(video){camera_disconnect((uint8_t)video->address);usb_host_free(video);}
             withdraw_msc(&n->descriptors[i].msc);
+#ifdef SUNSTONE_USB_CAN
+            /* Slot removal can precede TinyUSB's queued class close. */
+            gs_usb_disconnect(n->core.devices[i].address);
+#endif
             usb_host_free(n->descriptors[i].generic.endpoint);
             memset(&n->descriptors[i],0,sizeof(n->descriptors[i]));
         }
@@ -398,12 +402,7 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
     if(!host->failed&&r!=A733_XHCI_BUSY){tuh_task_ext(0,false);if(!host->failed)bot_recovery_poll();}
     if(!host->failed){transport_cancels_run();halt_run();transport_completions();transport_retire();camera_poll();
 #ifdef SUNSTONE_USB_CAN
-        /* Slot removal can precede TinyUSB's queued class close. */
-        uint8_t can=gs_usb_address();
-        if(can&&!host->failed){
-            if(!generic_at(can))gs_usb_disconnect(can);
-            else gs_usb_poll();
-        }
+        if(!host->failed)gs_usb_poll(&host->transport);
 #endif
         if(!host->failed&&a733_xhci_isoch_top_up(&host->core)<0){lost();return -1;}}
     if(host->failed)a733_xhci_lost(&host->core);
@@ -842,6 +841,9 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
 #endif
         for(unsigned i=0;i<a733_xhci_device_count(&n->core);++i)withdraw_msc(&n->descriptors[i].msc);
         n->control_buffer=NULL;n->control_bytes=0;
+#ifdef SUNSTONE_USB_CAN
+        gs_usb_deinit();
+#endif
         halt_forget(~0u);
         mounted_update();hcd_event_device_remove(0,false);
     }
@@ -1715,7 +1717,7 @@ static bool can_class_config(uint8_t address,uint8_t interface)
 }
 static bool can_class_deinit(void)
 {
-    gs_usb_disconnect(gs_usb_address());return true;
+    gs_usb_deinit();return true;
 }
 #endif
 usbh_class_driver_t const *usbh_app_driver_get_cb(uint8_t *count)

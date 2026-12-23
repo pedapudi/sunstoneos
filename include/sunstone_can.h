@@ -35,17 +35,34 @@ static inline int ss_can_valid_tx(const struct ss_can_frame *f, int fd)
     return n <= 8 || n == 12 || n == 16 || n == 20 || n == 24 || n == 32 || n == 48 || n == 64;
 }
 
-/* USB gs_usb interface zero, CAN channel zero. One application task owns
- * the stream. Open and close return 1 when complete, 0 while pending,
- * -1 on failure. Repeat open with the same settings until ready.
- * Use ss_usb_generation and ss_usb_wait_since with an application deadline.
- * A disconnect ends the session. Close before reopening on a replacement. */
-int ss_usb_can_open(const struct ss_can_config *config);
+/* One task owns one gs_usb stream. Start with after=0, then pass the
+ * previous attachment to find the next adapter. Returns 1 found, 0 none,
+ * -1 on error. An attachment expires on unplug, even on address reuse. */
+struct ss_usb_can_adapter {
+    uint64_t attachment;
+    uint8_t address, interface_number;
+};
+int ss_usb_can_next(uint64_t after, struct ss_usb_can_adapter *adapter);
+
+struct ss_usb_can_config {
+    uint64_t attachment;
+    struct ss_can_config bus;
+    unsigned channel;             /* zero-based */
+    unsigned rx_frames, tx_frames; /* powers of two, including pending echoes */
+};
+/* Open and close return 1 when complete, 0 while pending, -1 on failure.
+ * Repeat open with the same settings until ready. Use ss_usb_generation
+ * and ss_usb_wait_since with an application deadline. Close after a failed
+ * open or disconnect. channels returns the reported count once available,
+ * even if the channel was out of range, or zero if unknown. */
+int ss_usb_can_open(const struct ss_usb_can_config *config);
+unsigned ss_usb_can_channels(void);
 int ss_usb_can_close(void);
-/* Read copies one frame. Write copies one request. Each returns 1 on
- * success, 0 when empty/busy or -1 on error. Read the result before the
- * next write. A result of 1 requires a matching device echo. Close to
- * abandon a pending echo. An abandoned frame might have reached the bus. */
+/* Read and write copy one frame, returning 1 on success, 0 when empty/full
+ * or -1 on error. Collect one result per write in order. A result of 1
+ * needs both USB completion and a matching device echo, 0 means pending,
+ * -1 means no write or session failure. Close abandons outstanding writes
+ * which might have reached the bus. */
 int ss_usb_can_read(struct ss_can_frame *frame);
 int ss_usb_can_write(const struct ss_can_frame *frame);
 int ss_usb_can_write_result(void);
