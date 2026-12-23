@@ -107,7 +107,11 @@ outside the receive window. At the final DMA queue end, up to 129 frames
 can remain in the FIFO and serializer. The decoder checks that TXCNT
 lies between 3,975 and 4,104 at queue end and reaches at least 4,104
 with the FIFO empty at drain. Check `stream_periods` for 4, `last` for
-4,096 and `mismatches` for 0.
+4,096 and `mismatches` for 0. The [16 kHz mono loopback](evidence/audio.jsonl)
+verified the final sample and drain (record `1798002697794311735-65b784d5`).
+The drain check allows underrun after a clean queue end because the
+frame clock continues with an empty FIFO. The two status readings cannot
+establish when the underrun occurred or verify the silent words.
 Stereo streaming, other rates and external clock timing remain unverified.
 
 Each stereo request ends one frame into a new DMA burst. The check compares
