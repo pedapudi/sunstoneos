@@ -23,9 +23,9 @@ typedef struct a733_hevc_run sequence_run;
 #define SEQ_STATUS 0x538u
 #define SEQ_COMMAND 0x534u
 #define SEQ_BUSY A733_HEVC_BUSY_MASK
-static const uint32_t sequence_bytes[]={A733_HEVC_INPUT_SLOT,A733_HEVC_INPUT_SLOT,
-    A733_HEVC_OUTPUT_SLOT,A733_HEVC_OUTPUT_SLOT,A733_HEVC_MV_SLOT,A733_HEVC_MV_SLOT,
-    A733_HEVC_NEIGHBOR_SLOT,A733_HEVC_ENTRY_SLOT};
+static uint32_t sequence_bytes[HEVC_BUFFERS];
+static void *hevc_parser;
+static int hevc_reference;
 #endif
 enum { SEQUENCE_SPANS=sizeof(sequence_bytes)/sizeof(sequence_bytes[0]) };
 static struct {
@@ -253,11 +253,24 @@ static int sequence_copy(void *cookie,uint64_t token,unsigned picture,uint64_t d
     if(picture>=sequence.pictures||picture!=sequence.completed)return -1;
     const int retired=sequence_drained(token);
     if(retired!=1)return retired;
-    const uint8_t *out=sequence_alias(HEVC_OUTPUT0+picture);
-    if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)out,A733_HEVC_OUTPUT_SLOT)||
-       !sequence_tail(out,A733_HEVC_PICTURE_BYTES,A733_HEVC_OUTPUT_SLOT))return -1;
-    memcpy(sequence.output+(size_t)picture*A733_HEVC_PICTURE_BYTES,out,A733_HEVC_PICTURE_BYTES);
-    return sequence_publish(token,picture,sequence.run.status);
+    const struct a733_hevc_plan *plan=&sequence.run.job.plan;
+    const struct a733_hevc_layout *layout=&sequence.run.layout;
+    unsigned slot=HEVC_OUTPUT0+(plan->first_slot^picture);
+    const uint8_t *out=sequence_alias(slot);
+    const uint32_t capacity=sequence_bytes[slot];
+    if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)out,capacity)||
+       !sequence_tail(out,layout->luma*3/2,capacity))return -1;
+    uint8_t *dst=sequence.output+(size_t)picture*vd.done.picture_bytes;
+    for(unsigned plane=0;plane<2;++plane){
+        const uint8_t *src=out+plane*layout->luma;
+        for(unsigned row=0;row<(plan->height>>plane);++row){
+            memcpy(dst,src+row*layout->stride,plan->width);
+            dst+=plan->width;
+        }
+    }
+    const int published=sequence_publish(token,picture,sequence.run.status);
+    if(published==1&&sequence.completed==sequence.pictures)hevc_reference=1;
+    return published;
 }
 static int initialize_sequence(const struct a733_video_platform_config *config)
 {
@@ -269,26 +282,50 @@ static int sequence_parse(sequence_job *job,const uint8_t *input,size_t bytes)
 {
     if(vd.job.codec!=SS_VIDEO_DECODE_HEVC)return 0;
     const size_t parser_bytes=a733_hevc_parser_bytes();
-    void *workspace=os_owner_memory(parser_bytes,0,OS_MEMORY_CACHED);
-    if(!workspace)return 0;
-    const int parsed=a733_hevc_parse(input,bytes,vd.job.first_picture_bytes,workspace,parser_bytes,&job->plan);
-    if(!os_owner_private_memory_release(workspace)||!parsed)return 0;
+    job->continuation=!vd.job.first_picture_bytes;
+    const struct a733_hevc_plan *previous=NULL;
+    if(job->continuation){
+        if(!vd.attached||!hevc_reference||sequence.run.state!=HEVC_COPIED)return 0;
+        previous=&sequence.run.job.plan;
+    }else{
+        /* A fresh VPS replaces the previous parameter sets, even on refusal. */
+        hevc_reference=0;
+        if(!hevc_parser)hevc_parser=os_owner_memory(parser_bytes,0,OS_MEMORY_CACHED);
+    }
+    if(!hevc_parser||!a733_hevc_parse(input,bytes,vd.job.first_picture_bytes,hevc_parser,
+                                       parser_bytes,previous,&job->plan))return 0;
+    struct a733_hevc_layout layout;
+    if(!a733_hevc_layout(&job->plan,&layout))return 0;
+    for(unsigned i=0;i<HEVC_BUFFERS;++i){
+        if(vd.attached&&i<=HEVC_INPUT1&&layout.bytes[i]<=sequence.spans[i].bytes)
+            layout.bytes[i]=sequence.spans[i].bytes;
+        if(vd.attached&&layout.bytes[i]!=sequence.spans[i].bytes)return 0;
+        sequence_bytes[i]=layout.bytes[i];
+    }
     job->input=input;
     job->input_bytes=bytes;
     sequence.pictures=job->plan.count;
-    vd.done.picture_bytes=A733_HEVC_PICTURE_BYTES;
+    vd.done.width=job->plan.width;
+    vd.done.height=job->plan.height;
+    vd.done.picture_bytes=job->plan.width*job->plan.height*3/2;
     return 1;
 }
 static int sequence_start(sequence_job *job)
 {
+    if(!a733_hevc_begin(&sequence.run,a733_video_platform_hevc_ops(),&vd.platform,job,vd.limit))return 0;
+    hevc_reference=0;
+    const size_t used=sequence.run.layout.luma*3/2;
     for(unsigned i=0;i<sequence.pictures;++i){
         const struct a733_hevc_picture *p=&job->plan.pictures[i];
-        memcpy(sequence_alias(HEVC_INPUT0+i),job->input+p->offset,p->bytes);
-        memset(sequence_alias(HEVC_OUTPUT0+i)+A733_HEVC_PICTURE_BYTES,VD_POISON,
-               A733_HEVC_OUTPUT_SLOT-A733_HEVC_PICTURE_BYTES);
+        uint8_t *input=sequence_alias(HEVC_INPUT0+i);
+        memcpy(input,job->input+p->offset,p->bytes);
+        if(job->continuation)memset(input+p->bytes,0,sequence_bytes[HEVC_INPUT0+i]-p->bytes);
+        const unsigned slot=HEVC_OUTPUT0+(job->plan.first_slot^i);
+        memset(sequence_alias(slot)+used,VD_POISON,sequence_bytes[slot]-used);
     }
-    return a733_hevc_begin(&sequence.run,a733_video_platform_hevc_ops(),&vd.platform,job,vd.limit);
+    return 1;
 }
+static int sequence_next(void){return a733_hevc_next(&sequence.run);}
 #endif
 
 static int sequence_memory(sequence_job *job)

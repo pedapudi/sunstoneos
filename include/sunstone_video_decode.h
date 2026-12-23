@@ -64,10 +64,14 @@ int ss_video_decode_done(struct ss_video_decode_done *out);
  * pictures from zero without gaps. Set first_picture_bytes to zero. Each
  * packed YU12 picture takes 460800 bytes. Close before changing sizes.
  *
- * HEVC Main admits a 640 by 480 IDR and an optional P picture, at most
- * 262144 bytes per picture including headers. Set first_picture_bytes to
- * input_bytes for an IDR alone or to the offset of the P start code for a
- * pair. Each packed NV12 picture takes 460800 bytes.
+ * HEVC Main 8-bit accepts progressive 4:2:0, CTB64, width below 2048 and
+ * height through 4352, without cropping. Supply VPS, SPS, PPS and IDR.
+ * Set first_picture_bytes to input_bytes or the optional P start code offset.
+ * To continue on this open, pass one P referencing its predecessor and set
+ * first_picture_bytes to zero. A fresh IDR request replaces the parameter
+ * sets even on rejection. Close before changing geometry or growing a slice
+ * beyond its mapped input slot (at least 256 KiB, rounded up to fit the
+ * initial slice). Each packed NV12 picture takes width * height * 3/2 bytes.
  * All require one slice per picture and the parser's supported syntax. */
 enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265, SS_VIDEO_DECODE_H264_VGA=2641 };
 #define SS_VIDEO_DECODE_MAX_PICTURES 16
