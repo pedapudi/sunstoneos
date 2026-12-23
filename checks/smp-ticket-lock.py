@@ -21,7 +21,7 @@ import subprocess
 import harness
 from harness import CACHE, environment
 
-CHECK_INPUTS = ['patches/freertos-smp-c.patch', 'patches/freertos-smp-macro.patch',
+CHECK_INPUTS = ['tools/gate_images.py', 'patches/freertos-smp-c.patch', 'patches/freertos-smp-macro.patch',
                 'checks/smp-kernel.c', 'checks/smp-context.c', 'checks/smp8-soak.c']
 GATE_RUNS = [['--build', '{build:smp-models}', '--output', '{output}']]
 CPUS = ("cortex-a55", "cortex-a76")
