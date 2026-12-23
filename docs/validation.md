@@ -262,8 +262,12 @@ the gate reports the build as unstarted. `--fail-fast` builds images one at a ti
 peak are `image_builds` in [tools/gate-slots.json](../tools/gate-slots.json), measured on the 21 image builds of an affected gate:
 one at a time with `-j 7` they took 168 s, and three at a time with `-j 3` took 72 s; a rebuild after one kernel source changed took
 135 s and 48 s. Three builds peak at 1.0 GB in all, inside the measured peak of a gate, so the slot count does not change. A keep-going gate
-then runs the checks in parallel, longest first: the order follows the host seconds that the latest 20 earlier gates recorded in their `timing.txt`, the most recent record of each step winning, and a step with no record starts first. The order changes no check's inputs or verdict; it lets the longest check start when the builds end instead of after the shorter ones. `--jobs N` bounds the workers and sets the `-j` of the builds (default: the gate's share of the
-usable cores, below; 8 and `-j 12` for `--full`). The
+then starts the parallel checks that need the most workers first. This keeps a single-worker check
+from delaying one that needs the entire pool. Among checks that need the same number of workers,
+the gate starts untimed checks first, then the longest checks. It uses each step's most recent
+time in the last 20 gates' `timing.txt` files.
+`--jobs N` bounds the workers and sets `-j` for builds. The default uses the gate's share of the
+usable cores (below). A full gate defaults to 8 workers and `-j 12`. The
 gate starts no new check while `MemAvailable` is below `--min-available-gb`
 (default 32); a check that cannot start within `--memory-wait` seconds
 (default 3600) fails as not started. A wall-time step (the timing lock's list, below) also waits, holding the lock, until

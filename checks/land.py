@@ -57,6 +57,9 @@ if (cache / "record-on").exists() and ("--affected" in sys.argv or "--record-bas
         (cache / "gate-records").mkdir(exist_ok=True)
         (cache / "gate-records" / ("gate-" + label + ".json")).write_text(json.dumps({**record, "output": str(output)}))
 failed = (cache / "gate-fail").exists() or (Path(worktree) / "bad.txt").exists()
+if failed and (cache / "retry").exists():
+    (output / "host-passes.json").write_text(json.dumps({
+        "base": base, "revision": git("rev-parse", "HEAD"), "checks": ["input-good.py", "input-edited.py"]}))
 summary = "FAIL kernel\\n" if failed else "PASS selected\\n"
 (output / "summary.txt").write_text(summary)
 advance = cache / "advance"
@@ -452,6 +455,24 @@ def reuse_gate(fx):
     assert selected == ['input-second.py'], selected
     print('measured: the second of two landings selected %d check' % len(selected))
     passed('a landing gate records the landed tree: the next landing reruns only the checks its own files affect')
+
+    retry = fx.worker('retry')
+    for name in ('good', 'edited', 'failed'):
+        commit(retry, 'tools/input-' + name + '.py', 'x\n', name)
+    (fx.cache / 'retry').touch()
+    (fx.cache / 'gate-fail').touch()
+    result = fx.land(retry)
+    assert result.returncode and 'gate did not pass' in result.stderr, result.stderr
+    assert only(fx.gate_args()[-1]) == ['input-edited.py', 'input-failed.py', 'input-good.py']
+    (fx.cache / 'gate-fail').unlink()
+    (fx.cache / 'retry').unlink()
+    commit(retry, 'tools/input-edited.py', 'y\n', 'repair')
+    result = fx.land(retry)
+    assert result.returncode == 0, result.stderr
+    assert only(fx.gate_args()[-1]) == ['input-edited.py', 'input-failed.py'], fx.gate_args()[-1]
+    receipt = fx.cache / 'build' / ('gate-' + fx.records()[-1]['gate']) / 'reused-host.json'
+    assert json.loads(receipt.read_text())['checks'] == ['input-good.py']
+    passed('a host repair keeps the baseline and reruns the changed and failed checks')
 
 
 def verify_reuse_records(fx):

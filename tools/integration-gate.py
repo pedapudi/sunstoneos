@@ -642,7 +642,7 @@ def main(argv=None):
     image_builds, image_jobs, image_peak_gb = (1, build_jobs, 0) if fail_fast else gate_slots.image_builds(slot_config, build_jobs)
     # Every check, build and configure step runs with this environment; it is
     # recorded in environment.txt. Only the configure steps use cfg.sh.
-    results, timings, commands = {}, [], {}
+    results, timings, commands, tasks = {}, [], {}, []
     guard = threading.Lock()
 
     class Stop(Exception):
@@ -982,7 +982,6 @@ def main(argv=None):
                       'application': configured[name]['root']}
             commands[check] = [value.format(**places) for value in configured[name]['checks'][check][1]]
         # Each task names the build steps it needs. QEMU checks run one at a time.
-        tasks = []
         for check in checks:
             command = commands[check]
             needs = ['central-build'] if check in DEPENDENCIES else (
@@ -1212,6 +1211,13 @@ def main(argv=None):
                                               sorted(timings, key=lambda item: -item[1])))
     if not unchanged('during the selected steps'):
         return conclude(1)
+    if (failed or skipped or inconclusive) and args.record_base and args.priority == gate_slots.LANDING:
+        # A script may run in several modes. One missing pass or one build,
+        # bundle or fixture dependency disqualifies the entire script.
+        passed = {t['script'] for t in tasks if t['script']}
+        passed.difference_update(t['script'] for t in tasks if t['needs'] or results.get(t['name']) != 'PASS')
+        (output / 'host-passes.json').write_text(json.dumps({
+            'revision': revision, 'base': args.record_base, 'checks': sorted(passed)}) + '\n')
     if failed or skipped:
         note('FAIL selected integration checks: ' + ', '.join(failed + skipped))
         if inconclusive:

@@ -156,6 +156,18 @@ declarations and classifications. Its small results share the
 - With no usable record, the tool runs `--affected BASE..TIP`, every check the
   branch affects.
 
+After a failed landing, a repair on the same branch and base can also
+reuse individual host checks. The new tip must descend from the failed
+tip. The repair may touch documentation and unprotected Python files
+directly under `checks/` or `tools/`. The selector compares both tips.
+Only checks with unchanged inputs and a pass in every mode qualify.
+A mode that needs a gate build, bundle or fixture disqualifies the check.
+
+This shortcut applies only when a complete record already supplies the
+comparison and the OS baseline will run. A failed gate cannot supply a
+baseline or a complete record. The retry writes the source gate, revision
+and reused checks to `reused-host.json`. The link and registry checks still run.
+
 For example, a worker and a concurrent landing may each have a passing
 record. Checks whose inputs differ from both recorded trees run again on
 the merged result. An edit on both branches can require a new check even

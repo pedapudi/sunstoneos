@@ -343,7 +343,29 @@ def affected_checks(args, tree, records):
     return [set(names) for names in results]
 
 
-def verify(args, worktree, base, tip, names, label):
+def retry_passes(args, tree, branch, base, tip, protected):
+    """Only the last failed landing, followed by a host repair on the same branch and main."""
+    try:
+        last = json.loads((args.cache / 'land-retry.json').read_text())
+        if last['branch'] != branch or last['base'] != base or not re.fullmatch(r'land-[\w.-]+', last['label']):
+            return None
+        output = args.cache / 'build' / ('gate-' + last['label'])
+        record = json.loads((output / 'host-passes.json').read_text())
+        old, passed = last['tip'], record['checks']
+        if (record['revision'] != old or record['base'] != base or not re.fullmatch('[0-9a-f]{40}', old)
+                or not isinstance(passed, list) or not all(isinstance(n, str) for n in passed)
+                or not gate_failures(output / 'summary.txt') or not is_ancestor(tree, old, tip)):
+            return None
+        paths = changed_paths(tree, old, tip)
+        other = [p for p in paths if not re.fullmatch(r'(checks|tools)/[^/]+\.py', p)]
+        if not paths or not docs_only(other) or protected_hits(paths, protected):
+            return None
+        return (output.name, old, paths), set(passed)
+    except (OSError, ValueError, KeyError, TypeError, Refused):
+        return None
+
+
+def verify(args, worktree, branch, base, tip, names, label, protected):
     """Run the checks that the diff earns. Returns the gate label, or 'docs-only' when no gate ran."""
     if docs_only(names):
         for name, command in (('tools/evidence.py validate', args.evidence_command + ['validate']),
@@ -362,18 +384,27 @@ def verify(args, worktree, base, tip, names, label):
     # documentation. With no usable record, every check the branch affects runs.
     records = prior_records(args, worktree, tip)
     scope = ['--affected', '%s..%s' % (base, tip)]
+    receipt = None
     if records:
         name, _, paths = records[0]
         # A record of the tip's own tree drops every other one; it leaves nothing to select.
-        checks = set.intersection(*affected_checks(args, tree, records)) if paths else set()
         baseline = not any(docs_only(paths) for _, _, paths in records)
+        retry = retry_passes(args, tree, branch, base, tip, protected) if baseline else None
+        comparisons = records + ([retry[0]] if retry else [])
+        selections = affected_checks(args, tree, comparisons) if paths else []
+        checks = set.intersection(*selections[:len(records)]) if paths else set()
+        if retry:
+            reused = (checks & retry[1]) - selections[-1]
+            checks -= reused
+            receipt = {'gate': retry[0][0], 'revision': retry[0][1], 'checks': sorted(reused)}
+            print('reusing %d unchanged host checks from %s' % (len(reused), receipt['gate']))
         if not checks and not baseline:
             run_step('checks/gate-inputs.py', registry, tree)
             print('reusing gate %s: no check has inputs that differ from every one of %d recorded trees' % (name, len(records)))
             return 'reused-' + name
         # The pass becomes a record that later landings compare with: its evidence starts at the main commit merged here.
         scope = ['--changed', *paths, '--record-base', base, '--only', *sorted(checks)]
-        print('%d checks have inputs that differ from each of %d recorded trees (closest: gate %s); they run with the OS baseline'
+        print('%d checks remain after comparison with %d recorded trees (closest: gate %s); they run with the OS baseline'
               % (len(checks), len(records), name))
     # The gate starts beside the registry check, which refuses in seconds what the gate would refuse at its
     # end. If the registry check refuses, the gate is stopped by its own process group.
@@ -387,7 +418,12 @@ def verify(args, worktree, base, tip, names, label):
         run_step('checks/gate-inputs.py', registry, tree)
         gate.wait()
         summary = args.cache / 'build' / ('gate-' + label) / 'summary.txt'
+        if receipt and summary.is_file():
+            (summary.parent / 'reused-host.json').write_text(json.dumps(receipt) + '\n')
         if not gate_passes(summary) or gate.returncode:
+            if gate.returncode == 1:
+                (args.cache / 'land-retry.json').write_text(json.dumps({
+                    'branch': branch, 'base': base, 'tip': tip, 'label': label}) + '\n')
             tail = '\n'.join(log.read_text(errors='replace').splitlines()[-30:])
             raise Refused('the gate did not pass (exit %s); read %s%s\n%s\nlast 30 lines of %s:\n%s' % (
                 gate.returncode, summary, '' if summary.is_file() else ' (the gate wrote no summary)',
@@ -440,7 +476,7 @@ def land(args):
             if stale:
                 raise Refused('the landing would restore older versions of files; land a deliberate revert with --restores PATH:\n'
                               + '\n'.join('%s restores the version of %s' % (n, c[:12]) for n, c in sorted(stale.items())))
-            label = verify(args, worktree, base, tip, names, label_for(args, branch))
+            label = verify(args, worktree, branch, base, tip, names, label_for(args, branch), patterns)
             require_clean(worktree, 'the worktree after the checks')
             if out(worktree, 'rev-parse', 'HEAD') != tip:
                 raise Refused('the branch moved during the checks')

@@ -551,6 +551,17 @@ with open(sys.argv[1], 'w') as handle:
         self.assertEqual((kept('consumer') / 'build/probe.elf').read_bytes(), b'linked')
         self.assertFalse((partial / 'probe.bin').exists())
 
+    def test_failed_landing_keeps_only_complete_host_passes(self):
+        declared = self.declared_modes()
+        declared['mixed.py'] = {'pure_host': True, 'gate': {'runs': [['first'], ['second']]}}
+        self.env.update(GATE_TEST_DECLARED=json.dumps(declared), GATE_TEST_FAIL='second')
+        result = self.run_gate('--changed', 'declared', '--record-base', 'HEAD', '--priority', 'landing', '--keep-going')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        output = self.sandbox / 'build/gate-case'
+        self.assertFalse((output / 'gate-record.json').exists())
+        self.assertEqual(json.loads((output / 'host-passes.json').read_text())['checks'],
+                         ['focused.py', 'host-mode.py', 'shared-helpers.py'])
+
     def test_declared_image_failure_blocks_its_pure_host_check(self):
         self.declared_modes()
         self.env['GATE_TEST_FAIL'] = 'sunstone-a733-os-gpu-lifecycle'
