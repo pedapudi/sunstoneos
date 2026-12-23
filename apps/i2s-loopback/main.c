@@ -76,6 +76,7 @@ static void report(unsigned words, unsigned tail)
 
 static void stream_check(void)
 {
+    unsigned rate = 16000;
     if (result.channels == 2) {
         /* Retire one mono RX period before stereo TX uses the same channel.
          * The pads stay disabled, so the input has no specified sample values. */
@@ -87,6 +88,8 @@ static void stream_check(void)
         if (!rc && ss_i2s_wait_until(ss_counter_ticks() / 24u + 1500000u) == 1)
             rc = ss_capture(1, &pcm, &bytes);
         if (rc != 1 || !pcm || bytes != 4096 || ss_capture_close() != 1) ss_fail(0xd33);
+        int directory;
+        if (ss_file_stat("/input/44100", NULL, &directory) == 0 && !directory) rate = 44100;
     }
     const unsigned words = SS_I2S_PERIOD_WORDS;
     const unsigned periods = sizeof(i2s_received) / sizeof(*i2s_received) / words;
@@ -106,8 +109,8 @@ static void stream_check(void)
         for (unsigned p = 0; p < (run ? periods : 2); ++p) {
             const int16_t *pcm = pattern + p * words;
             result.queued = p + 1 == periods
-                ? ss_i2s_write_last(16000, result.channels, pcm, (words - tail) * sizeof(*pcm))
-                : ss_i2s_write(16000, result.channels, pcm);
+                ? ss_i2s_write_last(rate, result.channels, pcm, (words - tail) * sizeof(*pcm))
+                : ss_i2s_write(rate, result.channels, pcm);
             if (result.queued != 1 || (p && ss_i2s_wait_until(deadline) != 1)) ss_fail(0xd30);
         }
         if (run) break;
