@@ -138,6 +138,9 @@ static struct {
     uint32_t version,flags,revision,max_slots,max_ports,slots,root_port,portsc,event_trbs;
     uint32_t slot_capacity,endpoint_contexts,dma_endpoints,isoch_tds,count;
     struct { uint32_t route; uint8_t slot,address,speed,device_class,vendor[2],product[2]; } devices[127]; /* USB address space, independent of the image slot limit. */
+    /* Root hub only. Connected ports can exceed the number of usable children. */
+    uint32_t hub_ports,powered,connected,selected,bus_powered,status_pending,child_slots;
+    uint8_t last_setup[8];
 } inventory;
 
 void os_usb_inventory_request(void)
@@ -149,7 +152,7 @@ int os_usb_inventory_ready(void)
 {return atomic_load_explicit(&inventory_state,memory_order_acquire)==2||(os_usb_failure_state()&16u);}
 /* The owner publishes a single report. Its failure checkpoint also releases the
  * waiter if containment stops the owner before the requested snapshot. */
-_Static_assert(sizeof(inventory)==1580,"usb-empty-fail result size");
+_Static_assert(sizeof(inventory)==1616,"usb-empty-fail result size");
 const void *os_usb_inventory_result(size_t *bytes)
 {
     *bytes=sizeof(inventory);
@@ -174,6 +177,14 @@ static void usb_inventory_snapshot(void)
     inventory.slot_capacity=A733_XHCI_DEVICES;inventory.endpoint_contexts=A733_XHCI_ENDPOINTS;
     inventory.dma_endpoints=A733_XHCI_DMA_ENDPOINTS;inventory.isoch_tds=A733_XHCI_ISOCH_MAX_TDS;
     for(unsigned i=0;i<inventory.slots;++i){
+        const struct a733_usb2_hub *h=board.host.hubs?&board.host.hubs[i]:NULL;
+        if(h&&h->present&&h->record==1){
+            inventory.hub_ports=h->ports;inventory.powered=h->powered_ports;
+            inventory.connected=h->connected_ports;inventory.selected=h->selected_port;
+            inventory.bus_powered=h->bus_powered;inventory.status_pending=h->status_requested;
+            memcpy(inventory.last_setup,board.host.control_setup,sizeof(inventory.last_setup));
+        }
+        if(i&&x->devices[i].slot)++inventory.child_slots;
         struct a733_usb2_device_report report;
         if(!a733_usb2_device_report(&board.host,i,&report))continue;
         const struct a733_xhci_device *d=&x->devices[i];

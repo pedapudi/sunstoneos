@@ -4,6 +4,7 @@ import struct
 
 HEADER = struct.Struct('<14I')
 DEVICE = struct.Struct('<IBBBBHH')
+HUB = struct.Struct('<7I8s')
 CAPACITY = 127  # Fixed device array in the diagnostic result.
 FIELDS = ('version', 'flags', 'revision', 'max_slots', 'max_ports', 'slots', 'root_port', 'portsc', 'event_trbs',
           'slot_capacity', 'endpoint_contexts', 'dma_endpoints', 'isoch_tds', 'count')
@@ -16,7 +17,7 @@ DROPS = ('classification', 'debounce_open', 'debounce_changed', 'cc_pair_changed
 
 
 def decode(payload):
-    if len(payload) != HEADER.size + CAPACITY * DEVICE.size:
+    if len(payload) != HEADER.size + CAPACITY * DEVICE.size + HUB.size:
         raise ValueError('Expected a complete fixed-size USB inventory')
     result = dict(zip(FIELDS, HEADER.unpack_from(payload)))
     flags = result['flags']
@@ -35,6 +36,11 @@ def decode(payload):
     end = HEADER.size + result['count'] * DEVICE.size
     entries = payload[HEADER.size:end]
     result['devices'] = [dict(zip(DEVICE_FIELDS, entry)) for entry in DEVICE.iter_unpack(entries)]
+    ports, powered, connected, selected, bus, pending, children, setup = HUB.unpack_from(payload, -HUB.size)
+    if ports:
+        result['root_hub'] = dict(ports=ports, powered=powered, connected=connected,
+                                 last_connected=selected, bus_powered=bool(bus), status_pending=bool(pending),
+                                 child_slots=children, last_setup=setup.hex())
     result['keyboard_mounted'] = bool(result['flags'] & 4)
     result['typec_attachment'] = bool(result['flags'] & 1)
     result['controller_capabilities_read'] = bool(result['flags'] & 2)
