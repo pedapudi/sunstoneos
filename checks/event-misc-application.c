@@ -84,6 +84,38 @@ static void publish_time(void *unused)
     ++time_generation;
     os_time_changed();
 }
+static void serial_irq(void *unused)
+{
+    (void)unused;
+    BaseType_t woken=pdFALSE;
+    os_application_serial_changed_from_isr(&woken);
+    portYIELD_FROM_ISR(woken);
+}
+static void serial_worker(void *unused)
+{
+    (void)unused;
+    ss_serial_wait(ss_serial_events(),5000);
+    assert(host_time_us()==1000&&!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+    complete=1;
+    vTaskSuspend(NULL);
+}
+static void serial_owner(void *unused)
+{
+    (void)unused;
+    main_task=xTaskGetCurrentTaskHandle();
+    assert(sunstone_deadline_register());
+    uint32_t seen=ss_serial_events();
+    os_application_serial_changed();
+    ss_serial_wait(seen,5000);
+    assert(!host_time_us()&&!main_wake_pending&&!waiters);
+    assert(host_task_create("reader",serial_worker,NULL,5));
+    host_irq_at(1000,serial_irq,NULL);
+    ss_serial_wait(ss_serial_events(),5000);
+    assert(complete&&host_time_us()==1000&&!waiters);
+    assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+    host_irq_at(2000,serial_irq,NULL);
+    assert(application_wait_until(3000)==SUNSTONE_DEADLINE_EXPIRED&&!main_wake_pending);
+}
 static void publish_usb(void *unused)
 {(void)unused;os_application_usb_changed();}
 static void usb_worker(void *unused)
@@ -203,6 +235,12 @@ static void sleeper(void *unused)
 int main(int argc,char **argv)
 {
     host_timer_handler(sunstone_deadline_irq);
+    if(argc>1&&!strcmp(argv[1],"serial")){
+        past=1;
+        host_rtos_run(serial_owner,NULL,4,6000000);
+        puts("PASS serial interrupt wakes both registered tasks and leaves later waits alone");
+        return 0;
+    }
     if(argc>1&&!strcmp(argv[1],"usb")){
         host_rtos_run(usb_worker,NULL,4,6000000);
         puts("PASS USB changes before and after worker registration leave other waits alone");

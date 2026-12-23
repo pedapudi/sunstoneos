@@ -14,7 +14,15 @@ An application opens a port with `ss_serial_open`, whose format names the mode, 
 
 - `drivers/uart/a733_uart_bus.c` holds the per-port data for all nine controllers: base address, interrupt, FIFO depth, DMA request, gate and reset word, parent clock. `checks/a733-uart.c` compares it with the planner.
 - `drivers/uart/a733_uart_stream.c` is the engine that the controller interrupt runs: it reads the receive FIFO into a ring, writes the pending transmit span, arms the TX-empty interrupt that ends a write, and records each interrupt (counter value, cause, FIFO levels, bytes moved).
-- `apps/os/serial.c` is the OS service. Its device owner (`apps/os/device-owner.h`), one task on core 0 for all the ports, takes the leases, brings the controller out of reset, configures it through `drivers/uart/a733_uart.c`, unmasks the interrupt and tears it down. It also ends a write that outlives its time, so it serves its queue itself (`os_owner_take`) and sleeps to the earliest such time. It calls the driver only inside a kernel critical section. The interrupt handler wakes the application task directly. Nothing polls; the only waits on hardware bits are the microsecond settles at open and close. A port that fails is retained and its calls return -1; a stop closes the other ports and reports the first retained one (site `0x951`, with its number, its first failure and that failure's detail).
+- The serial service in `apps/os/serial.c` uses one owner task on core 0 for all ports.
+  The owner takes the leases, brings the controller out of reset, configures it through
+  `drivers/uart/a733_uart.c`, unmasks the interrupt and tears the port down at close.
+  It waits for calls until the earliest write deadline and ends overdue writes.
+  Only open and close need short waits for hardware to settle.
+  A failed port retains its resources and refuses calls. A stop closes the other
+  ports and reports the first retained port and its failure at site `0x951`.
+- The interrupt handler wakes every task in `ss_serial_wait`, so the reader and
+  writer can wait independently. Each task checks its own port after waking.
 - The receive trigger follows the baud rate as in the vendor driver (`sunxi-uart-ng-core.c`): one character at 9600 baud or below, half full above. The transmit trigger stays 0 because it acts only in programmable-THRE mode, which the board configuration leaves off.
 
 ## Host validation
