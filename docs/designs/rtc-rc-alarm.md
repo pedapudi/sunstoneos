@@ -20,24 +20,27 @@ The pinned `rtc-sunxi.c` settime and alarm paths and the manual (section 9.1.7) 
 | Step | Vendor | Service |
 | --- | --- | --- |
 | Set time | Wait until the calendar-write busy bits (control bits 8 and 7) clear, write the time register, wait, write the day register, wait; each wait ends with a 2 ms settle. | `a733_rtc_set_time` does the same: HMS, then DAY, each with the busy wait and the settle, through a pause that holds no lock. It then reads the calendar coherently and requires it to be neither before the request nor later than the request plus the elapsed time. |
-| Source | The vendor probe selects and gates the oscillator. | No source write. The RC mode accepts the inherited normal-RC state only if control, status, prescaler, calibration and the RC-enable bit are as observed and stay stable for the life of the open. Only the calendar and alarm registers (`+0x10`, `+0x14`, `+0x20` to `+0x30`) are writable through the service. |
-| Alarm | Program the alarm day and time, enable the alarm and its interrupt; in the handler read the status, clear the enable, write the status to acknowledge. | The same in the driver. The handler of the OS only masks INTID 228 and wakes the owner task, which confirms the line masked, calls `a733_rtc_irq`, clears the distributor pending state, restores the saved alarm registers (`a733_rtc_finish`) and wakes the application. |
+| Source | The vendor probe selects and gates the oscillator. | Calendar and alarm calls preserve the source. The RC mode accepts the inherited normal-RC state only if control, status, prescaler, calibration and the RC-enable bit are as observed and stay stable for the life of the open. Crystal selection uses the separate sequence below. |
+| Alarm | Program the alarm day and time, enable the alarm and its interrupt; in the handler read the status, clear the enable, write the status to acknowledge. | The same in the driver. The handler of the OS only masks INTID 228 and wakes the owner task, which confirms the line masked, calls `a733_rtc_irq`, clears the distributor pending state, restores the saved alarm registers (`a733_rtc_finish`) and wakes all tasks in `ss_rtc_wait`. |
 
 The service reads the calendar through the driver's coherent read (two matching reads of the day and time registers).
 
-## Prediction for the board run
+## Tasks share one alarm
 
-The application `apps/rtc-alarm` opens the RTC, reads the calendar the RTC holds (the retention datum), sets 2026-11-12 04:00:00 (day 20770), reads it back, arms an alarm three RTC seconds ahead, receives it, reads the calendar again and closes.
+A worker can wait for an alarm armed by another task. After each wake,
+check `ss_rtc_alarm`. A completed result stays available until a successful
+arm, close or service fault. Coordinate those operations with readers
+that need the result. The [RTC host check](../../checks/os-rtc-fault-return.py)
+exercises a worker waiting through a timeout and a service fault.
 
-- The source is the normal RC (source 2) with control 0x401c.
-- The calendar read after the set is 04:00:00 to 04:00:02.
-- One alarm interrupt arrives. Three RTC seconds take between 2.5 and 6 s of system-counter time. The board shows the interrupt arriving when the calendar reaches the target second plus one, so the wait is between 3 and 4 RTC seconds, 4.0 and 4.7 s in the two runs. The result states the measured RTC second; it does not assert 32.768 kHz accuracy.
-- The owner finishes the alarm within 5 ms of the interrupt and the final calendar is at or after the alarm target.
-- A second run of the same image reads, at its start, the calendar of the first run's end plus the real time between the runs divided by the measured RTC second, which shows that the calendar survives the return to the host.
+`apps/rtc-alarm` reads the retained calendar, sets day 20770 at 04:00:00
+and checks the readback. It arms two successive alarms for one and three
+RTC seconds. The report includes the second alarm and the final calendar.
+The owner allows eight seconds for the three-second alarm because the RC
+can run slow. The application reports progress at most 0.5 s apart while
+waiting for an alarm.
 
-Time budget: boot and admission about 1.2 s, wait for the CPU clock owner until about 9 s, application about 4 s (set 5 ms, alarm 3.3 s), within a 2 s progress window (the application reports progress at most 0.5 s apart). If the alarm interrupt never arrives, the owner cancels the alarm at 8 s and the record shows a timeout, so an overrun is a decoded result, not a watchdog reset.
-
-## The board fits a 32.768 kHz crystal; proposal to select it
+## The board fits a 32.768 kHz crystal
 
 The V1.2 schematic, sheet 8 ("08_CORE1"), connects crystal Y2 (32.768 kHz, 12 pF load, 20 ppm) between the SoC pins X32KIN (W37) and X32KOUT (V37), with 12 pF C0G capacitors C151 and C158. The pinned device tree feeds the RTC and the other blocks from `rtc_ccu` `CLK_OSC32K` as the low-speed clock (`losc`). The board therefore fits the crystal, and the RC source it runs from is the boot default, not a board limitation. A crystal source would give 20 ppm instead of the measured error of about 16%.
 
@@ -72,8 +75,11 @@ The service writes only `+0x00` and `+0x04`, and only while the owner runs the s
 - Ten RTC seconds on the crystal take 10.000000 s of system counter time within 50 ppm. Resolution: each edge is found by 20 us sleeps plus wake and read latency, under 50 us per edge, so the difference of the two edges is known to under 100 us, 10 ppm over ten seconds. The reference is the 24 MHz system counter, not a calibrated standard, so the 50 ppm allows for its own tolerance and for the crystal's 20 ppm.
 - If the crystal fails to start, the record shows result 2 with the health bits, and the RTC stays on the RC.
 
-Time budget: boot and the wait for the CPU clock owner about 9 s, the RC measurement about 7 s (a 1.4 s edge search and five seconds), the selection under 10 ms, the crystal measurement about 11 s, the alarm about 4 s: about 31 s of application. The application reports progress every 0.5 s while it waits for any step, well inside the 2 s progress window.
-
+Allow about 31 seconds, including nine seconds for startup and the
+CPU clock, seven for the RC measurement, eleven for the crystal
+measurement and four for the alarm. The main task registers a deadline
+for each synchronous call. It reports progress every 0.5 s while
+waiting for the alarm.
 
 ### Result
 

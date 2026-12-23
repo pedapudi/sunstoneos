@@ -1,11 +1,5 @@
-/* RTC class service (include/sunstone_rtc.h): absolute time and one alarm, in every image.
- * The owner task (apps/os/device-owner.h) performs every RTC operation, as the driver (drivers/rtc/a733_rtc.c) requires.
- * Open, close and every other operation an application waits for are calls of the owner. The alarm is the owner's own
- * work, which no call waits for: it is armed by a call, ends on the alarm interrupt (INTID 228, level) or at its
- * deadline, and the application polls it (ss_rtc_alarm), so the owner takes calls with os_owner_next_until. The interrupt
- * handler only masks the line, stamps the counter and wakes the owner; the owner acknowledges the RTC, clears the
- * pending state, restores the alarm registers and wakes the application. The RTC runs from the inherited internal RC
- * oscillator and no clock-source register is written. */
+/* The RTC owner serializes hardware operations. The handler for INTID 228 masks the line, stamps the counter and wakes the owner.
+ * The owner restores the alarm registers before publishing a result and waking tasks in ss_rtc_wait. */
 #ifdef SUNSTONE_SYSINFO
 #include "os_obs_devices.h"
 static struct os_obs_device observed;
@@ -34,7 +28,7 @@ _Static_assert(sizeof(struct ss_rtc_time)==sizeof(struct a733_rtc_time),"time la
 /* The two time records have the same layout (above); a copy keeps the driver's record out of the application's type. */
 static void copy_time(struct ss_rtc_time *to,const struct a733_rtc_time *from){memcpy(to,from,sizeof(*to));}
 enum {OPEN_OP,SET_OP,READ_OP,ARM_OP,CLOSE_OP,SELECT_OP,MEASURE_OP};
-enum {POSTED=1,DONE=2};
+enum {IDLE,POSTED,DONE};
 /* Each operation is given OPERATION_US (begin_operation), which covers the calendar set and the crystal selection (a second
  * for each of their waits, four at most); a measure adds the seconds it runs (device-owner.h bound_us). */
 static struct os_owner owner={.bound_us=5000000u};
@@ -51,18 +45,15 @@ static struct {
     /* closing: a close has started since the open, and a service gets one. fault_step: the first fault's step since the
      * open (the RTC's faults carry no value). */
     unsigned open,closing,quieted;
-    uint32_t fault_step;
-    /* alarm_failed: a fault ended an armed alarm, so it will never be published (ss_rtc_alarm says so). */
-    atomic_uint faulted,live,irq_flag,irq_count,alarm_state,alarm_failed,switching;
+    atomic_uint fault_step;
+    atomic_uint faulted,live,irq_flag,irq_count,alarm_state,switching;
     struct ss_rtc_alarm alarm;
     uint64_t irq_ticks,alarm_deadline_us;
-    TaskHandle_t waiter;
 } rtc;
 
 /* One call's arguments, and its results where the caller can take them: they are on the caller's stack. */
 struct rtc_call {
     uint32_t a,b;
-    TaskHandle_t waiter;
     union {
         struct ss_rtc_info info;
         struct ss_rtc_switch sw;
@@ -78,7 +69,6 @@ static int ops_read(void *c,uint32_t o,uint32_t *v)
     if(o>0x160||(o&3))return 0;
     *v=os_owner_rd(RTC+o);return 1;
 }
-/* Only the calendar and the alarm words are writable; the clock-source registers are not reachable. */
 static int ops_write(void *c,uint32_t o,uint32_t v)
 {
     (void)c;
@@ -120,6 +110,13 @@ static int settles(unsigned step)
 }
 static unsigned close_steps(void);
 static void report(void){(void)os_quiesce_fault(&owner.quiesce,SITE,rtc.fault_step<<24,SUNSTONE_CRUMB_HERE());}
+/* Close and fault discard the result. Only a pending alarm can have sleeping subscribers. */
+static void discard_alarm(void)
+{
+    const unsigned state=atomic_load_explicit(&rtc.alarm_state,memory_order_relaxed);
+    atomic_store_explicit(&rtc.alarm_state,IDLE,memory_order_release);
+    if(state==POSTED)os_application_changed(WAIT_RTC);
+}
 /* A failed step ends this device only: the first fault since the open is kept and recorded, which outside a stop makes
  * the service unavailable ("no device") and leaves the board running. In a stop the fault is held only when the close
  * cannot settle it, so that a fault that left the hardware idle does not fail the return. A fault the close can settle is
@@ -129,12 +126,13 @@ static int fail(unsigned step)
     if(!rtc.fault_step)rtc.fault_step=step;
     atomic_store(&rtc.live,0);
     atomic_store(&rtc.faulted,1);
-    const int armed=atomic_load(&rtc.alarm_state)==POSTED;
-    if(armed)atomic_store(&rtc.alarm_failed,1);
     const int settled=!rtc.closing&&settles(rtc.fault_step);
     if(!settled||!os_quiesce_stopping(&owner.quiesce))report();
-    if(settled&&close_steps())report();
-    if(armed)os_application_wake_task(rtc.waiter);
+    if(settled){
+        if(!close_steps())return -1;
+        report();
+    }
+    discard_alarm();
     return -1;
 }
 
@@ -162,7 +160,7 @@ static int line_quiet(void *unused)
     os_owner_wr(GICD+0x280+INTID/32*4,1u<<(INTID%32));
     return !(gic_state()&6);
 }
-/* The alarm fired or timed out: acknowledge, restore, publish. 0, or the step that failed. */
+/* Acknowledge and restore the hardware, including on close. Return 0 or the step that failed. */
 static unsigned alarm_steps(int timed_out)
 {
     atomic_store_explicit(&rtc.live,0,memory_order_release);
@@ -172,19 +170,18 @@ static unsigned alarm_steps(int timed_out)
         if(!a733_rtc_irq(&rtc.rtc)||!os_owner_settle(line_quiet,NULL,os_owner_now_us()+LINE_US,20))
             return 21;
     }
-    if(!a733_rtc_finish(&rtc.rtc,timed_out))return 22;
-    rtc.alarm.status=timed_out?SS_RTC_ALARM_TIMEOUT:SS_RTC_ALARM_FIRED;
-    copy_time(&rtc.alarm.terminal,&rtc.rtc.snapshot.terminal);
-    rtc.alarm.irq_ticks=rtc.irq_ticks;rtc.alarm.irq_count=atomic_load(&rtc.irq_count);
-    rtc.alarm.done_ticks=ss_counter_ticks();
-    atomic_store_explicit(&rtc.alarm_state,DONE,memory_order_release);
-    os_application_wake_task(rtc.waiter);
-    return 0;
+    return a733_rtc_finish(&rtc.rtc,timed_out)?0:22;
 }
-static int end_alarm(int timed_out)
+static void end_alarm(int timed_out)
 {
     const unsigned step=alarm_steps(timed_out);
-    return step?fail(step):1;
+    if(step){(void)fail(step);return;}
+    rtc.alarm.status=timed_out?SS_RTC_ALARM_TIMEOUT:SS_RTC_ALARM_FIRED;
+    copy_time(&rtc.alarm.terminal,&rtc.rtc.snapshot.terminal);
+    rtc.alarm.irq_ticks=timed_out?0:rtc.irq_ticks;rtc.alarm.irq_count=atomic_load(&rtc.irq_count);
+    rtc.alarm.done_ticks=ss_counter_ticks();
+    atomic_store_explicit(&rtc.alarm_state,DONE,memory_order_release);
+    os_application_changed(WAIT_RTC);
 }
 
 /* --- calls ---------------------------------------------------------------------------------------------------------- */
@@ -278,7 +275,7 @@ static unsigned close_steps(void)
     if(!os_owner_gic_disable(&rtc.gic))return 8;
     if(!os_owner_clock_release(&rtc.clock))return 9;
     memset(&rtc.rtc,0,sizeof(rtc.rtc));
-    atomic_store(&rtc.alarm_state,0);
+    discard_alarm();
     rtc.open=0;rtc.closing=0;atomic_store(&rtc.faulted,0);
     return 0;
 }
@@ -299,24 +296,28 @@ static int arm_op(struct rtc_call *x)
 {
     if(!usable()||rtc.rtc.state!=A733_RTC_READY||atomic_load(&rtc.alarm_state)==POSTED)return -1;
     struct a733_rtc_time t;
-    memset(&rtc.alarm,0,sizeof(rtc.alarm));atomic_store(&rtc.irq_flag,0);atomic_store(&rtc.alarm_failed,0);
+    struct ss_rtc_alarm next={.seconds=x->a};
+    atomic_store(&rtc.irq_flag,0);
     atomic_store(&rtc.irq_count,0);
-    rtc.alarm.seconds=x->a;rtc.waiter=x->waiter;
     if(!a733_rtc_read(&rtc.rtc,&t))return fail(5);
-    copy_time(&rtc.alarm.armed,&t);
+    copy_time(&next.armed,&t);
     atomic_store_explicit(&rtc.live,1,memory_order_release);
-    rtc.alarm.arm_ticks=ss_counter_ticks();
     if(!a733_rtc_arm(&rtc.rtc,x->a)){
         /* Refused before any access (the driver stays READY), or failed after one. */
         atomic_store_explicit(&rtc.live,0,memory_order_release);
         return rtc.rtc.state!=A733_RTC_READY?fail(6):-1;
     }
-    rtc.alarm.arm_ticks=ss_counter_ticks();
-    rtc.alarm.target_day=rtc.rtc.snapshot.target_day;rtc.alarm.target_hms=rtc.rtc.snapshot.target_hms;
+    next.arm_ticks=ss_counter_ticks();
+    next.target_day=rtc.rtc.snapshot.target_day;next.target_hms=rtc.rtc.snapshot.target_hms;
     /* Generous bound, for an interrupt that never comes: the RC second is about 1.19 s, so allow 2 s per second plus 2 s. */
     rtc.alarm_deadline_us=os_owner_now_us()+((uint64_t)x->a*2+2)*1000000;
     if(!os_owner_gic_enable(&rtc.gic))return fail(7);
+    /* Serialize replacement with ss_rtc_alarm copying the previous DONE record. While POSTED only the owner
+     * accesses the record. end_alarm releases it to readers with DONE. */
+    taskENTER_CRITICAL();
+    rtc.alarm=next;
     atomic_store(&rtc.alarm_state,POSTED);
+    taskEXIT_CRITICAL();
     return 1;
 }
 static int dispatch(unsigned op,void *arg)
@@ -391,8 +392,8 @@ static void rtc_task(void *unused)
         if(stop)os_owner_closed(&owner,close_op());
         else if(call)os_owner_finish(call,serve_call(os_owner_call_op(call),os_owner_call_arg(call)));
         if(alarm_pending()){
-            if(atomic_load_explicit(&rtc.irq_flag,memory_order_acquire)){atomic_store(&rtc.irq_flag,0);(void)end_alarm(0);}
-            else if(os_owner_now_us()>=rtc.alarm_deadline_us)(void)end_alarm(1);
+            if(atomic_load_explicit(&rtc.irq_flag,memory_order_acquire)){atomic_store(&rtc.irq_flag,0);end_alarm(0);}
+            else if(os_owner_now_us()>=rtc.alarm_deadline_us)end_alarm(1);
         }
 #ifdef SUNSTONE_SYSINFO
         os_obs_device_state(&observed,atomic_load(&rtc.faulted)?4:rtc.open?2:0,rtc.fault_step,0);
@@ -435,27 +436,34 @@ int ss_rtc_read(struct ss_rtc_time *t,uint64_t *ticks)
 int ss_rtc_arm(unsigned seconds)
 {
     if(!seconds)return -1;
-    struct rtc_call a={.a=seconds,.waiter=xTaskGetCurrentTaskHandle()};
+    struct rtc_call a={.a=seconds};
     return call(ARM_OP,&a);
 }
 int ss_rtc_alarm(struct ss_rtc_alarm *a)
 {
     if(!a)return -1;
-    if(atomic_load_explicit(&rtc.alarm_state,memory_order_acquire)==DONE){*a=rtc.alarm;return 1;}
-    return atomic_load(&rtc.alarm_failed)||!atomic_load(&rtc.alarm_state)?-1:0;
+    taskENTER_CRITICAL();
+    const unsigned state=atomic_load_explicit(&rtc.alarm_state,memory_order_acquire);
+    if(state==DONE)*a=rtc.alarm;
+    taskEXIT_CRITICAL();
+    return state==DONE?1:state==POSTED?0:-1;
 }
-static int alarm_ready(void)
-{return atomic_load(&rtc.alarm_state)==DONE||atomic_load(&rtc.alarm_failed);}
+static int alarm_ready(void *unused)
+{
+    (void)unused;
+    return atomic_load(&rtc.alarm_state)!=POSTED;
+}
 void ss_rtc_wait(uint32_t wait_us)
 {
     const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);
-    if(os_application_wait_unless(until,alarm_ready)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
+    if(os_application_wait_event(WAIT_RTC,until,alarm_ready,NULL)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
 }
 int ss_rtc_close(void){struct rtc_call a={0};return call(CLOSE_OP,&a);}
 int ss_rtc_fault(uint32_t *step)
 {
-    if(step)*step=rtc.fault_step;
-    return rtc.fault_step?1:0;
+    const unsigned fault=atomic_load(&rtc.fault_step);
+    if(step)*step=fault;
+    return fault?1:0;
 }
 
 #ifdef SUNSTONE_SYSINFO
