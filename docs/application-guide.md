@@ -737,8 +737,8 @@ Device calls state their own failure values in their headers.
 ## Limits today
 
 - **One application per image**, with its GPU peers.
-- **Files are FAT32, append-only.** A file opened for writing accepts writes
-  only at its end; `SS_FILE_TRUNCATE` replaces it
+- **FAT32 writes cannot leave gaps.** Edits within a file can persist in part
+  after power loss. Use `SS_FILE_TRUNCATE` to replace a file atomically
   ([sunstone_storage.h](../include/sunstone_storage.h), [sd-card.md](sd-card.md)).
 - **Bench results use the result record.** The runner reads that record back.
   Use a card or a live file service to retrieve larger output files.

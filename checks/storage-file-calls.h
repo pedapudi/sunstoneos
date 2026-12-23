@@ -1,6 +1,6 @@
 /* The storage service's file calls (include/sunstone_storage.h) for a host check, over a mounted SDK file service
- * (include/sunstone_fs.h) as the OS's volume adapter maps them (apps/os/volume.c): a writer takes bytes only at
- * its end (-ENOTSUP elsewhere), a read is at an offset, and remove refuses a directory (-EISDIR). The queue to the
+ * (include/sunstone_fs.h) as the OS's volume adapter maps them (apps/os/volume.c): a writer refuses gaps,
+ * a read is at an offset, and remove refuses a directory (-EISDIR). The queue to the
  * storage worker and the refusal of the private settings directories are not modelled. Set storage_file_volume before
  * the first call. */
 #ifndef SUNSTONE_CHECKS_STORAGE_FILE_CALLS_H
@@ -31,9 +31,11 @@ long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes)
 
 long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes)
 {
-    const int64_t end = ss_lseek(storage_file_volume, fd, 0, SS_SEEK_CUR);
-    if (end < 0) return (long)end;
-    if ((uint64_t)end != offset) return -ENOTSUP;
+    if (offset != UINT64_MAX) {
+        if (offset > UINT32_MAX) return -ENOTSUP;
+        int64_t at = ss_lseek(storage_file_volume, fd, (int64_t)offset, SS_SEEK_SET);
+        if (at < 0) return at == -ESPIPE ? -ENOTSUP : (long)at;
+    }
     return (long)ss_write(storage_file_volume, fd, data, bytes);
 }
 

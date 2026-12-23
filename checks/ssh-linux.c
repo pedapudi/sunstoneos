@@ -4,7 +4,7 @@
  *   ssh-linux --port-file FILE --authorized-keys FILE [--grace-ms N] [--window BYTES] [--sftp-root DIR] [--card IMAGE]
  *
  * With --sftp-root, SFTP serves DIR through POSIX calls with the board's file service's rules: a file open for writing
- * accepts writes only at its end, and a rename may replace its target.
+ * refuses holes, and a rename may replace its target.
  *
  * With --card, SFTP and the shell's file commands serve the one FAT32 partition of the disk image IMAGE through the
  * board's own code: the FAT32 service (drivers/storage/fat32_rw.c), the SDK's file calls (sunstone_fs.c) and the
@@ -87,6 +87,7 @@ static int fs_open(void *ctx, const char *path, unsigned flags)
     host_path(path, p);
     int o = (flags & SS_FILE_WRITE) ? ((flags & SS_FILE_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
     if (flags & SS_FILE_CREATE) o |= O_CREAT;
+    if (flags & SS_FILE_APPEND) o |= O_APPEND;
     if (flags & SS_FILE_TRUNCATE) o |= O_TRUNC;
     if (flags & SS_FILE_EXCLUSIVE) o |= O_EXCL;
     int fd = open(p, o, 0644);
@@ -105,7 +106,9 @@ static long fs_write(void *ctx, int fd, uint64_t off, const void *data, size_t n
     (void)ctx;
     struct stat s;
     if (fstat(fd, &s)) return -errno;
-    if ((uint64_t)s.st_size != off) return -ENOTSUP;   /* The board's files are append-only. */
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0) return -errno;
+    if (off > (uint64_t)s.st_size || ((flags & O_APPEND) && off != (uint64_t)s.st_size)) return -ENOTSUP;
     ssize_t r = pwrite(fd, data, n, (off_t)off);
     return r < 0 ? -errno : r;
 }

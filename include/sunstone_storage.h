@@ -38,12 +38,16 @@ int ss_storage_space(struct ss_volume_space *out);
  * and grows with what the file has buffered, so a file costs memory in proportion to what it holds, and it is returned at the
  * file's close. The most it takes is this: the 4 MiB allocation unit the card is programming (docs/sd-card.md, "The write
  * order") and 12 MiB behind it, what a 16 MB/s producer sends during the card's slowest unit write, 0.75 s
- * (docs/sd-card.md section 11). A file that buffers less than a unit is written once, at its sync or close. A reader needs
+ * (docs/sd-card.md section 11). An append smaller than a unit can stay buffered until sync or close. A reader needs
  * no buffer. */
 #define SS_FILE_WRITE_BUFFER_BYTES (16u << 20)
-/* A descriptor, or a negated errno value. A file opened for writing accepts writes only at its end. */
+/* A descriptor, or a negated errno value. SS_FILE_APPEND starts and stays at the end.
+ * Other opens start at zero. SS_FILE_TRUNCATE replaces the file at the first sync or close. */
 int ss_file_open(const char *path, unsigned flags);
-/* Bytes read (0 at the end) or written, or a negated errno value. */
+/* Bytes read (0 at the end) or written, or a negated errno value. UINT64_MAX selects
+ * the current position. Writes may overwrite and extend in one call. A hole or an
+ * explicit offset before the end on SS_FILE_APPEND returns -ENOTSUP. In-place edits
+ * may persist in part after an error or power loss. */
 long ss_file_read(int fd, uint64_t offset, void *data, size_t bytes);
 long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes);
 /* Flushes a writer's data and metadata to the card before it returns. A close that leaves no file open for writing also
@@ -51,7 +55,7 @@ long ss_file_write(int fd, uint64_t offset, const void *data, size_t bytes);
  * flag in both FATs then, and the dirty flag in both FATs at the next write (apps/os/storage.c checkpoint_drained). */
 int ss_file_close(int fd);
 /* The same flush with the file left open: when it returns, everything written so far is durable. 0 or a negated errno
- * value. Each sync writes again the sector holding the file's end, the directory sector holding its entry and, when the
+ * value. Syncing a growing file writes the sector holding its end, the directory sector holding its entry and, when the
  * file has grown into a new cluster, a sector of each FAT copy. A card typically programs a whole flash page of several
  * KiB for each such 512-byte write, so a sync after every small record rewrites the same few sectors over and over and
  * wears the card. Sync only where losing what was written since the last sync would matter, and leave the records in between to

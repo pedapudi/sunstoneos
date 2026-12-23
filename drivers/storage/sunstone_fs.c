@@ -11,7 +11,7 @@ struct ss_fs_file {
     struct ss_fs_file *next_writer;
     size_t pool_slot;
     uint64_t position;
-    uint8_t writable, readable;
+    uint8_t writable, readable, append;
     char path[];
 };
 
@@ -90,9 +90,8 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
         r = fwr_cursor_refresh(fs->volume, &cursor, path);
         if (r) return FAIL(r);
     } else {
-        uint64_t size = 0;
         int is_dir = 0;
-        r = fwr_exists(fs->volume, path, &size, &is_dir);
+        r = fwr_exists(fs->volume, path, NULL, &is_dir);
         if (r != FWR_OK && r != FWR_NOT_FOUND) return FAIL(r);
         int exists = r == FWR_OK;
         if (is_dir) return -EISDIR;
@@ -101,8 +100,6 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
             if (!(flags & SS_O_CREAT) && !exists) return -ENOENT;
             mode = FWR_O_REPLACE;
         } else if (exists) {
-            /* Writing at the start of existing data would overwrite it in place. */
-            if (!(flags & SS_O_APPEND) && size) return -ENOTSUP;
             mode = FWR_O_APPEND;
         } else {
             if (!(flags & SS_O_CREAT)) return -ENOENT;
@@ -140,7 +137,8 @@ int ss_open(struct ss_fs *fs, const char *path, int flags)
             free_idle_slots(fs);
             return r;
         }
-        f->position = f->file.size;
+        f->append = !!(flags & SS_O_APPEND);
+        if (f->append) f->position = f->file.size;
         f->next_writer = *writer;
         *writer = f;
         fs->writer_bytes += f->file.capacity;
@@ -180,6 +178,7 @@ ssize_t ss_write_nowait(struct ss_fs *fs, int fd, const void *data, size_t n)
     if (!f || !f->writable) return -EBADF;
     if (f->file.failed) return -EIO;
     if (!data && n) return -EINVAL;
+    if (f->position != f->file.size) return -ENOTSUP;
     if (n && f->file.size == UINT32_MAX) return -EFBIG;
     if (n > UINT32_MAX - f->file.size) n = (size_t)(UINT32_MAX - f->file.size);
     grow(fs, f, n);
@@ -194,11 +193,19 @@ ssize_t ss_write(struct ss_fs *fs, int fd, const void *data, size_t n)
     if (!f || !f->writable) return -EBADF;
     if (f->file.failed) return -EIO;
     if (!data && n) return -EINVAL;
-    if (n && f->file.size == UINT32_MAX) return -EFBIG;
-    if (n > UINT32_MAX - f->file.size) n = (size_t)(UINT32_MAX - f->file.size);
-    grow(fs, f, n);
+    if (n && f->position == UINT32_MAX) return -EFBIG;
+    if (n > UINT32_MAX - f->position) n = (size_t)(UINT32_MAX - f->position);
     const uint8_t *p = data;
     size_t done = 0;
+    if (n && f->position < f->file.size) {
+        done = (size_t)(f->file.size - f->position);
+        if (done > n) done = n;
+        int r = fwr_overwrite(&f->file, f->position, data, done);
+        if (r) return FAIL(r);
+        f->position += done;
+    }
+    if (done == n) return (ssize_t)done;
+    grow(fs, f, n - done);
     while (done < n) {
         size_t k = fwr_write(&f->file, p + done, n - done);
         done += k;
@@ -237,9 +244,15 @@ ssize_t ss_read(struct ss_fs *fs, int fd, void *out, size_t n)
 {
     struct ss_fs_file *f = get(fs, fd);
     if (!f || !f->readable) return -EBADF;
-    if (f->writable) return 0; /* its position is always its end (ss_lseek) */
     size_t got = 0;
-    int r = fwr_read_cursor(fs->volume, &f->cursor, f->path, f->position, out, n, &got);
+    int r;
+    if (f->writable) {
+        if (f->file.failed) return -EIO;
+        if (!n || f->position == f->file.size) return 0;
+        got = (size_t)(f->file.size - f->position);
+        if (got > n) got = n;
+        r = fwr_read_open(&f->file, f->position, out, got);
+    } else r = fwr_read_cursor(fs->volume, &f->cursor, f->path, f->position, out, n, &got);
     if (r) return FAIL(r);
     f->position += got;
     return (ssize_t)got;
@@ -300,7 +313,7 @@ int64_t ss_lseek(struct ss_fs *fs, int fd, int64_t offset, int whence)
     if (offset > INT64_MAX - base) return -EOVERFLOW;
     if (offset < -base) return -EINVAL;
     int64_t target = base + offset;
-    if (f->writable && (uint64_t)target != f->file.size) return -ESPIPE;
+    if (f->writable && ((uint64_t)target > f->file.size || (f->append && (uint64_t)target != f->file.size))) return -ESPIPE;
     f->position = (uint64_t)target;
     return target;
 }

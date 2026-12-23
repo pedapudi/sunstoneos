@@ -185,7 +185,6 @@ void sfq_functional(struct sfq_env *e, struct sfq_result *r)
     NEED(3, fd);
     uint64_t off = 0;
     for (unsigned i = 0; i < COUNT(FIRST_PIECES); ++i) { NEED(3, write_all(e, fd, SEED_FUNC, off, FIRST_PIECES[i])); off += FIRST_PIECES[i]; }
-    EXPECT(3, ss_file_write(fd, off - 1, src(e), 1) == -ENOTSUP);                            /* a writer takes bytes only at its end */
     NEED(3, ss_file_close(fd));
     EXPECT(3, size_is(tmp, t1));
     EXPECT(4, ss_file_open(tmp, WRITE_NEW) == -EEXIST);                                      /* exclusive create refuses an existing file */
@@ -194,6 +193,7 @@ void sfq_functional(struct sfq_env *e, struct sfq_result *r)
     /* reopen at the end, write more, close */
     fd = ss_file_open(tmp, WRITE_END);
     NEED(5, fd);
+    EXPECT(5, ss_file_write(fd, off - 1, src(e), 1) == -ENOTSUP);  /* append preserves the prefix */
     for (unsigned i = 0; i < COUNT(SECOND_PIECES); ++i) { NEED(5, write_all(e, fd, SEED_FUNC, off, SECOND_PIECES[i])); off += SECOND_PIECES[i]; }
     NEED(5, ss_file_close(fd));
     EXPECT(5, off == t1 + t2 && size_is(tmp, off));

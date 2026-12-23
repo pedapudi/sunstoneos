@@ -413,8 +413,30 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     T(fd >= 3, "reopen append");
     struct ss_stat st; T(ss_fstat(&fs, fd, &st) == 0 && st.size == off + pushed, "fstat size");
     T(ss_close(&fs, fd) == 0, "close again");
-    /* O_TRUNC replaces atomically; O_CREAT on a non-empty file refuses an in-place overwrite. */
-    T(ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT) == -ENOTSUP, "overwrite refused");
+    /* Two partial edges around two complete sectors. */
+    fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_RDWR | SS_O_CREAT);
+    T(fd >= 3 && ss_lseek(&fs, fd, 509, SS_SEEK_SET) == 509, "seek writer");
+    T(ss_write_nowait(&fs, fd, buf, 1) == -ENOTSUP, "no implicit I/O for nowait");
+    uint8_t expected[2048];
+    stream_fill(expected, 5, 0, sizeof expected);
+    memset(expected + 509, 0x91, 1030);
+    uint64_t meta = v.wear.metadata_bytes;
+    data_read_count = 0; log_data_reads = 1;
+    w0 = v.wear.writes;
+    T(ss_write(&fs, fd, expected + 509, 1030) == 1030, "in-place overwrite");
+    log_data_reads = 0;
+    T(v.wear.writes == w0 + 3 && data_read_count == 2, "coalesced data and two edge reads");
+    T(ss_lseek(&fs, fd, 0, SS_SEEK_SET) == 0 && ss_read(&fs, fd, buf, sizeof expected) == sizeof expected &&
+      !memcmp(buf, expected, sizeof expected), "unchanged neighboring bytes");
+    T(!ss_close(&fs, fd) && meta == v.wear.metadata_bytes, "overwrite leaves metadata intact");
+
+    fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY);
+    cut_at = sector_writes + 1;
+    T(ss_write(&fs, fd, buf, 1024) == -EIO && cut_hit, "second sector fails");
+    cut_at = UINT64_MAX; cut_hit = 0;
+    T(ss_fsync(&fs, fd) == -EIO && ss_close(&fs, fd) == -EIO && meta == v.wear.metadata_bytes, "error latched");
+
+    /* O_TRUNC replaces atomically. */
     T(ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL) == -EEXIST, "excl");
     T(ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_EXCL | SS_O_TRUNC) == -EEXIST, "excl trunc");
     fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_WRONLY | SS_O_CREAT | SS_O_TRUNC);
@@ -423,7 +445,14 @@ static int cmd_posix(const char *img, uint64_t base, uint64_t sectors, uint32_t 
     { uint64_t cur; T(!fwr_exists(&v, "/logs/Run-0001.log", &cur, NULL) && cur == off + pushed, "old body visible before fsync"); }
     T(ss_fsync(&fs, fd) == 0 && ss_close(&fs, fd) == 0, "fsync close");
     T(file_equals(&v, "/logs/Run-0001.log", 6, 1500), "new body after fsync");
-    /* The position of a file open for writing is its end, also while its former data is still on the card. */
+    fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_RDWR);
+    w0 = v.wear.writes;
+    T(ss_lseek(&fs, fd, -1, SS_SEEK_END) == 1499 && ss_write(&fs, fd, "a", 1) == 1 &&
+      v.wear.writes == w0 && !ss_fsync(&fs, fd) && v.wear.writes == w0 + 1, "flush retained partial sector");
+    T(ss_lseek(&fs, fd, 1, SS_SEEK_END) == -ESPIPE && ss_lseek(&fs, fd, -2, SS_SEEK_END) == 1498 &&
+      ss_write(&fs, fd, "xyz", 3) == 3 && !ss_close(&fs, fd), "overwrite and extend without holes");
+    size_t copied;
+    T(!fwr_read(&v, "/logs/Run-0001.log", 1498, buf, 4, &copied) && copied == 3 && !memcmp(buf, "xyz", 3), "extension persisted");
     fd = ss_open(&fs, "/logs/Run-0001.log", SS_O_RDWR | SS_O_TRUNC);
     T(fd >= 3 && ss_read(&fs, fd, buf, 16) == 0 && ss_lseek(&fs, fd, 0, SS_SEEK_CUR) == 0, "nothing to read after O_TRUNC");
     T(ss_posix_fallocate(&fs, fd, 0, 700) == 0 && ss_lseek(&fs, fd, 0, SS_SEEK_CUR) == 700 && ss_read(&fs, fd, buf, 16) == 0, "position after posix_fallocate");
