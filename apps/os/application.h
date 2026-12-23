@@ -117,7 +117,6 @@ int os_host_abandon(void);
 /* Wake the USB0 owner (apps/os/usb0-wait.h): after the application's reply. No effect before the owner starts. */
 void os_usb0_notify(void);
 void os_host_delivered(void);
-void os_storage_service(void);
 int os_capture_start(void);
 int os_audio_client_admit(uint32_t);
 #endif

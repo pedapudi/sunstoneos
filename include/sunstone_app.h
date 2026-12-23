@@ -343,8 +343,17 @@ int ss_host_send(const struct ss_host_reply *reply);
  * call, or a device that was in use and has gone. */
 #define SS_USB_NO_DEVICE (-2)
 #define SS_USB_HOST_FAILED (-3)
-/* USB storage: read one 512-byte sector. Repeat the same call until it returns 1 (done), -1 (failed) or
- * SS_USB_NO_DEVICE; 0 means in progress. */
+/* USB storage. Serialize requests across tasks. Repeat the same call while it returns
+ * 0. On 1 it copies the result. Enumerate readable logical units from
+ * index 0 until SS_USB_NO_DEVICE. An ID expires on detach. Read count
+ * adjacent blocks, 1..max_blocks, with bytes equal to count * block_bytes. */
+struct ss_usb_storage_unit {
+    uint64_t id;
+    uint32_t blocks, block_bytes, max_blocks, address, lun;
+};
+int ss_usb_storage_info(unsigned index, struct ss_usb_storage_unit *unit);
+int ss_usb_storage_read(uint64_t id, uint32_t lba, unsigned count, void *data, size_t bytes);
+/* Read one sector of the first readable unit if its blocks are 512 bytes. */
 int ss_storage_read(uint64_t sector, uint8_t data[512]);
 /* USB keyboard: the next boot-protocol report. 1 copied, 0 none, -1 ended, SS_USB_NO_DEVICE without a keyboard. */
 struct ss_key_report {

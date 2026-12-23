@@ -12,7 +12,7 @@ GATE_RUNS = [
 ]
 
 CASES = ['gs-usb', 'gs-usb-fd', 'gs-usb-unplug', 'gs-usb-halt', 'wide-hub', 'nested-acm', 'nested-msc', 'nested-many-luns', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
-         'nested-refused', 'third-tier',
+         'nested-refused', 'third-tier', 'two-disks',
          'bus-hub', 'bus-self-tier', 'bus-refused', 'bus-budget', 'bus-controller-budget', 'bus-leaf-power', 'bus-status-mismatch',
          'bus-bus-tier', 'bus-self-tier-heavy',
          # The OS's host takes any device and gives up one it cannot use.

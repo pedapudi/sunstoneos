@@ -43,7 +43,6 @@ struct board_application {
 #endif
     TaskHandle_t handles[BOARD_SLOT_COUNT];
     atomic_uint fatal,result,watchdog_state,radio_result,radio_bytes;
-    uint8_t sector[512];
     uint8_t dual_result[1088];
     uint8_t ss_result[544];
 };

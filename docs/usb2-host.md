@@ -32,15 +32,21 @@ and self-powered hubs. The OS admits [up to five hub tiers](#usb2-hub-depth-and-
 The storage profile uses one configuration, interface 0, alternate 0, two bulk
 endpoints. The host allocates capacity records using GET MAX LUN and probes
 each reported unit. A stalled GET MAX LUN means one unit. The four-bit LUN
-field allows units 0 through 15. A read selects a unit with a known capacity
-and 512-byte blocks. [USB Mass Storage Bulk-Only Transport 1.0, section 3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf#page=7).
+field allows units 0 through 15. [USB Mass Storage Bulk-Only Transport 1.0, section 3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf#page=7).
+
+The OS enumerates readable units across devices with `ss_usb_storage_info`.
+Each unit has an ID valid until detach, even if another device leaves.
+`ss_usb_storage_read` takes that ID and reads adjacent logical blocks in
+one READ10 command. The controller's 4096-byte transfer buffer holds eight
+512-byte blocks or one 4096-byte block. The OS serializes requests through
+one mailbox. The host model in `checks/usb-host-classes.c` exercises both
+block sizes on two devices sharing a hub. Physical reads remain unverified.
 
 Storage configuration descriptors must contain the standard
 32-byte configuration/interface/endpoint sequence for USB2, or the 44-byte
 sequence with two immediate SuperSpeed endpoint companions for Gen1. The direct
 Gen1 keyboard uses one 40-byte configuration with an immediate interrupt
-endpoint companion. Blocks
-must be 512 bytes.
+endpoint companion.
 The composed software check passes with the actual TinyUSB stack, xHCI core and
 shared resource providers. Physical operation, connector power and independent
 recovery remain unqualified.
@@ -164,7 +170,7 @@ Only the read-only SCSI commands required by enumeration and READ10 are admitted
 Bulk command wrappers and status wrappers have separate ownership. Before the
 class callback runs, the HCD checks actual transfer length, status signature,
 matching tag, data residue and command status. `a733_usb2_read_result` copies
-one sector only after successful data and status completion, within the caller's
+the requested blocks only after successful data and status completion, within the caller's
 absolute deadline and under a fresh attachment observation.
 
 Abort, malformed completion and expiry revoke caller destinations and retain
@@ -654,8 +660,8 @@ bytes in `actual_len`; the core independently verifies a zero-byte STATUS stage.
 The normal-read budget remains four controller commands and 31 transfers in the
 existing composition. Arming recovery scans the fixed three endpoint records
 once per read, with no added MMIO, allocation, lock or copy. Recovery adds at most
-four controller commands, three control requests and one read attempt. Its only
-extra sector write is a 512-byte erase of private storage before retry.
+four controller commands, three control requests and one read attempt.
+The driver clears the private read buffer before retry.
 No polling interval or deadline is extended.
 
 Software evidence under `usb-bot-recovery-20261024/callback` executes the actual
@@ -869,10 +875,10 @@ configuration; so a hub that is refused for its tier or power budget is given up
 descriptor and ends the host when it is refused after the host has marked it a hub. A hub that fails after it is marked
 still ends the host.
 
-Storage the host cannot use stays attached and is not mounted: a device that reports more than 16 logical units, which
-receives no SCSI command, and one with no readable unit, such as a card reader with no card or a disk whose blocks are
-not 512 bytes. The other devices work. The host does not look for a card put in later; unplug the reader and plug it in
-again.
+A device reporting more than 16 logical units receives no SCSI command.
+The host skips units with no medium, unknown capacity or a block size
+outside 1–4096 bytes. Other devices keep working. To detect a card inserted
+after enumeration, reconnect the reader.
 
 Endpoint close and generic bulk clear-halt requests also end the host. The
 bounded READ10 owner has the recovery sequence described above.
