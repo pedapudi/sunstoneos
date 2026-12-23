@@ -349,46 +349,35 @@ def entry_epoch(entry):
         return None
 
 
-def discover(deadline, entry, window=None):
+def discover(udp, listener, deadline, entry, window=None):
     """Answer the asks that name entry's run until its board connects; return the connection and the board's address.
     With window (first, last) in seconds from now, for a card boot, whose board epoch stage 2 stamps and no runner
     prepares: answer the first ask of any run that arrives inside the window, then only that run's; the run answered is
     kept (paired_run) to be compared with the one the board's own result records."""
     opened = now()
     paired = []
-    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    udp.bind(('', PORT))
-    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(('', PORT))
-    listener.listen(1)
     asks = 0
     board = None
-    try:
-        while now() < deadline:
-            ready, _, _ = select.select([udp, listener], [], [], max(0.0, deadline - now()))
-            if udp in ready:
-                data, source = udp.recvfrom(2048)
-                run = int.from_bytes(data[len(ASK):], 'little') if len(data) == len(ASK) + RUN_BYTES else None
-                if window is not None and run is not None and data.startswith(ASK) and not paired and \
-                        window[0] <= now() - opened <= window[1]:
-                    paired.append(run)
-                if len(data) == len(ASK) + RUN_BYTES and data.startswith(ASK) and \
-                        run == (paired[0] if window is not None and paired else entry_epoch(entry) if window is None else -1):
-                    asks += 1
-                    board = source[0]
-                    udp.sendto(ANSWER + data[len(ASK):], source)
-            if listener in ready:
-                connection, source = listener.accept()
-                if board is None or source[0] != board:
-                    connection.close()
-                    continue
-                return connection, board, asks if window is None else {'asks': asks, 'paired_run': paired[0]}
-        raise TimeoutError('no board connected before the deadline; asks answered: %d' % asks)
-    finally:
-        udp.close()
-        listener.close()
+    while now() < deadline:
+        ready, _, _ = select.select([udp, listener], [], [], max(0.0, deadline - now()))
+        if udp in ready:
+            data, source = udp.recvfrom(2048)
+            run = int.from_bytes(data[len(ASK):], 'little') if len(data) == len(ASK) + RUN_BYTES else None
+            if window is not None and run is not None and data.startswith(ASK) and not paired and \
+                    window[0] <= now() - opened <= window[1]:
+                paired.append(run)
+            if len(data) == len(ASK) + RUN_BYTES and data.startswith(ASK) and \
+                    run == (paired[0] if window is not None and paired else entry_epoch(entry) if window is None else -1):
+                asks += 1
+                board = source[0]
+                udp.sendto(ANSWER + data[len(ASK):], source)
+        if listener in ready:
+            connection, source = listener.accept()
+            if board is None or source[0] != board:
+                connection.close()
+                continue
+            return connection, board, asks if window is None else {'asks': asks, 'paired_run': paired[0]}
+    raise TimeoutError('no board connected before the deadline; asks answered: %d' % asks)
 
 
 def frames(connection):
@@ -574,7 +563,10 @@ def serve_ceiling(connection, board, blast_s=CEILING_BLAST_S):
 
 
 def serve(entry, wait_s, ceiling=False, sample_tcp=True, blast_s=CEILING_BLAST_S, down_s=DOWN_S, window=None):
-    connection, board, asks = discover(now() + wait_s, entry, window)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.create_server(('', PORT), backlog=1) as listener:
+        udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        udp.bind(('', PORT))
+        connection, board, asks = discover(udp, listener, now() + wait_s, entry, window)
     connection = Watched(connection)
     connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     connection.settimeout(60)
