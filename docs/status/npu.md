@@ -24,7 +24,9 @@ pair](../npu.md#prepare-the-two-fetch-relu-pair) uses the public ring and
 one fence per submission. Host checks model its interrupts and outputs. [Memory checks](../../checks/npu-memory.py)
 and [MMU checks](../../checks/npu-mmu.py) exercise buffer and translation
 admission. [Idle checks](../../checks/npu-idle-queue.py) cover gating,
-resume and retention. [Owner-event evidence](../evidence/npu-owner-events.jsonl)
+resume and retention. A resident job must reach full idle before its
+deadline even when the interrupt arrives on time. The host model verifies
+that a late idle fails the fence and retains the job. [Owner-event evidence](../evidence/npu-owner-events.jsonl)
 covers notification waits and synchronous timeout. The [host worker
 check](../../checks/event-npu.py) verifies that a failed cancellation
 during MMU recovery reports the I/O error to the waiting caller. A missing

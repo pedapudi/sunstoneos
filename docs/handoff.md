@@ -2,10 +2,10 @@
 
 **22 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
-system, a USB development image or a host model. The CPU and both accelerators ran
-together for a minute and stopped cleanly. Both queues also stayed open
-through CPU cooling. A 1 kHz controller met all 60,000 deadlines through the
-command store in RAM. Task wake latency and fault recovery still need work.
+system, a USB development image or a host model. On port 3-1, 30 fps vision replay and
+1 kHz control met every deadline for one minute while the GPU ran independent
+work. Port 3-3 streamed audio across DMA buffers. Live inputs, external
+timing and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
@@ -109,7 +109,14 @@ a 50 µs goal. The injected timeout
 caught a peer completion pending. Recovery from a stalled GPU with active
 DMA still needs proof.
 
-**Sustained concurrency.** On 3-1 the [1 kHz controller](status/latency.md)
+**Sustained concurrency.** [Vision and control](designs/concurrent-accel.md#vision-and-control)
+completed 1,800 saved frames on 3-1. The slowest took 19.750 ms, including
+13.472 ms in JPEG decode. All 60,000 fresh ADC commands matched replay
+and reached RAM within 80.292 µs. The GPU checked 533,954 jobs. The two
+distinct inputs yield the same model output. Use a live source and a model
+with discriminating outputs before drawing conclusions about accuracy.
+
+In a separate run the [1 kHz controller](status/latency.md)
 waited for a new ADC conversion at each release and wrote 60,000 commands
 to RAM while both accelerators and four memory streams ran. All commands
 matched replay. Wake p99.99 was 5.458 µs. The longest release-to-store
@@ -120,6 +127,11 @@ core raised wake p99.99 above 10 µs. Keep bulk memory workers off that
 core when timing matters. Measure external sensor acquisition and actuator timing
 on the actual application. Keep the default IRQ save unless the linked
 image passes the exception audit.
+
+**Recovery.** A [critical thermal stop](status/power-thermal.md) supersedes
+a pending card reboot even during core parking. The host model covers this
+race. The [early boot watchdog](designs/card-boot-chain.md) still needs
+independent recovery coverage after a watchdog reset.
 
 **Cooling under load.** On 3-3 the [Vulkan admission call](designs/gpu-vulkan-on-board.md)
 started during a 44 °C CPU test trip and returned successfully at NORMAL
@@ -145,8 +157,9 @@ halt still requires sensor shutdown after DMA and CPU retirement.
 Prioritize physical containment and recovery. Defer coordinated clock
 switching during recognition until an application needs it.
 
-**Board results.** Port 3-3 verified the full [8,176-byte mono payload](status/audio.md)
-in internal loopback. On 3-1 two tasks observed the [same RTC alarm](status/buses-rtc.md#rtc-and-watchdog).
+**Board results.** On 3-3 [continuous I2S playback](status/audio.md)
+restarted after cancellation. All 4,096 samples across four periods matched
+in 16 kHz mono internal loopback. On 3-1 two tasks observed the [same RTC alarm](status/buses-rtc.md#rtc-and-watchdog).
 The [JPEG decoder](status/video.md) changed resolution twice in one session.
 The corrected host decoder verified clean shutdown from the saved capture.
 
@@ -237,8 +250,8 @@ more staging memory and raised the longest request from 11.936 to
 or the final identity lookup retired the media without another read or
 interrupt rearm. The owner keeps the earliest
 observed stop deadline through interrupt masking, close and retention.
-The controller drains late read errors before re-identification. Verify physical
-DMA containment separately.
+A failed read retires the session even if the stop prevents recovery
+from starting. Verify physical DMA containment separately.
 
 Follow the [landing workflow](landing.md) for integration. The
 [development flow review](reviews/development-flow.md) explains how to

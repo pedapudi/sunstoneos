@@ -98,6 +98,11 @@ The [AVRCP model](../../checks/bt-avrcp.c) checks a controller credit
 arriving 101 ms after reply submission. The 100 ms reply deadline applies
 until L2CAP accepts the packet. Verify both cases with a physical peer.
 
+The [radio owner check](../../checks/board-radio.c) covers a pending TCP
+accept when Wi-Fi drops. The owner returns an empty result before a later
+close can retire the listener. A fresh SSH command after external link loss
+still needs a controlled access point.
+
 ## Provisioning and status
 
 A provisioned card can join on boot for SSH. If the station has no saved

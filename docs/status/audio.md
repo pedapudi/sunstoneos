@@ -50,7 +50,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 return for each result.
 
 <!-- evidence-table:begin -->
-18 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+19 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -72,4 +72,5 @@ return for each result.
 | `1797978113374110375-4289bbcf` | 2026-12-22 | 3-3 | `5a0543d97659` | returned | passed | run_total 18.295 s, copy_bytes 1028 bytes, copy_ticks 13997 ticks, elapsed_ticks 461310 ticks, samples 514, mismatches 0, leading 0, silent 14, queue_count 227, queue_buffered 72 words, drain_count 292, drain_buffered 0 words |
 | `1797983798661576732-c6d12616` | 2026-12-22 | 3-3 | `da82f77d7ee7` | returned | passed | run_total 18.111 s, copy_ticks 13610, elapsed_ticks 468942, mismatches 0, leading 0, silent 14, queue_count 227, queue_buffered 72 words, drain_count 292, drain_buffered 0 words |
 | `1797996402795870699-4a90291f` | 2026-12-23 | 3-3 | `60b2639ae137` | returned | passed | run_total 18.193 s, samples 4088, silent_words 8, transfer 8192 B, mismatches 0, leading_words 0, elapsed 260179 µs, queued_fifo 72 words, drained_fifo 0 words, drained_count 4152 words |
+| `1798000995892819586-72d6741a` | 2026-12-23 | 3-3 | `b08bb2e22bcc` | returned | passed | run_total 18.317 s, stream_periods 4, period_words 1024, first 1, last 4096, mismatches 0, queue_txcnt 5047, queue_ista 0, queue_buffered_words 72, elapsed 376120 µs |
 <!-- evidence-table:end -->

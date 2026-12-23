@@ -235,6 +235,17 @@ The fixed divider cannot establish external sensor or actuator timing.
 These are observations for one minute on each image. Other OS changes
 between the images also affect timing.
 
+[Vision and control](../designs/concurrent-accel.md#vision-and-control)
+on port 3-1 met both deadlines throughout a minute of saved 1080p input.
+All 1,800 frames matched in at most 19.750 ms. Slot 180 spent 13.472 ms
+in decode, 2.835 ms in conversion, 0.495 ms packing and checking, and
+2.946 ms in NPU submission through result comparison. Wake took 1.958 µs.
+The GPU checked 533,954 sums of vector pairs with gaps up to 221 µs.
+All 60,000 fresh ADC commands matched, with at most 80.292 µs to the RAM
+store. After warmup the system ledger held 92,049,408 bytes and kernel
+heap usage was 269,072 bytes. These counts overlap. See
+[record](../evidence/latency.jsonl) `1798001529039858603-2744ad4f`.
+
 ## Capabilities
 
 | Capability | Status | Key figure | Evidence and design |
@@ -279,7 +290,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-33 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+34 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -316,4 +327,5 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1797967919489347944-14b0d719` | 2026-12-22 | 3-1 | `7f7e2bae5d78` | returned | passed | run_total 82.969 s, paired 60000 wakes, missed 0 reads, mean_cleanup 0.088 µs, mean_prologue 0.151 µs, mean_restore 0.25 µs, mean_save 0.13 µs, mean_select 0.139 µs, mean_service 0.66 µs, mean_to_vector 0.125 µs, wake_p50 1.375 µs, wake_p9999 5.292 µs, wake_max 5.625 µs, read_p50 30.958 µs, read_p9999 107.542 µs, read_max 134.958 µs, wake_over_10us 0 wakes, intervals 60, min_cpu7_register_batches 3725, streams 6.6 GB/s, chase_p50 1055.3 ns, chase_mean 1132.7 ns, chase_p99 2127 ns, gpu 3665.6 jobs/s, npu 86194.8 jobs/s, thermal_rows 481, cpub_peak 64.17 °C, ddr_peak 59.086 °C, npu_peak 57.474 °C, cpul_peak 63.86 °C, gpu_peak 60.512 °C |
 | `1797969165078625989-857e0465` | 2026-12-22 | 3-1 | `b298b57bd87c` | returned | passed | run_total 82.974 s, paired 60000 wakes, matched 60000 commands, skipped 0 releases, late 0 commands, adc_min 4090, adc_max 4095, command_min -128, command_max 600, wake_p50 1.375 µs, wake_p9999 5.542 µs, wake_max 6.917 µs, wake_over_10us 0 wakes, store_p50 30.125 µs, store_p9999 103.208 µs, store_max 135.833 µs, intervals 60, min_cpu7_register_batches 3721, streams 6.59 GB/s, chase_mean 1131.5 ns, gpu 3601.2 jobs/s, npu 86660.4 jobs/s, thermal_rows 481, cpub_peak 60.14 °C, ddr_peak 54.622 °C, npu_peak 53.444 °C, cpul_peak 59.83 °C, gpu_peak 55.986 °C |
 | `1797990247906639000-dd212c2c` | 2026-12-23 | 3-1 | `3016d7520d6d` | returned | passed | run_total 83.127 s, paired 60000 wakes, matched 60000 commands, skipped 0 releases, late 0 commands, adc_min 4091, adc_max 4095, command_min -175, command_max 250, wake_p50 1.292 µs, wake_p9999 5.458 µs, wake_max 6.042 µs, wake_over_10us 0 wakes, store_p50 50.125 µs, store_p9999 298.625 µs, store_max 306.292 µs, intervals 60, min_cpu7_register_batches 3702, streams 6.59 GB/s, gpu 3599.9 jobs/s, npu 86822 jobs/s, thermal_rows 481, highest_temperature 55.924 °C |
+| `1798001529039858603-2744ad4f` | 2026-12-23 | 3-1 | `84e71c4b5e65` | returned | passed | run_total 82.136 s, on_time 1800 frames, late 0 frames, dropped 0 frames, failed 0 frames, oldest 19749.8 µs, oldest_wake 1.958 µs, oldest_decode 13472.3 µs, oldest_scale 2834.88 µs, oldest_pack_check 494.583 µs, oldest_infer 2946.04 µs, matched 60000 commands, skipped 0 releases, late_store 0 commands, control_wake_max 1.208 µs, control_store_max 80.292 µs, gpu 533954 jobs, gpu_gap_max 221 µs, warm_ledger 9.20494e+07 bytes, warm_heap 269072 bytes, warm_c_heap 0 bytes |
 <!-- evidence-table:end -->

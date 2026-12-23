@@ -44,7 +44,10 @@ stop to FEL. During halt the CPU clocks have already closed. The
 loss in that state and verifies the reading survives through orderly
 sensor shutdown. GPU queue admission is reduced during throttling. An open NPU
 can continue with fresh readings at THROTTLE. Its admission expires with
-the readings and a critical stop requests terminal local stop.
+the readings and a critical stop requests terminal local stop. The
+[supervisor check](../../checks/os-stop-supervise.c) verifies that a
+critical trip overrides a card reboot during owner shutdown or core parking.
+The watchdog fallback and reset target follow the same decision.
 [Thermal policy](../thermal.md), [OS owner](../../apps/os/thermal.c)
 
 ## Open work
