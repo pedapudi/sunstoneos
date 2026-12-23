@@ -15,7 +15,8 @@
  *   path in the OS service yet) while giving applications complete 10-bit frames through the same DMA ring.
  *
  * Frames are filled by the hardware into OS memory the application can read; next() hands one over and release()
- * gives it back.
+ * gives it back. The ring holds four frames, or two if memory is scarce. Check info.slots after start.
+ * With two slots, holding a frame prevents further delivery until release.
  *
  * Calls block their task until the OS has done the work. The contract's operations return 1 done, 0 no frame by the
  * deadline (next only), -1 refused or failed; deadlines are absolute microseconds on the precise timer

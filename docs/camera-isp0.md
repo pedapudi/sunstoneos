@@ -6,15 +6,18 @@ output mapping. No current OS image links it. The CSI service uses ISP1
 pass-through for live capture. Neither sensor uses the ISP600 image
 processing path. [Camera integration](camera.md)
 
-## The fixed profile processes one frame from memory
+## Replay processes one frame from memory
 
-The A733 TOP DDR reader supplies a recorded 640 × 480 BGGR12 frame to ISP600
-channel 0. The Bayer samples use little-endian 16-bit containers with a
-1,280-byte stride. The input mapping includes 64 zero bytes for prefetch
-after the 614,400-byte payload. ISP600 uses the pinned default coefficient
-image and leaves optional image processing and automatic exposure, focus
-and white balance disabled. VIPP0 runs at unity. Capture DMA0 writes NV16
-with a 640-byte stride and 307,200 bytes in each plane.
+The A733 TOP DDR reader supplies a recorded BGGR12 frame to ISP600
+channel 0. Pass width and height to `a733_isp0_init` before generating
+parameters. Width must be a multiple of 16 from 192 through 4224 and
+height must be even from 128 through 4224. The input uses little-endian
+16-bit containers with a stride of twice the width. Map `input_map`
+bytes with 64 zero bytes after the payload for prefetch. Each of the two
+NV16 output planes needs `plane_bytes` bytes with a stride equal to
+the width. ISP600 uses the pinned default coefficients with optional
+processing and automatic exposure, focus and white balance disabled.
+VIPP0 runs at unity.
 
 A caller must own TOP, ISP0, VIPP0 and DMA0, set up the VI and IOMMU clocks,
 and keep the input, parameters and output mapped. TOP and camera DMA use
@@ -30,7 +33,8 @@ The [parameter check](../checks/isp0-reference.py) compares the generated
 image with setters from the pinned source. The
 [CPU pixel checker](../tools/isp0-pixel-reference.py) uses FFmpeg for Bayer
 interpolation, color conversion and per-plane error reporting against an
-NV16 capture. Set the color range and allowable component error before a
+NV16 capture. Pass `--width` and `--height` for sizes other than 640 × 480.
+Set the color range and allowable component error before a
 comparison. The available source leaves ISP600 interpolation and rounding
 unspecified, so the independent comparison cannot establish algorithmic
 equivalence by itself. [Initialization provenance](../drivers/camera/isp0-sources.json),
