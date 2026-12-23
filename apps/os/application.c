@@ -185,7 +185,7 @@ unsigned sunstone_deadline_notify_index(void)
 struct os_waiter {
     TaskHandle_t task;
     unsigned gave;
-    enum wake_source { WAIT_TASK, WAIT_TIME, WAIT_USB } source;
+    enum wake_source { WAIT_TASK, WAIT_TIME, WAIT_USB, WAIT_SERIAL } source;
     struct os_waiter *next;
 };
 static struct os_waiter *waiters;
@@ -233,6 +233,11 @@ static void application_quiesce_expired(struct os_quiesce *q)
 }
 static struct os_quiesce application_quiesce={.owner=OS_QUIESCE_APPLICATION,.order=OS_QUIESCE_WORK,
     .step=application_quiesce_step,.expired=application_quiesce_expired};
+static void notify_waiter_from_isr(struct os_waiter *w,long *woken)
+{
+    w->gave=1;
+    vTaskNotifyGiveIndexedFromISR(w->task,SS_NOTIFY_DEADLINE,(BaseType_t *)woken);
+}
 /* The same wake-up from an interrupt handler, for a device whose completion interrupt ends an application task's wait
  * (the header I2C class). The kernel critical section is the one os_wake takes; the notification is given from the ISR and
  * the caller yields at the end of its handler when *woken is set. */
@@ -242,7 +247,7 @@ void os_application_wake_task_from_isr(TaskHandle_t task,long *woken)
     unsigned found=0;
     UBaseType_t mask=taskENTER_CRITICAL_FROM_ISR();
     for(struct os_waiter *w=waiters;w;w=w->next)
-        if(w->task==task){found=1;w->gave=1;vTaskNotifyGiveIndexedFromISR(task,SS_NOTIFY_DEADLINE,(BaseType_t *)woken);}
+        if(w->task==task){found=1;notify_waiter_from_isr(w,woken);}
     if(!found&&task==main_task)atomic_store_explicit(&main_wake_pending,1,memory_order_release);
     taskEXIT_CRITICAL_FROM_ISR(mask);
 }
@@ -478,6 +483,29 @@ int ss_sleep_until(uint64_t until)
         if(result!=SUNSTONE_DEADLINE_NOTIFIED)return result==SUNSTONE_DEADLINE_EXPIRED;
     }while(sunstone_deadline_now_us()<until);
     return 1;
+}
+/* A serial wait covers all ports. Publish before scanning the registered
+ * waits so a task that registers later observes the change in its predicate. */
+static atomic_uint serial_generation;
+uint32_t ss_serial_events(void){return atomic_load_explicit(&serial_generation,memory_order_acquire);}
+static int serial_changed(void *seen){return ss_serial_events()!=*(const uint32_t *)seen;}
+void os_application_serial_changed(void)
+{
+    atomic_fetch_add_explicit(&serial_generation,1,memory_order_release);
+    wake_subscribers(WAIT_SERIAL);
+}
+void os_application_serial_changed_from_isr(long *woken)
+{
+    atomic_fetch_add_explicit(&serial_generation,1,memory_order_release);
+    UBaseType_t mask=taskENTER_CRITICAL_FROM_ISR();
+    for(struct os_waiter *w=waiters;w;w=w->next)
+        if(w->source==WAIT_SERIAL)notify_waiter_from_isr(w,woken);
+    taskEXIT_CRITICAL_FROM_ISR(mask);
+}
+void ss_serial_wait(uint32_t seen,uint32_t wait_us)
+{
+    const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);
+    if(application_wait_event(until,serial_changed,&seen,WAIT_SERIAL,1)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
 }
 void ss_usb_wait_since(uint64_t generation,uint64_t until_us)
 {
