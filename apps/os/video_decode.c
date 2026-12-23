@@ -552,7 +552,7 @@ static int do_decode(const struct vd_call *c,unsigned sequence)
 #ifdef VD_SEQUENCE
     if(sequence){
         vd.seq_job=*(const struct ss_video_decode_sequence *)c->job;
-        if((vd.seq_job.codec==SS_VIDEO_DECODE_H264_VGA?SS_VIDEO_DECODE_H264:vd.seq_job.codec)!=vd.codec||!sequence_ops(vd.codec))return refuse(VD_STEP_DECODE,vd.seq_job.codec);
+        if(vd.seq_job.codec!=vd.codec||!sequence_ops(vd.codec))return refuse(VD_STEP_DECODE,vd.seq_job.codec);
         memset(&vd.seq_done,0,sizeof(vd.seq_done));
         const struct ss_video_decode_sequence *q=&vd.seq_job;
         job=(struct ss_video_decode_jpeg){q->input_base,q->output_base,q->input_offset,q->output_offset,
