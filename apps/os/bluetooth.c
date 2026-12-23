@@ -391,7 +391,13 @@ static void count(_Atomic uint32_t *counter)
 {
     atomic_store_explicit(counter,atomic_load_explicit(counter,memory_order_relaxed)+1,memory_order_relaxed);
 }
-static void wake_reader(void);
+/* A terminal controller state must wake main as well as any worker reading LE events. */
+static void wake_reader(int terminal)
+{
+    TaskHandle_t r=atomic_load_explicit(&ble.reader,memory_order_seq_cst);
+    if(!r||terminal)os_application_wake_main();
+    if(r&&(!terminal||r!=os_application_main_task()))os_application_wake_task(r);
+}
 static void publish(uint32_t state)
 {
     if(state==SS_BLUETOOTH_READY){
@@ -402,8 +408,8 @@ static void publish(uint32_t state)
     atomic_store_explicit(&bt.state,state,memory_order_seq_cst);
     if(state==SS_BLUETOOTH_READY)os_service_ready(OS_SERVICE_BLUETOOTH);
     else if(state==SS_BLUETOOTH_FAILED)os_service_absent(OS_SERVICE_BLUETOOTH);
-    os_application_wake_main();
-    if(state==SS_BLUETOOTH_FAILED)wake_reader();
+    if(state==SS_BLUETOOTH_FAILED)wake_reader(1);
+    else os_application_wake_main();
 }
 static void note(enum fault f,uint32_t detail)
 {
@@ -736,12 +742,6 @@ static void push(void)
     if(used+1>atomic_load_explicit(&bt.counts.events_max,memory_order_relaxed))
         atomic_store_explicit(&bt.counts.events_max,used+1,memory_order_relaxed);
     ble.pushed=1;
-}
-static void wake_reader(void)
-{
-    TaskHandle_t r=atomic_load_explicit(&ble.reader,memory_order_seq_cst);
-    if(r)os_application_wake_task(r);
-    else os_application_wake_main();
 }
 /* A link event, once its kind is not already queued. */
 static int link_event(unsigned i,unsigned kind,unsigned type,struct ss_ble_event **e)
@@ -1741,7 +1741,7 @@ static void serve(void)
     }
     a733_mmio_dsb_sy();
     if(ble.declared)publish_counts();
-    if(ble.pushed){ble.pushed=0;wake_reader();}
+    if(ble.pushed){ble.pushed=0;wake_reader(0);}
     /* A level still asserted after rearm interrupts again at once.
      * Keep the distributor propagation delay outside the critical section. */
     if(bt.rearm&&bt_h4_irq_ready(&bt.hci.transport)){
@@ -1788,7 +1788,7 @@ static int links_ended(void)
         if(k->le.state!=BT_LE_CLOSED){k->le.state=BT_LE_CLOSED;k->le.reason=0x1f;}
         link_end(i);
     }
-    if(ble.pushed){ble.pushed=0;wake_reader();}
+    if(ble.pushed){ble.pushed=0;wake_reader(0);}
     return all;
 }
 /* What the failed start left, back to what the first one found. The queue's positions and the counts stay. */
