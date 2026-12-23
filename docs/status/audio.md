@@ -11,7 +11,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 
 | Path | Evidence and limits |
 | --- | --- |
-| I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation and overrun. It verifies rollback after partial clock setup and failed DMA submission, including a cyclic failure after enable. A channel that ignores disable fails shutdown after a 10 ms drain timeout in the model. The current owner still needs physical qualification. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
+| I2S0 finite and cyclic receive in the integrated OS | The host model exercises the shared DMA0/I2S0 owner, concurrent RAM copies, period delivery, cancellation and overrun. It verifies rollback after partial clock setup and failed DMA submission, including a cyclic failure after enable. A channel that ignores disable fails shutdown after a 10 ms drain timeout in the model. Port 3-3 completed one 2,048-frame mono receive with the pads disabled, closed it and reused DMA0 channel 0 for stereo playback. External samples and cyclic operation still need physical checks. [Owner check](../../checks/dma-audio-owner.py) · [Image check](../../checks/os-image-audio.py) |
 | I2S0 finite output | Applications submit whole 16-bit mono or stereo frames up to 8,176 bytes and can reuse the source immediately. On 3-3, [internal loopback](../i2s.md#internal-playback-check) verified the full 8,176-byte mono payload, 4,096-byte clips in both modes and 257 stereo frames followed by 14 silent words at 16 kHz. The [owner model](../../checks/dma-audio-owner.py) covers source reuse, a single frame, cancellation before and after startup, restart and failed drain. With the pins disabled, 3-3 also verified a concurrent DMA0 copy, cancellation during playback and immediate restart with a different first sample. Header timing and audible output remain open. [Audio records](../evidence/audio.jsonl) |
 | I2S0 continuous output | At 16 kHz, [internal loopback on 3-3](../i2s.md#internal-playback-check) verified cancellation, restart and FIFO drain for 4,096 mono samples and 2,041 stereo frames. The partial stereo period ended with the expected 14 silent words. Flags were clear at queue end and showed underrun at drain. Its onset and header timing remain unverified. |
 | I2S0 internal loopback on port 3-3 | A standalone board diagnostic copied 72 receive periods in three 16 kHz mono, 32-bit rounds and exercised cyclic cancellation, drain and raw-ring overrun. The controller routed its transmit pattern internally. [Audio evidence](../evidence/audio.jsonl) |
@@ -50,7 +50,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 return for each result.
 
 <!-- evidence-table:begin -->
-21 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+22 records in `docs/evidence/audio.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -75,4 +75,5 @@ return for each result.
 | `1798000995892819586-72d6741a` | 2026-12-23 | 3-3 | `b08bb2e22bcc` | returned | passed | run_total 18.317 s, stream_periods 4, period_words 1024, first 1, last 4096, mismatches 0, queue_txcnt 5047, queue_ista 0, queue_buffered_words 72, elapsed 376120 µs |
 | `1798002697794311735-65b784d5` | 2026-12-23 | 3-3 | `6420f67a8928` | returned | passed | run_total 18.334 s, stream_periods 4, first 1, last 4096, mismatches 0, queue_txcnt 4031, queue_ista 0, queue_buffered_words 72, drain_txcnt 4160, drain_ista 80, drain_buffered_words 0, elapsed 320679 µs |
 | `1798004993082480735-2ed0246e` | 2026-12-23 | 3-3 | `bf0ef9b29ea5` | returned | passed | run_total 18.357 s, frames 2041 frames, silent 14 words, queue_txcnt 2011, drain_txcnt 2076, mismatches 0 |
+| `1798006619168099515-21089f6b` | 2026-12-23 | 3-3 | `df939c4b78c3` | returned | passed | run_total 18.492 s, capture 2048 frames, playback 2041 frames, silent 14 words, mismatches 0, queue_txcnt 2011, drain_txcnt 2076 |
 <!-- evidence-table:end -->

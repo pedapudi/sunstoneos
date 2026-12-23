@@ -78,7 +78,10 @@ The controller stayed responsive and the accept list stayed empty.
 Loss of the HCI link and cancellation during Wi-Fi traffic remain open.
 If the headset control channel breaks, the [HFP service](../../apps/os/bluetooth-classic-hfp.c)
 discards queued voice packets during teardown. PCM already delivered to a
-reader remains available. This boundary has host coverage.
+reader remains available. During continuous capture, loss of the audio
+link ends the connection even if the control channel survives. The
+[gateway](../bluetooth-hfp.md) retries after a timeout and waits for
+the peer after a setup refusal. These cases have host coverage.
 
 During a separate 600 s HFP check on 3-3 with an emulated peer, two 30 s
 Wi-Fi uploads overlapped voice activations. The link stayed up. The owner

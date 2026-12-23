@@ -182,7 +182,7 @@ lifetimes within the shared trust domain.
 | `ss_progress()` | One atomic store into the application's supervision record. |
 | `ss_throttled()` | Thermal load hint. |
 | `ss_clock_ready()` | 1 once the CPU clock owner publishes completion of its startup clock work. Read the clock observations for the applied rates. |
-| `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. |
+| `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. After the final read, `ss_capture_close()` releases the samples and headroom and permits another format or playback. |
 | `ss_host_recv(&request, wait_us)`, `ss_host_send(&reply)` | A mailbox for one 16-byte request in the application's range and its reply. The application's declaration bounds each reply's payload. The USB0 owner wakes the waiting task and passes the next request after the previous reply transfers. |
 | `ss_storage_read(sector, data)`, `ss_key_report(&report)` | One 512-byte read from a USB storage device, and the next boot-keyboard report, both served by the OS USB2 owner. |
 | `ss_npu_open(&config)` | Sizes and allocates the NPU's tables and buffers from the ledger, then powers the NPU. Repeat with the same configuration while it returns 0. It returns 1 on success or a negative error. |

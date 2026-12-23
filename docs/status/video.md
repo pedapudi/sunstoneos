@@ -13,7 +13,7 @@ and use the DI301 deinterlacer.
 | VE0 restart with G2D open | Port 3-1 converted 60 alternating 1080p JPEGs across two decoder sessions. G2D reused the same YU12 and RGB surfaces. All guards and checksums matched. | [Replay](display-g2d.md#g2d) measured 33.12 frames/s including validation. |
 | VE0 cold start | Port 3-1 at the vendor 624 MHz operating point | Open configures PLL_VE0 with N=78 and P0=3. A clean close permits a new JPEG open on the board. [PLL design](../designs/video-pll.md) |
 | Baseline JPEG decode | 64 exact 48-by-32 frames under one public API open on port 3-1 | The first owner request took 642.0 µs. Warm application requests took a median of 343.8 µs through pixel publication, with a median of 12.8 µs from trigger to IRQ. The API admits up to 1920 by 1080. [Decoder service](../video-decode-os.md#board-stages) |
-| H.264 decode | On 3-1, two calls on one open each reproduced the 48-by-32 Baseline IDR/P pair in packed YU12. | [Video evidence](../evidence/video.jsonl). Wider profiles have [host coverage](../video-codecs.md#full-codec-support-remains-required). |
+| H.264 decode | Port 3-1 decoded a 640-by-480 Baseline IDR and two dependent P pictures in 6.842 ms from request to final copy. All three matched the packed YU12 reference. Two 48-by-32 pairs also passed on one open. | [Video evidence](../evidence/video.jsonl). The VGA API accepts up to 16 pictures. Sustained decoding and [wider profiles](../video-codecs.md#full-codec-support-remains-required) remain open. |
 | HEVC decode | On 3-1, two calls on one open each reproduced the 640-by-480 Main 8-bit IDR/P pair in packed NV12. | [Video evidence](../evidence/video.jsonl). Each call needs a new IDR and the P start offset. |
 | DI301 WEAVE | Standalone diagnostic on port 3-1 with one exact 640-by-480 NV12 frame | All 460,800 bytes matched. START to IRQ took 1.710 ms. Programming through output copy took 12.138 ms. [DI301 evidence](../evidence/deinterlace-native.jsonl) |
 | DI301 WEAVE and MOTION service | Public API check on port 3-3 with 640-by-480 NV12 inputs and a moving bar | WEAVE recombined alternating rows. MOTION preserved top-field rows, interpolated bottom-field chroma and interpolated bottom-field luma where motion was detected. With fresh history it interpolated all bottom-field luma rows. Output field timing remains open. [OS deinterlacer](../os-device-services.md#di301-deinterlacer) |
@@ -48,8 +48,8 @@ has stopped DMA and returned the output to the CPU.
 
 1. Qualify sustained live JPEG decoding with varying lengths, dimensions
    and buffer growth. Check fault recovery on the board.
-2. Extend H.264 and HEVC to longer runs of dependent pictures. Qualify
-   sustained decode, broader profiles and recovery under load.
+2. Extend HEVC beyond a pair and qualify longer H.264 groups, sustained
+   decode, broader profiles and recovery under load.
 3. Establish the MOTION output's field timing and behavior for both field
    orders. Temporal noise reduction and film detection need service
    interfaces and physical qualification.
@@ -66,7 +66,7 @@ The [video decoder PLL design](../designs/video-pll.md) links to the PLL evidenc
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-34 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+35 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -104,4 +104,5 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1798002898887961672-00657ced` | 2026-12-23 | 3-1 | `b1f29dbf0277` | returned | passed | run_total 18.75 s, pictures 2 frames, idr_irq 414.625 µs, p_irq 388.5 µs |
 | `1798005258372224324-57bb7421` | 2026-12-23 | 3-1 | `008ed95fd990` | returned | passed | run_total 18.442 s, sequences 2, pictures 4 frames, stray_irq 0 |
 | `1798005297827132139-993a98db` | 2026-12-23 | 3-1 | `a5e692dffd6c` | returned | passed | run_total 19.279 s, sequences 2, pictures 4 frames, stray_irq 0 |
+| `1798006386039714287-8a437e2a` | 2026-12-23 | 3-1 | `36f440eaaace` | returned | passed | run_total 19.091 s, pictures 3 frames, idr_irq 663.5 µs, p1_irq 685.167 µs, p2_irq 691.75 µs, request_to_copy 6841.54 µs, stray_irq 0 |
 <!-- evidence-table:end -->

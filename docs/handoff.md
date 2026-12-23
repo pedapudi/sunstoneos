@@ -4,9 +4,10 @@
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On port 3-1, 30 fps vision replay and
 1 kHz control met every deadline for one minute while the GPU ran independent
-work. Port 3-3 drained mono and stereo streams in internal loopback.
-On 3-1 the [decoder API](video-decode-os.md#decode-an-h264-or-hevc-sequence)
-returned two exact picture pairs per open for both H.264 and HEVC. Live inputs, external
+work. Port 3-3 closed a mono capture and reused its DMA channel for
+stereo playback with the header disabled. On 3-1 the [decoder API](video-decode-os.md#decode-an-h264-or-hevc-sequence)
+returned exact pixels for a 640 × 480 H.264 IDR and two dependent P pictures.
+Rebuild callers for the larger `ss_video_decode_sequence_done` result. Live inputs, external
 timing and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
@@ -174,7 +175,8 @@ On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md).
 The main task cancelled playback, waited for retirement and started a
 second clip. Every sample matched in internal loopback. The submitting
 task can use `ss_i2s_wait_until` for capture, playback or cancellation.
-Use `ss_i2s_write_last` for the final full or partial period. Internal
+Call `ss_capture_close()` before changing capture format or switching to
+playback. Use `ss_i2s_write_last` for the final full or partial period. Internal
 loopback verified a final 505 stereo frames and 14 silent words. Check
 the last frame and clock timing on the header with an external receiver.
 [PCM readers](designs/app-abi.md#replay-recorded-pcm-independently-of-i2s-capture)
@@ -194,7 +196,7 @@ was removed. The fourth returned with a new identity. [Physical testing](https:/
 still needs both hubs, simultaneous traffic and a device reset under load.
 [CAN](can.md) needs physical peers for USB candleLight, serial SLCAN and
 SPI3 MCP2515. The host model covers a 64-byte CAN FD frame at 500 kbit/s
-nominal and 2 Mbit/s data using the adapter’s base clock and nominal limits.
+nominal and 2 Mbit/s data. Readers see overflow even if no more frames arrive.
 The [USB and SSH consoles](designs/system-information.md) share `df` and
 [Wi-Fi settings](status/radio.md#provisioning-and-status). Host checks
 cover TCP end of stream versus failure, [Bluetooth stream closure and
@@ -206,8 +208,8 @@ reader and writer tasks.
 
 **Integration.** Host checks cover new routes on DHCP renewal and a fresh
 TCP connection after lease loss. The stack drops frames queued under the
-old address. Other checks cover a broken headset control channel and
-invalid FAT32 links. Physical SD read recovery remains open.
+old address. Other checks cover invalid FAT32 links and recovery
+when continuous headset audio ends with the control channel still open. Physical SD read recovery remains open.
 Do not infer DMA retirement from reserved IDST bits.
 
 1. **Recover SSH after Wi-Fi loss.** Use a controlled access point and

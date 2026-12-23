@@ -25,8 +25,11 @@ also sees completion that arrived before registration.
 A request returns pending until the owner has copied enough 4,096-byte periods
 to cover `max_frames` and stopped the channel. The reported byte length covers
 only the requested frames. Repeating a completed sequence returns its result
-until a later sequence claims the buffer. The same public ABI can select
-recorded PCM replay at open. Bluetooth HFP supplies PCM through a separate
+until a later sequence claims the buffer or `ss_capture_close()` releases
+it. Close returns 0 while a request is pending. After a successful close
+the same task can open another format, start at sequence 1 or play audio.
+[Recorded PCM replay](designs/app-abi.md#replay-recorded-pcm-independently-of-i2s-capture)
+has its own reader. Bluetooth HFP supplies PCM through a separate
 Classic Bluetooth event interface. [Capture implementation](../apps/os/capture.c)
 · [Application ABI](../include/sunstone_app.h) · [HFP interface](bluetooth-hfp.md)
 

@@ -86,9 +86,8 @@ the stop before restarting.
 ## Internal playback check
 
 The [loopback application](../apps/i2s-loopback/main.c) sends signed 16-bit
-samples at 16 kHz. The diagnostic image leases PB5, PB6 and PB7 with their
-muxes disabled. It connects DOUT0
-to DIN0 inside I2S0 using LOOP (A733 User Manual §17.1.8.1). DMA0 channel 2
+samples at 16 kHz. The image disables the pin muxes on PB5 and PB6, PB7 during
+playback and PB8 during capture. Playback connects DOUT0 to DIN0 inside I2S0 using LOOP (A733 User Manual §17.1.8.1). DMA0 channel 2
 captures a padded clip or four stream periods in the unused half of the
 playback allocation. The owner arms receive before transmit and enables
 both directions together. It stops receive at queue end and retires both
@@ -112,8 +111,11 @@ four periods, zero mismatches and the requested channel count.
   the integers 1 through 4,096. The eight silent words fall outside the
   receive window. [Mono loopback evidence](evidence/audio.jsonl) includes
   the final sample and drain (record `1798002697794311735-65b784d5`).
-- With both `stream` and `stereo`, playback sends three periods of 512
-  frames and a final 505 frames. Left samples are positive odd numbers
+- With both `stream` and `stereo`, the app first receives one 4,096-byte
+  mono period and calls `ss_capture_close()`. The disabled input has no
+  specified sample values. The [capture and playback record](evidence/audio.jsonl)
+  is `1798006619168099515-21089f6b`. The timer covers playback alone.
+  Stereo playback sends three periods of 512 frames and a final 505 frames. Left samples are positive odd numbers
   and right samples are negative even numbers, from (1, −2) through
   (4081, −4082). Six padding words and eight silent words fill the
   receive window. Check for `silent` equal to 14. See [stereo loopback
