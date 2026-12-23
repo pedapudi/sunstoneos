@@ -14,9 +14,13 @@ def decode(payload):
     if len(payload) != HEADER.size + CAPACITY * DEVICE.size:
         raise ValueError('Expected a complete fixed-size USB inventory')
     result = dict(zip(FIELDS, HEADER.unpack_from(payload)))
-    if result['version'] != 3 or result['flags'] & ~7:
+    if result['version'] != 3 or result['flags'] > 8:
         raise ValueError('Unsupported USB inventory format')
-    if result['slot_capacity'] != CAPACITY or result['count'] > CAPACITY:
+    result['host_failed'] = result['flags'] == 8
+    if result['host_failed']:
+        if result['count']:
+            raise ValueError('Failed USB host reported configured devices')
+    elif result['slot_capacity'] != CAPACITY or result['count'] > CAPACITY:
         raise ValueError('USB inventory capacity or device count disagrees with the record layout')
     end = HEADER.size + result['count'] * DEVICE.size
     entries = payload[HEADER.size:end]
@@ -25,11 +29,13 @@ def decode(payload):
     result['typec_attachment'] = bool(result['flags'] & 1)
     result['controller_capabilities_read'] = bool(result['flags'] & 2)
     result['controller_capacity_check'] = ('reported' if result['controller_capabilities_read'] else
-                                           'unavailable before Type-C attachment')
+                                           'unavailable')
     return result
 
 
 def failures(result):
+    if result['host_failed']:
+        return ['USB host failed before the inventory completed']
     if not result['controller_capabilities_read']:
         if result['typec_attachment'] or result['devices']:
             return ['The host observed an attachment without reading xHCI capabilities']
