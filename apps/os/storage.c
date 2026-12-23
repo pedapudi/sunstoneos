@@ -13,7 +13,7 @@
  * One worker task owns the mounted volume and every file and directory descriptor. SSH, the shell, the Wi-Fi and
  * Bluetooth settings and the application reach the volume through its queue; none of them mounts, unmounts or closes
  * it. The worker's first work is the startup pass: open the device, mount the volume (a dirty volume is recovered here,
- * once, by this owner), read the board name and the Wi-Fi networks. The volume serves for as long as the OS runs: SSH
+ * once, by this owner), read the device options and the Wi-Fi networks. The volume serves for as long as the OS runs: SSH
  * and the shell use it after an application has ended. Only the OS stop retires the service (storage_quiesce_step):
  * the queue drains, every descriptor closes and the volume is unmounted clean. Between bursts of writes the worker also
  * marks the volume clean when its queue drains (checkpoint_drained), since the board is normally switched off by removing power.
@@ -26,6 +26,7 @@
  * A client may leave a request running when it goes away (an SSH channel that disconnects). Its copied operands and
  * its reserved close record then outlive it. */
 #include "storage.h"
+#include "device-boot.h"
 #include "quiesce.h"
 #include "sd_hw.h"
 #include "sunstone_log.h"
@@ -554,6 +555,42 @@ static int mount_card(void)
     return 1;
 }
 
+/* The longest valid list plus one byte to detect truncation. A mistake discards the entire list. */
+static unsigned disabled_devices(void)
+{
+    const char *path = card.ram ? "/input/boot.txt" : "/sunstone/boot.txt";
+    char file[sizeof "disable=display,camera,pcie,deinterlace\r\n"];
+    size_t n = 0;
+    int rc = fwr_read(&card.volume, path, 0, file, sizeof file, &n);
+    if (rc == FWR_NOT_FOUND) return 0;
+    if (rc != FWR_OK || n == sizeof file) goto invalid;
+    if (n && file[n-1] == '\n') {
+        --n;
+        if (n && file[n-1] == '\r') --n;
+    }
+    file[n] = 0;
+    if (strlen(file) != n || strncmp(file, "disable=", 8)) goto invalid;
+    unsigned disabled = 0;
+    char *name = file + 8;
+    for (;;) {
+        char *next = strchr(name, ',');
+        if (next) *next++ = 0;
+        unsigned flag;
+        if (!strcmp(name, "display")) flag = OS_DISABLE_DISPLAY;
+        else if (!strcmp(name, "camera")) flag = OS_DISABLE_CAMERA;
+        else if (!strcmp(name, "pcie")) flag = OS_DISABLE_PCIE;
+        else if (!strcmp(name, "deinterlace")) flag = OS_DISABLE_DEINTERLACE;
+        else goto invalid;
+        if (disabled & flag) goto invalid;
+        disabled |= flag;
+        if (!next) return disabled;
+        name = next;
+    }
+invalid:
+    os_log_milestone("boot.txt ignored");
+    return 0;
+}
+
 /* What the board remembers of its last join, for the radio owner (apps/os/wifi-card.h os_last_join_load). */
 /* The board's locale (apps/os/os-locale.h), for the radio's first scan. */
 static void locale(void)
@@ -652,6 +689,7 @@ static void storage_worker(void *unused)
         admitting = clean = true;
         taskEXIT_CRITICAL();
     }
+    os_device_tasks_start(mount ? disabled_devices() : 0);
     wifi_networks();
     publish(mount_status == 1 ? MOUNTED : ABSENT);
     for (;;) {

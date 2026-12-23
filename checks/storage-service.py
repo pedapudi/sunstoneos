@@ -15,7 +15,7 @@ from ssh import CARD_BASE, card_image
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['checks/storage-service.c', 'checks/ssh.py', 'checks/host_rtos.py', 'checks/host',
-                'apps/os/storage.c', 'apps/os/storage.h', 'apps/os/owner-memory.h', 'apps/os/board-name.c', 'include/sunstone_board_name.h',
+                'apps/os/storage.c', 'apps/os/storage.h', 'apps/os/device-boot.h', 'apps/os/owner-memory.h', 'apps/os/board-name.c', 'include/sunstone_board_name.h',
                 'include/sunstone_file_request.h', 'apps/os/volume.c', 'apps/os/volume.h', 'network/ssh/ssh_identity.h',
                 'network/ssh/ssh_identity.c', 'network/ssh/ssh_auth.c', 'network/ssh/ssh_crypto.c',
                 'network/ssh/ssh.h', 'network/ssh/ssh_internal.h', 'drivers/storage/fat32_rw.c', 'drivers/storage/sunstone_fs.c',

@@ -6,6 +6,7 @@
 #include "os-task.h"
 #include "os-services.h"
 #include "storage.h"
+#include "device-boot.h"
 #include "ssh_identity.h"
 #include "volume.h"
 #include "ssh_internal.h"
@@ -219,11 +220,20 @@ int os_owner_private_memory_release(void *memory)
     return 1;
 }
 
+static unsigned starts, disabled, ignored;
+void os_device_tasks_start(unsigned flags)
+{
+    assert(!starts && !os_storage_settled() && wifi_state == 1);
+    ++starts;
+    disabled = flags;
+}
+
 /* The boot milestones of a mount (apps/os/storage.c): "volume probed" once the boot sector is read, then "volume
  * mounted" once the volume is mounted, never on a failed mount. */
 static unsigned card_probed, card_mounted;
 void os_log_milestone(const char *event)
 {
+    if (!strcmp(event, "boot.txt ignored")) { ++ignored; return; }
     if (!strcmp(event, "volume probed")) { assert(card_probed == card_mounted); ++card_probed; return; }
     assert(!strcmp(event, "volume mounted") && card_probed == card_mounted + 1);
     ++card_mounted;
@@ -640,6 +650,8 @@ static void card_config(void *mode)
         assert(wifi_state == 2 && !wifi_records);   /* no /sunstone/wifi yet: the radio's wait still ends */
         assert(!f->mkdir(f->ctx, "/sunstone"));
         assert(!f->mkdir(f->ctx, "/sunstone/ssh"));
+        const char *options = prepare ? "disable=display,camera\r\n" : "disable=display,unknown\n";
+        assert(!os_storage_file_replace("/sunstone/boot.txt", "/sunstone/.boot.tmp", options, strlen(options)));
         if (prepare) {
             static const char temp[] = "/sunstone/.name.tmp";
             static const char label[] = "setup-fixture\n";
@@ -780,6 +792,10 @@ int main(int argc, char **argv)
     /* Run at OS_PRIORITY_STORAGE (the highest caller priority, e.g. board-radio) so two queued async submits stay
      * pending in this single-core host model until finish() blocks, exercising cancel-while-queued in transfer_pair(). */
     host_rtos_run(files ? run : card_config, (void *)mode, OS_PRIORITY_STORAGE, 100000);
+    assert(starts == 1);
+    const bool configured = !strcmp(mode, "create") || !strcmp(mode, "reuse") || !strcmp(mode, "next-boot");
+    assert(disabled == (configured ? OS_DISABLE_DISPLAY | OS_DISABLE_CAMERA : 0));
+    assert(ignored == (!strcmp(mode, "invalid")));
     /* The bench volume took the writes in memory; the card image is untouched. */
     if (bench) assert(memcmp(original, ram_volume, sectors * FWR_SECTOR) && !writes);
     free(original);
