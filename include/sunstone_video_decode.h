@@ -55,11 +55,21 @@ int ss_video_decode_done(struct ss_video_decode_done *out);
  *
  * H.264 Baseline admits a 48 by 32 IDR and optional P picture, at most 8192
  * bytes total and 4096 per slice. Set first_picture_bytes to zero. Each packed YU12 picture
- * takes 2304 bytes. HEVC Main admits a 640 by 480 IDR and P pair, at most
+ * takes 2304 bytes.
+ *
+ * The H.264 image also accepts SS_VIDEO_DECODE_H264_VGA. Concatenate a
+ * 640 by 480 Baseline IDR and up to 15 progressive P pictures, each referencing
+ * the preceding picture. Each access unit starts with the same SPS and PPS
+ * (four-byte start code on the SPS) and takes at most 524288 bytes. Number
+ * pictures from zero without gaps. Set first_picture_bytes to zero. Each
+ * packed YU12 picture takes 460800 bytes. Close before changing sizes.
+ *
+ * HEVC Main admits a 640 by 480 IDR and P pair, at most
  * 262144 bytes per picture including headers. Set first_picture_bytes to the offset of the P start
  * code within the stream. Each packed NV12 picture takes 460800 bytes.
- * Both require one slice per picture and the parser's supported syntax. */
-enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265 };
+ * All require one slice per picture and the parser's supported syntax. */
+enum { SS_VIDEO_DECODE_H264=264, SS_VIDEO_DECODE_HEVC=265, SS_VIDEO_DECODE_H264_VGA=2641 };
+#define SS_VIDEO_DECODE_MAX_PICTURES 16
 struct ss_video_decode_sequence {
     uint64_t input_base, output_base;
     uint64_t input_offset, output_offset;
@@ -73,7 +83,7 @@ struct ss_video_decode_frame {
 struct ss_video_decode_sequence_done {
     uint32_t pictures, picture_bytes, stray; /* stray decoder interrupts since boot */
     uint64_t requested;
-    struct ss_video_decode_frame frame[2];
+    struct ss_video_decode_frame frame[SS_VIDEO_DECODE_MAX_PICTURES];
 };
 /* Pictures start at output_offset and follow each other without padding.
  * Supply a separate writable out until return. Only 1 publishes the answer.
