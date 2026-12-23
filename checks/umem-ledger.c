@@ -394,7 +394,7 @@ static void case_handoff(void)
 }
 
 /* A model address space: records its mappings. */
-struct fake_space { unsigned maps, unmaps, flushes; int busy; uint64_t next; };
+struct fake_space { unsigned maps, unmaps, flushes; int busy; uint64_t next; int fail_unmap, fail_flush; };
 static int fs_map(void *s, const struct umem_buf *b, uint64_t o, uint64_t n, unsigned prot, uint64_t *a)
 {
     (void)prot; (void)n;
@@ -402,8 +402,20 @@ static int fs_map(void *s, const struct umem_buf *b, uint64_t o, uint64_t n, uns
     *a = f->next + o; f->next += b->bytes + UMEM_PAGE;
     return 0;
 }
-static int fs_unmap(void *s, uint64_t a, uint64_t n) { (void)a; (void)n; ++((struct fake_space *)s)->unmaps; return 0; }
-static int fs_flush(void *s, uint64_t a, uint64_t n) { (void)a; (void)n; ++((struct fake_space *)s)->flushes; return 0; }
+static int fs_unmap(void *s, uint64_t a, uint64_t n)
+{
+    (void)a; (void)n;
+    struct fake_space *f = s;
+    ++f->unmaps;
+    return f->fail_unmap;
+}
+static int fs_flush(void *s, uint64_t a, uint64_t n)
+{
+    (void)a; (void)n;
+    struct fake_space *f = s;
+    ++f->flushes;
+    return f->fail_flush;
+}
 static int fs_quiesced(void *s) { return !((struct fake_space *)s)->busy; }
 static const struct umem_space_ops cpu_ops = {UMEM_SPACE_CPU, fs_map, fs_unmap, fs_flush, 0};
 static const struct umem_space_ops dev_ops = {UMEM_SPACE_DEVICE, fs_map, fs_unmap, fs_flush, fs_quiesced};
@@ -413,7 +425,7 @@ static void case_maps(void)
     model_reset(UMEM_MIN_CELLS);
     struct umem_buf a;
     struct umem_request r = req(4 * MIB, 1);
-    struct fake_space cpu = {0, 0, 0, 0, 0x4000}, npu = {0, 0, 0, 0, 0x100000};
+    struct fake_space cpu = {.next = 0x4000}, npu = {.next = 0x100000};
     CHECK(umem_alloc(&ledger, &r, &a) == 0, "alloc", 0, 0);
     uint64_t va;
     CHECK(umem_map(&ledger, &a, &cpu_ops, &cpu, 0, a.bytes, UMEM_PROT_READ, &va) == UMEM_BUSY, "mapping before ready", 0, 0);
@@ -428,10 +440,18 @@ static void case_maps(void)
     npu.busy = 1;
     CHECK(umem_unmap(&ledger, &a, &dev_ops, &npu, 0x100000 + MIB) == UMEM_BUSY && npu.unmaps == 0, "unmap waits for quiesce", 0, 0);
     npu.busy = 0;
-    CHECK(umem_unmap(&ledger, &a, &dev_ops, &npu, 0x100000 + MIB) == 0 && npu.unmaps == 1 && npu.flushes == 1, "unmap", 0, 0);
+    npu.fail_flush = 1;
+    CHECK(umem_unmap(&ledger, &a, &dev_ops, &npu, dva) == UMEM_HW && umem_free(&ledger, &a) == UMEM_BUSY,
+          "failed flush still pins the buffer", 0, 0);
+    npu.fail_flush = 0;
+    CHECK(umem_unmap(&ledger, &a, &dev_ops, &npu, dva) == 0 && npu.unmaps == 1 && npu.flushes == 2, "retry only the flush", 0, 0);
     CHECK(umem_unmap(&ledger, &a, &dev_ops, &npu, 0x100000 + MIB) == UMEM_NOT_OWNED, "second unmap", 0, 0);
     CHECK(umem_device_maps(&ledger, &a) == 0, "no device mapping after the unmap", 0, 0);
-    CHECK(umem_free(&ledger, &a) == 0 && cpu.unmaps == 1 && cpu.flushes == 1, "free unmaps the cpu mapping", cpu.unmaps, 0);
+    cpu.fail_unmap = 1;
+    CHECK(umem_free(&ledger, &a) == UMEM_HW && !cpu.flushes && umem_ready(&ledger, &a),
+          "failed CPU unmap keeps the allocation", 0, 0);
+    cpu.fail_unmap = 0;
+    CHECK(umem_free(&ledger, &a) == 0 && cpu.unmaps == 2 && cpu.flushes == 1, "free unmaps the cpu mapping", cpu.unmaps, 0);
     CHECK(umem_device_maps(&ledger, &a) == UMEM_NOT_OWNED, "device mappings of a freed buffer", 0, 0);
     /* The CPU wrote it through the mapping, so the extent frees dirty and the next owner's buffer is cleaned. */
     struct umem_buf b;
@@ -442,13 +462,13 @@ static void case_maps(void)
 
 /* Another core frees the buffer, and may get its memory again, while a mapping is added or removed. */
 static struct umem_buf raced, reused;
-static struct fake_space raced_cpu = {0, 0, 0, 0, 0x4000};
+static struct fake_space raced_cpu = {.next = 0x4000};
 static void free_raced(void) { CHECK(umem_free(&ledger, &raced) == 0, "the other core frees", 0, 0); }
 static void reuse_raced(void)
 {
     uint64_t va;
     free_raced();
-    raced_cpu = (struct fake_space){0, 0, 0, 0, 0x4000};   /* an identity map gives the same memory the same address */
+    raced_cpu = (struct fake_space){.next = 0x4000};   /* an identity map gives the same memory the same address */
     CHECK(alloc_ready(req(4 * MIB, 1), &reused) == 0 && reused.cell == raced.cell && reused.base == raced.base, "same memory", 0, 0);
     CHECK(umem_map(&ledger, &reused, &cpu_ops, &raced_cpu, 0, reused.bytes, UMEM_PROT_READ, &va) == 0, "its new mapping", 0, 0);
 }
@@ -595,7 +615,7 @@ static void case_trim_largest(void)
     mark(base + 6 * MIB, bytes - 6 * MIB, 0);
     CHECK(umem_check(&ledger) == 0, "check", umem_check(&ledger), 0);
     CHECK(umem_trim(&ledger, &b, 8 * MIB) == UMEM_INVALID && umem_trim(&ledger, &b, 4097) == UMEM_INVALID, "trim cannot grow or misalign", 0, 0);
-    struct fake_space sp = {0, 0, 0, 0, 0x4000};
+    struct fake_space sp = {.next = 0x4000};
     uint64_t va;
     CHECK(umem_map(&ledger, &b, &cpu_ops, &sp, 0, 4096, UMEM_PROT_READ, &va) == 0, "map", 0, 0);
     CHECK(umem_trim(&ledger, &b, 4 * MIB) == UMEM_BUSY, "no trim of a mapped buffer", 0, 0);
