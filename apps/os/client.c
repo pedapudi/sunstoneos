@@ -166,6 +166,7 @@ static void usb_inventory_snapshot(void)
     inventory.version=3;
     inventory.flags=(board.host.platform.attachment.generation?1u:0u)|(x->cap_slots&&x->cap_ports?2u:0u);
     if(os_usb_service_attached()&OS_USB_KEYBOARD)inventory.flags|=4u;
+    if(!inventory.flags)inventory.flags=atomic_load_explicit(&os_usb_owner_wakes.look,memory_order_acquire);
     inventory.revision=board.host.platform.revision;
     inventory.max_slots=x->cap_slots;inventory.max_ports=x->cap_ports;
     inventory.slots=x->event_trbs?a733_xhci_device_count(x):0;inventory.root_port=x->usb2_port;

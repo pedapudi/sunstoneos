@@ -36,7 +36,7 @@ cases = ['ready', 'no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint
 ATTACHED = ('attached-mounted', 'attached-mounts-later', 'attached-no-mount')
 # Fixed array with a high-speed hub and a keyboard on its second port.
 INVENTORY_RESULTS = {
-    'inventory-empty': struct.pack('<14I', 3, 0, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 254, 0).ljust(1580, b'\0'),
+    'inventory-empty': struct.pack('<14I', 3, 0x190, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 254, 0).ljust(1580, b'\0'),
     'inventory-attached': (struct.pack('<14I', 3, 7, 0x31a, 64, 2, 64, 1, 3, 767, 127, 31, 508, 254, 2) +
                            struct.pack('<IBBBBHH', 0, 1, 127, 3, 9, 0x1234, 1) +
                            struct.pack('<IBBBBHH', 2, 2, 1, 1, 0, 0x1234, 2)).ljust(1580, b'\0'),
@@ -221,6 +221,7 @@ for case in cases:
             assert failures({**inventory, 'max_slots': 63})
         else:
             assert not inventory['devices'] and not inventory['keyboard_mounted']
+            assert inventory['last_cc'] == ['Rd', 'Ra'] and inventory['typec_restarts'] == ['classification']
     elif expected == 'finished':
         size = image.sizes['a733_usb2_device_report']
         header = bytes([1, 1, DEVICE_ID, 0]) + (0x31a).to_bytes(4, 'little')

@@ -10,11 +10,17 @@ FIELDS = ('version', 'flags', 'revision', 'max_slots', 'max_ports', 'slots', 'ro
 DEVICE_FIELDS = ('route', 'slot', 'address', 'speed', 'device_class', 'vendor_id', 'product_id')
 
 
+# a733_typec.dropped records the checks that sent the provider back to LOOK.
+DROPS = ('classification', 'debounce_open', 'debounce_changed', 'other_pin_changed',
+         'open_before_power', 'vbus_rise_or_detach', 'active_detach')
+
+
 def decode(payload):
     if len(payload) != HEADER.size + CAPACITY * DEVICE.size:
         raise ValueError('Expected a complete fixed-size USB inventory')
     result = dict(zip(FIELDS, HEADER.unpack_from(payload)))
-    if result['version'] != 3 or result['flags'] > 8:
+    flags = result['flags']
+    if result['version'] != 3 or flags > 0x7fff or (flags > 7 and flags != 8 and flags & 15):
         raise ValueError('Unsupported USB inventory format')
     result['host_failed'] = result['flags'] == 8
     if result['host_failed']:
@@ -22,6 +28,10 @@ def decode(payload):
             raise ValueError('Failed USB host reported configured devices')
     elif not 1 <= result['slot_capacity'] <= CAPACITY or result['count'] > result['slot_capacity']:
         raise ValueError('USB inventory capacity or device count disagrees with the record layout')
+    if flags >> 8:
+        pins = ('open', 'Rd', 'Ra', 'invalid')
+        result['last_cc'] = [pins[(flags >> shift) & 3] for shift in (4, 6)]
+        result['typec_restarts'] = [step for i, step in enumerate(DROPS) if flags & (256 << i)]
     end = HEADER.size + result['count'] * DEVICE.size
     entries = payload[HEADER.size:end]
     result['devices'] = [dict(zip(DEVICE_FIELDS, entry)) for entry in DEVICE.iter_unpack(entries)]

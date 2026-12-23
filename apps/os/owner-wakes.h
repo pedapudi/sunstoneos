@@ -5,7 +5,7 @@
 #define SUNSTONE_OS_OWNER_WAKES_H
 #include <stdatomic.h>
 #include <stdint.h>
-struct os_usb_owner_wakes { atomic_uint_fast64_t typec, power, host; };
+struct os_usb_owner_wakes { atomic_uint_fast64_t typec, power, host; atomic_uint look; };
 extern struct os_usb_owner_wakes os_usb_owner_wakes;
 /* The typec, power and host counts, the FUSB302 Device ID the provider read (0 before its ID state), then the
  * provider's last CC classification: CC1 in bits 1:0 and CC2 in bits 3:2 (0 open, 1 Rd, 2 Ra), the candidate polarity
