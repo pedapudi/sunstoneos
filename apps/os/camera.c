@@ -113,8 +113,10 @@ static const struct twi twi9={UINT32_C(0x02519000),CCU+0xea4,52,100000,A733_CLOC
  * the pins and their return, the register-lock updates of the CSIC's gates and resets, the settles of the PLL, the TWI
  * and the sensor's stop. Probing both polarities can take five PWDN writes in addition to the four clock and pin
  * lease operations. The 150 ms includes 52 ms of holds and six chip-ID reads of up to 10 ms each.
- * A start adds the time its caller gave it. */
-#define CAMERA_BOUND_US (OS_OWNER_POWER_US+(4u+5u)*OS_OWNER_LEASE_US+12u*OS_OWNER_LOCK_US+150000u)
+ * A cold open locks the register bank for 2 bus gates, 7 resets, 10 PLL updates, 9 releases, 2 TWI updates and
+ * the sensor clock. A late failure also needs the 7 resets and 3 PLL updates in teardown. A start adds the time
+ * its caller gave it. */
+#define CAMERA_BOUND_US (OS_OWNER_POWER_US+(4u+5u)*OS_OWNER_LEASE_US+(31u+10u)*OS_OWNER_LOCK_US+150000u)
 static struct os_owner owner={.bound_us=CAMERA_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(camera, owner_tcb);

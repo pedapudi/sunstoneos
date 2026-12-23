@@ -616,7 +616,7 @@ static void test_retained(const char *failure)
 
 int main(int argc,char **argv)
 {
-    assert(os_camera_start()==1&&owner.bound_us>=OS_OWNER_POWER_US+6u*OS_OWNER_LEASE_US);
+    assert(os_camera_start()==1);
     assert(!owner.task&&os_camera_launch()==1&&owner.task==&owner_tcb);
     if(argc==2){test_retained(argv[1]);return 0;}
     /* An open that fails starts the service and does not make it ready; a refusal that left nothing held is no fault. */
@@ -801,6 +801,8 @@ int main(int argc,char **argv)
         assert((os_owner_rd(PLL_VIDEO0)&UINT32_C(0xfc70ffe2))==PLL_WORD_324&&!(get(PLL_VIDEO0+12)&UINT32_C(0x0a000000)));
         assert(cstart(640,480)==1&&cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1);
         assert(camera.ops->stop(camera.context,0)==1&&ss_csi_camera_close()==1);
+        /* A failed open can also need every clock update from cold start through teardown. */
+        assert(owner.bound_us>=OS_OWNER_POWER_US+ccu_writes*OS_OWNER_LOCK_US+9u*OS_OWNER_LEASE_US);
         assert(!(get(PLL_VIDEO0)&UINT32_C(0xbc000000))&&(get(PLL_VIDEO0)&BIT(30))&&!clock_held);
     }
     /* A lock that never comes: open fails after the vendor's 100 reads, the PLL is turned off again, nothing is held. */
