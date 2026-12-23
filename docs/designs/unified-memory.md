@@ -167,11 +167,14 @@ zeros before publication.
 ### Concurrency
 
 Acquire, release and policy conversion take one ledger lock, the kernel critical
-section of [memory-architecture.md](memory-architecture.md). Conversion holds it
-through cache maintenance, descriptor edits and TLB invalidation. Inactive
-application tables are built before publication. No interrupt handler calls the
-ledger. Its metadata remains EL1-only in every root; the lock words in the
-image's `.bss` stay EL0-writable, as the memory architecture records.
+section of [memory-architecture.md](memory-architecture.md). The ledger reserves free
+chunks before releasing the lock for cache policy conversion. It also pins
+an extent before releasing the lock for each mapping callback. Until every
+callback on the extent finishes, freeing it or trimming its tail returns
+`UMEM_BUSY`. Inactive application tables are built before publication.
+No interrupt handler calls the ledger. Its metadata remains EL1-only in
+every root. The lock words in the image's `.bss` stay EL0-writable, as the
+memory architecture records.
 
 ### Device owners
 

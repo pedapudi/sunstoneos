@@ -13,11 +13,10 @@ static int space_map(void *ctx, const struct umem_buf *b, uint64_t offset, uint6
     *address = s->address;
     return UMEM_OK;
 }
-/* The record alone: unmap_begin clears the entries before the MMU flush, and the address may carry a newer mapping by
- * the time the record goes. */
-static int record_only(void *ctx, uint64_t address, uint64_t bytes) { (void)ctx; (void)address; (void)bytes; return UMEM_OK; }
+/* unmap_begin clears the entries before the MMU flush. After the flush
+ * the ledger drops only the record because the address may be in use again. */
 static int space_quiesced(void *ctx) { return !((struct a733_gpu_space *)ctx)->unflushed; }
-static const struct umem_space_ops ops = {UMEM_SPACE_DEVICE, space_map, record_only, 0, space_quiesced};
+static const struct umem_space_ops ops = {UMEM_SPACE_DEVICE, space_map, 0, 0, space_quiesced};
 
 int a733_gpu_space_init(struct a733_gpu_space *s, struct umem *ledger, uint16_t owner, const struct pvr_gpu_vm_pages *pages,
                         void *context)
@@ -39,10 +38,7 @@ static int map_owned(struct a733_gpu_space *s, uint16_t owner, const struct umem
         return UMEM_INVALID;
     s->address = address; s->page_shift = page_shift; s->flags = flags;
     uint64_t mapped;
-    const int r = umem_map(s->ledger, b, &ops, s, offset, bytes, UMEM_PROT_READ | (write ? UMEM_PROT_WRITE : 0), &mapped);
-    /* The buffer was freed while the tables were edited: no kick has run since, so clearing the entries suffices. */
-    if (r == UMEM_NOT_OWNED && !pvr_gpu_vm_unmap(&s->vm, address, bytes)) return UMEM_HW;
-    return r;
+    return umem_map(s->ledger, b, &ops, s, offset, bytes, UMEM_PROT_READ | (write ? UMEM_PROT_WRITE : 0), &mapped);
 }
 int a733_gpu_space_map(struct a733_gpu_space *s, const struct umem_buf *b, uint64_t offset, uint64_t bytes,
                        uint64_t address, uint32_t page_shift, uint32_t flags)
