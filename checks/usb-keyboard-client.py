@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the OS client's single-sector storage and keyboard-report mailboxes (apps/os/client.c) under sequential and
+"""Exercise the OS client's USB storage and keyboard-report mailboxes (apps/os/client.c) under sequential and
 concurrent reads: a call with no such device attached answers SS_USB_NO_DEVICE at once, a read is served by the owner,
 reports survive a reader's claim, detach and another interface, and one owner publishes while the application reads
 on another CPU."""

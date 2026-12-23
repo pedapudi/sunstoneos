@@ -29,9 +29,18 @@ struct a733_usb2_generic {
     uint8_t classes[32];
     uint16_t reports[32];
     struct a733_usb2_generic_endpoint *endpoint;
+    struct sunstone_uvc_catalog *video;
     unsigned halt_clears; /* CLEAR_FEATURE(ENDPOINT_HALT) requests the device accepted. */
 };
+struct a733_usb2_msc {
+    uint64_t attachment;
+    unsigned address,in,out,luns;
+    uint32_t tag,total,received;
+    unsigned phase,opcode,stage,endpoint,requested,status;
+    uint8_t *buffer;
+};
 struct a733_usb2_descriptor {
+    struct a733_usb2_msc msc;
     struct ss_obs_writer observation;
     struct a733_usb2_ss ss;
     struct a733_usb2_generic generic;
@@ -77,28 +86,25 @@ struct a733_usb2_native {
     struct device_memory_lease parent,memory;
     struct device_memory_extent backing;
     uint64_t last_now,read_deadline;
-    enum a733_usb2_device_kind kind;
     struct a733_usb2_hub *hubs;
     struct a733_usb2_descriptor *descriptors;
+    unsigned camera_revision;
     /* Admission options set before the first poll. hub_tiers N (at most
      * A733_XHCI_HUB_TIERS) admits USB2 high-speed hubs nested down to tier N-1
      * below the root-port hub; bus_powered_hubs admits USB2 hubs
      * without local power within the upstream current budget. */
     unsigned hub_tiers,bus_powered_hubs;
     struct sunstone_usb_transport transport;
-    unsigned msc_seen,msc_mounted,msc_in,msc_out;
-    unsigned initialized,core_started,stack_started,failed,address,mounted,
-        read_pending,read_complete,read_failed;
+    unsigned initialized,core_started,stack_started,failed,mounted,msc_mounted;
     unsigned stop_phase;
-    uint64_t stop_deadline;
-    uint32_t blocks,block_bytes,bot_tag,bot_total,bot_received;
-    unsigned msc_luns,read_lun;
-    unsigned bot_phase,bot_opcode,bot_stage,bot_endpoint,bot_requested,bot_status;
+    uint64_t stop_deadline,msc_generation;
+    struct a733_usb2_msc *read_device;
+    unsigned read_complete,read_failed,read_lun,read_bytes;
     unsigned bot_recovery,bot_retried; /* One reset/retry per mounted READ10. */
-    uint8_t *bot_buffer,*control_buffer;
+    uint8_t *control_buffer;
     unsigned control_bytes,control_address,control_device;
     uint8_t control_setup[8];
-    _Alignas(64) uint8_t sector[512];
+    _Alignas(64) uint8_t read_data[A733_XHCI_TRANSFER_BYTES];
 };
 /* Privileged boot constructor, EL1 before the scheduler. Reserve a permanent
  * NC parent through the actual shared allocator; initialize a private child
@@ -131,21 +137,20 @@ void a733_usb2_native_leave(struct a733_usb2_native *);
  * Zero means invalid. A deadline does not establish hardware completion. */
 uint64_t a733_usb2_host_deadline(struct a733_usb2_native *);
 int a733_usb2_host_work_pending(struct a733_usb2_native *);
-/* Number of reported logical units. Capacity is zero for an unavailable unit
- * or a unit with a block size other than 512 bytes. Owner task only. */
-unsigned a733_usb2_luns(struct a733_usb2_native *);
-uint32_t a733_usb2_lun_sectors(struct a733_usb2_native *,unsigned lun);
-/* Read one logical 512-byte sector. Driver-owned backing persists;
- * no caller address reaches DMA. Result copies only after successful READ10
- * data plus command status and a fresh live attachment observation. */
-int a733_usb2_read_lun_sector(struct a733_usb2_native *,unsigned lun,uint32_t lba,uint64_t deadline);
-/* Compatibility entry for LUN 0. */
-int a733_usb2_read_sector(struct a733_usb2_native *,uint32_t lba,uint64_t deadline);
-int a733_usb2_read_result(struct a733_usb2_native *,uint8_t out[512]);
+/* Owner only. Index counts readable units. The ID expires on detach. */
+struct a733_usb2_unit {
+    uint64_t id;
+    uint32_t blocks,block_bytes,address,lun;
+};
+int a733_usb2_unit(struct a733_usb2_native *,unsigned index,struct a733_usb2_unit *);
+/* One READ10 at a time. Only the owner copies the completed data after
+ * validated status and a fresh live attachment observation. */
+int a733_usb2_read_blocks(struct a733_usb2_native *,uint64_t id,uint32_t lba,unsigned count,size_t bytes,uint64_t deadline);
+int a733_usb2_read_result(struct a733_usb2_native *,uint8_t *out,size_t capacity);
 /* The kind of the mounted leaf, NONE when there is none or it was removed. Same actual owner task. */
 enum a733_usb2_device_kind a733_usb2_device_kind(struct a733_usb2_native *);
 const struct sunstone_uvc_mode *a733_usb2_camera_mode(struct a733_usb2_native *);
-/* How far the camera got, for failure reports: 0 no video configuration accepted, 1 its UVC descriptors parsed, 2 the
+/* How far the camera got, for failure reports: 0 no camera configured, 2 the
  * device configured, 3 probe and commit under way, 4 streaming with no frame completed, 5 a frame completed, 6 failed
  * before streaming (negotiation, endpoint or stream start), 7 failed while streaming, 8 the selected mode is not in
  * the catalog or its negotiated frames do not fit the retained isochronous pages (nothing streams). */
@@ -156,7 +161,7 @@ int a733_usb2_camera_start_depth(struct a733_usb2_native *,unsigned retained);
  * from the camera's catalog: the largest match, at its highest rate unless fps names one). Without a selection the
  * camera's largest mode. 1 kept, 0 refused (bad arguments). */
 int a733_usb2_camera_select(struct a733_usb2_native *,unsigned format,unsigned width,unsigned height,unsigned fps);
-/* The attached camera's mode catalog once its descriptors are parsed, else NULL. */
+/* The configured cameras in attachment order, valid until the next host poll. */
 const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *);
 /* The probe/commit outcome (dwMaxVideoFrameSize in maximum, dwMaxPayloadTransferSize in payload) while streaming, or
  * after a negotiated mode was refused because its frames do not fit the retained pages; else NULL. */

@@ -6,7 +6,7 @@ each session. The drivers run in SunstoneOS and need no Linux runtime.
 
 | Connection | Application interface | Scope verified on the host |
 | --- | --- | --- |
-| candleLight or compatible USB firmware | [ss_usb_can](../include/sunstone_can.h) | Channel zero on one adapter. Classic CAN and 64-byte CAN FD frames with bit rate switching through the USB host stack. |
+| candleLight or compatible USB firmware | [ss_usb_can](../include/sunstone_can.h) | Channel 2 on the second of two adapters behind a hub. Classic CAN and 64-byte CAN FD frames with bit rate switching through the USB host stack. |
 | USB serial adapter with streaming SLCAN firmware | [ss_slcan](../include/sunstone_slcan.h) | Classic CAN. Four CDC ACM adapters across two hubs, including hub removal and return. |
 | MCP2515 module on SPI3 with optional GPIO interrupt | [ss_mcp2515](../include/sunstone_mcp2515.h) | Classic CAN. The register model covers receive, transmit, errors, interrupts and shutdown. |
 
@@ -47,11 +47,23 @@ before assuming the module has stopped transmitting.
 
 ## Use a USB adapter
 
-For `gs_usb`, set the nominal bit rate and, for CAN FD, a nonzero data
-bit rate. Set `SS_CAN_FD` on each FD frame. Add `SS_CAN_BRS` to switch to
+For `gs_usb`, enumerate adapters with `ss_usb_can_next`. Pass zero first,
+then the previous attachment. Set the attachment and zero-based channel in
+`struct ss_usb_can_config`. One task can open one channel at a time.
+The driver reads the channel count before resetting the selected channel.
+If open rejects the channel, check `ss_usb_can_channels()` before close.
+
+Size each queue in frames, rounding up to a power of two. For example,
+at 10,000 frames/s a 3 ms pause between reads needs 30 slots, so set
+`rx_frames` to 32. Include bursts in the estimate. Set `tx_frames` to
+cover writes from submission until the application collects their results.
+The OS allocates both queues on open and releases them on close.
+
+Set the nominal bit rate and, for CAN FD, a nonzero data bit rate.
+Set `SS_CAN_FD` on each FD frame. Add `SS_CAN_BRS` to switch to
 the data bit rate during its data phase.
 The [driver](../drivers/usb/host/gs-usb.c) checks the USB IDs,
-interface zero, bulk endpoints and reported controller features. Firmware
+bulk endpoints and reported controller features. Firmware
 that needs the LPC workaround or the old CANtact Pro command is unsupported.
 Repeat open with the same settings until it completes. Save
 `ss_usb_generation()` before checking for work and use `ss_usb_wait_since`
@@ -59,7 +71,8 @@ with a deadline when idle. Check `SS_CAN_ERROR` and `SS_CAN_OVERFLOW`
 before interpreting payloads. If the receive queue fills and drops frames,
 the next frame it accepts carries `SS_CAN_OVERFLOW`. If the reader drains
 the queue first, it receives a zero-length frame with both flags set.
-A write completes on a matching device echo.
+Collect one result per write in submission order. A write completes after
+both the USB transfer and a matching device echo on the selected channel.
 If the echo times out, close the session. The frame may already have reached
 the bus. A failed reset leaves controller state uncertain.
 

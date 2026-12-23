@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check cached HID parser records sized from the enabled xHCI slots."""
+"""Check cached HID parser records indexed by TinyUSB instance."""
 import argparse
 import hashlib
 import json
@@ -63,7 +63,8 @@ def main():
                             executable_sha256=hashlib.sha256(exe.read_bytes()).hexdigest()))
     one,all_slots=(profile['cases'][0] for profile in records)
     assert one['devices']==1 and all_slots['devices']==127 and one['hid_bytes']>8
-    assert all_slots['hid_bytes']==127*one['hid_bytes']
+    # Three shared endpoint pairs per backed device, up to TinyUSB's invalid instance.
+    assert all_slots['hid_bytes']*(24*3)==one['hid_bytes']*255
     (out/'result.json').write_text(json.dumps(dict(passed=True,physical_access=False,profiles=records,
         scope='Actual host adapter table preparation and HID parser; allocator, admitted slot count, owner clock and TinyUSB initialization are modeled. No controller or scheduler execution.'),indent=2)+'\n')
     print('PASS cached USB HID state: 1/127 enabled slots, no static array, zeroed callback state, allocation and initialization refusals')

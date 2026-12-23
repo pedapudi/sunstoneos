@@ -290,9 +290,9 @@ int main(void)
         c.mode[0]=(struct sunstone_uvc_mode){SUNSTONE_UVC_YUYV,1,1,1,640,480,333333,614400};
         c.mode[1]=(struct sunstone_uvc_mode){SUNSTONE_UVC_MJPEG,2,1,1,1920,1080,333333,4147200};
         c.mode[2]=(struct sunstone_uvc_mode){SUNSTONE_UVC_YUYV,1,2,1,1920,1080,2000000,4147200};
-        c.intervals[0].count=1;c.intervals[0].discrete[0]=333333;
-        c.intervals[1].count=2;c.intervals[1].discrete[0]=333333;c.intervals[1].discrete[1]=666666;
-        c.intervals[2].count=1;c.intervals[2].discrete[0]=2000000;
+        c.intervals[0].count=1;c.discrete[0]=333333;
+        c.intervals[1].offset=1;c.intervals[1].count=2;c.discrete[1]=333333;c.discrete[2]=666666;
+        c.intervals[2].offset=3;c.intervals[2].count=1;c.discrete[3]=2000000;
         os_usb_service_camera_catalog(&c);
         assert(ss_usb_camera_modes(list,2)==3);
         assert(list[0].format==SS_USB_FRAME_MJPEG&&list[0].width==1920&&list[0].fps_max==30);
@@ -309,7 +309,25 @@ int main(void)
         assert(ss_usb_camera_select(&want,&chosen)==-1);
         os_usb_service_camera_want(&applied);
         assert(applied.format==SS_USB_FRAME_YUYV&&applied.width==1920&&applied.height==1080);
+        /* The second camera keeps both high rates through descriptor reuse and reconnect. */
+        static struct sunstone_uvc_catalog fast={.modes=1,
+            .mode={{SUNSTONE_UVC_MJPEG,1,1,1,1280,720,83333,1843200}},
+            .intervals={{.count=2}},.discrete={83333,111111}};
+        c.next=&fast;
+        assert(os_usb_service_camera_catalog(&c));
+        fast.discrete[1]=333333;
+        assert(ss_usb_camera_modes(list,3)==4&&list[2].fps_max==120);
+        want=(struct ss_usb_camera_mode){.fps_max=90};
+        assert(ss_usb_camera_select(&want,&chosen)==1&&chosen.width==1280&&chosen.fps_max==90);
+        want.fps_max=100;assert(ss_usb_camera_select(&want,&chosen)==-1);
+        want.fps_max=120;assert(ss_usb_camera_select(&want,&chosen)==1&&chosen.fps_max==120);
         os_usb_service_camera_catalog(NULL);assert(ss_usb_camera_modes(list,4)==SS_USB_NO_DEVICE);
+        want.fps_max=90;assert(ss_usb_camera_select(&want,&chosen)==1);
+        fast.discrete[1]=111111;assert(os_usb_service_camera_catalog(&c));
+        os_usb_service_camera_want(&applied);
+        struct sunstone_uvc_mode selected;
+        assert(sunstone_uvc_choose(&c,0,0,0,applied.fps_max,&selected)==&fast&&selected.interval==111111);
+        assert(os_usb_service_camera_catalog(NULL));
     }
     stop=1;assert(ss_usb_camera_open(6)==-1&&!camera_views);stop=0;
     assert(ss_usb_camera_open(0)==-1&&ss_usb_camera_open(UINT32_MAX)==-1);

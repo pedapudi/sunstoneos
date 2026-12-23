@@ -75,7 +75,7 @@ enum { GS_HEADER = 12, GS_CLASSIC_SIZE = 20, GS_FD_SIZE = 76 };
 static const uint8_t dlc_bytes[] = {
     0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64};
 
-int gs_encode(uint8_t *out, const struct ss_can_frame *frame, uint32_t echo, int fd) {
+int gs_encode(uint8_t *out, const struct ss_can_frame *frame, uint32_t echo, int fd, uint8_t channel) {
   if (echo == UINT32_MAX || !ss_can_valid_tx(frame, fd))
     return 0;
   uint32_t id = frame->id;
@@ -92,7 +92,7 @@ int gs_encode(uint8_t *out, const struct ss_can_frame *frame, uint32_t echo, int
   put32(out, echo);
   put32(out + 4, id);
   out[8] = dlc;
-  out[9] = 0;
+  out[9] = channel;
   out[10] = ((flags & SS_CAN_FD) ? GS_FD : 0) |
             ((flags & SS_CAN_BRS) ? GS_BRS : 0);
   out[11] = 0;
@@ -103,12 +103,12 @@ int gs_encode(uint8_t *out, const struct ss_can_frame *frame, uint32_t echo, int
 }
 
 int gs_decode(struct ss_can_frame *frame, uint32_t *echo, const uint8_t *in,
-              size_t bytes, int fd) {
+              size_t bytes, int fd, uint8_t channel) {
   if (bytes != GS_CLASSIC_SIZE && !(fd && bytes == GS_FD_SIZE))
     return 0;
   uint32_t id = le32(in + 4);
   uint8_t dlc = in[8], flags = in[10];
-  if (in[9] || dlc > 15 || (flags & ~(GS_OVERFLOW | GS_FD | GS_BRS | GS_ESI)))
+  if (in[9] != channel || dlc > 15 || (flags & ~(GS_OVERFLOW | GS_FD | GS_BRS | GS_ESI)))
     return 0;
   if (flags & GS_FD) {
     if (bytes != GS_FD_SIZE || (id & (CAN_RTR | CAN_ERR)))

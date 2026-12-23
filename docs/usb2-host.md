@@ -27,20 +27,26 @@ or boot keyboard on TYPEC24, directly or through one self-powered Gen1 hub.
 It also supports the USB2 companion root through the same COMB0 preparation. The USB2 profiles keep their existing admission and wire
 contracts.
 The OS accepts [bus-powered USB2 hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
-and self-powered hubs. The image can admit [a second tier](#usb2-hub-depth-and-device-capacity).
+and self-powered hubs. The OS admits [up to five hub tiers](#usb2-hub-depth-and-device-capacity).
 
 The storage profile uses one configuration, interface 0, alternate 0, two bulk
 endpoints. The host allocates capacity records using GET MAX LUN and probes
 each reported unit. A stalled GET MAX LUN means one unit. The four-bit LUN
-field allows units 0 through 15. A read selects a unit with a known capacity
-and 512-byte blocks. [USB Mass Storage Bulk-Only Transport 1.0, section 3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf#page=7).
+field allows units 0 through 15. [USB Mass Storage Bulk-Only Transport 1.0, section 3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf#page=7).
+
+The OS enumerates readable units across devices with `ss_usb_storage_info`.
+Each unit has an ID valid until detach, even if another device leaves.
+`ss_usb_storage_read` takes that ID and reads adjacent logical blocks in
+one READ10 command. The controller's 4096-byte transfer buffer holds eight
+512-byte blocks or one 4096-byte block. The OS serializes requests through
+one mailbox. The host model in `checks/usb-host-classes.c` exercises both
+block sizes on two devices sharing a hub. Physical reads remain unverified.
 
 Storage configuration descriptors must contain the standard
 32-byte configuration/interface/endpoint sequence for USB2, or the 44-byte
 sequence with two immediate SuperSpeed endpoint companions for Gen1. The direct
 Gen1 keyboard uses one 40-byte configuration with an immediate interrupt
-endpoint companion. Blocks
-must be 512 bytes.
+endpoint companion.
 The composed software check passes with the actual TinyUSB stack, xHCI core and
 shared resource providers. Physical operation, connector power and independent
 recovery remain unqualified.
@@ -164,7 +170,7 @@ Only the read-only SCSI commands required by enumeration and READ10 are admitted
 Bulk command wrappers and status wrappers have separate ownership. Before the
 class callback runs, the HCD checks actual transfer length, status signature,
 matching tag, data residue and command status. `a733_usb2_read_result` copies
-one sector only after successful data and status completion, within the caller's
+the requested blocks only after successful data and status completion, within the caller's
 absolute deadline and under a fresh attachment observation.
 
 Abort, malformed completion and expiry revoke caller destinations and retain
@@ -258,9 +264,7 @@ The native path links the pinned TinyUSB hub driver. It admits one directly
 attached high-speed USB2 hub with one downstream device in the single-leaf
 profile. The device may be a low-, full- or high-speed HID interface or a
 high-speed mass storage device.
-Leaves and hubs use separate TinyUSB address ranges. The legacy parser
-configures six leaf records and two hub records in TinyUSB. The generic OS
-host sizes both ranges from its xHCI device capacity. Enable Slot
+Leaves and hubs share one TinyUSB address range. Enable Slot
 completions bind physical slots independently of these logical addresses.
 
 A high-speed hub uses a transaction translator (TT) for low/full-speed traffic.
@@ -656,8 +660,8 @@ bytes in `actual_len`; the core independently verifies a zero-byte STATUS stage.
 The normal-read budget remains four controller commands and 31 transfers in the
 existing composition. Arming recovery scans the fixed three endpoint records
 once per read, with no added MMIO, allocation, lock or copy. Recovery adds at most
-four controller commands, three control requests and one read attempt. Its only
-extra sector write is a 512-byte erase of private storage before retry.
+four controller commands, three control requests and one read attempt.
+The driver clears the private read buffer before retry.
 No polling interval or deadline is extended.
 
 Software evidence under `usb-bot-recovery-20261024/callback` executes the actual
@@ -871,10 +875,10 @@ configuration; so a hub that is refused for its tier or power budget is given up
 descriptor and ends the host when it is refused after the host has marked it a hub. A hub that fails after it is marked
 still ends the host.
 
-Storage the host cannot use stays attached and is not mounted: a device that reports more than 16 logical units, which
-receives no SCSI command, and one with no readable unit, such as a card reader with no card or a disk whose blocks are
-not 512 bytes. The other devices work. The host does not look for a card put in later; unplug the reader and plug it in
-again.
+A device reporting more than 16 logical units receives no SCSI command.
+The host skips units with no medium, unknown capacity or a block size
+outside 1–4096 bytes. Other devices keep working. To detect a card inserted
+after enumeration, reconnect the reader.
 
 Endpoint close and generic bulk clear-halt requests also end the host. The
 bounded READ10 owner has the recovery sequence described above.
@@ -924,12 +928,11 @@ unqualified.
 ## USB2 hub depth and device capacity
 
 The [image setting](../cmake/usb-host-devices.cmake) `SUNSTONE_USB_HOST_HUB_TIERS`
-defaults to 1. With `-DSUNSTONE_USB_HOST_HUB_TIERS=2`, [OS startup](../apps/os/main.c)
-sets `board.host.hub_tiers = 2` after host initialization and before the first
-poll. Each hub must operate at high speed and advertise
+limits the number of hubs in series to a value from 1 to 5. The default is
+5, the USB 2.0 limit (section 4.1.1). Each hub must operate at high speed and advertise
 one or more transaction translators. The host checks each hub's configuration,
 device power status and upstream budget before it enables downstream
-ports. A third hub in series fails admission before configuration.
+ports. The host refuses any hub beyond the selected depth before configuration.
 
 Hubs and attached devices share the available slots. The lower of the
 image's device count and the controller's slot count sets the limit.
@@ -949,9 +952,8 @@ high-speed hub, so the parent is always the nearest high-speed hub.
 
 The TinyUSB adapter keeps one hub state per hub in `hubs[]`: identity, power
 status, powered ports, connected ports and the status-change transfer. A
-disconnect reported by either hub removes the device on that port. When the
-second-tier hub leaves, TinyUSB closes the hub and then its child; the core's
-detach of the hub already includes the child. The core tears down a child
+disconnect removes the device on that port and all its descendants.
+TinyUSB closes the hub before its children. The core tears down a child
 before its hub, and checks this by slot ownership instead of record order,
 because a child can hold a lower record than its hub after an earlier removal.
 A detaching hub whose child is not detaching is inconsistent and retains the
@@ -1167,6 +1169,8 @@ Successful cases cover:
 - storage and a low-speed keyboard, with single-TT and multi-TT hubs, below two
   hub tiers;
 - removal and replacement of the second-tier hub, and of its leaf alone;
+- input from the ninth HID interface of a composite device after removal
+  and reconnection of four hubs below the first hub.
 - a bus-powered hub serving a 100 mA keyboard, and a self-powered hub below a
   bus-powered hub serving a 500 mA storage device;
 - a device that answers what the host cannot use (a value, a class or a stall in its configuration), which the
@@ -1180,7 +1184,7 @@ pointer and the TDs skipped without events, a ring overrun at the enqueue positi
 oldest queued TD, the Event Ring Full code on the endpoint, retention 100 ms after the ring stops producing events,
 and an owner gap longer than that bound whose waiting events are processed first.
 
-Refusal cases cover a second tier without admission, a third tier, unadmitted
+Refusal cases cover hubs beyond a selected depth of one or two, unadmitted
 bus power, a seven-port bus-powered hub, an over-budget leaf and a mismatched
 power status. They also cover nested bus-powered hubs and an over-budget
 self-powered hub. Each case checks the stage at which the refusal occurs, and whether

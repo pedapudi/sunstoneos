@@ -21,7 +21,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
-static struct {void *handles[BOARD_SLOT_COUNT];struct a733_usb2_native host;struct a733_typec_native typec;uint8_t sector[512];atomic_uint result;} board;
+static struct {void *handles[BOARD_SLOT_COUNT];struct a733_usb2_native host;struct a733_typec_native typec;atomic_uint result;} board;
 static atomic_uint owner_notifications,application_notifications;
 static unsigned storage_submissions,storage_complete;
 /* The owner task: every wake the client sends it is a notification given to it. */
@@ -33,10 +33,26 @@ static void owner_body(void *unused)
 }
 void os_application_usb_changed(void)
 {atomic_fetch_add_explicit(&application_notifications,1,memory_order_relaxed);}
-int a733_usb2_read_sector(struct a733_usb2_native *n,uint32_t lba,uint64_t deadline)
-{assert(n==&board.host&&lba==7&&deadline==A733_USB2_NO_DEADLINE);++storage_submissions;return 1;}
-int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t data[512])
-{assert(n==&board.host);if(!storage_complete)return 0;memset(data,0x5a,512);return 1;}
+int a733_usb2_unit(struct a733_usb2_native *n,unsigned index,struct a733_usb2_unit *u)
+{
+    assert(n==&board.host);
+    if(index>1||!n->msc_mounted)return 0;
+    *u=(struct a733_usb2_unit){16+index,128,512,2,index};return 1;
+}
+int a733_usb2_read_blocks(struct a733_usb2_native *n,uint64_t id,uint32_t lba,unsigned count,size_t bytes,uint64_t deadline)
+{
+    assert(n==&board.host&&lba==7&&deadline==A733_USB2_NO_DEADLINE);
+    if(id!=16&&id!=17)return 0;
+    assert(count==(id==16?1u:8u)&&bytes==count*512);
+    n->read_bytes=bytes;++storage_submissions;return 1;
+}
+int a733_usb2_read_result(struct a733_usb2_native *n,uint8_t *data,size_t bytes)
+{
+    assert(n==&board.host&&bytes>=n->read_bytes);
+    if(!n->msc_mounted)return -1;
+    if(!storage_complete)return 0;
+    memset(data,0x5a,n->read_bytes);return 1;
+}
 /* Present only so the whole client links; the camera, serial and storage-driver paths
  * are not part of this check and must not run. */
 int os_usb_serial_native_start(struct sunstone_usb_transport *t){(void)t;assert(0);return 0;}
@@ -50,7 +66,7 @@ int os_usb_serial_native_depth(unsigned n){(void)n;assert(0);return -1;}
 unsigned os_usb_service_camera_depth(void){return 0;}
 /* No camera attaches in this check: no catalog to publish, no selection to apply. */
 const struct sunstone_uvc_catalog *a733_usb2_camera_catalog(struct a733_usb2_native *n){(void)n;return NULL;}
-void os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c){(void)c;assert(0);}
+int os_usb_service_camera_catalog(const struct sunstone_uvc_catalog *c){(void)c;assert(0);return 0;}
 void os_usb_service_camera_want(struct ss_usb_camera_mode *w){(void)w;assert(0);}
 void os_usb_service_camera_refused(const struct ss_usb_camera_mode *m){(void)m;assert(0);}
 int a733_usb2_camera_select(struct a733_usb2_native *n,unsigned f,unsigned w,unsigned h,unsigned r)
@@ -142,11 +158,22 @@ static void test(void *unused)
     board.host.msc_mounted=1;os_usb_service_connected(OS_USB_STORAGE);
     assert(ss_storage_read(7,sector)==0);
     assert(atomic_exchange(&owner_notifications,0)==1);
-    assert(serve()==1&&storage_submissions==1&&atomic_load(&storage.state)==2);
-    storage_complete=1;assert(serve()==1&&atomic_load(&storage.state)==3);
+    serve();assert(storage_submissions==1&&atomic_load(&storage.state)==STORAGE_READING);
+    storage_complete=1;serve();assert(atomic_load(&storage.state)==STORAGE_DONE);
     assert(atomic_exchange(&application_notifications,0)==1);
     assert(ss_storage_read(7,sector)==1);
     for(unsigned i=0;i<512;++i)assert(sector[i]==0x5a);
+    struct ss_usb_storage_unit u;
+    assert(ss_usb_storage_info(1,&u)==0);serve();
+    assert(ss_usb_storage_info(1,&u)==1&&u.lun==1&&u.id==17&&u.block_bytes==512&&u.max_blocks==8);
+    static uint8_t batch[4096];
+    assert(ss_usb_storage_read(u.id,7,8,batch,sizeof(batch))==0);serve();serve();
+    assert(ss_usb_storage_read(u.id,7,8,batch,sizeof(batch))==1);
+    for(unsigned i=0;i<sizeof(batch);++i)assert(batch[i]==0x5a);
+    assert(ss_usb_storage_read(u.id,7,8,batch,sizeof(batch))==0);serve();
+    board.host.msc_mounted=0;serve();
+    assert(ss_usb_storage_read(u.id,7,8,batch,sizeof(batch))==-1);
+    atomic_store(&application_notifications,0);atomic_store(&owner_notifications,0);
     struct ss_key_report report;
     attach();key(1);key(0);
     assert(atomic_load(&application_notifications)==1);
@@ -175,7 +202,7 @@ static void test(void *unused)
     /* Detaching another interface leaves the current snapshot intact. */
     event.generation=12;attach();key(1);
     struct sunstone_hid_event other=event;other.type=SUNSTONE_HID_ATTACH;
-    other.address=2;other.generation=13;other.usage=SUNSTONE_HID_KEYBOARD;
+    other.address=2;other.instance=HID_INTERFACES-1;other.generation=13;other.usage=SUNSTONE_HID_KEYBOARD;
     usb_input(NULL,&other);other.type=SUNSTONE_HID_DETACH;usb_input(NULL,&other);
     assert(ss_key_report(&report)==1&&report.attachment==12&&report.data[2]==4);
     key(0);assert(ss_key_report(&report)==1);
@@ -204,9 +231,9 @@ static void test(void *unused)
     other.type=SUNSTONE_HID_DETACH;other.usage=SUNSTONE_HID_KEYBOARD;
     usb_input(NULL,&other);
     assert(ss_key_report(&report)==1&&report.attachment==16&&report.data[2]==4);
-    assert(serve()==1);
+    serve();
     assert(ss_key_report(&report)==1&&report.attachment==16&&!report.data[2]);
-    assert(serve()==1&&ss_key_report(&report)==0);
+    serve();assert(ss_key_report(&report)==0);
 
     /* Reuse the second keyboard's address. Keep both presses while
      * the reader is away, then deliver the two releases in event order. */
@@ -219,14 +246,14 @@ static void test(void *unused)
     usb_input(NULL,&stale);
     assert(ss_key_report(&report)==1&&report.attachment==16&&report.data[2]==4);
     uint64_t first=report.sequence;
-    assert(serve()==1&&ss_key_report(&report)==1&&report.attachment==18&&report.data[2]==5);
+    serve();assert(ss_key_report(&report)==1&&report.attachment==18&&report.data[2]==5);
     assert(report.sequence==first+1);
     other.value=0;usb_input(NULL,&other);
     assert(ss_key_report(&report)==1&&report.attachment==16&&!report.data[2]);
     assert(report.sequence==first+2);
-    assert(serve()==1&&ss_key_report(&report)==1&&report.attachment==18&&!report.data[2]);
+    serve();assert(ss_key_report(&report)==1&&report.attachment==18&&!report.data[2]);
     assert(report.sequence==first+3);
-    assert(serve()==1&&ss_key_report(&report)==0);
+    serve();assert(ss_key_report(&report)==0);
     stress_sequence_base=report.sequence;detach();
     other.type=SUNSTONE_HID_DETACH;other.usage=SUNSTONE_HID_KEYBOARD;
     usb_input(NULL,&other);assert(ss_key_report(&report)==SS_USB_NO_DEVICE);

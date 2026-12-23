@@ -32,7 +32,7 @@ static int enumerate(void *context,unsigned index,struct sunstone_camera_mode *m
             1u+(uint64_t)(s->catalog->intervals[i].maximum-s->catalog->intervals[i].minimum)/s->catalog->intervals[i].step:1u;
         if(index>=count){index-=(unsigned)count;continue;}
         struct sunstone_uvc_mode selected=s->catalog->mode[i];
-        if(s->catalog->intervals[i].count)selected.interval=s->catalog->intervals[i].discrete[index];
+        if(s->catalog->intervals[i].count)selected.interval=s->catalog->discrete[s->catalog->intervals[i].offset+index];
         else if(s->catalog->intervals[i].step)selected.interval=s->catalog->intervals[i].minimum+index*s->catalog->intervals[i].step;
         return sunstone_uvc_camera_mode(&selected,mode);
     }
@@ -57,7 +57,7 @@ static int select_interval(const struct sunstone_uvc_catalog *catalog,unsigned i
     if(!matches(selected,wanted))return 0;
     if(catalog->intervals[index].count){
         for(unsigned j=0;j<catalog->intervals[index].count;j++)
-            if(catalog->intervals[index].discrete[j]==selected->interval)return 1;
+            if(catalog->discrete[catalog->intervals[index].offset+j]==selected->interval)return 1;
         return 0;
     }
     if(catalog->intervals[index].step)return selected->interval>=catalog->intervals[index].minimum &&
@@ -136,10 +136,11 @@ int sunstone_uvc_camera_init(struct sunstone_uvc_camera *s,struct sunstone_uvc *
     for(unsigned i=0;i<catalog->modes;i++){
         struct sunstone_camera_mode mode;
         if(sunstone_uvc_camera_mode(&catalog->mode[i],&mode)!=1 ||
-           catalog->intervals[i].count>SUNSTONE_UVC_INTERVALS)return -1;
+           catalog->intervals[i].count>SUNSTONE_UVC_INTERVALS ||
+           catalog->intervals[i].offset>SUNSTONE_UVC_CONFIG_BYTES/4-catalog->intervals[i].count)return -1;
         if(catalog->intervals[i].count){
             if(catalog->intervals[i].step)return -1;
-            for(unsigned j=0;j<catalog->intervals[i].count;j++)if(!catalog->intervals[i].discrete[j])return -1;
+            for(unsigned j=0;j<catalog->intervals[i].count;j++)if(!catalog->discrete[catalog->intervals[i].offset+j])return -1;
         }else if(catalog->intervals[i].step && (!catalog->intervals[i].minimum ||
                  catalog->intervals[i].maximum<catalog->intervals[i].minimum))return -1;
     }

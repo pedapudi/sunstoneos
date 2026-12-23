@@ -181,11 +181,11 @@ int main(void) {
       {SUNSTONE_UVC_MJPEG, 2, 3, 1, 640, 480, 333333, 614400}};
   k.modes = 5;
   memcpy(k.mode, fake, sizeof(fake));
-  k.intervals[0].count = 2; k.intervals[0].discrete[0] = 333333; k.intervals[0].discrete[1] = 666666;
-  k.intervals[1].count = 1; k.intervals[1].discrete[0] = 2000000;
-  k.intervals[2].count = 2; k.intervals[2].discrete[0] = 666666; k.intervals[2].discrete[1] = 333333;
+  k.intervals[0].count = 2; k.discrete[0] = 333333; k.discrete[1] = 666666;
+  k.intervals[1].offset = 2; k.intervals[1].count = 1; k.discrete[2] = 2000000;
+  k.intervals[2].offset = 3; k.intervals[2].count = 2; k.discrete[3] = 666666; k.discrete[4] = 333333;
   k.intervals[3].minimum = 333333; k.intervals[3].maximum = 2000000; k.intervals[3].step = 333333;
-  k.intervals[4].count = 1; k.intervals[4].discrete[0] = 333333;
+  k.intervals[4].count = 1;
   uint32_t iv = 0;
   assert(sunstone_uvc_fps_max(&k, 1) == 5 && sunstone_uvc_fps_max(&k, 2) == 30 && sunstone_uvc_fps_max(&k, 3) == 30);
   /* Exact match, the continuous range giving 15 fps. */
@@ -202,6 +202,32 @@ int main(void) {
   assert(sunstone_uvc_select(&k, SUNSTONE_UVC_YUYV, 1280, 720, 0, &iv) == -1 && iv == 7);
   assert(sunstone_uvc_select(&k, SUNSTONE_UVC_MJPEG, 1920, 1080, 60, &iv) == -1);
   assert(sunstone_uvc_select(&k, SUNSTONE_UVC_MJPEG, 1280, 720, 7, &iv) == -1);
+  /* Only the last frame has the preferred width and only alternate 17
+   * can carry its negotiated payload. All descriptors fit one enumeration. */
+  {
+    uint8_t config[SUNSTONE_UVC_CONFIG_BYTES] = {
+        9,4,0,0,0,14,1,0,0, 5,0x24,1,0,1, 9,4,1,0,0,14,2,0,0,
+        11,0x24,6,1,65,0,1,0,0,0,0};
+    unsigned at = 34;
+    for (unsigned i = 1; i <= 65; i++) {
+      uint8_t frame[30] = {30,0x24,7,i,0,i,1,240,0,[17]=1,[19]=4,
+                           [21]=0x15,0x16,5,0,1,0x15,0x16,5,0};
+      memcpy(config+at, frame, sizeof(frame));
+      at += sizeof(frame);
+    }
+    for (unsigned i = 1; i <= 17; i++) {
+      uint8_t alt[] = {9,4,1,i,1,14,2,0,0, 7,5,0x81,1,0,i==17?4:2,1};
+      memcpy(config+at, alt, sizeof(alt));
+      at += sizeof(alt);
+    }
+    assert(!sunstone_uvc_descriptors(&c, config, at));
+    assert(c.modes == 65 && c.alts == 17);
+    assert(sunstone_uvc_choose(&c, 0, 0, 0, 30, &m) == &c && m.frame == 65);
+    assert(sunstone_uvc_negotiate_begin(&negotiation, &c, &m) == 1);
+    assert(sunstone_uvc_negotiate_complete(&negotiation, 0, 26) == 1);
+    negotiation.data[23] = 4;
+    assert(sunstone_uvc_negotiate_complete(&negotiation, 0, 26) == 1 && negotiation.alt.alt == 17);
+  }
   /* An uncompressed frame that ends short is dropped at its end: its buffers return at once. */
   {
     uint8_t part[] = {2, 2, 1, 2, 3};

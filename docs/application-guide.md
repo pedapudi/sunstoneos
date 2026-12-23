@@ -503,7 +503,7 @@ define each call.
 | Thermal | `ss_throttled`, `ss_thermal_status`, `ss_activity_begin`, `ss_activity_end` | [sunstone_app.h](../include/sunstone_app.h) |
 | System information and logs | `ss_obs_*`, `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire`; `ss_log_batch`, `ss_log_next` | [sunstone_obs.h](../include/sunstone_obs.h), [sunstone_log.h](../include/sunstone_log.h) |
 | Host channel over USB0 | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
-| USB host classes | `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h), [copy a borrowed frame](../include/sunstone_usb_camera.h) |
+| USB host classes | `ss_usb_storage_info`, `ss_usb_storage_read`, `ss_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h), [copy a borrowed frame](../include/sunstone_usb_camera.h) |
 | Audio | `ss_capture_open`, `ss_capture`, `ss_capture_close`, [PCM replay](../include/sunstone_replay.h), experimental [I2S playback](i2s.md) with `ss_i2s_play`, `ss_i2s_wait_until`, `ss_i2s_play_done` and `ss_i2s_play_stop` | [sunstone_app.h](../include/sunstone_app.h) |
 | NPU | `ss_npu_open`, `ss_npu_model_*`, `ss_npu_run`, `ss_npu_register_graph`, `ss_npu_close`; the queue `ss_npu_queue_*` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_npu_queue.h](../include/sunstone_npu_queue.h) |
 | GPU compute | `gpu_queue_*` | [gpu_queue.h](../include/gpu_queue.h) |
