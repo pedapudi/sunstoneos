@@ -16,7 +16,7 @@ static int usb_gpu_init(struct a733_gpu_resource_manager *,const struct a733_gpu
 #undef a733_gpu_resources_init
 #ifndef SUNSTONE_USB_SERIAL_LINKED
 /* No serial device in these cases. */
-void os_usb_serial_native_quiesce(uint8_t address){(void)address;}
+void os_usb_serial_native_quiesce(const bool live[128]){(void)live;}
 bool sunstone_serial_prepare(unsigned n,uint8_t address,uint8_t in,uint8_t out){(void)n;(void)address;(void)in;(void)out;assert(0);return false;}
 #endif
 static struct pmic_model m;
