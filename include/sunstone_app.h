@@ -36,13 +36,16 @@ enum {
     SS_ACCESS_UNCACHED = 1u << 4   /* CPU mapping non-cacheable (Normal, MAIR index 2) instead of write-back */
 };
 
-/* Capture format, given to ss_capture_open. Samples are little-endian signed
- * integers, channels interleaved. min_frames..max_frames bounds the frames of
- * one capture; the open allocates the capture buffer for max_frames. */
+/* Interleaved little-endian signed PCM. bits is the container width.
+ * valid_bits counts meaningful high bits (zero means all). I2S transfers
+ * 16- or 32-bit containers unchanged, including any low padding bits.
+ * For a 24-bit MSB-aligned microphone use bits=32 and valid_bits=24.
+ * min_frames and max_frames apply to capture and replay only. */
 struct ss_audio_format {
     uint32_t rate_hz;
     uint16_t channels, bits;
     uint32_t min_frames, max_frames;
+    uint16_t valid_bits;
 };
 
 /* A span of memory. */
@@ -249,15 +252,21 @@ int ss_clock_info(char *line,size_t bytes);
 /* High-water byte count of the image C/C++ heap. */
 size_t ss_heap_peak(void);
 /* Experimental I2S0 output on header pins 12 (BCLK), 35 (LRCK) and 40 (DOUT).
- * One task uses I2S0. Close capture before playback. The first
- * playback binds the rate and channels for this boot. Supply complete
- * signed 16-bit frames, mono or interleaved stereo, up to 8176 bytes.
+ * One task uses I2S0. Close capture before playback. After play_done or
+ * play_stop returns 1, start a new format or open capture. Supply complete
+ * mono or stereo frames. Clips fit in 8192 bytes including padding.
+ * SS_I2S_PERIOD starts a stream or adds a period. Use a multiple of eight
+ * sample words, at most 4096 bytes less eight words. Keep the same size
+ * and format until SS_I2S_LAST, which can be shorter by whole frames.
  * The caller can reuse pcm on return. The OS pads with silence to eight
  * sample words and adds eight more silent words before draining the FIFO.
  * Use ss_i2s_wait_until from the submitting task to await completion.
- * play returns 1 queued, 0 previous run busy, -1 refused or failed.
+ * submit returns 1 queued, 0 previous run busy, -1 refused or failed.
  * play_done returns 0 pending, 1 DMA retired and FIFO drained, -1 failed or
  * no run. Completion does not certify the signal at the external pins. */
+enum ss_i2s_part { SS_I2S_CLIP, SS_I2S_PERIOD, SS_I2S_LAST };
+int ss_i2s_submit(const struct ss_audio_format *format, const void *pcm, size_t bytes, enum ss_i2s_part part);
+/* 16-bit convenience calls. A clip holds up to 8176 bytes. */
 int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes);
 int ss_i2s_play_done(void);
 /* Continuous playback with two slots. Pass one period of 1024 signed
@@ -285,7 +294,7 @@ int ss_i2s_play_stop(void);
  * Recheck play_done, play_stop or ss_capture for the result. Timing out
  * leaves the request active. */
 int ss_i2s_wait_until(uint64_t until_us);
-/* The capture format stays fixed until close. Use 16-bit samples,
+/* The capture format stays fixed until close. Use 16- or 32-bit containers,
  * one or two channels, a supported rate between 8000 and 192000 Hz and
  * 1 <= min_frames <= max_frames. Each capture fills max_frames frames.
  * Open allocates the buffer. The first request starts input. Returns 1 on

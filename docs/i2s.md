@@ -12,15 +12,17 @@ for the tested scope.
 One application task uses I2S0. After the last capture, call
 `ss_capture_close()` to release the samples and their writable headroom.
 If it returns 0, wait for capture to finish and retry. A return of 1
-allows a new capture format or playback. The first playback fixes the
-output format and excludes further capture for this boot.
+allows a new capture format or playback. After `ss_i2s_play_done()` or
+`ss_i2s_play_stop()` returns 1, the same task can change the playback
+format or reopen capture.
 
 ## Finite output
 
-Pass
-[ss_i2s_play](../include/sunstone_app.h) one or more whole frames of signed
-16-bit PCM, up to 8,176 bytes. The first request sets the rate and channel
-count. A stereo frame holds a left sample followed by a right sample.
+Pass [ss_i2s_submit](../include/sunstone_app.h) a format, PCM pointer,
+byte count and `SS_I2S_CLIP`. Supply whole frames, up to 8,176 bytes for
+16-bit containers or 8,160 bytes for 32-bit containers. A stereo frame
+holds a left sample followed by a right sample. The 16-bit shortcut is
+`ss_i2s_play(rate_hz, channels, pcm, bytes)`.
 The call copies the samples directly into the reserved DMA pages, so the
 caller can reuse its source on return. The submitting task can call
 `ss_i2s_wait_until(deadline_us)` to wait for the owner to finish, then
@@ -58,16 +60,20 @@ still need a logic analyzer.
 
 ## Continuous playback
 
-Call `ss_i2s_write(rate_hz, channels, pcm)` with 1,024 signed 16-bit words
-per period (1,024 mono or 512 stereo frames). The first call starts playback.
+Call `ss_i2s_submit(&format, pcm, bytes, SS_I2S_PERIOD)` with a multiple of
+eight sample words. Each page reserves space for a silent burst, leaving
+up to 2,040 words at 16 bits or 1,016 words at 32 bits. Choose a period long
+enough for the producer to refill the other page before DMA completes.
+The first submission sets the format and period size and starts playback.
 Submit a second period immediately. Each call returns 1 after copying the
 samples, 0 if busy or −1 on failure. Reuse the source on return. When both
 pages are full, call `ss_i2s_wait_until` for space, then submit the next
 period.
 
-For the final period, call `ss_i2s_write_last(rate_hz, channels, pcm, bytes)`
-in place of `ss_i2s_write`. Supply one or more whole frames up to 1,024
-sample words. The OS pads the last burst and appends eight silent words
+Use `SS_I2S_LAST` for the final period. Supply one or more whole frames up
+to the chosen period size. The 16-bit shortcuts `ss_i2s_write` and
+`ss_i2s_write_last` use 1,024 words per period and allow a shorter last
+period. The OS pads the last burst and appends eight silent words
 as for a clip. After the call returns 1, use `ss_i2s_wait_until` to wait
 for the drain. A return of 1 from `ss_i2s_play_done` means the stream
 finished and the next run can start.
@@ -215,7 +221,7 @@ gateway carries SCO/eSCO data through HCI over UART1.
 unchanged on refusal. It supports 16-bit or 32-bit containers and wire slots
 with the container width at most the slot width. The OS owner fixes two
 32-bit wire slots, uses slot 0 for mono and both slots in order for stereo.
-The application ABI exposes 16-bit containers. Normal polarity, MSB-first
+The application can select either container width. Normal polarity, MSB-first
 order and the I2S one-bit data delay are fixed.
 
 The module clock must be a known, stable platform lease. The bit clock is
@@ -237,9 +243,10 @@ MCLK using divisor 2. The OS owner keeps MCLK disabled.
 
 The driver performs no arithmetic conversion or implicit sign extension.
 A signed microphone sample uses the sensor's two's-complement convention.
-For a microphone with 24 valid bits in a 32-bit slot, request the 32-bit
-container and retain all bits. This is distinct from packed three-byte audio
-and from a sign-extended, right-aligned 24-bit value in a 32-bit container.
+Set `ss_audio_format.bits` to the container width. Set `valid_bits` to
+the number of meaningful high bits, or zero for the whole word. Capture and
+playback transfer the entire container, including the low padding bits.
+For a microphone with 24 MSB-aligned bits, use `bits=32` and `valid_bits=24`.
 
 If the selected microphone specifies MSB-aligned 24-bit data, valid sample bits
 occupy bits 31–8; bits 7–0 follow that sensor's padding contract. The application

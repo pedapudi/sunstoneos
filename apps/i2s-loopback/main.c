@@ -79,7 +79,7 @@ static void stream_check(void)
     if (result.channels == 2) {
         /* Retire one mono RX period before stereo TX uses the same channel.
          * The pads stay disabled, so the input has no specified sample values. */
-        const struct ss_audio_format format = {16000, 1, 16, 2048, 2048};
+        const struct ss_audio_format format = {16000, 1, 16, 2048, 2048, 0};
         void *pcm;
         size_t bytes;
         if (ss_capture_open(&format) != 1) ss_fail(0xd32);

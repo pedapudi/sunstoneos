@@ -20,9 +20,8 @@ static unsigned capture_bound;
 int os_capture_start(void)
 {
     if(capture_bound)return 0;
-    /* Bind for 16-bit samples in whole-page periods; ss_capture_open supplies the application's rate, channels and
-     * buffer on the first open. */
-    static const struct os_audio_stream_config binding={.format={16000,1,16,{0}},.period_bytes=OS_AUDIO_CAPTURE_PERIOD_BYTES};
+    /* Each open supplies its format and buffer. */
+    static const struct os_audio_stream_config binding={.format={16000,1,16,0,0},.period_bytes=OS_AUDIO_CAPTURE_PERIOD_BYTES};
     capture_bound=1;
     /* A stream that cannot be bound (no memory for its state) leaves the image without capture: the open then fails,
      * not the boot. */
@@ -31,25 +30,27 @@ int os_capture_start(void)
 }
 static int same(const struct ss_audio_format *a,const struct ss_audio_format *b)
 {
-    return a->rate_hz==b->rate_hz&&a->channels==b->channels&&a->bits==b->bits&&a->min_frames==b->min_frames&&
-        a->max_frames==b->max_frames;
+    return a->rate_hz==b->rate_hz&&a->channels==b->channels&&a->bits==b->bits&&
+        a->valid_bits==b->valid_bits&&a->min_frames==b->min_frames&&a->max_frames==b->max_frames;
 }
 int ss_capture_open(const struct ss_audio_format *f)
 {
     if(!f||os_application_live()!=1)return -1;
-    if(opened.buffer)return same(f,&opened.format)?1:-1;
-    /* The I2S stream is bound for 16-bit samples (os_capture_start). */
-    if(f->bits!=16||f->rate_hz<8000||f->rate_hz>192000||!f->channels||f->channels>2||
+    struct ss_audio_format fmt=*f;
+    if(!fmt.valid_bits)fmt.valid_bits=fmt.bits;
+    if(opened.buffer)return same(&fmt,&opened.format)?1:-1;
+    const size_t frame=os_i2s_frame_bytes(f);
+    if(!frame||f->rate_hz<8000||f->rate_hz>192000||
        !f->min_frames||f->min_frames>f->max_frames)return -1;
     /* A capture is max_frames frames, in whole stream periods. */
     const size_t period=OS_AUDIO_CAPTURE_PERIOD_BYTES;
-    const uint64_t pcm=(uint64_t)f->max_frames*f->channels*2;
+    const uint64_t pcm=(uint64_t)f->max_frames*frame;
     if(pcm>SIZE_MAX-period)return -1;
     const size_t capacity=((size_t)pcm+period-1)&~(period-1);
     uint8_t *buffer=take(capacity);
     if(!buffer)return -1;
     if(os_audio_capture_open(f,buffer+SS_CAPTURE_HEADROOM,capacity)!=1){(void)os_memory_held_release(buffer);return -1;}
-    opened.buffer=buffer;opened.format=*f;
+    opened.buffer=buffer;opened.format=fmt;
     return 1;
 }
 int ss_capture_close(void)

@@ -599,7 +599,7 @@ static void capture_open(uint32_t frames, uint32_t rate)
     t->frames_each = frames;
     t->expected_us = rate ? (uint32_t)((uint64_t)frames * 1000000u / rate) : 0;
     if (!rate) { fail(W_CAPTURE, 4); return; }  /* the configuration names no capture rate */
-    const struct ss_audio_format format = {rate, 1, 16, frames, frames};
+    const struct ss_audio_format format = {rate, 1, 16, frames, frames, 0};
     /* The open allocates the buffer and starts the I2S service; a board without the microphone path fails it. */
     if (ss_capture_open(&format) != 1) out.worker[W_CAPTURE].state = W_NOT_AVAILABLE;
 }

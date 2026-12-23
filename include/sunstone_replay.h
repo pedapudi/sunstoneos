@@ -17,7 +17,7 @@ static inline int ss_replay_open(struct ss_replay *r, const struct ss_audio_form
                                  const void *pcm, size_t bytes, uint32_t frames, unsigned paced)
 {
     if (!r || !pcm || !f || paced > 1 || f->rate_hz < 8000 || f->rate_hz > 192000 ||
-        !f->channels || f->channels > 2 || (f->bits != 16 && f->bits != 24 && f->bits != 32) ||
+        f->valid_bits > f->bits || !f->channels || f->channels > 2 || (f->bits != 16 && f->bits != 24 && f->bits != 32) ||
         !f->min_frames || frames < f->min_frames || frames > f->max_frames) return 0;
     const uint32_t width = f->channels * (f->bits / 8);
     const size_t total = bytes / width;
