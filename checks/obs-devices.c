@@ -8,6 +8,7 @@
 #include "application.h"
 #include "boot-timeline.h"
 #include "os.h"
+#include "device-boot.h"
 #include "a733_thermal.h"
 #include "a733_pmic.h"
 #include "umem.h"
@@ -197,10 +198,34 @@ static void thermal_observations(void)
     assert(field(path,"step_us").value==12000);
 }
 
+static void device_row(const char *path, const char *expected)
+{
+    struct os_obs_view *v=os_obs_view_open("lsdev",path);
+    assert(v);
+    os_obs_view_begin(v);
+    const char *line;
+    size_t bytes;
+    int rc, found=0;
+    while ((rc=os_obs_view_next(v,&line,&bytes))==1) if (bytes) {
+        assert(strstr(line,expected));
+        ++found;
+    }
+    assert(rc==0 && found==1);
+    os_obs_view_close(v);
+}
+
 int main(void)
 {
     assert(os_obs_devices_start());
     assert(field("device/thermal","started").value==1 && field("device/npu","started").value==0);
+    device_row("device/display","boot=pending");
+    os_obs_device_boot(OS_DISABLE_DISPLAY|OS_DISABLE_DEINTERLACE,OS_DISABLE_PCIE);
+    device_row("device/display","class=display started=false boot=disabled");
+    device_row("device/deinterlace","boot=disabled");
+    device_row("device/camera","class=camera started=false boot=enabled");
+    device_row("device/pcie","boot=task-failed");
+    device_row("device/adc","class=sensor started=false");
+    device_row("device/spi","class=spi started=false");
     struct os_obs_device bus={0};
     assert(os_obs_device_register(&bus,"fixture-bus",OS_OBS_I2C,1,1));
     os_obs_port_fault(&bus,15,27);

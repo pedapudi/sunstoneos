@@ -120,6 +120,13 @@ static data and pre-scheduler registrations remain. An application worker
 started early can wait for the mount decision on its first call. Enabled,
 unopened devices already sleep, so expect little change in idle CPU use.
 
+Run `lsdev` on the USB console or over SSH to check the result. For
+example, `info device/display` shows `boot=disabled` if the file suppressed
+the display task. An omitted driver has no row. A linked driver shows
+`pending` until the OS finishes creating the tasks, then `enabled`,
+`disabled` or `task-failed`. An enabled driver can still show `started=false`
+until its first use. These fields say nothing about cable detection.
+
 ## Running and stopping
 
 An OS image runs until it is stopped: by `reboot`, `reboot usb` or `halt`

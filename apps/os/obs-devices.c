@@ -12,6 +12,7 @@
 #include "ss_account.h"
 #include "umem.h"
 #include "os.h"
+#include "device-boot.h"
 #include "a733_rt_partition.h"
 #include "a733_card_ddr_decision.h"
 #include "boot-timeline.h"
@@ -239,14 +240,26 @@ static int read_cpu(void *ctx,struct os_obs_output *out)
 }
 
 static const char *const classes[] = {
-    "sensor","i2c","serial","header-pin","rtc","accelerator","audio","radio","usb","storage","power","dma"
+    "sensor","i2c","serial","header-pin","rtc","accelerator","audio","radio","usb","storage","power","dma",
+    "display","camera","pcie","spi"
 };
 static const char *const phases[] = {"closed","opening","open","closing","fault"};
+#define DEVICE_FIELDS E("class",classes,"Controller or service class"), \
+    B("started","Owner has started; an optional service starts at its first open")
 static const struct ss_obs_field device_fields[] = {
-    E("class",classes,"Controller or service class"), B("started","Owner has started; an optional service starts at its first open"),
+    DEVICE_FIELDS,
     E("state",phases,"Last owner phase"), U("fault",NULL,"Last failing owner step"),
     U("detail",NULL,"Detail reported with the failing step")
 };
+
+enum { BOOT_PENDING, BOOT_ENABLED, BOOT_DISABLED, BOOT_TASK_FAILED };
+static const char *const boot_labels[] = {
+    [BOOT_PENDING]="pending", [BOOT_ENABLED]="enabled", [BOOT_DISABLED]="disabled", [BOOT_TASK_FAILED]="task-failed"
+};
+static const struct ss_obs_field linked_fields[] = {
+    DEVICE_FIELDS, E("boot",boot_labels,"Owner task decision after reading boot.txt")
+};
+#undef DEVICE_FIELDS
 
 static void device_sample(struct os_obs_device *d,int has_phase)
 {
@@ -322,27 +335,41 @@ void os_obs_serial_stats(struct ss_obs_writer *w,unsigned port,uint64_t gen,int 
     publish(w,values,COUNT(values));
 }
 
-/* Every linked service's row says whether the service has started: a core service from boot, an optional one from its
- * first open (os_service_started), read when the row is read. */
+/* One storage worker writes both masks before publishing the mount. An early
+ * reader can see pending, but never a partially applied list. */
+static _Atomic unsigned disabled_at_boot = ~0u;
+static unsigned failed_at_boot;
+void os_obs_device_boot(unsigned disabled, unsigned failed)
+{
+    failed_at_boot=failed;
+    atomic_store_explicit(&disabled_at_boot,disabled,memory_order_release);
+}
+
 struct linked_device {
     const char *name;
     enum os_obs_device_class class_id;
     enum os_service service;
+    unsigned boot_flag;
 };
 static const struct linked_device linked[] = {
-    {"thermal",OS_OBS_SENSOR,OS_SERVICE_THERMAL}, {"sd",OS_OBS_STORAGE,OS_SERVICE_SD},
-    OS_WITH_NPU({"npu",OS_OBS_ENGINE,OS_SERVICE_NPU},)
-    {"audio",OS_OBS_AUDIO,OS_SERVICE_AUDIO}, {"dma",OS_OBS_DMA,OS_SERVICE_DMA},
-    OS_WITH_RADIO({"radio",OS_OBS_RADIO,OS_SERVICE_RADIO},)
-    OS_WITH_BLUETOOTH({"bluetooth",OS_OBS_RADIO,OS_SERVICE_BLUETOOTH},)
+    OS_WITH_DISPLAY({"display",OS_OBS_DISPLAY,OS_SERVICE_DISPLAY,OS_DISABLE_DISPLAY},)
+    OS_WITH_CAMERA({"camera",OS_OBS_CAMERA,OS_SERVICE_CAMERA,OS_DISABLE_CAMERA},)
+    OS_WITH_PCIE({"pcie",OS_OBS_PCIE,OS_SERVICE_PCIE,OS_DISABLE_PCIE},)
+    OS_WITH_DEINTERLACE({"deinterlace",OS_OBS_ENGINE,OS_SERVICE_DEINTERLACE,OS_DISABLE_DEINTERLACE},)
+    {"adc",OS_OBS_SENSOR,OS_SERVICE_ADC,0}, {"spi",OS_OBS_SPI,OS_SERVICE_SPI,0},
+    {"thermal",OS_OBS_SENSOR,OS_SERVICE_THERMAL,0}, {"sd",OS_OBS_STORAGE,OS_SERVICE_SD,0},
+    OS_WITH_NPU({"npu",OS_OBS_ENGINE,OS_SERVICE_NPU,0},)
+    {"audio",OS_OBS_AUDIO,OS_SERVICE_AUDIO,0}, {"dma",OS_OBS_DMA,OS_SERVICE_DMA,0},
+    OS_WITH_RADIO({"radio",OS_OBS_RADIO,OS_SERVICE_RADIO,0},)
+    OS_WITH_BLUETOOTH({"bluetooth",OS_OBS_RADIO,OS_SERVICE_BLUETOOTH,0},)
 #ifdef SUNSTONE_A733_OS_VIDEO_DECODE
-    {"video-decode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_DECODE},
+    {"video-decode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_DECODE,0},
 #endif
 #ifdef SUNSTONE_A733_OS_VIDEO_ENCODE
-    {"video-encode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_ENCODE},
+    {"video-encode",OS_OBS_ENGINE,OS_SERVICE_VIDEO_ENCODE,0},
 #endif
-    OS_WITH_GPU({"gpu-queue",OS_OBS_ENGINE,OS_SERVICE_GPU},)
-    {"usb2",OS_OBS_USB,OS_SERVICE_USB_HOST}
+    OS_WITH_GPU({"gpu-queue",OS_OBS_ENGINE,OS_SERVICE_GPU,0},)
+    {"usb2",OS_OBS_USB,OS_SERVICE_USB_HOST,0}
 };
 static struct ss_obs_writer linked_rows[COUNT(linked)];
 static struct os_obs_device pmic_device, usb0_device;
@@ -352,7 +379,12 @@ static int read_linked(void *ctx,struct os_obs_output *out)
     out->row->ticks=ss_counter_ticks();
     out->row->frequency=a733_counter_time_frequency();
     int r=os_obs_set(out,0,VALUE(d->class_id));
-    return r?r:os_obs_set(out,1,BOOL(os_service_started(d->service)));
+    if (!r) r=os_obs_set(out,1,BOOL(os_service_started(d->service)));
+    if (r || !d->boot_flag) return r;
+    unsigned disabled=atomic_load_explicit(&disabled_at_boot,memory_order_acquire);
+    if (disabled==~0u) return os_obs_set(out,2,VALUE(BOOT_PENDING));
+    if (disabled&d->boot_flag) return os_obs_set(out,2,VALUE(BOOT_DISABLED));
+    return os_obs_set(out,2,VALUE(failed_at_boot&d->boot_flag ? BOOT_TASK_FAILED : BOOT_ENABLED));
 }
 
 static int controllers(void)
@@ -362,7 +394,7 @@ static int controllers(void)
         char path[sizeof("device/")+strlen(d->name)];
         memcpy(path,"device/",sizeof("device/")-1);
         memcpy(path+sizeof("device/")-1,d->name,strlen(d->name)+1);
-        struct ss_obs_def def={.path=path, .schema={device_fields,COUNT(device_fields)},
+        struct ss_obs_def def={.path=path, .schema={linked_fields,d->boot_flag?COUNT(linked_fields):2},
             .read=read_linked, .ctx=(void *)(uintptr_t)i};
         if (os_obs_register(&def,&linked_rows[i])) return 0;
     }

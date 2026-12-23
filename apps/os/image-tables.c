@@ -112,13 +112,16 @@ OS_START_PROTOTYPES
  * boot options are known. A missing task leaves the device closed and its calls return -1. */
 void os_device_tasks_start(unsigned disabled)
 {
-    (void)disabled;
-#define LAUNCH(name, flag) if (!(disabled & OS_DISABLE_##flag) && !os_##name##_launch()) os_log_milestone(#name " task failed")
+    unsigned failed = 0;
+#define LAUNCH(name, flag) if (!(disabled & OS_DISABLE_##flag) && !os_##name##_launch()) { \
+        failed |= OS_DISABLE_##flag; os_log_milestone(#name " task failed"); \
+    }
     OS_WITH_DISPLAY(LAUNCH(display, DISPLAY);)
     OS_WITH_CAMERA(LAUNCH(camera, CAMERA);)
     OS_WITH_PCIE(LAUNCH(pcie, PCIE);)
     OS_WITH_DEINTERLACE(LAUNCH(deinterlace, DEINTERLACE);)
 #undef LAUNCH
+    os_obs_device_boot(disabled, failed);
 }
 /* One deadline slot for each task of the image that can register a deadline owner (apps/os/os-services.h,
  * OS_DEADLINE_OWNERS; runtime/deadline.c). Only these tables see every service the image links. */

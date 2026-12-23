@@ -15,7 +15,7 @@ struct os_obs_device {
 enum os_obs_device_class {
     OS_OBS_SENSOR, OS_OBS_I2C, OS_OBS_SERIAL, OS_OBS_HEADER, OS_OBS_RTC,
     OS_OBS_ENGINE, OS_OBS_AUDIO, OS_OBS_RADIO, OS_OBS_USB, OS_OBS_STORAGE,
-    OS_OBS_POWER, OS_OBS_DMA
+    OS_OBS_POWER, OS_OBS_DMA, OS_OBS_DISPLAY, OS_OBS_CAMERA, OS_OBS_PCIE, OS_OBS_SPI
 };
 int os_obs_devices_start(void);
 int os_obs_device_register(struct os_obs_device *, const char *name,
