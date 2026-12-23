@@ -280,7 +280,7 @@ static long run_job(struct os_file_request *q)
     case OS_FILE_MKDIR: return f->mkdir(f->ctx, q->path);
     case OS_FILE_RMDIR: return f->rmdir(f->ctx, q->path);
     case OS_FILE_RENAME: return f->rename(f->ctx, q->path, q->path2);
-    case OS_FILE_SYNC: break;
+    case OS_FILE_SPACE: case OS_FILE_SYNC: break;
     }
     return -ENOSYS;
 }
