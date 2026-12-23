@@ -36,7 +36,7 @@ def main():
     subprocess.run(['clang-21', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'), '-I' + str(out),
                     str(ROOT / 'checks/os-stop-supervise.c'), str(ROOT / 'apps/os/quiesce.c'), '-o', str(out / 'stop')], check=True)
-    for case in ('healthy', 'overrun', 'contained', 'uncontained', 'late-fault', 'critical'):
+    for case in ('healthy', 'overrun', 'contained', 'uncontained', 'late-fault', 'critical', 'critical-while-parking'):
         subprocess.run([str(out / 'stop'), case], check=True)
 
 
