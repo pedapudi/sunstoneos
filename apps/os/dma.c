@@ -51,7 +51,7 @@ _Static_assert(DMA0_IRQ_STORED_PRIORITY >= A733_GIC_STORED_API_FLOOR(configMAX_A
 #define DMA0_COPY_TIMEOUT_US 500000u  /* 0.5 s per 4 KiB copy */
 #define DMA0_COPY_BYTES      4096u
 
-/* Bound for synchronous calls on os_dma_owner (adoption + PLL_AUDIO1 bring-up + pins). */
+/* Bound for synchronous calls on os_dma_owner (adoption + audio PLL bring-up + pins). */
 #define DMA0_OWNER_BOUND_US (4u * OS_OWNER_LEASE_US + 24u * OS_OWNER_LOCK_US + 200000u)
 
 enum dma_fault_step {

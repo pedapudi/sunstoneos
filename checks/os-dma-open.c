@@ -39,6 +39,7 @@ uint32_t os_dma_open_test_read(uintptr_t a)
     if(a==AUDIO_GATE)return gate;
     if(a==AUDIO_GATE_STATUS)return gate&(gate<<16);
     if(a==AUDIO_PLL)return pll;
+    if(a==0x02002260u)return 0;
     if(a==I2S_BUS)return i2s_bus;
     if(a==SPI_PENDING)return pending;
     if(a>=DMA&&a<DMA+sizeof(dma)){
@@ -58,7 +59,7 @@ void os_dma_open_test_write(uintptr_t a,uint32_t value)
     if(a==MBUS){mbus=value;return;}
     if(a==AUDIO_GATE){
         /* Manual 4.1.4.6: the gate is enabled before it is forced (mode), and the force is released first. */
-        assert(!(value&6u)||(value&0x60000u));
+        assert(((value & 7u) & ~(value >> 16)) == 0);
         gate=value;return;
     }
     /* The distributor's clear-enable, clear-pending and clear-active words of SPI 143. */
@@ -114,10 +115,10 @@ int main(int argc,char **argv)
     }else if(!strcmp(test,"i2s-live")){
         i2s_bus=1;assert(open_dma()==0);opened();
     }else if(!strcmp(test,"audio")){
-        assert(open_dma()==0);opened();assert((gate&0x60006u)==0x60006u);
+        assert(open_dma()==0);opened();assert(gate==0x70007u);
     }else if(!strcmp(test,"audio-pll-live")){
-        /* A running PLL_AUDIO1 keeps the audio gate as found; the stream's own startup meets that state. */
-        pll=1u<<31;assert(open_dma()==0);opened();assert(gate==0);
+        /* A running PLL_AUDIO1 keeps its gates as found; the stream's own startup meets that state. */
+        pll=1u<<31;assert(open_dma()==0);opened();assert(gate==0x10001u);
     }else if(!strcmp(test,"deadline")){
         limit=1;assert(open_dma()==3);
     }else if(!strcmp(test,"security")){

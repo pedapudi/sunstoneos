@@ -564,17 +564,18 @@ int os_owner_update(uintptr_t a, uint32_t mask, uint32_t val)
     const unsigned idx = (unsigned)((a - DMA0_CCU) / 4u);
     uint32_t cur = reg_ccu[idx];
     uint32_t next = (cur & ~mask) | (val & mask);
-    if (a == AUDIO_PLL) {
-        /* Model PLL_AUDIO1 lock status bit 28 when enabled + lock-enable, and AUDIO_GSTAT when output gate bit 27 set. */
+    if (a == AUDIO_PLL1 || a == AUDIO_PLL0) {
+        const unsigned gates = a == AUDIO_PLL0 ? BIT(16) : BIT(17) | BIT(18);
+        /* Model the selected PLL lock status bit 28 when enabled + lock-enable, and AUDIO_GSTAT when output gate bit 27 set. */
         if (!inject_pll_no_lock && (next & (BIT(31) | BIT(29))) == (BIT(31) | BIT(29)))
             next |= BIT(28);
         else
             next &= ~BIT(28);
         const unsigned gs = (AUDIO_GSTAT - DMA0_CCU) / 4u;
         if (!inject_gate_timeout && (next & BIT(27)))
-            reg_ccu[gs] |= AUDIO_GATE_ENABLE;
+            reg_ccu[gs] |= gates;
         else
-            reg_ccu[gs] &= ~AUDIO_GATE_ENABLE;
+            reg_ccu[gs] &= ~gates;
     }
     reg_ccu[idx] = next;
     /* A failed readback can follow a successful write. */
@@ -713,7 +714,9 @@ static void reset_all(void)
     reg_ccu[0x704u / 4u] = UINT32_C(0x00010001);       /* DMA0 BGR: reset=1, gating=1 */
     reg_ccu[0x5e4u / 4u] = UINT32_C(0x00000001);       /* MBUS DMA0 gate */
     reg_ccu[0x280u / 4u] = BIT(30);                    /* PLL_AUDIO1 cold (LDO on at reset) */
-    reg_ccu[0x191cu / 4u] = AUDIO_GATE_MODE | AUDIO_GATE_ENABLE; /* AUDIO_GATE reset default */
+    reg_ccu[0x260u / 4u] = 0x40145500;
+    reg_ccu[0x26cu / 4u] = 0x30000000;
+    reg_ccu[0x191cu / 4u] = 0x70007; /* AUDIO_GATE reset default */
     reg_ccu[0x199cu / 4u] = UINT32_C(0x00000000);      /* AUDIO_GSTAT cold */
     reg_ccu[0x1200u / 4u] = UINT32_C(0x00000000);      /* I2S0_CLK cold */
     reg_ccu[0x120cu / 4u] = UINT32_C(0x00000000);      /* I2S0_BGR cold */
@@ -889,7 +892,7 @@ static void test_scalar_capture(void)
 
         /* Bad formats refused BEFORE touching hardware or faulting audio. */
         const struct ss_audio_format bad_bits = {16000, 1, 24, 16000, 16000, 0};
-        const struct ss_audio_format bad_rate = {22050, 1, 16, 16000, 16000, 0};
+        const struct ss_audio_format bad_rate = {22051, 1, 16, 16000, 16000, 0};
         const struct ss_audio_format bad_ch   = {16000, 3, 16, 16000, 16000, 0};
         assert(ss_capture_open(&bad_bits) == -1);
         assert(ss_capture_open(&bad_rate) == -1);
@@ -1231,6 +1234,8 @@ static void test_audio_fault_containment(void)
     assert(ss_capture_close() == -1 && !released_buffer);
     trigger_os_stop();
     assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_FAULT);
+    assert(a733_clock_token_status(&providers.shared.clocks, &audio->local_token) == A733_CLOCK_OK);
+    assert(a733_clock_token_status(&providers.shared.clocks, &audio->audio_token) == A733_CLOCK_OK);
     puts("PASS test 7: partial clock and DMA starts leave ch1 working, stuck ch0 fails shutdown");
 }
 
@@ -1306,7 +1311,7 @@ static void test_output(void)
         cfg.periods = 1;
         assert(!os_audio_stream_configure(&cfg));
         assert(ss_i2s_play_done() == -1 && ss_i2s_play_stop() == -1 && ss_i2s_wait_until(sim_now_us) == -1);
-        assert(ss_i2s_play(44100, 2, samples, sizeof(samples)) == -1);
+        assert(ss_i2s_play(44101, 2, samples, sizeof(samples)) == -1);
         assert(ss_i2s_play(48000, 2, samples, 0) == -1);
         assert(ss_i2s_play(48000, 2, samples, 8176u + 4u) == -1);
         assert(ss_i2s_play(48000, 2, samples, sizeof(samples) - 2u) == -1);
@@ -1408,7 +1413,7 @@ static void test_output(void)
 
             /* Rebind the drained stereo clip to raw mono capture, then
              * reuse its samples in a stream with 256-word periods. */
-            struct ss_audio_format wide = {48000, 1, 32, 1023, 1023, 33};
+            struct ss_audio_format wide = {44100, 1, 32, 1023, 1023, 33};
             void *pcm;
             size_t bytes;
             assert(ss_capture_open(&wide) == -1);
@@ -1417,7 +1422,11 @@ static void test_output(void)
             assert(ss_capture(1, &pcm, &bytes) == 0);
             pump_owner(4);
             assert(reg_i2s[I2S_FMT0 / 4] == 0x1f77 && (desc_word(d, 0) & 0x06000600) == 0x04000400);
-            hw_deliver_i2s_period(0, 0, 21334);
+            assert((reg_ccu[0x280/4] & BIT(31)) && reg_ccu[0x260/4] == 0xf8134a00);
+            assert(reg_ccu[0x268/4] == 0xa002872b && reg_ccu[0x26c/4] == 0xb8000000);
+            assert(reg_ccu[0x1200/4] == (BIT(31) | 3) && reg_i2s[I2S_CLK/4] == (5u << 4));
+            assert(audio->audio_token.shared == (A733_CLOCK_AUDIO0 | A733_CLOCK_AUDIO5 | A733_CLOCK_AUDIO1 | A733_CLOCK_REF | A733_CLOCK_OSC));
+            hw_deliver_i2s_period(0, 0, 23220);
             pump_owner(4);
             assert(ss_capture(1, &pcm, &bytes) == 1 && bytes == 4092);
             assert(((uint32_t *)pcm)[0] == 0x0032000d);
@@ -1437,9 +1446,11 @@ static void test_output(void)
             assert(!ss_i2s_play_stop());
             pump_owner(4);
             assert(ss_i2s_play_stop() == 1 && ss_capture_open(&mic) == 1 && ss_capture_close() == 1);
+            assert(audio->clock == &audio48 && reg_ccu[0x260/4] == 0xf8134a00);
         }
         assert(!active_pin_leases && !hw_dma.ch[0].enable && !hw_dma.ch[0].irq_en);
         trigger_os_stop();
+        assert(reg_ccu[0x260/4] == 0x40145500 && !reg_ccu[0x268/4] && reg_ccu[0x26c/4] == 0x30000000);
     }
     reset_all();
     boot_services(1);

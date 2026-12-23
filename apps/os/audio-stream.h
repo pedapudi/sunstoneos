@@ -14,7 +14,7 @@
  * cyclic modes copy each completed period once into the client ring (cyclic mode
  * under a one-period guard and pre/post DMA position checks). When every slot is
  * read but not released, the stream drops the completed period instead, and the
- * next delivered period's first frame shows the gap. An I2S0, pin or PLL_AUDIO1
+ * next delivered period's first frame shows the gap. An I2S0, pin or audio PLL
  * fault stays with audio: channel 0 and I2S0 stop, clocks and pins release,
  * OS_SERVICE_AUDIO becomes unavailable, and DMA0 channel 1 and the board run on.
  *
@@ -29,8 +29,7 @@
 
 /* Little-endian samples of bits 16 or 32 in containers of the same size;
  * channels 1 or 2. The wire always carries two 32-bit slots; mono takes
- * slot 0. rate_hz must divide the 24.576 MHz module clock exactly: 8, 12, 16,
- * 24, 32, 48, 64, 96 or 192 kHz. */
+ * slot 0. Both the 24.576 and 22.5792 MHz families require exact divisors. */
 struct os_audio_format {
     uint32_t rate_hz;
     uint8_t channels, bits;

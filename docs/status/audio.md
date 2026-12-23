@@ -21,6 +21,11 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 | Bluetooth module PCM over I2S1 | The schematic connects the module's PCM pins to I2S1. That route needs a native clock, pin and DMA binding and its own qualification. HFP currently delivers audio through UART1. [Board wiring](../board-wiring.md) |
 | HDMI audio over I2S3 | The internal route uses I2S3 transmit and DMA0 request 6. A retired streaming image moved 50,177 frames through 50 periods in a host model. Native HDMI display support does not provide PCM output. Serializer drain and sink audio remain unqualified. [Route sources](../hdmi-audio-sources.json) · [Streaming evidence](../evidence/hdmi-audio-streaming.jsonl) |
 
+The host model switched from 48 kHz stereo playback to 44.1 kHz capture
+with 24 valid bits in a 32-bit container, then back to the first clock
+family. The [rate check](../../checks/i2s-rates-reference.py) covers both
+sets of clock divisors. The 44.1 kHz clock still needs physical verification.
+
 ## Open work
 
 1. Qualify finite capture and shutdown through the current shared owner with

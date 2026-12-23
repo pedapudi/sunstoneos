@@ -2,17 +2,14 @@
  * straight-line device owner sharing the core-0 DMA0 owner task (apps/os/dma.c,
  * apps/os/dma-internal.h) on DMA0 channel 0 (INTID 143, DRQ 3).
  *
- * Until the first ss_capture_open or os_audio_stream_start, nothing of PLL_AUDIO1,
- * the audio pins, I2S0 or DMA0 is touched. On first use the owner checks the
- * I2S0 MMIO mapping once, brings up DMA0 (os_dma0_ensure) and cold-starts PLL_AUDIO1
- * (N=128, DIV5=5, 614.4 MHz) under the shared CCU register lock (os_owner_update),
- * then publishes the shared AUDIO5 clock lease. Each capture run leases I2S0's local
- * clock and PB5/PB6/PB8 pins (func 3), configures I2S0 at 24.576 MHz (DIV5 / 25),
+ * The owner starts the selected audio PLL on demand. Changing clock family
+ * drains I2S0 before switching its mux. Each capture run leases
+ * the local clock and PB5/PB6/PB8 pins (function 3)
  * and transfers periods on channel 0 with one copy per period into the client buffer
  * (both finite and cyclic modes; no staging buffer and no cross-task IPC).
  * A transmit run uses PB7 in place of PB8 and the same channel exclusively.
  *
- * An I2S0, pin or PLL_AUDIO1 fault stays with audio: channel 0 and I2S0 stop, clocks
+ * An I2S0, pin or audio PLL fault stays with audio: channel 0 and I2S0 stop, clocks
  * and pins release, capture waiters wake, OS_SERVICE_AUDIO becomes unavailable, and
  * DMA0 channel 1 (RAM copy) and the board continue running. */
 #include "os.h"
@@ -42,9 +39,8 @@ struct umem *os_large_umem(void);
 
 #define AUDIO_CCU   UINT32_C(0x02002000)
 #define AUDIO_XO    UINT32_C(0x07090160)
-#define AUDIO_PLL   (AUDIO_CCU + 0x280u)
-#define AUDIO_PAT0  (AUDIO_CCU + 0x288u)
-#define AUDIO_PAT1  (AUDIO_CCU + 0x28cu)
+#define AUDIO_PLL0  (AUDIO_CCU + 0x260u)
+#define AUDIO_PLL1  (AUDIO_CCU + 0x280u)
 #define AUDIO_GATE  (AUDIO_CCU + 0x191cu)
 #define AUDIO_GSTAT (AUDIO_CCU + 0x199cu)
 #define I2S0_CLK    (AUDIO_CCU + 0x1200u)
@@ -53,12 +49,8 @@ struct umem *os_large_umem(void);
 #define BIT(n)      (UINT32_C(1) << (n))
 
 #define PLL_CONTROLS      (BIT(31) | BIT(30) | BIT(29) | BIT(27))
-#define PLL_RATE_MASK     (UINT32_C(0xff00) | UINT32_C(0x70000))
-#define PLL_RATE_VALUE    ((UINT32_C(127) << 8) | (UINT32_C(4) << 16))
-#define AUDIO_GATE_MODE   (BIT(1) | BIT(2))
-#define AUDIO_GATE_ENABLE (BIT(17) | BIT(18))
+#define SDM_ENABLE (BIT(31) | BIT(27))
 #define I2S_MODULE_MASK   (BIT(31) | UINT32_C(0x07000000) | UINT32_C(31))
-#define I2S_MODULE_VALUE  ((UINT32_C(2) << 24) | UINT32_C(24))
 #define I2S_BUS_MASK      (BIT(16) | BIT(0))
 
 /* I2S0 private register offsets (A733 Manual / sun60iw2). */
@@ -74,7 +66,7 @@ enum {
  * that slot at queue end, so a late write cannot resurrect a stopped run. */
 enum { TX_FULL = 2, TX_STARVED };
 enum { TX_FIFO_WORDS = 128u, TX_BURST_WORDS = 8u };
-enum { PERIODS = 4u, MODULE_HZ = 24576000u, SLOT_BITS = 32u, OPERATION_US = 10000u };
+enum { PERIODS = 4u, SLOT_BITS = 32u, OPERATION_US = 10000u };
 
 enum audio_fault_step {
     AUD_F_NONE, AUD_F_MAP, AUD_F_DMA, AUD_F_ALLOC, AUD_F_PARENT_CLK, AUD_F_PARENT_HW,
@@ -82,6 +74,16 @@ enum audio_fault_step {
     AUD_F_I2S_CFG, AUD_F_FIFO, AUD_F_DMA_CH, AUD_F_TIMEOUT, AUD_F_CYCLIC, AUD_F_CLOSE,
     AUD_F_TX_QUEUE_COUNT, AUD_F_TX_DRAIN_COUNT,
 };
+
+/* A733 manual §§4.1.6.46–49 and ccu-sun60iw2.c pll_audio0_4x_sdm_table.
+ * N, output divisor and module divisor are encoded minus one. AUDIO0
+ * needs the modulation pattern to produce 90.3168 MHz from REF24. */
+struct audio_parent {
+    uintptr_t pll;
+    uint32_t gate, mask, factors, module;
+};
+static const struct audio_parent audio48 = { AUDIO_PLL1, 6, 0x7ff02, (127u<<8)|(4u<<16), (2u<<24)|24u };
+static const struct audio_parent audio44 = { AUDIO_PLL0, 1, 0x7fff02, (74u<<8)|(19u<<16), 3u };
 
 /* State allocated from the unified ledger on os_audio_stream_open; static BSS holds only the pointer. */
 static struct os_audio_state {
@@ -92,14 +94,17 @@ static struct os_audio_state {
     uint64_t period_budget_us;
 
     /* Clocks, pins and DMA0 channel 0 backing. */
-    struct a733_clock_token ref_token, audio_token, local_token;
+    struct a733_clock_token audio_token, local_token;
+    const struct audio_parent *clock;
+    uint32_t saved_pat0, saved_pat1;
     struct a733_pin_lease_banked pins;
     struct a733_dma_descriptor *descs;
     uint8_t *period_bufs;
     size_t period_stride;
     uint64_t descs_pa, bufs_pa;
-    uint32_t saved_pll, initial_module, saved_desc;
-    unsigned parent_touched, parent_up, parent_published, ch_claimed, running;
+    uint32_t saved_pll[2], initial_module, saved_desc;
+    a733_clock_mask_t outputs;
+    unsigned parent_published, ch_claimed, running;
     enum { LOCAL_OFF, LOCAL_MODULE, LOCAL_BUS, LOCAL_READY } local;
     unsigned contained, stop_done;
 
@@ -148,7 +153,7 @@ static struct os_quiesce audio_quiesce = {
 static enum os_quiesce_result audio_quiesce_step(struct os_quiesce *q)
 {
     if (os_quiesce_result(q) == OS_QUIESCE_DONE) return OS_QUIESCE_DONE;
-    if (!audio || (!os_service_started(OS_SERVICE_AUDIO) && !audio->parent_touched && !audio->local &&
+    if (!audio || (!os_service_started(OS_SERVICE_AUDIO) && !audio->outputs && !audio->local &&
                    !atomic_load_explicit(&audio->failed, memory_order_acquire))) {
         os_quiesce_complete(q);
         return OS_QUIESCE_DONE;
@@ -200,7 +205,7 @@ static int i2s_ctl(unsigned bits)
     return i2s_wr(I2S_CTL, (v & ~UINT32_C(7)) | (bits & 6u) | gen);
 }
 
-/* --- PLL_AUDIO1 parent and local I2S0 bring-up / teardown ----------------------------------------------------------- */
+/* --- Audio parent and local I2S0 bring-up / teardown ----------------------------------------------------------- */
 static int audio_consumers_closed(void)
 {
     static const unsigned offsets[] = {0x1200, 0x1210, 0x1220, 0x1224, 0x1230, 0x1240, 0x1280, 0x12c0};
@@ -212,7 +217,8 @@ static int audio_consumers_closed(void)
 static int gate_status_ready(void *unused)
 {
     (void)unused;
-    return (os_owner_rd(AUDIO_GSTAT) & AUDIO_GATE_ENABLE) == AUDIO_GATE_ENABLE;
+    const uint32_t mask = audio->clock->gate << 16;
+    return (os_owner_rd(AUDIO_GSTAT) & mask) == mask;
 }
 
 static int flush_cleared(void *unused)
@@ -234,7 +240,8 @@ static int publish_or_reclaim(int publish)
     for (;;) {
         struct a733_clock_token next = {0};
         const enum a733_clock_result r = publish ?
-            a733_clock_publish_audio(&providers.shared.clocks, &audio->audio_token, limit, &next) :
+            a733_clock_publish_audio(&providers.shared.clocks, &audio->audio_token,
+                                     audio->outputs, limit, &next) :
             a733_clock_reclaim_audio(&providers.shared.clocks, &audio->audio_token, limit, &next);
         if (r == A733_CLOCK_OK) {
             audio->audio_token = next;
@@ -279,52 +286,44 @@ static int local_close(void)
         ok = 0;
     audio->local = LOCAL_OFF;
     if (ok && audio->pins.id && !os_owner_pins_release(&audio->pins)) ok = 0;
-    if (audio->local_token.id) {
-        if (ok && os_owner_clock_release(&audio->local_token)) {
-            /* released */
-        } else {
-            ok = 0;
-            if (a733_clock_retain(&providers.shared.clocks, &audio->local_token) != A733_CLOCK_BUSY)
-                audio->local_token = (struct a733_clock_token){0};
-        }
-    }
-    return ok;
+    /* A failed drain leaves both leases live. No other task may retune
+     * the parent or reset I2S0 while the DMA state is uncertain. */
+    return ok && os_owner_clock_release(&audio->local_token);
+}
+
+static int modulation_idle(void *unused)
+{
+    (void)unused;
+    return !(os_owner_rd(AUDIO_PLL0 + 12) & BIT(26));
+}
+
+static int restore_pll(const struct audio_parent *clock)
+{
+    const uintptr_t pll = clock->pll;
+    const uint32_t saved = audio->saved_pll[pll == AUDIO_PLL1];
+    if (!os_owner_update(pll, BIT(27), 0)) return 0;
+    /* Manual §4.1.4: stop the pattern and wait for SDM_BUSY before
+     * touching static parameters. The inherited pattern was disabled. */
+    if (pll == AUDIO_PLL0 &&
+        (!os_owner_update(pll + 8, BIT(31), 0) ||
+         !os_owner_settle(modulation_idle, NULL, os_owner_now_us() + 50000u, 50) ||
+         !os_owner_update(pll + 12, SDM_ENABLE, audio->saved_pat1) ||
+         !os_owner_update(pll + 8, UINT32_MAX, audio->saved_pat0))) return 0;
+    return os_owner_update(pll, BIT(29), 0) &&
+           os_owner_update(pll, BIT(31), 0) &&
+           os_owner_update(pll, clock->mask, saved) &&
+           os_owner_update(pll, BIT(30), saved);
 }
 
 static int parent_down(void)
 {
-    int ok = 1;
-    if (audio->parent_touched) {
-        if (audio->parent_published && !publish_or_reclaim(0))
-            ok = 0;
-        if (ok) {
-            /* Vendor ccu_pll_gate_helper_disable: output, lock detector, PLL, restore LDO and dividers. */
-            if (!audio_consumers_closed() ||
-                !os_owner_update(AUDIO_PLL, BIT(27), 0) ||
-                !os_owner_update(AUDIO_PLL, BIT(29), 0) ||
-                !os_owner_update(AUDIO_PLL, BIT(31), 0) ||
-                !os_owner_update(AUDIO_PLL, BIT(30), audio->saved_pll) ||
-                !os_owner_update(AUDIO_PLL, PLL_RATE_MASK, audio->saved_pll))
-                ok = 0;
-        }
-        audio->parent_up = 0;
-        if (ok) audio->parent_touched = 0;
+    if (audio->outputs) {
+        if ((audio->parent_published && !publish_or_reclaim(0)) || !audio_consumers_closed()) return 0;
+        if ((audio->outputs & A733_CLOCK_AUDIO0) && !restore_pll(&audio44)) return 0;
+        if ((audio->outputs & A733_CLOCK_AUDIO5) && !restore_pll(&audio48)) return 0;
+        audio->outputs = 0;
     }
-    if (audio->audio_token.id) {
-        if (!ok || !os_owner_clock_release(&audio->audio_token)) {
-            ok = 0;
-            if (a733_clock_retain(&providers.shared.clocks, &audio->audio_token) != A733_CLOCK_BUSY)
-                audio->audio_token = (struct a733_clock_token){0};
-        }
-    }
-    if (audio->ref_token.id) {
-        if (!ok || !os_owner_clock_release(&audio->ref_token)) {
-            ok = 0;
-            if (a733_clock_retain(&providers.shared.clocks, &audio->ref_token) != A733_CLOCK_BUSY)
-                audio->ref_token = (struct a733_clock_token){0};
-        }
-    }
-    return ok;
+    return os_owner_clock_release(&audio->audio_token);
 }
 
 static int audio_fault(unsigned step, uint32_t detail)
@@ -333,8 +332,7 @@ static int audio_fault(unsigned step, uint32_t detail)
     if (!atomic_exchange_explicit(&audio->failed, 1, memory_order_acq_rel)) {
         /* A failed finish_run has already attempted local teardown. */
         const int loc_ok = step != AUD_F_CLOSE && local_close();
-        const int par_ok = parent_down();
-        audio->contained = (unsigned)(loc_ok && par_ok);
+        audio->contained = loc_ok && parent_down();
         if (audio->contained) os_quiesce_contained(&audio_quiesce);
         if (!os_quiesce_stopping(&audio_quiesce) && !os_quiesce_recorded(&audio_quiesce))
             (void)os_quiesce_fault(&audio_quiesce,
@@ -348,7 +346,7 @@ static int audio_fault(unsigned step, uint32_t detail)
 void os_audio_on_dma_fault(void)
 {
     if (!audio) return;
-    if (audio->local || audio->parent_up || audio->parent_touched ||
+    if (audio->local || audio->outputs ||
         atomic_load_explicit(&audio->capture.opened, memory_order_acquire) ||
         os_service_started(OS_SERVICE_AUDIO))
         (void)audio_fault(AUD_F_DMA, 0xffu);
@@ -390,10 +388,33 @@ static int ensure_dma_buffers(void)
     return 1;
 }
 
-static int parent_up(void)
+static int pll_locked(uintptr_t pll)
 {
-    if (audio->parent_up) return 1;
+    /* Three consecutive LOCK (bit 28) samples spaced >3 us apart, then >20 us settle. */
+    const uint64_t lock_limit = os_owner_now_us() + 50000u;
+    unsigned locked = 0;
+    while (locked < 3u) {
+        os_owner_sleep_us(4);
+        if (os_owner_rd(pll) & BIT(28)) ++locked;
+        else locked = 0;
+        if (locked < 3u && os_owner_now_us() >= lock_limit)
+            return 0;
+    }
+    os_owner_sleep_us(21);
+    return (os_owner_rd(pll) & BIT(28)) != 0;
+}
+
+static int parent_up(uint32_t module_hz)
+{
     if (os_audio_failed()) return 0;
+    const struct audio_parent *clock = module_hz == 22579200u ? &audio44 : &audio48;
+    const a733_clock_mask_t output = clock == &audio44 ? A733_CLOCK_AUDIO0 : A733_CLOCK_AUDIO5;
+    /* Start each family only on demand. Repeated PLL cycling disturbs
+     * the other PLLs (manual §4.1.4), so later opens change only the mux. */
+    if (audio->local) return audio_fault(AUD_F_PARENT_CLK, 3);
+    audio->clock = clock;
+    if (audio->outputs & output) return 1;
+    const uintptr_t pll = clock->pll;
 
     static const struct a733_mapping_rule dev = {A733_MAPPING_WRITE, 1, {{A733_MAIR_DEVICE_NGNRNE, A733_SH_OUTER}}, 0, 1};
     if (!a733_mapping_check(aarch64_device_translate, I2S0_BASE, I2S0_BASE, &dev))
@@ -402,41 +423,44 @@ static int parent_up(void)
     if (!os_dma0_ensure()) return audio_fault(AUD_F_DMA, 1);
     if (!ensure_dma_buffers()) return 0;
 
-    if (!os_owner_clock(A733_BOARD_AUDIO_OWNER, A733_CLOCK_REF | A733_CLOCK_OSC, 0, &audio->ref_token) ||
+    /* AUDIO_CHANGE includes both PLLs and every local consumer. Its
+     * ancestry holds REF and OSC through publication and retirement. */
+    if (audio->parent_published ? !publish_or_reclaim(0) :
         !os_owner_clock(A733_BOARD_AUDIO_OWNER, 0, A733_CLOCK_AUDIO_CHANGE, &audio->audio_token))
         return audio_fault(AUD_F_PARENT_CLK, 1);
 
+    const uint32_t gates = clock->gate | (clock->gate << 16);
+    const uint32_t pat0 = os_owner_rd(pll + 8), pat1 = os_owner_rd(pll + 12);
     if (!a733_i2s_ref_valid(os_owner_rd(AUDIO_XO), os_owner_rd(AUDIO_CCU)) ||
-        (os_owner_rd(AUDIO_PAT0) & BIT(31)) ||
-        (os_owner_rd(AUDIO_PAT1) & BIT(27)) ||
-        (os_owner_rd(AUDIO_GATE) & (AUDIO_GATE_MODE | AUDIO_GATE_ENABLE)) != (AUDIO_GATE_MODE | AUDIO_GATE_ENABLE))
+        (os_owner_rd(AUDIO_GATE) & gates) != gates || (pat0 & BIT(31)) ||
+        (pat1 & (BIT(26) | BIT(25) | BIT(24) | BIT(20))) ||
+        (pll == AUDIO_PLL1 && (pat1 & BIT(27))))
         return audio_fault(AUD_F_PARENT_HW, 1);
 
-    audio->saved_pll = os_owner_rd(AUDIO_PLL);
-    /* Reset leaves LDO (bit 30) enabled; refuse if PLL, lock or output is already active. */
-    if ((audio->saved_pll & (PLL_CONTROLS & ~BIT(30))) || !audio_consumers_closed())
+    const uint32_t saved = os_owner_rd(pll);
+    if ((saved & (PLL_CONTROLS & ~BIT(30))) || !audio_consumers_closed())
         return audio_fault(AUD_F_PARENT_HW, 2);
-
-    audio->parent_touched = 1;
-    if (!os_owner_update(AUDIO_PLL, PLL_RATE_MASK, PLL_RATE_VALUE) ||
-        !os_owner_update(AUDIO_PLL, BIT(30), BIT(30)) ||
-        !os_owner_update(AUDIO_PLL, BIT(31), BIT(31)) ||
-        !os_owner_update(AUDIO_PLL, BIT(29), BIT(29)))
-        return audio_fault(AUD_F_PARENT_HW, 3);
-
-    /* Three consecutive LOCK (bit 28) samples spaced >3 us apart, then >20 us settle. */
-    const uint64_t lock_limit = os_owner_now_us() + 50000u;
-    unsigned locked = 0;
-    while (locked < 3u) {
-        os_owner_sleep_us(4);
-        if (os_owner_rd(AUDIO_PLL) & BIT(28)) ++locked;
-        else locked = 0;
-        if (locked < 3u && os_owner_now_us() >= lock_limit)
-            return audio_fault(AUD_F_PARENT_LOCK, os_owner_rd(AUDIO_PLL));
+    if (pll == AUDIO_PLL0) {
+        audio->saved_pat0 = pat0;
+        audio->saved_pat1 = pat1;
     }
-    os_owner_sleep_us(21);
-    if (!(os_owner_rd(AUDIO_PLL) & BIT(28)) || !os_owner_update(AUDIO_PLL, BIT(27), BIT(27)))
-        return audio_fault(AUD_F_PARENT_LOCK, 2);
+    audio->saved_pll[pll == AUDIO_PLL1] = saved;
+    audio->outputs |= output;
+    if (!os_owner_update(pll, BIT(30), BIT(30)) ||
+        !os_owner_update(pll, clock->mask, clock->factors) ||
+        !os_owner_update(pll, BIT(31), BIT(31)) ||
+        !os_owner_update(pll, BIT(29), BIT(29)) || !pll_locked(pll))
+        return audio_fault(AUD_F_PARENT_LOCK, 1);
+
+    if (pll == AUDIO_PLL0) {
+        /* Keep the output gated until the modulated clock locks. */
+        if (!os_owner_update(pll + 12, SDM_ENABLE, SDM_ENABLE) ||
+            !os_owner_update(pll + 8, UINT32_MAX, UINT32_C(0x2002872b)) ||
+            !os_owner_update(pll + 8, BIT(31), BIT(31)) ||
+            !os_owner_update(pll, BIT(29), 0) || !os_owner_update(pll, BIT(29), BIT(29)) ||
+            !pll_locked(pll)) return audio_fault(AUD_F_PARENT_LOCK, 2);
+    }
+    if (!os_owner_update(pll, BIT(27), BIT(27))) return audio_fault(AUD_F_PARENT_GATE, 1);
 
     if (!os_owner_settle(gate_status_ready, NULL, os_owner_now_us() + 50000u, 50))
         return audio_fault(AUD_F_PARENT_GATE, os_owner_rd(AUDIO_GSTAT));
@@ -444,7 +468,6 @@ static int parent_up(void)
     if (!publish_or_reclaim(1))
         return audio_fault(AUD_F_PARENT_CLK, 2);
 
-    audio->parent_up = 1;
     if (!os_service_running(OS_SERVICE_AUDIO)) os_service_ready(OS_SERVICE_AUDIO);
     return 1;
 }
@@ -479,7 +502,7 @@ static int prepare_finite_slot(unsigned slot)
 
 static int local_open_and_start(void)
 {
-    if (!parent_up()) return 0;
+    if (!parent_up(audio->wire.module_hz)) return 0;
     if (!a733_i2s_plan(&audio->wire, &audio->plan)) return audio_fault(AUD_F_I2S_CFG, 1);
 
     if (!os_owner_clock(A733_BOARD_AUDIO_OWNER, 0, A733_CLOCK_I2S0, &audio->local_token))
@@ -505,7 +528,7 @@ static int local_open_and_start(void)
 
     os_owner_sleep_us(10);
     audio->local = LOCAL_MODULE;
-    if (!os_owner_update(I2S0_CLK, I2S_MODULE_MASK, I2S_MODULE_VALUE))
+    if (!os_owner_update(I2S0_CLK, I2S_MODULE_MASK, audio->clock->module))
         return audio_fault(AUD_F_LOCAL_HW, 2);
     audio->local = LOCAL_BUS;
     if (!os_owner_update(I2S0_BGR, BIT(16), BIT(16)) ||
@@ -1002,15 +1025,14 @@ void os_audio_owner_stop(void)
     if (!audio || audio->stop_done) return;
     audio->stop_done = 1;
     if (os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE) return;
-    if (!os_service_started(OS_SERVICE_AUDIO) && !audio->parent_touched && !audio->local && !os_audio_failed()) {
+    if (!os_service_started(OS_SERVICE_AUDIO) && !audio->outputs && !audio->local && !os_audio_failed()) {
         os_quiesce_complete(&audio_quiesce);
         return;
     }
     /* A fault already attempted teardown. Preserve any retained leases. */
     int ok = audio->contained;
     if (!os_audio_failed()) {
-        ok = local_close();
-        if (!parent_down()) ok = 0;
+        ok = local_close() && parent_down();
     }
     audio_wake();
     if (ok) {
@@ -1035,7 +1057,7 @@ static int validate_profile(const struct os_audio_stream_config *c, struct a733_
 {
     const struct os_audio_format *fmt = &c->format;
     struct a733_i2s_plan plan;
-    *f = (struct a733_i2s_format){MODULE_HZ, fmt->rate_hz, 0, fmt->bits, SLOT_BITS, fmt->channels, 0};
+    *f = (struct a733_i2s_format){a733_i2s_module_hz(fmt->rate_hz), fmt->rate_hz, 0, fmt->bits, SLOT_BITS, fmt->channels, 0};
     if (fmt->reserved || fmt->valid_bits > fmt->bits || !a733_i2s_plan(f, &plan) || !c->period_bytes ||
         c->period_bytes > A733_DMA_MAX_SEGMENT_BYTES || c->period_bytes % plan.frame_bytes ||
         c->period_bytes % (plan.dma_width * 8u) || (c->cyclic && (c->period_bytes % 64u)))
@@ -1311,7 +1333,7 @@ struct capture_open_args {
 
 static int capture_open_op(const struct capture_open_args *a)
 {
-    if (!audio || !can_reconfigure() || !parent_up()) return -1;
+    if (!audio || !can_reconfigure() || !parent_up(a->wire.module_hz)) return -1;
     apply_client(&a->config, &a->wire, a->frames, NULL);
     atomic_store_explicit(&audio->waiter, NULL, memory_order_relaxed);
     /* Reset sequence numbers on the owner. Until this point an owner

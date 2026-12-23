@@ -25,11 +25,18 @@ struct a733_i2s_plan {
     unsigned dma_width, frame_bytes;
 };
 
+/* The two I2S0 parents provide exact 32-bit stereo slot clocks. The
+ * divider planner still rejects rates outside the supported ratios. */
+static inline uint32_t a733_i2s_module_hz(uint32_t rate_hz)
+{
+    return rate_hz % 11025u == 0 ? 22579200u : 24576000u;
+}
+
 /* Pure divider and register planner. No I/O or output mutation on refusal.
  * Exact integer clock ratios only. */
 int a733_i2s_plan(const struct a733_i2s_format *, struct a733_i2s_plan *);
 
-/* Verify the normalized 24 MHz PLL_REF parent feeding PLL_AUDIO1 from OSC (0x07090160)
+/* Verify the normalized 24 MHz PLL_REF parent feeding the audio PLLs from OSC (0x07090160)
  * and PLL_REF (CCU+0x00). Pure register-word check; no MMIO. */
 int a733_i2s_ref_valid(uint32_t osc, uint32_t ref);
 

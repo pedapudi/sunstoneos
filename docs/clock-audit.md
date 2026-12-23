@@ -138,7 +138,7 @@ first board step: CPU-B to 1404 MHz at 800 mV with the A76 cores off.
 | SPI | Module from SYS24M, up to 24 (`drivers/spi/a733_spi.c:37-47`) | 100 module clock (dtsi:3585) | 100 (DS:1743) | Up to 4×; no board SPI device needs more today |
 | TWI, S_TWI0 (PMIC) | S_TWI0 400 kHz, inherited and checked (`drivers/power/a733_pmic.c:113-145`); TWI9 and TWI11 at most 100 kHz | 400 kHz (dts:1946-1947) | 400 kHz standard fast mode | None for the PMIC; other TWI at the standard rate their devices need |
 | UART | APB_UART 24; Bluetooth UART 1.5 Mbaud with divisor 1 ([UART](uart.md)) | Radio firmware default 1.5 Mbaud ([Bluetooth HCI](bluetooth-hci.md)) | 10 Mb/s with a 160 MHz APB clock (DS:1704) | None at the radio's rate |
-| I2S | PLL_AUDIO1 3072 VCO, DIV5 614.4, I2S0 24.576 (`drivers/audio/a733_i2s_platform.c:7-15`) | Same parents and default (ccu.c, `pll_audio1_div5_clk`) | Audio rates | None |
+| I2S | [I2S0](i2s.md) 24.576 from AUDIO1 DIV5 or 22.5792 from AUDIO0 | Same parents and default (ccu.c, `pll_audio1_div5_clk`) | Audio rates | None |
 | Crypto engine | 400, PERI0_400M (`apps/os/ce.c`, `clock_up`) | 400 (dtsi:2408) | Not stated | None |
 | DMA | Bus gates only; runs on AHB and MBUS | Same | Bus limits | Follows the MBUS gap |
 | GPADC, THS | 24, SYS24M on the 26 MHz board (`drivers/thermal/a733_thermal.c:96-121`) | 24 | 1 MHz sampling (DS:1792) | None |
@@ -159,7 +159,7 @@ first board step: CPU-B to 1404 MHz at 800 mV with the A76 cores off.
 | PLL_VIDEO0, 1, 2 | VIDEO0 4X checked at 324; VIDEO1 4X checked at 1188 for DisplayPort; VIDEO2 unused | Mode-dependent | VCO 1.26–2.52 GHz | Unknown until the dump |
 | PLL_VE0, PLL_VE1 | Disabled at FEL entry (546 and 696 configured); the decoder's cold start sets PLL_VE0 to 624 | Set for 624 | Same | PLL_VE0 done in software; PLL_VE1 is set by the encoder's cold start, host-modeled |
 | PLL_DE | 3X checked at 600 | 600 | Same | None |
-| PLL_AUDIO0, PLL_AUDIO1 | AUDIO0 unused; AUDIO1 VCO 3072 | AUDIO0 90.3168 for 44.1 kHz rates; AUDIO1 3072 | AUDIO1 VCO 1.8–3.1 GHz | 44.1 kHz family needs the AUDIO0 path |
+| PLL_AUDIO0, PLL_AUDIO1 | AUDIO0 90.3168 and AUDIO1 VCO 3072 | AUDIO0 90.3168 for 44.1 kHz rates; AUDIO1 3072 | AUDIO1 VCO 1.8–3.1 GHz | Measure both clock families at the header |
 
 ## DRAM runs the only set that boot0 holds for this board's strap
 

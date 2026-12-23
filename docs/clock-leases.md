@@ -85,7 +85,7 @@ change. The [CPU clock driver](cpu-clock.md) holds its cluster exclusively and,
 for CPU-L, the DSU shared. Rail voltage remains a separate ledger lease.
 TWI9 uses bit 77 for the CAM2 sensor bus controller at `0x02519000` and its
 CCU+0xea4 gate0/reset16. Like TWI11, it is exclusive-only and holds FABRIC
-shared to prevent APB1 retuning. Bits 78 to 82 are TWI0 to TWI3 and S_TWI2, each a controller scope with its gate and reset word (exclusive only, under FABRIC for the main controllers and APBS1 for S_TWI2). Bits 83–127 remain invalid.
+shared to prevent APB1 retuning. Bits 78 to 82 are TWI0 to TWI3 and S_TWI2, each a controller scope with its gate and reset word (exclusive only, under FABRIC for the main controllers and APBS1 for S_TWI2). Bit 83 reserves the AUDIO0 output and its parent reference. Bits 84–127 remain invalid.
 Encoder/decoder coexistence, parent conflicts and IOMMU exclusion in both
 directions are refused before register access; no host check covers this. The
 two affected clock units compile for freestanding AArch64 with their existing
@@ -165,27 +165,19 @@ relinquishes its existing exclusive authority.
 
 ## Audio publication preserves ownership through PLL startup
 
-The [I2S0 owner](../apps/os/audio.c) acquires `A733_CLOCK_REF | A733_CLOCK_OSC`
-and `A733_CLOCK_AUDIO_CHANGE` directly through `os_owner_clock` and publishes
-`A733_CLOCK_AUDIO5` after verifying `PLL_AUDIO1` lock and gate status.
-The core-0 DMA0/I2S0 owner serializes all audio clock changes; the registry
-supports independent callers concurrently.
+The [I2S0 owner](../apps/os/audio.c) takes exclusive control of both
+audio PLLs and all local consumers through `A733_CLOCK_AUDIO_CHANGE`.
+That lease includes the shared reference and oscillator. The owner checks
+that the consumers are idle before starting a PLL. After confirming lock
+and gate status, it atomically exchanges the exclusive lease for shared
+ownership of each active output.
 
-Cold audio startup requires exclusive ownership of audio PLL1, both outputs
-and all covered local audio consumers. The existing parent controller verifies
-that those consumers are inactive before programming the PLL. It validates
-the selected profile, lock, output gates, modulation and automatic gating.
-
-After validation, publication atomically replaces the change token with a
-fresh shared DIV5 token and records profile availability. No other consumer can
-acquire the clock between those operations. Publication itself performs no
-hardware validation. Active-profile adoption still requires the existing
-parent controller's register checks.
-
-Local I2S0 close restores its clock/reset state and pins before releasing local
-ownership. Reference and audio-parent tokens remain held for platform lifetime.
-Partial failures retain tokens. There is no automatic rollback or parent
-teardown.
+The owner starts each [rate family](i2s.md#platform-clock-facts-guide-the-binding)
+once, on demand. Starting the second family requires reclaiming the exclusive
+lease. Once both outputs are available, changing rates only switches the
+local I2S0 clock while the controller is idle. Shutdown restores both parents
+after local drain and lease reclamation. If drain or restoration fails, the
+owner keeps the affected leases and reports a shutdown fault.
 
 ## DMA preparation requires controller and interconnect authority
 

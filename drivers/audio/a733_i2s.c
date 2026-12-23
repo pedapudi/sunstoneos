@@ -42,6 +42,6 @@ int a733_i2s_plan(const struct a733_i2s_format *f, struct a733_i2s_plan *out)
 
 int a733_i2s_ref_valid(uint32_t osc, uint32_t ref)
 {
-    /* PLL_AUDIO1 uses the normalized 24 MHz PLL_REF output, not raw DCXO. */
+    /* Each audio PLL uses the normalized 24 MHz PLL_REF output, not raw DCXO. */
     return a733_clock_ref24_valid(osc, ref);
 }

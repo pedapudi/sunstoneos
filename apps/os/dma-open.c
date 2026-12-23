@@ -21,7 +21,7 @@
  *
  * The routes and auto gate are what EL1's adoption reads back (apps/os/dma.c verify_adopted): CPU route
  * 0xffff, MCU route 0, auto gate 4 (OS_DMA0_CPU_ROUTE). The audio gate is enabled and forced on for the I2S stream,
- * because the audio parent waits for its effective status after it enables PLL_AUDIO1 (manual 4.1.4.6), and only EL3
+ * because the audio parent waits for its effective status after it enables its PLL (manual 4.1.4.6), and only EL3
  * runs before every audio consumer. This step writes no rail and no PLL; the gates it opens are DMA0's own and the
  * audio gate. */
 #include "dma-open.h"
@@ -33,11 +33,9 @@
 #define SEC (DMA+0x20u)
 #define DMA_BUS (CCU+0x704u)
 #define MBUS (CCU+0x5e4u)
-#define AUDIO_PLL (CCU+0x280u)
+#define AUDIO_PLL0 (CCU+0x260u)
+#define AUDIO_PLL1 (CCU+0x280u)
 #define AUDIO_GATE (CCU+0x191cu)
-#define AUDIO_GATE_MODE UINT32_C(6)
-#define AUDIO_GATE_ENABLE (AUDIO_GATE_MODE<<16)
-#define AUDIO_GATE_MASK (AUDIO_GATE_MODE|AUDIO_GATE_ENABLE)
 #define AUDIO_GATE_STATUS (CCU+0x199cu)
 #define I2S_BUS (CCU+0x120cu)
 #define I2S_MODULE (CCU+0x1200u)
@@ -137,10 +135,15 @@ unsigned os_dma_open_prepare(uint64_t deadline)
     if(open_state.active)return 2;
     const unsigned refused=baseline();
     if(refused)return refused;
-    /* The audio gate is set for the I2S stream while PLL_AUDIO1 is off and no audio consumer is open, which is how the
-     * boot stages leave them. If one of them is already running, the gate stays as it was found and the boot goes on:
-     * the stream's own startup then meets that state under its leases, and its open fails if it cannot start from it. */
-    open_state.audio=!(rd(AUDIO_PLL)&(BIT(31)|BIT(29)|BIT(27)))&&audio_consumers_closed();
+    /* Each idle PLL can lend its outputs to I2S. Leave inherited running
+     * branches untouched. Bits 2:1 belong to AUDIO1, bit 0 to AUDIO0. */
+    const uint32_t active=BIT(31)|BIT(29)|BIT(27);
+    open_state.audio=0;
+    if(audio_consumers_closed()){
+        if(!(rd(AUDIO_PLL1)&active))open_state.audio|=6;
+        if(!(rd(AUDIO_PLL0)&active))open_state.audio|=1;
+    }
+    const uint32_t mode=open_state.audio,enable=mode<<16;
     /* The interrupt first, so the reset's channel stop raises nothing; then the controller, open or not (boot0's on a
      * card boot), goes through its reset, so the routes, auto gate and security word below start from their reset
      * values and no earlier configuration or transfer survives. */
@@ -157,14 +160,14 @@ unsigned os_dma_open_prepare(uint64_t deadline)
     if(!dma_quiet())return 5;
     /* Every channel Non-secure, by this Secure write and its read-back. The value it replaces is the reset value. */
     open_state.security=rd(SEC)&CHANNELS;
-    open_state.gates=rd(AUDIO_GATE)&AUDIO_GATE_MASK;
+    open_state.gates=rd(AUDIO_GATE)&(mode|enable);
     if(!update(SEC,CHANNELS,CHANNELS)||
        !update(DMA+A733_DMA_REG_AUTO_GATE,UINT32_MAX,AUTO_GATE)||
        !update(DMA+A733_DMA_REG_MCU_ROUTE,CHANNELS,0)||
        !update(DMA+A733_DMA_REG_CPU_ROUTE,CHANNELS,OS_DMA0_CPU_ROUTE))return 6;
     /* Manual 4.1.4.6: enable before forcing No-Auto. */
-    if(open_state.audio&&(!update(AUDIO_GATE,AUDIO_GATE_ENABLE,AUDIO_GATE_ENABLE)||
-       !update(AUDIO_GATE,AUDIO_GATE_MODE,AUDIO_GATE_MODE)))return 6;
+    if(open_state.audio&&(!update(AUDIO_GATE,enable,enable)||
+       !update(AUDIO_GATE,mode,mode)))return 6;
     if(!dma_quiet()||!e902_held()||!spi_quiet()||a733_smp_counter()>=deadline)return 6;
     open_state.active=1;
     return 0;
@@ -179,8 +182,8 @@ unsigned os_dma_open_restore(uint64_t deadline)
        (rd(DMA+A733_DMA_REG_MCU_ROUTE)&CHANNELS))return 1;
     if(open_state.audio){
         /* The audio gate goes back to what the ROM handed over; a branch that was forced has a defined status. */
-        if(!audio_consumers_closed()||!update(AUDIO_GATE,AUDIO_GATE_MASK,open_state.gates))return 3;
-        const uint32_t forced=(open_state.gates&AUDIO_GATE_MODE)<<16;
+        if(!audio_consumers_closed()||!update(AUDIO_GATE,open_state.audio|(open_state.audio<<16),open_state.gates))return 3;
+        const uint32_t forced=(open_state.gates&open_state.audio)<<16;
         const uint64_t now=a733_smp_counter(),bound=100000u*24u;
         if(now>=deadline)return 3;
         const uint64_t gate_deadline=deadline-now>bound?now+bound:deadline;

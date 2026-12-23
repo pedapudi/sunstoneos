@@ -29,7 +29,7 @@ static a733_clock_mask_t parents(a733_clock_mask_t mask)
     if(mask&A733_CLOCK_VO0)p|=A733_CLOCK_DISPLL1;
     if((mask|p)&(A733_CLOCK_DISPLL1|A733_CLOCK_CPU_L|A733_CLOCK_CPU_B|A733_CLOCK_CPU_DSU))p|=A733_CLOCK_OSC;
     if(mask&(A733_CLOCK_AUDIO2|A733_CLOCK_AUDIO5))p|=A733_CLOCK_AUDIO1;
-    if((mask|p)&(A733_CLOCK_AUDIO1|A733_CLOCK_PERI0|A733_CLOCK_PLL_NPU|
+    if((mask|p)&(A733_CLOCK_AUDIO0|A733_CLOCK_AUDIO1|A733_CLOCK_PERI0|A733_CLOCK_PLL_NPU|
         A733_CLOCK_PLL_VIDEO0|A733_CLOCK_PLL_DE|A733_CLOCK_PLL_VE0|A733_CLOCK_PLL_VE1|
         A733_CLOCK_GPADC24M|A733_CLOCK_APB_UART|A733_CLOCK_APBS1|A733_CLOCK_APBS0|A733_CLOCK_USB01_REF))p|=A733_CLOCK_REF;
     if((mask|p)&A733_CLOCK_REF)p|=A733_CLOCK_OSC;
@@ -154,8 +154,9 @@ enum a733_clock_result a733_clock_release(struct a733_clock_leases *m,
     return leave(m,A733_CLOCK_OK);
 }
 enum a733_clock_result a733_clock_publish_audio(struct a733_clock_leases *m,
-    const struct a733_clock_token *token,uint64_t deadline,struct a733_clock_token *out)
+    const struct a733_clock_token *token,a733_clock_mask_t output,uint64_t deadline,struct a733_clock_token *out)
 {
+    if(!output || (output & ~(A733_CLOCK_AUDIO0|A733_CLOCK_AUDIO5)))return A733_CLOCK_INVALID;
     if(!a733_clock_storage_disjoint(m,token,sizeof(*token)) ||
         !a733_clock_storage_disjoint(m,out,sizeof(*out)) || !a733_ranges_disjoint(token,sizeof(*token),out,sizeof(*out)))
         return A733_CLOCK_INVALID;
@@ -166,7 +167,7 @@ enum a733_clock_result a733_clock_publish_audio(struct a733_clock_leases *m,
     const uint64_t id=next_identifier(m,(unsigned)(h-m->holders));
     if(!id)return leave(m,A733_CLOCK_EXHAUSTED);
     r=clock_check(m,deadline);if(r!=A733_CLOCK_OK)return leave(m,r);
-    struct a733_clock_token t={id,token->owner,parents(A733_CLOCK_AUDIO5)|A733_CLOCK_AUDIO5,0};
+    struct a733_clock_token t={id,token->owner,parents(output)|output,0};
     ++m->next_generation;h->token=t;
     *out=t;return leave(m,A733_CLOCK_OK);
 }
@@ -179,8 +180,8 @@ enum a733_clock_result a733_clock_reclaim_audio(struct a733_clock_leases *m,
     const struct a733_clock_token old=*token;
     enum a733_clock_result r=enter(m);if(r!=A733_CLOCK_OK)return r;
     struct a733_clock_holder *h=find(m,&old);
-    if(!h || old.exclusive ||
-       old.shared!=(parents(A733_CLOCK_AUDIO5)|A733_CLOCK_AUDIO5))return leave(m,A733_CLOCK_INVALID);
+    const a733_clock_mask_t outputs=old.shared&(A733_CLOCK_AUDIO0|A733_CLOCK_AUDIO5);
+    if(!h || old.exclusive || !outputs || old.shared!=(parents(outputs)|outputs))return leave(m,A733_CLOCK_INVALID);
     const a733_clock_mask_t shared=A733_CLOCK_REF|A733_CLOCK_OSC;
     for(unsigned i=0;i<m->holder_count;++i){
         const struct a733_clock_token *t=&m->holders[i].token;

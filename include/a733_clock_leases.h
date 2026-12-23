@@ -97,8 +97,9 @@ typedef unsigned __int128 a733_clock_mask_t;
 #define A733_CLOCK_TWI3 A733_CLOCK_BIT(81) /* Controller, CCU+0xe8c gate0/reset16; exclusive. */
 #define A733_CLOCK_S_TWI2 A733_CLOCK_BIT(82) /* Controller, R_CCU+0x19c gate2/reset18; exclusive. */
 #define A733_CLOCK_HEADER_TWIS (A733_CLOCK_TWI0|A733_CLOCK_TWI1|A733_CLOCK_TWI2|A733_CLOCK_TWI3)
-#define A733_CLOCK_ALL     (A733_CLOCK_BIT(83)-1) /* Bits0–82 assigned; higher bits refused. */
-#define A733_CLOCK_AUDIO_CHANGE (A733_CLOCK_AUDIO1|A733_CLOCK_AUDIO2|A733_CLOCK_AUDIO5|A733_CLOCK_LOCALS)
+#define A733_CLOCK_AUDIO0    A733_CLOCK_BIT(83) /* Modulated 90.3168 MHz output. */
+#define A733_CLOCK_ALL     (A733_CLOCK_BIT(84)-1) /* Bits 0–83 assigned. */
+#define A733_CLOCK_AUDIO_CHANGE (A733_CLOCK_AUDIO0|A733_CLOCK_AUDIO1|A733_CLOCK_AUDIO2|A733_CLOCK_AUDIO5|A733_CLOCK_LOCALS)
 
 enum a733_clock_result { A733_CLOCK_OK, A733_CLOCK_BUSY, A733_CLOCK_INVALID,
     A733_CLOCK_EXPIRED, A733_CLOCK_FAULT, A733_CLOCK_EXHAUSTED };
@@ -282,21 +283,11 @@ enum a733_clock_result a733_clock_acquire(struct a733_clock_leases *, uint64_t o
  */
 enum a733_clock_result a733_clock_release(struct a733_clock_leases *,
     const struct a733_clock_token *, uint64_t deadline);
-/* Called only by the trusted audio parent after verifying the active N=128,
- * DIV5=5 profile, output/PLL gates and disabled modulation/auto-gating while
- * holding AUDIO_CHANGE. This atomically publishes profile 1 and replaces the
- * change guard with stable DIV5 ownership (including parent dependencies).
- * A fresh token invalidates the old identity; no interval admits a consumer
- * before profile publication. It does not itself read or program the PLL.
- */
+/* The owner verifies the selected PLL and gates before downgrading the
+ * exclusive guard to the active AUDIO0 and/or AUDIO5 outputs. Reclaim replaces
+ * that exact token only after every other audio consumer has released. */
 enum a733_clock_result a733_clock_publish_audio(struct a733_clock_leases *,
-    const struct a733_clock_token *, uint64_t deadline, struct a733_clock_token *);
-/* Retiring cold audio parent only: replace its exact shared AUDIO5 token with
- * exclusive AUDIO_CHANGE under one registry lock. Every other AUDIO1, DIV2,
- * DIV5 or local consumer must have released its token. BUSY changes nothing;
- * OK invalidates the old identity and returns the only live replacement.
- * This metadata transition permits no hardware change without the parent's
- * independent local drain and inherited-state checks. */
+    const struct a733_clock_token *, a733_clock_mask_t output, uint64_t deadline, struct a733_clock_token *);
 enum a733_clock_result a733_clock_reclaim_audio(struct a733_clock_leases *,
     const struct a733_clock_token *, uint64_t deadline, struct a733_clock_token *);
 /* Atomic metadata publication after the privileged PLL coordinator has proved

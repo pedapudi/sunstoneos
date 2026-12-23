@@ -228,9 +228,8 @@ The module clock must be a known, stable platform lease. The bit clock is
 `rate_hz × 2 × slot_bits`. Both bit-clock and optional MCLK divisions must be
 exact integer divisions supported by the controller. Supported divisors are
 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 176, and 192. The owner admits
-8, 12, 16, 24, 32, 48, 64, 96 and 192 kHz with its fixed format. These rates
-follow from the configured clock and divider table. Physical rate
-qualification is separate.
+8, 12, 16, 24, 32, 48, 64, 96 and 192 kHz from AUDIO1. AUDIO0 supplies
+11.025, 22.05, 44.1, 88.2 and 176.4 kHz. External timing remains unverified.
 
 For example, a leased 24.576 MHz module clock produces 16 kHz audio with two
 32-bit slots at a 1.024 MHz bit clock, using divisor 24. The planner can compute optional 12.288 MHz
@@ -259,20 +258,20 @@ padding, channel strap, startup time, or valid sample rate.
 
 ## Platform clock facts guide the binding
 
-The receive owner checks the normalized 24 MHz reference and starts
-`PLL_AUDIO1` at 614.4 MHz with its DIV5 output. It publishes the shared
-`A733_CLOCK_AUDIO5` lease and divides that clock to a 24.576 MHz I2S0 module
-clock. The shared clock lease protects the parent across local capture
-windows. The owner checks that audio consumers are closed before changing the
-parent and uses a bounded lock and output-gate wait. Local setup, DMA handoff
-and stop are described in [I2S0 receive stream](i2s-stream.md).
+Both audio PLLs use the normalized 24 MHz reference. AUDIO1 supplies
+614.4 MHz through DIV5. I2S0 divides this by 25 for 24.576 MHz. AUDIO0
+uses the [board clock table](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c#L337-L360)
+and sigma-delta modulation to supply 90.3168 MHz. I2S0 divides it by four
+for 22.5792 MHz. The [clock owner](clock-leases.md#audio-publication-preserves-ownership-through-pll-startup)
+keeps each parent stable after first use until shutdown. A rate change within
+a family only requires a new bit-clock divider.
 
 ## Focused evidence
 
 The [shared owner check](../checks/dma-audio-owner.py) models the current finite
 and cyclic receive paths, finite and streaming output, DMA contention, cache operations, drain and fault
 handling. The [image check](../checks/os-image-audio.py) compares the admitted
-rate family with the pinned source and checks the linked state allocation.
+rates with the pinned source and checks the linked state allocation.
 The [archived check record](evidence/i2s.jsonl) preserves measurements for
 the removed driver and tests. Physical FIFO continuity and sample alignment
 still require a known external input.
