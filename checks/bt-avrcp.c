@@ -122,9 +122,16 @@ static void target_test(void)
     const unsigned remote = 0x70;
     const unsigned local = open_avrcp(&test, remote, 1);
     const uint8_t play[] = {0x40, 0x11, 0x0e, 0, 0x48, 0x7c, 0x44, 0};
+    test.lower.automatic_credits = 0;
     incoming_pdu(&test.lower, local, play, sizeof(play), 0);
     const uint8_t accepted[] = {0x42, 0x11, 0x0e, 9, 0x48, 0x7c, 0x44, 0};
     expect_avrcp(&test, remote, accepted, sizeof(accepted));
+    assert(test.avrcp.tx_serial && !test.avrcp.reply_by);
+    test.lower.f.now += 101000;
+    const uint8_t credit[] = {1, 0x23, 0, 1, 0};
+    event(&test.lower.f, HCI_EV_NUM_COMP_PKTS, credit, sizeof(credit));
+    assert(poll_avrcp(&test) == 1 && !test.avrcp.tx_serial);
+    test.lower.automatic_credits = 1;
     const uint8_t release[] = {0x50, 0x11, 0x0e, 0, 0x48, 0x7c, 0xc4, 0};
     incoming_pdu(&test.lower, local, release, sizeof(release), 0);
     const uint8_t finished[] = {0x52, 0x11, 0x0e, 9, 0x48, 0x7c, 0xc4, 0};

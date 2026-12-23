@@ -329,9 +329,11 @@ int bt_avrcp_pump(struct bt_avrcp *q)
             return fail(q);
     }
     if (q->reply_length && !q->tx_serial) {
+        /* reply_by bounds admission. L2CAP waits for controller credits under ERTX. */
+        const uint64_t transport_by = a733_deadline_after_saturating(at, q->lower->ertx_us);
         uint64_t id;
         const int result = bt_l2cap_send(q->lower, q->channel, q->reply, q->reply_length,
-                                         q->reply_by, &id);
+                                         transport_by, &id);
         if (result < 0)
             return fail(q);
         if (result == 1) {
