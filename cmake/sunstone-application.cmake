@@ -20,15 +20,10 @@ function(add_sunstone_application name)
      (DEFINED APP_TASK_PRIORITY_MAX AND NOT APP_TASK_PRIORITY_MAX MATCHES "^(0|[1-9][0-9]?)$"))
     message(FATAL_ERROR "TASK_PRIORITY_MAX requires the application's highest numeric task priority")
   endif()
-  if(NOT DEFINED APP_TASK_COUNT AND DEFINED SUNSTONE_APPLICATION_${name}_TASK_COUNT)
-    set(APP_TASK_COUNT "${SUNSTONE_APPLICATION_${name}_TASK_COUNT}")
-  endif()
   if("TASK_COUNT" IN_LIST APP_KEYWORDS_MISSING_VALUES OR
      (DEFINED APP_TASK_COUNT AND NOT APP_TASK_COUNT MATCHES "^(0|[1-9][0-9]*)$"))
     message(FATAL_ERROR "TASK_COUNT requires the maximum concurrent tasks outside the linked task contributions")
   endif()
-  # Older registrations explicitly request services that the OS core now provides.
-  list(REMOVE_ITEM APP_LIBRARIES sunstone-a733-os-audio sunstone-a733-os-gpu sunstone-a733-os-npu sunstone-a733-os-radio)
   add_library(${name} OBJECT EXCLUDE_FROM_ALL ${APP_SOURCES})
   target_link_libraries(${name} PRIVATE sunstone-os-settings ${APP_LIBRARIES} ${APP_AREA_LIBRARIES}
     ${APP_RUNTIME_LIBRARIES})

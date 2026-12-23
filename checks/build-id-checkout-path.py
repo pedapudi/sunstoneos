@@ -25,7 +25,7 @@ import harness  # noqa: E402  (enforces assertions before any decision)
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_INPUTS = ['cmake', 'CMakeLists.txt']
 GATE_RUNS = [['--output', '{output}']]
-OPTIONS = ['-DPython3_EXECUTABLE=' + sys.executable, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DMIMUS_DIR=', '-DSUNSTONE_A733_OS=ON',
+OPTIONS = ['-DPython3_EXECUTABLE=' + sys.executable, '-DSUNSTONE_EXTERNAL_APPLICATIONS=', '-DSUNSTONE_A733_OS=ON',
            '-DSUNSTONE_APPLICATION=gpu-lifecycle']
 OS_IMAGE = 'os-image/sunstone-a733-os-gpu-lifecycle'
 

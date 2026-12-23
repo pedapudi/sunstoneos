@@ -358,16 +358,14 @@ registered name, the OS includes the port's `cmake/application.cmake` and
 links that application through `add_sunstone_image()`.
 
 An empty application selection builds only OS services. The in-tree
-hello-compute application uses the same interface. Optional compatibility
-variables come from records in `apps/*/source.json` that contain
-`application_directory`; provenance-only records define no selector. The
-selector is the uppercase directory name with hyphens replaced by underscores,
-followed by `_DIR`; `MIMUS_DIR` selects the external mimus checkout.
+hello-compute application uses the same interface. With an empty checkout
+list, CMake looks for `apps/<name>/source.json` for the selected application.
+If the record declares `application_directory`, CMake uses its `local_worktree`
+for that configuration.
 
 The integration gate accepts repeatable `--application PATH` arguments or the
-semicolon-separated `SUNSTONE_EXTERNAL_APPLICATIONS` environment variable, and
-the optional compatibility variables. Each selected checkout supplies
-`sunstoneos/gate.json` with its name and checks:
+semicolon-separated `SUNSTONE_EXTERNAL_APPLICATIONS` environment variable.
+Each selected checkout supplies `sunstoneos/gate.json` with its name and checks:
 
 ```json
 {

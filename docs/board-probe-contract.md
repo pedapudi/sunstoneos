@@ -199,7 +199,7 @@ phase. Linker, relocation and stack checks cover the full recovery closure.
 py="$HOME/.cache/sunstoneos/venv/bin/python3"
 out="$HOME/.cache/sunstoneos/build/board-probe-example"
 "$HOME/.cache/sunstoneos/bin/cfg.sh" "$PWD" "$out/build" \
-  -DMIMUS_DIR= -DPython3_EXECUTABLE="$py"
+  -DPython3_EXECUTABLE="$py"
 cmake --build "$out/build" --target a733-memtest -j12
 "$py" -B apps/memtest/probe-input.py --output "$out/input/contract.bin"
 "$py" -B tools/board.py check "$out/build/a733-memtest.elf" \

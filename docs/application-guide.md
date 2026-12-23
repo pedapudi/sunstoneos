@@ -617,7 +617,7 @@ PATH=~/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH cmake --build "$build" -
 An empty `SUNSTONE_APPLICATION` builds the OS without an application.
 [External checkouts](designs/app-abi.md#external-checkouts-supply-their-build-hooks-and-checks)
 can supply additional build targets. The [image guide](os-image.md)
-covers compatibility selectors and how to clear cached paths.
+explains how to override a pinned checkout and clear cached paths.
 
 ### Running on the bench
 

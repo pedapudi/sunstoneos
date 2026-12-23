@@ -80,7 +80,8 @@ with a fixed name in `__FILE__` strings and debug information:
 | Build directory | `build` |
 | `FREERTOS_DIR`, `TINYUSB_DIR` | `freertos`, `tinyusb` |
 | `SUNSTONE_RSN_DIR`, `SUNSTONE_NETWORK_C_HEADERS` | `rsn`, `c-headers` |
-| `MIMUS_DIR`, `NEWLIB_ROOT`, `NEWLIB_SMP_ROOT` | `mimus`, `newlib`, `newlib-smp` |
+| Checkouts in `SUNSTONE_EXTERNAL_APPLICATIONS` in list order | `application-0`, `application-1`, … |
+| `NEWLIB_ROOT`, `NEWLIB_SMP_ROOT` | `newlib`, `newlib-smp` |
 | `SUNSTONE_SOURCE_CACHE` (default `~/.cache/sunstoneos/sources`) and its parent | `sources`, `cache` |
 
 `configASSERT` passes `__FILE__` to `platform_panic`, so without these maps the

@@ -18,16 +18,13 @@ in-tree example: it returns the Adler-32 checksum of the file `/input/data`.
 Mimus owns its recognizer, WAV adapter, result protocol, tensor
 placement, GPU kernel, preparation tools and application checks under
 `sunstoneos/` in the mimus repository. Its `SUNSTONEOS_DIR` selects the kit.
-CMake registers the checkout through `SUNSTONE_EXTERNAL_APPLICATIONS` or
-its compatibility alias `MIMUS_DIR`. [The source record](../apps/mimus/source.json)
-pins the revision. When you select `mimus` without a checkout list or alias,
-[CMake](../cmake/external-applications.cmake) uses the record's
-`local_worktree` for that configuration only. Other images need no Mimus
-checkout.
+When you select `mimus`, [CMake](../cmake/external-applications.cmake)
+uses the checkout at `local_worktree` in the [source record](../apps/mimus/source.json)
+for that configuration only. The record also pins the revision.
 
-CMake retains explicit settings across configurations. Use `-UMIMUS_DIR`
-to remove a cached path or empty override and `-DSUNSTONE_EXTERNAL_APPLICATIONS=`
-to clear a cached checkout list.
+To use a different checkout, pass `-DSUNSTONE_EXTERNAL_APPLICATIONS=CHECKOUT`.
+CMake caches this list across configurations. Clear it with
+`-DSUNSTONE_EXTERNAL_APPLICATIONS=` to restore automatic selection.
 
 ## Build an OS image
 
@@ -49,9 +46,8 @@ cmake --build "$build/hello" --target sunstone-a733-os-hello
 cmake --build "$build/ssh" --target sunstone-a733-os-ssh-shell
 ```
 
-For mimus, give `-DMIMUS_DIR=CHECKOUT -DSUNSTONE_APPLICATION=mimus` in
-a separate build directory and build `sunstone-a733-os`. The [source
-record](../apps/mimus/source.json) names the checkout and revision.
+For mimus, pass `-DSUNSTONE_A733_OS=ON -DSUNSTONE_APPLICATION=mimus`
+in a separate build directory and build `sunstone-a733-os`.
 [Board setup](designs/board-setup.md) covers the prerequisites and login
 for the SSH image.
 
@@ -280,10 +276,10 @@ The generic ABI, native runtime and image-link checks live in
 SunstoneOS. Recognition, application protocol, placement and model checks
 live under mimus's `sunstoneos/checks/` and `sunstoneos/apps/`.
 [Validation policy](validation.md) selects checks by changed behavior.
-The integration gate builds OS variants with an empty `MIMUS_DIR`; it adds
-external application checks with `--application CHECKOUT` or the
-`SUNSTONE_EXTERNAL_APPLICATIONS` environment variable. The optional
-`MIMUS_DIR` compatibility selector names the mimus example checkout. `--build-root` keeps a task's new builds and logs together.
+The integration gate builds OS variants without external applications.
+Select external checks with `--application CHECKOUT` or the
+`SUNSTONE_EXTERNAL_APPLICATIONS` environment variable. Use `--build-root`
+to keep a task's builds and logs together.
 
 ## GPU compute and remaining integration
 

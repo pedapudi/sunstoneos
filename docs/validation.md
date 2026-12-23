@@ -37,8 +37,6 @@ Each application checkout supplies its name, target and command list in
 `sunstoneos/gate.json`; its builds and checks use a separate directory.
 Select checkouts with repeatable `--application CHECKOUT` arguments or the
 semicolon-separated `SUNSTONE_EXTERNAL_APPLICATIONS` environment variable.
-A source declaration with `application_directory` may also provide a
-compatibility selector, such as `MIMUS_DIR` for the mimus example.
 
 A source-only check configures no build. Duplicate selections run once.
 `--help` lists the supported OS variants; external check names come from the
