@@ -11,8 +11,8 @@ VE0 at `0x01c0e000` uses PCK600 domain 2. See the
 and [interrupt routing table](../apps/os/image-tables.c).
 
 An open powers and clocks the decoder and admits its hardware identity.
-One open accepts successive baseline JPEG frames or one H.264 or HEVC
-sequence. The board has reopened JPEG after a clean close. The
+One open accepts successive baseline JPEG frames or independent H.264 or
+HEVC sequences for the configured codec. The board has reopened JPEG after a clean close. The
 [linked owner check](../checks/os-vdec-sequence.py) covers sequence
 reopen and retention on timeout, stale interrupt or a late fault. A fault
 after programming begins makes the decoder unavailable for the rest of
@@ -180,8 +180,10 @@ to the `hevc-decode` and `h264-high` directories under the source cache.
 Call `ss_video_decode_sequence_until` with an Annex B stream in application
 memory and room for consecutive pictures. The owner retains the first
 reference through the P picture. The [API](../include/sunstone_video_decode.h)
-specifies the slice and size limits. Close after success. Only a clean
-close permits another open.
+specifies the slice and size limits. After a successful call the owner
+keeps the engine and mappings ready for the next call. Each sequence has
+its own deadline and starts with an IDR. References do not carry over
+between calls. Close when finished. Only a clean close permits another open.
 
 | Codec | Input | Output per picture | `first_picture_bytes` |
 | --- | --- | --- | --- |
@@ -190,5 +192,6 @@ close permits another open.
 
 The [returning application](../apps/vdec-check/return-check.c) reads the
 HEVC offset from a four-byte little-endian prefix and skips the prefix
-when submitting the stream. Both [board records](evidence/video.jsonl)
-cover a single pair, exact pixels and release of the IOMMU ranges on close.
+when submitting the stream. It submits the same pair twice on one open
+and compares each output with the reference digest. See the [board records](evidence/video.jsonl)
+for H.264 (`1798005258372224324-57bb7421`) and HEVC (`1798005297827132139-993a98db`).

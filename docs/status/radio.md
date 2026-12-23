@@ -132,6 +132,13 @@ different subnet or router, [new connections](../../checks/net-task.c)
 use the current lwIP interface settings. The host check keeps the existing
 connection open and observes ARP for the new gateway.
 
+When an address expires or changes, the stack discards pending ARP
+packets and queued control frames, then retries UDP sends waiting for
+address resolution. Frames already handed to the radio are outside this
+queue. The host check verifies that a delayed ARP reply cannot release
+an old echo and that the listener accepts a fresh connection after DHCP
+succeeds. A live reconnect still needs a fresh SSH command at the new lease.
+
 If the link drops again after authorization but before the network resumes,
 the owner keeps the interface offline, retires the keys and scans again
 after the link retry delay. In the [host model](../../checks/board-radio.c),

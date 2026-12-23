@@ -110,7 +110,8 @@ four periods, zero mismatches and the requested channel count.
   frames and a final 505 frames. Left samples are positive odd numbers
   and right samples are negative even numbers, from (1, −2) through
   (4081, −4082). Six padding words and eight silent words fill the
-  receive window. Check for `silent` equal to 14.
+  receive window. Check for `silent` equal to 14. See [stereo loopback
+  evidence](evidence/audio.jsonl), record `1798004993082480735-2ed0246e`.
 
 At queue end the decoder allows up to one FIFO and one frame in flight.
 TXCNT must lie between 3,975 and 4,104 for mono or 1,983 and 2,048 for

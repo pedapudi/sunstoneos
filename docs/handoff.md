@@ -4,9 +4,9 @@
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On port 3-1, 30 fps vision replay and
 1 kHz control met every deadline for one minute while the GPU ran independent
-work. Port 3-3 drained the final audio period in internal loopback.
+work. Port 3-3 drained mono and stereo streams in internal loopback.
 On 3-1 the [decoder API](video-decode-os.md#decode-an-h264-or-hevc-sequence)
-returned exact H.264 and HEVC picture pairs. Live inputs, external
+returned two exact picture pairs per open for both H.264 and HEVC. Live inputs, external
 timing and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
@@ -174,8 +174,9 @@ On 3-3 a 1,028-byte copy completed during [stereo playback](status/audio.md).
 The main task cancelled playback, waited for retirement and started a
 second clip. Every sample matched in internal loopback. The submitting
 task can use `ss_i2s_wait_until` for capture, playback or cancellation.
-Use `ss_i2s_write_last` for the final full or partial period. A partial
-period and external timing still need physical checks.
+Use `ss_i2s_write_last` for the final full or partial period. Internal
+loopback verified a final 505 stereo frames and 14 silent words. Check
+the last frame and clock timing on the header with an external receiver.
 [PCM readers](designs/app-abi.md#replay-recorded-pcm-independently-of-i2s-capture)
 borrow recorded samples without reserving the capture device.
 
@@ -192,8 +193,8 @@ write immediately after discovery. Three kept working while the second hub
 was removed. The fourth returned with a new identity. [Physical testing](https://github.com/pedapudi/sunstoneos/issues/18)
 still needs both hubs, simultaneous traffic and a device reset under load.
 [CAN](can.md) needs physical peers for USB candleLight, serial SLCAN and
-SPI3 MCP2515. The controller models cover those paths, including a transfer
-error coinciding with USB cancellation.
+SPI3 MCP2515. The host model covers a 64-byte CAN FD frame at 500 kbit/s
+nominal and 2 Mbit/s data using the adapter’s base clock and nominal limits.
 The [USB and SSH consoles](designs/system-information.md) share `df` and
 [Wi-Fi settings](status/radio.md#provisioning-and-status). Host checks
 cover TCP end of stream versus failure, [Bluetooth stream closure and
@@ -203,9 +204,10 @@ RTC, UART and Bluetooth LE. Port 3-3
 passed [UART2 internal loopback](status/buses-rtc.md#uart) with separate
 reader and writer tasks.
 
-**Integration.** Host checks cover DHCP renewal with a changed router,
-discarding queued headset packets on a broken control channel and
-rejecting invalid FAT32 links. Physical SD read recovery remains open.
+**Integration.** Host checks cover new routes on DHCP renewal and a fresh
+TCP connection after lease loss. The stack drops frames queued under the
+old address. Other checks cover a broken headset control channel and
+invalid FAT32 links. Physical SD read recovery remains open.
 Do not infer DMA retirement from reserved IDST bits.
 
 1. **Recover SSH after Wi-Fi loss.** Use a controlled access point and
