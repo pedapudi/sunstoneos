@@ -157,16 +157,20 @@ It does not establish OV5640 module compatibility. Its disabled alternative
 sensor also names different reset pins. Use the schematic and the actual
 module's circuit to establish reset/power behavior, I/O voltage, cable orientation
 and lane assignment before connection. Schematic sheet 6 connects pin 22
-to DCDC1. Sheet 9 shows 2.2 kΩ pull-ups to VCC-PE on TWI11. The
+directly to DCDC1. The I2C supply switch DC1SW2 feeds VCC-PE,
+including the 2.2 kΩ pull-ups on TWI11 shown on sheet 9. The
 [pad supply readings](board-wiring.md#the-40-pin-header-uses-33-v-logic)
 put PE at 3.3 V and PK at 1.8 V. These readings cannot establish the
 voltage at the camera end of the ribbon.
 
 For a Pi Zero camera adapter, compare the
 [22-pin and 15-pin connector assignments](https://www.raspberrypi.com/documentation/accessories/camera.html).
-With the ribbon disconnected at both ends, check these signal paths
-on the cable. Check ground continuity and rule out a short between
-supply and ground. The backing color alone cannot verify the wiring.
+The [board manual](https://drive.google.com/file/d/1R1MC9erKTztd87GvJ_UFE132x6KgPATe/view)
+shows CAM1 on printed page 179. In its IMX219 example the 22-pin
+contacts face away from the Orange Pi PCB. Check the contact side of each socket
+separately. Disconnect all power before handling either end. With the
+ribbon detached, check these paths, ground continuity and isolation
+between supply and ground. Backing color alone cannot verify the wiring.
 
 | Signal | 22-pin board end | 15-pin camera end |
 | --- | --- | --- |
