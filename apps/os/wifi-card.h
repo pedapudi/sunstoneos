@@ -33,8 +33,8 @@ int os_wifi_record_valid(const uint8_t *record);
 /* The network the supplicant uses: the record that os_wifi_card_select installed, as pointers into it. Radio owner
  * only. 0 with all five outputs set; -ENOENT (-2) when no network is installed, -EINVAL (-22) for a null output; the
  * outputs are then NULL and 0. *pmk32 points to 32 bytes; *password is NULL, with *password_len 0, when the file holds
- * only the PMK. The pointers stay valid until another network is installed or the radio shuts down
- * (os_wifi_card_release), which zero the record. */
+ * only the PMK. The pointers stay valid until the owner replaces or clears the selection.
+ * Switching networks, forgetting the selected profile and shutting down clear the installed copy. */
 int ss_wifi_credential(const uint8_t **ssid, size_t *ssid_len, const uint8_t **pmk32, const uint8_t **password,
                        size_t *password_len);
 /* 1 while no network is installed for the supplicant. */

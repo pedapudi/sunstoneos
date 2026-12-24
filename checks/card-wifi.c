@@ -196,6 +196,9 @@ int main(int argc, char **argv)
     /* A new network is added and asks for a reconnect; an invalid one is refused. */
     record(r, 9, 0);
     assert(os_wifi_card_update(&(struct os_wifi_update){.name="new", .record=r}) == 1 && os_wifi_card_profiles() == 4);
+    assert(os_wifi_card_selected() == -1);
+    none_installed();
+    for (unsigned i = 0; i < OS_WIFI_RECORD_BYTES; ++i) assert(!installed_copy[i]);
     r[255] = 1; assert(os_wifi_card_update(&(struct os_wifi_update){.name="other", .record=r}) == -1);
     assert(os_wifi_card_update(&(struct os_wifi_update){.name="bad/name", .record=NULL}) == -1);
     /* Forgetting the selected network wipes the installed copy at once. */

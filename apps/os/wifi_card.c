@@ -42,27 +42,26 @@ static void release(struct network *list, int entries)
  * only EL1 maps, taken at the first selection. The copy stays where it is while the list of profiles is rebuilt, so the
  * supplicant's pointers hold. Radio owner only. */
 static uint8_t *installed;
-static int installed_set;
-static int install(const uint8_t *record)
+static int install(int index)
 {
     if (!installed && !(installed = sunstone_net_memory(OS_WIFI_RECORD_BYTES))) return 0;
-    memcpy(installed, record, OS_WIFI_RECORD_BYTES);
-    installed_set = 1;
+    memcpy(installed, profiles[index].record, OS_WIFI_RECORD_BYTES);
+    selected = index;
     return 1;
 }
 static void uninstall(void)
 {
-    installed_set = 0;
+    selected = -1;
     if (installed) clear(installed, OS_WIFI_RECORD_BYTES);
 }
-int os_wifi_card_idle(void) { return !installed_set; }
+int os_wifi_card_idle(void) { return selected < 0; }
 int ss_wifi_credential(const uint8_t **ssid, size_t *ssid_len, const uint8_t **pmk32, const uint8_t **password,
                        size_t *password_len)
 {
     if (!ssid || !ssid_len || !pmk32 || !password || !password_len) return -22;
     *ssid = *pmk32 = *password = NULL;
     *ssid_len = *password_len = 0;
-    if (!installed_set) return -2;
+    if (os_wifi_card_idle()) return -2;
     *ssid = installed + 32;
     *ssid_len = installed[20];
     *pmk32 = installed + 64;
@@ -154,12 +153,7 @@ int os_wifi_card_match(const uint8_t *ssid, size_t bytes, int *preference)
 }
 int os_wifi_card_select(int index)
 {
-    int ok = index >= 0 && index < count;
-    if (ok && selected != index) {
-        ok = install(profiles[index].record);
-        if (ok) selected = index;
-    }
-    return ok;
+    return index >= 0 && index < count && (selected == index || install(index));
 }
 static char folded(char c)
 {
@@ -183,7 +177,6 @@ int os_wifi_card_update(const struct os_wifi_update *u)
         else if (preferred > i) --preferred;
         if (selected == i) {
             /* Retire the configuration immediately. The live link already owns its session keys. */
-            selected = -1;
             uninstall();
         }
         else if (selected > i) --selected;
@@ -213,8 +206,8 @@ int os_wifi_card_update(const struct os_wifi_update *u)
     profiles[i].priority = os_wifi_card_priority(u->record);
     preferred = i;
     /* Keep the existing association when it already uses this SSID and PMK. */
-    selected = reconnect ? -1 : i;
-    if (!reconnect && !install(profiles[i].record)) return -1;
+    if (reconnect) uninstall();
+    else if (!install(i)) return -1;
     atomic_store_explicit(&state, LOADED, memory_order_release);
     return reconnect;
 }
@@ -327,7 +320,7 @@ void os_wifi_card_release(void)
     taskENTER_CRITICAL();
     struct network *old = profiles;
     int n = count;
-    profiles = NULL; count = 0; selected = preferred = -1;
+    profiles = NULL; count = 0; preferred = -1;
     atomic_store_explicit(&state, CLOSED, memory_order_release);
     taskEXIT_CRITICAL();
     release(old, n);
