@@ -8,6 +8,10 @@ with exact read-back. Returning PIO and DMA reads restored controller state, clo
 RAM. Neither board has populated eMMC or UFS. The failed UFS probe stays
 disabled. [SD card reference](../sd-card.md) · [Storage inventory](../storage.md)
 
+The microSD on 3-1 has been replaced. The recorded capacity, timings,
+boot results and write approval apply to the removed card. The replacement
+has no active scratch assignment.
+
 On a card boot the storage worker mounts FAT32 over SMHC0 and serializes file
 requests from applications and system services. A bench boot mounts the volume
 from DRAM, and an application can open the card separately as a block device.

@@ -101,7 +101,9 @@ DRAM contract. Preserve failed instances and their evidence for recovery.
 Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
-Port 3-1 proved boot-once. Its independent power-on check remains open.
+Port 3-1 has a replacement microSD. Its identity, capacity and contents
+are unknown. The boot-once result and write approval belong to the
+removed card. The active scratch registry has no assignment for 3-1.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -307,12 +309,13 @@ descriptor. Verify retirement on hardware. Reserved IDST bits cannot prove it.
    packet length is known. A zero count on a loss marker means unknown.
    [Transcript differences](status/mimus.md#transcript-differences) remain open.
 3. **Prepare the runner before any bench card write.** The daemon and client
-   need the same [admission policy](board-runner.md). The registered restore files cover only 395 and 589 sectors. Neither
-   covers FAT32. Preserve a [verified full backup](boot-slots.md) before a slot
-   update. The local registry now includes both card capacities. Port 3-1 reported
-   122,138,624 sectors in `1797185256246359072-42140fbf`. Port 3-3 reported
-   61,067,264 in `1797798549385605862-42dd51be`. The saved CSD fields
-   decode to those counts. [Storage records](evidence/storage.jsonl) ·
+   need the same [admission policy](board-runner.md). Identify the replacement
+   on 3-1 read-only. The 122,138,624 sectors in `1797185256246359072-42140fbf`
+   and the 395-sector restore file belong to the removed card.
+   Port 3-3 reported 61,067,264 sectors in `1797798549385605862-42dd51be`.
+   Its 589-sector restore file omits FAT32. Preserve a [verified full
+   backup](boot-slots.md) of the target card before writes.
+   [Storage records](evidence/storage.jsonl) ·
    [Backup and approval rules](goal.md)
 4. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
    and an undriven header pin 36. Use the idle case without a camera.
