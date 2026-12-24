@@ -143,9 +143,11 @@ different step. Check that the intended public key is installed.
   An active link can continue using its negotiated session keys until it
   disconnects.
 - `bt scan` lists connectable LE peers by number and signal strength.
-  `bt pair NUMBER` connects to that scan result and saves its bond. An
-  advertised 128-bit service UUID can also select a peer. `bt list` numbers
-  saved bonds, and `bt forget NUMBER` removes the selected bond.
+  `bt pair NUMBER` connects to that scan result and saves its bond.
+  `bt pair UUID` scans for the first connectable peer advertising that service.
+  Use `0x` and four hex digits for a 16-bit UUID (like `0x1812`) or a
+  hyphenated 128-bit UUID. Bare decimal numbers select scan results.
+  `bt list` numbers saved bonds, and `bt forget NUMBER` removes the selected bond.
 - `hostname` shows the current name. `hostname NAME` saves the label and
   starts a new mDNS probe on the current link.
 - `locale` shows the saved locale. `locale ll_CC` (or `locale ll`) changes it
