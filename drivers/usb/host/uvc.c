@@ -19,7 +19,7 @@ int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *c, const void *data,
                              size_t n) {
   const uint8_t *p = data;
   uint8_t iface = 0, alt = 0, sub = 0, fmt = 0, idx = 0;
-  unsigned used = 0, format_type = 0;
+  unsigned used = 0, format_type = 0, remaining = 0, unsupported = 0;
   memset(c, 0, sizeof(*c));
   if (n > SUNSTONE_UVC_CONFIG_BYTES)
     return -2;
@@ -30,7 +30,7 @@ int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *c, const void *data,
       return -1;
     unsigned l = p[0];
     if (p[1] == 4) {
-      if (l < 9)
+      if (l < 9 || remaining)
         return -1;
       iface = p[2];
       alt = p[3];
@@ -42,8 +42,12 @@ int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *c, const void *data,
     if (p[1] == 0x24 && sub == 1 && p[2] == 1 && l >= 5)
       c->version = le16(p + 3);
     if (p[1] == 0x24 && sub == 2) {
-      if (p[2] == 4 || p[2] == 6)
+      if (p[2] == 4 || p[2] == 6) {
+        if (remaining || l < 5 || !p[4])
+          return -1;
         format_type = p[2];
+        remaining = p[4];
+      }
       if (p[2] == 6) {
         if (l < 11)
           return -1;
@@ -59,15 +63,13 @@ int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *c, const void *data,
         idx = p[3];
       }
       if (p[2] == 5 || p[2] == 7) {
-        if (l < 26 || format_type + 1 != p[2])
+        if (l < 26 || !remaining || format_type + 1 != p[2])
           return -1;
         unsigned count = p[25];
         if (count ? (l < 26 + 4 * count) : (l < 38))
           return -1;
         /* Validate other uncompressed formats too, but only publish supported modes. */
         unsigned at = c->modes;
-        if (fmt)
-          c->modes++;
         struct sunstone_uvc_mode *m = &c->mode[at];
         *m = (struct sunstone_uvc_mode){fmt,          idx,         p[3],
                                         iface,        le16(p + 5), le16(p + 7),
@@ -93,6 +95,11 @@ int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *c, const void *data,
           c->intervals[at].maximum = hi;
           c->intervals[at].step = step;
         }
+        remaining--;
+        if (fmt)
+          c->modes++;
+        else
+          unsupported = 1;
       }
     }
     if (p[1] == 5 && sub == 2) {
@@ -112,7 +119,7 @@ int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *c, const void *data,
     p += l;
     n -= l;
   }
-  if (!c->version || !c->alts)
+  if (!c->version || !c->alts || remaining || (!c->modes && !unsupported))
     return -1;
   return c->modes ? 0 : 1;
 }

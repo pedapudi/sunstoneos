@@ -17,7 +17,7 @@ CASES = ['cdc-ecm', 'gs-usb', 'gs-usb-fd', 'gs-usb-unplug', 'gs-usb-halt', 'wide
          'bus-lenovo-leaf-power', 'bus-lenovo-budget', 'bus-lenovo-heavy', 'bus-self-tier', 'bus-refused', 'bus-budget', 'bus-controller-budget', 'bus-leaf-power', 'bus-status-mismatch',
          'bus-bus-tier', 'bus-self-tier-heavy',
          # The OS's host takes any device and gives up one it cannot use.
-         'odd-video', 'odd-value', 'odd-class', 'odd-stall', 'unfit-invalid-lun', 'unfit-no-medium', 'deep-hid']
+         'odd-video', 'odd-video-empty', 'odd-value', 'odd-class', 'odd-stall', 'unfit-invalid-lun', 'unfit-no-medium', 'deep-hid']
 
 
 def main():

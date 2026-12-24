@@ -174,14 +174,15 @@ static void describe(struct dev *d)
         unsigned interfaces=has("deep-hid")&&d->parent!=root?9:1;
         B(9,2,0,0,interfaces,1,0,attributes,power);
         if(has("odd-video")&&d->speed==3){
-            /* Y16 video and a keyboard. Port 1 truncates the frame interval list. */
+            /* Port 1 omits the Y16 frame or truncates its interval list. */
+            unsigned empty=d->port==1&&has("empty");
             d->descriptor[17]=2;
             c[4]=3;
             B(8,11,0,2,14,3,0,0,9,4,0,0,0,14,1,0,0,13,0x24,1,0x10,1,13,0,0,0,0,0,1,1,
-              9,4,1,0,1,14,2,0,0,14,0x24,1,1,71,0,0x81,0,1,0,0,0,1,0,
-              27,0x24,4,1,1,'Y','1','6',' ',0,0,0x10,0,0x80,0,0,0xaa,0,0x38,0x9b,0x71,16,1,0,0,0,0,
-              30,0x24,5,1,0,64,0,48,0,0,0x80,7,0,0,0x80,7,0,0,24,0,0,0x40,0x42,15,0,d->port==1?2:1,0x40,0x42,15,0,
-              7,5,0x81,2,0,2,0);
+              9,4,1,0,1,14,2,0,0,14,0x24,1,1,empty?41:71,0,0x81,0,1,0,0,0,1,0,
+              27,0x24,4,1,1,'Y','1','6',' ',0,0,0x10,0,0x80,0,0,0xaa,0,0x38,0x9b,0x71,16,1,0,0,0,0);
+            if(!empty)B(30,0x24,5,1,0,64,0,48,0,0,0x80,7,0,0,0x80,7,0,0,24,0,0,0x40,0x42,15,0,d->port==1?2:1,0x40,0x42,15,0);
+            B(7,5,0x81,2,0,2,0);
         }
         for(unsigned i=c[4]-interfaces;i<c[4];++i)
             B(9,4,i,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,sizeof(hid_report),0,7,5,0x81+i,3,8,0,10);

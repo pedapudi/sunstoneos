@@ -32,8 +32,9 @@ and self-powered hubs. The OS admits [up to five hub tiers](#usb2-hub-depth-and-
 
 TinyUSB selects the first configuration (index 0, value 1). A leaf may
 advertise others. A malformed descriptor fails enumeration of that leaf.
-When a video stream offers no supported encoding, the host skips video
-and can still bind a keyboard or microphone in the same configuration.
+If a stream offers only unsupported uncompressed video, the host validates
+its frame descriptors and skips video. A keyboard or microphone in the same
+configuration can still bind.
 
 Storage uses interface 0, alternate 0 and two bulk endpoints. At full speed
 the controller accepts 8, 16, 32 or 64 bytes per bulk packet for both storage
