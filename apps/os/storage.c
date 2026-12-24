@@ -559,7 +559,9 @@ static int mount_card(void)
 static unsigned disabled_devices(void)
 {
     const char *path = card.ram ? "/input/boot.txt" : "/sunstone/boot.txt";
-    char file[sizeof "disable=display,camera,pcie,deinterlace\r\n"];
+#define DEVICE_BYTES(id, name, bit, kind) + sizeof #name  /* name plus '=' or ',' */
+    char file[sizeof "disable\r\n" OS_BOOT_DEVICES(DEVICE_BYTES)];
+#undef DEVICE_BYTES
     size_t n = 0;
     int rc = fwr_read(&card.volume, path, 0, file, sizeof file, &n);
     if (rc == FWR_NOT_FOUND) return 0;
@@ -575,13 +577,11 @@ static unsigned disabled_devices(void)
     for (;;) {
         char *next = strchr(name, ',');
         if (next) *next++ = 0;
-        unsigned flag;
-        if (!strcmp(name, "display")) flag = OS_DISABLE_DISPLAY;
-        else if (!strcmp(name, "camera")) flag = OS_DISABLE_CAMERA;
-        else if (!strcmp(name, "pcie")) flag = OS_DISABLE_PCIE;
-        else if (!strcmp(name, "deinterlace")) flag = OS_DISABLE_DEINTERLACE;
-        else goto invalid;
-        if (disabled & flag) goto invalid;
+        unsigned flag = 0;
+#define MATCH_DEVICE(id, key, bit, kind) if (!strcmp(name, #key)) flag = OS_DISABLE_##id;
+        OS_BOOT_DEVICES(MATCH_DEVICE)
+#undef MATCH_DEVICE
+        if (!flag || (disabled & flag)) goto invalid;
         disabled |= flag;
         if (!next) return disabled;
         name = next;
