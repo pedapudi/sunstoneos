@@ -52,6 +52,7 @@ struct a733_usb2_descriptor {
  * draws its configuration current plus one unit load (100 mA) per port. */
 struct a733_usb2_hub {
     unsigned present,record,bus_powered,max_power_ma;
+    unsigned upstream_only; /* Known bus supply despite a self-power report. */
     unsigned address,protocol,endpoint,packet,interval,ports,ttt,power_good_2ms;
     unsigned mark_pending,mark_address,configure_pending;
     unsigned device_power,local_power,alt_selected,powered_ports,selected_port,connected_ports;

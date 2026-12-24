@@ -1,7 +1,8 @@
 # USB host storage, input, serial and cameras
 
 The generic host profile adds [keyboard and mouse events](usb-hid.md),
-[USB serial streams](usb-serial.md) and [UVC camera frames](usb-uvc.md).
+[USB serial streams](usb-serial.md), [UVC camera frames](usb-uvc.md) and
+[mono microphone capture](../include/sunstone_usb_mic.h).
 It reuses TinyUSB HID and CDC classes; a separate video host class supplies
 UVC probe/commit and bulk or isochronous reception. In the OS application kit
 the application's first class call starts the USB host, and a class whose
@@ -981,7 +982,18 @@ current limits of USB 2.0 sections 7.2.1 and 11.13 to every USB2 device:
   over-current. Its Local Power Source bit describes a local supply, so a
   bus-powered hub may report either value.
 
-These rules use descriptor and status values only. They do not measure current
+The [3-1 inventory](status/usb.md) identified a USB2 hub `17ef:103a` with
+no external supply despite a self-power report. Its
+[reported layout](https://github.com/mvp/uhubctl/issues/561) has four sockets
+and a fifth port for an internal function. Under [USB 2.0](https://www.usb.org/document-library/usb-20-specification)
+§§7.2.1.1 and 11.13, the driver reserves 100 mA for the controller and
+internal function together. It requires a descriptor marking only port 5
+non-removable and gives it no extra current. Each external port gets a
+100 mA configuration limit. A different layout or controller demand over
+100 mA stops admission. This profile has host coverage only. The physical
+hub's removable mask and the devices' declared currents remain unverified.
+
+These rules use descriptor and status values and the known supply path. They do not measure current
 or establish that a hub's power switching works, and the Type-C source must
 still be qualified for the total load.
 
@@ -1177,8 +1189,8 @@ Successful cases cover:
   host gives up while the keyboard beside it keeps working;
 - a mass-storage device that reports more than 16 logical units, which receives no SCSI command and mounts nothing.
 
-The isochronous event handling that the audio capture cases once showed through the USB audio class is held where it
-belongs, at the core (`checks/a733-xhci-dma.py`, cases `iso-missed`, `iso-skip-unexplained`, `iso-overrun`,
+The [microphone check](../checks/usb-generic-host.c) exercises TinyUSB UAC1
+capture, loss, drain and detach through xHCI. The core checks isochronous errors (`checks/a733-xhci-dma.py`, cases `iso-missed`, `iso-skip-unexplained`, `iso-overrun`,
 `iso-overrun-late`, `iso-ring-full`, `iso-silent`, `iso-late-poll`): missed-service errors with and without a TRB
 pointer and the TDs skipped without events, a ring overrun at the enqueue position, without a pointer or naming the
 oldest queued TD, the Event Ring Full code on the endpoint, retention 100 ms after the ring stops producing events,

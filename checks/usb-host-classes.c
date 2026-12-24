@@ -139,6 +139,7 @@ static void describe(struct dev *d)
     const uint8_t base[18]={18,1,0,2,(uint8_t)(d->kind==HUB?9:0),0,(uint8_t)(d->kind==HUB?d->protocol:0),packet0,0x34,0x12,
         (uint8_t)(0x10+d->kind),0x56,0,1,0,0,0,1};
     memcpy(d->descriptor,base,18);
+    if(d->kind==HUB&&has("lenovo"))put32(d->descriptor+8,0x103a17ef);
     const uint8_t attributes=d->bus_powered?0x80:0xc0,power=(uint8_t)(d->max_power/2);
     if(d->kind==HUB){
         B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,1,9,0,1,0,7,5,0x81,3,(uint8_t)(d->ports/8+1),0,12);
@@ -378,6 +379,7 @@ static int request(struct dev *d)
         d->data_len=length<total?length:total;
         memcpy(d->data,prefix,sizeof(prefix));
         memset(d->data+7,0,map);memset(d->data+7+map,UINT8_MAX,map);
+        if(has("lenovo")&&!has("budget"))d->data[7]=0x20;
     }else if(d->kind==HUB&&s[0]==0xa0&&s[1]==0){d->data_len=4;memset(d->data,0,4);}
     else if(d->kind==HUB&&s[0]==0xa3&&s[1]==0){
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
@@ -1136,6 +1138,7 @@ int main(int argc,char **argv)
     if(has("bus-")){
         /* Bus-powered root-port hub; USB 2.0 section 7.2.1 budgets. */
         root=make(HUB,3,NULL,0);root->bus_powered=1;root->self_reported=0;root->max_power=100;
+        if(has("lenovo")){root->bus_powered=0;root->self_reported=1;root->ports=5;if(has("heavy"))root->max_power=102;}
         if(has("bus-budget"))root->ports=7;
         if(has("status-mismatch"))root->self_reported=1;
         struct dev *leaf;

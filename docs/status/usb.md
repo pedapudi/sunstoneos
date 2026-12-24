@@ -67,8 +67,8 @@ Concurrent traffic from multiple devices remains unverified. Device discovery is
 independent of which class opens the host. A class call without its device
 returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A
 failed host reports `SS_USB_HOST_FAILED`. Workers can [wait for USB changes](../application-guide.md)
-and recheck pending operations after each wake. USB microphone capture has
-no active host class or application API. The camera API binds one camera at a time.
+and recheck pending operations after each wake. The camera API binds one
+camera at a time. The microphone and camera share one isochronous ring.
 
 The TYPEC24 host accepts up to five high-speed USB2 hubs in series by default.
 A [bus-powered hub](../usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
