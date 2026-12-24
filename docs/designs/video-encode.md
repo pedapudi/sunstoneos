@@ -63,8 +63,8 @@ the record keeps the words read.
 register model that starts from the FEL words. It asserts the 11 open writes and 7 close writes above in order, that the
 binding writes no PCK600 word and no master gate, that every read passes the native read allowlist and every CCU write
 the native write rule, and that the lock wait spaces its reads at least 4 microseconds apart. It also covers domain 3
-adopted ON, PLL_VE1 adopted or left enabled, refusals before any write, a PLL that never locks closed by the fault close,
-and 21 mutants.
+adopted ON, PLL_VE1 adopted or left enabled, refusals before any write,
+a second start after clean shutdown and refusal to restart after PLL lock failure.
 
 ## The clock point: PLL_VE1 at 624 MHz
 
@@ -444,13 +444,14 @@ acknowledgment and the interrupt arming, and the unit's first pictures (an IDR p
 
 ### The service's host check
 
-`checks/video-encode-service.py` (with `checks/os-venc-service.c`) runs the service's own owner, with the real call queue of `apps/os/device-owner.c`, its encode binding and both executors on the host runtime against a model of the
-encoder's registers and interrupt. The cold start and close of the binding are checked by `checks/video-encode-cold.py` and are one recorded call here. Six cases: open and close (the
-second open after a close is refused); an H.264 stream of nine pictures with the queue kept full, answered in submission order, each unit holding its own picture's marker, the first and the requested pictures
-IDR with the parameter sets in front, then the refusals (an odd side, a height or width below the minimum, another size, a quality, an output too small for the unit, the other codec) each answering -1 with its step and the stream
-going on; a JPEG stream and the refusal of an H.264 picture after it; a completion interrupt that never comes (the picture and every one queued behind it fail, the service is FAULT, a submit is refused, the application's close runs the binding's close once, faulted, and
-answers -1, the first fault is kept); and the supervisor's quiesce step of an open and of a faulted service. Five mutants (the codec not latched, another size accepted, the queue left standing by a fault,
-the parameter sets left out, the completion not acknowledged) must each fail a case.
+`checks/video-encode-service.py` runs the owner task and both executors
+with modeled registers and interrupts. The fixture checks JPEG output,
+closes the stream and verifies the first H.264 keyframe on the same owner.
+An early close preserves queued results and prevents another open until
+the application reaps them. The fixture also checks that a device timeout
+blocks reuse and that retained IOMMU reservations keep the buffers held.
+`checks/video-encode-cold.py` exercises the actual startup and shutdown
+code separately.
 
 ## Stages
 

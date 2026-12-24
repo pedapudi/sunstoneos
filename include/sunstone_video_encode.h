@@ -3,7 +3,9 @@
 /* Open a stream to encode JPEG pictures or H.264 video. A single picture uses
  * the same queue. Submit it once, then reap its result before reusing the buffers.
  * Open and close block until the owner finishes and return 1 on success or -1
- * on failure. After close the encoder stays closed until the next power cycle.
+ * on failure. After a clean close, reap every outstanding result before opening
+ * another stream. The new stream can use either codec. A device fault blocks
+ * further opens until reboot.
  * See docs/designs/video-encode.md for the service and its limits. */
 #include <stdint.h>
 #ifdef __cplusplus

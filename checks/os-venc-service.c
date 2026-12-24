@@ -10,7 +10,7 @@
  * registers name (the first byte of the picture's source plane, read through the IOMMU spans that the service attached, so that
  * the order of the answers shows which picture each one is) and raises INTID 80 200 us later, unless the case withholds it.
  * Cases (argv[1]):
- *  open-close     open, caps, close; a second open after the close is refused; the close is answered once.
+ *  open-close     encode JPEG, close, then open H.264 on the same owner.
  *  h264-stream    an H.264 stream of 9 pictures on one open, the queue kept full: answers in submission order with each picture's
  *                 own marked payload, the first and the requested pictures IDR with the parameter sets, the 29-picture sequence
  *                 limit; then the refusals (an odd side, a size below the minimum, another size, a quality, an output too small, the other codec).
@@ -136,6 +136,7 @@ int model_encoder_open(struct a733_video_encoder *p,uint64_t d)
     if(host_time_us()>=d)return A733_VIDEO_OPEN_REFUSED;
     if(host_time_us()<model_open_ready_at)return 0;
     ++model_opens;
+    p->quiesced=p->bound=0;
     p->checked=p->admitted=1;
     p->unit.token=0x5645450000000001ull;
     p->version=1;
@@ -503,15 +504,40 @@ static void test(void *arg){
         host_run_at(host_time_us()+1,resume_for_close,NULL);
         CHECK(ss_video_encode_close()==1&&model_closes==1&&!triggers);
         struct ss_video_encode_done d;
-        for(unsigned n=0;n<2;++n)CHECK(ss_video_encode_reap(&d)==-1&&d.sequence==n);
+        for(unsigned n=0;n<2;++n){
+            CHECK(ss_video_encode_open_stream(&config)==-1&&model_opens==1);
+            CHECK(ss_video_encode_reap(&d)==-1&&d.sequence==n);
+        }
         CHECK(ss_video_encode_reap(&d)==0);
+        CHECK(ss_video_encode_open_stream(&config)==1);
+        CHECK(ss_video_encode_close()==1&&model_closes==2);
     }else if(!strcmp(name,"open-close")){
+        const unsigned baseline=owned_count;
+        verify=verify_jpeg;
+        stream(1,320,240,SS_VIDEO_CODEC_JPEG,~0u,a,r);
+        CHECK(r[0]==1);
+        mask_reads=0;
         mask_busy=2;
         CHECK(ss_video_encode_close()==1);
         CHECK(mask_reads==3);
         CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.u.phase)==VU_CLOSED);
-        CHECK(ss_video_encode_open_stream(&config)==-1); /* the encoder stays closed for the power lifetime */
-        CHECK(model_opens==1);
+        CHECK(!span_count&&!buffer_holds);
+        config.outstanding=1;
+        CHECK(ss_video_encode_open_stream(&config)==1);
+        verify=verify_h264;
+        stream(1,640,480,SS_VIDEO_CODEC_H264,~0u,a,r);
+        CHECK(r[0]==1&&model_opens==2&&triggers==2);
+        CHECK(ss_video_encode_close()==1&&model_closes==2);
+        CHECK(!span_count&&!buffer_holds&&owned_count==baseline);
+    }else if(!strcmp(name,"close-retained")){
+        stream(1,640,480,SS_VIDEO_CODEC_H264,~0u,a,r);
+        CHECK(r[0]==1&&span_count==9);
+        const unsigned before=owned_count;
+        /* A faulted IOMMU leaves a reservation linked despite successful detach. */
+        ve.h264.scratch[0].range.masters=A733_VIDEO_ENC_MASTERS;
+        CHECK(ss_video_encode_close()==-1&&detached&&phase()==VU_FAULT);
+        CHECK(buffer_holds==2&&owned_count==before);
+        CHECK(ss_video_encode_open_stream(&config)==-1&&model_opens==1);
     }else if(!strcmp(name,"close-mask-busy")||!strcmp(name,"close-mask-enabled")){
         const unsigned busy_forever=!strcmp(name,"close-mask-busy");
         /* The owner's GIC disable (os_owner_gic_disable) observes the mask 100 times, 10 us apart, before it gives up. */
@@ -681,6 +707,7 @@ static void test(void *arg){
         CHECK(atomic_load(&ve.u.phase)==VU_CLOSED);
         struct ss_video_encode_job j=job(4,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
         CHECK(model_closes==1&&model_close_faulted==1&&detached&&!buffer_holds);
+        CHECK(ss_video_encode_open_stream(&config)==-1&&model_opens==1);
         CHECK(ss_video_encode_fault(&step,&value)==1&&step==VE_STEP_ENCODE_TIMEOUT); /* the first fault is kept */
     }else if(!strcmp(name,"quiesce")){
         stream(3,640,480,SS_VIDEO_CODEC_H264,~0u,a,r);
