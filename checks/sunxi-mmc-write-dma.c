@@ -28,7 +28,7 @@ struct model {
     /* current transfer */
     int cmd_active, data_cmd, dma_on, next_desc, descs, ticks_cc, ticks_dtc, ticks_acd, busy_left, start_pending_reads;
     uint64_t first, bytes;
-    unsigned hold_fifo, fifo_words, reading, stuck_own, fail_cache, descriptor_error;
+    unsigned hold_fifo, fifo_words, reading, stuck_own, fail_cache, descriptor_error, expire_on_write;
     unsigned prg_polls_left, programming_state;
     /* injections */
     unsigned busy_to, busy_polls, prg_polls, crc_error, card_error_cmd, card_error_stop, idst_error, never_done, hang_busy;
@@ -202,6 +202,13 @@ static void command(uint32_t value)
 
 static int write32(void *ctx, uint32_t off, uint32_t value)
 {
+    /* The platform can notice expiry after committing an MMIO write. */
+    if (m.expire_on_write && off == m.expire_on_write &&
+        (off == SUNXI_SMHC_IDIE || value == SUNXI_SMHC_DMAC_ON)) {
+        m.reg[off / 4] = value;
+        assert(sunxi_mmc_expire_transfer(&h, h.deadline_us));
+        return 0;
+    }
     (void)ctx;
     assert(!(off & 3) && off < 0x304);
     switch (off) {
@@ -247,6 +254,12 @@ static int authorization(void *c, const struct sunxi_mmc_write_request *r)
     return r->policy_token == 901 && r->first_sector == m.first && r->bytes == m.bytes && r->source == source;
 }
 
+/* Restart admission stops before clock or voltage changes. */
+static int no_module(void *c, uintptr_t token, unsigned d)
+{ (void)c; (void)token; (void)d; abort(); }
+static int no_signal(void *c, uintptr_t token, unsigned op, unsigned *state)
+{ (void)c; (void)token; (void)op; (void)state; abort(); }
+
 #define READ_BLOCKS 8192u
 #define READ_SLOTS 1025u
 static void setup_transfer(unsigned sector_addressed, unsigned blocks, uint64_t first, uint16_t write_segment, size_t read_slots)
@@ -264,8 +277,8 @@ static void setup_transfer(unsigned sector_addressed, unsigned blocks, uint64_t 
     m.media = media; m.sector_addressed = sector_addressed; m.first = first; m.bytes = (uint64_t)blocks * 512;
     m.reg[SUNXI_SMHC_THLD / 4] = 0x0ff10001u;                              /* stale read threshold left by an earlier read */
     m.busy_polls = 3; m.prg_polls_left = 0;
-    const struct sunxi_mmc_config c = {{read32, write32, barrier, clock_now, admit, retained, NULL, no_fifo_read, no_fifo_write, NULL, dma_sync},
-        &m, 77, SUNXI_MMC_SD, 800000, 0x00300000, SUNXI_MMC_SD_LEGACY, desc,slots,write_segment};
+    const struct sunxi_mmc_config c = {{read32, write32, barrier, clock_now, admit, retained, no_module, no_fifo_read, no_fifo_write, no_signal, dma_sync},
+        &m, 77, SUNXI_MMC_SD, 800000, 0x00300000, m.reading ? SUNXI_MMC_SD_UHS_SDR104 : SUNXI_MMC_SD_LEGACY, desc,slots,write_segment};
     memset(&h, 0, sizeof h);
     assert(sunxi_mmc_init(&h, &c));
     /* An already identified, selected card (the identification suites run elsewhere). */
@@ -408,7 +421,11 @@ static void read_cases(void)
         assert(h.state == SUNXI_MMC_DONE && sunxi_mmc_take(&h, &result));
         assert(!result.error && result.received == m.bytes && !h.borrowed);
         assert(m.cache_before == 1 && m.cache_after == 1);
-        if (blocks == READ_BLOCKS) assert(m.command_count == 2 && m.commands[1] == 13);
+        if (blocks == READ_BLOCKS) {
+            assert(m.command_count == 2 && m.commands[1] == 13);
+            printf("4 MiB: core %zu bytes, %u MMIO reads, %d descriptors, %d commands, %u cache phases\n",
+                   sizeof h, m.reads_seen, m.next_desc, (int)m.command_count, m.cache_before + m.cache_after);
+        }
         else assert(m.command_count == 1);
         assert(!memcmp(source, expected, m.bytes));
         for (unsigned j = 0; j < 64; ++j) assert(source[m.bytes + j] == 0xa5);
@@ -442,7 +459,13 @@ static void read_cases(void)
         assert(h.state == SUNXI_MMC_FAULT && h.borrowed == source && h.result.error == faults[i].error);
         assert(m.cache_before == 1 && m.cache_after == (m.fail_cache == SUNXI_MMC_DMA_AFTER + 1));
         assert(m.command_count == (m.fail_cache != SUNXI_MMC_DMA_BEFORE + 1));
-        if (m.stuck_own) assert(m.next_desc == 1024 && !m.ticks_acd && (desc[1023].config & SUNXI_SMHC_DES_OWN));
+        if (m.stuck_own) {
+            assert(m.next_desc == 1024 && !m.ticks_acd && (desc[1023].config & SUNXI_SMHC_DES_OWN));
+            if (h.config.sd_profile == SUNXI_MMC_SD_UHS_SDR104) {
+                assert(!sunxi_mmc_restart(&h, 3, SUNXI_MMC_MODE_RETUNE, 2000000));
+                assert(h.borrowed == source && h.state == SUNXI_MMC_FAULT && !h.restart);
+            }
+        }
     }
     /* Only the middle descriptor reports an error. All completion bits
      * arrive and the controller returns the entire chain. */
@@ -452,6 +475,8 @@ static void read_cases(void)
     assert(m.next_desc == 3 && !m.ticks_acd && !h.result.dma_status);
     assert(h.state == SUNXI_MMC_FAULT && h.result.error == SUNXI_MMC_CONTROLLER);
     assert(!h.result.received && !m.cache_after && h.borrowed == source);
+    if (h.config.sd_profile == SUNXI_MMC_SD_UHS_SDR104)
+        assert(sunxi_mmc_restart(&h, 3, SUNXI_MMC_MODE_RETUNE, 2000000));
     puts("PASS: exact CMD17/18 reads through 4 MiB, bounds, cache handoff, retained OWN, IDMAC and cache faults");
 }
 
@@ -567,6 +592,17 @@ int main(void)
     irq_case("stale+spurious wakes", 8, 500, 5000, 0, 0, 1);
     irq_case("no busy", 1, 100, 0, 0, 0, 0);
     read_cases();
+    /* Expire on either side of the IDMAC start. Both have prepared descriptors. */
+    for (unsigned enabled = 0; enabled <= 1; ++enabled) {
+        setup_transfer(1, 17, SECTORS, 512, 4);
+        m.expire_on_write = enabled ? SUNXI_SMHC_DMAC : SUNXI_SMHC_IDIE;
+        run_read(17);
+        assert(h.result.error == SUNXI_MMC_TIMEOUT && !m.command_count && (desc[0].config & SUNXI_SMHC_DES_OWN));
+        assert(sunxi_mmc_restart(&h, 3, SUNXI_MMC_MODE_RETUNE, 2000000) == !enabled);
+        assert(h.borrowed == source && h.state == (enabled ? SUNXI_MMC_FAULT : SUNXI_MMC_IDENTIFY));
+    }
+
+    puts("PASS: restart before IDMAC enable and after descriptor return, refusal with outstanding OWN");
     puts("PASS: CMD25 descriptor-DMA writes up to the 264-block registered capacity, vendor register sequence and threshold, descriptor chain, DAT0 busy and programming status, cache phases, refusals without access, six retained faults, and interrupt completion with early, lost and stale interrupts");
     return 0;
 }

@@ -255,7 +255,11 @@ The sequence for one CMD25 piece (`sunxi_mmc.c:command_step` and `protocol`):
 
 ## 7. Errors and recovery
 
-**Which errors are recoverable.** `sunxi_mmc.c:sunxi_mmc_recoverable` is true for a core in `FAULT` whose error is `SUNXI_MMC_CONTROLLER`, `SUNXI_MMC_CARD` or `SUNXI_MMC_TIMEOUT`, in the UHS-I profile, on reads and on writes. The platform then returns `A733_MMC_ERROR` instead of retaining itself. Every other error (`IO`, `TIME`, `ADMISSION`, `VARIANT`, `UNSUPPORTED`, `SIGNAL`) is terminal: the platform retains its leases (`RETAINED`) and the card is left as it is. The failed request raises a failure note and the run ends in a watchdog reset, which returns the board to FEL with the card still at 1.8 V; the next run re-enters it (section 3).
+**Which errors are recoverable.** `sunxi_mmc.c:sunxi_mmc_recoverable` is true for a core in `FAULT` whose error is `SUNXI_MMC_CONTROLLER`, `SUNXI_MMC_CARD` or `SUNXI_MMC_TIMEOUT`, in the UHS-I profile, on reads and on writes. The platform then returns `A733_MMC_ERROR`. If the read may have enabled IDMAC,
+the core refuses to restart while any descriptor still belongs to IDMAC.
+The owner retires the session and keeps the buffer reserved.
+A descriptor error invalidates the data but permits a retry once every
+descriptor has returned to the host. Every other error (`IO`, `TIME`, `ADMISSION`, `VARIANT`, `UNSUPPORTED`, `SIGNAL`) is terminal: the platform retains its leases (`RETAINED`) and the card is left as it is. The failed request raises a failure note and the run ends in a watchdog reset, which returns the board to FEL with the card still at 1.8 V; the next run re-enters it (section 3).
 
 **The restart.** `a733_mmc_platform.c:a733_mmc_platform_recover` implements the policy; the owner calls it from `large_sd.c:recover_blocking`.
 
