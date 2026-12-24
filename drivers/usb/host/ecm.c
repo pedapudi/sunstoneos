@@ -2,16 +2,26 @@
 /* USB CDC ECM 1.2. The pinned TinyUSB class/net/ecm_rndis_device.c and
  * TUD_CDC_ECM_DESCRIPTOR in device/usbd.h describe the peer's wire format. */
 #include "ecm.h"
+#include "usb-host-memory.h"
 #include <string.h>
 
 enum { FRAME = 1514 }; /* Ethernet header plus a 1500-byte IP packet, no FCS. */
 struct adapter {
-    uint8_t control, data, mac;
+    struct adapter *next;
+    uint8_t address, control, data, mac;
     struct sunstone_usb_endpoint notify, in, out;
     uint64_t attachment;
     bool used;
 };
-static struct adapter adapters[128];
+static struct adapter *adapters;
+static struct adapter **by_address(uint8_t address)
+{
+    struct adapter **at = &adapters;
+    while (*at && (*at)->address != address) at = &(*at)->next;
+    return at;
+}
+
+struct buffers { uint8_t input[2048], output[FRAME]; };
 static uint64_t attachments;
 static struct session {
     struct sunstone_usb_transport *usb;
@@ -20,7 +30,8 @@ static struct session {
     uint8_t address;
     enum { LANG, MAC, ACTIVE, FILTER, RUN, FAILED, STOP } phase;
     bool control, notify, rx, tx, carrier, speed_tail;
-    uint8_t string[26], language[2], event[16], input[2048], output[FRAME];
+    uint8_t string[26], language[2], event[16];
+    struct buffers *buffers;
     size_t received, sending;
 } e;
 
@@ -30,9 +41,9 @@ static unsigned word(const uint8_t *p) { return p[0] | p[1] << 8; }
  * data interface with idle alternate 0 and bulk alternate 1. */
 uint16_t usb_ecm_open(uint8_t address, const uint8_t *p, uint16_t bytes)
 {
-    if (!address || address >= 128 || adapters[address].mac || bytes < 9 ||
+    if (!address || address >= 128 || *by_address(address) || bytes < 9 ||
         p[0] != 9 || p[1] != 4 || p[3] || p[4] != 1 || p[5] != 2 || p[6] != 6 || p[7]) return 0;
-    struct adapter a = {.control = p[2]};
+    struct adapter a = {.address = address, .control = p[2], .next = adapters};
     unsigned at = 9, alt = 0;
     while (at < bytes) {
         const uint8_t *d = p + at;
@@ -68,31 +79,38 @@ uint16_t usb_ecm_open(uint8_t address, const uint8_t *p, uint16_t bytes)
         if (a.in.address && a.out.address) break;
     }
     if (!a.mac || !a.notify.address || !a.in.address || !a.out.address || a.notify.address == a.in.address) return 0;
-    adapters[address] = a;
+    struct adapter *entry = usb_host_alloc(sizeof(*entry));
+    if (!entry) return 0;
+    *entry = a;
+    adapters = entry;
     return (uint16_t)at;
 }
 
 void usb_ecm_mount(uint8_t address)
 {
-    if (address < 128 && adapters[address].mac && !adapters[address].attachment && attachments != UINT64_MAX)
-        adapters[address].attachment = ++attachments;
+    struct adapter *a = *by_address(address);
+    if (a && !a->attachment && attachments != UINT64_MAX) a->attachment = ++attachments;
 }
 
 uint64_t usb_ecm_attachment(uint8_t address)
 {
-    return address < 128 && !adapters[address].used ? adapters[address].attachment : 0;
+    const struct adapter *a = *by_address(address);
+    return a && !a->used ? a->attachment : 0;
 }
 
 void usb_ecm_disconnect(uint8_t address)
 {
-    if (address >= 128) return;
-    adapters[address] = (struct adapter){0};
+    struct adapter **at = by_address(address);
+    struct adapter *a = *at;
+    if (!a) return;
+    *at = a->next;
+    usb_host_free(a);
     if (e.address == address) e.address = 0;
 }
 
 bool usb_ecm_deinit(void)
 {
-    memset(adapters, 0, sizeof(adapters));
+    while (adapters) usb_ecm_disconnect(adapters->address);
     e.address = 0;
     return true;
 }
@@ -185,7 +203,7 @@ static void received(void *ctx, unsigned error, size_t n)
     e.rx = false;
     if (!e.address || e.phase != RUN) return;
     if (!e.carrier && (!error || error == 3)) return;
-    if (error || n == sizeof(e.input)) e.phase = FAILED;
+    if (error || n == sizeof(e.buffers->input)) e.phase = FAILED;
     else if (n >= 14 && n <= FRAME) e.received = n;
 }
 
@@ -199,7 +217,7 @@ static void sent(void *ctx, unsigned error, size_t n)
     /* ECM ends a frame with a short packet, including a zero-length packet
      * when the frame fills the last bulk packet. */
     if (e.phase == RUN && n && !(n % e.a.out.packet)) {
-        e.tx = e.usb->ops->submit(e.usb, e.address, e.a.out.address, e.output, 0, sent, NULL);
+        e.tx = e.usb->ops->submit(e.usb, e.address, e.a.out.address, e.buffers->output, 0, sent, NULL);
         if (!e.tx) e.phase = FAILED;
     }
 }
@@ -209,7 +227,7 @@ static unsigned room(void *ctx)
     (void)ctx;
     return e.address && e.phase == RUN && e.carrier && !e.tx && !e.sending;
 }
-static uint8_t *reserve(void *ctx, size_t n) { return room(ctx) && n <= FRAME ? e.output : NULL; }
+static uint8_t *reserve(void *ctx, size_t n) { return room(ctx) && n <= FRAME ? e.buffers->output : NULL; }
 static void commit(void *ctx, size_t n, unsigned priority)
 {
     (void)priority;
@@ -220,7 +238,7 @@ static void flush(void *ctx)
 {
     (void)ctx;
     if (!e.address || e.phase != RUN || !e.sending || e.tx) return;
-    e.tx = e.usb->ops->submit(e.usb, e.address, e.a.out.address, e.output, e.sending, sent, NULL);
+    e.tx = e.usb->ops->submit(e.usb, e.address, e.a.out.address, e.buffers->output, e.sending, sent, NULL);
     if (!e.tx) e.phase = FAILED;
 }
 
@@ -228,13 +246,15 @@ int usb_ecm_start(struct sunstone_usb_transport *usb, uint64_t attachment)
 {
     static const struct net_dev_ops ops = {room, reserve, commit, flush};
     if (!usb || !usb->ops || !attachment || e.usb) return 0;
-    unsigned address = 1;
-    while (address < 128 && usb_ecm_attachment(address) != attachment) ++address;
-    if (address == 128) return 0;
+    struct adapter *a = adapters;
+    while (a && a->attachment != attachment) a = a->next;
+    if (!a || a->used) return 0;
+    struct buffers *buffers = usb_host_alloc(sizeof(*buffers));
+    if (!buffers) return 0;
     /* SET_INTERFACE resets the device's data toggles. xHCI retains its
      * endpoint contexts until detach, so consume this attachment once. */
-    adapters[address].used = true;
-    e = (struct session){.usb = usb, .address = address, .a = adapters[address],
+    a->used = true;
+    e = (struct session){.usb = usb, .address = a->address, .a = *a, .buffers = buffers,
                     .dev = {.ops = &ops, .mtu = FRAME - 14, .rx_burst = FRAME + 32}};
     return 1;
 }
@@ -259,11 +279,11 @@ int usb_ecm_poll(struct net_dev **device, const uint8_t **frame, size_t *bytes)
     if (!e.carrier) return 0;
     *device = &e.dev;
     if (e.received) {
-        *frame = e.input;
+        *frame = e.buffers->input;
         *bytes = e.received;
         e.received = 0;
     } else if (!e.rx) {
-        e.rx = e.usb->ops->submit(e.usb, e.address, e.a.in.address, e.input, sizeof(e.input), received, NULL);
+        e.rx = e.usb->ops->submit(e.usb, e.address, e.a.in.address, e.buffers->input, sizeof(e.buffers->input), received, NULL);
         if (!e.rx) { e.phase = FAILED; return -1; }
     }
     return 1;
@@ -279,6 +299,8 @@ bool usb_ecm_stop(void)
         if (e.notify) e.usb->ops->cancel(e.usb, e.address, e.a.notify.address, NULL);
     }
     if (e.control || e.rx || e.tx || e.notify) return false;
+    usb_host_free(e.buffers);
+    e.buffers = NULL;
     e.usb = NULL;
     e.address = 0;
     return true;
