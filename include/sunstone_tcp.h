@@ -6,7 +6,15 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* TCP servers and clients for an application, over Wi-Fi.
+/* The image uses Wi-Fi by default. To select the first USB CDC ECM Ethernet adapter
+ * for all TCP, UDP and SSH traffic, define this in one application source file:
+ *     const unsigned ss_usb_ethernet = 1;
+ * The first network call starts the selected owner. The image needs SUNSTONE_RADIO
+ * for the socket stack. USB Ethernet does not require Wi-Fi firmware or credentials.
+ * Use one adapter. After detach, reconnect the same MAC address. */
+extern const unsigned ss_usb_ethernet;
+
+/* TCP servers and clients for an application.
  *
  * One task, not the main task, makes every call on a listener and its connections, or on a connection it opened. No call
  * but close waits. A call that returns 0 has arranged for this task's notification (index 0) when the call may succeed, so
@@ -15,17 +23,17 @@ extern "C" {
 struct ss_tcp;
 
 /* Listen on port, with at most backlog connections waiting to be accepted and a buffer of buffer_bytes each way for each
- * connection. The first use of the network starts Wi-Fi. The listener takes connections once the board has joined a
- * network, however long that takes, and stays for the life of the image. NULL: an argument is 0, no memory, or the radio
+ * connection. The listener takes connections once the board has joined a
+ * network, however long that takes, and stays for the life of the image. NULL: an argument is 0, no memory, or the network owner
  * has failed. */
 struct ss_tcp *ss_tcp_listen(uint16_t port, unsigned backlog, uint32_t buffer_bytes);
 /* Take a waiting connection: 1 and *connection, 0 none yet, -1 the port is taken, the network has ended or no memory. */
 int ss_tcp_accept(struct ss_tcp *listener, struct ss_tcp **connection);
 /* Connect to port of an IPv4 address, a.b.c.d as a << 24 | b << 16 | c << 8 | d, with a buffer of buffer_bytes each way.
- * The first use of the network starts Wi-Fi. The connection can be used at once: bytes sent before the peer accepts are
+ * The connection can be used at once: bytes sent before the peer accepts are
  * queued. An attempt that fails is a failed connection; without a network it fails at once, so a caller with something
  * else to do is not held up, and tries again later. Against a peer that does not answer the caller keeps its own limit
- * and closes the connection. NULL: an argument is 0, no memory, or the radio has failed. */
+ * and closes the connection. NULL: an argument is 0, no memory, or the network owner has failed. */
 struct ss_tcp *ss_tcp_connect(uint32_t address, uint16_t port, uint32_t buffer_bytes);
 /* For an accepted or outgoing connection, return 1 and fill each non-NULL output in host byte order.
  * An outgoing socket reports its destination once the network task assigns a local port, even before the

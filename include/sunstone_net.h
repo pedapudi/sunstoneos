@@ -26,8 +26,8 @@ struct sunstone_net_reply {
     uint16_t bytes,port;uint8_t address[4];
     uint8_t payload[SUNSTONE_NET_BYTES];
 };
-/* An OS service's call on the network task (an SSH server's listening socket, for example). The radio owner runs the
- * network task, so it performs the call in its own context (apps/os/board-radio.c owner_calls), once the network has
+/* An OS service's call on the network task (an SSH server's listening socket, for example). The selected link owner runs the
+ * network task and performs the call in its own context (apps/os/board-radio.c serve_calls), once the network has
  * started; the service moves bytes on the socket's rings from its own task, as the radio's client does.
  *  - LISTEN: a TCP listener on port with backlog, whose connections get rings of ring_bytes each way; the listener's
  *    RX index counts the connections queued. sock, shared, tx and rx return it. The owner sets handle to 1
@@ -104,15 +104,15 @@ struct sunstone_net_call {
     const struct os_wifi_update *wifi_update;
     int result;     /* 1 done, 0 refused or none queued */
 };
-/* 1 when posted: the first call starts the Wi-Fi station, and a call posted while it starts waits for it. 0 when this
+/* 1 when posted: the first call starts the selected link, and a call posted while it starts waits for it. 0 when this
  * image runs no network owner, or the owner has ended. */
 int sunstone_net_call_post(struct sunstone_net_call *c);
-/* A caller that waits for a posted call lends the radio owner its priority while it waits, when it runs above the owner
+/* A caller that waits for a posted call lends the link owner its priority while it waits, when it runs above the owner
  * (include/os_priority_order.h): sunstone_net_call_lend before the wait, and sunstone_net_call_lend_end with its result
  * once the caller stops waiting. */
 int sunstone_net_call_lend(void);
 void sunstone_net_call_lend_end(int lent);
-/* The radio configuration's resolver wait (resolve_timeout), or zero when the caller must supply one. */
+/* The selected link's resolver wait in microseconds, or zero when the caller must supply one. */
 uint64_t sunstone_net_query_timeout_us(void);
 void sunstone_net_query_cancel(struct sunstone_net_query *);
 /* The kernel call of a service's socket rings (network/sockring.h rule 3): the network task reads s at its next pass. */
