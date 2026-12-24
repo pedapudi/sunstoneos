@@ -635,6 +635,8 @@ static int isoch_event(struct a733_xhci *x,struct a733_xhci_device *d,struct a73
         else if(!d->detach&&code==13&&residual<=e->packet*(e->burst+1)){s->td[i].bytes=e->packet*(e->burst+1)-residual;s->td[i].state=2;}
         else if(code==1||code==13||code==3||code==4||code==36){s->td[i].state=3;++s->dropped;}
         else return 0;
+        /* A single interrupt can cover packets on both sides of a loss. */
+        s->td[i].losses=s->dropped+s->overruns;
         ++s->done;
     }
     if(s->done==s->count)e->pending=0;
@@ -1694,6 +1696,7 @@ int a733_xhci_isoch_acquire(struct a733_xhci *x,unsigned address,unsigned ep,
         if(state!=2||n>e->packet*(e->burst+1)){fault(x);return -1;}
         uint64_t id=lease_token(buffer);if(!id){fault(x);return -1;}
         s->held[buffer]=DMA_ISO_BORROWED;s->token[buffer]=id;
+        s->acquired_losses=s->td[i].losses;
         *data=(const uint8_t *)x->extent.cpu+ISOCH_BASE+buffer*A733_XHCI_ISOCH_PACKET;
         *bytes=n;*token=s->token[buffer];return 1;
     }
