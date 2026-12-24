@@ -53,11 +53,11 @@ can survive a power loss in part. Use staged replacement for atomic updates.
 On 3-3, CAM1 is beside the fan header. The operator identified the camera
 as a [Waveshare RPi Camera (B)](https://www.waveshare.com/rpi-camera-b.htm)
 (SKU 8193, OV5647) and reported that the ribbon stopped heating after reorientation.
-[CAM1](status/camera-isp.md) gets no acknowledgement at `0x36` at either
-100 or 400 kHz. The board returned to FEL. Check how the module uses
-[CAM_IO1](camera.md#connector-routes-require-module-specific-electrical-verification)
-and whether its supply and enable signals reach it. Disconnect all power
-before handling either socket. Read chip ID `0x5647` before capture.
+[CAM1](status/camera-isp.md) sent the expected OV5647 address and
+received no acknowledgement. The board returned to FEL. The next
+useful observation is at the module end of the [existing adapter](camera.md#connector-routes-require-module-specific-electrical-verification).
+Check supply, enable and I2C there. Disconnect all power before handling
+either socket. Read chip ID `0x5647` before capture.
 
 <a id="coordinator-launch-and-capture"></a>
 

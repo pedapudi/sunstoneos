@@ -227,8 +227,9 @@ on CAM_IO0. The [Pi Zero](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/a
 sets the camera bus to 100 kHz. Its
 [OV5647 overlay](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/ov5647-overlay.dts)
 specifies a 20 ms startup delay and a fixed 25 MHz clock. SunstoneOS
-waits 21 ms before probing and drives CAM_IO1 at 24 MHz. The function
-of CAM_IO1 depends on the module.
+waits 21 ms before probing and drives CAM_IO1 at 24 MHz. The
+[Pi Zero firmware](https://github.com/raspberrypi/firmware/blob/master/extra/dt-blob.dts)
+assigns CAM_IO1 to the camera LED. Its function depends on the module.
 
 Pass the OV5647 module's clock frequency in Hz to
 `ss_csi_camera_open`. Power-down polarity alone cannot identify the clock.
