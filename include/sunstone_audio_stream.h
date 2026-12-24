@@ -20,11 +20,15 @@ int ss_i2s_play_commit(void);
 int ss_i2s_play_cancel(void);
 
 /* One task owns I2S0 until stop succeeds.
+ * The default period is SS_I2S_CAPTURE_PERIOD_BYTES. The sized form
+ * accepts one or more eight-word DMA bursts up to that size. Each
+ * sample word occupies two bytes at 16 bits or four bytes at 32 bits.
  * Start queues continuous input with a ring of periods (at least one).
  * The format follows ss_capture_open, ignoring min_frames and max_frames.
  * Returns 1 queued or -1 on error. */
 #define SS_I2S_CAPTURE_PERIOD_BYTES 4096u
 int ss_i2s_capture_start(const struct ss_audio_format *format, uint32_t periods);
+int ss_i2s_capture_start_sized(const struct ss_audio_format *format, uint32_t periods, uint32_t period_bytes);
 
 struct ss_i2s_period {
     const uint8_t *data;

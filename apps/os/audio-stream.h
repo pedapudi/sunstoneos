@@ -82,8 +82,8 @@ static inline size_t os_audio_stream_buffer_bytes(size_t pcm, uint32_t periods)
 int os_audio_stream_open(const struct os_audio_stream_config *);
 /* Set the format for playback or bind a receive ring. The
  * stream must be idle and unbound, as it is after ss_capture_close.
- * period_bytes and cyclic must match the boot binding. Returns 1
- * on success and 0 on refusal. */
+ * Each period must fit the page-rounded DMA slot fixed at boot.
+ * The cyclic mode must match the binding. Returns 1 on success and 0 on refusal. */
 int os_audio_stream_configure(const struct os_audio_stream_config *);
 /* Start a run once the previous run has stopped. Unreleased periods of the
  * previous run are released. 1 started or already running, 0 the previous

@@ -960,6 +960,21 @@ static void test_stream_finite_and_ring(void)
     reset_all();
     boot_services(1);
 
+    /* Five milliseconds of mono PCM ends partway through a cache line.
+     * Restart with the default period on the same DMA pages. */
+    const struct ss_audio_format mono = {.rate_hz = 16000, .bits = 16, .channels = 1};
+    struct ss_i2s_period period;
+    assert(ss_i2s_capture_start_sized(&mono, 1, 162) == -1);
+    assert(ss_i2s_capture_start_sized(&mono, 1, 160) == 1);
+    pump_owner(4);
+    assert(desc_word(audio->descs, 3) == 160);
+    hw_deliver_i2s_period(0, 0, 5000); pump_owner(4);
+    assert(ss_i2s_capture_read(&period) == 1 && period.bytes == 160 && period.frames == 80);
+    assert(ss_i2s_capture_release() == 1 && ss_i2s_capture_stop() == 0);
+    pump_owner(4);
+    assert(ss_i2s_capture_stop() == 1 && released_buffer == period.data);
+    released_buffer = NULL;
+
     /* Hold the sole public slot over one completion. The next read must
      * expose that gap and the owner's time, even after a delayed read. */
     const struct ss_audio_format fmt = {.rate_hz = 48000, .bits = 16, .channels = 2};
@@ -968,7 +983,6 @@ static void test_stream_finite_and_ring(void)
     assert(ss_i2s_wait_until(sim_now_us) == 0);
     const unsigned wakes = task_wakes;
     hw_deliver_i2s_period(0, 0, 21333); pump_owner(4);
-    struct ss_i2s_period period;
     assert(task_wakes > wakes && ss_i2s_wait_until(sim_now_us) == 1);
     assert(ss_i2s_capture_read(&period) == 1 && !period.sequence && !period.lost_frames);
     assert(period.bytes == SS_I2S_CAPTURE_PERIOD_BYTES && period.frames == 1024);
