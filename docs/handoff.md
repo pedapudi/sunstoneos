@@ -78,9 +78,11 @@ as an OV5647. Capture works through 2592 × 1944 with the 25 MHz profile.
 Leave the working connection in place. The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
 previously heated in a different orientation. Disconnect power before
 handling either socket. Sensor color bars fill the ten-bit range. The OV5647
-retained [manual exposure and gain](camera.md). Automatic exposure
-delivered eight frames without loss and reached 15.5× gain in the dark. Use a known illuminated target to assess exposure
-response before evaluating recognition.
+retained [manual exposure and gain](camera.md). With automatic mode enabled, room lighting
+raised the eighth frame’s mean from 11.85 to 27.83 out of 1,023. Exposure
+and gain stayed at 502 lines and 15.5×. Check for a reduction on a fixed
+target as illumination increases. The live vision application uses fixed
+settings. Its frame rate establishes throughput only.
 
 <a id="coordinator-launch-and-capture"></a>
 

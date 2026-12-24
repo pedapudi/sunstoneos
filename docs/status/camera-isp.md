@@ -1,7 +1,8 @@
 # Camera, CSI and ISP
 
 **CAM1 on 3-3 delivers OV5647 RAW10 at all four sizes. VGA feeds
-live inference at 60 fps. The optical image is very dark.**
+live inference at 60 fps. Room lighting changed the captured signal.
+Automatic exposure adjustment remains unverified.**
 
 The [OS camera service](../../apps/os/camera.c) selects OV5640 or OV5647 by
 chip ID on either CSI connector and exposes the
@@ -32,14 +33,21 @@ order. The room was dark. The eighth optical frame ranged from
 The sensor [retained](../evidence/camera-isp.jsonl) 500 lines and the
 requested 2× and 8× gains (`1798085646534561766-a2fca863`). Mean
 brightness stayed near 13 out of 1,023 at both settings.
-[Automatic start](../camera.md) delivered eight VGA frames without drops
-in a dark room on 3-3. The final readback showed 502 lines and 15.5× gain.
-The mean was 11.85 out of 1,023
-([record](../evidence/camera-isp.jsonl) `1798089438002277259-a62a93ea`).
+[Automatic start](../camera.md) delivered and released all eight VGA frames
+with the same image in two lighting conditions on 3-3. The eighth frame's
+RAW10 mean rose from 11.85 in the dark to 27.83 under room lighting. The
+maximum rose from 39 to 374 out of 1,023. Both readbacks showed automatic
+mode, 502 lines of exposure, 15.5× gain and 504 total lines. The signal
+responded to light. The scene was uncontrolled, so the unchanged settings
+do not establish whether metering works. The runs kept only statistics.
+[Camera records](../evidence/camera-isp.jsonl) `1798089438002277259-a62a93ea`
+and `1798132596513239814-5ad82864`.
 
 ## Open work
 
-1. Verify exposure response under known illumination. Check sustained
+1. Check whether exposure or gain falls as a fixed target brightens.
+   Use the automatic start API. The regular camera start used by
+   [vision-control](../../apps/vision-control/vision.c) uses fixed settings. Check sustained
    rates above VGA and buffer retirement after transport faults. CAM2
    and the OV5640 still need physical testing.
 2. Integrate ISP0 replay with an OS owner that controls TOP, ISP0, VIPP0
@@ -58,7 +66,7 @@ The USB host's UVC camera path uses a separate controller and buffers.
 Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp.jsonl`.
 
 <!-- evidence-table:begin -->
-21 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+22 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -83,4 +91,5 @@ Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp
 | `1798085646534561766-a2fca863` | 2026-12-24 | 3-3 | `490f87dee9a9` | returned | passed | run_total 18.413 s, exposure_lines 500, manual 3, vts 504, first_gain_x16 32, second_gain_x16 128, first_mean 13.828, second_mean 12.847, first_max 25, second_max 37, clipped 0, released 16 |
 | `1798089244453165458-4216d7b9` | 2026-12-24 | 3-3 | `ff256236e114` | returned | failed | run_total 18.205 s, frames 0, stream_fault 23, dma_detail 2.09715e+06 |
 | `1798089438002277259-a62a93ea` | 2026-12-24 | 3-3 | `c5215df48ed5` | returned | passed | run_total 18.263 s, frames 8, releases 8, dropped 0, vts 504, exposure_lines 502, gain_x16 248, mean_raw10 11.847, maximum_raw10 39, first_frame_us 61196 |
+| `1798132596513239814-5ad82864` | 2026-12-24 | 3-3 | `c5215df48ed5` | returned | inconclusive | run_total 18.303 s, frames 8, releases 8, dropped 0, vts 504, exposure_lines 502, gain_x16 248, mean_raw10 27.825, maximum_raw10 374, clipped 0, first_frame_us 61102 |
 <!-- evidence-table:end -->
