@@ -64,7 +64,7 @@ struct ss_npu_queue {
     atomic_uint registration;
     atomic_uint state, active;
     atomic_uint_fast64_t published, completed, released, waiter;
-    uint64_t consuming, job_limit;
+    uint64_t consuming;
     struct ss_npu_queue_handle *handle;      /* handle_capacity entries, in the tables */
     struct ss_npu_queue_group *group;
     unsigned handle_capacity, tensor_capacity, tensors_used;

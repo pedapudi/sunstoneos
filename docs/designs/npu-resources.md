@@ -12,12 +12,13 @@ An application states what it will use of the NPU when it opens it (`ss_npu_open
    - the mimus encoder's receipt is exact only when `jobs_run` equals its 768 jobs and no job's output CRC is wrong (`sunstoneos/apps/npu-encoder/host.py` in mimus).
 2. **Declare, admit, reserve.** The application declares what it keeps resident and how deep its queue is. The operating system admits it only if the declaration fits the real capacity and reserves the resources at the open. A running application cannot fail on a resource it declared, and nothing is allocated on the job path, so job latency stays deterministic.
 3. **Limits come from a source.** Each fixed array or limit derives from a bound (memory, page-table entries, command space, a hardware field) or does not exist beyond memory. A compile-time array is sized from the declarations and the bound, not from a round number.
-4. **Backpressure on a full ring.** When the declared in-flight depth is full, a blocking submit waits for a completion fence and a non-blocking submit returns busy (`ss_npu_queue_submit` returns 0). Neither ends the application.
+4. **Backpressure on a full ring.** [Queue submission](../../include/sunstone_npu_queue.h) returns 0 when the producer must release a completed receipt or collect a pending sequence registration. Retry only after that step. A bad argument returns `SS_NPU_QUEUE_INVALID` even on a full ring.
 
 ## What bounds each number
 
 | Number | Where | Bound |
 | --- | --- | --- |
+| Job timeout | 1 to 1,000,000 µs | The supervisor allows a one-second wait for a missing interrupt. All fetches of a joined job share that deadline. |
 | Slots, clients, queue handles | Declaration and ledger | The declared slots, graphs, tensors and links size the runtime tables. The device pool holds regions and queue storage. Kernel-owned metadata holds permissions, plans and bookkeeping outside the NPU mappings. |
 | Device addresses | 4 GiB NPU address space | Each slot needs four regions with guard pages. The address space can fill even when the ledger has free DRAM. |
 | Ring depth | the open's `in_flight` | The ring's entries are carved with its tables at the open, `in_flight` of them (`ss_npu_queue_service_tables`); no constant bounds it. A full ring is backpressure, not a limit on what can run: a blocking submit waits for a fence and a non-blocking one returns busy. The application chooses its depth, within `in_flight`, when it opens the ring. |

@@ -175,11 +175,10 @@ static int signalled(void *unused)
 /* Each job ends within its own submit timeout, at most 1 s (ss_npu_queue_submit), by its interrupt or by the timeout, so the
  * next event comes within that time while any job is in flight; the producer's loop (ss_npu_queue_wait) asks again. The
  * supervisor then sees the main task blocked for that long and its window, and not stalled. */
-#define NPU_JOB_TIMEOUT_MAX_US UINT64_C(1000000)
 static void wait_event(void *unused)
 {
     (void)unused;
-    (void)os_application_wait_ready(sunstone_deadline_now_us()+NPU_JOB_TIMEOUT_MAX_US,signalled,NULL);
+    (void)os_application_wait_ready(sunstone_deadline_now_us()+SS_NPU_QUEUE_TIMEOUT_MAX_US,signalled,NULL);
     atomic_store_explicit(&taken,atomic_load_explicit(&signals,memory_order_acquire),memory_order_relaxed);
 }
 static int mapped(struct npu_runtime_region r)
@@ -275,7 +274,6 @@ static int open_queue(void *unused,unsigned depth)
     CPU_READ_SCTLR(original_sctlr);
     uint64_t enabled=original_sctlr|(UINT64_C(1)<<26);
     CPU_WRITE_SCTLR(enabled);
-    ring.job_limit=UINT64_MAX; /* no lifetime count of jobs; the 64-bit sequence is the only bound */
 #ifdef SUNSTONE_NPU_OP_TIMING
     direct.cut_request=(volatile uint32_t *)&ring.cut;
 #endif
