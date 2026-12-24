@@ -81,7 +81,7 @@ and 21 mutants.
 
 The declarations in `include/sunstone_video_encode.h` cover capability
 queries, opening and closing the service, and submitting and reaping queued
-pictures. `ss_video_encode_picture` submits and reaps a single picture.
+pictures. For one picture, submit once and reap the result before reusing the buffers.
 Each job supplies a codec, format, dimensions and input and output spans.
 The JPEG executor admits the dimensions and formats listed by
 `ss_video_encode_caps`. The H.264 executor fixes its dimensions and format
@@ -196,9 +196,8 @@ and the prediction then gets the measured DC rule as a stated, tested model of t
 The owner copies a request into private memory before resolving its addresses. It needs two private records to overlap
 one JPEG picture's preparation with the preceding picture's encode. The owner prepares a successor during an active encode
 only when their output spans are disjoint. Applications keep output spans separate until reaping their answers.
-`ss_video_encode_picture` submits and reaps one picture.
 
-`ss_video_encode_open_stream_until`, `ss_video_encode_submit_until` and `ss_video_encode_picture_until` take an absolute
+`ss_video_encode_open_stream_until` and `ss_video_encode_submit_until` take an absolute
 deadline in counter microseconds. The plain calls pass none: the picture waits for the engine's completion interrupt, and a
 stop ends that wait (`os_media_job_deadline` in `apps/os/media-deadline.h`). The open also observes
 the power provider's supply and transition deadlines. Each picture's deadline covers queued work, register accesses, the

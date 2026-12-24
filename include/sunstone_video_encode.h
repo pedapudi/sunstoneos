@@ -1,20 +1,10 @@
 #ifndef SUNSTONE_VIDEO_ENCODE_H
 #define SUNSTONE_VIDEO_ENCODE_H
-/* Video encoder class: compress raw pictures into JPEG pictures or an H.264 stream. Any application that holds raw
- * pictures can use it: a camera pipeline, a recorder, a thumbnailer or a network sender. The first
- * ss_video_encode_open powers the encoder. One device owner (apps/os/device-owner.h) does every register access
- * (apps/os/video_encode.c, docs/designs/video-encode.md). The application owns every buffer: pictures and compressed output are
- * memory it took with ss_memory_acquire (sunstone_app.h), named by that memory's base address and a byte offset. Open and close block
- * until the owner has run them and return 1 done or -1 refused or failed; a call made after a stop of the OS began returns -1. The
- * pictures are a stream: submit queues one (0 when the queue is full), reap takes the oldest answer (0 when none is ready), and
- * ss_video_encode_picture is a submit and a reap that return 0 until the answer is ready (repeat the identical call after
- * ss_video_encode_wait).
- *
- * The interface names no part. What the encoder part supports (formats, sizes, qualities) is reported by
- * ss_video_encode_caps; a request outside it is refused with its reason in ss_video_encode_fault, never approximated.
- *
- * Open powers the encoder's domain through the shared power-domain owner and cold-starts it (docs/designs/video-encode.md);
- * close quiesces it again. After a close the encoder stays closed for the rest of the board's power lifetime. */
+/* Open a stream to encode JPEG pictures or H.264 video. A single picture uses
+ * the same queue. Submit it once, then reap its result before reusing the buffers.
+ * Open and close block until the owner finishes and return 1 on success or -1
+ * on failure. After close the encoder stays closed until the next power cycle.
+ * See docs/designs/video-encode.md for the service and its limits. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -48,9 +38,6 @@ struct ss_video_encode_stream_config {
  * no time bound). */
 int ss_video_encode_open_stream_until(const struct ss_video_encode_stream_config *config, uint64_t deadline_us);
 int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *config);
-/* Default configuration used by ss_video_encode_open. */
-#define SS_VIDEO_ENCODE_QUEUE 4u
-int ss_video_encode_open(void);
 /* Close stops the encoder. A successful early close marks queued pictures that have yet to start as failed.
  * Published answers remain available through reap. */
 int ss_video_encode_close(void);
@@ -98,10 +85,8 @@ struct ss_video_encode_done {
     uint32_t sequence, flags; /* flags: SS_VIDEO_ENCODE_DONE_KEY */
 };
 #define SS_VIDEO_ENCODE_DONE_KEY 1u /* the picture is an IDR picture, written with the parameter sets */
-int ss_video_encode_picture(const struct ss_video_encode_job *job);
-int ss_video_encode_picture_until(const struct ss_video_encode_job *job, uint64_t deadline_us);
 /* A stream of pictures on one open. submit queues a picture when the number outstanding is below the declared capacity:
- * 1 queued, 0 queue full (reap, or wait, and repeat), -1 refused. The owner encodes them in order and overlaps its work on one
+ * 1 queued, 0 queue full (reap before retrying), -1 refused. The owner encodes them in order and overlaps its work on one
  * with the device's encode of the next. reap copies the oldest finished picture's answer into out: 1 encoded, 0 none yet,
  * -1 that picture was refused or failed (ss_video_encode_fault names why). One task submits and reaps.
  * All pictures use the same two memories, one for input and one for output. Keep each submitted input immutable and
@@ -116,8 +101,6 @@ int ss_video_encode_submit(const struct ss_video_encode_job *job);
  * no time bound). */
 int ss_video_encode_submit_until(const struct ss_video_encode_job *job, uint64_t deadline_us);
 int ss_video_encode_reap(struct ss_video_encode_done *out);
-/* Copy the answer of the latest encode into out: 1 copied, 0 none yet, -1 without the service. */
-int ss_video_encode_done(struct ss_video_encode_done *out);
 /* 1 with the step and value of the check that refused or failed, 0 when none, -1 without the service.
  * While open, the submitting task sees its immediate refusal until its next submit, completed reap or lifecycle call.
  * A service fault takes precedence. */
