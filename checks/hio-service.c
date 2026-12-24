@@ -194,6 +194,8 @@ int main(void)
         assert(publications==i+1);
     }
     assert(ss_gpio_lost(10,&lost)==1&&lost==2);
+    struct ss_gpio_tally tally;
+    assert(ss_gpio_count(10,&tally)==1&&tally.edges==6&&tally.lost==2&&tally.last_ticks==ticks-tick_step);
     assert(ss_gpio_event(10,4,&event)==0);
     /* Taking events 0 and 1 gives their places back: the next two edges are recorded, and none is lost. */
     assert(ss_gpio_event(10,0,&event)==1&&event.sequence==0&&ss_gpio_event(10,1,&event)==1&&event.sequence==1);
@@ -229,6 +231,16 @@ int main(void)
     ticks=0;
     assert(ss_gpio_watch(10,edges,2,20000,&taken)==1&&taken==1);
     assert(ss_gpio_close(10)==1);
+    /* A count-only pin starts fresh, needs no ring and still wakes waiters. */
+    cfg.events=0;available_bytes=0;edge_bytes=UINT64_MAX;
+    assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==UINT64_MAX);
+    assert(ss_gpio_count(10,&tally)==1&&!tally.edges&&!tally.lost&&!tally.last_ticks);
+    pending=BIT(9);ss_pin_wait(ss_pin_events(),5000);
+    const uint64_t last=ticks;
+    pending=BIT(9);os_hio_irq();
+    assert(ss_gpio_count(10,&tally)==1&&tally.edges==2&&!tally.lost&&tally.last_ticks==last);
+    assert(ss_gpio_event(10,0,&event)==-1&&ss_gpio_lost(10,&lost)==-1);
+    assert(ss_gpio_close(10)==1&&ss_gpio_count(10,&tally)==-1);
     /* The pin manager is busy with another task at each step: the open, the write of the interrupt enable and the close
      * wait for it. A refused step left the pin held for good, or ended the stop. */
     available_bytes=UINT64_C(1)<<20;cfg.events=16;

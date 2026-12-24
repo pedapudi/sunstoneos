@@ -4,7 +4,7 @@
  * The owner task (apps/os/device-owner.h), on core 0 where the shared interrupts are routed, does every register operation: it
  * takes the pin lease and the pin's configuration, the PWM0 clock lease and channel registers, and gives them back at close. A
  * call sleeps until the owner has run it. The edge interrupt does no more than a handler must: it acknowledges the pending bits of the
- * leased pins, stamps each edge with the system counter, stores the event and wakes the application.
+ * leased pins, stamps each edge with the system counter, optionally queues it and wakes the application.
  *
  * A pin is held by this service from open until close, and never touched otherwise. The pad is restored to the state it
  * inherited at close (the pin manager's release). PWM0 is held as a whole while any channel is open (the clock lease reserves
@@ -59,7 +59,7 @@
 #define BIT(n) (UINT32_C(1)<<(n))
 
 enum phase { CLOSED, OPENING, GPIO_OPEN, PWM_OPEN, FAULT };
-enum op { OP_OPEN_GPIO, OP_OPEN_PWM, OP_CLOSE, OP_READ, OP_WRITE, OP_PULL, OP_PWM_SET, OP_PWM_INFO, OP_PWM_CAPTURE, OP_WATCH, OP_INFO };
+enum op { OP_OPEN_GPIO, OP_OPEN_PWM, OP_CLOSE, OP_READ, OP_WRITE, OP_PULL, OP_PWM_SET, OP_PWM_INFO, OP_PWM_CAPTURE, OP_WATCH, OP_COUNT, OP_INFO };
 enum fault_step { F_NONE, F_MEMORY=1, F_PINS, F_CLOCK, F_GATE, F_CONTROLLER, F_PWM, F_GIC, F_CLOSE_PINS, F_CLOSE_CLOCK, F_CLOSE_GATE,
                   F_CLOSE_PWM, F_IRQ, F_PULL };
 
@@ -74,14 +74,11 @@ struct slot {
     uint32_t result_acquire,result_write,result_irq,result_release;   /* the last pin-manager results: 255 not called */
     struct ss_gpio_config config;
     uint32_t fault,fault_detail;
-    /* edge pins: a ring of event_capacity events in ledger memory (read-write for the application). The handler stores
-     * event number event_count there, in slot event_count modulo the capacity; the application takes events in order
-     * (ss_gpio_event), and event_taken is the number of the first one it has not taken. The ring holds the events from
-     * event_taken up to event_count, so the handler stores a new one only while fewer than event_capacity are held. */
+    /* The optional ring holds records [event_taken, event_count). A full ring advances only event_lost.
+     * Without a ring event_count counts every serviced edge. */
     struct ss_gpio_event *events;
     uint32_t event_capacity;
-    _Atomic uint64_t event_count,event_taken;
-    atomic_uint event_lost;
+    _Atomic uint64_t event_count,event_taken,event_lost,last_ticks;
     /* PWM */
     uint32_t prescale,period_ticks,active_ticks,flags;
     void *memory;
@@ -149,6 +146,7 @@ int os_hio_pins(struct a733_pin_handoff *pins)
         atomic_init(&slots[i].event_count,0);
         atomic_init(&slots[i].event_taken,0);
         atomic_init(&slots[i].event_lost,0);
+        atomic_init(&slots[i].last_ticks,0);
         slots[i].result_acquire=slots[i].result_write=slots[i].result_irq=slots[i].result_release=255u;
     }
     slot_count=board->header_pin_count;
@@ -188,13 +186,17 @@ void os_hio_irq(void)
     BaseType_t woken=pdFALSE;
     for(size_t i=0;i<slot_count;++i){
         struct slot *s=&slots[i];
-        if(!s->pin||!(mine&(UINT32_C(1)<<s->pin->pin))||atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN||!s->events)continue;
+        if(!s->pin||!(mine&(UINT32_C(1)<<s->pin->pin))||atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN)continue;
+        atomic_store_explicit(&s->last_ticks,ticks,memory_order_relaxed);
         const uint64_t n=atomic_load_explicit(&s->event_count,memory_order_relaxed);
-        /* A full ring means the application has not kept up: this edge is lost, and counted. */
-        if(n-atomic_load_explicit(&s->event_taken,memory_order_acquire)<s->event_capacity){
+        if(s->events){
+            if(n-atomic_load_explicit(&s->event_taken,memory_order_acquire)>=s->event_capacity){
+                atomic_fetch_add_explicit(&s->event_lost,1,memory_order_relaxed);
+                continue;
+            }
             s->events[n%s->event_capacity]=(struct ss_gpio_event){ticks,(level>>s->pin->pin)&1u,(uint32_t)n};
-            atomic_store_explicit(&s->event_count,n+1,memory_order_release);
-        }else atomic_fetch_add_explicit(&s->event_lost,1,memory_order_relaxed);
+        }
+        atomic_store_explicit(&s->event_count,n+1,memory_order_release);
     }
     atomic_fetch_add_explicit(&event_seq,1,memory_order_release);
     _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
@@ -243,7 +245,8 @@ static void open_gpio(struct slot *s,size_t index,const struct ss_gpio_config *c
     s->config=*c;s->events=NULL;s->event_capacity=0;s->result_write=s->result_irq=s->result_release=255u;
     atomic_store_explicit(&s->event_count,0,memory_order_relaxed);atomic_store_explicit(&s->event_taken,0,memory_order_relaxed);
     atomic_store_explicit(&s->event_lost,0,memory_order_relaxed);
-    if(c->mode==SS_GPIO_EDGE){
+    atomic_store_explicit(&s->last_ticks,0,memory_order_relaxed);
+    if(c->mode==SS_GPIO_EDGE&&c->events){
         if(os_memory_held_acquire((uint64_t)c->events*sizeof(struct ss_gpio_event),SS_MEMORY_READ|SS_MEMORY_WRITE,&s->memory)!=SS_MEMORY_OK)
             {note(s,F_MEMORY,0);atomic_store_explicit(&s->phase,CLOSED,memory_order_release);return;}
         s->events=s->memory;s->event_capacity=c->events;
@@ -508,6 +511,16 @@ static int run(unsigned op,const struct call *c)
         }
         *c->taken=n;
         return 1;}
+    case OP_COUNT:{
+        if(phase!=GPIO_OPEN||s->config.mode!=SS_GPIO_EDGE)return -1;
+        /* The owner and GPIOD interrupt share core 0. Read all three values between interrupts. */
+        taskENTER_CRITICAL();
+        const uint64_t n=atomic_load_explicit(&s->event_count,memory_order_relaxed);
+        const uint64_t lost=atomic_load_explicit(&s->event_lost,memory_order_relaxed);
+        const uint64_t ticks=atomic_load_explicit(&s->last_ticks,memory_order_relaxed);
+        taskEXIT_CRITICAL();
+        *(struct ss_gpio_tally *)c->out=(struct ss_gpio_tally){.edges=n+lost,.last_ticks=ticks,.lost=lost};
+        return 1;}
     case OP_INFO:{
         struct ss_gpio_info *o=c->out;
         const uintptr_t base=bank_base(s->pin->bank);
@@ -515,7 +528,7 @@ static int run(unsigned op,const struct call *c)
         *o=(struct ss_gpio_info){.phase=phase,.fault=s->fault,.fault_detail=s->fault_detail,
             .acquire=s->result_acquire,.write=s->result_write,.irq=s->result_irq,.release=s->result_release,
             .interrupts=atomic_load_explicit(&irq_entries,memory_order_relaxed),.strays=atomic_load_explicit(&strays,memory_order_relaxed),
-            .events=(uint32_t)atomic_load_explicit(&s->event_count,memory_order_relaxed),.lost=atomic_load_explicit(&s->event_lost,memory_order_relaxed),
+            .events=(uint32_t)atomic_load_explicit(&s->event_count,memory_order_relaxed),.lost=(uint32_t)atomic_load_explicit(&s->event_lost,memory_order_relaxed),
             .mux=rd(base+4u*(pin/8u)),.pull=rd(base+0x30u+4u*(pin/16u)),.dat=rd(base+0x10),.eint_cfg=rd(base+0x40u+4u*(pin/8u)),
             .eint_ctl=rd(base+0x50),.eint_sta=rd(base+0x54)};
         return 1;}
@@ -599,7 +612,7 @@ int ss_gpio_open(unsigned header,const struct ss_gpio_config *c)
 {
     size_t i;
     if(!c||!slot_of(header,&i)||c->mode>SS_GPIO_EDGE||c->pull>2||c->drive>3||c->level>1||
-       (c->mode==SS_GPIO_EDGE&&((c->edge!=SS_GPIO_RISING&&c->edge!=SS_GPIO_FALLING&&c->edge!=SS_GPIO_BOTH)||!c->events)))return -1;
+       (c->mode==SS_GPIO_EDGE&&c->edge!=SS_GPIO_RISING&&c->edge!=SS_GPIO_FALLING&&c->edge!=SS_GPIO_BOTH))return -1;
     return call(OP_OPEN_GPIO,(struct call){.slot=i,.in=c});
 }
 int ss_gpio_read(unsigned header,unsigned *level)
@@ -640,13 +653,19 @@ int ss_gpio_event(unsigned header,uint32_t index,struct ss_gpio_event *event)
     while(taken<n+1&&!atomic_compare_exchange_weak_explicit(&s->event_taken,&taken,n+1,memory_order_release,memory_order_acquire));
     return 1;
 }
+int ss_gpio_count(unsigned header,struct ss_gpio_tally *tally)
+{
+    size_t i;
+    if(!tally||!slot_of(header,&i))return -1;
+    return call(OP_COUNT,(struct call){.slot=i,.out=tally});
+}
 int ss_gpio_lost(unsigned header,uint32_t *lost)
 {
     size_t i;
     if(!lost||!slot_of(header,&i))return -1;
     struct slot *s=&slots[i];
     if(atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN||!s->events)return -1;
-    *lost=atomic_load_explicit(&s->event_lost,memory_order_relaxed);
+    *lost=(uint32_t)atomic_load_explicit(&s->event_lost,memory_order_relaxed);
     return 1;
 }
 int ss_gpio_watch(unsigned header,struct ss_gpio_edge *edges,uint32_t count,uint32_t window_us,uint32_t *taken)
