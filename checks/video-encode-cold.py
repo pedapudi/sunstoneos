@@ -79,8 +79,6 @@ MUTANTS = [
      'if((s->status&15)!=1)return fail(s);s->state=A733_JPEG_ENCODE_COUNT;break;', 'no acknowledgment before the bit count'),
     ('drivers/power/a733_power_domains.c', '    {3,0,0,A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},\n',
      '    {3,BIT(1),BIT(12),A733_RAIL_DCDC2,A733_POWER_DCDC2_VERIFIED,A733_POWER_DOMAIN3_FAULT,0},\n', 'domain 3 requires gates the encoder opens'),
-    (ENC, '    if(!u->initialized||u->failed||p->quiesced||p->config.start!=A733_VIDEO_COLD_NS_ROM||!d||(u->deadline&&u->deadline!=d))',
-     '    if(!u->initialized||u->failed||p->config.start!=A733_VIDEO_COLD_NS_ROM||!d||(u->deadline&&u->deadline!=d))', 'reopen after the close'),
 ]
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument('--output', type=Path, required=True)

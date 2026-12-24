@@ -61,8 +61,8 @@ struct a733_video_encoder {
 int a733_video_encoder_open(struct a733_video_encoder *,uint64_t d);
 int a733_video_encoder_cancel(struct a733_video_encoder *);
 /* The close of a started (faulted 0) or failed (faulted 1) encoder: module gate, bus gate, reset, then PLL_VE1's output
- * gate, lock enable, enable and LDO, in one register-lock hold. 1 closed for the rest of the power lifetime, 0 busy
- * lock, -1 refused. */
+ * gate, lock enable, enable and LDO, in one register-lock hold. 1 closed, 0 busy lock, -1 refused.
+ * Only a clean close permits another open. */
 int a733_video_encoder_close(struct a733_video_encoder *,uint64_t d,unsigned faulted);
 /* The exclusive scopes to acquire with a733_encode_platform_scopes' shared ones: VE_ENC, and PLL_VE1 for a cold
  * start at the vendor point. 0 for a refused configuration. */

@@ -191,8 +191,16 @@ int a733_video_encoder_open(struct a733_video_encoder *p,uint64_t d)
 {
     if(!p)return A733_VIDEO_OPEN_REFUSED;
     struct a733_video_unit *u=&p->unit;
-    if(!u->initialized||u->failed||p->quiesced||p->config.start!=A733_VIDEO_COLD_NS_ROM||!d||(u->deadline&&u->deadline!=d))
-        return A733_VIDEO_OPEN_REFUSED;
+    if(!u->initialized||u->failed||p->config.start!=A733_VIDEO_COLD_NS_ROM||!d)return A733_VIDEO_OPEN_REFUSED;
+    if(p->quiesced){
+        /* Clean shutdown restored the entry gates and reset. Repeat admission,
+         * the power request and identity check with the same owner's leases. */
+        a733_video_unit_rearm(u);
+        p->bound=p->admitted=p->requested=p->cold_step=p->quiesced=0;
+        p->version=0;
+        p->cold=(struct a733_video_cold_record){0};
+    }
+    if(u->deadline&&u->deadline!=d)return A733_VIDEO_OPEN_REFUSED;
     u->deadline=d;
     int r=timely(u)?1:fail(u);
     /* Admitted before the start with no job, as the decoder's open does; a refused or pending admission has written

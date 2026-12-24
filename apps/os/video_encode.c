@@ -152,7 +152,7 @@ static struct {
     unsigned attached;
     atomic_uint irq_count,stray;
     _Atomic uint64_t irq_completion; /* zero disarmed, VE_IRQ_ARMED waiting, otherwise the IRQ timestamp */
-    unsigned initialized,closed; /* closed: the encoder is closed for this power lifetime */
+    unsigned initialized,terminal; /* a contained fault still forbids another open */
     RECORD(struct venc_check_record info;)
     uint64_t submit_refusal; /* synchronous diagnostic owned by the submitting task */
     uint64_t limit; /* the deadline of the picture or the call that runs */
@@ -326,6 +326,8 @@ static void release_queue(void)
 }
 static int do_open(const struct ve_call *args)
 {
+    /* The previous queue belongs to its reader through the last result copy. */
+    if(atomic_load_explicit(&ve.reaped,memory_order_acquire)!=atomic_load(&ve.submitted))return -1;
     video_unit_open_begin(&ve.u);
     RECORD(memset(&ve.info,0,sizeof(ve.info));ve.info.magic=VENC_CHECK_INFO_MAGIC;ve.info.bytes=sizeof(ve.info);
         ve.info.requested_ticks=ss_counter_ticks();)
@@ -344,6 +346,11 @@ static int do_open(const struct ve_call *args)
     }
     ve.queue=memory;
     ve.stream=args->config;
+    atomic_store(&ve.finished,0);
+    atomic_store(&ve.reaped,0);
+    atomic_store(&ve.submitted,0);
+    memset(ve.work,0,VE_WORK_SLOTS*sizeof(*ve.work));
+    ve.requested_codec=ve.codec=ve.primed=0;
     if(!opening()){refuse(VE_STEP_ENTRY,0);goto refused;}
     if(tokens()<0)goto refused;
     RECORD(if(!read_words(ve.info.entry)){refuse(VE_STEP_ENTRY_WORDS,0);goto refused;})
@@ -745,8 +752,8 @@ static int h264_memory(uint64_t token,const struct a733_h264_encode_job *j)
     ve.attached=attached==1||attached==OS_IOMMU_ATTACH_RETAINED;
     return attached==1?1:-1;
 }
-/* The buffers of the library's allocation, each between two unmapped device pages. Memory comes from the ledger once and
- * stays with the owner until the OS stops, as the decoder's does. The ring is cached memory with its lines maintained by range;
+/* The buffers of the library's allocation, each between two unmapped device pages. The owner returns them
+ * to the ledger after detach. The ring is cached memory with its lines maintained by range;
  * everything else only the device touches. */
 static int h264_scratch(const struct a733_h264_encode_sizes *z,uint32_t picture_bytes)
 {
@@ -764,7 +771,7 @@ static int h264_scratch(const struct a733_h264_encode_sizes *z,uint32_t picture_
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)ve.h264.scratch[0].cpu,ve.h264.scratch[0].mapped))return 0x30;
     return 0;
 }
-static int refuse_scratch(unsigned step)
+static int release_scratch(void)
 {
     int released=1;
     for(unsigned i=0;i<8;++i){
@@ -772,7 +779,11 @@ static int refuse_scratch(unsigned step)
         if(os_iommu_release(&b->range)!=1||(b->cpu&&!os_owner_private_memory_release(b->cpu-VE_GUARD)))released=0;
         else b->cpu=NULL;
     }
-    return released?refuse(VE_STEP_ENCODE_MEMORY,step):fail(VE_STEP_ENCODE_MEMORY,step);
+    return released;
+}
+static int refuse_scratch(unsigned step)
+{
+    return release_scratch()?refuse(VE_STEP_ENCODE_MEMORY,step):fail(VE_STEP_ENCODE_MEMORY,step);
 }
 /* The slice header's first bytes, written by the CPU ahead of the device's entropy data. */
 static int h264_prime(void *cookie,uint64_t token,unsigned ordinal,size_t cursor,uint64_t d)
@@ -990,6 +1001,12 @@ static void stream_run(void)
         else if(chained<0&&phase()==VU_OPEN)frame_done(m,-1);
     }
 }
+static unsigned has_ranges(void)
+{
+    unsigned reserved=ve.buffer[0].range.masters|ve.buffer[1].range.masters;
+    for(unsigned i=0;i<8;++i)reserved|=ve.h264.scratch[i].range.masters;
+    return reserved;
+}
 /* The close of an open service, and the one close of a FAULT service (docs/designs/failure-return-audit.md, "A faulted
  * device service closes before it reports"): INTID 80 masked and observed masked, then the binding's vendor order,
  * module gate, bus gate, reset, then PLL_VE1, each write read back. The master is detached, which returns it to
@@ -1015,13 +1032,13 @@ static int do_close(void)
         copy_record();RECORD(if(faulted)ve.info.failed=at_fault;)
         return -1;
     }
-    unsigned reserved=ve.buffer[0].range.masters|ve.buffer[1].range.masters;
-    for(unsigned i=0;i<8;++i)reserved|=ve.h264.scratch[i].range.masters;
-    if(ve.attached||reserved){
+    if(ve.attached||has_ranges()){
         if(os_iommu_detach(A733_VIDEO_ENC_MASTERS)!=1){copy_record();RECORD(if(faulted)ve.info.failed=at_fault;)
             return fail(VE_STEP_CLOSE_DETACH,1);}
         ve.attached=0;
     }
+    /* A faulted IOMMU can keep reservations linked even after detach. */
+    if(has_ranges())return fail(VE_STEP_CLOSE_DETACH,2);
     for(unsigned i=0;ve.work&&i<VE_WORK_SLOTS;++i){
         struct ve_slot *f=&ve.work[i];
         if(f->needs_handback){
@@ -1030,13 +1047,15 @@ static int do_close(void)
             f->needs_handback=0;
         }
     }
-    if(!drop_buffers())return fail(VE_STEP_CLOSE,1);
+    if(!release_scratch()||!drop_buffers())return fail(VE_STEP_CLOSE,1);
+    memset(ve.buffer,0,sizeof(ve.buffer));
+    memset(&ve.h264,0,sizeof(ve.h264));
     RECORD(ve.info.fault_closed=faulted;
         if(!read_words(ve.info.closed)){copy_record();return fail(VE_STEP_CLOSED_WORDS,0);}
         ve.info.closed_ticks=ss_counter_ticks();)
     copy_record();
     RECORD(if(faulted)ve.info.failed=at_fault;)
-    ve.closed=1;
+    ve.terminal=faulted;
     fail_rest();
     if(!stopping()&&
        atomic_load_explicit(&ve.reaped,memory_order_acquire)==atomic_load(&ve.submitted))release_queue();
@@ -1055,7 +1074,7 @@ static int dispatch(unsigned call,void *arg)
     const struct ve_call *c=arg;
     int r=-1;
     if(call==CALL_OPEN){
-        if(phase()==VU_CLOSED&&!ve.closed)r=do_open(c);
+        if(phase()==VU_CLOSED&&!ve.terminal)r=do_open(c);
         else if(phase()==VU_OPEN&&same_stream(c->config,ve.stream))r=1;
     }
     else if(call==CALL_CLOSE)r=video_unit_closable(&ve.u)?do_close():phase()==VU_CLOSED?1:-1;

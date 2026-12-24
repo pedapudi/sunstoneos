@@ -30,8 +30,10 @@ encoder maps the application's input directly for both codecs. It writes
 JPEG entropy data into the application's output and stages H.264 access units
 in a private bitstream ring before copying them out. Reap all answers before
 closing a stream to finish every picture. An early close reports any
-unstarted pictures as failures after shutdown. The encoder permits one successful open and close
-per power lifetime.
+unstarted pictures as failures after shutdown. After a clean close, reap all
+remaining results before opening another stream. A device fault blocks further
+opens until reboot. Switching from JPEG to H.264 passed the host model and
+still needs board verification.
 
 The [DI301 API](../../include/sunstone_deinterlace.h) provides blocking open,
 run and close. It accepts NV12 up to 2048 by 1280 and maps application planes

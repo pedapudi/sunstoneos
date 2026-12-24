@@ -260,8 +260,11 @@ static void nominal_case(void)
     for(unsigned i=0;i<sizeof(closing)/sizeof(*closing);++i)
         assert(c.ev[from+i].address==closing[i].address&&c.ev[from+i].value==(closing[i].value&~(closing[i].address==CCU+0x240?LOCKBIT:0)));
     check_words(&c,0x01204d00,0x01000000,0);
-    /* Closed for the rest of the power lifetime. */
-    assert(a733_video_encoder_open(e,900000)==A733_VIDEO_OPEN_REFUSED&&a733_video_encoder_close(e,900000,0)==-1);
+    c.pulses=0;
+    assert(run_open(&x,1000000)==1&&e->checked&&e->version&&c.pulses==2);
+    assert(!e->cold.mclk_written&&e->cold.entry_gates[2]==0x40306);
+    check_words(&c,0xf9204d00,0x81000000,0x10001);
+    assert(a733_video_encoder_close(e,1000000,0)==1);
     puts("nominal: 11 open writes and 7 close writes in the vendor order");
 }
 /* One JPEG encode on the opened encoder with the executor, as the OS service runs it: the programming to the trigger,
@@ -374,6 +377,7 @@ static void fault_cases(void)
     assert(a733_video_encoder_close(e,2000000,1)==1);
     check_words(&c,0x01204d00,0x01000000,0);
     assert(e->unit.failed&&e->quiesced);
+    assert(run_open(&x,2000000)==A733_VIDEO_OPEN_REFUSED);
     /* LOCK drops once and returns: the wait restarts its count and the open succeeds. */
     start(&x,&c,0,0,10,0);c.pll=PLL_DROP;
     assert(run_open(&x,900000)==1);
