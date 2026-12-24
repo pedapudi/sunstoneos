@@ -18,7 +18,7 @@ enum {
 
 static struct {
     unsigned spi, pin, ready, failed, listen, pending, rx1_first;
-    uint32_t edge;
+    uint32_t edge, rx_sequence;
     uint8_t deferred_rx;
 } device;
 
@@ -169,10 +169,12 @@ int ss_mcp2515_read(struct ss_can_frame *f)
     unsigned flags = status[0], overflow = status[1] & OVERRUN;
     unsigned errors = flags & (ERR | MESSAGE_ERR);
     if (errors || overflow) {
+        uint64_t ticks = ss_counter_ticks();
         if ((errors && !clear(CANINTF, errors)) || (overflow && !clear(EFLG, overflow))) return -1;
         device.deferred_rx = flags & (RX0 | RX1);
         *f = (struct ss_can_frame){.flags=SS_CAN_ERROR | (overflow ? SS_CAN_OVERFLOW : 0),
-                                   .length=2, .data={status[1], flags}};
+                                   .source=SS_CAN_SPI_RX, .ticks=ticks, .sequence=device.rx_sequence++,
+                                   .controller_overflow=!!overflow, .length=2, .data={status[1], flags}};
         return 1;
     }
     if (!(flags & (RX0 | RX1))) return 0;
@@ -185,7 +187,8 @@ int ss_mcp2515_read(struct ss_can_frame *f)
     unsigned ext = buf[1] & EXT, remote = ext ? buf[4] & RTR : buf[1] & 0x10;
     if (ext) id = (id << 18) | ((buf[1] & 3) << 16) | (buf[2] << 8) | buf[3];
     unsigned n = buf[4] & 15;
-    *f = (struct ss_can_frame){.id=id, .length=n > 8 ? 8 : n,
+    *f = (struct ss_can_frame){.source=SS_CAN_SPI_RX, .ticks=ss_counter_ticks(), .sequence=device.rx_sequence++,
+                               .id=id, .length=n > 8 ? 8 : n,
                                .flags=(ext ? SS_CAN_EXTENDED : 0) | (remote ? SS_CAN_RTR : 0)};
     if (!remote) memcpy(f->data, buf + 5, f->length);
     return 1;

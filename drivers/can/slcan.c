@@ -33,6 +33,7 @@ int ss_slcan_open(struct ss_slcan *p, uint64_t attachment,
         p->open = 1;
         p->listen_only = !!config->listen_only;
         p->rx_size = 0;
+        p->rx_sequence = 0;
     }
     return result;
 }
@@ -136,7 +137,13 @@ int ss_slcan_read(struct ss_slcan *ports, size_t count, const struct ss_usb_seri
             unsigned n = p->rx_size;
             p->rx_size = 0;
             if (c == '\a') return -2;
-            return n > sizeof p->rx ? -1 : decode(p->rx, n, frame);
+            int result = n > sizeof p->rx ? -1 : decode(p->rx, n, frame);
+            if (result == 1) {
+                frame->source = SS_CAN_SLCAN_RX;
+                frame->ticks = ss_counter_ticks();
+                frame->sequence = p->rx_sequence++;
+            }
+            return result;
         }
         /* Hold the overflow marker through the terminator so the suffix
          * of a long line cannot pass as a new frame. */
