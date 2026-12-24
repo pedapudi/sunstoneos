@@ -59,7 +59,7 @@ def decode(raw):
     left = None if live else FRAMES - completed - dropped - failed
     if warmed != 2 or failed or left or not completed:
         errors.append('incomplete vision run')
-    if live and (live != 1 or sequence < completed + gaps + 1 or not assembled or output > 65535 or dropped):
+    if live and (live not in (1, 2) or sequence < completed + gaps + 1 or not assembled or output > 65535 or dropped):
         errors.append('invalid camera result')
     if (worst_slot >= (completed if live else FRAMES) or worst != wake + decode + scale + pack + npu
             or bool(late) != (worst > PERIOD)):
@@ -75,14 +75,20 @@ def decode(raw):
                       last_sequence=sequence, last_assembled_us=assembled,
                       last_output=[output >> 8, output & 255], sequence_gaps=gaps,
                       no_slot_drops=no_slot)
-        frames['worst_stages_us']['assembly_to_decode_start'] = frames['worst_stages_us'].pop('wake')
+        if live == 2:
+            frames['last_delivered_us'] = frames.pop('last_assembled_us')
+            frames['dma_drops'] = frames.pop('no_slot_drops')
+            frames['worst_stages_us'] = dict(delivery_to_infer_start=(worst - npu) / 24, infer=npu / 24)
+        else:
+            frames['worst_stages_us']['assembly_to_decode_start'] = frames['worst_stages_us'].pop('wake')
     if (not vision and infer == 1) or (not infer and vision == 1):
         frames.update(offset=offset, expected=expected, actual=actual)
     gpu_work = dict(jobs=jobs, max_gap_us=gap, progress_each_second=bool(jobs) and gap < 1000000)
     if gpu_expected != gpu_actual:
         gpu_work.update(index=gpu_index, expected=gpu_expected, actual=gpu_actual)
     met = on_time >= FRAMES and not (late or gaps or no_slot)
-    return dict(source='uvc' if live else 'replay', status=status, errors=errors, control=control, frames=frames, gpu=gpu_work,
+    source = {0: 'replay', 1: 'uvc', 2: 'csi'}.get(live, 'unknown')
+    return dict(source=source, status=status, errors=errors, control=control, frames=frames, gpu=gpu_work,
                 after_warmup_bytes=dict(ledger=ledger, heap=heap, c_heap=c_heap),
                 throttled_at_end=throttled,
                 deadlines_met=not errors and met and control['deadlines_met'])
