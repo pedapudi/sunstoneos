@@ -13,9 +13,9 @@
  * ss_usb_serial_config_cancel) and collects the result. A cancelled or failed request on an unchanged attachment is a
  * lost packet: the operation fails with ESP_LOADER_ERROR_TIMEOUT, and the loader resends the command, a data block with
  * its own sequence number. Only a device that has left the bus (the identity reads no device, or a new attachment number)
- * is re-synchronized: the port waits for an attachment, counts the drop, and espflash.c rewrites the region. A device
+ * is re-synchronized: the port waits for the same device, counts the drop, and espflash.c rewrites the region. A device
  * that does not come back within ESPFLASH_REENUMERATE_MS marks the port gone: every operation then fails at once, until
- * espflash_port_attached finds a device again.
+ * espflash_port_attached finds that device again.
  *
  * The reset sequences are esp-serial-flasher's for USB-Serial-JTAG (port/esp32_usb_cdc_acm_port.c,
  * usb_serial_jtag_enter_bootloader and usb_serial_jtag_reset_target), with its default hold times. */
@@ -96,11 +96,11 @@ static int finish_inflight(struct espflash_port *port, uint64_t deadline_us)
 static int device_left(struct espflash_port *port)
 {
     struct ss_usb_serial_identity id;
-    return ss_usb_serial_identity(&id) != 1 || id.attachment != port->device.attachment;
+    int r = ss_usb_serial_next(port->device.attachment - 1, &id);
+    return r < 0 || (r == 1 && id.attachment != port->device.attachment);
 }
 
-/* The device left the bus: drop what was buffered and received, and wait for an attachment other than the one that
- * left. */
+/* Discard the interrupted frame and wait for the same device to return. */
 static void recover(struct espflash_port *port)
 {
     port->drops++;
@@ -109,13 +109,8 @@ static void recover(struct espflash_port *port)
     port->inflight = 0;
     port->fill = 0;
     release_rx(port);
-    uint64_t old = port->device.attachment;
-    for(;;) {
-        struct ss_usb_serial_identity id;
-        int r = ss_usb_serial_identity(&id);
-        if(r == 1 && id.attachment != old) { port->device = id; return; }
-        if(r == -1 || !class_wait(deadline)) { port->gone = 1; return; }
-    }
+    uint64_t now = espflash_now_us();
+    (void)espflash_port_attached(port, now < deadline ? (uint32_t)((deadline - now) / 1000u) : 0);
 }
 
 /* A class call failed: re-synchronize only when the device left; either way the operation's answer is lost. */
@@ -134,7 +129,7 @@ static esp_loader_error_t submit(struct espflash_port *port)
     if(r < 0) { port->fill = 0; return lost(port); }
     uint64_t sequence = ++port->write_sequence;
     for(;;) {
-        r = ss_usb_serial_write(sequence, port->tx[port->current], port->fill);
+        r = ss_usb_serial_write_to(port->device.attachment, sequence, port->tx[port->current], port->fill);
         if(r == 1) break;
         if(r < 0) { port->fill = 0; return lost(port); }
         if(!class_wait(port->timer_end_us)) { port->fill = 0; return ESP_LOADER_ERROR_TIMEOUT; }
@@ -178,14 +173,18 @@ static int read_byte(struct espflash_port *port, uint8_t *byte, uint64_t deadlin
     while(!port->rx_held) {
         int r = ss_usb_serial_acquire(&port->rx);
         if(r == 1) {
-            if(!port->rx.bytes) { (void)ss_usb_serial_release(port->rx.token); continue; }
-            port->rx_held = 1; port->rx_pos = 0;
-        } else if(r < 0) {
-            port->receive_failures++;
-            (void)lost(port); return -1;
-        } else if(!class_wait(deadline_us)) {
-            return 0;
+            if(port->rx.attachment == port->device.attachment && port->rx.bytes) {
+                port->rx_held = 1; port->rx_pos = 0;
+                break;
+            }
+            (void)ss_usb_serial_release(port->rx.token);
         }
+        /* Another port can keep the class connected after our device leaves. */
+        if(r < 0) port->receive_failures++;
+        if(device_left(port)) { recover(port); return -1; }
+        if(r < 0) return -1;
+        if(espflash_now_us() >= deadline_us) return 0;
+        if(!r && !class_wait(deadline_us)) return 0;
     }
     *byte = port->rx.data[port->rx_pos++];
     if(port->rx_pos == port->rx.bytes) release_rx(port);
@@ -228,7 +227,7 @@ static int lines(struct espflash_port *port, unsigned value)
     uint64_t sequence = ++port->control_sequence;
     uint64_t deadline = espflash_now_us() + (uint64_t)CONTROL_MS * 1000u;
     for(;;) {
-        int r = ss_usb_serial_control(sequence, value);
+        int r = ss_usb_serial_control_on(port->device.attachment, sequence, value);
         if(r == 1) break;
         if(r < 0) { port->control_failures++; return 0; }
         if(!class_wait(deadline)) return 0;
@@ -308,21 +307,14 @@ int espflash_port_attached(struct espflash_port *port, uint32_t wait_ms)
 {
     uint64_t deadline = espflash_now_us() + (uint64_t)wait_ms * 1000u;
     for(;;) {
-        int r = ss_usb_serial_identity(&port->device);
-        if(r == 1) { port->gone = 0; return 1; }
-        if(r == -1 || !class_wait(deadline)) return 0;
-    }
-}
-
-int espflash_port_reattached(struct espflash_port *port, uint32_t wait_ms)
-{
-    uint64_t deadline = espflash_now_us() + (uint64_t)wait_ms * 1000u;
-    uint64_t old = port->device.attachment;
-    release_rx(port);
-    for(;;) {
         struct ss_usb_serial_identity id;
-        int r = ss_usb_serial_identity(&id);
-        if(r == 1 && id.attachment != old) { port->device = id; port->gone = 0; return 1; }
-        if(r == -1 || !class_wait(deadline)) return 0;
+        int r = port->device.attachment ? ss_usb_serial_follow(&port->device, &id) : ss_usb_serial_identity(&id);
+        if(r == 1) {
+            if(id.attachment != port->device.attachment) release_rx(port);
+            port->device = id;
+            port->gone = 0;
+            return 1;
+        }
+        if(r == -1 || r == SS_USB_HOST_FAILED || !class_wait(deadline)) { port->gone = 1; return 0; }
     }
 }

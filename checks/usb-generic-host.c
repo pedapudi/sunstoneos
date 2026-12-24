@@ -393,7 +393,7 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
         for(unsigned k=0;k<10000&&!serial_in_trb()&&!n.failed;++k)serial_step();
         const uint64_t in=serial_in_trb();assert(in&&!n.failed);
         serial_idle(6000000);assert(!n.failed&&serial_in_trb()==in);
-        assert(ss_usb_serial_write(1,b->data,b->bytes)==1);
+        assert(ss_usb_serial_write_to(b->attachment,1,b->data,b->bytes)==1);
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_write_result(1,&actual);}
         assert(r==1&&actual==64&&serial_echoes==1&&!n.failed&&serial_in_trb()==in);
         puts("PASS bulk IN NAKs for 6 s without a host deadline; the port still writes");return 0;
@@ -401,7 +401,7 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
     if(!strcmp(name,"serial-nak-out")){
         /* The device NAKs the OUT for 5 s, as the ESP32 ROM does while it erases flash, then takes it. */
         const uint64_t start=m.now;tx_ready_at=start+5000000;
-        assert(ss_usb_serial_write(1,b->data,b->bytes)==1);
+        assert(ss_usb_serial_write_to(b->attachment,1,b->data,b->bytes)==1);
         /* Return the view before dispatch. The OUT must still use the IN page. */
         assert(ss_usb_serial_release(b->token)==1);
         while(!r&&!n.failed&&m.now<tx_ready_at+100000){m.now+=9900;serial_step();r=ss_usb_serial_write_result(1,&actual);}
@@ -412,30 +412,30 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
         /* A write the device never takes ends by its caller's cancel: result 2 with nothing sent, the bulk IN
          * untouched, and the next write goes through. */
         tx_ready_at=UINT64_MAX;
-        assert(ss_usb_serial_write(1,b->data,b->bytes)==1);serial_idle(1500000);
+        assert(ss_usb_serial_write_to(b->attachment,1,b->data,b->bytes)==1);serial_idle(1500000);
         const uint64_t in=serial_in_trb();
         assert(!n.failed&&in&&ss_usb_serial_write_result(1,&actual)==0);
         assert(ss_usb_serial_write_cancel(1)==1);
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_write_result(1,&actual);}
         assert(r==2&&actual==0&&!serial_echoes&&!n.failed&&serial_in_trb()==in);
-        tx_ready_at=0;r=0;assert(ss_usb_serial_write(2,b->data,b->bytes)==1);
+        tx_ready_at=0;r=0;assert(ss_usb_serial_write_to(b->attachment,2,b->data,b->bytes)==1);
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_write_result(2,&actual);}
         assert(r==1&&actual==64&&serial_echoes==1&&!n.failed);
         /* The same for a control request whose status stage the device NAKs. */
-        hold_control=1;r=0;assert(ss_usb_serial_control(1,3)==1);serial_idle(1500000);
+        hold_control=1;r=0;assert(ss_usb_serial_control_on(b->attachment,1,3)==1);serial_idle(1500000);
         assert(!n.failed&&ss_usb_serial_config_result(1)==0);
         assert(ss_usb_serial_config_cancel(1)==1);
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(1);}
         /* TinyUSB completes the request at its abort; the controller's stop and dequeue follow. */
         assert(r==2&&!n.failed);
         assert(n.core.devices[0].endpoints[0].pending);
-        hold_control=0;r=0;assert(ss_usb_serial_control(2,1)==1);
+        hold_control=0;r=0;assert(ss_usb_serial_control_on(b->attachment,2,1)==1);
         os_usb_service_dispatch();assert(ss_usb_serial_config_result(2)==0);
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(2);}
         assert(r==1&&!n.failed);
         /* The serial status completes before the delayed abort runs. A
          * queued request to the same address must survive the old cancel. */
-        hold_control=1;assert(ss_usb_serial_control(3,3)==1);serial_idle(100000);
+        hold_control=1;assert(ss_usb_serial_control_on(b->attachment,3,3)==1);serial_idle(100000);
         uint8_t string[32];
         assert(tuh_descriptor_get_string(1,3,0x0409,string,sizeof(string),successor,0));
         assert(ss_usb_serial_config_cancel(3)==1);os_usb_service_dispatch();
@@ -477,7 +477,7 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
     if(!strcmp(name,"serial-return-held")){
         /* The return while a write and a control request wait on a device that NAKs both. */
         tx_ready_at=UINT64_MAX;hold_control=1;
-        assert(ss_usb_serial_write(1,b->data,b->bytes)==1&&ss_usb_serial_control(1,3)==1);serial_idle(100000);
+        assert(ss_usb_serial_write_to(b->attachment,1,b->data,b->bytes)==1&&ss_usb_serial_control_on(b->attachment,1,3)==1);serial_idle(100000);
         assert(!n.failed&&ss_usb_serial_write_result(1,&actual)==0&&ss_usb_serial_config_result(1)==0);
         assert(serial_return());
         puts("PASS the return ends a write and a control request the device holds");return 0;
@@ -485,7 +485,7 @@ static int serial_deadlines(const char *name,const struct ss_usb_serial_buffer *
     if(!strcmp(name,"serial-lost-control")){
         /* The device leaves while its control request's status stage is NAKed, as the ESP32 does when DTR/RTS reset
          * it: the request fails when the port reports the disconnect, and the host enumerates the device again. */
-        hold_control=1;assert(ss_usb_serial_control(1,3)==1);serial_idle(1500000);
+        hold_control=1;assert(ss_usb_serial_control_on(b->attachment,1,3)==1);serial_idle(1500000);
         assert(!n.failed&&ss_usb_serial_config_result(1)==0);
         hold_data=1;registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
         for(unsigned k=0;k<10000&&!r&&!n.failed;++k){serial_step();r=ss_usb_serial_config_result(1);}
@@ -595,8 +595,8 @@ int main(int argc,char **argv)
 #endif
         for(unsigned k=0;k<64;++k)assert(b.data[k]==(uint8_t)(k*17+3));
         {int deadlines=serial_deadlines(argv[1],&b);if(deadlines>=0)return deadlines;}
-        if(direct_write){gate_busy=1;assert(ss_usb_serial_write(1,b.data,b.bytes)==0);gate_busy=0;tx_ready_at=m.now+3500;}
-        assert(ss_usb_serial_write(1,b.data,b.bytes)==1);
+        if(direct_write){gate_busy=1;assert(ss_usb_serial_write_to(b.attachment,1,b.data,b.bytes)==0);gate_busy=0;tx_ready_at=m.now+3500;}
+        assert(ss_usb_serial_write_to(b.attachment,1,b.data,b.bytes)==1);
         if(direct_write){
             assert(!gate_held);unsigned on_ring=0;
             for(unsigned i=1;i<a733_xhci_endpoint_count(&n.core.devices[0]);++i){struct a733_xhci_endpoint *e=&n.core.devices[0].endpoints[i];

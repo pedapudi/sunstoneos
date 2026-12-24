@@ -205,7 +205,7 @@ def enters_image(args):
 # events, serial, CAN (include/sunstone_can.h) and camera. The linker drops every one the application does not call.
 # Serial open only selects queue depth. Discovery, receive and commands can
 # start the host themselves. Exclude the always-linked backend symbols.
-# Retained images can still power the host via the former storage entry.
+# Retained images can still power the host via former storage and serial calls.
 USB_HOST_ENTRY_POINTS = (
     'ss_storage_read',
     'ss_usb_storage_info', 'ss_usb_storage_read', 'ss_key_report', 'ss_input_open', 'ss_usb_camera_open',

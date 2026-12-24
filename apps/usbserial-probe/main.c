@@ -25,6 +25,7 @@ struct sync_timing {
 };
 _Static_assert(sizeof(struct sync_timing) == 152, "serial timing result record");
 static uint64_t config_sequence, write_sequence;
+static struct ss_usb_serial_identity device;
 static struct {
     uint16_t vid, pid;
     uint32_t first, second;
@@ -56,16 +57,21 @@ static void sleep_us(uint64_t us)
     const uint64_t until = now_us() + us;
     while (now_us() < until) { ss_progress(); ss_wait_until(until); }
 }
-/* Wait for an identified device whose attachment number is above `after`; 1 when one came, 0 when the step's limit
- * passed first and `optional` is set. Notes in result.flags whether the device was ever absent meanwhile. */
-static int identity(uint64_t after, struct ss_usb_serial_identity *id, int optional)
+/* First select the only serial function. After the watchdog reset, wait
+ * for the same ESP to return with a new attachment. */
+static void identify(void)
 {
     for (;;) {
-        const int r = ss_usb_serial_identity(id);
+        struct ss_usb_serial_identity id;
+        const int r = device.attachment ? ss_usb_serial_follow(&device, &id) : ss_usb_serial_identity(&id);
         if (r == -1 || r == SS_USB_HOST_FAILED) ss_fail(step_code);
         if (r == SS_USB_NO_DEVICE) result.flags |= 1;
-        if (r == 1 && id->attachment > after) return 1;
-        if (optional && now_us() >= step_until) return 0;
+        if (r == 1 && id.attachment != device.attachment) {
+            if (id.vid != 0x303a || id.pid != 0x1001) ss_fail(step_code);
+            device = id;
+            return;
+        }
+        if (device.attachment && now_us() >= step_until) ss_fail_value(0x118, result.flags);
         pace();
         ss_usb_wait(WAIT_US);
     }
@@ -84,7 +90,7 @@ static int request_result(uint64_t sequence)
 static int lines(unsigned value)
 {
     for (;;) {
-        const int r = ss_usb_serial_control(config_sequence + 1, value);
+        const int r = ss_usb_serial_control_on(device.attachment, config_sequence + 1, value);
         if (r < 0) return -1;
         if (r == 1) break;
         pace();
@@ -96,7 +102,7 @@ static void configure(unsigned code)
 {
     const struct ss_usb_serial_line line = {115200, 8, 0, 0, 0};
     for (;;) {
-        const int r = ss_usb_serial_configure(config_sequence + 1, &line);
+        const int r = ss_usb_serial_configure_on(device.attachment, config_sequence + 1, &line);
         if (r < 0) ss_fail(code);
         if (r == 1) break;
         pace();
@@ -109,7 +115,7 @@ static void write_all(const uint8_t *data, size_t bytes, unsigned code, struct s
     ++write_sequence;
     for (;;) {
         const uint64_t submit = timing ? ss_counter_ticks() : 0;
-        const int r = ss_usb_serial_write(write_sequence, data, bytes);
+        const int r = ss_usb_serial_write_to(device.attachment, write_sequence, data, bytes);
         if (r < 0) ss_fail(code);
         if (r == 1) {
             if (timing) timing->submit = submit;
@@ -161,6 +167,10 @@ static void receive_until(uint64_t until, int may_leave, struct sync_timing *tim
         if (r < 0 && may_leave) return;
         if (r < 0) ss_fail(40);
         if (r == 1) {
+            if (buffer.attachment != device.attachment) {
+                if (ss_usb_serial_release(buffer.token) != 1) ss_fail(41);
+                continue;
+            }
             if (timing) {
                 if (timing->packets == TIMING_PACKETS) ss_fail(42);
                 timing->received[timing->packets++] = ss_counter_ticks();
@@ -245,11 +255,10 @@ void usbserial_probe_main(void)
     uint64_t size = 0;
     int directory = 0;
     struct sync_timing *timing = !ss_file_stat("/input/timing", &size, &directory) && !directory ? timings : NULL;
-    struct ss_usb_serial_identity first;
     step(2, 3000000);
-    (void)identity(0, &first, 0);
-    result.vid = first.vid; result.pid = first.pid; result.first = (uint32_t)first.attachment;
-    if (!timing) memcpy(result.serial, first.serial, sizeof(result.serial) - 1);
+    identify();
+    result.vid = device.vid; result.pid = device.pid; result.first = (uint32_t)device.attachment;
+    if (!timing) memcpy(result.serial, device.serial, sizeof(result.serial) - 1);
     step(3, 1000000);
     configure(3);
     step(5, 2000000);
@@ -283,11 +292,11 @@ void usbserial_probe_main(void)
     write_reg(0x60008098u, 0xc0013114u, 21);
     receive_until(now_us() + 20000, 1, NULL); /* The chip may already be resetting. */
     result.flags = (uint16_t)((write_acks > 15 ? 15 : write_acks) << 4);
-    struct ss_usb_serial_identity second;
     step(24, 5000000);
-    if (!identity(first.attachment, &second, 1)) ss_fail_value(0x118, result.flags);
+    identify();
+    memset(&slip, 0, sizeof(slip));
     result.flags |= 2;
-    result.second = (uint32_t)second.attachment;
+    result.second = (uint32_t)device.attachment;
     /* Data on the new attachment: the same reset into the loader and SYNC. */
     const unsigned replies = result.replies;
     step(25, 1000000);

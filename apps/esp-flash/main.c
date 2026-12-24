@@ -21,9 +21,9 @@
 
 /* The USB link as the console phase left it, read once the capture ends. A firmware that hangs shows as silence on an
  * unchanged attachment; one that resets by a watchdog, or moves its console off the USB-Serial-JTAG, leaves the bus and
- * enumerates again (a new attachment, perhaps another VID:PID or serial number). */
+ * enumerates again (a new attachment on the same port). */
 struct link {
-    int32_t identity;             /* ss_usb_serial_identity at the end: 1 attached, 0 identity pending, SS_USB_NO_DEVICE none, SS_USB_HOST_FAILED host failed */
+    int32_t identity;             /* ss_usb_serial_follow at the end: 1 attached, 0 identity pending, SS_USB_NO_DEVICE none, SS_USB_HOST_FAILED host failed */
     uint16_t vid, pid;            /* of the device attached at the end */
     uint32_t serial_same;         /* 1: its USB serial number is the one flashed (the number itself stays out) */
     uint32_t attaches;            /* attachments during the console phase: end number minus the number at its start */
@@ -144,7 +144,7 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
         pos = end + 1;
     }
     struct ss_usb_serial_identity start;
-    if(ss_usb_serial_identity(&start) != 1) start = port.device;
+    if(ss_usb_serial_follow(&port.device, &start) != 1) start = port.device;
     result.link.halts_before = start.attachment == port.device.attachment ? start.halts : 0;
     uint32_t drops = port.drops, cancels = port.cancels;
     uint32_t control_failures = port.control_failures, receive_failures = port.receive_failures;
@@ -180,7 +180,7 @@ static void console(const uint8_t *script, uint32_t bytes, uint64_t reset_us, ui
     capture_until(reset_us + (uint64_t)console_ms * 1000u);
     struct ss_usb_serial_identity end;
     memset(&end, 0, sizeof(end));
-    result.link.identity = ss_usb_serial_identity(&end);
+    result.link.identity = ss_usb_serial_follow(&port.device, &end);
     if(result.link.identity == 1) {
         result.link.vid = end.vid; result.link.pid = end.pid;
         result.link.serial_same = !strncmp(end.serial, start.serial, sizeof(end.serial));
