@@ -261,11 +261,19 @@ divided by three and rounded up (`-j 3` in a slot of `-j 7`), and starts another
 the gate reports the build as unstarted. `--fail-fast` builds images one at a time in a fixed order. The count and the
 peak are `image_builds` in [tools/gate-slots.json](../tools/gate-slots.json), measured on the 21 image builds of an affected gate:
 one at a time with `-j 7` they took 168 s, and three at a time with `-j 3` took 72 s; a rebuild after one kernel source changed took
-135 s and 48 s. Three builds peak at 1.0 GB in all, inside the measured peak of a gate, so the slot count does not change. A keep-going gate
-then starts the parallel checks that need the most workers first. This keeps a single-worker check
-from delaying one that needs the entire pool. Among checks that need the same number of workers,
-the gate starts untimed checks first, then the longest checks. It uses each step's most recent
-time in the last 20 gates' `timing.txt` files.
+135 s and 48 s. Three builds peak at 1.0 GB in all, inside the measured peak of a gate, so the slot count does not change.
+
+A keep-going gate starts the virtual OS boot check first when selected.
+It links the ordinary image before building the variants. Within that
+run, images share objects compiled from the same immutable sources and
+headers with identical compiler arguments. The linked scheduler sweep
+can start alongside it. With seven workers, boot gets three compiler
+jobs and the sweep gets four guests. With one worker, boot finishes
+first. The gate orders the remaining parallel checks by worker count,
+largest first. For equal counts it starts checks with no recent timing
+first, then the longest checks. It uses each step's most recent time in
+the last 20 gates' `timing.txt` files.
+
 `--jobs N` bounds the workers and sets `-j` for builds. The default uses the gate's share of the
 usable cores (below). A full gate defaults to 8 workers and `-j 12`. The
 gate starts no new check while `MemAvailable` is below `--min-available-gb`
