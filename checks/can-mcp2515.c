@@ -145,6 +145,21 @@ int main(void)
     assert(ss_mcp2515_read(&f) == 1 && f.id == 0x123 && ss_mcp2515_read(&f) == 0);
     assert(ss_mcp2515_close() == 1 && !pin && !spi && reg[14] == 0x80 && !reg[0x2b]);
 
+    c.bitrate = 800000;
+    assert(ss_mcp2515_open(&c, 16000000, 1, 0) == 1);
+    /* Prescaler 1, 10 quanta (sync 1, propagation 3, PS1 4, PS2 2). */
+    assert(!memcmp(reg + 0x28, (uint8_t[]){1,0x9a,0}, 3));
+    assert(ss_mcp2515_close() == 1);
+    assert(ss_mcp2515_open(&c, 20000000, 1, 0) == -1);
+    c.bitrate = 5000;
+    assert(ss_mcp2515_open(&c, 16000000, 1, 0) == 1);
+    /* Prescaler 64 and all three programmable segments at their maxima. */
+    assert(!memcmp(reg + 0x28, (uint8_t[]){7,0xbf,63}, 3));
+    assert(ss_mcp2515_close() == 1);
+    assert(ss_mcp2515_open(&c, 20000000, 1, 0) == -1);
+    c.bitrate = 1250000;
+    assert(ss_mcp2515_open(&c, 20000000, 1, 0) == -1);
+
     c.listen_only = 1;
     c.bitrate = 1000000;
     assert(ss_mcp2515_open(&c, 8000000, 1, 0) == -1);
