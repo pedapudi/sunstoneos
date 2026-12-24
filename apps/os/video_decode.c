@@ -305,7 +305,6 @@ refused:
 /* --- the decode --------------------------------------------------------------------------------------------------- */
 #ifdef SUNSTONE_VDEC_JPEG
 static uint32_t page_bytes(uint32_t bytes){return (bytes+4095u)&~4095u;}
-static uint32_t cache_bytes(uint32_t bytes){return (bytes+63u)&~63u;}
 
 static struct a733_iommu_span buffer_span(const struct vd_buffer *b, unsigned i)
 {
@@ -322,6 +321,14 @@ static int grow_buffer(unsigned i,uint32_t used)
         const uint32_t mapped=page_bytes(used);
         uint8_t *a=os_owner_memory_below((uint64_t)mapped+2u*VD_GUARD,4096,OS_MEMORY_CACHED,A733_IOMMU_PHYSICAL_LIMIT);
         if(!a)return 0;
+#ifndef SUNSTONE_VIDEO_DECODE_MEASURE
+        /* Allocation zeroes the whole page range. Publish it once, including padding a later
+         * frame can use. Only VE0 writes these private planes until they are released. */
+        if(i&&!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)(a+VD_GUARD),mapped)){
+            (void)os_owner_private_memory_release(a);
+            return -1;
+        }
+#endif
         if(b->range.masters&&os_iommu_release(&b->range)!=1){
             (void)os_owner_private_memory_release(a);
             return -1;
@@ -444,12 +451,17 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
     }
     if(!aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)b[0].cpu,input_bytes))
         return decode_fault(VD_STEP_DECODE_MEMORY,0);
-    uint32_t maintained[3]={input_bytes,cache_bytes(used[1]),cache_bytes(used[2])};
+    /* Stride and row count are multiples of 32, so even half a plane ends on a cache line. */
+    uint32_t maintained[3]={input_bytes,used[1],used[2]};
+#ifdef SUNSTONE_VIDEO_DECODE_MEASURE
+    /* The diagnostic rewrites and checks the unused tail on every frame. */
     for(unsigned i=1;i<3;++i){
-        RECORD(memset(b[i].cpu+used[i],VD_POISON,b[i].mapped-used[i]);maintained[i]=b[i].mapped;)
+        memset(b[i].cpu+used[i],VD_POISON,b[i].mapped-used[i]);
+        maintained[i]=b[i].mapped;
         if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)b[i].cpu,maintained[i]))
             return decode_fault(VD_STEP_DECODE_MEMORY,i);
     }
+#endif
     struct a733_video_jpeg_ops ops=*a733_video_platform_jpeg_ops();
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
     ops.write=logged_write;

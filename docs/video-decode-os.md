@@ -83,9 +83,13 @@ drains, the owner retires the old translation before releasing its pages.
 The replacement can have a different device address. A request needs room
 for the padded planes as well as the application’s packed output.
 
-The owner cleans the input pages before programming the decoder. It cleans
-and invalidates the padded output spans before launch, then enables INTID 81
-for the trigger. The handler masks the line and wakes the owner. The owner
+The owner cleans the input pages for each JPEG. It cleans and invalidates
+each entire output allocation after zeroing it, including space that a
+larger frame could use. Only the decoder writes those pages between
+allocations. The diagnostic image also writes guard bytes and repeats
+the clean and invalidate before each job.
+
+The owner enables INTID 81 for the trigger. The handler masks the line and wakes the owner. The owner
 acknowledges completion, checks idle status and both IOMMU masters, and
 invalidates the output lines. It copies active rows into the application's
 packed YU12 extent, which has no DMA padding.
