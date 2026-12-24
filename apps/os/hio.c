@@ -61,7 +61,7 @@
 enum phase { CLOSED, OPENING, GPIO_OPEN, PWM_OPEN, FAULT };
 enum op { OP_OPEN_GPIO, OP_OPEN_PWM, OP_CLOSE, OP_READ, OP_WRITE, OP_PULL, OP_PWM_SET, OP_PWM_INFO, OP_PWM_CAPTURE, OP_WATCH, OP_INFO };
 enum fault_step { F_NONE, F_MEMORY=1, F_PINS, F_CLOCK, F_GATE, F_CONTROLLER, F_PWM, F_GIC, F_CLOSE_PINS, F_CLOSE_CLOCK, F_CLOSE_GATE,
-                  F_CLOSE_PWM, F_IRQ, F_PULL };
+                  F_CLOSE_PWM, F_IRQ, F_PULL, F_OUTPUT };
 
 struct slot {
 #ifdef SUNSTONE_SYSINFO
@@ -73,6 +73,7 @@ struct slot {
     struct a733_pin_request_banked request;
     uint32_t result_acquire,result_write,result_irq,result_release;   /* the last pin-manager results: 255 not called */
     struct ss_gpio_config config;
+    uint64_t output_until; /* Owner only. Zero means no pending return to config.level. */
     uint32_t fault,fault_detail;
     /* edge pins: a ring of event_capacity events in ledger memory (read-write for the application). The handler stores
      * event number event_count there, in slot event_count modulo the capacity; the application takes events in order
@@ -89,6 +90,7 @@ struct slot {
 struct call {
     size_t slot;
     uint32_t a,b;
+    uint64_t until;
     const void *in;
     void *out;
     uint32_t *taken;        /* OP_WATCH */
@@ -271,8 +273,49 @@ static void close_edge(struct slot *s)
     (void)PINS(limit,a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,0,limit));
     if(atomic_fetch_sub_explicit(&irq_users,1,memory_order_acq_rel)==1)gic_line(0);
 }
+static int write_output(struct slot *s,unsigned level,uint64_t until)
+{
+    const uint32_t mask=BIT(s->pin->pin);
+    const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
+    /* Check freshness on every attempt. Once a latch write starts, the
+     * pin manager needs its own budget to verify the result. */
+    do{
+        if(until&&sunstone_deadline_now_us()>=until)return -1;
+        s->result_write=a733_pins_write_outputs(&providers.shared.pins,&s->lease,s->pin->bank,
+                                               mask,level?mask:0,limit);
+    }while(!settled(s->result_write,limit));
+    if(s->result_write==A733_PINS_RECOVERY){
+        /* The pin manager retains an uncertain latch and refuses further writes. */
+        s->output_until=0;
+        fail(s,F_OUTPUT,s->result_write);
+    }
+    if(s->result_write!=A733_PINS_OK)return -1;
+    s->output_until=until;
+    return 1;
+}
+static int restore_output(struct slot *s)
+{
+    if(!s->output_until||write_output(s,s->config.level,0)==1)return 1;
+    if(s->output_until){
+        s->output_until=0;
+        fail(s,F_OUTPUT,s->result_write);
+    }
+    return 0;
+}
+static uint64_t expire_outputs(void)
+{
+    uint64_t next=OS_NO_DEADLINE_US;
+    for(size_t i=0;i<slot_count;++i){
+        struct slot *s=&slots[i];
+        if(!s->output_until)continue;
+        if(sunstone_deadline_now_us()>=s->output_until)(void)restore_output(s);
+        else if(s->output_until<next)next=s->output_until;
+    }
+    return next;
+}
 static void close_gpio(struct slot *s)
 {
+    if(!restore_output(s))return;
     if(s->config.mode==SS_GPIO_EDGE)close_edge(s);
     if(!release_pin(s))return;
     /* The application reads the events without a call: the pin is closed to it before its store goes. */
@@ -393,6 +436,9 @@ static int run(unsigned op,const struct call *c)
     struct slot *s=&slots[c->slot];
     const unsigned phase=atomic_load_explicit(&s->phase,memory_order_acquire);
     const unsigned open=phase==GPIO_OPEN||phase==PWM_OPEN;
+    /* These two diagnostics can occupy the owner for a caller-chosen duration. */
+    if(op==OP_WATCH||op==OP_PWM_CAPTURE)
+        for(size_t i=0;i<slot_count;++i)if(slots[i].output_until)return -1;
     switch(op){
     case OP_OPEN_GPIO:
         if(phase==GPIO_OPEN)return 1;
@@ -413,12 +459,9 @@ static int run(unsigned op,const struct call *c)
         if(!open)return -1;
         *(uint32_t *)c->out=(uint32_t)pad_level(s);
         return 1;
-    case OP_WRITE:{
+    case OP_WRITE:
         if(phase!=GPIO_OPEN||s->config.mode!=SS_GPIO_OUTPUT)return -1;
-        const uint64_t limit=lease_now()+50000;
-        s->result_write=(uint32_t)PINS(limit,a733_pins_write_outputs(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,
-            c->a?UINT32_C(1)<<s->pin->pin:0,limit));
-        return s->result_write==A733_PINS_OK?1:-1;}
+        return write_output(s,c->a,c->until);
     case OP_PULL:{
         if(phase!=GPIO_OPEN||s->config.mode==SS_GPIO_OUTPUT||c->a>2)return -1;
         const uint64_t limit=lease_now()+50000;
@@ -568,7 +611,12 @@ static int close_all(void)
 void os_hio_task(void *unused)
 {
     (void)unused;
-    OS_OWNER_SERVE(&owner,dispatch,close_all());
+    os_owner_begin(&owner);
+    for(int stop;;){
+        struct os_owner_call *const call=os_owner_next_until(&owner,expire_outputs(),&stop);
+        if(call)os_owner_finish(call,dispatch(os_owner_call_op(call),os_owner_call_arg(call)));
+        else if(stop)os_owner_closed(&owner,close_all());
+    }
 }
 /* Every image starts the owner: it touches no pin until an open, and sleeps on its notification until then. */
 int os_hio_start(void)
@@ -616,6 +664,12 @@ int ss_gpio_write(unsigned header,unsigned level)
     size_t i;
     if(!slot_of(header,&i)||level>1)return -1;
     return call(OP_WRITE,(struct call){.slot=i,.a=level});
+}
+int ss_gpio_write_until(unsigned header,unsigned level,uint64_t until_us)
+{
+    size_t i;
+    if(!header||!slot_of(header,&i)||level>1||!until_us||until_us>=OS_NO_DEADLINE_US)return -1;
+    return call(OP_WRITE,(struct call){.slot=i,.a=level,.until=until_us});
 }
 int ss_gpio_pull(unsigned header,unsigned pull)
 {

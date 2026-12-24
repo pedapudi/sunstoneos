@@ -32,8 +32,17 @@ int ss_gpio_open(unsigned header, const struct ss_gpio_config *config);
 /* The pad's level (0 or 1) through the pin's data register: an input or edge pin reads the pad, an output pin the level it
  * drives. Returns 1 and the level in *level. */
 int ss_gpio_read(unsigned header, unsigned *level);
-/* Drive an output pin. */
+/* A successful ordinary write cancels any pending expiry. */
 int ss_gpio_write(unsigned header, unsigned level);
+/* Drive a header output until an absolute deadline in ss_counter_ticks()/24
+ * microseconds. The owner refuses stale commands and returns after the write.
+ * It restores the level specified at open on expiry or before releasing the
+ * pin at close. A successful renewal replaces the deadline. A refused write
+ * leaves the prior deadline in force. An uncertain write or failed restore
+ * faults the service and retains the pin with its level unconfirmed.
+ * Scheduling and pin contention can delay the transition. GPIO watch and
+ * PWM capture diagnostics are unavailable while an output is timed. */
+int ss_gpio_write_until(unsigned header, unsigned level, uint64_t until_us);
 /* Change the pull of an input or edge pin: with nothing driving the pad, the pad follows the pull. */
 int ss_gpio_pull(unsigned header, unsigned pull);
 /* One edge: the system counter (24 MHz) in the interrupt handler, and the pad's level when the handler read the status. */
