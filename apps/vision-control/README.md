@@ -20,9 +20,9 @@ cmake --build "$B" --target sunstone-a733-os
 
 Use the [board queue](../../docs/board-runner.md) with the returning ELF,
 `--kind npu --decoder apps/vision-control/host.py --reference docs/designs/concurrent-accel.md#vision-and-control`
-and the four replay inputs below. Allow `--run-seconds 120`. Both modes
+and the four replay inputs below. Allow `--run-seconds 120`. All modes
 link the USB camera service, so the [runner](../../docs/board-runner.md)
-requires `--approved-by coordinator` after USB review. Only live mode
+requires `--approved-by coordinator` after USB review. Only USB webcam mode
 starts the USB host.
 
 ```sh
@@ -51,3 +51,17 @@ A minute passes the timing check only with at least 1,800 on-time results,
 no late results, gaps or reported assembly drops, and on-time control.
 The drop count covers stream startup too. USB cannot report losses at
 the sensor. `last_output` gives the last two model bytes without a reference.
+
+## Use CAM1
+
+Connect an OV5647 module with a 25 MHz crystal to CAM1. Keep the four
+replay inputs and add `--input camera="$R/camera"` after running
+`printf 'csi\n' > "$R/camera"`. After the two checked warmup frames,
+the CPU reads a centered 448 × 448 crop from each 640 × 480 RAW10 frame.
+Each 2 × 2 BGGR cell supplies one RGB pixel to the 224 × 224 tensor.
+The CPU averages the two green samples and applies no color correction.
+
+The application processes frames as they arrive. The same 30 fps target
+applies. Age starts when the CSI service hands the frame to the worker,
+so it excludes exposure and time in the camera queue. Check `dma_drops`
+and `sequence_gaps` for loss. Live model outputs have no reference.

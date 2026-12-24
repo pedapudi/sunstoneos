@@ -1,4 +1,4 @@
-/* One start time for USB capture or replay, fresh ADC control and independent GPU jobs. */
+/* One start time for camera capture or replay, fresh ADC control and independent GPU jobs. */
 #include "control.h"
 #include "gpu.h"
 #include "infer.h"
@@ -86,9 +86,11 @@ static int frame(uint8_t *input, unsigned slot, uint64_t due)
 {
     int check = !report.live || !due;
     unsigned index = check ? slot & 1 : 0;
-    uint64_t decoded, scaled, wake = ss_counter_ticks();
-    report.vision = vision_frame(index, input, &decoded, &scaled);
-    if (report.vision != 1) return 0;
+    uint64_t wake = ss_counter_ticks(), decoded = wake, scaled = wake;
+    if (check || report.live != CSI) { /* CSI packs the tensor before releasing the frame. */
+        report.vision = vision_frame(index, input, &decoded, &scaled);
+        if (report.vision != 1) return 0;
+    }
     const uint8_t *reference = refs.tensor[index];
     if (check && memcmp(input, reference, VISION_BYTES)) {
         for (unsigned i = 0; i < VISION_BYTES; ++i) {
@@ -133,7 +135,7 @@ static void stream(uint8_t *input, struct capture last, uint64_t start)
         /* Stop on a stalled camera. Allow the last partial period to expire. */
         uint64_t until = ss_counter_ticks() / 24 + 1000000;
         if (until > end) until = end;
-        int got = vision_capture(&last, start, until);
+        int got = vision_capture(&last, input, start, until);
         if (!got && until == end) break;
         if (got != 1) {
             report.vision = got ? got : -19;
@@ -162,7 +164,7 @@ static void camera_worker(void *arg)
         if (!frame(input, report.warmed, 0)) goto close_camera;
     struct capture first = {0};
     if (report.live) {
-        int got = vision_capture(&first, 0, ss_counter_ticks() / 24 + 5000000);
+        int got = vision_capture(&first, input, 0, ss_counter_ticks() / 24 + 5000000);
         if (got != 1) {
             report.vision = got ? got : -19;
             goto close_camera;
@@ -186,7 +188,7 @@ static void camera_worker(void *arg)
         break;
     }
 close_camera:
-    report.vision_closed = vision_close();
+    report.vision_closed = vision_close(&report.no_slot_drops);
 close_infer:
     report.infer_closed = infer_close();
     signal_main(READY | CAMERA_DONE);
@@ -214,9 +216,10 @@ void vision_control_main(void)
     int marker = ss_file_stat("/input/camera", NULL, NULL);
     if (marker != -ENOENT) {
         char mode[4];
-        if (marker || !load_input("/input/camera", mode, sizeof(mode)) || memcmp(mode, "uvc\n", 4))
-            ss_fail(0x907);
-        report.live = 1;
+        if (marker || !load_input("/input/camera", mode, sizeof(mode))) ss_fail(0x907);
+        if (!memcmp(mode, "uvc\n", 4)) report.live = UVC;
+        else if (!memcmp(mode, "csi\n", 4)) report.live = CSI;
+        else ss_fail(0x907);
     }
     const uint64_t deadline = ss_counter_ticks() + 240000000;
     while (!ss_clock_ready() || ss_throttled()) {
