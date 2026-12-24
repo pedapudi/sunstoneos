@@ -171,22 +171,28 @@ static void admission(void)
     struct gpu_queue_program program={0};
     struct ss_gpu_share share={"peer",2,4096,peer_entry,&program};
     const uint32_t pinned=SS_CORE(2), migrating=pinned|SS_CORE(3);
-    uint32_t workers=os_worker_cores(pinned,ss_rt_cores.mask),core=8;
-    assert(os_gpu_share_admit(&share,"owner",2,pinned,workers,&core) && core==3);
+    uint32_t core=8;
+    assert(os_gpu_share_admit(&share,"owner",2,pinned,0,&core) && core==3);
     share.stack_bytes=32768;
-    workers=os_worker_cores(migrating,ss_rt_cores.mask);
-    assert(workers==(SS_CORE(0)|SS_CORE(1)|SS_CORE(4)));
-    assert(os_gpu_share_admit(&share,"owner",2,migrating,workers,&core) && core==4);
-    workers &= ~SS_CORE(core);
-    assert(os_gpu_share_admit(&share,"owner",2,migrating,workers,&core) && core==0);
-    for(unsigned i=0;i<15;++i){struct ss_gpu_share a=share;uint32_t affinity=migrating,w=workers;unsigned owner_priority=2;const char *owner="owner";
-        switch(i){case 0:w=0;break;case 1:w=1u<<31;break;case 2:w=1u<<2;break;
-        case 3:affinity=0;break;case 4:w=1u<<6;break;   /* outside the main core's cluster */
-        case 5:a.stack_bytes=16392;break;case 6:a.stack_bytes=8;break;case 7:a.stack_bytes=24;break;
-        case 8:a.name="Peer";break;case 9:a.name="peer_x";break;case 10:a.priority=3;break;case 11:owner="peer";break;
-        case 12:a.program=NULL;break;case 13:w=SS_CORE(5);break;case 14:w=SS_CORE(3);break;}
+    assert(os_worker_cores(migrating,ss_rt_cores.mask)==(SS_CORE(0)|SS_CORE(1)|SS_CORE(4)));
+    uint32_t assigned=0;
+    /* Main on 2 and 3, RT on 5. Use both free application A55s, then A76s, then core 0. */
+    const unsigned order[]={4,1,6,7,0};
+    for(unsigned i=0;i<sizeof(order)/sizeof(order[0]);++i){
+        assert(os_gpu_share_admit(&share,"owner",2,migrating,assigned,&core) && core==order[i]);
+        assigned |= SS_CORE(core);
+    }
+    assert(!os_gpu_share_admit(&share,"owner",2,migrating,assigned,&core));
+    const uint32_t all_non_rt_a55=SS_CORES_A55 & ~ss_rt_cores.mask;
+    assert(!os_worker_cores(all_non_rt_a55,ss_rt_cores.mask));
+    assert(os_gpu_share_admit(&share,"owner",2,all_non_rt_a55,0,&core) && core==6);
+    for(unsigned i=0;i<10;++i){struct ss_gpu_share a=share;uint32_t affinity=migrating;unsigned owner_priority=2;const char *owner="owner";
+        switch(i){case 0:affinity=0;break;case 1:affinity=1u<<31;break;
+        case 2:a.stack_bytes=16392;break;case 3:a.stack_bytes=8;break;case 4:a.stack_bytes=24;break;
+        case 5:a.name="Peer";break;case 6:a.name="peer_x";break;case 7:a.priority=3;break;case 8:owner="peer";break;
+        case 9:a.program=NULL;break;}
         core=8;
-        assert(!os_gpu_share_admit(&a,owner,owner_priority,affinity,w,&core)&&core==8);
+        assert(!os_gpu_share_admit(&a,owner,owner_priority,affinity,0,&core)&&core==8);
     }
 }
 #endif

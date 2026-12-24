@@ -59,8 +59,9 @@ struct ss_span {
 #define SS_MAIN_CORE_ANY 0xffffffffu
 
 /* Optional composition of trusted GPU submitters in the application
- * image. Each peer task runs on a distinct worker core of the owner
- * (ss_main_core in the peer names it) and uses the owner's address space,
+ * image. Each peer runs on a distinct core outside the main affinity and
+ * real-time reservation, including A76 cores omitted from the worker hint.
+ * ss_main_core in the peer names its core. Peers use the owner's address space,
  * program and GPU leases.
  * Peers must use disjoint writes or synchronize access until each accepted
  * job's record has been collected. The owner's main task controls context

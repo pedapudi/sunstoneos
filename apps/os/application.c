@@ -104,7 +104,7 @@ int os_application_gpu_share_bind(struct pvr_compute_queue *q)
 #include "owner-memory.h"
 #include "thermal-report.h"
 /* Where the application's tasks run (place): the main task's core (SS_MAIN_CORE_ANY when it may run on several), the
- * cores its other tasks may use, and the core whose task may use the NPU queue. */
+ * suggested worker cores, and the core whose task may use the NPU queue. */
 static uint32_t main_core=SS_MAIN_CORE_ANY,worker_cores,npu_core=SS_NPU_CORE_NONE;
 static atomic_uint prepared,finished,usb_ready,activity_generation;
 static TaskHandle_t main_task;
@@ -780,18 +780,20 @@ int os_application_prepare(void)
 #ifndef SUNSTONE_OMIT_GPU
     const struct ss_gpu_share *declarations;
     unsigned count;
+    uint32_t assigned = 0;
     if (!peer_declarations(&declarations, &count) || count != gpu_peer_count) return 0;
     for (unsigned i = 0; i < count; ++i) {
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
         if (declaration->program != declarations[0].program ||
             !os_gpu_share_admit(declaration, ss_application.name, placement.priority,
-                                placement.affinity, worker_cores, &peer->core)) return 0;
+                                placement.affinity, assigned, &peer->core)) return 0;
         for (unsigned j = 0; j < i; ++j)
             if (!strcmp(declaration->name, declarations[j].name)) return 0;
-        worker_cores &= ~(1u << peer->core);
+        assigned |= SS_CORE(peer->core);
         stack_bytes[stack_count++] = declaration->stack_bytes;
     }
+    worker_cores &= ~assigned;
 #endif
     if (!os_large_application_stacks(stack_bytes, stacks, stack_count)) return 0;
 #ifndef SUNSTONE_OMIT_GPU
