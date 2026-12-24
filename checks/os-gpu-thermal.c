@@ -39,6 +39,15 @@ int pvr_compute_queue_clients_idle(struct pvr_compute_queue *q){return !q->owed;
 int board_live(void *unused)
 {(void)unused;return !atomic_load(&board.fatal);}
 int os_thermal_throttled(void){return throttled;}
+static int thermal_failed;
+int os_service_failed(enum os_service s){check(s==OS_SERVICE_THERMAL,68);return thermal_failed;}
+int os_application_wait_unless(uint64_t until,int (*ready)(void))
+{
+    check(until==OS_NO_DEADLINE_US&&!ready(),69);
+    thermal_failed=1;
+    check(ready(),70);
+    return SUNSTONE_DEADLINE_NOTIFIED;
+}
 uint64_t pvr_gpu_service_epoch(const struct pvr_gpu_service *s)
 {check(s == &gpu.service, 56); return model_epoch;}
 uint64_t a733_gpu_render_completed(const struct a733_gpu_render *r)
@@ -244,6 +253,10 @@ static void scenario(void *unused)
         atomic_store(&gpu.component->create_pending,0);
         check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&gpu.opened&&gpu.epoch==1&&opens==1&&service_ready==1,63);
         check(os_gpu_vulkan_open()==SS_GPU_VK_OK&&sends==1&&!gpu.component->create_done,64);
+        throttled=1;
+        check(os_gpu_vulkan_admit()==SS_GPU_VK_LOST&&thermal_failed&&sends==1,71);
+        check(os_gpu_vulkan_deadline()==OS_NO_DEADLINE_US,72);
+        thermal_failed=throttled=0;
         atomic_store(&board.fatal,1);
         check(!os_gpu_vulkan_deadline()&&os_gpu_vulkan_open()==SS_GPU_VK_LOST&&sends==1,65);
     }else check(0,23);
