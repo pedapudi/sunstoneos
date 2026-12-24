@@ -62,11 +62,10 @@ static void nvme(void)
     if(n>READ_BLOCKS)n=READ_BLOCKS;
     if(n>report.nvme.blocks)n=(uint32_t)report.nvme.blocks;
     t=ss_counter_ticks();
-    report.nvme_read_status=ss_nvme_read(0,n,blocks);
+    report.nvme_read_status=ss_nvme_read(0,n,blocks,&report.blocks_read);
     report.read_ticks=ss_counter_ticks()-t;
     (void)ss_nvme_info(&report.nvme);
     if(report.nvme_read_status!=1)return;
-    report.blocks_read=n;
     uint64_t h=UINT64_C(0xcbf29ce484222325);
     for(size_t i=0;i<(size_t)n*report.nvme.block_bytes;++i){h^=blocks[i];h*=UINT64_C(0x100000001b3);}
     report.digest=h;

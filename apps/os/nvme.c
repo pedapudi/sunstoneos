@@ -256,15 +256,15 @@ static int nvme_open_op(void *p)
     return start(nsid);
 }
 
-struct io { uint64_t lba; uint32_t blocks, write; uint8_t *data; };
+struct io { uint64_t lba; uint32_t blocks, write; uint8_t *data; uint32_t done; };
 static int io_op(void *p)
 {
-    const struct io *a=p;
+    struct io *a=p;
     if(!drive.open||!a->blocks||a->lba>=drive.info.blocks||a->blocks>drive.info.blocks-a->lba)return -1;
-    for(uint32_t done=0;done<a->blocks;){
-        const uint32_t n=a->blocks-done<drive.info.max_blocks?a->blocks-done:drive.info.max_blocks;
-        const size_t bytes=(size_t)n<<drive.lba_shift,at=(size_t)done<<drive.lba_shift;
-        const uint64_t lba=a->lba+done;
+    while(a->done<a->blocks){
+        const uint32_t left=a->blocks-a->done,n=left<drive.info.max_blocks?left:drive.info.max_blocks;
+        const size_t bytes=(size_t)n<<drive.lba_shift,at=(size_t)a->done<<drive.lba_shift;
+        const uint64_t lba=a->lba+a->done;
         if(a->write)memcpy(drive.data,a->data+at,bytes);
         /* PRP1 the first page, PRP2 the second page or the list of the rest (NVMe Base 4.3.1). */
         uint32_t c[16]={a->write?0x01u:0x02u,drive.info.namespace_id};
@@ -273,7 +273,7 @@ static int io_op(void *p)
         c[10]=(uint32_t)lba;c[11]=(uint32_t)(lba>>32);c[12]=n-1u;
         if(!run(1,c)){nvme_note(N_COMMAND,c[0]&0xffu);if(drive.hung)(void)os_nvme_stop();return -1;}
         if(!a->write)memcpy(a->data+at,drive.data,bytes);
-        done+=n;
+        a->done+=n;
     }
     return 1;
 }
@@ -314,17 +314,21 @@ int ss_nvme_info(struct ss_nvme_info *info)
     *info=drive.info;
     return 1;
 }
-int ss_nvme_read(uint64_t lba,uint32_t blocks,void *data)
+static int nvme_io(uint64_t lba,uint32_t blocks,uint8_t *data,uint32_t write,uint32_t *completed_blocks)
 {
-    if(!data)return -1;
-    struct io a={lba,blocks,0,data};
-    return os_owner_call_for(&os_pcie_owner,OS_NVME_IO,&a,IO_US);
+    if(!completed_blocks)return -1;
+    struct io a={lba,blocks,write,data,0};
+    const int result=data?os_owner_call_for(&os_pcie_owner,OS_NVME_IO,&a,IO_US):-1;
+    *completed_blocks=a.done;
+    return result;
 }
-int ss_nvme_write(uint64_t lba,uint32_t blocks,const void *data)
+int ss_nvme_read(uint64_t lba,uint32_t blocks,void *data,uint32_t *completed_blocks)
 {
-    if(!data)return -1;
-    struct io a={lba,blocks,1,(uint8_t *)(uintptr_t)data};
-    return os_owner_call_for(&os_pcie_owner,OS_NVME_IO,&a,IO_US);
+    return nvme_io(lba,blocks,data,0,completed_blocks);
+}
+int ss_nvme_write(uint64_t lba,uint32_t blocks,const void *data,uint32_t *completed_blocks)
+{
+    return nvme_io(lba,blocks,(uint8_t *)(uintptr_t)data,1,completed_blocks);
 }
 int ss_nvme_flush(void)
 {

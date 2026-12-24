@@ -563,6 +563,7 @@ static void nvme_checks(void)
 {
     static uint8_t in[5000*512],out[5000*512];
     struct ss_nvme_info ni;
+    uint32_t done;
 
     /* No MDTS limit, 512-byte blocks: a 2 MiB bounce buffer, PRP lists of up to 511 entries. */
     const unsigned before=interrupts;
@@ -573,29 +574,50 @@ static void nvme_checks(void)
     assert((bar_lo&~15u)==MEM&&ep_command==0x0006&&gic_on&&(sii_mask&B(5))&&live_allocations==2);
     assert(commands==5&&interrupts-before==5);                 /* identify x2, queues, I/O CQ, I/O SQ: each woke */
     pattern(in,sizeof in,1);
-    assert(ss_nvme_write(100,5000,in)==1&&io_writes==2&&!memcmp(disk+100*512,in,sizeof in));
-    assert(ss_nvme_read(100,5000,out)==1&&io_reads==2&&!memcmp(out,in,sizeof out));
-    assert(ss_nvme_read(101,16,out)==1&&!memcmp(out,in+512,16*512));       /* PRP2 a page */
-    assert(ss_nvme_read(102,3,out)==1&&!memcmp(out,in+1024,3*512));         /* PRP1 alone */
-    assert(ss_nvme_read(8191,2,out)==-1&&ss_nvme_read(8192,1,out)==-1&&ss_nvme_read(0,0,out)==-1);
+    assert(ss_nvme_write(100,5000,in,&done)==1&&done==5000&&io_writes==2&&!memcmp(disk+100*512,in,sizeof in));
+    assert(ss_nvme_read(100,5000,out,&done)==1&&done==5000&&io_reads==2&&!memcmp(out,in,sizeof out));
+    assert(ss_nvme_read(101,16,out,&done)==1&&done==16&&!memcmp(out,in+512,16*512));       /* PRP2 a page */
+    assert(ss_nvme_read(102,3,out,&done)==1&&done==3&&!memcmp(out,in+1024,3*512));         /* PRP1 alone */
+    assert(ss_nvme_read(8191,2,out,&done)==-1&&done==0);
+    assert(ss_nvme_read(8192,1,out,&done)==-1&&done==0);
+    assert(ss_nvme_read(0,0,out,&done)==-1&&done==0);
+    assert(ss_nvme_write(100,1,in,NULL)==-1);
+    done=1;
+    assert(ss_nvme_write(100,1,NULL,&done)==-1&&done==0);
     nv.fail_lba=7;
-    assert(ss_nvme_read(0,8,out)==-1&&ss_nvme_info(&ni)==1&&ni.status==0x281&&ni.fault==N_COMMAND);
+    assert(ss_nvme_read(0,8,out,&done)==-1&&done==0&&ss_nvme_info(&ni)==1&&ni.status==0x281&&ni.fault==N_COMMAND);
     nv.fail_lba=UINT64_MAX;
-    assert(ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512)&&last_extra==IO_US);
+    assert(ss_nvme_read(100,1,out,&done)==1&&done==1&&!memcmp(out,in,512)&&last_extra==IO_US);
     assert(ss_pcie_open()==-1);                                   /* the port is the drive's while it is open */
     assert(commands==io_reads+io_writes+5&&interrupts-before==commands);
     assert(ss_nvme_flush()==1&&flushes==1);
     nv.fail_flush=1;assert(ss_nvme_flush()==-1&&flushes==2&&ss_nvme_info(&ni)==1&&ni.status==6);nv.fail_flush=0;
     unsigned s=shutdowns,b=bme_off_after_shutdown;
     assert(ss_nvme_close()==1&&shutdowns==s+1&&bme_off_after_shutdown==b+1);nvme_closed();
-    assert(ss_nvme_read(0,1,out)==-1&&ss_nvme_flush()==-1&&ss_nvme_close()==1);
+    assert(ss_nvme_read(0,1,out,&done)==-1&&done==0&&ss_nvme_flush()==-1&&ss_nvme_close()==1);
 
     /* MDTS 1 (8 KiB), 4 KiB blocks, doorbell stride 8, no RTD3E: five blocks in three commands. Opening an open drive
      * shuts it down first; ss_pcie_close closes the drive with the port. */
     nv.mdts=1;nv.dstrd=1;nv.flbas=2;
     assert(ss_nvme_open(1)==1&&ss_nvme_info(&ni)==1&&ni.block_bytes==4096&&ni.max_blocks==2&&ni.blocks==1024);
     io_reads=0;
-    assert(ss_nvme_read(3,5,out)==1&&io_reads==3&&!memcmp(out,disk+3*4096,5*4096));
+    assert(ss_nvme_read(3,5,out,&done)==1&&done==5&&io_reads==3&&!memcmp(out,disk+3*4096,5*4096));
+    /* Commands cover LBAs 3–4, 5–6 and 7. Fail the middle command. */
+    nv.fail_lba=5;
+    unsigned cmd=commands,irq=interrupts;
+    assert(ss_nvme_write(3,5,in,&done)==-1&&done==2);
+    assert(commands-cmd==2&&interrupts-irq==2&&!memcmp(disk+3*4096,in,2*4096));
+    printf("write: %u commands, %u interrupts, request %zu bytes, %u blocks confirmed\n",
+           commands-cmd,interrupts-irq,sizeof(struct io),done);
+    memset(out,0xa5,5*4096);
+    cmd=commands;irq=interrupts;
+    done=0;
+    assert(ss_nvme_read(3,5,out,&done)==-1&&done==2);
+    assert(commands-cmd==2&&interrupts-irq==2&&!memcmp(out,in,2*4096));
+    for(unsigned i=2*4096;i<5*4096;++i)assert(out[i]==0xa5);
+    printf("read: %u commands, %u interrupts, request %zu bytes, %u blocks confirmed\n",
+           commands-cmd,interrupts-irq,sizeof(struct io),done);
+    nv.fail_lba=UINT64_MAX;
     s=shutdowns;
     assert(ss_nvme_open(1)==1&&shutdowns==s+1&&live_allocations==2);
     assert(ss_pcie_close()==1&&shutdowns==s+2);nvme_closed();
@@ -619,7 +641,7 @@ static void nvme_checks(void)
     /* A drive that stops answering: the command's bound passes, the drive is shut down and the port reset. */
     assert(ss_nvme_open(1)==1);
     nv.stall=1;const uint64_t t=now_us;
-    assert(ss_nvme_read(0,1,out)==-1&&now_us-t>=IO_US&&ss_nvme_info(&ni)==1&&ni.fault==N_TIMEOUT);nvme_closed();
+    assert(ss_nvme_read(0,1,out,&done)==-1&&done==0&&now_us-t>=IO_US&&ss_nvme_info(&ni)==1&&ni.fault==N_TIMEOUT);nvme_closed();
     nv.stall=0;
     /* An admin command that never completes: 10 s, then the open is refused. */
     nv.stall=1;const uint64_t a=now_us;
@@ -675,7 +697,7 @@ static void nvme_checks(void)
         nvme_closed();nv.no_shutdown=0;
     }
     nv.rtd3e=0;
-    assert(ss_nvme_open(1)==1&&ss_nvme_read(100,1,out)==1&&!memcmp(out,in,512)&&ss_nvme_close()==1);nvme_closed();
+    assert(ss_nvme_open(1)==1&&ss_nvme_read(100,1,out,&done)==1&&done==1&&!memcmp(out,in,512)&&ss_nvme_close()==1);nvme_closed();
 }
 
 /* Each terminal fault starts with the same closed service. A child keeps its
