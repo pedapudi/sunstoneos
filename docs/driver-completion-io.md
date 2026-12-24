@@ -5,7 +5,10 @@ This audit covers every file under `drivers/adc`, `audio`, `bluetooth`, `i2c`,
 `298c5a34`, including its merged native adapters, with the explicit ordering
 correction in `1e15e490`. The inventory contains
 61 C files and two non-C files. It distinguishes controller
-completion from configuration readback.
+completion from configuration readback. The ADC entries describe only the
+audited revision. See the [GPADC service](os-device-services.md#gpadc0) for
+current conversion completion and [board wiring](board-wiring.md#pwm-outputs-and-analog-inputs-have-specific-board-uses)
+for the limits on LRADC use.
 A successful bus write or matching configuration word does not establish a
 completed reset, transfer or clock transition. A data synchronization barrier
 (DSB) completes architectural accesses; the device can still need a status
