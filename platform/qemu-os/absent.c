@@ -13,6 +13,7 @@
 #include "task.h"
 #include "platform.h"
 #include "../../apps/os/board.h"
+#include "../../apps/os/usb-net.h"
 #include "a733_usb_platform_native.h"
 
 #define ABSENT(name) platform_panic("absent service: " name, 0)
@@ -41,6 +42,7 @@ enum a733_usb2_device_kind a733_usb2_device_kind(struct a733_usb2_native *n) { (
 /* The USB host owner's task (apps/os/client.c) waits for the service's first open, which no case makes: the stand-in
  * waits for ever. */
 void board_host_task(void *unused) { (void)unused; for (;;) vTaskSuspend(NULL); }
+TaskHandle_t os_usb_net_owner(void) { return NULL; }
 int a733_usb_platform_native_read(void *c, uintptr_t a, uint32_t *v) { (void)c; (void)a; (void)v; return 0; }
 int a733_usb_platform_native_write(void *c, uintptr_t a, uint32_t v) { (void)c; (void)a; (void)v; return 0; }
 
