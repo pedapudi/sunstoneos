@@ -61,7 +61,9 @@ static uint32_t regs[0x2100/4];
 /* parents_held: the DI's shared parent lease. de_sys_leased: the DE_SYS users' one lease (apps/os/de-sys.c).
  * foreign: a registry client that is not a DE_SYS user holds DE_SYS. */
 static int parents_held,de_sys_leased,foreign,domain_on,gic_enabled,engine_hangs,reset_clears_busy=1,soft_resets;
-static unsigned engine_runs;
+static unsigned engine_runs,notifications;
+static int early_irq,busy_irq,fail_domain;
+static void engine(void);
 static int fail_hard_reset,fail_enable,fail_mask,fail_return;
 static uint32_t trace[32];static unsigned traced;
 static void record(uint32_t step){assert(traced<32);trace[traced++]=step;}
@@ -85,10 +87,14 @@ void os_owner_wr(uintptr_t a,uint32_t v)
 {
     assert(a>=DI&&a<DI+sizeof regs&&!(a&3)&&di_alive());
     const unsigned i=(a-DI)/4;
+    if(a==DI_INT&&!v&&fail_mask)return;  /* The device interrupt remains enabled. */
     if(a==DI_STATUS){regs[i]&=~(v&FINISH);return;}
     if(a==DI_START&&(v&1)){
         assert(!(regs[i]&1)&&!(regs[DI_STATUS/4-DI/4]&BUSY));
-        regs[i]=1;regs[(DI_STATUS-DI)/4]|=BUSY;record(100);return;
+        assert(gic_enabled&&(regs[(DI_INT-DI)/4]&FINISH));
+        regs[i]=1;regs[(DI_STATUS-DI)/4]|=BUSY;record(100);
+        if(early_irq)engine();
+        return;
     }
     if(a==DI_RESET){
         if(v>>31){++soft_resets;if(reset_clears_busy){regs[(DI_START-DI)/4]=0;regs[(DI_STATUS-DI)/4]&=~BUSY;}}
@@ -133,7 +139,7 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 }
 uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
-void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&owner);}
+void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&owner);++notifications;}
 
 /* The application's memory: aligned host buffers standing for extents ss_memory_acquire returned. */
 struct extent { uint8_t *base; uint64_t bytes; unsigned access; };
@@ -225,7 +231,8 @@ static uint8_t *device(uint32_t iova,uint64_t bytes,unsigned write)
 {
     for(unsigned k=0;k<nspans;++k)
         if(iova>=spans[k].iova&&iova+bytes<=spans[k].iova+spans[k].bytes){
-            assert(spans[k].access&(write?A733_IOMMU_WRITE:A733_IOMMU_READ));
+            const int flags=spans[k].iova==di.flag_iova[0]||spans[k].iova==di.flag_iova[1];
+            assert(spans[k].access==(A733_IOMMU_READ|(write||flags?A733_IOMMU_WRITE:0)));
             return (uint8_t *)(uintptr_t)(spans[k].physical+(iova-spans[k].iova));
         }
     fprintf(stderr,"unmapped device address %#x + %llu\n",iova,(unsigned long long)bytes);abort();
@@ -252,7 +259,7 @@ int aarch64_device_cache_rect(enum aarch64_cache_op op,uintptr_t cpu,size_t row_
     return 1;
 }
 
-/* The engine: on its finish interrupt's wait, a started job runs. It reads the job from the registers as di301_reg.h
+/* The engine: a job finishes during START or while the owner waits. It reads the job from the registers as di301_reg.h
  * names them, weaves frame 1's fields into the DIT output through the IOMMU, and, for MOTION, reads the input flags
  * and writes the output flags (a marker: the model does not compute motion). */
 static uint32_t r32(unsigned off){return regs[off/4];}
@@ -281,14 +288,16 @@ static void engine(void)
         (void)device(r32(0xd0)+(h/2-1)*r32(0x50),w,0);(void)device(r32(0xe4)+(h/4-1)*r32(0x54),w,0);
     }
     regs[(DI_START-DI)/4]=0;regs[(DI_STATUS-DI)/4]=(regs[(DI_STATUS-DI)/4]&~BUSY)|FINISH;
-    ++engine_runs;
+    ++engine_runs;now_us+=1710;
+    if(busy_irq)regs[(DI_STATUS-DI)/4]|=BUSY;
+    os_deinterlace_irq();
+    assert(!(r32(0x18)&FINISH));
+    regs[(DI_STATUS-DI)/4]&=~BUSY;
 }
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 {
-    if(!ready(context)&&di_alive()&&(r32(0x10)&1)&&!engine_hangs){
-        now_us+=1710;engine();
-        if(gic_enabled&&(r32(0x14)&FINISH)&&(r32(0x18)&FINISH))os_deinterlace_irq();
-    }
+    if(early_irq)assert(ready(context));
+    if(!ready(context)&&di_alive()&&(r32(0x10)&1)&&!engine_hangs)engine();
     if(ready(context))return 1;
     now_us=until;return 0;
 }
@@ -341,7 +350,12 @@ static int registered;
 int os_owner_domain_register(struct os_owner_domain *d,const struct os_owner *o,unsigned domain,uint64_t id)
 {assert(d==&di.domain&&o==&owner&&domain==1&&id==OWNER_ID);registered=1;return 1;}
 int os_owner_domain_on(struct os_owner_domain *d,unsigned pck_client,uint64_t limit,uint32_t *detail)
-{assert(d==&di.domain&&registered&&pck_client==9&&limit==OS_NO_DEADLINE_US&&di.de_sys);*detail=0;domain_on=1;record(10);return 1;}
+{
+    assert(d==&di.domain&&registered&&pck_client==9&&limit==OS_NO_DEADLINE_US&&di.de_sys);
+    *detail=0;record(10);
+    if(fail_domain)return 0;
+    domain_on=1;return 1;
+}
 
 /* --- the reference: the words drivers/deinterlace/a733_deinterlace.c generated from the pinned vendor configuration
  * at 640 x 480 (a733_deinterlace_commands with mode 1 and mode 2, masked by a733_deinterlace_words), with its fixed
@@ -450,7 +464,12 @@ int main(void)
     regs[(DI_STATUS-DI)/4]=FINISH;   /* a stale finish, which the run clears before its program */
     traced=0;
     j=job(SS_DEINTERLACE_WEAVE,640,480,frame1,NULL,out);
+    early_irq=1;
     assert(ss_deinterlace_run(&j,&d)==1&&woven(out,frame1,640,480,640));
+    assert(notifications==1&&engine_runs==1);
+    early_irq=0;
+    out[0]^=1;
+    assert(!woven(out,frame1,640,480,640));
     assert(d.status==FINISH&&d.engine_us==1710&&nspans==0);
     /* A lost finish: the engine reset recovers the block and the planes are unmapped. */
     engine_hangs=1;now_us=0;
@@ -646,10 +665,26 @@ int main(void)
     assert(ss_deinterlace_open()==1);
     run_ok(&j,&d);
     fail_mask=1;
-    assert(ss_deinterlace_close()==-1&&faults&&gic_enabled&&di_alive()&&attached_model&&flag_memory==2);
+    assert(ss_deinterlace_close()==-1&&faults&&gic_enabled&&di_alive()&&r32(0x14)==FINISH&&attached_model&&flag_memory==2);
     assert(ss_deinterlace_run(&j,&d)==-1&&!buffer_holds);
     fail_mask=0;
     assert(ss_deinterlace_close()==1&&!parents_held&&!users&&!attached_model&&!flag_memory);
+
+    /* BUSY at the interrupt invalidates a finish even if the owner later reads idle. */
+    di.faulted=faults=di.fault=0;traced=0;
+    assert(ss_deinterlace_open()==1);
+    const unsigned before=notifications;
+    busy_irq=1;
+    assert(ss_deinterlace_run(&j,&d)==-1&&d.status==(BUSY|FINISH)&&notifications==before+1);
+    assert(faults&&fault_step==F_FINISH&&buffer_holds&&nspans>2);
+    busy_irq=0;
+    assert(ss_deinterlace_close()==1&&!attached_model&&!buffer_holds&&!nspans);
+
+    /* A denied domain request must leave the shared reset asserted and release its lease. */
+    di.faulted=faults=di.fault=domain_on=0;traced=0;fail_domain=1;
+    assert(ss_deinterlace_open()==-1&&di.fault==F_DOMAIN&&traced==1&&trace[0]==10);
+    assert(!users&&!de_sys_leased&&!parents_held&&!(de_sys&RESET)&&!di_alive()&&!gic_enabled);
+    fail_domain=0;
 
     /* A failed enable can leave a routed interrupt. No job was admitted, but the clock sequence still needs
      * to unwind once the mask and local reset succeed. */

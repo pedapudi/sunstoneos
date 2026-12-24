@@ -88,7 +88,6 @@ GATE_RUNS = [[
     '--walk', '{build:ret-latency-bar}', '--walk', '{build:ret-latency-bar-precise}', '--walk', '{build:ret-latency-npu}',
     '--walk', '{build:ret-radio-scan}', '--walk', '{build:ret-bluetooth-check}',
     '--walk', '{build:ret-ssh-shell}',
-    '--walk', '{build:di301}',
     '--output', '{output}', '--cache', '{cache}/gate-results/irq-general-regs']]
 CHECK_INPUTS = ('patches/freertos-smp-asm.patch', 'patches/freertos-mask-returns.patch', 'patches/freertos-latency-asm.patch',
                 'patches/freertos-partitioned-port-asm.patch',

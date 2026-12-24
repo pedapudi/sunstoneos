@@ -31,16 +31,6 @@ include(cmake/external-applications.cmake)
 if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR CMAKE_C_COMPILER_VERSION VERSION_LESS 21)
   message(FATAL_ERROR "Clang 21 or later is required; found ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}")
 endif()
-# These profiles derive their images from the supervised board target, which
-# leaves the watchdog disabled. That mode must be requested explicitly, and
-# before the board target is created; a profile that switched it on itself
-# would also leave it on in the cache after the profile was disabled.
-foreach(profile SUNSTONE_A733_DEINTERLACE
-    )
-  if(${profile} AND NOT SUNSTONE_BOARD_SUPERVISED)
-    message(FATAL_ERROR "${profile} builds on the supervised board; configure with -DSUNSTONE_BOARD_SUPERVISED=ON")
-  endif()
-endforeach()
 
 set(FREERTOS_DIR "" CACHE PATH "Pinned FreeRTOS kernel source directory")
 if(NOT EXISTS "${FREERTOS_DIR}/portable/GCC/ARM_AARCH64_SRE/port.c")
@@ -210,14 +200,6 @@ if(SUNSTONE_GPU)
   include(cmake/gpu.cmake)
   include(cmake/gpu-irq.cmake)
   include(cmake/gpu-vm-memory.cmake)
-endif()
-
-
-
-
-option(SUNSTONE_A733_DEINTERLACE "Build the native DI301 WEAVE probe" OFF)
-if(SUNSTONE_A733_DEINTERLACE)
- include("${SUNSTONE_SOURCE_ROOT}/cmake/a733-deinterlace.cmake")
 endif()
 
 option(SUNSTONE_A733_STAGE2 "Build the cold-entry monitor with the stage-2 slot loader" OFF)

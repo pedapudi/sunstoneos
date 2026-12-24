@@ -1,21 +1,14 @@
 #!/usr/bin/env python3
-"""Check that build patches apply exactly and supervised profiles require an explicit board mode.
-
-The patch cases run cmake/patch.cmake in CMake script mode on small files. The
-board-mode cases configure the central project
-only far enough to reach its profile guard. Clang 21 and ld.lld must be on PATH,
-or pass toolchain cache options such as -DSUNSTONE_LLD=... after "--".
-"""
+"""Check exact patch application and reproducible build paths."""
 import argparse
 import ast
 import importlib.util
 import json
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
-GATE_RUNS = [['--output', '{output}', '--', '-DSUNSTONE_LLD={cache}/host/usr/bin/ld.lld-21']]
+GATE_RUNS = [['--output', '{output}']]
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('harness', ROOT / 'checks/harness.py')
@@ -37,7 +30,6 @@ def constant(node):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True, help='new directory for scratch files and results.json')
-    parser.add_argument('cmake_args', nargs='*', help='toolchain cache options for the board-mode cases')
     args = parser.parse_args()
     out = args.output
     out.mkdir(parents=True)
@@ -147,29 +139,6 @@ def main():
     assert str(mesa).encode() not in (bld / 'a.o').read_bytes(), 'the Mesa object names the build computer\'s directories'
     results['mesa-prefix-maps'] = 'the checkout, toolchain, runtime, source and build are renamed'
 
-    # Board mode: a supervised-only profile never switches the mode on itself.
-    def configure(name, *options):
-        build = out / name
-        return run(['cmake', '-S', ROOT, '-B', build, f'-DCMAKE_TOOLCHAIN_FILE={ROOT}/cmake/aarch64-clang.cmake',
-                    *args.cmake_args, *options])
-
-    def mode(name):
-        cache = (out / name / 'CMakeCache.txt').read_text()
-        return [line for line in cache.splitlines() if line.startswith('SUNSTONE_BOARD_SUPERVISED:')]
-
-    harness.refused(lambda: configure('deinterlace', '-DSUNSTONE_A733_DEINTERLACE=ON'),
-                    'SUNSTONE_A733_DEINTERLACE builds on the supervised board', RuntimeError)
-    assert mode('deinterlace') == [], mode('deinterlace')
-    harness.refused(lambda: configure('deinterlace-armed', '-DSUNSTONE_A733_DEINTERLACE=ON', '-DSUNSTONE_BOARD_SUPERVISED=OFF'),
-                    'SUNSTONE_A733_DEINTERLACE builds on the supervised board', RuntimeError)
-    assert mode('deinterlace-armed') == ['SUNSTONE_BOARD_SUPERVISED:UNINITIALIZED=OFF'], mode('deinterlace-armed')
-    # With the mode requested, configuration passes the guard and stops at the
-    # first missing dependency instead.
-    harness.refused(lambda: configure('deinterlace-supervised', '-DSUNSTONE_A733_DEINTERLACE=ON', '-DSUNSTONE_BOARD_SUPERVISED=ON'),
-                    'Set FREERTOS_DIR', RuntimeError)
-    results['board-mode'] = 'explicit'
-    for name in ('deinterlace', 'deinterlace-armed', 'deinterlace-supervised'):
-        shutil.rmtree(out / name)
     harness.save(out / 'results.json', results)
     print(json.dumps(results, indent=2))
 

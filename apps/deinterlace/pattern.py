@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fixed combined-field NV12 frames of the DI301 probe and its check (checks/deinterlace-probe.py)."""
+"""Reproduce the combined-field NV12 inputs in docs/evidence/deinterlace-native.jsonl."""
 
 
 def field_pattern(mode=1, repeats=0):
@@ -22,7 +22,7 @@ def field_pattern(mode=1, repeats=0):
 if __name__ == '__main__':
     import argparse
     from pathlib import Path
-    parser = argparse.ArgumentParser(description='Write the probe input frame (WEAVE, one frame).')
+    parser = argparse.ArgumentParser(description='Write the DI301 input frame (WEAVE, one frame).')
     parser.add_argument('output', type=Path)
     path = parser.parse_args().output
     with path.open('xb') as f:
