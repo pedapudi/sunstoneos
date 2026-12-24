@@ -14,7 +14,7 @@ CHECK_INPUTS = [
     'apps/os/capture.c', 'apps/os/capture.h', 'apps/os/quiesce.c', 'apps/os/device-owner.h',
     'drivers/dma/a733_dma.c', 'drivers/audio/a733_i2s.c', 'drivers/clock/a733_clock_leases.c',
     'include/a733_dma.h', 'include/a733_dma_regs.h', 'include/a733_i2s.h', 'include/sunstone_dma.h', 'include/sunstone_cache_line.h',
-    'include/sunstone_app.h', 'checks/dma-audio-owner.c',
+    'include/sunstone_app.h', 'include/sunstone_audio_stream.h', 'checks/dma-audio-owner.c',
 ]
 
 

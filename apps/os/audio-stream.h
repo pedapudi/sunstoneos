@@ -18,14 +18,15 @@
  * fault stays with audio: channel 0 and I2S0 stop, clocks and pins release,
  * OS_SERVICE_AUDIO becomes unavailable, and DMA0 channel 1 and the board run on.
  *
- * Run-time calls belong to the EL1 stream owner. The application uses the
- * scalar capture mailbox instead. */
+ * Run-time calls belong to the EL1 stream owner. Applications use
+ * sunstone_audio_stream.h or the scalar capture mailbox. */
+#include "sunstone_audio_stream.h"
 #include <stddef.h>
 #include <stdint.h>
 
 /* The PCM adapter's boot binding uses one page per period. A raw stream
  * declares its own period size when it binds its descriptors. */
-#define OS_AUDIO_CAPTURE_PERIOD_BYTES 4096u
+#define OS_AUDIO_CAPTURE_PERIOD_BYTES SS_I2S_CAPTURE_PERIOD_BYTES
 
 /* Little-endian samples of bits 16 or 32 in containers of the same size;
  * channels 1 or 2. The wire always carries two 32-bit slots; mono takes

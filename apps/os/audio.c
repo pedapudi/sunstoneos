@@ -118,7 +118,7 @@ static struct os_audio_state {
     /* Client stream handshakes. */
     atomic_uint requested, halted, stopped, failed;
     _Atomic uint64_t written, released;
-    uint64_t read;
+    uint64_t read, next_frame;
     struct os_audio_period *ring;
     _Atomic(TaskHandle_t) waiter;
     uint32_t tx_bytes, tx_period_bytes, tx_last_bytes;
@@ -671,6 +671,7 @@ static void publish_period(uint8_t *dst, uint64_t n, uint64_t before_us, uint64_
             };
         }
         atomic_store_explicit(&audio->written, n + 1u, memory_order_release);
+        if (audio->ring) audio_wake();
     }
     audio->frames += audio->period_frames;
 }
@@ -940,7 +941,7 @@ static void step_finite(int irq_event)
  * periods and publishes zero-based indices to the owner. */
 static void queue_run(unsigned run)
 {
-    audio->read = 0;
+    audio->read = audio->next_frame = 0;
     atomic_store_explicit(&audio->written, 0, memory_order_relaxed);
     atomic_store_explicit(&audio->released, 0, memory_order_relaxed);
     atomic_store_explicit(&audio->requested, run, memory_order_release);
@@ -1257,7 +1258,10 @@ static int i2s_finished(void)
         unsigned slot = atomic_load_explicit(&audio->tx_free, memory_order_acquire);
         return slot == TX_STARVED ? -1 : slot != TX_FULL;
     }
-    if (audio->client.playback)
+    if (audio->ring && atomic_load_explicit(&audio->halted, memory_order_relaxed) !=
+                       atomic_load_explicit(&audio->requested, memory_order_relaxed))
+        return audio->read != atomic_load_explicit(&audio->written, memory_order_acquire);
+    if (audio->client.playback || audio->ring)
         return atomic_load_explicit(&audio->stopped, memory_order_acquire) ==
                atomic_load_explicit(&audio->requested, memory_order_relaxed);
     return atomic_load_explicit(&audio->capture.done, memory_order_acquire) ==
@@ -1383,5 +1387,70 @@ int os_audio_capture_read(uint32_t sequence, void **pcm, size_t *bytes)
     if (atomic_load_explicit(&audio->capture.done, memory_order_acquire) != sequence) return 0;
     *pcm = audio->client.buffer;
     *bytes = audio->capture.bytes;
+    return 1;
+}
+
+static int capture_owner(void)
+{
+    return audio && audio->ring && os_application_live() == 1 &&
+           atomic_load_explicit(&audio->waiter, memory_order_acquire) == xTaskGetCurrentTaskHandle();
+}
+
+int ss_i2s_capture_start(const struct ss_audio_format *f, uint32_t periods)
+{
+    if (!audio || os_application_live() != 1 || !can_reconfigure() || !os_i2s_frame_bytes(f) ||
+        f->rate_hz < 8000 || f->rate_hz > 192000 || !periods) return -1;
+    const size_t period = OS_AUDIO_CAPTURE_PERIOD_BYTES;
+    const size_t bytes = os_audio_stream_buffer_bytes(period * periods, periods);
+    void *base;
+    if (!bytes || os_memory_held_acquire(bytes, SS_MEMORY_READ, &base) != SS_MEMORY_OK) return -1;
+    const struct os_audio_stream_config config = {
+        .format = stream_format(f), .period_bytes = period, .periods = periods,
+        .buffer = base, .buffer_bytes = bytes,
+    };
+    if (!os_audio_stream_configure(&config)) {
+        (void)os_memory_held_release(base);
+        return -1;
+    }
+    atomic_store_explicit(&audio->waiter, xTaskGetCurrentTaskHandle(), memory_order_relaxed);
+    if (os_audio_stream_start() == 1) return 1;
+    /* A fault after submission retains the binding until owner teardown. */
+    if (!os_audio_failed()) (void)ss_i2s_capture_stop();
+    return -1;
+}
+
+int ss_i2s_capture_read(struct ss_i2s_period *out)
+{
+    if (!out || !capture_owner() || os_audio_quiesce_requested() ||
+        atomic_load_explicit(&audio->halted, memory_order_relaxed) ==
+        atomic_load_explicit(&audio->requested, memory_order_relaxed)) return -1;
+    struct os_audio_period p;
+    const int rc = os_audio_stream_read(&p);
+    if (rc != 1) return rc;
+    *out = (struct ss_i2s_period){
+        .data = p.data, .bytes = p.bytes, .frames = p.frames,
+        .sequence = p.first_frame / p.frames, .first_frame = p.first_frame,
+        .lost_frames = p.first_frame - audio->next_frame,
+        .observed_before_us = p.observed_before_us, .observed_after_us = p.observed_after_us,
+    };
+    audio->next_frame = p.first_frame + p.frames;
+    return 1;
+}
+
+int ss_i2s_capture_release(void)
+{
+    return capture_owner() ? os_audio_stream_release() : -1;
+}
+
+int ss_i2s_capture_stop(void)
+{
+    if (!capture_owner() || os_audio_quiesce_requested()) return -1;
+    const int stopped = os_audio_stream_stop();
+    if (stopped != 1) return stopped;
+    if (audio->read != atomic_load_explicit(&audio->released, memory_order_relaxed)) return 0;
+    if (os_memory_held_release(audio->client.buffer) != SS_MEMORY_OK) return -1;
+    audio->client.buffer = NULL;
+    audio->ring = NULL;
+    atomic_store_explicit(&audio->waiter, NULL, memory_order_relaxed);
     return 1;
 }
