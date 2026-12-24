@@ -15,6 +15,7 @@ static void generic_wire(void);
 #include "sunstone_usb_hid.h"
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
+#include "uac.h"
 #include "sunstone_uvc_camera.h"
 #include "../apps/os/owner-memory.h"
 #if SUNSTONE_USB_OS_HOST
@@ -113,6 +114,22 @@ static const uint8_t keyboard_descriptor[]={
   5,1,9,6,0xa1,1,5,7,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,
   0x75,1,0x95,8,0x81,2,0x95,1,0x75,8,0x81,1,0x95,6,0x75,8,
   0x25,0x65,0x15,0,5,7,0x19,0,0x29,0x65,0x80,0xc0};
+/* UAC1 microphone terminal -> USB streaming terminal. Alternate 1 offers
+ * 8 kHz and 16 kHz. Asynchronous input allows one extra sample per ms. */
+static const uint8_t microphone[] = {
+    9,4,0,0,0,1,1,0,0,
+    9,0x24,1,0,1,30,0,1,1,
+    12,0x24,2,1,1,2,0,1,0,0,0,0,
+    9,0x24,3,2,1,1,0,1,0,
+    9,4,1,0,0,1,2,0,0,
+    9,4,1,1,1,1,2,0,0,
+    7,0x24,1,2,1,1,0,
+    14,0x24,2,1,1,2,16,2,0x40,0x1f,0,0x80,0x3e,0,
+    9,5,0x82,5,34,0,1,0,0,
+    7,0x25,1,1,0,0,0
+};
+
+static unsigned mic_alt,mic_rate;
 static void append(const uint8_t *p,unsigned bytes)
 {assert(configuration_bytes+bytes<=sizeof(configuration));memcpy(configuration+configuration_bytes,p,bytes);configuration_bytes+=bytes;}
 static void make_configuration(void)
@@ -136,6 +153,9 @@ static void make_configuration(void)
         /* Public CP2102 RPLIDAR interface facts; see usb-serial-sources.json. */
         const uint8_t serial[]={9,4,0,0,2,255,0,0,0,7,5,0x81,2,64,0,0,7,5,1,2,64,0,0};
         append(serial,sizeof(serial));
+    }else if(fixture_class==7){
+        configuration[4]=2;
+        append(microphone,sizeof(microphone));
     }else{
         configuration[4]=2;
         const uint8_t vc[]={9,4,0,0,0,14,1,0,0,13,0x24,1,0x10,1,13,0,0,0,0,0,1,1};
@@ -233,7 +253,7 @@ static void generic_wire(void)
         }else assert(x->command_kind==9);
         event(33,x->command_pointer,1,0,0,j+1);return;
     }
-    if((fixture_class==3||fixture_class==5)&&x->isoch.count&&!frame_sent&&!hold_data){
+    if((fixture_class==3||fixture_class==5||fixture_class==7)&&x->isoch.count&&!frame_sent&&!hold_data){
         struct a733_xhci_isoch *s=&x->isoch;unsigned k=(s->head+s->done)%s->depth;
         if(s->done<s->count&&s->td[k].state==1){
             uint8_t *p=dma+A733_XHCI_DATA_OFFSET+s->td[k].buffer*4096;
@@ -243,7 +263,13 @@ static void generic_wire(void)
             const uint64_t key=s->td[k].trb|(td->control&1);
             if(seen_iso[k]==key)return;
             seen_iso[k]=key;
-            unsigned requested=td->status&0x1ffff,count=camera_payload(p,requested);
+            unsigned requested=td->status&0x1ffff,count;
+            if(fixture_class==7){
+                assert(mic_alt==1&&mic_rate==16000&&requested==34);
+                count=packets++%2?34:30;
+                for(unsigned i=0;i<count;i++)p[i]=(uint8_t)(0x81+i);
+                if(in_errors){--in_errors;event(32,s->td[k].trb,4,requested,e->number,d->slot);return;}
+            }else count=camera_payload(p,requested);
             event(32,s->td[k].trb,count==requested?1:13,requested-count,
                   e->number,d->slot);return;
         }
@@ -296,6 +322,14 @@ static void generic_wire(void)
         last_transfer[j][i]=transfer_key(e);++transfers;unsigned actual=e->length;
         if(!i){
             if(e->kind==2){memcpy(request,d->setup,8);++control_count;}
+            else if(fixture_class==7&&e->kind==4&&request[0]==1&&request[1]==11){
+                assert(request[4]==1&&request[2]<=1&&!x->isoch.count);
+                mic_alt=request[2];mic_rate=0;
+            }
+            else if(fixture_class==7&&e->kind==3&&!e->direction){
+                assert(mic_alt&&e->length==3&&request[0]==0x22&&request[1]==1&&request[3]==1&&request[4]==0x82);
+                mic_rate=e->bounce[0]|e->bounce[1]<<8|e->bounce[2]<<16;
+            }
             else if(e->kind==3&&e->direction)actual=generic_control_data(e->bounce,e->length);
             else if(e->kind==3&&!e->direction&&fixture_class>=3&&request[0]==0x21&&request[1]==1){assert(e->length==34);memcpy(probe,e->bounce,34);}
         }else{
@@ -521,14 +555,14 @@ int main(int argc,char **argv)
         assert(!sunstone_usb_hid_mount(&state,1,0,1,extended_hid,extended_hid_bytes,66,input,NULL));
         assert(!state.layout&&!state.input&&!state.mounted);
     }
-    fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:6;
+    fixture_class=!strncmp(argv[1],"hid",3)?1:!strncmp(argv[1],"serial",6)?2:!strncmp(argv[1],"iso",3)?3:!strcmp(argv[1],"bulk")?4:!strcmp(argv[1],"mjpeg")?5:!strcmp(argv[1],"audio")?7:6;
     direct_write=!strcmp(argv[1],"serial-direct")||!strcmp(argv[1],"serial-stale");
     const struct os_usb_service_ops ops={.release=released,.write=write_serial,.changed=changed,.wake=wake,
         .enter=direct_write?client_enter:NULL,.leave=direct_write?client_leave:NULL,
         .control=os_usb_serial_native_control,.configured=os_usb_serial_native_configured,.cancel=os_usb_serial_native_cancel};os_usb_service_init(&ops,NULL);
     strange=!strcmp(argv[1],"serial-strange-value")?1:!strcmp(argv[1],"serial-strange-class")?2:
         !strcmp(argv[1],"serial-strange-stall")?3:!strcmp(argv[1],"serial-strange-address")?4:0;
-    make_configuration();device_speed=fixture_class==2?1:3;irq_model=1;setup();prepare();assert(a733_usb2_transport_init(&n));
+    make_configuration();device_speed=fixture_class==2||fixture_class==7?1:3;irq_model=1;setup();prepare();assert(a733_usb2_transport_init(&n));
     a733_usb2_set_input(&n,input,NULL);start_core();assert(os_usb_serial_native_start(a733_usb2_transport(&n))==1);
     if(!strcmp(argv[1],"address-space")){
         registers[0x440/4]=0; /* Keep the root port empty while testing admission. */
@@ -571,6 +605,34 @@ int main(int argc,char **argv)
     assert(!n.failed&&tuh_mounted(1)&&a733_xhci_device_count(&n.core)==1);
     assert(usb_writer&&usb_writer->id==1);
     assert(deferred_timers&&ready_batches); /* Removing either timer or ready export fails. */
+    if(fixture_class==7){
+        int16_t pcm[32];int received=0;
+        assert(usb_audio_present()&&usb_audio_start(0,44100)==-1&&!n.core.isoch.device);
+        assert(usb_audio_start(0,16000)==1);
+        for(unsigned k=0;k<10000&&received<32;k++){
+            assert(poll()>=0);
+            int r=usb_audio_read(pcm+received,32-received);assert(r>=0);received+=r;
+        }
+        assert(received==32&&pcm[0]==(int16_t)0x8281&&pcm[15]==pcm[0]&&pcm[31]==(int16_t)0xa2a1);
+        in_errors=1;
+        int r=0;
+        for(unsigned k=0;k<1000&&r>=0;k++){assert(poll()>=0);r=usb_audio_read(pcm,32);}
+        assert(r==USB_AUDIO_LOST&&n.core.isoch.count);
+        assert(usb_audio_stop()==0&&!n.core.isoch.requested&&mic_alt);
+        for(unsigned k=0;k<1000&&usb_audio_stop()==0;k++)assert(poll()>=0);
+        assert(usb_audio_stop()==1&&!mic_alt&&!n.core.isoch.count);
+        assert(usb_audio_start(0,16000)==1);
+        r=0;
+        for(unsigned k=0;k<1000&&!r;k++){assert(poll()>=0);r=usb_audio_read(pcm,32);}
+        assert(r>0&&mic_alt&&n.core.isoch.count&&n.core.isoch.requested);
+        hold_data=1;
+        registers[0x440/4]=(1u<<17);event(34,UINT64_C(1)<<24,1,0,0,0);
+        for(unsigned k=0;k<10000&&(n.core.devices[0].slot||n.core.announced||n.core.detaching);k++)assert(poll()>=0);
+        assert(disables==1&&!usb_audio_present()&&usb_audio_read(pcm,32)==-1);
+        assert(!n.core.isoch.device&&!n.core.isoch.td&&n.core.isoch.free_count==n.core.isoch.fresh);
+        puts("PASS UAC1 16 kHz capture, interval loss, drain, restart and removal during DMA");
+        return 0;
+    }
     if(fixture_class==1){
         for(unsigned k=0;k<10000&&!inputs&&!n.failed;++k)poll();assert(inputs==1&&!n.failed);
         if(hid_error)assert(!in_errors&&!clear_errors);

@@ -8,8 +8,19 @@ static struct {
     enum { IDLE, STARTING, RUNNING, STOPPING, FAILED } state;
     uint8_t index, stream;
     unsigned unread;
-    bool loss;
+    bool present, loss;
 } mic;
+
+/* A playback-only device can also have a feedback IN endpoint. */
+void tuh_audio_mount_cb(uint8_t index)
+{
+    if (index) return;
+    for (uint8_t s = 0; s < tuh_audio_stream_count(index); ++s)
+        if (tuh_audio_stream_direction(index, s) == TUH_AUDIO_STREAM_CAPTURE) mic.present = true;
+}
+
+int usb_audio_present(void) { return mic.present; }
+void usb_audio_lost(void) { mic.loss = true; }
 
 int usb_audio_start(uint8_t index, uint32_t rate)
 {
@@ -39,13 +50,16 @@ void tuh_audio_event_cb(uint8_t index, uint8_t stream, tuh_audio_event_t event, 
 {
     if (index != mic.index || stream != mic.stream || mic.state == IDLE) return;
     if (result != XFER_RESULT_SUCCESS || event == TUH_AUDIO_EVENT_XFER_FAILED) mic.state = FAILED;
-    else if (event == TUH_AUDIO_EVENT_START_COMPLETE) mic.state = RUNNING;
-    else if (event == TUH_AUDIO_EVENT_STOP_COMPLETE) mic.state = IDLE;
+    else if (event == TUH_AUDIO_EVENT_START_COMPLETE && mic.state == STARTING) mic.state = RUNNING;
+    else if (event == TUH_AUDIO_EVENT_STOP_COMPLETE && mic.state == STOPPING) mic.state = IDLE;
 }
 
 void tuh_audio_umount_cb(uint8_t index)
 {
-    if (index == mic.index) mic.state = IDLE;
+    if (index == mic.index) {
+        mic.present = false;
+        mic.state = IDLE;
+    }
 }
 
 void tuh_audio_capture_cb(uint8_t index, uint8_t stream, uint16_t bytes)
@@ -61,7 +75,8 @@ int usb_audio_read(int16_t *samples, unsigned capacity)
 {
     if (!samples || !capacity) return -1;
     if (mic.state == STARTING) return 0;
-    if (mic.state != RUNNING || mic.loss) return -1;
+    if (mic.state != RUNNING) return -1;
+    if (mic.loss) return USB_AUDIO_LOST;
     unsigned n = tuh_audio_read(mic.index, mic.stream, samples, capacity);
     mic.unread -= n;
     return (int)n;
@@ -71,6 +86,10 @@ int usb_audio_stop(void)
 {
     if (mic.state == IDLE) return 1;
     if (mic.state == FAILED) return -1;
-    if (mic.state == RUNNING && tuh_audio_stop(mic.index, mic.stream)) mic.state = STOPPING;
+    if (mic.state == RUNNING) {
+        int drained = usb_audio_drain();
+        if (drained != 1) return drained;
+        if (tuh_audio_stop(mic.index, mic.stream)) mic.state = STOPPING;
+    }
     return 0;
 }
