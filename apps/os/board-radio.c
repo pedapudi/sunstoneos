@@ -1484,9 +1484,30 @@ static void recover_failed(struct board_radio *r,unsigned kind)
     r->retry_kind=(uint8_t)(kind==RETRY_NETWORK&&atomic_load_explicit(&r->network_started,memory_order_relaxed)?
         RETRY_LINK:kind);
 }
+static void retry_reset(struct board_radio *r)
+{
+    r->conn_failures=0;r->auth_failures=0;
+#ifdef SUNSTONE_A733_OS
+    struct os_wifi_retry *retry=os_wifi_card_retry();
+    if(retry)*retry=(struct os_wifi_retry){0};
+#endif
+}
 static void recover_schedule_backoff(struct board_radio *r,uint64_t now)
 {
-    r->recover_backoff_until=recover_deadline(r,now,retry_wait_us(r,r->retry_kind));
+#ifdef SUNSTONE_A733_OS
+    struct os_wifi_retry *retry=(r->retry_kind==RETRY_AUTH||r->retry_kind==RETRY_CONNECT)?os_wifi_card_retry():NULL;
+    if(retry){
+        r->conn_failures=retry->refused;r->auth_failures=retry->auth_failed;
+    }
+#endif
+    uint64_t wait=retry_wait_us(r,r->retry_kind);
+#ifdef SUNSTONE_A733_OS
+    if(retry){
+        *retry=(struct os_wifi_retry){now+wait,r->conn_failures,r->auth_failures};
+        wait=os_wifi_card_ready(now)-now;
+    }
+#endif
+    r->recover_backoff_until=recover_deadline(r,now,wait);
     r->recover_step_deadline=0;
     r->recover=RECOVER_BACKOFF;
     r->stage=CONNECTING;
@@ -1757,6 +1778,14 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         if(r->config.associate&&!station_configured()){r->retry_kind=RETRY_NETWORK;return publish(r,BOARD_RADIO_PENDING);}
         if(r->config.associate&&!r->recover_rescan&&!assoc_build(r))r->recover_rescan=1; /* the profile was forgotten */
         if(r->recover_rescan&&r->config.associate){
+#ifdef SUNSTONE_A733_OS
+            /* A profile may have been removed while the owner waited. */
+            const uint64_t ready=os_wifi_card_ready(now);
+            if(ready>now){
+                r->recover_backoff_until=recover_deadline(r,now,ready-now);
+                return publish(r,BOARD_RADIO_PENDING);
+            }
+#endif
             r->cand_found=0;r->cand_rsn_bytes=0;r->cand_kbit=0;
             r->seen_card=-1;r->seen_mask=0;r->seen_full=0; /* this full scan refreshes the set */
             const uint64_t span=r->config.scan_timeout_us?r->config.scan_timeout_us:r->config.association_timeout_us;
@@ -1817,7 +1846,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
         }
         if(r->station.wifi.link==AIC8800_WIFI_ASSOCIATED_OPEN){
             if(a733_radio_authorize_open(&r->station,r->config.target.connection_authority)){
-                r->conn_failures=0;r->auth_failures=0;
+                retry_reset(r);
                 r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
                 r->event_ready=1;
             }else recover_retry_if_idle(r);
@@ -1849,7 +1878,7 @@ static enum board_radio_result recover_poll(struct board_radio *r,uint64_t now,e
                 return recover_disconnect(r,now);
             }
             if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
-                r->conn_failures=0;r->auth_failures=0;
+                retry_reset(r);
                 r->recover_step_deadline=0;r->recover=RECOVER_RESUME;
                 r->event_ready=1;
             }
@@ -2130,7 +2159,7 @@ static enum board_radio_result poll_once(struct board_radio *r)
         if(!authorized&&(now>=r->operation_deadline||r->station.supplicant.state==AIC8800_SUPPLICANT_FAILED||
            (r->station.wifi.link!=AIC8800_WIFI_SECURITY_PENDING&&r->station.wifi.link!=AIC8800_WIFI_SECURED)))
             return acquire_retry(r,now,result,r->address_started?RETRY_LINK:RETRY_AUTH);
-        if(authorized){r->conn_failures=0;r->auth_failures=0;}
+        if(authorized)retry_reset(r);
         if(r->config.associate){
             if(r->station.wifi.link==AIC8800_WIFI_SECURED&&r->station.supplicant.state==AIC8800_SUPPLICANT_AUTHORIZED){
                 /* Authorized. The trace keeps the slowest confirmation. Without the address stage this is the end. */

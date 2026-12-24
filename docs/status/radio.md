@@ -142,6 +142,12 @@ queue. The host check verifies that a delayed ARP reply cannot release
 an old echo and that the listener accepts a fresh connection after DHCP
 succeeds. A live reconnect still needs a fresh SSH command at the new lease.
 
+After a connection refusal or failed handshake, the radio delays retries
+for that profile and scans for other saved networks. If all profiles are
+waiting, it sleeps until the earliest retry. The [host check](../../checks/board-radio-status.c)
+covers two visible networks with independent retry delays. A fresh SSH
+command through the alternative network still needs a board test.
+
 If the link drops again after authorization but before the network resumes,
 the owner keeps the interface offline, retires the keys and scans again
 after the link retry delay. In the [host model](../../checks/board-radio.c),

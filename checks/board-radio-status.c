@@ -91,11 +91,36 @@ static void check_join(void)
     assert(radio.join_saved&&replacements==5&&last_join_channels(&radio)==3);
 }
 
+/* Both networks stay visible. The preferred profile fails, then the alternative fails a second later. */
+static void check_retry(void)
+{
+    const uint8_t lab[]="lab",alt[]="alt";
+    int rank;
+    radio.station.deadline=radio.config.startup_deadline_us=UINT64_MAX;
+    assert(os_wifi_card_match(alt,3,&rank)==1&&rank<0);
+    recover_failed(&radio,RETRY_AUTH);
+    recover_schedule_backoff(&radio,clock_us);
+    assert(radio.recover_backoff_until==clock_us&&os_wifi_card_match(lab,3,&rank)<0);
+    assert(os_wifi_card_match(alt,3,&rank)==1&&os_wifi_card_select(1));
+    recover_failed(&radio,RETRY_AUTH);
+    recover_schedule_backoff(&radio,clock_us+1000000);
+    assert(radio.auth_failures==1&&radio.recover_backoff_until==clock_us+10000000);
+    assert(os_wifi_card_match(alt,3,&rank)<0);
+    clock_us=radio.recover_backoff_until;
+    assert(os_wifi_card_ready(clock_us)==clock_us&&os_wifi_card_match(alt,3,&rank)<0);
+    assert(os_wifi_card_match(lab,3,&rank)==0&&os_wifi_card_select(0));
+    recover_failed(&radio,RETRY_AUTH);
+    recover_schedule_backoff(&radio,clock_us);
+    assert(os_wifi_card_retry()->until_us==clock_us+20000000&&radio.recover_backoff_until==clock_us+1000000);
+}
+
 int main(void)
 {
     uint8_t profile[OS_WIFI_CARD_BYTES]="SSWIFIC1";
     profile[8]=profile[16]=1;profile[20]=3;memcpy(profile+32,"lab",3);
     assert(os_wifi_card_load("test",profile));
+    memcpy(profile+32,"alt",3);
+    assert(os_wifi_card_load("z",profile));
     os_wifi_card_loaded();assert(os_wifi_card_select(0));
     radio.cand_found=1;radio.cand_frequency=2412;
     radio.stage=ONLINE;
@@ -178,7 +203,8 @@ int main(void)
     radio.recover=RECOVER_NONE;
     publish_status(&radio,WIFI_STATE);
     assert(snapshot.phase==OS_WIFI_STOPPED&&snapshot.cause==OS_WIFI_RADIO_FAILED&&!snapshot.address);
+    check_retry();
     os_wifi_card_release();
-    puts("PASS board radio status: lease, live sample, channel move, remembered join, clean stop and fault");
+    puts("PASS board radio status: lease, live sample, channel move, remembered join, profile backoff, clean stop and fault");
     return 0;
 }

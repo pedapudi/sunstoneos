@@ -14,6 +14,7 @@ static atomic_uint state;
 struct network {
     uint8_t record[OS_WIFI_RECORD_BYTES];
     int32_t priority;
+    struct os_wifi_retry retry;
     char name[OS_WIFI_NAME_BYTES];
 };
 static struct network *profiles;
@@ -92,6 +93,7 @@ int os_wifi_card_load(const char *name, const uint8_t record[OS_WIFI_CARD_BYTES]
     staged = list;
     struct network *n = &staged[staged_count++];
     memcpy(n->record, record, sizeof n->record);
+    n->retry = (struct os_wifi_retry){0};
     n->priority = os_wifi_card_priority(record);
     memcpy(n->name, name, strlen(name) + 1);
     return 1;
@@ -121,13 +123,29 @@ static int compare(const struct network *a, const struct network *b)
     return strcmp(b->name, a->name);
 }
 
+struct os_wifi_retry *os_wifi_card_retry(void)
+{
+    return selected < 0 ? NULL : &profiles[selected].retry;
+}
+
+uint64_t os_wifi_card_ready(uint64_t now)
+{
+    uint64_t first = count ? UINT64_MAX : now;
+    for (int i = 0; i < count; ++i) {
+        uint64_t until = profiles[i].retry.until_us;
+        if (until <= now) { profiles[i].retry.until_us = 0; first = now; }
+        else if (until < first) first = until;
+    }
+    return first;
+}
+
 int os_wifi_card_match(const uint8_t *ssid, size_t bytes, int *preference)
 {
     /* After the loader publishes the snapshot only the radio owner uses or releases it. */
     int best = -1;
     for (int i = 0; i < count; ++i) {
         const uint8_t *r = profiles[i].record;
-        if (bytes == r[20] && !memcmp(r + 32, ssid, bytes) &&
+        if (!profiles[i].retry.until_us && bytes == r[20] && !memcmp(r + 32, ssid, bytes) &&
             (best < 0 || compare(&profiles[i], &profiles[best]) > 0)) best = i;
     }
     if (best >= 0)
@@ -191,6 +209,7 @@ int os_wifi_card_update(const struct os_wifi_update *u)
         memcmp(pmk, u->record + 64, 32);
     memcpy(profiles[i].record, u->record, sizeof profiles[i].record);
     strcpy(profiles[i].name, u->name);
+    profiles[i].retry = (struct os_wifi_retry){0};
     profiles[i].priority = os_wifi_card_priority(u->record);
     preferred = i;
     /* Keep the existing association when it already uses this SSID and PMK. */
