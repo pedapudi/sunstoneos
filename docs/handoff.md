@@ -14,6 +14,7 @@ four 2048 × 1080 HEVC pictures across three calls on one open. FFmpeg decoded t
 without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
+[Device and software constraints](reviews/device-constraints.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
 For a first application, follow the [programming guide](application-guide.md)
@@ -93,9 +94,10 @@ Port 3-1 proved boot-once. Its independent power-on check remains open.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The XIAO ESP32-S3
 serial interface mounted on port 2 and the keyboard on port 3 together.
-The runner confirmed source off on return. Check the shared current budget
-before further hub runs. The direct serial
-exchange on 3-3 reset the XIAO. The inventory check leaves it alone.
+The runner confirmed source off on return. The revised [USB2 accounting](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
+has host coverage only. Check the actual port bitmap and declared loads
+during the next inventory. The direct serial exchange on 3-3 reset the
+XIAO. The inventory check leaves it alone.
 Keep default USB power on both boards.
 The [6 W profile](typec.md#bounded-pd-and-displayport-profile) has
 model coverage. It needs measurements at the connector under load and

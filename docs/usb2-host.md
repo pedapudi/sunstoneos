@@ -962,40 +962,38 @@ host.
 
 ## Bus-powered hubs stay within the upstream current budget
 
-The OS sets `bus_powered_hubs` to admit USB2 hubs whose configuration
-descriptor reports bus power (`bmAttributes` 0x80). The adapter applies the
-current limits of USB 2.0 sections 7.2.1 and 11.13 to every USB2 device:
+The host checks two different quantities. The Type-C owner publishes the current
+available at the board connector. Each USB2 configuration declares a load in
+2 mA units, up to 500 mA. These declarations cannot measure actual current.
+See [USB 2.0](https://www.usb.org/document-library/usb-20-specification)
+§§7.2.1 and 11.13, including Table 11-12.
 
-- **Upstream current.** A root-port device may draw at most 500 mA, and at most
-  the qualified Type-C source current. A port of a self-powered hub supplies
-  500 mA and a port of a bus-powered hub supplies one unit load, 100 mA. A
-  configuration whose `bMaxPower` exceeds its port's supply is refused before
-  SET_CONFIGURATION.
-- **Bus-powered hub total.** The hub's configuration current excludes its
-  downstream ports, each of which may draw 100 mA. The host reserves the larger of
-  `bMaxPower` (converted to mA) and `bHubContrCurrent` for the hub. That
-  amount plus 100 mA per port must fit within the upstream supply. A seven-port
-  bus-powered hub on the root port therefore fails, and a bus-powered hub below
-  another bus-powered hub fails for any port count.
-- **Reported status.** Standard GET_STATUS must report the same power source as
-  the configuration descriptor. Class hub GET_STATUS must report no
-  over-current. Its Local Power Source bit describes a local supply, so a
-  bus-powered hub may report either value.
+The board supplies the USB2 default of 500 mA until an explicit
+[PD agreement](typec.md#bounded-pd-and-displayport-profile) takes effect.
+An offer alone adds no capacity. The agreement applies only to the directly
+connected partner. A smaller agreement wakes the host to check existing and
+pending reservations. If they no longer fit, the host stops, retains the DMA
+buffers and withdraws power. A disconnect follows normal xHCI teardown.
 
-The [3-1 inventory](status/usb.md) identified a USB2 hub `17ef:103a` with
-no external supply despite a self-power report. Its
-[reported layout](https://github.com/mvp/uhubctl/issues/561) has four sockets
-and a fifth port for an internal function. Under [USB 2.0](https://www.usb.org/document-library/usb-20-specification)
-§§7.2.1.1 and 11.13, the driver reserves 100 mA for the controller and
-internal function together. It requires a descriptor marking only port 5
-non-removable and gives it no extra current. Each external port gets a
-100 mA configuration limit. A different layout or controller demand over
-100 mA stops admission. This profile has host coverage only. The physical
-hub's removable mask and the devices' declared currents remain unverified.
+For a hub running on upstream power, the OS requires `bus_powered_hubs` and
+uses the full `DeviceRemovable` bitmap to budget the ports.
 
-These rules use descriptor and status values and the known supply path. They do not measure current
-or establish that a hub's power switching works, and the Type-C source must
-still be qualified for the total load.
+- Reserve the larger of the hub's `bMaxPower` in mA and `bHubContrCurrent`.
+- Reserve 100 mA for every external socket, including empty ones. Each device
+  must fit its socket. An unused socket cannot increase another socket's limit.
+- Built-in functions share the remainder. Count each declared load once from
+  configuration discovery until detach. A zero declaration adds no extra load.
+
+A hub running on local power allows up to 500 mA per USB2 port. A bus-powered
+hub cannot feed another bus-powered hub. A bus-only hub must declare nonzero
+current. For a dual-supply hub, device GET_STATUS selects the active supply.
+A hub that declares only local power must have it. Hub over-current stops admission.
+
+The [3-1 hub](status/usb.md) `17ef:103a` reports local power despite having
+no external input. The driver overrides only its supply classification.
+If neither hub field declares a load, the driver reserves one 100 mA unit for
+the controller as a precaution. The same port accounting applies to every layout.
+The physical hub's port bitmap and declared loads still need verification.
 
 ## An isochronous IN stream
 
@@ -1197,9 +1195,11 @@ oldest queued TD, the Event Ring Full code on the endpoint, retention 100 ms aft
 and an owner gap longer than that bound whose waiting events are processed first.
 
 Refusal cases cover hubs beyond a selected depth of one or two, unadmitted
-bus power, a seven-port bus-powered hub, an over-budget leaf and a mismatched
-power status. They also cover nested bus-powered hubs and an over-budget
-self-powered hub. Each case checks the stage at which the refusal occurs, and whether
+bus power, a seven-port hub on default power, an over-budget leaf and loss
+of a required local supply. A nine-port hub checks the second bitmap byte,
+sharing between built-in functions and reuse after detach. Other cases
+distinguish a PD offer from a contract and reduce an active agreement.
+They also cover nested bus-powered hubs and an over-budget self-powered hub. Each case checks the stage at which the refusal occurs, and whether
 the host gives up the device or ends. The adapter and core also compile for AArch64.
 `checks/a733-xhci-detach.py` adds a core case in which a second-tier hub owns a
 higher record than its child and teardown still disables the child first.

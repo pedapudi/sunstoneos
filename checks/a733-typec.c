@@ -211,6 +211,7 @@ unsigned typec_native_check(void)
         if(typec_fault_case==20)assert(typec_pd_ack==4);
         assert(a733_typec_snapshot(&port.provider,&token,typec_test_time+1000)==1);
         assert(token.pd_ma==(typec_fault_case==20?1200u:typec_fault_case==21?900u:0u));
+        assert(atomic_load(&port.provider.usb2_ma)==(token.pd_ma?token.pd_ma:500u));
         assert(a733_typec_validate(&port.provider,&token,typec_test_time+1000)==1);
         struct a733_typec_dp_token dp;
         assert(a733_typec_dp_snapshot(&port.provider,&dp,typec_test_time+1000)==0);
@@ -396,6 +397,7 @@ unsigned typec_native_check(void)
         for(unsigned k=0;k<40000&&port.provider.state!=A733_TYPEC_LOOK;k++){sleep_to_next();assert(service(1)>=0);}
         struct a733_typec_token none={.owner=123};
         assert(port.provider.state==A733_TYPEC_LOOK&&port.provider.dropped[6]==turn&&atomic_load(&port.output_state)==1);
+        assert(!atomic_load(&port.provider.usb2_ma));
         assert(a733_typec_snapshot(&port.provider,&none,typec_test_time+1000)==0&&none.owner==123&&a733_typec_live(&port.provider)==1);
         paced(100000);
         assert(port.provider.state==A733_TYPEC_LOOK&&port.provider.wait_until==UINT64_MAX&&port.provider.wait_irq);

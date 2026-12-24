@@ -79,11 +79,12 @@ uint32_t a733_typec_diagnostic(void)
 /* The provider task is the only writer of its publication, so it reads it here without the publication lock. */
 static void typec_host_notify(void)
 {
-    static unsigned told;
+    static unsigned told,pd_ma;
     const struct a733_typec *s=&board.typec.provider;
     const unsigned now=(s->published.provider?1u:0u)|(atomic_load_explicit(&s->revoked,memory_order_acquire)?2u:0u);
-    if(now&~told&&board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
-    told=now;
+    if(((now&~told)||s->published.pd_ma!=pd_ma)&&board.handles[BOARD_SLOT_USB2])
+        xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
+    told=now;pd_ma=s->published.pd_ma;
 }
 void os_typec_irq(void)
 {

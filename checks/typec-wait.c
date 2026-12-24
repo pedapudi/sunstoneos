@@ -26,12 +26,13 @@ static unsigned critical;
 #define taskYIELD() ((void)0)
 static void vTaskDelay(unsigned t) { (void)t; assert(0); }
 static unsigned ulTaskNotifyTake(int clear, uint32_t t) { (void)clear; (void)t; assert(0); return 0; }
-static void xTaskNotifyGive(TaskHandle_t t) { (void)t; }
+static unsigned notifications;
+static void xTaskNotifyGive(TaskHandle_t t) { (void)t; ++notifications; }
 static void vTaskNotifyGiveFromISR(TaskHandle_t t, BaseType_t *w) { (void)t; *w = pdTRUE; }
 #define OS_NO_DEADLINE_US (UINT64_MAX/24)
 enum { BOARD_SERVICE_PMIC, BOARD_SERVICE_USB0, BOARD_SERVICE_TYPEC, BOARD_SERVICE_POWER };
 enum { A733_TWI_IDLE, A733_TWI_BEGIN, A733_TWI_WAIT };
-struct a733_typec { uint64_t wait_until; unsigned wait_irq; struct { uint64_t provider; } published; atomic_uint revoked; };
+struct a733_typec { uint64_t wait_until; unsigned wait_irq; struct { uint64_t provider; unsigned pd_ma; } published; atomic_uint revoked; };
 struct a733_typec_native { struct a733_typec provider; struct { unsigned state; } bus; uint32_t rate_hz; };
 static struct { struct a733_typec_native typec; TaskHandle_t handles[BOARD_SLOT_COUNT]; } board;
 static void a733_typec_revoke(struct a733_typec *s) { atomic_store(&s->revoked, 1); }
@@ -87,6 +88,15 @@ static void run(const char *name, unsigned busy, unsigned fault, unsigned pendin
 }
 int main(void)
 {
+    board.handles[BOARD_SLOT_USB2]=&board;
+    board.typec.provider.published.provider=1;
+    typec_host_notify();
+    board.typec.provider.published.pd_ma=1200;
+    typec_host_notify();typec_host_notify();
+    assert(notifications==2);
+    board.typec.provider.published.pd_ma=400;
+    typec_host_notify();
+    assert(notifications==3);
     run("armed-at-once", 0, 0, 0, 0);
     run("pins-busy-twice-around-a-preemption", 2, 0, 0, 1500);
     run("pins-busy-10-ms", 200, 0, 0, 0);

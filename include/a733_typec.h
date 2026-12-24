@@ -75,6 +75,9 @@ struct a733_typec {
     struct a733_typec *self;
     struct a733_typec_config config;
     atomic_uint entered,publishing,revoked;
+    /* Current available to the USB2 host in mA. Zero between attachments.
+     * Like power_until, this is published by the CC owner. */
+    atomic_uint usb2_ma;
     atomic_uint_fast64_t progress_until,power_until;
     struct a733_typec_token published;
     struct a733_typec_dp_token dp_published;

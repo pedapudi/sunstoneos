@@ -67,8 +67,15 @@ static int unused_half_write(void *v,uintptr_t a,uint16_t value){(void)v;(void)a
 static int unused_prepare(void *v,uint64_t d){(void)v;(void)d;assert(0);return -1;}
 static int unused_vbus(void *v,unsigned on,uint64_t d){(void)v;(void)on;(void)d;assert(0);return -1;}
 static int unused_irq(void *v,unsigned *out,uint64_t d){(void)v;(void)out;(void)d;assert(0);return -1;}
+static unsigned contract_ma;
 static void observe_role(void)
-{if(!atomic_load(&role.revoked)){role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,1,0};atomic_store(&role.power_until,m.now+A733_TYPEC_FRESH_US);}}
+{
+    if(!atomic_load(&role.revoked)){
+        role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,1,contract_ma};
+        atomic_store(&role.usb2_ma,contract_ma?contract_ma:500u);
+        atomic_store(&role.power_until,m.now+A733_TYPEC_FRESH_US);
+    }
+}
 static void setup(void)
 {
     pmic_model_setup(&m);
@@ -86,7 +93,7 @@ static void setup(void)
     *pmic_model_word(&m,0x06a0c140)=2;*pmic_model_word(&m,0x06a0c144)=1u<<24;*pmic_model_word(&m,0x06a0c14c)=4;
     const struct a733_typec_config tc={.ops={pmic_model_outside,pmic_model_now,current,unused_prepare,current,unused_vbus,unused_irq,0},
         .context=&m,.bus=&bus,.owner=70,.generation=71,
-        .source_min_mv=5000,.source_max_mv=5100,.source_ma=500,.zero_threshold_max_mv=800,.device_id=0x80};
+        .source_min_mv=5000,.source_max_mv=5100,.usb2_only=1,.source_ma=has("pd-")?1200:500,.zero_threshold_max_mv=800,.device_id=0x80};
     assert(a733_typec_init(&role,&tc));observe_role();
     struct a733_usb2_platform_config c={.owner=99,.identity=88,
         .pck_client=2,.fabric={0,0x83000002,0x84000001},.fabric_hz={24000000,200000000,200000000},.revision=0x3139302a};
@@ -118,6 +125,7 @@ static uint8_t *cpu(uint64_t pa,size_t bytes)
 enum { HUB=1,MSC,HID,ACM,CANDLELIGHT,ECM };
 struct dev {
     unsigned kind,speed,present,port,bus_powered,self_reported,max_power,protocol,ports;
+    uint8_t fixed[32];
     struct dev *parent,*child[UINT8_MAX+1];
     unsigned status[UINT8_MAX+1],change[UINT8_MAX+1],configured,alternate[4],slot;
     uint8_t setup[8],data[512];unsigned data_len;
@@ -378,8 +386,7 @@ static int request(struct dev *d)
         const uint8_t prefix[]={ (uint8_t)total,0x29,(uint8_t)d->ports,0x49,0,10,has("controller-budget")?150:0 };
         d->data_len=length<total?length:total;
         memcpy(d->data,prefix,sizeof(prefix));
-        memset(d->data+7,0,map);memset(d->data+7+map,UINT8_MAX,map);
-        if(has("lenovo")&&!has("budget"))d->data[7]=0x20;
+        memcpy(d->data+7,d->fixed,map);memset(d->data+7+map,UINT8_MAX,map);
     }else if(d->kind==HUB&&s[0]==0xa0&&s[1]==0){d->data_len=4;memset(d->data,0,4);}
     else if(d->kind==HUB&&s[0]==0xa3&&s[1]==0){
         d->data_len=4;put32(d->data,d->status[index]|(uint32_t)d->change[index]<<16);
@@ -1138,16 +1145,54 @@ int main(int argc,char **argv)
     if(has("bus-")){
         /* Bus-powered root-port hub; USB 2.0 section 7.2.1 budgets. */
         root=make(HUB,3,NULL,0);root->bus_powered=1;root->self_reported=0;root->max_power=100;
-        if(has("lenovo")){root->bus_powered=0;root->self_reported=1;root->ports=5;if(has("heavy"))root->max_power=102;}
+        if(has("lenovo")){
+            root->bus_powered=0;root->self_reported=1;root->ports=5;
+            if(!has("budget"))root->fixed[0]=BIT(2);
+            if(has("heavy"))root->max_power=102;
+        }
+        if(has("dual"))root->bus_powered=0; /* Local supply absent. */
+        if(has("compound")){
+            /* Populate two of five internal ports on different bitmap bytes. Four sockets remain external. */
+            root->ports=9;root->fixed[0]=BIT(1)|BIT(3)|BIT(4)|BIT(7);root->fixed[1]=BIT(1);
+            root->max_power=40;
+            struct dev *first=make(HID,1,root,1),*last=make(HID,1,root,9);
+            first->max_power=20;last->max_power=has("excess")?42:40;
+            finish_devices();start_core();attach_root();
+            if(has("excess"))given_up();
+            else for(unsigned i=0;i<60000&&hid_attached<2&&!n.failed;++i)poll();
+            assert(!n.failed&&first->configured&&last->configured==!has("excess")&&hid_attached==(has("excess")?1u:2u));
+            if(has("excess")){
+                unplug_child(root,1);
+                for(unsigned i=0;i<30000&&first->slot;++i)assert(poll()>=0);
+                assert(!first->slot);
+                unplug_child(root,9);given_up();replug_child(root,9);until_mounted();assert(last->configured);
+            }
+            puts(has("excess")?"PASS a 2 mA excess is refused until a sibling leaves":
+                "PASS two built-in functions share the remaining 60 mA across bitmap bytes");return 0;
+        }
+        if(has("pd-")){
+            /* Contract follows host startup. Standard bMaxPower cannot describe the whole tree. */
+            root->ports=5;root->fixed[0]=BIT(3);
+            struct dev *built_in=make(HID,1,root,3);built_in->max_power=200;
+            finish_devices();start_core();contract_ma=has("offer")?0:700;attach_root();
+            if(!contract_ma){given_up();assert(!built_in->configured&&root->status_read&&(root->status[3]&256));}
+            else{
+                until_mounted();assert(built_in->configured);
+                contract_ma=690;retained();assert(atomic_load(&role.revoked));
+            }
+            puts(has("offer")?"PASS the offer alone grants no extra current":
+                "PASS the 700 mA agreement covers the hub until the contract drops to 690 mA");return 0;
+        }
         if(has("bus-budget"))root->ports=7;
-        if(has("status-mismatch"))root->self_reported=1;
+        if(has("status-mismatch")){root->bus_powered=0;root->max_power=0;}
+        if(has("invalid-zero"))root->max_power=0;
         struct dev *leaf;
         if(has("nested")){/* not reached: nested cases above */}
         if(has("bus-self-tier")){
             n.hub_tiers=2;struct dev *h=make(HUB,3,root,1);h->self_reported=1;h->max_power=has("heavy")?200:100;
             leaf=make(MSC,3,h,2);leaf->max_power=500;
         }else if(has("bus-bus-tier")){
-            n.hub_tiers=2;struct dev *h=make(HUB,3,root,1);h->bus_powered=1;h->max_power=0;h->ports=1;leaf=make(HID,1,h,1);
+            n.hub_tiers=2;struct dev *h=make(HUB,3,root,1);h->bus_powered=1;h->ports=1;leaf=make(HID,1,h,1);
         }else{leaf=make(HID,1,root,1);leaf->max_power=has("leaf-power")?200:100;}
         finish_devices();start_core();attach_root();
         if(has("leaf-power")){
@@ -1157,12 +1202,13 @@ int main(int argc,char **argv)
             if(!powered||leaf->configured)FAIL("refused at the wrong stage");
             puts("PASS a leaf drawing more than its port supplies is given up before its configuration; the host keeps running");return 0;
         }
-        if(has("refused")||has("budget")||has("status-mismatch")||has("bus-bus-tier")||has("heavy")){
+        if(has("refused")||has("invalid-zero")||has("budget")||has("status-mismatch")||has("bus-bus-tier")||has("heavy")){
             retained();
             /* Where each rule applies: hub configuration descriptor, device
              * status, hub descriptor (no port powered) or leaf configuration. */
             struct dev *h=root->child[1]&&root->child[1]->kind==HUB?root->child[1]:root;
-            unsigned at_config=has("refused")||has("heavy"),at_status=has("status-mismatch"),at_ports=has("budget")||has("bus-bus-tier");
+            unsigned at_config=has("refused")||has("invalid-zero")||has("bus-self-tier-heavy"),at_status=has("status-mismatch");
+            unsigned at_ports=has("budget")||has("bus-bus-tier")||has("lenovo-heavy");
             unsigned powered=0;for(unsigned p=1;p<8;++p)powered|=h->status[p]&256;
             if((at_config&&h->configured)||((at_status||at_ports)&&(!h->configured||powered))||
                (h!=root&&!root->configured))FAIL("refused at the wrong stage");

@@ -191,19 +191,6 @@ static struct a733_usb2_hub *parent_hub(unsigned record)
     for(unsigned i=0;slot&&i<a733_xhci_device_count(&host->core);++i)if(host->core.devices[i].slot==slot)return hub_record(i);
     return NULL;
 }
-/* USB 2.0 section 7.2.1: a root or self-powered hub port supplies five unit
- * loads (500 mA), a bus-powered hub port one. The root is also bounded by the
- * qualified Type-C source. */
-static unsigned upstream_ma(unsigned record)
-{
-    const struct a733_usb2_hub *h=parent_hub(record);
-    unsigned source=host->platform.typec->config.source_ma;
-    if(!host->core.devices[record].parent)return source<500?source:500;
-    /* Port 5 of the four-socket hub shares the controller's unit load.
-     * No extra current is available to configure an internal function. */
-    if(h&&h->upstream_only&&host->core.devices[record].parent_port==5)return 0;
-    return !h?0:h->bus_powered?100:500;
-}
 /* USB 2.0 sections 11.13.4 and 11.23.2.1 include hub bit zero. */
 static unsigned hub_bitmap_bytes(unsigned ports)
 {return ports/8+1;}
@@ -213,12 +200,62 @@ static void hub_set(uint8_t *bitmap,unsigned port)
 {bitmap[port/8]|=(uint8_t)(1u<<(port%8));}
 static void hub_clear(uint8_t *bitmap,unsigned port)
 {bitmap[port/8]&=(uint8_t)~(1u<<(port%8));}
-static int hub_allocate_ports(struct a733_usb2_hub *hub,unsigned ports)
+static uint8_t *hub_fixed_ports(const struct a733_usb2_hub *h)
+{return h->port_bits+3*hub_bitmap_bytes(h->ports);}
+static int hub_allocate_ports(struct a733_usb2_hub *h,unsigned ports,const uint8_t *fixed)
 {
-    hub->port_bits=usb_host_zalloc(3*hub_bitmap_bytes(ports));
-    if(!hub->port_bits)return 0;
-    hub->ports=ports;
+    const unsigned bytes=hub_bitmap_bytes(ports);
+    h->port_bits=usb_host_zalloc((fixed?4:3)*bytes);
+    if(!h->port_bits)return 0;
+    h->ports=ports;
+    if(fixed)memcpy(hub_fixed_ports(h),fixed,bytes);
     return 1;
+}
+/* USB 2.0 §§7.2.1 and 11.13. External sockets each have a reserved unit
+ * load. Built-in functions share the remainder. A function included in the
+ * hub's own declaration reports zero. Count pending configurations too,
+ * skipping the candidate on the second read of its configuration. */
+static unsigned hub_demand(const struct a733_usb2_hub *h,unsigned skip)
+{
+    unsigned ma=h->reserved_ma,slot=host->core.devices[h->record-1].slot;
+    for(unsigned i=0;i<a733_xhci_device_count(&host->core);++i){
+        const struct a733_xhci_device *d=&host->core.devices[i];
+        if(i!=skip&&d->parent==slot&&!d->detach&&d->port_ready&&d->parent_port<=h->ports&&
+           hub_bit(hub_fixed_ports(h),d->parent_port))
+            ma+=2u*host->descriptors[i].configuration_prefix[8];
+    }
+    return ma;
+}
+static unsigned hub_supply(const struct a733_usb2_hub *h)
+{
+    /* PD is between the board and its direct partner only. */
+    return host->core.devices[h->record-1].parent?500:host->root_ma;
+}
+static int usb2_power_fits(unsigned record,unsigned ma)
+{
+    const struct a733_xhci_device *d=&host->core.devices[record];
+    if(!host->root_ma||ma>500)return 0; /* bMaxPower describes standard USB2, even under PD. */
+    if(!d->parent)return ma<=host->root_ma;
+    const struct a733_usb2_hub *h=parent_hub(record);
+    if(!h||!d->parent_port||d->parent_port>h->ports)return 0;
+    if(!h->bus_powered)return 1;
+    if(!hub_bit(hub_fixed_ports(h),d->parent_port))return ma<=100;
+    return hub_demand(h,record)+ma<=hub_supply(h);
+}
+/* A smaller agreement can invalidate a live configuration. Withdrawal
+ * (zero) is a disconnect, handled by normal xHCI teardown. */
+static int root_power_fits(struct a733_usb2_native *n)
+{
+    const struct a733_typec *tc=n->platform.typec;
+    unsigned ma=atomic_load_explicit(&tc->usb2_ma,memory_order_acquire);
+    if(ma>tc->config.source_ma)ma=tc->config.source_ma;
+    if(ma==n->root_ma)return 1;
+    unsigned previous=n->root_ma;n->root_ma=ma;
+    if(!ma||ma>previous||!n->descriptors)return 1;
+    const struct a733_xhci_device *d=&n->core.devices[0];
+    if(!d->port_ready||d->detach||d->speed==4)return 1;
+    const struct a733_usb2_hub *h=hub_record(0);
+    return (h&&h->bus_powered&&h->ports?hub_demand(h,0):2u*n->descriptors[0].configuration_prefix[8])<=ma;
 }
 static int hub_connected(const struct a733_usb2_hub *hub,unsigned port)
 {
@@ -403,7 +440,7 @@ static int prepare_device_tables(struct a733_usb2_native *n)
 int a733_usb2_host_poll(struct a733_usb2_native *n)
 {
     uint64_t now;if(n!=host||!clock_now(&now)){lost();return -1;}
-    if(host->read_device&&now>=host->read_deadline){lost();return -1;}
+    if(!root_power_fits(n)||(host->read_device&&now>=host->read_deadline)){lost();return -1;}
     for(unsigned i=0;i<hub_count(host);++i){
         struct a733_usb2_hub *h=&host->hubs[i];
         if(h->present&&h->status_deferred&&now>=h->power_good_deadline&&host->core.devices[h->record-1].hub_configured){
@@ -656,7 +693,7 @@ static int control_response(const struct a733_xhci_notice *e)
             if(device->speed!=4||bytes!=12||p[0]!=12||p[1]!=0x2a||!p[2]||p[2]>15||
                chars&~31u||(chars&3)>1||((chars>>3)&3)>1||p[7]>10||le16(p+8)>400||
                rem&~((2u<<p[2])-2))return 0;
-            if(hub_bitmap_bytes(p[2])>hub->packet||!hub_allocate_ports(hub,p[2]))return 0;
+            if(hub_bitmap_bytes(p[2])>hub->packet||!hub_allocate_ports(hub,p[2],NULL))return 0;
             hub->ttt=0;hub->power_good_2ms=p[5];
             hub->hdr_latency=p[7];hub->delay_ns=le16(p+8);hub->configure_pending=1;return 1;
         }
@@ -665,34 +702,38 @@ static int control_response(const struct a733_xhci_notice *e)
             if(p[0]!=total||p[1]!=0x29||!p[2]||chars&~255u||(chars&3)>1||((chars>>3)&3)>1||
                bitmap>hub->packet||(p[7]&1))return 0;
             if(hub->protocol==2&&!hub->alt_selected)return 0;
-            /* Reserve the larger of bMaxPower and bHubContrCurrent for the hub
-             * itself, then a unit load per downstream port (USB 2.0 section 11.13). */
-            unsigned controller_ma=hub->max_power_ma>p[6]?hub->max_power_ma:p[6];
-            if(hub->bus_powered){
-                const struct a733_usb2_hub *parent=parent_hub(n->control_device);
-                unsigned external=p[2];
-                if(hub->upstream_only){
-                    /* USB 2.0 §§7.2.1.1, 11.13: require four external
-                     * ports and a non-removable fifth before sharing
-                     * one unit load between the controller and function. */
-                    if(external!=5||p[7]!=0x20||controller_ma>100)return 0;
-                    external=4;
-                    controller_ma=100;
-                }
-                if((parent&&parent->bus_powered)||controller_ma+100u*external>upstream_ma(n->control_device))return 0;
-            }
             if(bytes==sizeof(hub->descriptor_prefix)&&bytes<total&&!hub->descriptor_bytes){
                 memcpy(hub->descriptor_prefix,p,bytes);hub->descriptor_bytes=(uint8_t)total;return 1;
             }
             if(bytes!=total||(hub->descriptor_bytes&&memcmp(hub->descriptor_prefix,p,sizeof(hub->descriptor_prefix)))||
                (p[7+bitmap-1]&~((2u<<(p[2]%8))-1)))return 0;
             for(unsigned i=0;i<bitmap;++i)if(p[7+bitmap+i]!=UINT8_MAX)return 0;
-            if(!hub_allocate_ports(hub,p[2]))return 0;
+            if(!hub_allocate_ports(hub,p[2],p+7))return 0;
+            /* bHubContrCurrent and bMaxPower overlap. Reserve the larger
+             * and a unit load for every external socket, occupied or not. */
+            if(hub->reserved_ma<p[6])hub->reserved_ma=p[6];
+            /* A source override can leave no declared draw. Reserve a
+             * controller unit in that case rather than assuming zero. */
+            if(hub->bus_powered&&!hub->reserved_ma)hub->reserved_ma=100;
+            for(unsigned port=1;port<=hub->ports;++port)
+                if(!hub_bit(p+7,port))hub->reserved_ma+=100;
             hub->ttt=(chars>>5)&3;hub->power_good_2ms=p[5];
             hub->configure_pending=1;return 1;
         }
         if(s[1]==0&&s[0]==0x80){
-            if(bytes!=2||(le16(p)&~3u)||(p[0]&1)!=!!(desc->configuration_prefix[7]&0x40))return 0;hub->device_power=1;return 1;
+            if(bytes!=2||(le16(p)&~3u))return 0;
+            const uint8_t *cfg=desc->configuration_prefix;
+            /* Table 11-12: a bus-only hub's status bit has no meaning.
+             * A dual-supply hub can run without local power. */
+            if((cfg[7]&0x40)&&!(p[0]&1)){
+                if(device->speed==4||!cfg[8])return 0;
+                hub->bus_powered=1;
+            }
+            if(hub->bus_powered){
+                const struct a733_usb2_hub *parent=parent_hub(n->control_device);
+                if(!n->bus_powered_hubs||(parent&&parent->bus_powered)||hub->reserved_ma>hub_supply(hub))return 0;
+            }
+            hub->device_power=1;return 1;
         }
         if(s[1]==0&&s[0]==0xa0){
             /* Local Power Source describes a local supply, which a
@@ -761,9 +802,9 @@ static int control_response(const struct a733_xhci_notice *e)
         if(is_hub){
             if(!hub)return 0;
             hub->address=e->address;
-            /* The 17ef:103a USB2 hub on 3-1 has no power input. Its
-             * self-power bit and GET_STATUS cannot fund downstream loads. */
-            hub->upstream_only=speed==3&&le16(p+8)==0x17ef&&le16(p+10)==0x103a;
+            /* This hub reports self power even on an upstream-only supply.
+             * Override only the source. Its descriptors still define the ports. */
+            hub->bus_powered=speed==3&&le16(p+8)==0x17ef&&le16(p+10)==0x103a;
         }
 #ifdef SUNSTONE_SYSINFO
         if(os_obs_usb_attach)os_obs_usb_attach(&desc->observation,n->core.usb2_port,device->route,p[4],le16(p+8),le16(p+10));
@@ -772,16 +813,21 @@ static int control_response(const struct a733_xhci_notice *e)
     }
     if(s[3]==2){
         unsigned total=bytes>=4?le16(p+2):0,is_hub=desc->kind==A733_USB2_DEVICE_HUB,ss=device->speed==4;
-        /* Self power (bmAttributes 0xc0), or bus power (0x80) when admitted. */
-        unsigned powered=(p[7]&0xc0)==0xc0||(n->bus_powered_hubs&&!ss&&(p[7]&0xc0)==0x80);
+        if(bytes<9||p[0]!=9||!p[4]||p[4]>32||p[5]!=1||!(p[7]&128)||(p[7]&31)||
+           total<9||total>CFG_TUH_ENUMERATION_BUFSIZE)return 0;
         if(ss&&(!ssdata->ss_ready||(p[8]*8u>900u||p[8]*8u>n->platform.typec->config.source_ma)))return 0;
-        if(!ss&&p[8]*2u>upstream_ma(n->control_device))return 0;
-        if(is_hub&&(!hub||(hub->upstream_only&&(!n->bus_powered_hubs||p[8]*2u>100))))return 0;
+        if(!ss&&!usb2_power_fits(n->control_device,p[8]*2u))return 0;
+        if(is_hub){
+            if(!hub||p[4]!=1||total!=(ss?31u:hub->protocol==2?41u:25u))return 0;
+            if(!(p[7]&0x40)){
+                if(!p[8])return 0; /* Table 11-12 forbids a zero bus-only declaration. */
+                hub->bus_powered=1;
+            }
+            if(hub->bus_powered&&(ss||!n->bus_powered_hubs))return 0;
+        }
+        if(bytes==9){if(desc->configuration_probe)return 0;memcpy(desc->configuration_prefix,p,9);desc->configuration_probe=1;return 1;}
+        if(bytes!=total||!desc->configuration_probe||memcmp(desc->configuration_prefix,p,9))return 0;
         if(!is_hub){
-            if(bytes<9||p[0]!=9||!p[4]||p[4]>32||p[5]!=1||!(p[7]&128)||
-               total<9||total>CFG_TUH_ENUMERATION_BUFSIZE||(p[7]&31))return 0;
-            if(bytes==9){if(desc->configuration_probe)return 0;memcpy(desc->configuration_prefix,p,9);desc->configuration_probe=1;return 1;}
-            if(bytes!=total||!desc->configuration_probe||memcmp(desc->configuration_prefix,p,9))return 0;
             if(generic_configuration(&desc->generic,p,bytes)){
                 unsigned video=0;
                 for(unsigned i=0;i<32;++i)video|=desc->generic.classes[i]==14;
@@ -795,14 +841,11 @@ static int control_response(const struct a733_xhci_notice *e)
                 return 1;
             }
             /* Existing storage/audio profiles retain their class-specific checks. */
+            if(p[4]!=1||(ss?(total!=40&&total!=44):(total!=32&&total!=34)))return 0;
         }
-        if(bytes<9||p[0]!=9||p[4]!=1||p[5]!=1||!(p[7]&128)||p[8]>250||
-           (is_hub?(total!=(ss?31u:hub->protocol==2?41u:25u)||!powered||(p[7]&31)):
-            (ss?(total!=40&&total!=44):(total!=32&&total!=34))))return 0;
-        if(bytes==9){if(desc->configuration_probe)return 0;memcpy(desc->configuration_prefix,p,9);desc->configuration_probe=1;return 1;}
-        if(bytes!=total||!desc->configuration_probe||memcmp(desc->configuration_prefix,p,9)||p[9]!=9||p[10]!=4||p[11]||p[12])return 0;
+        if(p[9]!=9||p[10]!=4||p[11]||p[12])return 0;
         if(is_hub){
-            hub->bus_powered=hub->upstream_only||!(p[7]&0x40);hub->max_power_ma=p[8]*2u;
+            hub->reserved_ma=p[8]*2u;
             for(unsigned alt=0;alt<(hub->protocol==2?2u:1u);++alt){
                 unsigned at=9+16*alt;const uint8_t *q=p+at;
                 if(q[0]!=9||q[1]!=4||q[2]||q[3]!=alt||q[4]!=1||q[5]!=9||q[6]||q[7]!=(ss?0u:alt+1)||
@@ -1057,6 +1100,12 @@ bool hcd_setup_send(uint8_t port,uint8_t address,const uint8_t setup[8])
              (recipient==2&&endpoint_known)))||
             (setup[0]==1&&setup[1]==11&&!len&&index<32&&value<32&&(desc->generic.alternates[index]&(1u<<value)))||
             (setup[0]==0x81&&setup[1]==6&&value==0x2200&&index<32&&desc->generic.classes[index]==3&&len==desc->generic.reports[index]);
+    }
+    /* The Type-C owner may have published a smaller contract since the
+     * poll began. Recheck before SET_CONFIGURATION or PORT_POWER. */
+    if(valid&&speed!=4&&((!setup[0]&&setup[1]==9)||(setup[0]==0x23&&setup[1]==3&&value==8))){
+        if(!root_power_fits(host)){lost();return false;}
+        if(!host->root_ma)return false;
     }
     if(!valid){if(!enumerating(di))lost();return false;}
     if(!a733_xhci_setup(&host->core,address,setup,d))return false;

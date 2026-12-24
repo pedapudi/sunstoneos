@@ -67,7 +67,7 @@ int a733_typec_init(struct a733_typec *s,const struct a733_typec_config *c)
        !a733_ranges_disjoint(s,sizeof(*s),c->bus,sizeof(*c->bus)))return 0;
     s->self=s;s->config=*c;
     atomic_init(&s->entered,0);atomic_init(&s->publishing,0);atomic_init(&s->revoked,0);
-    atomic_init(&s->progress_until,0);atomic_init(&s->power_until,0);return 1;
+    atomic_init(&s->usb2_ma,0);atomic_init(&s->progress_until,0);atomic_init(&s->power_until,0);return 1;
 }
 int a733_typec_begin(struct a733_typec *s)
 {
@@ -152,6 +152,8 @@ static int publish(struct a733_typec *s)
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return 0;
     int ok=!atomic_load_explicit(&s->revoked,memory_order_acquire);
     if(ok){
+        if(!s->published.provider||s->published.pd_ma!=s->pd.contract_ma)
+            atomic_store_explicit(&s->usb2_ma,s->pd.contract_ma?s->pd.contract_ma:500u,memory_order_release);
         s->published=(struct a733_typec_token){(uintptr_t)s,s->config.owner,s->config.generation,s->cycle_start,s->polarity,s->pd.contract_ma};
         if(s->config.displayport&&s->pd.ready)s->dp_published=(struct a733_typec_dp_token){(uintptr_t)s,
             s->config.owner,s->config.generation,s->cycle_start,s->pd.hpd_irq,
@@ -165,6 +167,7 @@ static int publish(struct a733_typec *s)
 static int withdraw(struct a733_typec *s)
 {
     unsigned zero=0;if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return 0;
+    atomic_store_explicit(&s->usb2_ma,0,memory_order_release);
     s->published=(struct a733_typec_token){0};s->dp_published=(struct a733_typec_dp_token){0};
     atomic_store_explicit(&s->publishing,0,memory_order_release);
     s->pd=(struct a733_typec_pd){0};s->pd_turn=0;s->status_at=0;return 1;

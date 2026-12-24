@@ -184,9 +184,9 @@ power. Default Rp stays in effect until the sink acknowledges PS_RDY.
 The source then selects the Type-C 1.5 A signal as required during the
 contract. The sink is still bound by the contract. The CC token's `pd_ma`
 reports the agreed operating current in mA, or zero without a contract.
-It cannot measure draw. USB descriptor limits and the
-[bus-powered hub budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
-stay the same.
+It cannot measure draw. A change in the agreement wakes the USB2 host
+to recheck the [direct hub's total budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget).
+USB2 descriptor and downstream socket limits still apply.
 
 The independent DisplayPort profile uses `electrical.displayport=1` with
 USB2-only mode off, a fixed 5 V, 500 mA offer and the same 4.75–5.25 V

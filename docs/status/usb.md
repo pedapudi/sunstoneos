@@ -72,12 +72,15 @@ camera at a time. The microphone and camera share one isochronous ring.
 
 The TYPEC24 host accepts up to five high-speed USB2 hubs in series by default.
 A [bus-powered hub](../usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
-can supply 100 mA per port within the 500 mA total.
+reserves 100 mA per external socket within the upstream agreement
+(500 mA by default). The host model covers sharing the remaining current
+between internal functions and a reduction in negotiated power. Physical
+verification of this accounting is pending.
 Two bus-powered hubs cannot run in series.
 For four full-speed CDC-ACM devices across two hubs, keep
 `SUNSTONE_USB_HOST_DEVICES` at 6 or more (default 127). The controller must
 also provide at least six slots. [Hub depth](../usb2-host.md#usb2-hub-depth-and-device-capacity)
-changes neither the DMA reservation nor the 500 mA source budget.
+does not change the DMA reservation or the available source current.
 In the [host model](../../checks/usb-host-classes.c), four devices echoed
 distinct bytes. A write submitted at discovery waits for endpoint configuration.
 Removing the second hub left the first three ports usable. Reconnecting it

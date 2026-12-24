@@ -48,16 +48,14 @@ struct a733_usb2_descriptor {
     unsigned declined; /* The host cannot use what the request in progress returned (a733_xhci_tinyusb.c, enumerating). */
     uint8_t device_prefix[8],configuration_prefix[9];
 };
-/* record is the hub's xHCI device record index plus one. A bus-powered hub
- * draws its configuration current plus one unit load (100 mA) per port. */
+/* record is the hub's xHCI device record index plus one. */
 struct a733_usb2_hub {
-    unsigned present,record,bus_powered,max_power_ma;
-    unsigned upstream_only; /* Known bus supply despite a self-power report. */
+    unsigned present,record,bus_powered,reserved_ma; /* Controller and external USB2 ports. */
     unsigned address,protocol,endpoint,packet,interval,ports,ttt,power_good_2ms;
     unsigned mark_pending,mark_address,configure_pending;
     unsigned device_power,local_power,alt_selected,powered_ports,selected_port,connected_ports;
     uint8_t descriptor_prefix[9],descriptor_bytes;
-    uint8_t *port_bits; /* Status, powered and connected bitmaps, in that order. */
+    uint8_t *port_bits; /* Status, powered, connected, then USB2 non-removable ports. */
     unsigned status_deferred,status_requested,status_bytes;
     unsigned depth_set,hdr_latency,delay_ns,u1_disabled,u2_disabled;
     uint64_t power_good_deadline;
@@ -94,7 +92,7 @@ struct a733_usb2_native {
      * A733_XHCI_HUB_TIERS) admits USB2 high-speed hubs nested down to tier N-1
      * below the root-port hub; bus_powered_hubs admits USB2 hubs
      * without local power within the upstream current budget. */
-    unsigned hub_tiers,bus_powered_hubs;
+    unsigned hub_tiers,bus_powered_hubs,root_ma;
     struct sunstone_usb_transport transport;
     unsigned initialized,core_started,stack_started,failed,mounted,msc_mounted;
     unsigned stop_phase;

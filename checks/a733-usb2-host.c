@@ -128,11 +128,11 @@ static int unused_irq(void *v,unsigned *out,uint64_t d){(void)v;(void)out;(void)
 static unsigned role_empty,core_io; /* No sink on the port: the provider has withdrawn its publication. Controller register accesses. */
 static void observe_role(void)
 {
-    if(role_empty){role.published=(struct a733_typec_token){0};return;}
+    if(role_empty){atomic_store(&role.usb2_ma,0);role.published=(struct a733_typec_token){0};return;}
     /* Prepared-observation checkpoint: Type-C engine/physical power are not
      * requalified here. Exercise its actual public observation and revocation. */
     if(!atomic_load(&role.revoked)){role.published=(struct a733_typec_token){(uintptr_t)&role,70,71,m.now,ss_reverse?2:1,0};
-        atomic_store(&role.power_until,m.now+A733_TYPEC_FRESH_US);}
+        atomic_store(&role.usb2_ma,500);atomic_store(&role.power_until,m.now+A733_TYPEC_FRESH_US);}
 }
 /* busy-stuck-lock: provider BUSY that never clears, as from a stalled holder of the rail registry, at the platform's
  * first observation under REGISTER_LOCK (2). Each observation advances time 10 us; the phase must give the lock back
