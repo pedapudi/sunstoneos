@@ -11,10 +11,10 @@ enum { REPLAY, UVC, CSI };
  * Each call returns 1 on success or a negative error code. */
 int vision_open(int live);
 /* Replace JPEG 0 (USB) or fill the tensor directly (CSI).
- * Use USB assembly time or CSI delivery time in [from_us, until_us).
+ * Use USB assembly time or CSI frame-done IRQ time in [from_us, until_us).
  * Return 0 at the end of the window. Release the frame before returning. */
 struct capture {
-    uint64_t sequence, completed_us, no_slot_drops;
+    uint64_t sequence, completed_us, dropped, received_ticks;
 };
 int vision_capture(struct capture *capture, uint8_t *dst, uint64_t from_us, uint64_t until_us);
 /* Index 0 selects /input/jpeg and 1 selects /input/jpeg2.

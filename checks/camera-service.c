@@ -560,6 +560,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     for(unsigned i=1;i<=3;++i){
         assert(cnext(&f)==1);
         assert(f.sequence==i&&f.plane[0]>=pool&&f.plane[1]==NULL);
+        assert(f.completed_us==now_us&&!f.dropped);
         assert(f.bytes[0]==640u*480u*2u&&f.bytes[1]==0&&f.stride[0]==1280u&&f.stride[1]==0);
         assert(fnv(&f)==expected_planes(base_frames+i,1,640u*480u*2u));
         assert(camera.ops->release(camera.context,f.token,0)==1&&camera.ops->release(camera.context,f.token,0)==-1);
@@ -738,14 +739,16 @@ int main(int argc,char **argv)
     const unsigned expired=wakes;
     produce();
     assert(wakes==expired);
+    /* A queued frame keeps the time and drop count from its own interrupt,
+     * even while later frames start without reporting their end. */
+    const uint64_t completed=now_us,dropped=info.dropped;
+    for(unsigned i=0;i<2*SLOTS;++i){now_us+=cam.frame_us;put(DMA_STATUS,get(DMA_STATUS)|DMA_VSYNC);os_camera_irq();}
     assert(cnext(&f)==1&&fnv(&f)==expected(frames_made,640u*480u));
+    assert(f.completed_us==completed&&f.dropped==dropped);
     assert(camera.ops->release(camera.context,f.token,0)==1);
-    /* Frames that start and never report their end: each is dropped and gives its slot back, so the stream goes on. */
-    assert(ss_csi_camera_info(&info)==1);
-    const uint32_t dropped=info.dropped;
-    for(unsigned i=0;i<2*SLOTS;++i){put(DMA_STATUS,get(DMA_STATUS)|DMA_VSYNC);os_camera_irq();}
     assert(cnext(&f)==1&&fnv(&f)==expected(frames_made,640u*480u)&&camera.ops->release(camera.context,f.token,0)==1);
     assert(ss_csi_camera_info(&info)==1&&info.dropped-dropped==2*SLOTS);
+    assert(f.completed_us==now_us&&f.dropped==info.dropped);
     for(unsigned k=0,n=0;k<SLOTS;++k){n+=cam.state[k]==FREE;if(k==SLOTS-1)assert(n==SLOTS-1);}
     /* Stop: path disabled, sensor down, IOMMU detached, memory returned; then a second start works. */
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==1&&!attached&&!held_memory&&!gic_dma);

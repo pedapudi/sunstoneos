@@ -48,11 +48,14 @@ A malformed marker or an unavailable camera fails the run. The first frame
 primes capture. Frames assembled before the shared start time are discarded.
 
 For live frames, inspect `processed_fps`, `sequence_gaps` and `no_slot_drops`.
-Age runs from USB assembly to inference completion, including the copy.
+Age runs from USB host assembly to inference completion. For the slowest
+frame, `assembly_to_receipt` ends when the worker acquires the frame.
+`copy_release_decode` includes the JPEG copy, USB release and decoding.
 A minute passes the timing check only with at least 1,800 on-time results,
 no late results, gaps or reported assembly drops, and on-time control.
-The drop count covers stream startup too. USB cannot report losses at
-the sensor. `last_output` gives the last two model bytes without a reference.
+The drop count covers frames without an assembly slot from stream startup.
+USB cannot report losses at the sensor. `last_output` gives the last two
+model bytes without a reference.
 
 ## Use CAM1
 
@@ -69,6 +72,10 @@ Each 2 × 2 BGGR cell supplies one RGB pixel to the 224 × 224 tensor.
 The CPU averages the two green samples and applies no color correction.
 
 The application processes frames as they arrive. The same 30 fps target
-applies. Age starts when the CSI service hands the frame to the worker,
-so it excludes exposure and time in the camera queue. Check `dma_drops`
-and `sequence_gaps` for loss. Live model outputs have no reference.
+applies. Age starts when the CSI interrupt handler observes DMA completion
+and ends when inference returns. It excludes exposure. For the slowest
+frame, `dma_done_irq_to_receipt` includes queue time and service handoff.
+`receipt_to_infer_start` includes packing the tensor and releasing the frame.
+`dma_drops` counts overwritten and truncated frames through shutdown.
+`sequence_gaps` counts missing starts between processed frames. Live model
+outputs have no reference.
