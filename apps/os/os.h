@@ -57,10 +57,14 @@ void os_service_owner(enum os_service,struct tskTaskControlBlock *);
 void os_service_await(enum os_service);
 void os_service_ready(enum os_service);
 void os_service_absent(enum os_service);
-/* The worker cores of a main task on main_core, and the one a single extra task takes first (apps/os/application.c). */
-uint32_t os_worker_cores(unsigned main_core);
-unsigned os_first_worker(unsigned main_core);
-unsigned os_preferred_worker(uint32_t candidate_cores);
+/* Suggest A76 workers only when the main task can also run on an A76. */
+static inline uint32_t os_worker_cores(uint32_t affinity, uint32_t rt_mask)
+{
+    const uint32_t all = SS_CORES_A55 | SS_CORES_A76;
+    if (!affinity || (affinity & ~all)) return 0;
+    const uint32_t pool = (affinity & SS_CORES_A76) ? all : SS_CORES_A55;
+    return pool & ~(affinity | rt_mask);
+}
 /* USB0 provider retention records its guard before the generic failure path. */
 void board_usb0_provider_fail(void *);
 

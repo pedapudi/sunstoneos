@@ -359,12 +359,13 @@ returns a null handle on failure. Use `ss_bulk_core_mask()` for bulk memory
 work.
 
 **Placement queries.** In the example, `ss_main_core()` returns
-`SS_MAIN_CORE_ANY` and `ss_worker_cores()` returns 0. Zero means there
-is no suggested set of other cores. Workers still have their own affinity.
-With a pinned main task the hint includes the other A55 cores or, for an
-A76 main task, all other cores. It excludes declared real-time cores and
-removes GPU peer cores as peers are assigned after init. It can include
-core 0. [Placement implementation](../apps/os/application.c)
+`SS_MAIN_CORE_ANY`. Without real-time reservations or GPU peers,
+`ss_worker_cores()` suggests cores 0, 1, 4 and 5. The hint includes A55
+cores outside the main task's affinity. If the main task can run on an
+A76, the hint also includes A76 cores outside that affinity. It excludes
+declared real-time cores and removes GPU peer cores as peers are assigned
+after init. Workers can choose their own affinity.
+[Placement implementation](../apps/os/os.h)
 
 **NPU queue.** Pin the producer to `SS_CORE(ss_npu_core())` after checking
 that `ss_npu_core()` differs from `SS_NPU_CORE_NONE`. The queue checks the

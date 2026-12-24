@@ -89,9 +89,9 @@ extern const struct ss_gpu_share ss_gpu_share;
  * privilege-safe port. Device MMIO stays in the OS-owned EL1 tasks.
  * Applications are trusted code. */
 /* ss_main_core reports the main task's placement, or SS_MAIN_CORE_ANY for a multi-core mask.
- * ss_worker_cores is a hint for a pinned main task. It lists the other A55 cores (all other cores
- * for an A76 main task), excluding declared real-time cores and any GPU peers already assigned.
- * A multi-core main mask gives no hint (0). Workers still choose their own masks.
+ * ss_worker_cores suggests A55 cores outside the main affinity. If the main task can run on
+ * an A76, the hint also includes A76 cores outside that affinity. It excludes declared real-time
+ * cores and any GPU peers already assigned. Workers still choose their own masks.
  * ss_npu_core reports the configured interrupt core even during init. The route alone does not
  * establish queue availability. GPU peers see their own core, 0 and SS_NPU_CORE_NONE respectively. */
 uint32_t ss_main_core(void);
