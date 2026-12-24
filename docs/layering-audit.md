@@ -75,10 +75,16 @@ SSH command at the reacquired address. The listener can outlive the lease.
 
 The [native driver](../drivers/usb/host/serial-native.c) and
 [OS service](../apps/os/usb-service.c) keep one receive loan, one write
-and one configuration or control request per port. The application uses
-attachment IDs to address devices and sequence numbers to collect results.
+and one configuration or control request per port. Attachment IDs select
+devices. Sequence numbers identify results.
 The USB owner still serializes transfers on the shared control endpoint.
 A worker can [wait for USB activity](application-guide.md) between attempts.
+
+The [ESP client](../apps/esp-flash/espflash_port.c) identifies a port but
+uses single-device write and control calls. Bind both to that attachment
+and check the source of received data. Test replacement between selection
+and submission in the host model. Recheck identity after enumeration
+before issuing further commands.
 
 Verify simultaneous traffic through a physical hub. Hold one receive
 buffer, stall a write and reset that device while checking the other
