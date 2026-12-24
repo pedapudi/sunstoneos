@@ -139,9 +139,8 @@ void os_owner_wr(uintptr_t a,uint32_t v)
         return;
     }
     if(!csic_clocked(a))return;
-    /* With automatic geometry, DMA derives these values instead of accepting the software layout. */
+    /* Automatic length mode ignores the programmed stride. */
     if(a==DMA+0x238&&!(get(DMA)&BIT(29)))return;
-    if(a==DMA+0x23c&&!(get(DMA)&BIT(28)))return;
     if(dma_stuck&&a==DMA+0x200&&(get(a)&1u)&&!(v&1u))return;
     if(a==DMA_STATUS||a==VIPP+0x30||a==PORT(0)+0x118||a==PARSER(0)+0x44){put(a,get(a)&~v);return;}
     if(a==VIPP+0x40&&(get(a)&1u)&&!(v&1u)&&sensor_streaming)vipp_off_pending=1;
@@ -532,12 +531,12 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
         const double ui=1.0/(2.0*links[i]),cycles=info.settle/(double)CSI_HZ;
         assert(cycles>85e-9+6*ui&&cycles<145e-9+10*ui);
     }
-    /* RAW10 hardware path: DT 0x2b, parser FMT_RAW (0), VIPP0 off, DMA OUTPUT_FMT 1, stride 1280, flip width 640. */
+    /* RAW10 hardware path: DT 0x2b, parser FMT_RAW (0), VIPP0 off, DMA OUTPUT_FMT 1, stride 1280. */
     assert(get(PORT(0)+0x100)==1u&&get(PORT(0)+0x108)==0x2bu&&get(PARSER(0)+0x24)==0u);
     assert(get(PARSER(0)+0x28)==640u<<16&&get(PARSER(0)+0x2c)==480u<<16);
     assert(get(ROUTE+0x40)==0u&&get(ROUTE+0xa0)==4u&&!(get(VIPP)&3u)&&!(get(VIPP+0x40)&1u));
     assert((get(DMA+0x204)&UINT32_C(0x002f3ffc))==UINT32_C(0x00010800));
-    assert(get(DMA+0x238)==(1280u<<16|1280u)&&get(DMA+0x23c)==(480u<<16|640u)&&get(DMA_UV)==0u);
+    assert(get(DMA+0x238)==(1280u<<16|1280u)&&get(DMA_UV)==0u);
     assert(maps[1].bytes==0);
     /* Sensor registers: VGA crop, VTS 504, VC 0, stream on. */
     assert(sensor[0x3808]==0x02&&sensor[0x3809]==0x80&&sensor[0x380a]==0x01&&sensor[0x380b]==0xe0);
@@ -684,7 +683,7 @@ int main(int argc,char **argv)
     assert((get(PHY(0)+0x28)&UINT32_C(0x00ff030f))==(0x300u|info.settle<<16)&&get(PORT(0)+4)==0x10&&
         (get(PHY(0)+0x18)>>20&31u)==2u&&get(PORT(0)+0x108)==0x1e&&(get(PARSER(0)+0xc)&3u)==2u);
     assert(get(PARSER(0)+0x28)==640u<<16&&get(PARSER(0)+0x2c)==480u<<16);
-    assert(get(DMA+0x210)==640u<<16&&get(DMA+0x23c)==(480u<<16|1280u)&&get(DMA_INT_EN)==DMA_EVENTS);
+    assert(get(DMA+0x210)==640u<<16&&get(DMA+0x238)==(640u<<16|640u)&&get(DMA_INT_EN)==DMA_EVENTS);
     assert(get(VIPP+0x50)==(uint32_t)(maps[1].iova>>2)&&get(ROUTE+0x40)==0&&get(ROUTE+0xa0)==4);
     {
         uint8_t ref[1024];

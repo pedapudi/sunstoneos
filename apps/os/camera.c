@@ -702,7 +702,7 @@ static void program_slot(unsigned k)
     wr(DMA_UV,cam.uv_offset?(uint32_t)((y+cam.uv_offset)>>2):0u);
 }
 /* DMA0 channel 0 online: NV16 progressive (OUTPUT_FMT 4, two planes) or RAW10 (OUTPUT_FMT 1, single plane of 16-bit
- * LE pixels on FIFO0, stride 2*width, flip width in single Bayer components). */
+ * LE pixels on FIFO0, stride 2*width). */
 static unsigned dma_arm(void)
 {
     if((rd(DMA)&1u)||rd(DMA+0x100))return 0x80;
@@ -710,14 +710,13 @@ static unsigned dma_arm(void)
     const int raw=is_raw(&cam.mode);
     const uint32_t w=cam.mode.width,h=cam.mode.height,st=cam.stride;
     const uint32_t cfg=raw?UINT32_C(0x00010800):UINT32_C(0x00040800);
-    const uint32_t flip=raw?(h<<16|w):(h<<16|2u*w);
-    /* DMA_TOP bits 29 and 28 select software stride and flip geometry (manual 16.1.14.1).
-     * Automatic length ignores the programmed stride. Keep vertical address generation in hardware. */
+    /* Select software stride before writing BUF_LEN (manual 16.1.14.1 and .33).
+     * Neither format flips, so leave the flip geometry and address calculation to hardware. */
     const struct step s[]={
-        {DMA,UINT32_C(0x70007301),BIT(29)|BIT(28)|1,RMW},{DMA+4,1,0,RMW},{DMA+0x200,0x183,0,RMW},
+        {DMA,UINT32_C(0x70007301),BIT(29)|1,RMW},{DMA+4,1,0,RMW},{DMA+0x200,0x183,0,RMW},
         {DMA+0x204,UINT32_C(0x002f3ffc),cfg,RMW},
         {DMA+0x210,UINT32_C(0x3fff3fff),w<<16,RMW},{DMA+0x214,UINT32_C(0x3fff3fff),h<<16,RMW},
-        {DMA+0x238,UINT32_C(0x3fff3fff),st<<16|st,RMW},{DMA+0x23c,UINT32_C(0x3fff3fff),flip,RMW},
+        {DMA+0x238,UINT32_C(0x3fff3fff),st<<16|st,RMW},
         {DMA+0x230,UINT32_MAX,0,EXACT},{DMA_STATUS,0,UINT32_C(0x2fe0e7),W1C}};
     unsigned r=run(s,sizeof s/sizeof *s);
     if(r)return r;
