@@ -988,12 +988,18 @@ static void test_stream_finite_and_ring(void)
 
     hw_deliver_i2s_period(6144u, 0, 21333); pump_owner(4);
     assert(os_audio_stream_read(&p2) == 1 && p2.first_frame == 3072u); /* frame 2048..3071 dropped */
-    assert(os_audio_stream_release() == 1);
-
     assert(os_audio_stream_stop() == 0);
     pump_owner(4);
     assert(os_audio_stream_stop() == 1);
     assert(active_pin_leases == 0);
+
+    /* Restart with p2 still held. Its slot belongs to the new run. */
+    assert(os_audio_stream_start() == 1 && os_audio_stream_release() == -1);
+    assert(os_audio_stream_read(&p0) == 0);
+    pump_owner(4);
+    hw_deliver_i2s_period(8192u, 0, 21333); pump_owner(4);
+    assert(os_audio_stream_read(&p0) == 1 && p0.first_frame == 0 && p0.data == ring_buf);
+    assert(os_audio_stream_release() == 1);
 
     trigger_os_stop();
     assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_DONE);
