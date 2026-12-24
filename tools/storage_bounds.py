@@ -24,11 +24,9 @@ only when:
   data area (after the boot sector's reserved sectors and FATs), so the boot, FSInfo and FAT sectors are never exempt;
 - the first input of the run is the version 2 encoding of those bounds (encode_input), checked again after the
   runner has frozen its inputs (verify_delivered).
-A boot-area write (descriptor storage_boot_area, admit_boot_area) is the one class outside the partition, on a listed scratch
-card only, under the card's standing approval record (storage-card-<cid>.json with boot_area true): one write range, backed up
-with sector 0 and sectors 16..511, writing a candidate whose SHA-256 the descriptor names. Sector 0 alone must move the start of
-the single FAT32 partition later while keeping its end and the boot code; other extents lie in sectors 16..511 (a first stage)
-or from sector 512 up to the partition start (docs/designs/autonomous-card-os.md has the card layout).
+The native storage_boot_area probe backs up sector 0 and sectors 16..511 on a listed scratch card.
+Boot extents require standing boot approval. Repartitioning needs a separate record for the exact
+backup, image and replacement MBR. It replaces sector 0 with one FAT32 entry after the boot slots.
 The record limits what one run writes. The image re-reads the backed-up sectors before its first
 write and refuses to write when their SHA-256 differs from the input's hash.
 
@@ -301,27 +299,19 @@ def partition_extent(mbr):
     return start, start + struct.unpack_from('<I', entry, 12)[0]
 
 
-def mbr_move(current, candidate):
-    """(new start, new end) of a candidate MBR that differs from the current one only in its FAT32 entry's start and size:
-    the boot code, the disk signature, the other entries, the entry's status and type and the boot signature are kept."""
-    require(len(candidate) == 512 and candidate[510:512] == b'\x55\xaa', 'The MBR candidate is not one sector with the boot signature.')
-    entries = [i for i in range(4) if current[446 + 16 * i + 4] in (0x0b, 0x0c)]
-    require(len(entries) == 1, 'The current MBR must hold exactly one FAT32 partition entry.')
-    at = 446 + 16 * entries[0]
-    require(candidate[:at + 8] == current[:at + 8] and candidate[at + 16:] == current[at + 16:],
-            'The MBR candidate changes more than the FAT32 entry\'s start and size.')
-    return partition_extent(candidate)
+def scratch_mbr(sectors):
+    """One FAT32 LBA partition fills the card above A733_STORAGE_FENCE_FLOOR."""
+    first = 139264
+    require(type(sectors) is int and first < sectors <= 1 << 32, 'Invalid scratch card capacity.')
+    mbr = bytearray(512)
+    mbr[450] = 0x0c
+    struct.pack_into('<II', mbr, 454, first, sectors - first)
+    mbr[510:] = b'\x55\xaa'
+    return bytes(mbr)
 
 
 def admit_boot_area(descriptor, args, image_sha256, approvals=None):
-    """Admission of a raw write below the first partition of a scratch card, under the card's standing approval: the card is
-    listed as a scratch card on this port and its coordinator record (storage-card-<cid>.json) sets boot_area. The write is
-    backed up with sector 0 and sectors 16..511; the descriptor names that backup file, and the image re-reads those sectors
-    and refuses to write unless they hash to it. The extent selects the checks: sector 0 alone is an MBR that moves the
-    partition start later and keeps its end; an extent inside sectors 16..511 is a first stage; an extent from sector 512
-    lies below the partition (slots, TOC1, records; docs/designs/autonomous-card-os.md has the layout). Inputs: the version
-    3 blob, then the mode input of apps/storage-write-test mode 10: its 512-byte header for the extent's first sector
-    followed by the candidate sectors (write_extent_input). Returns the blob."""
+    """One bounded extent. The probe verifies the live CID and backup before binding write access."""
     b = descriptor.get('storage_boot_area')
     require(isinstance(b, dict) and set(b) == BOOT_AREA_KEYS,
             'storage_boot_area needs ranges, backup_ranges, backup_sha256, backup, card_cid and candidate_sha256.')
@@ -343,26 +333,30 @@ def admit_boot_area(descriptor, args, image_sha256, approvals=None):
     require(len(candidate) == 512 * count, 'The candidate is not the extent\'s length.')
     require(hashlib.sha256(candidate).hexdigest() == b['candidate_sha256'], 'The candidate differs from storage_boot_area.')
     cid = b['card_cid']
-    require((scratch_cards().get(cid) or {}).get('port') == args.port, 'A boot-area write needs the card listed as a scratch card on this port.')
-    record_path = card_approval_path(cid, approvals)
+    card = scratch_cards().get(cid) or {}
+    require(card.get('port') == args.port, 'A boot-area write needs the card listed as a scratch card on this port.')
+    # A boot update cannot authorize erasing the partition map. The bounds key
+    # includes the old sector digest and CID, so changing either retires consent.
+    record_path = approval_path(blob, approvals) if first == 0 else card_approval_path(cid, approvals)
     require(record_path.is_file(), f'No coordinator approval record for the card ({record_path.name}).')
     record = json.loads(record_path.read_text())
-    require(record.get('card_cid') == cid and record.get('port') == args.port, 'The card\'s record is for another card or port.')
-    require(record.get('boot_area') is True, 'The card\'s record does not cover the boot area (boot_area).')
+    require(record.get('card_cid') == cid and record.get('port') == args.port, 'The card record is for another card or port.')
     restore_point(cid, args.port)
     sectors = parse_backup(b['backup'], b['backup_sha256'])
     listed = {x for f, n in backup_ranges for x in range(f, f + n)}
     require(listed == set(sectors), 'The backup file does not hold exactly the listed backup sectors.')
-    start = mbr_partition_start(sectors)
-    if (first, count) == (0, 1):
-        new_start, new_end = mbr_move(sectors[0], candidate)
-        old_start, old_end = partition_extent(sectors[0])
-        require(old_start < new_start and new_end == old_end, 'The new MBR must move the partition start later and keep its end.')
-        require(new_start >= 512, 'The new partition starts inside the backed-up sectors.')
-    elif first >= 512:
-        require(first + count <= start, 'An extent from sector 512 must lie below the FAT32 partition start.')
+    if first == 0:
+        require(record.get('image') == image_sha256 and record.get('repartition_sha256') == b['candidate_sha256'] and
+                record.get('backup_sha256') == b['backup_sha256'], 'No wipe approval for this image, backup and MBR.')
+        require(candidate == scratch_mbr(card.get('sectors')), 'The MBR must cover the scratch card above the boot area.')
+        require(candidate != sectors[0], 'The card already has the requested MBR.')
     else:
-        require(first + count <= start, 'The boot-area extent overlaps the FAT32 partition.')
+        require(record.get('boot_area') is True, 'The card record does not cover the boot area (boot_area).')
+        start = mbr_partition_start(sectors)
+        if first >= 512:
+            require(first + count <= start, 'An extent from sector 512 must lie below the FAT32 partition start.')
+        else:
+            require(first + count <= start, 'The boot-area extent overlaps the FAT32 partition.')
     args.storage_admission = hashlib.sha256(blob).hexdigest()
     args.storage_candidate = b['candidate_sha256']
     return blob

@@ -269,14 +269,22 @@ static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | 
 static uint64_t le64(const uint8_t *p) { uint64_t v = 0; for (unsigned i = 0; i < 8; ++i) v |= (uint64_t)p[i] << (8 * i); return v; }
 static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 
+/* Until the new volume mounts, these writes have no filesystem transaction. */
+static int format_write_sectors(uint64_t first, uint32_t count, const uint8_t *data)
+{
+    return device.write_classified && device.write_classified(device.context, first, count, data, FWR_PHASE_RAW, 0) == 1;
+}
+
 /* Zero `count` sectors from `first` with the flush buffer; returns 1 on success. */
 static int zero_sectors(uint64_t first, uint64_t count)
 {
     uint32_t piece = (uint32_t)(scratch_bytes / 512u); if (piece > 256u) piece = 256u;
+    if (device.max_write_sectors && piece > device.max_write_sectors) piece = device.max_write_sectors;
+    if (!piece) return 0;
     memset(scratch, 0, (size_t)piece * 512u);
     for (uint64_t done = 0; done < count; ) {
         uint32_t n = count - done < piece ? (uint32_t)(count - done) : piece;
-        if (device.write(device.context, first + done, n, scratch) != 1) return 0;
+        if (format_write_sectors(first + done, n, scratch) != 1) return 0;
         done += n; ss_progress();
     }
     return 1;
@@ -330,7 +338,9 @@ static int format_partition(uint64_t base, uint64_t sectors, int fresh)
     uint32_t bps = boot[11] | boot[12] << 8, spc = boot[13], reserved = boot[14] | boot[15] << 8, nfats = boot[16], fat16 = boot[22] | boot[23] << 8;
     uint32_t fatsz = le32(boot + 36), root = le32(boot + 44), fsinfo = boot[48] | boot[49] << 8;
     uint64_t data = (uint64_t)reserved + (uint64_t)nfats * fatsz;
-    if (bps != 512 || !spc || (spc & (spc - 1)) || !reserved || nfats < 1 || nfats > 2 || fat16 || !fatsz || root < 2 || data + spc > sectors) return E_MOUNT;
+    /* The formatter initializes the root entry in the first FAT sector. */
+    if (bps != 512 || !spc || (spc & (spc - 1)) || !reserved || nfats < 1 || nfats > 2 || fat16 || !fatsz ||
+        root < 2 || root >= 512 / 4 || data + (uint64_t)(root - 1) * spc > sectors) return E_MOUNT;
     if (fsinfo >= reserved || !fsinfo) fsinfo = 0;
     uint64_t zeroed = 0;
     for (uint32_t f = 0; f < nfats; ++f) {
@@ -340,19 +350,19 @@ static int format_partition(uint64_t base, uint64_t sectors, int fresh)
     memset(scratch, 0, 512);
     put32(scratch, 0x0ffffff8u); put32(scratch + 4, 0x0fffffffu); put32(scratch + 4 * root, 0x0fffffffu);   /* the media entry, the clean flag, the root cluster's end */
     for (uint32_t f = 0; f < nfats; ++f)
-        if (device.write(device.context, base + reserved + (uint64_t)f * fatsz, 1, scratch) != 1) { r.detail = 8 + f; return E_WRITE; }
+        if (format_write_sectors(base + reserved + (uint64_t)f * fatsz, 1, scratch) != 1) { r.detail = 8 + f; return E_WRITE; }
     if (!zero_sectors(base + data + (uint64_t)(root - 2) * spc, spc)) { r.detail = 16; return E_WRITE; }
     zeroed += (uint64_t)spc * 512u;
     if (fsinfo) {
         memset(scratch, 0, 512);
         uint32_t total = le32(boot + 32), clusters = total > data ? (uint32_t)((total - data) / spc) : 0;
         put32(scratch, 0x41615252u); put32(scratch + 484, 0x61417272u); put32(scratch + 488, clusters - 1); put32(scratch + 492, 3); put32(scratch + 508, 0xaa550000u);   /* the root cluster is the only one in use */
-        if (device.write(device.context, base + fsinfo, 1, scratch) != 1) { r.detail = 17; return E_WRITE; }
-        if (fresh && device.write(device.context, base + FRESH_BACKUP_BOOT + 1, 1, scratch) != 1) { r.detail = 19; return E_WRITE; }
+        if (format_write_sectors(base + fsinfo, 1, scratch) != 1) { r.detail = 17; return E_WRITE; }
+        if (fresh && format_write_sectors(base + FRESH_BACKUP_BOOT + 1, 1, scratch) != 1) { r.detail = 19; return E_WRITE; }
     }
-    if (fresh && device.write(device.context, base + FRESH_BACKUP_BOOT, 1, boot) != 1) { r.detail = 20; return E_WRITE; }
+    if (fresh && format_write_sectors(base + FRESH_BACKUP_BOOT, 1, boot) != 1) { r.detail = 20; return E_WRITE; }
     memcpy(boot + 71, "NO NAME    ", 11);                           /* the volume label entry went with the root cluster */
-    if (device.write(device.context, base, 1, boot) != 1) { r.detail = 18; return E_WRITE; }
+    if (format_write_sectors(base, 1, boot) != 1) { r.detail = 18; return E_WRITE; }
     r.written_bytes = zeroed;
     return OK;
 }

@@ -286,14 +286,13 @@ def main():
 
 
 def boot_area_cases(out, named, submit, no, approvals, registry, cid):
-    """The boot-area class on a listed scratch card under its standing record (storage-card-<cid>.json, boot_area): a first
-    stage in sectors 16..511, an MBR that moves the partition start, and extents from sector 512 below the partition."""
+    """Scratch media need separate authorization for boot extents and the partition table."""
     card = '2750485344333247120000029d014c47'
     stranger = 'fedcba9876543210fedcba9876543210'
     listing = out / 'scratch-cards.json'                              # submit() points the runner's listing here
 
     def listed(port='3-3'):
-        listing.write_text(json.dumps({card: {'port': port, 'partition': [2048, 61065216]}}))
+        listing.write_text(json.dumps({card: {'port': port, 'partition': [2048, 61065216], 'sectors': 61067264}}))
 
     def standing(**changes):
         bounds.card_approval_path(card, approvals).write_text(json.dumps({'card_cid': card, 'port': '3-3', 'boot_area': True, **changes}))
@@ -334,7 +333,7 @@ def boot_area_cases(out, named, submit, no, approvals, registry, cid):
         kw.setdefault('native_probe', True)
         return submit(named, d, port=port, inputs=(i, e), **kw)
 
-    # Admitted: a first stage before the MBR move, the move, then the TOC1, a slot header, a slot and the records.
+    # Admitted: a first stage, then the TOC1, a slot header, a slot and the records.
     d, i, e = case(16, 481, h=old_sha, backup_path=old)
     # OS images, non-probes, unapproved runs and missing --storage-write are refused for storage_boot_area.
     no(lambda: submit(named, d, port='3-3', inputs=(i, e), generic=True), 'OS images cannot use storage_boot_area')
@@ -347,21 +346,26 @@ def boot_area_cases(out, named, submit, no, approvals, registry, cid):
     bounds.verify_delivered(args)
     args.input = [i, case(16, 481, data=bytes(481 * 512))[2]]
     no(lambda: bounds.verify_delivered(args), 'delivered candidate differs')
-    moved = bytearray(mbr(2048)); struct.pack_into('<II', moved, 446 + 8, 139264, 61065216 + 2048 - 139264); moved = bytes(moved)
-    assert run(*case(0, 1, data=moved, h=old_sha, backup_path=old)).storage_candidate == hashlib.sha256(moved).hexdigest()
     for first, count in ((8192, 1), (32800, 96), (40960, 40960), (122880, 16384)):
         run(*case(first, count))
-    # The MBR: only a later start with the same end, the same boot code, type, other entries and signature.
-    for name, change, reason in (
-            ('end', lambda m: struct.pack_into('<I', m, 446 + 12, 61065216 - 139264), 'keep its end'),
-            ('earlier', lambda m: struct.pack_into('<II', m, 446 + 8, 1024, 61065216 + 1024), 'move the partition start later'),
-            ('inside-backup', lambda m: struct.pack_into('<II', m, 446 + 8, 256, 61065216 + 1792), 'move the partition start later'),
-            ('boot-code', lambda m: m.__setitem__(0, 0xea), 'changes more than'),
-            ('type', lambda m: m.__setitem__(446 + 4, 0x07), 'changes more than'),
-            ('second-entry', lambda m: m.__setitem__(462 + 4, 0x0c), 'changes more than'),
-            ('signature', lambda m: m.__setitem__(511, 0), 'boot signature')):
-        bad = bytearray(moved); change(bad)
-        no(lambda: run(*case(0, 1, data=bytes(bad), h=old_sha, backup_path=old)), reason)
+    # Even a standing boot approval cannot erase the partition table.
+    fresh = bounds.scratch_mbr(61067264)
+    args0 = case(0, 1, data=fresh, h=old_sha, backup_path=old)
+    no(lambda: run(*args0), 'No coordinator approval record')
+    record = bounds.approval_path(args0[1].read_bytes(), approvals)
+    grant = dict(card_cid=card, port='3-3', image=images.sha(named), backup_sha256=old_sha,
+                 repartition_sha256=hashlib.sha256(fresh).hexdigest())
+    for field in ('image', 'backup_sha256', 'repartition_sha256'):
+        record.write_text(json.dumps({**grant, field: '0' * 64}))
+        no(lambda: run(*args0), 'No wipe approval')
+    record.write_text(json.dumps(grant))
+    assert run(*args0).storage_candidate == grant['repartition_sha256']
+    no(lambda: run(*case(0, 1, data=fresh)), 'No coordinator approval record')  # changed backup
+    bad = bytearray(fresh)
+    bad[462 + 4] = 0x83
+    for other in (bad, bounds.scratch_mbr(61067263)):
+        record.write_text(json.dumps({**grant, 'repartition_sha256': hashlib.sha256(other).hexdigest()}))
+        no(lambda: run(*case(0, 1, data=bytes(other), h=old_sha, backup_path=old)), 'above the boot area')
     # The extent: outside the backed-up sectors, sector 0 with more, or over the partition.
     no(lambda: run(*case(16, 2040, h=old_sha, backup_path=old)), 'outside the backed-up sectors')
     no(lambda: run(*case(1, 481, h=old_sha, backup_path=old)), 'outside the backed-up sectors')
@@ -400,13 +404,12 @@ def boot_area_cases(out, named, submit, no, approvals, registry, cid):
     no(lambda: run(d, i, e), 'scratch card on this port')
     listing.write_text('{}')
     no(lambda: run(d, i, e), 'scratch card on this port')
-    listing.write_text(json.dumps({stranger: {'port': '3-3', 'partition': [2048, 61065216]}}))
+    listing.write_text(json.dumps({stranger: {'port': '3-3', 'partition': [2048, 61065216], 'sectors': 61067264}}))
     bounds.card_approval_path(stranger, approvals).write_text(json.dumps({'card_cid': stranger, 'port': '3-3', 'boot_area': True}))
     no(lambda: run(*case(8192, 1, card_id=stranger)), 'No restore point')
     listed()
     run(d, i, e)
-    print('storage-bounds: boot-area first stage, mbr and layout admitted under the card\'s standing record; extent, backup, '
-          'candidate, record and class refusals hold')
+    print('storage-bounds: boot and repartition approvals checked independently')
 
 
 def _write(path, data):

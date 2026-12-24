@@ -29,26 +29,45 @@ checks:
    `16:496`, within the card's sector count);
 3. the raw-extent header (mode 10, zero padding, matching first sector and
    sector count);
-4. the extent class: sectors `16..511`, or from sector 512 below the FAT32
-   partition. The probe never writes sector 0 (the partition table), although
-   `admit_boot_area` admits a partition-start move there: a moved start that
-   holds no FAT32 volume could not be moved back by this probe;
-5. sector addressing (SDHC/SDXC) and exact CID match against the live card;
-6. the live MBR in sector 0 (one FAT32 entry; the extent ends before the
-   partition);
+4. the extent class. A boot extent lies in sectors 16 through 511 or
+   between sector 512 and the FAT32 partition. A replacement partition
+   table occupies sector 0 alone.
+5. sector addressing (SDHC/SDXC) and exact CID match against the live card.
+6. the live MBR for boot writes. For a new layout, the only accepted MBR
+   has one type 0x0c partition from sector 139,264 to the end of this card.
 7. re-reading all 497 backup sectors (`0:1` and `16:496`) in order and
    matching their SHA-256 against the blob.
 
 Only after every check passes does the probe call
 `a733_mmc_platform_native_bind_bounds` and begin writing:
 
-- Write the extent's first sector as zeros and
-  verify it reads back zero; write sectors `1..count-1` and read them back;
-  write the first sector last; read back the full extent and hash it. If the
-  final read-back differs, re-zero the first sector and verify it reads back
-  zero. While the first sector is zero, the ROM finds no boot0 header and
-  enters FEL, and boot0 ignores a zeroed training-record header.
-- Re-read sector 0 (it must be unchanged) and mount the MBR's FAT32 partition read-only (`fat32_ro.c`).
+For boot extents, the probe writes and verifies a zero header, writes and
+verifies the remaining sectors, then commits the header and reads back the
+whole extent. A mismatch clears the header. It checks that sector 0 is
+unchanged and mounts the existing FAT32 volume read-only.
+
+### Repartitioning disposable media
+
+Repartitioning destroys the existing layout. Use it only on a card the
+owner has explicitly released for erasure. Capture sectors 0 and 16 through
+511 with the read-only probe. Check the CID, port and capacity against the
+scratch registry. Keep the original capture as a metadata restore point.
+It cannot recover the files after formatting.
+
+Use `storage_bounds.scratch_mbr(sectors)` as the candidate for range
+`[0, 1]`. The coordinator record at `approval_path(blob)` names
+`port`, `card_cid`, `backup_sha256`, the exact probe hash in `image` and
+the candidate hash in `repartition_sha256`. Boot approval alone cannot
+authorize this operation. The probe writes one sector once and compares
+every byte on readback. It never zeroes the MBR or tries to mount an
+unformatted volume. Stop on any failure and inspect sector 0 read-only.
+
+After a matching readback and clean return, retire the wipe approval.
+Register the new partition for data writes and use
+`apps/storage-write-test/host.py`'s `format_input(first, count)` with
+the entire new partition. Mode 9 writes the FAT32 metadata and validates
+the volume by mounting and cleanly unmounting it. Formatting leaves
+unallocated data blocks untouched and installs no bootloader.
 
 On any controlled refusal or read-back mismatch with a healthy controller, the
 probe closes the card, restores the baseline registers and returns a 616-byte

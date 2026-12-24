@@ -1,5 +1,6 @@
 #include "write_extent.h"
 #include "a733_storage_digest.h"
+#include "a733_storage_fence.h"
 #include "fat32_ro.h"
 #include <string.h>
 
@@ -58,6 +59,20 @@ static int parse_mbr_fat32(const uint8_t mbr[512], uint64_t card_sectors,
     *start_out = start;
     *count_out = count;
     return 1;
+}
+
+/* The only sector-zero candidate is a blank MBR with one FAT32 LBA entry.
+ * The live capacity must agree with the independently identified size. */
+static int scratch_mbr(const uint8_t *mbr, uint64_t sectors)
+{
+    uint32_t count = le32(mbr + 458);
+    if (!count || le32(mbr + 454) != A733_STORAGE_FENCE_FLOOR ||
+        A733_STORAGE_FENCE_FLOOR + count != sectors || sectors > (UINT64_C(1) << 32)) return 0;
+    for (unsigned i = 0; i < 510; ++i) {
+        if (i >= 454 && i < 462) continue;
+        if (mbr[i] != (i == 450 ? 0x0c : 0)) return 0;
+    }
+    return mbr[510] == 0x55 && mbr[511] == 0xaa;
 }
 
 struct backup_ctx {
@@ -194,11 +209,10 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
 
     /* 4. Check extent geometric class against tools/storage_bounds.py admit_boot_area. */
     report->last_step = SBW_STEP_EXTENT_CLASS;
-    /* The partition table (sector 0) is never written: a moved partition start that holds no FAT32 volume could not be
-     * moved back by this probe, and nothing in the card DRAM restore needs it. */
+    int repartition = write_first == 0 && write_count == 1 && scratch_mbr(candidate, card->sectors);
     int is_first_stage = (write_first >= 16u && write_first + write_count <= 512u);
     int is_above_512 = (write_first >= 512u);
-    if (!is_first_stage && !is_above_512)
+    if (!repartition && !is_first_stage && !is_above_512)
         return fail_at(report, SBW_STEP_EXTENT_CLASS, SBW_ERR_EXTENT_CLASS, 1);
 
     /* 5. Check card addressing and CID before reading the 497 backup sectors or binding writes. */
@@ -211,18 +225,18 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
             return fail_at(report, SBW_STEP_CID, SBW_ERR_CID, 2u + i);
     }
 
-    /* 6. Read sector 0 (MBR): the extent must end before the FAT32 partition (admit_boot_area). */
+    /* 6. Only boot extents depend on the old partition layout. */
     report->last_step = SBW_STEP_MBR;
     uint8_t sector0_before[512];
     if (ops->read(ops->context, 0, 1, sector0_before) != 1)
         return fail_at(report, SBW_STEP_MBR, SBW_ERR_MBR, 1);
     unsigned fat_idx = 0;
     uint64_t fat_start = 0, fat_count = 0;
-    if (!parse_mbr_fat32(sector0_before, card->sectors, &fat_idx, &fat_start, &fat_count))
+    if (!repartition && !parse_mbr_fat32(sector0_before, card->sectors, &fat_idx, &fat_start, &fat_count))
         return fail_at(report, SBW_STEP_MBR, SBW_ERR_MBR, 2);
 
     report->last_step = SBW_STEP_EXTENT_CLASS;
-    if (write_first + write_count > fat_start)
+    if (!repartition && write_first + write_count > fat_start)
         return fail_at(report, SBW_STEP_EXTENT_CLASS, SBW_ERR_EXTENT_CLASS, 3);
 
     /* 7. Re-read backup ranges (0:1 16:496) from card and verify SHA-256 against blob. */
@@ -247,14 +261,17 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
     uint64_t fail_sec = 0;
     uint64_t w0 = read_ticks(ops);
 
-    report->last_step = SBW_STEP_ZERO_FIRST;
-    if (!write_range(ops, ws->scratch, report, NULL, write_first, 0, 1, &fail_sec))
-        return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_WRITE, fail_sec);
-    if (!read_compare(ops, ws->scratch, NULL, write_first, 0, 1, NULL,
-                      &report->mismatches, &report->first_mismatch, &fail_sec))
-        return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_READ, fail_sec);
-    if (report->mismatches)
-        return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_MISMATCH, write_first);
+    /* The MBR is a single direct write. Never publish a zero partition table. */
+    if (!repartition) {
+        report->last_step = SBW_STEP_ZERO_FIRST;
+        if (!write_range(ops, ws->scratch, report, NULL, write_first, 0, 1, &fail_sec))
+            return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_WRITE, fail_sec);
+        if (!read_compare(ops, ws->scratch, NULL, write_first, 0, 1, NULL,
+                          &report->mismatches, &report->first_mismatch, &fail_sec))
+            return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_READ, fail_sec);
+        if (report->mismatches)
+            return fail_at(report, SBW_STEP_ZERO_FIRST, SBW_ERR_MISMATCH, write_first);
+    }
 
     if (write_count > 1u) {
         report->last_step = SBW_STEP_WRITE_REST;
@@ -286,6 +303,14 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
     if (!read_ok)
         return fail_at(report, SBW_STEP_VERIFY_ALL, SBW_ERR_READ, fail_sec);
 
+    if (repartition) {
+        /* The formatter will create and mount the new volume in a separate run. */
+        if (report->mismatches) return fail_at(report, SBW_STEP_VERIFY_ALL, SBW_ERR_MISMATCH, 0);
+        report->sector0_expected = 1;
+        report->last_step = SBW_STEP_DONE;
+        report->status = SBW_OK;
+        return SBW_OK;
+    }
     if (report->mismatches) {
         report->last_step = SBW_STEP_REZERO;
         uint64_t rz_mis = 0, rz_at = 0, rz_fail = 0;

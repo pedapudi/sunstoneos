@@ -2,7 +2,7 @@
  *
  * Exercises every pre-write refusal (CID mismatch, non-sector card, backup hash
  * mismatch, backup read error, wrong length/header, bad bounds blob, extents
- * outside the admitted classes, every sector-0 write) verifying ZERO write
+ * outside the admitted classes, noncanonical sector-0 writes) verifying ZERO write
  * commands and ZERO bounds bindings; verifies header-last write ordering for
  * multi-sector and single-sector boot-area writes; verifies read-back mismatch leaves the first sector zero (both in
  * VERIFY_REST and via re-zero in VERIFY_ALL); and writes sample binary reports
@@ -375,7 +375,7 @@ int main(int argc, char **argv)
         assert(rep.failing_step == SBW_STEP_EXTENT_CLASS && g_fx.bind_calls == 0 && g_fx.write_calls == 0);
     }
 
-    /* 8b. Any sector-0 write (partition table) -> refused before any write, whatever it holds. */
+    /* 8b. Noncanonical MBR candidates must never bind the write path. */
     reset_fx();
     compute_backup_sha(&g_fx.card, bsha);
     uint8_t bad_mbr[512];
@@ -434,6 +434,27 @@ int main(int argc, char **argv)
     assert(run_case(&good_card, &rep) == SBW_ERR_EXTENT_CLASS && rep.failing_step == SBW_STEP_EXTENT_CLASS);
     assert(g_fx.bind_calls == 0 && g_fx.write_calls == 0);
 
+    /* The approved replacement writes just sector zero, without invalidation or a mount. */
+    memset(good_mbr, 0, sizeof good_mbr);
+    good_mbr[450] = 0x0c; good_mbr[510] = 0x55; good_mbr[511] = 0xaa;
+    put32(good_mbr + 454, FAT_START);
+    put32(good_mbr + 458, CARD_SECTORS - FAT_START);
+    fill_input(&g_in, blob, blen, 0, good_mbr, 512);
+    struct sbw_card other = good_card;
+    ++other.sectors;
+    assert(run_case(&other, &rep) == SBW_ERR_EXTENT_CLASS && g_fx.bind_calls == 0);
+    g_in.extent[SBW_EXTENT_HEADER + 466] = 0x83;
+    assert(run_case(&good_card, &rep) == SBW_ERR_EXTENT_CLASS && g_fx.bind_calls == 0);
+    g_in.extent[SBW_EXTENT_HEADER + 466] = 0;
+    assert(run_case(&good_card, &rep) == SBW_OK && rep.sector0_expected && rep.backup_sectors_read == 497);
+    assert(g_fx.write_calls == 1 && g_fx.log[0].first == 0 && rep.written_bytes == 512);
+    assert(!memcmp(rep.candidate_sha256, rep.readback_sha256, 32));
+    reset_fx();
+    g_fx.corrupt_read_sector = 0;
+    g_fx.corrupt_after_writes = 1;
+    assert(run_case(&good_card, &rep) == SBW_ERR_MISMATCH);
+    assert(g_fx.write_calls == 1 && !rep.first_sector_rezeroed && !rep.sector0_expected);
+
     /* 12. Read-back mismatch during VERIFY_REST (sector 18): first sector 16 stays zero, never written with candidate. */
     reset_fx();
     compute_backup_sha(&g_fx.card, bsha);
@@ -475,6 +496,6 @@ int main(int argc, char **argv)
     assert(rep.failing_step == SBW_STEP_VERIFY_ALL && rep.first_sector_rezeroed == 1u);
     assert(sector_is_zero(&g_fx.card, 81920));
 
-    puts("PASS: sd-boot-write-probe fixture: 14 cases (CID/backup/length/header/bounds/class/MBR refusals with 0 writes; header-last order; partition-table writes refused; VERIFY_REST and VERIFY_ALL mismatches leave first sector zero)");
+    puts("PASS: sd-boot-write-probe: admission, direct MBR replacement, header-last boot writes and readback failures");
     return 0;
 }

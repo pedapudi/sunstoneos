@@ -143,7 +143,7 @@ def decode(raw):
         first_mismatch=q('first_mismatch')[0],
         first_sector_rezeroed=q('first_sector_rezeroed')[0],
         sector0_expected=q('sector0_expected')[0] == 1,
-        fat_mount_status=q('fat_mount_status')[0],
+        fat_mount_status=q('fat_mount_status')[0] if q('extent_first')[0] else None,
         identified_us=q('identified_us')[0],
         elapsed_us=q('elapsed_us')[0],
         write_seconds=round(w_ticks / COUNTER_HZ, 6),
@@ -181,7 +181,7 @@ def failures(decoded, expected_sha256=None):
         problems.append(f"mismatches {decoded['mismatches']} at byte {decoded['first_mismatch']} (first_sector_rezeroed={decoded['first_sector_rezeroed']})")
     if not decoded['sector0_expected']:
         problems.append('sector 0 did not read as expected')
-    if decoded['fat_mount_status'] != 0:
+    if decoded['fat_mount_status'] not in (None, 0):
         problems.append(f"FAT32 read-only mount status {decoded['fat_mount_status']}")
     if decoded['readback_sha256'] != decoded['candidate_sha256'] or decoded['readback_sha256'] != wanted:
         problems.append(f"read-back sha256 {decoded['readback_sha256']} != expected {wanted}")

@@ -39,11 +39,8 @@ struct sbw_workspace {
     uint8_t *scratch;   /* at least ops->piece_sectors * 512 bytes */
 };
 
-/* Run the complete pre-write validation, backup verification, bounds binding,
- * header-last write, read-back, sector-0 check and read-only FAT32 mount check.
- * Writes the decision and measurement fields into report (caller initializes
- * card/baseline/platform fields). Returns SBW_OK on full success, or the first
- * enum sbw_status error. */
+/* Replace the MBR directly or stage a boot extent header last. Both paths
+ * verify the backup and check readback. Only existing volumes are mounted. */
 enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card *card,
                             const struct sbw_ops *ops, struct sbw_workspace *ws,
                             struct sbw_report *report);

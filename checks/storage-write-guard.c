@@ -20,7 +20,7 @@
 static int image_fd;
 static uint64_t dev_sectors, part_base, part_sectors, delay_us;
 static const char *result_path;
-static unsigned format_certified, format_serial;
+static unsigned format_certified, format_serial, format_active;
 static uint64_t region_fat1, region_fat2, region_data, region_end, region_fsinfo, region_boot = UINT64_MAX;   /* the boot sector is writable only in the format mode */
 static uint64_t new_first, new_count, new_reserved, new_fatsz;   /* mode 9 with a new volume: its range, reserved sectors and FAT size */
 static uint32_t model_au(void) { return getenv("AU_SECTORS") ? (uint32_t)strtoul(getenv("AU_SECTORS"), 0, 0) : 256; }
@@ -99,12 +99,24 @@ static int dev_write(void *c, uint64_t s, uint32_t n, const uint8_t *buf)
 static int format_transaction(void *c, unsigned event, unsigned operation, uint32_t *token)
 {
     (void)c;
-    if (event == FWR_TX_BEGIN) { *token = ++format_serial; format_certified = 0; }
-    else format_certified = event == FWR_TX_COMMIT && operation == FWR_OP_CHECKPOINT;
+    if (event == FWR_TX_BEGIN) {
+        assert(!format_active);
+        *token = format_active = ++format_serial;
+        format_certified = 0;
+    } else {
+        assert(format_active && *token == format_active);
+        format_active = 0;
+        format_certified = event == FWR_TX_COMMIT && operation == FWR_OP_CHECKPOINT;
+    }
     return 1;
 }
 static int format_write(void *c, uint64_t sector, uint32_t count, const uint8_t *data, unsigned phase, uint32_t token)
-{ (void)phase; (void)token; return dev_write(c, sector, count, data); }
+{
+    assert(token == format_active && (phase == FWR_PHASE_RAW) == !format_active);
+    return dev_write(c, sector, count, data);
+}
+static int refuse_plain_write(void *c, uint64_t sector, uint32_t count, const uint8_t *data)
+{ (void)c; (void)sector; (void)count; (void)data; return 0; }
 static uint8_t mode_blob[32];
 static size_t mode_bytes = 32;
 int ss_card_open(void *region, size_t bytes, struct fwr_device *d)
@@ -112,7 +124,7 @@ int ss_card_open(void *region, size_t bytes, struct fwr_device *d)
     (void)region; (void)bytes;
     *d = (struct fwr_device){.context = NULL, .read = dev_read, .write = dev_write, .yield = NULL, .sectors = dev_sectors,
                              .au_sectors = model_au(), .max_write_sectors = 256};
-    if (r.mode == 9) { d->transaction = format_transaction; d->write_classified = format_write; }
+    if (r.mode == 9) { d->write = refuse_plain_write; d->transaction = format_transaction; d->write_classified = format_write; }
     return 2;
 }
 int ss_file_open(const char *path, unsigned flags) { return strcmp(path, "/input/mode") || flags != SS_FILE_READ ? -1 : 3; }

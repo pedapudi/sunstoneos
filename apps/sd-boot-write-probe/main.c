@@ -6,7 +6,7 @@
  * (four-bit high speed, 50 MHz, 3.3 V), verifies the runner-delivered
  * storage_boot_area bounds blob and raw-extent input against the live card's
  * CID, MBR and backup sectors (0:1 16:496) before binding the bounds object or
- * issuing any write command, writes the extent header-last with read-back,
+ * issuing any write command, verifies the extent by readback,
  * closes the card and returns struct sbw_report through the probe ABI.
  *
  * Unlike apps/sd-backup-probe, this image builds the write-capable SD core
