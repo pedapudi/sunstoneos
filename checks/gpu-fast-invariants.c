@@ -966,9 +966,15 @@ int main(void)
         uint32_t s = 0, acc = 0;
         assert(pvr_compute_fast_submit(&q, 0, &j, &s) == PVR_COMPUTE_FAST_LOCKED && !s);
         assert(pvr_compute_fast_submit_batch(&q, 0, &j, 1, &f, &acc) == PVR_COMPUTE_FAST_LOCKED && !acc);
+        /* A contended unlock consumes the worker wake exactly once. */
+        atomic_store(&q.owner_waiting, 1);
+        pvr_compute_fast_unlock(&q);
+        assert(worker_wakes == 1 && !atomic_load(&q.owner_waiting));
+        assert(pvr_compute_fast_lock(&q));
         /* Stale lock_waiter bit must be cleared on the next successful submit. */
         atomic_store(&q.clients[0].lock_waiter, 1);
         pvr_compute_fast_unlock(&q);
+        assert(worker_wakes == 1);
         atomic_store(&q.clients[0].lock_waiter, 1);
         assert(pvr_compute_fast_submit(&q, 0, &j, &s) == GPU_QUEUE_OK && s == 1);
         assert(!atomic_load(&q.clients[0].lock_waiter));
