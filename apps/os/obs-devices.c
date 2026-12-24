@@ -256,8 +256,14 @@ enum { BOOT_PENDING, BOOT_ENABLED, BOOT_DISABLED, BOOT_TASK_FAILED };
 static const char *const boot_labels[] = {
     [BOOT_PENDING]="pending", [BOOT_ENABLED]="enabled", [BOOT_DISABLED]="disabled", [BOOT_TASK_FAILED]="task-failed"
 };
+enum { UNSTARTED, NOT_READY, RUNNING, FAILED };
+static const char *const service_labels[] = {
+    [UNSTARTED]="unstarted", [NOT_READY]="not-ready", [RUNNING]="running", [FAILED]="failed"
+};
 static const struct ss_obs_field linked_fields[] = {
-    DEVICE_FIELDS, E("boot",boot_labels,"Owner task decision after reading boot.txt")
+    DEVICE_FIELDS,
+    E("service",service_labels,"Service status, independent of peripheral attachment"),
+    E("boot",boot_labels,"Owner task decision after reading boot.txt")
 };
 #undef DEVICE_FIELDS
 
@@ -356,6 +362,7 @@ static const struct linked_device linked[] = {
 #undef BOOT_ROW
     {OS_SERVICE_ADC,OS_OBS_SENSOR,0}, {OS_SERVICE_SPI,OS_OBS_SPI,0},
     {OS_SERVICE_THERMAL,OS_OBS_SENSOR,0}, {OS_SERVICE_SD,OS_OBS_STORAGE,0},
+    {OS_SERVICE_CE,OS_OBS_ENGINE,0},
     {OS_SERVICE_NPU,OS_OBS_ENGINE,0}, {OS_SERVICE_GPU,OS_OBS_ENGINE,0},
     {OS_SERVICE_AUDIO,OS_OBS_AUDIO,0}, {OS_SERVICE_DMA,OS_OBS_DMA,0},
     {OS_SERVICE_RADIO,OS_OBS_RADIO,0}, {OS_SERVICE_BLUETOOTH,OS_OBS_RADIO,0},
@@ -369,13 +376,19 @@ static int read_linked(void *ctx,struct os_obs_output *out)
     const struct linked_device *d=&linked[(uintptr_t)ctx];
     out->row->ticks=ss_counter_ticks();
     out->row->frequency=a733_counter_time_frequency();
+    /* Started stays true through failure. Sample running before checking
+     * terminal failure so a concurrent fault cannot look like startup. */
+    unsigned state=UNSTARTED;
+    if (os_service_started(d->service))
+        state=os_service_running(d->service) ? RUNNING : os_service_failed(d->service) ? FAILED : NOT_READY;
     int r=os_obs_set(out,0,VALUE(d->class_id));
-    if (!r) r=os_obs_set(out,1,BOOL(os_service_started(d->service)));
+    if (!r) r=os_obs_set(out,1,BOOL(state!=UNSTARTED));
+    if (!r) r=os_obs_set(out,2,VALUE(state));
     if (r || !d->boot_flag) return r;
     unsigned disabled=atomic_load_explicit(&disabled_at_boot,memory_order_acquire);
-    if (disabled==~0u) return os_obs_set(out,2,VALUE(BOOT_PENDING));
-    if (disabled&d->boot_flag) return os_obs_set(out,2,VALUE(BOOT_DISABLED));
-    return os_obs_set(out,2,VALUE(failed_at_boot&d->boot_flag ? BOOT_TASK_FAILED : BOOT_ENABLED));
+    if (disabled==~0u) return os_obs_set(out,3,VALUE(BOOT_PENDING));
+    if (disabled&d->boot_flag) return os_obs_set(out,3,VALUE(BOOT_DISABLED));
+    return os_obs_set(out,3,VALUE(failed_at_boot&d->boot_flag ? BOOT_TASK_FAILED : BOOT_ENABLED));
 }
 
 static int controllers(void)
@@ -387,7 +400,7 @@ static int controllers(void)
         char path[sizeof("device/")+strlen(name)];
         memcpy(path,"device/",sizeof("device/")-1);
         memcpy(path+sizeof("device/")-1,name,strlen(name)+1);
-        struct ss_obs_def def={.path=path, .schema={linked_fields,d->boot_flag?COUNT(linked_fields):2},
+        struct ss_obs_def def={.path=path, .schema={linked_fields,d->boot_flag?COUNT(linked_fields):3},
             .read=read_linked, .ctx=(void *)(uintptr_t)i};
         if (os_obs_register(&def,&linked_rows[i])) return 0;
     }

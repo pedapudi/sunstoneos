@@ -37,6 +37,8 @@ uint64_t a733_counter_model_frequency(void) { return 24000000; }
 size_t runtime_heap_peak(void) { return 0x1000; }
 const char *const os_linked_names[OS_SERVICE_COUNT]=OS_LINKED_NAMES;
 int os_service_started(enum os_service s) { return s == OS_SERVICE_THERMAL; }
+int os_service_running(enum os_service s) { return os_service_started(s); }
+int os_service_failed(enum os_service s) { (void)s; return 0; }
 void os_cpu_obs_publish(void) {}
 int os_hio_obs_start(void) { return 1; }
 int os_i2c_obs_start(void) { return 1; }
