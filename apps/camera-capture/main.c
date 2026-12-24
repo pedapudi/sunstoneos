@@ -3,6 +3,7 @@
  * release each, stop and close. The report holds each frame's sequence, plane sizes, arrival time and a checksum of both
  * planes, with the service's record; the host decodes it by its layout. Every call goes through the contract's
  * operations, as a USB camera's would. */
+#include <string.h>
 #include "sunstone_app.h"
 #include "sunstone_csi_camera.h"
 
@@ -11,6 +12,8 @@ void camera_capture_init(void);
 
 #define CONNECTOR 0u
 #define FRAMES 8u
+#define WIDTH 640u
+#define HEIGHT 480u
 /* Bounds on the service, chosen far above what the work takes so that only a stall ends them: the sensor's power-up
  * waits are 26 ms and its configuration a few hundred SCCB writes of about 100 us each at 400 kHz, so 2 s for start;
  * one frame at the mode's 30 frames/s takes 33 ms, so 1 s for each frame. */
@@ -28,6 +31,8 @@ struct report {
     struct sunstone_camera_mode mode;
     struct frame_record frame[FRAMES];
     struct ss_csi_camera_info info;
+    /* A one-byte /input/raw10 file requests frame[0] as little-endian SBGGR10 words. */
+    uint8_t raw10[HEIGHT * WIDTH * 2u];
 };
 static struct report report;
 const uint32_t ss_result_bytes = sizeof(struct report);
@@ -49,6 +54,10 @@ void camera_capture_init(void)
 }
 void camera_capture_main(void)
 {
+    uint64_t bytes;
+    int directory;
+    const int export_raw=ss_file_stat("/input/raw10",&bytes,&directory)==0&&!directory&&bytes==1;
+    size_t used=offsetof(struct report,raw10);
     report.magic=UINT64_C(0x435f4152454d4143);
     struct sunstone_camera camera;
     report.open_status=ss_csi_camera_open(CONNECTOR,25000000u,&camera);
@@ -56,7 +65,7 @@ void camera_capture_main(void)
         const struct sunstone_camera_ops *ops=camera.ops;
         struct sunstone_camera_mode m;
         while(ops->enumerate(camera.context,report.modes,&m)==1){
-            if(m.width==640&&m.height==480)report.mode=m;
+            if(m.width==WIDTH&&m.height==HEIGHT)report.mode=m;
             ++report.modes;
         }
         const uint64_t t0=ss_counter_ticks();
@@ -72,6 +81,11 @@ void camera_capture_main(void)
             r->width=report.mode.width;r->height=report.mode.height;r->sequence=f.sequence;
             r->bytes[0]=(uint32_t)f.bytes[0];r->bytes[1]=(uint32_t)f.bytes[1];r->stride[0]=f.stride[0];r->stride[1]=f.stride[1];
             r->checksum=checksum(&f);
+            if(export_raw&&i==0&&report.mode.format==SUNSTONE_CAMERA_SBGGR10&&
+               f.stride[0]==2u*WIDTH&&f.bytes[0]==sizeof(report.raw10)){
+                memcpy(report.raw10,f.plane[0],sizeof(report.raw10));
+                used+=sizeof(report.raw10);
+            }
             r->release_status=ops->release(camera.context,f.token,now_us()+FRAME_US);
             ss_progress();
         }
@@ -82,5 +96,5 @@ void camera_capture_main(void)
     report.close_status=ss_csi_camera_close();
     /* The report, also when a call failed: its statuses and the service's record say which step failed and why, where a
      * failure value holds 32 bits and the board loses it when the failure ends the boot. */
-    ss_finish(&report,sizeof(report));
+    ss_finish(&report,used);
 }
