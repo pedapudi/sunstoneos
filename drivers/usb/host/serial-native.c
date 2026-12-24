@@ -116,8 +116,12 @@ static void identified(unsigned n,bool read) {
 static void serial_read(tuh_xfer_t *x) {
  unsigned n=(unsigned)x->user_data;
  if(n>=SS_USB_SERIAL_PORTS || !ports[n].attached || ports[n].identify!=2) return;
- /* A device that refuses the read in language 0x0409 keeps an empty serial number. */
- identified(n,x->result==XFER_RESULT_SUCCESS);
+ /* A long descriptor can fill the request. A shorter reply must cover
+  * bLength so the decoder never borrows bytes from outside the transfer. */
+ const size_t bytes=x->actual_len;
+ const uint8_t *d=ports[n].string;
+ identified(n,x->result==XFER_RESULT_SUCCESS && bytes>=2 && !(d[0]&1) &&
+              (bytes==sizeof(ports[n].string) || bytes>=d[0]));
 }
 /* Host task, each pass: read a newly attached port's IDs and serial number. A read refused because the device's
  * control pipe is busy is tried again on a later pass, which that transfer's completion brings. */
@@ -137,7 +141,7 @@ void os_usb_serial_native_poll(void) {
   p->vid=d.idVendor; p->pid=d.idProduct;
   if(!d.iSerialNumber) { identified(n,false); continue; }
   if(!transport->ops->control_ready(transport,p->address)) continue;
-  memset(p->string,0,sizeof(p->string)); p->identify=2;
+  p->identify=2;
   if(!tuh_descriptor_get_string(p->address,d.iSerialNumber,0x0409,p->string,sizeof(p->string),serial_read,n)) p->identify=1;
  }
 }

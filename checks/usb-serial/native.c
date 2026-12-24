@@ -43,8 +43,8 @@ bool tuh_descriptor_get_string(uint8_t a,uint8_t index,uint16_t language,void *b
 bool tuh_cdc_set_control_line_state(uint8_t n,uint16_t l,tuh_xfer_cb_t cb,uintptr_t u) {
  assert(n==target); if(control_busy) return false; lines_sent=l; pending_cb=cb; pending_user=u; return true;
 }
-static void complete(xfer_result_t result) {
- tuh_xfer_t x={.result=result,.user_data=pending_user}; tuh_xfer_cb_t cb=pending_cb; pending_cb=NULL; cb(&x);
+static void complete(xfer_result_t result,unsigned bytes) {
+ tuh_xfer_t x={.result=result,.actual_len=bytes,.user_data=pending_user}; tuh_xfer_cb_t cb=pending_cb; pending_cb=NULL; cb(&x);
 }
 static struct os_usb_serial_port *service;
 void os_usb_service_serial_ports(struct os_usb_serial_port *ports) {
@@ -91,15 +91,15 @@ static void identity_and_lines(void) {
  control_busy=0; os_usb_serial_native_poll(); assert(string_calls==2 && connected==0 && pending_cb);
  os_usb_serial_native_poll(); assert(string_calls==2); /* In flight: no second read. */
  static const uint8_t s[]={22,TUSB_DESC_STRING,'F',0,'4',0,':',0,'1',0,'2',0,0xe9,0,0x3d,0xd8,0x00,0xde,'x',0,0x00,0xdc};
- memcpy(string_buffer,s,sizeof(s)); complete(XFER_RESULT_SUCCESS);
+ memcpy(string_buffer,s,sizeof(s)); complete(XFER_RESULT_SUCCESS,sizeof(s));
  assert(connected==1 && published_identity.attachment==1 && published_identity.vid==0x303a && published_identity.pid==0x1001);
  /* U+00E9, U+1F600 from its surrogate pair, then an unpaired low surrogate as U+FFFD. */
  assert(!strcmp(published_identity.serial,"F4:12\xc3\xa9\xf0\x9f\x98\x80x\xef\xbf\xbd"));
  assert(os_usb_serial_native_control(target,4)==-1);
  assert(os_usb_serial_native_control(target,SS_USB_SERIAL_RTS)==1 && lines_sent==2 && os_usb_serial_native_configured(target)==0);
  assert(os_usb_serial_native_control(target,SS_USB_SERIAL_DTR)==-1); /* One request at a time. */
- complete(XFER_RESULT_SUCCESS); assert(os_usb_serial_native_configured(target)==1);
- assert(os_usb_serial_native_control(target,0)==1 && lines_sent==0); complete(XFER_RESULT_STALLED);
+ complete(XFER_RESULT_SUCCESS,0); assert(os_usb_serial_native_configured(target)==1);
+ assert(os_usb_serial_native_control(target,0)==1 && lines_sent==0); complete(XFER_RESULT_STALLED,0);
  assert(os_usb_serial_native_configured(target)==-1);
 }
 static void receive(unsigned n,uint8_t mark) {
@@ -125,7 +125,7 @@ static void four_ports(void) {
   target=n;
   assert(os_usb_serial_native_control(n,1)==1);
   if(!n)assert(os_usb_serial_native_control(1,2)==0&&pending_user==0);
-  complete(XFER_RESULT_SUCCESS);
+  complete(XFER_RESULT_SUCCESS,0);
   assert(os_usb_serial_native_write(n,9+n,b.data,1)==1&&submitted_to==n+1&&submitted==b.data);
   os_usb_serial_native_release(b.token);
   if(n==0){
@@ -194,8 +194,13 @@ int main(void) {
  assert(!sunstone_serial_prepare(0,1,0x81,2));
  os_usb_serial_native_quiesce((bool[128]){0}); assert(releases==prior+1);
  assert(sunstone_serial_prepare(0,1,0x81,2)); assert(ss_usb_serial_attach(0,2,64,false));
- /* The reattached device has no serial number: it connects at once with a new attachment number. */
- serial_index=0; os_usb_serial_native_poll();
+ /* A short reply leaves only the low byte of a UTF-16 code unit. The new
+  * attachment remains usable, but its serial number must not become "A". */
+ os_usb_serial_native_poll();
+ const uint8_t short_string[]={4,TUSB_DESC_STRING,0x41};
+ memcpy(string_buffer,short_string,sizeof(short_string));
+ complete(XFER_RESULT_SUCCESS,sizeof(short_string));
+ serial_index=0;
  assert(connected==2 && published_identity.attachment==2 && !published_identity.serial[0] && published_identity.pid==0x1001);
  p=ss_usb_serial_rx_buffer(0,&cookie,&cap); assert(p); assert(ss_usb_serial_rx_complete(0,cookie,4,true));
  assert(published.token>old); os_usb_serial_native_release(old); assert(releases==prior+1);
