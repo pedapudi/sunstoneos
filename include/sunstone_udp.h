@@ -6,7 +6,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* A UDP socket for an application, over Wi-Fi, with the rules of sunstone_tcp.h: one task, not the main task, makes every
+/* A UDP socket for an application, with the network selection and rules of sunstone_tcp.h: one task, not the main task, makes every
  * call on it, and no call but close waits.
  * Addresses are IPv4, a.b.c.d as a << 24 | b << 16 | c << 8 | d. The socket sends to unicast and multicast addresses. It
  * receives what is sent to its own port, not what is sent to a multicast group. */
@@ -15,8 +15,8 @@ struct ss_udp;
 #define SS_UDP_MAX_PAYLOAD_BYTES 65507u /* IPv4's 65,535 bytes less its 20-byte base header and the 8-byte UDP header. */
 
 /* A socket on a port that the OS chooses, with a buffer of buffer_bytes each way; a datagram takes 8 bytes more than its
- * data. The first use of the network starts Wi-Fi, and the socket opens once the board has joined a network, however long
- * that takes. NULL: buffer_bytes is 0, no memory, or the radio has failed. */
+ * data. The first use of the network starts the selected link, and the socket opens once the board has joined a network, however long
+ * that takes. NULL: buffer_bytes is 0, no memory, or the network owner has failed. */
 struct ss_udp *ss_udp_open(uint32_t buffer_bytes);
 /* The same on the local port the application chooses, to receive what is sent to it (port 0 is ss_udp_open). A port that
  * is taken, by another socket or by the OS's own use of it, fails the open once the network has it: the first send or

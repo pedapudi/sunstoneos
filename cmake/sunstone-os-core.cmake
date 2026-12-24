@@ -315,7 +315,7 @@ list(APPEND os_external_inputs "${os_root}/include/aic8800_firmware.h" ${os_netw
 list(APPEND os_added apps/os/wifi-card-format.c apps/os/os-locale.c apps/os/settings-lock.c runtime/wallclock.c)
 if(SUNSTONE_RADIO)
   list(APPEND os_added
-    apps/os/board-radio.c apps/os/radio-bench.c apps/os/tcp.c drivers/net/a733_radio.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
+    apps/os/board-radio.c apps/os/radio-bench.c apps/os/tcp.c apps/os/usb-net.c drivers/net/a733_radio.c drivers/net/a733_radio_platform.c drivers/net/a733_radio_result.c
     drivers/net/a733_radio_platform_native.c
     drivers/net/aic8800_sdio_transport.c drivers/net/aic8800_sdio_codec.c
     drivers/net/aic8800_runtime.c drivers/net/aic8800_data.c drivers/net/aic8800_dispatch.c

@@ -10,6 +10,34 @@
 #include "host_irq.h"
 #include "sunstone_usb_service.h"
 #include <string.h>
+#ifndef SUNSTONE_OMIT_RADIO
+#include "usb-net.h"
+#include "../../drivers/usb/host/ecm.h"
+
+extern const unsigned ss_usb_ethernet __attribute__((weak));
+static atomic_uint network_requested;
+static uint64_t network_deadline=UINT64_MAX;
+TaskHandle_t os_usb_net_owner(void)
+{
+    return &ss_usb_ethernet&&ss_usb_ethernet?board.handles[BOARD_SLOT_USB2]:NULL;
+}
+int os_usb_net_open(void)
+{
+    if(os_stop_requested()||os_service_open(OS_SERVICE_USB_HOST)<0)return 0;
+    atomic_store_explicit(&network_requested,1,memory_order_release);
+    return 1;
+}
+uint64_t os_usb_net_attachment(void)
+{
+    for(unsigned i=0;i<a733_xhci_device_count(&board.host.core);++i){
+        struct a733_usb2_device_report report;
+        if(!a733_usb2_device_report(&board.host,i,&report))continue;
+        uint64_t id=usb_ecm_attachment(report.address);
+        if(id)return id;
+    }
+    return 0;
+}
+#endif
 static enum os_quiesce_result usb_quiesce_step(struct os_quiesce *);
 static int usb_stop_fault(unsigned detail,unsigned value);
 static void usb_quiesce_expired(struct os_quiesce *);
@@ -483,8 +511,11 @@ static void host_wait(void)
 #ifdef SUNSTONE_BOARD_HOST_DEADLINE
     /* The designated owner snapshots mutable host state before blocking.
      * Applications still use the mailbox; no EL0 caller enters the driver. */
-    board_host_irq_schedule(a733_usb2_host_deadline(&board.host),
-        a733_usb2_host_work_pending(&board.host));
+    uint64_t deadline=a733_usb2_host_deadline(&board.host);
+#ifndef SUNSTONE_OMIT_RADIO
+    if(network_deadline<deadline)deadline=network_deadline;
+#endif
+    board_host_irq_schedule(deadline,a733_usb2_host_work_pending(&board.host));
 #endif
     board_host_irq_wait();
 }
@@ -659,6 +690,9 @@ void board_host_task(void *unused)
      * class call opens it. */
     os_service_await(OS_SERVICE_USB_HOST);
     if(!sunstone_deadline_register()){
+#ifndef SUNSTONE_OMIT_RADIO
+        if(os_usb_net_owner())os_usb_net_stop();
+#endif
         usb_fail();
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
         os_usb_failure_checkpoint(16);
@@ -709,6 +743,10 @@ void board_host_task(void *unused)
         camera_poll();
         os_usb_service_dispatch();
         os_usb_serial_native_poll();
+#ifndef SUNSTONE_OMIT_RADIO
+        if(atomic_load_explicit(&network_requested,memory_order_acquire))
+            network_deadline=os_usb_net_poll(transport);
+#endif
         /* Wake inventory readers on sibling changes too. */
         if(board.host.msc_mounted!=storage_attached){
             storage_attached=board.host.msc_mounted;
@@ -719,6 +757,9 @@ void board_host_task(void *unused)
         host_wait();
     }
 stopped:
+#ifndef SUNSTONE_OMIT_RADIO
+    if(os_usb_net_owner())os_usb_net_stop();
+#endif
     if(os_quiesce_requested(&usb_quiesce)){
         atomic_store_explicit(&storage.state,STORAGE_FAILED,memory_order_release);
         for(;;){

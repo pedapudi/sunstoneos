@@ -111,7 +111,7 @@ def main():
         }
         builds = {'board-radio': ('checks/board-radio.c', ['-DSUNSTONE_A733_RADIO_IRQ=1']),
                   'board-radio-security': ('checks/board-radio-security.c', []),
-                  'board-radio-status': ('checks/board-radio-status.c', ['-DSUNSTONE_A733_OS=1', '-Iapps/os', '-Inetwork/ssh',
+                  'board-radio-status': ('checks/board-radio-status.c', ['-DSUNSTONE_A733_OS=1', '-Iapps/os', '-Inetwork/ssh', '-Iplatform/a733-smp-cached',
                       '-fsanitize-address-globals-dead-stripping'])}
         for name, (source, defines) in builds.items():
             artifact = out / name

@@ -1,5 +1,6 @@
 #define SUNSTONE_AIC8800_FAULT_SITE_CAPTURE 1
 #include "radio.h"
+#include "usb-net.h"
 #include "os-services.h"
 #include "os_priority_order.h"
 #include "application.h"
@@ -8,6 +9,7 @@
 #include "sunstone_wifi.h"
 #ifdef SUNSTONE_A733_OS
 #include "../os/wifi-card.h"
+#include "os-boot.h"
 #include "../os/storage.h"
 #include "../os/os-locale.h"
 #endif
@@ -61,10 +63,22 @@ enum wifi_status_update { WIFI_STATE, WIFI_SAMPLE, WIFI_MEASURED, WIFI_FAILED };
 static void publish_status(struct board_radio *,enum wifi_status_update);
 int os_wifi_station_built(void);
 #endif
-/* The OS services' calls: posted onto call_head from any task and taken by the radio owner (owner_calls). The queue
- * outlives the radio object, which the first call itself causes to be built: a call posted before that waits in it.
- * closed_calls marks a queue that takes no more. */
-static struct sunstone_net_call closed_calls;
+/* One queue for the image, including calls posted before the selected link starts.
+ * Only that link's owner touches call_pending or closes call_head. */
+static struct sunstone_net_call closed_calls,*call_pending;
+static struct net *usb_net; /* Published once before any USB socket. Retained through shutdown. */
+/* Optional outside the OS image. Image selection never changes after boot. */
+#ifndef SUNSTONE_A733_OS
+extern TaskHandle_t os_usb_net_owner(void) __attribute__((weak));
+extern int os_usb_net_open(void) __attribute__((weak));
+#endif
+static TaskHandle_t usb_net_selected(void)
+{
+#ifndef SUNSTONE_A733_OS
+    if(!os_usb_net_owner)return NULL;
+#endif
+    return os_usb_net_owner();
+}
 static struct sunstone_net_call *_Atomic call_head;
 static struct board_radio *_Atomic call_radio; /* the one radio whose owner performs the calls; NULL until it is built */
 #include "sunstone_deadline.h"
@@ -166,7 +180,7 @@ int board_radio_init(struct board_radio *r,const struct board_radio_config *inpu
     if(!a733_radio_events_init(&r->events,&r->platform,p->station.owner_task))return 0;
     /* Calls posted before now stay queued; a queue that an earlier radio closed opens again. */
     struct sunstone_net_call *closed=&closed_calls;
-    (void)atomic_compare_exchange_strong_explicit(&call_head,&closed,NULL,memory_order_acq_rel,memory_order_relaxed);
+    if(!usb_net_selected())(void)atomic_compare_exchange_strong_explicit(&call_head,&closed,NULL,memory_order_acq_rel,memory_order_relaxed);
     atomic_store_explicit(&call_radio,r,memory_order_release);
     r->constructed=1;atomic_store_explicit(&r->failed,0,memory_order_release);return 1;
 }
@@ -1116,35 +1130,35 @@ static void query_echoed(void *ctx,uint32_t addr)
 }
 /* Exactly one owner runs the callbacks, detaches them and completes the call.
  * The channel can disappear at any point while the owner holds its reference. */
-static int serve_query(struct sunstone_net_call *c,struct aic8800_netdev *d,int network)
+static int serve_query(struct sunstone_net_call *c,struct net *net,uint64_t *next,int network)
 {
     struct sunstone_net_query *q=c->query;
     uint64_t now=sunstone_deadline_now_us();
     if(atomic_load_explicit(&q->canceled,memory_order_acquire))q->status=SUNSTONE_NET_CANCELED;
     else if(now>=q->deadline)q->status=SUNSTONE_NET_TIMEOUT;
     else if(!network)q->status=SUNSTONE_NET_LINK_LOST;
-    else if(!net_address(d->net))q->status=SUNSTONE_NET_ADDRESS_LOST;
+    else if(!net_address(net))q->status=SUNSTONE_NET_ADDRESS_LOST;
     else {
         if(q->phase==QUERY_NEW){
             q->phase=QUERY_DNS;
-            if(c->op==SUNSTONE_NET_CALL_PING&&!strcmp(q->name,"gateway"))query_resolved(q,net_gateway(d->net));
-            else net_resolve(d->net,q->name,query_resolved,q,now);
-            d->next=0;
+            if(c->op==SUNSTONE_NET_CALL_PING&&!strcmp(q->name,"gateway"))query_resolved(q,net_gateway(net));
+            else net_resolve(net,q->name,query_resolved,q,now);
+            *next=0;
         }
         if(q->phase==QUERY_ADDRESSED){
             if(q->address&&c->op==SUNSTONE_NET_CALL_PING){
                 q->phase=QUERY_ECHO;q->sent=now;
-                net_echo(d->net,q->address,query_echoed,q,now);
-                d->next=0;
+                net_echo(net,q->address,query_echoed,q,now);
+                *next=0;
             }else q->phase=QUERY_ANSWERED;
         }
         if(q->phase!=QUERY_ANSWERED){
-            if(q->deadline<d->next)d->next=q->deadline;
+            if(q->deadline<*next)*next=q->deadline;
             return 0;
         }
         q->status=q->address?SUNSTONE_NET_OK:SUNSTONE_NET_IO;
     }
-    if(d->net)net_query_cancel(d->net,q);
+    if(net)net_query_cancel(net,q);
     return 1;
 }
 #ifdef SUNSTONE_A733_OS
@@ -1155,29 +1169,32 @@ static int scan_idle(const struct board_radio *r)
         ((r->stage==ONLINE&&!r->recover)||r->recover==RECOVER_BACKOFF);
 }
 #endif
-static void owner_calls(struct board_radio *r,int live)
+/* The USB owner has no radio. Both links use the same queue and socket operations. */
+static void serve_calls(struct board_radio *r,struct net *net,uint64_t *next,int live)
 {
     /* Terminal state closes producer admission in the same exchange that takes
      * the last list. A producer racing teardown either joins it or is refused. */
 #ifdef SUNSTONE_A733_OS
-    if(live<0)live_survey=NULL;
+    if(r&&live<0)live_survey=NULL;
 #endif
     if(atomic_load_explicit(&call_head,memory_order_relaxed)==&closed_calls)return;
     struct sunstone_net_call *taken=atomic_exchange_explicit(&call_head,live<0?&closed_calls:NULL,memory_order_acq_rel),*order=NULL;
     while(taken){struct sunstone_net_call *next=taken->next;taken->next=order;order=taken;taken=next;}
-    struct sunstone_net_call **tail=&r->call_pending;
+    struct sunstone_net_call **tail=&call_pending;
     while(*tail)tail=&(*tail)->next;
     *tail=order;
-    struct aic8800_netdev *d=&r->station.netdev;
-    const int network=live>0&&d->initialized&&!d->failed&&!d->parked;
-    for(struct sunstone_net_call **p=&r->call_pending,*c;(c=*p);){
+    const struct aic8800_netdev *d=r?&r->station.netdev:NULL;
+    const int ready=d?d->initialized&&!d->failed:net!=NULL;
+    const int parked=d?d->parked:live<=0;
+    const int network=live>0&&ready&&!parked;
+    for(struct sunstone_net_call **p=&call_pending,*c;(c=*p);){
         int done=0,result=0;
         if(c->query){
-            done=serve_query(c,d,network);
+            done=serve_query(c,net,next,network);
             result=done&&c->query->status==SUNSTONE_NET_OK;
         }else if(live<0)done=1;
 #ifdef SUNSTONE_A733_OS
-        else if(c->op==SUNSTONE_NET_CALL_WIFI_SCAN){
+        else if(r&&c->op==SUNSTONE_NET_CALL_WIFI_SCAN){
             struct aic8800_wifi_scan_summary summary;
             if(live_survey==c->wifi_scan){
                 if(a733_radio_take_scan(&r->station,&summary)){
@@ -1195,12 +1212,12 @@ static void owner_calls(struct board_radio *r,int live)
                     r->event_ready=1;
                 }else done=1;
             }
-        }else if(c->op==SUNSTONE_NET_CALL_WIFI_STATUS){
+        }else if(r&&c->op==SUNSTONE_NET_CALL_WIFI_STATUS){
             /* Refresh traffic counters and ask the associated station for current signal and rate.
              * handle holds 1 before sending the probe and 2 + the answer count when it was sent. */
             struct aic8800_wifi *w=&r->station.wifi;
             const uint64_t now=sunstone_deadline_now_us();
-            const int online=network&&net_address(d->net)&&!live_survey;
+            const int online=network&&net_address(net)&&!live_survey;
             if(!c->handle||!online)publish_status(r,WIFI_SAMPLE);
             if(!c->handle)c->handle=1;
             if(!online)done=result=1;
@@ -1211,8 +1228,8 @@ static void owner_calls(struct board_radio *r,int live)
                 done=result=1;
             }
             if(!done&&now>=c->deadline)done=1;
-            else if(!done&&c->deadline<d->next)d->next=c->deadline;
-        }else if(c->op==SUNSTONE_NET_CALL_WIFI_UPDATE){
+            else if(!done&&c->deadline<*next)*next=c->deadline;
+        }else if(r&&c->op==SUNSTONE_NET_CALL_WIFI_UPDATE){
             /* The volume's networks are published first (apps/os/storage.c wifi_networks); the pass wakes this task. */
             done=!r->config.serve||!os_wifi_card_loading();
             if(r->config.serve&&done)result=wifi_update(r,c->wifi_update);
@@ -1221,83 +1238,108 @@ static void owner_calls(struct board_radio *r,int live)
         else if(c->op==SUNSTONE_NET_CALL_END_SERVE&&live>=0){
             /* Online, the address stage fences the network; offline, recovery ends at its idle point. */
             done=1;
-            if(r->config.serve){r->serve_ended=true;result=1;r->event_ready=1;}
+            if(!r)result=1;
+            else if(r->config.serve){r->serve_ended=true;result=1;r->event_ready=1;}
         }
-        else if(c->op==SUNSTONE_NET_CALL_CLOSE&&d->initialized&&!d->failed){
+        else if(c->op==SUNSTONE_NET_CALL_CLOSE&&ready){
             done=result=1;
             if(c->sock)net_sock_close(c->sock);
-            if(!d->parked)d->next=0;
+            if(!parked)*next=0;
         }else if(c->op==SUNSTONE_NET_CALL_SSH_HOSTNAME){
             done=1;
-            if(d->initialized&&!d->failed){
-                result=net_ssh_hostname(d->net,c->name,c->hostname);
-                if(!d->parked)d->next=0;
+            if(ready){
+                result=net_ssh_hostname(net,c->name,c->hostname);
+                if(!parked)*next=0;
             }
-        }else if(c->op==SUNSTONE_NET_CALL_ACCEPT&&d->link_lost){
+        }else if(c->op==SUNSTONE_NET_CALL_ACCEPT&&(d?d->link_lost:parked)){
             /* Link loss emptied the accept queue. Finish before a later CLOSE can retire the listener. */
             done=1;
-        }else if(c->op==SUNSTONE_NET_CALL_CONNECT&&(!network||!net_address(d->net)))done=1;
-        else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(d->net))){
+        }else if(c->op==SUNSTONE_NET_CALL_CONNECT&&(!network||!net_address(net)))done=1;
+        else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(net))){
             done=1;
             const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};
             struct net_sock *s=NULL;
             switch(c->op){
             case SUNSTONE_NET_CALL_DISCOVER_SSH:
-                if (!r->config.serve || r->address_offline) break;
-                if (c->serve_until) {
+                if (r&&(!r->config.serve || r->address_offline)) break;
+                if (r&&c->serve_until) {
                     /* Preserve the startup bound and reserve the radio's cleanup budget
                      * and its network fence inside the application's remaining time. */
                     if (c->serve_until <= sunstone_deadline_now_us() +
                             FAILURE_SHUTDOWN_BOUND_US + ADDRESS_FENCE_BOUND_US) break;
                     r->serve_fence_by = c->serve_until - FAILURE_SHUTDOWN_BOUND_US;
                 }
-                result = net_ssh_discovery(d->net, c->name, c->port, r->config.lan_run, c->fingerprint);
+                uint64_t run=r?r->config.lan_run:0;
+#ifdef SUNSTONE_A733_OS
+                if(!r)run=os_boot()->epoch;
+#endif
+                result = net_ssh_discovery(net, c->name, c->port, run, c->fingerprint);
                 break;
             case SUNSTONE_NET_CALL_UNDISCOVER_SSH:
-                net_ssh_discovery_stop(d->net);
+                net_ssh_discovery_stop(net);
                 result = 1;
                 break;
             case SUNSTONE_NET_CALL_MDNS_PUBLISH:
-                if (!r->config.serve || r->address_offline) break;
-                c->handle = net_mdns_publish(d->net, c->name, c->type, c->port, c->txt, c->txt_bytes);
+                if (r&&(!r->config.serve || r->address_offline)) break;
+                c->handle = net_mdns_publish(net, c->name, c->type, c->port, c->txt, c->txt_bytes);
                 result = c->handle >= 0;
                 break;
             case SUNSTONE_NET_CALL_MDNS_UNPUBLISH:
-                net_mdns_unpublish(d->net, c->handle);
+                net_mdns_unpublish(net, c->handle);
                 result = 1;
                 break;
             case SUNSTONE_NET_CALL_LISTEN:
                 c->handle=1;
-                s=net_tcp_listen(d->net,c->port,&o,c->backlog);
+                s=net_tcp_listen(net,c->port,&o,c->backlog);
                 if(s)net_sock_set_app(s,c->task);
                 break;
             case SUNSTONE_NET_CALL_ACCEPT:s=c->sock?net_tcp_accept(c->sock):NULL;break;
             case SUNSTONE_NET_CALL_CONNECT:
-                s=net_tcp_connect(d->net,c->address,c->port,&o,sunstone_deadline_now_us());
+                s=net_tcp_connect(net,c->address,c->port,&o,sunstone_deadline_now_us());
                 if(s)net_sock_set_app(s,c->task);
                 break;
             case SUNSTONE_NET_CALL_UDP:
-                s=net_udp_open(d->net,c->port,&o); /* port 0: the network chooses */
+                s=net_udp_open(net,c->port,&o); /* port 0: the network chooses */
                 if(s){net_sock_set_app(s,c->task);c->handle=net_sock_port(s);}
                 break;
             default:break;
             }
             if(s){c->sock=s;c->shared=net_sock_shared(s,&c->tx,&c->rx);result=1;}
-            d->next=0; /* a pass sends what the call produced */
+            *next=0; /* a pass sends what the call produced */
         }
         if(!done){p=&c->next;continue;}
         *p=c->next;call_done(c,result);
     }
 }
+static void owner_calls(struct board_radio *r,int live)
+{
+    if(usb_net_selected())return;
+    struct aic8800_netdev *d=&r->station.netdev;
+    serve_calls(r,d->net,&d->next,live);
+}
+uint64_t os_usb_net_calls(struct net *net,int live)
+{
+    if(!usb_net&&net)usb_net=net;
+    uint64_t next=UINT64_MAX;
+    serve_calls(NULL,net,&next,live);
+    return next;
+}
 int sunstone_net_call_post(struct sunstone_net_call *c)
 {
-    if(!c||!c->task||(!atomic_load_explicit(&call_radio,memory_order_acquire)&&!os_radio_station_open))return 0;
+    if(!c||!c->task)return 0;
+    TaskHandle_t usb=usb_net_selected();
+    if(usb){
+        if(c->op==SUNSTONE_NET_CALL_WIFI_SCAN||c->op==SUNSTONE_NET_CALL_WIFI_STATUS||
+           c->op==SUNSTONE_NET_CALL_WIFI_UPDATE)return 0;
+        if(!os_usb_net_open())return 0;
+    }else if(!atomic_load_explicit(&call_radio,memory_order_acquire)&&!os_radio_station_open)return 0;
     atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_POSTED,memory_order_relaxed);
     struct sunstone_net_call *head=atomic_load_explicit(&call_head,memory_order_relaxed);
     do {
         if(head==&closed_calls){atomic_store_explicit(&c->state,0,memory_order_relaxed);return 0;}
         c->next=head;
     }while(!atomic_compare_exchange_weak_explicit(&call_head,&head,c,memory_order_acq_rel,memory_order_relaxed));
+    if(usb){os_owner_priority_check(OS_PRIORITY_BOARD_USB2);xTaskNotifyGive(usb);return 1;}
     /* The first network call starts the Wi-Fi station in the OS image. The owner publishes the radio before it first
      * takes the queue, so a call that still sees none is in the queue when the owner takes it, or refuses it
      * (board_radio_refuse_calls). */
@@ -1308,12 +1350,15 @@ int sunstone_net_call_post(struct sunstone_net_call *c)
 }
 int sunstone_net_call_lend(void)
 {
+    TaskHandle_t usb=usb_net_selected();
+    if(usb)return os_owner_lend(usb,OS_PRIORITY_BOARD_USB2);
     struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
     return r?os_owner_lend(r->events.owner,OS_PRIORITY_BOARD_RADIO):0;
 }
 void sunstone_net_call_lend_end(int lent){os_owner_lend_end(lent);}
 void board_radio_refuse_calls(void)
 {
+    if(usb_net_selected())return;
 #ifdef SUNSTONE_A733_OS
     os_wifi_status_publish(&(struct os_wifi_status){.phase=OS_WIFI_STOPPED,.cause=OS_WIFI_RADIO_FAILED});
 #endif
@@ -1327,17 +1372,21 @@ void board_radio_refuse_calls(void)
 }
 uint64_t sunstone_net_query_timeout_us(void)
 {
+    if(usb_net_selected())return 5000000u; /* Interactive DNS and ping default without a radio profile. */
     struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
     return r?(uint64_t)r->config.resolve_timeout*1000000/configTICK_RATE_HZ:0;
 }
 void sunstone_net_query_cancel(struct sunstone_net_query *q)
 {
     atomic_store_explicit(&q->canceled,true,memory_order_release);
+    TaskHandle_t usb=usb_net_selected();
+    if(usb){xTaskNotifyGive(usb);return;}
     struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
     if(r)xTaskNotifyGive(r->events.owner);
 }
 void sunstone_net_call_notify(struct net_sock *s)
 {
+    if(usb_net_selected()){if(s)net_notify(usb_net,s);return;}
     struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
     if(r&&s)net_notify(r->station.netdev.net,s);
 }
@@ -2247,7 +2296,7 @@ int board_radio_startup(struct board_radio *r,struct a733_native_usb *shared,
         owner==client||!recovery_state||!constructing(owner)||
         !startup_profile_valid(f,expected,id)||!a733_ranges_disjoint(r,sizeof(*r),providers,provider_bytes)||
         !a733_ranges_disjoint(r,sizeof(*r),f,sizeof(*f)))return 0;
-    const unsigned stage=board_radio_stage(f);
+    const unsigned stage=usb_net_selected()?BOARD_RADIO_STAGE_SCAN:board_radio_stage(f);
     p->used=1;p->shared=shared;p->profile=f;
     struct board_radio_config sc={.shared=shared,.platform=f->platform,.chip_id=id,.recovery_state=recovery_state,
         .network={.bootstrap=owner,.clients={client}},

@@ -248,9 +248,6 @@ struct board_radio {
     struct tcp_samples {uint64_t n,flight,unsent,flight_max,unsent_max;} tcp_samples[2]; /* radio.c tcp_sample */
 #endif
     atomic_uint net_op,net_done;
-    /* The OS services' calls (board-radio.c owner_calls): taken by the owner from the queue in posting order, and kept
-     * here until it can perform them. */
-    struct sunstone_net_call *call_pending;
     uint32_t net_number,net_addr,net_answer,net_resolving;
     uint16_t net_port;
     uint8_t net_open,net_udp,net_wait,net_posted;

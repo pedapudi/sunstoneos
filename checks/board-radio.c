@@ -738,8 +738,67 @@ static void exchange(unsigned limit)
         time_us=until;
     }
 }
+/* The USB task owns a single network for the image. Model ECM at its
+ * carrier boundary and the IP task at net.h, as for the Wi-Fi exchange. */
+#include "../apps/os/usb-net.c"
+static TaskHandle_t wired;
+static int carrier,starts,creates,downs,ups,leases;
+TaskHandle_t os_usb_net_owner(void){return wired;}
+int os_usb_net_open(void){++starts;return 1;}
+uint64_t os_usb_net_attachment(void){return 1;}
+int usb_ecm_start(struct sunstone_usb_transport *usb,uint64_t id){return usb&&id==1;}
+int usb_ecm_poll(struct net_dev **dev,const uint8_t **frame,size_t *bytes)
+{
+    static struct net_dev nic={.mac={2,1,2,3,4,5}};
+    *dev=&nic;*frame=NULL;*bytes=0;
+    return carrier;
+}
+bool usb_ecm_stop(void){return true;}
+struct net *net_create(const struct net_env *env,struct net_dev *dev,const struct net_params *p)
+{
+    assert(env->ctx==wired&&dev->mac[0]==2&&!p);++creates;return &fake_net;
+}
+void *net_sock_app(const struct net_sock *s){(void)s;return client_task;}
+void net_dhcp_start(struct net *n,uint64_t now){assert(n==&fake_net&&now==time_us);++leases;}
+void net_link_up(struct net *n,uint64_t now){assert(n==&fake_net&&now==time_us);++ups;}
+void net_link_down(struct net *n,uint64_t now){assert(n==&fake_net&&now==time_us);net_has_address=0;++downs;}
+void net_rx(struct net *n,const uint8_t *f,size_t len,uint64_t now){(void)n;(void)f;(void)len;(void)now;assert(0);}
+void net_rx_end(struct net *n,uint64_t now){(void)n;(void)now;assert(0);}
+uint64_t net_pass(struct net *n,uint64_t now){assert(n==&fake_net&&now==time_us);return now+100;}
+
+static void wired_calls(void)
+{
+    struct sunstone_usb_transport usb={0};
+    struct sunstone_net_call open={.op=SUNSTONE_NET_CALL_UDP,.task=client_task,.port=5000,.ring_bytes=4096};
+    wired=app.config.station.owner_task=task;
+    ce_bytes=16;
+    assert(!sunstone_net_call_post(&(struct sunstone_net_call){.op=SUNSTONE_NET_CALL_WIFI_UPDATE,.task=client_task}));
+    assert(sunstone_net_call_post(&open)&&starts==1&&!station_opens);
+    board_radio_refuse_calls(); /* A missing Bluetooth radio must not close the wired queue. */
+    assert(os_usb_net_poll(&usb)==UINT64_MAX&&!creates);
+    carrier=1;net_has_address=0;
+    assert(os_usb_net_poll(&usb)==time_us+100&&creates==1&&leases==1);
+    assert(atomic_load(&open.state)==SUNSTONE_NET_CALL_POSTED);
+    net_has_address=1;
+    os_usb_net_poll(&usb);
+    assert(atomic_load(&open.state)==SUNSTONE_NET_CALL_DONE&&open.result&&open.handle==5000);
+    carrier=-1;os_usb_net_poll(&usb);
+    assert(downs==1&&!net_has_address);
+    carrier=0;
+    struct sunstone_net_call close={.op=SUNSTONE_NET_CALL_CLOSE,.task=client_task};
+    assert(sunstone_net_call_post(&close)&&os_usb_net_poll(&usb)==UINT64_MAX&&close.result);
+    carrier=1;os_usb_net_poll(&usb);
+    assert(ups==1&&leases==2&&creates==1&&!station_opens);
+    os_usb_net_stop();
+    puts("PASS board radio: USB Ethernet selects one IP owner, waits for DHCP, closes offline and restarts DHCP after detach");
+    /* Begin the independent Wi-Fi image. */
+    wired=NULL;atomic_store(&call_head,NULL);
+    app.config.station.owner_task=NULL;
+    owner_wakes=client_wakes=os_task_wakes=entropy_begins=ce_draws=0;
+}
 int main(void)
 {
+    wired_calls();
     /* The application's statement chooses the station's power save; without one the profile's mode stands. */
     assert(wifi_power(NULL,AIC8800_WIFI_POWER_OFF)==AIC8800_WIFI_POWER_OFF&&wifi_power(NULL,AIC8800_WIFI_POWER_ON)==AIC8800_WIFI_POWER_ON);
     assert(wifi_power(&(struct ss_wifi){SS_WIFI_LOW_POWER},AIC8800_WIFI_POWER_OFF)==AIC8800_WIFI_POWER_ON);
