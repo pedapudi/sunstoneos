@@ -3,7 +3,7 @@
  * flows that wait for it, UDP in both directions with checksums and fragments, the order of output, DHCP's one-shot
  * deadlines, and an application that publishes an impossible index. */
 #define _GNU_SOURCE
-#include "../network/net.h"
+#include "../network/net_internal.h"
 #include "../network/reorder.h"
 #include "lwip/dns.h"
 #include "lwip/ip4.h"
@@ -668,12 +668,12 @@ static void test_udp_fragments(void)
     net_destroy(net);
 }
 
-struct memory_budget { size_t bytes, limit; unsigned refused; };
+struct memory_budget { size_t bytes, limit; unsigned refused; bool refuse_socket; };
 
 static void *budget_alloc(void *ctx, size_t n)
 {
     struct memory_budget *m = ctx;
-    if (m->bytes > m->limit || n > m->limit - m->bytes) {
+    if ((m->refuse_socket && n == sizeof(struct net_sock)) || m->bytes > m->limit || n > m->limit - m->bytes) {
         m->refused++;
         return NULL;
     }
@@ -1525,7 +1525,7 @@ static void test_link_loss_and_recovery(void)
     struct net_sock_opts so = {.tx_size = 4096, .rx_size = 4096};
     struct net_sock *tcp_s = net_tcp_connect(net, GW, 80, &so, 220000);
     struct net_sock *udp_s = net_udp_open(net, 5050, &so);
-    struct net_sock *lis_s = net_tcp_listen(net, 2222, &so, 4);
+    struct net_sock *lis_s = net_tcp_listen(net, 2222, &so, 1);
     CHECK(tcp_s && udp_s && lis_s);
     struct ss_sock ct, cu;
     attach(&ct, tcp_s);
@@ -1667,6 +1667,17 @@ static void test_link_loss_and_recovery(void)
     net_sock_close(udp_s);
 
     accept_after_discovery(lis_s, dns_srv, 130800304);
+
+    /* TCP has allocated its rings but cannot schedule the SYN-ACK. The failed open must
+     * return the only listener slot before the next association. */
+    const size_t before = memory.bytes;
+    memory.refuse_socket = true;
+    CHECK(!net_tcp_connect(net, GW, 80, &so, 130809999));
+    CHECK(memory.refused == 1 && memory.bytes == before);
+    gateway_tcp(50001, 2222, 123, 0, 0x02, 65535, 130810000);
+    memory.refuse_socket = false;
+    CHECK(memory.refused == 2 && memory.bytes == before);
+    memory.refused = 0;
 
     /* A second association starts when the allocator cannot supply DHCP's UDP socket.
      * No peer traffic or application command wakes the task to repair the failure. */

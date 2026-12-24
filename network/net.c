@@ -199,19 +199,19 @@ static bool sock_map(struct net_sock *s, uint8_t *tx, uint32_t tx_size, uint8_t 
 
 /* TCP's callbacks. */
 
-static void tcp_pending(void *ctx, struct stcp_conn *c)
+static bool tcp_pending(void *ctx, struct stcp_conn *c)
 {
     struct net *n = ctx;
     struct net_sock *s = stcp_context(c);
     if (!s) {
-        /* A connection a listener created, which sends its SYN-ACK before it is accepted. */
+        /* Both active and passive opens need a socket to schedule their first segment. */
         s = sock_new(n, SK_TCP, c);
         if (!s)
-            return;
-        s->c = c;
+            return false;
         stcp_set_context(c, s);
     }
     flow_activate(s);
+    return true;
 }
 
 static void tcp_event(void *ctx, struct stcp_conn *c, unsigned events)
@@ -842,14 +842,6 @@ static void accept_queued(struct net *n)
         struct stcp_conn *c;
         while ((c = stcp_accept_handoff(l->l))) {
             struct net_sock *s = stcp_context(c);
-            if (!s && !(s = sock_new(n, SK_TCP, c))) {
-                stcp_accept_done(l->l);
-                stcp_abort(c);
-                stcp_release(c);
-                continue;
-            }
-            s->c = c;
-            stcp_set_context(c, s);
             bool active = s->list != FL_NONE;
             flow_remove(s);
             s->prio = l->opts.priority < PRIORITIES ? l->opts.priority : PRIORITIES - 1;
@@ -964,13 +956,10 @@ struct net_sock *net_tcp_connect(struct net *n, uint32_t addr, uint16_t port, co
     if (!c)
         return NULL;
     struct net_sock *s = stcp_context(c);
-    if (!s && !(s = sock_new(n, SK_TCP, c))) {
-        stcp_abort(c);
+    if (!s) {
         stcp_release(c);
         return NULL;
     }
-    s->c = c;
-    stcp_set_context(c, s);
     if (s->list != FL_NONE)
         flow_remove(s);
     s->prio = o->priority < PRIORITIES ? o->priority : PRIORITIES - 1;
