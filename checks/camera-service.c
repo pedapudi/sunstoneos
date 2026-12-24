@@ -580,6 +580,10 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     /* Stop, restart, stop and close. */
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==expected_pwdn_down());
     assert(!attached&&!held_memory&&!gic_dma&&sensor[0x4800]==0x25&&sensor[0x4202]==0x0f&&sensor[0x300d]==0x01);
+    sensor[0x3a00]=0x78; /* Reset keeps night mode and freeze off. */
+    assert(ss_csi_camera_start_auto(&m,now_us+2000000u)==1);
+    assert(sensor[0x3503]==0&&sensor[0x3a19]==0xf8&&sensor[0x380e]*256u+sensor[0x380f]==504);
+    assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
     assert(ss_csi_camera_start_manual(&m,257,0x123,now_us+2000000u)==1);
     check_ov5647_controls(257,0x123);
     assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
@@ -677,6 +681,7 @@ int main(int argc,char **argv)
         ++modes;
     }
     assert(modes>=8&&vga);
+    assert(ss_csi_camera_start_auto(&m,now_us+2000000u)==-1&&!held_memory);
     assert(ss_csi_camera_start_manual(&m,100,32,now_us+2000000u)==-1&&!held_memory);
     assert(cstart(641,480)==-1&&!held_memory);
     /* Start VGA. */

@@ -47,6 +47,11 @@ int ss_csi_camera_open(unsigned connector, uint32_t ov5647_xclk_hz, struct sunst
  * Same deadline, frame ownership and return values as camera.ops->start. */
 int ss_csi_camera_start_manual(const struct sunstone_camera_mode *mode, uint32_t lines,
                                uint32_t gain_x16, uint64_t deadline);
+/* Start one OV5647 stream with sensor-controlled exposure and analogue
+ * gain. The sensor starts from the ordinary settings and adjusts them
+ * across frames with night mode off. The interval remains nominal.
+ * Same deadline, ownership and return values as camera.ops->start. */
+int ss_csi_camera_start_auto(const struct sunstone_camera_mode *mode, uint64_t deadline);
 /* What the service did: the first failure (0 none; the enum in apps/os/camera.c) and its detail, the running mode, the
  * receiver's settle count and the clocks it was derived from, frame counts, the DMA status bits seen, times, how the
  * open found PLL_VIDEO0, the identified chip ID and the running frame format fourcc. */

@@ -217,12 +217,13 @@ int ov5647_open(struct ov5647 *s, uint64_t deadline)
     if (!s || !s->initialized || s->state != OV5647_NEW) return -1;
     return begin(s, OV5647_ACQUIRE, deadline);
 }
-int ov5647_start(struct ov5647 *s, uint64_t receiver, uint64_t deadline)
+int ov5647_start(struct ov5647 *s, uint64_t receiver, int automatic, uint64_t deadline)
 {
     if (!s || !s->initialized || s->state != OV5647_READY || !receiver ||
         (s->receiver_token && s->receiver_token != receiver) ||
         !deadline || deadline <= s->now) return -1;
     s->receiver_token = receiver;
+    s->automatic = !!automatic;
     return begin(s, OV5647_RECEIVER, deadline);
 }
 int ov5647_stop(struct ov5647 *s, uint64_t deadline)
@@ -329,7 +330,22 @@ int ov5647_poll(struct ov5647 *s)
             r = read_reg(s, 0x503d, &v);
             if (r == 1 && v != (s->test_pattern ? 0x80u : 0u)) r = -1;
             break;
+        /* OV5647 sections 4.5 and 4.6. Before enabling automatic exposure and
+         * gain, check that the control loop is unfrozen and night mode
+         * cannot extend the frame. The mode tables set 0x3503 to 3, so
+         * clearing both manual bits together preserves the other bits. */
+        case 12:
+            if (!s->automatic) goto configured;
+            r = read_reg(s, 0x3a00, &v);
+            if (r == 1 && (v & 0x05u)) r = -1;
+            break;
+        case 13: r = write_reg(s, 0x3503, 0); break;
+        case 14:
+            r = read_reg(s, 0x3503, &v);
+            if (r == 1 && (v & 3u)) r = -1;
+            break;
         default:
+        configured:
             s->state = OV5647_STARTING; s->index = 0;
             return 0;
         }
