@@ -73,10 +73,10 @@ int ss_spi_transfer(unsigned p, const uint8_t *tx, uint32_t n, uint8_t *rx, uint
     return 1;
 }
 
-int ss_gpio_info(unsigned h, struct ss_gpio_info *i) { assert(h == 36); i->phase = pin; return 1; }
-int ss_gpio_open(unsigned h, const struct ss_gpio_config *c)
+int ss_gpio_claim(unsigned h, const struct ss_gpio_config *c)
 {
-    assert(!pin && h == 36 && c->mode == SS_GPIO_EDGE && c->edge == SS_GPIO_FALLING && c->events);
+    if (pin) return -1;
+    assert(h == 36 && c->mode == SS_GPIO_EDGE && c->edge == SS_GPIO_FALLING && c->events);
     return pin = 1;
 }
 int ss_gpio_close(unsigned h) { assert(pin && h == 36); pin = 0; return 1; }

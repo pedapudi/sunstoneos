@@ -108,9 +108,8 @@ int ss_mcp2515_open(const struct ss_can_config *c, uint32_t osc, unsigned cs, un
         !timing(osc, c->bitrate, setup + 10) ||
         ss_spi_info(SPI, &port) != 1 || port.rate_hz) return -1;
     if (pin) {
-        struct ss_gpio_info info;
         const struct ss_gpio_config edge = {.mode=SS_GPIO_EDGE, .edge=SS_GPIO_FALLING, .events=1};
-        if (ss_gpio_info(pin, &info) != 1 || info.phase || ss_gpio_open(pin, &edge) != 1) return -1;
+        if (ss_gpio_claim(pin, &edge) != 1) return -1;
         device.pin = pin;
     }
     const struct ss_spi_config bus = {.max_hz=10000000, .cs=cs, .setup_us=1, .hold_us=1};
