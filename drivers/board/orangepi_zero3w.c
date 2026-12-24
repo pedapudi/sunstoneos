@@ -61,16 +61,15 @@ static const struct sunstone_i2c_route i2c[] = {
     {"i2c3",A733_I2C_TWI3,A733_PIN_E,3,4,2,21,26},
     {"s-i2c2",A733_I2C_S_TWI2,A733_PIN_L,4,5,3,28,27}
 };
-/* Serial. UART2 on PB0 and PB1 is the one UART the schematic (docs/board-wiring.md) puts alone on the header, at pins 11
- * and 13. UART3 to UART6 and S_UART0 to S_UART1 have controllers the class can drive in loopback; their pads are shared
- * with other header functions or not on the header, so the board description gives them no pin route. The console UART0 and
- * the Bluetooth UART1 are not listed. */
+/* Header TX/RX pairs (sheet 18). UART6 uses PE0/PE1 function 8 (PE_CFG0).
+ * The pin manager excludes SPI3 while UART6 holds that pair. UART0 and
+ * UART1 belong to the console and Bluetooth. Zero function means loopback only. */
 static const struct sunstone_serial_route serial[] = {
     {"uart2",2,A733_PIN_B,2,0,1,11,13},
     {"uart3",3,0,0,0,0,0,0},
     {"uart4",4,0,0,0,0,0,0},
     {"uart5",5,0,0,0,0,0,0},
-    {"uart6",6,0,0,0,0,0,0},
+    {"uart6",6,A733_PIN_E,8,0,1,24,23},
     {"s-uart0",7,0,0,0,0,0,0},
     {"s-uart1",8,0,0,0,0,0,0}
 };
@@ -84,6 +83,28 @@ static const struct sunstone_header_pin header_pins[] = {
     {"PD2",36,A733_PIN_D,2,2,7},
     {"PD3",33,A733_PIN_D,3,3,7},
     {"PD4",37,A733_PIN_D,4,4,7},
+    /* Other 3.3 V header pads (sheet 18, docs/board-wiring.md). PB9/PB10 stay with the console. */
+    {"PB0",11,A733_PIN_B,0,UINT8_MAX,UINT8_MAX},
+    {"PB1",13,A733_PIN_B,1,UINT8_MAX,UINT8_MAX},
+    {"PB2",5,A733_PIN_B,2,UINT8_MAX,UINT8_MAX},
+    {"PB3",3,A733_PIN_B,3,UINT8_MAX,UINT8_MAX},
+    {"PB4",7,A733_PIN_B,4,UINT8_MAX,UINT8_MAX},
+    {"PB5",12,A733_PIN_B,5,UINT8_MAX,UINT8_MAX},
+    {"PB6",35,A733_PIN_B,6,UINT8_MAX,UINT8_MAX},
+    {"PB7",40,A733_PIN_B,7,UINT8_MAX,UINT8_MAX},
+    {"PB8",38,A733_PIN_B,8,UINT8_MAX,UINT8_MAX},
+    {"PE0",24,A733_PIN_E,0,UINT8_MAX,UINT8_MAX},
+    {"PE1",23,A733_PIN_E,1,UINT8_MAX,UINT8_MAX},
+    {"PE2",19,A733_PIN_E,2,UINT8_MAX,UINT8_MAX},
+    {"PE3",21,A733_PIN_E,3,UINT8_MAX,UINT8_MAX},
+    {"PE4",26,A733_PIN_E,4,UINT8_MAX,UINT8_MAX},
+    {"PE11",15,A733_PIN_E,11,UINT8_MAX,UINT8_MAX},
+    {"PE12",29,A733_PIN_E,12,UINT8_MAX,UINT8_MAX},
+    {"PE13",31,A733_PIN_E,13,UINT8_MAX,UINT8_MAX},
+    {"PL2",16,A733_PIN_L,2,UINT8_MAX,UINT8_MAX},
+    {"PL3",18,A733_PIN_L,3,UINT8_MAX,UINT8_MAX},
+    {"PL4",28,A733_PIN_L,4,UINT8_MAX,UINT8_MAX},
+    {"PL5",27,A733_PIN_L,5,UINT8_MAX,UINT8_MAX},
     /* The fan connector's switch, off the header: PD5 drives Q2's gate through R89 (schematic sheet 5, docs/pwm.md),
      * PWM0-5 at function 7 (manual table 18-31). Position 0 names it (SS_PWM_FAN). */
     {"PD5",0,A733_PIN_D,5,5,7}

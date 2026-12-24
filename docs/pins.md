@@ -107,15 +107,16 @@ The platform must establish those values and exclude other DATA and mux writers
 for the manager's lifetime. Numeric identities alone do not prove provenance.
 The manager refuses output without this handoff.
 
-For PM, a nonzero identity and owner with both mask and value zero instead
-authorizes initialization of inactive latches. Before the first DATA write,
+For PL and PM, the [OS handoff](../apps/os/main.c) supplies a nonzero
+identity and owner with both mask and value zero. This authorizes initialization
+of inactive latches. Before the first DATA write,
 the manager reads the bank's muxes under its shared lock. It preserves the
 software-written value of every current GPIO output and initializes other
 latches to zero. It then applies the requested output levels and records the
 complete intended shadow. Input samples and undefined alternate-function DATA
-never supply historical latch values. PL still requires a full record.
+never supply historical latch values.
 
-This PM contract requires all later GPIO-output transitions to use the
+This handoff requires all later GPIO-output transitions to use the
 manager's existing latch-priming sequence. An inactive latch may change while
 its mux and pull remain intact; its previous value is not restored. Live
 outputs on unleased pins remain unchanged. An inherited output on a leased
