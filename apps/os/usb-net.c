@@ -5,6 +5,7 @@
 #include "sunstone_deadline.h"
 #include "sunstone_net_memory.h"
 #include <string.h>
+#include <stdatomic.h>
 
 extern int os_ce_entropy_want(TaskHandle_t);
 extern int os_ce_entropy_failed(void);
@@ -12,7 +13,17 @@ extern int os_ce_entropy_bytes(void *,uint8_t *,size_t);
 
 static struct net *net;
 static struct net_dev device;
-static bool attached,up,stopping,ended,entropy;
+static bool attached,up,stopping,entropy;
+static atomic_bool ended;
+static atomic_uint lease;
+
+int os_usb_net_address(uint32_t *ipv4)
+{
+    if(!os_usb_net_owner())return 0;
+    const bool stopped=atomic_load_explicit(&ended,memory_order_acquire);
+    *ipv4=atomic_load_explicit(&lease,memory_order_relaxed);
+    return stopped?-1:1;
+}
 
 static void *allocate(void *ctx,size_t bytes)
 {
@@ -58,7 +69,10 @@ static int link_up(const struct net_dev *dev,uint64_t now)
 }
 static void link_down(void)
 {
-    if(up)net_link_down(net,sunstone_deadline_now_us());
+    if(up){
+        atomic_store_explicit(&lease,0,memory_order_relaxed);
+        net_link_down(net,sunstone_deadline_now_us());
+    }
     up=false;
 }
 void os_usb_net_stop(void)
@@ -67,7 +81,7 @@ void os_usb_net_stop(void)
      * Its halt/containment owns DMA. Socket rings outlive their last user. */
     link_down();
     os_usb_net_calls(net,-1);
-    ended=true;
+    atomic_store_explicit(&ended,true,memory_order_release);
 }
 
 uint64_t os_usb_net_poll(struct sunstone_usb_transport *usb)
@@ -76,7 +90,7 @@ uint64_t os_usb_net_poll(struct sunstone_usb_transport *usb)
         if(!usb_ecm_stop())return os_usb_net_calls(net,0);
         stopping=attached=false;
     }
-    if(ended)return UINT64_MAX;
+    if(atomic_load_explicit(&ended,memory_order_relaxed))return UINT64_MAX;
     if(!attached){
         uint64_t id=os_usb_net_attachment();
         if(!id)return os_usb_net_calls(net,0);
@@ -109,6 +123,9 @@ uint64_t os_usb_net_poll(struct sunstone_usb_transport *usb)
         return os_usb_net_calls(net,0);
     }
     uint64_t next=net_pass(net,now);
+    const uint32_t addr=net_address(net);
+    if(addr!=atomic_load_explicit(&lease,memory_order_relaxed))
+        atomic_store_explicit(&lease,addr,memory_order_relaxed);
     uint64_t call=os_usb_net_calls(net,1);
     if(!call)return now; /* The call produced work for the next pass. */
     return call<next?call:next;

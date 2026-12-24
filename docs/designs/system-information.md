@@ -25,10 +25,12 @@ tools/sunstone.py usb --port P run dmesg
 
 `help` lists the command table and `help COMMAND` shows usage.
 `wifi status` gives the latest radio state, including signal and channel
-when known, address, reconnects and failures. `net` also summarizes
-sockets. These commands can request a fresh publication from the radio
-owner, then format the latest record after the owner responds or the
-request deadline expires. Registry reads such as `info app`, `rt` and
+when known, address, reconnects and failures. `net` shows the selected
+interface, SSH listener and sockets. On USB Ethernet it reads the latest
+IPv4 lease from the USB owner. An unplugged adapter reports no address
+even if the listener remains open. For Wi-Fi, both commands can request
+a fresh publication and format the latest record after the radio owner
+responds or the request deadline expires. Registry reads such as `info app`, `rt` and
 `sensors` read published snapshots. Applications can publish health
 records under their linked application namespace, so a robot controller
 can expose its control-cycle or sensor state before network login.

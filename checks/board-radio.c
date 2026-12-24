@@ -788,13 +788,15 @@ static void wired_calls(void)
     net_has_address=1;
     os_usb_net_poll(&usb);
     assert(atomic_load(&open.state)==SUNSTONE_NET_CALL_DONE&&open.result&&open.handle==5000);
+    uint32_t lease;
+    assert(os_usb_net_address(&lease)&&lease==0x0a000002u);
     struct sunstone_net_call service={.op=SUNSTONE_NET_CALL_MDNS_PUBLISH,.task=client_task,.name="bench",
         .type="_demo._tcp",.port=8080,.txt=(const uint8_t *)"\004a=bc",.txt_bytes=5};
     assert(sunstone_net_call_post(&service));
     os_usb_net_poll(&usb);
     assert(service.result&&mdns_handle==2);
     carrier=-1;os_usb_net_poll(&usb);
-    assert(downs==1&&!net_has_address);
+    assert(downs==1&&!net_has_address&&os_usb_net_address(&lease)&&!lease);
     carrier=0;
     service.op=SUNSTONE_NET_CALL_MDNS_UNPUBLISH;
     struct sunstone_net_call close={.op=SUNSTONE_NET_CALL_CLOSE,.task=client_task,.sock=open.sock};
@@ -805,6 +807,7 @@ static void wired_calls(void)
     carrier=1;os_usb_net_poll(&usb);
     assert(ups==1&&leases==2&&creates==1&&!station_opens);
     os_usb_net_stop();
+    assert(os_usb_net_address(&lease)==-1&&!lease);
     puts("PASS board radio: USB Ethernet selects one IP owner, waits for DHCP, closes offline and restarts DHCP after detach");
     /* Begin the independent Wi-Fi image. */
     wired=NULL;atomic_store(&call_head,NULL);

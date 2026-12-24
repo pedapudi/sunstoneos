@@ -364,7 +364,9 @@ work.
 cores outside the main task's affinity. If the main task can run on an
 A76, the hint also includes A76 cores outside that affinity. It excludes
 declared real-time cores and removes GPU peer cores as peers are assigned
-after init. Workers can choose their own affinity.
+after init. With the default affinity on cores 1–5, the hint contains
+only core 0, which also serves system interrupts. Use `ss_bulk_core_mask()`
+to place bulk work. GPU peers can use free A76 cores outside the hint.
 [Placement implementation](../apps/os/os.h)
 
 **NPU queue.** Pin the producer to `SS_CORE(ss_npu_core())` after checking

@@ -60,6 +60,7 @@ void os_wifi_status_publish(const struct os_wifi_status *);
 void os_wifi_status_read(struct os_wifi_status *);
 /* Appends the interface lines of the net command: state, address, gateway, DNS server and traffic. */
 void os_net_status_text(struct text *t, const struct os_wifi_status *);
+void os_ethernet_status_text(struct text *t, uint32_t ipv4);
 /* Appends the person-readable status, one fact to a line, to t; now_us is the reader's clock reading. */
 enum os_wifi_commands { OS_WIFI_READ_ONLY, OS_WIFI_USB_SETUP, OS_WIFI_SSH_SETTINGS };
 void os_wifi_status_text(struct text *t, const struct os_wifi_status *, uint64_t now_us, enum os_wifi_commands commands);

@@ -70,6 +70,16 @@ static const char *remedy(const struct os_wifi_status *s, enum os_wifi_commands 
     }
 }
 
+void os_ethernet_status_text(struct text *t, uint32_t ipv4)
+{
+    word(t, "eth0   ");
+    if (!ipv4) { word(t, "no address\n"); return; }
+    word(t, "online\n");
+    line(t, "address");
+    address(t, ipv4);
+    word(t, "\n");
+}
+
 void os_net_status_text(struct text *t, const struct os_wifi_status *s)
 {
     static const char *const phases[] = {"not started", "starting", "searching", "joining", "waiting for an address", "online",

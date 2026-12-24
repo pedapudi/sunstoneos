@@ -4,6 +4,7 @@
 #include "storage.h"
 #include "ssh-status.h"
 #include "wifi-status.h"
+#include "usb-net.h"
 #include "cpu-return.h"
 #include "console.h"
 #include "sunstone_obs_owner.h"
@@ -24,6 +25,9 @@ static pthread_mutex_t wifi_lock = PTHREAD_MUTEX_INITIALIZER;
 void deadline_host_enter(void) { assert(!pthread_mutex_lock(&wifi_lock)); }
 void deadline_host_exit(void) { assert(!pthread_mutex_unlock(&wifi_lock)); }
 
+static int wired;
+static uint32_t lease;
+int os_usb_net_address(uint32_t *ipv4) { *ipv4 = lease; return wired; }
 static struct os_ssh_status ssh_status;
 struct os_ssh_status os_ssh_status_read(void) { return ssh_status; }
 void *__wrap_realloc(void *p, size_t n)
@@ -627,6 +631,17 @@ static void net(void)
     os_wifi_status_publish(&(struct os_wifi_status){.phase = OS_WIFI_STOPPED, .cause = OS_WIFI_RADIO_FAILED});
     cmd = COMMAND("net"); run(&cmd, 0);
     assert(strstr(cmd.output, "unreachable while the radio is stopped\n"));
+    wired = true;
+    lease = 0xc0000203;
+    cmd = COMMAND("net"); run(&cmd, 0);
+    assert(strstr(cmd.output, "eth0   online\n") && strstr(cmd.output, "192.0.2.3") && !strstr(cmd.output, "wifi0"));
+    lease = 0;
+    cmd = COMMAND("net"); run(&cmd, 0);
+    assert(strstr(cmd.output, "eth0   no address\n") && strstr(cmd.output, "waiting for an Ethernet address"));
+    wired = -1;
+    cmd = COMMAND("net"); run(&cmd, 0);
+    assert(strstr(cmd.output, "eth0   stopped\n") && !strstr(cmd.output, "waiting for"));
+    wired = 0;
     ssh_status = (struct os_ssh_status){OS_SSH_IDENTITY_FAILED, 2222, -1797};
     cmd = COMMAND("net"); run(&cmd, 0);
     assert(strstr(cmd.output, "startup failed: could not load or create /sunstone/ssh/host_key (port 2222) (error -1797)\n"));

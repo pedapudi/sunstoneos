@@ -23,14 +23,15 @@ const char *os_ssh_status_reason(unsigned phase)
     case OS_SSH_PYTHON_FAILED: return "could not configure the SSH Python worker";
     case OS_SSH_ENTROPY_FAILED: return "could not initialize SSH entropy. Check the CE log in dmesg";
     case OS_SSH_SERVER_FAILED: return "could not create the SSH server";
-    case OS_SSH_NETWORK_FAILED: return "the radio stopped before opening the TCP listener. Run wifi and dmesg";
+    case OS_SSH_NETWORK_FAILED: return "the network stopped before opening the TCP listener. Run net and dmesg";
     case OS_SSH_LISTEN_FAILED: return "could not bind the TCP listener. Check the port and network memory";
     default: return NULL;
     }
 }
 
 #ifndef SUNSTONE_OMIT_RADIO
-static void ssh_status_text(struct text *t, const struct os_wifi_status *wifi)
+#include "usb-net.h"
+static void ssh_status_text(struct text *t, bool wired, uint32_t address, bool stopped)
 {
     word(t, "ssh    ");
     if (!os_ssh_status_read) { word(t, "unavailable in this image\n"); return; }
@@ -46,14 +47,16 @@ static void ssh_status_text(struct text *t, const struct os_wifi_status *wifi)
         case OS_SSH_CONFIGURING: word(t, "checking the SSH configuration"); break;
         case OS_SSH_STARTING_SERVER: word(t, "starting the server"); break;
         case OS_SSH_OPENING_LISTENER:
-            word(t, wifi->address ? "opening TCP port " : "waiting for Wi-Fi to open TCP port ");
+            if (wired && stopped) { word(t, "USB Ethernet stopped before the listener opened"); break; }
+            word(t, address ? "opening TCP port " : wired ? "waiting for Ethernet to open TCP port " :
+                "waiting for Wi-Fi to open TCP port ");
             number(t, ssh.port);
             break;
         case OS_SSH_LISTENING:
-            if (wifi->phase == OS_WIFI_STOPPED) word(t, "unreachable while the radio is stopped");
+            if (stopped) word(t, wired ? "unreachable while USB Ethernet is stopped" : "unreachable while the radio is stopped");
             else {
                 word(t, "listening on TCP port "); number(t, ssh.port);
-                if (!wifi->address) word(t, ", waiting for a Wi-Fi address");
+                if (!address) word(t, wired ? ", waiting for an Ethernet address" : ", waiting for a Wi-Fi address");
             }
             break;
         case OS_SSH_STOPPED: word(t, "the SSH service has stopped admitting sessions"); break;
@@ -364,11 +367,19 @@ static int step(struct ssh_cmd *cmd)
 #ifndef SUNSTONE_OMIT_RADIO
     if (r->summary) {
         /* Read the interface and listener state before listing sockets. */
-        if (status_wait(cmd, &r->status_call)) return SSH_CMD_MORE;
-        struct os_wifi_status status;
-        os_wifi_status_read(&status);
-        os_net_status_text(&r->head, &status);
-        ssh_status_text(&r->head, &status);
+        uint32_t address;
+        int wired = os_usb_net_address(&address);
+        if (wired) {
+            if (wired < 0) word(&r->head, "eth0   stopped\n");
+            else os_ethernet_status_text(&r->head, address);
+            ssh_status_text(&r->head, true, address, wired < 0);
+        } else {
+            if (status_wait(cmd, &r->status_call)) return SSH_CMD_MORE;
+            struct os_wifi_status status;
+            os_wifi_status_read(&status);
+            os_net_status_text(&r->head, &status);
+            ssh_status_text(&r->head, false, status.address, status.phase == OS_WIFI_STOPPED);
+        }
         r->summary = false;
         send_head(r);
     }

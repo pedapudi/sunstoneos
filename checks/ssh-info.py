@@ -8,7 +8,7 @@ from harness import CLANG, SANITIZE, environment
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['apps/os/obs-view.c', 'apps/os/obs-view.h', 'apps/os/obs-text.h', 'apps/os/ssh-status.h', 'checks/deadline-host',
-                'apps/os/ssh-info.c', 'apps/os/ssh-info.h', 'apps/os/wifi-status.c', 'apps/os/wifi-status.h', 'checks/ssh-info.c', 'checks/console-setup.c',
+                'apps/os/ssh-info.c', 'apps/os/ssh-info.h', 'apps/os/usb-net.h', 'apps/os/wifi-status.c', 'apps/os/wifi-status.h', 'checks/ssh-info.c', 'checks/console-setup.c',
                 'apps/os/hostname.c', 'apps/os/board-name.c', 'drivers/storage/storage_digest.c', 'include/sunstone_board_name.h',
                 'apps/os/ssh-wifi-settings.c', 'apps/os/wifi-settings.c', 'apps/os/settings-lock.h', 'apps/os/ssh-settings.h',
                 'apps/os/console-setup.c', 'apps/os/wifi-card-format.c', 'apps/os/wifi-card.h', 'runtime/obs.c', 'runtime/obs-log.c', 'include/sunstone_obs.h', 'include/sunstone_obs_owner.h',

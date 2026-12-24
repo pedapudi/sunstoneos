@@ -1,6 +1,6 @@
 # SunstoneOS handoff
 
-**23 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
+**24 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On 3-3, [live CAM1 inference](status/latency.md)
 processed 3,600 VGA frames in a minute alongside GPU work and 60,000
@@ -44,11 +44,14 @@ ring and restores timed outputs without client polling. Measure actual pulse
 loss and expiry jitter with a peer. The [ADXL345 example](../sdk/adxl345/README.md)
 needs a physical data-ready interrupt.
 
-[USB Ethernet](status/usb.md) has a modeled CDC ECM driver. Socket calls
-still start Wi-Fi. Separate the existing socket queue from radio startup
-before selecting a wired interface. Keep one lwIP owner and retire its
-users before switching. Check DHCP and a fresh SSH command after link
-recovery. The [inventory](hardware.md#subsystem-expansion) links the issues.
+The [socket API](../include/sunstone_tcp.h) selects Wi-Fi by default.
+Define `const unsigned ss_usb_ethernet = 1;` in the application to put
+lwIP and the socket queue on the [USB Ethernet](status/usb.md) owner.
+Keep `SUNSTONE_RADIO=ON` for the shared stack. Use a CDC ECM adapter,
+check its address with `net`, reconnect that adapter and verify DHCP and
+a fresh SSH command. On Wi-Fi, verify that a failed saved profile yields
+to another visible network. Both paths have host coverage only for these
+recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issues.
 
 ## Host checks awaiting hardware
 
