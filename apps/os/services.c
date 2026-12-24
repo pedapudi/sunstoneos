@@ -16,21 +16,24 @@
 uint64_t os_storage_settled_us(void) __attribute__((weak));
 uint64_t a733_smp_counter(void);
 
-/* Optional services (apps/os/os.h). The state of each: 0 closed, 1 opened and coming up, 2 running, 3 failed. A core
- * service is running from boot: its start entry already ran, and its failure to start failed the boot. A device fault
- * later makes either kind failed (3, apps/os/quiesce.c): its callers then see "no device" and the OS runs on. */
+/* The state only advances. A fault can still end a core or ready service. */
 static atomic_uint service_state[OS_SERVICE_COUNT];
 /* The tasks an open wakes: the USB host has three (Type-C, port power, USB2). Written before the scheduler starts. */
 #define SERVICE_OWNERS 3u
 static TaskHandle_t service_owner[OS_SERVICE_COUNT][SERVICE_OWNERS];
 static const uint8_t service_class[OS_SERVICE_COUNT]=OS_SERVICE_CLASSES;
-/* A service whose tasks the supervisor watches: a core service, or an optional one that is coming up or running. One
- * that failed its open has no hardware to serve, and its tasks owe no reports. */
+enum os_activation os_service_status(enum os_service service)
+{
+    if(service>=OS_SERVICE_COUNT)return OS_UNSTARTED;
+    unsigned state=atomic_load_explicit(&service_state[service],memory_order_acquire);
+    if(state==OS_UNSTARTED&&service_class[service]==OS_CORE)return OS_READY;
+    return state;
+}
 static int service_watched(unsigned service)
 {
-    if(service>=OS_SERVICE_COUNT)return 1;
-    const unsigned state=atomic_load_explicit(&service_state[service],memory_order_acquire);
-    return service_class[service]==OS_CORE?state!=3:state==1||state==2;
+    if(service>=OS_SERVICE_COUNT)return 1; /* Task supervised from boot. */
+    enum os_activation state=os_service_status(service);
+    return state==OS_REQUESTED||state==OS_READY;
 }
 /* Windows bound active work and the interval from a wake to its checked
  * result. They are configuration, not board measurements of worst latency. */
@@ -276,21 +279,9 @@ static void service_opened(enum os_service service)
         (void)atomic_compare_exchange_strong_explicit(&seen[i],&never,now,memory_order_release,memory_order_relaxed);
     }
 }
-int os_service_started(enum os_service service)
-{
-    return service<OS_SERVICE_COUNT&&(service_class[service]==OS_CORE||
-        atomic_load_explicit(&service_state[service],memory_order_acquire)!=0);
-}
-int os_service_failed(enum os_service service)
-{
-    return service<OS_SERVICE_COUNT&&atomic_load_explicit(&service_state[service],memory_order_acquire)==3;
-}
-int os_service_running(enum os_service service)
-{
-    if(service>=OS_SERVICE_COUNT)return 0;
-    const unsigned state=atomic_load_explicit(&service_state[service],memory_order_acquire);
-    return service_class[service]==OS_CORE?state!=3:state==2;
-}
+int os_service_started(enum os_service service){return os_service_status(service)!=OS_UNSTARTED;}
+int os_service_failed(enum os_service service){return os_service_status(service)==OS_FAILED;}
+int os_service_running(enum os_service service){return os_service_status(service)==OS_READY;}
 void os_service_owner(enum os_service service,TaskHandle_t task)
 {
     if(service>=OS_SERVICE_COUNT)return;
@@ -299,29 +290,29 @@ void os_service_owner(enum os_service service,TaskHandle_t task)
 int os_service_open(enum os_service service)
 {
     if(service>=OS_SERVICE_COUNT)return -1;
-    if(service_class[service]==OS_CORE)return atomic_load_explicit(&service_state[service],memory_order_acquire)==3?-1:1;
-    unsigned state=0;
+    if(service_class[service]==OS_CORE)return os_service_failed(service)?-1:1;
+    unsigned state=OS_UNSTARTED;
     /* The windows start first: the supervisor watches the service from the state's change, and a watched task that
      * never reported stops the renewal. */
     service_opened(service);
-    if(atomic_compare_exchange_strong_explicit(&service_state[service],&state,1,memory_order_acq_rel,memory_order_acquire)){
+    if(atomic_compare_exchange_strong_explicit(&service_state[service],&state,OS_REQUESTED,memory_order_acq_rel,memory_order_acquire)){
         for(unsigned i=0;i<SERVICE_OWNERS;++i)if(service_owner[service][i])xTaskNotifyGive(service_owner[service][i]);
-        state=1;
+        state=OS_REQUESTED;
     }
-    return state==2?1:state==3?-1:0;
+    return state==OS_READY?1:state==OS_FAILED?-1:0;
 }
 void os_service_await(enum os_service service)
 {
     while(!os_service_started(service))(void)ulTaskNotifyTake(pdTRUE,portMAX_DELAY);
 }
-static void service_publish(enum os_service service,unsigned state)
+static void service_publish(enum os_service service,enum os_activation state)
 {
     /* A core service is running from boot; it can only fail. */
-    if(service>=OS_SERVICE_COUNT||(service_class[service]==OS_CORE&&state!=3))return;
-    if(state==2)service_opened(service);
+    if(service>=OS_SERVICE_COUNT||(service_class[service]==OS_CORE&&state!=OS_FAILED))return;
+    if(state==OS_READY)service_opened(service);
     /* Failed is final: a device fault may be reported while its owner still reports the service ready. */
     unsigned old=atomic_load_explicit(&service_state[service],memory_order_acquire);
-    while(old!=3&&!atomic_compare_exchange_weak_explicit(&service_state[service],&old,state,memory_order_acq_rel,memory_order_acquire));
+    while(old!=OS_FAILED&&!atomic_compare_exchange_weak_explicit(&service_state[service],&old,state,memory_order_acq_rel,memory_order_acquire));
 }
-void os_service_ready(enum os_service service){service_publish(service,2);}
-void os_service_absent(enum os_service service){service_publish(service,3);}
+void os_service_ready(enum os_service service){service_publish(service,OS_READY);}
+void os_service_absent(enum os_service service){service_publish(service,OS_FAILED);}

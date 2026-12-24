@@ -59,8 +59,10 @@ static void task(void *argument)
         static const uint8_t follows[OS_TASKS]=OS_TASK_SERVICES;
         for(unsigned i=0;i<OS_TASKS;++i)if(follows[i]>=OS_SERVICE_COUNT||service_class[follows[i]]==OS_CORE)board_service_progress(i);
         assert(board_resident_renew(&ticks,0)==1);
+        assert(os_service_status(OS_SERVICE_THERMAL)==OS_READY && os_service_status(OS_SERVICE_RADIO)==OS_UNSTARTED);
         supervise_in_open=1;
         assert(os_service_open(OS_SERVICE_RADIO)==0&&!supervise_in_open);
+        assert(os_service_status(OS_SERVICE_RADIO)==OS_REQUESTED);
         /* A fault reported while the owner brings the service up is final. */
         os_service_absent(OS_SERVICE_RADIO);os_service_ready(OS_SERVICE_RADIO);
         assert(os_service_failed(OS_SERVICE_RADIO)&&os_service_open(OS_SERVICE_RADIO)==-1);

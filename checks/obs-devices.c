@@ -34,9 +34,12 @@ uint64_t ss_counter_ticks(void) { return ++now; }
 uint64_t a733_counter_model_frequency(void) { return 24000000; }
 size_t runtime_heap_peak(void) { return 0x1000; }
 const char *const os_linked_names[OS_SERVICE_COUNT]=OS_LINKED_NAMES;
-int os_service_started(enum os_service s) { return s==OS_SERVICE_THERMAL || s==OS_SERVICE_CE || s==OS_SERVICE_USB_HOST; }
-int os_service_running(enum os_service s) { return s==OS_SERVICE_THERMAL; }
-int os_service_failed(enum os_service s) { return s==OS_SERVICE_USB_HOST; }
+enum os_activation os_service_status(enum os_service s)
+{
+    if (s==OS_SERVICE_CE) return OS_REQUESTED;
+    if (s==OS_SERVICE_USB_HOST) return OS_FAILED;
+    return s==OS_SERVICE_THERMAL ? OS_READY : OS_UNSTARTED;
+}
 void os_cpu_obs_publish(void) { os_obs_clock(0,1014000000,3); }
 int os_hio_obs_start(void) { return 1; }
 int os_i2c_obs_start(void) { return 1; }
@@ -223,22 +226,24 @@ static void device_row(const char *path, const char *expected)
 int main(void)
 {
     assert(os_obs_devices_start());
-    assert(field("device/thermal","started").value==1 && field("device/npu","started").value==0);
-    device_row("device/ce","class=accelerator started=true service=not-ready");
-    device_row("device/thermal","started=true service=running");
-    device_row("device/usb2","started=true service=failed");
-    device_row("device/video-decode","class=accelerator started=false");
+    device_row("device/ce","class=accelerator service=requested");
+    device_row("device/thermal","service=ready");
+    device_row("device/usb2","service=failed");
+    device_row("device/video-decode","class=accelerator service=unstarted");
     assert(!lookup("device/video-encode") && !lookup("device/gpu-queue"));
     device_row("device/display","boot=pending");
     os_obs_device_boot(OS_DISABLE_DISPLAY|OS_DISABLE_DEINTERLACE,OS_DISABLE_PCIE);
-    device_row("device/display","class=display started=false service=unstarted boot=disabled");
+    device_row("device/display","class=display service=unstarted boot=disabled");
     device_row("device/deinterlace","boot=disabled");
-    device_row("device/camera","class=camera started=false service=unstarted boot=enabled");
+    device_row("device/camera","class=camera service=unstarted boot=enabled");
     device_row("device/pcie","boot=task-failed");
-    device_row("device/adc","class=sensor started=false");
-    device_row("device/spi","class=spi started=false");
+    device_row("device/adc","class=sensor service=unstarted");
+    device_row("device/spi","class=spi service=unstarted");
     struct os_obs_device bus={0};
     assert(os_obs_device_register(&bus,"fixture-bus",OS_OBS_I2C,1,1));
+    device_row("device/fixture-bus","admitted=true state=closed");
+    os_obs_port_state(&bus,2);
+    device_row("device/fixture-bus","admitted=true state=open");
     os_obs_port_fault(&bus,15,27);
     os_obs_port_state(&bus,0);
     assert(field("device/fixture-bus","state").value==0 && field("device/fixture-bus","fault").value==15);
