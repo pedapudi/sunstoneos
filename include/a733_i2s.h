@@ -7,6 +7,9 @@
 #define A733_I2S0_RXFIFO (A733_I2S0_BASE + 0x10u)
 #define A733_I2S0_TXFIFO (A733_I2S0_BASE + 0x20u)
 #define A733_I2S0_DMA_REQUEST 3u
+#define A733_I2S3_BASE UINT32_C(0x02535000)
+#define A733_I2S3_TXFIFO (A733_I2S3_BASE + 0x20u)
+#define A733_I2S3_DMA_REQUEST 6u
 
 /* Normal I2S, two wire slots, MSB first, CPU supplies BCLK and LRCK.
  * container_bits is 16 or 32; slot_bits is 16 or 32 and >= container_bits.

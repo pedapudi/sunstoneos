@@ -1,4 +1,4 @@
-# I2S0 on the 40-pin header
+# I2S on the 40-pin header and HDMI
 
 I2S0 is the digital-audio controller routed to the 40-pin header.
 The integrated OS configures capture and output through the [shared DMA0/I2S0
@@ -71,6 +71,22 @@ overrun. Underrun during this drain can indicate the end of silence.
 A successful `ss_i2s_play_done` also
 requires DMA retirement. External timing and the last data frame on PB7
 still need a logic analyzer.
+
+## HDMI output
+
+Start HDMI video on a monitor that advertises 48 kHz stereo 16-bit PCM.
+Call [`ss_hdmi_audio_reserve(bytes, part, &pcm)`](../include/sunstone_audio_stream.h)
+for each clip or period. Fill the slot with interleaved left and right
+signed 16-bit little-endian samples. Use the same commit, wait, completion
+and stop calls as for header playback. The two outputs share DMA0 channel 0.
+
+The display service holds the video mode during playback. Frame flips can
+continue. The sampler uses automatic clock regeneration at both nominal
+pixel rates, 74.25 and 148.5 MHz. The audio owner checks the connection
+and clock lock when it services playback. A refused or lost sink causes
+`ss_i2s_play_done()` to return −1. Stop playback before changing the mode
+or retrying. Success confirms DMA retirement and an empty I2S3 FIFO.
+A receiver must verify the last frame and audible output.
 
 ## Continuous playback
 

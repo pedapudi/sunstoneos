@@ -1,13 +1,19 @@
-/* I2S0 capture and output service (apps/os/audio-stream.h, apps/os/capture.h):
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Internal I2S3 configuration adapted from snd_sunxi_i2s.c, Linux
+ * 2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f.
+ * Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved.
+ * Copyright (c) 2021, Dby <dby@allwinnertech.com>
+ * GNU GPL version 2 or (at your option) any later version. */
+/* I2S0 capture and I2S0/I2S3 output service (apps/os/audio-stream.h, apps/os/capture.h):
  * straight-line device owner sharing the core-0 DMA0 owner task (apps/os/dma.c,
- * apps/os/dma-internal.h) on DMA0 channel 0 (INTID 143, DRQ 3).
+ * apps/os/dma-internal.h) on DMA0 channel 0 (INTID 143, DRQ 3 or 6).
  *
  * The owner starts the selected audio PLL on demand. Changing clock family
  * drains I2S0 before switching its mux. Each capture run leases
  * the local clock and PB5/PB6/PB8 pins (function 3)
  * and transfers periods on channel 0 with one copy per period into the client buffer
  * (both finite and cyclic modes; no staging buffer and no cross-task IPC).
- * A transmit run uses PB7 in place of PB8 and the same channel exclusively.
+ * Header output uses PB7 in place of PB8. HDMI uses the internal I2S3 hub.
  *
  * An I2S0, pin or audio PLL fault stays with audio: channel 0 and I2S0 stop, clocks
  * and pins release, capture waiters wake, OS_SERVICE_AUDIO becomes unavailable, and
@@ -18,6 +24,7 @@
 #define SUNSTONE_I2S_LOOPBACK 0
 #endif
 #include "dma-internal.h"
+#include "display-audio-if.h"
 #include "application.h"
 #include "board.h"
 #include "a733_board.h"
@@ -45,7 +52,8 @@ struct umem *os_large_umem(void);
 #define AUDIO_GSTAT (AUDIO_CCU + 0x199cu)
 #define I2S0_CLK    (AUDIO_CCU + 0x1200u)
 #define I2S0_BGR    (AUDIO_CCU + 0x120cu)
-#define I2S0_BASE   A733_I2S0_BASE
+#define I2S3_CLK    (AUDIO_CCU + 0x1230u)
+#define I2S3_BGR    (AUDIO_CCU + 0x123cu)
 #define BIT(n)      (UINT32_C(1) << (n))
 
 #define PLL_CONTROLS      (BIT(31) | BIT(30) | BIT(29) | BIT(27))
@@ -53,7 +61,7 @@ struct umem *os_large_umem(void);
 #define I2S_MODULE_MASK   (BIT(31) | UINT32_C(0x07000000) | UINT32_C(31))
 #define I2S_BUS_MASK      (BIT(16) | BIT(0))
 
-/* I2S0 private register offsets (A733 Manual / sun60iw2). */
+/* I2S private register offsets (A733 Manual / sun60iw2). */
 enum {
     I2S_CTL = 0x00, I2S_FMT0 = 0x04, I2S_FMT1 = 0x08, I2S_ISTA = 0x0c,
     I2S_FCTL = 0x14, I2S_FSTA = 0x18, I2S_ICTL = 0x1c, I2S_CLK = 0x24,
@@ -107,6 +115,7 @@ static struct os_audio_state {
     unsigned parent_published, ch_claimed, running;
     enum { LOCAL_OFF, LOCAL_MODULE, LOCAL_BUS, LOCAL_READY } local;
     unsigned contained, stop_done;
+    unsigned hdmi_requested, hdmi_held, mapped;
 
     /* Active run tracking (owner task only). */
     unsigned run, slot;
@@ -182,15 +191,16 @@ static void audio_wake(void)
     if (w) os_application_wake_task(w);
 }
 
-/* --- private I2S0 MMIO helpers (owner task only, no global lock) ---------------------------------------------------- */
-static uint32_t i2s_rd(unsigned off) { return os_owner_rd(I2S0_BASE + off); }
+/* --- private I2S MMIO helpers (owner task only, no global lock) ---------------------------------------------------- */
+static uintptr_t i2s_base(void) { return audio->hdmi_held ? A733_I2S3_BASE : A733_I2S0_BASE; }
+static uint32_t i2s_rd(unsigned off) { return os_owner_rd(i2s_base() + off); }
 
 static int i2s_wr(unsigned off, uint32_t val)
 {
-    os_owner_wr(I2S0_BASE + off, val);
+    os_owner_wr(i2s_base() + off, val);
     if (off == I2S_ISTA) return 1;
     const uint32_t ignore = off == I2S_FCTL ? (3u << 24) : 0u;
-    return (os_owner_rd(I2S0_BASE + off) & ~ignore) == (val & ~ignore);
+    return (os_owner_rd(i2s_base() + off) & ~ignore) == (val & ~ignore);
 }
 
 static int i2s_drq(unsigned enabled)
@@ -259,6 +269,8 @@ static int publish_or_reclaim(int publish)
 static int local_close(void)
 {
     int ok = 1;
+    const uintptr_t clk = audio->hdmi_held ? I2S3_CLK : I2S0_CLK;
+    const uintptr_t bus = audio->hdmi_held ? I2S3_BGR : I2S0_BGR;
     if (audio->local == LOCAL_READY) {
         if (!i2s_drq(0)) ok = 0;
         if (audio->running) {
@@ -281,16 +293,20 @@ static int local_close(void)
     /* Readback can fail after a CCU write but before I2S registers are accessible.
      * Admission requires both bus bits clear. Restore the divider only after gating. */
     if (audio->local >= LOCAL_BUS &&
-        (!os_owner_update(I2S0_CLK, BIT(31), 0) ||
-         !os_owner_update(I2S0_BGR, BIT(16), 0) ||
-         !os_owner_update(I2S0_BGR, BIT(0), 0)))
+        (!os_owner_update(clk, BIT(31), 0) ||
+         !os_owner_update(bus, BIT(16), 0) ||
+         !os_owner_update(bus, BIT(0), 0)))
         ok = 0;
-    else if (audio->local >= LOCAL_MODULE && !os_owner_update(I2S0_CLK, I2S_MODULE_MASK, audio->initial_module))
+    else if (audio->local >= LOCAL_MODULE && !os_owner_update(clk, I2S_MODULE_MASK, audio->initial_module))
         ok = 0;
     audio->local = LOCAL_OFF;
     if (ok && audio->pins.id && !os_owner_pins_release(&audio->pins)) ok = 0;
+    if (ok && audio->hdmi_held) {
+        ok = os_display_audio_stop() == 1;
+        if (ok) audio->hdmi_held = 0;
+    }
     /* A failed drain leaves both leases live. No other task may retune
-     * the parent or reset I2S0 while the DMA state is uncertain. */
+     * the parent or reset I2S while the DMA state is uncertain. */
     return ok && os_owner_clock_release(&audio->local_token);
 }
 
@@ -415,13 +431,16 @@ static int parent_up(uint32_t module_hz)
      * the other PLLs (manual §4.1.4), so later opens change only the mux. */
     if (audio->local) return audio_fault(AUD_F_PARENT_CLK, 3);
     audio->clock = clock;
-    if (audio->outputs & output) return 1;
     const uintptr_t pll = clock->pll;
 
     static const struct a733_mapping_rule dev = {A733_MAPPING_WRITE, 1, {{A733_MAIR_DEVICE_NGNRNE, A733_SH_OUTER}}, 0, 1};
-    if (!a733_mapping_check(aarch64_device_translate, I2S0_BASE, I2S0_BASE, &dev))
-        return audio_fault(AUD_F_MAP, 1);
+    if (!(audio->mapped & BIT(audio->hdmi_held))) {
+        if (!a733_mapping_check(aarch64_device_translate, i2s_base(), i2s_base(), &dev))
+            return audio_fault(AUD_F_MAP, 1);
+        audio->mapped |= BIT(audio->hdmi_held);
+    }
 
+    if (audio->outputs & output) return 1;
     if (!os_dma0_ensure()) return audio_fault(AUD_F_DMA, 1);
     if (!ensure_dma_buffers()) return 0;
 
@@ -490,8 +509,9 @@ static int prepare_finite_slot(unsigned slot)
     const unsigned width = audio->plan.dma_width;
     const size_t offset = slot * audio->period_stride;
     const struct a733_dma_endpoint ram = {audio->bufs_pa + offset, 0, width, 8};
-    const struct a733_dma_endpoint fifo = {tx ? A733_I2S0_TXFIFO : A733_I2S0_RXFIFO,
-                                           A733_I2S0_DMA_REQUEST, width, 8};
+    const struct a733_dma_endpoint fifo = {
+        audio->hdmi_held ? A733_I2S3_TXFIFO : tx ? A733_I2S0_TXFIFO : A733_I2S0_RXFIFO,
+        audio->hdmi_held ? A733_I2S3_DMA_REQUEST : A733_I2S0_DMA_REQUEST, width, 8};
     const struct a733_dma_segment seg = {tx ? ram : fifo, tx ? fifo : ram,
                                          tx ? audio->tx_bytes : audio->client.period_bytes};
     /* Every finite transfer retires before reuse. Descriptor 1 stays
@@ -502,16 +522,34 @@ static int prepare_finite_slot(unsigned slot)
            os_dma0_cache(AARCH64_CACHE_CLEAN, audio->descs, A733_DMA_DESCRIPTOR_BYTES);
 }
 
+static void finish_run(void);
+
+/* A refused or lost sink invalidates this run, including any outstanding
+ * refill. The caller can stop and reuse the service for another output. */
+static int abort_hdmi_run(void)
+{
+    atomic_store_explicit(&audio->tx_free, TX_STARVED, memory_order_release);
+    finish_run();
+    return 0;
+}
+
 static int local_open_and_start(void)
 {
+    if (audio->hdmi_requested) {
+        if (os_display_audio_start() != 1) return abort_hdmi_run();
+        audio->hdmi_held = 1;
+    }
     if (!parent_up(audio->wire.module_hz)) return 0;
     if (!a733_i2s_plan(&audio->wire, &audio->plan)) return audio_fault(AUD_F_I2S_CFG, 1);
 
-    if (!os_owner_clock(A733_BOARD_AUDIO_OWNER, 0, A733_CLOCK_I2S0, &audio->local_token))
+    const unsigned hdmi = audio->hdmi_held;
+    const uintptr_t clk = hdmi ? I2S3_CLK : I2S0_CLK;
+    const uintptr_t bus = hdmi ? I2S3_BGR : I2S0_BGR;
+    if (!os_owner_clock(A733_BOARD_AUDIO_OWNER, 0, hdmi ? A733_CLOCK_I2S3 : A733_CLOCK_I2S0, &audio->local_token))
         return audio_fault(AUD_F_LOCAL_CLK, 1);
 
-    audio->initial_module = os_owner_rd(I2S0_CLK);
-    if ((audio->initial_module & BIT(31)) || (os_owner_rd(I2S0_BGR) & I2S_BUS_MASK))
+    audio->initial_module = os_owner_rd(clk);
+    if ((audio->initial_module & BIT(31)) || (os_owner_rd(bus) & I2S_BUS_MASK))
         return audio_fault(AUD_F_LOCAL_HW, 1);
 
     /* PB5 BCLK, PB6 LRCK, PB7 DOUT or PB8 DIN. Both data pins also serve TWI1. */
@@ -525,17 +563,22 @@ static int local_open_and_start(void)
         {A733_PIN_B, tx ? 7u : 8u, {0}, {mux, 0, 0}, 0, 0, 0},
     };
     int retained = 0;
-    if (!os_owner_pins(A733_BOARD_AUDIO_OWNER, i2s_pins, 3, &audio->pins, &retained))
+    if (!hdmi && !os_owner_pins(A733_BOARD_AUDIO_OWNER, i2s_pins, 3, &audio->pins, &retained))
         return audio_fault(AUD_F_PINS, (uint32_t)retained);
 
     os_owner_sleep_us(10);
     audio->local = LOCAL_MODULE;
-    if (!os_owner_update(I2S0_CLK, I2S_MODULE_MASK, audio->clock->module))
+    if (!os_owner_update(clk, I2S_MODULE_MASK, audio->clock->module))
         return audio_fault(AUD_F_LOCAL_HW, 2);
     audio->local = LOCAL_BUS;
-    if (!os_owner_update(I2S0_BGR, BIT(16), BIT(16)) ||
-        !os_owner_update(I2S0_BGR, BIT(0), BIT(0)) ||
-        !os_owner_update(I2S0_CLK, BIT(31), BIT(31)))
+    /* I2S3 needs the bus clock running during reset. */
+    if (hdmi) {
+        if (!os_owner_update(bus, BIT(0), BIT(0))) return audio_fault(AUD_F_LOCAL_HW, 2);
+        os_owner_sleep_us(2);
+    }
+    if (!os_owner_update(bus, BIT(16), BIT(16)) ||
+        (!hdmi && !os_owner_update(bus, BIT(0), BIT(0))) ||
+        !os_owner_update(clk, BIT(31), BIT(31)))
         return audio_fault(AUD_F_LOCAL_HW, 2);
     audio->local = LOCAL_READY;
 
@@ -562,7 +605,7 @@ static int local_open_and_start(void)
     if (rx_enabled && (!i2s_wr(I2S_RXSEL, audio->plan.rxchsel) || !i2s_wr(I2S_RXMAP0, 0) ||
                !i2s_wr(I2S_RXMAP1, 0) || !i2s_wr(I2S_RXMAP2, 0) || !i2s_wr(I2S_RXMAP3, audio->plan.rxmap3)))
         return audio_fault(AUD_F_I2S_CFG, 3);
-    if (!i2s_wr(I2S_FCTL, (fc & ~UINT32_C(0x7f3f7)) | (64u << 12) | (7u << 4) | 5u))
+    if (!i2s_wr(I2S_FCTL, (hdmi ? BIT(31) : 0u) | (fc & ~UINT32_C(0x7f3f7)) | (64u << 12) | (7u << 4) | 5u))
         return audio_fault(AUD_F_I2S_CFG, 3);
 
     /* Enable bit clocks, flush FIFO, zero counter, clear error status. */
@@ -637,8 +680,11 @@ static int local_open_and_start(void)
         audio->period_deadline_us = os_owner_now_us() + audio->period_budget_us;
     }
 
-    if (!i2s_drq(1) || (tx && !os_owner_settle(tx_primed, NULL, os_owner_now_us() + OPERATION_US, 10)) ||
-        !i2s_ctl(loop ? 7u : tx ? 5u : 3u))
+    if (!i2s_drq(1) || (tx && !os_owner_settle(tx_primed, NULL, os_owner_now_us() + OPERATION_US, 10)))
+        return audio_fault(AUD_F_I2S_CFG, 4);
+    /* Keep the first frame in the FIFO until the sampler is unmuted. */
+    if (hdmi && os_display_audio_unmute() != 1) return abort_hdmi_run();
+    if (!i2s_ctl(loop ? 7u : tx ? 5u : 3u))
         return audio_fault(AUD_F_I2S_CFG, 4);
     return 1;
 }
@@ -1000,6 +1046,10 @@ void os_audio_owner_step(int irq_event, int *active_out, uint64_t *deadline_out)
         return;
     }
 
+    if (audio->hdmi_held && os_display_audio_healthy() != 1) {
+        (void)abort_hdmi_run();
+        return;
+    }
     if (audio->client.cyclic) step_cyclic(irq_event);
     else step_finite(irq_event);
 
@@ -1076,6 +1126,7 @@ static void apply_client(const struct os_audio_stream_config *c, const struct a7
     const uint64_t budget = wire_us + OPERATION_US;
     audio->period_budget_us = budget > 1000000u ? budget : 1000000u;
     audio->client = *c;
+    audio->hdmi_requested = 0;
     audio->wire = *f;
     audio->period_frames = frames;
     audio->ring = records;
@@ -1162,7 +1213,8 @@ static struct os_audio_format stream_format(const struct ss_audio_format *f)
                                     f->valid_bits ? f->valid_bits : f->bits, 0};
 }
 
-int ss_i2s_play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i2s_part part, void **pcm)
+static int play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i2s_part part, void **pcm,
+                        unsigned hdmi)
 {
     const size_t frame = os_i2s_frame_bytes(f);
     if (!audio || audio->client.buffer || audio->loan_bytes || os_application_live() != 1 ||
@@ -1178,7 +1230,8 @@ int ss_i2s_play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     const int refill = audio->tx_period_bytes && !audio->tx_last_bytes;
     const int busy = atomic_load_explicit(&audio->stopped, memory_order_acquire) != run;
-    if ((refill || busy) && (audio->wire.rate_hz != fmt.rate_hz || audio->wire.channels != fmt.channels ||
+    if ((refill || busy) && (audio->hdmi_requested != hdmi || audio->wire.rate_hz != fmt.rate_hz ||
+        audio->wire.channels != fmt.channels ||
         audio->wire.container_bits != fmt.bits || audio->client.format.valid_bits != fmt.valid_bits)) return -1;
     unsigned slot = 0;
     if (refill) {
@@ -1193,6 +1246,7 @@ int ss_i2s_play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i
             .format = fmt, .period_bytes = OS_AUDIO_CAPTURE_PERIOD_BYTES, .playback = 1,
         };
         if (!os_audio_stream_configure(&config) || !period_buffers()) return -1;
+        audio->hdmi_requested = hdmi;
         atomic_store_explicit(&audio->waiter, xTaskGetCurrentTaskHandle(), memory_order_relaxed);
     }
     audio->loan_bytes = bytes;
@@ -1201,6 +1255,17 @@ int ss_i2s_play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i
     audio->loan_part = part;
     *pcm = audio->period_bufs + slot * audio->period_stride;
     return 1;
+}
+
+int ss_i2s_play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i2s_part part, void **pcm)
+{
+    return play_reserve(f, bytes, part, pcm, 0);
+}
+
+int ss_hdmi_audio_reserve(size_t bytes, enum ss_i2s_part part, void **pcm)
+{
+    const struct ss_audio_format f = {.rate_hz = 48000, .channels = 2, .bits = 16};
+    return SUNSTONE_I2S_LOOPBACK ? -1 : play_reserve(&f, bytes, part, pcm, 1);
 }
 
 static int playback_loan(void)

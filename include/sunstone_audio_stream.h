@@ -16,6 +16,12 @@ extern "C" {
  * ss_i2s_play_stop cancels the loan before stopping queued audio.
  * Commit or cancel before calling ss_i2s_wait_until. */
 int ss_i2s_play_reserve(const struct ss_audio_format *format, size_t bytes, enum ss_i2s_part part, void **pcm);
+/* Same loan and commit protocol for the active HDMI video output.
+ * Supply interleaved stereo S16LE at 48 kHz. Reserve every part here.
+ * A commit queues work. Check ss_i2s_play_done for sink refusal or loss
+ * (-1) and call ss_i2s_play_stop before retrying. Success covers DMA and
+ * I2S3 FIFO drain only. Stop playback before switching display modes. */
+int ss_hdmi_audio_reserve(size_t bytes, enum ss_i2s_part part, void **pcm);
 int ss_i2s_play_commit(void);
 int ss_i2s_play_cancel(void);
 

@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = [
-    'apps/os/dma.c', 'apps/os/dma-internal.h', 'apps/os/audio.c', 'apps/os/audio-stream.h',
+    'apps/os/dma.c', 'apps/os/dma-internal.h', 'apps/os/audio.c', 'apps/os/audio-stream.h', 'apps/os/display-audio-if.h',
     'apps/i2s-loopback/main.c', 'apps/i2s-loopback/loopback.h', 'apps/i2s-loopback/host.py',
     'apps/os/capture.c', 'apps/os/capture.h', 'apps/os/quiesce.c', 'apps/os/device-owner.h',
     'drivers/dma/a733_dma.c', 'drivers/audio/a733_i2s.c', 'drivers/clock/a733_clock_leases.c',
@@ -66,7 +66,7 @@ def main():
     (out / 'result.json').write_text(json.dumps({
         'passed': True,
         'physical_access': False,
-        'suites': 10,
+        'suites': 11,
     }, indent=2) + '\n')
 
 
