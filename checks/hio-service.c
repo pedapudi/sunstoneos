@@ -1,6 +1,7 @@
 /* Exercise the real header service with modeled time, registers and admission. */
 #define _GNU_SOURCE
 #include <assert.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
@@ -126,9 +127,25 @@ enum a733_pins_result a733_pins_irq_enable(struct a733_pins *pins,const struct a
 enum a733_pins_result a733_pins_irq_ack(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
     unsigned bank,uint32_t mask,uint64_t t)
 {(void)pins;(void)lease;(void)bank;(void)mask;(void)t;return manager();}
+static uint32_t levels_out;
+static jmp_buf sleeping;
+struct os_owner_call *os_owner_next_until(struct os_owner *o,uint64_t until,int *stop)
+{
+    assert(o==&owner);
+    if(until==OS_NO_DEADLINE_US)longjmp(sleeping,1);
+    assert(until>sunstone_deadline_now_us());
+    *stop=0;
+    sunstone_deadline_wait_until(until);
+    return NULL;
+}
 enum a733_pins_result a733_pins_write_outputs(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
     unsigned bank,uint32_t mask,uint32_t levels,uint64_t t)
-{(void)pins;(void)lease;(void)bank;(void)mask;(void)levels;(void)t;abort();}
+{
+    assert(pins==&providers.shared.pins&&lease&&bank==A733_PIN_D&&t>sunstone_deadline_now_us());
+    enum a733_pins_result r=manager();
+    if(r==A733_PINS_OK)levels_out=(levels_out&~mask)|levels;
+    return r;
+}
 enum a733_pins_result a733_pins_set_pull_banked(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
     unsigned bank,unsigned pin,unsigned pull,uint64_t t)
 {(void)pins;(void)lease;(void)bank;(void)pin;(void)pull;(void)t;abort();}
@@ -258,6 +275,21 @@ int main(void)
     /* A capture whose own bound ends before the fall. */
     ticks=0;
     assert(ss_pwm_capture(1,&result,20000)==1&&result.status==1&&!result.cier&&ticks<fall_at);
+    /* Run the real owner without any further calls until its timer disarms. */
+    ticks=100*TICKS_PER_US;
+    struct ss_gpio_config output={.mode=SS_GPIO_OUTPUT,.level=1};
+    assert(ss_gpio_open(6,&output)==1);
+    assert(ss_gpio_write_until(6,1,100)==-1&&!levels_out);
+    assert(ss_gpio_write_until(6,0,300)==1&&ss_gpio_write_until(6,0,500)==1);
+    busy_pins=1;
+    assert(ss_gpio_write_until(6,1,120)==-1&&!levels_out);
+    assert(ss_gpio_watch(6,edges,2,1000,&taken)==-1);
+    if(!setjmp(sleeping))os_hio_task(NULL);
+    assert(sunstone_deadline_now_us()==500&&levels_out==BIT(5));
+    assert(ss_gpio_write_until(6,0,900)==1&&ss_gpio_write(6,0)==1);
+    assert(expire_outputs()==OS_NO_DEADLINE_US&&!levels_out);
+    assert(ss_gpio_write_until(6,0,900)==1&&ss_gpio_close(6)==1);
+    assert(levels_out==BIT(5)&&expire_outputs()==OS_NO_DEADLINE_US);
     /* A pin that cannot be given back is this device's fault: reported once, and the service then offers no pin. */
     const struct ss_gpio_config input={.mode=SS_GPIO_INPUT};
     assert(!faults&&ss_gpio_open(5,&input)==1);
