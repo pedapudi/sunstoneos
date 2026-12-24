@@ -18,6 +18,9 @@ struct a733_typec_pd {
         tx_wait,tx_id,rx_id,rx_seen,command,mode,pin_assignment,hpd,ready;
     uint8_t data[40],tx[40],rx[40];
 };
+/* Display inventory only. Return HPD low (0), high (1) or unavailable
+ * (-1) without revoking the attachment or granting transfer authority. */
+int a733_typec_dp_hpd(struct a733_typec *);
 /* Native PD2 fixed source/DFP profile: no swaps, VCONN or cable messages.
  * Select USB2 power or DisplayPort in a733_typec_config. The same native task
  * runs CC and PD; native independent GPIO shutdown remains mandatory. */

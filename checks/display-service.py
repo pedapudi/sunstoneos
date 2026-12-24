@@ -13,7 +13,7 @@ CHECK_INPUTS = ['apps/os/display-audio.h', 'apps/os/display-audio-if.h',
                 'drivers/display/sunstone_connector.c', 'drivers/display/a733_display_modes.c',
                 'drivers/display/a733_dsi_phy.c', 'drivers/display/a733_dsi_video.c', 'drivers/display/a733_tcon_lcd.c',
                 'include/a733_display_modes.h', 'include/a733_dsi_phy.h', 'include/a733_dsi_video.h', 'include/a733_tcon_lcd.h',
-                'include/a733_typec.h', 'include/a733_typec_pd.h', 'apps/os/device-boot.h', 'apps/display-test/main.c', 'apps/os/display.c', 'apps/os/display-power.c', 'apps/os/display-power.h', 'apps/os/device-owner.h', 'checks/inline-owner.h', 'apps/os/large-dma.h', 'apps/os/de-sys.c',
+                'drivers/usb/a733_typec.c', 'include/a733_typec.h', 'include/a733_typec_pd.h', 'apps/os/device-boot.h', 'apps/display-test/main.c', 'apps/os/display.c', 'apps/os/display-power.c', 'apps/os/display-power.h', 'apps/os/device-owner.h', 'checks/inline-owner.h', 'apps/os/large-dma.h', 'apps/os/de-sys.c',
                 'checks/usb-diagnostic-protocol/include/semphr.h', 'apps/os/iommu.h', 'apps/os/iommu-space.h',
                 'include/sunstone_display_service.h', 'include/sunstone_display.h', 'drivers/display/sunstone_edid.c',
                 'include/a733_pmic.h', 'include/a733_power_domain_row.h']
@@ -36,7 +36,7 @@ def main():
     # Use the real mapping and cache adapter with the fixture's modeled supply and domain.
     subprocess.run([*common, '-Ichecks/usb-diagnostic-protocol/include', 'checks/display-service.c', str(provider),
                     *(file for file in CHECK_INPUTS if file.startswith('drivers/display/a733_') and file.endswith('.c')),
-                    'drivers/display/sunstone_connector.c',
+                    'drivers/display/sunstone_connector.c', 'drivers/usb/a733_typec.c',
                     '-Wl,--gc-sections,--allow-multiple-definition', '-o', str(exe)], cwd=ROOT, check=True)
     done = subprocess.run([str(exe)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     (args.output / 'check.log').write_text(done.stdout)

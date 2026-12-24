@@ -502,28 +502,33 @@ static void run_app(void)
     assert(report.outputs_status==3&&report.info_status==1);
 }
 static struct a733_typec typec;
-static int dp_status;
 struct a733_typec *os_display_typec(void){return &typec;}
-int a733_typec_dp_snapshot(struct a733_typec *s,struct a733_typec_dp_token *out,uint64_t deadline)
+static int dp_now(void *context,uint64_t *now)
 {
-    assert(s==&typec&&s->config.displayport&&deadline);
-    if(dp_status==1)*out=s->dp_published;
-    return dp_status;
+    (void)context;
+    *now=now_us;
+    return 1;
 }
 static void connectors(void)
 {
     struct ss_display_info info;
     struct ss_display_output out[SS_DISPLAY_OUTPUTS];
     assert(ss_display_info(1,&info)==1&&info.fault_detail==SS_DISPLAY_DP_DISABLED);
+    typec.self=&typec;
+    typec.config.ops.now=dp_now;
     typec.config.displayport=1;
     assert(ss_display_info(1,&info)==1&&info.fault_detail==SS_DISPLAY_DP_NO_STATUS);
-    dp_status=1;
+    typec.published.provider=typec.dp_published.provider=(uintptr_t)&typec;
+    typec.published.observed_us=typec.dp_published.observed_us=now_us;
     assert(ss_display_outputs(out)==3&&out[1].state==SS_DISPLAY_DISCONNECTED);
     typec.dp_published.hpd=1;
     assert(ss_display_outputs(out)==3&&out[1].state==SS_DISPLAY_UNAVAILABLE);
     assert(ss_display_info(1,&info)==1&&info.fault_detail==SS_DISPLAY_DP_LINK);
-    dp_status=-1;
+    /* Inventory cannot revoke USB even when both observations expire. */
+    typec.published.observed_us=typec.dp_published.observed_us=now_us-A733_TYPEC_FRESH_US;
     assert(ss_display_info(1,&info)==1&&info.fault_detail==SS_DISPLAY_DP_NO_STATUS);
+    assert(ss_display_outputs(out)==3&&out[1].state==SS_DISPLAY_UNAVAILABLE);
+    assert(a733_typec_live(&typec)==1&&!typec.revoked_by);
     typec.config.displayport=0;
 
     /* Same modeled burst timing as checks/a733-tcon-lcd.c. */

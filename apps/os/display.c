@@ -736,9 +736,9 @@ static unsigned blocker(const struct sunstone_display_port *p)
     if(p->connector==SUNSTONE_DISPLAY_DP){
         struct a733_typec *tc=os_display_typec();
         if(!tc->config.displayport)return SS_DISPLAY_DP_DISABLED;
-        struct a733_typec_dp_token t;
-        if(a733_typec_dp_snapshot(tc,&t,A733_TYPEC_NO_DEADLINE)!=1)return SS_DISPLAY_DP_NO_STATUS;
-        return t.hpd?SS_DISPLAY_DP_LINK:SS_DISPLAY_DP_HPD_LOW;
+        const int hpd=a733_typec_dp_hpd(tc);
+        if(hpd<0)return SS_DISPLAY_DP_NO_STATUS;
+        return hpd?SS_DISPLAY_DP_LINK:SS_DISPLAY_DP_HPD_LOW;
     }
     return 0;
 }

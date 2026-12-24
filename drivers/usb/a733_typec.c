@@ -534,6 +534,21 @@ int a733_typec_validate(struct a733_typec *s,const struct a733_typec_token *toke
 
 int a733_typec_live(const struct a733_typec *s)
 {return s&&s->self==s&&!atomic_load_explicit(&s->revoked,memory_order_acquire)?1:-1;}
+int a733_typec_dp_hpd(struct a733_typec *s)
+{
+    if(!intact(s)||!s->config.displayport)return -1;
+    unsigned zero=0;
+    if(!atomic_compare_exchange_strong_explicit(&s->publishing,&zero,1,memory_order_acquire,memory_order_relaxed))return -1;
+    /* publish() refreshes both records together only while DP is ready.
+     * A newer CC record alone invalidates the previous HPD level. */
+    const struct a733_typec_dp_token t=s->dp_published;
+    const int current=t.provider&&s->published.provider&&t.observed_us==s->published.observed_us;
+    atomic_store_explicit(&s->publishing,0,memory_order_release);
+    uint64_t now;
+    if(!current||s->config.ops.now(s->config.context,&now)!=1||now<t.observed_us||
+       now-t.observed_us>=A733_TYPEC_FRESH_US||atomic_load_explicit(&s->revoked,memory_order_acquire))return -1;
+    return t.hpd?1:0;
+}
 int a733_typec_dp_snapshot(struct a733_typec *s,struct a733_typec_dp_token *out,uint64_t deadline)
 {
     if(!intact(s)||!out||!a733_ranges_disjoint(s,sizeof(*s),out,sizeof(*out))||
