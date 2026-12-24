@@ -215,6 +215,8 @@ static struct gpu_queue_job make_job(uint32_t seq, uint32_t off)
 /* The caller crosses the real dispatch and wait paths. Only the scheduler
  * and the worker's stop proof are modeled here. */
 static unsigned dispatches, sleeps;
+static int parked;
+int pvr_compute_queue_runtime_admit(void) { return !parked; }
 int pvr_gpu_call(unsigned op, void *arg)
 {
     assert(++dispatches <= 2);
@@ -259,6 +261,12 @@ static void wait_during_restart(void)
     q.generation = 7;
     struct gpu_queue_context ctx = {q.generation, 0};
     struct gpu_queue_record rec = {0};
+    struct gpu_queue_job jobs[JOBS + 1] = {0};
+    struct gpu_queue_fence fences[JOBS + 1];
+    uint32_t accepted;
+    parked = 1;
+    assert(gpu_queue_submit_batch(ctx, jobs, JOBS + 1, fences, &accepted) == GPU_QUEUE_REFUSED && !accepted);
+    parked = 0;
     for (unsigned i = 1; i <= 2; ++i) {
         struct gpu_queue_job job = make_job(i, 0);
         struct gpu_queue_fence fence;

@@ -401,15 +401,19 @@ static int dispatch_context(struct pvr_compute_queue *q, unsigned operation,
     if (operation == FAST_COLLECT)
         return q->transport_owner ? collect_attached(q, identity.client, a) :
             pvr_compute_fast_collect(q, identity.client, a->fence, a->sequence, &a->record);
+    struct fast_batch_call request;
+    if (operation == FAST_BATCH) {
+        request = *(struct fast_batch_call *)argument;
+        const unsigned capacity = q->transport_owner ? q->admitted_jobs : q->fast.capacity;
+        /* A batch that cannot fit must not prompt a retry after cooling. */
+        if (!request.count || request.count > capacity) return GPU_QUEUE_REFUSED;
+    }
     int live = pvr_compute_queue_runtime_admit();
     if (live != 1) return live < 0 ? GPU_QUEUE_FAULT : GPU_QUEUE_PARKED;
     if (operation == FAST_BATCH) {
         struct fast_batch_call *batch = argument;
-        const struct fast_batch_call request = *batch;
         batch->accepted = 0;
-        const unsigned capacity = q->transport_owner ? q->admitted_jobs : q->fast.capacity;
-        if (!request.count || request.count > capacity ||
-            (uintptr_t)request.jobs % _Alignof(struct gpu_queue_job) ||
+        if ((uintptr_t)request.jobs % _Alignof(struct gpu_queue_job) ||
             (uintptr_t)request.fences % _Alignof(struct gpu_queue_fence)) return GPU_QUEUE_REFUSED;
         const size_t job_bytes = request.count * sizeof(*request.jobs);
         const size_t fence_bytes = request.count * sizeof(*request.fences);
