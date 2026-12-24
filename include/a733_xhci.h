@@ -236,6 +236,11 @@ int a733_xhci_retire_zero(struct a733_xhci *);
 unsigned a733_xhci_device_speed(const struct a733_xhci *,unsigned address);
 int a733_xhci_reset_port(struct a733_xhci *,uint64_t deadline);
 int a733_xhci_port_connected(const struct a733_xhci *);
+static inline int a733_xhci_bulk_packet(unsigned speed,unsigned packet)
+{
+    return speed==4?packet==1024:speed==3?packet==512:
+        speed==1&&(packet==8||packet==16||packet==32||packet==64);
+}
 int a733_xhci_open(struct a733_xhci *,unsigned address,unsigned endpoint,
     unsigned transfer_type,unsigned packet,uint64_t deadline);
 /* Interrupt bInterval is the raw USB descriptor value. Single-transaction

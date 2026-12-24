@@ -61,6 +61,7 @@ struct sunstone_uvc {
   int fid;
   uint8_t connected, dropping, bulk_flags, bulk_active, lost_sync;
 };
+/* Zero for a usable catalog, positive for unsupported video, negative on error. */
 int sunstone_uvc_descriptors(struct sunstone_uvc_catalog *, const void *,
                              size_t);
 size_t sunstone_uvc_probe_size(uint16_t version);

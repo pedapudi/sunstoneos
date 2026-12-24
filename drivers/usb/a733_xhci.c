@@ -1587,9 +1587,7 @@ int a733_xhci_open(struct a733_xhci *x,unsigned address,unsigned ep,unsigned typ
         if(address&&actual!=d->endpoints[0].packet)d->evaluate_pending=1;
         d->endpoints[0].opened=1;d->endpoints[0].packet=actual;d->endpoints[0].number=1;return 1;
     }
-    if(!address||type!=2||(d->speed!=1&&d->speed!=3&&d->speed!=4)||
-       (d->speed==4?packet!=1024:d->speed==3?packet!=512:
-        packet!=8&&packet!=16&&packet!=32&&packet!=64))return 0;
+    if(!address||type!=2||!a733_xhci_bulk_packet(d->speed,packet))return 0;
     struct a733_xhci_endpoint *e=endpoint(d,ep);
     if(e)return e->packet==packet&&e->transfer_type==type&&!e->aborted;
     e=endpoint_dma_acquire(x,d);
@@ -1842,7 +1840,7 @@ int a733_xhci_transfer_now(struct a733_xhci *x,unsigned address,unsigned ep,uint
 int a733_xhci_read_recovery(struct a733_xhci *x,unsigned address)
 {
     struct a733_xhci_device *d=device_address(x,address);
-    if(!owner(x)||!d||x->failed||d->recovering||d->speed<3||d->speed>4)return 0;
+    if(!owner(x)||!d||x->failed||d->recovering)return 0;
     unsigned directions=0;
     for(unsigned i=0;i<a733_xhci_endpoint_count(d);++i){
         struct a733_xhci_endpoint *e=&d->endpoints[i];
@@ -1854,7 +1852,7 @@ int a733_xhci_read_recovery(struct a733_xhci *x,unsigned address)
 int a733_xhci_clear_bulk(struct a733_xhci *x,unsigned address,unsigned ep,uint64_t deadline)
 {
     struct a733_xhci_device *d=device_address(x,address);
-    if(!owner(x)||!d||x->failed||d->speed<3||d->speed>4||settled(x,deadline)!=1)return 0;
+    if(!owner(x)||!d||x->failed||settled(x,deadline)!=1)return 0;
     struct a733_xhci_endpoint *e=endpoint(d,ep);
     if(!e||!e->configured||e->transfer_type!=2||e->caller||e->aborted||
        (e->ring[e->index].control&1)==e->cycle)return 0;

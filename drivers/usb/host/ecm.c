@@ -69,7 +69,8 @@ uint16_t usb_ecm_open(uint8_t address, const uint8_t *p, uint16_t bytes)
             if (!alt) {
                 if (!(d[2] & 128) || d[3] != 3 || ep.packet < 8) return 0;
             } else {
-                if (alt != 2 || d[3] != 2 || (ep.packet != 64 && ep.packet != 512)) return 0;
+                /* The transport checks the packet size against the negotiated speed on open. */
+                if (alt != 2 || d[3] != 2) return 0;
                 slot = d[2] & 128 ? &a.in : &a.out;
             }
             if (slot->address) return 0;

@@ -90,7 +90,7 @@ static struct a733_usb2_ss *ss_state(unsigned address)
  * DMA limits remain enforced by the controller; a descriptor grants no memory. */
 static int generic_descriptors(struct a733_usb2_generic *g,const uint8_t *p,unsigned bytes)
 {
-    unsigned current=32,alt=0,expected=0,seen=0,interfaces=0,supported=0;
+    unsigned current=32,alt=0,expected=0,seen=0,interfaces=0,supported=0,video=0;
     for(unsigned at=9;at<bytes;at+=p[at]){
         unsigned n=p[at];
         const uint8_t *q=p+at;
@@ -100,7 +100,8 @@ static int generic_descriptors(struct a733_usb2_generic *g,const uint8_t *p,unsi
             if(g->alternates[current]&(1u<<alt))return 0;
             g->alternates[current]|=1u<<alt;
             if(!alt){++interfaces;g->interfaces|=1u<<current;g->classes[current]=q[5];}
-            supported|=q[5]==3||q[5]==2||q[5]==10||q[5]==14||q[5]==255;
+            video|=q[5]==14;
+            supported|=q[5]==3||q[5]==2||q[5]==10||q[5]==255;
         }else if(q[1]==5){
             if(n<7||current>=32||++seen>expected||q[2]&0x70||!(q[2]&15)||!(q[3]&3)||!le16(q+4))return 0;
             for(unsigned i=0;i<g->endpoints;++i)
@@ -117,9 +118,18 @@ static int generic_descriptors(struct a733_usb2_generic *g,const uint8_t *p,unsi
             g->reports[current]=le16(q+7);
         }
     }
-    if(current>=32||seen!=expected||interfaces!=p[4]||!supported)return 0;
+    if(current>=32||seen!=expected||interfaces!=p[4])return 0;
     for(unsigned i=0;i<32;++i)if(g->alternates[i]&&!(g->alternates[i]&1))return 0;
-    return 1;
+    if(video){
+        _Static_assert(CFG_TUH_ENUMERATION_BUFSIZE<=SUNSTONE_UVC_CONFIG_BYTES,"UVC catalog size");
+        struct sunstone_uvc_catalog *c=usb_host_alloc(sizeof(*c));
+        if(!c)return 0;
+        int result=sunstone_uvc_descriptors(c,p,bytes);
+        if(!result){g->video=c;return 1;}
+        usb_host_free(c);
+        if(result<0)return 0;
+    }
+    return supported;
 }
 static int generic_configuration(struct a733_usb2_generic *out,const uint8_t *p,unsigned bytes)
 {
@@ -774,6 +784,7 @@ static int control_response(const struct a733_xhci_notice *e)
     }
     if(s[0]!=0x80||s[1]!=6||bytes<2||p[1]!=s[3])return 0;
     if(s[3]==1){
+        if(bytes!=8&&bytes!=18)return 0;
         unsigned speed=device->speed,is_hub=p[4]==9;
         /* A nested hub is a USB2 high-speed hub below another high-speed hub,
          * admitted while its tier stays within the configured hub_tiers. */
@@ -798,7 +809,7 @@ static int control_response(const struct a733_xhci_notice *e)
             }
             return 1;
         }
-        if(bytes!=18||!desc->device_probe||memcmp(desc->device_prefix,p,8)||p[17]!=1)return 0;
+        if(!desc->device_probe||memcmp(desc->device_prefix,p,8)||!p[17]||(is_hub&&p[17]!=1))return 0;
         if(is_hub){
             if(!hub)return 0;
             hub->address=e->address;
@@ -829,19 +840,10 @@ static int control_response(const struct a733_xhci_notice *e)
         if(bytes!=total||!desc->configuration_probe||memcmp(desc->configuration_prefix,p,9))return 0;
         if(!is_hub){
             if(generic_configuration(&desc->generic,p,bytes)){
-                unsigned video=0;
-                for(unsigned i=0;i<32;++i)video|=desc->generic.classes[i]==14;
-                if(video){
-                    _Static_assert(CFG_TUH_ENUMERATION_BUFSIZE<=SUNSTONE_UVC_CONFIG_BYTES,"UVC catalog size");
-                    struct sunstone_uvc_catalog *c=usb_host_alloc(sizeof(*c));
-                    if(!c||sunstone_uvc_descriptors(c,p,bytes)!=0){usb_host_free(c);return 0;}
-                    c->address=e->address;
-                    desc->generic.video=c;
-                }
+                if(desc->generic.video)desc->generic.video->address=e->address;
                 return 1;
             }
-            /* Existing storage/audio profiles retain their class-specific checks. */
-            if(p[4]!=1||(ss?(total!=40&&total!=44):(total!=32&&total!=34)))return 0;
+            if(p[4]!=1||total!=(ss?44u:32u))return 0;
         }
         if(p[9]!=9||p[10]!=4||p[11]||p[12])return 0;
         if(is_hub){
@@ -857,10 +859,10 @@ static int control_response(const struct a733_xhci_notice *e)
             if(ss&&(p[25]!=6||p[26]!=0x30||p[27]||p[28]||le16(p+29)!=hub->packet))return 0;
             return 1;
         }
-        if((device->speed!=3&&device->speed!=4)||p[13]!=2||p[14]!=8||p[15]!=6||p[16]!=0x50)return 0;
+        if(p[13]!=2||p[14]!=8||p[15]!=6||p[16]!=0x50)return 0;
         unsigned dirs=0,seen=0;
         for(unsigned at=18;at<total;at+=ss?13:7){unsigned ep=p[at+2];
-            if(p[at]!=7||p[at+1]!=5||(ep&0x70)||!(ep&15)||p[at+3]!=2||le16(p+at+4)!=(ss?1024u:512u))return 0;
+            if(p[at]!=7||p[at+1]!=5||(ep&0x70)||!(ep&15)||p[at+3]!=2||!a733_xhci_bulk_packet(device->speed,le16(p+at+4)))return 0;
             if(ss){const uint8_t *c=p+at+7;if(c[0]!=6||c[1]!=0x30||c[2]>15||c[3]>16||le16(c+4))return 0;ssdata->ss_burst[!!(ep&128)]=c[2];}
             if(ep&128)desc->msc.in=ep;else desc->msc.out=ep;
             unsigned bit=1u<<((ep&15)+((ep&128)?16:0));if(seen&bit)return 0;seen|=bit;dirs|=(ep&128)?2:1;}
@@ -1029,7 +1031,7 @@ bool hcd_edpt_open(uint8_t port,uint8_t address,const tusb_desc_endpoint_t *e)
 #endif
             return true;
         }
-        return a733_xhci_open(&host->core,address,e->bEndpointAddress,e->bmAttributes.xfer,tu_edpt_packet_size(e),d);
+        return a733_xhci_open(&host->core,address,found->address,found->type,found->packet,d);
     }
     if(e->bmAttributes.xfer==TUSB_XFER_ISOCHRONOUS)return false;
     if(e->bmAttributes.xfer==TUSB_XFER_INTERRUPT){
