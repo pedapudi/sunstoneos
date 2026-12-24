@@ -131,20 +131,6 @@ uint32_t ss_main_core(void){return main_core;}
 uint32_t ss_worker_cores(void){return worker_cores;}
 uint32_t ss_npu_core(void){return npu_core;}
 #endif
-/* The cores that an application whose main task runs on main_core may use for its other tasks (ss_worker_cores): the
- * other Cortex-A55 cores, and from an A76 main task every other core. The application's task creations choose their
- * affinity; the mask says where they may go. */
-uint32_t os_worker_cores(unsigned core)
-{return core<8?((core>=6?0xffu:SS_CORES_A55)&~(1u<<core)&~a733_rt_effective_rt_mask()):0;}
-/* The worker core a single extra task takes first (the GPU peer): the main task's cluster, its pair before any other core.
- * Cores 0 and 1 carry the shared interrupts, the PMIC task and the NPU interrupt, so they come last. 8 when there is none. */
-unsigned os_preferred_worker(uint32_t mask)
-{
-    static const uint8_t preference[]={6,7,2,3,4,5,0,1};
-    for(unsigned i=0;i<sizeof(preference);++i)if(mask>>preference[i]&1u)return preference[i];
-    return 8;
-}
-unsigned os_first_worker(unsigned core){return os_preferred_worker(os_worker_cores(core));}
 int os_application_finished(void)
 {return atomic_load_explicit(&finished,memory_order_acquire);}
 /* The result record that ss_finish fills. An application that publishes more than the fixed record holds (the 48 bytes
@@ -712,19 +698,15 @@ const void *os_large_task_tag(void);
  * affinity shared by tasks without an explicit placement. */
 static struct { unsigned priority; uint32_t stack_bytes, affinity; } placement={
     OS_PRIORITY_APPLICATION,65536u,A733_SMP_APPLICATION_MASK};
-static uint32_t main_affinity;
 static StaticTask_t main_task_state;
 SS_LINKED_TASKS(application_main, main_task_state);
-/* A single main core leaves the other eligible cores for application workers. The application pins
- * its NPU producer to the interrupt core, either as the main task or as a worker. */
 static void place(void)
 {
     uint32_t affinity=placement.affinity;
     OS_WITH_NPU(npu_core=os_npu_queue_core();)
     const int one=!(affinity&(affinity-1u));
     main_core=one?(uint32_t)__builtin_ctz(affinity):SS_MAIN_CORE_ANY;
-    worker_cores=one?os_worker_cores(main_core):0;
-    main_affinity=affinity;
+    worker_cores=os_worker_cores(affinity,a733_rt_effective_rt_mask());
 }
 /* Set when the init hook makes a placement call that is refused: the application then does not start, so a hook that
  * ignores the return still cannot run its main task where it did not ask. */
@@ -803,7 +785,8 @@ int os_application_prepare(void)
         struct gpu_peer *peer = &gpu_peers[i];
         const struct ss_gpu_share *declaration = peer->declaration;
         if (declaration->program != declarations[0].program ||
-            !os_gpu_share_admit(declaration, ss_application.name, placement.priority, main_core, worker_cores, &peer->core)) return 0;
+            !os_gpu_share_admit(declaration, ss_application.name, placement.priority,
+                                placement.affinity, worker_cores, &peer->core)) return 0;
         for (unsigned j = 0; j < i; ++j)
             if (!strcmp(declaration->name, declarations[j].name)) return 0;
         worker_cores &= ~(1u << peer->core);
@@ -825,7 +808,7 @@ int os_application_prepare(void)
     if(!os_quiesce_register(&application_quiesce))return 0;
     /* Created with the application's tag, at the priority of the placement. */
     main_task=os_task_create_static_affinity_set(os_large_task_tag(),main_entry,ss_application.name,
-        stack_bytes[0]/sizeof(StackType_t),NULL,placement.priority,stacks[0],&main_task_state,(UBaseType_t)main_affinity);
+        stack_bytes[0]/sizeof(StackType_t),NULL,placement.priority,stacks[0],&main_task_state,(UBaseType_t)placement.affinity);
     if(!main_task)return 0;
     return 1;
 }

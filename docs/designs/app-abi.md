@@ -57,9 +57,9 @@ and run an application against this interface.
   the hook prevents startup even if the hook ignores the return value.
 - **Workers.** `ss_main_core()` reports the fixed main core or
   `SS_MAIN_CORE_ANY` for a multi-core mask. `ss_worker_cores()` reports the
-  other A55 cores for a fixed A55 main task and all other cores for a fixed
-  A76 main task, in both cases excluding reserved real-time cores and
-  assigned GPU peer cores. A multi-core main task gets an empty worker mask.
+  A55 cores outside the main task's affinity. If that affinity includes an
+  A76, the hint also includes the remaining A76 cores. It excludes reserved
+  real-time cores and assigned GPU peer cores.
   The application creates and places its own workers. NPU queue producers
   must honor `ss_npu_core()`. [Placement implementation](../../apps/os/application.c)
 - **Devices.** Each device takes its parameters at its open and allocates from
@@ -324,9 +324,9 @@ the image links:
 The image declares its peers through `ss_gpu_shares`. Each entry gives the
 task name, priority, stack size, entry function `void (*)(void)` and shared
 compute program. An image can declare a single peer with `ss_gpu_share`. The
-OS admits a peer when the main task has one fixed core and worker cores; it
-assigns each peer a distinct worker core, preferring one outside the declared
-real-time cores, and uses the declared stack size, which must be a multiple of
+OS assigns each peer a distinct worker core outside the main task's affinity
+and the declared real-time partition. Startup fails if too few worker cores
+remain. Each peer's declared stack size must be a multiple of
 16 bytes and at least 1,024. A peer's priority is at most the main task's
 (`os_gpu_share_admit` in `apps/os/gpu-share.c`). The unified allocator backs
 the peer tasks and compute client records. Each peer waits on its worker
