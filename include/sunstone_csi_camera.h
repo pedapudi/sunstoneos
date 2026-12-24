@@ -40,6 +40,13 @@ extern "C" {
  * Intervals and sensor rates are nominal. Pass a zero interval to accept the selected mode's timing.
  * Reopening requires the same connector and XCLK selection. */
 int ss_csi_camera_open(unsigned connector, uint32_t ov5647_xclk_hz, struct sunstone_camera *camera);
+/* Start one OV5647 stream with manual exposure and analogue gain instead of
+ * camera.ops->start. Use 4 to VTS - 4 lines (500, 1431, 1100 or 1964 max
+ * in mode order) and gain 16 to 1023 in sixteenths of 1x. Change controls
+ * by stopping and starting again. The next ordinary start uses defaults.
+ * Same deadline, frame ownership and return values as camera.ops->start. */
+int ss_csi_camera_start_manual(const struct sunstone_camera_mode *mode, uint32_t lines,
+                               uint32_t gain_x16, uint64_t deadline);
 /* What the service did: the first failure (0 none; the enum in apps/os/camera.c) and its detail, the running mode, the
  * receiver's settle count and the clocks it was derived from, frame counts, the DMA status bits seen, times, how the
  * open found PLL_VIDEO0, the identified chip ID and the running frame format fourcc. */

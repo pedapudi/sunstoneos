@@ -181,7 +181,8 @@ static int write_reg(struct ov5647 *s, uint16_t reg, uint8_t v)
 }
 
 int ov5647_init(struct ov5647 *s, const struct ov5647_ops *ops, void *context,
-                enum ov5647_size size, uint32_t xclk_hz, int color_bars)
+                enum ov5647_size size, uint32_t xclk_hz, int color_bars,
+                uint32_t lines, uint32_t gain_x16)
 {
     struct camera_mode mode;
     if (!s || !ops || ov5647_mode_get(&mode, size, xclk_hz) != 1 || s->initialized || s->state != OV5647_NEW ||
@@ -190,7 +191,14 @@ int ov5647_init(struct ov5647 *s, const struct ov5647_ops *ops, void *context,
         (context && a733_ranges_overlap_or_wrap(s, sizeof(*s), context, 1)) ||
         !ops->now_us || !ops->acquire || !ops->pwdn || !ops->read ||
         !ops->write || !ops->receiver || !ops->release) return -1;
+    if (!lines && !gain_x16) {
+        lines = mode.vtotal - 4u;
+        if (lines > 1000u) lines = 1000u;
+        gain_x16 = 32;
+    }
+    if (!ov5647_valid_exposure(&mode, lines, gain_x16)) return -1;
     *s = (struct ov5647){
+        .exposure_lines = (uint16_t)lines, .gain_x16 = (uint16_t)gain_x16,
         .ops = *ops, .context = context, .mode = mode,
         .test_pattern = (uint8_t)color_bars, .initialized = 1,
     };
@@ -298,19 +306,18 @@ int ov5647_poll(struct ov5647 *s)
             return 0;
         }
         /* All tables select manual exposure and gain (0x3503 = 3). As in Linux
-         * ov5647_stream_on, apply control defaults after the mode table, including
+         * ov5647_stream_on, apply the controls after the mode table, including
          * the binned group's launch. Leave four lines before the frame ends.
          * Exposure is in sixteenths of a line, analogue gain in sixteenths of 1x. */
-        unsigned lines = s->mode.vtotal - 4u;
-        if (lines > 1000u) lines = 1000u;
+        const uint32_t lines = s->exposure_lines;
         switch (s->phase++) {
         case 0: r = read_reg(s, 0x4814, &s->saved); break;
         case 1: r = write_reg(s, 0x4814, (uint8_t)(s->saved & ~0xc0u)); break;
         case 2: r = write_reg(s, 0x3500, (uint8_t)(lines >> 12)); break;
         case 3: r = write_reg(s, 0x3501, (uint8_t)(lines >> 4)); break;
         case 4: r = write_reg(s, 0x3502, (uint8_t)(lines << 4)); break;
-        case 5: r = write_reg(s, 0x350a, 0); break;
-        case 6: r = write_reg(s, 0x350b, 32); break;
+        case 5: r = write_reg(s, 0x350a, (uint8_t)(s->gain_x16 >> 8)); break;
+        case 6: r = write_reg(s, 0x350b, (uint8_t)s->gain_x16); break;
         case 7: r = write_reg(s, 0x380e, (uint8_t)(s->mode.vtotal >> 8)); break;
         case 8: r = write_reg(s, 0x380f, (uint8_t)s->mode.vtotal); break;
         case 9: r = write_reg(s, 0x503d, s->test_pattern ? 0x80u : 0u); break;

@@ -243,6 +243,14 @@ Enumeration and start use nominal intervals. The connector still supplies
 24 MHz in both cases. The driver sets manual analogue gain to 2× and
 exposes for 1,000 lines or four fewer than the total, whichever is less.
 That gives 500 lines at VGA.
+
+To choose exposure for a single OV5647 stream, call
+`ss_csi_camera_start_manual(&mode, lines, gain_x16, deadline_us)` in
+place of `camera.ops->start`. For example, 500 lines and gain 128
+request 8× analogue gain at VGA. The [limits](../include/sunstone_csi_camera.h)
+follow the sensor timing and gain register. An invalid request fails
+before buffer allocation. Stop before changing settings. An ordinary
+start restores the defaults.
 [OV5647 source record](../drivers/camera/sensor-sources.json)
 
 ## Applications acquire frames from the DMA ring

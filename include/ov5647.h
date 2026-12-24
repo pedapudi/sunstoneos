@@ -49,12 +49,19 @@ struct ov5647 {
     uint64_t token, receiver_token, deadline, now, wait_until;
     struct camera_mode mode;
     enum ov5647_state state;
-    uint16_t index;
+    uint16_t index, exposure_lines, gain_x16;
     uint8_t phase, saved, test_pattern, initialized;
 };
 
+/* The four-line blanking margin and ten-bit gain field follow Linux v6.12. */
+static inline int ov5647_valid_exposure(const struct camera_mode *mode, uint32_t lines, uint32_t gain_x16)
+{
+    return lines >= 4 && lines <= (unsigned)mode->vtotal - 4 && gain_x16 >= 16 && gain_x16 <= 1023;
+}
+
 int ov5647_init(struct ov5647 *, const struct ov5647_ops *, void *context,
-                enum ov5647_size size, uint32_t xclk_hz, int color_bars);
+                enum ov5647_size size, uint32_t xclk_hz, int color_bars,
+                uint32_t lines, uint32_t gain_x16);
 int ov5647_open(struct ov5647 *, uint64_t deadline);
 int ov5647_start(struct ov5647 *, uint64_t receiver_token, uint64_t deadline);
 int ov5647_stop(struct ov5647 *, uint64_t deadline);

@@ -497,12 +497,12 @@ static void restart_stream(void)
     assert(cstart(640,480)==1);
 }
 
-static void check_ov5647_controls(unsigned lines)
+static void check_ov5647_controls(unsigned lines,unsigned gain_x16)
 {
     const unsigned exposure=sensor[0x3500]<<16|sensor[0x3501]<<8|sensor[0x3502];
     const unsigned vts=sensor[0x380e]<<8|sensor[0x380f];
     assert(sensor[0x3503]==3&&exposure==lines*16u&&lines+4u<=vts);
-    assert(sensor[0x350a]==0&&sensor[0x350b]==32);
+    assert((sensor[0x350a]*256u+sensor[0x350b])==gain_x16);
 }
 static void test_ov5647(enum sensor_model_kind kind,const char *label)
 {
@@ -523,6 +523,10 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert((uint64_t)m.interval_num*pixel==(uint64_t)m.interval_den*1852*504);
     assert(camera.ops->enumerate(camera.context,4,&m)==0);
     assert(cstart(640,480)==-1&&!held_memory);
+    assert(ss_csi_camera_start_manual(&m,501,32,now_us+2000000u)==-1);
+    assert(ss_csi_camera_start_manual(&m,3,32,now_us+2000000u)==-1);
+    assert(ss_csi_camera_start_manual(&m,500,15,now_us+2000000u)==-1);
+    assert(ss_csi_camera_start_manual(&m,500,1024,now_us+2000000u)==-1&&!sensor_writes&&!held_memory);
     /* Start VGA RAW10. */
     memset(trace,0,sizeof trace);events=0;
     assert(cstart_fmt(640,480,SUNSTONE_CAMERA_SBGGR10)==1&&held_memory&&attached&&sensor_streaming);
@@ -549,7 +553,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(sensor[0x3808]==0x02&&sensor[0x3809]==0x80&&sensor[0x380a]==0x01&&sensor[0x380b]==0xe0);
     assert(sensor[0x380e]==0x01&&sensor[0x380f]==0xf8&&(sensor[0x4814]&0xc0u)==0u);
     assert((sensor[0x0100]&1u)&&sensor[0x4800]==0x04&&sensor[0x4202]==0x00&&sensor[0x300d]==0x00);
-    check_ov5647_controls(500);
+    check_ov5647_controls(500,32);
     /* Single-plane SBGGR10 frames and drops. */
     const unsigned base_frames=frames_made;
     struct sunstone_camera_frame f;
@@ -576,8 +580,9 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     /* Stop, restart, stop and close. */
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==expected_pwdn_down());
     assert(!attached&&!held_memory&&!gic_dma&&sensor[0x4800]==0x25&&sensor[0x4202]==0x0f&&sensor[0x300d]==0x01);
-    assert(cstart_fmt(640,480,SUNSTONE_CAMERA_SBGGR10)==1&&cnext(&f)==1&&
-           camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
+    assert(ss_csi_camera_start_manual(&m,257,0x123,now_us+2000000u)==1);
+    check_ov5647_controls(257,0x123);
+    assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
     if(kind==MODEL_OV5647){
         /* Same chip ID and PWDN, but a module with its own crystal. */
         assert(ss_csi_camera_close()==1&&ss_csi_camera_open(0,25000000u,&camera)==1);
@@ -589,7 +594,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
             assert(camera.ops->enumerate(camera.context,i+1,&m)==1);
             assert(m.width==sizes[i][0]&&m.height==sizes[i][1]&&m.format==SUNSTONE_CAMERA_SBGGR10);
             assert(camera.ops->start(camera.context,&m,now_us+2000000u)==1);
-            check_ov5647_controls(1000);
+            check_ov5647_controls(1000,32);
             for(unsigned j=0;j<4;++j)
                 assert((sensor[0x3808+2*j]*256u+sensor[0x3809+2*j])==sizes[i][j]);
             assert(cnext(&f)==1&&f.stride[0]==2u*m.width&&f.bytes[0]==2u*m.width*m.height);
@@ -672,6 +677,7 @@ int main(int argc,char **argv)
         ++modes;
     }
     assert(modes>=8&&vga);
+    assert(ss_csi_camera_start_manual(&m,100,32,now_us+2000000u)==-1&&!held_memory);
     assert(cstart(641,480)==-1&&!held_memory);
     /* Start VGA. */
     memset(trace,0,sizeof trace);events=0;

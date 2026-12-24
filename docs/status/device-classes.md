@@ -38,8 +38,8 @@ physical evidence. [USB status](usb.md),
 1. Capture a known scene with each supported CSI sensor. Verify pixel layout,
    frame timing, interrupt delivery and reuse of buffers after stop and
    restart. Then connect live RAW input to ISP0 and qualify its output and
-   drain. The sensor adapters still lack application exposure, gain and
-   white-balance controls.
+   drain. The [OV5647](../camera.md) accepts manual exposure and gain
+   at start. Automatic tuning and OV5640 controls remain open.
 2. Show a known pattern on a 1080p60 HDMI sink, verify page flips and teardown,
    then admit additional modes against measured clock and sink behavior.
    DSI needs a selected panel. The LCD planner currently refuses the

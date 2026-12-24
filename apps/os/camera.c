@@ -854,7 +854,14 @@ static int detach_capture(unsigned disable_errors)
  * cannot cross a page boundary beyond the rounded two-plane extent. */
 static uint32_t slot_size(const struct camera_mode *m)
 {return ((uint32_t)m->width*m->height*2u+4095u)&~4095u;}
-struct start_args { enum sensor_kind kind; unsigned size,slots; uint8_t *frames; uint64_t frame_bytes, deadline; int keep_memory; };
+struct start_args {
+    enum sensor_kind kind;
+    unsigned size,slots;
+    uint8_t *frames;
+    uint64_t frame_bytes,deadline;
+    int keep_memory;
+    uint32_t lines,gain_x16;
+};
 static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
 {
     note(step,detail);
@@ -935,7 +942,8 @@ static int start_op(void *p)
     if(kind==SENSOR_OV5647){
         struct ov5647_ops ops={s_now,s_acquire,s_pwdn,s_read,s_write,s_receiver,s_release};
         cam.sensor.ov5647=(struct ov5647){0};
-        if(ov5647_init(&cam.sensor.ov5647,&ops,NULL,cam.mode.size,cam.mode.xclk_hz,0)!=1)return start_fail(a,F_SENSOR,1);
+        if(ov5647_init(&cam.sensor.ov5647,&ops,NULL,cam.mode.size,cam.mode.xclk_hz,0,
+                       a->lines,a->gain_x16)!=1)return start_fail(a,F_SENSOR,1);
         if(ov5647_open(&cam.sensor.ov5647,a->deadline)!=1)return start_fail(a,F_SENSOR,2);
     }else{
         struct ov5640_ops ops={s_now,s_acquire,s_line,s_read,s_write,s_receiver,s_release,s_block};
@@ -1142,9 +1150,8 @@ static int csi_enumerate(void *c,unsigned index,struct sunstone_camera_mode *out
     }
     return 0;
 }
-static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t deadline)
+static int start_stream(const struct sunstone_camera_mode *want,uint32_t lines,uint32_t gain_x16,uint64_t deadline)
 {
-    (void)c;
     if(!want)return -1;
     const enum sensor_kind kind=cam.sensor_kind!=SENSOR_NONE?cam.sensor_kind:
         want->format==SUNSTONE_CAMERA_SBGGR10?SENSOR_OV5647:
@@ -1163,6 +1170,7 @@ static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t de
             break;
     }
     if(size==limit)return -1;
+    if((lines||gain_x16)&&(cam.sensor_kind!=SENSOR_OV5647||!ov5647_valid_exposure(&m,lines,gain_x16)))return -1;
     unsigned slots=SLOTS;
     const uint32_t parameters=is_raw(&m)?0u:4096u;
     uint64_t bytes=(uint64_t)slots*slot_size(&m)+parameters;
@@ -1176,11 +1184,21 @@ static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t de
         status=os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames);
     }
     if(status!=SS_MEMORY_OK){note(F_MEMORY,5);return -1;}
-    struct start_args a={kind,size,slots,frames,bytes,deadline,0};
+    struct start_args a={kind,size,slots,frames,bytes,deadline,0,lines,gain_x16};
     const uint64_t now=sunstone_deadline_now_us();
     const int r=os_owner_call_for(&owner,CALL_START,&a,deadline>now?deadline-now:0);
     if(r!=1&&!a.keep_memory)(void)os_memory_held_release(frames);
     return r==1?1:-1;
+}
+static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t deadline)
+{
+    (void)c;
+    return start_stream(want,0,0,deadline);
+}
+int ss_csi_camera_start_manual(const struct sunstone_camera_mode *mode,uint32_t lines,uint32_t gain_x16,uint64_t deadline)
+{
+    if(!lines||!gain_x16)return -1;
+    return start_stream(mode,lines,gain_x16,deadline);
 }
 static int frame_waiting(void *context)
 {
