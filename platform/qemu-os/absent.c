@@ -20,6 +20,7 @@
 int a733_typec_begin(struct a733_typec *t) { (void)t; ABSENT("typec begin"); }
 int a733_typec_poll(struct a733_typec *t) { (void)t; ABSENT("typec poll"); }
 void a733_typec_revoke(struct a733_typec *t) { (void)t; }
+int a733_typec_dp_hpd(struct a733_typec *t) { (void)t; ABSENT("typec DP hot plug"); }
 int a733_typec_snapshot(struct a733_typec *t, struct a733_typec_token *k, uint64_t deadline)
 { (void)t; (void)k; (void)deadline; ABSENT("typec snapshot"); }
 /* The OS's start constructs the USB host's owners (apps/os/main.c), which touch the port only once their tasks run,

@@ -9,7 +9,9 @@ the model and CSI marker. A separate audio test
 reused the DMA channel on 3-3 from a 16 kHz mono capture for
 44.1 kHz stereo playback in internal loopback. On 3-1 the [video engine](status/video.md)
 returned exact pixels for 720p High and 1080p Baseline H.264, and for
-four 2048 × 1080 HEVC pictures across three calls on one open. FFmpeg decoded the board's 36-frame 1080p High stream.
+four 2048 × 1080 HEVC pictures across three calls on one open. The encoder
+also closed a 36-frame VGA H.264 stream and reopened for JPEG on one boot.
+The JPEG matched the standalone output.
 [G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
 without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
@@ -306,7 +308,7 @@ descriptor. Verify retirement on hardware. Reserved IDST bits cannot prove it.
 3. **Prepare the runner before any bench card write.** The daemon and client
    need the same [admission policy](board-runner.md). The registered restore files cover only 395 and 589 sectors. Neither
    covers FAT32. Preserve a [verified full backup](boot-slots.md) before a slot
-   update. Both capacities in 512-byte sectors match the registered card IDs. Port 3-1 reported
+   update. The local registry now includes both card capacities. Port 3-1 reported
    122,138,624 sectors in `1797185256246359072-42140fbf`. Port 3-3 reported
    61,067,264 in `1797798549385605862-42dd51be`. The saved CSD fields
    decode to those counts. [Storage records](evidence/storage.jsonl) ·
