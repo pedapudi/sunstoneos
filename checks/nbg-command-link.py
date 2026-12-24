@@ -80,7 +80,7 @@ def assemble(lib, data, stepwise):
             device += (sizes[i] + 0xfffff) & ~0xfffff
     out, out_table = new_layout()
     if stepwise:
-        cursor = (c.c_uint32 * 4)()
+        cursor = (c.c_uint32 * 5)()  # operation, patch, offset, segment, slot
         assert lib.nbg_assembly_begin(model, array, count, out, cursor) == 1
         done = 0
         for step in range(nn + 4):
