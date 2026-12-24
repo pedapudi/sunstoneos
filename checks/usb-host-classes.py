@@ -11,13 +11,13 @@ GATE_RUNS = [
     ['--output', '{output}', '--port', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2/portable/GCC/AArch64'],
 ]
 
-CASES = ['cdc-ecm', 'gs-usb', 'gs-usb-fd', 'gs-usb-unplug', 'gs-usb-halt', 'wide-hub', 'nested-acm', 'nested-msc', 'nested-many-luns', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
+CASES = ['cdc-ecm', 'gs-usb', 'gs-usb-fd', 'gs-usb-unplug', 'gs-usb-halt', 'wide-hub', 'nested-acm', 'nested-msc', 'nested-msc-fs', 'nested-many-luns', 'nested-hid-ls', 'nested-mtt-hid-ls', 'nested-unplug', 'nested-leaf-unplug',
          'nested-refused', 'third-tier', 'two-disks',
          'bus-hub', 'bus-invalid-zero', 'bus-dual-leaf-power', 'bus-compound', 'bus-compound-excess', 'bus-pd-offer', 'bus-pd-downgrade',
          'bus-lenovo-leaf-power', 'bus-lenovo-budget', 'bus-lenovo-heavy', 'bus-self-tier', 'bus-refused', 'bus-budget', 'bus-controller-budget', 'bus-leaf-power', 'bus-status-mismatch',
          'bus-bus-tier', 'bus-self-tier-heavy',
          # The OS's host takes any device and gives up one it cannot use.
-         'odd-value', 'odd-class', 'odd-stall', 'unfit-invalid-lun', 'unfit-no-medium', 'deep-hid']
+         'odd-video', 'odd-video-empty', 'odd-value', 'odd-class', 'odd-stall', 'unfit-invalid-lun', 'unfit-no-medium', 'deep-hid']
 
 
 def main():

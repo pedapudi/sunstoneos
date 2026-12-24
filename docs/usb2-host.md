@@ -21,7 +21,7 @@ storage API preserves its existing contract.
 
 The USB2 host implementation connects the A733 DWC3/xHCI controller to TinyUSB
 and copied read-only storage and HID input APIs. It supports one directly attached
-high-speed mass-storage device or one low-, full- or high-speed HID interface,
+full- or high-speed mass-storage device or one low-, full- or high-speed HID interface,
 directly or behind one admitted high-speed USB2 hub. A separate supervised
 profile adds one SuperSpeed Gen1 Bulk-Only Transport (BOT) mass-storage device
 or boot keyboard on TYPEC24, directly or through one self-powered Gen1 hub.
@@ -30,8 +30,15 @@ contracts.
 The OS accepts [bus-powered USB2 hubs](#bus-powered-hubs-stay-within-the-upstream-current-budget)
 and self-powered hubs. The OS admits [up to five hub tiers](#usb2-hub-depth-and-device-capacity).
 
-The storage profile uses one configuration, interface 0, alternate 0, two bulk
-endpoints. The host allocates capacity records using GET MAX LUN and probes
+TinyUSB selects the first configuration (index 0, value 1). A leaf may
+advertise others. A malformed descriptor fails enumeration of that leaf.
+If a stream offers only unsupported uncompressed video, the host validates
+its frame descriptors and skips video. A keyboard or microphone in the same
+configuration can still bind.
+
+Storage uses interface 0, alternate 0 and two bulk endpoints. At full speed
+the controller accepts 8, 16, 32 or 64 bytes per bulk packet for both storage
+and CDC Ethernet. The storage driver allocates capacity records using GET MAX LUN and probes
 each reported unit. A stalled GET MAX LUN means one unit. The four-bit LUN
 field allows units 0 through 15. [USB Mass Storage Bulk-Only Transport 1.0, section 3.2](https://www.usb.org/sites/default/files/usbmassbulk_10.pdf#page=7).
 
@@ -205,7 +212,7 @@ for boot interfaces, SET_PROTOCOL, and retrieves the report descriptor. The
 application retains an owned descriptor copy. Report contents remain raw bytes;
 no keyboard, mouse or generic report-descriptor interpretation is claimed.
 
-The admitted HID layout is one configuration, interface 0, alternate 0, one
+The admitted HID layout uses interface 0, alternate 0, one
 9-byte HID descriptor and one interrupt-IN endpoint: 34 configuration bytes.
 The HID descriptor declares one report descriptor of 1–256 bytes. Interfaces
 may use generic report protocol or boot keyboard/mouse interface protocols.
@@ -264,7 +271,7 @@ Earlier frozen images remain tied to their original compiled layouts.
 The native path links the pinned TinyUSB hub driver. It admits one directly
 attached high-speed USB2 hub with one downstream device in the single-leaf
 profile. The device may be a low-, full- or high-speed HID interface or a
-high-speed mass storage device.
+full- or high-speed mass storage device.
 Leaves and hubs share one TinyUSB address range. Enable Slot
 completions bind physical slots independently of these logical addresses.
 
@@ -577,7 +584,7 @@ adds no probes for either absent device.
 
 ## GET_MAX_LUN stalls recover before the class callback
 
-An admitted high-speed or Gen1 storage device may stall the exact one-byte
+An admitted storage device may stall the exact one-byte
 GET_MAX_LUN request on interface 0. The controller matches the transfer event
 against the pending slot, EP0 and TRB, revokes the caller destination, and
 preserves the original deadline. It copies no stalled payload. Other control
@@ -1053,7 +1060,7 @@ dequeue pointer names one of them or the enqueue position.
 The implementation supports the bounded storage, HID and hub profiles above. The generic OS host also supports CDC-ACM, selected serial
 bridges and UVC. The bounded profile refuses:
 
-- low/full-speed mass storage and richer mass-storage configurations;
+- low-speed mass storage and richer mass-storage configurations.
 - more than two USB2 hub tiers and a hub below a SuperSpeed hub;
 - interrupt OUT, high-bandwidth periodic transfers, isochronous OUT and more
   than one isochronous stream;

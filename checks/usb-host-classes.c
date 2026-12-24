@@ -159,7 +159,7 @@ static void describe(struct dev *d)
           7,5,0x81,3,8,0,16, 9,4,1,0,2,10,0,0,0,
           7,5,2,2,64,0,0, 7,5,0x82,2,64,0,0);
     }else if(d->kind==ECM){
-        B(9,2,0,0,2,1,0,attributes,power,TUD_CDC_ECM_DESCRIPTOR(0,0,5,0x81,16,2,0x82,64,1514));
+        B(9,2,0,0,2,1,0,attributes,power,TUD_CDC_ECM_DESCRIPTOR(0,0,5,0x81,16,2,0x82,32,1514));
     }else if(d->kind==CANDLELIGHT){
         put32(d->descriptor+8,0x23231209);
         unsigned interface=d->port==2;
@@ -167,11 +167,24 @@ static void describe(struct dev *d)
         if(interface)B(9,4,0,0,0,0xff,0,0,0);
         B(9,4,interface,0,2,0xff,0xff,0xff,0,7,5,0x81,2,64,0,0,7,5,2,2,64,0,0);
     }else if(d->kind==MSC){
-        B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,2,8,6,0x50,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0);
+        unsigned packet=d->speed==1?64:512;
+        B(9,2,0,0,1,1,0,attributes,power,9,4,0,0,2,8,6,0x50,0,
+          7,5,0x81,2,packet&255,packet>>8,0,7,5,2,2,packet&255,packet>>8,0);
     }else if(d->kind==HID){
         unsigned interfaces=has("deep-hid")&&d->parent!=root?9:1;
         B(9,2,0,0,interfaces,1,0,attributes,power);
-        for(unsigned i=0;i<interfaces;++i)
+        if(has("odd-video")&&d->speed==3){
+            /* Port 1 omits the Y16 frame or truncates its interval list. */
+            unsigned empty=d->port==1&&has("empty");
+            d->descriptor[17]=2;
+            c[4]=3;
+            B(8,11,0,2,14,3,0,0,9,4,0,0,0,14,1,0,0,13,0x24,1,0x10,1,13,0,0,0,0,0,1,1,
+              9,4,1,0,1,14,2,0,0,14,0x24,1,1,empty?41:71,0,0x81,0,1,0,0,0,1,0,
+              27,0x24,4,1,1,'Y','1','6',' ',0,0,0x10,0,0x80,0,0,0xaa,0,0x38,0x9b,0x71,16,1,0,0,0,0);
+            if(!empty)B(30,0x24,5,1,0,64,0,48,0,0,0x80,7,0,0,0x80,7,0,0,24,0,0,0x40,0x42,15,0,d->port==1?2:1,0x40,0x42,15,0);
+            B(7,5,0x81,2,0,2,0);
+        }
+        for(unsigned i=c[4]-interfaces;i<c[4];++i)
             B(9,4,i,0,1,3,1,1,0,9,0x21,0x11,1,0,1,0x22,sizeof(hid_report),0,7,5,0x81+i,3,8,0,10);
     }
 #undef B
@@ -963,12 +976,13 @@ int main(int argc,char **argv)
         /* The OS's host: a hub with a device the host cannot use on port 1 and a keyboard on port 3. Whatever is wrong
          * with the first, the host gives it up and the keyboard works, also when another device replaces the first. */
         root=make(HUB,3,NULL,0);root->self_reported=1;
-        struct dev *odd=make(HID,2,root,1),*keyboard=make(HID,2,root,3);
+        unsigned speed=has("odd-video")?3:2;
+        struct dev *odd=make(HID,speed,root,1),*keyboard=make(HID,speed,root,3);
         finish_devices();
         if(has("odd-value"))odd->config[5]=2;
         else if(has("odd-class"))odd->config[14]=0x11;
         else if(has("odd-stall"))odd->config_len=0;
-        else FAIL("unknown case");
+        else if(!has("odd-video"))FAIL("unknown case");
         start_core();attach_root();
         keyboard->hid_reports=3; /* The first holds usage 3, an error code, and no key. */
         for(unsigned i=0;i<200000&&!generic_inputs&&!n.failed;++i)poll();
@@ -976,7 +990,7 @@ int main(int argc,char **argv)
             FAIL("failed %u line %u core %u inputs %u keyboard %u odd %u",n.failed,n.lost_line,n.core.fault_line,generic_inputs,keyboard->configured,odd->configured);
         unplug_child(root,1);
         for(unsigned i=0;i<20000&&!n.failed;++i)poll();
-        describe(odd);replug_child(root,1);
+        odd->speed=2;describe(odd);replug_child(root,1);
         for(unsigned i=0;i<60000&&!odd->configured&&!n.failed;++i)poll();
         if(n.failed||!odd->configured)FAIL("the replacement did not enumerate");
         puts("PASS a device the host cannot use leaves the keyboard beside it working, and its port too");
@@ -1098,7 +1112,7 @@ int main(int argc,char **argv)
         struct dev *tier=make(HUB,3,root,2);tier->self_reported=1;tier->protocol=has("mtt")?2:1;
         if(has("third-tier")){struct dev *h=make(HUB,3,tier,3);h->self_reported=1;}
         else if(has("hid-ls"))make(HID,2,tier,3);
-        else make(MSC,3,tier,3);
+        else make(MSC,has("msc-fs")?1:3,tier,3);
         finish_devices();start_core();attach_root();
         if(has("third-tier")||has("nested-refused")){
             given_up();
@@ -1140,7 +1154,7 @@ int main(int argc,char **argv)
             until_mounted();read_sector();
             puts("PASS removing the second hub tier disables the leaf slot before the hub slot; both re-enumerate and read");return 0;
         }
-        puts("PASS high-speed storage below two hub tiers: route strings, actual hub classes and a copied sector");return 0;
+        puts("PASS storage below two hub tiers: route strings, actual hub classes and a copied sector");return 0;
     }
     if(has("bus-")){
         /* Bus-powered root-port hub; USB 2.0 section 7.2.1 budgets. */
