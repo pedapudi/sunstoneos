@@ -36,12 +36,14 @@ cases = ['ready', 'no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint
 ATTACHED = ('attached-mounted', 'attached-mounts-later', 'attached-no-mount')
 # Fixed array with a high-speed hub, keyboard and serial device.
 INVENTORY_RESULTS = {
-    'inventory-empty': struct.pack('<14I', 3, 0x190, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 254, 0).ljust(1616, b'\0'),
-    'inventory-attached': (struct.pack('<14I', 3, 0x8007, 0x31a, 64, 2, 64, 1, 3, 767, 127, 31, 508, 254, 3) +
+    'inventory-empty': struct.pack('<14I', 4, 0x190, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 254, 0).ljust(1948, b'\0'),
+    'inventory-attached': (struct.pack('<14I', 4, 0x8007, 0x31a, 64, 2, 64, 1, 3, 767, 127, 31, 508, 254, 3) +
                            struct.pack('<IBBBBHH', 0, 1, 127, 3, 9, 0x1234, 1) +
                            struct.pack('<IBBBBHH', 2, 2, 1, 1, 0, 0x1234, 2) +
                            struct.pack('<IBBBBHH', 3, 3, 2, 2, 0xef, 0x303a, 0x1001)).ljust(1580, b'\0') +
-                          struct.pack('<7I8s', 4, 4, 2, 2, 1, 1, 2, b''),
+                          struct.pack('<7I8s', 4, 4, 3, 2, 1, 1, 2, b'') +
+                          struct.pack('<II32s32sB256s3x', 500, 380, b'\x0e', b'\x02', 80,
+                                      bytes([25, 255, 0, 50]).ljust(256, b'\xff')),
 }
 HOST_STATE = 0x00812361
 # One ESP32-S3 USB-Serial/JTAG record: full speed, CDC comm (2), CDC data (10) and vendor (255) interfaces.
@@ -218,7 +220,12 @@ for case in cases:
         if case == 'inventory-attached':
             hub, keyboard, serial = inventory['devices']
             assert serial['route'] == 3 and inventory['serial_mounted']
-            assert inventory['root_hub']['last_connected'] == keyboard['route']
+            root = inventory['root_hub']
+            assert root['last_connected'] == keyboard['route']
+            assert root['connected_ports'] == [1, 2, 3] and root['fixed_ports'] == [1]
+            assert root['port_declared_ma'] == [None, 0, 100, None]
+            assert root['declared_ma'] == 50 and root['controller_ma'] == 80
+            assert root['reserved_ma'] == 380 and root['root_ma'] == 500
             assert hub['device_class'] == 9 and hub['route'] == 0
             assert keyboard['route'] == 2 and keyboard['product_id'] == 2 and inventory['keyboard_mounted']
             assert failures({**inventory, 'max_ports': 3})

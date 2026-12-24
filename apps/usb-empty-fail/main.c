@@ -11,7 +11,7 @@
 void usb_empty_fail_main(void);
 void usb_empty_fail_init(void);
 /* Reserve space for the larger of the fixed inventory and the 256-byte port report. */
-const uint32_t ss_result_bytes = 1616;
+const uint32_t ss_result_bytes = 1948;
 
 void usb_empty_fail_init(void)
 {

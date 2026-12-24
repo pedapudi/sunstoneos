@@ -5,6 +5,7 @@ import struct
 HEADER = struct.Struct('<14I')
 DEVICE = struct.Struct('<IBBBBHH')
 HUB = struct.Struct('<7I8s')
+POWER = struct.Struct('<II32s32sB256s3x')
 CAPACITY = 127  # Fixed device array in the diagnostic result.
 FIELDS = ('version', 'flags', 'revision', 'max_slots', 'max_ports', 'slots', 'root_port', 'portsc', 'event_trbs',
           'slot_capacity', 'endpoint_contexts', 'dma_endpoints', 'isoch_tds', 'count')
@@ -17,12 +18,16 @@ DROPS = ('classification', 'debounce_open', 'debounce_changed', 'cc_pair_changed
 
 
 def decode(payload):
-    if len(payload) != HEADER.size + CAPACITY * DEVICE.size + HUB.size:
+    hub_offset = HEADER.size + CAPACITY * DEVICE.size
+    if len(payload) < HEADER.size:
         raise ValueError('Expected a complete fixed-size USB inventory')
     result = dict(zip(FIELDS, HEADER.unpack_from(payload)))
     result['serial_mounted'] = bool(result['flags'] & 0x8000)
     flags = result['flags'] & ~0x8000
-    if result['version'] != 3 or flags > 0x7fff or (flags > 7 and flags != 8 and flags & 15):
+    size = hub_offset + HUB.size
+    if {3: size, 4: size + POWER.size}.get(result['version']) != len(payload):
+        raise ValueError('Unsupported USB inventory version or size')
+    if flags > 0x7fff or (flags > 7 and flags != 8 and flags & 15):
         raise ValueError('Unsupported USB inventory format')
     if result['serial_mounted'] and flags not in (3, 7):
         raise ValueError('Serial service reported without an attached USB host')
@@ -39,11 +44,24 @@ def decode(payload):
     end = HEADER.size + result['count'] * DEVICE.size
     entries = payload[HEADER.size:end]
     result['devices'] = [dict(zip(DEVICE_FIELDS, entry)) for entry in DEVICE.iter_unpack(entries)]
-    ports, powered, connected, selected, bus, pending, children, setup = HUB.unpack_from(payload, -HUB.size)
+    ports, powered, connected, selected, bus, pending, children, setup = HUB.unpack_from(payload, hub_offset)
     if ports:
         result['root_hub'] = dict(ports=ports, powered=powered, connected=connected,
                                  last_connected=selected, bus_powered=bool(bus), status_pending=bool(pending),
                                  child_slots=children, last_setup=setup.hex())
+        if result['version'] == 4:
+            supply, reserved, present, fixed, controller, load = POWER.unpack_from(payload, size)
+            if ports > 255:
+                raise ValueError('Invalid hub port count')
+            if supply and load[0] != 255:
+                # DeviceRemovable bit zero is reserved. A set bit marks a built-in function.
+                def members(bits):
+                    return [i for i in range(1, ports + 1) if bits[i // 8] & (1 << (i % 8))]
+
+                result['root_hub'].update(root_ma=supply, reserved_ma=reserved, controller_ma=controller,
+                                          connected_ports=members(present), fixed_ports=members(fixed),
+                                          declared_ma=2 * load[0], port_declared_ma=[
+                                              None if value == 255 else 2 * value for value in load[1:ports + 1]])
     result['keyboard_mounted'] = bool(result['flags'] & 4)
     result['typec_attachment'] = bool(result['flags'] & 1)
     result['controller_capabilities_read'] = bool(result['flags'] & 2)

@@ -169,6 +169,10 @@ static struct {
     /* Root hub only. Connected ports can exceed the number of usable children. */
     uint32_t hub_ports,powered,connected,selected,bus_powered,status_pending,child_slots;
     uint8_t last_setup[8];
+    /* USB2 root hub only. Index zero names the hub, 1..255 its direct ports.
+     * bMaxPower is in 2 mA units. 255 exceeds the USB2 limit and marks an unread configuration. */
+    uint32_t root_ma,reserved_ma;
+    uint8_t connected_bits[32],fixed_bits[32],controller_ma,max_power[256];
 } inventory;
 
 void os_usb_inventory_request(void)
@@ -180,12 +184,12 @@ int os_usb_inventory_ready(void)
 {return atomic_load_explicit(&inventory_state,memory_order_acquire)==2||(os_usb_failure_state()&16u);}
 /* The owner publishes a single report. Its failure checkpoint also releases the
  * waiter if containment stops the owner before the requested snapshot. */
-_Static_assert(sizeof(inventory)==1616,"usb-empty-fail result size");
+_Static_assert(sizeof(inventory)==1948,"usb-empty-fail result size");
 const void *os_usb_inventory_result(size_t *bytes)
 {
     *bytes=sizeof(inventory);
     if(os_usb_failure_state()&16u){
-        static const __typeof__(inventory) failed={.version=3,.flags=8};
+        static const __typeof__(inventory) failed={.version=4,.flags=8};
         return &failed;
     }
     return &inventory;
@@ -194,7 +198,8 @@ static void usb_inventory_snapshot(void)
 {
     if(atomic_load_explicit(&inventory_state,memory_order_acquire)!=1)return;
     const struct a733_xhci *x=&board.host.core;
-    inventory.version=3;
+    inventory.version=4;
+    memset(inventory.max_power,0xff,sizeof(inventory.max_power));
     inventory.flags=(board.host.platform.attachment.generation?1u:0u)|(x->cap_slots&&x->cap_ports?2u:0u);
     /* One sample of both class services. Bit 3 marks failure and bits 4..14 hold Type-C diagnostics. */
     const unsigned attached=os_usb_service_attached();
@@ -214,11 +219,23 @@ static void usb_inventory_snapshot(void)
             inventory.connected=h->connected_ports;inventory.selected=h->selected_port;
             inventory.bus_powered=h->bus_powered;inventory.status_pending=h->status_requested;
             memcpy(inventory.last_setup,board.host.control_setup,sizeof(inventory.last_setup));
+            if(h->ports&&h->port_bits&&x->devices[0].speed==3){
+                const unsigned bytes=h->ports/8+1;
+                inventory.root_ma=board.host.root_ma;
+                inventory.reserved_ma=h->reserved_ma;
+                inventory.controller_ma=h->descriptor_prefix[6];
+                memcpy(inventory.connected_bits,h->port_bits+2*bytes,bytes);
+                memcpy(inventory.fixed_bits,h->port_bits+3*bytes,bytes);
+            }
         }
-        if(i&&x->devices[i].slot)++inventory.child_slots;
+        const struct a733_xhci_device *d=&x->devices[i];
+        if(i&&d->slot)++inventory.child_slots;
+        if(board.host.descriptors&&d->port_ready&&!d->detach&&d->speed!=4&&
+           (!i||(d->parent==x->devices[0].slot&&d->parent_port&&d->parent_port<=255))&&
+           board.host.descriptors[i].configuration_probe)
+            inventory.max_power[i?d->parent_port:0]=board.host.descriptors[i].configuration_prefix[8];
         struct a733_usb2_device_report report;
         if(!a733_usb2_device_report(&board.host,i,&report))continue;
-        const struct a733_xhci_device *d=&x->devices[i];
         __typeof__(inventory.devices[0]) *entry=&inventory.devices[inventory.count++];
         entry->route=d->route;entry->slot=(uint8_t)d->slot;entry->address=report.address;
         entry->speed=report.speed;entry->device_class=report.device[4];
