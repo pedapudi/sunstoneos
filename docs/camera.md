@@ -170,7 +170,8 @@ supply and ground. The backing color alone cannot verify the wiring.
 
 | Signal | 22-pin board end | 15-pin camera end |
 | --- | --- | --- |
-| Module control | 17 | 11 |
+| Module control (CAM_IO0) | 17 | 11 |
+| Module clock or LED (CAM_IO1) | 18 | 12 |
 | I2C clock | 20 | 13 |
 | I2C data | 21 | 14 |
 | 3.3 V supply | 22 | 15 |
@@ -222,8 +223,14 @@ verification on their respective ports.
 The [OV5647 driver](../drivers/camera/ov5647.c) supplies CSI-2 data type
 `0x2b` for RAW10. The service probes both supported power-down polarities
 for OV5647. The Raspberry Pi v1.3 module uses an active-high supply enable
-on the connector control pin. Its onboard crystal changes the physical link
-rate. Pass the OV5647 module's clock frequency in Hz to
+on CAM_IO0. The [Pi Zero](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/broadcom/bcm2708-rpi-zero.dts)
+sets the camera bus to 100 kHz. Its
+[OV5647 overlay](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/ov5647-overlay.dts)
+specifies a 20 ms startup delay and a fixed 25 MHz clock. SunstoneOS
+waits 21 ms before probing and drives CAM_IO1 at 24 MHz. The function
+of CAM_IO1 depends on the module.
+
+Pass the OV5647 module's clock frequency in Hz to
 `ss_csi_camera_open`. Power-down polarity alone cannot identify the clock.
 Linux v6.12 accepts only 25 MHz, the clock selected by the capture example
 for OV5647. For a sensor wired to the connector clock, selecting 24 MHz

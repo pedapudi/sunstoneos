@@ -324,8 +324,12 @@ sensor reset line. [Board description](../drivers/board/orangepi_zero3w.c).
 
 `ss_csi_camera_open` identifies the chip on the connector's sensor bus and
 returns the shared camera operations to enumerate, start, acquire, release and
-stop. One connector is open at a time. If no sensor answers, open can
-succeed with sensor ID zero and start reports a sensor bus fault. The native
+stop. One connector is open at a time. An unanswered initial address or
+an unknown chip ID lets discovery continue. If no supported sensor
+responds, open succeeds with sensor ID zero and start reports a sensor
+bus fault. A timeout or a failed transfer after the sensor acknowledges
+its address stops discovery. Open returns `-1` and
+`ss_csi_camera_info` reports the first bus fault. The native
 USB webcam uses its own `ss_usb_camera_*` entry points.
 [CSI interface](../include/sunstone_csi_camera.h),
 [USB application API](../include/sunstone_app.h).

@@ -24,12 +24,12 @@ Both routes use capture DMA0. See [camera integration](../camera.md).
 
 On 3-3 the [CAM1 service](../os-device-services.md#csi-camera) passed
 its clock, PHY calibration and I2C idle checks and closed cleanly.
-The [identification run](../evidence/camera-isp.jsonl) on TWI11 returned
-address NACK (status `0x20`) at `0x36`, `0x3c` and `0x10` with PE6 driven
-low and high. No ID bytes arrived. The [bench module](../handoff.md#board-state-and-recovery)
-uses the OV5647. Its [expected address](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/ov5647.dtsi)
-is `0x36`. The controller checks leave the signal levels at the camera,
-live lane timing, frame production and stream shutdown unverified.
+TWI11 received [no acknowledgement](../evidence/camera-isp.jsonl)
+at the [OV5647 address](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/ov5647.dtsi)
+`0x36` with PE6 low or high at 100 and 400 kHz. The pin functions,
+PE6 output latch and clock settings matched the intended configuration
+at 100 kHz. The signals at the [camera](../handoff.md#board-state-and-recovery)
+and the cause of the missing response remain unknown.
 
 ## Open work
 
@@ -54,7 +54,7 @@ The USB host's UVC camera path uses a separate controller and buffers.
 Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp.jsonl`.
 
 <!-- evidence-table:begin -->
-5 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+6 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -63,4 +63,5 @@ Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp
 | `1797258089982367490-ac76fdea` | 2026-12-14 | 3-3 | `b2440b33414c` | returned | passed | run_total 46.123 s, open_status -1, fault 11, frames 0 |
 | `1798076373483123338-c835386c` | 2026-12-24 | 3-3 | `0a914f113959` | returned | inconclusive | run_total 19.326 s, open_status 1, close_status 1, sensor_id 0, open_us 55978, fault 0, frames 0 |
 | `1798076724213097560-ab782ce3` | 2026-12-24 | 3-3 | `47072755e3be` | returned | passed | run_total 18.321 s, open_status 1, close_status 1, fault 0, sensor_id 0, open_us 55389, attempts 6, address_nacks 6, id_bytes 0, frames 0, configured_hz 400000 |
+| `1798077716885789191-84491a93` | 2026-12-24 | 3-3 | `4f70bb41f9b7` | returned | failed | run_total 18.394 s, open_status 1, close_status 1, configured_hz 100000, pe6_low_hold_us 21121, pe6_high_hold_us 21005, low_transfer_us 114, high_transfer_us 114, address_nacks 6, id_bytes 0, frames 0 |
 <!-- evidence-table:end -->
