@@ -41,7 +41,7 @@ adopts memory or opens the device.
 | Quantity | Given by | Where it is bounded |
 | --- | --- | --- |
 | Job time | `job_us` of `gpu_queue_context_create` | At least 1 µs. The hang bound, the reply window and the ring-staging bound derive from it |
-| Caller tasks | The main task and the image's declared GPU peers | Each peer uses a distinct worker core (`ss_worker_cores()`). The GPU service also reserves a ticket for the thermal owner, which submits no jobs. |
+| Caller tasks | The main task and the image's declared GPU peers | Each peer uses a [distinct core outside the main affinity and real-time partition](app-abi.md#trusted-gpu-peers-share-the-applications-gpu-context). The GPU service also reserves a ticket for the thermal owner, which submits no jobs. |
 | Jobs retained | `outstanding_jobs` of the context | Direct submission reserves the declared GPU payload slots and CPU records. A zero declaration reserves the slots that fit in one page, with room for at least one slot. The PDS job span starts at `0xda001e0000` and ends at or before the context-switch terminator at `0xda001f0000`. Uncached slots start after the timeline's 64-byte cache line. The worker path retains one job per client. |
 | Leases per context | `lease_count` | Each lease occupies at least 2 MiB of the 36-bit physical address space. The worker allocates one lease record and one GPU mapping per request. |
 | Bindings per job | `max_bindings` | The declaration sizes the retained cache ranges and argument block. The count is a 16-bit field. |

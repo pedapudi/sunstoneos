@@ -325,8 +325,12 @@ The image declares its peers through `ss_gpu_shares`. Each entry gives the
 task name, priority, stack size, entry function `void (*)(void)` and shared
 compute program. An image can declare a single peer with `ss_gpu_share`. The
 OS assigns each peer a distinct worker core outside the main task's affinity
-and the declared real-time partition. Startup fails if too few worker cores
-remain. Each peer's declared stack size must be a multiple of
+and the declared real-time partition. For an A55-only main task, the OS
+prefers application A55 cores, then A76 cores, then service or dedicated
+cores. A peer can therefore use an A76 even when `ss_worker_cores()` returns
+zero. Startup fails if too few cores remain.
+
+Each peer's declared stack size must be a multiple of
 16 bytes and at least 1,024. A peer's priority is at most the main task's
 (`os_gpu_share_admit` in `apps/os/gpu-share.c`). The unified allocator backs
 the peer tasks and compute client records. Each peer waits on its worker
