@@ -164,7 +164,7 @@ static int sequence_next(void)
     const size_t previous=run->job.pictures[run->picture_index].slice_bytes;
     if(!a733_h264_next(run))return 0;
     const size_t changed=fill_input(previous);
-    return aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)sequence_alias(A733_H264_INPUT),
+    return aarch64_device_cache(AARCH64_CACHE_CLEAN,(uintptr_t)sequence_alias(A733_H264_INPUT),
                                 (changed+63)&~(size_t)63);
 }
 static int sequence_start(sequence_job *job)
@@ -245,14 +245,17 @@ static int sequence_start(sequence_job *job)
 {
     if(!a733_hevc_begin(&sequence.run,a733_video_platform_hevc_ops(),&vd.platform.SEQ_PLATFORM,job,vd.limit))return 0;
     hevc_reference=0;
-    const size_t used=sequence.run.layout.luma*3/2;
     for(unsigned i=0;i<sequence.pictures;++i){
         const struct a733_hevc_picture *p=&job->plan.pictures[i];
         uint8_t *input=sequence_alias(HEVC_INPUT0+i);
         memcpy(input,job->input+p->offset,p->bytes);
         if(job->continuation)memset(input+p->bytes,0,sequence_bytes[HEVC_INPUT0+i]-p->bytes);
-        const unsigned slot=HEVC_OUTPUT0+(job->plan.first_slot^i);
-        memset(sequence_alias(slot)+used,VD_POISON,sequence_bytes[slot]-used);
+    }
+    if(!job->continuation){
+        /* A later P picture can use either slot, even after an IDR alone. */
+        const size_t used=sequence.run.layout.luma*3/2;
+        for(unsigned slot=HEVC_OUTPUT0;slot<=HEVC_OUTPUT1;++slot)
+            memset(sequence_alias(slot)+used,VD_POISON,sequence_bytes[slot]-used);
     }
     return 1;
 }
@@ -338,9 +341,14 @@ static int decode_pixels(const uint8_t *src,uint8_t *dst)
     sequence.completed=0;
     sequence.output=dst;
     if(!sequence_start(&job))return refuse(VD_STEP_DECODE_INPUT,2);
-    for(unsigned i=0;i<SEQUENCE_SPANS;++i){
+    /* Both codecs refill only the first input on continuation. The CPU
+     * only reads drained output and guards, after invalidating the slot.
+     * Publish the entire zero-padded input even if HEVC grew its mapping. */
+    const unsigned publish=job.continuation?1:SEQUENCE_SPANS;
+    for(unsigned i=0;i<publish;++i){
         const struct a733_iommu_span *s=&vd.spans[i];
-        if(!aarch64_device_cache(AARCH64_CACHE_CLEAN_INVALIDATE,(uintptr_t)s->physical,s->bytes))
+        const enum aarch64_cache_op op=s->access==A733_IOMMU_READ?AARCH64_CACHE_CLEAN:AARCH64_CACHE_CLEAN_INVALIDATE;
+        if(!aarch64_device_cache(op,(uintptr_t)s->physical,s->bytes))
             return refuse(VD_STEP_DECODE_MEMORY,i);
     }
     for(;;){
