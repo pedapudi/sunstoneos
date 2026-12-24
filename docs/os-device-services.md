@@ -1,14 +1,29 @@
 # Device services and ownership in the OS image
 
-Applications use these native services through the public headers below. The
-OS registers linked owners at boot through `OS_SERVICE_ROWS` and reads
-[device settings](os-image.md#choosing-device-support) before launching
-the selectable tasks. Owners bring up hardware on demand.
-The application guide also covers other
-services, including USB host, whose tasks use a separate composition.
-[Application guide](application-guide.md),
-[OS service rows](../apps/os/os-services.h),
-[USB service](status/usb.md).
+## Device model
+
+The image selects services. An owner controls access to hardware. Applications
+use [typed calls](application-guide.md#the-application-uses-a-service-by-calling-it)
+to work with a particular port, sensor, disk or job. These identities have
+different lifetimes.
+
+| Question | Where to look |
+| --- | --- |
+| Does the image include the service? | [Service rows](../apps/os/os-services.h) select linked drivers. The USB host also has board tasks. |
+| Did boot allow its task to run? | [Boot settings](os-image.md#choosing-device-support) control display, camera, PCIe and deinterlacing. |
+| Has the service started? | Core services start at boot. An optional service starts on first use. Closing a device leaves that activation in place. |
+| Can I use this device now? | Check the class API. A [CSI open](../include/sunstone_csi_camera.h) can succeed with `sensor_id=0`. Check the sensor and stream separately. |
+| Is this the same attachment? | Keep the ID from `ss_usb_storage_info` for `ss_usb_storage_read`. A replacement disk gets a new ID even if it reuses the address. `ss_usb_generation` tells waiters to check again. |
+
+[Device reports](designs/system-information.md) read published state without
+probing hardware. A task may serve several ports. The [USB host](usb2-host.md)
+uses separate tasks for Type-C, port power and transfers.
+
+When adding a driver, identify who serializes access, which resources other
+drivers share and when callers can reuse buffers. Reuse the owner queue for
+bounded calls. Give independent work a completion token when it must overlap.
+Keep shared arbitration with the resource, as for the [display engine reset](#sharing-de-sys).
+Add a task only when the work needs independent scheduling or progress.
 
 ## The owner pattern
 

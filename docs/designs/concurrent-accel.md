@@ -164,7 +164,7 @@ the recorded ADC codes and checks every command. No pin carries the output.
 ### Vision and control
 
 [vision-control](../../apps/vision-control/README.md) keeps the GPU and NPU
-startup order above. The producer on the NPU interrupt core opens
+startup order above. For replay and USB, the producer on the NPU interrupt core opens
 [G2D](../g2d-os.md#vendor-sequence-and-the-native-diff) and
 [VE0](../video-decode-os.md) once. It waits for each device to return ownership
 before reusing a surface. A centered 896 × 896 crop gives an exact fourfold
@@ -190,8 +190,10 @@ before submitting to VE0. The clock starts at USB assembly and includes
 the wait for the worker and the copy. The application reports the last
 two model output bytes without comparing them to the saved answers.
 
-[CAM1 mode](../../apps/vision-control/README.md#use-cam1) takes a centered
-448 × 448 crop from each VGA Bayer frame after warmup. The CPU packs each
+[CAM1 mode](../../apps/vision-control/README.md#use-cam1) warms inference
+with two live frames. It needs only the model and source marker. It skips
+VE0, G2D and the replay buffers. The CPU takes a centered 448 × 448 crop
+from each VGA Bayer frame and packs each
 2 × 2 BGGR cell into one RGB pixel, averaging green. It releases the frame
 before submitting the tensor to the NPU. Timing starts at delivery to the
 worker and excludes exposure and time in the camera queue. Sequence gaps

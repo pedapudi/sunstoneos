@@ -252,13 +252,14 @@ cache clean per JPEG output allocation, the slowest frame took 138 µs
 less. Both met every deadline with the same warm memory counts. One
 pair cannot establish a repeatable speedup.
 
-With [CAM1](camera-isp.md) on 3-3, [run `1798084622669986235-eeb42ba5`](../evidence/latency.jsonl)
+With [CAM1](camera-isp.md) on 3-3, [run `1798087655364992344-1591ce98`](../evidence/latency.jsonl)
 processed 3,600 VGA frames in a minute with no sequence gaps, DMA drops
-or missed deadlines. The slowest result took 3.903 ms from delivery,
-including 2.948 ms for inference. The GPU checked 541,129 vector sums
-with a maximum gap of 218 µs. All 60,000 ADC commands matched replay.
-The longest release-to-store time was 80.417 µs. Exposure, camera queue
-time, actuator response and recognition accuracy are outside these figures.
+or missed deadlines. After live warmup, the ledger held 87,592,960 bytes.
+The slowest result took 3.982 ms from delivery, including 2.948 ms for
+inference. The GPU checked 541,130 vector sums with a maximum gap of
+218 µs. All 60,000 ADC commands matched replay. The longest release-to-store
+time was 79.792 µs. These figures exclude exposure, camera queue time,
+actuator response and recognition accuracy.
 
 ## Capabilities
 
@@ -304,7 +305,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-39 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+40 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -347,4 +348,5 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1798069706658523291-b7c7e792` | 2026-12-23 | 3-1 | `5e1cd4ba70ff` | returned | passed | run_total 82.12 s, on_time 1800 frames, late 0 frames, dropped 0 frames, failed 0 frames, oldest 19698.4 µs, oldest_wake 1.792 µs, oldest_decode 13418.7 µs, oldest_scale 2834.12 µs, oldest_pack_check 495.75 µs, oldest_infer 2948.04 µs, matched 60000 commands, skipped 0 releases, late_store 0 commands, control_wake_max 1.208 µs, control_store_max 79.875 µs, gpu 534518 jobs, gpu_gap_max 218 µs, warm_ledger 9.19634e+07 bytes, warm_heap 272432 bytes, warm_c_heap 0 bytes |
 | `1798072919491888408-3e0859c0` | 2026-12-24 | 3-1 | `0da9f2f87fec` | returned | passed | run_total 82.104 s, on_time 1800 frames, late 0 frames, dropped 0 frames, failed 0 frames, oldest 19560.8 µs, oldest_wake 2.417 µs, oldest_decode 13282.6 µs, oldest_scale 2830.5 µs, oldest_pack_check 494.417 µs, oldest_infer 2950.79 µs, matched 60000 commands, skipped 0 releases, late_store 0 commands, control_wake_max 1.583 µs, control_store_max 79.083 µs, gpu 534439 jobs, gpu_gap_max 217 µs, warm_ledger 9.19634e+07 bytes, warm_heap 272432 bytes, warm_c_heap 0 bytes |
 | `1798084622669986235-eeb42ba5` | 2026-12-24 | 3-3 | `0d162ae9cfda` | returned | passed | run_total 82.238 s, frames 3600, processed_fps 60, dma_drops 0, sequence_gaps 0, worst_frame 3903.08 us, pack_to_submit 955.333 us, inference 2947.75 us, gpu_jobs 541129, gpu_max_gap 218 us, control_samples 60000, late 0, control_max 80.417 us |
+| `1798087655364992344-1591ce98` | 2026-12-24 | 3-3 | `bd604181397f` | returned | passed | run_total 81.219 s, frames 3600, processed_fps 60, dma_drops 0, sequence_gaps 0, worst_frame 3981.92 us, pack_to_submit 1033.96 us, infer 2947.96 us, gpu_jobs 541130, gpu_max_gap 218 us, control_samples 60000, late 0, control_max 79.792 us, warm_ledger 8.7593e+07 B, heap 272432 B, c_heap 0 B |
 <!-- evidence-table:end -->

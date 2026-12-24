@@ -26,7 +26,7 @@ The [CAM1 service](../os-device-services.md#csi-camera) on 3-3 reads
 chip ID `0x5647` at address `0x36` with TWI11 configured for 400 kHz.
 With the 25 MHz profile, the [sensor pattern](../evidence/camera-isp.jsonl)
 (`1798084533556060481-44ac4b0a`) covered 0–1023 in the expected BGGR
-order. Under uncontrolled lighting, the eighth optical frame ranged from
+order. The room was dark. The eighth optical frame ranged from
 3 to 28 (`1798084478121825296-be466f13`). Test bars bypass the optics.
 [Manual start](../camera.md) sets integration time and gain per stream.
 The sensor [retained](../evidence/camera-isp.jsonl) 500 lines and the

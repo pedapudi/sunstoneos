@@ -23,9 +23,9 @@ recognizer and GPU kernel. The [image selector](../cmake/a733-os.cmake)
 groups single-source applications and specifies hardware test exceptions.
 The [image build](../cmake/sunstone-image.cmake) links each common service once.
 
-[Device selection](os-image.md#choosing-device-support) allows the build
-to omit GPU, NPU, Bluetooth or the shared radio. Omitting the radio also
-removes Bluetooth and Wi-Fi. SSH and the video codecs link separately.
+The [device model](os-device-services.md#device-model) separates service
+activation, hardware ownership and attachment identity. [Image settings](os-image.md#choosing-device-support)
+select drivers. SSH and the video codecs link separately.
 
 The boot contract identifies the boot source and bench volume geometry.
 [Startup tables](../apps/os/image-tables.c) define service startup and

@@ -4,7 +4,8 @@
 kernel with one trusted application. Work can now start from a card-booted
 system, a USB development image or a host model. On 3-3, [live CAM1 inference](status/latency.md)
 processed 3,600 VGA frames in a minute alongside GPU work and 60,000
-on-time control updates. The optical image was very dark. A separate audio test
+on-time control updates. It warms up on two live frames and needs only
+the model and CSI marker. A separate audio test
 reused the DMA channel on 3-3 from a 16 kHz mono capture for
 44.1 kHz stereo playback in internal loopback. On 3-1 the [video engine](status/video.md)
 returned exact pixels for 720p High and 1080p Baseline H.264, and for
@@ -28,8 +29,9 @@ Port 3-3 ran [hello-compute](status/application.md) from RAM with all eight
 groups omitted. Its 1 MiB input produced the expected checksum, and the board
 returned to FEL. Port 3-1 verified `disable=display` on a RAM boot. QEMU verified that
 disabling the four boot-selectable groups removes four tasks. Use `lsdev`
-to see which linked tasks boot settings disabled. Host checks cover that
-output. Reading `boot.txt` from a physical card remains untested.
+to check boot policy, service activation and instance admission separately.
+The [device model](os-device-services.md#device-model) explains what each
+field means. Host checks cover that output. Reading `boot.txt` from a physical card remains untested.
 
 ## Host checks awaiting hardware
 
@@ -56,9 +58,9 @@ as an OV5647. Capture works through 2592 × 1944 with the 25 MHz profile.
 Leave the working connection in place. The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
 previously heated in a different orientation. Disconnect power before
 handling either socket. Sensor color bars fill the ten-bit range. The OV5647
-retained [manual exposure and gain](camera.md) but the optical image stayed
-dark at both 2× and 8×. Check the lens and a known illuminated target
-before evaluating recognition.
+retained [manual exposure and gain](camera.md). The room was dark at
+both 2× and 8× gain. Use a known illuminated target to assess exposure
+response before evaluating recognition.
 
 <a id="coordinator-launch-and-capture"></a>
 
