@@ -419,15 +419,16 @@ back to the other.
 
 ### Port 3-1's card
 
-The port 3-1 card (CID `2750485344363447606832ea2f01a61d`, a Phison SD64G of
-122,138,624 sectors) has held this layout since 2026-12-09. Before the
-set-up, a read-only capture of 16,193 sectors in one run
+The 64 GB card removed from port 3-1 held the layout below. It reported
+122,138,624 sectors. The [replacement](../status/storage.md) has no verified
+layout, backup or scratch assignment.
+
+Before setup, a read-only capture of 16,193 sectors in one run
 (`1796800199025383213-1a37d087`, 2026-12-08) found an MBR with one FAT32
 partition at sector 32,768 of 122,105,856 sectors, whose reserved sectors
 covered the TOC1 location 32800, a zero boot area, and a root directory
-holding one directory, `SUNSTO~1`, from earlier storage tests. The owner
-treats both cards as scratch, so the coordinator listed the card in
-`scratch-cards.json` and wrote its record with `boot_area`.
+holding one directory, `SUNSTO~1`, from earlier storage tests. The coordinator's scratch assignment
+and boot-area write approval applied only to the removed card.
 
 The set-up repeated port 3-3's order, one run each under the card's standing
 approval. Every write read back equal, with status 0:
@@ -554,10 +555,10 @@ milestone from the target counter's stage-2 handoff.
   rebuilds, and slot fallback protects the slot being replaced.
 - **Slot fallback.** A new image goes into the slot that is not current, with
   a higher generation, so the other slot remains the fallback.
-- **Both ports take card boots.** Port 3-1's card is set up like port 3-3's
-  ([Port 3-1's card](#port-3-1s-card)), so the two boards can run card
-  experiments in parallel. Neither board loses FEL: the gate returns every
-  warm reset to FEL, and one write, sector 16 as zeros, removes card boot.
+- **Boot eligibility follows the card.** On the tested cards the gate
+  returned warm resets to FEL. The [former 3-1 card](#port-3-1s-card)
+  has been removed. Keep the replacement out of boot and write experiments
+  pending identification, backup and approval.
 
 ## Qualification stages
 
@@ -1192,7 +1193,7 @@ at `0x16aa16aa` (`1794507398722683063-15ee0c89`). So the run itself needs a
 power cycle.
 
 **What the owner does.** Once, after the coordinator says the card is ready:
-unplug the board's USB power (port 3-3, or port 3-1, whose card is set up the same way), wait 10 seconds, plug it back in, and
+unplug USB power on port 3-3, wait 10 seconds, plug it back in, and
 touch nothing for one minute. The board needs no card handling, no sudo and
 no other step. The 10 seconds is a guess that VDD_RTC drains in that time,
 not a measurement. The next contact shows whether it did: if the marker reads
@@ -1254,10 +1255,9 @@ flagged slot A generation 7 (header `0d560264…`, payload `c4528727…`)
 were written and confirmed by one capture (`1796805009531043393-c2005d79`).
 The boot-once card boot of that slot (`1796805064071067327-6df8e85f`) passed:
 GP2 `0x0c0240b1`, LAST `0x01115000`, FAULT 0, FAR `0x7d1c0955`, ESR 16, ELR
-`0x52534c54`, 25.325 s after the reset request. Port 3-1 holds the same
-TOC1 and a flagged slot B generation 2 and passed the same run
-([Port 3-1's card](#port-3-1s-card)). Both cards now boot their flagged slot
-on any power-up, and either board can take step 3.
+`0x52534c54`, 25.325 s after the reset request. The [former 3-1
+card](#port-3-1s-card) held the same TOC1 and a flagged slot B generation 2.
+It passed the same run. Both cards were then ready for step 3.
 
 **Step 3 and 4, passed on 2026-12-09 on port 3-3.** The owner replugged
 port 3-3. The next contact was the first contact of an unrelated run
@@ -1304,11 +1304,11 @@ slot.
 
 1. Boot the current sparse-slot loader after loss of RTC supply and capture
    the OS boot source, DRAM admission decision and return or reclaim result.
-   Port 3-1 also needs an autonomous power-cycle result.
+   Port 3-1 still needs an autonomous power-cycle result on a prepared card.
 2. Keep a known-good matching slot on the card while qualifying selection
    after a clean digest failure and operator rollback after an OS start
    failure. Stage 2 still requires the boot-once request or the selected
    slot's autonomous flag.
 3. Measure ROM redirect-word retention across a WDT0 reset on port 3-1
    before narrowing the gate's refusal to the word that ROM `0x20` reads
-   (`0x070501d4`). The change requires a first-stage write.
+   (`0x070501d4`). The change requires a first-stage write on an approved card.
