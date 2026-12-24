@@ -206,24 +206,27 @@ void os_camera_i2c_irq(void)
     os_owner_notify_from_isr(&owner);
 }
 static int i2c_finished(void *unused){(void)unused;return (int)atomic_load_explicit(&cam.i2c_done,memory_order_acquire);}
-static int transfer_raw(const struct a733_i2c_message *m,unsigned count,uint64_t deadline,int record_fault)
+static int transfer_raw(const struct a733_i2c_message *m,unsigned count,uint64_t deadline,int probing)
 {
     atomic_store_explicit(&cam.i2c_done,0,memory_order_relaxed);
-    if(!a733_i2c_engine_begin(&cam.engine,m,count)){if(record_fault)note(F_SENSOR_BUS,0xff);return -1;}
+    if(!a733_i2c_engine_begin(&cam.engine,m,count)){note(F_SENSOR_BUS,0xff);return -1;}
     if(!os_owner_wait(i2c_finished,NULL,deadline)){
         taskENTER_CRITICAL();
         const int aborted=!atomic_load_explicit(&cam.i2c_done,memory_order_relaxed)&&a733_i2c_engine_abort(&cam.engine);
         taskEXIT_CRITICAL();
-        if(aborted){if(record_fault)note(F_SENSOR_BUS,A733_I2C_TIMEOUT);return -1;}
+        if(aborted){note(F_SENSOR_BUS,A733_I2C_TIMEOUT);return -1;}
     }
     if(cam.engine.result!=A733_I2C_OK){
-        if(record_fault)note(F_SENSOR_BUS,(uint32_t)cam.engine.result|cam.engine.last_status<<8);
+        /* Only the first write address can report an absent sensor. A read address
+         * NACK means the device already accepted the register number. */
+        if(probing&&cam.engine.result==A733_I2C_NACK_ADDRESS&&cam.engine.last_status==0x20)return 0;
+        note(F_SENSOR_BUS,(uint32_t)cam.engine.result|cam.engine.last_status<<8);
         return -1;
     }
     return 1;
 }
 static int transfer(const struct a733_i2c_message *m,unsigned count,uint64_t deadline)
-{return transfer_raw(m,count,deadline,1);}
+{return transfer_raw(m,count,deadline,0);}
 
 /* --- the sensor drivers' platform operations ---------------------------------------------------------------------- */
 static int s_now(void *c,uint64_t *now){(void)c;*now=os_owner_now_us();return 1;}
@@ -291,20 +294,21 @@ static int sensor_run(void)
         }
     }
 }
-static int probe_read_id(uint8_t address,uint16_t *id)
+/* Chip ID, zero for an unanswered address, or -1 for a failed transfer. */
+static int probe_read_id(uint8_t address)
 {
     uint8_t b[2]={0,0};
     for(unsigned i=0;i<2;++i){
         uint8_t a[2]={0x30,(uint8_t)(0x0a+i)};
         const struct a733_i2c_message m[2]={{address,0,a,2},{address,A733_I2C_READ,&b[i],1}};
-        if(transfer_raw(m,2,os_owner_now_us()+10000u,0)!=1)return 0;
+        const int r=transfer_raw(m,2,os_owner_now_us()+10000u,i==0);
+        if(r!=1)return r;
     }
-    *id=(uint16_t)((uint16_t)b[0]<<8|b[1]);
-    return 1;
+    return b[0]<<8|b[1];
 }
 /* Identify OV5640 (0x5640 at 0x3c) or OV5647 (0x5647 at 0x36) by chip ID. First try the board's active-high PWDN
  * polarity (OV5640 and bare-pinout OV5647), then active-low PWDN / active-high enable (Raspberry Pi Camera v1.3
- * OV5647, whose pin 17 enables the module's LDOs). Always returns with the sensor powered down. */
+ * OV5647, whose pin 17 enables the module's LDOs). Reassert the selected control on error. */
 static int probe_sensor(void)
 {
     cam.sensor_kind=SENSOR_NONE;cam.info.sensor_id=0;
@@ -315,14 +319,16 @@ static int probe_sensor(void)
         os_owner_sleep_us(5000);
         if(!pwdn(0,OS_NO_DEADLINE_US))return -1;
         os_owner_sleep_us(21000);
-        uint16_t id=0;
-        if(p==0&&probe_read_id(0x3cu,&id)==1&&id==0x5640u){
-            cam.sensor_kind=SENSOR_OV5640;cam.info.sensor_id=0x5640u;
-            return pwdn(1,OS_NO_DEADLINE_US)?1:-1;
+        int id=p==0?probe_read_id(0x3cu):0;
+        if(id==0x5640)cam.sensor_kind=SENSOR_OV5640;
+        else if(id>=0){
+            id=probe_read_id(OV5647_I2C_ADDR);
+            if(id==OV5647_CHIP_ID)cam.sensor_kind=SENSOR_OV5647;
         }
-        if(probe_read_id(OV5647_I2C_ADDR,&id)==1&&id==OV5647_CHIP_ID){
-            cam.sensor_kind=SENSOR_OV5647;cam.info.sensor_id=OV5647_CHIP_ID;
-            return pwdn(1,OS_NO_DEADLINE_US)?1:-1;
+        if(id<0||cam.sensor_kind!=SENSOR_NONE){
+            if(!pwdn(1,OS_NO_DEADLINE_US)||id<0)return -1;
+            cam.info.sensor_id=(uint32_t)id;
+            return 1;
         }
     }
     cam.pwdn_active_high=cam.bus->pwdn.active_high;

@@ -320,6 +320,7 @@ static uint8_t *physical(uint64_t iova,uint64_t bytes)
 
 /* --- the sensor's I2C engine and the OV5640 ----------------------------------------------------------------------- */
 static int engine_on, engine_pending;
+static unsigned fail_id_transfer;
 int a733_i2c_clock_word(uint32_t input_hz,uint32_t target_hz,uint32_t *word,uint32_t *rate)
 {assert(input_hz==24000000u&&target_hz==400000u);*word=0x11;*rate=target_hz;return 1;}
 void a733_i2c_engine_init(struct a733_i2c_engine *e,const struct a733_i2c_io *io){*e=(struct a733_i2c_engine){.io=*io};}
@@ -355,9 +356,15 @@ int a733_i2c_engine_begin(struct a733_i2c_engine *e,const struct a733_i2c_messag
     ++i2c_transfers;
     engine_pending=1;
     e->result=A733_I2C_OK;
+    e->last_status=0;
+    if(i2c_transfers==fail_id_transfer){
+        if(m[0].data[1]==0x0a){engine_pending=0;e->result=A733_I2C_PENDING;return 1;}
+        e->result=A733_I2C_NACK_ADDRESS;e->last_status=0x20;
+        return 1;
+    }
     /* The sensor answers only with its clock running and its module power-down released. */
     if(sensor_model==MODEL_NONE||m[0].address!=model_address()||pwdn_level!=model_active_pwdn_level()||
-       !(get(CSI_MASTER(1))&BIT(31))){e->result=A733_I2C_NACK_ADDRESS;return 1;}
+       !(get(CSI_MASTER(1))&BIT(31))){e->result=A733_I2C_NACK_ADDRESS;e->last_status=0x20;return 1;}
     if(ov5647_reset_at){assert(now_us>=ov5647_reset_at+5000u);ov5647_reset_at=0;}
     event('S');
     assert(m[0].flags==0&&m[0].length>=2);
@@ -777,6 +784,17 @@ int main(int argc,char **argv)
     assert(cnext(&f)==-1&&ss_csi_camera_info(&info)==1&&info.fault==F_STREAM&&(info.fault_detail&BIT(6)));
     inject_error=0;
     assert(camera.ops->stop(camera.context,0)==1&&!held_memory&&ss_csi_camera_close()==1);
+    /* Timeout on the first address, then disappearance after the first ID byte.
+     * Neither failure allows a new transaction or a successful open. */
+    for(unsigned byte=0;byte<2;++byte){
+        boot_state(PLL_ON,1);
+        fail_id_transfer=i2c_transfers+1+byte;
+        assert(ss_csi_camera_open(0,25000000u,&camera)==-1&&i2c_transfers==fail_id_transfer);
+        assert(ss_csi_camera_info(&info)==1&&info.fault==F_SENSOR_BUS&&!info.sensor_id);
+        assert(info.fault_detail==(byte?(0x20u<<8|A733_I2C_NACK_ADDRESS):A733_I2C_TIMEOUT));
+        assert(cam.phase==CLOSED&&!clock_held&&!pins_held&&!gic_i2c&&!engine_on&&!sensor_writes);
+    }
+    fail_id_transfer=0;
     /* No sensor answers: start fails, the sensor stays powered down and the memory and mappings are returned. */
     sensor_model=MODEL_NONE;boot_state(PLL_ON,1);
     assert(ss_csi_camera_open(0,25000000u,&camera)==1&&camera.ops->enumerate(camera.context,0,&m)==0&&cstart(640,480)==-1);
