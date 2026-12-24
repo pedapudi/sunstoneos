@@ -68,6 +68,8 @@ struct net_params {
 
 void net_params_default(struct net_params *p);
 
+/* LWIP_SINGLE_NETIF permits one owner. A competing create returns NULL even while the
+ * link is down. Before destroy, stop device callbacks and retire all socket users. */
 struct net *net_create(const struct net_env *env, struct net_dev *dev, const struct net_params *params);
 void net_destroy(struct net *n);
 

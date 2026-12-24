@@ -11,6 +11,7 @@
 #ifdef SUNSTONE_RADIO_CEILING
 #include "aic8800_ceiling.h"
 #endif
+extern void os_log_milestone(const char *) __attribute__((weak));
 /* The network task asks for zeroed memory; the image's allocator may hand out used pages. */
 static void *zeroed(void *ctx,size_t bytes)
 {
@@ -401,6 +402,7 @@ int aic8800_netdev_resume(struct aic8800_netdev *n,uint64_t now)
     n->link_lost=0;n->parked=0;n->received=0;n->starved=0;n->refused=0;n->next=0;n->now=now;
     t->data_link_lost=0;
     aic8800_address_trace_start(&n->address_trace,t->wifi->mac,t->card->host->last_now);
+    if(os_log_milestone)os_log_milestone("Wi-Fi link up");
     net_link_up(n->net,now);
     if(n->dhcp)net_dhcp_start(n->net,now);
     else{

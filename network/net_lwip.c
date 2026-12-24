@@ -821,23 +821,24 @@ void sunstone_dhcp_received(unsigned type)
 
 static err_t link_output(struct netif *netif, struct pbuf *p)
 {
-    (void)netif;
+    struct net *n = netif->state;
     uint8_t frame[1536];
     if (p->tot_len > sizeof frame) {
-        g_net->stats.control_dropped++;
+        n->stats.control_dropped++;
         return ERR_OK;
     }
     pbuf_copy_partial(p, frame, p->tot_len, 0);
-    net_control_frame(g_net, frame, p->tot_len);
+    net_control_frame(n, frame, p->tot_len);
     return ERR_OK;
 }
 
 static err_t netif_setup(struct netif *netif)
 {
+    const struct net *n = netif->state;
     netif->name[0] = 's', netif->name[1] = 's';
-    netif->mtu = g_net->dev->mtu;
+    netif->mtu = n->dev->mtu;
     netif->hwaddr_len = 6;
-    memcpy(netif->hwaddr, g_net->dev->mac, 6);
+    memcpy(netif->hwaddr, n->dev->mac, 6);
     netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_LINK_UP;
     netif->output = etharp_output;
     netif->linkoutput = link_output;
@@ -852,11 +853,12 @@ static void clear_arp(void)
 
 static void status_changed(struct netif *netif)
 {
+    struct net *n = netif->state;
     const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
-    if (g_net->addr && g_net->addr != address) {
+    if (n->addr && n->addr != address) {
         /* Both ARP and the device control queue hold packets with the old source address. */
         clear_arp();
-        g_net->control_head = g_net->control_tail;
+        n->control_head = n->control_tail;
         /* lwIP announces a replacement before this callback. Restore that ARP after the flush.
          * On withdrawal DHCP starts discovery after the callback returns. */
         if (address)
@@ -865,17 +867,17 @@ static void status_changed(struct netif *netif)
     if (!address) {
         g_dhcp_traced = 0;
         sunstone_dns_set_servers(NULL, 0);
-    } else if (!g_net->addr && os_log_milestone)
+    } else if (!n->addr && os_log_milestone)
         os_log_milestone("address leased");
-    sntp_online(&g_sntp, address != 0, g_net->now);
-    net_address_changed(g_net, address);
+    sntp_online(&g_sntp, address != 0, n->now);
+    net_address_changed(n, address);
     discovery_sync();
 }
 
 /* A datagram lwIP reassembled, or one the fast path left to it, for the task's own TCP or UDP. */
 static u8_t raw_input(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr)
 {
-    (void)arg, (void)pcb, (void)addr;
+    (void)pcb, (void)addr;
     if (p->tot_len > LINEAR_MAX || p->tot_len < 20)
         return 0;
     pbuf_copy_partial(p, g_linear, p->tot_len, 0);
@@ -885,8 +887,8 @@ static u8_t raw_input(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_a
     if (ihl < 20 || ihl > p->tot_len)
         return 0;
     if (g_linear[9] == 6)
-        net_tcp_input(g_net, src, dst, g_linear + ihl, p->tot_len - ihl);
-    else if (!net_udp_input(g_net, src, dst, g_linear + ihl, p->tot_len - ihl))
+        net_tcp_input(arg, src, dst, g_linear + ihl, p->tot_len - ihl);
+    else if (!net_udp_input(arg, src, dst, g_linear + ihl, p->tot_len - ihl))
         return 0; /* For lwIP's own UDP: DHCP, DNS, or ICMP port unreachable. */
     pbuf_free(p);
     return 1;
@@ -984,8 +986,11 @@ void net_query_cancel(struct net *n, void *ctx)
     }
 }
 
-void net_lwip_init(struct net *n)
+bool net_lwip_init(struct net *n)
 {
+    g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
+    if (!g_linear)
+        return false;
     g_net = n;
     memset(g_arp_used, 0, sizeof g_arp_used);
     g_dns_pending = 0;
@@ -994,20 +999,25 @@ void net_lwip_init(struct net *n)
     g_dhcp_requested = false;
     memcpy(&g_rand, n->env.secret + 8, sizeof g_rand);
     g_rand |= 1;
-    g_linear = n->env.alloc(n->env.ctx, LINEAR_MAX);
-    /* The station delivers multicast without a host MAC filter. */
     lwip_init();
     for (int t = 0; t < T_COUNT; t++)
         timer_last[t] = n->now;
-    netif_add(&g_netif, NULL, NULL, NULL, NULL, netif_setup,
-              ethernet_input);
+    if (!netif_add(&g_netif, NULL, NULL, NULL, n, netif_setup, ethernet_input)) {
+        n->env.release(n->env.ctx, g_linear, LINEAR_MAX);
+        g_net = NULL;
+        return false;
+    }
     netif_set_status_callback(&g_netif, status_changed);
     netif_set_default(&g_netif);
     netif_set_up(&g_netif);
     g_raw_tcp = raw_new(IP_PROTO_TCP);
-    raw_recv(g_raw_tcp, raw_input, NULL);
     g_raw_udp = raw_new(IP_PROTO_UDP);
-    raw_recv(g_raw_udp, raw_input, NULL);
+    if (!g_raw_tcp || !g_raw_udp) {
+        net_lwip_fini(n);
+        return false;
+    }
+    raw_recv(g_raw_tcp, raw_input, n);
+    raw_recv(g_raw_udp, raw_input, n);
     sntp_init(&g_sntp, net_lwip_random);
     g_time_pcb = udp_new();
     if (g_time_pcb && udp_bind(g_time_pcb, IP4_ADDR_ANY, 0) != ERR_OK) {
@@ -1016,6 +1026,7 @@ void net_lwip_init(struct net *n)
     }
     if (g_time_pcb)
         udp_recv(g_time_pcb, time_received, NULL);
+    return true;
 }
 
 void net_lwip_fini(struct net *n)
@@ -1038,8 +1049,8 @@ void net_lwip_fini(struct net *n)
     netif_set_down(&g_netif);
     while (g_dns_pending) dns_tmr();
     if (g_raw_echo) { raw_remove(g_raw_echo); g_raw_echo = NULL; }
-    raw_remove(g_raw_tcp);
-    raw_remove(g_raw_udp);
+    if (g_raw_tcp) raw_remove(g_raw_tcp);
+    if (g_raw_udp) raw_remove(g_raw_udp);
     if (g_time_pcb)
         udp_remove(g_time_pcb);
     g_time_pcb = NULL;
@@ -1151,8 +1162,6 @@ void net_lwip_link_down(struct net *n)
 void net_lwip_link_up(struct net *n)
 {
     catch_up(n->now);
-    if (!netif_is_link_up(&g_netif) && os_log_milestone)
-        os_log_milestone("Wi-Fi link up");
     netif_set_link_up(&g_netif);
     netif_set_up(&g_netif);
 }
