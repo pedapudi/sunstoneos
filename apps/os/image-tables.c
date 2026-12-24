@@ -114,13 +114,11 @@ const char *const os_linked_names[OS_SERVICE_COUNT]=OS_LINKED_NAMES;
 void os_device_tasks_start(unsigned disabled)
 {
     unsigned failed = 0;
-#define LAUNCH(name, flag) if (!(disabled & OS_DISABLE_##flag) && !os_##name##_launch()) { \
-        failed |= OS_DISABLE_##flag; os_log_milestone(#name " task failed"); \
-    }
-    OS_WITH_DISPLAY(LAUNCH(display, DISPLAY);)
-    OS_WITH_CAMERA(LAUNCH(camera, CAMERA);)
-    OS_WITH_PCIE(LAUNCH(pcie, PCIE);)
-    OS_WITH_DEINTERLACE(LAUNCH(deinterlace, DEINTERLACE);)
+#define LAUNCH(id, name, bit, kind) OS_WITH_##id( \
+    if (!(disabled & OS_DISABLE_##id) && !os_##name##_launch()) { \
+        failed |= OS_DISABLE_##id; os_log_milestone(#name " task failed"); \
+    })
+    OS_BOOT_DEVICES(LAUNCH)
 #undef LAUNCH
     os_obs_device_boot(disabled, failed);
 }
