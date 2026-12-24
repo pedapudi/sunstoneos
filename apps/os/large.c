@@ -325,7 +325,10 @@ static void alias_put_table(uint64_t pa)
     if (pa && !umem_lookup(&ledger, pa, &pages)) (void)umem_free(&ledger, &pages);
 }
 
-static void alias_unmap(uint64_t base, uint64_t end)
+/* Release keeps the backing pages and stack interval reserved. Removing the
+ * first leaf also prevents another lookup by base. Allocation rollback can
+ * still hold a link into the stack free list and must keep the lock. */
+static void alias_unmap(uint64_t base, uint64_t end, int can_unlock)
 {
     uint64_t *root = os_kernel_l1_mutable();
     for (uint64_t va = base; va < end;) {
@@ -350,6 +353,12 @@ static void alias_unmap(uint64_t base, uint64_t end)
         alias_put_table(leaf_table);
         alias_put_table(directory_table);
         va = stop;
+        if (can_unlock && va < end) {
+            /* Finish each broadcast on its issuing CPU. After a possible
+             * switch, walk from the permanent root under the lock again. */
+            taskEXIT_CRITICAL();
+            taskENTER_CRITICAL();
+        }
     }
 }
 
@@ -373,7 +382,7 @@ static int alias_map(uint64_t start, const struct umem_buf *pages, int private_s
             leaves[va / UMEM_PAGE % 512] = KERNEL_BLOCK(pa) | APP_PTE_TABLE | APP_PTE_AP_EL0_RW;
         publish_tables(leaves + first, count * sizeof(*leaves));
     }
-    if (status) alias_unmap(start, va + UMEM_PAGE);
+    if (status) alias_unmap(start, va + UMEM_PAGE, 0);
     else __asm__ volatile("isb" ::: "memory");
     return status;
 }
@@ -410,7 +419,7 @@ int os_large_shared_release(uint64_t base)
     int status = UMEM_NOT_OWNED;
     if (leaves && (leaves[base / UMEM_PAGE % 512] & APP_PTE_ADDR_MASK) == pa &&
         !umem_lookup(&ledger, pa, &pages)) {
-        alias_unmap(base, base + pages.bytes);
+        alias_unmap(base, base + pages.bytes, 1);
         status = umem_free(&ledger, &pages);
     }
     taskEXIT_CRITICAL();
@@ -442,7 +451,7 @@ static void *system_stack_allocate(uint32_t words, struct umem_buf *storage, str
     }
 #ifdef SUNSTONE_A733_OS_STACK_WATERMARK
     if (!stack_guard_verified(base, top - 1)) {
-        alias_unmap(base, top);
+        alias_unmap(base, top, 0);
         (void)umem_free(&ledger, storage);
         return NULL;
     }
@@ -461,7 +470,9 @@ static void *system_stack_allocate(uint32_t words, struct umem_buf *storage, str
 static void system_stack_release(uint64_t base, const struct umem_buf *storage, struct stack_interval **spare)
 {
     const uint64_t end = base + storage->bytes;
-    alias_unmap(base, end);
+    /* Without a spare, keep another allocation from moving the bump
+     * pointer away from an interval we could otherwise return to it. */
+    alias_unmap(base, end, *spare != NULL);
     (void)umem_free(&ledger, storage);
     if (system_stack_top == base - UMEM_PAGE) {
         system_stack_top = end;
