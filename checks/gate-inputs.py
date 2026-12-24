@@ -55,6 +55,15 @@ def main():
     gate = load('gate_inputs_gate', ROOT / 'tools/integration-gate.py')
     affected = load('gate_inputs_affected', ROOT / 'checks/affected.py')
     index = affected.indexer.generate(dependencies=False)
+    # The gate fixture runs against a scratch index. Check the real classifications here.
+    for name, option in (('gate-inputs.py', '--output'), ('integration-gate.py', '--output'), ('board-runner.py', '--out'),
+                         ('usb-disconnect.py', '--output'), ('usb-access-discover.py', '--output')):
+        entry = index[name]
+        assert entry['pure_host'] and not entry['usb'] and entry['output_option'] == option, name
+    devices = {name for name, entry in index.items() if entry['usb'] and not entry['pure_host']}
+    assert 'usb-session.py' in devices and devices.isdisjoint(affected.indexer.HOST_ONLY)
+    assert index['docs-links.py']['prose'] is True
+    assert index['cpu-pmu-smp.py']['serial']
     inputs = gate.load_gate_inputs(index)
     for name, recipe in inputs['images'].items():
         assert isinstance(recipe['configure'], list) and recipe['target'] and recipe['elf'].endswith('.elf') and name not in gate.VARIANTS, name
