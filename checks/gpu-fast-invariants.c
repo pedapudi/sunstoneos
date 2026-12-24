@@ -67,7 +67,8 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *const buf, TickType_t wait)
 { (void)q; (void)buf; (void)wait; return pdFALSE; }
 UBaseType_t uxQueueMessagesWaiting(const QueueHandle_t q) { (void)q; return 0; }
 static TaskHandle_t current_task;
-TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task; }
+static unsigned task_reads;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { ++task_reads; return current_task; }
 static int mock_irq_ack(void *ctx) { (void)ctx; return 1; }
 
 void pvr_gpu_service_irq_lock(struct pvr_gpu_service *s) { (void)s; }
@@ -260,9 +261,16 @@ static void wait_during_restart(void)
     struct gpu_queue_record rec = {0};
     for (unsigned i = 1; i <= 2; ++i) {
         struct gpu_queue_job job = make_job(i, 0);
-        uint32_t serial;
-        assert(pvr_compute_fast_submit(&q, 0, &job, &serial) == GPU_QUEUE_OK && serial == i);
-        timeline_word = serial;
+        struct gpu_queue_fence fence;
+        current_task = svc.worker;
+        dispatches = 0;
+        assert(gpu_queue_submit_fence(ctx, &job, &fence) == GPU_QUEUE_REFUSED && !fence.serial);
+        current_task = q.clients[0].task;
+        dispatches = task_reads = 0;
+        assert(gpu_queue_submit_fence(ctx, &job, &fence) == GPU_QUEUE_OK);
+        assert(fence.serial == i && fence.sequence == job.sequence);
+        assert(task_reads == 1 && dispatches == 1);
+        timeline_word = fence.serial;
         ++mock_now;
         pvr_compute_fast_snapshot(&q, NULL);
         svc.phase = PVR_GPU_SERVICE_RECOVERING;

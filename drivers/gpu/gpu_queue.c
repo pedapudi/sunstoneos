@@ -283,7 +283,12 @@ static int context(struct pvr_compute_queue *q, struct gpu_queue_context c)
 
 extern int pvr_gpu_call(unsigned, void *) __attribute__((weak));
 enum { FAST_SUBMIT = 1, FAST_COLLECT = 2, FAST_BATCH = 3, FAST_COUNTERS = 4, FAST_LEASE_INFO = 5, FAST_ATTACHED_OWED = 6, FAST_SUBMIT_PROBE = 7 };
-struct fast_call { struct gpu_queue_context context; struct gpu_queue_job job; struct gpu_queue_record record; uint32_t fence, sequence, wait; };
+struct fast_submit_call { struct gpu_queue_context context; struct gpu_queue_job job; uint32_t fence; };
+struct fast_call {
+    _Alignas(8) struct gpu_queue_context context;
+    struct gpu_queue_record record;
+    uint32_t fence, sequence, wait;
+};
 struct fast_batch_call {
     struct gpu_queue_context context;
     const struct gpu_queue_job *jobs;
@@ -426,7 +431,8 @@ static int dispatch_context(struct pvr_compute_queue *q, unsigned operation,
         return r == PVR_COMPUTE_FAST_LOCKED ? arm_lock_waiter(q, identity.client) : r;
     }
 #endif
-    r = pvr_compute_fast_submit(q, identity.client, &a->job, &a->fence);
+    struct fast_submit_call *submit = argument;
+    r = pvr_compute_fast_submit(q, identity.client, &submit->job, &submit->fence);
     return r == PVR_COMPUTE_FAST_LOCKED ? arm_lock_waiter(q, identity.client) : r;
 }
 int pvr_gpu_call_dispatch(unsigned operation, void *argument)
@@ -446,6 +452,7 @@ int pvr_gpu_call_dispatch(unsigned operation, void *argument)
         operation != FAST_LEASE_INFO && operation != FAST_ATTACHED_OWED && !counters && !probing)
         return GPU_QUEUE_REFUSED;
     size_t bytes = operation == FAST_BATCH ? sizeof(struct fast_batch_call) : sizeof(struct fast_call);
+    if (operation == FAST_SUBMIT) bytes = sizeof(struct fast_submit_call);
     if (operation == FAST_LEASE_INFO) bytes = sizeof(struct fast_lease_info_call);
 #ifdef SUNSTONE_ACCEL_NSI_COUNTERS
     if (counters) bytes = sizeof(struct fast_counters_call);
@@ -503,7 +510,7 @@ static int pvr_compute_queue_copy_lease_info(struct pvr_compute_queue *q, unsign
 static int direct_submit(struct gpu_queue_context c, const struct gpu_queue_job *job, uint32_t *fence)
 {
     if (!job || !pvr_gpu_call) return GPU_QUEUE_REFUSED;
-    struct fast_call call = {.context = c, .job = *job};
+    struct fast_submit_call call = {.context = c, .job = *job};
     int r = direct_call_locked(FAST_SUBMIT, &call);
     if (fence && (r == GPU_QUEUE_OK || (r == GPU_QUEUE_FAULT && call.fence))) *fence = call.fence;
     return r;
@@ -648,10 +655,10 @@ int pvr_compute_queue_finish_attached(uint32_t ticks)
 int gpu_queue_submit(struct gpu_queue_context c, const struct gpu_queue_job *job)
 {
     struct pvr_compute_queue *q = instance;
-    if (attached_handle(q, c)) return direct_submit(c, job, NULL);
+    /* The dispatcher checks the caller and generation for every direct submission. */
+    if (q && q->service->config.job_irq_ack) return direct_submit(c, job, NULL);
     int r = context(q, c);
     if (r != GPU_QUEUE_OK) return r;
-    if (q->service->config.job_irq_ack) return direct_submit(c, job, NULL);
     struct pvr_compute_queue_client_view v;
     if (!pvr_compute_queue_client_view(q, c.client, &v)) return GPU_QUEUE_REFUSED;
     if (atomic_load(v.client_owed)) return GPU_QUEUE_BUSY;
@@ -692,12 +699,8 @@ int gpu_queue_submit_fence(struct gpu_queue_context c, const struct gpu_queue_jo
 {
     if (!out) return GPU_QUEUE_REFUSED;
     *out = (struct gpu_queue_fence){0};
-    struct pvr_compute_queue *q = instance;
-    int r = attached_handle(q, c) ? GPU_QUEUE_OK : context(q, c);
-    if (r != GPU_QUEUE_OK) return r;
-    if (!q->service->config.job_irq_ack) return GPU_QUEUE_REFUSED;
     uint32_t serial = 0;
-    r = direct_submit(c, job, &serial);
+    int r = direct_submit(c, job, &serial);
     if (serial) *out = (struct gpu_queue_fence){c, serial, job->sequence};
     return r;
 }
@@ -722,14 +725,9 @@ int gpu_queue_submit_batch(struct gpu_queue_context c, const struct gpu_queue_jo
 {
     if (!accepted) return GPU_QUEUE_REFUSED;
     *accepted = 0;
-    struct pvr_compute_queue *q = instance;
-    const int attached = attached_handle(q, c);
-    int r = attached ? GPU_QUEUE_OK : context(q, c);
-    if (r != GPU_QUEUE_OK) return r;
-    if (!q->service->config.job_irq_ack || !pvr_gpu_call || !jobs || !out || !count || (!attached && count > q->fast.capacity))
-        return GPU_QUEUE_REFUSED;
+    if (!pvr_gpu_call || !jobs || !out || !count) return GPU_QUEUE_REFUSED;
     struct fast_batch_call call = {.context = c, .jobs = jobs, .fences = out, .count = count};
-    r = direct_call_locked(FAST_BATCH, &call);
+    int r = direct_call_locked(FAST_BATCH, &call);
     *accepted = call.accepted;
     return r;
 }
@@ -767,11 +765,11 @@ int gpu_queue_wait(struct gpu_queue_context c, struct gpu_queue_record *out, uin
 {
     struct pvr_compute_queue *q = instance;
     if (out && attached_handle(q, c)) return wait_attached(c, out, ticks, 0, 0);
-    struct pvr_compute_queue_client_view v;
-    if (!caller(q, c.client) || !out || c.generation != q->generation ||
-        !pvr_compute_queue_client_view(q, c.client, &v)) return GPU_QUEUE_REFUSED;
-    if (!atomic_load(v.client_owed)) return atomic_load(&q->lost) ? GPU_QUEUE_FAULT : GPU_QUEUE_REFUSED;
+    if (!caller(q, c.client) || !out || c.generation != q->generation) return GPU_QUEUE_REFUSED;
     if (q->service->config.job_irq_ack) return direct_wait(q, c, out, ticks, 0, 0);
+    struct pvr_compute_queue_client_view v;
+    if (!pvr_compute_queue_client_view(q, c.client, &v)) return GPU_QUEUE_REFUSED;
+    if (!atomic_load(v.client_owed)) return atomic_load(&q->lost) ? GPU_QUEUE_FAULT : GPU_QUEUE_REFUSED;
     struct gpu_queue_record record;
     int r = qwait_record(q, v.completions, qwait_ticks(ticks), &record);
     if (r != GPU_QUEUE_OK) return r;
