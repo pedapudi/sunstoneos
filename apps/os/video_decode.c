@@ -1,5 +1,5 @@
 /* Video decoder service (include/sunstone_video_decode.h, docs/video-decode-os.md). One device owner
- * (apps/os/device-owner.h), priority 3 pinned to CPU 4, does every register access through the decoder platform binding
+ * (apps/os/device-owner.h) in the elastic A55 pool accesses registers through the decoder platform binding
  * (drivers/video/a733_video_platform.c) and the selected codec executor. Open is the
  * binding's a733_video_decoder_open: it requests PCK600 domain 2 through the shared power-domain owner, and its cold
  * start opens the decoder's MBUS clock gate, releases reset, opens the bus gate, programs PLL_VE0 to 624 MHz and opens
