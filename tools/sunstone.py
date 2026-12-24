@@ -220,11 +220,13 @@ def usb_run(args):
     data = usb0_console.command_bytes(args.command)
     words = args.command.split()
     reboot = ' '.join(words) if words[:1] == ['reboot'] else None
-    out = sys.stdout.buffer
+
+    def write(page):
+        sys.stdout.buffer.write(page)
+        sys.stdout.buffer.flush()
+
     with usb_session(args.port, reboot) as channel:
-        status, _ = usb0_console.run_command(channel, data, time.monotonic() + args.timeout,
-                                             output=lambda data: (out.write(data), out.flush()))
-    return status
+        return usb0_console.stream_command(channel, data, time.monotonic() + args.timeout, write)
 
 
 def usb_setup(args):

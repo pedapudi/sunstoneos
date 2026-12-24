@@ -17,6 +17,12 @@ partial saves under one port lock.
 [Discovery](../../checks/sunstone-discovery.py) ·
 [Setup handler](../../checks/ssh-info.py)
 
+The [USB CLI](../../tools/sunstone.py) writes each page to stdout after
+checking its byte offset. The [board runner](../../tools/board.py) collects
+complete replies. The [MicroPython bridge](../../tools/mpremote_ssh.py)
+reports a nonzero SSH exit status observed before cleanup. Otherwise it
+returns the status from `mpremote`.
+
 When the network reports a failed socket, the SSH task ends the connection
 even if both incoming data and a reply are waiting. A normal TCP FIN still
 lets the engine consume the last input bytes. The [host check](../../checks/ssh-admission.c)
@@ -63,15 +69,7 @@ link. [SSH records](../evidence/ssh.jsonl)
    covers a robot's telemetry or a model transfer during inference. Measure
    on a link with independently checked loss before changing buffer sizes
    or prioritizing AES-256-GCM.
-4. Let the USB CLI stream diagnostic output without retaining the entire
-   capture. Its current callback writes each page to stdout while
-   `usb0_console.run` also accumulates the pages in memory. Keep collection
-   available for runner checks that consume the full result. Give the
-   MicroPython bridge an explicit SSH child exit result so the user can
-   distinguish a login failure from an interpreter timeout.
-   [USB client](../../tools/usb0_console.py) ·
-   [MicroPython bridge](../../tools/mpremote_ssh.py)
-5. Keep `direct-tcpip` pending a use that needs it and a public application
+4. Keep `direct-tcpip` pending a use that needs it and a public application
    listen API. Generated host keys still depend on the board's unqualified
    entropy source. [Network design](../designs/network-stack.md#8-stages) ·
    [Radio status](radio.md)
