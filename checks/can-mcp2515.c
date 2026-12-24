@@ -76,7 +76,7 @@ int ss_spi_transfer(unsigned p, const uint8_t *tx, uint32_t n, uint8_t *rx, uint
 int ss_gpio_claim(unsigned h, const struct ss_gpio_config *c)
 {
     if (pin) return -1;
-    assert(h == 36 && c->mode == SS_GPIO_EDGE && c->edge == SS_GPIO_FALLING && c->events);
+    assert(h == 36 && c->mode == SS_GPIO_EDGE && c->edge == SS_GPIO_FALLING && !c->events);
     return pin = 1;
 }
 int ss_gpio_close(unsigned h) { assert(pin && h == 36); pin = 0; return 1; }
@@ -86,8 +86,6 @@ int ss_gpio_read(unsigned h, unsigned *level)
     *level = !(reg[0x2c] & reg[0x2b]);
     return 1;
 }
-int ss_gpio_event(unsigned h, uint32_t i, struct ss_gpio_event *e)
-{ (void)i; (void)e; assert(pin && h == 36); return 0; }
 uint32_t ss_pin_events(void) { return 7; }
 void ss_pin_wait(uint32_t seen, uint32_t timeout)
 {
@@ -130,10 +128,11 @@ int main(void)
 
     memcpy(reg + 0x61, (uint8_t[]){0x24,0x70,0,0,3,0x55}, 6);
     memcpy(reg + 0x71, (uint8_t[]){0xd5,0xeb,0xde,0xff,1,0xcc}, 6);
+    assert(ss_mcp2515_wait(0) == 0 && !waits);
     assert(ss_mcp2515_wait(1000) == 1);
     assert(ss_mcp2515_read(&f) == 1 && f.id == 0x123 && f.flags == SS_CAN_RTR && f.length == 3 && !f.data[0]);
     assert(f.ticks == 24 * us && f.source == SS_CAN_SPI_RX && !f.sequence && !f.controller_overflow);
-    assert(ss_mcp2515_wait(1000) == 1 && waits == 1);
+    assert(ss_mcp2515_wait(0) == 1 && waits == 1);
     reg[0x2c] |= 0x21;
     reg[0x2d] = 0x81;
     assert(ss_mcp2515_read(&f) == 1 && f.flags == (SS_CAN_ERROR | SS_CAN_OVERFLOW) && f.data[0] == 0x81);

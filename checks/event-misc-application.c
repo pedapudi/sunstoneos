@@ -5,6 +5,7 @@
 #include "application-limits.h"   /* OS_NO_DEADLINE_US, from apps/os/os.h (checks/event-misc-application.py) */
 #include "sunstone_deadline.h"
 #include "sunstone_notify.h"
+#include "sunstone_gpio.h"
 #include "wallclock.h"
 #include <assert.h>
 #include <stdatomic.h>
@@ -58,6 +59,8 @@ void ss_time_status(struct ss_time_status *status)
 int __real_sunstone_deadline_wait_until(uint64_t);
 int __wrap_sunstone_deadline_wait_until(uint64_t until)
 {++waits;return __real_sunstone_deadline_wait_until(until);}
+static uint32_t gpio_edge;
+uint32_t ss_pin_events(void){return gpio_edge;}
 #include "application-events.inc"
 static int done(void){return complete;}
 static void observe(void *unused)
@@ -92,13 +95,12 @@ static void serial_irq(void *unused)
     os_application_serial_changed_from_isr(&woken);
     portYIELD_FROM_ISR(woken);
 }
-static int gpio_edge;
 static int gpio_ready(void *unused){(void)unused;return gpio_edge;}
 static void gpio_irq(void *unused)
 {
     (void)unused;
     BaseType_t woken=pdFALSE;
-    gpio_edge=1;
+    ++gpio_edge;
     os_application_changed_from_isr(WAIT_GPIO,&woken);
     portYIELD_FROM_ISR(woken);
 }
@@ -154,19 +156,23 @@ static void usb_worker(void *unused)
     assert(application_wait_until(4000)==SUNSTONE_DEADLINE_EXPIRED);
     assert(host_time_us()>=4000&&!waiters);
 
-    const unsigned both=SS_WAIT_USB|SS_WAIT_SERIAL;
-    struct ss_wait_set set=ss_wait_snapshot(both);
+    const unsigned all=SS_WAIT_USB|SS_WAIT_SERIAL|SS_WAIT_GPIO;
+    struct ss_wait_set set=ss_wait_snapshot(all);
     assert(ss_wait_set_until(set,UINT64_MAX-1)==-1&&!waiters);
     const uint64_t now=host_time_us();
     xTaskNotifyGive(xTaskGetCurrentTaskHandle());
     host_irq_at(now+1000,serial_irq,NULL);
     assert(ss_wait_set_until(set,now+5000)==SS_WAIT_SERIAL&&host_time_us()==now+1000);
     host_run_now(publish_usb,NULL);
-    assert(ss_wait_set_until(set,now+5000)==both&&host_time_us()==now+1000);
+    assert(ss_wait_set_until(set,now+5000)==(SS_WAIT_USB|SS_WAIT_SERIAL)&&host_time_us()==now+1000);
 
-    set=ss_wait_snapshot(both);
-    set.sources&=~SS_WAIT_SERIAL;
-    host_irq_at(now+2000,serial_irq,NULL);
+    set=ss_wait_snapshot(all);
+    host_irq_at(now+2000,gpio_irq,NULL);
+    assert(ss_wait_set_until(set,now+5000)==SS_WAIT_GPIO&&host_time_us()==now+2000);
+    assert(ss_wait_set_until(set,now+2000)==SS_WAIT_GPIO&&!waiters);
+    set.sources&=~(SS_WAIT_GPIO|SS_WAIT_SERIAL);
+    host_irq_at(now+2250,serial_irq,NULL);
+    host_irq_at(now+2500,gpio_irq,NULL);
     host_run_at(now+3000,publish_usb,NULL);
     assert(ss_wait_set_until(set,now+5000)==SS_WAIT_USB&&host_time_us()==now+3000);
     assert(!waiters&&ulTaskNotifyTake(pdTRUE,0)==1);
@@ -175,11 +181,11 @@ static void usb_worker(void *unused)
     main_task=xTaskGetCurrentTaskHandle();
     past=1;
     assert(sunstone_deadline_register());
-    set=ss_wait_snapshot(both);
+    set=ss_wait_snapshot(all);
     host_run_at(now+4000,publish_usb,NULL);
     assert(ss_wait_set_until(set,now+5000)==SS_WAIT_USB&&host_time_us()==now+4000);
     assert(!waiters&&!main_wake_pending);
-    set=ss_wait_snapshot(both);
+    set=ss_wait_snapshot(all);
     set.sources&=~SS_WAIT_USB;
     host_run_at(now+4500,publish_usb,NULL);
     assert(ss_wait_set_until(set,now+5000)==0&&host_time_us()==now+5000);
