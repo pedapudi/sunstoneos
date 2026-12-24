@@ -124,8 +124,9 @@ Run `lsdev` on the USB console or over SSH to check the result. For
 example, `info device/display` shows `boot=disabled` if the file suppressed
 the display task. An omitted driver has no row. A linked boot-selectable driver shows
 `pending` until the OS finishes creating the tasks, then `enabled`,
-`disabled` or `task-failed`. An enabled driver can still show `started=false`
-until its first use. These fields say nothing about cable detection.
+`disabled` or `task-failed`. An enabled driver shows `service=unstarted`
+until its first request. The [service state](designs/system-information.md)
+does not tell you whether a cable is connected.
 
 ## Running and stopping
 

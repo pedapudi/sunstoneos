@@ -48,6 +48,7 @@ extern const char *const os_linked_names[OS_SERVICE_COUNT];
  * The supervisor requires progress only from the tasks of started services. */
 struct tskTaskControlBlock;
 int os_service_open(enum os_service);
+enum os_activation os_service_status(enum os_service);
 int os_service_started(enum os_service);
 int os_service_running(enum os_service);
 /* 1 once the service has failed (os_service_absent): it is contained and serves nothing more. */

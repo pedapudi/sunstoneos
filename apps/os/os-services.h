@@ -135,7 +135,6 @@ enum os_service { OS_SERVICE_ROWS(OS_SERVICE_ID_) OS_SERVICE_USB_HOST, OS_SERVIC
 
 /* Activation lasts for the boot. Closing a device does not reset its service. */
 enum os_activation { OS_UNSTARTED, OS_REQUESTED, OS_READY, OS_FAILED };
-enum os_activation os_service_status(enum os_service);
 
 /* X(NAME, name, window_us, service, with): a task the supervisor watches, after the board's five and the application
  * (OS_TASK_NAME, in this order). It must report within window_us once its service has started
