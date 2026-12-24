@@ -41,11 +41,14 @@ int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *conf
 /* Close stops the encoder. A successful early close marks queued pictures that have yet to start as failed.
  * Published answers remain available through reap. */
 int ss_video_encode_close(void);
-/* Input and output use distinct memories and page-aligned offsets. input_bytes describes the active layout and
+/* Input and output use distinct memories. The input offset must be page-aligned.
+ * input_bytes describes the active layout and
  * must be at least stride * height * 3 / 2 rounded up. The backing input within its memory also covers the complete
  * macroblocks, including bottom padding up to the next 16-row boundary. Keep that backing immutable through reap.
  * The encoder reads the application input directly. For JPEG it writes entropy data into the application's output
- * between the header and end marker the owner writes. output_bytes is a whole number of pages within max_output_bytes. */
+ * between the header and end marker the owner writes. JPEG requires a page-aligned output_offset and
+ * a whole number of output pages within max_output_bytes. The CPU copies H.264 output from a private ring,
+ * so output_offset and output_bytes need no alignment for H.264. */
 /* An H.264 picture (codec SS_VIDEO_CODEC_H264) uses the same job. quality must be 0: the encoder codes with a fixed quantiser (26) and the
  * 8x8 transform (High profile). width and height are even and within caps (h264_*); input_bytes is at least the planes' extent; the access unit
  * (Annex B: the sequence and picture parameter sets first on an IDR picture, then the slice) is written at output_offset, and the

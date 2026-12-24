@@ -137,7 +137,7 @@ static struct {
     struct ve_record *queue;
     struct ve_slot *work;
     struct ss_video_encode_stream_config stream;
-    struct ve_buffer buffer[2]; /* the application's input and output regions, mapped whole: cpu, device address, bytes */
+    struct ve_buffer buffer[2]; /* DMA mappings for the input and, for JPEG, the output */
     struct os_large_hold buffers[2]; /* fixed pair held through the last DMA and detach */
     _Atomic uint64_t submitted,finished,reaped;
     atomic_uint started;
@@ -466,8 +466,12 @@ static int drop_buffers(void)
     return os_large_drop(&ve.buffers[1])&&input;
 }
 
-/* Bind the stream's fixed pair on its first usable picture. The IOMMU
- * maps whole allocations, so their holds last through stream close. */
+static int dma_extent_valid(const struct umem_buf *b)
+{
+    return !((b->base|b->bytes)&4095u)&&b->bytes<=UINT32_MAX&&
+           b->base<=A733_IOMMU_PHYSICAL_LIMIT-b->bytes;
+}
+/* Hold both allocations through close. Only the CPU writes H.264 output. */
 static int prepare_buffers(const struct ve_slot *f,int jpeg)
 {
     const struct ss_video_encode_job *j=&f->job;
@@ -480,15 +484,12 @@ static int prepare_buffers(const struct ve_slot *f,int jpeg)
     if((!bound&&!os_large_hold(j->input_base,SS_ACCESS_READ,in))||
        !video_unit_span(in,j->input_base,j->input_offset,f->in_pages)){
         step=VE_STEP_ENCODE_INPUT;
-    }else if((!bound&&!os_large_hold(j->output_base,SS_ACCESS_READ|SS_ACCESS_WRITE,out))||
+    }else if((!bound&&!(jpeg?os_large_hold:os_large_cpu_hold)(j->output_base,SS_ACCESS_READ|SS_ACCESS_WRITE,out))||
              !video_unit_span(out,j->output_base,j->output_offset,f->out_cap)){
         step=VE_STEP_ENCODE_OUTPUT;detail=jpeg?0:j->output_bytes;
     }else if(bound){
         return 1;
-    }else if((in->buffer.base|in->buffer.bytes|out->buffer.base|out->buffer.bytes)&4095u||
-             in->buffer.bytes>UINT32_MAX||out->buffer.bytes>UINT32_MAX||
-             in->buffer.base+in->buffer.bytes>A733_IOMMU_PHYSICAL_LIMIT||
-             out->buffer.base+out->buffer.bytes>A733_IOMMU_PHYSICAL_LIMIT){
+    }else if(!dma_extent_valid(&in->buffer)||(jpeg&&!dma_extent_valid(&out->buffer))){
         detail=2;
     }else{
         const uint32_t in_bytes=(uint32_t)in->buffer.bytes,out_bytes=(uint32_t)out->buffer.bytes;
@@ -820,7 +821,7 @@ static int h264_prepare(struct ve_slot *f)
     if(h->allocated&&(j->width!=h->width||j->height!=h->height||j->stride!=h->stride||fmt-1u!=h->format))
         return refuse(VE_STEP_ENCODE_PARAMS,0x100u|j->width); /* one picture size per open */
     if(j->input_bytes<z.input)return refuse(VE_STEP_ENCODE_INPUT,2);
-    if(((j->input_offset|j->output_offset|j->output_bytes)&4095)||!j->output_bytes||j->input_base==j->output_base)
+    if((j->input_offset&4095)||!j->output_bytes||j->input_base==j->output_base)
         return refuse(VE_STEP_ENCODE_OUTPUT,3);
     if(j->output_bytes>A733_H264_ENCODE_MAX_RING_BYTES||
        (ve.stream.h264_picture_bytes&&j->output_bytes>ve.stream.h264_picture_bytes))
