@@ -521,9 +521,19 @@ static void case_extent_holds(void)
           "reuse the address before publishing a mapping", 0, 0);
     CHECK(umem_map(&ledger, &hold, &dev_ops, &scanout, 0, hold.bytes, UMEM_PROT_READ, &active_address) == UMEM_INVALID,
           "an old lookup cannot protect a replacement generation", 0, 0);
+    /* Free the last page of a bank into its free predecessor. Its cell is
+     * now available for a device mapping with matching high address bits. */
+    struct umem_request tail = req(UMEM_PAGE, 1);
+    tail.flags = UMEM_AT;
+    tail.base = DRAM_END - UMEM_PAGE;
+    struct umem_buf old;
+    CHECK(alloc_ready(tail, &old) == 0 && umem_free(&ledger, &old) == 0, "retire tail page", 0, 0);
+    scanout.next = (uint64_t)old.generation << 32;
     CHECK(umem_map(&ledger, &current, &dev_ops, &scanout, 0, current.bytes, UMEM_PROT_READ, &active_address) == 0 &&
           umem_map(&ledger, &current, &dev_ops, &pending, 0, current.bytes, UMEM_PROT_READ, &pending_address) == 0,
           "two uses of the same allocation hold it independently", 0, 0);
+    CHECK(umem_describe(&ledger, &old, &extent, NULL) == UMEM_STALE,
+          "device addresses cannot revive retired handles", active_address, old.generation);
     CHECK(umem_unmap(&ledger, &hold, &dev_ops, &scanout, active_address) != 0 &&
           umem_device_maps(&ledger, &current) == 2, "an old drop preserves the new mappings", 0, 0);
     CHECK(umem_free(&ledger, &current) == UMEM_BUSY &&

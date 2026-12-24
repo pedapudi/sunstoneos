@@ -28,11 +28,16 @@ struct ent {
 struct map_rec {
     uint8_t kind, unmapped;
     uint16_t prot;
+    /* Keep the retired extent generation zero across reuse. A lock-free
+     * describe can span the transition from an extent to a mapping. */
+    uint32_t reserved[3];
     uint64_t address, bytes;
     void *space;
     const struct umem_space_ops *ops;
     union umem_cell *next;
 };
+_Static_assert(offsetof(struct ent, generation) == offsetof(struct map_rec, reserved[2]),
+               "mappings must leave the extent generation clear");
 union umem_cell { uint8_t kind; struct ent e; struct map_rec m; };
 typedef union umem_cell C;
 
