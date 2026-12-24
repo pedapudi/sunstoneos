@@ -217,7 +217,9 @@ endmacro()
 sunstone_device(CAMERA "CSI camera and sensors" apps/os/camera.c drivers/camera/ov5640.c drivers/camera/ov5647.c)
 sunstone_device(DEINTERLACE "DI301 deinterlacer" apps/os/deinterlace.c)
 sunstone_device(PCIE "PCIe root port and NVMe" apps/os/pcie.c apps/os/nvme.c drivers/pci/a733_pcie_phy_table.c)
-sunstone_device(DISPLAY "External display outputs" apps/os/display.c apps/os/display-power.c drivers/display/sunstone_edid.c)
+sunstone_device(DISPLAY "External display outputs" apps/os/display.c apps/os/display-power.c
+  drivers/display/sunstone_edid.c drivers/display/sunstone_connector.c drivers/display/a733_display_modes.c
+  drivers/display/a733_dsi_phy.c drivers/display/a733_dsi_video.c drivers/display/a733_tcon_lcd.c)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 sunstone_device(BLUETOOTH "Bluetooth LE and Classic profiles"
   apps/os/bluetooth.c drivers/bluetooth/bt_h4.c drivers/bluetooth/bt_hci.c drivers/bluetooth/bt_le.c
@@ -535,7 +537,7 @@ list(APPEND os_sources ${os_added} ${os_network_task})
 list(REMOVE_DUPLICATES os_sources)
 add_library(sunstone-a733-os-core OBJECT EXCLUDE_FROM_ALL ${os_sources})
 target_compile_definitions(sunstone-a733-os-core INTERFACE ${os_omitted})
-set_property(SOURCE "${os_root}/apps/os/ssh-info.c"
+set_property(SOURCE "${os_root}/apps/os/ssh-info.c" "${os_root}/apps/os/audio.c"
   APPEND PROPERTY COMPILE_DEFINITIONS ${os_omitted})
 if(SUNSTONE_A733_BLUETOOTH_MEASURE)
   target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_A733_BLUETOOTH_MEASURE=1)

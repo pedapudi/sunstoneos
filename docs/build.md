@@ -60,8 +60,7 @@ line is still accepted. No reject file is written.
 
 The central `CMakeLists.txt` uses this function for every profile it includes.
 The standalone projects (`apps/latency`, `apps/latency-cost` and the
-`platform/a733-smp*` projects) include the same file. A host check exercises exact, offset and fuzzy application and checks
-the board-mode rule described below:
+`platform/a733-smp*` projects) include the same file. A host check exercises exact, offset and fuzzy patch application.
 
 ```sh
 PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH" \
@@ -222,9 +221,3 @@ The OS image composes its sources, options and USB host objects in
 `cmake/sunstone-os-core.cmake` on the cached eight-core platform. Its radio needs
 `SUNSTONE_RSN_DIR` to identify the authenticated supplicant source. Every OS image
 runs until it is stopped; `add_sunstone_image` takes only the application.
-
-`SUNSTONE_A733_DEINTERLACE` builds the standalone DI301 probe on the board target
-with the watchdog disabled, so it requires `SUNSTONE_BOARD_SUPERVISED=ON` on the
-command line; configuration stops before the board target is created when the
-profile is enabled without it. The camera, supervised-observer and GPU-render
-images were deleted on 2026-12-13 and 2026-12-14.

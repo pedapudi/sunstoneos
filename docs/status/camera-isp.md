@@ -46,8 +46,8 @@ and `1798132596513239814-5ad82864`.
 ## Open work
 
 1. Check whether exposure or gain falls as a fixed target brightens.
-   Use the automatic start API. The regular camera start used by
-   [vision-control](../../apps/vision-control/vision.c) uses fixed settings. Check sustained
+   [Vision-control](../../apps/vision-control/README.md#use-cam1) selects automatic
+   exposure with `csi` and fixed exposure with `fix`. Check sustained
    rates above VGA and buffer retirement after transport faults. CAM2
    and the OV5640 still need physical testing.
 2. Integrate ISP0 replay with an OS owner that controls TOP, ISP0, VIPP0

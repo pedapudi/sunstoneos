@@ -85,20 +85,15 @@ OPTIONS = {'freertos': 'FREERTOS_DIR', 'tinyusb': 'TINYUSB_DIR', 'rsn': 'SUNSTON
            'bt_sbc': 'SUNSTONE_BT_SBC_DIR'}
 
 
-def cmake_arguments(cache=CACHE, supervised=True, skip=()):
-    """-D arguments for any image: the dependency directories, the linker, the GPU firmware, the C and C++ runtimes and the supervised board
-    switch the board images need. skip names options (such as SUNSTONE_BT_SECURITY_DIR) that the caller sets itself; a skipped dependency
-    need not exist."""
+def cmake_arguments(cache=CACHE, skip=()):
+    """Return pinned build options. Skip dependencies supplied by the caller."""
     wanted = {name: option for name, option in OPTIONS.items() if option not in skip}
     found = locations(cache)
     absent = [(n, found[n][0], found[n][2]) for n in wanted if not (found[n][0].is_dir() if found[n][1] == 'directory' else found[n][0].is_file())]
     if absent:
         raise MissingDependency('image dependencies missing under %s:\n%s' % (
             cache, '\n'.join('  %s: %s\n    provide it with: %s' % item for item in absent)))
-    arguments = ['-D%s=%s' % (option, found[name][0]) for name, option in wanted.items()]
-    if supervised and 'SUNSTONE_BOARD_SUPERVISED' not in skip:
-        arguments.append('-DSUNSTONE_BOARD_SUPERVISED=ON')
-    return arguments
+    return ['-D%s=%s' % (option, found[name][0]) for name, option in wanted.items()]
 
 
 def host_path(cache=CACHE):

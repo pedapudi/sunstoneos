@@ -56,7 +56,7 @@ def command(source, build, extra, cache=dependencies.CACHE):
         given.add('SUNSTONE_RSN_DIR')
     if disabled('RADIO') or disabled('BLUETOOTH'):
         given.update(('SUNSTONE_BT_SECURITY_DIR', 'SUNSTONE_BT_SBC_DIR'))
-    arguments = dependencies.cmake_arguments(cache, supervised=True, skip=given)
+    arguments = dependencies.cmake_arguments(cache, skip=given)
     toolchain = [] if 'CMAKE_TOOLCHAIN_FILE' in given else ['-DCMAKE_TOOLCHAIN_FILE=%s' % (source / 'cmake/aarch64-clang.cmake')]
     return ['cmake', '-S', str(source), '-B', str(build), *toolchain, *arguments, *extra]
 

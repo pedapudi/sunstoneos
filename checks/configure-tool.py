@@ -114,7 +114,6 @@ def main():
               'SUNSTONE_BT_SBC_DIR': layout['bt_sbc'], 'CMAKE_TOOLCHAIN_FILE': source / 'cmake/aarch64-clang.cmake'}
     for option, path in expect.items():
         assert '-D%s=%s' % (option, path) in command, (option, path)
-    assert '-DSUNSTONE_BOARD_SUPERVISED=ON' in command
     passed.append('pinned dependency options precede the caller\'s options')
     # override
     shutil.rmtree(layout['freertos'])
