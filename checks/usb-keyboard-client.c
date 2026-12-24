@@ -150,22 +150,26 @@ static void *reader(void *unused)
 static void test(void *unused)
 {
     (void)unused;
+    struct ss_usb_storage_unit u;
     uint8_t sector[512];
-    /* With no mass-storage device attached the read answers at once and posts nothing; the call opened the host. */
-    assert(ss_storage_read(7,sector)==SS_USB_NO_DEVICE&&!atomic_load(&owner_notifications)&&atomic_load(&host_opens)==1);
-    /* A failed host answers its failure from the read and from the keyboard. */
+    /* With no mass-storage device attached the query answers at once and posts nothing; the call opened the host. */
+    assert(ss_usb_storage_info(0,&u)==SS_USB_NO_DEVICE&&!atomic_load(&owner_notifications)&&atomic_load(&host_opens)==1);
+    /* A failed host answers its failure from the query and from the keyboard. */
     host_failed=1;struct ss_key_report failed_report;
-    assert(ss_storage_read(7,sector)==SS_USB_HOST_FAILED&&ss_key_report(&failed_report)==SS_USB_HOST_FAILED);
+    assert(ss_usb_storage_info(0,&u)==SS_USB_HOST_FAILED&&ss_key_report(&failed_report)==SS_USB_HOST_FAILED);
     host_failed=0;atomic_store(&host_opens,1);
     board.host.msc_mounted=1;os_usb_service_connected(OS_USB_STORAGE);
-    assert(ss_storage_read(7,sector)==0);
+    assert(ss_usb_storage_info(0,&u)==0);serve();
+    assert(ss_usb_storage_info(0,&u)==1&&u.id==16&&u.block_bytes==sizeof(sector));
+    assert(atomic_exchange(&owner_notifications,0)==1&&atomic_exchange(&application_notifications,0)==1);
+    assert(ss_usb_storage_read(0,7,1,sector,sizeof(sector))==-1);
+    assert(ss_usb_storage_read(u.id,7,1,sector,sizeof(sector))==0);
     assert(atomic_exchange(&owner_notifications,0)==1);
     serve();assert(storage_submissions==1&&atomic_load(&storage.state)==STORAGE_READING);
     storage_complete=1;serve();assert(atomic_load(&storage.state)==STORAGE_DONE);
     assert(atomic_exchange(&application_notifications,0)==1);
-    assert(ss_storage_read(7,sector)==1);
+    assert(ss_usb_storage_read(u.id,7,1,sector,sizeof(sector))==1);
     for(unsigned i=0;i<512;++i)assert(sector[i]==0x5a);
-    struct ss_usb_storage_unit u;
     assert(ss_usb_storage_info(1,&u)==0);serve();
     assert(ss_usb_storage_info(1,&u)==1&&u.lun==1&&u.id==17&&u.block_bytes==512&&u.max_blocks==8);
     static uint8_t batch[4096];

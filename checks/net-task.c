@@ -1645,6 +1645,9 @@ static void test_link_loss_and_recovery(void)
     CHECK(!net_control_pending(net));
     net_echo(net, GW, got_dns, &dr, 130800302);
     CHECK(net_control_pending(net));
+    /* The application queues a broadcast while the device is stalled. Only DHCP
+     * can broadcast when transmission resumes without an address. */
+    CHECK(ss_sock_sendto(&cu, 0xffffffffu, 5051, "old", 3) == 3);
     dhcp_answer(6, NULL, 0, 130800303);
     net_query_cancel(net, &er);
     net_query_cancel(net, &dr);
@@ -1653,7 +1656,7 @@ static void test_link_loss_and_recovery(void)
     room = 64;
     net_pass(net, 130800303);
     CHECK(nframes == 1 && dhcp_sent_type() == 1);
-    CHECK(atomic_load(&cu.sh->tx_cons) == SS_RECORD_HEADER + 3 && !(ss_sock_status(&cu) & SS_ST_ERROR));
+    CHECK(atomic_load(&cu.sh->tx_cons) == 2 * (SS_RECORD_HEADER + 3) && !(ss_sock_status(&cu) & SS_ST_ERROR));
     /* A late reply must not send the queued echo from the withdrawn address. */
     arp_reply_from(GW + 1, 130800304);
     net_pass(net, 130800304);

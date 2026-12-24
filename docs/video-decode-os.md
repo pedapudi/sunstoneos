@@ -25,9 +25,9 @@ the power lifetime.
 Use `ss_video_decode_jpeg_result_until` to receive the packed pixels and
 their dimensions, byte count, status and timing in one request. Keep a
 separate writable result for each outstanding call. The owner fills it
-only on success, before serving the next request. The separate queries
-`ss_video_decode_done` and `ss_video_decode_fault` report the latest
-service records, which may belong to another task.
+only on success, before serving the next request. The separate query
+`ss_video_decode_fault` reports the latest service fault, which may
+belong to another task.
 
 Open and decode calls ending in `_until` take absolute system-counter
 deadlines in microseconds. Without a job deadline the owner waits for the

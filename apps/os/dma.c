@@ -94,7 +94,7 @@ static struct {
         atomic_uint phase, request;
         enum copy_req_op op;
         uint32_t src, dst, bytes;
-        unsigned claimed, was_opened;
+        unsigned was_opened;
         uint32_t saved_desc;
         uint64_t deadline_us;
     } copy;
@@ -357,19 +357,26 @@ static void copy_finish_req(int result)
     copy_wake();
 }
 
+/* Only the owner changes phase. READY, RUNNING and RESULT_OK hold the
+ * channel. Shutdown after a fault must leave its disposition intact. */
+static int copy_shutdown(enum copy_phase terminal)
+{
+    const unsigned phase = atomic_load_explicit(&dma.copy.phase, memory_order_relaxed);
+    if (phase == COPY_FAULT) return 1;
+    int ok = 1;
+    if (phase != COPY_CLOSED) {
+        if (phase == COPY_RUNNING) ok = os_dma0_ch_stop(DMA0_CH_COPY, dma.copy.saved_desc);
+        if (ok) ok = os_dma0_ch_release(DMA0_CH_COPY, dma.copy.saved_desc);
+    }
+    atomic_store_explicit(&dma.copy.phase, terminal, memory_order_release);
+    return ok;
+}
+
 static int dma_fault(unsigned step, uint32_t detail)
 {
     if (!atomic_exchange_explicit(&dma.failed, 1, memory_order_acq_rel)) {
         (void)dma_irq_disarm();
-        int ok = 1;
-        if (dma.copy.claimed) {
-            if (atomic_load_explicit(&dma.copy.phase, memory_order_relaxed) == COPY_RUNNING) {
-                if (!os_dma0_ch_stop(DMA0_CH_COPY, dma.copy.saved_desc)) ok = 0;
-            }
-            if (ok && !os_dma0_ch_release(DMA0_CH_COPY, dma.copy.saved_desc)) ok = 0;
-            dma.copy.claimed = 0;
-        }
-        atomic_store_explicit(&dma.copy.phase, COPY_FAULT, memory_order_release);
+        const int ok = copy_shutdown(COPY_FAULT);
         os_audio_on_dma_fault();
         dma.up = 0;
         if (dma.token.id) {
@@ -456,15 +463,7 @@ static int dma_close_all(void)
     copy_finish_req(-1);
     if (!dma.up && !dma.token.id && !dma.irq_started)
         return os_dma0_is_failed() ? (int)dma.contained : 1;
-    int ok = 1;
-    if (dma.copy.claimed) {
-        if (atomic_load_explicit(&dma.copy.phase, memory_order_relaxed) == COPY_RUNNING) {
-            if (!os_dma0_ch_stop(DMA0_CH_COPY, dma.copy.saved_desc)) ok = 0;
-        }
-        if (ok && !os_dma0_ch_release(DMA0_CH_COPY, dma.copy.saved_desc)) ok = 0;
-        dma.copy.claimed = 0;
-        atomic_store_explicit(&dma.copy.phase, COPY_CLOSED, memory_order_release);
-    }
+    int ok = copy_shutdown(COPY_CLOSED);
     if (!dma_irq_retire()) ok = 0;
     if (dma.up) {
         if (!verify_adopted()) ok = 0;
@@ -540,14 +539,13 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
             dma_fault(DMA_F_CH_CLAIM, DMA0_CH_COPY);
             return 0;
         }
-        dma.copy.claimed = 1;
         dma.copy.was_opened = 1;
         os_service_ready(OS_SERVICE_DMA);
         atomic_store_explicit(&dma.copy.phase, COPY_READY, memory_order_release);
         res = 1;
         break;
     case COPY_REQ_SUBMIT:
-        if (phase != COPY_READY || !dma.copy.claimed) break;
+        if (phase != COPY_READY) break;
         {
             const uint32_t alignment = dma.copy.src | dma.copy.dst | dma.copy.bytes;
             const unsigned width = (alignment & 1u) ? 1 : (alignment & 2u) ? 2 : 4;
@@ -582,12 +580,11 @@ static int copy_step(int irq_event, int *active_out, uint64_t *deadline_out)
         res = 1;
         break;
     case COPY_REQ_CLOSE:
-        if (phase != COPY_READY || !dma.copy.claimed) break;
+        if (phase != COPY_READY) break;
         if (!os_dma0_ch_release(DMA0_CH_COPY, dma.copy.saved_desc)) {
             dma_fault(DMA_F_CH_STOP, 3);
             return 0;
         }
-        dma.copy.claimed = 0;
         atomic_store_explicit(&dma.copy.phase, COPY_CLOSED, memory_order_release);
         res = 1;
         break;

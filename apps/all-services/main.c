@@ -651,8 +651,8 @@ static int capture_poll(struct capture *c, int start)
 }
 
 /* --- USB host: each class through its own call ------------------------------------------------------------------ */
-/* Storage reads sectors 0..USB_SECTORS-1 in turn, one at a time. Every mass-storage device has those 32 KiB, and the
- * application never writes the device, so a sector's second and later reads must hash as its first did. The input
+/* Compare repeated reads of the first USB_SECTORS logical blocks on the same unit. Bind to the first readable
+ * unit until a read fails or it detaches. A replacement gets its own hashes even if its USB address is reused. The input
  * queue holds USB_EVENTS events: a boot-protocol device reports at most every 1 ms (a 1 ms interrupt interval), and the
  * main task is away at most one 100 ms wait, so 128 cover it with room. The serial identity is read once a second; the
  * camera's frames are released as soon as they are acquired (one published frame, the default the first acquire
@@ -662,11 +662,12 @@ static int capture_poll(struct capture *c, int start)
 #define USB_EVENTS 128u
 struct usb {
     uint32_t sector, failed_row;
-    int reading;
-    uint64_t started, next_identity, attachment;
+    int pending;
+    struct ss_usb_storage_unit unit;
+    uint64_t hash_id, started, next_identity, attachment;
     uint32_t hash[USB_SECTORS];
     uint8_t seen[USB_SECTORS];
-    uint8_t data[512];
+    uint8_t data[4096];  /* one block up to the USB host transfer limit */
 };
 static uint32_t fnv(const uint8_t *data, size_t bytes)
 {
@@ -680,44 +681,52 @@ static void usb_open(struct usb *u)
     u->failed_row = UINT32_MAX;
     if (ss_input_open(USB_EVENTS) != 1) out.worker[W_USB].state = W_NOT_AVAILABLE;
 }
-/* 1 while a storage read is in flight. */
+/* 1 while a storage query or read is in flight. */
 static int usb_poll(struct usb *u, int start, uint64_t at)
 {
     struct usb_totals *t = &out.usb;
     struct row *r = row_at(at);
-    if (u->reading) {
-        const int got = ss_storage_read(u->sector, u->data);
+    /* Collect a pending request and post the next one without waiting another poll interval. */
+    while (u->pending || (start && active(W_USB) && u->failed_row != out.rows)) {
+        if (!u->pending) u->started = now();
+        const int query = !u->unit.id;
+        const int got = query ? ss_usb_storage_info(0, &u->unit)
+                              : ss_usb_storage_read(u->unit.id, u->sector, 1, u->data, u->unit.block_bytes);
         if (!got) {
-            if (at - u->started > JOB_TIMEOUT_US) { u->reading = 0; ++t->storage_failures; fail(W_USB, 3 | u->sector << 8); }
-            return u->reading;
+            if (u->pending && at - u->started > JOB_TIMEOUT_US) {
+                u->pending = 0;
+                ++t->storage_failures;
+                fail(W_USB, 3 | u->sector << 8);
+            } else u->pending = 1;
+            break;
         }
-        u->reading = 0;
-        if (got == SS_USB_NO_DEVICE) u->failed_row = out.rows;  /* no stick: asked again in the next row */
-        else if (got < 0) {
-            /* Counted, then tried again in the next row, not every pass. */
-            ++t->storage_failures;
+        u->pending = 0;
+        if (got == SS_USB_HOST_FAILED) { fail(W_USB, 6); return 0; }
+        if (got < 0 || u->unit.block_bytes > sizeof u->data) {
+            if (got != SS_USB_NO_DEVICE) ++t->storage_failures;
+            u->unit.id = 0;
             u->failed_row = out.rows;
-        } else {
-            const uint32_t took = clip32(now() - u->started), h = fnv(u->data, sizeof u->data);
-            if (u->seen[u->sector] && u->hash[u->sector] != h) { ++t->storage_mismatches; fail(W_USB, 4 | u->sector << 8); }
-            u->seen[u->sector] = 1;
-            u->hash[u->sector] = h;
-            ++t->storage_reads;
-            t->storage_bytes += sizeof u->data;
-            raise_to(&t->storage_max_us, took);
-            if (r) r->usb_reads = saturate16(r->usb_reads + 1u);
-            u->sector = (u->sector + 1) % USB_SECTORS;
+            break;
         }
+        if (query) {
+            if (u->hash_id != u->unit.id) {
+                u->hash_id = u->unit.id;
+                u->sector = 0;
+                memset(u->seen, 0, sizeof u->seen);
+            }
+            continue;
+        }
+        const uint32_t took = clip32(now() - u->started), h = fnv(u->data, u->unit.block_bytes);
+        if (u->seen[u->sector] && u->hash[u->sector] != h) { ++t->storage_mismatches; fail(W_USB, 4 | u->sector << 8); }
+        u->seen[u->sector] = 1;
+        u->hash[u->sector] = h;
+        ++t->storage_reads;
+        t->storage_bytes += u->unit.block_bytes;
+        raise_to(&t->storage_max_us, took);
+        if (r) r->usb_reads = saturate16(r->usb_reads + 1u);
+        if (++u->sector == USB_SECTORS || u->sector == u->unit.blocks) u->sector = 0;
     }
     if (!active(W_USB)) return 0;
-    if (start && u->failed_row != out.rows) {
-        u->started = now();
-        const int got = ss_storage_read(u->sector, u->data);
-        if (got == SS_USB_HOST_FAILED) { fail(W_USB, 6); return 0; }  /* the host failed: no device will attach */
-        if (got == SS_USB_NO_DEVICE) u->failed_row = out.rows;
-        else if (got < 0) { ++t->storage_failures; u->failed_row = out.rows; }
-        else u->reading = 1;  /* a 1 here is collected by the next pass's repeated call */
-    }
     {
         struct ss_input_event event;
         while (ss_input_event(&event) == 1) ++t->input_events;
@@ -739,7 +748,7 @@ static int usb_poll(struct usb *u, int start, uint64_t at)
             if (ss_usb_camera_release(frame.token) != 1) { ++t->camera_failures; fail(W_USB, 5); }
         }
     }
-    return u->reading;
+    return u->pending;
 }
 static void usb_close(void)
 {

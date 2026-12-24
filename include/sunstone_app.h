@@ -362,8 +362,6 @@ struct ss_usb_storage_unit {
 };
 int ss_usb_storage_info(unsigned index, struct ss_usb_storage_unit *unit);
 int ss_usb_storage_read(uint64_t id, uint32_t lba, unsigned count, void *data, size_t bytes);
-/* Read one sector of the first readable unit if its blocks are 512 bytes. */
-int ss_storage_read(uint64_t sector, uint8_t data[512]);
 /* USB keyboard: the next boot-protocol report. 1 copied, 0 none, -1 ended, SS_USB_NO_DEVICE without a keyboard. */
 struct ss_key_report {
     uint64_t attachment, sequence;

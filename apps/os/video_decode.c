@@ -17,7 +17,7 @@
 #define VD_MAX_INPUT UINT32_C(0x1000000)
 #define VD_GUARD 4096u     /* an unmapped page on each side of every decoder buffer, in memory and in device addresses */
 /* The application's calls, dispatched by a direct call on their kind (apps/os/device-owner.h). */
-enum {CALL_OPEN,CALL_CLOSE,CALL_DECODE,CALL_DONE,CALL_SEQUENCE};
+enum {CALL_OPEN,CALL_CLOSE,CALL_DECODE,CALL_SEQUENCE};
 struct vd_call {const void *job;uint64_t deadline;void *out;unsigned codec;};
 /* The binding's open, cancel and close, which the shared open and close call (apps/os/video-unit.h). */
 static int open_binding(void *b,uint64_t d){return a733_video_decoder_open(b,d);}
@@ -577,10 +577,7 @@ static int do_decode(const struct vd_call *c,unsigned sequence)
         }
 #endif
 #ifdef SUNSTONE_VDEC_JPEG
-        if(!sequence){
-            r=decode_pixels(src,dst);
-            if(r==1&&c->out)*(struct ss_video_decode_done *)c->out=vd.done;
-        }
+        if(!sequence)r=decode_pixels(src,dst);
 #endif
     }
     const int dropped=os_large_drop(&out);
@@ -675,10 +672,7 @@ static int dispatch(unsigned call,void *arg)
 #ifdef SUNSTONE_VDEC_JPEG
     case CALL_DECODE:
         if(phase()==VU_OPEN)r=do_decode(c,0);
-        break;
-    case CALL_DONE:
-        r=vd.done.magic==SS_VIDEO_DECODE_DONE_MAGIC;
-        if(r)*(struct ss_video_decode_done *)c->out=vd.done;
+        if(r==1)*(struct ss_video_decode_done *)c->out=vd.done;
         break;
 #endif
     }
@@ -764,16 +758,6 @@ int ss_video_decode_sequence_until(const struct ss_video_decode_sequence *job,
 int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job,struct ss_video_decode_done *out,
                                       uint64_t deadline_us)
 {return job&&out?call(CALL_DECODE,job,out,deadline_us,0):-1;}
-int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job,uint64_t deadline_us)
-{return job?call(CALL_DECODE,job,NULL,deadline_us,0):-1;}
-int ss_video_decode_jpeg(const struct ss_video_decode_jpeg *job)
-{return ss_video_decode_jpeg_until(job,0);}
-int ss_video_decode_done(struct ss_video_decode_done *out)
-{
-    if(!serving()||!out)return -1;
-    struct vd_call c={.out=out};
-    return os_owner_call(&owner,CALL_DONE,&c);
-}
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE
 int vdec_check_record(struct vdec_check_record *out)
 {

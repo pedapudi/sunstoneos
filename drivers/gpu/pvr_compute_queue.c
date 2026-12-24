@@ -335,7 +335,10 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
      * RCpc LDAPR. */
     atomic_store_explicit(&q->fast.locked, 0, memory_order_seq_cst);
 #ifdef SUNSTONE_A733_OS
-    if (atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_seq_cst))
+    /* The seq_cst load pairs with the worker's locked recheck. Only a
+     * contended unlock needs to claim the wake from other unlockers. */
+    if (atomic_load_explicit(&q->owner_waiting, memory_order_seq_cst) &&
+        atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_seq_cst))
         xTaskNotifyGive(q->service->worker);
     /* A pending fence has its own IRQ or recovery wake. Only enter the
      * scheduler critical section for contention or an already ready fence. */
@@ -751,7 +754,11 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
         if (++index == q->fast.capacity) index = 0;
     }
     struct pvr_compute_queue_client *owner = &q->clients[client];
-    if (!atomic_fetch_add(&owner->client_owed, staged))
+    /* The transport lock serializes submit and collect. Readers outside
+     * the lock still need the atomic publication of the new count. */
+    const unsigned owed = atomic_load_explicit(&owner->client_owed, memory_order_relaxed);
+    atomic_store(&owner->client_owed, owed + staged);
+    if (!owed)
         atomic_store_explicit(&owner->pending, q->timeline_serial + 1, memory_order_release);
     if (q->transport_owner) atomic_fetch_add(&q->transport_owner->attached_owed, staged);
     atomic_store(&owner->sequence, last_sequence);

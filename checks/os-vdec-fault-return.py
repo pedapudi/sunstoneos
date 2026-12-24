@@ -40,8 +40,8 @@ it comes among the CCU writes:
 From an OPEN service the owner runs the JPEG executor, binding and INTID 81 handler. The linked ledger owns application
 memory. Hooks provide the private allocations and IOMMU operations. The decoder model sets completion at the trigger and fills the planes
 at the programmed stride before the handler runs.
-- decode-runs: a short destination leaves the reply untouched. Two requests receive separate replies, which must
-  survive the next submission. A third requests the latest answer separately. Each picture must match the pinned
+- decode-runs: a short destination leaves the reply untouched. Each request receives a separate reply that must
+  survive subsequent submissions. Each picture must match the pinned
   reference and its digest. The check covers mapping growth, cache operations, fault scans, interrupt masking,
   register writes and detach before clock shutdown. The fourth picture needs a fresh attach after a clean close
   and a modeled clock and power restart, even when the same IOVAs and pages are reused.
@@ -726,9 +726,8 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         uc.mem_write(REGIONS + 0x100000, b'\x5a' * host.PIXELS)
         set_job(input_bytes=len(source))
         deadline = state['time'] + 240_000
-        # Two callers keep their own replies. The third uses the separate latest-answer query.
         reply = replies + len(expected_replies)
-        post('CALL_DECODE', deadline, JOB, reply if frame != 3 else 0)
+        post('CALL_DECODE', deadline, JOB, reply)
         state['slice_done'] = False
         call(task, 0, stack=STACKS + 0x40000)
         expected = [] if mode == 'unattached' else [1, 4] if frame == 4 else [1]
@@ -795,11 +794,6 @@ def decode_run_case(uc, image, layout, enums, state, put, get, ret, call, enter,
         done_sha = bytes(uc.mem_read(vd + layout['done.sha256'], 32)).hex()
         if answer() != (1, 1):
             problems.append(f'frame {frame} must be answered 1: {answer()}, {fault_words()}')
-        if frame == 3:
-            post('CALL_DONE', out=reply)
-            call(task, 0, stack=STACKS + 0x40000)
-            if answer() != (1, 1):
-                problems.append('latest-answer query failed')
         expected_replies.extend(uc.mem_read(vd + layout['done'], host.DONE_SIZE))
         if uc.mem_read(replies, len(expected_replies)) != expected_replies:
             problems.append(f'frame {frame} caller replies differ from completed frames')

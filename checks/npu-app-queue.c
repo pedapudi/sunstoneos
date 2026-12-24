@@ -22,7 +22,6 @@ static int sequence_answer=1;
 static struct npu_queue native_queue;
 static struct npu_queue_command native_command[3];
 static struct npu_queue_job native_job;
-static struct npu_queue_fence native_fence;
 static uintptr_t task=1;
 static unsigned identities,core_checks;
 static struct ss_npu_fence injected;
@@ -81,13 +80,12 @@ static int start(void *c,unsigned h,uint64_t seq,uint64_t after,uint64_t timeout
     assert(completed_ranges==cache_calls);
     (void)c;assert(!running&&h&&h<=2+(native_command[2].owner!=NULL)&&seq==starts+1&&after<seq&&timeout==100);
     struct npu_queue_fence dep=after?(struct npu_queue_fence){&native_queue,after}:(struct npu_queue_fence){0};
-    return npu_queue_submit(&native_queue,&native_job,&native_command[h-1],dep,timeout,&native_fence);
+    return npu_queue_submit(&native_queue,&native_job,&native_command[h-1],dep,timeout,&native_job.fence);
 }
 static int finish(void *c,uint64_t seq)
 {
     (void)c;assert(!running&&seq==finishes+1);++finishes;
-    return native_fence.value==seq&&npu_queue_fence_status(&native_queue,native_fence)==1&&
-        npu_queue_release(&native_queue,&native_job)?1:-1;
+    return native_job.fence.value==seq&&npu_queue_release(&native_queue,&native_job)?1:-1;
 }
 static void cache(void *c,uintptr_t addr,size_t bytes)
 {

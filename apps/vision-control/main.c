@@ -10,6 +10,7 @@
 #include "task.h"
 #include <errno.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum { FPS = 30, FRAMES = 60 * FPS, PERIOD = 24000000 / FPS };
@@ -27,9 +28,9 @@ static struct vision_report {
 _Static_assert(offsetof(struct vision_report, control) == 176, "host.py header");
 const uint32_t ss_result_bytes = sizeof(report);
 struct control_report *const control_result = &report.control;
-static struct {
+static struct references {
     uint8_t tensor[2][VISION_BYTES], output[2][2];
-} refs;
+} *refs;
 
 static TaskHandle_t main_task, camera, controller;
 static StaticTask_t camera_tcb, control_tcb;
@@ -82,17 +83,16 @@ static void control_worker(void *arg)
     vTaskSuspend(NULL);
 }
 
-static int frame(uint8_t *input, unsigned slot, uint64_t due)
+static int frame(uint8_t *input, unsigned slot, uint64_t due, const struct references *check)
 {
-    int check = !report.live || !due;
     unsigned index = check ? slot & 1 : 0;
     uint64_t wake = ss_counter_ticks(), decoded = wake, scaled = wake;
-    if (check || report.live != CSI) { /* CSI packs the tensor before releasing the frame. */
+    if (report.live != CSI) { /* CSI packs the tensor before releasing the frame. */
         report.vision = vision_frame(index, input, &decoded, &scaled);
         if (report.vision != 1) return 0;
     }
-    const uint8_t *reference = refs.tensor[index];
-    if (check && memcmp(input, reference, VISION_BYTES)) {
+    const uint8_t *reference = check ? check->tensor[index] : NULL;
+    if (reference && memcmp(input, reference, VISION_BYTES)) {
         for (unsigned i = 0; i < VISION_BYTES; ++i) {
             if (input[i] == reference[i]) continue;
             report.offset = i;
@@ -105,15 +105,15 @@ static int frame(uint8_t *input, unsigned slot, uint64_t due)
     }
     uint64_t checked = ss_counter_ticks();
     uint8_t actual[2];
-    report.infer = infer_run(check ? refs.output[index] : NULL, actual);
+    report.infer = infer_run(check ? check->output[index] : NULL, actual);
     uint64_t end = ss_counter_ticks();
-    if (!report.infer) {
-        report.expected = refs.output[index][0] << 8 | refs.output[index][1];
+    if (!report.infer && check) {
+        report.expected = check->output[index][0] << 8 | check->output[index][1];
         report.actual = actual[0] << 8 | actual[1];
     }
     if (report.infer != 1) return 0;
+    if (!due) return 1;
     if (!check) report.last_output = actual[0] << 8 | actual[1];
-    if (!due) return 1; /* Warm both paths before starting the release clock. */
     if (end - due > report.worst) {
         report.worst_slot = slot;
         report.worst = end - due;
@@ -139,7 +139,7 @@ static void stream(uint8_t *input, struct capture last, uint64_t start)
         if (!got && until == end) break;
         if (got != 1) {
             report.vision = got ? got : -19;
-        } else if (frame(input, i, last.completed_us * 24)) {
+        } else if (frame(input, i, last.completed_us * 24, NULL)) {
             if (report.sequence) report.gaps += last.sequence - report.sequence - 1;
             report.sequence = last.sequence;
             report.assembled_us = last.completed_us;
@@ -151,6 +151,14 @@ static void stream(uint8_t *input, struct capture last, uint64_t start)
     }
 }
 
+static int prime(struct capture *first, uint8_t *input)
+{
+    uint64_t timeout = first->sequence ? 1000000 : 5000000;
+    int got = vision_capture(first, input, 0, ss_counter_ticks() / 24 + timeout);
+    report.vision = got ? got : -19;
+    return report.vision == 1;
+}
+
 static void camera_worker(void *arg)
 {
     (void)arg;
@@ -160,16 +168,12 @@ static void camera_worker(void *arg)
     if (report.infer != 1) goto close_infer;
     report.vision = vision_open(report.live);
     if (report.vision != 1) goto close_camera;
-    for (; report.warmed < 2; ++report.warmed)
-        if (!frame(input, report.warmed, 0)) goto close_camera;
     struct capture first = {0};
-    if (report.live) {
-        int got = vision_capture(&first, input, 0, ss_counter_ticks() / 24 + 5000000);
-        if (got != 1) {
-            report.vision = got ? got : -19;
-            goto close_camera;
-        }
+    for (; report.warmed < 2; ++report.warmed) {
+        if (report.live == CSI && !prime(&first, input)) goto close_camera;
+        if (!frame(input, report.warmed, 0, refs)) goto close_camera;
     }
+    if (report.live == UVC && !prime(&first, input)) goto close_camera;
     signal_main(READY);
     uint64_t start = start_time();
     if (report.live) {
@@ -183,7 +187,7 @@ static void camera_worker(void *arg)
         } else if (ss_counter_ticks() >= due + PERIOD) {
             ++report.dropped; /* Never queue a stale frame behind the current release. */
             continue;
-        } else if (frame(input, i, due)) continue;
+        } else if (frame(input, i, due, refs)) continue;
         ++report.failed;
         break;
     }
@@ -211,8 +215,6 @@ void vision_control_init(void)
 void vision_control_main(void)
 {
     main_task = xTaskGetCurrentTaskHandle();
-    if (!load_input("/input/refs", &refs, sizeof(refs)) ||
-        !memcmp(refs.tensor[0], refs.tensor[1], VISION_BYTES)) ss_fail(0x904);
     int marker = ss_file_stat("/input/camera", NULL, NULL);
     if (marker != -ENOENT) {
         char mode[4];
@@ -220,6 +222,11 @@ void vision_control_main(void)
         if (!memcmp(mode, "uvc\n", 4)) report.live = UVC;
         else if (!memcmp(mode, "csi\n", 4)) report.live = CSI;
         else ss_fail(0x907);
+    }
+    if (report.live != CSI) {
+        refs = malloc(sizeof(*refs));
+        if (!refs || !load_input("/input/refs", refs, sizeof(*refs)) ||
+            !memcmp(refs->tensor[0], refs->tensor[1], VISION_BYTES)) ss_fail(0x904);
     }
     const uint64_t deadline = ss_counter_ticks() + 240000000;
     while (!ss_clock_ready() || ss_throttled()) {
@@ -249,6 +256,7 @@ void vision_control_main(void)
         }
     }
     report.gpu_closed = gpu_close();
+    free(refs);
     ss_finish(&report, sizeof(report));
 }
 

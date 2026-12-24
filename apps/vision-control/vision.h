@@ -10,7 +10,7 @@ enum { REPLAY, UVC, CSI };
 /* One session per run. Close once after any open attempt. Stop on the first failure.
  * Each call returns 1 on success or a negative error code. */
 int vision_open(int live);
-/* After warmup, replace JPEG 0 (USB) or fill the tensor directly (CSI).
+/* Replace JPEG 0 (USB) or fill the tensor directly (CSI).
  * Use USB assembly time or CSI delivery time in [from_us, until_us).
  * Return 0 at the end of the window. Release the frame before returning. */
 struct capture {

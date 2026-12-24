@@ -111,14 +111,14 @@ static struct os_audio_state {
     /* Active run tracking (owner task only). */
     unsigned run, slot;
     enum { TX_MORE, TX_LAST, TX_DRAIN } tx_phase;
-    uint64_t first, frames, period_deadline_us;
+    uint64_t frames, period_deadline_us;
     uint32_t pkg_last;
     uint64_t packages, raw_next, cyclic_since_us, cyclic_obs_us, cyclic_window_us;
 
     /* Client stream handshakes. */
     atomic_uint requested, halted, stopped, failed;
     _Atomic uint64_t written, released;
-    uint64_t read, base;
+    uint64_t read;
     struct os_audio_period *ring;
     _Atomic(TaskHandle_t) waiter;
     uint32_t tx_bytes, tx_period_bytes, tx_last_bytes;
@@ -129,7 +129,6 @@ static struct os_audio_state {
         atomic_uint opened, request, done;
         size_t bytes;
         unsigned active, sequence;
-        uint64_t first_written;
     } capture;
 } *audio;
 
@@ -652,22 +651,28 @@ static int arm_finite_slot(unsigned slot)
     return 1;
 }
 
-/* Single-copy delivery of one completed period into the client buffer and optional ring. */
-static void deliver_period(const uint8_t *src, uint64_t first_frame, uint64_t before_us, uint64_t after_us)
+/* Copy only into a released slot. Cyclic DMA must pass a second position
+ * check before the client can see the copy. */
+static uint8_t *copy_period(const uint8_t *src, uint64_t n)
 {
-    const uint64_t n = atomic_load_explicit(&audio->written, memory_order_relaxed);
-    if (n - atomic_load_explicit(&audio->released, memory_order_acquire) < audio->client.periods) {
-        const size_t idx = (size_t)((n - audio->first) % audio->client.periods);
-        uint8_t *dst = audio->client.buffer + idx * audio->client.period_bytes;
-        memcpy(dst, src, audio->client.period_bytes);
+    if (n - atomic_load_explicit(&audio->released, memory_order_acquire) >= audio->client.periods)
+        return NULL;
+    uint8_t *dst = audio->client.buffer + (n % audio->client.periods) * audio->client.period_bytes;
+    return memcpy(dst, src, audio->client.period_bytes);
+}
+
+static void publish_period(uint8_t *dst, uint64_t n, uint64_t before_us, uint64_t after_us)
+{
+    if (dst) {
         if (audio->ring) {
-            audio->ring[idx] = (struct os_audio_period){
+            audio->ring[n % audio->client.periods] = (struct os_audio_period){
                 dst, audio->client.period_bytes, audio->period_frames,
-                first_frame, before_us, after_us,
+                audio->frames, before_us, after_us,
             };
         }
         atomic_store_explicit(&audio->written, n + 1u, memory_order_release);
     }
+    audio->frames += audio->period_frames;
 }
 
 static void finish_run(void)
@@ -690,16 +695,6 @@ static void finish_run(void)
         atomic_store_explicit(&audio->capture.done, audio->capture.sequence, memory_order_release);
     }
     audio_wake();
-}
-
-static int run_should_stop(void)
-{
-    if (atomic_load_explicit(&audio->halted, memory_order_acquire) == audio->run) return 1;
-    if (audio->capture.active) {
-        const uint64_t got = atomic_load_explicit(&audio->written, memory_order_relaxed) - audio->capture.first_written;
-        if (got >= audio->client.periods) return 1;
-    }
-    return 0;
 }
 
 /* --- cyclic RX progress and direct single-copy guard ---------------------------------------------------------------- */
@@ -768,14 +763,7 @@ static void step_cyclic(int irq_event)
         }
         os_dma0_barrier();
         const uint64_t n = atomic_load_explicit(&audio->written, memory_order_relaxed);
-        const int deliver = n - atomic_load_explicit(&audio->released, memory_order_acquire) < audio->client.periods;
-        size_t idx = 0;
-        uint8_t *dst = NULL;
-        if (deliver) {
-            idx = (size_t)((n - audio->first) % audio->client.periods);
-            dst = audio->client.buffer + idx * audio->client.period_bytes;
-            memcpy(dst, src, audio->client.period_bytes);
-        }
+        uint8_t *dst = copy_period(src, n);
         os_dma0_barrier();
         if (!cyclic_progress() || audio->packages > audio->raw_next + PERIODS - 2u ||
             !cyclic_rx_position() || (os_dma0_ch_rd(DMA0_CH_AUDIO, A733_DMA_REG_PENDING) & ~3u) ||
@@ -785,18 +773,12 @@ static void step_cyclic(int irq_event)
         }
         const uint64_t after_us = os_owner_now_us();
         if (before_us > after_us) { (void)audio_fault(AUD_F_CYCLIC, 0x400u); return; }
-        if (deliver) {
-            if (audio->ring) {
-                audio->ring[idx] = (struct os_audio_period){
-                    dst, audio->client.period_bytes, audio->period_frames,
-                    audio->frames, before_us, after_us,
-                };
-            }
-            atomic_store_explicit(&audio->written, n + 1u, memory_order_release);
-        }
+        publish_period(dst, n, before_us, after_us);
         ++audio->raw_next;
-        audio->frames += audio->period_frames;
-        if (run_should_stop()) { finish_run(); return; }
+        if (atomic_load_explicit(&audio->halted, memory_order_acquire) == audio->run) {
+            finish_run();
+            return;
+        }
     }
 }
 
@@ -936,9 +918,9 @@ static void step_finite(int irq_event)
     }
 
     const uint64_t n = atomic_load_explicit(&audio->written, memory_order_relaxed);
-    const int will_deliver = n - atomic_load_explicit(&audio->released, memory_order_acquire) < audio->client.periods;
-    const int will_finish = (atomic_load_explicit(&audio->halted, memory_order_acquire) == audio->run) ||
-        (audio->capture.active && (n + (uint64_t)(will_deliver != 0) - audio->capture.first_written >= audio->client.periods));
+    /* A scalar capture owns the entire window until the last period. */
+    const int will_finish = atomic_load_explicit(&audio->halted, memory_order_acquire) == audio->run ||
+        (audio->capture.active && n + 1u == audio->client.periods);
 
     /* Arm the next DMA slot before copying the completed period so the RX FIFO drains immediately. */
     if (!will_finish) {
@@ -948,14 +930,22 @@ static void step_finite(int irq_event)
         }
     }
 
-    const uint64_t first_frame = audio->frames;
-    audio->frames += audio->period_frames;
-    deliver_period(src, first_frame, before_us, after_us);
-
+    uint8_t *dst = copy_period(src, n);
+    publish_period(dst, n, before_us, after_us);
     if (will_finish) finish_run();
 }
 
 /* --- shared owner-task hooks (called by apps/os/dma.c) -------------------------------------------------------------- */
+/* The previous run has stopped. Starting a new one releases all of its
+ * periods and publishes zero-based indices to the owner. */
+static void queue_run(unsigned run)
+{
+    audio->read = 0;
+    atomic_store_explicit(&audio->written, 0, memory_order_relaxed);
+    atomic_store_explicit(&audio->released, 0, memory_order_relaxed);
+    atomic_store_explicit(&audio->requested, run, memory_order_release);
+}
+
 int os_audio_has_pending_work(void)
 {
     if (!audio || os_audio_failed()) return 0;
@@ -977,14 +967,9 @@ void os_audio_owner_step(int irq_event, int *active_out, uint64_t *deadline_out)
     if (!audio->running && atomic_load_explicit(&audio->capture.opened, memory_order_acquire) && !audio->capture.active) {
         const unsigned seq = atomic_load_explicit(&audio->capture.request, memory_order_acquire);
         if (seq > audio->capture.sequence) {
-            const uint64_t n = atomic_load_explicit(&audio->written, memory_order_relaxed);
-            audio->read = audio->base = n;
-            atomic_store_explicit(&audio->released, n, memory_order_release);
-            audio->capture.first_written = n;
             audio->capture.sequence = seq;
             audio->capture.active = 1;
-            const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed) + 1u;
-            atomic_store_explicit(&audio->requested, run, memory_order_release);
+            queue_run(audio->run + 1u);
         }
     }
 
@@ -997,7 +982,6 @@ void os_audio_owner_step(int irq_event, int *active_out, uint64_t *deadline_out)
             audio_wake();
             return;
         }
-        audio->first = atomic_load_explicit(&audio->written, memory_order_relaxed);
         if (!local_open_and_start()) return;
         *active_out = 1;
         *deadline_out = audio->period_deadline_us;
@@ -1161,10 +1145,7 @@ int os_audio_stream_start(void)
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
     if (atomic_load_explicit(&audio->stopped, memory_order_acquire) != run)
         return atomic_load_explicit(&audio->halted, memory_order_relaxed) == run ? 0 : 1;
-    const uint64_t n = atomic_load_explicit(&audio->written, memory_order_acquire);
-    audio->read = audio->base = n;
-    atomic_store_explicit(&audio->released, n, memory_order_release);
-    atomic_store_explicit(&audio->requested, run + 1u, memory_order_release);
+    queue_run(run + 1u);
     os_dma0_notify();
     return os_audio_failed() ? -1 : 1;
 }
@@ -1300,7 +1281,7 @@ int os_audio_stream_read(struct os_audio_period *out)
     if (!audio || os_audio_failed() || !out || !audio->ring) return -1;
     const uint64_t n = atomic_load_explicit(&audio->written, memory_order_acquire);
     if (audio->read == n) return 0;
-    *out = audio->ring[(audio->read - audio->base) % audio->client.periods];
+    *out = audio->ring[audio->read % audio->client.periods];
     ++audio->read;
     return 1;
 }

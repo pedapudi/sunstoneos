@@ -362,8 +362,7 @@ static void keyboard_publish(void)
     atomic_store_explicit(&keyboard.ready,state,memory_order_release);
     if(published)os_application_usb_changed();
 }
-/* A zero count queries by index. A read names an attachment, except for
- * ss_storage_read which selects the first unit when the owner takes it. */
+/* A zero count queries by index. A read names a logical unit on a specific attachment. */
 static int storage_request(uint64_t id,uint32_t lba,unsigned count,void *data,size_t bytes)
 {
     if(!data||bytes>sizeof(storage.data)||os_application_live()<0||os_stop_requested())return -1;
@@ -397,8 +396,6 @@ int ss_usb_storage_info(unsigned index,struct ss_usb_storage_unit *unit)
 {return storage_request(0,index,0,unit,0);}
 int ss_usb_storage_read(uint64_t id,uint32_t lba,unsigned count,void *data,size_t bytes)
 {return id&&count&&bytes?storage_request(id,lba,count,data,bytes):-1;}
-int ss_storage_read(uint64_t sector,uint8_t data[512])
-{return sector<=UINT32_MAX?storage_request(0,sector,1,data,512):-1;}
 int ss_key_report(struct ss_key_report *report)
 {
     if(!report||os_application_live()<0||os_stop_requested())return -1;
@@ -464,11 +461,9 @@ static void serve(void)
     struct a733_usb2_native *n=&board.host;
     unsigned state=atomic_load_explicit(&storage.state,memory_order_acquire);
     if(state==STORAGE_POSTED){
-        uint64_t id=storage.id;
-        if(!id&&a733_usb2_unit(n,storage.count?0:storage.lba,&storage.unit))id=storage.unit.id;
-        if(!id||!n->msc_mounted)state=STORAGE_ABSENT;
-        else if(!storage.count)state=STORAGE_DONE;
-        else if(!a733_usb2_read_blocks(n,id,storage.lba,storage.count,storage.bytes,A733_USB2_NO_DEADLINE))
+        if(!n->msc_mounted)state=STORAGE_ABSENT;
+        else if(!storage.count)state=a733_usb2_unit(n,storage.lba,&storage.unit)?STORAGE_DONE:STORAGE_ABSENT;
+        else if(!a733_usb2_read_blocks(n,storage.id,storage.lba,storage.count,storage.bytes,A733_USB2_NO_DEADLINE))
             state=STORAGE_FAILED;
         else state=STORAGE_READING;
     }else if(state==STORAGE_READING){
@@ -661,7 +656,7 @@ void board_host_task(void *unused)
     unsigned why=0;
     (void)unused;
     /* The USB host is an optional service: nothing of the port, the PHY or the controller is touched before the first
-     * class call opens it (apps/os/usb-service.c allowed, ss_storage_read, ss_key_report). */
+     * class call opens it. */
     os_service_await(OS_SERVICE_USB_HOST);
     if(!sunstone_deadline_register()){
         usb_fail();
@@ -748,8 +743,7 @@ stopped:
     os_service_absent(OS_SERVICE_USB_HOST);
     board_host_irq_stop();
     os_usb_service_retire();
-    /* A read posted or in flight fails with the host. An idle class stays idle: its next read finds no device
-     * (ss_storage_read), where a failed state would answer every later read as a failure. */
+    /* Fail outstanding requests. Leave the mailbox idle for new calls to report SS_USB_HOST_FAILED. */
     {unsigned s=atomic_load_explicit(&storage.state,memory_order_acquire);
      while((s==STORAGE_POSTED||s==STORAGE_READING)&&!atomic_compare_exchange_weak_explicit(&storage.state,&s,STORAGE_FAILED,memory_order_acq_rel,memory_order_acquire)){}}
     a733_usb2_native_lost(&board.host);a733_typec_revoke(&board.typec.provider);

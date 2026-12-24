@@ -74,8 +74,8 @@ void npu_queue_irq(struct npu_queue *);
  * 0 pending, 1 event/full-idle complete, -1 invalid/retained. A timeout or
  * failure never proves drain and never releases resources. */
 int npu_queue_fence_status(const struct npu_queue *, struct npu_queue_fence);
-/* After successful fence_status. Release changes no hardware and permits
- * reuse of this job record only. It never transfers DMA buffer ownership.
+/* Release checks the job fence and returns 1 only when the record can be
+ * reused. It changes no hardware and never transfers DMA buffer ownership.
  * When CPU acquisition is deferred across repeated uses, retain the separate
  * buffer lease until the last use completes and cache acquisition finishes. */
 int npu_queue_release(struct npu_queue *, struct npu_queue_job *);

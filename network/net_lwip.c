@@ -1159,6 +1159,10 @@ void net_lwip_link_up(struct net *n)
 
 int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6])
 {
+    /* Bound UDP sockets survive lease withdrawal. Even broadcasts need a source
+     * address here. DHCP sends through lwIP's control queue. */
+    if (!n->addr)
+        return -1;
     const uint32_t mask = lwip_ntohl(ip4_addr_get_u32(netif_ip4_netmask(&g_netif)));
     const bool local = mask && ((dst ^ n->addr) & mask) == 0;
     if (dst == 0xffffffffu || (local && (dst | mask) == 0xffffffffu)) {
@@ -1168,10 +1172,10 @@ int net_lwip_next_hop(struct net *n, uint32_t dst, uint8_t mac[6])
     if (dst >> 28 == 14) { /* Multicast: the group's own address, its low 23 bits (RFC 1112 section 6.4). */
         const uint8_t group[6] = {0x01, 0x00, 0x5e, (uint8_t)(dst >> 16 & 0x7f), (uint8_t)(dst >> 8), (uint8_t)dst};
         memcpy(mac, group, 6);
-        return n->addr ? 1 : -1;
+        return 1;
     }
     uint32_t hop = local ? dst : net_gateway(n);
-    if (!hop || !n->addr)
+    if (!hop)
         return -1;
     ip4_addr_t a;
     ip4_addr_set_u32(&a, lwip_htonl(hop));

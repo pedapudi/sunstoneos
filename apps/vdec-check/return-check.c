@@ -80,9 +80,10 @@ void CHECK_MAIN(void)
         .output_base=(uintptr_t)out, .output_offset=sizeof(*report), .output_bytes=JPEG_PIXELS
     };
     if (ss_video_decode_open_codec_until(SS_VIDEO_DECODE_JPEG, 0) != 1) ss_fail(4);
-    int decoded = ss_video_decode_jpeg_until(&jpeg, ss_counter_ticks() / 24 + 250000);
+    struct ss_video_decode_done picture;
+    int decoded = ss_video_decode_jpeg_result_until(&jpeg, &picture, ss_counter_ticks() / 24 + 250000);
     if (ss_video_decode_close() != 1) ss_fail(5);
-    if (decoded != 1) ss_fail(6);
+    if (decoded != 1 || picture.output_bytes != JPEG_PIXELS) ss_fail(6);
     job.output_offset += JPEG_PIXELS;
 #endif
     report->opened = ss_video_decode_open_codec_until(CODEC, 0);

@@ -85,7 +85,6 @@ int os_npu_queue_tables(struct npu_runtime *rt)
 static struct npu_runtime_queue direct;
 SS_LINKED_TASKS(npu_idle_power, direct.power_task_state);
 static struct npu_queue_job job;
-static struct npu_queue_fence hardware_fence;
 static unsigned opened,closed;
 enum { QUEUE_CACHE_LINE_BYTES = 64 };
 static uint64_t original_sctlr;
@@ -328,13 +327,12 @@ static int start(void *unused,unsigned handle,uint64_t sequence,uint64_t after,u
     struct npu_queue_fence dependency={0};
     if(after)dependency=(struct npu_queue_fence){&direct.queue,after};
     /* The handle lease keeps every DMA buffer pinned across record release. */
-    return npu_queue_submit(&direct.queue,&job,&commands[handle-1],dependency,timeout,&hardware_fence);
+    return npu_queue_submit(&direct.queue,&job,&commands[handle-1],dependency,timeout,&job.fence);
 }
 static int finish(void *unused,uint64_t sequence)
 {
     (void)unused;
-    return hardware_fence.value==sequence&&npu_queue_fence_status(&direct.queue,hardware_fence)==1&&
-        npu_queue_release(&direct.queue,&job)?1:-1;
+    return job.fence.value==sequence&&npu_queue_release(&direct.queue,&job)?1:-1;
 }
 static void cache(void *unused,uintptr_t address,size_t bytes)
 {
@@ -463,7 +461,7 @@ int os_npu_queue_sdk_end(void)
     os_npu_queue_sdk_fail();
     if(!opened||closed)return 1;
     int done=1;
-    while(ring.consuming&&!(done=npu_queue_fence_status(&direct.queue,hardware_fence)))
+    while(ring.consuming&&!(done=npu_queue_fence_status(&direct.queue,job.fence)))
         if(os_npu_progress()!=1||os_npu_wait()!=1)return -1;
     if(done!=1||(ring.consuming&&finish(NULL,ring.consuming)!=1))return -1;
     ring.consuming=0;

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build vision-control replay inputs from a camera capture and the SDK photograph.
+"""Prepare the vision-control model and optional replay inputs in a new directory.
 
-Run reference.py OUTPUT with the pinned NPU compiler image loaded in Docker.
-OUTPUT must be a new directory. The file refs holds both RGB tensors in
+Use --model-only for CAM1. Replay requires the pinned NPU compiler image in Docker.
+The file refs holds both RGB tensors in
 frame order followed by both two-byte simulator outputs in the same order.
 """
 import argparse
@@ -66,14 +66,16 @@ def simulate(work):
         print(result['outputs'][0].hex())
 
 
-def generate(out):
+def generate(out, model_only):
     out.mkdir(mode=0o700, parents=True)
-    frames(out)
     model = out / 'inputs' / NAME / 'model.nb'
     model.parent.mkdir(parents=True)
     model.write_bytes(NPU['pinned'](NPU['CACHE'] / ENTRY['nbg'], MODEL['model']['sha256'], NAME))
     artifacts = {NAME: dict(model=str(model), inputs=[], references=[])}
     (out / 'artifacts.json').write_text(json.dumps(artifacts))
+    if model_only:
+        return
+    frames(out)
     image = NPU['load']('tools/npu-compiler.lock.json')['loaded_image_id']
     # The pinned SDK lives under /root. Keep its compiler outputs inside the container.
     run = subprocess.run(['docker', 'run', '--rm', '--network', 'none', '--cap-drop', 'ALL',
@@ -101,6 +103,10 @@ def generate(out):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--model-only', action='store_true', help='prepare CAM1 model without replay inputs')
     parser.add_argument('--simulate', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
-    (simulate if args.simulate else generate)(args.output.resolve())
+    if args.simulate:
+        simulate(args.output.resolve())
+    else:
+        generate(args.output.resolve(), args.model_only)

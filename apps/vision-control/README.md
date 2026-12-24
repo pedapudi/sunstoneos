@@ -8,6 +8,8 @@ must produce different outputs for the two processed images.
 
 Set `B` to a build directory
 under `~/.cache/sunstoneos/build` and `R` to a new directory on tmpfs.
+For CAM1, add `--model-only` to the `reference.py` command to skip the
+saved images and Docker simulator.
 
 ```sh
 A=apps/vision-control
@@ -54,10 +56,15 @@ the sensor. `last_output` gives the last two model bytes without a reference.
 
 ## Use CAM1
 
-Connect an OV5647 module with a 25 MHz crystal to CAM1. Keep the four
-replay inputs and add `--input camera="$R/camera"` after running
-`printf 'csi\n' > "$R/camera"`. After the two checked warmup frames,
-the CPU reads a centered 448 × 448 crop from each 640 × 480 RAW10 frame.
+Connect an OV5647 module with a 25 MHz crystal to CAM1. Run
+`printf 'csi\n' > "$R/camera"` and supply only these inputs.
+
+```sh
+--input models="$R/pack/models.region" --input camera="$R/camera"
+```
+
+The first two live frames warm up inference before timing begins.
+The CPU reads a centered 448 × 448 crop from each 640 × 480 RAW10 frame.
 Each 2 × 2 BGGR cell supplies one RGB pixel to the 224 × 224 tensor.
 The CPU averages the two green samples and applies no color correction.
 
