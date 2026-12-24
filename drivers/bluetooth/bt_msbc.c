@@ -40,6 +40,11 @@ struct bt_msbc *bt_msbc_create(void)
 
 void bt_msbc_resync(struct bt_msbc *c)
 {
+    /* Pinned libsbc 2.0 clears the mSBC unpacker on reinit. Instead flush
+     * its ten-block synthesis filter with one 15-block silence frame. A
+     * non-null output enables synthesis and zero capacity skips the copy. */
+    if (c->locked || c->searching)
+        sbc_decode(&c->decoder, c->silence + 2, 57, c->frame, 0, NULL);
     c->used = c->damaged = c->locked = c->searching = c->skipped = 0;
 }
 

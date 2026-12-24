@@ -26,8 +26,8 @@ struct bt_msbc *bt_msbc_create(void);
  * bit 1 (2) when one frame was lost and bit 0 (1) when pcm holds one decoded
  * frame; with both, the loss comes before the frame. */
 int bt_msbc_receive(struct bt_msbc *, uint8_t byte, unsigned damaged, uint8_t pcm[BT_MSBC_PCM]);
-/* Forget the partial frame and the lock, at the start of each audio
- * connection; the synthesis history is kept. */
+/* Forget the partial frame, lock and synthesis history at each audio
+ * connection. */
 void bt_msbc_resync(struct bt_msbc *);
 /* One transmit unit of encoded silence with the next sequence header. */
 void bt_msbc_silence(struct bt_msbc *, uint8_t frame[BT_MSBC_FRAME]);

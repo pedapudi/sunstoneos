@@ -72,6 +72,13 @@ int main(void)
     const double rms = sqrt(energy / (FRAMES * 120.0));
     assert(rms > 4000 && rms < 7500);     /* the tone's RMS is 8192 / sqrt(2), about 5793 */
 
+    /* The next headset starts in silence, even after the previous one sent a tone. */
+    bt_msbc_resync(c);
+    decoded = missing = 0;
+    energy = 0;
+    feed(c, silence, sizeof(silence), 48, -1, &decoded, &missing, &energy);
+    assert(decoded == 1 && missing == 0 && energy == 0);
+
     /* A lost 24-byte packet inside frame 10 costs that frame only. */
     bt_msbc_resync(c);
     decoded = missing = 0;

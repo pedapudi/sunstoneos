@@ -109,7 +109,9 @@ ready.
 Each audio connection publishes `SS_CLASSIC_AUDIO_CONFIG` with its sample
 rate before the first `SS_CLASSIC_HFP_PCM` payload. CVSD delivers the
 controller's PCM bytes and packet status. One sample may span two events.
-mSBC delivers decoded frames or a loss marker. When the event queue fills,
+mSBC delivers decoded frames or a loss marker. The owner clears the mSBC
+decoder history at each audio open so the first frame cannot contain
+samples from a previous connection. When the event queue fills,
 the owner drops PCM and reports the drop count once space returns. It
 continues draining the HCI receive stream so other links can progress.
 
