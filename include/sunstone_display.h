@@ -47,6 +47,7 @@ struct sunstone_edid_info {
     unsigned hdmi, rgb_range_selectable;
     uint32_t max_tmds_hz;
     unsigned skipped_timings, unknown_extensions;
+    unsigned lpcm48_stereo; /* CTA Basic Audio or 48 kHz, 16-bit stereo LPCM. */
 };
 struct sunstone_display_port;
 struct sunstone_display_modes {

@@ -69,12 +69,17 @@ static int dtd(const uint8_t *p,struct edid_reader *out,unsigned preferred)
 static int parse_cta(const uint8_t *p,struct edid_reader *out)
 {
     if(p[1]<3)return 0;
+    if(p[3]&0x40)out->info->lpcm48_stereo=1; /* CTA Basic Audio */
     unsigned end=p[2];
     if(!end)return 1;
     if(end<4||end>127)return 0;
     for(unsigned i=4;i<end;){
         unsigned tag=p[i]>>5,n=p[i]&31;i++;
         if(n>end-i)return 0;
+        if(tag==1&&n%3==0)for(unsigned j=0;j<n;j+=3){
+            const uint8_t *sad=p+i+j;
+            if((sad[0]>>3)==1&&(sad[0]&7)&&(sad[1]&4)&&(sad[2]&1))out->info->lpcm48_stereo=1;
+        }
         if(tag==2)for(unsigned j=0;j<n;++j){
             unsigned vic=p[i+j]&127,found=0;
             for(size_t k=0;k<sizeof(cta)/sizeof(*cta);++k)if(cta[k].vic==vic){

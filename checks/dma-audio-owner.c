@@ -153,6 +153,25 @@ static uint32_t reg_xo;
 static uint32_t reg_ccu[0x2000u / 4u];
 static uint32_t reg_gic[0x1000u / 4u];
 static uint32_t reg_i2s[0x100u / 4u];
+static int sink_ready, sink_held;
+int os_display_audio_start(void)
+{
+    assert(!sink_held);
+    return sink_held = sink_ready;
+}
+int os_display_audio_healthy(void) { assert(sink_held); return sink_ready; }
+int os_display_audio_unmute(void)
+{
+    assert(sink_held && reg_i2s[I2S_FSTA/4] == (120u << 16) && !(reg_i2s[I2S_CTL/4] & BIT(2)));
+    return sink_ready;
+}
+int os_display_audio_stop(void)
+{
+    assert(sink_held && !reg_ccu[0x123c / 4] && !reg_ccu[0x1230 / 4]);
+    sink_held = 0;
+    memset(reg_i2s, 0, sizeof reg_i2s);
+    return 1;
+}
 
 static struct {
     uint32_t auto_gate, cpu_route, mcu_route;
@@ -458,9 +477,10 @@ uint32_t os_owner_rd(uintptr_t a)
     if (a == DMA0_XO) return reg_xo;
     if (a >= DMA0_CCU && a < DMA0_CCU + 0x2000u) return reg_ccu[(a - DMA0_CCU) / 4u];
     if (a >= DMA0_GIC && a < DMA0_GIC + 0x1000u) return reg_gic[(a - DMA0_GIC) / 4u];
-    if (a >= I2S0_BASE && a < I2S0_BASE + 0x100u) {
-        assert(!fail_local_update && (reg_ccu[0x1200u / 4u] & BIT(31)));
-        return reg_i2s[(a - I2S0_BASE) / 4u];
+    const uintptr_t base = sink_held ? 0x02535000u : 0x02532000u;
+    if (a >= base && a < base + 0x100u) {
+        assert(!fail_local_update && (reg_ccu[(sink_held ? 0x1230u : 0x1200u) / 4u] & BIT(31)));
+        return reg_i2s[(a - base) / 4u];
     }
     if (a >= DMA0_BASE && a < DMA0_BASE + 0x500u) {
         const unsigned off = (unsigned)(a - DMA0_BASE);
@@ -506,9 +526,10 @@ void os_owner_wr(uintptr_t a, uint32_t v)
         reg_gic[(0x200u + DMA0_GIC_WORD) / 4u] &= ~v;
         return;
     }
-    if (a >= I2S0_BASE && a < I2S0_BASE + 0x100u) {
-        assert(!fail_local_update && (reg_ccu[0x1200u / 4u] & BIT(31)));
-        const unsigned off = (unsigned)(a - I2S0_BASE);
+    const uintptr_t base = sink_held ? 0x02535000u : 0x02532000u;
+    if (a >= base && a < base + 0x100u) {
+        assert(!fail_local_update && (reg_ccu[(sink_held ? 0x1230u : 0x1200u) / 4u] & BIT(31)));
+        const unsigned off = (unsigned)(a - base);
         if (off == I2S_ISTA) {
             reg_i2s[off / 4u] &= ~v; /* W1C */
             return;
@@ -1730,6 +1751,66 @@ static void test_loopback(void)
     puts("PASS test 10: internal loopback application, finite clips, corruption, missing RX completion and double-buffered restart");
 }
 
+static void test_hdmi_output(void)
+{
+    loopback = 0;
+    reset_all();
+    boot_services(1);
+    void *pcm;
+    assert(ss_hdmi_audio_reserve(16, SS_I2S_CLIP, &pcm) == 1);
+    memset(pcm, 0, 16);
+    assert(ss_i2s_play_commit() == 1);
+    pump_owner(4);
+    assert(ss_i2s_play_done() == -1 && !os_audio_failed() && !hw_dma.ch[0].enable && !audio->outputs);
+    assert(ss_i2s_play_stop() == 1);
+    sink_ready = 1;
+    assert(ss_hdmi_audio_reserve(1024, SS_I2S_PERIOD, &pcm) == 1);
+    memset(pcm, 0x25, 1024);
+    assert(ss_i2s_play_commit() == 1);
+    const struct ss_audio_format stereo = {.rate_hz=48000, .channels=2, .bits=16};
+    assert(ss_i2s_play_reserve(&stereo, 4, SS_I2S_LAST, &pcm) == -1);
+    assert(ss_hdmi_audio_reserve(4, SS_I2S_LAST, &pcm) == 1);
+    memset(pcm, 0x45, 4);
+    assert(ss_i2s_play_commit() == 1);
+    pump_owner(4);
+    assert(sink_held && !active_pin_leases && audio->local_token.exclusive == A733_CLOCK_I2S3);
+    assert(reg_ccu[0x1230/4] == 0x82000018 && reg_ccu[0x123c/4] == 0x10001 && !reg_ccu[0x1200/4]);
+    assert(reg_i2s[I2S_FCTL/4] == 0x80040075 && reg_i2s[I2S_TXMAP1/4] == 0x10);
+    const struct a733_dma_descriptor *d = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*d));
+    assert(((desc_word(d,0) >> 16) & 0x13fu) == 0x106u && desc_word(d,2) == 0x02535020u);
+    assert(desc_word(d,3) == 1024);
+    reg_i2s[I2S_TXCNT/4] = 240;
+    hw_dma.ch[0].enable = 0;
+    hw_dma.ch[0].pending = 4;
+    pump_owner(4);
+    assert(hw_dma.ch[0].enable && desc_word(d,3) == 32 && pa_to_host(desc_word(d,1), 32) == pcm);
+    hw_dma.ch[0].enable = 0;
+    hw_dma.ch[0].pending = 4;
+    pump_owner(4);
+    assert(sink_held && !ss_i2s_play_done());
+    reg_i2s[I2S_TXCNT/4] = 264;
+    reg_i2s[I2S_FSTA/4] = 128u << 16;
+    sim_now_us = audio->period_deadline_us;
+    pump_owner(4);
+    assert(ss_i2s_play_done() == 1 && !sink_held && !hw_dma.ch[0].enable);
+    assert(ss_hdmi_audio_reserve(16, SS_I2S_CLIP, &pcm) == 1);
+    memset(pcm, 0, 16);
+    assert(ss_i2s_play_commit() == 1);
+    pump_owner(4);
+    assert(sink_held && hw_dma.ch[0].enable);
+    sink_ready = 0;
+    hw_dma.ch[0].pending = 4;
+    pump_owner(4);
+    assert(ss_i2s_play_done() == -1 && !sink_held && !hw_dma.ch[0].enable && !os_audio_failed());
+    assert(ss_i2s_play_stop() == 1);
+    const int16_t pair[2]={0};
+    assert(ss_i2s_play(48000, 2, pair, sizeof pair) == 1);
+    pump_owner(4);
+    assert(active_pin_leases && !(reg_i2s[I2S_FCTL/4] & BIT(31)));
+    trigger_os_stop();
+    puts("PASS HDMI owner: sink refusal, stereo I2S3 stream, FIFO drain, hot unplug and header reuse");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) assert((reports = fopen(argv[1], "wb")));
@@ -1743,7 +1824,8 @@ int main(int argc, char **argv)
     test_dma_faults_and_stats_distinction();
     test_output();
     test_loopback();
+    test_hdmi_output();
     if (reports) assert(!fclose(reports));
-    puts("PASS dma-audio-owner: all 10 real-owner test suites passed");
+    puts("PASS dma-audio-owner: all 11 real-owner test suites passed");
     return 0;
 }

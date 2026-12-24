@@ -4,7 +4,7 @@ The integrated OS provides finite and continuous I2S0 header capture, experiment
 and continuous output, immediate or paced PCM replay, and Bluetooth Hands-Free Profile
 (HFP) audio. The
 board has no built-in microphone and no external I2S microphone is attached.
-I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
+I2S1 Bluetooth PCM has no OS service. HDMI playback is experimental.
 [Board wiring](../board-wiring.md) · [I2S0 interface](../i2s.md)
 
 ## Capabilities
@@ -21,7 +21,7 @@ I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 | Application PCM replay | An application can replay recorded PCM from memory at the original sample rate while I2S capture stays open. Host checks model the I2S device. The OS can exercise the external speech recognizer with recorded 16 kHz mono input while microphone hardware is unavailable. [Replay check](../../checks/os-audio-replay.py) · [Replay API](../../include/sunstone_replay.h) |
 | Bluetooth HFP over controller HCI | The gateway delivers 8 kHz CVSD-derived PCM or decodes mSBC to 16 kHz PCM over the radio owner's HCI/UART1 path. With an emulated Hands-Free peer on port 3-1, board runs received 512 contiguous tone samples at 8 kHz and two 1,024-sample tone captures at 16 kHz with voice activation. Reconnect and disconnect were also exercised with that peer. Acoustic input, headset interoperability and uplink playback remain unqualified. [HFP interface](../bluetooth-hfp.md) · [Board evidence](../evidence/bluetooth-voice-recognition.jsonl) |
 | Bluetooth module PCM over I2S1 | The schematic connects the module's PCM pins to I2S1. That route needs a native clock, pin and DMA binding and its own qualification. HFP currently delivers audio through UART1. [Board wiring](../board-wiring.md) |
-| HDMI audio over I2S3 | The internal route uses I2S3 transmit and DMA0 request 6. A retired streaming image moved 50,177 frames through 50 periods in a host model. Native HDMI display support does not provide PCM output. Serializer drain and sink audio remain unqualified. [Route sources](../hdmi-audio-sources.json) · [Streaming evidence](../evidence/hdmi-audio-streaming.jsonl) |
+| HDMI audio over I2S3 | The [audio service](../i2s.md#hdmi-output) supports 48 kHz stereo S16LE through DMA0 request 6. The [host model](../../checks/dma-audio-owner.c) covers sink refusal, two playback periods, FIFO drain, unplug and reuse of the channel for header playback. Serializer drain and sink audio remain unqualified. [Route sources](../hdmi-audio-sources.json) |
 
 The host model switched from 48 kHz stereo playback to 44.1 kHz capture
 with 24 valid bits in a 32-bit container, then back to the first clock
@@ -47,9 +47,8 @@ sets of clock divisors. Clock timing at the header remains unmeasured.
    microphone results.
 4. Check the first and last PCM words on PB7 against BCLK and LRCK. Verify
    slot order, end silence and shutdown before qualifying playback.
-   For HDMI, bind the transmitter to the display and DMA owners, then
-   validate the selected sink's audio support, continuous output and serializer
-   drain before releasing DMA and clock resources.
+   For HDMI, compare a sink recording against the submitted samples, including
+   the last frame. Check continuous playback and unplug during a transfer.
 
 ## Evidence
 
