@@ -251,6 +251,11 @@ request 8× analogue gain at VGA. The [limits](../include/sunstone_csi_camera.h)
 follow the sensor timing and gain register. An invalid request fails
 before buffer allocation. Stop before changing settings. An ordinary
 start restores the defaults.
+
+Use `ss_csi_camera_start_auto(&mode, deadline_us)` for sensor-controlled
+exposure and gain on OV5647. Night mode stays off to preserve the nominal
+frame interval. The driver programs timing, controls and MIPI in standby,
+then enables streaming with the receiver armed.
 [OV5647 source record](../drivers/camera/sensor-sources.json)
 
 ## Applications acquire frames from the DMA ring

@@ -9,7 +9,15 @@ audio or request experimental playback. External clock input, wider TDM
 frames and device power transitions remain open. See [audio status](status/audio.md)
 for the tested scope.
 
-One application task uses I2S0. After the last capture, call
+One application task uses I2S0. For [continuous input](../include/sunstone_audio_stream.h),
+call `ss_i2s_capture_start` with a format and ring depth. Read a period,
+use its samples and release it in FIFO order. If the ring fills, the owner
+keeps borrowed samples intact and reports missing frames on the next read.
+The two times bracket DMA retirement. They do not measure microphone time.
+Stop discards unread samples. Return outstanding loans and wait for stop
+to report completion before reusing the channel.
+
+After the last finite capture, call
 `ss_capture_close()` to release the samples and their writable headroom.
 If it returns 0, wait for capture to finish and retry. A return of 1
 allows a new capture format or playback. After `ss_i2s_play_done()` or

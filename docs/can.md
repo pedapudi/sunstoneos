@@ -2,7 +2,13 @@
 
 Choose the driver by the adapter's firmware and connection. All three use
 [the same frame and bit-rate types](../include/sunstone_can.h). One task owns
-each session. The drivers run in SunstoneOS and need no Linux runtime.
+each session. Rebuild clients against the updated receive record.
+
+`frame.ticks` uses the 24 MHz system counter. Check `source` to distinguish
+USB enqueue or gap detection, SPI read and serial line decode. These times
+can lag the bus. The per-open sequence counts records delivered to the
+caller. USB queue losses since the previous record appear in `dropped`.
+A controller overrun has a separate flag because its size is unknown.
 
 | Connection | Application interface | Scope verified on the host |
 | --- | --- | --- |

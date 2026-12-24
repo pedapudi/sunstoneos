@@ -32,6 +32,10 @@ order. The room was dark. The eighth optical frame ranged from
 The sensor [retained](../evidence/camera-isp.jsonl) 500 lines and the
 requested 2× and 8× gains (`1798085646534561766-a2fca863`). Mean
 brightness stayed near 13 out of 1,023 at both settings.
+[Automatic start](../camera.md) delivered eight VGA frames without drops
+in a dark room on 3-3. The final readback showed 502 lines and 15.5× gain.
+The mean was 11.85 out of 1,023
+([record](../evidence/camera-isp.jsonl) `1798089438002277259-a62a93ea`).
 
 ## Open work
 
@@ -54,7 +58,7 @@ The USB host's UVC camera path uses a separate controller and buffers.
 Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp.jsonl`.
 
 <!-- evidence-table:begin -->
-19 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+21 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -77,4 +81,6 @@ Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp
 | `1798084849195712725-3b0767c4` | 2026-12-24 | 3-3 | `a43da8f3e136` | returned | passed | run_total 18.388 s, starts 4, frames 8, releases 8, stops 4, dropped 0, iommu_fault 0, largest_frame 1.00777e+07, largest_stride 5184 |
 | `1798085575150185711-549ab426` | 2026-12-24 | 3-3 | `d71584c9edb8` | returned | inconclusive | run_total 18.333 s, lines 500, frames 16, released 16, low_mean 13.346, high_mean 12.869, low_sd 1.482, high_sd 2.013, clipped 0 |
 | `1798085646534561766-a2fca863` | 2026-12-24 | 3-3 | `490f87dee9a9` | returned | passed | run_total 18.413 s, exposure_lines 500, manual 3, vts 504, first_gain_x16 32, second_gain_x16 128, first_mean 13.828, second_mean 12.847, first_max 25, second_max 37, clipped 0, released 16 |
+| `1798089244453165458-4216d7b9` | 2026-12-24 | 3-3 | `ff256236e114` | returned | failed | run_total 18.205 s, frames 0, stream_fault 23, dma_detail 2.09715e+06 |
+| `1798089438002277259-a62a93ea` | 2026-12-24 | 3-3 | `c5215df48ed5` | returned | passed | run_total 18.263 s, frames 8, releases 8, dropped 0, vts 504, exposure_lines 502, gain_x16 248, mean_raw10 11.847, maximum_raw10 39, first_frame_us 61196 |
 <!-- evidence-table:end -->

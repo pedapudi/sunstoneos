@@ -29,6 +29,11 @@ only on success, before serving the next request. The separate query
 `ss_video_decode_fault` reports the latest service fault, which may
 belong to another task.
 
+After success, `ss_video_decode_jpeg_view` checks the result against the
+request and returns Y, U and V views into the packed output. The webcam
+luma path and G2D use these views without another copy. Keep that storage
+intact until the last consumer completes or drains.
+
 Open and decode calls ending in `_until` take absolute system-counter
 deadlines in microseconds. Without a job deadline the owner waits for the
 completion interrupt or OS stop. The shared quiesce step notifies the

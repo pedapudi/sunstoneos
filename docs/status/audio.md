@@ -1,8 +1,8 @@
 # Audio
 
-The integrated OS provides finite I2S0 header capture, experimental finite
+The integrated OS provides finite and continuous I2S0 header capture, experimental finite
 and continuous output, immediate or paced PCM replay, and Bluetooth Hands-Free Profile
-(HFP) audio. The internal I2S0 stream also supports cyclic receive. The
+(HFP) audio. The
 board has no built-in microphone and no external I2S microphone is attached.
 I2S1 Bluetooth PCM and I2S3 HDMI audio have no OS service.
 [Board wiring](../board-wiring.md) · [I2S0 interface](../i2s.md)

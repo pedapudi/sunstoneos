@@ -278,6 +278,11 @@ up to the larger of 16 and the template's alignment, plus 16. An image with no
   to continue. For periodic work, use `ss_sleep_until` with a finite deadline
   in the same units. It waits through device hints and returns 1 at or after
   the deadline. Handle a return of 0 as a failed sleep.
+- **Wait on USB and UART together.** Include [sunstone_wait.h](../include/sunstone_wait.h).
+  Take `ss_wait_snapshot(SS_WAIT_USB | SS_WAIT_SERIAL)` before checking each
+  device. If both are pending, pass that snapshot and an absolute deadline
+  to `ss_wait_set_until`. Recheck the devices after a wake or timeout.
+  A wake can mean removal. Each call unregisters before it returns.
 - **Device completions.** Main and workers can wait for USB changes with
   `ss_usb_wait_since`. The first task to open RAM copies owns both pages
   through retirement. Pass source offset, destination offset and length in
@@ -504,7 +509,8 @@ define each call.
 | System information and logs | `ss_obs_*`, `ss_app_obs_register`, `ss_obs_publish`, `ss_obs_retire`; `ss_log_batch`, `ss_log_next` | [sunstone_obs.h](../include/sunstone_obs.h), [sunstone_log.h](../include/sunstone_log.h) |
 | Host channel over USB0 | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
 | USB host classes | `ss_usb_storage_info`, `ss_usb_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h), [copy a borrowed frame](../include/sunstone_usb_camera.h) |
-| Audio | `ss_capture_open`, `ss_capture`, `ss_capture_close`, [PCM replay](../include/sunstone_replay.h), experimental [I2S playback](i2s.md) with `ss_i2s_play`, `ss_i2s_wait_until`, `ss_i2s_play_done` and `ss_i2s_play_stop` | [sunstone_app.h](../include/sunstone_app.h) |
+| Audio | [I2S capture and playback](i2s.md), [PCM replay](../include/sunstone_replay.h) | [Finite capture and playback](../include/sunstone_app.h), [borrowed periods](../include/sunstone_audio_stream.h) |
+| CAN | [USB, SLCAN and SPI](can.md) | [Receive records](../include/sunstone_can.h) |
 | NPU | `ss_npu_open`, `ss_npu_model_*`, `ss_npu_run`, `ss_npu_register_graph`, `ss_npu_close`; the queue `ss_npu_queue_*` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_npu_queue.h](../include/sunstone_npu_queue.h) |
 | GPU compute | `gpu_queue_*` | [gpu_queue.h](../include/gpu_queue.h) |
 | G2D | `ss_g2d_*` | [sunstone_g2d.h](../include/sunstone_g2d.h) |
