@@ -253,15 +253,20 @@ less. Both met every deadline with the same warm memory counts. One
 pair cannot establish a repeatable speedup.
 
 With [CAM1](camera-isp.md) on 3-3, [run `1798090170833024349-fc411930`](../evidence/latency.jsonl)
-processed 3,600 VGA frames in a minute with no sequence gaps, DMA drops
+used fixed exposure and processed 3,600 VGA frames in a minute with no sequence gaps, DMA drops
 or missed deadlines. The slowest frame took 3,999.583 µs from the DMA
 completion interrupt to the inference result. Of that, 47.792 µs elapsed
 before the worker received the frame, 1,001.167 µs before inference began
 after receipt, and 2,950.625 µs in inference. After warmup the ledger held
 87,597,056 bytes. The GPU completed 541,130 jobs with a maximum gap of
 218 µs. All 60,000 ADC commands matched replay. The longest release-to-store
-time was 79.542 µs. These figures exclude exposure, actuator response and
-recognition accuracy.
+time was 79.542 µs.
+
+With automatic exposure selected, [run `1798133956305041471-92af4051`](../evidence/latency.jsonl)
+also processed 3,600 frames and matched all 60,000 commands with no missed
+deadlines. The longest frame took 4.028 ms. The longest release-to-store
+time was 80.292 µs. The GPU completed 540,984 jobs. Both measurements
+exclude exposure time, actuator response and recognition accuracy.
 
 ## Capabilities
 
@@ -307,7 +312,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-41 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+42 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -352,4 +357,5 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1798084622669986235-eeb42ba5` | 2026-12-24 | 3-3 | `0d162ae9cfda` | returned | passed | run_total 82.238 s, frames 3600, processed_fps 60, dma_drops 0, sequence_gaps 0, worst_frame 3903.08 us, pack_to_submit 955.333 us, inference 2947.75 us, gpu_jobs 541129, gpu_max_gap 218 us, control_samples 60000, late 0, control_max 80.417 us |
 | `1798087655364992344-1591ce98` | 2026-12-24 | 3-3 | `bd604181397f` | returned | passed | run_total 81.219 s, frames 3600, processed_fps 60, dma_drops 0, sequence_gaps 0, worst_frame 3981.92 us, pack_to_submit 1033.96 us, infer 2947.96 us, gpu_jobs 541130, gpu_max_gap 218 us, control_samples 60000, late 0, control_max 79.792 us, warm_ledger 8.7593e+07 B, heap 272432 B, c_heap 0 B |
 | `1798090170833024349-fc411930` | 2026-12-24 | 3-3 | `961335edf1b2` | returned | passed | run_total 81.309 s, frames 3600, dma_drops 0, sequence_gaps 0, worst_age_us 3999.58, worst_frame_handoff_us 47.792, control_stores 60000, store_max_us 79.542, gpu_jobs 541130, gpu_gap_us 218 |
+| `1798133956305041471-92af4051` | 2026-12-24 | 3-3 | `b1020d451f29` | returned | passed | run_total 81.204 s, frames 3600, dma_drops 0, sequence_gaps 0, worst_age_us 4027.5, worst_frame_handoff_us 42.417, control_stores 60000, store_max_us 80.292, gpu_jobs 540984, gpu_gap_us 217 |
 <!-- evidence-table:end -->

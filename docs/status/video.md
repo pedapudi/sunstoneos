@@ -32,8 +32,10 @@ in a private bitstream ring before copying them out. Reap all answers before
 closing a stream to finish every picture. An early close reports any
 unstarted pictures as failures after shutdown. After a clean close, reap all
 remaining results before opening another stream. A device fault blocks further
-opens until reboot. Switching from JPEG to H.264 passed the host model and
-still needs board verification.
+opens until reboot. The host model switched from JPEG to H.264. On 3-1,
+[run `1798134385447803059-bb266f51`](../evidence/video.jsonl) encoded
+36 VGA H.264 pictures, closed the stream and reopened VE1 for JPEG.
+The 14,054-byte JPEG matched the standalone capture byte for byte.
 
 The [DI301 API](../../include/sunstone_deinterlace.h) provides blocking open,
 run and close. It accepts NV12 up to 2048 by 1280 and maps application planes
@@ -71,7 +73,7 @@ The [video decoder PLL design](../designs/video-pll.md) links to the PLL evidenc
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-44 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+45 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -119,4 +121,5 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1798061181610252670-8509e804` | 2026-12-23 | 3-1 | `b8e51bae4c0a` | returned | passed | run_total 22.763 s, pictures 4 frames, pixel_bytes 4.1495e+06 B |
 | `1798063963247093642-f9ae2f69` | 2026-12-23 | 3-1 | `96e5816be54c` | returned | passed | run_total 24.736 s, pictures 4, calls 3, pixels 1.3271e+07 bytes, stray_irq 0 |
 | `1798073035111524763-d35a3473` | 2026-12-24 | 3-1 | `24de8a1b31c5` | returned | passed | run_total 24.815 s, pictures 4, calls 3, pixels 1.3271e+07 bytes, stray_irq 0, p2_copy_to_trigger 684.042 µs, p3_copy_to_trigger 651.333 µs |
+| `1798134385447803059-bb266f51` | 2026-12-24 | 3-1 | `3910271c8145` | returned | passed | run_total 20.202 s, h264_frames 36, h264_bytes 186204, jpeg_bytes 14054, jpeg_luma_db 48.36 |
 <!-- evidence-table:end -->

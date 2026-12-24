@@ -36,8 +36,10 @@ field means. Host checks cover that output. Reading `boot.txt` from a physical c
 
 ## Device integration
 
-Rebuild applications for the updated camera and CAN records. The
-[application guide](application-guide.md) covers waiting on USB and UART,
+Rebuild callers for the updated camera, CAN and wait records.
+[NVMe](../include/sunstone_nvme.h) reads and writes now take a fourth argument
+for the confirmed block count, including on partial failure. The
+[application guide](application-guide.md) covers waiting on USB, UART and GPIO,
 [borrowed I2S periods](i2s.md), [CAN observations](can.md) and USB microphones.
 The [GPIO owner](designs/header-gpio-pwm.md) counts serviced edges without a
 ring and restores timed outputs without client polling. Measure actual pulse
@@ -55,9 +57,10 @@ recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issue
 
 ## Host checks awaiting hardware
 
-Test 1080p60 HDMI with a monitor that advertises it. The DisplayPort
-controller checks the requested mode against EDID. Its connection to
-Type-C negotiation and scanout remains open.
+Test 1080p60 HDMI with a sink advertising stereo 48 kHz PCM. Verify
+[playback and drain](i2s.md). The display service checks configured DSI
+timings and reads DisplayPort hot plug without revoking USB on stale
+status. Both outputs still need board bindings and scanout.
 
 [USB](status/usb.md) models cover deeper hubs, camera selection above 64 fps,
 multi-block disk reads, CAN adapter selection and replacing one of six held
@@ -81,8 +84,8 @@ handling either socket. Sensor color bars fill the ten-bit range. The OV5647
 retained [manual exposure and gain](camera.md). With automatic mode enabled, room lighting
 raised the eighth frame’s mean from 11.85 to 27.83 out of 1,023. Exposure
 and gain stayed at 502 lines and 15.5×. Check for a reduction on a fixed
-target as illumination increases. The live vision application uses fixed
-settings. Its frame rate establishes throughput only.
+target as illumination increases. [Live vision](../apps/vision-control/README.md#use-cam1)
+selects automatic exposure with `csi` and fixed exposure with `fix`.
 
 <a id="coordinator-launch-and-capture"></a>
 
@@ -97,12 +100,11 @@ Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.m
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 Port 3-1 proved boot-once. Its independent power-on check remains open.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
-It has no external supply despite reporting self power. The XIAO ESP32-S3
-serial interface mounted on port 2 and the keyboard on port 3 together.
-The runner confirmed source off on return. The revised [USB2 accounting](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
-has host coverage only. Check the actual port bitmap and declared loads
-during the next inventory. The direct serial exchange on 3-3 reset the
-XIAO. The inventory check leaves it alone.
+It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
+covers its 100 mA controller and four external sockets. Port 3 admitted the
+90 mA keyboard. Port 2 refused the XIAO's 500 mA request. Use a direct
+connection or a powered hub for serial. Opening serial may reset the XIAO.
+The inventory left the source off on return.
 Keep default USB power on both boards.
 The [6 W profile](typec.md#bounded-pd-and-displayport-profile) has
 model coverage. It needs measurements at the connector under load and
@@ -189,10 +191,10 @@ isolation and retains all jobs if isolation fails. Recovery from a
 stalled GPU with active DMA still needs proof.
 
 **Sustained concurrency.** [Vision and control](designs/concurrent-accel.md#vision-and-control)
-processed live VGA frames on 3-3 at 60 fps. The slowest result took
-[4.000 ms from the DMA completion interrupt](status/latency.md), including
-queue and handoff time. All 60,000 commands matched replay and reached RAM
-within 79.542 µs. The GPU checked 541,130 jobs. In a
+processed live VGA at 60 fps with automatic exposure selected. The
+[longest frame](status/latency.md) took 4.028 ms from the DMA completion
+interrupt. All 60,000 commands matched replay and reached RAM within
+80.292 µs. The GPU checked 540,984 jobs. In a
 [separate run](status/latency.md) on 3-1 all 1,800 results on saved
 1080p scenes matched the simulator. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
 with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
@@ -287,8 +289,8 @@ reader and writer tasks.
 **Integration.** Host checks cover new routes on DHCP renewal and a fresh
 TCP connection after lease loss. The stack drops frames queued under the
 old address. Other checks cover invalid FAT32 links and recovery
-when continuous headset audio ends with the control channel still open. Physical SD read recovery remains open.
-Do not infer DMA retirement from reserved IDST bits.
+when continuous headset audio ends with the control channel still open. The SD controller model refuses restart while DMA owns any read
+descriptor. Verify retirement on hardware. Reserved IDST bits cannot prove it.
 
 1. **Recover SSH after Wi-Fi loss.** Use a controlled access point and
    an image with `SUNSTONE_MANAGEMENT=ssh` and an existing login. Observe
@@ -302,11 +304,11 @@ Do not infer DMA retirement from reserved IDST bits.
    packet length is known. A zero count on a loss marker means unknown.
    [Transcript differences](status/mimus.md#transcript-differences) remain open.
 3. **Prepare the runner before any bench card write.** The daemon and client
-   need the same [admission policy](board-runner.md). The host scratch
-   registry needs the exact capacity in 512-byte sectors. Two independent
-   read-only captures match the registered card IDs. Port 3-1 reported
+   need the same [admission policy](board-runner.md). The registered restore files cover only 395 and 589 sectors. Neither
+   covers FAT32. Preserve a [verified full backup](boot-slots.md) before a slot
+   update. Both capacities in 512-byte sectors match the registered card IDs. Port 3-1 reported
    122,138,624 sectors in `1797185256246359072-42140fbf`. Port 3-3 reported
-   61,067,264 in `1793677614855993008-f7a06712`. The saved CSD fields
+   61,067,264 in `1797798549385605862-42dd51be`. The saved CSD fields
    decode to those counts. [Storage records](evidence/storage.jsonl) ·
    [Backup and approval rules](goal.md)
 4. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)

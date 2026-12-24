@@ -20,7 +20,7 @@ peripherals in the host tests attach to the board's TYPEC24. See the
 | USB 2.0 UVC enumeration and streaming | Port 3-1 with a webcam on TYPEC24 captured 640 × 480 YUYV frames of 614,400 bytes in 230 isochronous slices. The camera listed 34 modes. Continuous MJPEG at 1920 × 1080 and 30 frames/s passed with 1 ms interrupt moderation. Sampled frames decoded. | [USB evidence](../evidence/usb.jsonl) (`1797263931740738906-f156f33a`, `1797266169341284703-50787437`, `1797271593800000911-953551d7`) |
 | UVC disconnect and reattachment | Six returning runs on 3-1 resumed 1920 × 1080 MJPEG after an unplug and replug during streaming. Each reported 60 frames after reattachment, with sequence numbers restarting at 1 and zero slice mismatches or refused releases. The absent interval includes the manual unplug time. | [USB evidence](../evidence/usb.jsonl) (`1797789738527875870-cdafeb12` and the other webcam hotplug entries) |
 | Boot keyboard events | Port 3-1 with the keyboard already attached to TYPEC24 delivered 17 press and release events in order, with zero dropped events, in a returning run. | [USB evidence](../evidence/usb.jsonl) (`1797791610197313000-702ae108`) |
-| USB2 hub, serial and keyboard | The hub on 3-1 has no external supply. It reports self power. The host mounted the XIAO ESP32-S3 serial interface on port 2 and the keyboard on port 3 together. Traffic and reattachment through the hub remain open. | [USB evidence](../evidence/usb.jsonl) (`1798084152085069111-043de561`) |
+| USB2 hub, serial and keyboard | The bus-powered hub on 3-1 reports self power. The keyboard mounted on port 3. The XIAO ESP32-S3 on port 2 requested 500 mA, above the socket allowance of 100 mA. | [USB evidence](../evidence/usb.jsonl) (`1798134272844583557-93cb1cdb`) |
 
 ## Host and Type-C
 
@@ -32,7 +32,7 @@ attachment leases. The default is 500 mA. Only the host model has exercised
 the optional 5 V, 1.2 A PD offer. The 3-1 hub `17ef:103a` shares the upstream budget
 with its downstream devices. Its USB self-power report disagrees with the
 physical connection. The [inventory run](../evidence/usb.jsonl)
-`1798084152085069111-043de561` verified source off on return. It did
+`1798134272844583557-93cb1cdb` verified source off on return. It did
 not measure the current drawn by the hub or its devices.
 The USB2 profile accepts an ordinary sink, a sink with a cable termination
 (Rd/Ra) and the Rd/Rd pattern exercised by the ESP32-S3. Source authority is withdrawn on disconnect or VBUS loss.
@@ -74,8 +74,9 @@ The TYPEC24 host accepts up to five high-speed USB2 hubs in series by default.
 A [bus-powered hub](../usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 reserves 100 mA per external socket within the upstream agreement
 (500 mA by default). The host model covers sharing the remaining current
-between internal functions and a reduction in negotiated power. Physical
-verification of this accounting is pending.
+between internal functions and a reduction in negotiated power. On 3-1 the hub declared 100 mA for its controller and four external
+sockets reserved 400 mA. The keyboard declared 90 mA. No power refusal
+was recorded for built-in port 5, whose function remains unidentified.
 Two bus-powered hubs cannot run in series.
 For four full-speed CDC-ACM devices across two hubs, keep
 `SUNSTONE_USB_HOST_DEVICES` at 6 or more (default 127). The controller must
@@ -238,7 +239,7 @@ The table below indexes [board USB records](../evidence/usb.jsonl).
 [USB0 service models](../evidence/usb-service.jsonl) document software evidence.
 
 <!-- evidence-table:begin -->
-63 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+65 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -305,4 +306,6 @@ The table below indexes [board USB records](../evidence/usb.jsonl).
 | `1798008466849915531-30068184` | 2026-12-23 | 3-1 | `173e2050c738` | returned | passed | run_total 19.486 s, observation 1500 ms, devices 1, slots 64 |
 | `1798008818209329769-67b14497` | 2026-12-23 | 3-1 | `18138290de28` | returned | passed | run_total 24.495 s, observation 6500 ms, devices 2, powered_ports 5, connected_ports 2, keyboard_route 3 |
 | `1798084152085069111-043de561` | 2026-12-24 | 3-1 | `de086bae0f43` | returned | passed | run_total 24.634 s, devices 3, child_slots 2, connected_ports 3, serial_route 2, keyboard_route 3, serial_mounted 1, keyboard_mounted 1 |
+| `1798134089292943985-e060fe9c` | 2026-12-24 | 3-1 | `e05044372094` | returned | inconclusive | run_total 24.674 s, external_ports 4, fixed_ports 1, controller_ma 100, root_ma 500, reserved_ma 500, keyboard_ma 90, serial_mounted 0 |
+| `1798134272844583557-93cb1cdb` | 2026-12-24 | 3-1 | `f0054846d771` | returned | passed | run_total 24.628 s, external_ports 4, fixed_ports 1, controller_ma 100, upstream_ma 500, reserved_ma 500, keyboard_ma 90, rejected_port 2, rejected_ma 500 |
 <!-- evidence-table:end -->

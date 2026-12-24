@@ -1000,7 +1000,11 @@ The [3-1 hub](status/usb.md) `17ef:103a` reports local power despite having
 no external input. The driver overrides only its supply classification.
 If neither hub field declares a load, the driver reserves one 100 mA unit for
 the controller as a precaution. The same port accounting applies to every layout.
-The physical hub's port bitmap and declared loads still need verification.
+On 3-1 the hub reported four removable ports and one built-in port.
+Its controller declared 100 mA. The [inventory](status/usb.md#host-and-type-c)
+reports the first refused load on each external or built-in port separately
+from live configurations. The 500 mA serial request on port 2 needs a direct
+connection or a hub with its own supply.
 
 ## An isochronous IN stream
 

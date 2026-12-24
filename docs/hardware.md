@@ -31,7 +31,7 @@ An implementation or a host model alone establishes no physical operation.
 | SPI | Transfers and exposed controller modes | Chip selects, DMA, shared pin functions; [State](status/buses-rtc.md#spi) |
 | PWM and ADC | Applicable waveform and sampling interfaces | Routed channels, clocking, signal verification; [State](status/buses-rtc.md#pwm-and-adc) |
 | SD, eMMC, UFS, SPI storage | Block access and recovery where populated or exposed; eMMC and UFS media absent on both current boards | Preserve the existing contents of both microSD cards and follow the write targets in goal.md section 4; qualify SD and applicable SPI storage, boot conflicts, voltage, capacity and power-loss behavior; [State](status/storage.md) |
-| USB controllers and PHYs | USB0 console and device transfers, host serial, HID, camera and other supported classes | A direct keyboard delivered key events. The hub mounted a keyboard and XIAO serial interface together. Through-hub input and unplug recovery remain open. [State](status/usb.md) |
+| USB controllers and PHYs | USB0 console and device transfers, host serial, HID, camera and other supported classes | A direct keyboard delivered key events. The bus-powered hub admitted the 90 mA keyboard and refused the 500 mA XIAO configuration. Through-hub input and unplug recovery remain open. [State](status/usb.md) |
 | Type-C and display multiplexing | Role/orientation and applicable display alternate modes | Default USB power on hardware. Qualify the [6 W PD offer](typec.md#bounded-pd-and-displayport-profile), shared PHY and display modes. [State](status/usb.md#host-and-type-c) |
 | Wi-Fi | Firmware transport, scan, association, supported connection modes, packet interface | AIC8800D80 on SDC1, tuned SDIO, coexistence, reconnect and address renewal. [State](status/radio.md) |
 | Bluetooth controller and profiles | Bonds, BLE HID, hands-free audio gateway and voice packets | UART1 H4, shared radio power, profile interoperability, voice transport and codec support. [State](status/radio.md) |
@@ -40,7 +40,7 @@ An implementation or a host model alone establishes no physical operation.
 | OV5640 and OV5647 | Sensor control, supported MIPI modes, exposure and frame delivery | CAM1 on 3-3 captures all four OV5647 sizes through 2592 × 1944. Exposure response and physical OV5640 capture remain open. [State](status/camera-isp.md) |
 | Image processing | Pixel conversion, ISP controls, scaling, exposure/white-balance integration | Sensor tuning, buffer formats, documented dimensions; [State](status/camera-isp.md) |
 | Display engine | Scanout, composition, synchronization and supported formats | Buffer sharing, display clocks, bandwidth; [State](status/display-g2d.md#display-outputs) |
-| HDMI | Output modes, detection, applicable audio | Monitor and cable; controller and PHY; [State](status/display-g2d.md#display-outputs) |
+| HDMI | Output modes, detection, applicable audio | Host checks cover 48 kHz stereo over I2S3. Verify scanout and audio on an HDMI receiver. [State](status/display-g2d.md#display-outputs) |
 | MIPI DSI | Host operation, panel commands, scanout, backlight integration | Schematic routes four DSI1 lanes to LCD; no display connected, panel undecided; timings, power sequence, touch separate; [State](status/display-g2d.md#display-outputs) |
 | DisplayPort | DP output through documented V1.2 TYPEC24 lanes/AUX and Type-C alternate mode | Qualify actual revision, negotiation/orientation, HPD handling, COMB0 exclusion, link training and sink output; [State](status/display-g2d.md#display-outputs) |
 | G2D | Native 2D fill/copy, scaling, blending, rotation and format conversion | Shared DE_SYS power/clocks, RCQ, IOMMU master 10, memory ownership and physical output correctness; [State](status/display-g2d.md#g2d) |
@@ -79,8 +79,8 @@ does not change the qualification requirements for onboard hardware.
   system counter for GPIO, camera and audio. Tell callers when each timestamp
   was taken and where samples were lost.
 - [Waiting on multiple devices](https://github.com/pedapudi/sunstoneos/issues/22).
-  Let one task wait for GPIO or serial input against a shared deadline. Keep
-  the list of sources in caller memory.
+  A [caller-owned set](../include/sunstone_wait.h) combines USB, UART and GPIO
+  events against one deadline. Verify CAN adapter wakeups on a physical bus.
 - [Image buffers](https://github.com/pedapudi/sunstoneos/issues/23). Pass a
   decoded JPEG frame to G2D with its layout and valid ranges. Hold the buffer
   until both engines have finished using it.
