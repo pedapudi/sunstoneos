@@ -53,9 +53,9 @@ import shutil
 import struct
 import subprocess
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 
 from elftools.elf.elffile import ELFFile
 
@@ -159,18 +159,12 @@ EXCLUDED = [
 # Sources the virtual board links that the image does not: the virtual SD hardware. The GPU call stub is the image's own
 # (every image links the GPU queue).
 ADDED = ['platform/qemu-os/sd_hw.c']
-_IMAGE_SOURCES, _IMAGE_SOURCES_LOCK = {}, threading.Lock()
 
 
+@cache
 def image_sources(work):
-    """The repository sources the one OS image links, in link order: configure it into work, then map each object of
-    its link (link.txt) to its source through its library's build.make. Configured once per run: the images of a run
-    build in parallel threads and share the one configure."""
-    work = Path(work).resolve()
-    with _IMAGE_SOURCES_LOCK:
-        if work not in _IMAGE_SOURCES:
-            _IMAGE_SOURCES[work] = configured_sources(work)
-        return _IMAGE_SOURCES[work]
+    """Configure the linked OS source list once for all variants in this run."""
+    return configured_sources(work)
 
 
 def image_link_args(work):
@@ -283,21 +277,21 @@ class Image:
         assert done.returncode == 0, 'patch failed: freertos-partitioned-objects.patch\n' + done.stdout + done.stderr
         return k
 
-    def includes(self, generated):
+    def includes(self, kernel):
         sources = CACHE / 'sources/radio/stacks'
         rsn = [d for d in sorted(sources.glob('wpa_supplicant-*')) if d.is_dir()][0]
-        first = [*([self.scheduler_dir] if self.scheduler_dir else []), ROOT / 'kernel/scheduler', self.work / 'freertos/include']
+        first = [*([self.scheduler_dir] if self.scheduler_dir else []), ROOT / 'kernel/scheduler', kernel / 'include']
         return ['-I' + str(p) for p in (
-            *first, generated, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/os/config',
+            *first, ROOT / 'platform/qemu-os', ROOT / 'apps/os', ROOT / 'apps/os/config',
             ROOT / 'platform/a733-smp-cached', ROOT / 'include',
-            self.kernel / 'include', self.work / 'freertos', ROOT / 'network/include', ROOT / 'network',
+            self.kernel / 'include', kernel, ROOT / 'network/include', ROOT / 'network',
             ROOT / 'network/ssh',
             rsn / 'src', rsn / 'src/utils')] + [
             '-isystem', str(self.libc.parent.parent / 'include')]
 
-    def compile_all(self, units, generated):
+    def compile_all(self, units, kernel, compiled, workers):
         self.work.mkdir(parents=True, exist_ok=True)
-        flags = CFLAGS + self.defines + self.includes(generated)
+        flags = CFLAGS + self.defines + self.includes(kernel)
         flags += ['-march=armv8.1-a+lse']
         objects, jobs = [], []
         for source, extra in units:
@@ -308,22 +302,27 @@ class Image:
             if source.suffix == '.S':
                 i = unit_flags.index('-include')
                 unit_flags = unit_flags[:i] + unit_flags[i + 2:]
-            obj = self.work / 'obj' / (hashlib.sha1(str(source).encode()).hexdigest()[:8] + '-' + source.stem + '.o')
-            obj.parent.mkdir(exist_ok=True)
-            objects.append(obj)
-            jobs.append(([CLANG, *unit_flags, *extra, '-c', source, '-o', obj], source))
+            # Every source and included header is immutable for the run. Only
+            # identical compiler inputs can use the same object across links.
+            command = (CLANG, *unit_flags, *extra, '-c', source)
+            if command not in compiled:
+                obj = self.work / 'obj' / (hashlib.sha1(str(command).encode()).hexdigest() + '-' + source.stem + '.o')
+                obj.parent.mkdir(exist_ok=True)
+                compiled[command] = obj
+                jobs.append(([*command, '-o', obj], source))
+            objects.append(compiled[command])
         def one(job):
             command, source = job
             done = run(command, self.log)
             assert done.returncode == 0, 'compile failed: %s\n%s' % (source, done.stderr)
-        with ThreadPoolExecutor(max_workers=min(12, os.cpu_count() or 4)) as pool:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(one, jobs))
         return objects
 
     def object(self, source, extra=()):
         return (Path(source), tuple(extra))
 
-    def application(self, name, sources):
+    def application(self, name, sources, defines=()):
         """The wrapper that reports one application's first instruction, and its units. The image's tables
         (apps/os/image-tables.c) are compiled with the application's name and entry, as cmake/sunstone-image.cmake does."""
         cname = name.replace('-', '_')
@@ -334,22 +333,24 @@ class Image:
             'extern void __real_%s_main(void);\n'
             'void __wrap_%s_main(void)\n'
             '{ qemu_os_app_entry("%s"); __real_%s_main(); }\n' % (cname, cname, name, cname))
-        units = [(generated / 'wrap.c', ())] + [(ROOT / s, ()) for s in sources]
+        units = [(generated / 'wrap.c', ())] + [(ROOT / s, defines) for s in sources]
         tables = ('-DSUNSTONE_APPLICATION_NAME="%s"' % name, '-DSUNSTONE_APPLICATION_ENTRY=%s' % cname)
         return generated, units, '--wrap=%s_main' % cname, tables
 
-    def build(self, application, services_source=None, define=(), cache=None, wraps=(), linker=None):
+    def build(self, application, wraps=(), linker=None, *, kernel=None, compiled=None, workers=12, unit_defines=None):
         """Link the image; returns the ELF path."""
         generated, app_units, wrap, tables = application
-        k = self.prepare_kernel()
+        k = kernel or self.prepare_kernel()
         configuration = self.work.parent / 'os-image-sources'
         sources = qemu_sources(configuration)
         link = image_link_args(configuration)
         self.libc = next(Path(arg) for arg in link if arg.endswith('/libc.a'))
         libgcc = next(Path(arg) for arg in link if arg.endswith('/libgcc.a'))
         heap = next(arg.split('=')[-1] for arg in link if '--defsym=__runtime_heap_size=' in arg)
-        units = [(ROOT / s, ('-iquote', str(ROOT / 'platform/a733')) if s in QUOTE_A733 else
-                  tables if s == 'apps/os/image-tables.c' else ())
+        flags = {s: ('-iquote', str(ROOT / 'platform/a733')) for s in QUOTE_A733}
+        flags['apps/os/image-tables.c'] = tables
+        flags.update(unit_defines or {})
+        units = [(ROOT / s, flags.get(s, ()))
                  for s in sources + BOARD_SOURCES + [e for e in self.extra_sources if e not in sources]]
         assert 'apps/os/image-tables.c' in sources, 'the OS image no longer links apps/os/image-tables.c'
         app_first = len(units)
@@ -365,7 +366,7 @@ class Image:
         # A replacement includes its original's quoted headers from the original's directory.
         units = [(replaced[u[0]], u[1] + ('-iquote', str(u[0].parent))) if replaced.get(u[0], u[0]) != u[0] else u
                  for u in units]
-        objects = self.compile_all(units, generated)
+        objects = self.compile_all(units, k, {} if compiled is None else compiled, workers)
         # The application's objects form libsunstone-app.a, which platform/qemu-os/link.ld places in the application image
         # area, as cmake/sunstone-image.cmake does for the board. A new archive replaces the last one whole.
         app_objects = objects[app_first:app_first + len(app_units)]
@@ -619,7 +620,10 @@ def a55_board(work):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--jobs', type=int, default=min(12, os.cpu_count() or 4))
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
     out = args.output
     out.mkdir(parents=True, exist_ok=False)
     assert QEMU.exists(), 'the cached QEMU is missing: ' + str(QEMU)
@@ -629,12 +633,18 @@ def main():
     expected = struct.pack('<IIQ', adler32(data), 0, len(data))
     results = []
 
-    def build(name, application, sources, extra_defines=(), **kw):
-        image = Image(out / name, extra_defines=list(extra_defines), **{k: v for k, v in kw.items() if k != 'linker' and k != 'wraps'})
-        return image.build(image.application(application, sources), linker=kw.get('linker'), wraps=kw.get('wraps', ()))
+    # Link one image at a time, starting with the ordinary OS. A broken
+    # common link stops here before we compile any negative controls.
+    kernel = Image(out).prepare_kernel()
+    compiled = {}
 
-    def build_hello(name, extra_defines=()):
-        return build(name, 'hello-compute', ['apps/hello-compute/main.c'], extra_defines)
+    def build(name, application, sources, unit_defines=None, *, app_defines=(), wraps=(), **kw):
+        image = Image(out / name, **kw)
+        return image.build(image.application(application, sources, app_defines), wraps=wraps,
+                           kernel=kernel, compiled=compiled, workers=args.jobs, unit_defines=unit_defines)
+
+    def build_hello(name, unit_defines=None):
+        return build(name, 'hello-compute', ['apps/hello-compute/main.c'], unit_defines)
 
     def build_prestart_yield(scheduler, board):
         """The hello-compute image on an older kernel/scheduler directory and a board whose first task changes its core
@@ -645,85 +655,81 @@ def main():
     def build_thread_local(name, keep_pointer=True, phase=32, zero_only=False):
         """The thread-local application. Without keep_pointer, the port's context restore
         leaves TPIDR_EL0 as it was (the negative control)."""
-        class Unrestored(Image):
-            def prepare_kernel(self):
-                k = super().prepare_kernel()
-                port = k / 'portASM.S'
-                text = port.read_text()
-                restore = '   MSR TPIDR_EL0, X0\n'
-                assert text.count(restore) == 1, 'the port no longer restores TPIDR_EL0 in one place'
-                port.write_text(text.replace(restore, ''))
-                return k
-        image_type = Image if keep_pointer else Unrestored
-        image = image_type(out / name, extra_defines=['-DQEMU_TLS_ZERO_ONLY=1'] if zero_only else [])
+        image = Image(out / name)
+        image.work.mkdir(parents=True, exist_ok=True)
+        if not keep_pointer:
+            port = kernel / 'portASM.S'
+            text = port.read_text()
+            restore = '   MSR TPIDR_EL0, X0\n'
+            assert text.count(restore) == 1, 'the port no longer restores TPIDR_EL0 in one place'
+            image.replace[port] = image.work / 'portASM.S'
+            image.replace[port].write_text(text.replace(restore, ''))
         # Exercise legal first-byte offsets of the fixture's 64-byte-aligned
         # PT_TLS independently of the sizes of the kernel and libc data.
-        image.work.mkdir(parents=True, exist_ok=True)
         linker = image.work / 'tls.ld'
         text = (ROOT / 'platform/qemu-os/link.ld').read_text()
         assert text.count('.tdata :') == 1
         linker.write_text(text.replace('.tdata :', f'.tdata (ALIGN(., 64) + {phase}) :'))
-        application = image.application('thread-local', ['checks/qemu-os/thread-local-main.c'])
-        return image.build(application, linker=linker)
+        application = image.application('thread-local', ['checks/qemu-os/thread-local-main.c'],
+                                        ['-DQEMU_TLS_ZERO_ONLY=1'] if zero_only else [])
+        return image.build(application, linker=linker, kernel=kernel,
+                           compiled=compiled, workers=args.jobs)
 
-    upper = ['-DQEMU_OS_UPPER=1']
+    upper = {'platform/qemu-os/platform.c': ['-DQEMU_OS_UPPER=1']}
     STORAGE_WRITE = ['apps/storage-write-test/main.c', 'apps/storage-write-test/sha256_ce.S']
     old_scheduler = unguarded_prestart_scheduler(out / 'prestart-yield-scheduler')
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        jobs = {
-            'os': pool.submit(build_hello, 'build-os'),
-            # A CPU CRITICAL trip of 60 C (apps/os/thermal.c SUNSTONE_THERMAL_TEST_CRITICAL_MC): the board model's sensors
-            # top out near 65 C, below the vendor's 110 C.
-            'critical': pool.submit(build_hello, 'build-critical', ['-DSUNSTONE_THERMAL_TEST_CRITICAL_MC=60000']),
-            'prestart': pool.submit(build_prestart_yield, old_scheduler, a55_board(out / 'prestart-yield-board')),
-            'el0': pool.submit(build, 'build-el0-abort', 'el0-abort', ['checks/qemu-os/el0-abort-main.c']),
-            'tls': pool.submit(build_thread_local, 'build-thread-local'),
-            'tls_aligned': pool.submit(build_thread_local, 'build-thread-local-aligned', phase=0),
-            'tls_zero': pool.submit(build_thread_local, 'build-thread-local-zero', phase=8, zero_only=True),
-            'tls_unrestored': pool.submit(build_thread_local, 'build-thread-local-unrestored', False),
-            'heap': pool.submit(build, 'build-heap', 'heap-test', ['checks/qemu-os/heap-main.c'], upper),
-            'heap_ctor': pool.submit(build, 'build-heap-ctor', 'heap-test', ['checks/qemu-os/heap-ctor-main.c'], upper),
-            # Tasks created with xTaskCreate from the init hook and the main task (checks/qemu-os/tasks-main.c).
-            'tasks': pool.submit(build, 'build-tasks', 'tasks-test', ['checks/qemu-os/tasks-main.c'], upper),
-            'slot1': pool.submit(build, 'build-slot1', 'slot1-test', ['checks/qemu-os/slot1-main.c'], upper),
-            # The init hook creates its task by a direct FreeRTOS call.
-            'slot1_direct': pool.submit(build, 'build-slot1-direct', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
-                                        upper + ['-DSLOT1_DIRECT_CREATE=1']),
-            # A main stack of one 2 MiB block and 8 KiB, and one larger than the board's memory.
-            'slot1_block': pool.submit(build, 'build-slot1-stack-block', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
-                                       upper + ['-DSLOT1_STACK_BYTES=0x202000u']),
-            'slot1_huge': pool.submit(build, 'build-slot1-stack-huge', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
-                                      upper + ['-DSLOT1_STACK_BYTES=0xfffffff8u']),
-            # The same application taking 1 GiB, which lies in level-1 slot 2, above the unmapped hole (step 6b).
-            'upper': pool.submit(build, 'build-upper', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
-                                 upper + ['-DSLOT1_BYTES=0x40000000']),
-            'memory': pool.submit(build, 'build-memory', 'memory-test', ['checks/qemu-os/memory-main.c'], upper),
-            'notify': pool.submit(build, 'build-notify', 'notify-test', ['checks/qemu-os/notify-main.c']),
-            'wake_race': pool.submit(build, 'build-wake-race', 'wake-race', ['checks/qemu-os/wake-race-main.c'],
-                                     extra_sources=['checks/qemu-os/wake-race.c'], wraps=['board_service_blocked_wait']),
-            'rt_declared': pool.submit(build, 'build-rt-declared', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'],
-                                       upper + ['-DTEST_RT_CORES_MASK=0xc2u']),
-            'rt_spread': pool.submit(build, 'build-rt-spread', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'],
-                                     upper + ['-DTEST_RT_CORES_MASK=0xc2u', '-DA733_SMP_SERVICE_MASK=0x1Fu']),
-            'rt_undeclared': pool.submit(build, 'build-rt-undeclared', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'], upper),
-            'rt_invalid': pool.submit(build, 'build-rt-invalid', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'],
-                                      upper + ['-DTEST_RT_CORES_MASK=0x03u']),
-            # The storage-write application, which opens the card (ss_card_open) through the SD owner (apps/os/sd_owner.c) over
-            # the board's RAM card (platform/qemu-os/sd_hw.c); with the upper memory mapped, so that the application's main
-            # task has a tag; and with the service mask spread over cores 0 to 4
-            # (include/a733_smp_placement.h A733_SMP_SERVICE_MASK).
-            'storage_write': pool.submit(build, 'build-storage-write', 'storage-write', STORAGE_WRITE),
-            'storage_write_space': pool.submit(build, 'build-storage-write-space', 'storage-write', STORAGE_WRITE, upper),
-            'storage_write_spread': pool.submit(build, 'build-storage-write-spread', 'storage-write', STORAGE_WRITE,
-                                                upper + ['-DA733_SMP_SERVICE_MASK=0x1Fu']),
-        }
-        # The invalidation task of apps/os/tlbi-issuer.c on core 5, in each form and period.
-        for form, period in ((0, 1), (1, 1), (2, 10), (3, 1)):
-            jobs['tlbi', form, period] = pool.submit(
-                build, 'build-tlbi-%d-%d' % (form, period), 'tlbi-test', ['checks/qemu-os/tlbi-main.c'],
-                ['-DSUNSTONE_TLBI_ISSUER=%d' % form, '-DSUNSTONE_TLBI_PERIOD_TICKS=%d' % period, '-DSUNSTONE_TLBI_CORE=5'],
-                extra_sources=['apps/os/tlbi-issuer.c'])
-        elfs = {k: v.result() for k, v in jobs.items()}
+    elfs = {
+        'os': build_hello('build-os'),
+        # A CPU CRITICAL trip of 60 C (apps/os/thermal.c SUNSTONE_THERMAL_TEST_CRITICAL_MC): the board model's sensors
+        # top out near 65 C, below the vendor's 110 C.
+        'critical': build_hello('build-critical', {'apps/os/thermal.c': ['-DSUNSTONE_THERMAL_TEST_CRITICAL_MC=60000']}),
+        'prestart': build_prestart_yield(old_scheduler, a55_board(out / 'prestart-yield-board')),
+        'el0': build('build-el0-abort', 'el0-abort', ['checks/qemu-os/el0-abort-main.c']),
+        'tls': build_thread_local('build-thread-local'),
+        'tls_aligned': build_thread_local('build-thread-local-aligned', phase=0),
+        'tls_zero': build_thread_local('build-thread-local-zero', phase=8, zero_only=True),
+        'tls_unrestored': build_thread_local('build-thread-local-unrestored', False),
+        'heap': build('build-heap', 'heap-test', ['checks/qemu-os/heap-main.c'], upper),
+        'heap_ctor': build('build-heap-ctor', 'heap-test', ['checks/qemu-os/heap-ctor-main.c'], upper),
+        # Tasks created with xTaskCreate from the init hook and the main task (checks/qemu-os/tasks-main.c).
+        'tasks': build('build-tasks', 'tasks-test', ['checks/qemu-os/tasks-main.c'], upper),
+        'slot1': build('build-slot1', 'slot1-test', ['checks/qemu-os/slot1-main.c'], upper),
+        # The init hook creates its task by a direct FreeRTOS call.
+        'slot1_direct': build('build-slot1-direct', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
+                              upper, app_defines=['-DSLOT1_DIRECT_CREATE=1']),
+        # A main stack of one 2 MiB block and 8 KiB, and one larger than the board's memory.
+        'slot1_block': build('build-slot1-stack-block', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
+                             upper, app_defines=['-DSLOT1_STACK_BYTES=0x202000u']),
+        'slot1_huge': build('build-slot1-stack-huge', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
+                            upper, app_defines=['-DSLOT1_STACK_BYTES=0xfffffff8u']),
+        # The same application taking 1 GiB, which lies in level-1 slot 2, above the unmapped hole (step 6b).
+        'upper': build('build-upper', 'slot1-test', ['checks/qemu-os/slot1-main.c'],
+                       upper, app_defines=['-DSLOT1_BYTES=0x40000000']),
+        'memory': build('build-memory', 'memory-test', ['checks/qemu-os/memory-main.c'], upper),
+        'notify': build('build-notify', 'notify-test', ['checks/qemu-os/notify-main.c']),
+        'wake_race': build('build-wake-race', 'wake-race', ['checks/qemu-os/wake-race-main.c'],
+                           extra_sources=['checks/qemu-os/wake-race.c'], wraps=['board_service_blocked_wait']),
+        'rt_declared': build('build-rt-declared', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'],
+                             upper, app_defines=['-DTEST_RT_CORES_MASK=0xc2u']),
+        'rt_spread': build('build-rt-spread', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'],
+                           upper, app_defines=['-DTEST_RT_CORES_MASK=0xc2u'], extra_defines=['-DA733_SMP_SERVICE_MASK=0x1Fu']),
+        'rt_undeclared': build('build-rt-undeclared', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'], upper),
+        'rt_invalid': build('build-rt-invalid', 'rt-cores-test', ['checks/qemu-os/rt-cores-main.c'],
+                            upper, app_defines=['-DTEST_RT_CORES_MASK=0x03u']),
+        # The storage-write application, which opens the card (ss_card_open) through the SD owner (apps/os/sd_owner.c) over
+        # the board's RAM card (platform/qemu-os/sd_hw.c); with the upper memory mapped, so that the application's main
+        # task has a tag; and with the service mask spread over cores 0 to 4
+        # (include/a733_smp_placement.h A733_SMP_SERVICE_MASK).
+        'storage_write': build('build-storage-write', 'storage-write', STORAGE_WRITE),
+        'storage_write_space': build('build-storage-write-space', 'storage-write', STORAGE_WRITE, upper),
+        'storage_write_spread': build('build-storage-write-spread', 'storage-write', STORAGE_WRITE,
+                                      upper, extra_defines=['-DA733_SMP_SERVICE_MASK=0x1Fu']),
+    }
+    # The invalidation task of apps/os/tlbi-issuer.c on core 5, in each form and period.
+    for form, period in ((0, 1), (1, 1), (2, 10), (3, 1)):
+        elfs['tlbi', form, period] = build('build-tlbi-%d-%d' % (form, period), 'tlbi-test', ['checks/qemu-os/tlbi-main.c'],
+            extra_defines=['-DSUNSTONE_TLBI_ISSUER=%d' % form, '-DSUNSTONE_TLBI_PERIOD_TICKS=%d' % period, '-DSUNSTONE_TLBI_CORE=5'],
+            extra_sources=['apps/os/tlbi-issuer.c'])
     built = time.monotonic() - started
     os_elf, el0_elf, prestart_elf = elfs['os'], elfs['el0'], elfs['prestart']
     tls_elf, tls_unrestored_elf = elfs['tls'], elfs['tls_unrestored']
@@ -736,11 +742,6 @@ def main():
     storage_write_elf, storage_write_space_elf = elfs['storage_write'], elfs['storage_write_space']
     storage_write_spread_elf = elfs['storage_write_spread']
     tlbi_elfs = {(f, p): elfs['tlbi', f, p] for f, p in ((0, 1), (1, 1), (2, 10), (3, 1))}
-
-    class Pending:
-        def __init__(self, value): self.value = value
-        def result(self): return self.value
-    tls_aligned, tls_zero, heap_ctor = Pending(elfs['tls_aligned']), Pending(elfs['tls_zero']), Pending(elfs['heap_ctor'])
 
     def run_case(name, elf, scenario_bytes, files=None, memory=MEMORY, extra=(), volume_base=VOLUME_ADDRESS,
                  *, bench_sd_write=None):
@@ -898,8 +899,8 @@ def main():
     # 8a. C11 thread_local at EL0 (checks/qemu-os/thread-local-main.c): two tasks on core 2 switch at every tick
     # interrupt and every delay of the peer; each keeps its own block and thread pointer. The image's thread-local
     # template is the PT_TLS segment that the port's linker script lays out.
-    tls_cases = [('thread-local', tls_elf, 32), ('thread-local-aligned', tls_aligned.result(), 0),
-                 ('thread-local-zero', tls_zero.result(), 0)]
+    tls_cases = [('thread-local', tls_elf, 32), ('thread-local-aligned', elfs['tls_aligned'], 0),
+                 ('thread-local-zero', elfs['tls_zero'], 0)]
     for name, elf, phase in tls_cases:
         c = run_case(name, elf, scenario(usb_ready_ms=usb_delay_ms))
         c.clean()
@@ -971,7 +972,7 @@ def main():
     c.require(tag == 0x48454150204f4b and fold == expected_fold and peak == 1, 'grandchild result %#x fold %#x, expected %#x; writer shares the main task tag: %d' % (tag, fold, expected_fold, peak))
     # A static constructor that takes memory from sbrk runs before the scheduler, where the ledger cannot serve: its block is
     # the start of the linked heap, zero, and the main task's block follows it in the same heap.
-    c = run_case('heap-constructor-allocates', heap_ctor.result(), scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G', stale_at)
+    c = run_case('heap-constructor-allocates', elfs['heap_ctor'], scenario(usb_ready_ms=usb_delay_ms), heap_input(0), '4G', stale_at)
     c.clean()
     tag, block, dirty, own, peak, linked = struct.unpack('<6Q', bytes.fromhex(c.finished['result']))
     c.require(tag == 0x4354524f48454150 and linked <= block and dirty == 0 and own >= block + 1024 and peak == own + 1024 - linked,

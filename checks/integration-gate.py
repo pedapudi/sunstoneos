@@ -1038,6 +1038,25 @@ with open(sys.argv[1], 'w') as handle:
         self.assertIn('PATH=' + str(self.sandbox / 'host/usr/lib/llvm-21/bin'), environment)
         self.assertIn('DEBUGINFOD_URLS=\n', environment)
 
+    def test_boot_and_scheduler_share_the_first_batch_even_on_link_failure(self):
+        self.env['GATE_TEST_SLEEP'] = '0.2'
+        self.env['GATE_TEST_FAIL'] = 'checks/qemu-os-boot.py'
+        self.env['GATE_TEST_DECLARED'] = json.dumps({
+            'scheduler-control-linked.py': {'pure_host': True, 'gate': {'runs': [['--perturb', '--output', '{output}']]}},
+            'qemu-os-boot.py': {'pure_host': True, 'gate': {'runs': [['--output', '{output}']]}},
+        })
+        result = self.run_gate('--changed', 'declared', '--jobs', '4')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        boot, scheduler = sorted(self.intervals(), key=lambda s: s[1])[:2]
+        self.assertEqual({boot[0], scheduler[0]}, {'checks/qemu-os-boot.py', 'checks/scheduler-control-linked.py'})
+        self.assertTrue(self.overlap(boot, scheduler))
+        for script in (boot[0], scheduler[0]):
+            self.assertEqual(next(call for call in self.records() if script in call)[-2:], ['--jobs', '2'])
+        summary = (self.sandbox / 'build/gate-case/summary.txt').read_text()
+        self.assertIn('FAIL image-qemu-os-boot', summary)
+        self.assertIn('PASS image-scheduler-control-linked', summary)
+        self.assertIn('PASS indexed-focused', summary)
+
     def test_images_build_side_by_side_with_their_share_of_the_cores(self):
         self.full_catalogue()
         self.env['GATE_TEST_BUILD_SLEEP'] = '0.4'

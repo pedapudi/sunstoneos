@@ -19,10 +19,10 @@ default is HEAD^..HEAD (all tracked files at a root commit).
 A gate keeps going: it runs every selected step, records every failure
 in summary.txt and exits nonzero if any step failed. A step whose build failed
 is recorded as SKIP and counts as a failure. --fail-fast stops at the first
-failure and runs the steps one at a time in their fixed order. Builds run one at a time and finish
-before the checks that need them. Checks run in parallel (--jobs workers, no
-new check while MemAvailable is below --min-available-gb); checks that run
-QEMU or time a result run one at a time after the parallel group, and take the timing lock. Every check
+failure and runs the steps one at a time in their fixed order. Builds finish
+before checks start. The gate runs independent checks in parallel (--jobs
+workers) while MemAvailable stays above --min-available-gb. Serial checks
+follow the parallel group. Wall-time checks take the timing lock. Every check
 runs with the environment recorded in environment.txt. A step writes its evidence directories in RAM (/dev/shm): what
 a passing step built or copied there is dropped, and only its records reach the gate's evidence directory on disk
 (scratch_evidence); a failing step's directories reach it whole, for diagnosis. Documentation-link and
@@ -1076,22 +1076,28 @@ def main(argv=None):
             for task in tasks:
                 start(task)
         else:
-            # Start wider pools first so a check needing every slot never waits
-            # behind single-worker checks while their slots drain one at a time.
+            # Start the virtual OS link before a scheduler sweep can take the
+            # entire pool. Split the first batch when both checks are present.
+            parallel = [task for task in tasks if not task['serial']]
+            boot_jobs = min(image_jobs, max(1, jobs // 2)) if any(
+                task['script'] == 'qemu-os-boot.py' for task in parallel) else 0
             for task in tasks:
                 workers = 1 if task['serial'] else jobs
-                if task['script'] == 'irq-general-regs.py':
+                if task['script'] == 'qemu-os-boot.py':
+                    cost = 1 if task['serial'] else boot_jobs
+                elif task['script'] == 'irq-general-regs.py':
                     cost = min(workers, image_builds)
                 elif task['script'] == 'scheduler-control-linked.py' and '--perturb' in task['command']:
-                    cost = min(workers, 8)  # measured QEMU concurrency in gate-slots.json
+                    cost = min(max(1, workers - boot_jobs), 8)  # measured QEMU concurrency in gate-slots.json
                 else:
                     task['cost'] = 1
                     continue
                 task['cost'] = cost
                 task['command'].extend(['--jobs', str(cost)])
             known = earlier_timings(build_root, output)
-            parallel = sorted((t for t in tasks if not t['serial']),
-                              key=lambda t: (t['cost'], known.get(t['name'], float('inf'))), reverse=True)
+            parallel.sort(key=lambda t: (t['script'] == 'qemu-os-boot.py',
+                                         t['script'] == 'scheduler-control-linked.py' and '--perturb' in t['command'],
+                                         t['cost'], known.get(t['name'], float('inf'))), reverse=True)
             run_group(parallel, jobs)
             run_group([t for t in tasks if t['serial']], 1)
         return time.monotonic() - started
