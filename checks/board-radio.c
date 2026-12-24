@@ -453,6 +453,7 @@ static struct net_sock *sock_open(unsigned peer,uint32_t tx_size,uint32_t rx_siz
 /* The network's own discovery socket asks for port 0 and no options. An application's socket (the UDP call) carries the
  * port and ring sizes it chose, takes none of the exchange's socket, and fails when the port is the one taken. */
 static struct net_sock udp_call_socket;
+static unsigned udp_closed;
 static uint16_t udp_call_port,udp_call_taken;
 struct net_sock *net_udp_open(struct net *n,uint16_t port,const struct net_sock_opts *o)
 {
@@ -622,6 +623,7 @@ static void network_task_pass(struct a733_radio *station)
 }
 void net_sock_close(struct net_sock *s)
 {
+    if(s==&udp_call_socket){++udp_closed;return;}
     assert(s&&s==net_open);
     /* A stream socket sends what its TX ring holds, then its FIN: the far end reads the rest and the stream's end. */
     assert(ss_kernel_read(&s->k));
@@ -776,17 +778,30 @@ static void wired_calls(void)
     assert(sunstone_net_call_post(&open)&&starts==1&&!station_opens);
     board_radio_refuse_calls(); /* A missing Bluetooth radio must not close the wired queue. */
     assert(os_usb_net_poll(&usb)==UINT64_MAX&&!creates);
+    struct sunstone_net_call cancel={.op=SUNSTONE_NET_CALL_LISTEN,.task=client_task};
+    assert(sunstone_net_call_post(&cancel)&&os_usb_net_poll(&usb)==UINT64_MAX);
+    sunstone_net_call_cancel(&cancel);
+    assert(os_usb_net_poll(&usb)==UINT64_MAX&&atomic_load(&cancel.state)==SUNSTONE_NET_CALL_DONE&&!cancel.result);
     carrier=1;net_has_address=0;
     assert(os_usb_net_poll(&usb)==time_us+100&&creates==1&&leases==1);
     assert(atomic_load(&open.state)==SUNSTONE_NET_CALL_POSTED);
     net_has_address=1;
     os_usb_net_poll(&usb);
     assert(atomic_load(&open.state)==SUNSTONE_NET_CALL_DONE&&open.result&&open.handle==5000);
+    struct sunstone_net_call service={.op=SUNSTONE_NET_CALL_MDNS_PUBLISH,.task=client_task,.name="bench",
+        .type="_demo._tcp",.port=8080,.txt=(const uint8_t *)"\004a=bc",.txt_bytes=5};
+    assert(sunstone_net_call_post(&service));
+    os_usb_net_poll(&usb);
+    assert(service.result&&mdns_handle==2);
     carrier=-1;os_usb_net_poll(&usb);
     assert(downs==1&&!net_has_address);
     carrier=0;
-    struct sunstone_net_call close={.op=SUNSTONE_NET_CALL_CLOSE,.task=client_task};
-    assert(sunstone_net_call_post(&close)&&os_usb_net_poll(&usb)==UINT64_MAX&&close.result);
+    service.op=SUNSTONE_NET_CALL_MDNS_UNPUBLISH;
+    struct sunstone_net_call close={.op=SUNSTONE_NET_CALL_CLOSE,.task=client_task,.sock=open.sock};
+    assert(sunstone_net_call_post(&service)&&sunstone_net_call_post(&close));
+    assert(os_usb_net_poll(&usb)==UINT64_MAX&&close.result&&udp_closed==1&&mdns_handle==-1);
+    assert(atomic_load(&service.state)==SUNSTONE_NET_CALL_DONE&&service.result);
+    mdns_published=0;
     carrier=1;os_usb_net_poll(&usb);
     assert(ups==1&&leases==2&&creates==1&&!station_opens);
     os_usb_net_stop();

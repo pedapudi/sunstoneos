@@ -14,6 +14,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+CHECK_INPUTS = ['apps/os/usb-net.c', 'apps/os/usb-net.h', 'apps/os/os-boot.h', 'platform/a733-smp-cached/boot.h']
 GATE_RUNS = [
     ['--output', '{output}', '--freertos', '{cache}/sources/FreeRTOS-Kernel-97f50c0ecf5b3f68aa9d1c1fb27f4ad707ddb5c2', '--headers', '{cache}/host/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-elf/aarch64-none-elf/include'],
 ]

@@ -64,6 +64,13 @@ int sunstone_net_call_post(struct sunstone_net_call *c)
     return 1;
 }
 void sunstone_net_call_notify(struct net_sock *s) { (void)s; }
+static unsigned canceled;
+void sunstone_net_call_cancel(struct sunstone_net_call *c)
+{
+    assert(c == posted);
+    /* Online, model a call already executing when the close races it. */
+    if (offline) atomic_store(&c->state, SUNSTONE_NET_CALL_CANCEL);
+}
 
 static void give(struct sunstone_net_call *c, struct net_sock *s)
 {
@@ -103,7 +110,10 @@ static void serve(void)
     struct sunstone_net_call *c = posted;
     assert(c);
     posted = NULL;
-    if (c->op == SUNSTONE_NET_CALL_LISTEN) {
+    if (atomic_load(&c->state) == SUNSTONE_NET_CALL_CANCEL) {
+        ++canceled;
+        c->result = 0;
+    } else if (c->op == SUNSTONE_NET_CALL_LISTEN) {
         assert(c->port == 80 && c->backlog == 2 && c->ring_bytes == RING);
         give(c, &listener);
     } else if (c->op == SUNSTONE_NET_CALL_ACCEPT) {
@@ -190,6 +200,14 @@ static void sent(struct net_sock *s, const char *text)
 
 int main(void)
 {
+    /* Closing without a link cancels the open and waits for the owner's acknowledgement. */
+    offline = 1;
+    ss_tcp_close(ss_tcp_listen(80, 2, RING));
+    ss_udp_close(ss_udp_open(DATAGRAMS));
+    ss_mdns_withdraw(ss_mdns_advertise(NULL, 0, NULL, 0));
+    assert(canceled == 3 && !posted && !live);
+    offline = 0;
+    (void)woken();
     char data[32];
     struct ss_tcp *one = NULL, *two = NULL, *three = NULL;
     assert(!ss_tcp_listen(0, 2, RING) && !ss_tcp_listen(80, 0, RING) && !ss_tcp_listen(80, 2, 0));

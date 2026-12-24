@@ -245,6 +245,7 @@ static void end(struct ss_tcp *t)
 
 void ss_tcp_close(struct ss_tcp *t)
 {
+    if (pending(t)) sunstone_net_call_cancel(&t->call);
     served(t);
     if (t->posted && t->call.op == SUNSTONE_NET_CALL_ACCEPT) {
         /* A listener whose accept was on its way: the connection it took ends too. */
@@ -403,6 +404,7 @@ int ss_mdns_status(const struct ss_mdns *m)
 
 void ss_mdns_withdraw(struct ss_mdns *m)
 {
+    if (mdns_pending(m)) sunstone_net_call_cancel(&m->call);
     const int lent = sunstone_net_call_lend();  /* while the radio owner serves it */
     while (mdns_pending(m)) (void)os_application_wait_ready(pass_end(0), mdns_served, m);
     if (m->call.op == SUNSTONE_NET_CALL_MDNS_PUBLISH && m->call.result == 1) {

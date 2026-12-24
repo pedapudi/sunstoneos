@@ -31,9 +31,9 @@ struct ss_mdns *ss_mdns_advertise(const char *type, uint16_t port, const char *c
  * "_name._tcp" or "_name._udp" with a valid name, the places are taken (the board holds four services, SSH among them) or the
  * network does not serve. */
 int ss_mdns_status(const struct ss_mdns *service);
-/* The last use of the service, after which the pointer is invalid: the records go with a goodbye. It waits until the
- * network task has answered the advertisement and the withdrawal, in an OS wait that touches no notification of the calling
- * task. */
+/* Release the service and invalidate its pointer. Withdrawal cancels a pending advertisement
+ * or removes its records, sending a goodbye when online. The caller waits for completion
+ * without consuming its own notifications. */
 void ss_mdns_withdraw(struct ss_mdns *service);
 #ifdef __cplusplus
 }
