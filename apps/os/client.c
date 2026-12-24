@@ -173,7 +173,19 @@ static struct {
      * bMaxPower is in 2 mA units. 255 exceeds the USB2 limit and marks an unread configuration. */
     uint32_t root_ma,reserved_ma;
     uint8_t connected_bits[32],fixed_bits[32],controller_ma,max_power[256];
+    struct { uint8_t seen,max_power; } refused[256];
 } inventory;
+
+/* The host owner keeps the first power refusal on each direct port even after the child slot disappears.
+ * Once it publishes the inventory, the launcher can read it while the host continues enumerating. */
+void os_usb_power_refused(unsigned port,uint8_t max_power);
+void os_usb_power_refused(unsigned port,uint8_t max_power)
+{
+    if(port&&port<=255&&!inventory.refused[port].seen&&atomic_load_explicit(&inventory_state,memory_order_relaxed)!=2){
+        inventory.refused[port].seen=1;
+        inventory.refused[port].max_power=max_power;
+    }
+}
 
 void os_usb_inventory_request(void)
 {
@@ -184,12 +196,12 @@ int os_usb_inventory_ready(void)
 {return atomic_load_explicit(&inventory_state,memory_order_acquire)==2||(os_usb_failure_state()&16u);}
 /* The owner publishes a single report. Its failure checkpoint also releases the
  * waiter if containment stops the owner before the requested snapshot. */
-_Static_assert(sizeof(inventory)==1948,"usb-empty-fail result size");
+_Static_assert(sizeof(inventory)==2460,"usb-empty-fail result size");
 const void *os_usb_inventory_result(size_t *bytes)
 {
     *bytes=sizeof(inventory);
     if(os_usb_failure_state()&16u){
-        static const __typeof__(inventory) failed={.version=4,.flags=8};
+        static const __typeof__(inventory) failed={.version=5,.flags=8};
         return &failed;
     }
     return &inventory;
@@ -198,7 +210,7 @@ static void usb_inventory_snapshot(void)
 {
     if(atomic_load_explicit(&inventory_state,memory_order_acquire)!=1)return;
     const struct a733_xhci *x=&board.host.core;
-    inventory.version=4;
+    inventory.version=5;
     memset(inventory.max_power,0xff,sizeof(inventory.max_power));
     inventory.flags=(board.host.platform.attachment.generation?1u:0u)|(x->cap_slots&&x->cap_ports?2u:0u);
     /* One sample of both class services. Bit 3 marks failure and bits 4..14 hold Type-C diagnostics. */
