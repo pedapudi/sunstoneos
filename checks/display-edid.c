@@ -152,6 +152,14 @@ int main(void)
 {
     fill_edid();
     struct sunstone_edid_info info={0};
+    uint8_t cta[BLOCK]={2,3,8,0,0x23,9,4,1}; /* two-channel 48 kHz S16 LPCM */
+    seal(cta);
+    assert(sunstone_display_edid_block(cta,1,&info,NULL,NULL)==SUNSTONE_EDID_OK&&info.lpcm48_stereo);
+    info=(struct sunstone_edid_info){0};
+    cta[6]=2;seal(cta);
+    assert(sunstone_display_edid_block(cta,1,&info,NULL,NULL)==SUNSTONE_EDID_OK&&!info.lpcm48_stereo);
+    cta[3]=0x40;seal(cta);
+    assert(sunstone_display_edid_block(cta,1,&info,NULL,NULL)==SUNSTONE_EDID_OK&&info.lpcm48_stereo);
     unsigned blocks=0,count=0;
     assert(sunstone_display_edid_blocks(source,&blocks)==SUNSTONE_EDID_OK&&blocks==BLOCKS);
     assert(sunstone_display_edid_scan(source,sizeof(source),&info,count_timing,&count)==SUNSTONE_EDID_OK);
