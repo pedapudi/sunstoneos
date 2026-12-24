@@ -5,7 +5,8 @@ import struct
 HEADER = struct.Struct('<14I')
 DEVICE = struct.Struct('<IBBBBHH')
 HUB = struct.Struct('<7I8s')
-POWER = struct.Struct('<II32s32sB256s3x')
+POWER = struct.Struct('<II32s32sB256s')
+REFUSAL = struct.Struct('<BB')
 CAPACITY = 127  # Fixed device array in the diagnostic result.
 FIELDS = ('version', 'flags', 'revision', 'max_slots', 'max_ports', 'slots', 'root_port', 'portsc', 'event_trbs',
           'slot_capacity', 'endpoint_contexts', 'dma_endpoints', 'isoch_tds', 'count')
@@ -25,7 +26,8 @@ def decode(payload):
     result['serial_mounted'] = bool(result['flags'] & 0x8000)
     flags = result['flags'] & ~0x8000
     size = hub_offset + HUB.size
-    if {3: size, 4: size + POWER.size}.get(result['version']) != len(payload):
+    power_end = size + POWER.size
+    if {3: size, 4: power_end + 3, 5: power_end + 256 * REFUSAL.size + 3}.get(result['version']) != len(payload):
         raise ValueError('Unsupported USB inventory version or size')
     if flags > 0x7fff or (flags > 7 and flags != 8 and flags & 15):
         raise ValueError('Unsupported USB inventory format')
@@ -49,7 +51,7 @@ def decode(payload):
         result['root_hub'] = dict(ports=ports, powered=powered, connected=connected,
                                  last_connected=selected, bus_powered=bool(bus), status_pending=bool(pending),
                                  child_slots=children, last_setup=setup.hex())
-        if result['version'] == 4:
+        if result['version'] >= 4:
             supply, reserved, present, fixed, controller, load = POWER.unpack_from(payload, size)
             if ports > 255:
                 raise ValueError('Invalid hub port count')
@@ -62,6 +64,10 @@ def decode(payload):
                                           connected_ports=members(present), fixed_ports=members(fixed),
                                           declared_ma=2 * load[0], port_declared_ma=[
                                               None if value == 255 else 2 * value for value in load[1:ports + 1]])
+    if result['version'] == 5 and not result['host_failed']:
+        records = REFUSAL.iter_unpack(payload[power_end:-3])
+        result['first_power_refusals'] = [dict(port=i, declared_ma=2 * value)
+                                          for i, (seen, value) in enumerate(records) if seen]
     result['keyboard_mounted'] = bool(result['flags'] & 4)
     result['typec_attachment'] = bool(result['flags'] & 1)
     result['controller_capabilities_read'] = bool(result['flags'] & 2)

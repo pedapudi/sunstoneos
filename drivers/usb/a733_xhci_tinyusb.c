@@ -719,8 +719,10 @@ static int control_response(const struct a733_xhci_notice *e)
                (p[7+bitmap-1]&~((2u<<(p[2]%8))-1)))return 0;
             for(unsigned i=0;i<bitmap;++i)if(p[7+bitmap+i]!=UINT8_MAX)return 0;
             if(!hub_allocate_ports(hub,p[2],p+7))return 0;
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
             /* Keep bHubContrCurrent for the inventory even when one read returned the full descriptor. */
             hub->descriptor_prefix[6]=p[6];
+#endif
             /* bHubContrCurrent and bMaxPower overlap. Reserve the larger
              * and a unit load for every external socket, occupied or not. */
             if(hub->reserved_ma<p[6])hub->reserved_ma=p[6];
@@ -829,7 +831,14 @@ static int control_response(const struct a733_xhci_notice *e)
         if(bytes<9||p[0]!=9||!p[4]||p[4]>32||p[5]!=1||!(p[7]&128)||(p[7]&31)||
            total<9||total>CFG_TUH_ENUMERATION_BUFSIZE)return 0;
         if(ss&&(!ssdata->ss_ready||(p[8]*8u>900u||p[8]*8u>n->platform.typec->config.source_ma)))return 0;
-        if(!ss&&!usb2_power_fits(n->control_device,p[8]*2u))return 0;
+        if(!ss&&!usb2_power_fits(n->control_device,p[8]*2u)){
+#ifdef SUNSTONE_A733_USB_FAILURE_TEST
+            void os_usb_power_refused(unsigned port,uint8_t max_power);
+            if(device->parent&&device->parent==n->core.devices[0].slot)
+                os_usb_power_refused(device->parent_port,p[8]);
+#endif
+            return 0;
+        }
         if(is_hub){
             if(!hub||p[4]!=1||total!=(ss?31u:hub->protocol==2?41u:25u))return 0;
             if(!(p[7]&0x40)){

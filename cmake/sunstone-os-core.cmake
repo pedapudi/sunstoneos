@@ -293,6 +293,7 @@ set_property(TARGET a733-os-usb2-host PROPERTY COMPILE_OPTIONS -march=armv8-a -m
   "$<$<COMPILE_LANGUAGE:C>:SHELL:-Xclang -fstack-clash-protection -mstack-probe-size=4096;-Wframe-larger-than=8192;-Werror=frame-larger-than>")
 target_compile_options(a733-os-usb2-host PRIVATE -include "${os_root}/apps/os/host-symbols.h")
 target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_ECM=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_CAN=1
+  "$<$<BOOL:${os_usb_failure_test}>:SUNSTONE_A733_USB_FAILURE_TEST=1>"
   SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
 set_source_files_properties("${os_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
   PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")

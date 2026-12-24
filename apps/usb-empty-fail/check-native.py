@@ -36,13 +36,13 @@ cases = ['ready', 'no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint
 ATTACHED = ('attached-mounted', 'attached-mounts-later', 'attached-no-mount')
 # Fixed array with a high-speed hub, keyboard and serial device.
 INVENTORY_RESULTS = {
-    'inventory-empty': struct.pack('<14I', 4, 0x190, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 254, 0).ljust(1948, b'\0'),
-    'inventory-attached': (struct.pack('<14I', 4, 0x8007, 0x31a, 64, 2, 64, 1, 3, 767, 127, 31, 508, 254, 3) +
+    'inventory-empty': struct.pack('<14I', 5, 0x190, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 254, 0),
+    'inventory-attached': (struct.pack('<14I', 5, 0x8007, 0x31a, 64, 2, 64, 1, 3, 767, 127, 31, 508, 254, 3) +
                            struct.pack('<IBBBBHH', 0, 1, 127, 3, 9, 0x1234, 1) +
                            struct.pack('<IBBBBHH', 2, 2, 1, 1, 0, 0x1234, 2) +
                            struct.pack('<IBBBBHH', 3, 3, 2, 2, 0xef, 0x303a, 0x1001)).ljust(1580, b'\0') +
                           struct.pack('<7I8s', 4, 4, 3, 2, 1, 1, 2, b'') +
-                          struct.pack('<II32s32sB256s3x', 500, 380, b'\x0e', b'\x02', 80,
+                          struct.pack('<II32s32sB256s', 500, 380, b'\x0e', b'\x02', 80,
                                       bytes([25, 255, 0, 50]).ljust(256, b'\xff')),
 }
 HOST_STATE = 0x00812361
@@ -90,6 +90,14 @@ for case in cases:
     # /input/observation: the observation's length in microseconds, four little-endian bytes (absent: no inventory).
     observation = (struct.pack('<I', 0) if case == 'inventory-zero' else b'\x40\x42' if case == 'observation-short' else
                    struct.pack('<I', 2000000) if case.startswith('inventory-') else None)
+    if case == 'inventory-attached':
+        # Run the linked owner hook before the model publishes its snapshot. The first refusal on each port survives.
+        for port, units in ((1, 75), (4, 255), (1, 99)):
+            u.reg_write(UC_ARM64_REG_X0, port)
+            u.reg_write(UC_ARM64_REG_X1, units)
+            u.reg_write(UC_ARM64_REG_LR, SENTINEL)
+            u.reg_write(UC_ARM64_REG_SP, 0x8057f000)
+            u.emu_start(image.address('os_usb_power_refused'), SENTINEL, count=100)
     wakes = image.address('os_usb_owner_wakes')
     for index, start in enumerate((7, 11, 13)):
         put(wakes + 8 * index, start, 8)
@@ -214,12 +222,13 @@ for case in cases:
     if expected in ('injected', 'finished') and case not in INVENTORY_RESULTS:
         assert state.get('opened') is False, (case, 'the launcher did not look for /input/observation')
     if case in INVENTORY_RESULTS:
-        assert state['waits'] == 2 and state['finished'] == INVENTORY_RESULTS[case].hex(), (case, state)
+        assert state['waits'] == 2 and bytes.fromhex(state['finished']).startswith(INVENTORY_RESULTS[case]), (case, state)
         inventory = decode(bytes.fromhex(state['finished']))
         assert not failures(inventory), (case, inventory)
         if case == 'inventory-attached':
             hub, keyboard, serial = inventory['devices']
             assert serial['route'] == 3 and inventory['serial_mounted']
+            assert inventory['first_power_refusals'] == [dict(port=1, declared_ma=150), dict(port=4, declared_ma=510)]
             root = inventory['root_hub']
             assert root['last_connected'] == keyboard['route']
             assert root['connected_ports'] == [1, 2, 3] and root['fixed_ports'] == [1]
