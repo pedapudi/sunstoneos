@@ -214,6 +214,13 @@ int os_large_hold(uint64_t address,unsigned required,struct os_large_hold *hold)
     }
     return 0;
 }
+static unsigned cpu_holds;
+int os_large_cpu_hold(uint64_t address,unsigned required,struct os_large_hold *hold)
+{
+    assert(address==slots[1].base);
+    ++cpu_holds;
+    return os_large_hold(address,required,hold);
+}
 int os_large_drop(struct os_large_hold *hold)
 {
     if(hold->buffer.cell){
@@ -540,7 +547,11 @@ static void test(void *arg){
          * refused, every buffer goes back, and the next picture starts the stream. A deadline beyond what the counter can
          * express is no deadline. */
         fill(0,640,480,10);
-        const struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_H264,0);
+        struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_H264,0);
+        j.output_bytes=5000;
+        j.output_offset=slots[1].bytes-j.output_bytes;
+        uint8_t *dst=(uint8_t *)(uintptr_t)(j.output_base+j.output_offset);
+        memset(dst-1,0xa5,j.output_bytes+1);
         struct ss_video_encode_done d;int q;
         const unsigned before=owned_count;
         for(unsigned k=0;k<2;++k){
@@ -550,7 +561,14 @@ static void test(void *arg){
             CHECK(q==(k?1:-1)&&owned_count==before+(k?8u:0u));
         }
         CHECK(d.flags&SS_VIDEO_ENCODE_DONE_KEY);
-        CHECK(ss_video_encode_close()==1);
+        CHECK(cpu_holds==1&&buffer_holds==2&&d.output_bytes<j.output_bytes);
+        CHECK(dst[-1]==0xa5&&dst[d.output_bytes]==0xa5&&find_marker(dst,d.output_bytes,10)!=~0u);
+        ++j.output_offset;
+        CHECK(ss_video_encode_submit(&j)==1);
+        do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
+        uint32_t step;
+        CHECK(q==-1&&triggers==1&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_OUTPUT);
+        CHECK(ss_video_encode_close()==1&&!buffer_holds);
     }else if(!strcmp(name,"h264-capacity")){
         h264_payload=2*SLOT_OUT+4096u;
         struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_H264,0);
