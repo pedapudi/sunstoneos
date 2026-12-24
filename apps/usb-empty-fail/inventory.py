@@ -20,9 +20,12 @@ def decode(payload):
     if len(payload) != HEADER.size + CAPACITY * DEVICE.size + HUB.size:
         raise ValueError('Expected a complete fixed-size USB inventory')
     result = dict(zip(FIELDS, HEADER.unpack_from(payload)))
-    flags = result['flags']
+    result['serial_mounted'] = bool(result['flags'] & 0x8000)
+    flags = result['flags'] & ~0x8000
     if result['version'] != 3 or flags > 0x7fff or (flags > 7 and flags != 8 and flags & 15):
         raise ValueError('Unsupported USB inventory format')
+    if result['serial_mounted'] and flags not in (3, 7):
+        raise ValueError('Serial service reported without an attached USB host')
     result['host_failed'] = result['flags'] == 8
     if result['host_failed']:
         if result['count']:

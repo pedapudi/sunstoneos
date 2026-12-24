@@ -34,13 +34,14 @@ cases = ['ready', 'no-checkpoints', 'host-only', 'typec-only', 'extra-checkpoint
          'attached-mounted', 'attached-mounts-later', 'attached-no-mount', 'cc-rd-ra', 'attached-in-window',
          'inventory-empty', 'inventory-attached', 'inventory-zero', 'observation-short']
 ATTACHED = ('attached-mounted', 'attached-mounts-later', 'attached-no-mount')
-# Fixed array with a high-speed hub and a keyboard on its second port.
+# Fixed array with a high-speed hub, keyboard and serial device.
 INVENTORY_RESULTS = {
     'inventory-empty': struct.pack('<14I', 3, 0x190, 0, 0, 0, 0, 0, 0, 0, 127, 31, 508, 254, 0).ljust(1616, b'\0'),
-    'inventory-attached': (struct.pack('<14I', 3, 7, 0x31a, 64, 2, 64, 1, 3, 767, 127, 31, 508, 254, 2) +
+    'inventory-attached': (struct.pack('<14I', 3, 0x8007, 0x31a, 64, 2, 64, 1, 3, 767, 127, 31, 508, 254, 3) +
                            struct.pack('<IBBBBHH', 0, 1, 127, 3, 9, 0x1234, 1) +
-                           struct.pack('<IBBBBHH', 2, 2, 1, 1, 0, 0x1234, 2)).ljust(1580, b'\0') +
-                          struct.pack('<7I8s', 4, 4, 1, 2, 1, 1, 1, b''),
+                           struct.pack('<IBBBBHH', 2, 2, 1, 1, 0, 0x1234, 2) +
+                           struct.pack('<IBBBBHH', 3, 3, 2, 2, 0xef, 0x303a, 0x1001)).ljust(1580, b'\0') +
+                          struct.pack('<7I8s', 4, 4, 2, 2, 1, 1, 2, b''),
 }
 HOST_STATE = 0x00812361
 # One ESP32-S3 USB-Serial/JTAG record: full speed, CDC comm (2), CDC data (10) and vendor (255) interfaces.
@@ -215,14 +216,15 @@ for case in cases:
         inventory = decode(bytes.fromhex(state['finished']))
         assert not failures(inventory), (case, inventory)
         if case == 'inventory-attached':
-            hub, keyboard = inventory['devices']
+            hub, keyboard, serial = inventory['devices']
+            assert serial['route'] == 3 and inventory['serial_mounted']
             assert inventory['root_hub']['last_connected'] == keyboard['route']
             assert hub['device_class'] == 9 and hub['route'] == 0
             assert keyboard['route'] == 2 and keyboard['product_id'] == 2 and inventory['keyboard_mounted']
             assert failures({**inventory, 'max_ports': 3})
             assert failures({**inventory, 'max_slots': 63})
         else:
-            assert not inventory['devices'] and not inventory['keyboard_mounted']
+            assert not inventory['devices'] and not inventory['keyboard_mounted'] and not inventory['serial_mounted']
             assert inventory['last_cc'] == ['Rd', 'Ra'] and inventory['typec_restarts'] == ['classification']
     elif expected == 'finished':
         size = image.sizes['a733_usb2_device_report']
