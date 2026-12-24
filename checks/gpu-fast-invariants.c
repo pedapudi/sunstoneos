@@ -290,7 +290,7 @@ static void wait_during_restart(void)
 }
 
 /* One timely result, a late batch and one job still executing at reset. */
-static void late_batch(int isolated)
+static void late_batch(int isolated, int shutdown)
 {
     setup_queue(GPU_QUEUE_ABI_GRID, 7);
     svc.config.job_irq_ack = mock_irq_ack;
@@ -316,8 +316,12 @@ static void late_batch(int isolated)
     pvr_compute_fast_seal(&q);
     svc.stop.isolation_observed = isolated;
     assert(pvr_compute_queue_recovered(&q) == isolated);
+    uint32_t abandoned = 0;
     if (!isolated) {
         pvr_compute_queue_abort(&q);
+        current_task = svc.worker;
+        q.final_close = 1;
+        assert(pvr_compute_queue_quiesce(&q, &abandoned) < 0 && !abandoned);
         assert(pvr_compute_fast_collect(&q, 0, 3, 30, &rec) == GPU_QUEUE_FAULT);
         assert(rec.sequence == 99 && q.fast.used == 4 && q.clients[0].client_owed == 4);
         assert(!q.clients[0].fault_through && !entries[2].fault);
@@ -337,6 +341,14 @@ static void late_batch(int isolated)
     struct gpu_queue_job next = make_job(50, 64);
     assert(pvr_compute_fast_submit(&q, 0, &next, &serial) == GPU_QUEUE_BUSY);
     const unsigned before = cache_cleans;
+    if (shutdown) {
+        current_task = svc.worker;
+        q.final_close = 1;
+        assert(pvr_compute_queue_quiesce(&q, &abandoned) == 1);
+        /* Only the timely job produced output. The other records are HANG and RESET. */
+        assert(abandoned == 1 && cache_cleans == before + 1 && !q.fast.used && !q.clients[0].client_owed);
+        return;
+    }
     assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK);
     assert(rec.sequence == 10 && rec.kick_to_done_us == q.job_us - 1 && cache_cleans == before + 1);
     assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_FAULT);
@@ -402,8 +414,9 @@ int main(void)
     timely_interrupt();
     last_fence();
     wait_during_restart();
-    late_batch(0);
-    late_batch(1);
+    late_batch(0, 1);
+    late_batch(1, 0);
+    late_batch(1, 1);
     /* Compile-time check that include/pvr_winsys.h defines its complete surface. */
     struct pvr_winsys_ops winsys = {0};
     struct pvr_winsys_device_info dev = {.bvnc = PVR_FW_A733_BVNC};
