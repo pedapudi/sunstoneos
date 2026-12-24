@@ -9,7 +9,8 @@ from host_rtos import KERNEL
 
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
-CHECK_INPUTS = ['drivers/display/sunstone_connector.c', 'drivers/display/a733_display_modes.c',
+CHECK_INPUTS = ['apps/os/display-audio.h', 'apps/os/display-audio-if.h',
+                'drivers/display/sunstone_connector.c', 'drivers/display/a733_display_modes.c',
                 'drivers/display/a733_dsi_phy.c', 'drivers/display/a733_dsi_video.c', 'drivers/display/a733_tcon_lcd.c',
                 'include/a733_display_modes.h', 'include/a733_dsi_phy.h', 'include/a733_dsi_video.h', 'include/a733_tcon_lcd.h',
                 'include/a733_typec.h', 'include/a733_typec_pd.h', 'apps/os/device-boot.h', 'apps/display-test/main.c', 'apps/os/display.c', 'apps/os/display-power.c', 'apps/os/display-power.h', 'apps/os/device-owner.h', 'checks/inline-owner.h', 'apps/os/large-dma.h', 'apps/os/de-sys.c',

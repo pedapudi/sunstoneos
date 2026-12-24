@@ -8,7 +8,7 @@
  * Copyright (C) 2013-2015 Mentor Graphics Inc. Copyright (C) 2011-2013 Freescale Semiconductor, Inc.
  * Copyright (C) 2010, Guennadi Liakhovetski <g.liakhovetski@gmx.de>
  *
- * One owner task (apps/os/device-owner.h) does every register access. Listing the outputs or reading the modes brings
+ * The display task owns video. The DMA task can borrow the HDMI audio sampler. Listing the outputs or reading the modes brings
  * the HDMI blocks up from reset (VO1 resets asserted with the gates closed, then released), reads the hot-plug signal
  * and the sink's EDID over DDC, and takes them down again; setting a mode brings them up the same way and then the DE
  * (its domain, resets and clocks), the HDMI controller, its PHY and TCON TV0, in the order of the HDMI images. A show
@@ -21,6 +21,7 @@
 #include "device-owner.h"
 #include "device-boot.h"
 #include "display-power.h"
+#include "display-audio-if.h"
 #include "large-dma.h"
 #include "os-task.h"
 #include "sunstone_task_capacity.h"
@@ -75,6 +76,8 @@ static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(display, owner_tcb);
 static const struct gicv3_spi line={UINT32_C(0x03400000),INTID};
 static struct os_owner_domain vo1_domain;
+enum { PCM_READY=1, PCM_HELD=2, PCM_LOST=4 };
+static atomic_uint sampler;
 static struct {
     struct a733_clock_token vo1, de;
     unsigned de_sys;   /* this service's use of DE_SYS (apps/os/de-sys.c) */
@@ -83,7 +86,7 @@ static struct {
     uint32_t dcxo_hz;
     struct ss_display_info info;
     struct sunstone_display_mode modes[MODES];
-    unsigned mode_count;
+    unsigned mode_count, pcm_supported;
     const struct sunstone_display_mode *active;
     uint32_t bytes_per_pixel, frame_us, blank_us, command_iova;
     /* Hold every mapped allocation until the DE is reset and detached. */
@@ -112,6 +115,7 @@ static int unsafe(unsigned step,uint32_t detail)
 {
     note(step,detail);
     hd.failed=1;
+    atomic_fetch_or_explicit(&sampler,PCM_LOST,memory_order_release);
     os_owner_fault(&owner,hd.info.fault,hd.info.fault_detail);
     return 0;
 }
@@ -133,6 +137,45 @@ static int hfields(const struct step *s,unsigned n)
 {
     for(unsigned i=0;i<n;++i)if(!hfield(s[i].offset,(uint8_t)s[i].mask,(uint8_t)s[i].value))return 0;
     return 1;
+}
+#include "display-audio.h"
+
+/* Only the DMA task borrows the sampler. Its FIFO deadline rules out a
+ * round trip through the display queue. Publish the mode after unmute,
+ * exclude reset until DMA has stopped, and remember HPD loss across replug. */
+int os_display_audio_healthy(void)
+{
+    if(atomic_load_explicit(&sampler,memory_order_acquire)!=(PCM_READY|PCM_HELD))return 0;
+    if((os_owner_rd8(HDMI+0x3004)&3)==3&&(rd(PHY+0x40)&1))return 1;
+    atomic_fetch_or_explicit(&sampler,PCM_LOST,memory_order_release);
+    return 0;
+}
+int os_display_audio_unmute(void)
+{
+    return os_display_audio_healthy()&&hfield(0x1063,0xf0,0);
+}
+int os_display_audio_stop(void)
+{
+    if(!(atomic_load_explicit(&sampler,memory_order_relaxed)&PCM_HELD))return 0;
+    const int r=hdmi_audio_stop();
+    if(r!=1)atomic_fetch_or_explicit(&sampler,PCM_LOST,memory_order_relaxed);
+    atomic_fetch_and_explicit(&sampler,~PCM_HELD,memory_order_release);
+    return r;
+}
+int os_display_audio_start(void)
+{
+    unsigned ready=PCM_READY;
+    if(!atomic_compare_exchange_strong_explicit(&sampler,&ready,PCM_READY|PCM_HELD,
+                                               memory_order_acquire,memory_order_relaxed))return 0;
+    const int r=os_display_audio_healthy()?hdmi_audio_start(hd.active->pixel_hz):0;
+    if(r==1&&os_display_audio_healthy())return 1;
+    if(os_display_audio_stop()!=1||r<0)return -1;
+    return 0;
+}
+static int audio_idle(void *unused)
+{
+    (void)unused;
+    return !(atomic_load_explicit(&sampler,memory_order_acquire)&PCM_HELD);
 }
 static int fields(uintptr_t base,const struct step *s,unsigned n)
 {
@@ -251,7 +294,7 @@ static int hdmi_up(void)
 }
 static void forget_sink(void)
 {
-    hd.mode_count=0;
+    hd.mode_count=hd.pcm_supported=0;
     hd.info.edid_bytes=hd.info.edid_modes=hd.info.edid_hdmi=0;
 }
 static int connected(void)
@@ -316,6 +359,7 @@ static int read_edid(void)
         if(r==SUNSTONE_EDID_OK)r=sunstone_display_edid_block(data,b,&info,visit,NULL);
         if(r!=SUNSTONE_EDID_OK){forget_sink();return note(F_EDID,0x100u*b+(uint32_t)-r);}
     }
+    hd.pcm_supported=info.lpcm48_stereo;
     hd.info.edid_bytes=blocks*SUNSTONE_EDID_BLOCK_BYTES;
     hd.info.edid_modes=(uint32_t)info.mode_count;hd.info.edid_hdmi=info.hdmi;
     /* The vendor block may follow the timings. RGB8 uses one TMDS clock per pixel. */
@@ -604,6 +648,12 @@ static int hdmi_stop(void)
 /* --- operations ------------------------------------------------------------------------------------------------------ */
 static int off_all(void)
 {
+    /* Close admission before the first change to a live output.
+     * A busy off or mode change leaves playback and scanout intact. */
+    unsigned state=atomic_load_explicit(&sampler,memory_order_acquire);
+    if((state&PCM_HELD)||!atomic_compare_exchange_strong_explicit(&sampler,&state,0,
+                                                                  memory_order_acquire,memory_order_relaxed))return 0;
+    if(state&PCM_LOST)forget_sink();
     if(hd.on){
         /* Blank while the output still supplies timing. Loss of timing
          * or an unresolved command still requires stop and local reset. */
@@ -630,8 +680,13 @@ static int off_all(void)
 static enum ss_display_state probe(int edid)
 {
     if(hd.on){
-        if(connected())return SS_DISPLAY_CONNECTED;
-        if(!off_all())return SS_DISPLAY_UNAVAILABLE;
+        if(!(atomic_load_explicit(&sampler,memory_order_acquire)&PCM_LOST)&&connected())return SS_DISPLAY_CONNECTED;
+        atomic_fetch_or_explicit(&sampler,PCM_LOST,memory_order_release);
+        forget_sink();
+        if(!off_all()){
+            if(!hd.failed)note(F_DISCONNECTED,0);
+            return SS_DISPLAY_UNAVAILABLE;
+        }
         note(F_DISCONNECTED,0);
         return SS_DISPLAY_DISCONNECTED;
     }
@@ -751,6 +806,7 @@ static int set_mode_op(void *p)
     if(!(phy&2))forget_sink();
     if(!(lock&1)||(phy&3)!=3||(tv&0x60000000)){off_all();return note(F_START,(lock&1)|(phy&3)<<1|(tv>>29&3)<<3)-1;}
     if(!hfield(0x1018,3,1)){off_all();return note(F_START,0x20)-1;}   /* clear AV mute */
+    if(hd.pcm_supported)atomic_store_explicit(&sampler,PCM_READY,memory_order_release);
     return 1;
 }
 static int show_op(void *p)
@@ -814,6 +870,11 @@ static int off_op(void *p)
 }
 static int end(void)
 {
+    /* Both owners stop in the device class. Revoke new starts, then
+     * allow the DMA stall timeout (1 s), channel stop and lease returns.
+     * TV0 field interrupts wake this wait while scanout continues. */
+    atomic_fetch_and_explicit(&sampler,~PCM_READY,memory_order_release);
+    if(!os_owner_wait(audio_idle,NULL,os_owner_now_us()+1200000u))return -1;
     hd.info.fault=hd.info.fault_detail=0;
     return off_all()?1:-1;
 }

@@ -50,7 +50,16 @@ during scanout, physical pixels and buffer retirement
 remain unqualified. A connected-sink run needs a monitor preferring 1080p60
 to verify the bars, flips and active-output shutdown. DSI and DisplayPort
 need OS owners that compose their panel or Type-C provider with scanout and
-shutdown. HDMI audio has no application path in this display owner.
+shutdown.
+
+For [HDMI playback](../../include/sunstone_audio_stream.h), set a video
+mode first. Use `ss_hdmi_audio_reserve` for each part of a 48 kHz stereo
+stream with signed 16-bit samples. The DMA task borrows the sampler only
+when the sink advertises compatible audio. Flips may continue. Stop playback
+before changing modes or turning video off. If either task detects unplug,
+the display service blocks new flips and keeps the frames until the sampler
+returns and video shutdown succeeds. The host model checks mute, clock
+gating and unplug during playback. Audio at a sink needs a physical test.
 
 ## G2D
 

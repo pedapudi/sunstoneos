@@ -626,6 +626,7 @@ int main(void)
            de_start<tv_start&&tv_start<unmute);
     assert(ss_display_info(0,&info)==1&&!info.fault&&info.pixel_hz==73937500u&&info.format==SS_DISPLAY_XRGB8888);
     connectors();
+    assert(!os_display_audio_start()); /* HDMI sink without audio */
     assert(gic_enabled&&hd.on&&(ccu_w[0xa00/4]&0x8700001f)==0x80000000u);
     /* The PLL from the 26 MHz DCXO (N 0x5a, P0 31), output gate on; the controller timing, VIC and limited-range CSC. */
     assert((phy_w[0x20/4]&0xff00)==0x5a00&&(phy_w[0x20/4]&0x7f0000)==0x1f0000&&(phy_w[0x20/4]>>27&1));
@@ -814,6 +815,31 @@ int main(void)
     check_down();
     disconnect_after=0;
     hpd_level=1;
+
+    /* CTA Basic Audio authorizes the sampler for this mode only.
+     * An unplug seen by DMA remains visible to video across replug. */
+    edid[131]|=0x40;sum_block(edid+128);
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+    assert(os_display_audio_start()==1&&os_display_audio_healthy()==1);
+    assert(hdmi_b[0x4001]==0x60&&hdmi_b[0x1063]==0xf0&&hdmi_b[0x3101]==16);
+    assert(os_display_audio_unmute()==1&&hdmi_b[0x1063]==0);
+    assert(hdmi_b[0x3201]==0x18&&hdmi_b[0x3200]==0&&hdmi_b[0x1025]==0x10);
+    assert(!os_display_audio_start()&&ss_display_off(0)==-1);
+    assert(ss_display_set_mode(0,&p1080,SS_DISPLAY_RGB565)==-1);
+    assert(ss_display_show(0,frames[0],2560)==1&&buffer_holds==1);
+    hpd_level=0;
+    assert(!os_display_audio_healthy()&&!os_display_audio_unmute());
+    hpd_level=1;
+    assert(ss_display_show(0,frames[0],2560)==-1&&buffer_holds==1);
+    assert(os_display_audio_stop()==1&&hdmi_b[0x4001]==0x68&&hdmi_b[0x1063]==0xf0);
+    assert(!os_display_audio_start()&&ss_display_off(0)==1&&!buffer_holds);
+    check_down();
+    /* The display cannot close over an unreturned sampler at OS stop. */
+    assert(ss_display_set_mode(0,&p1080,SS_DISPLAY_RGB565)==1);
+    assert(os_display_audio_start()==1&&end()==-1&&hd.on);
+    assert(!os_display_audio_healthy()&&os_display_audio_stop()==1&&end()==1);
+    check_down();
+    make_edid(1);
 
     /* A show detects unplug before touching the incoming allocation. */
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
