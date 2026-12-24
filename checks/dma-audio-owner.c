@@ -1485,19 +1485,35 @@ static void test_output(void)
     }
     reset_all();
     boot_services(1);
+    const struct ss_audio_format mono = {.rate_hz = 16000, .channels = 1, .bits = 16};
+    void *pcm, *ending;
+    const size_t bytes = SS_I2S_PERIOD_WORDS * sizeof(int16_t);
+    assert(ss_i2s_play_reserve(&mono, bytes, SS_I2S_PERIOD, &pcm) == 1);
+    assert(ss_i2s_capture_start(&mono, 1) == -1 && ss_i2s_write(16000, 1, samples) == -1);
+    cur_task = worker;
+    assert(ss_i2s_play_commit() == -1 && ss_i2s_play_cancel() == -1 && ss_i2s_play_stop() == -1);
+    cur_task = main_task_handle;
+    assert(ss_i2s_play_cancel() == 1 && ss_i2s_play_commit() == -1);
+    assert(ss_i2s_play_reserve(&mono, bytes, SS_I2S_PERIOD, &pcm) == 1);
+    memset(pcm, 0x35, bytes);
+    pump_owner(4);
+    assert(!hw_dma.ch[0].enable && ss_i2s_play_commit() == 1);
     /* Queue a one-word ending before startup. Its padded transfer adds
      * 16 frames, even though the first DMA still owns the other slot. */
-    assert(ss_i2s_write(16000, 1, samples) == 1);
     assert(ss_i2s_write_last(16000, 1, samples, sizeof samples) == -1);
-    assert(ss_i2s_write_last(16000, 1, samples, 2) == 1);
+    assert(ss_i2s_play_reserve(&mono, 2, SS_I2S_LAST, &ending) == 1 && ending != pcm);
+    *(int16_t *)ending = 1;
+    assert(ss_i2s_play_commit() == 1);
     pump_owner(4);
+    const struct a733_dma_descriptor *first = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*first));
+    assert(pa_to_host(desc_word(first, 1), bytes) == pcm && desc_word(first, 3) == bytes);
     reg_i2s[I2S_TXCNT / 4u] = 960;
     hw_dma.ch[0].enable = 0;
     hw_dma.ch[0].pending = 4;
     pump_owner(4);
     const struct a733_dma_descriptor *last = (const void *)pa_to_host(hw_dma.ch[0].active_desc, sizeof(*last));
     const int16_t *tail = (const void *)pa_to_host(desc_word(last, 1), 32);
-    assert(desc_word(last, 3) == 32 && tail[0] == 1 && !ss_i2s_wait_until(sim_now_us));
+    assert(tail == ending && desc_word(last, 3) == 32 && tail[0] == 1 && !ss_i2s_wait_until(sim_now_us));
     for (unsigned i = 1; i < 16; ++i) assert(!tail[i]);
     hw_dma.ch[0].enable = 0;
     hw_dma.ch[0].pending = 4;
@@ -1510,15 +1526,21 @@ static void test_output(void)
     assert(ss_i2s_play_done() == 1);
     assert(ss_i2s_write(16000, 1, samples) == 1);
     pump_owner(4);
+    /* The owner can starve while the application still holds a refill. */
+    assert(ss_i2s_play_reserve(&mono, bytes, SS_I2S_PERIOD, &pcm) == 1);
     reg_i2s[I2S_TXCNT / 4u] = 960;
     hw_dma.ch[0].enable = 0;
     hw_dma.ch[0].pending = 4;
     pump_owner(4);
+    assert(ss_i2s_play_commit() == -1 && !hw_dma.ch[0].enable);
     assert(ss_i2s_wait_until(sim_now_us) == -1 && ss_i2s_play_done() == -1);
     assert(ss_i2s_write(16000, 1, samples) == -1 && ss_i2s_play_stop() == 1);
-    assert(ss_i2s_play(16000, 1, samples, sizeof samples) == 1);
+    assert(ss_i2s_play_reserve(&mono, bytes, SS_I2S_CLIP, &pcm) == 1);
+    assert(ss_i2s_play_stop() == 1 && ss_i2s_play_commit() == -1);
+    assert(ss_i2s_write(16000, 1, samples) == 1);
     pump_owner(4);
-    assert(!ss_i2s_play_stop());
+    assert(ss_i2s_play_reserve(&mono, bytes, SS_I2S_PERIOD, &pcm) == 1);
+    assert(!ss_i2s_play_stop() && ss_i2s_play_commit() == -1);
     pump_owner(4);
     assert(ss_i2s_play_stop() == 1);
     trigger_os_stop();
