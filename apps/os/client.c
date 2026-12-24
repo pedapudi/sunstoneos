@@ -168,7 +168,10 @@ static void usb_inventory_snapshot(void)
     const struct a733_xhci *x=&board.host.core;
     inventory.version=3;
     inventory.flags=(board.host.platform.attachment.generation?1u:0u)|(x->cap_slots&&x->cap_ports?2u:0u);
-    if(os_usb_service_attached()&OS_USB_KEYBOARD)inventory.flags|=4u;
+    /* One sample of both class services. Bit 3 marks failure and bits 4..14 hold Type-C diagnostics. */
+    const unsigned attached=os_usb_service_attached();
+    if(attached&OS_USB_KEYBOARD)inventory.flags|=4u;
+    if(attached&OS_USB_SERIAL)inventory.flags|=0x8000u;
     if(!inventory.flags)inventory.flags=atomic_load_explicit(&os_usb_owner_wakes.look,memory_order_acquire);
     inventory.revision=board.host.platform.revision;
     inventory.max_slots=x->cap_slots;inventory.max_ports=x->cap_ports;
