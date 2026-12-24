@@ -62,17 +62,17 @@ static int sample(unsigned index, struct adxl345_sample *out)
 
 int adxl345_capture(struct adxl345_sample *samples, unsigned count)
 {
-    if (!samples || !count || ss_i2c_open(BUS, 100000) != 1) return -1;
+    if (!samples || !count || ss_i2c_claim(BUS, 100000) != 1) return -1;
     int ok = 0;
     uint8_t id, stale[8];
     const struct ss_gpio_config irq = {.mode = SS_GPIO_EDGE, .edge = SS_GPIO_RISING, .events = 1};
-    if (!transfer(DEVID, 0, &id, 1) || id != 0xe5) goto close_bus;
+    if (!transfer(DEVID, 0, &id, 1) || id != 0xe5 ||
+        ss_gpio_claim(INT1_PIN, &irq) != 1) goto close_bus;
     /* Configure in standby, with interrupts disabled. Bypass the FIFO,
      * select 100 Hz and ±2 g, route to INT1 and clear any old sample. */
     if (!set(POWER_CTL, 0) || !set(INT_ENABLE, 0) || !set(FIFO_CTL, 0) ||
         !set(BW_RATE, 0x0a) || !set(DATA_FORMAT, FULL_RES) || !set(INT_MAP, 0) ||
-        !transfer(INT_SOURCE, 0, stale, sizeof stale) ||
-        ss_gpio_open(INT1_PIN, &irq) != 1) goto close_bus;
+        !transfer(INT_SOURCE, 0, stale, sizeof stale)) goto close_pin;
     ok = set(INT_ENABLE, DATA_READY) && set(POWER_CTL, MEASURE);
     for (unsigned i = 0; ok && i < count; ++i) {
         ok = sample(i, &samples[i]);
@@ -80,6 +80,7 @@ int adxl345_capture(struct adxl345_sample *samples, unsigned count)
     }
     if (!set(POWER_CTL, 0)) ok = 0;
     if (!set(INT_ENABLE, 0)) ok = 0;
+close_pin:
     if (ss_gpio_close(INT1_PIN) != 1) ok = 0;
 close_bus:
     if (ss_i2c_close(BUS) != 1) ok = 0;

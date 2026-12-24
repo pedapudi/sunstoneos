@@ -72,7 +72,7 @@ struct slot {
     struct a733_pin_lease_banked lease;
     struct a733_pin_request_banked request;
     uint32_t result_acquire,result_write,result_irq,result_release;   /* the last pin-manager results: 255 not called */
-    struct ss_gpio_config config;
+    union { struct ss_gpio_config config; struct ss_pwm_config pwm; };
     uint64_t output_until; /* Owner only. Zero means no pending return to config.level. */
     uint32_t fault,fault_detail;
     /* The optional ring holds records [event_taken, event_count). A full ring advances only event_lost.
@@ -81,7 +81,7 @@ struct slot {
     uint32_t event_capacity;
     _Atomic uint64_t event_count,event_taken,event_lost,last_ticks;
     /* PWM */
-    uint32_t prescale,period_ticks,active_ticks,flags;
+    uint32_t prescale,period_ticks,active_ticks;
     void *memory;
 };
 struct call {
@@ -379,7 +379,7 @@ static void pwm_controller_close(struct slot *s)
 }
 static int pwm_program(struct slot *s,unsigned ch,int running)
 {
-    uint32_t pcr=(s->flags&SS_PWM_ACTIVE_HIGH?BIT(8):0)|(s->prescale-1u);
+    uint32_t pcr=(s->pwm.flags&SS_PWM_ACTIVE_HIGH?BIT(8):0)|(s->prescale-1u);
     if(!period_ready(ch))return 0;
     wr(PCR(ch),pcr);
     if(!running)wr(PCGR,rd(PCGR)|BIT(ch));      /* the period registers are written once the channel's clock gate is open */
@@ -391,7 +391,7 @@ static void open_pwm(struct slot *s,size_t index,const struct ss_pwm_config *c)
 {
     atomic_store_explicit(&s->phase,OPENING,memory_order_release);
     const unsigned ch=s->pin->pwm_channel;
-    s->flags=c->flags;
+    s->pwm=*c;
     if(!plan(c->period_ns,c->duty_ns,&s->prescale,&s->period_ticks,&s->active_ticks)){atomic_store_explicit(&s->phase,CLOSED,memory_order_release);return;}
     if(!pwm_controller_open(s))return;
     if(!pwm_program(s,ch,0)){note(s,F_PWM,1);goto unwind;}
@@ -415,7 +415,7 @@ unwind:
 static void close_pwm(struct slot *s)
 {
     const unsigned ch=s->pin->pwm_channel;
-    if(s->flags&SS_PWM_CAPTURE){wr(CER,rd(CER)&~BIT(ch));wr(CIER,rd(CIER)&~(3u<<(2u*ch)));wr(CCR(ch),BIT(4)|BIT(3));}
+    if(s->pwm.flags&SS_PWM_CAPTURE){wr(CER,rd(CER)&~BIT(ch));wr(CIER,rd(CIER)&~(3u<<(2u*ch)));wr(CCR(ch),BIT(4)|BIT(3));}
     if(!release_pin(s))return;                     /* the pad returns to its inherited function first */
     wr(PER,rd(PER)&~BIT(ch));
     wr(PCGR,rd(PCGR)&~BIT(ch));
@@ -444,12 +444,12 @@ static int run(unsigned op,const struct call *c)
         for(size_t i=0;i<slot_count;++i)if(slots[i].output_until)return -1;
     switch(op){
     case OP_OPEN_GPIO:
-        if(phase==GPIO_OPEN)return 1;
+        if(phase==GPIO_OPEN)return !c->a&&!memcmp(&s->config,c->in,sizeof s->config)?1:-1;
         if(phase!=CLOSED)return -1;
         open_gpio(s,c->slot,c->in);
         return atomic_load_explicit(&s->phase,memory_order_acquire)==GPIO_OPEN?1:-1;
     case OP_OPEN_PWM:
-        if(phase==PWM_OPEN)return 1;
+        if(phase==PWM_OPEN)return memcmp(&s->pwm,c->in,sizeof s->pwm)?-1:1;
         if(phase!=CLOSED)return -1;
         open_pwm(s,c->slot,c->in);
         return atomic_load_explicit(&s->phase,memory_order_acquire)==PWM_OPEN?1:-1;
@@ -476,11 +476,14 @@ static int run(unsigned op,const struct call *c)
         uint32_t k,period,active;
         if(!plan(c->a,c->b,&k,&period,&active))return -1;
         const unsigned ch=s->pin->pwm_channel;
-        if(k==s->prescale){s->period_ticks=period;s->active_ticks=active;return pwm_program(s,ch,1)?1:-1;}
-        wr(PER,rd(PER)&~BIT(ch));
+        const int restart=k!=s->prescale;
+        if(restart)wr(PER,rd(PER)&~BIT(ch));
         s->prescale=k;s->period_ticks=period;s->active_ticks=active;
         const int ok=pwm_program(s,ch,1);
-        wr(PER,rd(PER)|BIT(ch));
+        if(restart)wr(PER,rd(PER)|BIT(ch));
+        /* A failed update may have changed only part of the waveform. */
+        s->pwm.period_ns=ok?c->a:0;
+        s->pwm.duty_ns=c->b;
         return ok?1:-1;}
     case OP_PWM_INFO:{
         if(phase!=PWM_OPEN)return -1;
@@ -500,7 +503,7 @@ static int run(unsigned op,const struct call *c)
          * within one read of the edge. An interrupt wait would know the edge only as late as the interrupt's latency, and
          * the bound would then widen by that latency, which no board run has measured (docs/designs/header-gpio-pwm.md).
          * The call is a diagnostic of the pad's waveform, bounded by the caller's timeout. */
-        if(phase!=PWM_OPEN||!(s->flags&SS_PWM_CAPTURE))return -1;
+        if(phase!=PWM_OPEN||!(s->pwm.flags&SS_PWM_CAPTURE))return -1;
         const unsigned ch=s->pin->pwm_channel;
         struct ss_pwm_capture *o=c->out;
         *o=(struct ss_pwm_capture){0};
@@ -656,13 +659,15 @@ static int slot_of(unsigned header,size_t *slot)
     }
     return 0;
 }
-int ss_gpio_open(unsigned header,const struct ss_gpio_config *c)
+static int gpio_open(unsigned header,const struct ss_gpio_config *c,int claim)
 {
     size_t i;
     if(!c||!slot_of(header,&i)||c->mode>SS_GPIO_EDGE||c->pull>2||c->drive>3||c->level>1||
        (c->mode==SS_GPIO_EDGE&&c->edge!=SS_GPIO_RISING&&c->edge!=SS_GPIO_FALLING&&c->edge!=SS_GPIO_BOTH))return -1;
-    return call(OP_OPEN_GPIO,(struct call){.slot=i,.in=c});
+    return call(OP_OPEN_GPIO,(struct call){.slot=i,.in=c,.a=claim});
 }
+int ss_gpio_open(unsigned header,const struct ss_gpio_config *c){return gpio_open(header,c,0);}
+int ss_gpio_claim(unsigned header,const struct ss_gpio_config *c){return gpio_open(header,c,1);}
 int ss_gpio_read(unsigned header,unsigned *level)
 {
     size_t i;

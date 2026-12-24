@@ -13,9 +13,10 @@ static uint64_t ticks;
 static unsigned bus_open, armed, index_seen, wakes, written;
 static int complete, disconnected, overrun;
 
-int ss_i2c_open(unsigned bus, uint32_t hz)
+int ss_i2c_claim(unsigned bus, uint32_t hz)
 {
-    assert(!bus && !bus_open && hz == 100000);
+    assert(!bus && hz == 100000);
+    if (bus_open) return -1;
     return bus_open = 1;
 }
 int ss_i2c_submit(unsigned bus, const struct ss_i2c_message *m, uint32_t n, uint32_t timeout)
@@ -56,13 +57,14 @@ int ss_i2c_result(unsigned bus, struct ss_i2c_result *result)
 }
 int ss_i2c_close(unsigned bus)
 {
-    assert(!bus && !pending && !armed && bus_open);
+    assert(!bus && !pending && bus_open);
     bus_open = 0;
     return 1;
 }
-int ss_gpio_open(unsigned pin, const struct ss_gpio_config *c)
+int ss_gpio_claim(unsigned pin, const struct ss_gpio_config *c)
 {
     assert(pin == 36 && c->mode == SS_GPIO_EDGE && c->edge == SS_GPIO_RISING && !reg[0x2e]);
+    if (armed) return -1;
     index_seen = 0;
     return armed = 1;
 }
@@ -104,6 +106,12 @@ int ss_gpio_lost(unsigned pin, uint32_t *lost)
 int main(void)
 {
     struct adxl345_sample s[2];
+    bus_open = 1;
+    assert(adxl345_capture(s, 1) == -1 && bus_open && !written);
+    bus_open = 0;
+    armed = 1;
+    assert(adxl345_capture(s, 1) == -1 && !bus_open && armed && !written);
+    armed = 0;
     assert(adxl345_capture(s, 2) == 1 && !bus_open && !armed);
     assert(s[0].ticks == 480000 && s[1].ticks == 720000 && s[0].xyz[0] == 2);
     assert(s[1].xyz[0] == 3 && s[1].xyz[1] == -2 && s[1].xyz[2] == 256);

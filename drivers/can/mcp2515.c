@@ -59,17 +59,27 @@ static int mode(uint8_t control)
     return 0;
 }
 
-/* One sync quantum, sample near 80%, SJW = 1. Use the longer bit
- * subdivision when the prescaler permits it. TQ = 2*(BRP+1)/Fosc. */
+/* DS20001801K §5. One sync quantum, PropSeg and PS1 each 1..8, PS2
+ * 2..8, SJW = 1. A bit takes 5..25 quanta of 2*(BRP+1) clocks each.
+ * Prefer the finest exact division that allows sampling near 80%. */
 static int timing(uint32_t osc, uint32_t rate, uint8_t *cnf)
 {
     if ((osc != 8000000 && osc != 16000000 && osc != 20000000) ||
         !rate || rate > 1000000 || osc % (2 * rate)) return 0;
     unsigned clocks = osc / (2 * rate);
-    unsigned tq = osc == 20000000 ? 20 : 16;
-    if (clocks % tq) tq /= 2;
-    if (clocks % tq || clocks / tq > 64) return 0;
-    unsigned ps2 = (tq + 2) / 5, first = tq - 1 - ps2;
+    unsigned tq = 0, first = 0;
+    for (unsigned n = 25; n >= 5; --n) {
+        if (clocks > 64 * n) break;
+        if (clocks % n) continue;
+        tq = n;
+        unsigned tail = (n + 2) / 5;
+        first = n - 1 - (tail < 2 ? 2 : tail);
+        if (first <= 16) break;
+        /* Sample at the latest possible point if no shorter division fits. */
+        first = 16;
+    }
+    if (!tq) return 0;
+    unsigned ps2 = tq - 1 - first;
     unsigned prop = first / 2, ps1 = first - prop;
     cnf[0] = ps2 - 1;
     cnf[1] = 0x80 | ((ps1 - 1) << 3) | (prop - 1);
@@ -98,9 +108,8 @@ int ss_mcp2515_open(const struct ss_can_config *c, uint32_t osc, unsigned cs, un
         !timing(osc, c->bitrate, setup + 10) ||
         ss_spi_info(SPI, &port) != 1 || port.rate_hz) return -1;
     if (pin) {
-        struct ss_gpio_info info;
         const struct ss_gpio_config edge = {.mode=SS_GPIO_EDGE, .edge=SS_GPIO_FALLING, .events=1};
-        if (ss_gpio_info(pin, &info) != 1 || info.phase || ss_gpio_open(pin, &edge) != 1) return -1;
+        if (ss_gpio_claim(pin, &edge) != 1) return -1;
         device.pin = pin;
     }
     const struct ss_spi_config bus = {.max_hz=10000000, .cs=cs, .setup_us=1, .hold_us=1};

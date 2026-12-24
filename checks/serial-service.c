@@ -187,6 +187,9 @@ int main(void)
  reset_case(0);
  {const struct ss_serial_format f={1500000,SS_SERIAL_LOOPBACK,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
   assert(ss_serial_open(2,&f)==1&&ss_serial_open(2,&f)==1&&clock_acquires==1&&serial_started);
+  struct ss_serial_format other=f;
+  other.trace=1;
+  assert(ss_serial_open(2,&other)==-1&&ss_serial_open(2,&f)==1&&clock_acquires==1);
   assert(ss_serial_read(2,(uint8_t[4]){0},4)==0);
   struct ss_serial_state st;assert(ss_serial_control(2,SS_SERIAL_SAMPLE,0,&st)==1&&ss_serial_control(2,SS_SERIAL_SAMPLE,0,NULL)==-1);
   assert(ss_serial_close(2)==1&&ss_serial_close(2)==1&&ss_serial_read(2,(uint8_t[4]){0},4)==-1);

@@ -48,7 +48,7 @@ enum fault_step { F_NONE, F_PARENT=1, F_CLOCK, F_GATE, F_PINS, F_RESET, F_IDLE, 
     F_CLOSE_GATE, F_CLOSE_PINS, F_CLOSE_CLOCK, F_ABORT, F_TIME };
 /* A call of the owner, by a direct call on its kind: the owner task is in every image, so an indirect call there would
  * have no linked target in an image whose application makes none (apps/os/device-owner.h). */
-enum { CALL_OPEN, CALL_SUBMIT, CALL_CLOSE };
+enum { CALL_OPEN, CALL_CLAIM, CALL_SUBMIT, CALL_CLOSE };
 struct call_args {
     unsigned bus;
     uint32_t rate_hz,count,timeout_us;
@@ -407,8 +407,9 @@ static int dispatch(unsigned call,void *arg)
     struct bus *b=&buses[a->bus];
     switch(call){
     case CALL_OPEN:
+    case CALL_CLAIM:
         if(b->phase==FAULT)return -1;
-        if(b->phase==OPEN)return 1;
+        if(b->phase==OPEN)return call==CALL_OPEN&&a->rate_hz==b->want_rate?1:-1;
         b->want_rate=a->rate_hz;
         return open_bus(b,a->bus)?1:-1;
     case CALL_SUBMIT:return submit_op(a);
@@ -456,13 +457,15 @@ int os_i2c_start(void)
 
 /* --- application calls ---------------------------------------------------------------------------------------------- */
 static struct bus *routed(unsigned n){return n<A733_I2C_BUS_COUNT&&(routed_mask&(1u<<n))?&buses[n]:NULL;}
-int ss_i2c_open(unsigned n,uint32_t rate_hz)
+static int i2c_open(unsigned n,uint32_t rate_hz,unsigned op)
 {
     struct bus *b=routed(n);
     if(!b||!rate_hz||rate_hz>b->data->max_rate_hz)return -1;
     struct call_args a={.bus=n,.rate_hz=rate_hz};
-    return os_owner_open(&owner,CALL_OPEN,&a);
+    return os_owner_open(&owner,op,&a);
 }
+int ss_i2c_open(unsigned n,uint32_t rate_hz){return i2c_open(n,rate_hz,CALL_OPEN);}
+int ss_i2c_claim(unsigned n,uint32_t rate_hz){return i2c_open(n,rate_hz,CALL_CLAIM);}
 int ss_i2c_submit(unsigned n,const struct ss_i2c_message *m,uint32_t count,uint32_t timeout_us)
 {
     if(!routed(n)||!m||!count||!timeout_us)return -1;

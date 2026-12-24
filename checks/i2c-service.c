@@ -148,6 +148,7 @@ void *os_guarded_task_stack(uint32_t words) { (void)words; return owner_stack; }
 static void model_open(struct bus *b)
 {
     b->phase = OPEN;
+    b->want_rate = 100000;
     atomic_store(&b->live, 1);
     b->clock.id = b->pins.id = 1;
     a733_i2c_engine_init(&b->engine, &(struct a733_i2c_io){engine_read, engine_write, b});
@@ -210,6 +211,8 @@ int main(void)
     /* A transfer is started by the submit call; a second submit finds it in flight, and a bus that is not open refuses. */
     struct ss_i2c_message message = {.address = 0x50, .flags = 0, .data = (uint8_t[]){1, 2}, .length = 2};
     assert(ss_i2c_submit(n[1], &message, 1, 1000) == 1 && atomic_load(&good->transfer) == ACTIVE);
+    assert(ss_i2c_claim(n[1], 100000) == -1 && ss_i2c_open(n[1], 400000) == -1);
+    assert(ss_i2c_open(n[1], 100000) == 1 && atomic_load(&good->transfer) == ACTIVE);
     struct ss_i2c_result result = {.status = -1};
     assert(ss_i2c_result(n[1], &result) == 0 && result.status == -1);
     ss_i2c_wait(100);

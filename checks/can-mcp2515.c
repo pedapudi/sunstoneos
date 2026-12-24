@@ -73,10 +73,10 @@ int ss_spi_transfer(unsigned p, const uint8_t *tx, uint32_t n, uint8_t *rx, uint
     return 1;
 }
 
-int ss_gpio_info(unsigned h, struct ss_gpio_info *i) { assert(h == 36); i->phase = pin; return 1; }
-int ss_gpio_open(unsigned h, const struct ss_gpio_config *c)
+int ss_gpio_claim(unsigned h, const struct ss_gpio_config *c)
 {
-    assert(!pin && h == 36 && c->mode == SS_GPIO_EDGE && c->edge == SS_GPIO_FALLING && c->events);
+    if (pin) return -1;
+    assert(h == 36 && c->mode == SS_GPIO_EDGE && c->edge == SS_GPIO_FALLING && c->events);
     return pin = 1;
 }
 int ss_gpio_close(unsigned h) { assert(pin && h == 36); pin = 0; return 1; }
@@ -144,6 +144,21 @@ int main(void)
     assert(reg[0x2d] == 1 && reg[0x2c] == 1);
     assert(ss_mcp2515_read(&f) == 1 && f.id == 0x123 && ss_mcp2515_read(&f) == 0);
     assert(ss_mcp2515_close() == 1 && !pin && !spi && reg[14] == 0x80 && !reg[0x2b]);
+
+    c.bitrate = 800000;
+    assert(ss_mcp2515_open(&c, 16000000, 1, 0) == 1);
+    /* Prescaler 1, 10 quanta (sync 1, propagation 3, PS1 4, PS2 2). */
+    assert(!memcmp(reg + 0x28, (uint8_t[]){1,0x9a,0}, 3));
+    assert(ss_mcp2515_close() == 1);
+    assert(ss_mcp2515_open(&c, 20000000, 1, 0) == -1);
+    c.bitrate = 5000;
+    assert(ss_mcp2515_open(&c, 16000000, 1, 0) == 1);
+    /* Prescaler 64 and all three programmable segments at their maxima. */
+    assert(!memcmp(reg + 0x28, (uint8_t[]){7,0xbf,63}, 3));
+    assert(ss_mcp2515_close() == 1);
+    assert(ss_mcp2515_open(&c, 20000000, 1, 0) == -1);
+    c.bitrate = 1250000;
+    assert(ss_mcp2515_open(&c, 20000000, 1, 0) == -1);
 
     c.listen_only = 1;
     c.bitrate = 1000000;

@@ -26,7 +26,9 @@ struct ss_pwm_info {
     uint32_t period_ns, duty_ns;                              /* the programmed period and active time, rounded to the tick */
     uint32_t per, pcr, ppr, pcgr;                             /* the controller's registers as read back */
 };
-/* Start the output at once. The pad is idle (inactive level) until the open's last step. */
+/* Start the output at once. The pad is idle (inactive level) until the open's last step.
+ * On an open channel, only the current request (before rounding, including flags) returns 1.
+ * One close releases the channel. */
 int ss_pwm_open(unsigned header, const struct ss_pwm_config *config);
 /* Change the period and active time of the open channel. */
 int ss_pwm_set(unsigned header, uint32_t period_ns, uint32_t duty_ns);
