@@ -83,11 +83,12 @@ the [Waveshare RPi Camera (B)](https://www.waveshare.com/rpi-camera-b.htm)
 as an OV5647. Capture works through 2592 × 1944 with the 25 MHz profile.
 Leave the working connection in place. The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
 previously heated in a different orientation. Disconnect power before
-handling either socket. Sensor color bars fill the ten-bit range. The OV5647
-retained [manual exposure and gain](camera.md). With automatic mode enabled, room lighting
-raised the eighth frame’s mean from 11.85 to 27.83 out of 1,023. Exposure
-and gain stayed at 502 lines and 15.5×. Check for a reduction on a fixed
-target as illumination increases. [Live vision](../apps/vision-control/README.md#use-cam1)
+handling either socket. Sensor color bars fill the ten-bit range.
+[Live controls](camera.md#live-ov5647-exposure-and-gain) changed manual
+exposure and gain and restored automatic mode during one VGA stream
+without dropping frames. To check metering, keep a target fixed, increase
+its illumination and read the controls after the scene settles.
+[Live vision](../apps/vision-control/README.md#use-cam1)
 selects automatic exposure with `csi` and fixed exposure with `fix`.
 
 <a id="coordinator-launch-and-capture"></a>
