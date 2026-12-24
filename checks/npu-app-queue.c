@@ -12,6 +12,7 @@ static struct ss_npu_queue q;
 enum { PACK = 145 };
 static _Alignas(64) unsigned char input[PACK][64],output[PACK][64];
 static unsigned sparse;
+static uint64_t expected_timeout=100;
 static unsigned cache_batches,completed_ranges;
 static unsigned starts,finishes,bells,cache_calls,requests,notifications,waits;
 static unsigned running,race,fault,inside,closed,linked,admission_failure;
@@ -68,7 +69,7 @@ static int validate_native(void *c,const struct a733_npu_command *cmd)
 {(void)c;return cmd->device>=1&&cmd->device<=3;}
 static int start_native(void *c,const struct a733_npu_command *cmd,uint64_t timeout)
 {
-    (void)c;assert(!running&&timeout==100);++starts;running=cmd->device;
+    (void)c;assert(!running&&timeout==expected_timeout);++starts;running=cmd->device;
     return fault==1?-1:1;
 }
 static int complete_native(void *c){(void)c;return fault==2||timed_out?-1:1;}
@@ -76,7 +77,7 @@ static void notify_native(void *c){(void)c;}
 static int start(void *c,unsigned h,uint64_t seq,uint64_t after,uint64_t timeout)
 {
     assert(completed_ranges==cache_calls);
-    (void)c;assert(!running&&h&&h<=2+(native_command[2].owner!=NULL)&&seq==starts+1&&after<seq&&timeout==100);
+    (void)c;assert(!running&&h&&h<=2+(native_command[2].owner!=NULL)&&seq==starts+1&&after<seq&&timeout==expected_timeout);
     struct npu_queue_fence dep=after?(struct npu_queue_fence){&native_queue,after}:(struct npu_queue_fence){0};
     return npu_queue_submit(&native_queue,&native_job,&native_command[h-1],dep,timeout,&native_job.fence);
 }
@@ -379,13 +380,20 @@ int main(int argc,char **argv)
     memset(input[0],17,64);memset(input[1],29,64);
     if(argc>1)fault=(unsigned)atoi(argv[1]);
     struct ss_npu_fence f1,f2,f3,unchanged={NULL,19};
-    int first=ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},100,&f1);
+    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},0,&unchanged)==SS_NPU_QUEUE_INVALID);
+    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},1000001,&unchanged)==SS_NPU_QUEUE_INVALID);
+    assert(!unchanged.queue&&unchanged.value==19&&!cache_calls&&!bells&&!atomic_load(&q.published));
+    assert(ss_npu_queue_tensor(&q,a,SS_NPU_INPUT,0,&tensor));
+    expected_timeout=1000000;
+    int first=ss_npu_queue_submit(&q,a,(struct ss_npu_fence){0},1000000,&f1);
+    expected_timeout=100;
     if(fault==1){assert(first==-1&&f1.value==1&&q.group[q.handle[0].group].device_owned);goto retained;}
     assert(first==1&&bells==1&&starts==1&&cache_calls==2);
-    assert(!ss_npu_queue_submit(&q,a,(struct ss_npu_fence){&q,2},100,&unchanged)&&unchanged.value==19);
+    assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){&q,2},100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
     assert(ss_npu_queue_submit(&q,bh,f1,100,&f2)==1);
     assert(ss_npu_queue_submit(&q,a,f2,100,&f3)==1&&bells==1&&cache_calls==4);
-    assert(!ss_npu_queue_submit(&q,a,f3,100,&unchanged)&&unchanged.value==19);
+    assert(ss_npu_queue_submit(&q,a,f3,1000001,&unchanged)==SS_NPU_QUEUE_INVALID);
+    assert(ss_npu_queue_submit(&q,a,f3,1000000,&unchanged)==0&&unchanged.value==19);
     assert(!ss_npu_queue_tensor(&q,a,SS_NPU_OUTPUT,0,&tensor));
     assert(!ss_npu_queue_dirty(&q,a,SS_NPU_INPUT,0,0,1));
     assert(ss_npu_queue_close(&q)==0);
@@ -433,8 +441,10 @@ int main(int argc,char **argv)
     /* Recycled receipts cannot strand independent handle leases either. */
     assert(ss_npu_queue_acquire(&q,f1)==-1);
     assert(ss_npu_queue_acquire_handle(&q,a)==1&&ss_npu_queue_acquire_handle(&q,bh)==1);
-    q.job_limit=atomic_load(&q.published);
-    assert(!ss_npu_queue_submit(&q,a,injected,100,&unchanged)&&unchanged.value==19);
+    atomic_store(&q.published,UINT64_MAX);
+    atomic_store(&q.completed,UINT64_MAX);
+    atomic_store(&q.released,UINT64_MAX);
+    assert(ss_npu_queue_submit(&q,a,injected,100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
     assert(ss_npu_queue_close(&q)==0&&requests==2);
     assert(ss_npu_queue_service_step(&q)==1&&closed==1&&ss_npu_queue_close(&q)==1);
     puts("PASS two resident handles, dependencies, backpressure, wrap, ownership, final wait and idle race");return 0;

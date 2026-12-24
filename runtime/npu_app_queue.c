@@ -13,7 +13,7 @@ int ss_npu_queue_service_bind(struct ss_npu_queue *q,const struct ss_npu_queue_b
 {
     if(bound||!q||!b||!b->identity||!b->on_core||!b->request||!b->open||!b->close||
        !b->start||!b->finish||!b->cache||!b->cache_complete||!b->doorbell||!b->notify||!b->wait)return 0;
-    q->backend=*b;q->context=ctx;q->job_limit=UINT64_MAX;bound=q;atomic_store(&q->state,IDLE);return 1;
+    q->backend=*b;q->context=ctx;bound=q;atomic_store(&q->state,IDLE);return 1;
 }
 int ss_npu_queue_open_linked(unsigned depth,unsigned sequences,const struct ss_npu_queue_edge *links,size_t count,
     struct ss_npu_queue **out)
@@ -268,13 +268,13 @@ int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_np
     uint64_t timeout,struct ss_npu_fence *out)
 {
     if(!ready(q))return -1;
+    const uint64_t tail=atomic_load_explicit(&q->published,memory_order_relaxed);
+    if(!out||!handle||handle>q->handles||!timeout||timeout>SS_NPU_QUEUE_TIMEOUT_MAX_US||tail==UINT64_MAX||
+       (after.value?(after.queue!=q||after.value>tail):after.queue!=NULL))return SS_NPU_QUEUE_INVALID;
     /* Until the producer collects a successful registration, add_sequence
      * can still merge a busy group into an idle one and lose its fence. */
     const unsigned registration=atomic_load_explicit(&q->registration,memory_order_acquire);
-    if(registration==1||registration==2)return 0;
-    uint64_t tail=atomic_load_explicit(&q->published,memory_order_relaxed);
-    if(!out||!handle||handle>q->handles||!timeout||timeout>1000000||tail==UINT64_MAX||tail>=q->job_limit||
-       (after.value?(after.queue!=q||after.value>tail):after.queue!=NULL)||
+    if(registration==1||registration==2||
        tail-atomic_load_explicit(&q->released,memory_order_acquire)>=q->depth)return 0;
     struct ss_npu_queue_handle *h=&q->handle[handle-1];
     struct ss_npu_queue_group *g=&q->group[h->group];
@@ -310,7 +310,7 @@ int ss_npu_queue_service_progress(struct ss_npu_queue *q,int completed,int isr)
         }
         if(tail!=done){
             struct ss_npu_queue_entry e=q->entry[done%q->depth];
-            if(!e.handle||e.handle>q->handles||e.after>done||!e.timeout||e.timeout>1000000)goto fail;
+            if(!e.handle||e.handle>q->handles||e.after>done||!e.timeout||e.timeout>SS_NPU_QUEUE_TIMEOUT_MAX_US)goto fail;
             q->consuming=done+1;
             int result=q->backend.start(q->context,e.handle,q->consuming,e.after,e.timeout);
             if(result==SS_NPU_QUEUE_DEFER)q->consuming=0;

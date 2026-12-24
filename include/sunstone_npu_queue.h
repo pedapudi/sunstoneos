@@ -60,8 +60,16 @@ int ss_npu_queue_tensor(struct ss_npu_queue *, ss_npu_handle,
  * tensor pointer alone does not mark it dirty. 1 marked, 0 invalid/owned. */
 int ss_npu_queue_dirty(struct ss_npu_queue *, ss_npu_handle,
     enum ss_npu_tensor_kind, unsigned index, size_t offset, size_t bytes);
+#define SS_NPU_QUEUE_TIMEOUT_MAX_US UINT64_C(1000000)
+enum { SS_NPU_QUEUE_INVALID = -2 };
 /* FIFO dependencies are zero or an already-published fence of this queue.
- * 1 accepted, 0 backpressure/invalid, -1 retained. No allocation or syscall
+ * Each job has 1 through SS_NPU_QUEUE_TIMEOUT_MAX_US microseconds from
+ * device start. This bounds the supervised wait for a lost interrupt.
+ * 1 accepted. On 0, release a completed receipt or collect a pending
+ * sequence registration before retrying. SS_NPU_QUEUE_INVALID means a bad
+ * argument or exhausted fence numbers. Neither refusal changes the output
+ * fence or transfers buffers. On -1 the queue is unavailable or retained,
+ * and the device may already own the buffers. No allocation or syscall
  * occurs while the consumer is active; idle-to-active publication rings one
  * SVC doorbell. A failed doorbell retains the published entry and buffers.
  * First submission transfers the connected handles' tensor allocation sets to

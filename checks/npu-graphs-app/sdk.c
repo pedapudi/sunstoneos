@@ -277,8 +277,10 @@ int ss_npu_queue_dirty(struct ss_npu_queue *q, ss_npu_handle h, enum ss_npu_tens
 { struct ss_npu_tensor t; return ss_npu_queue_tensor(q, h, kind, index, &t) && bytes && offset <= t.bytes && bytes <= t.bytes - offset; }
 int ss_npu_queue_submit(struct ss_npu_queue *q, ss_npu_handle h, struct ss_npu_fence after, uint64_t timeout, struct ss_npu_fence *fence)
 {
-    if (q != &ring || !ring_open || queue_closed || !h || h > handles() || !fence || !timeout) return -1;
-    if (after.value && (after.queue != &ring || after.value > ring.sequence)) return 0;
+    if (q != &ring || !ring_open || queue_closed) return -1;
+    if (!h || h > handles() || !fence || !timeout || timeout > SS_NPU_QUEUE_TIMEOUT_MAX_US ||
+        (after.value ? after.queue != &ring || after.value > ring.sequence : after.queue != NULL))
+        return SS_NPU_QUEUE_INVALID;
     if (ring.sequence - ring.released >= ring.depth) return 0;   /* backpressure: the declared depth is in flight */
     if (ring.job_count == ring.job_capacity) {
         ring.job_capacity = ring.job_capacity ? 2 * ring.job_capacity : 256;
