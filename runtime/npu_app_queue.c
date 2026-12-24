@@ -41,7 +41,7 @@ static int within(struct ss_npu_tensor t,struct ss_npu_cache_span s)
 {return t.data&&t.bytes&&!((uintptr_t)t.data&63)&&t.bytes<=SIZE_MAX-63&&
     ((t.bytes+63)&~(size_t)63)<=s.bytes&&(uintptr_t)t.data>=s.cpu&&
     (uintptr_t)t.data-s.cpu<=s.bytes-((t.bytes+63)&~(size_t)63);}
-/* service_tables clears the reservation once. The caller checks the tensor budget. */
+/* The caller checks the tensor budget. Each table is initialized at first use. */
 static void *carve(struct ss_npu_queue *q,size_t n)
 {
     n=(n+7u)&~(size_t)7;
@@ -53,7 +53,6 @@ int ss_npu_queue_service_tables(struct ss_npu_queue *q,unsigned handles,size_t t
     const size_t need=ss_npu_queue_tables_bytes(handles,tensors,links,depth);
     if(!q||q!=bound||atomic_load(&q->state)!=IDLE||q->tables||!handles||!tensors||!depth||bytes<need||!memory||
        ((uintptr_t)memory&7))return 0;
-    memset(memory,0,need);
     q->tables=memory;q->table_bytes=need;q->at=q->tables;
     q->handle=carve(q,(size_t)handles*sizeof(*q->handle));q->group=carve(q,(size_t)handles*sizeof(*q->group));
     q->requested=carve(q,links*sizeof(*q->requested));
@@ -121,7 +120,9 @@ int ss_npu_queue_service_edges(struct ss_npu_queue *q,const struct ss_npu_queue_
         }
         h->group=i;
         h->next=0;
-        q->group[i].first=i+1;
+        /* EL0 can write the pool before open. A stale device_owned flag
+         * would skip cache maintenance on the first submit. */
+        q->group[i]=(struct ss_npu_queue_group){.first=i+1};
     }
     for(size_t i=0;i<count;++i){
         const struct ss_npu_queue_edge *e=&edges[i];
@@ -156,7 +157,7 @@ static void add_sequence(struct ss_npu_queue *q)
         merge_group(q,to,q->handle[q->sequence_parts[i]-1].group);
     const unsigned h=q->handles;
     q->handle[h]=(struct ss_npu_queue_handle){0};
-    q->group[h].first=h+1;
+    q->group[h]=(struct ss_npu_queue_group){.first=h+1};
     merge_group(q,to,h);
     q->handles=h+1;
 }
