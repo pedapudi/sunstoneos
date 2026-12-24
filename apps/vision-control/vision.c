@@ -27,7 +27,7 @@ int vision_open(int live)
 {
     static const char *const paths[] = {"/input/jpeg", "/input/jpeg2"};
     camera_mode = live;
-    if (live == CSI) return 1;
+    if (vision_is_csi(live)) return 1;
     size_t total = YU12;
     for (unsigned i = 0; i < 2; ++i) {
         uint64_t bytes;
@@ -91,7 +91,9 @@ static int capture_csi(struct capture *last, uint8_t *dst, uint64_t from_us, uin
     if (!last->sequence) {
         const struct sunstone_camera_mode mode = {RAW_WIDTH, RAW_HEIGHT, SUNSTONE_CAMERA_SBGGR10, 0, 0};
         if (ss_csi_camera_open(0, 25000000, &csi) != 1) return -20;
-        if (csi.ops->start(csi.context, &mode, until_us) != 1) return -21;
+        int started = camera_mode == CSI_AUTO ? ss_csi_camera_start_auto(&mode, until_us)
+                                             : csi.ops->start(csi.context, &mode, until_us);
+        if (started != 1) return -21;
     }
     while (ss_counter_ticks() / 24 < until_us) {
         struct sunstone_camera_frame f;
@@ -117,10 +119,10 @@ static int capture_csi(struct capture *last, uint8_t *dst, uint64_t from_us, uin
 int vision_capture(struct capture *last, uint8_t *dst, uint64_t from_us, uint64_t until_us)
 {
 #ifndef SUNSTONE_OMIT_CAMERA
-    if (camera_mode == CSI) return capture_csi(last, dst, from_us, until_us);
+    if (vision_is_csi(camera_mode)) return capture_csi(last, dst, from_us, until_us);
 #else
     (void)dst;
-    if (camera_mode == CSI) return -20;
+    if (vision_is_csi(camera_mode)) return -20;
 #endif
     if (!last->sequence) {
         const struct ss_usb_camera_mode mode = {SS_USB_FRAME_MJPEG, WIDTH, HEIGHT, 30};

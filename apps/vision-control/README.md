@@ -66,7 +66,10 @@ Connect an OV5647 module with a 25 MHz crystal to CAM1. Run
 --input models="$R/pack/models.region" --input camera="$R/camera"
 ```
 
-The first two live frames warm up inference before timing begins.
+With `csi`, the sensor controls exposure and analogue gain. For repeatable
+settings, use `printf 'fix\n' > "$R/camera"` for 500 lines at 2× gain.
+The decoder reports the selected mode in `frames.exposure`. The first two
+live frames warm up inference. They do not establish that exposure has settled.
 The CPU reads a centered 448 × 448 crop from each 640 × 480 RAW10 frame.
 Each 2 × 2 BGGR cell supplies one RGB pixel to the 224 × 224 tensor.
 The CPU averages the two green samples and applies no color correction.

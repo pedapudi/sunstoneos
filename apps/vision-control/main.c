@@ -87,7 +87,7 @@ static int frame(uint8_t *input, unsigned slot, uint64_t due, uint64_t received,
 {
     unsigned index = check ? slot & 1 : 0;
     uint64_t wake = received ? received : ss_counter_ticks(), decoded = wake, scaled = wake;
-    if (report.live != CSI) { /* CSI packs the tensor before releasing the frame. */
+    if (!vision_is_csi(report.live)) { /* CSI packs the tensor before releasing the frame. */
         report.vision = vision_frame(index, input, &decoded, &scaled);
         if (report.vision != 1) return 0;
     }
@@ -170,7 +170,7 @@ static void camera_worker(void *arg)
     if (report.vision != 1) goto close_camera;
     struct capture first = {0};
     for (; report.warmed < 2; ++report.warmed) {
-        if (report.live == CSI && !prime(&first, input)) goto close_camera;
+        if (vision_is_csi(report.live) && !prime(&first, input)) goto close_camera;
         if (!frame(input, report.warmed, 0, first.received_ticks, refs)) goto close_camera;
     }
     if (report.live == UVC && !prime(&first, input)) goto close_camera;
@@ -220,10 +220,11 @@ void vision_control_main(void)
         char mode[4];
         if (marker || !load_input("/input/camera", mode, sizeof(mode))) ss_fail(0x907);
         if (!memcmp(mode, "uvc\n", 4)) report.live = UVC;
-        else if (!memcmp(mode, "csi\n", 4)) report.live = CSI;
+        else if (!memcmp(mode, "csi\n", 4)) report.live = CSI_AUTO;
+        else if (!memcmp(mode, "fix\n", 4)) report.live = CSI_FIXED;
         else ss_fail(0x907);
     }
-    if (report.live != CSI) {
+    if (!vision_is_csi(report.live)) {
         refs = malloc(sizeof(*refs));
         if (!refs || !load_input("/input/refs", refs, sizeof(*refs)) ||
             !memcmp(refs->tensor[0], refs->tensor[1], VISION_BYTES)) ss_fail(0x904);
