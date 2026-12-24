@@ -55,8 +55,10 @@ the [Waveshare RPi Camera (B)](https://www.waveshare.com/rpi-camera-b.htm)
 as an OV5647. Capture works through 2592 × 1944 with the 25 MHz profile.
 Leave the working connection in place. The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
 previously heated in a different orientation. Disconnect power before
-handling either socket. Sensor color bars fill the ten-bit range. Check
-exposure, gain and scene illumination before evaluating recognition.
+handling either socket. Sensor color bars fill the ten-bit range. The OV5647
+retained [manual exposure and gain](camera.md) but the optical image stayed
+dark at both 2× and 8×. Check the lens and a known illuminated target
+before evaluating recognition.
 
 <a id="coordinator-launch-and-capture"></a>
 
