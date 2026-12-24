@@ -35,8 +35,12 @@ Check the module's logic levels, including the interrupt pull-up.
 | GND | 6 |
 
 Reserve [SPI3](status/buses-rtc.md#spi) and the interrupt pin for the
-session. Match the oscillator frequency printed on the module. For a 16 MHz
-module listening at 500 kbit/s, use the following settings.
+session. Match the oscillator frequency printed on the module. The driver
+accepts exact bit rates up to 1 Mbit/s. For example, 800 kbit/s works with
+a 16 MHz oscillator in the register model. A 20 MHz oscillator would
+require a fractional divider at that rate.
+
+For a 16 MHz module listening at 500 kbit/s, use the following settings.
 
 ```c
 #include "sunstone_mcp2515.h"
