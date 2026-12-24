@@ -139,17 +139,22 @@ static void read_jpeg(const char *name, uint8_t *dst, size_t bytes)
     if (ss_file_close(fd) || n != (long)bytes) ss_fail(5);
 }
 
-static int decode_picture(const struct ss_video_decode_jpeg *frame, struct jpeg_report *r)
+static int decode_picture(const struct ss_video_decode_jpeg *frame, struct jpeg_report *r, struct ss_g2d_job *convert)
 {
     r->start = ss_counter_ticks();
     r->decoded = ss_video_decode_jpeg_result_until(frame, &r->picture, deadline());
     r->returned = ss_counter_ticks();
     const struct ss_video_decode_done *p = &r->picture;
-    return r->decoded == 1 && p->magic == SS_VIDEO_DECODE_DONE_MAGIC && p->bytes == sizeof(*p) &&
-           p->width == WIDTH && p->height == HEIGHT && p->output_bytes == frame->output_bytes &&
-           (p->status & UINT32_C(0x18000f)) == 1 &&
-           r->start <= p->trigger_ticks && p->trigger_ticks < p->irq_ticks &&
-           p->irq_ticks <= p->done_ticks && p->done_ticks <= r->returned;
+    struct ss_video_yu12 view;
+    if (r->decoded != 1 || !ss_video_decode_jpeg_view(frame, p, &view) ||
+        view.width != WIDTH || view.height != HEIGHT || (p->status & UINT32_C(0x18000f)) != 1 ||
+        r->start > p->trigger_ticks || p->trigger_ticks >= p->irq_ticks ||
+        p->irq_ticks > p->done_ticks || p->done_ticks > r->returned) return 0;
+    convert->source = (struct ss_g2d_surface){
+        .base = view.base, .offset = view.offset, .format = SS_G2D_FORMAT_YU12,
+        .width = view.width, .height = view.height, .stride = view.width,
+        .chroma_offset = view.chroma_offset, .chroma_stride = view.chroma_stride};
+    return 1;
 }
 
 /* A second input selects two sessions, each one second of 30 fps camera
@@ -192,7 +197,7 @@ static uint32_t frame_crc(const uint8_t *base, size_t bytes)
 }
 
 static void repeat_frames(struct jpeg_frame *f, uint8_t *out, struct ss_video_decode_jpeg frame,
-                          uint32_t second, const struct ss_g2d_job *convert)
+                          uint32_t second, struct ss_g2d_job *convert)
 {
     static struct replay_result result;
     result.magic = UINT32_C(0x334a3247);
@@ -233,7 +238,7 @@ static void repeat_frames(struct jpeg_frame *f, uint8_t *out, struct ss_video_de
                     result.truncated.rgb_crc != result.item[0].rgb_crc) break;
                 frame.input_bytes = second;
             }
-            if (!decode_picture(&frame, r)) break;
+            if (!decode_picture(&frame, r, convert)) break;
             if (i == 1 && ss_video_decode_fault(&r->fault, &r->value) != 0) break;
             r->converted = ss_g2d_run_until(convert, &r->done, deadline());
             item->converted_at = ss_counter_ticks();
@@ -289,11 +294,8 @@ static void replay(uint64_t bytes)
     const struct ss_video_decode_jpeg frame = {
         .input_base = (uintptr_t)f, .input_offset = offsetof(struct jpeg_frame, jpeg), .input_bytes = (uint32_t)bytes,
         .output_base = (uintptr_t)f, .output_offset = offsetof(struct jpeg_frame, yu12), .output_bytes = sizeof(f->yu12)};
-    const struct ss_g2d_job convert = {
+    struct ss_g2d_job convert = {
         .op = SS_G2D_CONVERT, .csc = SS_G2D_CSC_BT601_FULL, .w = WIDTH, .h = HEIGHT, .ow = OW, .oh = OH,
-        .source = {.base = frame.output_base, .offset = frame.output_offset, .format = SS_G2D_FORMAT_YU12,
-                   .width = WIDTH, .height = HEIGHT, .stride = WIDTH,
-                   .chroma_offset = frame.output_offset + Y_SIZE, .chroma_stride = WIDTH / 2},
         .output = {.base = (uintptr_t)out, .width = PITCH / 4, .height = OH + 2, .stride = PITCH},
         .dx = 8, .dy = 1};
     if (second) repeat_frames(f, out, frame, (uint32_t)second, &convert);
@@ -301,7 +303,7 @@ static void replay(uint64_t bytes)
     struct jpeg_report r = {.magic = UINT32_C(0x314a3247), .jpeg_bytes = (uint32_t)bytes,
                             .jpeg_crc = crc32(f->jpeg, bytes)};
     r.opened = ss_video_decode_open_until(deadline());
-    int valid = r.opened == 1 && decode_picture(&frame, &r);
+    int valid = r.opened == 1 && decode_picture(&frame, &r, &convert);
     (void)ss_video_decode_fault(&r.fault, &r.value);
     ss_progress();
     r.closed = ss_video_decode_close();

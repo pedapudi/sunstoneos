@@ -143,7 +143,7 @@ static struct {
     struct os_iommu_iova frame_range, parameter_range;
     unsigned attached;
     uint8_t state[SLOTS], ready[SLOTS], ready_head, ready_count, active, next;
-    uint64_t sequence[SLOTS], token_base;
+    uint64_t sequence[SLOTS], completed_us[SLOTS], dropped[SLOTS], token_base;
     _Atomic(TaskHandle_t) waiter;
     uint64_t started_us;
     struct ss_csi_camera_info info;
@@ -799,9 +799,12 @@ void os_camera_irq(void)
          * lasts milliseconds, so one status never holds a frame's own start and done. */
         if((s&DMA_FRAME_DONE)&&cam.active!=NONE){
             if(cam.next!=cam.active){
+                const uint64_t now=sunstone_deadline_now_us();
+                cam.completed_us[cam.active]=now;
+                cam.dropped[cam.active]=cam.info.dropped;
                 cam.state[cam.active]=READY;
                 cam.ready[(cam.ready_head+cam.ready_count++)%SLOTS]=cam.active;
-                if(!cam.info.delivered++)cam.info.first_frame_us=(uint32_t)(sunstone_deadline_now_us()-cam.started_us);
+                if(!cam.info.delivered++)cam.info.first_frame_us=(uint32_t)(now-cam.started_us);
                 atomic_fetch_add_explicit(&cam.pending,1,memory_order_release);
                 wake=1;
             }else ++cam.info.dropped;  /* no free slot: the next frame is already overwriting it */
@@ -1014,13 +1017,10 @@ static int take_op(void *p)
     uint8_t *y=cam.frames+(size_t)k*cam.slot_bytes;
     /* The DMA wrote the slot behind the cache: drop any line a speculative read brought in meanwhile. */
     if(!aarch64_device_cache(AARCH64_CACHE_INVALIDATE,(uintptr_t)y,cam.slot_bytes)){note(F_MEMORY,4);return -1;}
-    if(cam.uv_offset){
-        *a->frame=(struct sunstone_camera_frame){.plane={y,y+cam.uv_offset},.bytes={cam.plane,cam.plane},
-            .stride={cam.stride,cam.stride},.sequence=cam.sequence[k],.token=frame_token(k)};
-    }else{
-        *a->frame=(struct sunstone_camera_frame){.plane={y,NULL},.bytes={cam.plane,0},
-            .stride={cam.stride,0},.sequence=cam.sequence[k],.token=frame_token(k)};
-    }
+    *a->frame=(struct sunstone_camera_frame){
+        .plane={y,cam.uv_offset?y+cam.uv_offset:NULL},.bytes={cam.plane,cam.uv_offset?cam.plane:0},
+        .stride={cam.stride,cam.uv_offset?cam.stride:0},.sequence=cam.sequence[k],.token=frame_token(k),
+        .completed_us=cam.completed_us[k],.dropped=cam.dropped[k]};
     return 1;
 }
 static int release_op(void *p)

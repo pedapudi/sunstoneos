@@ -17,8 +17,10 @@ static struct {
     struct tx_slot *outgoing;
     atomic_uint posted, completed;
     unsigned submitted, collected;
-    /* A loss follows write position w. Store w + 1 in a wider type so
-     * zero still means no loss when the unsigned counters wrap. */
+    uint32_t rx_sequence;
+    /* Either the producer or the reader claims a gap. Keep the write
+     * position (low 32 bits), drop count (bits 32..62) and any controller
+     * overrun (bit 63) together so a claim cannot split them. */
     atomic_uint_fast64_t overflow;
 } can;
 
@@ -110,6 +112,7 @@ int ss_usb_can_open(const struct ss_usb_can_config *config)
     can.config = *config;
     can.channels = 0;
     can.read = can.written;
+    can.rx_sequence = 0;
     /* Keep the sequence across sessions so delayed echoes cannot complete
      * a write posted after close. */
     can.collected = can.submitted = can.posted;
@@ -207,21 +210,35 @@ int ss_usb_can_write_result(void)
     return 1;
 }
 
+static void report_gap(struct ss_can_frame *frame, uint_fast64_t gap)
+{
+    frame->flags |= SS_CAN_OVERFLOW;
+    frame->dropped = (gap >> 32) & INT32_MAX;
+    frame->controller_overflow |= gap >> 63;
+}
+
 void os_can_received(const struct ss_can_frame *frame)
 {
     unsigned w = atomic_load_explicit(&can.written, memory_order_relaxed);
+    uint_fast64_t gap = atomic_load_explicit(&can.overflow, memory_order_relaxed);
     if (w - atomic_load_explicit(&can.read, memory_order_acquire) == can.config.rx_frames) {
-        if (!atomic_exchange_explicit(&can.overflow, (uint_fast64_t)w + 1, memory_order_release))
-            os_usb_changed();
+        /* Only the reader can race this update, by claiming the previous gap. */
+        uint_fast64_t next;
+        do {
+            next = gap | w;
+            if (((gap >> 32) & INT32_MAX) < INT32_MAX) next += UINT64_C(1) << 32;
+            if (frame->flags & SS_CAN_OVERFLOW) next |= UINT64_C(1) << 63;
+        } while (!atomic_compare_exchange_strong(&can.overflow, &gap, next));
+        if (!gap) os_usb_changed();
         return;
     }
     struct ss_can_frame *slot = &can.incoming[w & (can.config.rx_frames - 1)];
     *slot = *frame;
-    /* Either flag the next frame or let a reader report the gap once
-     * the queue drains, even when the bus goes quiet. */
-    if (atomic_load_explicit(&can.overflow, memory_order_relaxed) &&
-        atomic_exchange_explicit(&can.overflow, 0, memory_order_relaxed))
-        slot->flags |= SS_CAN_OVERFLOW;
+    slot->source = SS_CAN_USB_RX;
+    slot->controller_overflow = !!(frame->flags & SS_CAN_OVERFLOW);
+    slot->dropped = 0;
+    if (gap && (gap = atomic_exchange(&can.overflow, 0))) report_gap(slot, gap);
+    slot->ticks = ss_counter_ticks();
     atomic_store_explicit(&can.written, w + 1, memory_order_release);
     os_usb_changed();
 }
@@ -231,12 +248,18 @@ int ss_usb_can_read(struct ss_can_frame *frame)
     if (!frame || !active()) return -1;
     unsigned r = atomic_load_explicit(&can.read, memory_order_relaxed);
     if (r == atomic_load_explicit(&can.written, memory_order_acquire)) {
-        uint_fast64_t gap = (uint_fast64_t)r + 1;
-        if (!atomic_compare_exchange_strong(&can.overflow, &gap, 0)) return 0;
-        *frame = (struct ss_can_frame){.flags = SS_CAN_ERROR | SS_CAN_OVERFLOW};
-        return 1;
+        uint_fast64_t gap = atomic_load_explicit(&can.overflow, memory_order_acquire);
+        uint64_t ticks;
+        do {
+            if (!gap || (uint32_t)gap != r) return 0;
+            ticks = ss_counter_ticks();
+        } while (!atomic_compare_exchange_strong(&can.overflow, &gap, 0));
+        *frame = (struct ss_can_frame){.flags = SS_CAN_ERROR, .source = SS_CAN_USB_GAP, .ticks = ticks};
+        report_gap(frame, gap);
+    } else {
+        *frame = can.incoming[r & (can.config.rx_frames - 1)];
+        atomic_store_explicit(&can.read, r + 1, memory_order_release);
     }
-    *frame = can.incoming[r & (can.config.rx_frames - 1)];
-    atomic_store_explicit(&can.read, r + 1, memory_order_release);
+    frame->sequence = can.rx_sequence++;
     return 1;
 }

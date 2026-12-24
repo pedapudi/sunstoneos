@@ -13,6 +13,7 @@ extern "C" {
  * must stream classic frames and support L for listen-only operation. */
 struct ss_slcan {
     uint64_t attachment, sequence;
+    uint32_t rx_sequence;
     uint8_t open, listen_only, tx_size, rx_size;
     uint8_t tx[1 + 8 + 1 + 16 + 1]; /* type, ID, DLC, data, CR */
     uint8_t rx[1 + 8 + 1 + 16 + 4]; /* optional four-digit timestamp */
@@ -37,7 +38,7 @@ struct ss_usb_serial_buffer;
  * until 0 (exhausted), then release the view. The view identifies the source.
  * Return 1 for a frame, 2 for CR or z/Z acknowledgment, -1 for malformed
  * input, -2 for adapter rejection (BEL). Replies carry no sequence number.
- * Unknown attachments consume no decoder state. Timestamps are validated
+ * Unknown attachments consume no decoder state. Adapter timestamps are validated
  * and discarded. Close retains the attachment for trailing replies. */
 int ss_slcan_read(struct ss_slcan *ports, size_t count, const struct ss_usb_serial_buffer *view,
                   size_t *offset, struct ss_can_frame *frame);

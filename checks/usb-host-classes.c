@@ -26,6 +26,7 @@ static int usb_gpu_init(struct a733_gpu_resource_manager *,const struct a733_gpu
 #define BIT(n) (UINT32_C(1)<<(n))
 #define FAIL(...) do{fprintf(stderr,"line %d: ",__LINE__);fprintf(stderr,__VA_ARGS__);fputc('\n',stderr);abort();}while(0)
 static struct pmic_model m;
+uint64_t ss_counter_ticks(void){return 24*m.now;}
 static struct a733_usb2_native n;
 static struct a733_typec role;
 static struct a733_twi bus;
@@ -802,6 +803,7 @@ static void can_session(void)
     result=0;
     for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_read(&rx);}
     assert(result==1&&rx.id==0x1234567&&rx.data[0]==0xef);
+    assert(rx.source==SS_CAN_USB_RX && rx.ticks==ss_counter_ticks() && !rx.sequence && !rx.dropped);
     if(can_fd)assert(rx.flags==(SS_CAN_EXTENDED|SS_CAN_FD|SS_CAN_BRS|SS_CAN_ESI)&&rx.length==64&&rx.data[63]==0x42);
     else assert(rx.flags==SS_CAN_EXTENDED&&rx.length==1);
     assert(can_device->echo==CAN_ECHO_HELD&&ss_usb_can_write_result()==0);
@@ -814,11 +816,12 @@ static void can_session(void)
     put32(can_device->data,second_echo);can_device->echo=CAN_ECHO_READY;
     for(unsigned i=0;i<20000&&!ss_usb_can_read(&rx);++i)can_poll();
     assert(rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW)&&ss_usb_can_write_result()==0);
+    assert(rx.sequence==1 && rx.controller_overflow && !rx.dropped);
     put32(can_device->data,first);
     /* Fill the FD receive queue before the echo reports overflow.
      * No later bus traffic can carry the warning. */
     unsigned burst=can_fd?config.rx_frames:0;
-    for(unsigned j=0;j<burst;++j){
+    for(unsigned j=0;j<burst+(can_fd?2:0);++j){
         can_device->echo=CAN_RX_READY;
         for(unsigned i=0;i<20000&&can_device->echo==CAN_RX_READY;++i)can_poll();
         assert(can_device->echo==CAN_ECHO_HELD);
@@ -826,10 +829,14 @@ static void can_session(void)
     can_device->echo=CAN_ECHO_READY;result=0;
     for(unsigned i=0;i<20000&&!result;++i){can_poll();result=ss_usb_can_write_result();}
     assert(result==1&&!can_device->echo&&ss_usb_can_write_result()==1&&ss_usb_can_write_result()==-1);
-    for(unsigned j=0;j<burst;++j)
+    for(unsigned j=0;j<burst;++j){
         assert(ss_usb_can_read(&rx)==1&&rx.length==64&&!(rx.flags&SS_CAN_OVERFLOW));
+        assert(rx.sequence==2+j && rx.ticks<ss_counter_ticks() && !rx.dropped && !rx.controller_overflow);
+    }
     assert(ss_usb_can_read(&rx)==1);
     assert(rx.flags==(SS_CAN_ERROR|SS_CAN_OVERFLOW)&&!rx.length&&ss_usb_can_read(&rx)==0);
+    assert(rx.sequence==2+burst && rx.controller_overflow);
+    assert(rx.source==(can_fd?SS_CAN_USB_GAP:SS_CAN_USB_RX) && rx.dropped==(can_fd?3u:0u));
     if (!has("unplug")) {
         /* Finish just after posting another frame. Do not submit it, and wait
          * for the pending IN to drain and the adapter to acknowledge RESET. */

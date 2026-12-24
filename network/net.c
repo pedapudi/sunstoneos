@@ -243,13 +243,18 @@ static void tcp_release(void *ctx, void *p, size_t b) { nfree(ctx, p, b); }
 static void *tcp_ring_alloc(void *ctx, size_t b) { return shalloc(ctx, b); }
 static void tcp_ring_release(void *ctx, void *p, size_t b) { shfree(ctx, p, b); }
 
+/* An attaching device must not replace lwIP's allocator, timers or default interface. */
+static atomic_flag owned = ATOMIC_FLAG_INIT;
+
 struct net *net_create(const struct net_env *env, struct net_dev *dev, const struct net_params *params)
 {
     if (dev->mtu < IPV4_MIN_MTU || dev->mtu > UINT16_MAX - ETH)
         return NULL;
+    if (atomic_flag_test_and_set_explicit(&owned, memory_order_acquire))
+        return NULL;
     struct net *n = env->alloc(env->ctx, sizeof *n);
     if (!n)
-        return NULL;
+        goto failed;
     n->env = *env;
     if (params)
         n->p = *params;
@@ -276,16 +281,18 @@ struct net *net_create(const struct net_env *env, struct net_dev *dev, const str
     };
     memcpy(te.secret, env->secret, sizeof te.secret);
     n->tcp = stcp_stack_create(&te, &n->p.tcp);
-    if (!n->tcp || !n->control_ring) {
+    if (!n->tcp || !n->control_ring || !net_lwip_init(n)) {
         if (n->tcp)
             stcp_stack_destroy(n->tcp);
         nfree(n, n->control_ring, n->control_size);
         env->release(env->ctx, n, sizeof *n);
-        return NULL;
+        goto failed;
     }
     n->next_port = (uint16_t)(49152 + ((env->secret[0] | env->secret[1] << 8) % 16384));
-    net_lwip_init(n);
     return n;
+failed:
+    atomic_flag_clear_explicit(&owned, memory_order_release);
+    return NULL;
 }
 
 void net_destroy(struct net *n)
@@ -297,6 +304,7 @@ void net_destroy(struct net *n)
     net_lwip_fini(n);
     nfree(n, n->control_ring, n->control_size);
     n->env.release(n->env.ctx, n, sizeof *n);
+    atomic_flag_clear_explicit(&owned, memory_order_release);
 }
 
 void net_set_address(struct net *n, uint32_t addr, uint32_t mask, uint32_t gateway)

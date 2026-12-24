@@ -10,6 +10,7 @@ static uint64_t now;
 static int clock_ok=1;
 static int read_clock(void *context,uint64_t *value)
 {(void)context;*value=now;return clock_ok;}
+static int assembly_clock(uint64_t *value){return read_clock(NULL,value);}
 static void release_payload(void *context,void *lease)
 { (void)context;assert(lease);released++; }
 static int begin(void *context,const struct sunstone_uvc_mode *mode,uint64_t deadline)
@@ -22,7 +23,7 @@ int main(void)
     assert(sunstone_uvc_descriptors(&catalog,c270_descriptors,sizeof(c270_descriptors))==0);
     struct sunstone_uvc stream;
     struct sunstone_uvc_frame frames[6];
-    const struct sunstone_uvc_ops payload={.release=release_payload};
+    const struct sunstone_uvc_ops payload={.release=release_payload,.now_us=assembly_clock};
     assert(sunstone_uvc_init(&stream,&payload,7,4096,frames,6)==0);
     struct sunstone_uvc_camera backend={0};
     const struct sunstone_uvc_camera_transport transport={begin,end,NULL,read_clock};
@@ -70,6 +71,7 @@ int main(void)
     now=999;
     uint8_t first[]={2,0,0xff,0xd8},last[]={2,2,0xff,0xd9};
     stream.sequence=UINT64_C(0x100000000);
+    stream.no_slot_drops=3;now=987;
     assert(sunstone_uvc_payload(&stream,7,first,sizeof(first),first,0)==0);
     assert(sunstone_uvc_payload(&stream,7,last,sizeof(last),last,0)==0);
     struct sunstone_camera_frame frame;
@@ -84,6 +86,7 @@ int main(void)
     assert(frame.span_count==2 && frame.spans[0].data==first+2 && frame.spans[1].data==last+2);
     assert(frame.spans==stream.frame[0].slice && frame.bytes[0]==4 && !frame.plane[0]);
     assert(frame.sequence==UINT64_C(0x100000001) && !released);
+    assert(frame.completed_us==987 && frame.dropped==3);
     now=1000;
     assert(camera.ops->release(camera.context,old_token,1000)==-1 && !released);
     assert(stream.frame[0].state==2 && stream.frame[0].ticket==old_token);

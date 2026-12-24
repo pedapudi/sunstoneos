@@ -17,7 +17,10 @@
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 struct regval { uint16_t reg; uint8_t value; };
 
-/* Linux v6.12 RAW10 sequences end in stream-on. Apply only after receiver arm. */
+/* Move the Linux tables' final stream-on to the end of on[]. Software reset
+ * can undo the frame mask in quiet[]. Stay in software sleep until VTS and
+ * MIPI framing are final so the receiver sees a complete first frame
+ * (OV5647 sections 2.6 and 2.7). */
 static const struct regval vga[] = {
     {0x0100, 0x00}, {0x0103, 0x01}, {0x3035, 0x11}, {0x3036, 0x46},
     {0x303c, 0x11}, {0x3821, 0x07}, {0x3820, 0x41}, {0x370c, 0x03},
@@ -40,7 +43,7 @@ static const struct regval vga[] = {
     {0x3001, 0x00}, {0x3002, 0x00}, {0x3017, 0xe0}, {0x301c, 0xfc},
     {0x3636, 0x06}, {0x3016, 0x08}, {0x3827, 0xec}, {0x3018, 0x44},
     {0x3035, 0x21}, {0x3106, 0xf5}, {0x3034, 0x1a}, {0x301c, 0xf8},
-    {0x4800, 0x34}, {0x3503, 0x03}, {0x0100, 0x01},
+    {0x4800, 0x34}, {0x3503, 0x03},
 };
 
 static const struct regval binned[] = {
@@ -66,7 +69,7 @@ static const struct regval binned[] = {
     {0x4004, 0x04}, {0x4000, 0x09}, {0x4837, 0x16}, {0x4800, 0x24},
     {0x3503, 0x03}, {0x3820, 0x41}, {0x3821, 0x07}, {0x350a, 0x00},
     {0x350b, 0x10}, {0x3500, 0x00}, {0x3501, 0x1a}, {0x3502, 0xf0},
-    {0x3212, 0xa0}, {0x0100, 0x01},
+    {0x3212, 0xa0},
 };
 static const struct regval full_hd[] = {
     {0x0100, 0x00}, {0x0103, 0x01}, {0x3034, 0x1a}, {0x3035, 0x21},
@@ -90,7 +93,7 @@ static const struct regval full_hd[] = {
     {0x3a0e, 0x03}, {0x3a0f, 0x58}, {0x3a10, 0x50}, {0x3a1b, 0x58},
     {0x3a1e, 0x50}, {0x3a11, 0x60}, {0x3a1f, 0x28}, {0x4001, 0x02},
     {0x4004, 0x04}, {0x4000, 0x09}, {0x4837, 0x19}, {0x4800, 0x34},
-    {0x3503, 0x03}, {0x0100, 0x01},
+    {0x3503, 0x03},
 };
 static const struct regval qsxga[] = {
     {0x0100, 0x00}, {0x0103, 0x01}, {0x3034, 0x1a}, {0x3035, 0x21},
@@ -114,7 +117,7 @@ static const struct regval qsxga[] = {
     {0x3a0e, 0x06}, {0x3a0f, 0x58}, {0x3a10, 0x50}, {0x3a1b, 0x58},
     {0x3a1e, 0x50}, {0x3a11, 0x60}, {0x3a1f, 0x28}, {0x4001, 0x02},
     {0x4004, 0x04}, {0x4000, 0x09}, {0x4837, 0x19}, {0x4800, 0x24},
-    {0x3503, 0x03}, {0x0100, 0x01},
+    {0x3503, 0x03},
 };
 
 static const struct {
@@ -136,7 +139,7 @@ static const struct regval quiet[] = {
     {0x4800, 0x25}, {0x4202, 0x0f}, {0x300d, 0x01},
 };
 static const struct regval on[] = {
-    {0x4800, 0x04}, {0x4202, 0x00}, {0x300d, 0x00},
+    {0x4800, 0x04}, {0x4202, 0x00}, {0x300d, 0x00}, {0x0100, 0x01},
 };
 static const struct regval off[] = {
     {0x4800, 0x25}, {0x4202, 0x0f}, {0x300d, 0x01},
@@ -308,24 +311,24 @@ int ov5647_poll(struct ov5647 *s)
         }
         /* All tables select manual exposure and gain (0x3503 = 3). As in Linux
          * ov5647_stream_on, apply the controls after the mode table, including
-         * the binned group's launch. Leave four lines before the frame ends.
+         * the binned 0x3212 write. Leave four lines before the frame ends.
          * Exposure is in sixteenths of a line, analogue gain in sixteenths of 1x. */
         const uint32_t lines = s->exposure_lines;
         switch (s->phase++) {
-        case 0: r = read_reg(s, 0x4814, &s->saved); break;
-        case 1: r = write_reg(s, 0x4814, (uint8_t)(s->saved & ~0xc0u)); break;
-        case 2: r = write_reg(s, 0x3500, (uint8_t)(lines >> 12)); break;
-        case 3: r = write_reg(s, 0x3501, (uint8_t)(lines >> 4)); break;
-        case 4: r = write_reg(s, 0x3502, (uint8_t)(lines << 4)); break;
-        case 5: r = write_reg(s, 0x350a, (uint8_t)(s->gain_x16 >> 8)); break;
-        case 6: r = write_reg(s, 0x350b, (uint8_t)s->gain_x16); break;
-        case 7: r = write_reg(s, 0x380e, (uint8_t)(s->mode.vtotal >> 8)); break;
-        case 8: r = write_reg(s, 0x380f, (uint8_t)s->mode.vtotal); break;
-        case 9: r = write_reg(s, 0x503d, s->test_pattern ? 0x80u : 0u); break;
-        case 10:
+        case 0:
             r = read_reg(s, 0x0100, &v);
-            if (r == 1 && !(v & 1u)) r = -1;
+            if (r == 1 && (v & 1u)) r = -1;
             break;
+        case 1: r = read_reg(s, 0x4814, &s->saved); break;
+        case 2: r = write_reg(s, 0x4814, (uint8_t)(s->saved & ~0xc0u)); break;
+        case 3: r = write_reg(s, 0x3500, (uint8_t)(lines >> 12)); break;
+        case 4: r = write_reg(s, 0x3501, (uint8_t)(lines >> 4)); break;
+        case 5: r = write_reg(s, 0x3502, (uint8_t)(lines << 4)); break;
+        case 6: r = write_reg(s, 0x350a, (uint8_t)(s->gain_x16 >> 8)); break;
+        case 7: r = write_reg(s, 0x350b, (uint8_t)s->gain_x16); break;
+        case 8: r = write_reg(s, 0x380e, (uint8_t)(s->mode.vtotal >> 8)); break;
+        case 9: r = write_reg(s, 0x380f, (uint8_t)s->mode.vtotal); break;
+        case 10: r = write_reg(s, 0x503d, s->test_pattern ? 0x80u : 0u); break;
         case 11:
             r = read_reg(s, 0x503d, &v);
             if (r == 1 && v != (s->test_pattern ? 0x80u : 0u)) r = -1;
@@ -355,14 +358,15 @@ int ov5647_poll(struct ov5647 *s)
     case OV5647_STARTING:
     case OV5647_STOPPING: {
         const int starting = s->state == OV5647_STARTING;
-        const struct regval *e = &(starting ? on : off)[s->index % COUNT(on)];
-        if (s->index < COUNT(on)) r = write_reg(s, e->reg, e->value);
+        const unsigned count = starting ? COUNT(on) : COUNT(off);
+        const struct regval *e = &(starting ? on : off)[s->index % count];
+        if (s->index < count) r = write_reg(s, e->reg, e->value);
         else {
             r = read_reg(s, e->reg, &v);
             if (r == 1 && v != e->value) r = -1;
         }
         if (r != 1 || time_ok(s) != 1) return fault(s);
-        if (++s->index == 2 * COUNT(on)) {
+        if (++s->index == 2 * count) {
             s->state = starting ? OV5647_STREAMING : OV5647_READY;
             return 1;
         }

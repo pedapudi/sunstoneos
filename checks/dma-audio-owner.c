@@ -960,6 +960,31 @@ static void test_stream_finite_and_ring(void)
     reset_all();
     boot_services(1);
 
+    /* Hold the sole public slot over one completion. The next read must
+     * expose that gap and the owner's time, even after a delayed read. */
+    const struct ss_audio_format fmt = {.rate_hz = 48000, .bits = 16, .channels = 2};
+    assert(ss_i2s_capture_start(&fmt, 1) == 1);
+    pump_owner(4);
+    assert(ss_i2s_wait_until(sim_now_us) == 0);
+    const unsigned wakes = task_wakes;
+    hw_deliver_i2s_period(0, 0, 21333); pump_owner(4);
+    struct ss_i2s_period period;
+    assert(task_wakes > wakes && ss_i2s_wait_until(sim_now_us) == 1);
+    assert(ss_i2s_capture_read(&period) == 1 && !period.sequence && !period.lost_frames);
+    assert(period.bytes == SS_I2S_CAPTURE_PERIOD_BYTES && period.frames == 1024);
+    hw_deliver_i2s_period(2048, 0, 21333); pump_owner(4);
+    assert(period.data[1] == 0 && ss_i2s_capture_release() == 1);
+    assert(ss_i2s_capture_read(&period) == 0);
+    hw_deliver_i2s_period(4096, 0, 21333); pump_owner(4);
+    sim_now_us += 100;
+    assert(ss_i2s_capture_read(&period) == 1 && period.sequence == 2);
+    assert(period.first_frame == 2048 && period.lost_frames == 1024);
+    assert(period.observed_before_us <= period.observed_after_us && period.observed_after_us < sim_now_us);
+    assert(ss_i2s_capture_stop() == 0 && ss_i2s_wait_until(sim_now_us) == 0);
+    pump_owner(4);
+    assert(ss_i2s_wait_until(sim_now_us) == 1 && ss_i2s_capture_stop() == 0 && !released_buffer);
+    assert(ss_i2s_capture_release() == 1 && ss_i2s_capture_stop() == 1 && released_buffer == period.data);
+
     uint8_t *ring_buf = arena_alloc(4u * 4096u, 4096u);
     const struct os_audio_stream_config cfg = {
         .format = {48000u, 2u, 16u, 0, 0},

@@ -22,7 +22,7 @@ static struct vision_report {
     struct gpu_result progress;
     uint64_t ledger, heap, c_heap;
     uint32_t live, last_output;
-    uint64_t sequence, assembled_us, gaps, no_slot_drops;
+    uint64_t sequence, completed_us, gaps, camera_drops;
     struct control_report control;
 } report;
 _Static_assert(offsetof(struct vision_report, control) == 176, "host.py header");
@@ -83,10 +83,10 @@ static void control_worker(void *arg)
     vTaskSuspend(NULL);
 }
 
-static int frame(uint8_t *input, unsigned slot, uint64_t due, const struct references *check)
+static int frame(uint8_t *input, unsigned slot, uint64_t due, uint64_t received, const struct references *check)
 {
     unsigned index = check ? slot & 1 : 0;
-    uint64_t wake = ss_counter_ticks(), decoded = wake, scaled = wake;
+    uint64_t wake = received ? received : ss_counter_ticks(), decoded = wake, scaled = wake;
     if (report.live != CSI) { /* CSI packs the tensor before releasing the frame. */
         report.vision = vision_frame(index, input, &decoded, &scaled);
         if (report.vision != 1) return 0;
@@ -139,11 +139,11 @@ static void stream(uint8_t *input, struct capture last, uint64_t start)
         if (!got && until == end) break;
         if (got != 1) {
             report.vision = got ? got : -19;
-        } else if (frame(input, i, last.completed_us * 24, NULL)) {
+        } else if (frame(input, i, last.completed_us * 24, last.received_ticks, NULL)) {
             if (report.sequence) report.gaps += last.sequence - report.sequence - 1;
             report.sequence = last.sequence;
-            report.assembled_us = last.completed_us;
-            report.no_slot_drops = last.no_slot_drops;
+            report.completed_us = last.completed_us;
+            report.camera_drops = last.dropped;
             continue;
         }
         ++report.failed;
@@ -171,7 +171,7 @@ static void camera_worker(void *arg)
     struct capture first = {0};
     for (; report.warmed < 2; ++report.warmed) {
         if (report.live == CSI && !prime(&first, input)) goto close_camera;
-        if (!frame(input, report.warmed, 0, refs)) goto close_camera;
+        if (!frame(input, report.warmed, 0, first.received_ticks, refs)) goto close_camera;
     }
     if (report.live == UVC && !prime(&first, input)) goto close_camera;
     signal_main(READY);
@@ -187,12 +187,12 @@ static void camera_worker(void *arg)
         } else if (ss_counter_ticks() >= due + PERIOD) {
             ++report.dropped; /* Never queue a stale frame behind the current release. */
             continue;
-        } else if (frame(input, i, due, refs)) continue;
+        } else if (frame(input, i, due, 0, refs)) continue;
         ++report.failed;
         break;
     }
 close_camera:
-    report.vision_closed = vision_close(&report.no_slot_drops);
+    report.vision_closed = vision_close(&report.camera_drops);
 close_infer:
     report.infer_closed = infer_close();
     signal_main(READY | CAMERA_DONE);

@@ -29,6 +29,13 @@ struct sunstone_camera_frame {
     size_t span_count;
     uint64_t sequence;
     uint64_t token;
+    /* Snapshot at completion, before next() hands the frame to its caller.
+     * completed_us uses the deadline clock (zero if unavailable). It records
+     * the CSI frame-done IRQ or USB host assembly, never sensor exposure.
+     * CSI sequence counts starts and dropped counts truncated or overwritten
+     * frames. USB sequence counts assembled frames and dropped counts frames
+     * without an assembly slot. Counters restart with the stream. */
+    uint64_t completed_us, dropped;
 };
 struct sunstone_camera_ops {
     int (*enumerate)(void *,unsigned,struct sunstone_camera_mode *);

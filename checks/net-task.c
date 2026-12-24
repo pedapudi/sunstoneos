@@ -1555,8 +1555,13 @@ static void test_link_loss_and_recovery(void)
     CHECK(ro.tid[0].held == 0 && !ro.tid[0].started && ro.tid[0].store == NULL);
 
     /* Link loss tears down IPv4/DHCP/DNS/ARP/reassembly and wakes TCP and UDP sockets with STCP_ERR_LINK_LOST. */
+    struct net_dev other = dev;
+    other.mac[5]++;
+    CHECK(!net_create(&env, &other, NULL));
+    CHECK(net_address(net) == ADDR && net_dns_server(net) == dns_srv);
     unsigned wakes_before = wakes;
     net_link_down(net, 300000);
+    CHECK(!net_create(&env, &other, NULL)); /* The listener still owns the interface. */
     CHECK(net_address(net) == 0 && net_gateway(net) == 0);
     CHECK(ip_addr_isany(dns_getserver(0)));
     CHECK(dr.calls == 1 && dr.answer == 0);
@@ -1701,6 +1706,19 @@ static void test_link_loss_and_recovery(void)
     net_sock_close(lis_s);
     net_pass(net, 132380000);
     reorder_fini(&ro);
+    net_destroy(net);
+    CHECK(memory.bytes == 0);
+
+    /* An allocation failure must leave the interface available to the next device. */
+    memory.limit = 0;
+    CHECK(!net_create(&env, &other, NULL));
+    memory.limit = SIZE_MAX;
+    net = net_create(&env, &other, NULL);
+    CHECK(net && !net_address(net) && !net_dns_server(net));
+    nframes = 0;
+    net_dhcp_start(net, 0);
+    net_pass(net, 0);
+    CHECK(nframes == 1 && !memcmp(frames[find_udp_frame(67)] + 6, other.mac, 6));
     net_destroy(net);
     CHECK(memory.bytes == 0);
     nframes = 0;

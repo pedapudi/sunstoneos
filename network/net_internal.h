@@ -97,7 +97,7 @@ void net_arp_changed(struct net *n);
 void net_address_changed(struct net *n, uint32_t addr);
 
 /* net_lwip.c */
-void net_lwip_init(struct net *n);
+bool net_lwip_init(struct net *n);
 void net_lwip_fini(struct net *n);
 void net_lwip_input(struct net *n, const uint8_t *frame, size_t len);
 void net_lwip_static(struct net *n, uint32_t addr, uint32_t mask, uint32_t gw);

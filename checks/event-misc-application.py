@@ -29,9 +29,9 @@ def main():
            'application_wait_event','call_unless','application_wait_until_unless','application_wait_for',
            'application_wait_until','ss_sleep_until',
            'os_application_wait_event','os_application_changed','os_application_changed_from_isr',
-           'ss_usb_generation','usb_generation_changed',
+           'ss_usb_generation','ss_serial_events','ss_wait_snapshot','wait_changes','wait_once','ss_wait_set_until',
            'os_application_usb_changed','ss_usb_wait_since',
-           'ss_serial_events','serial_changed','os_application_serial_changed',
+           'os_application_serial_changed',
            'os_application_serial_changed_from_isr','ss_serial_wait',
            'time_generation_changed','os_time_changed','ss_time_wait','os_application_wait_overdue')
     waiters = source[source.index('struct os_waiter {'):source.index('static atomic_uint main_wake_pending;')]

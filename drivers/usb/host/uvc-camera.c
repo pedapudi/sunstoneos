@@ -19,7 +19,8 @@ int sunstone_uvc_camera_view(const struct sunstone_uvc_frame *f,
        f->slices>SUNSTONE_UVC_SLICES || sunstone_uvc_camera_mode(m,&mode)!=1)return -1;
     *out=(struct sunstone_camera_frame){.bytes={f->bytes,0},
         .stride={mode.format==SUNSTONE_CAMERA_YUYV?mode.width*2u:0,0},
-        .spans=f->slice,.span_count=f->slices,.sequence=f->sequence,.token=token};
+        .spans=f->slice,.span_count=f->slices,.sequence=f->sequence,.token=token,
+        .completed_us=f->completed_us,.dropped=f->no_slot_drops};
     return 1;
 }
 static int enumerate(void *context,unsigned index,struct sunstone_camera_mode *mode)

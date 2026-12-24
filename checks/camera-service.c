@@ -339,9 +339,15 @@ static void sensor_written(uint16_t reg)
     ++sensor_writes;
     if(model_is_ov5647()){
         if(reg==0x0103||reg==0x0100)assert(strchr(trace,'p'));
-        if(reg==0x0103&&sensor[reg]==1)ov5647_reset_at=now_us;
+        if(reg==0x0103&&sensor[reg]==1){
+            ov5647_reset_at=now_us;
+            sensor[0x4202]=0; /* Reset clears the frame mask. */
+        }
+        if((reg>=0x3500&&reg<=0x350b)||reg==0x380e||reg==0x380f||reg==0x4814||reg==0x503d)
+            assert(!(sensor[0x0100]&1u));
         const int on=(sensor[0x0100]&1u)&&sensor[0x4800]==0x04&&sensor[0x4202]==0x00&&sensor[0x300d]==0x00;
-        if(on&&!sensor_streaming){assert(strchr(trace,'p'));event('s');}
+        if(reg==0x0100&&(sensor[reg]&1u))assert(on);
+        if(on&&!sensor_streaming){assert(reg==0x0100&&strchr(trace,'p'));event('s');}
         sensor_streaming=on;
         return;
     }
@@ -560,6 +566,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     for(unsigned i=1;i<=3;++i){
         assert(cnext(&f)==1);
         assert(f.sequence==i&&f.plane[0]>=pool&&f.plane[1]==NULL);
+        assert(f.completed_us==now_us&&!f.dropped);
         assert(f.bytes[0]==640u*480u*2u&&f.bytes[1]==0&&f.stride[0]==1280u&&f.stride[1]==0);
         assert(fnv(&f)==expected_planes(base_frames+i,1,640u*480u*2u));
         assert(camera.ops->release(camera.context,f.token,0)==1&&camera.ops->release(camera.context,f.token,0)==-1);
@@ -738,14 +745,16 @@ int main(int argc,char **argv)
     const unsigned expired=wakes;
     produce();
     assert(wakes==expired);
+    /* A queued frame keeps the time and drop count from its own interrupt,
+     * even while later frames start without reporting their end. */
+    const uint64_t completed=now_us,dropped=info.dropped;
+    for(unsigned i=0;i<2*SLOTS;++i){now_us+=cam.frame_us;put(DMA_STATUS,get(DMA_STATUS)|DMA_VSYNC);os_camera_irq();}
     assert(cnext(&f)==1&&fnv(&f)==expected(frames_made,640u*480u));
+    assert(f.completed_us==completed&&f.dropped==dropped);
     assert(camera.ops->release(camera.context,f.token,0)==1);
-    /* Frames that start and never report their end: each is dropped and gives its slot back, so the stream goes on. */
-    assert(ss_csi_camera_info(&info)==1);
-    const uint32_t dropped=info.dropped;
-    for(unsigned i=0;i<2*SLOTS;++i){put(DMA_STATUS,get(DMA_STATUS)|DMA_VSYNC);os_camera_irq();}
     assert(cnext(&f)==1&&fnv(&f)==expected(frames_made,640u*480u)&&camera.ops->release(camera.context,f.token,0)==1);
     assert(ss_csi_camera_info(&info)==1&&info.dropped-dropped==2*SLOTS);
+    assert(f.completed_us==now_us&&f.dropped==info.dropped);
     for(unsigned k=0,n=0;k<SLOTS;++k){n+=cam.state[k]==FREE;if(k==SLOTS-1)assert(n==SLOTS-1);}
     /* Stop: path disabled, sensor down, IOMMU detached, memory returned; then a second start works. */
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==1&&!attached&&!held_memory&&!gic_dma);

@@ -97,16 +97,17 @@ static int capture_csi(struct capture *last, uint8_t *dst, uint64_t from_us, uin
         struct sunstone_camera_frame f;
         int got = csi.ops->next(csi.context, &f, until_us);
         if (got != 1) return got ? -22 : 0;
-        uint64_t delivered = ss_counter_ticks() / 24;
-        int valid = f.sequence > last->sequence && f.plane[0] &&
+        const uint64_t received = ss_counter_ticks();
+        int valid = f.sequence > last->sequence && f.completed_us > last->completed_us &&
+                    f.completed_us <= received / 24 && f.dropped >= last->dropped && f.plane[0] &&
                     f.stride[0] == 2 * RAW_WIDTH && f.bytes[0] == RAW_HEIGHT * f.stride[0];
-        if (valid && delivered >= from_us && delivered < until_us)
+        if (valid && f.completed_us >= from_us && f.completed_us < until_us)
             pack_raw10((const uint16_t *)f.plane[0], dst);
         if (csi.ops->release(csi.context, f.token, deadline()) != 1) return -23;
         if (!valid) return -24;
-        if (delivered < from_us) continue;
-        if (delivered >= until_us) return 0;
-        *last = (struct capture){f.sequence, delivered, 0};
+        if (f.completed_us < from_us) continue;
+        if (f.completed_us >= until_us) return 0;
+        *last = (struct capture){f.sequence, f.completed_us, f.dropped, received};
         return 1;
     }
     return 0;
@@ -135,9 +136,10 @@ int vision_capture(struct capture *last, uint8_t *dst, uint64_t from_us, uint64_
             continue;
         }
         if (got != 1) return -16;
+        const uint64_t received = ss_counter_ticks();
         int valid = frame.width == WIDTH && frame.height == HEIGHT && frame.format == SS_USB_FRAME_MJPEG &&
                     frame.sequence > last->sequence && frame.completed_us > last->completed_us &&
-                    frame.completed_us <= ss_counter_ticks() / 24 && frame.no_slot_drops >= last->no_slot_drops;
+                    frame.completed_us <= received / 24 && frame.no_slot_drops >= last->dropped;
         if (valid && frame.completed_us >= from_us && frame.completed_us < until_us)
             valid = ss_usb_camera_copy(&frame, (uint8_t *)source + YU12, JPEG_LIMIT);
         if (ss_usb_camera_release(frame.token) != 1) return -17;
@@ -145,7 +147,7 @@ int vision_capture(struct capture *last, uint8_t *dst, uint64_t from_us, uint64_
         if (frame.completed_us < from_us) continue;
         if (frame.completed_us >= until_us) return 0;
         pictures[0].input_bytes = (uint32_t)frame.bytes;
-        *last = (struct capture){frame.sequence, frame.completed_us, frame.no_slot_drops};
+        *last = (struct capture){frame.sequence, frame.completed_us, frame.no_slot_drops, received};
         return 1;
     }
     return 0;

@@ -36,6 +36,8 @@ static void complete(struct ss_slcan *p, unsigned seq, uint64_t attachment, cons
     assert(ss_slcan_result(p) == 1);
 }
 
+static uint64_t ticks;
+uint64_t ss_counter_ticks(void) { return ++ticks; }
 static struct ss_slcan ports[4];
 static struct ss_can_frame frame;
 
@@ -74,6 +76,7 @@ int main(void)
     assert(!receive(14, "R0001"));
     assert(receive(15, "bad\r") == 0);
     assert(receive(14, "23458\r") == 1 && frame.flags == (SS_CAN_RTR | SS_CAN_EXTENDED));
+    assert(frame.ticks == 1 && !frame.sequence && frame.source == SS_CAN_SLCAN_RX);
     assert(frame.id == 0x12345 && frame.length == 8);
     assert(ss_slcan_write(ports + 3, &frame, 5) == -1);
     assert(ss_slcan_write(ports + 2, &frame, 5) == 1);
@@ -95,6 +98,7 @@ int main(void)
     const int events[] = {2, 2, 2, -2, -1, -1, -1, -1, 1, 0};
     for (unsigned i = 0; i < sizeof events / sizeof *events; ++i)
         assert(read_event(11, stream, &offset) == events[i]);
+    assert(frame.ticks == 5 && frame.sequence == 1 && !frame.dropped && !frame.controller_overflow);
     assert(frame.id == 0x20 && frame.length == 0 && offset == strlen(stream));
 
     frame.flags = SS_CAN_FD;

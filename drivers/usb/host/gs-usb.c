@@ -192,7 +192,7 @@ static void tx_done(void *context, unsigned result, size_t actual)
 static bool traffic(void)
 {
     struct sunstone_usb_transport *usb = gs.usb;
-    struct ss_can_frame frame;
+    struct ss_can_frame frame = {0};
     if (!gs.rx_busy) {
         uint32_t echo;
         if (gs.rx_bytes && gs_decode(&frame, &echo, gs.rx, gs.rx_bytes, fd(), gs.channel)) {

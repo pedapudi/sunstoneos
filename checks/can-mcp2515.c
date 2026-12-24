@@ -132,10 +132,12 @@ int main(void)
     memcpy(reg + 0x71, (uint8_t[]){0xd5,0xeb,0xde,0xff,1,0xcc}, 6);
     assert(ss_mcp2515_wait(1000) == 1);
     assert(ss_mcp2515_read(&f) == 1 && f.id == 0x123 && f.flags == SS_CAN_RTR && f.length == 3 && !f.data[0]);
+    assert(f.ticks == 24 * us && f.source == SS_CAN_SPI_RX && !f.sequence && !f.controller_overflow);
     assert(ss_mcp2515_wait(1000) == 1 && waits == 1);
     reg[0x2c] |= 0x21;
     reg[0x2d] = 0x81;
     assert(ss_mcp2515_read(&f) == 1 && f.flags == (SS_CAN_ERROR | SS_CAN_OVERFLOW) && f.data[0] == 0x81);
+    assert(f.ticks == 24 * (us - 100) && f.sequence == 1 && f.controller_overflow && !f.dropped);
     assert(overruns == 1 && reg[0x2d] == 0x81 && reg[0x2c] == 0x23);
     assert(ss_mcp2515_read(&f) == 1 && f.id == 0x1abfdeff && f.flags == SS_CAN_EXTENDED && f.data[0] == 0xcc);
     assert(ss_mcp2515_read(&f) == 1 && f.flags == (SS_CAN_ERROR | SS_CAN_OVERFLOW));
