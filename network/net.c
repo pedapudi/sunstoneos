@@ -319,6 +319,30 @@ void net_dhcp_start_reboot(struct net *n, uint64_t now, uint32_t address)
 
 static void sock_publish(struct net_sock *s);
 
+static void publish_dirty(struct net *n)
+{
+    while (n->dirty) {
+        struct net_sock *s = n->dirty;
+        n->dirty = s->dirty_next;
+        s->dirty = false;
+        if (s->kind != SK_CONTROL)
+            sock_publish(s);
+    }
+}
+
+/* A pending poll or notification still holds a reference after link loss. */
+static void reap_sockets(struct net *n)
+{
+    for (struct net_sock **p = &n->graves, *s; (s = *p);) {
+        if (s->polled || s->dirty || atomic_load_explicit(&s->notify_queued, memory_order_acquire)) {
+            p = &s->grave_next;
+            continue;
+        }
+        *p = s->grave_next;
+        sock_free(s);
+    }
+}
+
 /* TCP connections use a fixed local address. Listeners and UDP sockets bind only a port.
  * A completed handshake can still be in TCP's queue until the next network pass. */
 static void drop_connections(struct net *n, bool link_down)
@@ -334,21 +358,18 @@ static void drop_connections(struct net *n, bool link_down)
     n->accept_waiting = false;
     for (struct net_sock *s = n->all, *next; s; s = next) {
         next = s->all_next;
-        if (s->kind == SK_TCP) {
-            if (!(s->k.status & SS_ST_ERROR))
-                s->k.status |= SS_ST_ERROR | ((uint32_t)STCP_ERR_LINK_LOST << SS_ST_ERROR_SHIFT);
-            flow_remove(s);
-            if (s->c)
-                stcp_drop(s->c, STCP_ERR_LINK_LOST);
-            mark_dirty(s);
-        } else if (link_down && s->kind == SK_UDP) {
+        if (link_down && s->kind == SK_UDP) {
             s->faulted = true; /* A queued notification must not restart this flow after reassociation. */
             s->udp_tx.offset = 0;
-            flow_remove(s);
-            if (!(s->k.status & SS_ST_ERROR))
-                s->k.status |= SS_ST_ERROR | ((uint32_t)STCP_ERR_LINK_LOST << SS_ST_ERROR_SHIFT);
-            mark_dirty(s);
+        } else if (s->kind != SK_TCP) {
+            continue;
         }
+        if (!(s->k.status & SS_ST_ERROR))
+            s->k.status |= SS_ST_ERROR | ((uint32_t)STCP_ERR_LINK_LOST << SS_ST_ERROR_SHIFT);
+        flow_remove(s);
+        if (s->c)
+            stcp_drop(s->c, STCP_ERR_LINK_LOST);
+        mark_dirty(s);
     }
     uint8_t discard[TCP_MIN];
     uint32_t src, dst;
@@ -367,21 +388,8 @@ void net_link_down(struct net *n, uint64_t now)
     /* Discard any frames lwIP queued during teardown (such as DHCPRELEASE on a dead link). */
     n->control_head = n->control_tail = 0;
     flow_remove(&n->control);
-    while (n->dirty) {
-        struct net_sock *s = n->dirty;
-        n->dirty = s->dirty_next;
-        s->dirty = false;
-        if (s->kind != SK_CONTROL)
-            sock_publish(s);
-    }
-    for (struct net_sock **p = &n->graves, *s; (s = *p);) {
-        if (s->polled || s->dirty || atomic_load_explicit(&s->notify_queued, memory_order_acquire)) {
-            p = &s->grave_next;
-            continue;
-        }
-        *p = s->grave_next;
-        sock_free(s);
-    }
+    publish_dirty(n);
+    reap_sockets(n);
 }
 
 void net_link_up(struct net *n, uint64_t now)
@@ -896,13 +904,7 @@ uint64_t net_pass(struct net *n, uint64_t now)
     output(n, now);
     A733_PROFILE_END(A733_PROFILE_NET_OUTPUT, out);
     A733_PROFILE_BEGIN(published);
-    while (n->dirty) {
-        struct net_sock *s = n->dirty;
-        n->dirty = s->dirty_next;
-        s->dirty = false;
-        if (s->kind != SK_CONTROL)
-            sock_publish(s);
-    }
+    publish_dirty(n);
     A733_PROFILE_END(A733_PROFILE_NET_SOCKETS, published);
     /* Rule 3: each socket read this pass goes to sleep unless the application published meanwhile. */
     for (struct net_sock *s = polled, *nx; s; s = nx) {
@@ -911,15 +913,7 @@ uint64_t net_pass(struct net *n, uint64_t now)
         if (s->kind != SK_CONTROL && !s->faulted && !ss_kernel_sleep(&s->k))
             poll_add(s);
     }
-    /* A buried socket still on a list for the next pass is freed after that pass. */
-    for (struct net_sock **p = &n->graves, *s; (s = *p);) {
-        if (s->polled || s->dirty || atomic_load_explicit(&s->notify_queued, memory_order_acquire)) {
-            p = &s->grave_next;
-            continue;
-        }
-        *p = s->grave_next;
-        sock_free(s);
-    }
+    reap_sockets(n);
     uint64_t t = stcp_next_deadline(n->tcp);
     if (t <= now)
         t = stcp_timers(n->tcp, now);
