@@ -22,7 +22,7 @@ uses separate tasks for Type-C, port power and transfers.
 When adding a driver, identify who serializes access, which resources other
 drivers share and when callers can reuse buffers. Reuse the owner queue for
 bounded calls. Give independent work a completion token when it must overlap.
-Keep shared arbitration with the resource, as for the [display engine reset](#sharing-de-sys).
+Keep shared arbitration with the resource, as for the [display engine reset](#sharing-de_sys).
 Add a task only when the work needs independent scheduling or progress.
 
 ## The owner pattern
