@@ -162,6 +162,19 @@ to DCDC1. Sheet 9 shows 2.2 kΩ pull-ups to VCC-PE on TWI11. The
 put PE at 3.3 V and PK at 1.8 V. These readings cannot establish the
 voltage at the camera end of the ribbon.
 
+For a Pi Zero camera adapter, compare the
+[22-pin and 15-pin connector assignments](https://www.raspberrypi.com/documentation/accessories/camera.html).
+With the ribbon disconnected at both ends, check these signal paths
+on the cable. Check ground continuity and rule out a short between
+supply and ground. The backing color alone cannot verify the wiring.
+
+| Signal | 22-pin board end | 15-pin camera end |
+| --- | --- | --- |
+| Module control | 17 | 11 |
+| I2C clock | 20 | 13 |
+| I2C data | 21 | 14 |
+| 3.3 V supply | 22 | 15 |
+
 ## CSI, D-PHY and ISP support remain separate implementation requirements
 
 The [A733 datasheet](https://dl.radxa.com/cubie/a7a/docs/hw/datasheet/A733_Datasheet_V0.93.pdf),

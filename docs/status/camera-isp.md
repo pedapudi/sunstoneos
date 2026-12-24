@@ -26,14 +26,16 @@ On 3-3 the [CAM1 service](../os-device-services.md#csi-camera) passed
 its clock, PHY calibration and I2C idle checks and closed cleanly.
 The [identification run](../evidence/camera-isp.jsonl) on TWI11 returned
 address NACK (status `0x20`) at `0x36`, `0x3c` and `0x10` with PE6 driven
-low and high. No ID bytes arrived. The diagnostic also checked the
-IMX219 address from the board device tree. The OS supports OV5647 and
-OV5640. Live lane timing, frame production and stream shutdown remain open.
+low and high. No ID bytes arrived. The [bench module](../handoff.md#board-state-and-recovery)
+uses the OV5647. Its [expected address](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/ov5647.dtsi)
+is `0x36`. The controller checks leave the signal levels at the camera,
+live lane timing, frame production and stream shutdown unverified.
 
 ## Open work
 
-1. On an electrically verified OV5640 module, validate sensor identity and
-   configuration before capturing frames. Check PHY settle and deskew,
+1. Verify the OV5647 connection on CAM1 and read its ID. For both OV5647
+   and OV5640, confirm the module clock and sensor configuration before
+   capture. Check PHY settle and deskew,
    DMA address latching, IRQ delivery, pixel layout and coherence, then
    qualify stop and restart on each connector.
 2. Integrate ISP0 replay with an OS owner that controls TOP, ISP0, VIPP0

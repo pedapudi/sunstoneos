@@ -50,12 +50,13 @@ can survive a power loss in part. Use staged replacement for atomic updates.
 
 ## Board state and recovery
 
-On 3-3 the operator corrected the CAM1 ribbon orientation and reported
-that the heating stopped. [CAM1 identification](status/camera-isp.md)
-found no acknowledgement at the three expected sensor addresses.
-The board returned to FEL. Leave capture off. Before another camera run,
-disconnect all power, inspect the sockets and verify the cable pinout
-or substitute a known-good CSI cable. CAM1 is beside the fan header.
+On 3-3, CAM1 is beside the fan header. The operator identified the camera
+as a [Waveshare RPi Camera (B)](https://www.waveshare.com/rpi-camera-b.htm)
+(SKU 8193, OV5647) and reported that the ribbon stopped heating after reorientation.
+The [CAM1 check](status/camera-isp.md) got no acknowledgement at `0x36`.
+The board returned to FEL. Disconnect all power before inspecting the
+sockets. Check the [adapter wiring](camera.md#connector-routes-require-module-specific-electrical-verification)
+or substitute a known-good CSI cable. Read chip ID `0x5647` before capture.
 
 <a id="coordinator-launch-and-capture"></a>
 
