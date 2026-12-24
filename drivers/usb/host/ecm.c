@@ -8,9 +8,11 @@ enum { FRAME = 1514 }; /* Ethernet header plus a 1500-byte IP packet, no FCS. */
 struct adapter {
     uint8_t control, data, mac;
     struct sunstone_usb_endpoint notify, in, out;
-    bool mounted;
+    uint64_t attachment;
+    bool used;
 };
 static struct adapter adapters[128];
+static uint64_t attachments;
 static struct session {
     struct sunstone_usb_transport *usb;
     struct adapter a;
@@ -72,7 +74,13 @@ uint16_t usb_ecm_open(uint8_t address, const uint8_t *p, uint16_t bytes)
 
 void usb_ecm_mount(uint8_t address)
 {
-    if (address < 128 && adapters[address].mac) adapters[address].mounted = true;
+    if (address < 128 && adapters[address].mac && !adapters[address].attachment && attachments != UINT64_MAX)
+        adapters[address].attachment = ++attachments;
+}
+
+uint64_t usb_ecm_attachment(uint8_t address)
+{
+    return address < 128 && !adapters[address].used ? adapters[address].attachment : 0;
 }
 
 void usb_ecm_disconnect(uint8_t address)
@@ -216,10 +224,16 @@ static void flush(void *ctx)
     if (!e.tx) e.phase = FAILED;
 }
 
-int usb_ecm_start(struct sunstone_usb_transport *usb, uint8_t address)
+int usb_ecm_start(struct sunstone_usb_transport *usb, uint64_t attachment)
 {
     static const struct net_dev_ops ops = {room, reserve, commit, flush};
-    if (!usb || !usb->ops || address >= 128 || !adapters[address].mounted || e.usb) return 0;
+    if (!usb || !usb->ops || !attachment || e.usb) return 0;
+    unsigned address = 1;
+    while (address < 128 && usb_ecm_attachment(address) != attachment) ++address;
+    if (address == 128) return 0;
+    /* SET_INTERFACE resets the device's data toggles. xHCI retains its
+     * endpoint contexts until detach, so consume this attachment once. */
+    adapters[address].used = true;
     e = (struct session){.usb = usb, .address = address, .a = adapters[address],
                     .dev = {.ops = &ops, .mtu = FRAME - 14, .rx_burst = FRAME + 32}};
     return 1;

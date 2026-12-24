@@ -881,15 +881,20 @@ int main(int argc,char **argv)
         root=make(ECM,1,NULL,0);root->bus_powered=1;
         os_usb_service_init(NULL,NULL);assert(a733_usb2_transport_init(&n));
         finish_devices();start_core();attach_root();
-        int started=0,sent=0;
+        until_mounted();
+        struct a733_usb2_device_report report;
+        assert(a733_usb2_device_report(&n,0,&report));
+        uint8_t address=report.address;
+        uint64_t attachment=usb_ecm_attachment(address);
+        struct sunstone_usb_transport *usb=a733_usb2_transport(&n);
+        assert(attachment&&!root->alternate[1]&&usb_ecm_start(usb,attachment));
+        int sent=0;
         struct net_dev *dev=NULL;
         const uint8_t *frame=NULL;
         size_t bytes=0;
         uint8_t packet[64]={0xff,0xff,0xff,0xff,0xff,0xff,2,0xab,0xbc,0,1,0x23,8,6,[63]=42};
         for(unsigned i=0;i<60000&&!bytes;++i){
             assert(poll()>=0&&!n.failed);
-            if(!started&&n.core.devices)started=usb_ecm_start(a733_usb2_transport(&n),n.core.devices[0].address);
-            if(!started)continue;
             int up=usb_ecm_poll(&dev,&frame,&bytes);
             assert(up>=0);
             if(up&&!sent){
@@ -910,10 +915,26 @@ int main(int argc,char **argv)
             if(!up)lost=1;
         }
         assert(lost&&up&&root->echo==8);
+        assert(!usb_ecm_stop());
+        for(unsigned i=0;i<30000&&!usb_ecm_stop();++i)assert(poll()>=0);
+        assert(usb_ecm_stop()&&!usb_ecm_attachment(address)&&!usb_ecm_start(usb,attachment));
+        unplug_root();
+        for(unsigned i=0;i<30000&&root->slot;++i)assert(poll()>=0);
+        assert(!root->slot);
+        root->alternate[1]=root->echo=root->configured=0;
+        attach_root();until_mounted();
+        assert(a733_usb2_device_report(&n,0,&report)&&report.address==address);
+        uint64_t next=usb_ecm_attachment(address);
+        assert(next&&next!=attachment&&!usb_ecm_start(usb,attachment)&&!root->alternate[1]);
+        assert(usb_ecm_start(usb,next));
+        for(unsigned i=0;i<30000&&!root->echo;++i){
+            assert(poll()>=0&&usb_ecm_poll(&dev,&frame,&bytes)>=0);
+        }
+        assert(root->echo);
         unplug_root();
         for(unsigned i=0;i<30000&&root->slot;++i)assert(poll()>=0);
         assert(!root->slot&&usb_ecm_poll(&dev,&frame,&bytes)<0&&usb_ecm_stop());
-        puts("PASS CDC ECM MAC, carrier, full packet with ZLP, echo, link loss, return and detach");
+        puts("PASS CDC ECM MAC, carrier, full packet with ZLP, echo, link loss, stop, restart refusal and same-address replacement");
         return 0;
     }
     if(has("gs-usb")){
