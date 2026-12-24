@@ -339,9 +339,15 @@ static void sensor_written(uint16_t reg)
     ++sensor_writes;
     if(model_is_ov5647()){
         if(reg==0x0103||reg==0x0100)assert(strchr(trace,'p'));
-        if(reg==0x0103&&sensor[reg]==1)ov5647_reset_at=now_us;
+        if(reg==0x0103&&sensor[reg]==1){
+            ov5647_reset_at=now_us;
+            sensor[0x4202]=0; /* Reset clears the frame mask. */
+        }
+        if((reg>=0x3500&&reg<=0x350b)||reg==0x380e||reg==0x380f||reg==0x4814||reg==0x503d)
+            assert(!(sensor[0x0100]&1u));
         const int on=(sensor[0x0100]&1u)&&sensor[0x4800]==0x04&&sensor[0x4202]==0x00&&sensor[0x300d]==0x00;
-        if(on&&!sensor_streaming){assert(strchr(trace,'p'));event('s');}
+        if(reg==0x0100&&(sensor[reg]&1u))assert(on);
+        if(on&&!sensor_streaming){assert(reg==0x0100&&strchr(trace,'p'));event('s');}
         sensor_streaming=on;
         return;
     }
