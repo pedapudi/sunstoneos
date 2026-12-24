@@ -37,9 +37,14 @@ extern "C" {
  * State the OV5647 module's XCLK in Hz. Use 25000000 for an onboard 25 MHz crystal.
  * 24000000 selects experimental timing for a module driven by the connector.
  * This does not change the connector clock. OV5640 always uses the 24 MHz connector clock.
- * Intervals and sensor rates are nominal. Pass a zero interval to accept the selected mode's timing.
+ * Enumeration reports nominal intervals in seconds. Start with both interval fields zero for the default.
+ * OV5647 accepts only the default. OV5640 also accepts intervals from height + 24 to 3375 lines,
+ * rounded to the nearest line (ties round up).
  * Reopening requires the same connector and XCLK selection. */
 int ss_csi_camera_open(unsigned connector, uint32_t ov5647_xclk_hz, struct sunstone_camera *camera);
+/* Return 1 and the running mode including the programmed frame interval in seconds,
+ * or -1 for a null output or no running stream. */
+int ss_csi_camera_current_mode(struct sunstone_camera_mode *out);
 /* Start one OV5647 stream with manual exposure and analogue gain instead of
  * camera.ops->start. Use 4 to VTS - 4 lines (500, 1431, 1100 or 1964 max
  * in mode order) and gain 16 to 1023 in sixteenths of 1x. Change controls

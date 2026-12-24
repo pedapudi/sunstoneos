@@ -88,7 +88,7 @@ static int derive(struct ov5640_mode *mode, uint8_t pll[3], uint8_t band[6],
     const struct size *z = &sizes[size];
     unsigned bpp = format == OV5640_SBGGR8 ? 8 : 16, id = 0, lanes = 2;
     if (!vtotal) vtotal = z->height + z->vblank;
-    if (vtotal < z->height + 24u || vtotal > 3375) return 0;
+    if (vtotal < z->height + OV5640_MIN_VBLANK || vtotal > OV5640_MAX_VTOTAL) return 0;
     while (rates[id] != z->pixel_rate) ++id;
     uint64_t link;
     do link = (uint64_t)rates[id] * bpp / (2 * lanes);
@@ -105,12 +105,13 @@ static int derive(struct ov5640_mode *mode, uint8_t pll[3], uint8_t band[6],
      * all in 10 kHz units as the reference computes them. */
     uint32_t vco = 2400u * mult / 3, sysclk = vco / sysdiv / 2 * 2 / 4 / 2;
     uint32_t step60 = sysclk * 100 / z->htot * 100 / 120, step50 = sysclk * 100 / z->htot;
-    uint32_t vts = z->height + z->vblank;
+    /* The reference banding filter reserves four lines of each frame. */
+    uint32_t exposure_lines = vtotal - 4;
     if (!step60 || !step50) return 0;
     band[0] = (uint8_t)(step60 >> 8); band[1] = (uint8_t)step60;
-    band[2] = (uint8_t)((vts - 4) / step60);
+    band[2] = (uint8_t)(exposure_lines / step60);
     band[3] = (uint8_t)(step50 >> 8); band[4] = (uint8_t)step50;
-    band[5] = (uint8_t)((vts - 4) / step50);
+    band[5] = (uint8_t)(exposure_lines / step50);
     /* With MIPI divider 1 the lanes run at half the computed link rate. */
     *mode = (struct ov5640_mode){
         24000000, (uint32_t)(mipi_div == 1 ? link / 2 : link), sysclk * 10000u, z->width, z->height, z->htot,

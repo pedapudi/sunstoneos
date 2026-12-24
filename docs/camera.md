@@ -21,7 +21,7 @@ uses the reference driver's mode geometry and clock calculations.
 - The PLL multiplier and system divider, chosen as the first PLL output at or
   above the required rate with the smallest excess.
 - The timing clock the sensor derives from those dividers, and the 50 Hz and
-  60 Hz automatic-exposure band steps for the default frame length.
+  60 Hz automatic-exposure band steps and limits for the selected frame length.
 
 The formats are UYVY and YUYV, both CSI-2 data type `0x1e` with 16 bits per
 pixel, and 8-bit raw Bayer starting with a blue/green row (`SBGGR8`), data type
@@ -45,9 +45,8 @@ The table gives the YUV422 clocks. In Bayer mode the four lowest sizes use
 24 MHz and 96 MHz, and NTSC, PAL and XGA use 48 MHz and 192 MHz. A frame takes `htotal × vtotal` timing-clock periods. The frame
 length `vtotal` may be set between the output height plus 24 lines and 3,375
 lines, the range of the reference vertical-blanking control. For example, VGA
-with 2,000 lines runs at 15 frames/s. The automatic-exposure limits and band
-steps stay those of the reference frame length, as they do in the reference
-driver after its blanking control changes the frame length.
+with 2,000 lines runs at 15 frames/s. Changing the frame length changes how
+many complete anti-banding steps fit in a frame. The step sizes in lines stay fixed for that mode.
 
 For VGA UYVY the link clock is 192 MHz, 384 Mbit/s per data lane, and the
 48 MHz timing clock divided by 1,600 clocks per line and 1,000 lines per frame
@@ -223,6 +222,14 @@ give deskew codes of 2 for CAM1 and 7 for CAM2. The [CAM1 captures](status/camer
 | OV5640 at `0x3c`, chip ID `0x5640` | Ten NV16 modes. Y and interleaved Cb/Cr planes each have a stride of one byte per pixel. | ISP1 pass-through, VIPP0 scaler at unity, capture DMA0 |
 | OV5647 at `0x36`, chip ID `0x5647` | SBGGR10 at 640 × 480, 1296 × 972, 1920 × 1080 and 2592 × 1944. One plane stores 10-bit Bayer samples in little-endian 16-bit words. | ISP1 pass-through, VIPP0 disabled, capture DMA0 |
 
+To request an OV5640 frame interval, set `interval_num` and `interval_den`
+in the enumerated mode before calling `camera.ops->start`. Set both fields
+to zero for the default. At VGA the sensor scans 30,000 lines per second.
+An interval of 1/26 s rounds to 1,154 lines, so `ss_csi_camera_current_mode`
+reports 577/15,000 s while streaming. This fraction describes programmed
+timing. Use frame completion timestamps to measure delivery. OV5647
+accepts only the default interval.
+
 The [OV5647 driver](../drivers/camera/ov5647.c) supplies CSI-2 data type
 `0x2b` for RAW10. The service probes both supported power-down polarities
 for OV5647. The Raspberry Pi v1.3 module uses an active-high supply enable
@@ -319,13 +326,14 @@ established independently. Lower-resolution modes remain candidates. Hawkeye
 sensor/actuator programming, firmware terms and physical module compatibility
 remain separate work. OwlSight documentation describes a different product.
 
-## Sensor configuration matches the pinned reference driver
+## OV5640 reference comparison and host checks
 
 A software comparison against the pinned Linux OV5640 driver matched the
 65,536-byte modeled sensor image, including the selected color-bar profile.
 It covered all size and format combinations and six additional frame
-lengths, including the ends of the admitted range. The comparison also
-matched link clock, timing clock, line length and frame length. Block
+lengths, including the ends of the admitted range. For custom frame lengths
+the comparison covers clock and frame timing only. The camera service check
+verifies the anti-banding limits at 1,154 and 504 lines in VGA mode. Block
 writes preserved the individual register values and their order. The
 comparison harness is outside the repository. [Reference comparison evidence](evidence/camera.jsonl)
 
