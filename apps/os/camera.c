@@ -638,10 +638,10 @@ static uint32_t fourcc_of(const struct camera_mode *m)
 static unsigned mode_count(enum sensor_kind kind)
 {return kind==SENSOR_OV5640?OV5640_SIZES:kind==SENSOR_OV5647?OV5647_SIZES:0u;}
 /* The receiver's limits: width a multiple of 16 up to 2592, even height up to 1944. */
-static int mode_of(enum sensor_kind kind,unsigned size,struct camera_mode *m)
+static int mode_of(enum sensor_kind kind,unsigned size,unsigned vtotal,struct camera_mode *m)
 {
     if(kind==SENSOR_OV5640){
-        if(size>=OV5640_SIZES||ov5640_mode_get(m,(enum ov5640_size)size,OV5640_UYVY,0)!=1)return 0;
+        if(size>=OV5640_SIZES||ov5640_mode_get(m,(enum ov5640_size)size,OV5640_UYVY,vtotal)!=1)return 0;
     }else if(kind==SENSOR_OV5647){
         if(size>=OV5647_SIZES||ov5647_mode_get(m,(enum ov5647_size)size,cam.ov5647_xclk_hz)!=1)return 0;
     }else return 0;
@@ -859,7 +859,7 @@ static uint32_t slot_size(const struct camera_mode *m)
 {return ((uint32_t)m->width*m->height*2u+4095u)&~4095u;}
 struct start_args {
     enum sensor_kind kind;
-    unsigned size,slots;
+    unsigned size,vtotal,slots;
     uint8_t *frames;
     uint64_t frame_bytes,deadline;
     int keep_memory;
@@ -893,7 +893,7 @@ static int start_op(void *p)
     struct start_args *a=p;
     if(cam.phase!=OPEN)return -1;
     const enum sensor_kind kind=cam.sensor_kind!=SENSOR_NONE?cam.sensor_kind:a->kind;
-    if((cam.sensor_kind!=SENSOR_NONE&&cam.sensor_kind!=a->kind)||!mode_of(kind,a->size,&cam.mode))return -1;
+    if((cam.sensor_kind!=SENSOR_NONE&&cam.sensor_kind!=a->kind)||!mode_of(kind,a->size,a->vtotal,&cam.mode))return -1;
     const uint64_t t0=os_owner_now_us();
     if(a->deadline<=t0)return -1;
     cam.active_sensor=kind;
@@ -1146,7 +1146,7 @@ static int csi_enumerate(void *c,unsigned index,struct sunstone_camera_mode *out
     if(!out)return -1;
     const unsigned limit=mode_count(cam.sensor_kind);
     for(unsigned size=0,n=0;size<limit;++size){
-        if(!mode_of(cam.sensor_kind,size,&m))continue;
+        if(!mode_of(cam.sensor_kind,size,0,&m))continue;
         if(n++==index){contract_mode(&m,out);return 1;}
     }
     return 0;
@@ -1159,18 +1159,23 @@ static int start_stream(const struct sunstone_camera_mode *want,uint32_t lines,u
         want->format==SUNSTONE_CAMERA_NV16?SENSOR_OV5640:SENSOR_NONE;
     const unsigned limit=mode_count(kind);
     struct camera_mode m;
-    struct sunstone_camera_mode have;
     unsigned size=0;
     for(;size<limit;++size){
-        if(!mode_of(kind,size,&m))continue;
-        contract_mode(&m,&have);
-        /* A zero interval takes the mode's own. */
-        if(have.format==want->format&&have.width==want->width&&have.height==want->height&&
-           ((!want->interval_num&&!want->interval_den)||(want->interval_den&&
-            (uint64_t)want->interval_num*have.interval_den==(uint64_t)have.interval_num*want->interval_den)))
-            break;
+        if(mode_of(kind,size,0,&m)&&fourcc_of(&m)==want->format&&
+           m.width==want->width&&m.height==want->height)break;
     }
     if(size==limit)return -1;
+    if(want->interval_num||want->interval_den){
+        if(!want->interval_num||!want->interval_den)return -1;
+        /* One line takes htotal pixel clocks. Compare before rounding so
+         * even a fractional line outside the sensor range is refused. */
+        const uint64_t ticks=(uint64_t)want->interval_num*m.pixel_hz;
+        const uint64_t line=(uint64_t)want->interval_den*m.htotal;
+        if(kind==SENSOR_OV5640){
+            if(ticks<line*(m.height+OV5640_MIN_VBLANK)||ticks>line*OV5640_MAX_VTOTAL)return -1;
+            m.vtotal=(uint16_t)((ticks+line/2)/line);
+        }else if(ticks!=line*m.vtotal)return -1;
+    }
     if((lines||gain_x16)&&(cam.sensor_kind!=SENSOR_OV5647||!ov5647_valid_exposure(&m,lines,gain_x16)))return -1;
     unsigned slots=SLOTS;
     const uint32_t parameters=is_raw(&m)?0u:4096u;
@@ -1185,7 +1190,7 @@ static int start_stream(const struct sunstone_camera_mode *want,uint32_t lines,u
         status=os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames);
     }
     if(status!=SS_MEMORY_OK){note(F_MEMORY,5);return -1;}
-    struct start_args a={kind,size,slots,frames,bytes,deadline,0,lines,gain_x16,automatic};
+    struct start_args a={kind,size,m.vtotal,slots,frames,bytes,deadline,0,lines,gain_x16,automatic};
     const uint64_t now=sunstone_deadline_now_us();
     const int r=os_owner_call_for(&owner,CALL_START,&a,deadline>now?deadline-now:0);
     if(r!=1&&!a.keep_memory)(void)os_memory_held_release(frames);
@@ -1244,6 +1249,12 @@ int ss_csi_camera_open(unsigned connector,uint32_t ov5647_xclk_hz,struct sunston
     const int r=os_owner_open(&owner,CALL_OPEN,&args);
     if(r==1)*camera=(struct sunstone_camera){&csi_ops,NULL};
     return r;
+}
+int ss_csi_camera_current_mode(struct sunstone_camera_mode *out)
+{
+    if(!out||cam.phase!=STREAMING)return -1;
+    contract_mode(&cam.mode,out);
+    return 1;
 }
 int ss_csi_camera_info(struct ss_csi_camera_info *info)
 {

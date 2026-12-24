@@ -223,6 +223,14 @@ give deskew codes of 2 for CAM1 and 7 for CAM2. The [CAM1 captures](status/camer
 | OV5640 at `0x3c`, chip ID `0x5640` | Ten NV16 modes. Y and interleaved Cb/Cr planes each have a stride of one byte per pixel. | ISP1 pass-through, VIPP0 scaler at unity, capture DMA0 |
 | OV5647 at `0x36`, chip ID `0x5647` | SBGGR10 at 640 × 480, 1296 × 972, 1920 × 1080 and 2592 × 1944. One plane stores 10-bit Bayer samples in little-endian 16-bit words. | ISP1 pass-through, VIPP0 disabled, capture DMA0 |
 
+To request an OV5640 frame interval, set `interval_num` and `interval_den`
+in the enumerated mode before calling `camera.ops->start`. Set both fields
+to zero for the default. At VGA the sensor scans 30,000 lines per second.
+An interval of 1/26 s rounds to 1,154 lines, so `ss_csi_camera_current_mode`
+reports 577/15,000 s while streaming. This fraction describes programmed
+timing. Use frame completion timestamps to measure delivery. OV5647
+accepts only the default interval.
+
 The [OV5647 driver](../drivers/camera/ov5647.c) supplies CSI-2 data type
 `0x2b` for RAW10. The service probes both supported power-down polarities
 for OV5647. The Raspberry Pi v1.3 module uses an active-high supply enable

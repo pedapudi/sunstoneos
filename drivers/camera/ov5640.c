@@ -88,7 +88,7 @@ static int derive(struct ov5640_mode *mode, uint8_t pll[3], uint8_t band[6],
     const struct size *z = &sizes[size];
     unsigned bpp = format == OV5640_SBGGR8 ? 8 : 16, id = 0, lanes = 2;
     if (!vtotal) vtotal = z->height + z->vblank;
-    if (vtotal < z->height + 24u || vtotal > 3375) return 0;
+    if (vtotal < z->height + OV5640_MIN_VBLANK || vtotal > OV5640_MAX_VTOTAL) return 0;
     while (rates[id] != z->pixel_rate) ++id;
     uint64_t link;
     do link = (uint64_t)rates[id] * bpp / (2 * lanes);

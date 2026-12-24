@@ -36,6 +36,9 @@ enum ov5640_format { OV5640_UYVY, OV5640_YUYV, OV5640_SBGGR8, OV5640_FORMATS };
 #define ov5640_mode camera_mode
 /* The default: 640x480 UYVY at nominal 30 frames/s. */
 extern const struct ov5640_mode ov5640_vga_mode;
+/* Reference vertical blanking control limits, in lines. */
+#define OV5640_MIN_VBLANK 24u
+#define OV5640_MAX_VTOTAL 3375u
 /* Derive a two-lane mode with a 24 MHz XCLK, using the reference driver's
  * crop, timing, pixel-rate and PLL calculation. vtotal 0 keeps the
  * reference frame length; otherwise it must lie in height+24..3375 and sets
