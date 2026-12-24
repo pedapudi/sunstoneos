@@ -1225,7 +1225,7 @@ uint64_t a733_xhci_next_deadline(const struct a733_xhci *x)
     if(x->command_kind&&x->command_deadline<next)next=x->command_deadline;
     /* Queued isochronous TDs complete one per service interval, each with an event, so the owner may sleep on
      * interrupts; a controller that stops posting them is found only by waking at the bound (isoch_expired). */
-    if(!x->stop_phase&&x->isoch.requested){
+    if(!x->stop_phase&&x->isoch.device&&!x->devices[x->isoch.device-1].detach){
         const struct a733_xhci_endpoint *e=&x->devices[x->isoch.device-1].endpoints[x->isoch.endpoint];
         if(e->pending==6&&e->deadline<next)next=e->deadline;
     }
@@ -1654,13 +1654,26 @@ int a733_xhci_isoch_start_depth(struct a733_xhci *x,unsigned address,unsigned ep
     struct a733_xhci_endpoint *e=isoch_endpoint(x,address,ep);
     if(!e||!depth||depth>A733_XHCI_ISOCH_MAX_TDS)return 0;
     struct a733_xhci_isoch *s=&x->isoch;
-    if(s->requested)return s->depth==depth;
+    if(s->td){
+        if(s->depth!=depth||(!s->requested&&s->count))return 0;
+        s->requested=1;
+        return 1;
+    }
     s->td=usb_host_zalloc(depth*sizeof(*s->td));
     if(!s->td)return 0;
     s->depth=depth;
     e->ring_trbs=depth+2; /* One unused dequeue position plus the Link TRB. */
     s->requested=1;
     return 1;
+}
+/* Stop replenishing the ring while the streaming alternate is still active.
+ * The owner consumes completions until all queued pages are accounted for.
+ * The endpoint retains its enqueue position and cycle across a restart. */
+int a733_xhci_isoch_pause(struct a733_xhci *x,unsigned address,unsigned ep)
+{
+    if(!isoch_endpoint(x,address,ep))return -1;
+    x->isoch.requested=0;
+    return x->isoch.count?0:1;
 }
 int a733_xhci_isoch_start(struct a733_xhci *x,unsigned address,unsigned ep)
 {

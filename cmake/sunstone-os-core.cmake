@@ -279,6 +279,7 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/drivers/usb/host/ser
   --source "${TINYUSB_DIR}/src/class/cdc/cdc_host.c" --output "${os_cdc_source}" COMMAND_ERROR_IS_FATAL ANY)
 set(os_host_class_sources "${os_root}/drivers/usb/host/hid.c" "${os_root}/drivers/usb/host/serial.c"
   "${os_root}/drivers/usb/host/uvc.c" "${os_root}/drivers/usb/host/uvc-camera.c"
+  "${os_root}/drivers/usb/host/uac.c" "${os_host_tiny}/class/audio/audio_host.c"
   "${os_root}/drivers/usb/host/serial-native.c"
   "${os_root}/drivers/usb/host/ecm.c"
   "${os_root}/drivers/usb/host/gs-usb.c" "${os_root}/drivers/usb/host/gs-wire.c")
@@ -664,7 +665,8 @@ endif()
 # Every OS image links the USB host's input, serial and camera class services (drivers/usb/host, a733-os-usb2-host above)
 # with the interrupt-completed host; an application opens them. Their memory is the ledger's.
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_CAN=1 SUNSTONE_USB_HOST_MEMORY=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_LEDGER_MEMORY=1)
-target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1)
+target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_LEDGER_MEMORY=1 CFG_TUH_AUDIO=1)
+target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_USB_AUDIO=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_HOST_DEADLINE=1)
 target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_BOARD_APPLICATION=1 SUNSTONE_BOARD_USB2_DUAL=1 SUNSTONE_A733_OS=1 SUNSTONE_TASK_DEADLINES=1 SUNSTONE_A733_IRQ_TABLE=1 SUNSTONE_A733_FAULT_PAGE=1
   SUNSTONE_CRUMBS=1

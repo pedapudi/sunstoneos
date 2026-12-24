@@ -38,7 +38,7 @@ def main():
                         help='Source checkout supplying the OS broker')
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--os-host', dest='alias', action='store_true', help='Model the OS host: its arena at the OS address and its actual TX adapter')
-    defaults = ['hid', 'hid-large', 'hid-error', 'hid-alternates', 'serial', 'serial-nak-in',
+    defaults = ['audio', 'hid', 'hid-large', 'hid-error', 'hid-alternates', 'serial', 'serial-nak-in',
                 'serial-nak-out', 'serial-cancel', 'serial-lost-control', 'serial-in-error',
                 'serial-in-error-return', 'serial-return-held', 'iso', 'iso-camera-refuses', 'iso-depth-refused',
                 'bulk', 'mjpeg', 'format-refusal', 'address-space',
@@ -130,7 +130,7 @@ bool model_usb_address_space(unsigned slots) {
         'drivers/usb/a733_xhci.c', 'drivers/usb/a733_xhci_tinyusb.c',
         'drivers/usb/a733_usb3_phy.c', 'drivers/usb/host/hid.c',
         'drivers/usb/host/serial.c', 'drivers/usb/host/serial-native.c',
-        'drivers/usb/host/uvc.c', 'drivers/usb/host/uvc-camera.c', 'drivers/power/a733_pmic.c',
+        'drivers/usb/host/uac.c', 'drivers/usb/host/uvc.c', 'drivers/usb/host/uvc-camera.c', 'drivers/power/a733_pmic.c',
         'drivers/power/a733_rail_leases.c', 'drivers/clock/a733_clock_leases.c',
         'drivers/pinctrl/a733_pins.c', 'drivers/pinctrl/a733_pin_tables.c',
         'drivers/gpu/a733_gpu_resources.c', 'drivers/usb/a733_typec.c',
@@ -139,12 +139,12 @@ bool model_usb_address_space(unsigned slots) {
     units += [services / 'apps/os/usb-service.c', out / 'hub.c', out / 'cdc.c']
     units += [out / 'tinyusb' / p for p in [
         'tusb.c', 'host/usbh.c', 'common/tusb_fifo.c',
-        'class/msc/msc_host.c', 'class/hid/hid_host.c']]
+        'class/audio/audio_host.c', 'class/msc/msc_host.c', 'class/hid/hid_host.c']]
     includes = [out, out / 'tinyusb', ROOT / 'drivers/usb/host', public,
                 ROOT / 'include', ROOT / 'checks', tiny, ROOT / 'platform/a733-smp-cached',
                 ROOT / 'checks/host', KERNEL / 'include']
     flags = ['-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-             '-Wno-unused-function', '-DSUNSTONE_USB_SERIAL_LINKED=1',
+             '-Wno-unused-function', '-DCFG_TUH_AUDIO=1', '-DSUNSTONE_USB_SERIAL_LINKED=1',
              '-DSUNSTONE_SYSINFO=1', '-DSUNSTONE_USB_HOST_DEVICES=127', '-DA733_USB_MEMORY_END=0x43000000', *SANITIZE]
     flags += ['-I' + str(path) for path in includes]
     if args.alias:
@@ -173,7 +173,7 @@ bool model_usb_address_space(unsigned slots) {
                          for p in sorted(dependencies)},
               'executable_sha256': hashlib.sha256(exe.read_bytes()).hexdigest()}
     (out / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
-    print('PASS: generic TinyUSB HID, serial and UVC completion paths:', ', '.join(args.cases))
+    print('PASS: generic TinyUSB completion paths:', ', '.join(args.cases))
 
 
 if __name__ == '__main__':

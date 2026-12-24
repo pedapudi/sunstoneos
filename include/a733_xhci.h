@@ -253,6 +253,9 @@ int a733_xhci_open_isoch(struct a733_xhci *,unsigned address,unsigned endpoint,
  * endpoint. An explicit depth must fit the endpoint ring and data backing. */
 int a733_xhci_isoch_start_depth(struct a733_xhci *,unsigned address,unsigned endpoint,unsigned depth);
 int a733_xhci_isoch_start(struct a733_xhci *,unsigned address,unsigned endpoint);
+/* Stop refilling. Keep consuming and releasing payloads until 1 drained,
+ * 0 pending or -1 failed. Restart with the original endpoint and depth. */
+int a733_xhci_isoch_pause(struct a733_xhci *,unsigned address,unsigned endpoint);
 /* Owner-task leases of retained coherent NC pages. Acquire returns 1, 0 when
  * full and -1 on refusal. Submit with transfer using exactly the acquired
  * pointer. A completion notice returns its page to the caller; another page

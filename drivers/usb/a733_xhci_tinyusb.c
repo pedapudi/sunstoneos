@@ -51,6 +51,17 @@ static struct {
     unsigned frame_count,isoch_depth;
 } camera;
 static void camera_poll(void);
+#if CFG_TUH_AUDIO
+#include "host/uac.h"
+static struct {
+    uint8_t address,ep;
+    uint16_t bytes;
+    uint8_t *buffer;
+    uint32_t losses;
+    bool draining;
+} audio;
+static void audio_poll(void);
+#endif
 static void transport_retire(void);
 static int transport_notice(const struct a733_xhci_notice *);
 static int transport_pending(void);
@@ -95,6 +106,11 @@ static int generic_descriptors(struct a733_usb2_generic *g,const uint8_t *p,unsi
             for(unsigned i=0;i<g->endpoints;++i)
                 if(g->endpoint[i].address==q[2]&&
                    (g->endpoint[i].interface!=current||g->endpoint[i].alternate==alt))return 0;
+#if CFG_TUH_AUDIO
+            /* An audio-only configuration needs an isochronous IN alternate.
+             * TinyUSB checks the stream protocol and format before opening it. */
+            supported|=g->classes[current]==TUSB_CLASS_AUDIO&&alt&&(q[2]&128)&&(q[3]&3)==1&&(q[3]&12);
+#endif
             g->endpoint[g->endpoints++]=(struct a733_usb2_generic_endpoint){q[2],q[3]&3,q[6],current,alt,le16(q+4)};
         }else if(q[1]==0x21&&current<32&&g->classes[current]==3){
             if(n<9||q[5]!=1||q[6]!=0x22||!le16(q+7)||le16(q+7)>CFG_TUH_ENUMERATION_BUFSIZE)return 0;
@@ -272,6 +288,9 @@ int a733_usb2_host_work_pending(struct a733_usb2_native *n)
      * pass for each such remainder doubled the passes of a stream (entry 1797291533429575068-57dbfa91). */
     if(camera.active&&camera.negotiation.alt.type==1&&n->core.isoch.done&&
        2*(n->core.isoch.count-n->core.isoch.done)<n->core.isoch.depth)return 1;
+#if CFG_TUH_AUDIO
+    if(audio.buffer&&n->core.isoch.done)return 1;
+#endif
     if((transport_pending()||halt_pending(0)))return 1;
     return 0;
 }
@@ -320,6 +339,9 @@ static void forget(unsigned address)
 {
     struct a733_usb2_native *n=host;
     if(address)halt_forget(address);
+#if CFG_TUH_AUDIO
+    if(address==audio.address)memset(&audio,0,sizeof(audio));
+#endif
     for(unsigned i=0;i<a733_xhci_device_count(&n->core);++i)
         if(!n->core.devices[i].port_ready||n->core.devices[i].detach){
 #ifdef SUNSTONE_SYSINFO
@@ -410,6 +432,9 @@ int a733_usb2_host_poll(struct a733_usb2_native *n)
     if(!host->failed){transport_cancels_run();halt_run();transport_completions();transport_retire();camera_poll();
 #ifdef SUNSTONE_USB_CAN
         if(!host->failed)gs_usb_poll(&host->transport);
+#endif
+#if CFG_TUH_AUDIO
+        if(!host->failed)audio_poll();
 #endif
         if(!host->failed&&a733_xhci_isoch_top_up(&host->core)<0){lost();return -1;}}
     if(host->failed)a733_xhci_lost(&host->core);
@@ -857,6 +882,11 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
 #ifdef SUNSTONE_USB_ECM
         usb_ecm_deinit();
 #endif
+#if CFG_TUH_AUDIO
+        /* A packet completion may precede REMOVE in TinyUSB's queue. Keep
+         * its identity until hcd_device_close so a late rearm fails locally. */
+        audio.buffer=NULL;
+#endif
         halt_forget(~0u);
         mounted_update();hcd_event_device_remove(0,false);
     }
@@ -921,12 +951,23 @@ bool hcd_edpt_open(uint8_t port,uint8_t address,const tusb_desc_endpoint_t *e)
     unsigned speed=a733_xhci_device_speed(&host->core,address);
     struct a733_usb2_generic *generic=generic_at(address);
     if(generic&&(e->bEndpointAddress&15)){
-        unsigned found=0;
-        for(unsigned i=0;i<generic->endpoints;++i){const struct a733_usb2_generic_endpoint *q=&generic->endpoint[i];
-            found|=q->address==e->bEndpointAddress&&q->type==e->bmAttributes.xfer&&q->packet==tu_unaligned_read16(&e->wMaxPacketSize)&&q->interval==e->bInterval;}
+        const struct a733_usb2_generic_endpoint *found=NULL;
+        for(unsigned i=0;i<generic->endpoints;++i){
+            const struct a733_usb2_generic_endpoint *q=&generic->endpoint[i];
+            if(q->address==e->bEndpointAddress&&q->type==e->bmAttributes.xfer&&
+               q->packet==tu_unaligned_read16(&e->wMaxPacketSize)&&q->interval==e->bInterval){found=q;break;}
+        }
         if(!found)return false;
         if(e->bmAttributes.xfer==TUSB_XFER_INTERRUPT)return a733_xhci_open_interrupt(&host->core,address,e->bEndpointAddress,tu_edpt_packet_size(e),e->bInterval,d);
-        if(e->bmAttributes.xfer==TUSB_XFER_ISOCHRONOUS)return a733_xhci_open_isoch(&host->core,address,e->bEndpointAddress,tu_unaligned_read16(&e->wMaxPacketSize),e->bInterval,d);
+        if(e->bmAttributes.xfer==TUSB_XFER_ISOCHRONOUS){
+            if(!a733_xhci_open_isoch(&host->core,address,found->address,found->packet,found->interval,d))return false;
+#if CFG_TUH_AUDIO
+            if(generic->classes[found->interface]==TUSB_CLASS_AUDIO){
+                audio.address=address;audio.ep=found->address;audio.bytes=tu_edpt_packet_size(e);
+            }
+#endif
+            return true;
+        }
         return a733_xhci_open(&host->core,address,e->bEndpointAddress,e->bmAttributes.xfer,tu_edpt_packet_size(e),d);
     }
     if(e->bmAttributes.xfer==TUSB_XFER_ISOCHRONOUS)return false;
@@ -1003,10 +1044,64 @@ bool hcd_setup_send(uint8_t port,uint8_t address,const uint8_t setup[8])
     if(!a733_xhci_setup(&host->core,address,setup,d))return false;
     host->control_address=address;host->control_device=di;memcpy(host->control_setup,setup,8);return true;
 }
+#if CFG_TUH_AUDIO
+/* TinyUSB requests one packet at a time. Only controller pages go on the
+ * ring. Complete one request per class dispatch so the next packet cannot
+ * overwrite the previous one before TinyUSB takes it. */
+static void audio_poll(void)
+{
+    struct a733_xhci *x=&host->core;
+    if(!audio.buffer||!x->isoch.done||!generic_at(audio.address)||tuh_task_event_ready())return;
+    while(x->isoch.done){
+        const uint8_t *data;unsigned bytes;uint64_t token;
+        int got=a733_xhci_isoch_acquire(x,audio.address,audio.ep,&data,&bytes,&token);
+        if(got<0){lost();return;}
+        if(!got)break;
+        if(bytes>audio.bytes){lost();return;}
+        if(!audio.draining)memcpy(audio.buffer,data,bytes);
+        if(!a733_xhci_isoch_release(x,audio.address,audio.ep,token)){lost();return;}
+        if(audio.draining)continue;
+        audio.buffer=NULL;
+        hcd_event_xfer_complete(audio.address,audio.ep,bytes,XFER_RESULT_SUCCESS,false);
+        break;
+    }
+    if(audio.losses!=x->isoch.dropped+x->isoch.overruns)usb_audio_lost();
+}
+
+/* Keep the alternate active while the controller finishes scheduled TDs.
+ * A queued class completion must reach TinyUSB before its final, software-only
+ * IN request can be revoked. The endpoint remains open until slot teardown. */
+int usb_audio_drain(void)
+{
+    if(!owner()||!audio.address)return -1;
+    audio.draining=true;
+    int r=a733_xhci_isoch_pause(&host->core,audio.address,audio.ep);
+    if(r!=1)return r;
+    if(usbh_edpt_busy(audio.address,audio.ep)){
+        if(!audio.buffer)return 0;
+        if(!tuh_edpt_abort_xfer(audio.address,audio.ep))return -1;
+    }
+    audio.draining=false;
+    return 1;
+}
+#endif
 bool hcd_edpt_xfer(uint8_t port,uint8_t address,uint8_t ep,uint8_t *buffer,uint16_t bytes)
 {
     uint64_t d=deadline();if(port||!d)return false;
     if(ep&15){
+#if CFG_TUH_AUDIO
+        if(address==audio.address&&ep==audio.ep){
+            if(!generic_at(address)||audio.buffer||!buffer||bytes!=audio.bytes||host->core.ops.outside(host->core.context,buffer,bytes)!=1)return false;
+            if(!audio.draining&&!host->core.isoch.requested){
+                /* Eight intervals cover 1 ms even at high speed. With this
+                 * depth each TD interrupts, including the final drain. */
+                if(!a733_xhci_isoch_start_depth(&host->core,address,ep,8))return false;
+                audio.losses=host->core.isoch.dropped+host->core.isoch.overruns;
+            }
+            audio.buffer=buffer;
+            return true;
+        }
+#endif
         struct a733_usb2_hub *hub=hub_at(address);
         if(hub){
             if(ep!=hub->endpoint||bytes!=hub_bitmap_bytes(hub->ports)||buffer!=hub->port_bits||
@@ -1028,6 +1123,11 @@ bool hcd_edpt_xfer(uint8_t port,uint8_t address,uint8_t ep,uint8_t *buffer,uint1
 bool hcd_edpt_abort_xfer(uint8_t port,uint8_t address,uint8_t ep)
 {
     if(!owner()||port)return false;
+#if CFG_TUH_AUDIO
+    if(audio.address==address&&ep==audio.ep&&audio.draining&&!host->core.isoch.count){
+        audio.buffer=NULL;return true;
+    }
+#endif
     /* TinyUSB completes the aborted control request itself; a data stage's destination is revoked by the core. */
     if(!(ep&15)&&address==host->control_address){host->control_buffer=NULL;host->control_bytes=0;}
     if((ep&15)&&halt_abort(address,ep,0))return true; /* Its transfer is off the ring. */
