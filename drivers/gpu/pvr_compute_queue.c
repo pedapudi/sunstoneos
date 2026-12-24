@@ -301,14 +301,18 @@ int pvr_compute_fast_lock(struct pvr_compute_queue *q)
     lock_count(-1);
     return 0;
 }
+static unsigned ready_waiter(struct pvr_compute_queue *q, unsigned i)
+{
+    unsigned target = atomic_load_explicit(&q->clients[i].waiter, memory_order_seq_cst);
+    return target && pvr_compute_fence_ready(q, i, target) ? target : 0;
+}
 static void notify_waiters(struct pvr_compute_queue *q)
 {
     for (unsigned i = 0; i < q->client_count; ++i) {
         if (atomic_exchange_explicit(&q->clients[i].lock_waiter, 0, memory_order_acq_rel))
             xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
-        unsigned target = atomic_load_explicit(&q->clients[i].waiter, memory_order_acquire);
-        if (target && pvr_compute_fence_ready(q, i, target) &&
-            atomic_compare_exchange_strong(&q->clients[i].waiter, &target, 0))
+        unsigned target = ready_waiter(q, i);
+        if (target && atomic_compare_exchange_strong(&q->clients[i].waiter, &target, 0))
             xTaskNotifyGiveIndexed(q->clients[i].task, PVR_COMPUTE_FAST_NOTIFY);
     }
 }
@@ -333,11 +337,13 @@ void pvr_compute_fast_unlock(struct pvr_compute_queue *q)
 #ifdef SUNSTONE_A733_OS
     if (atomic_exchange_explicit(&q->owner_waiting, 0, memory_order_seq_cst))
         xTaskNotifyGive(q->service->worker);
+    /* A pending fence has its own IRQ or recovery wake. Only enter the
+     * scheduler critical section for contention or an already ready fence. */
     unsigned waiting = 0;
     for (struct pvr_compute_queue *context = q; context && !waiting; context = has_children ? pvr_compute_queue_next(context) : NULL)
         for (unsigned i = 0; i < context->client_count; ++i)
             waiting |= atomic_load_explicit(&context->clients[i].lock_waiter, memory_order_seq_cst) |
-                atomic_load_explicit(&context->clients[i].waiter, memory_order_seq_cst);
+                ready_waiter(context, i);
     if (waiting) {
         taskENTER_CRITICAL();
         for (struct pvr_compute_queue *context = q; context; context = has_children ? pvr_compute_queue_next(context) : NULL)

@@ -33,7 +33,8 @@ void vTaskEnterCritical(void) {}
 void vTaskExitCritical(void) {}
 UBaseType_t xPortSetInterruptMask(void) { return 0; }
 void vPortClearInterruptMask(UBaseType_t m) { (void)m; }
-void vPortEnterCritical(void) {}
+static unsigned critical_entries;
+void vPortEnterCritical(void) { ++critical_entries; }
 void vPortExitCritical(void) {}
 void vPortDisableInterrupts(void) {}
 void vPortEnableInterrupts(void) {}
@@ -664,6 +665,22 @@ int main(void)
     assert(!woken && client_wakes == wakes_before && atomic_load(&many[33].waiter) == 20);
     pvr_compute_fast_notify_completed(&q, 20, &woken);
     assert(woken && client_wakes == wakes_before + 1 && !atomic_load(&many[33].waiter));
+
+    /* Unlock only enters the scheduler for clients it can wake. */
+    unsigned before = critical_entries;
+    many[33].waiter = q.fast.completed + 1;
+    assert(pvr_compute_fast_lock(&q));
+    pvr_compute_fast_unlock(&q);
+    assert(critical_entries == before && client_wakes == wakes_before + 1 && many[33].waiter);
+    many[0].task = (TaskHandle_t)(uintptr_t)0x2000;
+    many[0].lock_waiter = 1;
+    assert(pvr_compute_fast_lock(&q));
+    pvr_compute_fast_unlock(&q);
+    assert(!many[0].lock_waiter && many[33].waiter && client_wakes == wakes_before + 2);
+    ++q.fast.completed;
+    assert(pvr_compute_fast_lock(&q));
+    pvr_compute_fast_unlock(&q);
+    assert(!many[33].waiter && client_wakes == wakes_before + 3);
 
     /* 4. Exhaustive interleaving model check of the Dekker notification protocol
      * (pvr_gpu_service_notify_clients vs pvr_gpu_service_wait_event) with 1 and 2
