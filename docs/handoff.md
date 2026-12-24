@@ -50,6 +50,15 @@ can survive a power loss in part. Use staged replacement for atomic updates.
 
 ## Board state and recovery
 
+**Keep 3-3 unpowered and its queue paused.** The operator reported a
+very warm camera ribbon before any SunstoneOS camera run. Remove the
+ribbon only after disconnecting all power and letting it cool. Inspect
+both sockets and the board for damage before any return to service.
+Keep the camera disconnected until the cause is understood. Check the
+module and [cable pinout](camera.md) before any camera test.
+The photo suggests CAM1 beside the fan header on the
+[V1.2 board](board-wiring.md). Verify the label on the actual board.
+
 <a id="coordinator-launch-and-capture"></a>
 
 Ports `3-1` and `3-3` identify the host connections in the records. Recheck
@@ -70,9 +79,6 @@ Keep default USB power on both boards.
 The [6 W profile](typec.md#bounded-pd-and-displayport-profile) has
 model coverage. It needs measurements at the connector under load and
 a PD sink to verify message timing, negotiated power and recovery.
-On 3-3 the MIPI camera is probably on CAM2. The [capture example](camera.md)
-opens CAM1. Confirm the module, connector and ribbon wiring before enabling
-the sensor.
 No DSI panel is attached. The board has no built-in microphone.
 
 ## Subsystem status
