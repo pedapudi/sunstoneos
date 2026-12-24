@@ -66,15 +66,13 @@ void npu_queue_irq(struct npu_queue *q)
 }
 int npu_queue_fence_status(const struct npu_queue *q, struct npu_queue_fence fence)
 {
-    if (!q || !q->initialized || fence.queue != q || !fence.value || fence.value > q->submitted ||
-        !healthy(q)) return -1;
+    if (!healthy(q) || fence.queue != q || !fence.value || fence.value > q->submitted) return -1;
     if (atomic_load_explicit(&q->completed, memory_order_acquire) >= fence.value) return 1;
     return 0;
 }
 int npu_queue_release(struct npu_queue *q, struct npu_queue_job *job)
 {
-    if (!healthy(q) || !job || !job->held || job->fence.queue != q ||
-        npu_queue_fence_status(q, job->fence) != 1) return 0;
+    if (!job || !job->held || npu_queue_fence_status(q, job->fence) != 1) return 0;
     --job->command->users; --q->held; job->held = 0;
     return 1;
 }
