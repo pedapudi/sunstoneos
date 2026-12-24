@@ -300,13 +300,18 @@ static C *claim(struct umem *u, C *f, uint64_t base, uint64_t bytes, uint16_t ow
 }
 
 /* ---- run-time growth ---- */
-static int grow(struct umem *u)
+static int grow(struct umem *u, uint64_t reserved_end)
 {
     /* The metadata page must come from an existing write-back extent. The
      * cache-policy conversion path itself can require more metadata. */
     uint64_t base;
     C *extent = search(u, UMEM_WB, UMEM_PAGE, UMEM_PAGE, &(struct bounds){0}, 0, &base);
     if (!extent) return UMEM_NO_META;
+    /* Preserve the aligned start for heap growth and ordinary allocations.
+     * An exact request can extend through this run into a different cache policy.
+     * Use the high page only when it lies beyond the requested range. */
+    uint64_t end = extent->e.base + extent->e.bytes;
+    if (end > reserved_end) base = end - UMEM_PAGE;
     C *page = claim(u, extent, base, UMEM_PAGE, UMEM_OWNER_KERNEL);
     page->e.flags |= E_META | E_READY | E_TOUCHED;
     u->meta_bytes += UMEM_PAGE;
@@ -314,9 +319,9 @@ static int grow(struct umem *u)
     for (size_t i = 0; i < UMEM_PAGE / sizeof(C); ++i) cell_put(u, &cells[i]);
     return UMEM_OK;
 }
-static int ensure(struct umem *u, uint64_t n)
+static int ensure(struct umem *u, uint64_t n, uint64_t reserved_end)
 {
-    while (u->spare_count < n) { int r = grow(u); if (r) return r; }
+    while (u->spare_count < n) { int r = grow(u, reserved_end); if (r) return r; }
     return UMEM_OK;
 }
 
@@ -345,7 +350,7 @@ static int convert_range(struct umem *u, uint64_t lo, uint64_t hi, unsigned poli
         uint64_t index;
         if (!chunk_index(u, c, &index)) { r = UMEM_NO_SPACE; break; }
         if (u->chunk_policy[index] == policy) continue;
-        r = ensure(u, 4);
+        r = ensure(u, 4, hi);
         if (r) break;
         C *f = tree_floor(u, c);
         if (!f || !(f->e.flags & E_FREE) || f->e.base + f->e.bytes < c + UMEM_CHUNK || f->e.policy == policy) {
@@ -418,7 +423,7 @@ static int alloc_locked(struct umem *u, uint64_t bytes, uint64_t align, const st
         hi = align_up(cs + bytes, UMEM_CHUNK);
         int r = convert_range(u, lo, hi, policy);
         /* Other requests ran while the lock was released: they may have used the spare cells that the claim needs. */
-        if (!r) r = ensure(u, 2);
+        if (!r) r = ensure(u, 2, at ? at_base + bytes : 0);
         if (r) return r;
     }
     if (!f) return UMEM_NO_SPACE;
@@ -470,7 +475,7 @@ int umem_alloc(struct umem *u, const struct umem_request *rq, struct umem_buf *o
                (b.window && (rq->base & ~(b.window - 1)) != ((rq->base + bytes - 1) & ~(b.window - 1))))) return UMEM_INVALID;
     lock(u);
     uint64_t previous_meta = u->meta_bytes;
-    int r = ensure(u, 8);
+    int r = ensure(u, 8, at ? rq->base + bytes : 0);
     C *a = 0;
     u->exact_first = (rq->flags & UMEM_REUSE) != 0;
     if (!r) r = alloc_locked(u, bytes, align, &b, rq->policy, rq->owner, at, rq->base,
@@ -650,7 +655,7 @@ int umem_map(struct umem *u, const struct umem_buf *b, const struct umem_space_o
     if (!live(b) || offset > c->e.bytes || bytes > c->e.bytes - offset ||
         ((c->e.flags & E_CPU_ONLY) && ops->kind == UMEM_SPACE_DEVICE)) r = UMEM_INVALID;
     else if (!(c->e.flags & E_READY) || c->e.pending_maps == UINT32_MAX) r = UMEM_BUSY;
-    else r = ensure(u, 4);
+    else r = ensure(u, 4, 0);
     if (previous_meta != u->meta_bytes) totals_changed(u);
     if (r) {
         unlock(u);
@@ -702,7 +707,7 @@ int umem_trim(struct umem *u, const struct umem_buf *b, uint64_t new_bytes)
     else if (new_bytes > c->e.bytes) r = UMEM_INVALID;
     else if (new_bytes == c->e.bytes) r = UMEM_OK;
     else if (c->e.state != UMEM_CPU || c->e.pending_maps || c->e.maps || !(c->e.flags & E_READY)) r = UMEM_BUSY;
-    else if ((r = ensure(u, 4)) == UMEM_OK) {
+    else if ((r = ensure(u, 4, 0)) == UMEM_OK) {
         C *tail = cell_get(u);
         tail->e.kind = KIND_EXTENT;
         tail->e.base = c->e.base + new_bytes;

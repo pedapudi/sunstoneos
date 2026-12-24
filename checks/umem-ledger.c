@@ -723,6 +723,26 @@ static int stop_at_first(void *ctx, const struct umem_extent *extent)
     return 1;
 }
 
+/* A growing heap claims the next low page. Stack backing comes from the high end.
+ * The ledger needs its own page before either caller has filled this run. */
+static void case_growth_placement(void)
+{
+    const struct umem_range range = {LOW, UMEM_CHUNK};
+    for (unsigned high = 0; high < 2; ++high) {
+        model_reset(UMEM_MIN_CELLS);
+        CHECK(!umem_init(&ledger, &hooks, cells0, UMEM_MIN_CELLS, chunk_storage, LOW, CHUNKS, &range, 1),
+              "one free run", high, 0);
+        observe_initial_totals();
+        struct umem_request r = {.bytes = UMEM_PAGE, .owner = 1, .flags = UMEM_AT | UMEM_RAW};
+        for (unsigned i = 0; i < UMEM_MIN_CELLS && !ledger.meta_bytes; ++i) {
+            struct umem_buf b;
+            r.base = high ? LOW + UMEM_CHUNK - (i + 1) * UMEM_PAGE : LOW + i * UMEM_PAGE;
+            CHECK(!umem_alloc(&ledger, &r, &b) && b.base == r.base, "metadata displaced request", high, i);
+        }
+        CHECK(ledger.meta_bytes == UMEM_PAGE && !umem_check(&ledger), "growth placement", high, ledger.meta_bytes);
+    }
+}
+
 static void case_growth_refused(void)
 {
     model_reset(UMEM_MIN_CELLS);
@@ -874,7 +894,8 @@ int main(void)
     static const struct { const char *name; void (*run)(void); } cases[] = {
         {"basic", case_basic}, {"lower-bound", case_lower_bound}, {"handles", case_handles}, {"prepare", case_prepare}, {"handoff", case_handoff},
         {"maps", case_maps}, {"map-races", case_map_races}, {"extent-holds", case_extent_holds}, {"cpu-only", case_cpu_only}, {"raw-lookup", case_raw_lookup}, {"trim-largest", case_trim_largest}, {"policy", case_policy}, {"convert-back", case_convert_back},
-        {"growth-refused", case_growth_refused}, {"random", case_random}, {"scale", case_scale},
+        {"growth-placement", case_growth_placement}, {"growth-refused", case_growth_refused},
+        {"random", case_random}, {"scale", case_scale},
     };
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         printf("%s\n", cases[i].name);
