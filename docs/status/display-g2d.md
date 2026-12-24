@@ -2,7 +2,9 @@
 
 The OS image drives mini-HDMI through the display service and exposes G2D through
 a separate application service. DSI and DisplayPort have component drivers.
-Their board connectors are listed as unavailable by the OS display service.
+The service checks fixed-panel timings and reads DisplayPort hot plug from
+the Type-C provider when alternate mode is enabled. Both connectors lack a
+scanout path.
 
 For headless deployments, [omit display at build time or skip its task
 at boot](../os-image.md#choosing-device-support). On port 3-1 the RAM boot
@@ -15,7 +17,7 @@ information query. Physical scanout still needs a connected monitor.
 | --- | --- | --- |
 | Mini-HDMI | One OS owner probes hot plug, requires a complete EDID read and admits 720p and 1080p CTA timings with XRGB8888 or RGB565. The service starts with black and flips an application surface through the display engine's register command queue. The host check covers mode admission, flips, extent remapping, normal shutdown and fault reporting. [Service](../os-device-services.md#display-outputs), [host check](../../checks/display-service.c) | On port 3-3 with no monitor, `display-test` returned normally after listing the three connectors, reporting mini-HDMI disconnected and no fault (queue run `1797259233716568780-09fd7ce7`). Sink EDID, active scanout, field interrupts, flip timing and active-output shutdown still need board evidence. |
 | LCD (DSI1) | The board routes four lanes. PHY, commands, video timing and the panel contracts are implemented as components. The [TCON LCD host check](../../checks/a733-tcon-lcd.py) exercises timing, route setup and controller start and stop. The composed standalone image and its fixture are retired. [DSI video](../dsi-video.md), [panel contracts](../display-classes.md#the-selected-panel-remains-separate-from-board-wiring) | No panel is selected or attached. Panel commands, signaling, backlight and returning scanout remain open. |
-| TYPEC24 (DisplayPort) | Retained component source programs a four-lane 5.4 Gb/s link for advertised 720p and 1080p timings, reads sink capabilities over AUX and trains the link before starting an armed pixel source. Archived host models cover both orientations and retained fault handling. The Type-C negotiation component is opt-in and has no binding to the display service. The standalone image is retired. [Top-rate design](../designs/displayport-top-rate.md), [model evidence](../evidence/displayport-top-rate.jsonl) | Actual board revision, Type-C negotiation, orientation, HPD, AUX and COMB0/SERDES ownership, link training, scanout and return remain open. A suitable Type-C sink is required. |
+| TYPEC24 (DisplayPort) | Retained component source programs a four-lane 5.4 Gb/s link for advertised 720p and 1080p timings, reads sink capabilities over AUX and trains the link before starting an armed pixel source. Archived host models cover both orientations and retained fault handling. The display service reads negotiated hot plug only in the opt-in Type-C profile. The standalone image is retired. [Top-rate design](../designs/displayport-top-rate.md), [model evidence](../evidence/displayport-top-rate.jsonl) | Actual board revision, Type-C negotiation, orientation, HPD, AUX and COMB0/SERDES ownership, link training, scanout and return remain open. A suitable Type-C sink is required. |
 
 The HDMI owner holds up to four distinct allocations for IOMMU master 8 and
 cleans each frame unless it is uncached. Multiple frames within one allocation

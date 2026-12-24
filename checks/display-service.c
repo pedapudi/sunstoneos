@@ -42,10 +42,10 @@ TaskHandle_t os_guarded_task_create_runtime(TaskFunction_t entry,const char *nam
     assert(entry==display_task&&!strcmp(name,"os-display")&&!arg&&priority==4&&affinity==1&&task==&owner_tcb);
     return task;
 }
-static const struct sunstone_display_port ports[]={
+static struct sunstone_display_port ports[]={
     {.name="mini-HDMI",.connector=SUNSTONE_DISPLAY_HDMI,.controller=0},
     {.name="TYPEC24",.connector=SUNSTONE_DISPLAY_DP,.controller=0,.lanes=4},
-    {.name="LCD",.connector=SUNSTONE_DISPLAY_DSI,.controller=1,.lanes=4}
+    {.name="LCD",.connector=SUNSTONE_DISPLAY_DSI,.controller=1,.lanes=4,.lane_map={0,1,2,3}}
 };
 const struct sunstone_board_description *sunstone_board_orangepi_zero3w(void)
 {static const struct sunstone_board_description b={.display_ports=ports,.display_port_count=3};return &b;}
@@ -501,6 +501,45 @@ static void run_app(void)
     if(!setjmp(app_done))display_test_main();
     assert(report.outputs_status==3&&report.info_status==1);
 }
+static struct a733_typec typec;
+static int dp_status;
+struct a733_typec *os_display_typec(void){return &typec;}
+int a733_typec_dp_snapshot(struct a733_typec *s,struct a733_typec_dp_token *out,uint64_t deadline)
+{
+    assert(s==&typec&&s->config.displayport&&deadline);
+    if(dp_status==1)*out=s->dp_published;
+    return dp_status;
+}
+static void connectors(void)
+{
+    struct ss_display_info info;
+    struct ss_display_output out[SS_DISPLAY_OUTPUTS];
+    assert(ss_display_info(1,&info)==1&&info.fault_detail==SS_DISPLAY_DP_DISABLED);
+    typec.config.displayport=1;
+    assert(ss_display_info(1,&info)==1&&info.fault_detail==SS_DISPLAY_DP_NO_STATUS);
+    dp_status=1;
+    assert(ss_display_outputs(out)==3&&out[1].state==SS_DISPLAY_DISCONNECTED);
+    typec.dp_published.hpd=1;
+    assert(ss_display_outputs(out)==3&&out[1].state==SS_DISPLAY_UNAVAILABLE);
+    assert(ss_display_info(1,&info)==1&&info.fault_detail==SS_DISPLAY_DP_LINK);
+    dp_status=-1;
+    assert(ss_display_info(1,&info)==1&&info.fault_detail==SS_DISPLAY_DP_NO_STATUS);
+    typec.config.displayport=0;
+
+    /* Same modeled burst timing as checks/a733-tcon-lcd.c. */
+    struct sunstone_display_mode modes[]={{72000001,1280,720,80,40,100,5,5,20,0},
+                                          {72000000,1280,720,80,40,100,5,5,20,0}},selected;
+    struct sunstone_panel panel={.id=1,.compatible="model",.modes=modes,.mode_count=1,
+                                .lanes=4,.flags=SUNSTONE_PANEL_BURST};
+    assert(ss_display_info(2,&info)==1&&info.fault_detail==SS_DISPLAY_PANEL_MISSING);
+    ports[2].panel=&panel;
+    assert(ss_display_info(2,&info)==1&&info.fault_detail==SS_DISPLAY_PANEL_TIMING);
+    panel.mode_count=2;
+    assert(ss_display_modes(2,&selected,1)==1&&sunstone_display_mode_equal(&selected,&modes[1]));
+    assert(ss_display_info(2,&info)==1&&info.fault_detail==SS_DISPLAY_PANEL_SEQUENCE);
+    assert(ss_display_set_mode(2,&selected,SS_DISPLAY_RGB565)==-1&&hd.on);
+    ports[2].panel=NULL;
+}
 int main(void)
 {
     /* Boot state: PLL_DE at 2400 MHz with its 3X output on, the DE AHB/MBUS gates on, the reference PLL; VO1 left
@@ -586,6 +625,7 @@ int main(void)
     assert(vo1_assert<vo1_release_seq&&de_assert<domain_seq&&domain_seq<de_release&&de_release<de_start&&
            de_start<tv_start&&tv_start<unmute);
     assert(ss_display_info(0,&info)==1&&!info.fault&&info.pixel_hz==73937500u&&info.format==SS_DISPLAY_XRGB8888);
+    connectors();
     assert(gic_enabled&&hd.on&&(ccu_w[0xa00/4]&0x8700001f)==0x80000000u);
     /* The PLL from the 26 MHz DCXO (N 0x5a, P0 31), output gate on; the controller timing, VIC and limited-range CSC. */
     assert((phy_w[0x20/4]&0xff00)==0x5a00&&(phy_w[0x20/4]&0x7f0000)==0x1f0000&&(phy_w[0x20/4]>>27&1));

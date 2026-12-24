@@ -25,6 +25,8 @@ static uint32_t command_iova;
 static struct {uint64_t base,bytes;struct os_iommu_iova range;uint32_t iova;} maps[OS_DISPLAY_MAPPINGS];
 static unsigned attached,requested;
 
+struct a733_typec *os_display_typec(void){return &board.typec.provider;}
+
 int os_display_power_start(struct os_owner *owner)
 {
     if(!a733_power_domain_row_init(&row,&providers.domains,1,OWNER,&rail))return 0;

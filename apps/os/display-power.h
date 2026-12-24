@@ -8,6 +8,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Immutable provider configuration and published DP status only.
+ * The Type-C task owns negotiation and the connector supply. */
+struct a733_typec;
+struct a733_typec *os_display_typec(void);
 struct os_owner;
 /* Before the scheduler: register the domain-1 row, whose answers wake the owner. */
 int os_display_power_start(struct os_owner *owner);

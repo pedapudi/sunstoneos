@@ -28,6 +28,8 @@
 #include "sunstone_board.h"
 #include "sunstone_display_service.h"
 #include "a733_display_modes.h"
+#include "a733_typec.h"
+#include <limits.h>
 #include "a733_clock_reference.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -647,6 +649,44 @@ static const struct sunstone_display_port *port(unsigned i)
     return i<b->display_port_count&&i<SS_DISPLAY_OUTPUTS?&b->display_ports[i]:NULL;
 }
 static int is_hdmi(unsigned i){const struct sunstone_display_port *p=port(i);return p&&i==hd.hdmi_port;}
+/* Four lanes carry 24 bits per pixel. The burst profile uses 10/9 of
+ * the nominal pixel rate. Never round a rate to obtain a PLL plan. */
+static int panel_modes(const struct sunstone_display_port *p,struct sunstone_display_mode *out,unsigned capacity)
+{
+    const struct sunstone_panel *panel=p->panel;
+    if(!sunstone_panel_valid(panel)||panel->mode_count>INT_MAX)return -1;
+    int count=0;
+    for(size_t i=0;i<panel->mode_count;++i){
+        const struct sunstone_display_mode *m=&panel->modes[i];
+        uint64_t ls=m->pixel_hz;
+        if(panel->flags&SUNSTONE_PANEL_BURST){
+            if(ls%9u)continue;
+            ls=ls/9u*10u;
+        }
+        struct a733_dsi_video_timing timing;
+        if(ls>UINT32_MAX/6u||a733_dsi_panel_timing(p,m,(uint32_t)(6u*ls),(uint32_t)ls,&timing)!=SUNSTONE_MODE_OK)continue;
+        if((unsigned)count<capacity)out[count]=*m;
+        ++count;
+    }
+    return count?count:-1;
+}
+/* TYPEC24 has no wired HPD pin. Read a fresh PD observation without
+ * initiating negotiation or disturbing the default USB host profile. */
+static unsigned blocker(const struct sunstone_display_port *p)
+{
+    if(p->connector==SUNSTONE_DISPLAY_DSI){
+        if(!p->panel)return SS_DISPLAY_PANEL_MISSING;
+        return panel_modes(p,NULL,0)>0?SS_DISPLAY_PANEL_SEQUENCE:SS_DISPLAY_PANEL_TIMING;
+    }
+    if(p->connector==SUNSTONE_DISPLAY_DP){
+        struct a733_typec *tc=os_display_typec();
+        if(!tc->config.displayport)return SS_DISPLAY_DP_DISABLED;
+        struct a733_typec_dp_token t;
+        if(a733_typec_dp_snapshot(tc,&t,A733_TYPEC_NO_DEADLINE)!=1)return SS_DISPLAY_DP_NO_STATUS;
+        return t.hpd?SS_DISPLAY_DP_LINK:SS_DISPLAY_DP_HPD_LOW;
+    }
+    return 0;
+}
 static int outputs_op(void *a)
 {
     struct ss_display_output *out=a;
@@ -655,7 +695,11 @@ static int outputs_op(void *a)
         const struct sunstone_display_port *p=port(i);
         out[i]=(struct ss_display_output){.connector=p->connector,.state=SS_DISPLAY_UNAVAILABLE};
         strncpy(out[i].name,p->name,sizeof out[i].name-1u);
-        if(i!=hd.hdmi_port)continue;
+        if(i!=hd.hdmi_port){
+            if(p->connector==SUNSTONE_DISPLAY_DP&&blocker(p)==SS_DISPLAY_DP_HPD_LOW)
+                out[i].state=SS_DISPLAY_DISCONNECTED;
+            continue;
+        }
         out[i].state=probe(0);out[i].on=hd.on;
     }
     return count;
@@ -663,6 +707,8 @@ static int outputs_op(void *a)
 static int modes_op(void *p)
 {
     const struct port_args *a=p;
+    const struct sunstone_display_port *output=port(a->output);
+    if(output&&output->connector==SUNSTONE_DISPLAY_DSI)return panel_modes(output,a->modes,a->capacity);
     if(!is_hdmi(a->output))return -1;
     if(probe(1)!=SS_DISPLAY_CONNECTED)return -1;
     for(unsigned i=0;i<hd.mode_count&&i<a->capacity;++i)a->modes[i]=hd.modes[i];
@@ -776,7 +822,7 @@ static int info_op(void *p)
     const struct port_args *a=p;
     if(!port(a->output))return -1;
     struct ss_display_info *info=a->info;
-    *info=is_hdmi(a->output)?hd.info:(struct ss_display_info){.fault=F_OUTPUT};
+    *info=is_hdmi(a->output)?hd.info:(struct ss_display_info){.fault=F_OUTPUT,.fault_detail=blocker(port(a->output))};
     if(is_hdmi(a->output))info->vblanks=atomic_load_explicit(&hd.vblanks,memory_order_acquire);
     return 1;
 }

@@ -490,8 +490,15 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
   for the first fault and retry off before reusing submitted frames.
 
 If CLDO2 is out of range or the domain-10 row is refused, the output reports UNAVAILABLE. The display shares DE_SYS
-with the G2D and the deinterlacer ([Sharing DE_SYS](#sharing-de_sys)). DSI (no panel is fitted) and DisplayPort (Type-C
-alternate mode) report UNAVAILABLE. The host fixture covers 720p60 and 1080p60
+with the G2D and the deinterlacer ([Sharing DE_SYS](#sharing-de_sys)). For LCD and TYPEC24,
+`ss_display_info.fault_detail` identifies the missing prerequisite from
+`enum ss_display_blocker`. No LCD panel is selected. With a board-selected
+panel, `ss_display_modes` lists timings that pass the DSI clock, packet
+and LCD controller checks. LCD stays unavailable until the OS can sequence
+the panel and supply pixels. TYPEC24 reports disconnected only when the
+Type-C provider publishes a fresh low hot-plug signal. A high signal still
+requires ownership of the shared PHY, link training and a pixel source.
+The default USB profile skips the query. The host fixture covers 720p60 and 1080p60
 scanout. The board run that reached the HDMI controller establishes
 register access. Visible sink output, flip timing and scanout retirement
 still need board evidence. [Display status](status/display-g2d.md#display-outputs).
