@@ -66,3 +66,57 @@ constraints and mutually exclusive configurations belong with each subsystem.
 All required rows need physical qualification before hardware support is complete.
 The [hardware evidence worklog](hardware-worklog-20261031.md) retains dated
 measurements and frozen-input details.
+
+## Subsystem expansion
+
+These proposals extend the application interfaces and add optional peripherals.
+The issues track implementation and evidence. An optional adapter or sensor
+does not change the qualification requirements for onboard hardware.
+
+### Shared acquisition and media services
+
+- [Sample timing](https://github.com/pedapudi/sunstoneos/issues/21). Use the
+  system counter for GPIO, camera and audio. Tell callers when each timestamp
+  was taken and where samples were lost.
+- [Waiting on multiple devices](https://github.com/pedapudi/sunstoneos/issues/22).
+  Let one task wait for GPIO or serial input against a shared deadline. Keep
+  the list of sources in caller memory.
+- [Image buffers](https://github.com/pedapudi/sunstoneos/issues/23). Pass a
+  decoded JPEG frame to G2D with its layout and valid ranges. Hold the buffer
+  until both engines have finished using it.
+- [Continuous PCM](https://github.com/pedapudi/sunstoneos/issues/24). Extend
+  the audio service so applications can acquire and release periods during
+  capture and playback. Report overruns, underruns and restarts.
+
+### USB peripherals and robotics
+
+- [USB Ethernet](https://github.com/pedapudi/sunstoneos/issues/25). Connect a
+  wired adapter to the existing network stack. Define route selection alongside
+  Wi-Fi and check a fresh SSH connection after reattachment.
+- [USB audio](https://github.com/pedapudi/sunstoneos/issues/26). Use the generic
+  USB host to stream a microphone into the PCM service. Retire transfers safely
+  when a user unplugs the microphone.
+- [Pulse counting and timed outputs](https://github.com/pedapudi/sunstoneos/issues/27).
+  Count GPIO interrupts without storing every event. Let a caller specify the
+  output level to apply when a command expires.
+- [Motion sensors](https://github.com/pedapudi/sunstoneos/issues/28). Read an
+  accelerometer or inertial measurement unit over SPI or I²C. Associate samples
+  with the data-ready interrupt and report units and gaps.
+
+### Additional peripherals and deployment
+
+- [External time](https://github.com/pedapudi/sunstoneos/issues/29). Relate a
+  pulse-per-second input to local samples and report timing uncertainty.
+- [Removable storage](https://github.com/pedapudi/sunstoneos/issues/30). Mount a
+  selected USB volume read-only and invalidate its file handles on disconnect.
+- [Application recovery](https://github.com/pedapudi/sunstoneos/issues/31).
+  Validate typed settings, supervise application health and recover a working
+  configuration and image after an interrupted update.
+- [Touch and graphics](https://github.com/pedapudi/sunstoneos/issues/32).
+  Combine display and input services in an optional drawing and touch library.
+- [Suspend and wake](https://github.com/pedapudi/sunstoneos/issues/33).
+  Identify which devices can block sleep or wake the board and who owns shared
+  resources while the application cores sleep.
+- [Industrial serial links](https://github.com/pedapudi/sunstoneos/issues/34).
+  Coordinate UART transmission and RS-485 direction control. Keep Modbus
+  framing in a library above the serial driver.
