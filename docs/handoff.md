@@ -38,11 +38,14 @@ Type-C negotiation and scanout remains open.
 
 [USB](status/usb.md) models cover deeper hubs, camera selection above 64 fps,
 multi-block disk reads, CAN adapter selection and replacing one of six held
-keys while changing modifiers. Test reattachment with borrowed buffers.
+keys while changing modifiers. When one interrupt covers several MJPEG
+frames, the host model drops only the frame with a missing packet.
+Test reattachment with borrowed buffers.
 The CSI model checks both sensor drivers. Pin retries stop at the sensor
 deadline. Check power-down polarity and timing on a connected module.
-Verify [I2S](i2s.md) clocks at the pins. Check Bluetooth peer changes
-after final disconnect. On [microSD](status/storage.md), in-place writes
+Verify [I2S](i2s.md) clocks at the pins. Reopening mSBC capture clears
+the previous stream's audio in the host model. Check this on a headset.
+On [microSD](status/storage.md), in-place writes
 can survive a power loss in part. Use staged replacement for atomic updates.
 
 ## Board state and recovery
@@ -141,17 +144,18 @@ alternated 90 and 512 frames for 210 transcriptions on eight CPU workers with
 NPU assistance. A 1,024-frame clip took 0.01801× audio duration after warmup. A separate [GPU run](status/gpu.md)
 on 3-1 completed 40,056 jobs and verified all 520 vector output words.
 The queue shut down cleanly. The serial p99 reached 109.167 µs against
-a 50 µs goal. The injected timeout
-caught a peer completion pending. Recovery from a stalled GPU with active
-DMA still needs proof.
+a 50 µs goal. The injected timeout caught a peer completion pending.
+The host model drains timeout and reset records at shutdown after
+isolation and retains all jobs if isolation fails. Recovery from a
+stalled GPU with active DMA still needs proof.
 
 **Sustained concurrency.** [Vision and control](designs/concurrent-accel.md#vision-and-control)
 alternated two saved 1080p scenes on 3-1. All 1,800 results matched the
-simulator, with the slowest frame taking 19.698 ms. All 60,000 fresh ADC
+simulator, with the slowest frame taking 19.561 ms. All 60,000 fresh ADC
 commands matched replay and reached RAM within 80 µs. The GPU checked
-534,518 jobs. The [run](status/latency.md) used revision `9be48a7ce`,
-which holds caller buffers through decode and copies contiguous planes
-in one pass. Check [live mode](../apps/vision-control/README.md#use-a-usb-webcam)
+534,439 jobs. The [run](status/latency.md) used revision `6d0fab7c8`,
+which cleans each private JPEG output allocation once and invalidates
+the completed planes before reading them. Check [live mode](../apps/vision-control/README.md#use-a-usb-webcam)
 with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
 requires a model with documented classes and labeled inputs.
 

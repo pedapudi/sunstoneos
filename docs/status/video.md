@@ -17,7 +17,7 @@ Applications can also encode JPEG and H.264 and use the DI301 deinterlacer.
 | VE0 cold start | Port 3-1 at the vendor 624 MHz operating point | Open configures PLL_VE0 with N=78 and P0=3. A clean close permits a new JPEG open on the board. [PLL design](../designs/video-pll.md) |
 | Baseline JPEG decode | 64 exact 48-by-32 frames under one public API open on port 3-1 | The first owner request took 642.0 µs. Warm application requests took a median of 343.8 µs through pixel publication, with a median of 12.8 µs from trigger to IRQ. Host checks cover larger images and portrait geometry. [Decoder service](../video-decode-os.md#board-stages) |
 | H.264 decode | On 3-1, the IDR and two P pictures matched FFmpeg byte for byte for 720p High from the board encoder and 1080p Constrained Baseline with eight cropped rows. | [Video evidence](../evidence/video.jsonl) `1798051384249629973-d643f36a` and `1798051450904449385-9ed985ec`. Continuation across calls needs board verification. |
-| HEVC decode | Main 8-bit 2048 × 1080 on port 3-1. Three calls decoded an IDR and three dependent P pictures, reusing both reference slots. | All four NV12 frames matched FFmpeg. [Video evidence](../evidence/video.jsonl) `1798063963247093642-f9ae2f69`. |
+| HEVC decode | Main 8-bit 2048 × 1080 on port 3-1. Three calls decoded an IDR and three dependent P pictures, reusing both reference slots. | All four NV12 frames matched FFmpeg. With only the input cleaned on continuation, the third and fourth pictures reached the trigger 684 and 651 µs after the preceding copy, including time between calls. [Video evidence](../evidence/video.jsonl) `1798073035111524763-d35a3473`. |
 | DI301 WEAVE | Standalone diagnostic on port 3-1 with one exact 640-by-480 NV12 frame | All 460,800 bytes matched. START to IRQ took 1.710 ms. Programming through output copy took 12.138 ms. [DI301 evidence](../evidence/deinterlace-native.jsonl) |
 | DI301 WEAVE and MOTION service | Public API check on port 3-3 with 640-by-480 NV12 inputs and a moving bar | WEAVE recombined alternating rows. MOTION preserved top-field rows, interpolated bottom-field chroma and interpolated bottom-field luma where motion was detected. With fresh history it interpolated all bottom-field luma rows. Output field timing remains open. [OS deinterlacer](../os-device-services.md#di301-deinterlacer) |
 | VE1 cold start | Port 3-1 at the vendor 624 MHz operating point | Open acquires power domain 3 and programs PLL_VE1. [Encoder design](../designs/video-encode.md#the-cold-start-of-the-encoder) |
@@ -69,7 +69,7 @@ The [video decoder PLL design](../designs/video-pll.md) links to the PLL evidenc
 Board results are records in `docs/evidence/video.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-43 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+44 records in `docs/evidence/video.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -116,4 +116,5 @@ Board results are records in `docs/evidence/video.jsonl`; add one with `tools/ev
 | `1798054389978516901-10542414` | 2026-12-23 | 3-1 | `5f686b647123` | returned | passed | run_total 23.196 s, pictures 3 frames, submissions 2 calls, pixel_bytes 9.95328e+06 B, stray_irq 0 |
 | `1798061181610252670-8509e804` | 2026-12-23 | 3-1 | `b8e51bae4c0a` | returned | passed | run_total 22.763 s, pictures 4 frames, pixel_bytes 4.1495e+06 B |
 | `1798063963247093642-f9ae2f69` | 2026-12-23 | 3-1 | `96e5816be54c` | returned | passed | run_total 24.736 s, pictures 4, calls 3, pixels 1.3271e+07 bytes, stray_irq 0 |
+| `1798073035111524763-d35a3473` | 2026-12-24 | 3-1 | `24de8a1b31c5` | returned | passed | run_total 24.815 s, pictures 4, calls 3, pixels 1.3271e+07 bytes, stray_irq 0, p2_copy_to_trigger 684.042 µs, p3_copy_to_trigger 651.333 µs |
 <!-- evidence-table:end -->
