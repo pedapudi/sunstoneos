@@ -256,6 +256,18 @@ int sunxi_mmc_recoverable(const struct sunxi_mmc *h)
            !(h->protocol == P_READ && !h->dma_write && (h->result.interrupts & (ERRORS & ~SUNXI_SMHC_ERRORS))) &&
            h->config.sd_profile == UHS && (h->result.error == SUNXI_MMC_CONTROLLER || h->result.error == SUNXI_MMC_CARD || h->result.error == SUNXI_MMC_TIMEOUT);
 }
+/* A733 manual Table 11-3. Only a cleared OWN returns the descriptor to
+ * the host. Stop at the first outstanding buffer, even on a failed read. */
+static uint32_t dma_flags(const struct sunxi_mmc *h)
+{
+    unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
+    uint32_t flags = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        flags |= h->config.dma[i].config;
+        if (flags & SUNXI_SMHC_DES_OWN) break;
+    }
+    return flags;
+}
 int sunxi_mmc_restart(struct sunxi_mmc *h, unsigned ceiling, enum sunxi_mmc_mode_reason why, uint64_t deadline)
 {
     if (!UHS_ON || !h || !h->initialized || h->entered || h->config.kind != SUNXI_MMC_SD || h->config.sd_profile != UHS || ceiling > 3 ||
@@ -269,6 +281,10 @@ int sunxi_mmc_restart(struct sunxi_mmc *h, unsigned ceiling, enum sunxi_mmc_mode
         h->entered = 0;
         if (!sunxi_mmc_recoverable(h)) return 0;
     }
+    /* Reset cannot establish that the last DMA write landed. A descriptor
+     * error invalidates the data but permits retry once the whole chain returns.
+     * The trailing CMD13 runs only after the read has already closed. */
+    if (h->protocol == P_READ && h->read_dma_started && (dma_flags(h) & SUNXI_SMHC_DES_OWN)) return 0;
     struct sunxi_mmc fresh = {0};
     fresh.config = h->config; fresh.initialized = 1; fresh.irq_taken = h->irq_taken; fresh.irq_context = h->irq_context; fresh.last_us = h->last_us;
     fresh.borrowed = h->borrowed; fresh.borrowed_bytes = h->borrowed_bytes;
@@ -627,18 +643,16 @@ static int dma_start(struct sunxi_mmc *h)
     }
     if (!since_read(h,&t1)) return 0;
     h->result.clean_us = t1 - t0;
-    return rd(h, SUNXI_SMHC_GCTRL, &v) && wr(h, SUNXI_SMHC_GCTRL, v | SUNXI_SMHC_GCTRL_DMA_ENABLE) &&
-        wr(h, SUNXI_SMHC_IDIE, 0) && wr(h, SUNXI_SMHC_DMAC, SUNXI_SMHC_DMAC_ON);
+    if (!rd(h, SUNXI_SMHC_GCTRL, &v) || !wr(h, SUNXI_SMHC_GCTRL, v | SUNXI_SMHC_GCTRL_DMA_ENABLE) ||
+        !wr(h, SUNXI_SMHC_IDIE, 0)) return 0;
+    /* The callback can report a timeout after the enable reached hardware. */
+    if (h->protocol == P_READ) h->read_dma_started = 1;
+    return wr(h, SUNXI_SMHC_DMAC, SUNXI_SMHC_DMAC_ON);
 }
-/* Every used descriptor's OWN bit is clear: IDMAC has closed each one. */
 static int dma_closed(struct sunxi_mmc *h)
 {
-    unsigned n = (unsigned)((h->data_bytes - 1) / SUNXI_MMC_DMA_SEGMENT + 1);
-    uint32_t flags = 0;
-    for (unsigned i = 0; i < n; ++i) {
-        flags |= h->config.dma[i].config;
-        if (flags & SUNXI_SMHC_DES_OWN) return 0;
-    }
+    uint32_t flags = dma_flags(h);
+    if (flags & SUNXI_SMHC_DES_OWN) return 0;
     /* A733 manual Table 11-3: DES0[30] reports a transfer error. Check
      * every read descriptor before counting or publishing any data. */
     if (h->protocol == P_READ && (flags & (1u << 30))) { fault(h, SUNXI_MMC_CONTROLLER); return 0; }
@@ -1459,7 +1473,7 @@ int sunxi_mmc_take(struct sunxi_mmc *h, struct sunxi_mmc_result *out)
     *out = h->result;
     if (h->state == SUNXI_MMC_DONE) {
         h->state = SUNXI_MMC_READY; h->borrowed = 0; h->borrowed_bytes = 0; h->data = 0; h->data_bytes = 0;
-        h->dma_write=0;
+        h->dma_write=0; h->read_dma_started=0;
     }
     return 1;
 }

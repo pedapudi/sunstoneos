@@ -244,6 +244,7 @@ struct sunxi_mmc {
     uint8_t command_step, response_seen, entered, initialized, admitted;
     uint8_t read_tail; /* Open-ended CMD18 ending at the last sector. */
     uint8_t dma_read; /* The current read uses IDMAC. */
+    uint8_t read_dma_started; /* The read may have reached IDMAC. */
     uint64_t read_start_us, sd_ocr_since;
     struct sunxi_mmc_write_request write_request;
     uint8_t dma_write; /* The write in progress is a CMD25 descriptor-DMA write. */
@@ -289,7 +290,8 @@ int sunxi_mmc_set_ceiling(struct sunxi_mmc *, unsigned timing);
  * identify again under a new ceiling (SDR104 3, SDR50 2, SDR25 1, SDR12 0; a card at 3.3 V is limited to 1 or, with 0, to default speed). A card at 1.8 V
  * is re-entered at 1.8 V with no CMD11 and the bank is not touched, so the ladder of such a card stays at 1.8 V. The step is recorded in card.mode_log with
  * the reason. The controller is reset, the card clock stopped, the module returned to the identification clock and the cold setup run again by the
- * following polls; the state is IDENTIFY until READY. Returns 0 for any other state, for a write in progress or a deadline in the past. */
+ * following polls. The state is IDENTIFY until READY. Returns 0 for any other state, a write in progress, an expired
+ * deadline or an outstanding read descriptor. A refused restart leaves the buffer borrowed. */
 int sunxi_mmc_restart(struct sunxi_mmc *, unsigned ceiling, enum sunxi_mmc_mode_reason why, uint64_t absolute_deadline_us);
 /* A failed read or write the restart can recover: the error is a controller, card or timeout error. A write is retried by its owner with the same sectors and
  * the same data, inside the bounds that admitted it; the card is reset by the identification, so a half-programmed block is abandoned. */
