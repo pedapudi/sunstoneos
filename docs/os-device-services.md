@@ -400,8 +400,9 @@ A stop disables DMA, the active path and the receiver while the sensor still
 streams. For NV16 this lets VIPP0's capture-off reach a frame boundary. The
 service then stops the sensor and asserts PWDN. It checks DMA idle and
 detaches the IOMMU master before permitting frame memory to return to the
-allocator. A failed idle check or detach retains the frame memory. Physical
-capture and independent drain on the board remain open.
+allocator. A failed idle check or detach retains the frame memory. [CAM1](status/camera-isp.md)
+captures and switches modes on the board. Independent confirmation of
+DMA retirement after a fault remains open.
 
 The receiver's settle count is derived from the D-PHY specification rather than measured. The PHY ignores the data
 lanes for a settle window that the specification bounds at 85 ns + 6 UI to 145 ns + 10 UI; the vendor driver counts that

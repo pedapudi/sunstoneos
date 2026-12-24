@@ -17,8 +17,8 @@ UVC and Type-C behavior. [Device-class checks](../evidence/device-classes.jsonl)
 **Board-demonstrated scope** includes a returning USB keyboard run with
 17 ordered press and release events on port 3-1, USB webcam streaming in
 YUYV and MJPEG, and MJPEG streaming recovery after unplug and replug. Native
-mini-HDMI controller register access has run on the board. Sensor frames
-from the CSI service and visible output from the HDMI OS service still need
+mini-HDMI controller register access has run on the board. [CAM1](camera-isp.md) feeds live
+OV5647 frames to the NPU on 3-3. Visible HDMI output still needs
 physical evidence. [USB status](usb.md),
 [OS device services](../os-device-services.md#display-outputs).
 
@@ -26,7 +26,7 @@ physical evidence. [USB status](usb.md),
 
 | Capability | Status | Scope | Evidence and design |
 | --- | --- | --- | --- |
-| CSI camera | implemented and host-checked | OV5640 YUV422 to NV16 and OV5647 RAW10 to single-plane Bayer words, using two or four capture slots | [CSI camera](../os-device-services.md#csi-camera), `checks/camera-service.py` |
+| CSI camera | CAM1 verified with OV5647, OV5640 host-checked | OV5640 YUV422 to NV16 and OV5647 RAW10 to single-plane Bayer words, using two or four capture slots | [CSI camera](../os-device-services.md#csi-camera), `checks/camera-service.py` |
 | ISP0 live RAW processing | open | demosaic, color processing and sensor feedback | [Camera and ISP status](camera-isp.md) |
 | Display connector and panel classes | host-checked | EDID parser checked with 20,000 mutated inputs under sanitizers | `device-classes-host-checks` in [device-classes.jsonl](../evidence/device-classes.jsonl) |
 | Native mini-HDMI | implemented and host-checked | EDID-filtered 720p60 and 1080p60 scanout from application buffers, in XRGB8888 or RGB565 | [Display outputs](../os-device-services.md#display-outputs), `checks/display-service.py` |

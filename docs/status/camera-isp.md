@@ -1,7 +1,7 @@
 # Camera, CSI and ISP
 
-**CAM1 identifies the OV5647 on board 3-3. Physical frame capture
-remains unqualified. ISP0 processing is driver code only.**
+**CAM1 on 3-3 delivers OV5647 RAW10 at all four sizes. VGA feeds
+live inference at 60 fps. The optical image is very dark.**
 
 The [OS camera service](../../apps/os/camera.c) selects OV5640 or OV5647 by
 chip ID on either CSI connector and exposes the
@@ -16,25 +16,24 @@ Both routes use capture DMA0. See [camera integration](../camera.md).
 | Capability | Status | Evidence or design |
 | --- | --- | --- |
 | OV5640 sensor control and ten YUV422 sizes from 160 × 120 to 2592 × 1944 | Implemented. Host checks cover modeled VGA, 720p and full-resolution capture. | [Sensor mode reference](../evidence/camera.jsonl) and [service check](../../checks/camera-service.py) |
-| OV5647 RAW10 at four sizes through 2592 × 1944 | Implemented. Host checks cover both module control polarities and one-plane delivery. | [Service check](../../checks/camera-service.py) |
+| OV5647 RAW10 at four sizes through 2592 × 1944 | CAM1 changed modes on one open. Each size returned two frames and stopped cleanly. | [Board evidence](../evidence/camera-isp.jsonl) `1798084849195712725-3b0767c4` |
 | Two- or four-slot capture, IRQ wake, cache maintenance and guarded IOMMU mappings | The host model covers normal capture and buffer retention if capture or VIPP stays active. Detach checks for pending and prior translation faults under the IOMMU lock and fails closed on a failed scan. | [Service check](../../checks/camera-service.py) and [application](../../apps/camera-capture/main.c) |
 | ISP0 idle clock/reset control | A standalone probe on port 3-3 configured 324 MHz and restored the entry reset and PLL words. The measured control work took 8.905 ms. | [Board evidence](../evidence/camera-isp.jsonl) |
 | ISP0 processing from memory | Driver and host comparison retained. No OS image links the driver. A replay board run stopped before the frame trigger. | [ISP0 driver and qualification](../camera-isp0.md) |
-| CSI sensor-to-memory capture | Unqualified. Verify the first RAW10 frame, buffer release and stop. | [Connector wiring and acceptance](../camera.md) |
+| CSI sensor-to-memory capture | One minute of VGA inference with no DMA drops or sequence gaps. Sensor bars confirm the ten-bit Bayer layout. | [Vision and control](latency.md) and [capture](../camera.md) |
 
 The [CAM1 service](../os-device-services.md#csi-camera) on 3-3 reads
 chip ID `0x5647` at address `0x36` with TWI11 configured for 400 kHz.
-The [identification checks](../evidence/camera-isp.jsonl) cover the
-control bus and clean close. They leave the module clock, CSI data
-lanes and frame delivery unverified.
+With the 25 MHz profile, the [sensor pattern](../evidence/camera-isp.jsonl)
+(`1798084533556060481-44ac4b0a`) covered 0–1023 in the expected BGGR
+order. Under uncontrolled lighting, the eighth optical frame ranged from
+3 to 28 (`1798084478121825296-be466f13`). Test bars bypass the optics.
 
 ## Open work
 
-1. Confirm the module clock and sensor configuration for the OV5647
-   on CAM1. Identify the OV5640 when available. For both sensors,
-   check PHY settle and deskew,
-   DMA address latching, IRQ delivery, pixel layout and coherence, then
-   qualify stop and restart on each connector.
+1. Verify exposure response under known illumination. Check sustained
+   rates above VGA and buffer retirement after transport faults. CAM2
+   and the OV5640 still need physical testing.
 2. Integrate ISP0 replay with an OS owner that controls TOP, ISP0, VIPP0
    and output DMA. Establish transaction retirement and fault handling
    for both IOMMU masters before releasing any backing or provider lease.
@@ -51,7 +50,7 @@ The USB host's UVC camera path uses a separate controller and buffers.
 Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp.jsonl`.
 
 <!-- evidence-table:begin -->
-11 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+17 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -66,4 +65,10 @@ Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp
 | `1798080126997105576-96e18bf9` | 2026-12-24 | 3-3 | `6401d3316bf2` | returned | inconclusive | run_total 18.351 s, pe_pull_up_mask 2016, pe_pull_down_mask 384, transactions 0 |
 | `1798080960631138128-ef236433` | 2026-12-24 | 3-3 | `7f965b2da5a0` | returned | passed | run_total 19.363 s, configured_hz 100000, pe6_high_hold_us 50005, clock_edges 9, address_byte 108, ack_bit 0, id_bytes 2, sensor_id 22087, frames 0 |
 | `1798081092670487121-292df908` | 2026-12-24 | 3-3 | `7ead6d69b86d` | returned | passed | run_total 18.313 s, configured_hz 400000, open_status 1, close_status 1, fault 0, open_us 29415, sensor_id 22087, frames 0 |
+| `1798084115567449788-fbfaf2fe` | 2026-12-24 | 3-3 | `33545438602d` | returned | failed | run_total 18.299 s, start -1, frames 0, fault 21, detail 7, close 1 |
+| `1798084285494286089-17779213` | 2026-12-24 | 3-3 | `0ff07e08c86c` | returned | passed | run_total 18.282 s, frames 8, bytes_per_frame 614400, stride 1280, releases 8, dropped 0, iommu_fault 0, first_frame 58917 us, stop 1271 us |
+| `1798084350008218745-705f0771` | 2026-12-24 | 3-3 | `28a92e7ac34e` | returned | passed | run_total 18.604 s, bytes 614400, minimum 6, median 14, maximum 20 |
+| `1798084478121825296-be466f13` | 2026-12-24 | 3-3 | `c43ccb8f65c0` | returned | inconclusive | run_total 18.657 s, exposure_lines 500, gain 2, minimum 3, median 16, maximum 28 |
+| `1798084533556060481-44ac4b0a` | 2026-12-24 | 3-3 | `d4059c2ede92` | returned | passed | run_total 18.691 s, minimum 0, maximum 1023, zeros 153600, full_scale 153600, stripes 8 |
+| `1798084849195712725-3b0767c4` | 2026-12-24 | 3-3 | `a43da8f3e136` | returned | passed | run_total 18.388 s, starts 4, frames 8, releases 8, stops 4, dropped 0, iommu_fault 0, largest_frame 1.00777e+07, largest_stride 5184 |
 <!-- evidence-table:end -->

@@ -4,13 +4,12 @@ The [OV5640 driver](../drivers/camera/ov5640.c) implements sensor power sequenci
 identity checks, the reference driver's ten output sizes in three CSI-2 pixel
 formats, stream start/stop, and bounded shutdown. The OS service uses this
 driver for OV5640 and selects a separate OV5647 driver for RAW10.
-[CAM1 identifies the OV5647](status/camera-isp.md) on board 3-3.
-Host checks exercise both sensor routes. Sensor programming, receiver
-timing, frame capture and stream shutdown still need hardware checks. FreeRTOS runs the drivers.
+[CAM1 captures all four OV5647 sizes](status/camera-isp.md) on board 3-3.
+The OV5640 and CAM2 have host coverage. FreeRTOS runs the drivers.
 
 ## Modes follow the reference driver's mode table
 
-Every mode uses two CSI-2 data lanes, virtual channel 0 and a 24 MHz external
+Every OV5640 mode uses two CSI-2 data lanes, virtual channel 0 and a 24 MHz external
 sensor clock. `ov5640_mode_get` derives a mode from an output size, a pixel
 format and an optional frame length, and `ov5640_select` installs it before
 open. Without a selection the driver uses 640 × 480 UYVY. The derivation
@@ -217,8 +216,7 @@ TWI9 on PE14/PE15. The service configures two lanes on virtual channel 0.
 It derives D-PHY high-speed settle from the mode's link rate and a target
 window of 115 ns + 8 unit intervals, where one unit interval is one data bit
 period. OV5640 VGA uses 43 cycles of the CSI clock. The vendor defaults
-give deskew codes of 2 for CAM1 and 7 for CAM2. Both settings need physical
-verification on their respective ports.
+give deskew codes of 2 for CAM1 and 7 for CAM2. The [CAM1 captures](status/camera-isp.md) use code 2. CAM2 remains unverified.
 
 | Detected sensor | Service output | Internal path after the parser |
 | --- | --- | --- |
@@ -241,8 +239,10 @@ Pass the OV5647 module's clock frequency in Hz to
 Linux v6.12 accepts only 25 MHz, the clock selected by the capture example
 for OV5647. For a sensor wired to the connector clock, selecting 24 MHz
 scales the nominal rates by 24/25. This is an unverified extrapolation.
-Enumeration and start use nominal intervals. Verify actual frame timing
-on the module. The connector still supplies 24 MHz in both cases.
+Enumeration and start use nominal intervals. The connector still supplies
+24 MHz in both cases. The driver sets manual analogue gain to 2× and
+exposes for 1,000 lines or four fewer than the total, whichever is less.
+That gives 500 lines at VGA.
 [OV5647 source record](../drivers/camera/sensor-sources.json)
 
 ## Applications acquire frames from the DMA ring
@@ -254,8 +254,11 @@ release and stop frames. Open can succeed without a sensor. Enumeration then
 returns no modes. The [capture application](../apps/camera-capture/main.c)
 opens CAM1, selects VGA from the detected sensor's inventory and reports up
 to eight frames with sequence, geometry, elapsed ticks and a payload
-checksum, followed by stop and close results. The report carries checksums
-only. Pixel inspection needs a consumer that exports the frame payload.
+checksum, followed by stop and close results. With a one-byte `/input/raw10` file, a successful
+OV5647 capture appends the eighth frame to the 608-byte report. Read
+614,400 bytes as little-endian 16-bit samples. The diagnostic reserves
+this capacity even when the marker is absent. For continuous input see
+[vision-control](../apps/vision-control/README.md#use-cam1).
 
 The owner requests four slots (38.5 MiB at 2592 × 1944). If the allocator
 reports insufficient space, it requests two. With two slots, DMA drops
@@ -319,9 +322,10 @@ memory. It exercises OV5640 VGA, 720p and full resolution, all four OV5647
 modes, both module control polarities at VGA, slot ownership under drops and DMA errors. It also checks
 that stop cancels a waiting reader and that a delayed release cannot
 free a frame in the next stream.
-These checks leave electrical operation and physical frame timing open.
+[Board coverage](status/camera-isp.md) distinguishes optical capture from
+the built-in sensor pattern.
 
-Physical acceptance requires an electrically matched OV5640 module and a
+OV5640 acceptance requires an electrically matched OV5640 module and a
 coordinator-owned board test. Start with identity, sensor register readback
 and receiver timing on the selected connector. Confirm IRQ delivery and
 capture dimensions, plane order and cache visibility on a controlled image.

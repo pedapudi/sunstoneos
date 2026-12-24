@@ -18,7 +18,7 @@ peripherals in the host tests attach to the board's TYPEC24. See the
 | USB 2.0 UVC enumeration and streaming | Port 3-1 with a webcam on TYPEC24 captured 640 × 480 YUYV frames of 614,400 bytes in 230 isochronous slices. The camera listed 34 modes. Continuous MJPEG at 1920 × 1080 and 30 frames/s passed with 1 ms interrupt moderation. Sampled frames decoded. | [USB evidence](../evidence/usb.jsonl) (`1797263931740738906-f156f33a`, `1797266169341284703-50787437`, `1797271593800000911-953551d7`) |
 | UVC disconnect and reattachment | Six returning runs on 3-1 resumed 1920 × 1080 MJPEG after an unplug and replug during streaming. Each reported 60 frames after reattachment, with sequence numbers restarting at 1 and zero slice mismatches or refused releases. The absent interval includes the manual unplug time. | [USB evidence](../evidence/usb.jsonl) (`1797789738527875870-cdafeb12` and the other webcam hotplug entries) |
 | Boot keyboard events | Port 3-1 with the keyboard already attached to TYPEC24 delivered 17 press and release events in order, with zero dropped events, in a returning run. | [USB evidence](../evidence/usb.jsonl) (`1797791610197313000-702ae108`) |
-| USB2 hub and keyboard | On 3-1 the host configured a high-speed hub and mounted a low-speed keyboard on downstream port 3. The hub reported self power. The direct keyboard run above covers key events. Through-hub input and bus-powered hubs still need hardware checks. | [USB evidence](../evidence/usb.jsonl) (`1798008818209329769-67b14497`) |
+| USB2 hub, serial and keyboard | The hub on 3-1 reported self power. The host mounted the XIAO ESP32-S3 serial interface on port 2 and the keyboard on port 3 together. Traffic and reattachment through the hub remain open. | [USB evidence](../evidence/usb.jsonl) (`1798084152085069111-043de561`) |
 
 ## Host and Type-C
 
@@ -58,7 +58,7 @@ detaching one keyboard preserves a pending release from another.
 interface. It delivers queued releases with the original attachment ID
 before reporting the last disconnect. A full queue can drop releases.
 Track [overflow](../../include/sunstone_app.h) with `ss_input_dropped`.
-Physical testing with multiple devices remains open. Device discovery is
+Concurrent traffic from multiple devices remains unverified. Device discovery is
 independent of which class opens the host. A class call without its device
 returns `SS_USB_NO_DEVICE` immediately while awaiting a first attachment. A
 failed host reports `SS_USB_HOST_FAILED`. Workers can [wait for USB changes](../application-guide.md)
@@ -230,7 +230,7 @@ The table below indexes [board USB records](../evidence/usb.jsonl).
 [USB0 service models](../evidence/usb-service.jsonl) document software evidence.
 
 <!-- evidence-table:begin -->
-62 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+63 records in `docs/evidence/usb.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -296,4 +296,5 @@ The table below indexes [board USB records](../evidence/usb.jsonl).
 | `1798008129284968760-a140e04d` | 2026-12-23 | 3-1 | `db9435167bf4` | returned | passed | run_total 19.337 s, observation 1500 ms, devices 0, flags 400 |
 | `1798008466849915531-30068184` | 2026-12-23 | 3-1 | `173e2050c738` | returned | passed | run_total 19.486 s, observation 1500 ms, devices 1, slots 64 |
 | `1798008818209329769-67b14497` | 2026-12-23 | 3-1 | `18138290de28` | returned | passed | run_total 24.495 s, observation 6500 ms, devices 2, powered_ports 5, connected_ports 2, keyboard_route 3 |
+| `1798084152085069111-043de561` | 2026-12-24 | 3-1 | `de086bae0f43` | returned | passed | run_total 24.634 s, devices 3, child_slots 2, connected_ports 3, serial_route 2, keyboard_route 3, serial_mounted 1, keyboard_mounted 1 |
 <!-- evidence-table:end -->

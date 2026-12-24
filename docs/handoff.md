@@ -2,14 +2,15 @@
 
 **23 December 2026.** The Orange Pi Zero 3W runs a partitioned FreeRTOS
 kernel with one trusted application. Work can now start from a card-booted
-system, a USB development image or a host model. On port 3-1, 30 fps vision replay and
-1 kHz control met every deadline for one minute while the GPU ran independent
-work. Port 3-3 reused the DMA channel from a 16 kHz mono capture for
+system, a USB development image or a host model. On 3-3, [live CAM1 inference](status/latency.md)
+processed 3,600 VGA frames in a minute alongside GPU work and 60,000
+on-time control updates. The optical image was very dark. A separate audio test
+reused the DMA channel on 3-3 from a 16 kHz mono capture for
 44.1 kHz stereo playback in internal loopback. On 3-1 the [video engine](status/video.md)
 returned exact pixels for 720p High and 1080p Baseline H.264, and for
 four 2048 × 1080 HEVC pictures across three calls on one open. FFmpeg decoded the board's 36-frame 1080p High stream.
 [G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
-without disturbing the destination padding. Live inputs, external timing
+without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
@@ -41,8 +42,7 @@ multi-block disk reads, CAN adapter selection and replacing one of six held
 keys while changing modifiers. When one interrupt covers several MJPEG
 frames, the host model drops only the frame with a missing packet.
 Test reattachment with borrowed buffers.
-The CSI model checks both sensor drivers. Pin retries stop at the sensor
-deadline. Check power-down polarity and timing on a connected module.
+Test CAM2 and the OV5640 when available.
 Verify [I2S](i2s.md) clocks at the pins. Reopening mSBC capture clears
 the previous stream's audio in the host model. Check this on a headset.
 On [microSD](status/storage.md), in-place writes
@@ -52,12 +52,11 @@ can survive a power loss in part. Use staged replacement for atomic updates.
 
 On 3-3, [CAM1](status/camera-isp.md) beside the fan header identifies
 the [Waveshare RPi Camera (B)](https://www.waveshare.com/rpi-camera-b.htm)
-as an OV5647. The stock service read `0x5647` and closed cleanly.
-The board returned to FEL. Leave the working connection in place.
-The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
+as an OV5647. Capture works through 2592 × 1944 with the 25 MHz profile.
+Leave the working connection in place. The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
 previously heated in a different orientation. Disconnect power before
-handling either socket. Next, check module timing and verify a RAW10
-frame, buffer release and stop.
+handling either socket. Sensor color bars fill the ten-bit range. Check
+exposure, gain and scene illumination before evaluating recognition.
 
 <a id="coordinator-launch-and-capture"></a>
 
@@ -71,10 +70,10 @@ Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 Port 3-1 proved boot-once. Its independent power-on check remains open.
-On 3-1 the [USB hub](status/usb.md) now carries the keyboard and the
-XIAO ESP32-S3. The host previously mounted the keyboard on downstream
-port 3. Verify both devices together before testing disconnect and
-reattachment. The serial test used a direct connection to 3-3.
+On 3-1 the [USB hub](status/usb.md) mounted the XIAO ESP32-S3 serial
+interface on downstream port 2 and the keyboard on port 3 together.
+Test traffic and reattachment through the hub. The direct serial
+exchange on 3-3 reset the XIAO. The inventory check leaves it alone.
 Keep default USB power on both boards.
 The [6 W profile](typec.md#bounded-pd-and-displayport-profile) has
 model coverage. It needs measurements at the connector under load and
@@ -103,7 +102,7 @@ passed all of them. Host models check software behavior. Only the
 | [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and emulated voice during Wi-Fi uploads | External access-point loss, scan recovery under load, real headset capture and long sessions |
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified 16 kHz mono and stereo playback and a switch to 44.1 kHz stereo. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
-| [Camera and ISP](status/camera-isp.md) | CAM1 reads the OV5647 chip ID on 3-3. OV5640 has host coverage. | Module control, real CSI frames, ISP output and safe buffer reuse |
+| [Camera and ISP](status/camera-isp.md) | CAM1 delivers OV5647 RAW10 in all four modes on 3-3. VGA feeds live inference. | Scene brightness, CAM2, OV5640, ISP0 and retirement after faults |
 | [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, output-axis flips after a 90° rotation and exact 224 × 224 scaling from generated YUYV and VGA NV16 | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
@@ -161,12 +160,11 @@ isolation and retains all jobs if isolation fails. Recovery from a
 stalled GPU with active DMA still needs proof.
 
 **Sustained concurrency.** [Vision and control](designs/concurrent-accel.md#vision-and-control)
-alternated two saved 1080p scenes on 3-1. All 1,800 results matched the
-simulator, with the slowest frame taking 19.561 ms. All 60,000 fresh ADC
-commands matched replay and reached RAM within 80 µs. The GPU checked
-534,439 jobs. The [run](status/latency.md) used revision `6d0fab7c8`,
-which cleans each private JPEG output allocation once and invalidates
-the completed planes before reading them. Check [live mode](../apps/vision-control/README.md#use-a-usb-webcam)
+processed live VGA frames on 3-3 at 60 fps. The slowest result took
+3.903 ms from frame delivery. All 60,000 commands matched replay and
+reached RAM within 80.417 µs. The GPU checked 541,129 jobs. In a
+[separate run](status/latency.md) on 3-1 all 1,800 results on saved
+1080p scenes matched the simulator. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
 with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
 requires a model with documented classes and labeled inputs.
 

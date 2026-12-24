@@ -183,12 +183,20 @@ progress criterion above. Frame age includes wake delay, conversion, input
 verification and inference. Drop an expired release instead of building a
 backlog. Count late results separately from drops and device failures.
 
-[Live mode](../../apps/vision-control/README.md#use-a-usb-webcam) starts
+[USB mode](../../apps/vision-control/README.md#use-a-usb-webcam) starts
 the same GPU and control work after receiving a camera frame. Each new
 JPEG reuses the first input buffer. The application returns USB ownership
 before submitting to VE0. The clock starts at USB assembly and includes
 the wait for the worker and the copy. The application reports the last
 two model output bytes without comparing them to the saved answers.
+
+[CAM1 mode](../../apps/vision-control/README.md#use-cam1) takes a centered
+448 × 448 crop from each VGA Bayer frame after warmup. The CPU packs each
+2 × 2 BGGR cell into one RGB pixel, averaging green. It releases the frame
+before submitting the tensor to the NPU. Timing starts at delivery to the
+worker and excludes exposure and time in the camera queue. Sequence gaps
+and DMA drops are reported separately. The [live timing](../status/latency.md)
+uses the same GPU and control work as replay.
 
 ### Passive cooling with live queues
 
