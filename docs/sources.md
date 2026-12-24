@@ -103,12 +103,11 @@ The [PWM driver](pwm.md) adapts the pinned U-Boot PWM register and sequencing
 semantics with their GPL notices preserved. Repository source supplies the
 FreeRTOS ownership, deadlines and retained stop path. The native application
 loads no PWM firmware blob or bootloader runtime.
-The GPADC driver (`drivers/adc/`) uses repository driver source based
-on the pinned U-Boot continuous-sampling sequence and A733 register documentation.
-The AXP8191 source table supplies the read-only CLDO3 voltage decoder. The board
-schematic and A733 datasheet separately establish routing and nominal supply
-requirements. The native image loads no ADC firmware blob or Linux runtime;
-source inspection does not qualify actual analog voltage or accuracy.
+The [GPADC service](../apps/os/adc.c) runs on the CPU under FreeRTOS.
+The A733 manual and pinned U-Boot driver describe the conversion flags.
+The [LRADC references](../drivers/adc/lradc-sources.json) document the separate
+low-resolution input and the license of the retired driver. The OS loads
+no ADC firmware.
 The [NPU reference record](npu.md) pins the VIPLite driver, A733 SDK, and
 TIM-VX parser. It records binary-analysis provenance and format-inspection evidence.
 The [address relocation record](nbg-relocation.md) pins the SDK library and

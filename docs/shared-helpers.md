@@ -215,7 +215,6 @@ of each header. A file that uses several headers is counted once in *Files*.
 
 | Group | Files | task | range | deadline | mmio | mapping |
 | --- | --- | --- | --- | --- | --- | --- |
-| drivers/adc | 2 | 1 | 1 | 1 | 1 | 0 |
 | drivers/audio | 2 | 0 | 1 | 0 | 1 | 0 |
 | drivers/bluetooth | 10 | 0 | 3 | 9 | 0 | 0 |
 | drivers/camera | 1 | 0 | 1 | 1 | 0 | 0 |
@@ -241,7 +240,7 @@ of each header. A file that uses several headers is counted once in *Files*.
 | platform/ | 21 | 4 | 14 | 3 | 9 | 12 |
 | include/ | 4 | 0 | 3 | 1 | 0 | 1 |
 | apps/* (40 applications) | 63 | 0 | 4 | 25 | 28 | 37 |
-| Total | 220 | 12 | 117 | 97 | 57 | 54 |
+| Total | 216 | 10 | 114 | 95 | 55 | 54 |
 
 The headers under `include/` that call the helpers are `bt_memory.h`
 (`bt_range_disjoint()` and `bt_range_disjoint_empty()`),

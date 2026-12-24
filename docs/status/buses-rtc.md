@@ -96,8 +96,8 @@ Channel 4 reaches the display connector, and channels 5–6 have no board
 route. Accuracy, independent reference measurement and fault recovery
 remain open. On a failed gate enable the owner reasserts reset and verifies
 the gate before releasing the shared clock lease. Host checks cover failure
-at both steps. The separate LRADC input awaits an
-overrange assessment. R23 pulls it toward nominal 1.8 V AVCC, above the
+at both steps. The OS leaves the separate LRADC input unused.
+The schematic shows no key ladder. R23 pulls LRADC0 toward nominal 1.8 V AVCC, above the
 manual's 1.35 V input range.
 [GPADC service](../os-device-services.md#gpadc0),
 [ADC records `1797456317623920466-26911734` and `1797456318355087858-8c8a1058`](../evidence/buses-rtc.jsonl),
@@ -171,8 +171,7 @@ The PF JTAG alternative shares pins with microSD, so any debug fixture
 must account for storage ownership. The board manual's wired Ethernet
 test uses a USB adapter. An onboard Ethernet or infrared route still needs
 a documented connector and population check before controller work can
-claim a usable board function. The LRADC input has no confirmed key
-ladder. [Board wiring](../board-wiring.md)
+claim a usable board function. [Board wiring](../board-wiring.md)
 
 ## Evidence
 

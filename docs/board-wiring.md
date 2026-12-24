@@ -284,10 +284,14 @@ The separate low-resolution converter input LRADC0 has a 10 kΩ pull-up to
 AVCC through R23. The schematic does not show the five-key resistor ladder
 described by the kernel configuration. The PMIC's own GPADC pin is unconnected.
 AVCC uses CLDO3; actual voltage and fitted selection resistors remain unverified.
-For LRADC, this nominal 1.8 V pull-up exceeds the manual's documented 0–1.35 V
-input range. Neither the schematic nor datasheet establishes safe idle
-overrange tolerance. Raw LRADC sampling
-requires an independent electrical determination before physical use.
+
+The [A733 manual and datasheet](../drivers/adc/lradc-sources.json) distinguish
+the LRADC supply from the input range. Manual §18.13.1 specifies a 1.8 V supply
+and a 0–1.35 V input. Datasheet §5.7 gives 1.286 V as the maximum full-scale
+threshold (LEVELB). The nominal 1.8 V pull-up exceeds both input limits.
+Neither document establishes safe idle overrange tolerance. Keep LRADC
+disabled until an independent electrical assessment establishes safe operation.
+
 The A733 datasheet V0.93 section 5.3 separately lists the ADC supply and positive
 reference at a typical 1.8 V, with operating minima and maxima unspecified.
 The internal reference setting therefore does not establish the CLDO3 supply

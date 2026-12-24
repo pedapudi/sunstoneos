@@ -1,6 +1,13 @@
 {
-  "execution": "FreeRTOS CPU; Linux is an implementation reference only; no Linux runtime or firmware loaded",
-  "adaptation_license": "GPL-2.0 (existing GPADC lifecycle and GPL-2.0-or-later LRADC register source combined)",
+  "execution": "Board wiring and register references only. SunstoneOS does not run LRADC code.",
+  "retired_adaptation": {
+    "source": "3a5738d96:drivers/adc/a733_lradc.c",
+    "license": "GPL-2.0",
+    "notices": [
+      "Copyright(c) 2020 - 2023 Allwinner Technology Co.,Ltd. All rights reserved.",
+      "Copyright (C) 2019 frank@allwinnertech.com"
+    ]
+  },
   "sources": {
     "a733-user-manual-1.00": {
       "revision": "d0dc4d615be00b76e3a0818d0818eff8f69ffa15",
