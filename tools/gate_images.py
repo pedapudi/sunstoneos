@@ -28,9 +28,6 @@ IMAGES = {
         '-DSUNSTONE_HEVC_SOURCE={cache}/sources/hevc-decode',
         '-DSUNSTONE_HEVC_READER_SOURCE={cache}/sources/h264-high',
     ], 'target': 'sunstone-a733-os-hevc-decode', 'elf': 'sunstone-a733-os-hevc-decode.elf'},
-    'di301': {'configure': ['-DSUNSTONE_A733_OS=OFF', '-DSUNSTONE_A733_DEINTERLACE=ON',
-                           '-DSUNSTONE_IRQ_FP_UNSAVED=ON'],
-              'target': 'sunstone-a733-deinterlace-probe', 'elf': 'sunstone-a733-deinterlace-probe.elf'},
     # the video encoder check image (apps/venc-check, docs/designs/video-encode.md)
     'ret-venc': {'configure': [
         '-DSUNSTONE_APPLICATION=venc-check',

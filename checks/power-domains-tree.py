@@ -56,7 +56,6 @@ OWNER = {'drivers/power/a733_power_domains.c', 'drivers/power/a733_power_domains
 READERS = {
     'drivers/video/a733_video_unit.c': ('2', 'names the decoder\'s domain-2 base, whose policy and status the baseline reads'),
     'drivers/video/a733_video_platform.c': ('2', 'admits the domain-2 policy and status reads in its native allowlist'),
-    'apps/deinterlace/probe.c': ('1', 'checks the inherited DE_SYS policy and status before enabling DI301'),
     'drivers/gpu/a733_gpu_resources_native.c': ('5', 'reads domain-5 status at the LOCAL lease release'),
     # The OS-image G2D service (docs/g2d-os.md) keeps the raw domain-1 policy, status and delay words in its open
     # and close records, and samples the status at each row wake. The owner's only accessor,
