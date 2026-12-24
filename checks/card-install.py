@@ -230,6 +230,16 @@ def main():
     before, allocation = fixture(work, args.output)
     plan_dir, planned = plan(work, before, allocation, args)
     wanted = files()
+    # The slot and monitor each occupy one result alongside the files.
+    limit = {'f%d' % i: b'' for i in range(16)}
+    assert len(card_tool.install_input(limit)[1]) == 16
+    del limit['f0']
+    try:
+        card_tool.install_input(limit, plan_dir, before)
+    except ValueError as error:
+        assert '16 records' in str(error), error
+    else:
+        raise AssertionError('packaged 17 install records')
     data, summary = card_tool.install_input(wanted, plan_dir, before)
     install = work / 'install.bin'
     install.write_bytes(data)

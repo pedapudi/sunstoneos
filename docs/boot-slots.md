@@ -504,6 +504,12 @@ to install that network: the runner writes its credential from memory, and the
 application copies it to the card as `/sunstone/wifi/network`, reports that it
 was written without a digest, and wipes its buffers.
 
+An install can carry 16 records. Each file, the slot and the monitor count
+as one apiece. A Wi-Fi network supplied separately has its own result.
+The installer hashes up to 2 MiB per buffer. The SD owner splits those
+requests into commands. Readback comparisons use 128 KiB chunks to stop
+promptly on a mismatch.
+
 The application checks every target against the plan before it writes: a
 header must hold the plan's previous header, zeros or the new header, and a
 payload its previous or new bytes; otherwise it stops with status 5 and

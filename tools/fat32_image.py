@@ -154,6 +154,8 @@ def build(size, files, directories=(), volume_id=0x53535631):
     data_offset = (PARTITION_START + g['reserved'] + g['fat_sectors']) * SECTOR
     tree = {(): {}}                   # directory path -> {name: ('dir', path) or ('file', content)}
     def directory(parts):
+        # fat32_rw.c recover() saves one parent per level below the root.
+        require(len(parts) <= 256, 'Directory exceeds the FAT recovery depth of 256.')
         for i in range(len(parts)):
             parent = tree[tuple(parts[:i])]
             kind = parent.setdefault(check_name(parts[i]), ('dir', tuple(parts[:i + 1])))
@@ -184,12 +186,19 @@ def build(size, files, directories=(), volume_id=0x53535631):
         return first[key]
     directory_entries = {}
     for path in sorted(tree):
-        taken, listing = set(), []
-        for name in sorted(tree[path]):
-            short = short_form(name)
-            short = short if short and short not in taken else alias(name, taken)
+        # The reader matches both long and short names, folding ASCII case.
+        # Reserve real 8.3 spellings before any generated alias can hide one.
+        names = sorted(tree[path])
+        require(len({n.encode().upper() for n in names}) == len(names),
+                'Names differ only by case under /%s.' % '/'.join(path))
+        listing = [(n, short_form(n.upper()) if n.isascii() else None) for n in names]
+        taken = {short for _, short in listing if short}
+        for i, (name, short) in enumerate(listing):
+            if short:
+                continue
+            short = alias(name, taken)
             taken.add(short)
-            listing.append((name, short))
+            listing[i] = (name, short)
         dots = 2 if path else 0
         slots = dots + sum(len(entries(name, short, 0, 0, 0)) for name, short in listing) + 1
         directory_entries[path] = listing

@@ -2025,7 +2025,12 @@ int fwr_truncate(struct fwr_file *f, uint64_t size)
 }
 int fwr_mkdir(struct fwr_volume *v, const char *path)
 {
-    if (!v) return FWR_INVALID;
+    if (!v || !path) return FWR_INVALID;
+    /* Recovery saves one parent per directory below root. Count the same
+     * nonempty components as resolve() before entering a write transaction. */
+    unsigned depth = 0;
+    for (const char *p = path; *p; ++p)
+        if (*p != '/' && (p == path || p[-1] == '/') && ++depth > REC_DEPTH) return FWR_UNSUPPORTED;
     int r = transaction_enter(v, FWR_OP_MKDIR);
     return r ? r : transaction_leave(v, mkdir_transaction(v, path));
 }

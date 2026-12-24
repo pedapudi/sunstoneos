@@ -539,6 +539,8 @@ def install_input(files=None, plan=None, card_image=None):
                 out += head.ljust(512, b'\0') + payload + header
                 summary.append((what, len(payload) + 512, sha(payload + header)))
     require(out, 'Nothing to install.')
+    # MAX_RECORDS in apps/card-install/main.c excludes the separate Wi-Fi record.
+    require(len(summary) <= 16, 'The installer accepts up to 16 records including the slot and monitor.')
     return bytes(out), summary
 
 

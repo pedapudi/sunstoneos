@@ -47,7 +47,6 @@ void card_install_init(void);
 
 #define INPUT "/input/install"
 #define SECTOR 512u
-#define PIECE 256u                       /* sectors per read: one read request carries at most 256 blocks (docs/sd-card.md section 5) */
 #define REGION_BYTES (2u << 20)          /* the flush buffer the controller writes from; ss_memory_acquire's granule */
 #define MAX_RECORDS 16u
 #define TAG UINT64_C(0x4c4c54534e494453)   /* "SDINSTLL" */
@@ -143,8 +142,9 @@ static void card_digest(uint64_t first, uint64_t count, uint8_t out[32])
 {
     struct storage_digest d;
     storage_digest_init(&d);
+    const uint32_t piece = REGION_BYTES / SECTOR;  /* the SD owner splits reads at the controller limit */
     for (uint64_t done = 0; done < count;) {
-        const uint32_t n = count - done < PIECE ? (uint32_t)(count - done) : PIECE;
+        const uint32_t n = count - done < piece ? (uint32_t)(count - done) : piece;
         if (!card_read(first + done, n, region)) finish(E_READ, first + done);
         (void)storage_digest_add(&d, region, (size_t)n * SECTOR);
         done += n;
@@ -187,8 +187,10 @@ static int boot_write(uint64_t first, uint64_t count, const uint8_t *data)
 /* 1 when sectors [first, first + count) read back as data (zeros when NULL). */
 static int boot_same(uint64_t first, uint64_t count, const uint8_t *data)
 {
+    /* Keep comparison reads small to stop promptly at the first mismatch. */
+    const uint32_t piece = 256;
     for (uint64_t done = 0; done < count;) {
-        const uint32_t n = count - done < PIECE ? (uint32_t)(count - done) : PIECE;
+        const uint32_t n = count - done < piece ? (uint32_t)(count - done) : piece;
         if (!card_read(first + done, n, region)) finish(E_READ, first + done);
         for (size_t k = 0; k < (size_t)n * SECTOR; ++k)
             if (region[k] != (data ? data[done * SECTOR + k] : 0)) return 0;

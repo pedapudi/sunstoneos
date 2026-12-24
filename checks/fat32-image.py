@@ -57,12 +57,24 @@ def main():
              ('/input/MODEL.NB', bytes(range(256)) * 700),
              ('/input/a name with spaces and a long tail.tensor.bin', b'\x01' * 4097),
              ('/input/empty', b''),
+             ('/input/ABCDEFGHI.BIN', b'long name'),
+             ('/input/ABCDEF~1.BIN', b'real short name'),
+             ('/input/abcdef~2.bin', b'lowercase short name'),
              ('/sunstone/firmware/radio-profile.bin', b'\x5a' * 1872),
              ('/sunstone/firmware/fmacfw_8800d80_u02.bin', b'\xa5' * 332536),
              ('/sunstone/wifi/bench-net', len(secret))]
+    for paths in (['/a' * 257], ['/Input', '/input']):
+        try:
+            fat32_image.build(fat32_image.minimum_size(), [], paths)
+        except ValueError as error:
+            assert 'depth' in str(error) or 'case' in str(error), error
+        else:
+            raise AssertionError(paths)
     results = []
     for size in (fat32_image.minimum_size(), 64 << 20, 512 << 20, 3 << 30):
-        volume = fat32_image.build(size, files, ['/output'])
+        # Mount the deepest recoverable tree once, including a file at its leaf.
+        inputs = files + ([('/a' * 256 + '/end', b'leaf')] if not results else [])
+        volume = fat32_image.build(size, inputs, ['/output'])
         g = volume.geometry
         assert g['clusters'] >= fat32_image.FLOOR and g['fat_sectors'] * 128 >= g['clusters'] + 2
         assert g['data_offset'] % g['cluster_bytes'] == 0, g
@@ -77,9 +89,9 @@ def main():
         fsck(disk, volume.size)
         reads = work / 'reads'
         reads.mkdir(exist_ok=True)
-        log = run([binary, disk, reads, *[p for p, _ in files]], env=harness.environment())
+        log = run([binary, disk, reads, *[p for p, _ in inputs]], env=harness.environment())
         assert 'read-only mount 0' in log, log
-        for i, (path, content) in enumerate(files):
+        for i, (path, content) in enumerate(inputs):
             expected = secret if type(content) is int else content
             assert (reads / f'{i}.bin').read_bytes() == expected, path
         log += run([binary, disk, reads], env=harness.environment())

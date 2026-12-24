@@ -79,6 +79,12 @@ int main(int argc, char **argv)
         printf("%s %llu\n", argv[i], (unsigned long long)size);
         free(data);
     }
+    /* The last level can hold files. A 257th directory would strand recovery. */
+    char deep[2 * 256 + sizeof "//child"] = "";
+    for (unsigned i = 0; i < 256; ++i) memcpy(deep + i * 2, "/a", 2);
+    strcat(deep, "//child");
+    uint64_t writes = v.wear.writes;
+    assert(fwr_mkdir(&v, deep) == FWR_UNSUPPORTED && v.wear.writes == writes);
     static uint8_t buffer[1 << 16], body[WRITE_BYTES];
     for (size_t i = 0; i < sizeof body; ++i) body[i] = pattern(i);
     struct fwr_file f;
