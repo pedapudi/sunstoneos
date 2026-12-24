@@ -14,7 +14,7 @@ enum { CAMERA_WAIT_US = 20000, CAMERA_NOT_READY = -4, CAMERA_RELEASE_FAILED = -5
 
 static int prime_camera(void)
 {
-    const struct ss_usb_camera_mode mode = {SS_USB_FRAME_MJPEG, 1920, 1080, 30};
+    const struct ss_usb_camera_mode mode = {SS_USB_FRAME_MJPEG, CONTROL_WIDTH, CONTROL_HEIGHT, 30};
     struct ss_usb_camera_mode chosen;
     if (ss_usb_camera_select(&mode, &chosen) != 1) return -1;
     const uint64_t until = ss_counter_ticks() / COUNTER_PER_US + CAMERA_TIMEOUT_US;
@@ -65,7 +65,7 @@ void usb_webcam_decoder_close(struct control_result *result, void *work)
 
 static int gather(const struct ss_usb_camera_frame *frame, uint8_t *destination)
 {
-    if (frame->format != SS_USB_FRAME_MJPEG || frame->width != 1920 || frame->height != 1080 ||
+    if (frame->format != SS_USB_FRAME_MJPEG || frame->width != CONTROL_WIDTH || frame->height != CONTROL_HEIGHT ||
         frame->bytes < 4) return 0;
     if (destination) {
         if (!ss_usb_camera_copy(frame, destination, CONTROL_JPEG_BYTES)) return 0;
@@ -83,14 +83,15 @@ static int gather(const struct ss_usb_camera_frame *frame, uint8_t *destination)
 /* Average nonoverlapping 8 by 8 blocks of the packed 1920 by 1080 Y plane.
  * Accumulate absolute changes before replacing the previous reduced plane.
  * Even a black to white transition sums to only 32,400 * 255. */
-static unsigned reduce_luma(const uint8_t *y, uint8_t *plane, int previous)
+static unsigned reduce_luma(const struct ss_video_yu12 *view, uint8_t *plane, int previous)
 {
+    const uint8_t *y = (const uint8_t *)(uintptr_t)view->base + view->offset;
     unsigned change = 0;
-    for (unsigned row = 0; row < 1080; row += 8) {
-        for (unsigned col = 0; col < 1920; col += 8) {
+    for (unsigned row = 0; row < view->height; row += 8) {
+        for (unsigned col = 0; col < view->width; col += 8) {
             unsigned sum = 0;
             for (unsigned i = 0; i < 8; ++i) {
-                const uint8_t *line = y + (row + i) * 1920 + col;
+                const uint8_t *line = y + (row + i) * view->width + col;
                 for (unsigned j = 0; j < 8; ++j) sum += line[j];
             }
             const unsigned value = (sum + 32) / 64;
@@ -113,9 +114,10 @@ static int decode(struct control_result *result, void *work, struct decode_frame
         frame->released / COUNTER_PER_US + DECODE_WAIT_US);
     frame->returned = ss_counter_ticks();
     if (status != 1) return CAMERA_DECODE_FAILED;
-    if (done.magic != SS_VIDEO_DECODE_DONE_MAGIC ||
-        done.bytes != sizeof(done) || done.width != 1920 || done.height != 1080 ||
-        done.output_bytes != CONTROL_PIXEL_BYTES || done.trigger_ticks < frame->released ||
+    struct ss_video_yu12 view;
+    if (!ss_video_decode_jpeg_view(&job, &done, &view) ||
+        view.width != CONTROL_WIDTH || view.height != CONTROL_HEIGHT ||
+        done.trigger_ticks < frame->released ||
         done.irq_ticks < done.trigger_ticks || done.done_ticks < done.irq_ticks ||
         done.done_ticks > frame->returned) return CAMERA_OUTPUT_FAILED;
 
@@ -123,8 +125,7 @@ static int decode(struct control_result *result, void *work, struct decode_frame
     frame->irq = done.irq_ticks;
     frame->published = done.done_ticks;
     struct decode_report *report = (void *)(result + 1);
-    frame->luma_sad = reduce_luma((uint8_t *)work + CONTROL_JPEG_BYTES, (void *)(report + 1),
-                                  report->decoded != 0);
+    frame->luma_sad = reduce_luma(&view, (void *)(report + 1), report->decoded != 0);
     frame->ready = ss_counter_ticks();
     report->pixel_bytes = done.output_bytes;
     ++report->decoded;

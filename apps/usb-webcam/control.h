@@ -11,7 +11,9 @@
 #define CONTROL_PERIOD_US 1000u
 #define CONTROL_PERIODS 2000u
 #define CONTROL_MAX_FRAMES 128u
-#define CONTROL_JPEG_BYTES (1920u * 1080u * 2u)
+#define CONTROL_WIDTH 1920u
+#define CONTROL_HEIGHT 1080u
+#define CONTROL_JPEG_BYTES (CONTROL_WIDTH * CONTROL_HEIGHT * 2u)
 
 enum control_sample_status {
     CONTROL_SKIPPED, CONTROL_ADC_FAILED, CONTROL_LATE_SAMPLE,
@@ -55,8 +57,9 @@ _Static_assert(offsetof(struct control_result, phase) == 40, "control header wir
 
 _Static_assert(sizeof(struct decode_frame) == 80, "decode frame wire size");
 _Static_assert(offsetof(struct decode_report, frame) == 32, "decode header wire size");
-#define CONTROL_PIXEL_BYTES (1920u * 1080u * 3u / 2u)
-#define CONTROL_LUMA_BYTES (240u * 135u)
+#define CONTROL_PIXEL_BYTES (CONTROL_WIDTH * CONTROL_HEIGHT * 3u / 2u)
+_Static_assert(!(CONTROL_WIDTH % 8 || CONTROL_HEIGHT % 8), "luma reduction reads complete 8 by 8 blocks");
+#define CONTROL_LUMA_BYTES ((CONTROL_WIDTH / 8u) * (CONTROL_HEIGHT / 8u))
 #define USB_WEBCAM_CONTROL_BYTES (sizeof(struct control_result) + sizeof(struct decode_report) + \
                                   CONTROL_LUMA_BYTES + CONTROL_JPEG_BYTES + CONTROL_PIXEL_BYTES)
 void usb_webcam_camera_phase(struct control_result *result, void *work, uint64_t end);

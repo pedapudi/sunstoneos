@@ -41,6 +41,34 @@ struct ss_video_decode_done {
     uint8_t sha256[32];
     uint64_t trigger_ticks, irq_ticks, done_ticks;
 };
+/* Borrow the packed YU12 output of a successful JPEG call. Width is also
+ * the luma pitch in bytes. Cr follows ceil(height / 2) rows of Cb.
+ * Keep the allocation live and the pixels unchanged until the last reader
+ * finishes. A DMA reader needs device-accessible memory and a confirmed
+ * completion or drain before reuse. Return 1 for a valid layout and 0
+ * without changing out if the result is inconsistent. */
+struct ss_video_yu12 {
+    uint64_t base, offset, chroma_offset;
+    uint32_t width, height, chroma_stride;
+};
+static inline int ss_video_decode_jpeg_view(const struct ss_video_decode_jpeg *job,
+                                             const struct ss_video_decode_done *done,
+                                             struct ss_video_yu12 *out)
+{
+    if (!job || !job->output_base || !done || !out || done->magic != SS_VIDEO_DECODE_DONE_MAGIC ||
+        done->bytes != sizeof(*done) || !done->width || !done->height ||
+        done->width > 16384 || done->height > 16384) return 0;
+    const uint32_t y = done->width * done->height, pitch = (done->width + 1) / 2;
+    const uint32_t bytes = y + 2 * pitch * ((done->height + 1) / 2);
+    if (bytes != done->output_bytes || bytes > job->output_bytes ||
+        job->output_base > UINT64_MAX - job->output_offset ||
+        job->output_base + job->output_offset > UINT64_MAX - bytes) return 0;
+    const struct ss_video_yu12 view = {job->output_base, job->output_offset,
+        job->output_offset + y, done->width, done->height, pitch};
+    *out = view;
+    return 1;
+}
+
 /* The deadline is absolute system-counter time in microseconds. Zero sets no job deadline.
  * Supply a separate writable result that stays live until return. Only success publishes the result.
  * A failure can still leave pixels in the destination. */
