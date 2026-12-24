@@ -68,6 +68,7 @@ enum sunstone_net_call_op { SUNSTONE_NET_CALL_LISTEN=1,SUNSTONE_NET_CALL_ACCEPT,
     SUNSTONE_NET_CALL_WIFI_STATUS };
 #define SUNSTONE_NET_CALL_POSTED 1u
 #define SUNSTONE_NET_CALL_DONE 2u
+#define SUNSTONE_NET_CALL_CANCEL 3u
 struct net_sock;
 struct ss_shared;
 struct os_wifi_scan;
@@ -107,6 +108,9 @@ struct sunstone_net_call {
 /* 1 when posted: the first call starts the selected link, and a call posted while it starts waits for it. 0 when this
  * image runs no network owner, or the owner has ended. */
 int sunstone_net_call_post(struct sunstone_net_call *c);
+/* Cancel an application open or advertisement. Wait for DONE before reuse.
+ * If the owner already performed it, close the returned socket or service. */
+void sunstone_net_call_cancel(struct sunstone_net_call *c);
 /* A caller that waits for a posted call lends the link owner its priority while it waits, when it runs above the owner
  * (include/os_priority_order.h): sunstone_net_call_lend before the wait, and sunstone_net_call_lend_end with its result
  * once the caller stops waiting. */

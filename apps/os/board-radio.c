@@ -1192,7 +1192,7 @@ static void serve_calls(struct board_radio *r,struct net *net,uint64_t *next,int
         if(c->query){
             done=serve_query(c,net,next,network);
             result=done&&c->query->status==SUNSTONE_NET_OK;
-        }else if(live<0)done=1;
+        }else if(live<0||atomic_load_explicit(&c->state,memory_order_acquire)==SUNSTONE_NET_CALL_CANCEL)done=1;
 #ifdef SUNSTONE_A733_OS
         else if(r&&c->op==SUNSTONE_NET_CALL_WIFI_SCAN){
             struct aic8800_wifi_scan_summary summary;
@@ -1255,7 +1255,11 @@ static void serve_calls(struct board_radio *r,struct net *net,uint64_t *next,int
             /* Link loss emptied the accept queue. Finish before a later CLOSE can retire the listener. */
             done=1;
         }else if(c->op==SUNSTONE_NET_CALL_CONNECT&&(!network||!net_address(net)))done=1;
-        else if(network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(net))){
+        /* A parked stack retains mDNS registrations. Retire them locally even
+         * while unplugged. Keep SSH registration and withdrawal in order. */
+        else if((network&&(c->op!=SUNSTONE_NET_CALL_UDP||net_address(net)))||
+                (ready&&(c->op==SUNSTONE_NET_CALL_MDNS_UNPUBLISH||
+                         c->op==SUNSTONE_NET_CALL_DISCOVER_SSH||c->op==SUNSTONE_NET_CALL_UNDISCOVER_SSH))){
             done=1;
             const struct net_sock_opts o={.tx_size=c->ring_bytes,.rx_size=c->ring_bytes,.nodelay=1};
             struct net_sock *s=NULL;
@@ -1305,7 +1309,7 @@ static void serve_calls(struct board_radio *r,struct net *net,uint64_t *next,int
             default:break;
             }
             if(s){c->sock=s;c->shared=net_sock_shared(s,&c->tx,&c->rx);result=1;}
-            *next=0; /* a pass sends what the call produced */
+            if(!parked)*next=0; /* a pass sends what the call produced */
         }
         if(!done){p=&c->next;continue;}
         *p=c->next;call_done(c,result);
@@ -1376,13 +1380,23 @@ uint64_t sunstone_net_query_timeout_us(void)
     struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
     return r?(uint64_t)r->config.resolve_timeout*1000000/configTICK_RATE_HZ:0;
 }
-void sunstone_net_query_cancel(struct sunstone_net_query *q)
+static void wake_link_owner(void)
 {
-    atomic_store_explicit(&q->canceled,true,memory_order_release);
     TaskHandle_t usb=usb_net_selected();
     if(usb){xTaskNotifyGive(usb);return;}
     struct board_radio *r=atomic_load_explicit(&call_radio,memory_order_acquire);
     if(r)xTaskNotifyGive(r->events.owner);
+}
+void sunstone_net_query_cancel(struct sunstone_net_query *q)
+{
+    atomic_store_explicit(&q->canceled,true,memory_order_release);
+    wake_link_owner();
+}
+void sunstone_net_call_cancel(struct sunstone_net_call *c)
+{
+    unsigned posted=SUNSTONE_NET_CALL_POSTED;
+    if(atomic_compare_exchange_strong_explicit(&c->state,&posted,SUNSTONE_NET_CALL_CANCEL,
+                                               memory_order_release,memory_order_relaxed))wake_link_owner();
 }
 void sunstone_net_call_notify(struct net_sock *s)
 {

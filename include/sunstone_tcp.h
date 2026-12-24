@@ -54,7 +54,7 @@ long ss_tcp_send(struct ss_tcp *connection, const void *data, size_t bytes);
  * calls, 0 while the socket opens (retry on notification), or -1 for a listener or failed connection. The request
  * can precede the TCP handshake. Call ss_tcp_close when finished. */
 int ss_tcp_shutdown_write(struct ss_tcp *connection);
-/* Release the connection and invalidate its pointer. Close cancels a pending connect. On an established connection,
+/* Release the connection and invalidate its pointer. Close cancels a pending open. On an established connection,
  * TCP sends the queued bytes and then FIN. Close waits for the network task to take the connection back without
  * consuming a notification of the calling task. */
 void ss_tcp_close(struct ss_tcp *connection);

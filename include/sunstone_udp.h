@@ -34,8 +34,8 @@ int ss_udp_send(struct ss_udp *socket, uint32_t address, uint16_t port, const vo
 /* The next datagram, of which data takes at most bytes: its whole length, 0 none yet, -1 the network has ended. A
  * return of 0 has arranged for this task's notification (index 0) when one arrives. An empty datagram is skipped. address and port say who sent it, and may be NULL. */
 long ss_udp_receive(struct ss_udp *socket, void *data, size_t bytes, uint32_t *address, uint16_t *port);
-/* The last use of the socket, after which the pointer is invalid. It waits until the socket has opened and the network task
- * has taken it back, in an OS wait that touches no notification of the calling task. */
+/* The last use of the socket, after which the pointer is invalid. Close cancels a pending open and waits for the network task
+ * to release the socket without consuming a notification of the calling task. */
 void ss_udp_close(struct ss_udp *socket);
 #ifdef __cplusplus
 }
