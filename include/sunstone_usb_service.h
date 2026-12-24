@@ -14,7 +14,7 @@ struct os_usb_service_ops {
     void (*changed)(void *context);
     int (*enter)(void *context);
     void (*leave)(void *context);
-    int (*control)(unsigned port, unsigned lines); /* As configure, for ss_usb_serial_control; configured reports both. */
+    int (*control)(unsigned port, unsigned lines); /* As configure, for ss_usb_serial_control_on; configured reports both. */
     int (*serial_depth)(void *context, unsigned retained);
     void (*cancel)(unsigned port, unsigned config); /* Cancel the pending write (0) or configure/control request (1). */
 };

@@ -325,6 +325,7 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
 {
     /* UINT64_MAX asks for no deadline of the caller's own (sunstone_app.h). The deadline wait refuses UINT64_MAX. */
     if(until==UINT64_MAX)until=OS_NO_DEADLINE_US;
+    else if(until>OS_NO_DEADLINE_US)return SUNSTONE_DEADLINE_ERROR;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.source=source};
     const int is_main=self.task==main_task;
     /* Main already receives every USB hint through os_wake. */

@@ -156,6 +156,7 @@ static void usb_worker(void *unused)
 
     const unsigned both=SS_WAIT_USB|SS_WAIT_SERIAL;
     struct ss_wait_set set=ss_wait_snapshot(both);
+    assert(ss_wait_set_until(set,UINT64_MAX-1)==-1&&!waiters);
     const uint64_t now=host_time_us();
     xTaskNotifyGive(xTaskGetCurrentTaskHandle());
     host_irq_at(now+1000,serial_irq,NULL);
