@@ -198,8 +198,8 @@ from each VGA Bayer frame and packs each
 before submitting the tensor to the NPU. Timing starts at the CSI frame-done interrupt
 or USB frame assembly and includes the wait for the worker. Exposure
 precedes both observations. Sequence gaps and driver drops are separate.
-The published [live timing](../status/latency.md) starts at worker delivery
-and cannot establish the end-to-end bound with queueing.
+The [live result](../status/latency.md) includes queue and handoff time.
+It measures the control path through the RAM command store.
 
 ### Passive cooling with live queues
 

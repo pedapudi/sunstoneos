@@ -33,6 +33,22 @@ to check boot policy, service activation and instance admission separately.
 The [device model](os-device-services.md#device-model) explains what each
 field means. Host checks cover that output. Reading `boot.txt` from a physical card remains untested.
 
+## Device integration
+
+Rebuild applications for the updated camera and CAN records. The
+[application guide](application-guide.md) covers waiting on USB and UART,
+[borrowed I2S periods](i2s.md), [CAN observations](can.md) and USB microphones.
+The [GPIO owner](designs/header-gpio-pwm.md) counts serviced edges without a
+ring and restores timed outputs without client polling. Measure actual pulse
+loss and expiry jitter with a peer. The [ADXL345 example](../sdk/adxl345/README.md)
+needs a physical data-ready interrupt.
+
+[USB Ethernet](status/usb.md) has a modeled CDC ECM driver. Socket calls
+still start Wi-Fi. Separate the existing socket queue from radio startup
+before selecting a wired interface. Keep one lwIP owner and retire its
+users before switching. Check DHCP and a fresh SSH command after link
+recovery. The [inventory](hardware.md#subsystem-expansion) links the issues.
+
 ## Host checks awaiting hardware
 
 Test 1080p60 HDMI with a monitor that advertises it. The DisplayPort
@@ -58,8 +74,8 @@ as an OV5647. Capture works through 2592 × 1944 with the 25 MHz profile.
 Leave the working connection in place. The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
 previously heated in a different orientation. Disconnect power before
 handling either socket. Sensor color bars fill the ten-bit range. The OV5647
-retained [manual exposure and gain](camera.md). The room was dark at
-both 2× and 8× gain. Use a known illuminated target to assess exposure
+retained [manual exposure and gain](camera.md). Automatic exposure
+delivered eight frames without loss and reached 15.5× gain in the dark. Use a known illuminated target to assess exposure
 response before evaluating recognition.
 
 <a id="coordinator-launch-and-capture"></a>
@@ -74,9 +90,11 @@ Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 Port 3-1 proved boot-once. Its independent power-on check remains open.
-On 3-1 the [USB hub](status/usb.md) mounted the XIAO ESP32-S3 serial
-interface on downstream port 2 and the keyboard on port 3 together.
-Test traffic and reattachment through the hub. The direct serial
+On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
+It has no external supply despite reporting self power. The XIAO ESP32-S3
+serial interface mounted on port 2 and the keyboard on port 3 together.
+The runner confirmed source off on return. Check the shared current budget
+before further hub runs. The direct serial
 exchange on 3-3 reset the XIAO. The inventory check leaves it alone.
 Keep default USB power on both boards.
 The [6 W profile](typec.md#bounded-pd-and-displayport-profile) has
@@ -165,8 +183,9 @@ stalled GPU with active DMA still needs proof.
 
 **Sustained concurrency.** [Vision and control](designs/concurrent-accel.md#vision-and-control)
 processed live VGA frames on 3-3 at 60 fps. The slowest result took
-3.903 ms from frame delivery. All 60,000 commands matched replay and
-reached RAM within 80.417 µs. The GPU checked 541,129 jobs. In a
+[4.000 ms from the DMA completion interrupt](status/latency.md), including
+queue and handoff time. All 60,000 commands matched replay and reached RAM
+within 79.542 µs. The GPU checked 541,130 jobs. In a
 [separate run](status/latency.md) on 3-1 all 1,800 results on saved
 1080p scenes matched the simulator. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
 with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy

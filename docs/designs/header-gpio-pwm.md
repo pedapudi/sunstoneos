@@ -7,6 +7,12 @@ Two classes give an application the 40-pin header's PD pads through `include/sun
 - **Pins.** The board description (`drivers/board/orangepi_zero3w.c`) offers header positions 22, 32, 36, 33 and 37: pads PD0 to PD4, whose function 7 is PWM0 channels 0 to 4 (manual tables 18-26 and 18-27, schematic sheet 18). Their other functions are display data lines that the board does not use. The PD bank is supplied at 3.3 V from SWOUT2, the switched output of DCDC1, and the SoC's bank detector reports 3.3 V ([header logic level](../board-wiring.md#the-40-pin-header-uses-33-v-logic)); the service changes no rail.
 - **One owner.** The OS owner task (`os-hio`, core 0) runs every register operation: the pin lease and configuration through the pin manager (`drivers/pinctrl/a733_pins.c`), the PWM0 clock lease and the channel registers. A call sleeps until the owner has run it (1 done, -1 refused); calls from several tasks are served in order (`apps/os/device-owner.h`). A pin is held from open to close and goes back in the state it inherited.
 - **GPIO.** An input, an output, or an edge-interrupt input (function 14) with a pull, a drive strength and, for the output, the first level. The pad's level is read through its data register. A change of pull goes through `a733_pins_set_pull_banked`, which keeps the manager's record of the pin in step: a pull written behind the manager makes the release fail verification and the manager retains the pin.
+- **Timed output.** Set the inactive level at open. `ss_gpio_write_until` returns
+  after the write. The pin owner restores the opening level on expiry or close.
+  A successful ordinary write cancels expiry. A renewal replaces it.
+  This is a software deadline. Scheduling and pin contention can delay it.
+  Use independent protection where a late transition could cause harm.
+  The owner refuses long watch and PWM capture diagnostics during a timed output.
 - **Edge interrupt.** Opening the first edge pin enables the non-secure GPIOD interrupt (INTID 105).
   `ss_gpio_count` returns the number of serviced edges, the latest interrupt entry time in 24 MHz ticks
   and the number of dropped records. Each pending bit counts once. Physical edges can coalesce before

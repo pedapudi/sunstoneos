@@ -11,6 +11,8 @@ peripherals in the host tests attach to the board's TYPEC24. See the
 
 | Operation | Board evidence and scope | Record |
 | --- | --- | --- |
+| [USB microphone](../../include/sunstone_usb_mic.h) | UAC1 mono signed 16-bit input. Host models cover capture, loss, drain, restart at the same rate and unplug during DMA. One isochronous stream. A stopped mic retains the endpoint until detach. Physical input and coexistence with a webcam remain open. | [Host](../../checks/usb-generic-host.c) and [application](../../checks/app-usb-service.c) |
+| [USB Ethernet](../../drivers/usb/host/ecm.h) | Host model only. CDC ECM enumeration, MAC address, carrier loss, bulk echo and address reuse. No OS socket service selects this adapter yet. Stop requires fresh attachment before restart. | [Ring check](../../checks/usb-host-classes.c) |
 | [USB CAN](../can.md) | Host models cover candleLight classic CAN and 64-byte CAN FD with bit rate switching, receive overflow followed by an idle bus, shutdown during a transfer error and four SLCAN adapters. Physical CAN remains open. | [Host checks](../../checks/usb-host-classes.c) |
 | TYPEC16 USB0 device | Port 3-3 completed a 40-byte exchange and returned to responsive FEL with the inherited-ROM takeover mode. The current OS uses the block-reset startup and interrupt-driven service. | [Takeover](../evidence/usb-session-takeover.jsonl) (`usb-session-takeover-r9-v3`), [USB0 platform](../usb-platform.md) |
 | TYPEC24 source switch and idle return | Port 3-1 with the connector empty passed a source-disabled control, a one-second pulse and a ten-second hold. VBUS rose within 6.8 ms and fell within 2.0 ms. In a separate one-second idle sample the Type-C task woke once, the power and host tasks did not wake, and the registered return completed with xHCI still stopped. | [USB evidence](../evidence/usb.jsonl) (`1793571557988499335-8426c3ed`, `1796755470812831084-aaa770a3`) |
@@ -18,7 +20,7 @@ peripherals in the host tests attach to the board's TYPEC24. See the
 | USB 2.0 UVC enumeration and streaming | Port 3-1 with a webcam on TYPEC24 captured 640 × 480 YUYV frames of 614,400 bytes in 230 isochronous slices. The camera listed 34 modes. Continuous MJPEG at 1920 × 1080 and 30 frames/s passed with 1 ms interrupt moderation. Sampled frames decoded. | [USB evidence](../evidence/usb.jsonl) (`1797263931740738906-f156f33a`, `1797266169341284703-50787437`, `1797271593800000911-953551d7`) |
 | UVC disconnect and reattachment | Six returning runs on 3-1 resumed 1920 × 1080 MJPEG after an unplug and replug during streaming. Each reported 60 frames after reattachment, with sequence numbers restarting at 1 and zero slice mismatches or refused releases. The absent interval includes the manual unplug time. | [USB evidence](../evidence/usb.jsonl) (`1797789738527875870-cdafeb12` and the other webcam hotplug entries) |
 | Boot keyboard events | Port 3-1 with the keyboard already attached to TYPEC24 delivered 17 press and release events in order, with zero dropped events, in a returning run. | [USB evidence](../evidence/usb.jsonl) (`1797791610197313000-702ae108`) |
-| USB2 hub, serial and keyboard | The hub on 3-1 reported self power. The host mounted the XIAO ESP32-S3 serial interface on port 2 and the keyboard on port 3 together. Traffic and reattachment through the hub remain open. | [USB evidence](../evidence/usb.jsonl) (`1798084152085069111-043de561`) |
+| USB2 hub, serial and keyboard | The hub on 3-1 has no external supply. It reports self power. The host mounted the XIAO ESP32-S3 serial interface on port 2 and the keyboard on port 3 together. Traffic and reattachment through the hub remain open. | [USB evidence](../evidence/usb.jsonl) (`1798084152085069111-043de561`) |
 
 ## Host and Type-C
 
@@ -27,8 +29,11 @@ selected [OS configuration](../../apps/os/main.c) uses the independent USB2 PHY
 and INTID 187. The FUSB302 classifies the attachment and the GPIO owner
 controls the PL8/SY6280 VBUS switch under independent progress and
 attachment leases. The default is 500 mA. Only the host model has exercised
-the optional 5 V, 1.2 A PD offer. The hub's self-power report says nothing
-about its actual supply or whether it can negotiate PD.
+the optional 5 V, 1.2 A PD offer. The 3-1 hub `17ef:103a` shares the upstream budget
+with its downstream devices. Its USB self-power report disagrees with the
+physical connection. The [inventory run](../evidence/usb.jsonl)
+`1798084152085069111-043de561` verified source off on return. It did
+not measure the current drawn by the hub or its devices.
 The USB2 profile accepts an ordinary sink, a sink with a cable termination
 (Rd/Ra) and the Rd/Rd pattern exercised by the ESP32-S3. Source authority is withdrawn on disconnect or VBUS loss.
 VBUS comparator status alone cannot measure delivered current or establish

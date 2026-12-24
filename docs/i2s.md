@@ -68,6 +68,12 @@ still need a logic analyzer.
 
 ## Continuous playback
 
+Use [`ss_i2s_play_reserve`](../include/sunstone_audio_stream.h) to fill a free
+DMA slot directly. Fill the requested byte count and commit it or cancel the
+reservation before waiting. Commit, cancel and stop invalidate the pointer.
+A late refill can fail if the preceding period has already finished. Stop
+before restarting. Use `ss_i2s_submit` to copy an existing buffer instead.
+
 Call `ss_i2s_submit(&format, pcm, bytes, SS_I2S_PERIOD)` with a multiple of
 eight sample words. Each page reserves space for a silent burst, leaving
 up to 2,040 words at 16 bits or 1,016 words at 32 bits. Choose a period long
