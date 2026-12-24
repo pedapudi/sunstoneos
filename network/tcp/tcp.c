@@ -280,6 +280,11 @@ void stcp_mark_pending(struct stcp_conn *c)
     struct stcp_stack *s = c->stack;
     if (c->pending)
         return;
+    if (s->env.pending && !s->env.pending(s->env.ctx, c)) {
+        /* No socket can drive this handshake. Let the input or connect caller finish cleanup. */
+        stcp_close_with(c, STCP_ERR_MEMORY);
+        return;
+    }
     c->pending = true;
     c->pend_next = NULL;
     c->pend_prev = s->pend_tail;
@@ -288,8 +293,6 @@ void stcp_mark_pending(struct stcp_conn *c)
     else
         s->pend_head = c;
     s->pend_tail = c;
-    if (s->env.pending)
-        s->env.pending(s->env.ctx, c);
 }
 
 struct stcp_conn *stcp_pending(struct stcp_stack *s) { return s->pend_head; }

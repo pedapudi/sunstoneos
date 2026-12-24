@@ -50,14 +50,15 @@ void stcp_params_default(struct stcp_params *p);
 
 /* What a stack needs from its environment. alloc returns zeroed memory or NULL. event, which may be NULL, reports
  * STCP_EV_* changes of a connection, once per change. pending, which may be NULL, is called when a connection gains
- * something to send, so a caller that schedules output itself need not poll stcp_pending. ring_alloc and ring_release,
+ * something to send, so a caller that schedules output itself need not poll stcp_pending. Return false if the first
+ * send cannot allocate the socket. TCP closes the connection and releases any listener slot. ring_alloc and ring_release,
  * which may be NULL, allocate the TX and RX rings, for a caller that shares them with an application; without them
  * the rings come from alloc. */
 struct stcp_env {
     void *(*alloc)(void *ctx, size_t bytes);
     void (*release)(void *ctx, void *memory, size_t bytes);
     void (*event)(void *ctx, struct stcp_conn *c, unsigned events);
-    void (*pending)(void *ctx, struct stcp_conn *c);
+    bool (*pending)(void *ctx, struct stcp_conn *c);
     void *(*ring_alloc)(void *ctx, size_t bytes);
     void (*ring_release)(void *ctx, void *memory, size_t bytes);
     void *ctx;
