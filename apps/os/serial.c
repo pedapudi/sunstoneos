@@ -477,7 +477,7 @@ static int run(unsigned op,const struct call *c)
     const unsigned phase=atomic_load_explicit(&p->phase,memory_order_acquire);
     switch(op){
     case CALL_OPEN:
-        if(phase==OPEN)return 1;
+        if(phase==OPEN)return memcmp(&p->format,c->format,sizeof p->format)?-1:1;
         if(phase!=CLOSED)return -1;
         p->format=*c->format;p->wire=c->wire;
         open_port(p,c->port);

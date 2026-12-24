@@ -1,9 +1,9 @@
 # Capture ADXL345 acceleration on the 40-pin header
 
 Add `sdk/adxl345/adxl345.c` to the application's `SOURCES` and its directory
-to `INCLUDE_DIRECTORIES`. One application task needs exclusive use of TWI0
-and pin 36 for the call. Both must start closed because reopening a shared
-pin or controller can reuse its configuration and closing it ends that use.
+to `INCLUDE_DIRECTORIES`. The capture task claims TWI0 and pin 36 before
+writing sensor registers. It fails if either is already open. Keep other
+tasks off both resources until the call returns.
 
 ## Connect a 3.3 V ADXL345 module with power disconnected
 

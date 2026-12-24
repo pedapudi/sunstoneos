@@ -27,8 +27,12 @@ struct ss_gpio_config {
 };
 /* The pin, the function the config asks for, and any requested event store from the memory ledger (read-write for the
  * application). -1 if the header position is not offered, another class holds the pin, or its inherited state is not one the OS
- * can restore, or the ledger cannot supply the requested event storage. Repeating it on an open pin returns 1. */
+ * can restore, or the ledger cannot supply the requested event storage. On an open pin, only an identical
+ * configuration returns 1. This preserves the event ring, output level and any pending deadline.
+ * The comparison uses the current pull and the opening level. One close releases the pin. */
 int ss_gpio_open(unsigned header, const struct ss_gpio_config *config);
+/* Like open, but returns -1 for any open pin. Use this when a library will close the pin itself. */
+int ss_gpio_claim(unsigned header, const struct ss_gpio_config *config);
 /* The pad's level (0 or 1) through the pin's data register: an input or edge pin reads the pad, an output pin the level it
  * drives. Returns 1 and the level in *level. */
 int ss_gpio_read(unsigned header, unsigned *level);

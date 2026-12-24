@@ -150,10 +150,13 @@ enum a733_pins_result a733_pins_set_pull_banked(struct a733_pins *pins,const str
     unsigned bank,unsigned pin,unsigned pull,uint64_t t)
 {(void)pins;(void)lease;(void)bank;(void)pin;(void)pull;(void)t;abort();}
 
+static uint32_t pcr,ppr;
 uint32_t os_owner_rd(uintptr_t a)
 {
     if(a==bank_base(A733_PIN_D)+0x54)return pending;
     if(a==bank_base(A733_PIN_D)+0x10)return ticks>=gpio_rise?BIT(9):0;
+    if(a==PCR(0))return pcr;
+    if(a==PPR(0))return ppr;
     if(a==CER)return cer;
     if(a==CIER)return cier;
     if(a==CISR)return ticks>=fall_at?BIT(1):0;
@@ -163,7 +166,9 @@ uint32_t os_owner_rd(uintptr_t a)
 }
 void os_owner_wr(uintptr_t a,uint32_t v)
 {
-    if(a==CER)cer=v;
+    if(a==PCR(0))pcr=v;
+    else if(a==PPR(0))ppr=v;
+    else if(a==CER)cer=v;
     else if(a==CIER)cier=v;
     else if(a==bank_base(A733_PIN_D)+0x54)pending&=~v;
 }
@@ -202,7 +207,7 @@ int main(void)
     /* The events are a ring the application takes from. Four places: the first four edges are recorded and the next two
      * are lost, because the application has taken none. */
     cfg.events=4;available_bytes=4*sizeof(struct ss_gpio_event);
-    assert(ss_gpio_open(10,&cfg)==1&&edge_bytes==available_bytes);
+    assert(ss_gpio_claim(10,&cfg)==1&&edge_bytes==available_bytes);
     struct ss_gpio_event event;
     uint32_t lost;
     for(unsigned i=0;i<6;++i){
@@ -210,6 +215,8 @@ int main(void)
         ss_pin_wait(ss_pin_events(),5000);
         assert(publications==i+1);
     }
+    assert(ss_gpio_claim(10,&cfg)==-1&&ss_gpio_open(10,&cfg)==1);
+    assert(ss_gpio_open(10,&(struct ss_gpio_config){.mode=SS_GPIO_EDGE,.edge=SS_GPIO_BOTH})==-1);
     assert(ss_gpio_lost(10,&lost)==1&&lost==2);
     struct ss_gpio_tally tally;
     assert(ss_gpio_count(10,&tally)==1&&tally.edges==6&&tally.lost==2&&tally.last_ticks==ticks-tick_step);
@@ -274,8 +281,12 @@ int main(void)
     assert(ss_gpio_open(10,&cfg)==-1&&edge_bytes==(uint64_t)cfg.events*sizeof(event));
 
     atomic_store(&slots[0].phase,PWM_OPEN);
-    slots[0].flags=SS_PWM_CAPTURE;
-    slots[0].prescale=32;
+    slots[0].pwm.flags=SS_PWM_CAPTURE;
+    const struct ss_pwm_config wave={85000000,42500000,SS_PWM_CAPTURE};
+    assert(ss_pwm_set(1,wave.period_ns,wave.duty_ns)==1&&slots[0].prescale==32);
+    assert(ss_pwm_open(1,&wave)==1);
+    assert(ss_pwm_open(1,&(struct ss_pwm_config){wave.period_ns,wave.duty_ns+1,wave.flags})==-1);
+    assert(ss_pwm_open(1,&(struct ss_pwm_config){wave.period_ns,wave.duty_ns,0})==-1);
     ticks=0;fall_at=500000;rise_at=600000;
     struct ss_pwm_capture result;
     assert(ss_pwm_capture(1,&result,700000)==1&&result.status==0&&result.low_lock==3125&&!result.cier);
@@ -293,6 +304,8 @@ int main(void)
     assert(ss_gpio_open(6,&output)==1);
     assert(ss_gpio_write_until(6,1,100)==-1&&!levels_out);
     assert(ss_gpio_write_until(6,0,300)==1&&ss_gpio_write_until(6,0,500)==1);
+    assert(ss_gpio_open(6,&(struct ss_gpio_config){.mode=SS_GPIO_OUTPUT})==-1);
+    assert(ss_gpio_open(6,&output)==1&&!levels_out);
     busy_pins=1;
     assert(ss_gpio_write_until(6,1,120)==-1&&!levels_out);
     assert(ss_gpio_watch(6,edges,2,1000,&taken)==-1);

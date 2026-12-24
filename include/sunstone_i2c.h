@@ -80,9 +80,11 @@ struct ss_i2c_info {
  * takes the clock lease and the pin lease, releases the controller from reset,
  * programs the rate and unmasks the interrupt. -1 if the bus is not offered,
  * the rate is above 400 kHz, or the controller or its pins are not in the
- * state the OS expects. Repeating it on an open bus returns 1
- * and does nothing. */
+ * state the OS expects. On an open bus, only the same requested rate
+ * returns 1. One close releases the bus. */
 int ss_i2c_open(unsigned bus, uint32_t rate_hz);
+/* Like open, but returns -1 for any open bus. Use this when a library will close the bus itself. */
+int ss_i2c_claim(unsigned bus, uint32_t rate_hz);
 /* Start a transfer: 1 started, 0 the bus still has a transfer or an uncollected
  * result, -1 refused (invalid list, closed bus, service stopping or bus busy
  * without a normal STOP). After timeout, lost arbitration, bus error or

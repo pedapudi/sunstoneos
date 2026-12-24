@@ -38,7 +38,7 @@ struct ss_serial_format {
  * offered, normal mode is asked where the header pins are not offered, the ring size is not a power of two up to 2^24, the
  * baud rate cannot be made within 5000 ppm from the 24 MHz reference, the memory ledger cannot serve the ring and the trace,
  * or the controller or its pins are not in the state the OS expects.
- * Repeating it on an open port returns 1 and does nothing. */
+ * On an open port, only an identical format returns 1. One close releases the port. */
 int ss_serial_open(unsigned port, const struct ss_serial_format *format);
 
 enum ss_serial_tx_status { SS_SERIAL_TX_OK = 1, SS_SERIAL_TX_TIMEOUT = 2, SS_SERIAL_TX_FAULT = 3 };
