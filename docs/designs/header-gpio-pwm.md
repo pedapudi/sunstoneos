@@ -8,8 +8,11 @@ Two classes give an application the 40-pin header's PD pads through `include/sun
 - **One owner.** The OS owner task (`os-hio`, core 0) runs every register operation: the pin lease and configuration through the pin manager (`drivers/pinctrl/a733_pins.c`), the PWM0 clock lease and the channel registers. A call sleeps until the owner has run it (1 done, -1 refused); calls from several tasks are served in order (`apps/os/device-owner.h`). A pin is held from open to close and goes back in the state it inherited.
 - **GPIO.** An input, an output, or an edge-interrupt input (function 14) with a pull, a drive strength and, for the output, the first level. The pad's level is read through its data register. A change of pull goes through `a733_pins_set_pull_banked`, which keeps the manager's record of the pin in step: a pull written behind the manager makes the release fail verification and the manager retains the pin.
 - **Edge interrupt.** Opening the first edge pin enables the non-secure GPIOD interrupt (INTID 105).
-  The handler acknowledges each pending leased pin and records its timestamp and level in the pin’s ring.
-  A full ring counts the edge as lost. The handler then advances one shared count and wakes every task
+  `ss_gpio_count` returns the number of serviced edges, the latest interrupt entry time in 24 MHz ticks
+  and the number of dropped records. Each pending bit counts once. Physical edges can coalesce before
+  the handler runs, so the maximum usable pulse rate still needs measurement. With `events = 0` the pin
+  needs no ring. Otherwise the handler queues timestamp and level while space remains. A full ring drops
+  the record and still counts the edge. The handler then advances one shared count and wakes every task
   in `ss_pin_wait`. Each task rechecks the pins it needs. The host model covers simultaneous waits by
   the main task and a worker. Physical timing for that case remains open.
 - **PWM.** `ss_pwm_open` rounds the period and active time to the 24 MHz tick with a prescale of 1 to 256 and 1 to 65535 steps (83 ns to 699 ms), takes the PWM0 clock lease (the controller as a whole, while any channel is open) and releases the gate and reset to the state they had when the last channel closes. The channel is programmed with its clock gate open, the pad takes function 7 with the channel disabled, then the channel starts. `ss_pwm_set` changes the period and active time in place. `ss_pwm_info` reports what was programmed and the registers as read back.

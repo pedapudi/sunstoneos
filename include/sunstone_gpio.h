@@ -23,9 +23,9 @@ struct ss_gpio_config {
     uint32_t drive;     /* 0 to 3, the pad's drive strength code */
     uint32_t level;     /* the first output level, for SS_GPIO_OUTPUT */
     uint32_t edge;      /* enum ss_gpio_edge_kind, for SS_GPIO_EDGE */
-    uint32_t events;    /* edge events the ring holds (ss_gpio_event), for SS_GPIO_EDGE; at least 1 */
+    uint32_t events;    /* SS_GPIO_EDGE ring capacity. Zero counts edges without allocating a ring. */
 };
-/* The pin, the function the config asks for, and for an edge pin the event store from the memory ledger (read-write for the
+/* The pin, the function the config asks for, and any requested event store from the memory ledger (read-write for the
  * application). -1 if the header position is not offered, another class holds the pin, or its inherited state is not one the OS
  * can restore, or the ledger cannot supply the requested event storage. Repeating it on an open pin returns 1. */
 int ss_gpio_open(unsigned header, const struct ss_gpio_config *config);
@@ -45,6 +45,12 @@ int ss_gpio_write(unsigned header, unsigned level);
 int ss_gpio_write_until(unsigned header, unsigned level, uint64_t until_us);
 /* Change the pull of an input or edge pin: with nothing driving the pad, the pad follows the pull. */
 int ss_gpio_pull(unsigned header, unsigned pull);
+/* Snapshot an open SS_GPIO_EDGE pin without consuming records. Each pending bit serviced since open
+ * counts once. Multiple physical transitions can share one pending bit. The last interrupt entry time
+ * uses the 24 MHz system counter. All fields start at zero. A full ring still updates edges and last_ticks.
+ * lost counts dropped records and stays zero when no ring was requested. */
+struct ss_gpio_tally { uint64_t edges, last_ticks, lost; };
+int ss_gpio_count(unsigned header, struct ss_gpio_tally *tally);
 /* One edge: the system counter (24 MHz) in the interrupt handler, and the pad's level when the handler read the status. */
 struct ss_gpio_event {
     uint64_t ticks;
@@ -52,11 +58,11 @@ struct ss_gpio_event {
     uint32_t sequence;   /* the number of the event since open, from 0 */
 };
 /* Take event number index (from 0, in the order the edges came) from the ring of the open edge pin: 1 filled, 0 no such event yet,
- * -1 not open, not an edge pin, or that event was already taken. Taking an event gives its place, and the place of every
+ * -1 if the pin has no open ring or the event was already taken. Taking an event gives its place, and the place of every
  * event before it, back to the ring, so edges are recorded for as long as the application takes them; read the events in order
  * (index, index + 1, ...). An application that skips ahead discards the events it skipped. */
 int ss_gpio_event(unsigned header, uint32_t index, struct ss_gpio_event *event);
-/* Edges lost since open because the ring already held `events` edges that the application had not taken. */
+/* Low 32 bits of the dropped record count. Returns -1 without an open ring. */
 int ss_gpio_lost(unsigned header, uint32_t *lost);
 /* A pad watch samples the initial level and each change in the caller's array of count entries. The owner stops when the array
  * fills, window_us elapses, or the service shuts down. *taken receives the number stored.
