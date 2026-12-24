@@ -1,0 +1,76 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Use TinyUSB's Type I descriptor parser, asynchronous controls and capture
+ * FIFO (MIT, sources.lock.json#tinyusb). The USB task owns all class calls. */
+#include "uac.h"
+#include "tusb.h"
+
+static struct {
+    enum { IDLE, STARTING, RUNNING, STOPPING, FAILED } state;
+    uint8_t index, stream;
+    unsigned unread;
+    bool loss;
+} mic;
+
+int usb_audio_start(uint8_t index, uint32_t rate)
+{
+    if (mic.state != IDLE || !rate || !tuh_audio_mounted(index)) return -1;
+    for (uint8_t s = 0; s < tuh_audio_stream_count(index); ++s) {
+        for (uint8_t i = 0; i < tuh_audio_config_count(index, s); ++i) {
+            tuh_audio_stream_config_t c;
+            if (!tuh_audio_config_get(index, s, i, &c) || c.dir != TUH_AUDIO_STREAM_CAPTURE ||
+                c.format != TUH_AUDIO_FORMAT_S16_LE || c.channels != 1 || c.sample_rate != rate) continue;
+            uint8_t active = tuh_audio_active_config(index, s);
+            if (active == TUSB_INDEX_INVALID_8) {
+                if (!tuh_audio_configure(index, s, i)) return -1;
+            } else if (active != i) return -1;
+            if (!tuh_audio_start(index, s)) return -1;
+            mic.index = index;
+            mic.stream = s;
+            mic.unread = 0;
+            mic.loss = false;
+            mic.state = STARTING;
+            return 1;
+        }
+    }
+    return -1;
+}
+
+void tuh_audio_event_cb(uint8_t index, uint8_t stream, tuh_audio_event_t event, tusb_xfer_result_t result)
+{
+    if (index != mic.index || stream != mic.stream || mic.state == IDLE) return;
+    if (result != XFER_RESULT_SUCCESS || event == TUH_AUDIO_EVENT_XFER_FAILED) mic.state = FAILED;
+    else if (event == TUH_AUDIO_EVENT_START_COMPLETE) mic.state = RUNNING;
+    else if (event == TUH_AUDIO_EVENT_STOP_COMPLETE) mic.state = IDLE;
+}
+
+void tuh_audio_umount_cb(uint8_t index)
+{
+    if (index == mic.index) mic.state = IDLE;
+}
+
+void tuh_audio_capture_cb(uint8_t index, uint8_t stream, uint16_t bytes)
+{
+    if (mic.state != RUNNING || index != mic.index || stream != mic.stream || mic.loss) return;
+    /* TinyUSB truncates partial frames and overwrites old frames when full.
+     * Neither may appear to the reader as a continuous recording. */
+    mic.unread += bytes / sizeof(int16_t);
+    mic.loss = bytes % sizeof(int16_t) || mic.unread > CFG_TUH_AUDIO_STREAM_BUFSIZE / sizeof(int16_t);
+}
+
+int usb_audio_read(int16_t *samples, unsigned capacity)
+{
+    if (!samples || !capacity) return -1;
+    if (mic.state == STARTING) return 0;
+    if (mic.state != RUNNING || mic.loss) return -1;
+    unsigned n = tuh_audio_read(mic.index, mic.stream, samples, capacity);
+    mic.unread -= n;
+    return (int)n;
+}
+
+int usb_audio_stop(void)
+{
+    if (mic.state == IDLE) return 1;
+    if (mic.state == FAILED) return -1;
+    if (mic.state == RUNNING && tuh_audio_stop(mic.index, mic.stream)) mic.state = STOPPING;
+    return 0;
+}
