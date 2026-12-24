@@ -61,6 +61,7 @@ struct ss_display_info {
     uint32_t pixel_hz, format;
     uint32_t edid_bytes, edid_modes, edid_hdmi;
     uint32_t flips, flip_us, vblanks, underflows;
+    uint32_t edid_lpcm48_stereo; /* HDMI sink advertises 48 kHz stereo 16-bit PCM */
 };
 int ss_display_info(unsigned output, struct ss_display_info *);
 

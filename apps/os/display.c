@@ -86,7 +86,7 @@ static struct {
     uint32_t dcxo_hz;
     struct ss_display_info info;
     struct sunstone_display_mode modes[MODES];
-    unsigned mode_count, pcm_supported;
+    unsigned mode_count;
     const struct sunstone_display_mode *active;
     uint32_t bytes_per_pixel, frame_us, blank_us, command_iova;
     /* Hold every mapped allocation until the DE is reset and detached. */
@@ -294,7 +294,7 @@ static int hdmi_up(void)
 }
 static void forget_sink(void)
 {
-    hd.mode_count=hd.pcm_supported=0;
+    hd.mode_count=hd.info.edid_lpcm48_stereo=0;
     hd.info.edid_bytes=hd.info.edid_modes=hd.info.edid_hdmi=0;
 }
 static int connected(void)
@@ -359,7 +359,7 @@ static int read_edid(void)
         if(r==SUNSTONE_EDID_OK)r=sunstone_display_edid_block(data,b,&info,visit,NULL);
         if(r!=SUNSTONE_EDID_OK){forget_sink();return note(F_EDID,0x100u*b+(uint32_t)-r);}
     }
-    hd.pcm_supported=info.lpcm48_stereo;
+    hd.info.edid_lpcm48_stereo=info.hdmi&&info.lpcm48_stereo;
     hd.info.edid_bytes=blocks*SUNSTONE_EDID_BLOCK_BYTES;
     hd.info.edid_modes=(uint32_t)info.mode_count;hd.info.edid_hdmi=info.hdmi;
     /* The vendor block may follow the timings. RGB8 uses one TMDS clock per pixel. */
@@ -806,7 +806,7 @@ static int set_mode_op(void *p)
     if(!(phy&2))forget_sink();
     if(!(lock&1)||(phy&3)!=3||(tv&0x60000000)){off_all();return note(F_START,(lock&1)|(phy&3)<<1|(tv>>29&3)<<3)-1;}
     if(!hfield(0x1018,3,1)){off_all();return note(F_START,0x20)-1;}   /* clear AV mute */
-    if(hd.pcm_supported)atomic_store_explicit(&sampler,PCM_READY,memory_order_release);
+    if(hd.info.edid_lpcm48_stereo)atomic_store_explicit(&sampler,PCM_READY,memory_order_release);
     return 1;
 }
 static int show_op(void *p)

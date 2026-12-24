@@ -1,9 +1,11 @@
 /* Display test: list the outputs through the OS service (include/sunstone_display_service.h), read the modes of the
  * first connected one, set its preferred mode (else its first) in XRGB8888, show colour bars in two frames that
- * alternate for a few flips, turn the output off, and report what it found and how long each flip took. The report is
+ * alternate for a few flips, play optional HDMI audio, turn the output off, and report what it found. The report is
  * the record below, which the host decodes by its layout; a board with nothing connected reports that and finishes. */
 #include "sunstone_app.h"
+#include "sunstone_audio_stream.h"
 #include "sunstone_display_service.h"
+#include <errno.h>
 
 void display_test_main(void);
 void display_test_init(void);
@@ -11,7 +13,7 @@ void display_test_init(void);
 #define MODES 8u
 #define FLIPS 8u
 struct report {
-    uint64_t magic;                                  /* "DISPLAY1" */
+    uint64_t magic;                                  /* "DISPLAY2" */
     int32_t outputs_status, modes_status, set_status, off_status, memory_status, info_status;
     struct ss_display_output outputs[SS_DISPLAY_OUTPUTS];
     int32_t output;                                  /* the output used, -1 none connected */
@@ -20,6 +22,8 @@ struct report {
     uint64_t show_ticks[FLIPS], set_ticks, off_ticks;
     struct ss_display_info info;
     int32_t release_status;                          /* 1 unattempted, else ss_memory_status */
+    int32_t audio_status;                            /* 0 skipped, 1 drained, -1 failed */
+    uint64_t audio_frames;                           /* stereo frames queued */
 };
 static struct report report;
 const uint32_t ss_result_bytes = sizeof(struct report);
@@ -40,9 +44,47 @@ static void bars(uint32_t *p, unsigned width, unsigned height, unsigned shift)
             p[(size_t)y * width + x] = x < 2 || y < 2 || x + 2 >= width || y + 2 >= height ? 0 :
                 colour[(x * 8u / width + shift) & 7u];
 }
+/* Keep the bars on screen until the last stereo frame drains. A wait
+ * after each commit signals either a free slot or final completion. */
+static int play_pcm(unsigned output)
+{
+    const int fd = ss_file_open("/input/pcm", SS_FILE_READ);
+    if(fd < 0) return fd == -ENOENT ? 0 : -1;
+    const size_t period = SS_I2S_PERIOD_WORDS * sizeof(int16_t);
+    uint64_t left;
+    int status = -1;
+    if(ss_display_info(output, &report.info) != 1 || !report.info.edid_lpcm48_stereo ||
+       ss_file_fstat(fd, &left, NULL) || !left || left % 4u) goto close;
+    while(left) {
+        const size_t bytes = left > period ? period : (size_t)left;
+        const enum ss_i2s_part part = left > period ? SS_I2S_PERIOD :
+                                      report.audio_frames ? SS_I2S_LAST : SS_I2S_CLIP;
+        void *pcm;
+        if(ss_hdmi_audio_reserve(bytes, part, &pcm) != 1) {
+            if(!report.audio_frames) goto close;
+            goto stop;
+        }
+        if(ss_file_read(fd, UINT64_MAX, pcm, bytes) != (long)bytes || ss_i2s_play_commit() != 1) goto stop;
+        left -= bytes;
+        report.audio_frames += bytes / 4u;
+        if(ss_i2s_wait_until(ss_counter_ticks() / 24u + 1500000u) != 1) goto stop;
+        ss_progress();
+    }
+    if(ss_i2s_play_done() == 1) {
+        status = 1;
+        goto close;
+    }
+stop:
+    /* Stop also cancels an outstanding slot after a short read. */
+    ss_progress();
+    if(ss_i2s_play_stop() == 0 && ss_i2s_wait_until(ss_counter_ticks() / 24u + 1500000u) == 1)
+        (void)ss_i2s_play_stop();
+close:
+    return ss_file_close(fd) ? -1 : status;
+}
 void display_test_main(void)
 {
-    report.magic = UINT64_C(0x3159414c50534944);
+    report.magic = UINT64_C(0x3259414c50534944);
     report.output = -1;
     report.release_status = 1;
     report.outputs_status = ss_display_outputs(report.outputs);
@@ -80,6 +122,7 @@ void display_test_main(void)
         report.show_ticks[i] = ss_counter_ticks() - t;
         ss_progress();
     }
+    if(report.show_status[FLIPS - 1] == 1) report.audio_status = play_pcm(output);
     t = ss_counter_ticks();
     report.off_status = ss_display_off(output);
     report.off_ticks = ss_counter_ticks() - t;

@@ -10,6 +10,7 @@ from host_rtos import KERNEL
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['apps/os/display-audio.h', 'apps/os/display-audio-if.h',
+                'include/sunstone_audio_stream.h', 'include/sunstone_app.h', 'include/sunstone_storage.h',
                 'drivers/display/sunstone_connector.c', 'drivers/display/a733_display_modes.c',
                 'drivers/display/a733_dsi_phy.c', 'drivers/display/a733_dsi_video.c', 'drivers/display/a733_tcon_lcd.c',
                 'include/a733_display_modes.h', 'include/a733_dsi_phy.h', 'include/a733_dsi_video.h', 'include/a733_tcon_lcd.h',

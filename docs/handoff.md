@@ -59,8 +59,9 @@ recovery cases. The [inventory](hardware.md#subsystem-expansion) links the issue
 
 ## Host checks awaiting hardware
 
-Test 1080p60 HDMI with a sink advertising stereo 48 kHz PCM. Verify
-[playback and drain](i2s.md). The display service checks configured DSI
+Run [display-test with PCM input](i2s.md#hdmi-output) on a 1080p60 HDMI
+sink advertising stereo 48 kHz PCM. Check both channels and the end of
+the recording at the receiver. The display service checks configured DSI
 timings and reads DisplayPort hot plug without revoking USB on stale
 status. Both outputs still need board bindings and scanout.
 

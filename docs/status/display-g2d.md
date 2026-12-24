@@ -58,8 +58,10 @@ stream with signed 16-bit samples. The DMA task borrows the sampler only
 when the sink advertises compatible audio. Flips may continue. Stop playback
 before changing modes or turning video off. If either task detects unplug,
 the display service blocks new flips and keeps the frames until the sampler
-returns and video shutdown succeeds. The host model checks mute, clock
-gating and unplug during playback. Audio at a sink needs a physical test.
+returns and video shutdown succeeds. The host model checks audio packet
+transmission enables, mute, clock gating and unplug during playback.
+Use [the display test with PCM input](../i2s.md#hdmi-output) to verify
+the signal and the end of playback at a receiver.
 
 ## G2D
 

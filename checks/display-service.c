@@ -170,6 +170,7 @@ void os_owner_wr8(uintptr_t a,uint8_t v)
     const unsigned o=(unsigned)(a-HDMI);
     switch(o){
     case 0x105:case 0x108:hdmi_b[o]&=(uint8_t)~v;return;
+    case 0x3205:hdmi_b[o]=(v&0xf0)|1;return; /* Hardware supplies CTS[19:16]. */
     case 0x7e04:{
         const unsigned at=(v==2?hdmi_b[0x7e0a]*256u:0u)+hdmi_b[0x7e01];
         assert(hdmi_b[0x7e00]==0x50&&hdmi_b[0x7e08]==0x30&&hdmi_b[0x7e0c]==221&&hdmi_b[0x7e0e]==245);
@@ -478,6 +479,50 @@ static jmp_buf app_done;
 static unsigned releases;
 uint64_t ss_counter_ticks(void){return now_us*24u;}
 void ss_progress(void){}
+/* Supply two periods and a single-frame tail. The DMA owner has its
+ * own model. Here its commit and drain drive the real HDMI sampler. */
+static int pcm_present,pcm_active;
+static unsigned pcm_parts;
+static int16_t slot[SS_I2S_PERIOD_WORDS];
+int ss_file_open(const char *path,unsigned flags)
+{
+    assert(!strcmp(path,"/input/pcm")&&flags==SS_FILE_READ);
+    return pcm_present?3:-ENOENT;
+}
+int ss_file_fstat(int fd,uint64_t *bytes,int *directory)
+{
+    assert(fd==3&&!directory);
+    *bytes=2*sizeof slot+4;
+    return 0;
+}
+long ss_file_read(int fd,uint64_t offset,void *data,size_t bytes)
+{
+    assert(fd==3&&offset==UINT64_MAX&&data==slot&&bytes==(pcm_parts<2?sizeof slot:4));
+    return (long)bytes;
+}
+int ss_file_close(int fd){assert(fd==3&&!pcm_active);return 0;}
+int ss_hdmi_audio_reserve(size_t bytes,enum ss_i2s_part part,void **pcm)
+{
+    assert(pcm_parts<3&&bytes==(pcm_parts<2?sizeof slot:4));
+    assert(part==(pcm_parts<2?SS_I2S_PERIOD:SS_I2S_LAST));
+    *pcm=slot;
+    return 1;
+}
+int ss_i2s_play_commit(void)
+{
+    if(!pcm_parts)pcm_active=os_display_audio_start()==1&&os_display_audio_unmute()==1;
+    assert(pcm_active&&hd.on);
+    ++pcm_parts;
+    return 1;
+}
+int ss_i2s_wait_until(uint64_t deadline)
+{
+    assert(pcm_active&&deadline>now_us);
+    if(pcm_parts==3){assert(os_display_audio_stop()==1);pcm_active=0;}
+    return 1;
+}
+int ss_i2s_play_done(void){return pcm_parts==3&&!pcm_active;}
+int ss_i2s_play_stop(void){assert(0);return -1;}
 int ss_memory_acquire(uint64_t bytes,unsigned access,void **base)
 {
     assert(bytes<=sizeof app_memory&&access==(SS_MEMORY_READ|SS_MEMORY_WRITE));
@@ -825,7 +870,10 @@ int main(void)
      * An unplug seen by DMA remains visible to video across replug. */
     edid[131]|=0x40;sum_block(edid+128);
     assert(ss_display_set_mode(0,&p720,SS_DISPLAY_RGB565)==1);
+    assert(hdmi_b[0x10e3]==6);
+    hdmi_b[0x10b7]=12; /* GCP and AVI scheduling must survive playback. */
     assert(os_display_audio_start()==1&&os_display_audio_healthy()==1);
+    assert(hdmi_b[0x10e3]==15&&hdmi_b[0x10b7]==15);
     assert(hdmi_b[0x4001]==0x60&&hdmi_b[0x1063]==0xf0&&hdmi_b[0x3101]==16);
     assert(os_display_audio_unmute()==1&&hdmi_b[0x1063]==0);
     assert(hdmi_b[0x3201]==0x18&&hdmi_b[0x3200]==0&&hdmi_b[0x1025]==0x10);
@@ -837,6 +885,7 @@ int main(void)
     hpd_level=1;
     assert(ss_display_show(0,frames[0],2560)==-1&&buffer_holds==1);
     assert(os_display_audio_stop()==1&&hdmi_b[0x4001]==0x68&&hdmi_b[0x1063]==0xf0);
+    assert(hdmi_b[0x10e3]==6&&hdmi_b[0x10b7]==12);
     assert(!os_display_audio_start()&&ss_display_off(0)==1&&!buffer_holds);
     check_down();
     /* The display cannot close over an unreturned sampler at OS stop. */
@@ -936,13 +985,18 @@ int main(void)
     run_app();
     assert(report.output==-1&&!report.info.fault&&!releases);
     hpd_level=1;
+    edid[131]|=0x40;sum_block(edid+128);
+    pcm_present=1;
     run_app();
+    assert(report.info.edid_lpcm48_stereo&&report.audio_status==1&&report.audio_frames==sizeof slot/2+1);
     assert(report.output==0&&report.info.flips==FLIPS&&!report.info.fault&&report.off_status==1);
     assert(sunstone_display_mode_equal(&report.chosen,&p1080)&&report.info.pixel_hz==147875000);
     assert(report.release_status==SS_MEMORY_OK&&releases==1);
     check_down();
+    pcm_present=0;
     fail_detach=1;
     run_app();
+    assert(!report.audio_status&&!report.audio_frames);
     assert(report.off_status==-1&&report.info.fault==F_DETACH&&report.release_status==1);
     assert(releases==1&&buffer_holds==1);
     fail_detach=0;

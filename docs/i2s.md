@@ -75,6 +75,7 @@ still need a logic analyzer.
 ## HDMI output
 
 Start HDMI video on a monitor that advertises 48 kHz stereo 16-bit PCM.
+After reading the modes, check `ss_display_info.edid_lpcm48_stereo`.
 Call [`ss_hdmi_audio_reserve(bytes, part, &pcm)`](../include/sunstone_audio_stream.h)
 for each clip or period. Fill the slot with interleaved left and right
 signed 16-bit little-endian samples. Use the same commit, wait, completion
@@ -87,6 +88,13 @@ and clock lock when it services playback. A refused or lost sink causes
 `ss_i2s_play_done()` to return −1. Stop playback before changing the mode
 or retrying. Success confirms DMA retirement and an empty I2S3 FIFO.
 A receiver must verify the last frame and audible output.
+
+The [display test](../apps/display-test/main.c) plays a raw, headerless
+recording with `--input pcm=PATH`. Supply 48 kHz stereo S16LE. The app
+keeps the final colour bars on screen while it streams the file through
+the two playback slots. Omit the file for video alone. The `DISPLAY2`
+report gives the number of stereo frames queued in `audio_frames`.
+`audio_status` is 1 after drain, 0 if skipped or −1 on failure.
 
 ## Continuous playback
 
