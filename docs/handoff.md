@@ -102,9 +102,9 @@ DRAM contract. Preserve failed instances and their evidence for recovery.
 Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
-Port 3-1 has a replacement microSD. Its identity, capacity and contents
-are unknown. The boot-once result and write approval belong to the
-removed card. The active scratch registry has no assignment for 3-1.
+The owner approved writes to the [replacement card on 3-1](status/storage.md).
+Its FAT32 partition overlaps the boot area. The runner has no active
+write assignment for this card.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -310,9 +310,9 @@ descriptor. Verify retirement on hardware. Reserved IDST bits cannot prove it.
    packet length is known. A zero count on a loss marker means unknown.
    [Transcript differences](status/mimus.md#transcript-differences) remain open.
 3. **Prepare the runner before any bench card write.** The daemon and client
-   need the same [admission policy](board-runner.md). Identify the replacement
-   on 3-1 read-only. The 122,138,624 sectors in `1797185256246359072-42140fbf`
-   and the 395-sector restore file belong to the removed card.
+   need the same [admission policy](board-runner.md). The 34-sector capture on 3-1
+   identifies the replacement. The 395-sector restore file belongs to
+   the removed card.
    Port 3-3 reported 61,067,264 sectors in `1797798549385605862-42dd51be`.
    Its 589-sector restore file omits FAT32. Preserve a [verified full
    backup](boot-slots.md) of the target card before writes.

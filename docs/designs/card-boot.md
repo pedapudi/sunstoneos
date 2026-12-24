@@ -420,8 +420,8 @@ back to the other.
 ### Port 3-1's card
 
 The 64 GB card removed from port 3-1 held the layout below. It reported
-122,138,624 sectors. The [replacement](../status/storage.md) has no verified
-layout, backup or scratch assignment.
+122,138,624 sectors. The [replacement](../status/storage.md) has a
+different layout. Its FAT32 partition overlaps both slot headers.
 
 Before setup, a read-only capture of 16,193 sectors in one run
 (`1796800199025383213-1a37d087`, 2026-12-08) found an MBR with one FAT32
@@ -557,8 +557,8 @@ milestone from the target counter's stage-2 handoff.
   a higher generation, so the other slot remains the fallback.
 - **Boot eligibility follows the card.** On the tested cards the gate
   returned warm resets to FEL. The [former 3-1 card](#port-3-1s-card)
-  has been removed. Keep the replacement out of boot and write experiments
-  pending identification, backup and approval.
+  has been removed. Its replacement needs a verified full backup and a
+  compatible layout before boot or write experiments.
 
 ## Qualification stages
 

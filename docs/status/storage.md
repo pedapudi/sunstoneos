@@ -8,9 +8,15 @@ with exact read-back. Returning PIO and DMA reads restored controller state, clo
 RAM. Neither board has populated eMMC or UFS. The failed UFS probe stays
 disabled. [SD card reference](../sd-card.md) · [Storage inventory](../storage.md)
 
-The microSD on 3-1 has been replaced. The recorded capacity, timings,
-boot results and write approval apply to the removed card. The replacement
-has no active scratch assignment.
+The owner approved writes to the replacement 64 GB microSD on 3-1.
+Its partition table lists a 128 MiB FAT32 partition starting at sector
+2,048 and a Linux-type partition from sector 264,192 to the end of the
+card (124,735,488 sectors). The FAT32 partition overlaps the SunstoneOS
+boot area, so the [write fence](../../include/a733_storage_fence.h)
+rejects it. Keep the card read-only until a verified full backup and a
+compatible layout are available. The [identity check](../evidence/storage.jsonl)
+`1798145343865573917-84e8d5e1` captured only sectors 0 through 33.
+The boot and write results above apply to the previous card on 3-1.
 
 On a card boot the storage worker mounts FAT32 over SMHC0 and serializes file
 requests from applications and system services. A bench boot mounts the volume
@@ -122,7 +128,7 @@ host coverage on a RAM volume.
 Board results are in [the storage evidence](../evidence/storage.jsonl). Add records with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl).
 
 <!-- evidence-table:begin -->
-113 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+114 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -239,4 +245,5 @@ Board results are in [the storage evidence](../evidence/storage.jsonl). Add reco
 | `1797800396997372917-704e5bac` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.469 s, extent_sectors 22, written_bytes 11776 B, mismatches 0, write_time 0.006555 s, readback_time 0.001701 s |
 | `1797800411330158132-96ddf06c` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.565 s, extent_sectors 482, written_bytes 247296 B, mismatches 0, write_time 0.03569 s, readback_time 0.025244 s |
 | `1797953275068285711-d82e101f` | 2026-12-22 | 3-1 | `b0f2e761a175` | returned | passed | run_total 35.043 s, requests 22, interrupts 22, mismatches 0, restarts 0, irq_rechecks 0, pass_one 93.887 ms, pass_two 91.676 ms, pass_three 91.672 ms, pass_four 94.049 ms, rate_2040 89.271 MB/s, rate_8192 91.505 MB/s, max_request_2040 11.936 ms, max_request_8192 46.039 ms |
+| `1798145343865573917-84e8d5e1` | 2026-12-24 | 3-1 | `1f9c1239e863` | returned | passed | run_total 12.175 s, card_sectors 1.24735e+08, sectors_captured 34, fat32_first 2048, fat32_sectors 262144, linux_first 264192, linux_sectors 1.24471e+08 |
 <!-- evidence-table:end -->
