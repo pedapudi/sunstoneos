@@ -92,9 +92,12 @@ tests of the electrical interface, commands, backlight or visible pixels.
 ## The HDMI service uses a separate admission path
 
 The application API in [sunstone_display_service.h](../include/sunstone_display_service.h)
-uses the owner in [display.c](../apps/os/display.c). The owner uses the common
-EDID block parser directly and reads at most the base block plus three
-extensions. It requires an HDMI vendor block and filters the advertised
+uses the owner in [display.c](../apps/os/display.c). The owner passes each
+advertised block to the common EDID parser. It allows one second to start
+all byte reads and up to 10 ms for the last byte to finish. An incomplete
+read returns `-1` with a DDC fault and the first unread byte offset.
+The owner discards all modes on a read or parse failure.
+It requires an HDMI vendor block and filters the advertised
 timings by the [supported modes and link clock](os-device-services.md#display-outputs).
 On mode set it samples hot plug and reads EDID again. A sampled disconnect
 clears the timing cache and triggers shutdown. A reconnect requires a fresh

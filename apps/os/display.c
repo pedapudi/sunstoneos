@@ -50,7 +50,10 @@
 #define INTID 89u                       /* GIC SPI 57: sun60iw2p1.dtsi tcon3@5730000 (tv0) */
 #define OWNER_ID UINT64_C(0x5344495300000002)
 #define DOMAIN_OWNER UINT64_C(0x5344495300000003) /* rail-ledger owner of the domain-10 row */
-#define EDID_MAX 512u                   /* four blocks: a base block and three extensions; a choice, see read_edid */
+/* Limit synchronous discovery to one second. At about 1 ms per byte this allows
+ * roughly eight blocks, with clock stretching charged to the same budget. */
+#define EDID_BUDGET_US 1000000u
+#define DDC_BYTE_US 10000u
 #define MODES 8u
 
 /* Steps of the first failure (ss_display_info.fault). */
@@ -60,11 +63,11 @@ enum fault {
     F_PHY_I2C, F_PHY_LOCK, F_TV, F_GIC, F_START, F_MEMORY, F_MAP, F_SUBMIT, F_FLIP, F_STOP, F_DETACH
 };
 /* The longest call is a mode set or the probe's EDID read (device-owner.h bound_us): the power domain and the supply read, the
- * leases of the clocks and DE_SYS and their return, the register-lock updates of the CCU steps, the EDID (a byte takes about
- * 1 ms, the first that fails 10 ms), the PHY's and TCON's settles (20 ms each, six), the source's 50 ms start delay and
+ * leases of the clocks and DE_SYS and their return, the register-lock updates of the CCU steps, the EDID budget plus one
+ * in-flight byte, the PHY's and TCON's settles (20 ms each, six), the source's 50 ms start delay and
  * a live mode change (three frames to disable the layer, two to observe frame end and one after each stop
  * if the new mode also fails to start). The longest frame is 2750 x 1125 / 73.9375 MHz (<42 ms) at VIC 32. */
-#define DISPLAY_BOUND_US (OS_OWNER_POWER_US+8u*OS_OWNER_LEASE_US+24u*OS_OWNER_LOCK_US+EDID_MAX*1000u+10000u+6u*20000u+50000u+7u*42000u)
+#define DISPLAY_BOUND_US (OS_OWNER_POWER_US+8u*OS_OWNER_LEASE_US+24u*OS_OWNER_LOCK_US+EDID_BUDGET_US+DDC_BYTE_US+6u*20000u+50000u+7u*42000u)
 static struct os_owner owner={.bound_us=DISPLAY_BOUND_US};
 static StaticTask_t owner_tcb;
 SS_LINKED_TASKS(display, owner_tcb);
@@ -76,7 +79,6 @@ static struct {
     unsigned up, supply, de_up, on, hdmi_port, failed;
     enum { LINK_ROUTED, LINK_UNROUTING, LINK_STOPPED } link;
     uint32_t dcxo_hz;
-    uint8_t edid[EDID_MAX];
     struct ss_display_info info;
     struct sunstone_display_mode modes[MODES];
     unsigned mode_count;
@@ -267,7 +269,7 @@ static int edid_byte(unsigned position,uint8_t *out)
     os_owner_wr8(HDMI+0x7e0a,(uint8_t)(position/256u));
     os_owner_wr8(HDMI+0x7e01,(uint8_t)(position&255u));
     os_owner_wr8(HDMI+0x7e04,position>=256u?2:1);
-    const uint64_t until=os_owner_now_us()+10000u;
+    const uint64_t until=os_owner_now_us()+DDC_BYTE_US;
     os_owner_sleep_us(38u*DDC_BIT_US);
     for(;;){
         const uint8_t s=os_owner_rd8(HDMI+0x105);
@@ -288,30 +290,29 @@ static void visit(void *context,const struct sunstone_display_mode *m)
         if(sunstone_display_mode_equal(&hd.modes[i],m)){hd.modes[i].flags|=m->flags&SUNSTONE_MODE_PREFERRED;return;}
     if(hd.mode_count<MODES)hd.modes[hd.mode_count++]=*m;
 }
-/* Read the sink's EDID and keep the modes this service can drive. Sinks with more than four blocks are rare (HDMI 2.1
- * sinks may add a fourth); the blocks beyond EDID_MAX are not read, and the modes come from the blocks read. An HDMI
- * sink (the HDMI vendor block) is required: the controller sends HDMI framing and InfoFrames, which a DVI sink need
- * not accept. */
+/* Later extensions can constrain earlier timings. Discard all candidates on
+ * an incomplete read. HDMI framing and InfoFrames require an HDMI sink. */
 static int read_edid(void)
 {
     forget_sink();
     os_owner_wr8(HDMI+0x7e09,0);   /* DDC master software reset (self-clearing) */
     if(!hfields(ddc_setup,sizeof ddc_setup/sizeof *ddc_setup))return note(F_DDC,0);
-    unsigned blocks=1;
-    for(unsigned i=0;i<blocks*SUNSTONE_EDID_BLOCK_BYTES;++i){
-        if(!edid_byte(i,&hd.edid[i]))return note(F_DDC,i);
-        if(i==SUNSTONE_EDID_BLOCK_BYTES-1){
-            const int r=sunstone_display_edid_blocks(hd.edid,&blocks);
-            if(r!=SUNSTONE_EDID_OK)return note(F_EDID,(uint32_t)-r);
-            if(blocks>EDID_MAX/SUNSTONE_EDID_BLOCK_BYTES)blocks=EDID_MAX/SUNSTONE_EDID_BLOCK_BYTES;
-        }
-    }
-    if(!connected())return note(F_DISCONNECTED,0);
+    const uint64_t deadline=os_owner_now_us()+EDID_BUDGET_US;
     struct sunstone_edid_info info={0};
+    unsigned blocks=1;
     for(unsigned b=0;b<blocks;++b){
-        const int r=sunstone_display_edid_block(hd.edid+b*SUNSTONE_EDID_BLOCK_BYTES,b,&info,
-            visit,NULL);
-        if(r!=SUNSTONE_EDID_OK){hd.mode_count=0;return note(F_EDID,0x100u*b+(uint32_t)-r);}
+        uint8_t data[SUNSTONE_EDID_BLOCK_BYTES];
+        for(unsigned i=0;i<sizeof data;++i){
+            const unsigned pos=b*SUNSTONE_EDID_BLOCK_BYTES+i;
+            if(os_owner_now_us()>=deadline||!edid_byte(pos,&data[i])){
+                forget_sink();
+                return note(F_DDC,pos);
+            }
+        }
+        if(!connected())return note(F_DISCONNECTED,0);
+        int r=b?SUNSTONE_EDID_OK:sunstone_display_edid_blocks(data,&blocks);
+        if(r==SUNSTONE_EDID_OK)r=sunstone_display_edid_block(data,b,&info,visit,NULL);
+        if(r!=SUNSTONE_EDID_OK){forget_sink();return note(F_EDID,0x100u*b+(uint32_t)-r);}
     }
     hd.info.edid_bytes=blocks*SUNSTONE_EDID_BLOCK_BYTES;
     hd.info.edid_modes=(uint32_t)info.mode_count;hd.info.edid_hdmi=info.hdmi;
