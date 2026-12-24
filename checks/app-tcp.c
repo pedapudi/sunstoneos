@@ -158,11 +158,10 @@ static void serve(void)
         c->sock->closed = 1;
         c->result = 1;
     }
-    struct sunstone_net_query *const q = c->query;
+    assert(!c->query || !c->query->release_owner);
     atomic_store(&c->state, SUNSTONE_NET_CALL_DONE);
-    notify();               /* the call's own wake-up of the task, which an application may sleep on */
-    ++os_wakes;             /* and of its OS wait, if it is in one */
-    if (q) q->release_owner(q);
+    if (!c->query) notify();
+    os_application_wake_task(c->task);
 }
 /* The OS never takes the application's notification index 0 inside its calls. */
 uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t wait)
@@ -490,13 +489,13 @@ int main(void)
     (void)woken();
     notified = 3;   /* wake-ups the application is owed: the lookup's OS wait takes none of them */
     const unsigned lookups = os_waits;
-    assert(ss_net_lookup("host.example", 500) == 0xc0000207 && os_waits == lookups + 1 && woken() >= 3);
+    assert(ss_net_lookup("host.example", 500) == 0xc0000207 && os_waits == lookups + 1 && woken() == 3);
     offline = 1;
-    assert(!ss_net_lookup("host.example", 500) && !posted);
+    assert(!ss_net_lookup("host.example", 500) && !posted && !woken());
     refuse = 1;
     assert(!ss_net_lookup("host.example", 500));
     refuse = 0;
-    assert(!ss_net_lookup("", 500) && !ss_net_lookup(name, 500) && !posted);
+    assert(!ss_net_lookup("", 500) && !ss_net_lookup(name, 500) && !posted && !woken());
     puts("Application lookup: an address, no answer and refusals passed.");
     assert(!lending);
     puts("Application UDP: opening, IPv4 payload limit, datagrams both ways, whole-record wakes and the end passed.");

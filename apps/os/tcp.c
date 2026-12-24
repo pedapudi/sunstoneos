@@ -102,12 +102,6 @@ struct ss_tcp *ss_tcp_connect(uint32_t address, uint16_t port, uint32_t buffer_b
     return NULL;
 }
 
-struct lookup {
-    struct sunstone_net_query query;    /* first: lookup_released gets its address */
-    struct sunstone_net_call call;
-    atomic_uint released;
-};
-
 /* A wait of this file inside an application's call ends by the network task's completion of a call, which wakes the
  * calling task's OS wait (os_application_wake_task: index 2, docs in include/sunstone_notify.h) and never takes the
  * application's own notification, index 0. The network task serves a posted call at its next pass and owes the
@@ -119,17 +113,10 @@ static uint64_t pass_end(uint64_t not_before)
     return (not_before > now ? not_before : now) + os_task_rows[OS_TASK_NETWORK].window_us;
 }
 
-/* The network task's last use of the query, after it has completed the call. The lookup ends with the store. */
-static void lookup_released(struct sunstone_net_query *q)
+static int call_done(void *context)
 {
-    struct lookup *l = (struct lookup *)q;
-    const TaskHandle_t task = l->call.task;
-    atomic_store_explicit(&l->released, 1, memory_order_release);
-    os_application_wake_task(task);
-}
-static int lookup_done(void *context)
-{
-    return atomic_load_explicit(&((struct lookup *)context)->released, memory_order_acquire);
+    struct sunstone_net_call *c = context;
+    return atomic_load_explicit(&c->state, memory_order_acquire) == SUNSTONE_NET_CALL_DONE;
 }
 
 uint32_t ss_net_lookup(const char *name, uint64_t timeout_us)
@@ -137,15 +124,13 @@ uint32_t ss_net_lookup(const char *name, uint64_t timeout_us)
     const size_t length = strnlen(name, SUNSTONE_NET_NAME_BYTES);
     const uint64_t now = sunstone_deadline_now_us();
     if (!length || length == SUNSTONE_NET_NAME_BYTES || timeout_us > UINT64_MAX - now) return 0;
-    struct lookup l = {.query = {.name = name, .deadline = now + timeout_us,
-                                 .release_owner = lookup_released},
-                       .call = {.op = SUNSTONE_NET_CALL_LOOKUP, .task = xTaskGetCurrentTaskHandle(), .query = &l.query}};
-    if (!sunstone_net_call_post(&l.call)) return 0;
-    /* The network task ends the lookup at its deadline at the latest. */
-    const int lent = sunstone_net_call_lend();  /* while the radio owner serves it */
-    while (!lookup_done(&l)) (void)os_application_wait_ready(pass_end(l.query.deadline), lookup_done, &l);
+    struct sunstone_net_query query = {.name = name, .deadline = now + timeout_us};
+    struct sunstone_net_call call = {.op = SUNSTONE_NET_CALL_LOOKUP, .task = xTaskGetCurrentTaskHandle(), .query = &query};
+    if (!sunstone_net_call_post(&call)) return 0;
+    const int lent = sunstone_net_call_lend();
+    while (!call_done(&call)) (void)os_application_wait_ready(pass_end(query.deadline), call_done, &call);
     sunstone_net_call_lend_end(lent);
-    return l.call.result ? l.query.address : 0;
+    return call.result ? query.address : 0;
 }
 
 /* A connection's socket: 1 it has one, 0 the network task has still to open it, -1 it could not. */

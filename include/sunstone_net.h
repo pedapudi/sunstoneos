@@ -73,8 +73,10 @@ struct net_sock;
 struct ss_shared;
 struct os_wifi_scan;
 struct os_wifi_update;
-/* A query stays owned by the caller and the radio until each drops its own
- * reference. Only canceled crosses tasks before the radio publishes DONE. */
+/* A blocking lookup leaves release_owner NULL. DONE ends the loan and
+ * wakes only the OS wait. For asynchronous queries the link owner also
+ * gives task notification 0 and drops its reference through release_owner.
+ * Only canceled changes across tasks before DONE. */
 struct sunstone_net_query {
     const char *name;
     uint64_t deadline, sent, elapsed;

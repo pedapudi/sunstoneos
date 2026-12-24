@@ -1100,21 +1100,18 @@ static void owner_serve(struct board_radio *r)
     }
     d->next=0; /* a pass sends what the operation produced */
 }
-/* Owner: the OS services' calls (sunstone_net.h struct sunstone_net_call). Entropy is served whenever the reservoir
- * holds bytes; the socket calls once the network task runs (live). A call that cannot be performed yet stays pending in
- * posting order, and its service waits for the notification. */
+/* Blocking lookups borrow the caller's stack until DONE. SSH queries hold
+ * a reference that survives DONE even if the channel closes first. */
 static void call_done(struct sunstone_net_call *c,int result)
 {
-    extern void os_ssh_query_release(struct sunstone_net_query *) __attribute__((weak));
     c->result=result;
     TaskHandle_t task=c->task;
     struct sunstone_net_query *query=c->query;
-    atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_DONE,memory_order_release); /* the caller may reuse c from here */
-    /* The call's service sleeps on its own notification; an application task also waits for the call in an OS wait
-     * (apps/os/tcp.c served, ss_net_lookup), which this wakes without touching the application's index 0. */
-    xTaskNotifyGive(task);
+    const bool blocking=query&&!query->release_owner;
+    atomic_store_explicit(&c->state,SUNSTONE_NET_CALL_DONE,memory_order_release);
+    if(!blocking)xTaskNotifyGive(task);
     os_application_wake_task(task);
-    if(query)query->release_owner(query);
+    if(!blocking&&query)query->release_owner(query);
 }
 enum { QUERY_NEW, QUERY_DNS, QUERY_ADDRESSED, QUERY_ECHO, QUERY_ANSWERED };
 static void query_resolved(void *ctx,uint32_t addr)

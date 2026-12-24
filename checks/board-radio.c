@@ -795,6 +795,14 @@ static void wired_calls(void)
     assert(sunstone_net_call_post(&service));
     os_usb_net_poll(&usb);
     assert(service.result&&mdns_handle==2);
+    /* Detach during a blocking DNS request. Only the OS wait should wake. */
+    app.config.resolve_name="example.com";app.config.resolve_bytes=11;
+    struct sunstone_net_query dns={.name=app.config.resolve_name,.deadline=time_us+100};
+    struct sunstone_net_call lookup={.op=SUNSTONE_NET_CALL_LOOKUP,.task=client_task,.query=&dns};
+    const unsigned wakes=client_wakes,os_wakes=os_task_wakes;
+    assert(sunstone_net_call_post(&lookup));
+    os_usb_net_poll(&usb);
+    assert(resolve_done&&resolve_context==&dns);
     carrier=-1;os_usb_net_poll(&usb);
     assert(downs==1&&!net_has_address&&os_usb_net_address(&lease)&&!lease);
     carrier=0;
@@ -803,6 +811,8 @@ static void wired_calls(void)
     assert(sunstone_net_call_post(&service)&&sunstone_net_call_post(&close));
     assert(os_usb_net_poll(&usb)==UINT64_MAX&&close.result&&udp_closed==1&&mdns_handle==-1);
     assert(atomic_load(&service.state)==SUNSTONE_NET_CALL_DONE&&service.result);
+    assert(atomic_load(&lookup.state)==SUNSTONE_NET_CALL_DONE&&!lookup.result&&dns.status==SUNSTONE_NET_LINK_LOST);
+    assert(!resolve_done&&client_wakes==wakes+2&&os_task_wakes==os_wakes+3);
     mdns_published=0;
     carrier=1;os_usb_net_poll(&usb);
     assert(ups==1&&leases==2&&creates==1&&!station_opens);

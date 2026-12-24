@@ -13,7 +13,7 @@ struct request {
     char name[];
 };
 
-void os_ssh_query_release(struct sunstone_net_query *q)
+static void os_ssh_query_release(struct sunstone_net_query *q)
 {
     struct request *r = (struct request *)q;
     if (atomic_fetch_sub_explicit(&r->refs, 1, memory_order_acq_rel) == 1)
