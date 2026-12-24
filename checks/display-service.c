@@ -439,7 +439,7 @@ int aarch64_device_cache_rect(enum aarch64_cache_op op,uintptr_t first,size_t ro
 }
 
 /* --- the sink ------------------------------------------------------------------------------------------------------- */
-static uint8_t edid[256];
+static uint8_t edid[SUNSTONE_DISPLAY_MAX_EDID];
 static void sum_block(uint8_t *b){unsigned s=0;for(unsigned i=0;i<127;++i)s+=b[i];b[127]=(uint8_t)(256u-(s&255u));}
 /* A base block with a preferred 1080p60 detailed timing and one extension; a CTA block listing VIC 16 (1080p60,
  * native) and VIC 4 (720p60), with the HDMI vendor block when hdmi is set. */
@@ -515,7 +515,7 @@ int main(void)
     ccu_w[0xa20/4]=0x80000000;ccu_w[0xa24/4]=0x10001;ccu_w[0xa40/4]=0x80000000;ccu_w[0xa44/4]=0x10001;
     hdmi_b[0x7e0c]=7;hdmi_b[0x1001]=0x55;
     make_edid(1);
-    assert(os_display_start()==1&&hd.hdmi_port==0&&owner.bound_us>=OS_OWNER_POWER_US+EDID_MAX*1000u);
+    assert(os_display_start()==1&&hd.hdmi_port==0&&owner.bound_us>=OS_OWNER_POWER_US+EDID_BUDGET_US+DDC_BYTE_US);
     assert(!owner.task&&os_display_launch()==1&&owner.task==&owner_tcb);
 
     /* Outputs: HDMI connected from the hot-plug line, read from reset; the others unavailable; all down after. */
@@ -542,14 +542,40 @@ int main(void)
     check_down();
     assert(ss_display_modes(1,modes,4)==-1&&ss_display_modes(7,modes,4)==-1);
 
-    /* A 100 MHz TMDS limit in the later HDMI block excludes only 1080p60. */
-    uint8_t *cta_block=edid+128;
+    /* Only the fifth block offers 720p60 and limits the base timing to 100 MHz. */
+    edid[19]=4;edid[126]=4;sum_block(edid);
+    sink_bytes=5*128;
+    uint8_t *cta_block=edid+4*128;
+    memcpy(cta_block,edid+128,128);
+    for(unsigned i=1;i<4;++i){
+        uint8_t *empty=edid+i*128;
+        memset(empty,0,128);empty[0]=2;empty[1]=3;sum_block(empty);
+    }
     cta_block[7]=0x60|7;cta_block[14]=20;cta_block[2]=15;sum_block(cta_block);
     assert(ss_display_modes(0,modes,4)==1&&sunstone_display_mode_equal(&modes[0],&p720));
+    assert(ss_display_info(0,&info)==1&&info.edid_bytes==sink_bytes);
     assert(ss_display_set_mode(0,&p1080,SS_DISPLAY_XRGB8888)==-1);
     assert(ss_display_info(0,&info)==1&&info.fault==F_MODE&&!de_assert);
     check_down();
     assert(ss_display_set_mode(0,&p720,3)==-1);
+
+    /* A conflicting later block cannot relax an earlier limit. */
+    edid[126]=5;sum_block(edid);sink_bytes+=128;
+    uint8_t *last=cta_block+128;
+    memcpy(last,cta_block,128);last[14]=33;sum_block(last);
+    assert(ss_display_modes(0,modes,4)==1&&sunstone_display_mode_equal(&modes[0],&p720));
+
+    /* A damaged final block or an overlong record must leave no partial list. */
+    last[127]^=1;
+    assert(ss_display_modes(0,modes,4)==-1&&ss_display_info(0,&info)==1);
+    assert(info.fault==F_EDID&&!info.edid_bytes&&!hd.mode_count);
+    last[127]^=1;
+    edid[126]=255;sum_block(edid);sink_bytes=sizeof edid;
+    const uint64_t start_read=now_us;
+    assert(ss_display_set_mode(0,&p720,SS_DISPLAY_XRGB8888)==-1&&ss_display_info(0,&info)==1);
+    assert(info.fault==F_DDC&&info.fault_detail>=5*128&&info.fault_detail<sink_bytes);
+    assert(!info.edid_bytes&&!hd.mode_count&&!de_assert&&now_us-start_read<=EDID_BUDGET_US+DDC_BYTE_US);
+    check_down();
 
     /* Set 720p60 on the original sink. */
     make_edid(1);

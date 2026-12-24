@@ -86,7 +86,10 @@ static int parse_cta(const uint8_t *p,struct edid_reader *out)
         }
         if(tag==3&&n>=5&&p[i]==3&&p[i+1]==12&&p[i+2]==0){
             out->info->hdmi=1;
-            if(n>=7&&p[i+6])out->info->max_tmds_hz=(uint32_t)p[i+6]*5000000;
+            /* A repeated vendor block cannot raise an earlier link limit. */
+            const uint32_t limit=n>=7?(uint32_t)p[i+6]*5000000u:0;
+            if(limit&&(!out->info->max_tmds_hz||limit<out->info->max_tmds_hz))
+                out->info->max_tmds_hz=limit;
         }
         if(tag==7&&n>=2&&p[i]==0&&(p[i+1]&0x40))out->info->rgb_range_selectable=1;
         i+=n;
