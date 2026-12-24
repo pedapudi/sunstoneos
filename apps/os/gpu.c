@@ -326,13 +326,20 @@ uint64_t os_gpu_vulkan_deadline(void)
         xTaskGetCurrentTaskHandle() != os_gpu_client_task) return 0;
     return recovery_limit(NULL);
 }
+/* A failed thermal service cannot resume admission. Outstanding work can still drain. */
+static int graphics_temperature(void)
+{
+    if (!os_thermal_throttled()) return SS_GPU_VK_OK;
+    return os_service_failed(OS_SERVICE_THERMAL) ? SS_GPU_VK_LOST : SS_GPU_VK_PENDING;
+}
 int os_gpu_vulkan_open(void)
 {
     if (!gpu.started || !gpu.component || gpu.manual_closed ||
         xTaskGetCurrentTaskHandle() != os_gpu_client_task) return SS_GPU_VK_REFUSED;
     const uint64_t end = os_gpu_vulkan_deadline();
     if (!end) return SS_GPU_VK_LOST;
-    if (os_thermal_throttled()) return SS_GPU_VK_PENDING;
+    int status = graphics_temperature();
+    if (status != SS_GPU_VK_OK) return status;
     if (!gpu.opened) {
         if (atomic_load(&gpu.component->create_pending) && !atomic_load(&gpu.component->create_done))
             return SS_GPU_VK_PENDING;
@@ -343,12 +350,12 @@ int os_gpu_vulkan_open(void)
         atomic_load(&gpu.component->recovering)) return SS_GPU_VK_LOST;
     uint64_t epoch = pvr_gpu_service_epoch(&gpu.service);
     if (epoch != gpu.epoch) pvr_compute_queue_runtime_opened(epoch);
-    return os_thermal_throttled() ? SS_GPU_VK_PENDING : SS_GPU_VK_OK;
+    return graphics_temperature();
 }
 #ifdef SUNSTONE_GPU_VULKAN
 static int graphics_temperature_ready(void)
 {
-    return !os_thermal_throttled() || !os_gpu_vulkan_deadline();
+    return graphics_temperature() != SS_GPU_VK_PENDING || !os_gpu_vulkan_deadline();
 }
 int os_gpu_vulkan_admit(void)
 {

@@ -44,7 +44,9 @@ int os_stop_requested(void) { return 0; }
 int os_stop_critical(uint32_t site, uint32_t value, const void *caller)
 { (void)site; (void)value; (void)caller; return 0; }
 unsigned os_application_activity_generation(void) { return 7; }
-void os_application_wake_main(void) {}
+static int failure_wake_pending;
+void os_service_absent(enum os_service s) { assert(s == OS_SERVICE_THERMAL); failure_wake_pending = 1; }
+void os_application_wake_main(void) { failure_wake_pending = 0; }
 /* The CPU clocks' return to their boot points takes `closing` steps once the thermal token is retained. */
 static unsigned clock_busy, closing;
 int os_cpu_clock_step(const struct a733_thermal_policy *p)
@@ -194,6 +196,7 @@ int cadence_control(unsigned op, uint64_t at, uint64_t value)
     else if (op == 18) result = a733_thermal_policy_cpu_passive(&thermal.policy, (uint32_t)value);
     /* The failure value: the thermal service's own record where the registry holds one, else the board's. */
     else if (op == 16) result = (int)(os_quiesce_recorded(&thermal_quiesce) ? thermal_quiesce.value : last_fail_value);
+    assert(!failure_wake_pending);
     cadence_state[0] = atomic_load_explicit(&readings.count, memory_order_acquire);
     cadence_state[1] = readings.next; cadence_state[2] = reads; cadence_state[3] = clocks;
     cadence_state[4] = failures; cadence_state[5] = thermal.active;

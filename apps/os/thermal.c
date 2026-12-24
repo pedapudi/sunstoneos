@@ -459,6 +459,8 @@ static void cancel_from(uint32_t site, const void *here)
     uint32_t value = thermal.critical_word ? thermal.critical_word : thermal.fault_site;
     if (!os_quiesce_fault_at(&thermal_quiesce, thermal.fault_order, site, value, here))
         board_fail_at(site, value, here);
+    /* Wake admission waiters after the registry publishes the permanent failure. */
+    os_application_wake_main();
 }
 #define cancel() cancel_from(SUNSTONE_CRUMB_FAIL_SITE(THERMAL), SUNSTONE_CRUMB_HERE())
 

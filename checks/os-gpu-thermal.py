@@ -17,7 +17,8 @@ from harness import environment
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFINES = ['SUNSTONE_A733_FAULT_PAGE=1', 'SUNSTONE_A733_OS=1',
-           'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_USB2_DUAL=1', 'PVR_GPU_PERFORMANCE=1', 'SUNSTONE_GPU_RENDER=1']
+           'SUNSTONE_BOARD_APPLICATION=1', 'SUNSTONE_BOARD_USB2_DUAL=1', 'PVR_GPU_PERFORMANCE=1', 'SUNSTONE_GPU_RENDER=1',
+           'SUNSTONE_GPU_VULKAN=1']
 INCLUDES = [ROOT / 'apps/os', ROOT / 'apps/os/config', ROOT / 'platform/a733-smp-cached', ROOT / 'drivers/usb',
             ROOT / 'network/include']
 SOURCES = ['checks/os-gpu-thermal.c', 'apps/os/quiesce.c']
