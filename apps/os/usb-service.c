@@ -1,6 +1,10 @@
 /* Class-neutral ownership queues. The native USB task publishes completions
  * and dispatches requests after its interrupt or request notification wakes. */
 #include "sunstone_usb_service.h"
+#if SUNSTONE_USB_AUDIO
+#include "sunstone_usb_mic.h"
+#include "../../drivers/usb/host/uac.h"
+#endif
 #include <stdatomic.h>
 #include <string.h>
 #include "sunstone_usb_serial.h"
@@ -87,6 +91,91 @@ static int absent(unsigned device)
 }
 unsigned os_usb_service_attached(void){return atomic_load_explicit(&connected,memory_order_acquire);}
 void os_usb_wake(void){if(ops.wake)ops.wake(context);}
+#if SUNSTONE_USB_AUDIO
+/* One FIFO-sized batch. A positive state is the frame count. Only the
+ * reader advances offset. Only the USB owner calls TinyUSB. */
+enum { MIC_IDLE=0, MIC_START=-5, MIC_EMPTY=-6, MIC_STOP=-7, MIC_STUCK=-8 };
+static struct {
+    atomic_int state,present;
+    uint32_t rate;
+    unsigned offset;
+    int16_t samples[512];
+} mic;
+
+int ss_usb_mic_start(uint32_t rate)
+{
+    if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
+    if(!rate||!os_usb_allowed())return -1;
+    if(atomic_load_explicit(&mic.state,memory_order_acquire)!=MIC_IDLE)return -1;
+    if(!atomic_load_explicit(&mic.present,memory_order_acquire))return os_usb_service_no_device();
+    mic.rate=rate;
+    mic.offset=0;
+    atomic_store_explicit(&mic.state,MIC_START,memory_order_release);
+    os_usb_wake();
+    return 1;
+}
+
+int ss_usb_mic_read(int16_t *samples,unsigned capacity)
+{
+    if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
+    if(!samples||!capacity||!os_usb_allowed())return -1;
+    int state=atomic_load_explicit(&mic.state,memory_order_acquire);
+    if(state==MIC_START||state==MIC_EMPTY)return 0;
+    if(state<=0)return state==SS_USB_MIC_LOST?state:-1;
+    unsigned frames=(unsigned)state-mic.offset;
+    if(frames>capacity)frames=capacity;
+    memcpy(samples,mic.samples+mic.offset,frames*sizeof(*samples));
+    mic.offset+=frames;
+    if(mic.offset==(unsigned)state){
+        mic.offset=0;
+        /* A detach can invalidate the batch while we copy it. */
+        if(!atomic_compare_exchange_strong_explicit(&mic.state,&state,MIC_EMPTY,
+                                                     memory_order_release,memory_order_relaxed))return -1;
+        os_usb_wake();
+    }
+    return (int)frames;
+}
+
+int ss_usb_mic_stop(void)
+{
+    if(os_service_failed(OS_SERVICE_USB_HOST))return SS_USB_HOST_FAILED;
+    if(!os_usb_allowed())return -1;
+    const int state=atomic_load_explicit(&mic.state,memory_order_acquire);
+    if(state==MIC_IDLE)return 1;
+    if(state==MIC_STUCK)return -1;
+    if(state!=MIC_STOP){
+        atomic_store_explicit(&mic.state,MIC_STOP,memory_order_release);
+        os_usb_wake();
+    }
+    return 0;
+}
+
+static void dispatch_mic(void)
+{
+    const int present=usb_audio_present();
+    if(atomic_load_explicit(&mic.present,memory_order_relaxed)!=present){
+        atomic_store_explicit(&mic.present,present,memory_order_release);
+        os_usb_changed();
+    }
+    int state=atomic_load_explicit(&mic.state,memory_order_acquire),next;
+    if(state==MIC_IDLE)return;
+    if(state==MIC_STOP||state==MIC_STUCK){
+        int r=usb_audio_stop();
+        if(!r)return;
+        next=r<0?MIC_STUCK:MIC_IDLE;
+    }else if(!present)next=-1;
+    else if(state==MIC_START)next=usb_audio_start(0,mic.rate)==1?MIC_EMPTY:-1;
+    else if(state==MIC_EMPTY){
+        next=usb_audio_read(mic.samples,sizeof(mic.samples)/sizeof(*mic.samples));
+        if(!next)return;
+        if(next==USB_AUDIO_LOST)next=SS_USB_MIC_LOST;
+    }else return;
+    /* A stop posted during a class call takes precedence over its result. */
+    if(next!=state&&atomic_compare_exchange_strong_explicit(&mic.state,&state,next,
+        memory_order_release,memory_order_relaxed))os_usb_changed();
+}
+#endif
+
 int ss_usb_serial_open(unsigned retained)
 {
     if(!retained||retained>=A733_XHCI_ISOCH_BUFFERS||!os_usb_allowed())return -1;
@@ -628,6 +717,10 @@ void os_usb_service_dispatch(void)
     }
     const unsigned used=serial_SLOTS;
     const int drain=atomic_load_explicit(&retiring,memory_order_acquire);
+#if SUNSTONE_USB_AUDIO
+    /* No application pointer to retire. The host owns all DMA through halt. */
+    if(!drain)dispatch_mic();
+#endif
     /* Snapshot releases before looking for queued writes. A caller can
      * forward one port's view to another and immediately return the loan.
      * Every such write must borrow or copy before any source is rearmed. */

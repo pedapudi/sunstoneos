@@ -2,6 +2,8 @@
  * their retirement. The OS around it is the fixture's: whether the application runs, whether a stop has begun, and the
  * USB host service, which the broker opens on the first class call. */
 #include "sunstone_usb_service.h"
+#include "sunstone_usb_mic.h"
+#include "../drivers/usb/host/uac.h"
 #include "sunstone_usb_serial.h"
 #include "sunstone_usb_uvc.h"
 #include "os.h"
@@ -100,6 +102,46 @@ static unsigned controls,control_lines,declares;
 static int serial_depth(void *c,unsigned retained)
 {(void)c;assert(retained==7);++declares;return 1;}
 static int control(unsigned port,unsigned lines){assert(port==expected_config);if(expected_config>=SS_USB_SERIAL_PORTS)return -1;++controls;control_lines=lines;return 1;}
+static int mounted,batch,draining;
+int usb_audio_present(void){return mounted;}
+int usb_audio_start(uint8_t index,uint32_t rate){assert(mounted&&!index&&rate==16000);return 1;}
+int usb_audio_stop(void){return !draining;}
+int usb_audio_read(int16_t *samples,unsigned capacity)
+{
+    assert(mounted&&capacity>=2);
+    samples[0]=-100;
+    samples[1]=200;
+    return batch;
+}
+static void microphone(void)
+{
+    int16_t pcm;
+    host_failed=1;assert(ss_usb_mic_start(16000)==SS_USB_HOST_FAILED);host_failed=0;
+    assert(ss_usb_mic_start(16000)==SS_USB_NO_DEVICE);
+    mounted=1;os_usb_service_dispatch();
+    assert(ss_usb_mic_start(16000)==1);
+    os_usb_service_dispatch();
+    assert(ss_usb_mic_read(&pcm,1)==0);
+    const int before=changes;
+    batch=2;os_usb_service_dispatch();
+    assert(changes>before&&ss_usb_mic_read(&pcm,1)==1&&pcm==-100);
+    batch=USB_AUDIO_LOST;os_usb_service_dispatch();
+    assert(ss_usb_mic_read(&pcm,1)==1&&pcm==200);
+    os_usb_service_dispatch();
+    assert(ss_usb_mic_read(&pcm,1)==SS_USB_MIC_LOST);
+    assert(ss_usb_mic_stop()==0);
+    draining=1;os_usb_service_dispatch();
+    assert(ss_usb_mic_stop()==0&&ss_usb_mic_start(16000)==-1);
+    draining=0;os_usb_service_dispatch();
+    assert(ss_usb_mic_stop()==1&&ss_usb_mic_start(16000)==1);
+    os_usb_service_dispatch();
+    batch=2;os_usb_service_dispatch();
+    assert(ss_usb_mic_read(&pcm,1)==1&&pcm==-100);
+    mounted=0;os_usb_service_dispatch();
+    assert(ss_usb_mic_read(&pcm,1)==-1&&ss_usb_mic_stop()==0);
+    os_usb_service_dispatch();
+    assert(ss_usb_mic_stop()==1);
+}
 int main(void)
 {
     const struct os_usb_service_ops ops={.wake=wake,.release=release,.write=write,
@@ -412,6 +454,8 @@ int main(void)
     assert(ss_usb_camera_acquire(&camera)==0);
     os_usb_service_dispatch();assert(camera_releases==10);camera_releases=7;
     queued.token=11;
+
+    microphone();
 
     /* Retirement drains an owner lease even if the app changed its shared state. */
     os_usb_service_connected(OS_USB_CAMERA);
