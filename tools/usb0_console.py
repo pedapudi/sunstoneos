@@ -205,7 +205,20 @@ def command_bytes(line):
 
 
 def run_command(channel, data, deadline, output=None):
-    """Run a validated command on an open channel. A DONE reply ends one command."""
+    """Collect a command's output for callers that need the full reply."""
+    received = bytearray()
+
+    def collect(payload):
+        received.extend(payload)
+        if output is not None:
+            output(payload)
+
+    status = stream_command(channel, data, deadline, collect)
+    return status, bytes(received)
+
+
+def stream_command(channel, data, deadline, output):
+    """Deliver each validated page to output and return the command's exit status."""
     def poll_again():
         # If DONE crossed this poll, a refusal can follow it. Drain before the next command.
         channel.late_poll = True
@@ -216,20 +229,20 @@ def run_command(channel, data, deadline, output=None):
     finished = False
     try:
         channel.send(CONSOLE_OP, RUN, REPLY_BYTES, 0, len(data), data)
-        received = bytearray()
+        received = 0
         while True:
             state, total, offset, payload = channel.receive(CONSOLE_OP, deadline, poll_again)
             if state == REFUSED:
                 finished = True
                 raise Refused(payload.decode(errors='replace'))
-            if offset != len(received):
-                raise ValueError('Output at offset %d follows %d bytes received.' % (offset, len(received)))
-            received += payload
-            if output and payload:
+            if offset != received:
+                raise ValueError('Output at offset %d follows %d bytes received.' % (offset, received))
+            received += len(payload)
+            if payload:
                 output(payload)
             if state == DONE:
                 finished = True
-                return total, bytes(received)
+                return total
             channel.send(CONSOLE_OP, 0, REPLY_BYTES)
     finally:
         if not finished and not channel.dead:

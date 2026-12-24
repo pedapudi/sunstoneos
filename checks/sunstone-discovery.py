@@ -3,7 +3,7 @@
 import argparse
 import base64
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -183,6 +183,50 @@ class CLI(unittest.TestCase):
                 ssh.Entry(self.entry).discover(0.5)
         finally:
             result.replace(result.with_name('test-completed.json'))
+
+
+class Console(unittest.TestCase):
+    def test_usb_output(self):
+        import usb0_console as usb
+        args = argparse.Namespace(command='info', timeout=2, port=None)
+        for offset in (3, 4):
+            with patch.object(sunstone, 'usb_session') as session, patch('sys.stdout') as stdout:
+                stdout.buffer = BytesIO()
+                channel = session.return_value.__enter__.return_value
+                channel.late_poll = channel.dead = False
+                channel.receive.side_effect = [(usb.OUTPUT, 0, 0, b'abc'), (usb.DONE, 7, offset, b'd')]
+                if offset == 3:
+                    self.assertEqual(sunstone.usb_run(args), 7)
+                    self.assertEqual(stdout.buffer.getvalue(), b'abcd')
+                else:
+                    with self.assertRaisesRegex(ValueError, 'offset 4 follows 3 bytes'):
+                        sunstone.usb_run(args)
+                    self.assertEqual(stdout.buffer.getvalue(), b'abc')
+                    channel.reset.assert_called_once()
+
+    def test_bridge_exit(self):
+        import mpremote_ssh
+        launch = subprocess.Popen
+
+        def peer(command, **kwargs):
+            nonlocal child
+            child = launch([sys.executable, '-B', '-c', code], **kwargs)
+            return child
+
+        def client(args):
+            if status == 255:
+                child.wait(timeout=2)
+                return 1
+            return 7
+
+        child = None
+        for code, status in [('raise SystemExit(255)', 255), ('import sys; sys.stdin.read()', 7)]:
+            with (patch.object(sys, 'argv', ['mpremote_ssh', 'board']), patch('subprocess.Popen', peer),
+                  patch('subprocess.call', client),
+                  redirect_stderr(StringIO()) as errors):
+                self.assertEqual(mpremote_ssh.main(), status)
+                self.assertEqual('SSH exited with status 255' in errors.getvalue(), status == 255)
+                self.assertIsNotNone(child.returncode)
 
 
 class USBSetup(unittest.TestCase):

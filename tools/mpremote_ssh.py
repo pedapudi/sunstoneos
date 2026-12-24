@@ -17,18 +17,32 @@ import sys
 import tty
 
 
+class SSHExit(OSError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f'SSH exited with status {status}' if status > 0 else f'SSH died from signal {-status}')
+
+
 @contextmanager
 def serial_bridge(command, stderr=None):
     master, slave = pty.openpty()
     peer = None
     try:
-        tty.setraw(slave)
-        peer = subprocess.Popen(command, stdin=master, stdout=master, stderr=stderr)
+        try:
+            tty.setraw(slave)
+            port = 'port:' + os.ttyname(slave)
+            peer = subprocess.Popen(command, stdin=master, stdout=master, stderr=stderr)
+        finally:
+            # Only SSH should hold the master so its exit wakes a blocked serial reader.
+            os.close(master)
         # Keep the slave open until mpremote has attached. With no slave reader, the
         # interpreter's first read of the master returns EIO during process startup.
-        yield 'port:' + os.ttyname(slave)
+        yield port
+        # Sample before closing the slave or signalling SSH. Both can end a healthy session.
+        status = peer.poll()
+        if status:
+            raise SSHExit(status)
     finally:
-        os.close(master)
         os.close(slave)
         if peer is not None:
             if peer.poll() is None:
@@ -64,9 +78,13 @@ def main():
             parser.exit(1, 'mpremote_ssh: ' + (error.strerror or type(error).__name__) + '\n')
     elif args.key:
         base[1:1] = ['-i', args.key]
-    with serial_bridge([*base[:-1], '-T', '--', base[-1], 'python --raw'],
-                       stderr=subprocess.DEVNULL if discovered and not sys.stderr.isatty() else None) as port:
-        return subprocess.call([args.mpremote, 'connect', port, *(args.command or ['repl'])])
+    stderr = subprocess.DEVNULL if discovered and not sys.stderr.isatty() else None
+    try:
+        with serial_bridge([*base[:-1], '-T', '--', base[-1], 'python --raw'], stderr=stderr) as port:
+            return subprocess.call([args.mpremote, 'connect', port, *(args.command or ['repl'])])
+    except SSHExit as error:
+        print(f'mpremote_ssh: {error}', file=sys.stderr)
+        return error.status if error.status > 0 else 128 - error.status
 
 
 if __name__ == '__main__':
