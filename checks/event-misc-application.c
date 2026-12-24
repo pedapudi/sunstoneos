@@ -153,6 +153,36 @@ static void usb_worker(void *unused)
     host_run_at(3000,publish_usb,NULL);
     assert(application_wait_until(4000)==SUNSTONE_DEADLINE_EXPIRED);
     assert(host_time_us()>=4000&&!waiters);
+
+    const unsigned both=SS_WAIT_USB|SS_WAIT_SERIAL;
+    struct ss_wait_set set=ss_wait_snapshot(both);
+    const uint64_t now=host_time_us();
+    xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+    host_irq_at(now+1000,serial_irq,NULL);
+    assert(ss_wait_set_until(set,now+5000)==SS_WAIT_SERIAL&&host_time_us()==now+1000);
+    host_run_now(publish_usb,NULL);
+    assert(ss_wait_set_until(set,now+5000)==both&&host_time_us()==now+1000);
+
+    set=ss_wait_snapshot(both);
+    set.sources&=~SS_WAIT_SERIAL;
+    host_irq_at(now+2000,serial_irq,NULL);
+    host_run_at(now+3000,publish_usb,NULL);
+    assert(ss_wait_set_until(set,now+5000)==SS_WAIT_USB&&host_time_us()==now+3000);
+    assert(!waiters&&ulTaskNotifyTake(pdTRUE,0)==1);
+    assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+
+    main_task=xTaskGetCurrentTaskHandle();
+    past=1;
+    assert(sunstone_deadline_register());
+    set=ss_wait_snapshot(both);
+    host_run_at(now+4000,publish_usb,NULL);
+    assert(ss_wait_set_until(set,now+5000)==SS_WAIT_USB&&host_time_us()==now+4000);
+    assert(!waiters&&!main_wake_pending);
+    set=ss_wait_snapshot(both);
+    set.sources&=~SS_WAIT_USB;
+    host_run_at(now+4500,publish_usb,NULL);
+    assert(ss_wait_set_until(set,now+5000)==0&&host_time_us()==now+5000);
+    assert(!waiters&&!main_wake_pending&&!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
 }
 static void time_owner(void *unused)
 {

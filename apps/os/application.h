@@ -1,6 +1,7 @@
 #ifndef SUNSTONE_OS_APPLICATION_H
 #define SUNSTONE_OS_APPLICATION_H
 #include "sunstone_app.h"
+#include "sunstone_wait.h"
 #include "sunstone_host.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -85,7 +86,10 @@ void os_application_wake_task_locked(TaskHandle_t);
 void os_application_wake_task_from_isr(TaskHandle_t,long *woken); /* a BaseType_t pointer */
 /* Publish the state before calling changed. A wait subscribes before it tests ready(context).
  * Like os_application_wait_ready, it can also return on another wake or at the deadline. */
-enum wake_source { WAIT_TASK, WAIT_TIME, WAIT_USB, WAIT_SERIAL, WAIT_GPIO, WAIT_RTC };
+enum wake_source {
+    WAIT_TASK=0, WAIT_USB=SS_WAIT_USB, WAIT_SERIAL=SS_WAIT_SERIAL,
+    WAIT_TIME=4, WAIT_GPIO=8, WAIT_RTC=16
+};
 int os_application_wait_event(enum wake_source source,uint64_t until,int (*ready)(void *),void *context);
 void os_application_changed(enum wake_source source);
 void os_application_changed_from_isr(enum wake_source source,long *woken);
