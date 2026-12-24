@@ -11,7 +11,7 @@
     "url": "https://www.welectron.com/mediafiles/productimg/arducam/Image_Sensor/OV5647_DS.pdf",
     "revision": "OV5647 preliminary specification 1.0, 2009-11-03",
     "sha256": "31f32a9d2ecebac9f169ddddea026883c3eddba112ac680507917742cd379ba9",
-    "section": "2.6, 2.7, 4.5, 4.6 and tables 7-4, 7-6, 7-11, 7-13 and 7-17",
+    "section": "2.6, 2.7, 4.5, 4.6, 6.3 and tables 7-3, 7-4, 7-6, 7-11, 7-13 and 7-17",
     "license": "Proprietary OmniVision Technologies",
     "execution": "Development reference for automatic exposure, gain and frame timing"
   },

@@ -47,8 +47,8 @@ int ss_csi_camera_open(unsigned connector, uint32_t ov5647_xclk_hz, struct sunst
 int ss_csi_camera_current_mode(struct sunstone_camera_mode *out);
 /* Start one OV5647 stream with manual exposure and analogue gain instead of
  * camera.ops->start. Use 4 to VTS - 4 lines (500, 1431, 1100 or 1964 max
- * in mode order) and gain 16 to 1023 in sixteenths of 1x. Change controls
- * by stopping and starting again. The next ordinary start uses defaults.
+ * in mode order) and gain 16 to 1023 in sixteenths of 1x.
+ * The next ordinary start uses defaults.
  * Same deadline, frame ownership and return values as camera.ops->start. */
 int ss_csi_camera_start_manual(const struct sunstone_camera_mode *mode, uint32_t lines,
                                uint32_t gain_x16, uint64_t deadline);
@@ -57,6 +57,18 @@ int ss_csi_camera_start_manual(const struct sunstone_camera_mode *mode, uint32_t
  * across frames with night mode off. The interval remains nominal.
  * Same deadline, ownership and return values as camera.ops->start. */
 int ss_csi_camera_start_auto(const struct sunstone_camera_mode *mode, uint64_t deadline);
+/* Change both OV5647 controls during capture. Use the manual ranges above
+ * or pass (0, 0) to enable automatic exposure and gain. Returns 1 when
+ * the sensor accepts the group launch, 0 if no new frame has started
+ * since the last launch, -1 on refusal or fault. Queued frames can still
+ * reflect the previous settings. Borrowed frames remain valid. A sensor
+ * transfer failure stops delivery. Release frames and stop the stream. */
+int ss_csi_camera_set_exposure(uint32_t lines, uint32_t gain_x16, uint64_t deadline);
+/* Read the sensor on demand. Values describe the registers, not a
+ * specific captured frame. Returns 1 on success, 0 if a frame started
+ * during the read, -1 on refusal or fault. Output changes on success only. */
+struct ss_csi_exposure { uint32_t lines, gain_x16; int automatic; };
+int ss_csi_camera_get_exposure(struct ss_csi_exposure *out, uint64_t deadline);
 /* What the service did: the first failure (0 none; the enum in apps/os/camera.c) and its detail, the running mode, the
  * receiver's settle count and the clocks it was derived from, frame counts, the DMA status bits seen, times, how the
  * open found PLL_VIDEO0, the identified chip ID and the running frame format fourcc. */

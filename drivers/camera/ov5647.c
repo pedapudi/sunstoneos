@@ -183,6 +183,56 @@ static int write_reg(struct ov5647 *s, uint16_t reg, uint8_t v)
     return s->ops.write(s->context, s->token, OV5647_I2C_ADDR, reg, v, s->deadline);
 }
 
+/* Manual exposure uses sixteenths of a line. Share the wire encoding
+ * between the standby sequence and a live group write. */
+static const uint16_t exposure_regs[] = {0x3500, 0x3501, 0x3502, 0x350a, 0x350b};
+static int write_exposure(struct ov5647 *s, unsigned i, uint32_t lines, uint32_t gain)
+{
+    const uint8_t value[] = {(uint8_t)(lines >> 12), (uint8_t)(lines >> 4), (uint8_t)(lines << 4),
+                             (uint8_t)(gain >> 8), (uint8_t)gain};
+    return write_reg(s, exposure_regs[i], value[i]);
+}
+static int control_time(struct ov5647 *s)
+{
+    return a733_camera_clock(s->ops.now_us, s->context, &s->now, s->deadline);
+}
+
+/* OV5647 section 6.3. Group access is write-only. Do not launch a
+ * partial group, even when an ACK was lost on the very first write. */
+int ov5647_set_exposure(struct ov5647 *s, uint32_t lines, uint32_t gain, uint64_t deadline)
+{
+    const int automatic = !lines && !gain;
+    if (!s || s->state != OV5647_STREAMING || s->group_open ||
+        (!automatic && !ov5647_valid_exposure(&s->mode, lines, gain))) return -1;
+    s->deadline = deadline;
+    uint8_t v;
+    if (!control_time(s)) return -1;
+    if (automatic && (read_reg(s, 0x3a00, &v) != 1 || (v & 5u) || !control_time(s))) return -1;
+    s->group_open = 1;
+    if (write_reg(s, 0x3208, 0) != 1 || !control_time(s)) return -1;
+    if (write_reg(s, 0x3503, automatic ? 0 : 3) != 1 || !control_time(s)) return -1;
+    for (unsigned i = 0; !automatic && i < COUNT(exposure_regs); ++i)
+        if (write_exposure(s, i, lines, gain) != 1 || !control_time(s)) return -1;
+    if (write_reg(s, 0x3208, 0x10) != 1) return -1;
+    s->group_open = 0;
+    return control_time(s) && write_reg(s, 0x3208, 0xa0) == 1 && control_time(s) ? 1 : -1;
+}
+
+int ov5647_get_exposure(struct ov5647 *s, uint32_t *lines, uint32_t *gain, int *automatic, uint64_t deadline)
+{
+    if (!s || s->state != OV5647_STREAMING || s->group_open || !lines || !gain || !automatic) return -1;
+    s->deadline = deadline;
+    uint8_t v[COUNT(exposure_regs)], mode;
+    for (unsigned i = 0; i < COUNT(exposure_regs); ++i)
+        if (!control_time(s) || read_reg(s, exposure_regs[i], &v[i]) != 1) return -1;
+    if (!control_time(s) || read_reg(s, 0x3503, &mode) != 1 || !control_time(s)) return -1;
+    if ((mode & 3u) != 0 && (mode & 3u) != 3) return -1;
+    *lines = (v[0] & 15u) << 12 | v[1] << 4 | v[2] >> 4;
+    *gain = (v[3] & 3u) << 8 | v[4];
+    *automatic = !(mode & 3u);
+    return 1;
+}
+
 int ov5647_init(struct ov5647 *s, const struct ov5647_ops *ops, void *context,
                 enum ov5647_size size, uint32_t xclk_hz, int color_bars,
                 uint32_t lines, uint32_t gain_x16)
@@ -321,11 +371,8 @@ int ov5647_poll(struct ov5647 *s)
             break;
         case 1: r = read_reg(s, 0x4814, &s->saved); break;
         case 2: r = write_reg(s, 0x4814, (uint8_t)(s->saved & ~0xc0u)); break;
-        case 3: r = write_reg(s, 0x3500, (uint8_t)(lines >> 12)); break;
-        case 4: r = write_reg(s, 0x3501, (uint8_t)(lines >> 4)); break;
-        case 5: r = write_reg(s, 0x3502, (uint8_t)(lines << 4)); break;
-        case 6: r = write_reg(s, 0x350a, (uint8_t)(s->gain_x16 >> 8)); break;
-        case 7: r = write_reg(s, 0x350b, (uint8_t)s->gain_x16); break;
+        case 3: case 4: case 5: case 6: case 7:
+            r = write_exposure(s, s->phase - 4u, lines, s->gain_x16); break;
         case 8: r = write_reg(s, 0x380e, (uint8_t)(s->mode.vtotal >> 8)); break;
         case 9: r = write_reg(s, 0x380f, (uint8_t)s->mode.vtotal); break;
         case 10: r = write_reg(s, 0x503d, s->test_pattern ? 0x80u : 0u); break;
@@ -358,6 +405,11 @@ int ov5647_poll(struct ov5647 *s)
     case OV5647_STARTING:
     case OV5647_STOPPING: {
         const int starting = s->state == OV5647_STARTING;
+        if (s->group_open) {
+            if (write_reg(s, 0x3208, 0x10) != 1 || time_ok(s) != 1) return fault(s);
+            s->group_open = 0;
+            return 0;
+        }
         const unsigned count = starting ? COUNT(on) : COUNT(off);
         const struct regval *e = &(starting ? on : off)[s->index % count];
         if (s->index < count) r = write_reg(s, e->reg, e->value);

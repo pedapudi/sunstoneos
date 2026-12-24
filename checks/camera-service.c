@@ -10,6 +10,7 @@
  * the queue is apps/os/device-owner.c. */
 #define _DEFAULT_SOURCE
 #include <assert.h>
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -111,6 +112,10 @@ static int pll_locks=1;
 static uint64_t pll_lock_at;
 #define PLL_WORD_324 (UINT32_C(0xf8000000)|3u<<20|53u<<8)
 static uint8_t sensor[65536];
+static uint8_t staged[12];
+static int group_open,launch;
+static int cross_vsync;
+static void produce(void);
 static unsigned i2c_transfers, sensor_writes;
 static int clocks_running(void){return (get(CSI_BGR)&(BIT(0)|BIT(16)))==(BIT(0)|BIT(16))&&(get(CSI_CLK)&BIT(31))&&
     (get(VIDEO_IN_BGR)&BIT(16));}
@@ -377,7 +382,23 @@ int a733_i2c_engine_begin(struct a733_i2c_engine *e,const struct a733_i2c_messag
     event('S');
     assert(m[0].flags==0&&m[0].length>=2);
     const uint16_t reg=(uint16_t)(m[0].data[0]<<8|m[0].data[1]);
+    if(count==2&&cross_vsync&&reg==0x3501){cross_vsync=0;produce();}
     if(count==2){assert(m[0].length==2&&m[1].flags==A733_I2C_READ&&m[1].length==1);m[1].data[0]=sensor[reg];return 1;}
+    if(model_is_ov5647()&&sensor_streaming){
+        const uint8_t v=m[0].data[2];
+        if(reg==0x3208){
+            assert(!launch);
+            if(v==0){assert(!group_open);group_open=1;memcpy(staged,sensor+0x3500,sizeof staged);}
+            else if(v==0x10)group_open=0;
+            else {assert(v==0xa0&&!group_open);launch=1;}
+            return 1;
+        }
+        if(group_open){
+            assert(reg>=0x3500&&reg<=0x350b);
+            staged[reg-0x3500]=v;
+            return 1;
+        }
+    }
     for(uint32_t i=2;i<m[0].length;++i){sensor[(uint16_t)(reg+i-2)]=m[0].data[i];sensor_written((uint16_t)(reg+i-2));}
     return 1;
 }
@@ -405,6 +426,7 @@ static void produce(void)
     if(!sensor_streaming||!(get(DMA+0x200)&1u)||!(get(PORT(0))&1u)||!gic_dma)return;
     if(raw){if(get(VIPP+0x40)&1u)return;}else{if(!(get(VIPP+0x40)&1u))return;}
     const uint64_t y=(uint64_t)get(DMA_Y)<<2,uv=(uint64_t)get(DMA_UV)<<2;
+    if(launch){memcpy(sensor+0x3500,staged,sizeof staged);launch=0;}
     put(DMA_STATUS,get(DMA_STATUS)|DMA_VSYNC);
     os_camera_irq();
     if(raw){
@@ -563,6 +585,10 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(sensor[0x380e]==0x01&&sensor[0x380f]==0xf8&&(sensor[0x4814]&0xc0u)==0u);
     assert((sensor[0x0100]&1u)&&sensor[0x4800]==0x04&&sensor[0x4202]==0x00&&sensor[0x300d]==0x00);
     check_ov5647_controls(500,32);
+    const unsigned before=i2c_transfers;
+    assert(ss_csi_camera_set_exposure(501,32,now_us+100000u)==-1);
+    assert(ss_csi_camera_set_exposure(100,0,now_us+100000u)==-1);
+    assert(ss_csi_camera_set_exposure(100,32,now_us)==-1&&i2c_transfers==before);
     /* Single-plane SBGGR10 frames and drops. */
     const unsigned base_frames=frames_made;
     struct sunstone_camera_frame f;
@@ -583,7 +609,14 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
         ++holding;
     }
     assert(holding==SLOTS-1);
-    for(unsigned i=0;i<2;++i)produce();
+    assert(ss_csi_camera_set_exposure(257,0x123,now_us+100000u)==1&&launch);
+    assert(ss_csi_camera_set_exposure(0,0,now_us+100000u)==0);
+    check_ov5647_controls(500,32);
+    struct ss_csi_exposure sampled={.lines=99};
+    cross_vsync=1;
+    assert(!ss_csi_camera_get_exposure(&sampled,now_us+100000u)&&sampled.lines==99);
+    produce();
+    check_ov5647_controls(257,0x123);
     assert(ss_csi_camera_info(&info)==1&&info.dropped>=2);
     for(unsigned h=0;h<holding;++h)assert(camera.ops->release(camera.context,kept[h].token,0)==1);
     holding=0;
@@ -596,10 +629,19 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
     assert(ss_csi_camera_start_manual(&m,257,0x123,now_us+2000000u)==1);
     check_ov5647_controls(257,0x123);
-    assert(cnext(&f)==1&&camera.ops->release(camera.context,f.token,0)==1&&camera.ops->stop(camera.context,0)==1);
+    assert(cnext(&f)==1);
+    /* NACK after staging part of an update. The old frame can still
+     * be released. Stop ends the group without launching it. */
+    fail_id_transfer=i2c_transfers+4;
+    assert(ss_csi_camera_set_exposure(120,32,now_us+100000u)==-1&&group_open);
+    assert(camera.ops->release(camera.context,f.token,0)==1&&cnext(&f)==-1);
+    assert(camera.ops->stop(camera.context,0)==1&&!group_open&&!launch&&!attached);
+    check_ov5647_controls(257,0x123);
+    assert(ss_csi_camera_info(&info)==1&&info.fault==F_SENSOR_BUS);
+    fail_id_transfer=0;
+    assert(ss_csi_camera_close()==1&&ss_csi_camera_open(0,25000000u,&camera)==1);
     if(kind==MODEL_OV5647){
         /* Same chip ID and PWDN, but a module with its own crystal. */
-        assert(ss_csi_camera_close()==1&&ss_csi_camera_open(0,25000000u,&camera)==1);
         assert(camera.ops->start(camera.context,&m,now_us+2000000u)==-1&&!held_memory);
         assert(camera.ops->enumerate(camera.context,0,&m)==1);
         assert((uint64_t)m.interval_num*55000000u==(uint64_t)m.interval_den*1852*504);
@@ -651,6 +693,30 @@ static void test_retained(const char *failure)
     printf("PASS retained camera after %s failure\n",failure);
 }
 
+#include "../apps/camera-capture/main.c"
+static jmp_buf app_done;
+uint64_t ss_counter_ticks(void){return now_us*24u;}
+void ss_progress(void){}
+int ss_file_stat(const char *path,uint64_t *bytes,int *directory)
+{
+    *bytes=1;*directory=0;
+    return strcmp(path,"/input/exposure")?-1:0;
+}
+_Noreturn void ss_fail(uint32_t detail){(void)detail;abort();}
+_Noreturn void ss_finish(const void *data,size_t bytes)
+{
+    const struct report *r=data;
+    assert(bytes==offsetof(struct report,raw10)&&r->open_status==1&&r->close_status==1);
+    assert(r->start_status==1&&r->stop_status==1&&!r->info.fault&&!r->info.dropped);
+    for(unsigned i=0;i<FRAMES;++i)assert(r->frame[i].sequence==i+1&&r->frame[i].release_status==1);
+    for(unsigned i=0;i<3;++i)assert(r->exposure[i].read_status==1);
+    assert(r->exposure[0].set_status==1&&r->exposure[1].set_status==1);
+    assert(r->exposure[0].settings.lines==500&&r->exposure[0].settings.gain_x16==32);
+    assert(!r->exposure[1].settings.automatic&&r->exposure[1].settings.lines==250&&r->exposure[1].settings.gain_x16==128);
+    assert(r->exposure[2].settings.automatic);
+    printf("PASS live exposure, %zu report bytes\n",bytes);
+    longjmp(app_done,1);
+}
 int main(int argc,char **argv)
 {
     assert(os_camera_start()==1);
@@ -857,6 +923,8 @@ int main(int argc,char **argv)
     /* OV5647: both active-high PWDN (bare sensor wiring) and active-low PWDN / active-high enable (RPi Camera v1.3). */
     test_ov5647(MODEL_OV5647,"pwdn-active-high");
     test_ov5647(MODEL_OV5647_RPI,"rpi-v1.3-active-high-enable");
+    boot_state(PLL_ON,1);
+    if(!setjmp(app_done))camera_capture_main();
     sensor_model=MODEL_OV5640;
     /* PLL_VIDEO0 off, or running at another rate as a fractional PLL with its 4X gate closed: open brings it to 324 MHz
      * (the module-clock assertion in os_owner_update) before the resets are released, and close turns it off again. */

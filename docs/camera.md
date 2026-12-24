@@ -256,14 +256,37 @@ To choose exposure for a single OV5647 stream, call
 place of `camera.ops->start`. For example, 500 lines and gain 128
 request 8× analogue gain at VGA. The [limits](../include/sunstone_csi_camera.h)
 follow the sensor timing and gain register. An invalid request fails
-before buffer allocation. Stop before changing settings. An ordinary
-start restores the defaults.
+before buffer allocation. An ordinary start restores the defaults.
 
 Use `ss_csi_camera_start_auto(&mode, deadline_us)` for sensor-controlled
 exposure and gain on OV5647. Night mode stays off to preserve the nominal
 frame interval. The driver programs timing, controls and MIPI in standby,
 then enables streaming with the receiver armed.
 [OV5647 source record](../drivers/camera/sensor-sources.json)
+
+## Live OV5647 exposure and gain
+
+During capture, call `ss_csi_camera_set_exposure(lines, gain_x16, deadline_us)`
+with the manual values above or pass two zeros to enable automatic control.
+The camera owner leaves the frame ring and receiver running. A return of
+1 means the sensor accepted the request. Frames already in progress can
+still reflect the previous settings. Wait for another frame start before
+reusing the group. An earlier request returns 0.
+
+Linux v6.12 programs the exposure and gain registers separately.
+SunstoneOS uses the same encoding and stages both controls in group 0
+as specified in [OV5647 section 6.3](../drivers/camera/sensor-sources.json).
+It enters the group, writes the mode and any manual values, ends the
+group and launches it. Automatic control requires night mode and freeze
+to be off. A failed transfer stops frame delivery. Release any borrowed
+frames and stop. Stop closes an unfinished group without launching it.
+If closure fails, the owner blocks reuse because standby can retain registers.
+
+Use `ss_csi_camera_get_exposure(&settings, deadline_us)` to read the
+mode, whole lines and gain in sixteenths. A frame start during the read
+returns 0 and leaves the output untouched. Both calls return −1 on
+refusal or failure. These register readings cannot identify the first
+frame that used the settings.
 
 ## Applications acquire frames from the DMA ring
 
@@ -274,8 +297,12 @@ release and stop frames. Open can succeed without a sensor. Enumeration then
 returns no modes. The [capture application](../apps/camera-capture/main.c)
 opens CAM1, selects VGA from the detected sensor's inventory and reports up
 to eight frames with sequence, geometry, elapsed ticks and a payload
-checksum, followed by stop and close results. With a one-byte `/input/raw10` file, a successful
-OV5647 capture appends the eighth frame to the 608-byte report. Read
+checksum, followed by stop and close results. A one-byte `/input/exposure`
+file selects a live OV5647 check. After frame two the app reads the defaults
+and requests 250 lines and 8× gain. After frame five it reads the manual
+settings and enables automatic control. It reads the controls again after
+frame eight. With a one-byte `/input/raw10` file, a successful
+OV5647 capture appends the eighth frame to the 668-byte `CAMERA_D` report. Read
 614,400 bytes as little-endian 16-bit samples. The diagnostic reserves
 this capacity even when the marker is absent. For continuous input see
 [vision-control](../apps/vision-control/README.md#use-cam1).

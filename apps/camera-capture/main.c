@@ -1,8 +1,7 @@
 /* Camera capture: open the board's first camera connector through the OS camera service (include/sunstone_csi_camera.h),
  * find the 640x480 mode in the camera contract's inventory (include/sunstone_camera.h), start it, take eight frames and
  * release each, stop and close. The report holds each frame's sequence, plane sizes, arrival time and a checksum of both
- * planes, with the service's record; the host decodes it by its layout. Every call goes through the contract's
- * operations, as a USB camera's would. */
+ * planes, with the service's record. A one-byte /input/exposure file also exercises live OV5647 controls. */
 #include <stdlib.h>
 #include <string.h>
 #include "sunstone_app.h"
@@ -27,18 +26,22 @@ struct frame_record {
     uint64_t sequence, ticks;
 };
 struct report {
-    uint64_t magic;            /* "CAMERA_C" */
+    uint64_t magic;            /* "CAMERA_D" */
     int32_t open_status, start_status, stop_status, close_status;
     uint32_t modes;
     struct sunstone_camera_mode mode;
     struct frame_record frame[FRAMES];
     struct ss_csi_camera_info info;
+    struct {
+        int32_t read_status, set_status;
+        struct ss_csi_exposure settings;
+    } exposure[3];             /* after frames 2, 5 and 8, before each change */
     /* A one-byte /input/raw10 file requests the last frame as little-endian SBGGR10 words. */
     uint8_t raw10[];
 };
 const uint32_t ss_result_bytes = offsetof(struct report,raw10) + RAW10_BYTES;
 
-static uint64_t now_us(void){return ss_counter_ticks()/24u;}
+static uint64_t capture_now_us(void){return ss_counter_ticks()/24u;}
 /* FNV-1a over both planes, which the host can recompute from a dump of the same frame. */
 static uint32_t checksum(const struct sunstone_camera_frame *f)
 {
@@ -58,13 +61,14 @@ void camera_capture_main(void)
     uint64_t bytes;
     int directory;
     const int export_raw=ss_file_stat("/input/raw10",&bytes,&directory)==0&&!directory&&bytes==1;
+    const int exposure=ss_file_stat("/input/exposure",&bytes,&directory)==0&&!directory&&bytes==1;
     /* ss_finish needs one contiguous result after close. Keep the borrowed frame only until release. */
     static struct report summary;
     struct report *report=export_raw?malloc(ss_result_bytes):&summary;
     if(!report)ss_fail(1);
     memset(report,0,sizeof(*report));
     size_t used=offsetof(struct report,raw10);
-    report->magic=UINT64_C(0x435f4152454d4143);
+    report->magic=UINT64_C(0x445f4152454d4143);
     struct sunstone_camera camera;
     report->open_status=ss_csi_camera_open(CONNECTOR,25000000u,&camera);
     if(report->open_status==1){
@@ -76,12 +80,12 @@ void camera_capture_main(void)
         }
         const uint64_t t0=ss_counter_ticks();
         report->start_status=report->mode.width?
-            ops->start(camera.context,&report->mode,now_us()+START_US):-1;
+            ops->start(camera.context,&report->mode,capture_now_us()+START_US):-1;
         ss_progress();
         for(unsigned i=0;i<FRAMES&&report->start_status==1;++i){
             struct frame_record *r=&report->frame[i];
             struct sunstone_camera_frame f;
-            r->status=ops->next(camera.context,&f,now_us()+FRAME_US);
+            r->status=ops->next(camera.context,&f,capture_now_us()+FRAME_US);
             r->ticks=ss_counter_ticks()-t0;
             if(r->status!=1)break;
             r->width=report->mode.width;r->height=report->mode.height;r->sequence=f.sequence;
@@ -92,11 +96,26 @@ void camera_capture_main(void)
                 memcpy(report->raw10,f.plane[0],RAW10_BYTES);
                 used+=RAW10_BYTES;
             }
-            r->release_status=ops->release(camera.context,f.token,now_us()+FRAME_US);
+            r->release_status=ops->release(camera.context,f.token,capture_now_us()+FRAME_US);
+            if(r->release_status!=1)break;
+            if(exposure&&(i==1||i==4||i==7)){
+                const unsigned k=i/3;
+                const uint64_t until=capture_now_us()+FRAME_US;
+                struct ss_csi_exposure *settings=&report->exposure[k].settings;
+                int read=ss_csi_camera_get_exposure(settings,until);
+                /* A VSYNC during the read gives the retry a fresh frame. */
+                if(!read)read=ss_csi_camera_get_exposure(settings,until);
+                report->exposure[k].read_status=read;
+                if(read!=1)break;
+                if(k<2){
+                    report->exposure[k].set_status=ss_csi_camera_set_exposure(k?0:250,k?0:128,until);
+                    if(report->exposure[k].set_status!=1)break;
+                }
+            }
             ss_progress();
         }
         if(report->start_status==1)
-            report->stop_status=ops->stop(camera.context,now_us()+START_US);
+            report->stop_status=ops->stop(camera.context,capture_now_us()+START_US);
     }
     (void)ss_csi_camera_info(&report->info);
     report->close_status=ss_csi_camera_close();

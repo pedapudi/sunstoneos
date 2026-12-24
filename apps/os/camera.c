@@ -145,7 +145,7 @@ static struct {
     uint8_t state[SLOTS], ready[SLOTS], ready_head, ready_count, active, next;
     uint64_t sequence[SLOTS], completed_us[SLOTS], dropped[SLOTS], token_base;
     _Atomic(TaskHandle_t) waiter;
-    uint64_t started_us;
+    uint64_t started_us, exposure_after;
     struct ss_csi_camera_info info;
     atomic_uint live, i2c_live, i2c_done, pending, stream_fault;
 } cam;
@@ -275,8 +275,10 @@ static int s_release(void *c,uint64_t token,uint64_t deadline){(void)c;(void)tok
 static uint64_t sensor_stop_us(void)
 {
     if(!cam.i2c_rate)return 0;
-    const unsigned transfers=cam.active_sensor==SENSOR_OV5647?6u:4u;
-    const unsigned bits=cam.active_sensor==SENSOR_OV5647?258u:172u;
+    /* An interrupted live update must end its group before stream-off. */
+    const unsigned extra=cam.active_sensor==SENSOR_OV5647&&cam.sensor.ov5647.group_open;
+    const unsigned transfers=cam.active_sensor==SENSOR_OV5647?6u+extra:4u;
+    const unsigned bits=cam.active_sensor==SENSOR_OV5647?258u+38u*extra:172u;
     return ((uint64_t)bits*1000000ull+cam.i2c_rate-1u)/cam.i2c_rate+(uint64_t)transfers*(1000000u/configTICK_RATE_HZ);
 }
 static unsigned sensor_state(void)
@@ -914,6 +916,7 @@ static int start_op(void *p)
     cam.info.link_hz=cam.mode.link_hz;cam.info.pixel_hz=cam.mode.pixel_hz;
     cam.info.settle=cam.settle;cam.info.deskew=cam.deskew;cam.info.format=fourcc_of(&cam.mode);
     cam.info.starts=cam.info.delivered=cam.info.dropped=0;cam.info.dma_status=0;cam.info.first_frame_us=0;
+    cam.exposure_after=0;
     if(cam.settle<1u||cam.settle>255u)return -1;
     const uint64_t need=ring_bytes+(raw?0u:4096u);
     if(need>a->frame_bytes||!a->frames||(uintptr_t)a->frames>A733_IOMMU_PHYSICAL_LIMIT-need)
@@ -976,6 +979,46 @@ static int start_op(void *p)
     if(begun!=1||sensor_run()!=1)return start_fail(a,F_SENSOR,0x200u|sensor_state());
     if(kind==SENSOR_OV5647)cam.info.sensor_us+=(uint32_t)(os_owner_now_us()-s1);
     cam.phase=STREAMING;
+    return 1;
+}
+
+/* Read the existing VSYNC counter on the IRQ's CPU. Never hold the
+ * critical section over SCCB transactions or delay frame delivery. */
+static uint64_t frame_starts(void)
+{
+    taskENTER_CRITICAL();
+    const uint64_t n=cam.info.starts;
+    taskEXIT_CRITICAL();
+    return n;
+}
+struct exposure_args { struct ss_csi_exposure value; uint64_t deadline; };
+static int exposure_op(struct exposure_args *a,int read)
+{
+    if(cam.phase!=STREAMING||cam.active_sensor!=SENSOR_OV5647||
+       !atomic_load_explicit(&cam.live,memory_order_acquire)||os_owner_now_us()>=a->deadline)return -1;
+    struct ss_csi_exposure *v=&a->value;
+    struct ov5647 *s=&cam.sensor.ov5647;
+    const uint64_t before=frame_starts();
+    if(!read){
+        if((v->lines||v->gain_x16)&&!ov5647_valid_exposure(&cam.mode,v->lines,v->gain_x16))return -1;
+        if(before<cam.exposure_after)return 0;
+    }
+    const int rc=read?ov5647_get_exposure(s,&v->lines,&v->gain_x16,&v->automatic,a->deadline):
+                      ov5647_set_exposure(s,v->lines,v->gain_x16,a->deadline);
+    if(rc!=1){
+        note(F_SENSOR,read?0x400u:0x401u);
+        /* Stop delivery on a bus fault. Held frames remain releasable
+         * and stop still owns the mapping and any unfinished group. */
+        atomic_store_explicit(&cam.live,0,memory_order_release);
+        atomic_store_explicit(&cam.stream_fault,1,memory_order_release);
+        TaskHandle_t waiter=atomic_load_explicit(&cam.waiter,memory_order_acquire);
+        if(waiter)os_application_wake_task(waiter);
+        return -1;
+    }
+    if(!atomic_load_explicit(&cam.live,memory_order_acquire))return -1;
+    const uint64_t after=frame_starts();
+    if(read)return before==after;
+    cam.exposure_after=after+1;
     return 1;
 }
 
@@ -1067,6 +1110,9 @@ static int stop_op(void *p)
     cam.sensor_on=0;
     if(!detach_capture(bad)){retain();return -1;}
     a->release=cam.frames;cam.frames=NULL;
+    /* PWDN can retain sensor registers. An unconfirmed group exit
+     * could divert the writes on the next start into that group. */
+    if(cam.active_sensor==SENSOR_OV5647&&cam.sensor.ov5647.group_open){retain();return -1;}
     cam.phase=OPEN;
     cam.info.stop_us=(uint32_t)(os_owner_now_us()-t0);
     return ok?1:-1;
@@ -1086,7 +1132,7 @@ static int end(void)
     return close_op(NULL)==1?stopped:-1;
 }
 
-enum { CALL_START, CALL_TAKE, CALL_RELEASE, CALL_STOP, CALL_OPEN, CALL_CLOSE };
+enum { CALL_START, CALL_TAKE, CALL_RELEASE, CALL_STOP, CALL_OPEN, CALL_CLOSE, CALL_GET_EXPOSURE, CALL_SET_EXPOSURE };
 static int dispatch(unsigned call,void *arg)
 {
     switch(call){
@@ -1096,6 +1142,8 @@ static int dispatch(unsigned call,void *arg)
     case CALL_STOP:return stop_op(arg);
     case CALL_OPEN:return open_op(arg);
     case CALL_CLOSE:return close_op(arg);
+    case CALL_GET_EXPOSURE:return exposure_op(arg,1);
+    case CALL_SET_EXPOSURE:return exposure_op(arg,0);
     }
     return -1;
 }
@@ -1209,6 +1257,21 @@ int ss_csi_camera_start_manual(const struct sunstone_camera_mode *mode,uint32_t 
 int ss_csi_camera_start_auto(const struct sunstone_camera_mode *mode,uint64_t deadline)
 {
     return start_stream(mode,0,0,1,deadline);
+}
+int ss_csi_camera_set_exposure(uint32_t lines,uint32_t gain_x16,uint64_t deadline)
+{
+    struct exposure_args a={.value={.lines=lines,.gain_x16=gain_x16},.deadline=deadline};
+    const uint64_t now=sunstone_deadline_now_us();
+    return deadline>now?os_owner_call_for(&owner,CALL_SET_EXPOSURE,&a,deadline-now):-1;
+}
+int ss_csi_camera_get_exposure(struct ss_csi_exposure *out,uint64_t deadline)
+{
+    const uint64_t now=sunstone_deadline_now_us();
+    if(!out||deadline<=now)return -1;
+    struct exposure_args a={.deadline=deadline};
+    const int r=os_owner_call_for(&owner,CALL_GET_EXPOSURE,&a,deadline-now);
+    if(r==1)*out=a.value;
+    return r;
 }
 static int frame_waiting(void *context)
 {
