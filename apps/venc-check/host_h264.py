@@ -23,6 +23,7 @@ picture and none stray, master 3 without an IOMMU fault. The timing is reported:
 to the answer, the device's time per picture and the owner's CPU time.
 """
 import argparse
+import hashlib
 import json
 import math
 import struct
@@ -44,7 +45,7 @@ FILES = 3145728
 RESULT = (('magic', 'I', 1), ('stage', 'I', 1), ('status', 'I', 1), ('open_result', 'I', 1), ('close_result', 'I', 1),
           ('fault_step', 'I', 1), ('fault_value', 'I', 1), ('clock_ready', 'I', 1), ('width', 'I', 1), ('height', 'I', 1),
           ('pictures', 'I', 1), ('key_picture', 'I', 1), ('submitted', 'I', 1), ('reaped', 'I', 1), ('files_used', 'I', 1),
-          ('reserved', 'I', 1), ('clock', 'Q', 2), ('clock_ticks', 'Q', 1), ('generate_ticks', 'Q', 1),
+          ('jpeg_bytes', 'I', 1), ('clock', 'Q', 2), ('clock_ticks', 'Q', 1), ('generate_ticks', 'Q', 1),
           ('stream_start_ticks', 'Q', 1), ('stream_end_ticks', 'Q', 1), ('caps', host.CAPS, 1), ('info', host.RECORD, 1),
           ('picture', PICTURE, PICTURES), ('files', 'B', FILES))
 SIZE = host.layout(RESULT)[1]
@@ -64,6 +65,15 @@ def decode(payload):
         raise ValueError('venc-h264 result has an unknown header.')
     files = bytes(r['files'])[:r['files_used']]
     r['stream'] = files.hex() if r['files_used'] <= FILES else ''
+    if r['stage'] == 4:
+        start = r['files_used']
+        jpeg = bytes(r['files'][start:start + r['jpeg_bytes']])
+        r['jpeg_sha256'] = hashlib.sha256(jpeg).hexdigest()
+        if len(jpeg) == r['jpeg_bytes'] and jpeg.startswith(b'\xff\xd8') and jpeg.endswith(b'\xff\xd9'):
+            try:
+                r['jpeg_luma_db'] = psnr(host.decode_jpeg(jpeg)[0], host.source_planes()[0])
+            except (ValueError, subprocess.CalledProcessError):
+                pass
     del r['files']
     return r
 
@@ -175,6 +185,8 @@ def failures(decoded):
     if STATUS.get(r['status']) != 'encoded-and-closed':
         f.append(f"status {STATUS.get(r['status'], r['status'])}, open {r['open_result']}, close {r['close_result']}, "
                  f"fault step {r['fault_step']} value {r['fault_value']:#x}, submitted {r['submitted']}, reaped {r['reaped']}")
+    if r['stage'] == 4 and r.get('jpeg_luma_db', 0) < MIN_LUMA_DB:
+        f.append(f"JPEG after reopen failed or below {MIN_LUMA_DB} dB, bytes {r['jpeg_bytes']}")
     if info['magic'] != host.INFO_MAGIC:
         return f + ['no board record']
     w = {name: (info['entry'][i], info['started'][i], info['closed'][i]) for i, name in enumerate(host.WORDS)}
@@ -233,7 +245,8 @@ def main():
         args.stream_out.write_bytes(b''.join(raw[p['file_offset'] - 1:p['file_offset'] - 1 + p['bytes']] for p in r['picture'] if p['file_offset']))
     problems = failures(r)
     print(json.dumps({'stream': r.get('stream_report'), 'psnr_db': r.get('psnr'), 'structure': r.get('structure'),
-                      'ffmpeg': r.get('ffmpeg_stderr'), 'failures': problems}, indent=1))
+                      'ffmpeg': r.get('ffmpeg_stderr'), 'jpeg_sha256': r.get('jpeg_sha256'),
+                      'jpeg_luma_db': r.get('jpeg_luma_db'), 'failures': problems}, indent=1))
     return 1 if problems else 0
 
 
