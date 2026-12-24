@@ -200,11 +200,11 @@ and sustained traffic. That binding qualifies the onboard radio route.
 The schematic exposes another UART1 route on PE12/PE13 at header pins 29/31.
 Both routes share one controller, which excludes simultaneous use. The OS
 reserves UART0 for the console on PB9/PB10 at pins 8/10 and UART1 for Bluetooth.
-The public serial service binds UART2 on PB0/PB1 at pins 11/13. The other
-public ports, UART3–UART6 and S_UART0–S_UART1, open in loopback only. The
-UART6 alternate on PE0/PE1 shares pins 24/23 with SPI3 chip select and
-clock. UART2's alternate RTS/CTS pads, PB2/PB3, carry the TWI0 header bus.
-The public serial format and UART2 board route cover TX and RX.
+The public serial service routes UART2 to PB0/PB1 at pins 11/13 and UART6
+to PE0/PE1 at pins 24/23. SPI3 shares the UART6 pins for chip select and
+clock. UART3–UART5 and S_UART0–S_UART1 open in loopback only.
+UART2's alternate RTS/CTS pads, PB2/PB3, carry the TWI0 header bus.
+The public serial routes cover TX and RX.
 
 UART3's published active route names PI1 and its sleep route names PI11.
 The pin manager requires an established signal map before admitting those

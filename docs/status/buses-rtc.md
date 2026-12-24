@@ -8,7 +8,9 @@ models cover additional modes and failure cases.
 
 The [pin manager](../pins.md) arbitrates mux, pull, drive and interrupt
 ownership across banks B–M. The header GPIO class in [hio.c](../../apps/os/hio.c)
-serves PD0–PD4 at header positions 22, 32, 36, 33 and 37. The board description
+offers input and output on all [header signal pins](../board-wiring.md#the-40-pin-header-uses-33-v-logic)
+except the console pair. Only PD0–PD4 support header interrupts and PWM.
+Banks B, E and L await physical GPIO tests. The board description
 also names the off-header fan pad PD5 at position zero. GPIO and PWM exclude
 each other through the pin lease. GPIO interrupt leases share their bank's
 debounce setting.
@@ -50,9 +52,9 @@ The second board also has read-only selector observations.
 ## UART
 
 The [serial class](../designs/serial-class.md) exposes UART2–UART6 and
-S_UART0–S_UART1. Only UART2 opens in normal mode on this board, using PB0/PB1
-at header positions 11/13. The other six class ports have internal loopback
-only. UART0 is reserved for the console. UART1 is reserved for Bluetooth
+S_UART0–S_UART1. Normal mode routes UART2 to PB0/PB1 at header positions
+11/13 and UART6 to PE0/PE1 at positions 24/23. The other five public ports
+support only loopback. UART0 is reserved for the console. UART1 is reserved for Bluetooth
 and shares its controller with the alternative PE12/PE13 header route.
 UART6 and SPI3 share PE0/PE1. [Controller and platform support](../uart.md)
 

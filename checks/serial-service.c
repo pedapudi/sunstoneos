@@ -149,13 +149,14 @@ static void reset_case(unsigned taken)
  retained_clock=retained_pins=mask_failure=mode_failure=0;free(memory_held);memory_held=NULL;
  clock_acquires=clock_releases=pin_acquires=pin_releases=memory_acquires=memory_releases=0;
  offered_mask=pinned_mask=0;stopping=0;fault_records=0;serial_started=readied=0;faults=0;
- /* The board's routes: UART2 on PB0 and PB1, the other six ports with no header pins. A header pin that another class
-  * also routes is still declared: the first open leases it. taken: PB0 held by another lease when UART2 opens. */
+ /* taken: PB0 held by another lease when UART2 opens. */
  struct a733_pin_handoff pins={0};
  if(taken)pins.authorized[A733_PIN_B]=1u;
  pins_held=taken;
- assert(os_serial_pins(&pins)&&offered_mask==0x1fcu&&pinned_mask==0x4u);
- assert(pins.authorized[A733_PIN_B]==3u);
+ assert(os_serial_pins(&pins)&&offered_mask==0x1fcu&&pinned_mask==0x44u);
+ assert(pins.authorized[A733_PIN_B]==3u&&pins.authorized[A733_PIN_E]==3u);
+ const struct sunstone_serial_route *u=route_of(6);
+ assert(u->bank==A733_PIN_E&&u->function==8&&u->tx_pin==0&&u->rx_pin==1&&u->header_tx==24&&u->header_rx==23);
  assert(os_serial_start()&&owner.bound_us>=4u*OS_OWNER_LEASE_US+2u*50000u);
 }
 static void open_in_line(struct port *p,unsigned n,unsigned mode,unsigned baud,unsigned rx)

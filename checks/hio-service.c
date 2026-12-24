@@ -154,6 +154,9 @@ uint32_t os_owner_rd(uintptr_t a)
 {
     if(a==bank_base(A733_PIN_D)+0x54)return pending;
     if(a==bank_base(A733_PIN_D)+0x10)return ticks>=gpio_rise?BIT(9):0;
+    if(a==0x07025010)return BIT(2);
+    if(a==0x07025024)return 0x10;
+    if(a==0x07025210)return BIT(9);
     if(a==CER)return cer;
     if(a==CIER)return cier;
     if(a==CISR)return ticks>=fall_at?BIT(1):0;
@@ -167,6 +170,20 @@ void os_owner_wr(uintptr_t a,uint32_t v)
     else if(a==CIER)cier=v;
     else if(a==bank_base(A733_PIN_D)+0x54)pending&=~v;
 }
+static void bank_routes(void)
+{
+    /* A GPIOD edge on line 2 must leave the input on PL2 alone. */
+    const struct ss_gpio_config edge={.mode=SS_GPIO_EDGE},input={.mode=SS_GPIO_INPUT};
+    assert(ss_gpio_open(16,&edge)==-1&&ss_gpio_open(16,&input)==1&&ss_gpio_open(3,&edge)==1);
+    pending=BIT(2);
+    os_hio_irq();
+    struct ss_gpio_info info;
+    unsigned level;
+    assert(ss_gpio_read(16,&level)==1&&level==1);
+    assert(ss_gpio_info(16,&info)==1&&!info.events&&info.pull==0x10&&info.eint_ctl==BIT(9));
+    assert(ss_gpio_info(3,&info)==1&&info.events==1);
+    assert(ss_gpio_close(16)==1&&ss_gpio_close(3)==1);
+}
 int main(void)
 {
     struct a733_pin_handoff pins={0};
@@ -174,12 +191,14 @@ int main(void)
     for(unsigned i=0;i<sizeof(header_pins)/sizeof(header_pins[0]);++i)
         header_pins[i]=(struct sunstone_header_pin){.header=i+1,.bank=A733_PIN_D,.pin=i,.pwm_channel=UINT8_MAX};
     header_pins[0].pwm_channel=0;
+    header_pins[1]=(struct sunstone_header_pin){.header=16,.bank=A733_PIN_L,.pin=2,.pwm_channel=UINT8_MAX};
     /* Position 0 is the board's off-header pin (the fan's PD5): a slot like any other. */
     header_pins[8]=(struct sunstone_header_pin){.header=0,.bank=A733_PIN_D,.pin=8,.pwm_channel=5,.pwm_function=7};
     assert(os_hio_pins(&pins)&&slot_count==10&&header_bytes==10*sizeof(*slots));
     {size_t fan;assert(slot_of(SS_PWM_FAN,&fan)&&fan==8&&!slot_of(9,&fan));}
     /* A pin that another class also routes (D3 here) is still a header pin: the first open leases it. */
-    assert(slots[3].pin==&header_pins[3]&&slots[9].pin==&header_pins[9]&&(pins.authorized[A733_PIN_D]&0x3ffu)==0x3ffu);
+    assert(slots[3].pin==&header_pins[3]&&slots[9].pin==&header_pins[9]&&pins.authorized[A733_PIN_D]==0x3fdu);
+    assert(pins.authorized[A733_PIN_L]==BIT(2)&&pins.irq_banks==BIT(A733_PIN_D));
     assert(os_hio_start()&&owner.task==&owner_tcb&&owner.bound_us>=4u*OS_OWNER_LEASE_US);
 
     /* A full-duty period whose tick count is a multiple of 65536: the active time must fit its 16-bit field, where 65536
@@ -258,6 +277,7 @@ int main(void)
     assert(ss_gpio_count(10,&tally)==1&&tally.edges==2&&!tally.lost&&tally.last_ticks==last);
     assert(ss_gpio_event(10,0,&event)==-1&&ss_gpio_lost(10,&lost)==-1);
     assert(ss_gpio_close(10)==1&&ss_gpio_count(10,&tally)==-1);
+    bank_routes();
     /* The pin manager is busy with another task at each step: the open, the write of the interrupt enable and the close
      * wait for it. A refused step left the pin held for good, or ended the stop. */
     available_bytes=UINT64_C(1)<<20;cfg.events=16;

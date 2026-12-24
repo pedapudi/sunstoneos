@@ -1,10 +1,17 @@
 # Header GPIO and PWM classes
 
-Two classes give an application the 40-pin header's PD pads through `include/sunstone_gpio.h` and `include/sunstone_pwm.h`, for any use of a pad: a sensor's interrupt line, a chip select, a motor driver's enable, a backlight, a servo, an indicator. The classes are implemented in `apps/os/hio.c`, qualified on the board with nothing attached to the header, and have no manifest declaration: an application names the header position at open.
+Applications name a physical header position at open through
+`include/sunstone_gpio.h` or `include/sunstone_pwm.h`. The
+[board description](../../drivers/board/orangepi_zero3w.c) lists each pad.
 
 ## Interface and ownership
 
-- **Pins.** The board description (`drivers/board/orangepi_zero3w.c`) offers header positions 22, 32, 36, 33 and 37: pads PD0 to PD4, whose function 7 is PWM0 channels 0 to 4 (manual tables 18-26 and 18-27, schematic sheet 18). Their other functions are display data lines that the board does not use. The PD bank is supplied at 3.3 V from SWOUT2, the switched output of DCDC1, and the SoC's bank detector reports 3.3 V ([header logic level](../board-wiring.md#the-40-pin-header-uses-33-v-logic)); the service changes no rail.
+- **Input and output.** GPIO can lease any [3.3 V signal pin](../board-wiring.md#the-40-pin-header-uses-33-v-logic)
+  except console pins 8 and 10. Close the bus or audio service using a pad before
+  opening it as GPIO. Banks B, E and L still need physical GPIO tests.
+- **Interrupts and PWM.** Only PD0 through PD4 at header positions 22, 32, 36,
+  33 and 37 offer these modes on the header. Function 7 selects PWM0 channels
+  0 through 4 respectively.
 - **One owner.** The OS owner task (`os-hio`, core 0) runs every register operation: the pin lease and configuration through the pin manager (`drivers/pinctrl/a733_pins.c`), the PWM0 clock lease and the channel registers. A call sleeps until the owner has run it (1 done, -1 refused); calls from several tasks are served in order (`apps/os/device-owner.h`). A pin is held from open to close and goes back in the state it inherited.
 - **GPIO.** An input, an output, or an edge-interrupt input (function 14) with a pull, a drive strength and, for the output, the first level. The pad's level is read through its data register. A change of pull goes through `a733_pins_set_pull_banked`, which keeps the manager's record of the pin in step: a pull written behind the manager makes the release fail verification and the manager retains the pin.
 - **Timed output.** Set the inactive level at open. `ss_gpio_write_until` returns

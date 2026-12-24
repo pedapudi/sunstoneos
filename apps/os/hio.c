@@ -40,7 +40,7 @@
 #define BGR_GATE UINT32_C(1)
 #define BGR_RESET UINT32_C(0x10000)
 #define BGR_ON (BGR_GATE|BGR_RESET)
-#define PIO_INTID 105u         /* GPIOD, non-secure (manual 3.4: 105); the board's only offered bank is D */
+#define PIO_INTID 105u         /* GPIOD, non-secure (manual 3.4: 105) */
 #define OWNER_BASE UINT64_C(0x4849450000000000)   /* "HIO" in the high bytes; the slot is added */
 #define TICKS_PER_US 24u
 /* PWM0 registers (manual 18.7.7) */
@@ -120,7 +120,10 @@ static int settled(enum a733_pins_result r,uint64_t limit)
     delay_us(50);return 0;
 }
 #define PINS(limit, call) ({enum a733_pins_result r_;do r_=(call);while(!settled(r_,limit));r_;})
-static uintptr_t bank_base(unsigned bank){return PIO+0x80u+0x80u*bank;}
+static uintptr_t bank_base(unsigned bank)
+{
+    return bank<A733_PIN_L?PIO+0x80u+0x80u*bank:A733_PINS_R_BASE+0x30u*(bank-A733_PIN_L);
+}
 
 /* --- the board's pins ----------------------------------------------------------------------------------------------- */
 /* The pins of the board description, before the pin manager exists. Declaring a pin only lets an owner lease it: a
@@ -137,12 +140,9 @@ int os_hio_pins(struct a733_pin_handoff *pins)
     if(!slots)return 0;
     for(size_t i=0;i<board->header_pin_count;++i){
         const struct sunstone_header_pin *h=&board->header_pins[i];
-        /* The service routes GPIOD's interrupt. Reject pad numbers outside that bank. */
-        if(h->bank!=A733_PIN_D||h->pin>=32)continue;
-        const uint32_t mask=UINT32_C(1)<<h->pin;
-        if(!(a733_pin_bank_mask(A733_PIN_D)&mask))continue;
-        pins->authorized[h->bank]|=mask;
-        pins->irq_banks|=UINT32_C(1)<<h->bank;   /* the edge interrupt (EINT) of the bank, through the pin manager */
+        if(!a733_pin_descriptor(h->bank,h->pin))continue;
+        pins->authorized[h->bank]|=BIT(h->pin);
+        if(h->bank==A733_PIN_D)pins->irq_banks|=BIT(A733_PIN_D);
         slots[i].pin=h;
         atomic_init(&slots[i].phase,CLOSED);
         atomic_init(&slots[i].event_count,0);
@@ -186,9 +186,12 @@ void os_hio_irq(void)
     wr(base+0x54,mine);                      /* write one to clear */
     const uint32_t level=rd(base+0x10);
     BaseType_t woken=pdFALSE;
-    for(size_t i=0;i<slot_count;++i){
+    uint32_t remaining=mine;
+    for(size_t i=0;remaining&&i<slot_count;++i){
         struct slot *s=&slots[i];
-        if(!s->pin||!(mine&(UINT32_C(1)<<s->pin->pin))||atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN)continue;
+        if(!s->pin||s->pin->bank!=A733_PIN_D||!(remaining&BIT(s->pin->pin)))continue;
+        remaining&=~BIT(s->pin->pin);
+        if(atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN)continue;
         atomic_store_explicit(&s->last_ticks,ticks,memory_order_relaxed);
         const uint64_t n=atomic_load_explicit(&s->event_count,memory_order_relaxed);
         if(s->events){
@@ -568,12 +571,15 @@ static int run(unsigned op,const struct call *c)
         struct ss_gpio_info *o=c->out;
         const uintptr_t base=bank_base(s->pin->bank);
         const unsigned pin=s->pin->pin;
+        struct a733_pin_fields fields;
+        if(!a733_pin_fields_banked(s->pin->bank,pin,&fields))return -1;
+        const uintptr_t irq=s->pin->bank<A733_PIN_L?base+0x40u:A733_PINS_R_BASE+0x200u+0x20u*(s->pin->bank-A733_PIN_L);
         *o=(struct ss_gpio_info){.phase=phase,.fault=s->fault,.fault_detail=s->fault_detail,
             .acquire=s->result_acquire,.write=s->result_write,.irq=s->result_irq,.release=s->result_release,
             .interrupts=atomic_load_explicit(&irq_entries,memory_order_relaxed),.strays=atomic_load_explicit(&strays,memory_order_relaxed),
             .events=(uint32_t)atomic_load_explicit(&s->event_count,memory_order_relaxed),.lost=(uint32_t)atomic_load_explicit(&s->event_lost,memory_order_relaxed),
-            .mux=rd(base+4u*(pin/8u)),.pull=rd(base+0x30u+4u*(pin/16u)),.dat=rd(base+0x10),.eint_cfg=rd(base+0x40u+4u*(pin/8u)),
-            .eint_ctl=rd(base+0x50),.eint_sta=rd(base+0x54)};
+            .mux=rd(fields.mux_address),.pull=rd(fields.pull_address),.dat=rd(base+0x10),
+            .eint_cfg=rd(irq+4u*(pin/8u)),.eint_ctl=rd(irq+0x10),.eint_sta=rd(irq+0x14)};
         return 1;}
     default:return -1;
     }
@@ -660,6 +666,7 @@ int ss_gpio_open(unsigned header,const struct ss_gpio_config *c)
 {
     size_t i;
     if(!c||!slot_of(header,&i)||c->mode>SS_GPIO_EDGE||c->pull>2||c->drive>3||c->level>1||
+       (c->mode==SS_GPIO_EDGE&&slots[i].pin->bank!=A733_PIN_D)||
        (c->mode==SS_GPIO_EDGE&&c->edge!=SS_GPIO_RISING&&c->edge!=SS_GPIO_FALLING&&c->edge!=SS_GPIO_BOTH))return -1;
     return call(OP_OPEN_GPIO,(struct call){.slot=i,.in=c});
 }
