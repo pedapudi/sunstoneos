@@ -3,7 +3,7 @@
 /* An NVMe drive behind the PCIe port (include/sunstone_pcie.h): one namespace, read and written in logical blocks. The OS
  * runs the drive's admin queue and one I/O queue pair; a command's completion interrupt wakes the OS owner, which copies
  * the data between the application's buffer and the drive's DMA memory. Each call blocks its task until its commands
- * have completed and returns 1 done or -1 refused or failed (ss_nvme_info says why). */
+ * have completed. ss_nvme_info reports controller faults. */
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -28,10 +28,13 @@ struct ss_nvme_info {
     uint32_t status, fault, fault_detail;
 };
 int ss_nvme_info(struct ss_nvme_info *);
-/* Read or write blocks logical blocks from lba into or from data (blocks * block_bytes bytes). -1 when the drive is not
- * open, the range is empty or passes the end of the namespace, or a command failed. */
-int ss_nvme_read(uint64_t lba, uint32_t blocks, void *data);
-int ss_nvme_write(uint64_t lba, uint32_t blocks, const void *data);
+/* Transfer a nonempty range starting at lba within the open namespace. Supply a data buffer of
+ * blocks * block_bytes bytes and a completed_blocks output that does not overlap it. Both pointers are required.
+ * Return 1 on full success, -1 on refusal or command failure. *completed_blocks counts consecutive blocks covered
+ * by successful commands starting at lba (zero on refusal). Reads leave the rest of the buffer untouched. A failed write
+ * command may have changed additional blocks. Use ss_nvme_flush for durability. */
+int ss_nvme_read(uint64_t lba, uint32_t blocks, void *data, uint32_t *completed_blocks);
+int ss_nvme_write(uint64_t lba, uint32_t blocks, const void *data, uint32_t *completed_blocks);
 /* Make every block written so far survive a loss of power: a write may complete while its data is only in the drive's
  * volatile cache. 1 done, -1 when the drive is not open or the command failed. */
 int ss_nvme_flush(void);

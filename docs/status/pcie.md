@@ -20,12 +20,14 @@ The [NVMe API](../../include/sunstone_nvme.h) runs on the same owner task. It
 opens one namespace on function 0, assigns BAR0 in the 96 MiB outbound window
 and uses legacy INTx for completion notification. The controller must support
 the NVM command set and 4 KiB pages. The namespace must use a block format
-without metadata. The
-owner runs one command at a time. It copies between the application's buffer
-and a non-cacheable bounce buffer, splitting requests at the controller's MDTS
+without metadata. The owner runs one command at a time. It copies between
+the application's buffer and a non-cacheable bounce buffer, splitting
+requests at the controller's MDTS
 limit or the 513 pages addressable by one PRP list. Read, write and flush block
-the calling task. A request that fails after several commands may have read or
-written a prefix, but the API returns only success or failure. See the
+the calling task. Rebuild read and write callers with a fourth argument,
+a pointer to a separate `uint32_t` count of confirmed blocks. Reads leave
+the buffer beyond that count untouched.
+A failed write may have changed more blocks than the count indicates. See the
 [PCIe and NVMe service design](../os-device-services.md#pcie).
 
 PCIe leases PCIE0 and COMB1 exclusively and shares stable SERDES clocks and
@@ -62,7 +64,7 @@ writes and missing readbacks. These checks use modeled registers and time.
    supervisor and bench watchdog against the complete operation. A split
    transfer has one command's extra time in the caller budget. For predictable
    blocking use a single command of at most `max_blocks` until the service
-   accounts for each command and reports partial progress.
+   accounts for each command.
 3. When a carrier and endpoint are available, measure the rail and reset
    sequence, then compare a read of up to
    eight blocks from namespace 1 with an independent digest. Supply the
@@ -79,7 +81,8 @@ writes and missing readbacks. These checks use modeled registers and time.
   sources with modeled registers, interrupt delivery, time, owner calls and
   memory. It covers link and configuration readiness, rail refusals, split
   reads and writes with 512-byte and 4 KiB blocks, flush, and command and
-  shutdown timeouts. The [model](../../checks/pcie-service.c) injects failures
+  shutdown timeouts. It checks the completed block count when the second
+  command fails. The [model](../../checks/pcie-service.c) injects failures
   during interrupt disable, endpoint and controller reset, and each lease
   release. It checks lease and allocation retention across queued opens
   and repeated closes. Scheduler and GIC behavior need native validation.
