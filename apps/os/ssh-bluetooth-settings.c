@@ -267,17 +267,48 @@ static bool usable(const struct ss_ble_event *event)
     return event->type == SS_BLE_EVENT_SCAN_REPORT && event->event_type <= 1 && event->address_type <= 1;
 }
 
-static bool scan(struct ss_ssh_run *run, struct peer *match, const uint8_t *uuid, uint64_t until)
+static unsigned hex(char c)
+{
+    if (c >= '0' && c <= '9')
+        return (unsigned)(c - '0');
+    if (c >= 'a' && c <= 'f')
+        return (unsigned)(c - 'a') + 10;
+    if (c >= 'A' && c <= 'F')
+        return (unsigned)(c - 'A') + 10;
+    return 16;
+}
+
+static bool parse_uuid(const char *text, struct ss_ble_scan *request)
+{
+    const size_t length = strlen(text);
+    if (length == 6 && !strncmp(text, "0x", 2)) {
+        text += 2;
+        request->uuid_length = 2;
+    } else if (length == 36) {
+        request->uuid_length = 16;
+    } else {
+        return false;
+    }
+    for (unsigned i = 0; i < request->uuid_length; ++i) {
+        if ((i == 4 || i == 6 || i == 8 || i == 10) && *text++ != '-')
+            return false;
+        const unsigned high = hex(*text++), low = hex(*text++);
+        if (high >= 16 || low >= 16)
+            return false;
+        request->uuid[request->uuid_length - 1u - i] = (uint8_t)(high << 4 | low);
+    }
+    return true;
+}
+
+static bool scan(struct ss_ssh_run *run, struct peer *match, const char *uuid, uint64_t until)
 {
     const uint64_t now = now_us();
     if (now >= until || until - now < (uint64_t)SCAN_MS * 1000u + 3u * HCI_US)
         return false;
     struct ss_ble_scan request = {.interval = SCAN_WINDOW, .window = SCAN_WINDOW, .duration_ms = SCAN_MS,
                                   .unique = 1, .min_rssi = -128};
-    if (uuid) {
-        request.uuid_length = 16;
-        memcpy(request.uuid, uuid, sizeof request.uuid);
-    }
+    if (uuid && !parse_uuid(uuid, &request))
+        return false;
     if (ss_ble_scan(&request) != 1)
         return false;
     struct ss_ble_event event = {0};
@@ -310,32 +341,6 @@ static bool scan(struct ss_ssh_run *run, struct peer *match, const uint8_t *uuid
     /* Without SCAN_DONE the owner has not released the scan slot. */
     initialized = false;
     return false;
-}
-
-static unsigned hex(char c)
-{
-    if (c >= '0' && c <= '9')
-        return (unsigned)(c - '0');
-    if (c >= 'a' && c <= 'f')
-        return (unsigned)(c - 'a') + 10;
-    if (c >= 'A' && c <= 'F')
-        return (unsigned)(c - 'A') + 10;
-    return 16;
-}
-
-static bool parse_uuid(const char *text, uint8_t bytes[16])
-{
-    if (strlen(text) != 36)
-        return false;
-    for (unsigned i = 0; i < 16; ++i) {
-        if ((i == 4 || i == 6 || i == 8 || i == 10) && *text++ != '-')
-            return false;
-        const unsigned high = hex(*text++), low = hex(*text++);
-        if (high >= 16 || low >= 16)
-            return false;
-        bytes[15u - i] = (uint8_t)(high << 4 | low);
-    }
-    return true;
 }
 
 static size_t ordinal(const char *s, size_t limit)
@@ -499,10 +504,9 @@ int shell_bluetooth(struct ss_ssh_run *run, int argc, const char *const *argv, u
         if (index && ss_ble.bond_storage[index - 1].level && !change_bonds(&ss_ble.bond_storage[index - 1], NULL))
             return output(run, "Bond forgotten.\n", until) ? 0 : 1;
     } else if (argc == 3 && !strcmp(argv[1], "pair")) {
-        uint8_t uuid[16];
         struct peer peer;
         const size_t index = ordinal(argv[2], peers_seen);
-        if (index || (parse_uuid(argv[2], uuid) && scan(run, &peer, uuid, until))) {
+        if (index || scan(run, &peer, argv[2], until)) {
             const char *result = pair(run, index ? &peers[index - 1] : &peer, until);
             if (result)
                 return output(run, result, until) ? 0 : 1;

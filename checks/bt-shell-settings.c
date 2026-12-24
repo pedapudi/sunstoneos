@@ -14,6 +14,7 @@ static const struct ss_ble_bond_record bond = {
 };
 static const uint8_t scan_uuid[] = {0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88,
                                     0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0};
+static struct ss_ble_scan last_scan;
 static uint8_t disk[SS_BOND_FILE_RECORD_BYTES];
 static size_t disk_bytes, allocated;
 static bool granted, fail_write, fail_read;
@@ -40,8 +41,7 @@ int ss_ble_event(struct ss_ble_event *event)
 }
 int ss_ble_scan(const struct ss_ble_scan *scan)
 {
-    if (scan->uuid_length)
-        assert(scan->uuid_length == sizeof scan_uuid && !memcmp(scan->uuid, scan_uuid, sizeof scan_uuid));
+    last_scan = *scan;
     if (quiet) return 1;
     struct ss_ble_event event = {.type = SS_BLE_EVENT_SCAN_REPORT, .rssi = -42};
     memcpy(event.address, bond.bond.address, sizeof event.address);
@@ -195,6 +195,11 @@ int main(void)
     fail_read = false;
     command("list", NULL, 0, "1\n");   /* the first command once Bluetooth is ready installs the card's bond */
     command("pair", uuid, 0, "Bond restored.\n");
+    assert(last_scan.uuid_length == sizeof scan_uuid && !memcmp(last_scan.uuid, scan_uuid, sizeof scan_uuid));
+    command("pair", "0x180D", 0, "Bond restored.\n");
+    assert(last_scan.uuid_length == 2 && last_scan.uuid[0] == 0x0d && last_scan.uuid[1] == 0x18);
+    command("pair", "0x180Z", 1, "Bluetooth operation failed.\n");
+    command("pair", "1812", 1, "Bluetooth operation failed.\n");
     fail_write = true;
     command("forget", "1", 1, "Bluetooth operation failed.\n");
     command("list", NULL, 0, "1\n");
@@ -221,7 +226,8 @@ int main(void)
     quiet = true;
     command("pair", "1", 130, "");
     interrupted = quiet = false;
-    command("pair", "1", 0, "Bond restored.\n");
+    command("pair", "0001", 0, "Bond restored.\n");
+    assert(!last_scan.uuid_length);
     /* A restart ends a scan. The next command after it finds the settings again. */
     restarting = true;
     command("scan", NULL, 1, "Bluetooth operation failed.\n");
