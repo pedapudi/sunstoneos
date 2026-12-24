@@ -280,6 +280,7 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${os_root}/drivers/usb/host/ser
 set(os_host_class_sources "${os_root}/drivers/usb/host/hid.c" "${os_root}/drivers/usb/host/serial.c"
   "${os_root}/drivers/usb/host/uvc.c" "${os_root}/drivers/usb/host/uvc-camera.c"
   "${os_root}/drivers/usb/host/serial-native.c"
+  "${os_root}/drivers/usb/host/ecm.c"
   "${os_root}/drivers/usb/host/gs-usb.c" "${os_root}/drivers/usb/host/gs-wire.c")
 set(os_host_sources "${os_root}/drivers/usb/a733_xhci_tinyusb.c" "${os_usb_host}/hub-native.c"
   "${os_host_tiny}/tusb.c" "${os_host_tiny}/host/usbh.c" "${os_host_tiny}/class/msc/msc_host.c"
@@ -290,12 +291,12 @@ set_property(TARGET a733-os-usb2-host PROPERTY COMPILE_OPTIONS -march=armv8-a -m
   -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -O2 -g -Wall -Wextra -march=armv8.1-a+lse
   "$<$<COMPILE_LANGUAGE:C>:SHELL:-Xclang -fstack-clash-protection -mstack-probe-size=4096;-Wframe-larger-than=8192;-Werror=frame-larger-than>")
 target_compile_options(a733-os-usb2-host PRIVATE -include "${os_root}/apps/os/host-symbols.h")
-target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_CAN=1
+target_compile_definitions(a733-os-usb2-host PRIVATE SUNSTONE_USB_ECM=1 SUNSTONE_USB_OS_HOST=1 SUNSTONE_USB_CAN=1
   SUNSTONE_SECURE_MONITOR=1 SUNSTONE_A733_SMP_DIAGNOSTIC=1)
 set_source_files_properties("${os_cdc_source}" TARGET_DIRECTORY a733-os-usb2-host
   PROPERTIES COMPILE_OPTIONS "-Wno-unused-function;-iquote${TINYUSB_DIR}/src/class/cdc")
 target_include_directories(a733-os-usb2-host BEFORE PRIVATE "${os_cached}/include" "${os_host_tiny}")
-target_include_directories(a733-os-usb2-host PRIVATE "${os_root}/drivers/usb/host" "${os_root}/apps/os/config"
+target_include_directories(a733-os-usb2-host PRIVATE "${os_root}/network" "${os_root}/drivers/usb/host" "${os_root}/apps/os/config"
   "${os_root}/platform/a733-smp-cached" "${os_root}/include" "${os_root}/runtime/include" "${FREERTOS_DIR}/include"
   "${os_cached}" "${TINYUSB_DIR}/src" "${TINYUSB_DIR}/src/host")
 set(os_host_inputs ${os_host_sources} ${os_host_class_sources} ${os_host_stack_patches} "${os_cadence_source}"

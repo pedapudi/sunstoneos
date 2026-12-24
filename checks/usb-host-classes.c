@@ -12,6 +12,9 @@
 #include "../apps/os/os-services.h"
 #include "a733_usb2_native.h"
 #include "tusb.h"
+#include "ecm.h"
+#undef tud_int_handler /* Use the device descriptor template with the host stack. */
+#include "device/usbd.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,7 +115,7 @@ static uint8_t *cpu(uint64_t pa,size_t bytes)
 }
 
 /* ---- Modeled USB devices ---- */
-enum { HUB=1,MSC,HID,ACM,CANDLELIGHT };
+enum { HUB=1,MSC,HID,ACM,CANDLELIGHT,ECM };
 struct dev {
     unsigned kind,speed,present,port,bus_powered,self_reported,max_power,protocol,ports;
     struct dev *parent,*child[UINT8_MAX+1];
@@ -146,6 +149,8 @@ static void describe(struct dev *d)
           5,0x24,0,0x20,1, 5,0x24,1,0,1, 4,0x24,2,2, 5,0x24,6,0,1,
           7,5,0x81,3,8,0,16, 9,4,1,0,2,10,0,0,0,
           7,5,2,2,64,0,0, 7,5,0x82,2,64,0,0);
+    }else if(d->kind==ECM){
+        B(9,2,0,0,2,1,0,attributes,power,TUD_CDC_ECM_DESCRIPTOR(0,0,5,0x81,16,2,0x82,64,1514));
     }else if(d->kind==CANDLELIGHT){
         put32(d->descriptor+8,0x23231209);
         unsigned interface=d->port==2;
@@ -355,7 +360,11 @@ static int request(struct dev *d)
 {
     const uint8_t *s=d->setup;unsigned value=le16(s+2),index=le16(s+4),length=le16(s+6);
     d->data_len=0;
-    if(s[0]==0x80&&s[1]==6){
+    if(d->kind==ECM&&s[0]==0x80&&s[1]==6&&value==0x305){
+        assert(index==0x409&&length==26);
+        d->data_len=26;d->data[0]=26;d->data[1]=3;
+        for(unsigned i=0;i<12;++i){d->data[2+2*i]="02aBbC000123"[i];d->data[3+2*i]=0;}
+    }else if(s[0]==0x80&&s[1]==6){
         const uint8_t string[]={4,3,9,4};
         const uint8_t *src=(value>>8)==1?d->descriptor:(value>>8)==2?d->config:(value>>8)==3?string:NULL;
         unsigned size=(value>>8)==1?18:(value>>8)==2?d->config_len:4;
@@ -392,7 +401,10 @@ static int request(struct dev *d)
 static void status_stage(struct dev *d)
 {
     const uint8_t *s=d->setup;unsigned value=le16(s+2),index=le16(s+4);
-    if(d->kind==CANDLELIGHT&&(s[0]&0x40))can_control(d);
+    if(d->kind==ECM&&s[0]==0x21){
+        assert(d->configured&&d->alternate[1]==1&&s[1]==0x43&&value==14&&!index&&!le16(s+6));
+        d->echo=1;
+    }else if(d->kind==CANDLELIGHT&&(s[0]&0x40))can_control(d);
     else if(s[0]==0&&s[1]==9)d->configured=value;
     else if(s[0]==1&&s[1]==11){assert(index<4);d->alternate[index]=value;}
     else if(d->kind==HUB&&s[0]==0x23&&s[1]==3&&value==8)hub_port_power(d,index);
@@ -444,6 +456,20 @@ static void service(unsigned slot,unsigned dci,uint64_t now)
             else if(type==3){memcpy(d->data,buffer,length);d->data_len=length;complete(slot,dci,e,t,1,0);}
             else if(type==4){status_stage(d);complete(slot,dci,e,t,1,0);}
             else FAIL("TRB type %u on EP0",type);
+        }else if(d->kind==ECM){
+            if(e->type==7&&(d->echo==1||d->echo==6||d->echo==7)){
+                assert(length>=8);
+                memcpy(buffer,(uint8_t[]){0xa1,0,d->echo!=6,0,0,0,0,0},8);
+                ++d->echo;complete(slot,dci,e,t,13,length-8);
+            }else if(e->type==2){
+                if(d->echo==2){
+                    assert(length==64);memcpy(d->data,buffer,64);d->echo=3;
+                }else{assert(d->echo==3&&!length);d->echo=4;eps[slot][5].kick=1;}
+                complete(slot,dci,e,t,1,0);
+            }else if(e->type==6&&d->echo==4){
+                assert(length>64);memcpy(buffer,d->data,64);d->echo=5;
+                complete(slot,dci,e,t,13,length-64);
+            }else break;
         }else if(d->kind==CANDLELIGHT){
             unsigned bytes=can_fd?76:20;
             if(e->type==2){
@@ -858,6 +884,45 @@ int main(int argc,char **argv)
     setup();
     n.hub_tiers=(has("nested")&&!has("refused"))||has("third-tier")?2:1;
     n.bus_powered_hubs=has("bus-")&&!has("bus-refused");
+    if(has("cdc-ecm")){
+        root=make(ECM,1,NULL,0);root->bus_powered=1;
+        os_usb_service_init(NULL,NULL);assert(a733_usb2_transport_init(&n));
+        finish_devices();start_core();attach_root();
+        int started=0,sent=0;
+        struct net_dev *dev=NULL;
+        const uint8_t *frame=NULL;
+        size_t bytes=0;
+        uint8_t packet[64]={0xff,0xff,0xff,0xff,0xff,0xff,2,0xab,0xbc,0,1,0x23,8,6,[63]=42};
+        for(unsigned i=0;i<60000&&!bytes;++i){
+            assert(poll()>=0&&!n.failed);
+            if(!started&&n.core.devices)started=usb_ecm_start(a733_usb2_transport(&n),n.core.devices[0].address);
+            if(!started)continue;
+            int up=usb_ecm_poll(&dev,&frame,&bytes);
+            assert(up>=0);
+            if(up&&!sent){
+                assert(dev->mtu==1500&&!memcmp(dev->mac,packet+6,6));
+                memcpy(dev->ops->tx_reserve(dev->ctx,64),packet,64);
+                dev->ops->tx_commit(dev->ctx,64,0);dev->ops->tx_flush(dev->ctx);
+                assert(!dev->ops->tx_room(dev->ctx));sent=1;
+            }
+        }
+        assert(bytes==64&&!memcmp(frame,packet,64)&&root->echo==5&&dev->ops->tx_room(dev->ctx));
+        assert(usb_ecm_poll(&dev,&frame,&bytes)==1&&!bytes);
+        root->echo=6;
+        int lost=0,up=0;
+        for(unsigned i=0;i<30000&&!(lost&&up);++i){
+            assert(poll()>=0);
+            up=usb_ecm_poll(&dev,&frame,&bytes);
+            assert(up>=0&&!bytes);
+            if(!up)lost=1;
+        }
+        assert(lost&&up&&root->echo==8);
+        unplug_root();
+        for(unsigned i=0;i<30000&&root->slot;++i)assert(poll()>=0);
+        assert(!root->slot&&usb_ecm_poll(&dev,&frame,&bytes)<0&&usb_ecm_stop());
+        puts("PASS CDC ECM MAC, carrier, full packet with ZLP, echo, link loss, return and detach");
+        return 0;
+    }
     if(has("gs-usb")){
         can_session();
         printf("PASS candleLight %s, extended receive, transmit completion on device echo and detach\n",
