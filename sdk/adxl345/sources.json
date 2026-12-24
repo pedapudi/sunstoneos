@@ -1,0 +1,20 @@
+{
+  "component": "ADXL345 application example",
+  "execution": "The application task uses SunstoneOS I2C and GPIO. Both references are for development only.",
+  "references": [
+    {
+      "url": "https://cdn.sparkfun.com/assets/9/1/8/9/9/ADXL345.pdf",
+      "revision": "Analog Devices ADXL345 Rev. 0",
+      "sha256": "2c0d2a0e00ec8cdfbab5fa801859af1f5c4cf8b30c3738e262cf9a0a3bcdec74",
+      "license": "Analog Devices proprietary",
+      "section": "Specifications, Figure 8, Interrupts, FIFO and Register Descriptions"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/iio/accel/adxl345_core.c",
+      "revision": "v6.12",
+      "sha256": "7f45427f2d29482cf28e45e3b3a882a36e16a28699e1627bd2a5cb4e9db06bfc",
+      "license": "GPL-2.0-only",
+      "section": "adxl345_core_probe, adxl345_powerup, adxl345_powerdown and adxl345_read_raw"
+    }
+  ]
+}
