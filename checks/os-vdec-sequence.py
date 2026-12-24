@@ -163,6 +163,8 @@ def run(elf, codec, scenario, reference):
             if m.reg_read(UC_ARM64_REG_X0) == 2:
                 assert scans[-2:] == [6, 7]
                 events.append('invalidate')
+            else:
+                events.append(tuple(m.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)))
             ret(m, 1)
 
         for name, fn in (('os_owner_memory_below', allocate), ('os_owner_memory', allocate),
@@ -226,6 +228,8 @@ def run(elf, codec, scenario, reference):
                 until, _ = state['waits'][-1]
                 if until == deadline:
                     assert engine.triggers == delivered + 1 and gic.words[0x108] & (1 << 17)
+                    if first and not delivered:
+                        assert events == [(0, *spans[0][1:3])], events  # Clean only the first input.
                     events.append('interrupt-wait')
                     if scenario == 'timeout' and delivered == 1:
                         state['time'] = until
@@ -256,9 +260,10 @@ def run(elf, codec, scenario, reference):
                                     off = pos+1536+plane*384+row*24
                                     uc.mem_write(c+plane*512+row*32,pixels[off:off+24])
                         else:
-                            addr = spans[2+delivered][0]
-                            assert engine.sram[0x400+delivered*32+16] == addr >> 8
-                            uc.mem_write(spans[2+delivered][1],pixels[pos:pos+picture_bytes])
+                            slot = first + delivered
+                            addr = spans[2+slot][0]
+                            assert engine.sram[0x400+slot*32+16] == addr >> 8
+                            uc.mem_write(spans[2+slot][1],pixels[pos:pos+picture_bytes])
                         engine.words[engine.status] = 1
                         engine.words[engine.count] = {264: 6, 'vga': 1200, 265: 80}[codec]
                         state['time'] += 17
@@ -281,6 +286,7 @@ def run(elf, codec, scenario, reference):
             expected_irqs = 1 if scenario in ('timeout', 'stale-irq') else pictures
             expected_triggers = 1 if scenario == 'stale-irq' else pictures
             assert scans == [6,7]*(2*expected_irqs) and delivered == expected_irqs
+            assert events.count('invalidate') == expected_irqs * (1 if codec == 265 else 2)
             assert engine.triggers == expected_triggers and events.count('interrupt-wait') == expected_triggers
             if reuse:
                 assert not state['detaches'] and before_close == clocks
@@ -324,10 +330,17 @@ def run(elf, codec, scenario, reference):
 
         if scenario == 'complete' and codec != 'vga':
             if codec == 265:
-                # Submit just the IDR with room for exactly one picture, then the pair.
-                put(base.JOB + job['input_bytes'], int.from_bytes(data[:prefix], 'little'))
+                # Continue an IDR in the other slot before restarting with the pair.
+                split = int.from_bytes(data[:prefix], 'little')
+                put(base.JOB + job['input_bytes'], split)
                 put(base.JOB + job['output_bytes'], picture_bytes)
                 decode(close=False, pictures=1)
+                put(base.JOB + job['input_offset'], prefix+split, 8)
+                put(base.JOB + job['input_bytes'], len(data)-prefix-split)
+                put(base.JOB + job['first_picture_bytes'], 0)
+                deadline = state['time'] + 240_000
+                decode(close=False, pictures=1, first=1)
+                put(base.JOB + job['first_picture_bytes'], split)
                 put(base.JOB + job['input_bytes'], len(data)-prefix)
                 put(base.JOB + job['output_bytes'], len(pixels))
             else:
