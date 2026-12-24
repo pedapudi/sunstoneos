@@ -209,7 +209,7 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
                      ('sunstone_app.h', 'gpu_queue.h', 'gpu_render.h', 'sunstone_latency.h', 'sunstone_dma.h', 'sunstone_storage.h',
                       'sunstone_npu_queue.h', 'sunstone_i2c.h', 'sunstone_tcp.h', 'sunstone_udp.h', 'sunstone_mdns.h', 'sunstone_rtc.h', 'sunstone_serial.h', 'sunstone_gpio.h', 'sunstone_pwm.h',
                       'sunstone_ble.h', 'sunstone_bonds.h', 'sunstone_hogp.h', 'sunstone_obs.h',
-                      'sunstone_can.h', 'sunstone_slcan.h', 'sunstone_mcp2515.h',
+                      'sunstone_can.h', 'sunstone_slcan.h', 'sunstone_mcp2515.h', 'sunstone_usb_mic.h',
                       'sunstone_log.h', 'sunstone_time.h', 'sunstone_rt.h', 'sunstone_wait.h', 'sunstone_audio_stream.h'))
     # As services arrive, read their public headers when present in the checkout.
     header += ''.join((kit / name).read_text() for name in ('sunstone_g2d.h', 'sunstone_video_decode.h', 'sunstone_video_encode.h',
