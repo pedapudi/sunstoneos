@@ -110,7 +110,7 @@ static int decode(struct control_result *result, void *work, struct decode_frame
         .output_bytes = CONTROL_PIXEL_BYTES,
     };
     struct ss_video_decode_done done;
-    const int status = ss_video_decode_jpeg_result_until(&job, &done,
+    const int status = ss_video_decode_jpeg_until(&job, &done,
         frame->released / COUNTER_PER_US + DECODE_WAIT_US);
     frame->returned = ss_counter_ticks();
     if (status != 1) return CAMERA_DECODE_FAILED;

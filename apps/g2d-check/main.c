@@ -142,7 +142,7 @@ static void read_jpeg(const char *name, uint8_t *dst, size_t bytes)
 static int decode_picture(const struct ss_video_decode_jpeg *frame, struct jpeg_report *r, struct ss_g2d_job *convert)
 {
     r->start = ss_counter_ticks();
-    r->decoded = ss_video_decode_jpeg_result_until(frame, &r->picture, deadline());
+    r->decoded = ss_video_decode_jpeg_until(frame, &r->picture, deadline());
     r->returned = ss_counter_ticks();
     const struct ss_video_decode_done *p = &r->picture;
     struct ss_video_yu12 view;
@@ -227,7 +227,7 @@ static void repeat_frames(struct jpeg_frame *f, uint8_t *out, struct ss_video_de
                 struct ss_video_decode_done answer = result.item[0].job.picture;
                 result.truncated.bytes = --frame.input_bytes;
                 result.truncated.start = ss_counter_ticks();
-                result.truncated.status = ss_video_decode_jpeg_result_until(&frame, &answer, deadline());
+                result.truncated.status = ss_video_decode_jpeg_until(&frame, &answer, deadline());
                 result.truncated.end = ss_counter_ticks();
                 if (result.truncated.status != -1 ||
                     ss_video_decode_fault(&result.truncated.step, &result.truncated.value) != 1 ||

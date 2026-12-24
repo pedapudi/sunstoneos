@@ -158,7 +158,7 @@ int vision_frame(unsigned index, uint8_t *dst, uint64_t *decoded_at, uint64_t *s
     struct ss_video_decode_done decoded;
     struct ss_g2d_done done;
     if (index >= 2 || !dst || !decoded_at || !scaled_at) return -6;
-    if (ss_video_decode_jpeg_result_until(&pictures[index], &decoded, deadline()) != 1) return -7;
+    if (ss_video_decode_jpeg_until(&pictures[index], &decoded, deadline()) != 1) return -7;
     *decoded_at = ss_counter_ticks();
     if (decoded.magic != SS_VIDEO_DECODE_DONE_MAGIC || decoded.bytes != sizeof(decoded) ||
         decoded.width != WIDTH || decoded.height != HEIGHT || decoded.output_bytes != YU12) return -8;

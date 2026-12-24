@@ -755,7 +755,7 @@ int ss_video_decode_sequence_until(const struct ss_video_decode_sequence *job,
 {return job&&out?call(CALL_SEQUENCE,job,out,deadline_us,0):-1;}
 #endif
 #ifdef SUNSTONE_VDEC_JPEG
-int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job,struct ss_video_decode_done *out,
+int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job,struct ss_video_decode_done *out,
                                       uint64_t deadline_us)
 {return job&&out?call(CALL_DECODE,job,out,deadline_us,0):-1;}
 #ifdef SUNSTONE_VIDEO_DECODE_MEASURE

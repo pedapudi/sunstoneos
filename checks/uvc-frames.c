@@ -98,7 +98,7 @@ int ss_video_decode_open_until(uint64_t deadline)
     return is("open") ? -1 : 1;
 }
 
-int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job, struct ss_video_decode_done *out,
+int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job, struct ss_video_decode_done *out,
                                       uint64_t deadline)
 {
     assert(!held && opens == 1 && !closes && deadline > now / COUNTER_PER_US);

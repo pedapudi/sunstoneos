@@ -195,10 +195,11 @@ with two live frames. It needs only the model and source marker. It skips
 VE0, G2D and the replay buffers. The CPU takes a centered 448 × 448 crop
 from each VGA Bayer frame and packs each
 2 × 2 BGGR cell into one RGB pixel, averaging green. It releases the frame
-before submitting the tensor to the NPU. Timing starts at delivery to the
-worker and excludes exposure and time in the camera queue. Sequence gaps
-and DMA drops are reported separately. The [live timing](../status/latency.md)
-uses the same GPU and control work as replay.
+before submitting the tensor to the NPU. Timing starts at the CSI frame-done interrupt
+or USB frame assembly and includes the wait for the worker. Exposure
+precedes both observations. Sequence gaps and driver drops are separate.
+The published [live timing](../status/latency.md) starts at worker delivery
+and cannot establish the end-to-end bound with queueing.
 
 ### Passive cooling with live queues
 

@@ -118,7 +118,7 @@ void vdec_check_main(void)
                 memset(output, VD_CHECK_UNWRITTEN, job.output_bytes);
                 ss_progress();
                 const uint64_t submitted = ss_counter_ticks();
-                const int r = ss_video_decode_jpeg_result_until(&job, &done, submitted / 24 + 250000);
+                const int r = ss_video_decode_jpeg_until(&job, &done, submitted / 24 + 250000);
                 result.decode_result = (uint32_t)r;
                 if (r != 1) break;
                 if (done.width != (camera ? 1920u : VDEC_CHECK_FIXTURE_WIDTH) ||

@@ -441,13 +441,13 @@ each lease token with the matching release call after its last read. The owner
 task processes release requests before rearming the buffers. Tokens increase
 across attachments. Repeated or stale releases fail.
 
-`ss_usb_serial_write` borrows the application's immutable buffer. A successful
+`ss_usb_serial_write_to` borrows the application's immutable buffer. A successful
 submission retains the buffer until `ss_usb_serial_write_result` reports
 actual completion or failure after controller drain. Disconnect alone does not
-release a pending write. `ss_usb_serial_configure` sets baud rate, data bits,
+release a pending write. `ss_usb_serial_configure_on` sets baud rate, data bits,
 parity, stop bits and flow control through the upstream class driver's
 bridge-specific requests, then asserts DTR and RTS, as a terminal does when it
-opens a port. `ss_usb_serial_control` sets DTR (bit 0) and RTS (bit 1) to the
+opens a port. `ss_usb_serial_control_on` sets DTR (bit 0) and RTS (bit 1) to the
 values the application gives. Control and configure share one sequence space
 and one outstanding request per port. Both report through
 `ss_usb_serial_config_result`.

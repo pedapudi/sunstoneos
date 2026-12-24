@@ -22,7 +22,7 @@ reopen and retention on timeout, stale interrupt or a late fault. A fault
 after programming begins makes the decoder unavailable for the rest of
 the power lifetime.
 
-Use `ss_video_decode_jpeg_result_until` to receive the packed pixels and
+Use `ss_video_decode_jpeg_until` to receive the packed pixels and
 their dimensions, byte count, status and timing in one request. Keep a
 separate writable result for each outstanding call. The owner fills it
 only on success, before serving the next request. The separate query

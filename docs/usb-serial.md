@@ -36,8 +36,10 @@ Use the attachment number as the first argument to
 `ss_usb_serial_write_to`, `ss_usb_serial_configure_on` and
 `ss_usb_serial_control_on`. A stale number returns -1. If the function
 leaves after queuing but before submission, the result call reports
-failure. The untargeted calls and `ss_usb_serial_identity` return -1
-when several functions are identified.
+failure. `ss_usb_serial_identity` returns -1 when several functions are
+identified. After a reset, `ss_usb_serial_follow` accepts a new attachment
+only with the same hub path, interface number, VID, PID and nonempty
+serial number. A device without a serial number needs fresh selection.
 
 Each port accepts one write and one configuration or control request at
 a time. Use increasing nonzero sequence numbers across ports for writes.

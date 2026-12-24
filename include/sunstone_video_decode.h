@@ -72,7 +72,7 @@ static inline int ss_video_decode_jpeg_view(const struct ss_video_decode_jpeg *j
 /* The deadline is absolute system-counter time in microseconds. Zero sets no job deadline.
  * Supply a separate writable result that stays live until return. Only success publishes the result.
  * A failure can still leave pixels in the destination. */
-int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *job, struct ss_video_decode_done *out,
+int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *job, struct ss_video_decode_done *out,
                                       uint64_t deadline_us);
 /* Submit complete Annex B pictures in decoding order. Start with an IDR
  * and parameter sets. A subsequent call on the same open may continue with

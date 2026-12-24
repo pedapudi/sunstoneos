@@ -162,7 +162,7 @@ int ss_video_decode_fault(uint32_t *step, uint32_t *value)
     *value = refused;
     return refused;
 }
-int ss_video_decode_jpeg_result_until(const struct ss_video_decode_jpeg *j, struct ss_video_decode_done *p,
+int ss_video_decode_jpeg_until(const struct ss_video_decode_jpeg *j, struct ss_video_decode_done *p,
                                       uint64_t until)
 {
     struct a733_video_jpeg jpeg;
