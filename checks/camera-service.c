@@ -497,6 +497,13 @@ static void restart_stream(void)
     assert(cstart(640,480)==1);
 }
 
+static void check_ov5647_controls(unsigned lines)
+{
+    const unsigned exposure=sensor[0x3500]<<16|sensor[0x3501]<<8|sensor[0x3502];
+    const unsigned vts=sensor[0x380e]<<8|sensor[0x380f];
+    assert(sensor[0x3503]==3&&exposure==lines*16u&&lines+4u<=vts);
+    assert(sensor[0x350a]==0&&sensor[0x350b]==32);
+}
 static void test_ov5647(enum sensor_model_kind kind,const char *label)
 {
     sensor_model=kind;
@@ -542,6 +549,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
     assert(sensor[0x3808]==0x02&&sensor[0x3809]==0x80&&sensor[0x380a]==0x01&&sensor[0x380b]==0xe0);
     assert(sensor[0x380e]==0x01&&sensor[0x380f]==0xf8&&(sensor[0x4814]&0xc0u)==0u);
     assert((sensor[0x0100]&1u)&&sensor[0x4800]==0x04&&sensor[0x4202]==0x00&&sensor[0x300d]==0x00);
+    check_ov5647_controls(500);
     /* Single-plane SBGGR10 frames and drops. */
     const unsigned base_frames=frames_made;
     struct sunstone_camera_frame f;
@@ -581,6 +589,7 @@ static void test_ov5647(enum sensor_model_kind kind,const char *label)
             assert(camera.ops->enumerate(camera.context,i+1,&m)==1);
             assert(m.width==sizes[i][0]&&m.height==sizes[i][1]&&m.format==SUNSTONE_CAMERA_SBGGR10);
             assert(camera.ops->start(camera.context,&m,now_us+2000000u)==1);
+            check_ov5647_controls(1000);
             for(unsigned j=0;j<4;++j)
                 assert((sensor[0x3808+2*j]*256u+sensor[0x3809+2*j])==sizes[i][j]);
             assert(cnext(&f)==1&&f.stride[0]==2u*m.width&&f.bytes[0]==2u*m.width*m.height);

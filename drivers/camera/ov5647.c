@@ -287,7 +287,7 @@ int ov5647_poll(struct ov5647 *s)
         if (!r) return 0;
         s->index = 0; s->phase = 0; s->state = OV5647_CONFIGURE;
         return 0;
-    case OV5647_CONFIGURE:
+    case OV5647_CONFIGURE: {
         if (s->index < modes[s->mode.size].count) {
             const struct regval *e = &modes[s->mode.size].registers[s->index++];
             r = write_reg(s, e->reg, e->value);
@@ -297,17 +297,28 @@ int ov5647_poll(struct ov5647 *s)
             if (e->reg == 0x0103) return delay(s, 5000);
             return 0;
         }
+        /* All tables select manual exposure and gain (0x3503 = 3). As in Linux
+         * ov5647_stream_on, apply control defaults after the mode table, including
+         * the binned group's launch. Leave four lines before the frame ends.
+         * Exposure is in sixteenths of a line, analogue gain in sixteenths of 1x. */
+        unsigned lines = s->mode.vtotal - 4u;
+        if (lines > 1000u) lines = 1000u;
         switch (s->phase++) {
         case 0: r = read_reg(s, 0x4814, &s->saved); break;
         case 1: r = write_reg(s, 0x4814, (uint8_t)(s->saved & ~0xc0u)); break;
-        case 2: r = write_reg(s, 0x380e, (uint8_t)(s->mode.vtotal >> 8)); break;
-        case 3: r = write_reg(s, 0x380f, (uint8_t)s->mode.vtotal); break;
-        case 4: r = write_reg(s, 0x503d, s->test_pattern ? 0x80u : 0u); break;
-        case 5:
+        case 2: r = write_reg(s, 0x3500, (uint8_t)(lines >> 12)); break;
+        case 3: r = write_reg(s, 0x3501, (uint8_t)(lines >> 4)); break;
+        case 4: r = write_reg(s, 0x3502, (uint8_t)(lines << 4)); break;
+        case 5: r = write_reg(s, 0x350a, 0); break;
+        case 6: r = write_reg(s, 0x350b, 32); break;
+        case 7: r = write_reg(s, 0x380e, (uint8_t)(s->mode.vtotal >> 8)); break;
+        case 8: r = write_reg(s, 0x380f, (uint8_t)s->mode.vtotal); break;
+        case 9: r = write_reg(s, 0x503d, s->test_pattern ? 0x80u : 0u); break;
+        case 10:
             r = read_reg(s, 0x0100, &v);
             if (r == 1 && !(v & 1u)) r = -1;
             break;
-        case 6:
+        case 11:
             r = read_reg(s, 0x503d, &v);
             if (r == 1 && v != (s->test_pattern ? 0x80u : 0u)) r = -1;
             break;
@@ -317,6 +328,7 @@ int ov5647_poll(struct ov5647 *s)
         }
         if (r != 1 || time_ok(s) != 1) return fault(s);
         return 0;
+    }
     case OV5647_STARTING:
     case OV5647_STOPPING: {
         const int starting = s->state == OV5647_STARTING;
