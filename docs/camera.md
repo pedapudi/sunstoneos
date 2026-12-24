@@ -300,4 +300,4 @@ capture dimensions, plane order and cache visibility on a controlled image.
 Using the sensor's color bars requires exposing the driver's test-pattern
 option to the capture path and exporting pixel bytes. Then check transport
 errors, IOMMU faults and DMA retirement before reusing memory, followed by
-repeated stop and restart. No CSI module is attached.
+repeated stop and restart.

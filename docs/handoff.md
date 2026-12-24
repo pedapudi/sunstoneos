@@ -62,13 +62,18 @@ Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 Port 3-1 proved boot-once. Its independent power-on check remains open.
-The [hub and keyboard](status/usb.md) are on 3-1. The host mounted the
-keyboard on downstream port 3. Input through the hub and hotplug remain open.
-The ESP32-S3 is directly attached to 3-3. Keep default USB power on both
-boards. The [6 W profile](typec.md#bounded-pd-and-displayport-profile) has
+On 3-1 the [USB hub](status/usb.md) now carries the keyboard and the
+XIAO ESP32-S3. The host previously mounted the keyboard on downstream
+port 3. Verify both devices together before testing disconnect and
+reattachment. The serial test used a direct connection to 3-3.
+Keep default USB power on both boards.
+The [6 W profile](typec.md#bounded-pd-and-displayport-profile) has
 model coverage. It needs measurements at the connector under load and
 a PD sink to verify message timing, negotiated power and recovery.
-No MIPI camera or panel is attached. The board has no built-in microphone.
+On 3-3 the MIPI camera is probably on CAM2. The [capture example](camera.md)
+opens CAM1. Confirm the module, connector and ribbon wiring before enabling
+the sensor.
+No DSI panel is attached. The board has no built-in microphone.
 
 ## Subsystem status
 

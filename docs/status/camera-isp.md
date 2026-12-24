@@ -20,7 +20,7 @@ Both routes use capture DMA0. See [camera integration](../camera.md).
 | Two- or four-slot capture, IRQ wake, cache maintenance and guarded IOMMU mappings | The host model covers normal capture and buffer retention if capture or VIPP stays active. Detach checks for pending and prior translation faults under the IOMMU lock and fails closed on a failed scan. | [Service check](../../checks/camera-service.py) and [application](../../apps/camera-capture/main.c) |
 | ISP0 idle clock/reset control | A standalone probe on port 3-3 configured 324 MHz and restored the entry reset and PLL words. The measured control work took 8.905 ms. | [Board evidence](../evidence/camera-isp.jsonl) |
 | ISP0 processing from memory | Driver and host comparison retained. No OS image links the driver. A replay board run stopped before the frame trigger. | [ISP0 driver and qualification](../camera-isp0.md) |
-| CSI sensor-to-memory capture | Unqualified. Neither A733 board has a CSI module attached. | [Connector wiring and acceptance](../camera.md) |
+| CSI sensor-to-memory capture | Unqualified. Confirm the module wiring and read the sensor ID before capture. | [Connector wiring and acceptance](../camera.md) |
 
 The ISP0 control processed zero frames and received zero device interrupts.
 A board run separately observed camera module clocks and a blocked analog PHY

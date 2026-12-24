@@ -46,7 +46,7 @@ Preserve its model, weights, transcription, punctuation and formatting requireme
 
 Use recorded 16 kHz mono audio and paced replay while no microphone is attached. Implement I2S microphone and Bluetooth headset input.
 
-No MIPI camera or display is attached. Support OV5640 first; keep DSI panel configuration separate until a panel is selected. Record accessory-dependent qualification blockers and continue independent work.
+Support OV5640 first. Keep DSI panel configuration separate until a panel is selected. Record accessory-dependent qualification blockers and continue independent work.
 
 6. Keep the system minimal
 
