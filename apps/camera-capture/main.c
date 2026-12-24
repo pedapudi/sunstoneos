@@ -31,7 +31,7 @@ struct report {
     struct sunstone_camera_mode mode;
     struct frame_record frame[FRAMES];
     struct ss_csi_camera_info info;
-    /* A one-byte /input/raw10 file requests frame[0] as little-endian SBGGR10 words. */
+    /* A one-byte /input/raw10 file requests the last frame as little-endian SBGGR10 words. */
     uint8_t raw10[HEIGHT * WIDTH * 2u];
 };
 static struct report report;
@@ -81,7 +81,7 @@ void camera_capture_main(void)
             r->width=report.mode.width;r->height=report.mode.height;r->sequence=f.sequence;
             r->bytes[0]=(uint32_t)f.bytes[0];r->bytes[1]=(uint32_t)f.bytes[1];r->stride[0]=f.stride[0];r->stride[1]=f.stride[1];
             r->checksum=checksum(&f);
-            if(export_raw&&i==0&&report.mode.format==SUNSTONE_CAMERA_SBGGR10&&
+            if(export_raw&&i==FRAMES-1&&report.mode.format==SUNSTONE_CAMERA_SBGGR10&&
                f.stride[0]==2u*WIDTH&&f.bytes[0]==sizeof(report.raw10)){
                 memcpy(report.raw10,f.plane[0],sizeof(report.raw10));
                 used+=sizeof(report.raw10);
