@@ -748,6 +748,7 @@ stopped:
      while((s==STORAGE_POSTED||s==STORAGE_READING)&&!atomic_compare_exchange_weak_explicit(&storage.state,&s,STORAGE_FAILED,memory_order_acq_rel,memory_order_acquire)){}}
     a733_usb2_native_lost(&board.host);a733_typec_revoke(&board.typec.provider);
     atomic_store_explicit(&board.result,2,memory_order_release);
+    os_application_usb_changed(); /* No future class interrupt can wake a waiter. */
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
     host_failure_report(stop_value);
     os_usb_failure_checkpoint(16);

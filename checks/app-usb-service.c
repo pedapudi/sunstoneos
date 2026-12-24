@@ -54,7 +54,16 @@ int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return 
 static int host_failed;
 int os_service_failed(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return host_failed;}
 static void wake(void *c){(void)c;++wakes;}
-static void changed(void *c){(void)c;++changes;}
+static int read_on_disconnect;
+static void changed(void *c)
+{
+    (void)c;++changes;
+    if(read_on_disconnect){
+        int16_t sample;
+        read_on_disconnect=0;
+        assert(ss_usb_mic_read(&sample,1)==-1);
+    }
+}
 static void release(void *c,unsigned d,uint64_t token)
 {
     (void)c;assert(token);
@@ -136,8 +145,10 @@ static void microphone(void)
     assert(ss_usb_mic_stop()==1&&ss_usb_mic_start(16000)==1);
     os_usb_service_dispatch();
     batch=2;os_usb_service_dispatch();
-    assert(ss_usb_mic_read(&pcm,1)==1&&pcm==-100);
+    /* A worker runs on the very first detach hint with two frames left. */
+    read_on_disconnect=1;
     mounted=0;os_usb_service_dispatch();
+    assert(!read_on_disconnect);
     assert(ss_usb_mic_read(&pcm,1)==-1&&ss_usb_mic_stop()==0);
     os_usb_service_dispatch();
     assert(ss_usb_mic_stop()==1);

@@ -125,6 +125,9 @@ int ss_usb_mic_read(int16_t *samples,unsigned capacity)
     unsigned frames=(unsigned)state-mic.offset;
     if(frames>capacity)frames=capacity;
     memcpy(samples,mic.samples+mic.offset,frames*sizeof(*samples));
+    /* Detach publishes absence before waking readers. Even a partial read,
+     * which does not return the batch, must observe that publication. */
+    if(!atomic_load_explicit(&mic.present,memory_order_acquire))return -1;
     mic.offset+=frames;
     if(mic.offset==(unsigned)state){
         mic.offset=0;
