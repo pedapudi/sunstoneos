@@ -278,11 +278,16 @@ up to the larger of 16 and the template's alignment, plus 16. An image with no
   to continue. For periodic work, use `ss_sleep_until` with a finite deadline
   in the same units. It waits through device hints and returns 1 at or after
   the deadline. Handle a return of 0 as a failed sleep.
-- **Wait on USB and UART together.** Include [sunstone_wait.h](../include/sunstone_wait.h).
-  Take `ss_wait_snapshot(SS_WAIT_USB | SS_WAIT_SERIAL)` before checking each
-  device. If both are pending, pass that snapshot and an absolute deadline
-  to `ss_wait_set_until`. Recheck the devices after a wake or timeout.
-  A wake can mean removal. Each call unregisters before it returns.
+- **Wait on USB, UART and GPIO together.** Include [sunstone_wait.h](../include/sunstone_wait.h).
+  Rebuild callers against the larger `struct ss_wait_set`. Take
+  `ss_wait_snapshot(SS_WAIT_USB | SS_WAIT_SERIAL | SS_WAIT_GPIO)` once
+  before checking the devices. For [CAN](can.md), USB covers gs_usb and
+  SLCAN. A wired MCP2515 interrupt uses GPIO. Drain reads, check any pending
+  write result and call `ss_mcp2515_wait(0)` to detect an already active
+  interrupt. Wait only if it returns zero and the other devices are idle.
+  Pass the snapshot and an absolute deadline to `ss_wait_set_until`.
+  Recheck the devices after a wake or timeout. USB removal also wakes the
+  task. Each call unregisters before it returns.
 - **Device completions.** Main and workers can wait for USB changes with
   `ss_usb_wait_since`. The first task to open RAM copies owns both pages
   through retirement. Pass source offset, destination offset and length in

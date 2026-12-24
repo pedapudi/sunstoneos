@@ -18,7 +18,7 @@ enum {
 
 static struct {
     unsigned spi, pin, ready, failed, listen, pending, rx1_first;
-    uint32_t edge, rx_sequence;
+    uint32_t rx_sequence;
     uint8_t deferred_rx;
 } device;
 
@@ -108,7 +108,8 @@ int ss_mcp2515_open(const struct ss_can_config *c, uint32_t osc, unsigned cs, un
         !timing(osc, c->bitrate, setup + 10) ||
         ss_spi_info(SPI, &port) != 1 || port.rate_hz) return -1;
     if (pin) {
-        const struct ss_gpio_config edge = {.mode=SS_GPIO_EDGE, .edge=SS_GPIO_FALLING, .events=1};
+        /* INT stays low until service. Its falling edge wakes the task without a ring. */
+        const struct ss_gpio_config edge = {.mode=SS_GPIO_EDGE, .edge=SS_GPIO_FALLING};
         if (ss_gpio_claim(pin, &edge) != 1) return -1;
         device.pin = pin;
     }
@@ -206,10 +207,8 @@ int ss_mcp2515_read(struct ss_can_frame *f)
 int ss_mcp2515_wait(uint32_t wait_us)
 {
     if (!device.ready || device.failed || !device.pin) return -1;
-    struct ss_gpio_event event;
     unsigned level;
     uint32_t seen = ss_pin_events();
-    if (ss_gpio_event(device.pin, device.edge, &event) == 1) ++device.edge;
     if (ss_gpio_read(device.pin, &level) != 1) return -1;
     if (!level || !wait_us) return !level;
     ss_pin_wait(seen, wait_us);
