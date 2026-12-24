@@ -27,6 +27,7 @@ int vision_open(int live)
 {
     static const char *const paths[] = {"/input/jpeg", "/input/jpeg2"};
     camera_mode = live;
+    if (live == CSI) return 1;
     size_t total = YU12;
     for (unsigned i = 0; i < 2; ++i) {
         uint64_t bytes;
