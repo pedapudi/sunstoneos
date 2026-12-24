@@ -50,14 +50,12 @@ can survive a power loss in part. Use staged replacement for atomic updates.
 
 ## Board state and recovery
 
-**Keep 3-3 unpowered and its queue paused.** The operator reported a
-very warm camera ribbon before any SunstoneOS camera run. Remove the
-ribbon only after disconnecting all power and letting it cool. Inspect
-both sockets and the board for damage before any return to service.
-Keep the camera disconnected until the cause is understood. Check the
-module and [cable pinout](camera.md) before any camera test.
-The photo suggests CAM1 beside the fan header on the
-[V1.2 board](board-wiring.md). Verify the label on the actual board.
+On 3-3 the operator corrected the CAM1 ribbon orientation and reported
+that the heating stopped. [CAM1 identification](status/camera-isp.md)
+found no acknowledgement at the three expected sensor addresses.
+The board returned to FEL. Leave capture off. Before another camera run,
+disconnect all power, inspect the sockets and verify the cable pinout
+or substitute a known-good CSI cable. CAM1 is beside the fan header.
 
 <a id="coordinator-launch-and-capture"></a>
 

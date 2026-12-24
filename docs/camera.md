@@ -156,9 +156,11 @@ selects IMX219 configurations and marks PE6/PE10 as power-down controls.
 It does not establish OV5640 module compatibility. Its disabled alternative
 sensor also names different reset pins. Use the schematic and the actual
 module's circuit to establish reset/power behavior, I/O voltage, cable orientation
-and lane assignment before connection. The board description supplies the
-camera pin domains from a 1.8 V rail. The connector's 3.3 V module supply does
-not establish the sensor's individual digital, analog or I/O supply voltages.
+and lane assignment before connection. Schematic sheet 6 connects pin 22
+to DCDC1. Sheet 9 shows 2.2 kΩ pull-ups to VCC-PE on TWI11. The
+[pad supply readings](board-wiring.md#the-40-pin-header-uses-33-v-logic)
+put PE at 3.3 V and PK at 1.8 V. These readings cannot establish the
+voltage at the camera end of the ribbon.
 
 ## CSI, D-PHY and ISP support remain separate implementation requirements
 

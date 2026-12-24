@@ -22,11 +22,13 @@ Both routes use capture DMA0. See [camera integration](../camera.md).
 | ISP0 processing from memory | Driver and host comparison retained. No OS image links the driver. A replay board run stopped before the frame trigger. | [ISP0 driver and qualification](../camera-isp0.md) |
 | CSI sensor-to-memory capture | Unqualified. Confirm the module wiring and read the sensor ID before capture. | [Connector wiring and acceptance](../camera.md) |
 
-The ISP0 control processed zero frames and received zero device interrupts.
-A board run separately observed camera module clocks and a blocked analog PHY
-write before the service had opened its local clock gates. Physical PHY
-configuration, frame production and shutdown remain open.
-[OS device services](../os-device-services.md#csi-camera)
+On 3-3 the [CAM1 service](../os-device-services.md#csi-camera) passed
+its clock, PHY calibration and I2C idle checks and closed cleanly.
+The [identification run](../evidence/camera-isp.jsonl) on TWI11 returned
+address NACK (status `0x20`) at `0x36`, `0x3c` and `0x10` with PE6 driven
+low and high. No ID bytes arrived. The diagnostic also checked the
+IMX219 address from the board device tree. The OS supports OV5647 and
+OV5640. Live lane timing, frame production and stream shutdown remain open.
 
 ## Open work
 
@@ -50,11 +52,13 @@ The USB host's UVC camera path uses a separate controller and buffers.
 Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp.jsonl`.
 
 <!-- evidence-table:begin -->
-3 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+5 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
 | `1793564777999778474-b729382b` | 2026-11-01 | 3-3 | `635ddbb6a9c1` | returned | passed | run_total 28.556 s, control_work 8905.12 µs, parent_phase 5611.54 µs, configured_isp_rate 324 MHz, frames 0, irq_deliveries 0 |
 | `1793564843562209133-fdcb38e3` | 2026-11-01 | 3-3 | `635ddbb6a9c1` | watchdog-reset | failed | run_total 42.484 s, frames 0 |
 | `1797258089982367490-ac76fdea` | 2026-12-14 | 3-3 | `b2440b33414c` | returned | passed | run_total 46.123 s, open_status -1, fault 11, frames 0 |
+| `1798076373483123338-c835386c` | 2026-12-24 | 3-3 | `0a914f113959` | returned | inconclusive | run_total 19.326 s, open_status 1, close_status 1, sensor_id 0, open_us 55978, fault 0, frames 0 |
+| `1798076724213097560-ab782ce3` | 2026-12-24 | 3-3 | `47072755e3be` | returned | passed | run_total 18.321 s, open_status 1, close_status 1, fault 0, sensor_id 0, open_us 55389, attempts 6, address_nacks 6, id_bytes 0, frames 0, configured_hz 400000 |
 <!-- evidence-table:end -->
