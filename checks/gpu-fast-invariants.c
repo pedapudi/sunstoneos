@@ -67,7 +67,8 @@ BaseType_t xQueueReceive(QueueHandle_t q, void *const buf, TickType_t wait)
 { (void)q; (void)buf; (void)wait; return pdFALSE; }
 UBaseType_t uxQueueMessagesWaiting(const QueueHandle_t q) { (void)q; return 0; }
 static TaskHandle_t current_task;
-TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task; }
+static unsigned task_reads;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { ++task_reads; return current_task; }
 static int mock_irq_ack(void *ctx) { (void)ctx; return 1; }
 
 void pvr_gpu_service_irq_lock(struct pvr_gpu_service *s) { (void)s; }
@@ -214,6 +215,8 @@ static struct gpu_queue_job make_job(uint32_t seq, uint32_t off)
 /* The caller crosses the real dispatch and wait paths. Only the scheduler
  * and the worker's stop proof are modeled here. */
 static unsigned dispatches, sleeps;
+static int parked;
+int pvr_compute_queue_runtime_admit(void) { return !parked; }
 int pvr_gpu_call(unsigned op, void *arg)
 {
     assert(++dispatches <= 2);
@@ -258,11 +261,24 @@ static void wait_during_restart(void)
     q.generation = 7;
     struct gpu_queue_context ctx = {q.generation, 0};
     struct gpu_queue_record rec = {0};
+    struct gpu_queue_job jobs[JOBS + 1] = {0};
+    struct gpu_queue_fence fences[JOBS + 1];
+    uint32_t accepted;
+    parked = 1;
+    assert(gpu_queue_submit_batch(ctx, jobs, JOBS + 1, fences, &accepted) == GPU_QUEUE_REFUSED && !accepted);
+    parked = 0;
     for (unsigned i = 1; i <= 2; ++i) {
         struct gpu_queue_job job = make_job(i, 0);
-        uint32_t serial;
-        assert(pvr_compute_fast_submit(&q, 0, &job, &serial) == GPU_QUEUE_OK && serial == i);
-        timeline_word = serial;
+        struct gpu_queue_fence fence;
+        current_task = svc.worker;
+        dispatches = 0;
+        assert(gpu_queue_submit_fence(ctx, &job, &fence) == GPU_QUEUE_REFUSED && !fence.serial);
+        current_task = q.clients[0].task;
+        dispatches = task_reads = 0;
+        assert(gpu_queue_submit_fence(ctx, &job, &fence) == GPU_QUEUE_OK);
+        assert(fence.serial == i && fence.sequence == job.sequence);
+        assert(task_reads == 1 && dispatches == 1);
+        timeline_word = fence.serial;
         ++mock_now;
         pvr_compute_fast_snapshot(&q, NULL);
         svc.phase = PVR_GPU_SERVICE_RECOVERING;

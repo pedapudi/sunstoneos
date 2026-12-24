@@ -214,6 +214,7 @@ def main():
     decoded, _, seen, flash = execute('drop', 'drop', packages['layout-a'])
     assert not host.failures(decoded), host.failures(decoded)
     assert decoded['report']['resyncs'] >= 1 and seen['download_resets'] >= 2, (decoded['report'], seen)
+    assert 'other ESP' not in decoded['console'], decoded['console']
     flash_holds(flash, layout_a, 'drop')
     lines.append(f"drop: power lost mid-write, {decoded['report']['resyncs']} re-sync, all regions pass")
 

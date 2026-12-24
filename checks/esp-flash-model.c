@@ -31,7 +31,6 @@
  *     answers an error otherwise. The real stub's handling of a repeated sequence number is not modelled. */
 #include "sunstone_app.h"
 #include "sunstone_storage.h"
-#include "usb_serial_lines.h"
 void esp_flash_main(void);    /* apps/esp-flash/main.c */
 #include "md5_hash.h"
 #include <errno.h>
@@ -59,7 +58,7 @@ static struct {
     uint64_t now, ready_at[4096];
     enum mode mode;
     int attached, disconnected, lines;
-    uint64_t attachment, attach_at, reset_at;
+    uint64_t attachment, attach_at, reset_at, other;
     uint64_t watchdog_at; int watchdog_armed;
     /* mutant "hpm-dc": the running firmware left the flash in high-performance mode with changed dummy cycles, so the
      * ROM reads a DIO bootloader wrongly until the flash takes a software reset (0x66 then 0x99). */
@@ -67,7 +66,7 @@ static struct {
     enum mode reset_to;
     uint8_t *flash;
     uint8_t in[0x8000]; size_t in_len; int in_escape, in_frame;
-    struct { uint8_t data[CHUNK]; size_t bytes; uint64_t at; } rx[4096];
+    struct { uint8_t data[CHUNK]; size_t bytes; uint64_t at, attachment; } rx[4096];
     unsigned rx_head, rx_tail;
     int rx_leased;
     uint64_t tx_seq, tx_done_at, tx_start, cfg_seq, busy_until; int tx_busy, tx_failed, tx_cancelled, cfg_result;
@@ -99,7 +98,7 @@ static void emit_raw(const uint8_t *data, size_t n, uint64_t at)
         if(m.rx_tail - m.rx_head >= 4096u) { fprintf(stderr, "model: receive queue full\n"); exit(3); }
         size_t take = n < CHUNK ? n : CHUNK;
         memcpy(m.rx[i].data, data, take);
-        m.rx[i].bytes = take; m.rx[i].at = at;
+        m.rx[i].bytes = take; m.rx[i].at = at; m.rx[i].attachment = m.attachment;
         m.rx_tail++; data += take; n -= take;
     }
 }
@@ -164,6 +163,10 @@ static void service_attach(void)
         static const char rom[] = "ESP-ROM:esp32s3-20210327\nwaiting for download\n";
         static const char app[] = "ESP-ROM:esp32s3-20210327\nmodel firmware booted\n";
         static const char invalid[] = "ESP-ROM:esp32s3-20210327\nInvalid image block, can't boot.\n";
+        if(m.other && m.mode == FIRMWARE) {
+            emit_raw((const uint8_t *)"other ESP", 9, m.now);
+            m.rx[(m.rx_tail - 1u) % 4096u].attachment = m.other;
+        }
         if(m.mode == ROM) emit_raw((const uint8_t *)rom, sizeof(rom) - 1, m.now);
         else if(m.flash_dc) emit_raw((const uint8_t *)invalid, sizeof(invalid) - 1, m.now + 20000);
         else emit_raw((const uint8_t *)app, sizeof(app) - 1, m.now + 20000);
@@ -272,6 +275,8 @@ static uint64_t data_packet(uint8_t cmd, const uint8_t *body, size_t n, uint32_t
     }
     if(m.drop_after >= 0 && m.data_bytes_since_attach >= m.drop_after) {
         m.drop_after = -1;
+        /* Another ESP takes the next attachment number while the target is away. */
+        if(!m.drop_forever) m.other = ++m.attachment;
         boot(m.drop_forever ? ABSENT : FIRMWARE, 500000u);   /* power returns after 500 ms, DTR low: firmware */
     }
     return cost;
@@ -460,10 +465,8 @@ int ss_memory_acquire(uint64_t bytes, unsigned access, void **base)
 int ss_main_task(unsigned priority, uint32_t stack_bytes, uint32_t affinity) { (void)priority; (void)stack_bytes; (void)affinity; return 0; }
 int ss_progress_window(uint64_t window_us) { (void)window_us; return 0; }
 
-int ss_usb_serial_identity(struct ss_usb_serial_identity *id)
+static int target_identity(struct ss_usb_serial_identity *id)
 {
-    service_attach();
-    if(!m.attached) return 0;
     memset(id, 0, sizeof(*id));
     id->attachment = m.attachment; id->vid = 0x303a; id->pid = 0x1001;
     snprintf(id->serial, sizeof(id->serial), "%02X:%02X:%02X:%02X:%02X:%02X", m.mac[0], m.mac[1], m.mac[2], m.mac[3],
@@ -471,13 +474,33 @@ int ss_usb_serial_identity(struct ss_usb_serial_identity *id)
     return 1;
 }
 
+int ss_usb_serial_next(uint64_t after, struct ss_usb_serial_identity *id)
+{
+    service_attach();
+    if(after < m.other) {
+        *id = (struct ss_usb_serial_identity){.attachment = m.other, .vid = 0x303a, .pid = 0x1001,
+                                             .serial = "02:00:00:00:00:02"};
+        return 1;
+    }
+    if(!m.attached || after >= m.attachment) return SS_USB_NO_DEVICE;
+    return target_identity(id);
+}
+
+int ss_usb_serial_identity(struct ss_usb_serial_identity *id)
+{
+    service_attach();
+    if(m.other && m.attached) return -1;
+    return ss_usb_serial_next(0, id);
+}
+
 int ss_usb_serial_acquire(struct ss_usb_serial_buffer *b)
 {
     service_attach();
-    if(!m.attached) return m.disconnected ? -1 : 0;
+    if(!m.attached) return m.disconnected && !m.other ? -1 : 0;
     if(m.rx_leased) { fprintf(stderr, "model: second lease\n"); exit(3); }
     if(m.rx_head == m.rx_tail || m.rx[m.rx_head % 4096u].at > m.now) return 0;
     unsigned i = m.rx_head % 4096u;
+    b->attachment = m.rx[i].attachment;
     b->token = m.rx_head + 1u; b->sequence = m.rx_head; b->data = m.rx[i].data; b->bytes = m.rx[i].bytes;
     m.rx_leased = 1;
     return 1;
@@ -490,10 +513,10 @@ int ss_usb_serial_release(uint64_t token)
     return 1;
 }
 
-int ss_usb_serial_write(uint64_t sequence, const void *data, size_t bytes)
+int ss_usb_serial_write_to(uint64_t attachment, uint64_t sequence, const void *data, size_t bytes)
 {
     service_attach();
-    if(!m.attached || !bytes || bytes > CHUNK || sequence <= m.tx_seq) return -1;
+    if(!m.attached || attachment != m.attachment || !bytes || bytes > CHUNK || sequence <= m.tx_seq) return -1;
     if(m.tx_busy) return 0;
     m.tx_seq = sequence; m.tx_busy = 1; m.tx_failed = 0; m.tx_cancelled = 0; m.tx_actual = 0;
     memcpy(m.tx_data, data, bytes); m.tx_bytes = bytes;
@@ -537,10 +560,10 @@ int ss_usb_serial_write_cancel(uint64_t sequence)
 
 int ss_usb_serial_config_cancel(uint64_t sequence) { return sequence == m.cfg_seq ? 1 : -1; }
 
-int ss_usb_serial_control(uint64_t sequence, unsigned lines)
+int ss_usb_serial_control_on(uint64_t attachment, uint64_t sequence, unsigned lines)
 {
     service_attach();
-    if(!m.attached) return -1;
+    if(!m.attached || attachment != m.attachment) return -1;
     m.cfg_seq = sequence; m.cfg_result = 1;
     set_lines(lines);
     return 1;

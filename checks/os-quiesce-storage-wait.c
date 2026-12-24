@@ -126,11 +126,16 @@ enum a733_mmc_platform_result a733_mmc_platform_read(struct a733_mmc_platform *p
 {
     assert(p==&platform && scenario>=14 && sector==last_sector && blocks==last_count &&
            buffer==last_dma && bytes==(size_t)blocks*512 && deadline>clock_us);
+    ++starts;
+    if(scenario==31){
+        p->core.borrowed=buffer;
+        p->fault=1;
+        return A733_MMC_RETAINED;
+    }
     if(scenario>=18){
         assert(deadline-clock_us<=OS_SD_READ_US(OS_SD_READ_SECTORS));
         for(size_t i=0;i<bytes;++i)buffer[i]=(uint8_t)(sector+i/512u+i);
     }
-    ++starts;
     return A733_MMC_PENDING;
 }
 enum a733_mmc_platform_result a733_mmc_platform_poll(struct a733_mmc_platform *p)
@@ -390,7 +395,10 @@ int main(int argc,char **argv)
         int rc=fwr_read_cursor(&volume,&cursor,"/data",0,out+1,sizeof out-2,&got);
         if(scenario==19||scenario>=22){
             assert(rc==FWR_IO && !got && starts==1 && media_retired() && bounds.state==A733_BOUNDS_CLOSED);
-            if(scenario>=22){
+            if(scenario==31){
+                assert(platform.core.borrowed==buffers && !polls && !takes && !recoveries);
+                assert(!sd_read(NULL,last_sector,last_count,out) && starts==1);
+            } else if(scenario>=22){
                 assert(last_count==8192 && !takes && requested && clock_us<closing);
                 if(scenario==22)assert(!irq_suspends && !recoveries && !restarts && polls==1);
                 else assert(irq_suspends==1 && recoveries==1 && restarts==1 && polls==2);

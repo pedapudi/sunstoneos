@@ -512,6 +512,8 @@ static int read_blocking(uint64_t sector, uint32_t count, uint8_t *dma)
             if(!sd_admission()||!sd_time_left(deadline))return DIAG(30,PLATX(A733_MMC_ERROR));
             r=a733_mmc_platform_read(&platform,sector,count,dma,count*512u,sd_deadline(deadline));
         } while(r==A733_MMC_BUSY&&board_live(NULL));
+        /* The core borrows the bounce buffer before its final time check. */
+        if (r == A733_MMC_RETAINED) retire_media();
         if (r != A733_MMC_PENDING) return DIAG(30, PLATX(r));
         r = drive_platform(deadline, recheck_for(count, 0), 0);
         if (r == A733_MMC_ERROR && attempt < A733_MMC_RECOVERIES && recover_blocking()) continue;      /* identify again or step down, then the same request again */

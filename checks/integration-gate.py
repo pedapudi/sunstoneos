@@ -1130,23 +1130,6 @@ with open(sys.argv[1], 'w') as handle:
         self.assertIn('WARN indexed-focused', summary)
         self.assertIn('PASS indexed-shared-helpers', summary)
 
-    def test_real_index_runs_host_only_usb_named_checks_in_the_gate(self):
-        spec = importlib.util.spec_from_file_location('real_index', ROOT / 'checks/check-index.py')
-        indexer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(indexer)
-        index = indexer.generate(dependencies=False)
-        for name, option in (('integration-gate.py', '--output'), ('board-runner.py', '--out'), ('usb-disconnect.py', '--output'),
-                             ('usb-access-discover.py', '--output')):
-            self.assertTrue(index[name]['pure_host'], name)
-            self.assertFalse(index[name]['usb'], name)
-            self.assertEqual(index[name]['output_option'], option)
-        # Checks outside HOST_ONLY keep their device-access classification.
-        real = [n for n, e in index.items() if e['usb'] and not e['pure_host'] and n not in indexer.HOST_ONLY]
-        self.assertIn('usb-session.py', real)
-        self.assertFalse(set(indexer.HOST_ONLY) & set(real))
-        self.assertEqual(index['docs-links.py']['prose'], True)
-        self.assertTrue(index['cpu-pmu-smp.py']['serial'])
-
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

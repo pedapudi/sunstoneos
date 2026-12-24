@@ -6,7 +6,15 @@
   "sha256": "c99a6c3b9c60b7c1655c690cc5acc4a13e20a222fe840386efc99545c45c1873",
   "license": "GPL-2.0-only",
   "execution": "Native FreeRTOS sensor driver; Linux is a source reference only.",
-  "adaptation": "Four RAW10 tables, ID, power delay, CSI stream sequences and manual exposure and analogue gain controls. Linux accepts 25 MHz only. The optional 24 MHz estimate assumes unchanged PLL ratios. Bounded retained-fault callbacks replace Linux OS interfaces. See docs/status/camera-isp.md for physical coverage.",
+  "adaptation": "Four RAW10 tables, ID, power delay, CSI stream sequences and manual and automatic exposure and analogue gain controls. Linux accepts 25 MHz only. The optional 24 MHz estimate assumes unchanged PLL ratios. Bounded retained-fault callbacks replace Linux OS interfaces. See docs/status/camera-isp.md for physical coverage.",
+  "sensor_timing": {
+    "url": "https://www.welectron.com/mediafiles/productimg/arducam/Image_Sensor/OV5647_DS.pdf",
+    "revision": "OV5647 preliminary specification 1.0, 2009-11-03",
+    "sha256": "31f32a9d2ecebac9f169ddddea026883c3eddba112ac680507917742cd379ba9",
+    "section": "4.5, 4.6 and tables 7-4, 7-6 and 7-17",
+    "license": "Proprietary OmniVision Technologies",
+    "execution": "Development reference for automatic exposure, gain and frame timing"
+  },
   "controller_bounds": {
     "url": "https://raw.githubusercontent.com/orangepi-xunlong/linux-orangepi/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/bsp/drivers/vin/vin-vipp/sunxi_scaler.c",
     "revision": "2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f",

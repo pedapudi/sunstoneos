@@ -861,6 +861,7 @@ struct start_args {
     uint64_t frame_bytes,deadline;
     int keep_memory;
     uint32_t lines,gain_x16;
+    int automatic;
 };
 static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
 {
@@ -967,7 +968,7 @@ static int start_op(void *p)
     if(!os_owner_gic_enable(&cam.dma_line))return start_fail(a,F_GIC,DMA_INTID);
     if((r=receiver_arm()))return start_fail(a,F_RECEIVER,r);
     const uint64_t s1=os_owner_now_us();
-    const int begun=kind==SENSOR_OV5647?ov5647_start(&cam.sensor.ov5647,1,a->deadline):
+    const int begun=kind==SENSOR_OV5647?ov5647_start(&cam.sensor.ov5647,1,a->automatic,a->deadline):
                                         ov5640_start(&cam.sensor.ov5640,1,a->deadline);
     if(begun!=1||sensor_run()!=1)return start_fail(a,F_SENSOR,0x200u|sensor_state());
     if(kind==SENSOR_OV5647)cam.info.sensor_us+=(uint32_t)(os_owner_now_us()-s1);
@@ -1150,9 +1151,9 @@ static int csi_enumerate(void *c,unsigned index,struct sunstone_camera_mode *out
     }
     return 0;
 }
-static int start_stream(const struct sunstone_camera_mode *want,uint32_t lines,uint32_t gain_x16,uint64_t deadline)
+static int start_stream(const struct sunstone_camera_mode *want,uint32_t lines,uint32_t gain_x16,int automatic,uint64_t deadline)
 {
-    if(!want)return -1;
+    if(!want||(automatic&&cam.sensor_kind!=SENSOR_OV5647))return -1;
     const enum sensor_kind kind=cam.sensor_kind!=SENSOR_NONE?cam.sensor_kind:
         want->format==SUNSTONE_CAMERA_SBGGR10?SENSOR_OV5647:
         want->format==SUNSTONE_CAMERA_NV16?SENSOR_OV5640:SENSOR_NONE;
@@ -1184,7 +1185,7 @@ static int start_stream(const struct sunstone_camera_mode *want,uint32_t lines,u
         status=os_memory_device_acquire(bytes,SS_MEMORY_READ,UMEM_DEV_CAMERA,&frames);
     }
     if(status!=SS_MEMORY_OK){note(F_MEMORY,5);return -1;}
-    struct start_args a={kind,size,slots,frames,bytes,deadline,0,lines,gain_x16};
+    struct start_args a={kind,size,slots,frames,bytes,deadline,0,lines,gain_x16,automatic};
     const uint64_t now=sunstone_deadline_now_us();
     const int r=os_owner_call_for(&owner,CALL_START,&a,deadline>now?deadline-now:0);
     if(r!=1&&!a.keep_memory)(void)os_memory_held_release(frames);
@@ -1193,12 +1194,16 @@ static int start_stream(const struct sunstone_camera_mode *want,uint32_t lines,u
 static int csi_start(void *c,const struct sunstone_camera_mode *want,uint64_t deadline)
 {
     (void)c;
-    return start_stream(want,0,0,deadline);
+    return start_stream(want,0,0,0,deadline);
 }
 int ss_csi_camera_start_manual(const struct sunstone_camera_mode *mode,uint32_t lines,uint32_t gain_x16,uint64_t deadline)
 {
     if(!lines||!gain_x16)return -1;
-    return start_stream(mode,lines,gain_x16,deadline);
+    return start_stream(mode,lines,gain_x16,0,deadline);
+}
+int ss_csi_camera_start_auto(const struct sunstone_camera_mode *mode,uint64_t deadline)
+{
+    return start_stream(mode,0,0,1,deadline);
 }
 static int frame_waiting(void *context)
 {

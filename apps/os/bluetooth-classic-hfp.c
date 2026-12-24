@@ -23,8 +23,8 @@ static struct hfp_worker {
      * for a Hands-Free unit without voice recognition, whose audio the
      * application opens and closes itself (HFP section 4.11). */
     unsigned connected, retired, features, voice, local_voice, announced, fallback;
-    /* The audio the headset refused or ended was followed by the end of its recognition: the next one opens it again. */
-    unsigned rearmed;
+    /* A stop retires this stream even if the next start arrives during setup. */
+    unsigned discard_stream;
     unsigned broken; /* the gateway failed on this link: the link ends, the controller stays */
     /* Audio the application's full event queue could not take, as packets
      * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
@@ -163,11 +163,6 @@ static const struct bt_sco_link *stream(void)
     return NULL;
 }
 
-static int audio_wanted(void)
-{
-    return !(hfp->features & SS_CLASSIC_HFP_VOICE_RECOGNITION) || hfp->voice;
-}
-
 /* Pass the active stream for capture. During teardown, release any queued packet
  * even if the controller has yet to close its audio link. */
 static int receive(const struct bt_sco_link *link)
@@ -175,7 +170,7 @@ static int receive(const struct bt_sco_link *link)
     const struct bt_sco_packet *packet = bt_sco_receive(&hfp->sco);
     if (!packet) return 0;
     if (packet->link != hfp->stream) return -1;
-    if (link && link->phase == BT_SCO_OPEN && audio_wanted()) {
+    if (link && link->phase == BT_SCO_OPEN && !hfp->discard_stream) {
         if (!hfp->announced) {
             const int sent = publish(SS_CLASSIC_AUDIO_CONFIG, link->codec == 2 ? 16000u : 8000u, NULL, 0);
             if (sent < 0) return -1;
@@ -271,7 +266,7 @@ int os_classic_hfp_voice(unsigned on)
  * negotiate codecs (mSBC when both have it, CVSD after an mSBC setup the
  * controller refused), and a voice recognition activation reopens the slot
  * its previous activation closed. 0 waits, 1 opened, -1 fault. */
-static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
+static int open_audio(struct bt_hfp_ag *ag, const struct bt_sco_link *link, unsigned voice)
 {
     if (ag->local_codecs && (ag->hf_features & 128)) {
         const unsigned desired = !hfp->fallback && (ag->peer_codecs & 4) ? 2 : 1;
@@ -288,14 +283,11 @@ static int open_audio(struct bt_hfp_ag *ag, unsigned voice)
      * the audio of a session without voice recognition opens within the
      * connection's own deadline, as before. */
     const uint64_t deadline = hfp->sco.acl->hci->transport.now + 2 * hfp->sco.binding.response_timeout_us;
-    if (!hfp->stream)
-        return bt_sco_open(&hfp->sco, ag, 0, voice ? deadline : hfp->deadline, &hfp->stream) < 0 ? -1 : 1;
-    const struct bt_sco_link *link = stream();
-    if (link && link->phase == BT_SCO_CLOSED && link->codec == 2 && link->fallback_allowed)
-        return bt_sco_retry_cvsd(&hfp->sco, hfp->stream, deadline, &hfp->stream) == 1 ? 1 : -1;
-    const int reopened = bt_sco_reopen(&hfp->sco, hfp->stream, deadline, &hfp->stream);
-    if (reopened == 1) hfp->rearmed = 0;   /* 0: the last link's records are still draining */
-    return reopened;
+    if (!link)
+        return bt_sco_open(&hfp->sco, ag, 0, voice ? deadline : hfp->deadline, &hfp->stream);
+    if (link->fallback_allowed)
+        return bt_sco_retry_cvsd(&hfp->sco, hfp->stream, deadline, &hfp->stream);
+    return bt_sco_reopen(&hfp->sco, hfp->stream, deadline, &hfp->stream);
 }
 
 /* This ACL link has ended (lost or disconnected) or left the pool. */
@@ -367,35 +359,33 @@ static int pump(struct bt_rfcomm *serial, unsigned *audio_end)
             /* No room: the received audio is still taken, as the controller's records serve every Bluetooth device. */
             if (!sent) return release_sent() < 0 || receive(link) < 0 ? -1 : 0;
             hfp->voice = active;
+            if (!active && link) hfp->discard_stream = 1;
             ++hfp->progress;
         }
     }
-    const int wanted = audio_wanted();
-    if (!link || (link->phase == BT_SCO_CLOSED && (link->local_closed || link->fallback_allowed || hfp->rearmed))) {
-        /* A closed slot reopens only after this owner closed it, for the
-         * CVSD retry or for a new recognition, once its packets are released. */
+    if (!link || link->phase == BT_SCO_CLOSED) {
         if (receive(NULL) < 0 || release_sent() < 0) return -1;
-        if (!wanted) return 0;
-        if (link && link->fallback_allowed) hfp->fallback = 1;
-        return open_audio(ag, voice) < 0 ? -1 : 0;
-    }
-    /* Only a new recognition can reopen audio on this control channel.
-     * Continuous capture needs the owner's normal disconnect and reconnect. */
-    if (link->phase == BT_SCO_CLOSED) {
-        if (receive(NULL) < 0 || release_sent() < 0) return -1;
+        if (voice && !hfp->voice) return 0;
+        if (!link || link->fallback_allowed || hfp->discard_stream) {
+            if (link && link->fallback_allowed) hfp->fallback = 1;
+            const int opened = open_audio(ag, link, voice);
+            if (opened == 1) hfp->discard_stream = 0;
+            return opened < 0 ? -1 : 0;
+        }
+        /* The peer ended the current stream. Continuous capture needs a
+         * reconnect. Voice capture waits for another activation. */
         if (!voice) {
             /* Before Disconnection Complete, setup can already report a
              * connection timeout (0x08) or LMP response timeout (0x22). */
             if (link->reason) *audio_end = link->reason;
             else if (link->status == 0x08 || link->status == 0x22) *audio_end = link->status;
             else *audio_end = SS_CLASSIC_PROFILE_REFUSED;
-        } else if (!wanted) hfp->rearmed = 1;
-        else if (!(ag->hf_features & BT_HFP_AG_HF_VOICE)) hfp->local_voice = 0;
+        } else if (!(ag->hf_features & BT_HFP_AG_HF_VOICE)) hfp->local_voice = 0;
         else if (ag->recognition && bt_hfp_ag_voice(ag, 0) < 0) return -1;
         return 0;
     }
     if (link->phase == BT_SCO_RETAINED) return -1;
-    if (link->phase == BT_SCO_OPEN && !wanted) {
+    if (link->phase == BT_SCO_OPEN && hfp->discard_stream) {
         /* Recognition ended: close the audio connection; silence still queued is dropped. */
         if (release_sent() < 0 || receive(NULL) < 0) return -1;
         return bt_sco_close(&hfp->sco, hfp->stream, hfp->sco.acl->hci->transport.now +
@@ -522,7 +512,7 @@ int os_classic_hfp_recover(void)
         if (retired != 1) return retired;
     }
     hfp->stream = hfp->ending = hfp->next_silence = 0;
-    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->rearmed = hfp->broken = 0;
+    hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->discard_stream = hfp->broken = 0;
     hfp->dropped = hfp->dropped_cvsd_bytes = 0;
     hfp->silence_offset = 0;
     hfp->voice_request = 0;

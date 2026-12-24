@@ -555,10 +555,15 @@ int ss_usb_serial_open(unsigned retained);
  * release the tokens in any order, including after a disconnect. */
 int ss_usb_serial_acquire(struct ss_usb_serial_buffer *buffer);
 int ss_usb_serial_release(uint64_t token);
+/* Commands require a live nonzero attachment.
+ * Each port accepts one write and one configure or control request at a time.
+ * Use increasing nonzero sequences across ports for writes and a separate
+ * increasing sequence across ports for configure and control. Collect each
+ * result by sequence before reusing that port for the same kind of request. */
 /* The caller keeps data immutable until write_result returns 1, 2 or -1: 1 written, 2 cancelled by
  * ss_usb_serial_write_cancel, with actual the bytes the device took, -1 failed. A pending write retains ownership even
  * after disconnect until OS drain. ss_finish cancels a write that is still pending: wait for its result first. */
-int ss_usb_serial_write(uint64_t sequence, const void *data, size_t bytes);
+int ss_usb_serial_write_to(uint64_t attachment,uint64_t sequence,const void *data,size_t bytes);
 int ss_usb_serial_write_result(uint64_t sequence, size_t *actual);
 /* End a pending write, or a pending configure or control request, when the caller's own timeout passes. A USB device
  * may NAK for as long as it likes and the host sets no deadline of its own, so only this call or the device's
@@ -566,24 +571,22 @@ int ss_usb_serial_write_result(uint64_t sequence, size_t *actual);
  * controller; the result call then returns 2, or the request's own result if it finished first. Other requests, and the
  * device's other endpoints, are untouched. 1 accepted (repeat the result call after ss_usb_wait), -1 when no request
  * with this sequence is pending. */
-#define SS_USB_SERIAL_CANCEL 1
 int ss_usb_serial_write_cancel(uint64_t sequence);
 int ss_usb_serial_config_cancel(uint64_t sequence);
 struct ss_usb_serial_line {
     uint32_t baud;
     uint8_t bits, parity, stop, rtscts; /* CDC parity/stop encodings */
 };
-int ss_usb_serial_configure(uint64_t sequence, const struct ss_usb_serial_line *line);
+int ss_usb_serial_configure_on(uint64_t attachment,uint64_t sequence,const struct ss_usb_serial_line *line);
 int ss_usb_serial_config_result(uint64_t sequence);
 /* Set the modem control lines of the attached device: CDC SET_CONTROL_LINE_STATE with wValue `lines` (bit 0 DTR, bit 1
- * RTS); vendor serial bridges take their own equivalent request. Returns as ss_usb_serial_configure: 1 queued, 0 repeat
+ * RTS); vendor serial bridges take their own equivalent request. Returns as ss_usb_serial_configure_on: 1 queued, 0 repeat
  * after ss_usb_wait, -1 refused or disconnected. The result comes from ss_usb_serial_config_result(sequence): 1 done,
  * 2 cancelled by ss_usb_serial_config_cancel, -1 failed. Control and configure share one sequence space and one
  * outstanding request per port. Configure asserts both lines after it sets the
  * line coding, as a terminal does on open; a later control call sets them as the application needs. */
-#define SS_USB_SERIAL_LINES 1
 enum { SS_USB_SERIAL_DTR = 1u, SS_USB_SERIAL_RTS = 2u };
-int ss_usb_serial_control(uint64_t sequence, unsigned lines);
+int ss_usb_serial_control_on(uint64_t attachment,uint64_t sequence,unsigned lines);
 /* The attached serial device's identity: its vendor and product IDs, its serial-number string (UTF-8, NUL-terminated,
  * empty when the device has none or refuses it in US English, language 0x0409, and cut at 63 bytes on a character
  * boundary) and an attachment number. The number increases on every attach, so a device that resets and enumerates
@@ -604,16 +607,30 @@ struct ss_usb_serial_identity {
 /* Enumerate by increasing attachment number. Start with after=0, then pass the last
  * number returned. 1 copied, 0 retry, SS_USB_NO_DEVICE at the end. */
 int ss_usb_serial_next(uint64_t after,struct ss_usb_serial_identity *identity);
-/* Identity and untargeted commands require one identified function. They return
- * -1 if several are present. Targeted commands require a live nonzero attachment.
- * Each port accepts one write and one configure or control request at a time.
- * Use increasing nonzero sequences across ports for writes and a separate
- * increasing sequence across ports for configure and control. Collect each
- * result by sequence before reusing that port for the same kind of request. */
-int ss_usb_serial_write_to(uint64_t attachment,uint64_t sequence,const void *data,size_t bytes);
-int ss_usb_serial_configure_on(uint64_t attachment,uint64_t sequence,const struct ss_usb_serial_line *line);
-int ss_usb_serial_control_on(uint64_t attachment,uint64_t sequence,unsigned lines);
+/* Single-device discovery returns -1 if several functions are identified. */
 int ss_usb_serial_identity(struct ss_usb_serial_identity *identity);
+/* Find the selected function again. A new attachment must have a serial
+ * number and match the original descriptors and path. The caller decides
+ * when to adopt it. Returns the same status codes as ss_usb_serial_next. */
+static inline int ss_usb_serial_follow(const struct ss_usb_serial_identity *selected,
+                                       struct ss_usb_serial_identity *out)
+{
+    if (!selected || !selected->attachment || !out) return -1;
+    uint64_t after = selected->attachment - 1;
+    struct ss_usb_serial_identity id;
+    int r;
+    while ((r = ss_usb_serial_next(after, &id)) == 1) {
+        if (id.attachment == selected->attachment ||
+            (id.vid == selected->vid && id.pid == selected->pid && id.interface_number == selected->interface_number &&
+             !__builtin_memcmp(id.hub_ports, selected->hub_ports, sizeof(id.hub_ports)) &&
+             id.serial[0] && !__builtin_strncmp(id.serial, selected->serial, sizeof(id.serial)))) {
+            *out = id;
+            return 1;
+        }
+        after = id.attachment;
+    }
+    return r;
+}
 struct ss_usb_frame_slice { const uint8_t *data; size_t bytes; };
 enum { SS_USB_FRAME_MJPEG = 1, SS_USB_FRAME_YUYV = 2 };
 struct ss_usb_camera_frame {

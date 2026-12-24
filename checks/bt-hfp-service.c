@@ -255,9 +255,22 @@ int main(void)
     assert(os_classic_hfp_voice(0) == 1);
     wake();
     assert(!strcmp(sent, "\r\n+BVRA: 0\r\n") && !worker.ag.recognition && voices == 2);
-    audio_link.phase = BT_SCO_OPEN;
+    /* Restart before the first setup completes. Its first packet still
+     * belongs to the stopped activation. */
+    room = 3;
+    frames = 0;
+    assert(os_classic_hfp_voice(1) == 1);
     wake();
-    assert(audio_link.phase == BT_SCO_DISCONNECT_QUEUED);
+    assert(voices == 3 && audio_link.phase == BT_SCO_FEATURE_QUEUED);
+    audio_link.phase = BT_SCO_OPEN;
+    packet(48, 0);
+    assert(!frames && audio_link.phase == BT_SCO_DISCONNECT_QUEUED);
+    audio_link.phase = BT_SCO_CLOSED;
+    wake();
+    assert(audio_link.generation == 2 && audio_link.phase == BT_SCO_FEATURE_QUEUED);
+    audio_link.phase = BT_SCO_OPEN;
+    packet(48, 0);
+    assert(frames == 1);
 
     /* Two 48-byte packets while CONFIG is blocked lose one 60-byte frame.
      * The next packet completes the frame that began in the second packet. */

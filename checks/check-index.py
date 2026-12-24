@@ -73,6 +73,7 @@ RETIRED_INDEX = 'checks/index.json'
 # fixtures or models; the value is the option that names its new output directory, or the
 # positional parameter's name (output_arguments() puts the directory alone on the command).
 HOST_ONLY = {
+    'gate-inputs.py': '--output',        # reads USB check declarations without opening a device
     'integration-gate.py': '--output',   # scratch git repos and stub executables, including the simulated USB checks
     'board-runner.py': '--out',           # fake FEL and board under the output directory
     'clean-worktrees.py': '--output',     # fake Git trees, evidence and queues under the output directory
@@ -146,7 +147,15 @@ REQUALIFICATION = {
 }
 # The hook fixtures run only for their actual process inputs. References inside
 # harness helpers do not add fixture inputs; this matches pre-push.fixture_selection.
-COMPLETE_INPUTS = {'pre-push-hook.py': ('tools/git-hooks/pre-push', 'checks/harness.py')}
+COMPLETE_INPUTS = {
+    'pre-push-hook.py': ('tools/git-hooks/pre-push', 'checks/harness.py'),
+    # The gate fixture runs the gate and its helpers against a scratch checkout.
+    # It reads one real declaration and replaces the selector, builds and checks with stubs.
+    'integration-gate.py': ('tools/integration-gate.py', 'tools/build_graph.py', 'tools/gate_images.py',
+                            'tools/gate_slots.py', 'tools/gate-slots.json', 'tools/clean-generated.py', 'tools/land.py',
+                            'tools/host_evidence.py', 'tools/host_priority.py', 'tools/host_space.py',
+                            'checks/returning-watchdog.py'),
+}
 
 
 def run_environment():

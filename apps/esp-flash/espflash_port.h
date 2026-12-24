@@ -8,11 +8,6 @@
 #include "esp_loader_io.h"
 #include "sunstone_app.h"
 
-/* The USB serial calls this port needs beyond those in sunstone_app.h: the CDC SET_CONTROL_LINE_STATE request (bit 0 DTR,
- * bit 1 RTS, completed through ss_usb_serial_config_result) and the identity of the attached device. They belong to the
- * OS USB serial class; usb_serial_lines.h declares them until the class publishes them. */
-#include "usb_serial_lines.h"
-
 /* One write submission at most: the class copies a caller buffer into one transfer page of this size
  * (docs/usb-serial.md, "Echo preserves the receive buffer"). */
 #define ESPFLASH_PORT_TX_BYTES 4096u
@@ -40,10 +35,8 @@ void espflash_port_init(struct espflash_port *port);
 /* Longest single sleep, after which the port calls ss_progress(): half the application's progress window (ss_progress_window). 0: no limit. */
 void espflash_port_progress(uint64_t window_us);
 uint64_t espflash_now_us(void);
-/* Wait until a device is attached and return its identity; 0 when none arrives within wait_ms. */
+/* Select one serial function on first use. Later calls wait only for that device. */
 int espflash_port_attached(struct espflash_port *port, uint32_t wait_ms);
-/* Wait for the device to leave the bus and return (a reset), within wait_ms; 1 when a device is attached afterwards. */
-int espflash_port_reattached(struct espflash_port *port, uint32_t wait_ms);
 /* Submit buffered bytes and wait until the class has taken them. */
 esp_loader_error_t espflash_port_flush(struct espflash_port *port);
 /* Release a receive lease still held, before the application finishes. */

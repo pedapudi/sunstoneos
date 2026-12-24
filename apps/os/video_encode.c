@@ -144,11 +144,9 @@ static struct {
     unsigned primed;
     unsigned accepting; /* protected by the same critical section as queue publication */
     struct a733_jpeg_encode_job prev; /* the last picture started, once primed */
-    int single;
     unsigned requested_codec;  /* producer writes it before publishing the first submission */
     unsigned codec;            /* owner latches it after acquiring that submission */
     struct ve_h264 h264;
-    struct ss_video_encode_done last;
     struct gicv3_spi gic;
     uint32_t writes,drain_step,drain_value;
     unsigned attached;
@@ -1158,10 +1156,6 @@ int ss_video_encode_open_stream(const struct ss_video_encode_stream_config *conf
 {
     return ss_video_encode_open_stream_until(config,0);
 }
-int ss_video_encode_open(void)
-{
-    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=SS_VIDEO_ENCODE_QUEUE});
-}
 int ss_video_encode_close(void){return call(CALL_CLOSE,(struct ss_video_encode_stream_config){0},0);}
 /* One producer task submits and reaps; the owner is the only other party. A slot is the application's until submitted and the
  * owner's until its answer is published (finished), so the two never write one slot at once. */
@@ -1214,30 +1208,6 @@ int ss_video_encode_reap(struct ss_video_encode_done *out)
     *out=record->done;
     atomic_store_explicit(&ve.reaped,n+1,memory_order_release);
     return r;
-}
-int ss_video_encode_picture_until(const struct ss_video_encode_job *job,uint64_t deadline_us)
-{
-    if(!job)return -1;
-    if(!ve.single){
-        const int r=ss_video_encode_submit_until(job,deadline_us);
-        if(r==1){ve.single=1;return 0;}
-        return r;
-    }
-    struct ss_video_encode_done d;
-    const int r=ss_video_encode_reap(&d);
-    if(r==0)return 0;
-    ve.single=0;ve.last=d;
-    return r;
-}
-int ss_video_encode_picture(const struct ss_video_encode_job *job)
-{
-    return ss_video_encode_picture_until(job,0);
-}
-int ss_video_encode_done(struct ss_video_encode_done *out)
-{
-    if(!serving()||!out)return -1;
-    if(ve.last.magic!=SS_VIDEO_ENCODE_DONE_MAGIC)return 0;
-    *out=ve.last;return 1;
 }
 #ifdef SUNSTONE_VIDEO_ENCODE_MEASURE
 int venc_check_record(struct venc_check_record *out)

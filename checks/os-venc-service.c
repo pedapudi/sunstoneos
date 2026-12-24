@@ -291,7 +291,6 @@ static void resume_for_close(void *unused)
     CHECK(owner.head&&os_owner_call_op(owner.head)==CALL_CLOSE);
     vTaskResume(owner.task);
 }
-static int app_call(int (*f)(void)){for(unsigned i=0;i<2000;++i){const int r=f();if(r)return r;ss_video_encode_wait(10000);}CHECK(!"call did not finish");return 0;}
 static struct ss_video_encode_job job(unsigned k,unsigned w,unsigned h,unsigned codec,unsigned flags){
     struct ss_video_encode_job j={.input_base=slots[0].base,.output_base=slots[1].base,.input_offset=(uint64_t)(k%4)*SLOT_IN,.output_offset=(uint64_t)(k%4)*SLOT_OUT,
         .input_bytes=w*h*3/2,.output_bytes=SLOT_OUT,.format=SS_VIDEO_FORMAT_NV12,.width=w,.height=h,.quality=codec?0:75,.stride=w,.flags=flags,.codec=codec};
@@ -304,7 +303,8 @@ static void (*verify)(unsigned k,const struct ss_video_encode_done *d,const uint
 static void stream(unsigned n,unsigned w,unsigned h,unsigned codec,unsigned key_at,struct ss_video_encode_done *answers,int *results){
     unsigned sub=0,rea=0;
     while(rea<n){
-        while(sub<n){
+        /* Reap before refilling any of the four input slots. */
+        while(sub<n&&sub-rea<4){
             fill(sub,w,h,(uint8_t)(10+sub));
             const unsigned flags=(sub==key_at?SS_VIDEO_ENCODE_KEY:0)|(sub==0?SS_VIDEO_ENCODE_HASH:0);
             const struct ss_video_encode_job j=job(sub,w,h,codec,flags);
@@ -357,18 +357,9 @@ static int open_timed(void)
     return ss_video_encode_open_stream_until(&(const struct ss_video_encode_stream_config){.outstanding=2},caller_open_deadline);
 }
 static void open_in_task(void *unused){(void)unused;(void)open_timed();vTaskDelete(NULL);}
-static int open_deep(void)
-{
-    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=5});
-}
-static int open_large_h264(void)
-{
-    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){
-        .outstanding=2,.h264_picture_bytes=6*SLOT_OUT});
-}
-static void open_service(int (*open)(void)){
+static void open_service(const struct ss_video_encode_stream_config *config){
     CHECK(os_video_encode_start()==1);
-    const int r=app_call(open);
+    const int r=ss_video_encode_open_stream(config);
     if(r!=1){uint32_t st=0,v=0;(void)ss_video_encode_fault(&st,&v);fprintf(stderr,"open answered %d, fault step %u value %#x\n",r,st,v);}
     CHECK(r==1);
     CHECK(service_opens&&service_ready); /* the open is recorded and the service marked running */
@@ -382,13 +373,13 @@ static void test(void *arg){
         const uint64_t start=sunstone_deadline_now_us();
         model_open_ready_at=start+600000u;
         caller_open_deadline=start+50000u;
-        CHECK(app_call(open_timed)==-1&&model_opens==0&&ve.queue==NULL);
+        CHECK(open_timed()==-1&&model_opens==0&&ve.queue==NULL);
         CHECK(model_open_limit==caller_open_deadline);
         caller_open_deadline=start+900000u;
-        CHECK(app_call(open_timed)==1&&model_opens==1&&model_open_limit==caller_open_deadline);
+        CHECK(open_timed()==1&&model_opens==1&&model_open_limit==caller_open_deadline);
         CHECK(sunstone_deadline_now_us()>=model_open_ready_at);
         const uint64_t before=sunstone_deadline_now_us();
-        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1);
+        CHECK(ss_video_encode_close()==1&&model_closes==1);
         CHECK(model_close_limit>=before+OS_FAILURE_RETURN_US&&
               model_close_limit<=sunstone_deadline_now_us()+OS_FAILURE_RETURN_US+1u);
         printf("PASS %s\n",name);
@@ -411,14 +402,15 @@ static void test(void *arg){
         printf("PASS %s\n",name);
         exit(0);
     }
+    const struct ss_video_encode_stream_config deep={.outstanding=5};
     if(!strcmp(name,"queue-memory")){
         fail_queue_alloc=1;
-        CHECK(os_video_encode_start()==1&&app_call(open_deep)==-1);
+        CHECK(os_video_encode_start()==1&&ss_video_encode_open_stream(&deep)==-1);
         uint32_t step=0;
         CHECK(model_opens==0&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_MEMORY);
         fail_queue_alloc=0;
-        CHECK(app_call(open_deep)==1&&model_opens==1);
-        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(ss_video_encode_open_stream(&deep)==1&&model_opens==1);
+        CHECK(ss_video_encode_close()==1);
         printf("PASS %s\n",name);
         exit(0);
     }
@@ -427,10 +419,10 @@ static void test(void *arg){
     const unsigned padded_extent=padded_width*(padded_height+padded_rows/2);
     const unsigned padded_pages=(padded_extent+4095u)&~4095u;
     make_slot(0,padded_jpeg||padded_h264?padded_pages:32u<<20);make_slot(1,6u<<20);
-    int (*open)(void)=ss_video_encode_open;
-    if(!strcmp(name,"queue"))open=open_deep;
-    if(!strcmp(name,"h264-capacity"))open=open_large_h264;
-    open_service(open);
+    struct ss_video_encode_stream_config config={.outstanding=4};
+    if(!strcmp(name,"queue"))config=deep;
+    if(!strcmp(name,"h264-capacity"))config=(struct ss_video_encode_stream_config){.outstanding=2,.h264_picture_bytes=6*SLOT_OUT};
+    open_service(&config);
     CHECK(model_opens==1);
     struct ss_video_encode_caps caps;CHECK(ss_video_encode_caps(&caps)==1);
     CHECK(caps.codecs==3&&caps.h264_width_min==72&&caps.h264_height_min==48&&caps.h264_max_macroblocks==36864);
@@ -454,7 +446,7 @@ static void test(void *arg){
         CHECK(ss_video_encode_submit(&j)==1);
         do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
         CHECK(q==1&&triggers==1&&iommu_scan_result==1&&clean_bytes>=input_dma_bytes);
-        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(ss_video_encode_close()==1);
     }else if(!strcmp(name,"late-owner")){
         for(unsigned i=0;i<3;++i)fill(i,640,480,(uint8_t)i+10);
         cache_delay_at=slots[0].base+2*SLOT_IN;
@@ -477,7 +469,7 @@ static void test(void *arg){
             }
         }
         CHECK(triggers==3&&cache_delay_at==0);
-        CHECK(app_call(ss_video_encode_close)==1&&!model_close_faulted);
+        CHECK(ss_video_encode_close()==1&&!model_close_faulted);
     }else if(!strcmp(name,"submit-fault")){
         const struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
         const struct ss_video_encode_job wrong=job(1,640,480,SS_VIDEO_CODEC_H264,0);
@@ -502,23 +494,23 @@ static void test(void *arg){
         }
         CHECK(!triggers&&atomic_load(&ve.finished)==0);
         host_run_at(host_time_us()+1,resume_for_close,NULL);
-        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1&&!triggers);
+        CHECK(ss_video_encode_close()==1&&model_closes==1&&!triggers);
         struct ss_video_encode_done d;
         for(unsigned n=0;n<2;++n)CHECK(ss_video_encode_reap(&d)==-1&&d.sequence==n);
         CHECK(ss_video_encode_reap(&d)==0);
     }else if(!strcmp(name,"open-close")){
         mask_busy=2;
-        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(ss_video_encode_close()==1);
         CHECK(mask_reads==3);
         CHECK(model_closes==1&&!model_close_faulted&&atomic_load(&ve.u.phase)==VU_CLOSED);
-        CHECK(app_call(ss_video_encode_open)==-1); /* the encoder stays closed for the power lifetime */
+        CHECK(ss_video_encode_open_stream(&config)==-1); /* the encoder stays closed for the power lifetime */
         CHECK(model_opens==1);
     }else if(!strcmp(name,"close-mask-busy")||!strcmp(name,"close-mask-enabled")){
         const unsigned busy_forever=!strcmp(name,"close-mask-busy");
         /* The owner's GIC disable (os_owner_gic_disable) observes the mask 100 times, 10 us apart, before it gives up. */
         mask_busy=busy_forever ? 200 : 2;
         mask_result=-1;
-        CHECK(app_call(ss_video_encode_close)==-1);
+        CHECK(ss_video_encode_close()==-1);
         CHECK(mask_reads==(busy_forever ? 100u : 3u));
         CHECK(model_closes==0&&atomic_load(&ve.u.phase)==VU_FAULT);
     }else if(!strcmp(name,"h264-stream")){
@@ -542,7 +534,7 @@ static void test(void *arg){
         /* The last refusal lost a coded picture that a predicted one would refer to: the next picture is an IDR. */
         fill(16,640,480,77);{struct ss_video_encode_job j=job(16,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==1);
          struct ss_video_encode_done d;int q;do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);CHECK(q==1&&(d.flags&SS_VIDEO_ENCODE_DONE_KEY));}
-        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1&&detached);
+        CHECK(ss_video_encode_close()==1&&model_closes==1&&detached);
     }else if(!strcmp(name,"h264-memory")){
         /* The fourth of the stream's buffers gets no device address (the input's reservation is the first): the picture is
          * refused, every buffer goes back, and the next picture starts the stream. A deadline beyond what the counter can
@@ -558,7 +550,7 @@ static void test(void *arg){
             CHECK(q==(k?1:-1)&&owned_count==before+(k?8u:0u));
         }
         CHECK(d.flags&SS_VIDEO_ENCODE_DONE_KEY);
-        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(ss_video_encode_close()==1);
     }else if(!strcmp(name,"h264-capacity")){
         h264_payload=2*SLOT_OUT+4096u;
         struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_H264,0);
@@ -575,7 +567,7 @@ static void test(void *arg){
             CHECK(veregs[0xb88/4]==(k?72u:80u));
             CHECK(find_marker(out_of(0),d.output_bytes,(uint8_t)(k+10))!=~0u);
         }
-        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(ss_video_encode_close()==1);
     }else if(!strcmp(name,"jpeg-stream")){
         verify=verify_jpeg;
         stream(6,320,240,SS_VIDEO_CODEC_JPEG,~0u,a,r);
@@ -596,7 +588,7 @@ static void test(void *arg){
         uint32_t step;
         CHECK(result==-1&&triggers==before&&ss_video_encode_fault(&step,NULL)==1&&step==VE_STEP_ENCODE_OUTPUT);
         struct ss_video_encode_job j=job(6,640,480,SS_VIDEO_CODEC_H264,0);CHECK(ss_video_encode_submit(&j)==-1);
-        CHECK(app_call(ss_video_encode_close)==1&&model_closes==1);
+        CHECK(ss_video_encode_close()==1&&model_closes==1);
     }else if(!strcmp(name,"jpeg-alias")){
         struct ss_video_encode_job first=job(0,640,480,SS_VIDEO_CODEC_JPEG,SS_VIDEO_ENCODE_HASH);
         struct ss_video_encode_job next=job(1,320,240,SS_VIDEO_CODEC_JPEG,0);
@@ -617,7 +609,7 @@ static void test(void *arg){
         storage_digest_bytes(file,sizeof file,expected);
         CHECK(!memcmp(expected,d.sha256,sizeof expected));
         do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
-        CHECK(q==1&&d.sequence==1&&app_call(ss_video_encode_close)==1);
+        CHECK(q==1&&d.sequence==1&&ss_video_encode_close()==1);
     }else if(!strcmp(name,"queue")){
         CHECK(queue_bytes==5*sizeof(struct ve_record)&&(void *)ve.queue!=(void *)ve.work);
         struct ss_video_encode_job j=job(0,640,480,SS_VIDEO_CODEC_JPEG,0);
@@ -634,7 +626,7 @@ static void test(void *arg){
             CHECK(q==1&&d.sequence==k&&*((uint8_t *)(uintptr_t)slots[1].base+k*SLOT_OUT+A733_JPEG_ENCODE_HEADER_BYTES)==k);
             if(k==0)CHECK(ss_video_encode_submit(&j)==1);
         }
-        CHECK(app_call(ss_video_encode_close)==1&&ve.queue==NULL);
+        CHECK(ss_video_encode_close()==1&&ve.queue==NULL);
     }else if(!strcmp(name,"deadline")){
         irq_delay_us=120000u;
         fill(0,640,480,10);
@@ -651,7 +643,7 @@ static void test(void *arg){
         do{q=ss_video_encode_reap(&d);if(!q)ss_video_encode_wait(10000);}while(!q);
         CHECK(q==-1&&d.sequence==1&&triggers==1);
         CHECK(ss_video_encode_submit_until(&expires,t+50000u)==-1);
-        CHECK(app_call(ss_video_encode_close)==1);
+        CHECK(ss_video_encode_close()==1);
     }else if(!strcmp(name,"hang-retained")){
         withhold_from=1;fail_close=1;
         fill(0,640,480,10);

@@ -36,8 +36,6 @@ static void request(void *c){(void)c;++requests;}
 static int open_backend(void *c,unsigned depth)
 {
     (void)c;assert(depth==3);
-    /* The unused tensor area is writable by the application before open. */
-    memset(q.at,0xa5,q.table_bytes-(size_t)(q.at-q.tables));
     for(unsigned i=0;i<(sparse?PACK:2);++i){
         unsigned char *source=input[i];
         if((linked&&i==1)||(sparse&&i==PACK-1))source=output[0];
@@ -314,6 +312,8 @@ int main(int argc,char **argv)
     assert(tables&&!ss_npu_queue_service_tables(&q,handles,tensors,4,depth,tables,64));
     assert(!ss_npu_queue_service_tables(&q,handles,tensors,4,depth,tables,table_bytes-1));   /* one byte short of the ring: refused */
     assert(ss_npu_queue_service_tables(&q,handles,tensors,4,depth,tables,table_bytes));
+    /* The application can write all the reserved tables before open. */
+    memset(q.tables,0xa5,q.table_bytes);
     struct ss_npu_queue *pub=NULL;
     if(mode==12){
         /* Stop after the producer sees IDLE, before it publishes its identity. */

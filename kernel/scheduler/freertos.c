@@ -2560,7 +2560,9 @@ static SS_WAKE_HOT BaseType_t ssKernelOwnerIRQExitWork(unsigned c, struct ssKern
 #endif
         if (serviced) *serviced = true;
         if (cpu->reschedule && !cpu->preempt) {
-            if (!ssKernelNeedsFrame(cpu)) cpu->irq_drained = true;
+            /* ssKernelSwitch checks the task after the frame save and
+             * ignores this flag when the frame save was mandatory. */
+            cpu->irq_drained = true;
             return pdTRUE;
         }
         return pdFALSE;

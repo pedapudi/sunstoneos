@@ -10,13 +10,7 @@
  * -DSUNSTONE_VENC_H264_WIDTH=1280 -DSUNSTONE_VENC_H264_HEIGHT=720. It takes the memories "frame" (one slot of VENC_H264_SLOT_IN
  * bytes per picture) and "out" (four slots of VENC_H264_SLOT_OUT bytes) with ss_memory_acquire and declares its result with
  * ss_result_bytes. */
-#include "sunstone_app.h"
-#include "FreeRTOS.h"
-#include "task.h"
-#include "sunstone_video_encode.h"
-#include "frame.h"
-#include "record.h"
-#include <string.h>
+#include "client.h"
 
 #ifndef VENC_H264_WIDTH
 #define VENC_H264_WIDTH 640u
@@ -33,7 +27,6 @@
 #define VENC_H264_SLOT_IN ((VENC_H264_INPUT_EXTENT + 4095u) & ~4095u)
 #define VENC_H264_SLOT_OUT 1048576u
 #define VENC_H264_FILES 3145728u                /* bytes of access units that the result carries */
-#define VE_CHECK_CLOCK_TICKS UINT64_C(48000000) /* 2 s at 24 MHz */
 #define VE_H264_MAGIC UINT32_C(0x34363248)      /* "H264" */
 #define VE_H264_QUEUE 4u
 enum {VE_H264_ENCODED = 1, VE_H264_REFUSED = 2, VE_H264_CLOSE_FAILED = 3, VE_H264_STREAM_FAILED = 4, VE_H264_NO_MEMORY = 5};
@@ -56,43 +49,6 @@ struct venc_h264_result {
 const uint32_t ss_result_bytes = sizeof(struct venc_h264_result);
 _Static_assert(VENC_H264_PICTURES == 36u && VENC_H264_FILES == 3145728u, "apps/venc-check/host_h264.py reads this layout");
 
-static int open_stream(void)
-{
-    return ss_video_encode_open_stream(&(const struct ss_video_encode_stream_config){.outstanding=VE_H264_QUEUE,.h264_picture_bytes=VENC_H264_SLOT_OUT});
-}
-
-static int finish_call(int (*call)(void))
-{
-    for (;;) {
-        const int r = call();
-        if (r) return r;
-        ss_progress();
-        ss_video_encode_wait(100000);
-    }
-}
-static void clock_words(uint64_t out[2])
-{
-    char line[192];
-    unsigned long v[7] = {0};
-    static const char *const keys[] = {"cpu_l_mhz=", "cpu_b_mhz=", "cpu_l_mv=", "cpu_b_mv=", "transitions=",
-                                       "dsu_mhz=", "core="};
-    if (ss_clock_info(line, sizeof(line)) > 0)
-        for (unsigned i = 0; i < 7; ++i) {
-            const char *at = strstr(line, keys[i]);
-            if (!at) continue;
-            unsigned long x = 0;
-            for (at += strlen(keys[i]); *at >= '0' && *at <= '9'; ++at) x = x * 10 + (unsigned long)(*at - '0');
-            v[i] = x;
-        }
-    out[0] = v[0] | v[1] << 16 | (uint64_t)v[6] << 32 | (uint64_t)v[4] << 40;
-    out[1] = v[2] | v[3] << 16 | (uint64_t)v[5] << 32;
-}
-/* Memory the CPU writes and reads and the encoder service reads or writes; null when none is free. */
-static uint8_t *memory(size_t bytes)
-{
-    void *base = NULL;
-    return ss_memory_acquire(bytes, SS_MEMORY_READ | SS_MEMORY_WRITE, &base) == SS_MEMORY_OK ? base : NULL;
-}
 /* Picture k: the frame of frame.h with its luma moved by (2k, k) and its chroma by (k, k) samples (apps/venc-check/host_h264.py
  * generates the same). */
 static void fill_picture(uint8_t *buf, uint32_t k)
@@ -122,16 +78,9 @@ void venc_h264_main(void)
     result.height = VENC_H264_HEIGHT;
     result.pictures = VENC_H264_PICTURES;
     result.key_picture = VENC_H264_KEY;
-    const uint64_t began = ss_counter_ticks();
-    while (!ss_clock_ready() || ss_throttled()) {
-        if (ss_counter_ticks() - began > VE_CHECK_CLOCK_TICKS) break;
-        ss_progress();
-        vTaskDelay(1);
-    }
-    result.clock_ticks = ss_counter_ticks() - began;
-    result.clock_ready = ss_clock_ready() == 1 && !ss_throttled();
-    clock_words(result.clock);
-    result.open_result = (uint32_t)finish_call(open_stream);
+    result.clock_ready = wait_for_clock(result.clock, &result.clock_ticks);
+    const struct ss_video_encode_stream_config config = {.outstanding = VE_H264_QUEUE, .h264_picture_bytes = VENC_H264_SLOT_OUT};
+    result.open_result = (uint32_t)ss_video_encode_open_stream(&config);
     if ((int)result.open_result == 1) {
         (void)ss_video_encode_caps(&result.caps);
         uint8_t *frame = memory((size_t)VENC_H264_PICTURES * VENC_H264_SLOT_IN);
@@ -143,52 +92,45 @@ void venc_h264_main(void)
             unsigned submitted = 0, reaped = 0;
             result.stream_start_ticks = ss_counter_ticks();
             while (reaped < VENC_H264_PICTURES) {
-                ss_progress();
-                unsigned moved = 0;
-                while (submitted < VENC_H264_PICTURES) {
+                if (submitted < VENC_H264_PICTURES && submitted - reaped < VE_H264_QUEUE) {
                     const struct ss_video_encode_job j = {(uintptr_t)frame, (uintptr_t)out,
                         (uint64_t)submitted * VENC_H264_SLOT_IN, (uint64_t)(submitted % VE_H264_QUEUE) * VENC_H264_SLOT_OUT,
                         VENC_H264_FRAME_BYTES, VENC_H264_SLOT_OUT, SS_VIDEO_FORMAT_NV12, VENC_H264_WIDTH, VENC_H264_HEIGHT, 0,
                         VENC_H264_WIDTH, submitted == VENC_H264_KEY ? SS_VIDEO_ENCODE_KEY : 0u, SS_VIDEO_CODEC_H264};
-                    const int r = ss_video_encode_submit(&j);
-                    if (r != 1) { if (r < 0) reaped = VENC_H264_PICTURES; break; }
+                    if (ss_video_encode_submit(&j) != 1) break;
                     ++submitted;
-                    moved = 1;
+                    continue;
                 }
-                struct ss_video_encode_done d;
-                for (;;) {
-                    const int r = ss_video_encode_reap(&d);
-                    if (r == 0) break;
-                    struct venc_h264_picture *p = &result.picture[reaped];
-                    p->result = r;
-                    p->submit_ticks = d.submit_ticks; p->trigger_ticks = d.trigger_ticks; p->irq_ticks = d.irq_ticks;
-                    p->done_ticks = d.done_ticks; p->busy_ticks = d.busy_ticks;
-                    p->bytes = d.output_bytes; p->status = d.status; p->sequence = d.sequence; p->flags = d.flags;
-                    if (r == 1 && result.files_used + d.output_bytes <= VENC_H264_FILES) {
-                        p->file_offset = result.files_used + 1u;
-                        memcpy(result.files + result.files_used, out + (uint64_t)(reaped % VE_H264_QUEUE) * VENC_H264_SLOT_OUT,
-                               d.output_bytes);
-                        result.files_used += d.output_bytes;
-                    }
-                    ++reaped;
-                    moved = 1;
-                    if (r < 0) { reaped = VENC_H264_PICTURES; break; }
+                ss_progress();
+                struct ss_video_encode_done d = {0};
+                const int r = reap_picture(&d);
+                struct venc_h264_picture *p = &result.picture[reaped];
+                p->result = r;
+                p->submit_ticks = d.submit_ticks; p->trigger_ticks = d.trigger_ticks; p->irq_ticks = d.irq_ticks;
+                p->done_ticks = d.done_ticks; p->busy_ticks = d.busy_ticks;
+                p->bytes = d.output_bytes; p->status = d.status; p->sequence = d.sequence; p->flags = d.flags;
+                if (r == 1 && result.files_used + d.output_bytes <= VENC_H264_FILES) {
+                    p->file_offset = result.files_used + 1u;
+                    memcpy(result.files + result.files_used, out + (uint64_t)(reaped % VE_H264_QUEUE) * VENC_H264_SLOT_OUT,
+                           d.output_bytes);
+                    result.files_used += d.output_bytes;
                 }
-                result.submitted = submitted;
-                result.reaped = reaped;
-                if (!moved) ss_video_encode_wait(100000);
+                ++reaped;
+                if (r != 1) break;
             }
             result.stream_end_ticks = ss_counter_ticks();
+            result.submitted = submitted;
+            result.reaped = reaped;
         }
-        result.close_result = (uint32_t)finish_call(ss_video_encode_close);
+        result.close_result = (uint32_t)close_encoder(&result.fault_step, &result.fault_value);
         result.status = !frame || !out ? VE_H264_NO_MEMORY :
-            result.submitted != VENC_H264_PICTURES || result.reaped != VENC_H264_PICTURES ? VE_H264_STREAM_FAILED :
+            result.submitted != VENC_H264_PICTURES || result.reaped != VENC_H264_PICTURES ||
+            result.picture[VENC_H264_PICTURES - 1].result != 1 ? VE_H264_STREAM_FAILED :
             (int)result.close_result == 1 ? VE_H264_ENCODED : VE_H264_CLOSE_FAILED;
     } else {
-        result.close_result = (uint32_t)finish_call(ss_video_encode_close);
+        result.close_result = (uint32_t)close_encoder(&result.fault_step, &result.fault_value);
         result.status = VE_H264_REFUSED;
     }
-    (void)ss_video_encode_fault(&result.fault_step, &result.fault_value);
     (void)venc_check_record(&result.info);
     ss_finish(&result, sizeof(result));
 }

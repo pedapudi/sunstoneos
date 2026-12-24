@@ -213,18 +213,9 @@ thermal-owner clock failure during a console phase that carried STREAM audio (17
 
 ## What the USB serial class provides
 
-Besides data transfers, the component uses three USB serial calls that are general to serial devices:
-
-- `ss_usb_serial_control(sequence, lines)` sets DTR (bit 0) and RTS (bit 1) with a CDC-ACM SET_CONTROL_LINE_STATE
-  request; its result arrives through `ss_usb_serial_config_result`. The reset sequences hold each line state for
-  50 to 100 ms.
-- `ss_usb_serial_identity(&identity)` returns the attached device's vendor ID, product ID, serial-number string and an
-  attachment counter that changes on every new enumeration. The counter is how the port tells a device that left the
-  bus from a request that was only lost.
-- `ss_usb_serial_write_cancel` and `ss_usb_serial_config_cancel` end the port's own request at its deadline; the result
-  call then returns 2.
-
-`usb_serial_lines.h` declares the first two for a tree that predates them.
+The port selects a single identified serial function and sends writes and DTR/RTS requests to its attachment number.
+It releases receive buffers from other ports without decoding them. After a disconnect it accepts a new attachment
+only if the vendor ID, product ID, nonempty serial number, hub path and interface number match the original device.
 
 ## Host check
 
