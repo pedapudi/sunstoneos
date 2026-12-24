@@ -186,18 +186,23 @@ static SS_WAKE_COLD void merge_spilled(struct ss_owner *o, uint32_t spilled)
                 }
             }
 }
+#if defined(__aarch64__) && !defined(SS_OWNER_TEST_STATS)
+/* Each aligned LDAR reads four published counters. Copy the owner's private
+ * counters as bytes so the comparison respects their uint16_t element type. */
+static inline void inbox_snapshot(const struct ss_owner *o, uint64_t pub[2], uint64_t taken[2])
+{
+    _Static_assert(SS_OWNER_SOURCES == 8u, "packed 16-byte inbox check expects 8 sources");
+    __asm__ volatile("ldar %0, [%1]" : "=r"(pub[0]) : "r"(&o->inbox.published[0]) : "memory");
+    __asm__ volatile("ldar %0, [%1]" : "=r"(pub[1]) : "r"(&o->inbox.published[4]) : "memory");
+    __builtin_memcpy(taken, o->taken, sizeof(o->taken));
+}
+#endif
 static inline bool inbox_published_changed(const struct ss_owner *o)
 {
 #if defined(__aarch64__) && !defined(SS_OWNER_TEST_STATS)
-    /* Eight 16-bit counters occupy 16 aligned bytes; two 64-bit acquire loads
-     * check all eight sources at once on AArch64 without tearing. */
-    _Static_assert(SS_OWNER_SOURCES == 8u, "packed 16-byte inbox check expects 8 sources");
-    const uint64_t *pub = (const uint64_t *)(const void *)o->inbox.published;
-    const uint64_t *tak = (const uint64_t *)(const void *)o->taken;
-    uint64_t p0, p1;
-    __asm__ volatile("ldar %0, [%1]" : "=r"(p0) : "r"(pub) : "memory");
-    __asm__ volatile("ldar %0, [%1]" : "=r"(p1) : "r"(pub + 1) : "memory");
-    return ((p0 ^ tak[0]) | (p1 ^ tak[1])) != 0;
+    uint64_t pub[2], taken[2];
+    inbox_snapshot(o, pub, taken);
+    return pub[0] != taken[0] || pub[1] != taken[1];
 #else
     for (unsigned s = 0; s < SS_OWNER_SOURCES; ++s) {
         SCAN_STAT(0);
@@ -269,12 +274,9 @@ static inline bool take_single_hint(struct ss_owner *o, unsigned *slot_out, unsi
 {
 #if defined(__aarch64__) && !defined(SS_OWNER_TEST_STATS)
     if (o->detached_bitmap) return false;
-    const uint64_t *pub = (const uint64_t *)(const void *)o->inbox.published;
-    const uint64_t *tak = (const uint64_t *)(const void *)o->taken;
-    uint64_t p0, p1;
-    __asm__ volatile("ldar %0, [%1]" : "=r"(p0) : "r"(pub) : "memory");
-    __asm__ volatile("ldar %0, [%1]" : "=r"(p1) : "r"(pub + 1) : "memory");
-    uint64_t d0 = p0 ^ tak[0], d1 = p1 ^ tak[1];
+    uint64_t pub[2], taken[2];
+    inbox_snapshot(o, pub, taken);
+    uint64_t d0 = pub[0] ^ taken[0], d1 = pub[1] ^ taken[1];
     if (!(d0 | d1)) return false;
     /* Exactly one 64-bit half changed and within it only one 16-bit lane changed. */
     if (d0 && d1) return false;
@@ -283,7 +285,7 @@ static inline bool take_single_hint(struct ss_owner *o, unsigned *slot_out, unsi
     if (diff & ~(UINT64_C(0xffff) << (lane * 16))) return false;
     unsigned s = (d0 ? 0u : 4u) + lane;
     uint16_t t = o->taken[s];
-    uint16_t n = (uint16_t)((d0 ? p0 : p1) >> (lane * 16));
+    uint16_t n = (uint16_t)((d0 ? pub[0] : pub[1]) >> (lane * 16));
     if ((uint16_t)(n - t) != 1u) return false;
     uint32_t spilled = atomic_load_explicit(&o->inbox.spilled, memory_order_acquire);
     if (__builtin_expect(spilled != o->spilled_seen, 0)) return false;
