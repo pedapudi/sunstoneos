@@ -6,7 +6,20 @@
 extern "C" {
 #endif
 
-/* One task owns I2S0 until stop succeeds. For playback use ss_i2s_submit.
+/* One task owns I2S0. Reserve one writable playback slot using the same
+ * format, size and part rules as ss_i2s_submit. Returns 1 with exactly
+ * bytes available, 0 while busy or -1 on error. Fill the entire span.
+ * Commit queues it with any required silence. Cancel abandons the slot.
+ * Both return 1 on success or -1 on error. A late refill can fail if
+ * DMA finished the previous period. Use ss_i2s_play_stop to recover.
+ * The pointer expires on commit (even on failure), cancel or play_stop.
+ * ss_i2s_play_stop cancels the loan before stopping queued audio.
+ * Commit or cancel before calling ss_i2s_wait_until. */
+int ss_i2s_play_reserve(const struct ss_audio_format *format, size_t bytes, enum ss_i2s_part part, void **pcm);
+int ss_i2s_play_commit(void);
+int ss_i2s_play_cancel(void);
+
+/* One task owns I2S0 until stop succeeds.
  * Start queues continuous input with a ring of periods (at least one).
  * The format follows ss_capture_open, ignoring min_frames and max_frames.
  * Returns 1 queued or -1 on error. */

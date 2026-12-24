@@ -123,6 +123,10 @@ static struct os_audio_state {
     _Atomic(TaskHandle_t) waiter;
     uint32_t tx_bytes, tx_period_bytes, tx_last_bytes;
     atomic_uint tx_free;
+    /* Only the submitting task touches this loan. The DMA owner sees
+     * a slot only when commit publishes the run or TX_FULL. */
+    uint32_t loan_bytes, loan_transfer, loan_slot;
+    enum ss_i2s_part loan_part;
 
     /* Scalar ss_capture_open / ss_capture state. */
     struct {
@@ -1114,7 +1118,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
  * acknowledges the lost period with play_stop before changing formats. */
 static int can_reconfigure(void)
 {
-    return !os_audio_failed() && !os_quiesce_requested(&audio_quiesce) && !audio->client.buffer &&
+    return !os_audio_failed() && !os_quiesce_requested(&audio_quiesce) && !audio->client.buffer && !audio->loan_bytes &&
            atomic_load_explicit(&audio->requested, memory_order_relaxed) ==
                atomic_load_explicit(&audio->stopped, memory_order_acquire) &&
            (!audio->tx_period_bytes || audio->tx_last_bytes);
@@ -1157,11 +1161,12 @@ static struct os_audio_format stream_format(const struct ss_audio_format *f)
                                     f->valid_bits ? f->valid_bits : f->bits, 0};
 }
 
-int ss_i2s_submit(const struct ss_audio_format *f, const void *pcm, size_t bytes, enum ss_i2s_part part)
+int ss_i2s_play_reserve(const struct ss_audio_format *f, size_t bytes, enum ss_i2s_part part, void **pcm)
 {
     const size_t frame = os_i2s_frame_bytes(f);
-    if (!audio || audio->client.buffer || os_application_live() != 1 || !pcm || !frame || !bytes || bytes % frame ||
-        (unsigned)part > SS_I2S_LAST || os_audio_failed() || os_audio_quiesce_requested()) return -1;
+    if (!audio || audio->client.buffer || audio->loan_bytes || os_application_live() != 1 ||
+        !pcm || !frame || !bytes || bytes % frame || (unsigned)part > SS_I2S_LAST ||
+        os_audio_failed() || os_audio_quiesce_requested()) return -1;
     /* Two pages for a clip, one page per streaming slot. Reserve one
      * burst even for a full-size final period so silence fits in its slot. */
     const size_t burst = TX_BURST_WORDS * (f->bits / 8u);
@@ -1176,6 +1181,7 @@ int ss_i2s_submit(const struct ss_audio_format *f, const void *pcm, size_t bytes
         audio->wire.container_bits != fmt.bits || audio->client.format.valid_bits != fmt.valid_bits)) return -1;
     unsigned slot = 0;
     if (refill) {
+        if (atomic_load_explicit(&audio->waiter, memory_order_relaxed) != xTaskGetCurrentTaskHandle()) return -1;
         if (part == SS_I2S_CLIP || atomic_load_explicit(&audio->halted, memory_order_acquire) == run) return 0;
         if (bytes > audio->tx_period_bytes || (part == SS_I2S_PERIOD && bytes != audio->tx_period_bytes)) return -1;
         slot = atomic_load_explicit(&audio->tx_free, memory_order_acquire);
@@ -1186,11 +1192,44 @@ int ss_i2s_submit(const struct ss_audio_format *f, const void *pcm, size_t bytes
             .format = fmt, .period_bytes = OS_AUDIO_CAPTURE_PERIOD_BYTES, .playback = 1,
         };
         if (!os_audio_stream_configure(&config) || !period_buffers()) return -1;
+        atomic_store_explicit(&audio->waiter, xTaskGetCurrentTaskHandle(), memory_order_relaxed);
     }
+    audio->loan_bytes = bytes;
+    audio->loan_transfer = transfer;
+    audio->loan_slot = slot;
+    audio->loan_part = part;
+    *pcm = audio->period_bufs + slot * audio->period_stride;
+    return 1;
+}
+
+static int playback_loan(void)
+{
+    return audio && audio->loan_bytes &&
+           atomic_load_explicit(&audio->waiter, memory_order_relaxed) == xTaskGetCurrentTaskHandle();
+}
+
+int ss_i2s_play_cancel(void)
+{
+    if (!playback_loan()) return -1;
+    audio->loan_bytes = 0;
+    if (!audio->tx_period_bytes) {
+        audio->client.playback = 0;
+        atomic_store_explicit(&audio->waiter, NULL, memory_order_relaxed);
+    }
+    return 1;
+}
+
+int ss_i2s_play_commit(void)
+{
+    if (!playback_loan()) return -1;
+    const uint32_t bytes = audio->loan_bytes, transfer = audio->loan_transfer;
+    const enum ss_i2s_part part = audio->loan_part;
+    unsigned slot = audio->loan_slot;
+    audio->loan_bytes = 0;
+    if (os_application_live() != 1 || os_audio_failed() || os_audio_quiesce_requested()) return -1;
     uint8_t *dst = audio->period_bufs + slot * audio->period_stride;
-    memcpy(dst, pcm, bytes);
     if (transfer > bytes) memset(dst + bytes, 0, transfer - bytes);
-    if (refill) {
+    if (audio->tx_period_bytes) {
         if (part == SS_I2S_LAST) audio->tx_last_bytes = transfer;
         if (atomic_compare_exchange_strong_explicit(&audio->tx_free, &slot, TX_FULL,
                                                     memory_order_release, memory_order_relaxed)) return 1;
@@ -1200,10 +1239,19 @@ int ss_i2s_submit(const struct ss_audio_format *f, const void *pcm, size_t bytes
     audio->tx_period_bytes = part == SS_I2S_PERIOD ? bytes : 0;
     atomic_store_explicit(&audio->tx_free, 1, memory_order_relaxed);
     audio->tx_bytes = transfer;
-    atomic_store_explicit(&audio->waiter, xTaskGetCurrentTaskHandle(), memory_order_relaxed);
     int rc = os_audio_stream_start();
     if (rc != 1 && !os_audio_failed()) audio->tx_period_bytes = 0;
     return rc;
+}
+
+int ss_i2s_submit(const struct ss_audio_format *f, const void *pcm, size_t bytes, enum ss_i2s_part part)
+{
+    if (!pcm) return -1;
+    void *dst;
+    const int rc = ss_i2s_play_reserve(f, bytes, part, &dst);
+    if (rc != 1) return rc;
+    memcpy(dst, pcm, bytes);
+    return ss_i2s_play_commit();
 }
 
 int ss_i2s_play(uint32_t rate_hz, unsigned channels, const int16_t *pcm, size_t bytes)
@@ -1229,6 +1277,7 @@ int ss_i2s_write_last(uint32_t rate_hz, unsigned channels, const int16_t *pcm, s
 
 int ss_i2s_play_done(void)
 {
+    if (audio && audio->loan_bytes && !audio->tx_period_bytes) return -1;
     if (!audio || os_application_live() != 1 || !audio->client.playback ||
         os_audio_failed() || os_audio_quiesce_requested()) return -1;
     const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
@@ -1240,6 +1289,10 @@ int ss_i2s_play_done(void)
 
 int ss_i2s_play_stop(void)
 {
+    if (audio && audio->loan_bytes) {
+        if (ss_i2s_play_cancel() != 1) return -1;
+        if (!audio->tx_period_bytes) return 1;
+    }
     if (!audio || os_application_live() != 1 || !audio->client.playback || os_audio_quiesce_requested() ||
         !atomic_load_explicit(&audio->requested, memory_order_relaxed)) return -1;
     int rc = os_audio_stream_stop();
@@ -1270,7 +1323,8 @@ static int i2s_finished(void)
 
 int ss_i2s_wait_until(uint64_t until_us)
 {
-    if (!audio || atomic_load_explicit(&audio->waiter, memory_order_acquire) != xTaskGetCurrentTaskHandle())
+    if (!audio || audio->loan_bytes ||
+        atomic_load_explicit(&audio->waiter, memory_order_acquire) != xTaskGetCurrentTaskHandle())
         return -1;
     int done;
     while (!(done = i2s_finished())) {
