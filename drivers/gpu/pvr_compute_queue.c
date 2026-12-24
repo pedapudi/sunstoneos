@@ -1453,11 +1453,14 @@ int pvr_compute_queue_quiesce(struct pvr_compute_queue *q, uint32_t *abandoned)
         if (!pvr_compute_queue_client_view(q, i, &v)) continue;
         if (direct) {
             while (atomic_load(v.client_owed)) {
-                struct gpu_queue_record record;
+                struct gpu_queue_record record = {0};
                 int r = pvr_compute_fast_collect(q, i, 0, 0, &record);
                 if (r == GPU_QUEUE_OK) ++*abandoned;
-                else if (r == GPU_QUEUE_FAULT) return -1;
-                else break;
+                else if (r == GPU_QUEUE_FAULT) {
+                    /* Isolation retires HANG and RESET without output.
+                     * A lost queue returns FAULT without writing a record. */
+                    if (record.detail != GPU_QUEUE_HANG && record.detail != GPU_QUEUE_RESET) return -1;
+                } else break;
             }
             continue;
         }
