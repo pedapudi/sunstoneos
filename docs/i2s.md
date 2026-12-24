@@ -10,8 +10,14 @@ frames and device power transitions remain open. See [audio status](status/audio
 for the tested scope.
 
 One application task uses I2S0. For [continuous input](../include/sunstone_audio_stream.h),
-call `ss_i2s_capture_start` with a format and ring depth. Read a period,
-use its samples and release it in FIFO order. If the ring fills, the owner
+call `ss_i2s_capture_start` with a format and ring depth for 4,096-byte periods.
+For shorter periods, pass the byte count as the third argument to
+`ss_i2s_capture_start_sized`. Use whole DMA bursts of eight sample words.
+At 16 kHz with 16-bit mono samples, 160 bytes hold 5 ms of audio. Shorter
+periods require more frequent interrupts and reads.
+
+Read a period, use its samples and release it in FIFO order.
+If the ring fills, the owner
 keeps borrowed samples intact and reports missing frames on the next read.
 The two times bracket DMA retirement. They do not measure microphone time.
 Stop discards unread samples. Return outstanding loans and wait for stop

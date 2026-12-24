@@ -360,7 +360,6 @@ void os_audio_on_dma_fault(void)
 static uint8_t *period_buffers(void)
 {
     if (!audio->period_bufs) {
-        audio->period_stride = (audio->client.period_bytes + 4095u) & ~(size_t)4095u;
         audio->period_bufs = os_owner_memory_below(PERIODS * audio->period_stride, 4096u,
                                                   OS_MEMORY_CACHED, A733_DMA0_DATA_LIMIT);
     }
@@ -917,7 +916,8 @@ static void step_finite(int irq_event)
 
     const unsigned done_slot = audio->slot;
     const uint8_t *src = audio->period_bufs + done_slot * audio->period_stride;
-    if (!os_dma0_cache(AARCH64_CACHE_INVALIDATE, src, audio->client.period_bytes)) {
+    /* Each DMA slot owns the entire last cache line, even for a short burst. */
+    if (!os_dma0_cache(AARCH64_CACHE_INVALIDATE, src, cache_span(audio->client.period_bytes))) {
         (void)audio_fault(AUD_F_DMA_CH, 13);
         return;
     }
@@ -1110,6 +1110,7 @@ int os_audio_stream_open(const struct os_audio_stream_config *c)
         (void)umem_free(ledger, &b);
         return 0;
     }
+    audio->period_stride = (c->period_bytes + 4095u) & ~(size_t)4095u;
     apply_client(c, &f, frames, records);
     return 1;
 }
@@ -1127,7 +1128,7 @@ static int can_reconfigure(void)
 int os_audio_stream_configure(const struct os_audio_stream_config *c)
 {
     if (!audio || !c || !can_reconfigure() ||
-        c->period_bytes != audio->client.period_bytes || c->cyclic != audio->client.cyclic)
+        c->period_bytes > audio->period_stride || c->cyclic != audio->client.cyclic)
         return 0;
     struct a733_i2s_format f;
     unsigned frames;
@@ -1452,14 +1453,19 @@ static int capture_owner(void)
 
 int ss_i2s_capture_start(const struct ss_audio_format *f, uint32_t periods)
 {
+    return ss_i2s_capture_start_sized(f, periods, OS_AUDIO_CAPTURE_PERIOD_BYTES);
+}
+
+int ss_i2s_capture_start_sized(const struct ss_audio_format *f, uint32_t periods, uint32_t period_bytes)
+{
     if (!audio || os_application_live() != 1 || !can_reconfigure() || !os_i2s_frame_bytes(f) ||
         f->rate_hz < 8000 || f->rate_hz > 192000 || !periods) return -1;
-    const size_t period = OS_AUDIO_CAPTURE_PERIOD_BYTES;
-    const size_t bytes = os_audio_stream_buffer_bytes(period * periods, periods);
+    if (!period_bytes || period_bytes > OS_AUDIO_CAPTURE_PERIOD_BYTES) return -1;
+    const size_t bytes = os_audio_stream_buffer_bytes((size_t)period_bytes * periods, periods);
     void *base;
     if (!bytes || os_memory_held_acquire(bytes, SS_MEMORY_READ, &base) != SS_MEMORY_OK) return -1;
     const struct os_audio_stream_config config = {
-        .format = stream_format(f), .period_bytes = period, .periods = periods,
+        .format = stream_format(f), .period_bytes = period_bytes, .periods = periods,
         .buffer = base, .buffer_bytes = bytes,
     };
     if (!os_audio_stream_configure(&config)) {
