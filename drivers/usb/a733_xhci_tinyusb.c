@@ -28,6 +28,9 @@ void a733_usb2_host_forget_observations(struct a733_usb2_native *n)
 #ifdef SUNSTONE_USB_CAN
 #include "host/gs-usb.h"
 #endif
+#ifdef SUNSTONE_USB_ECM
+#include "host/ecm.h"
+#endif
 #include "host/usbh_pvt.h"
 static struct sunstone_usb_hid *generic_hid;
 static sunstone_hid_emit input_emit;
@@ -329,6 +332,9 @@ static void forget(unsigned address)
             /* Only the first removal owns this address. A borrowed page
              * can retain the cleared slot after TinyUSB reuses its address. */
             if(n->descriptors[i].generic.ready)gs_usb_disconnect(n->core.devices[i].address);
+#endif
+#ifdef SUNSTONE_USB_ECM
+            if(n->descriptors[i].generic.ready)usb_ecm_disconnect(n->core.devices[i].address);
 #endif
             usb_host_free(n->descriptors[i].generic.endpoint);
             memset(&n->descriptors[i],0,sizeof(n->descriptors[i]));
@@ -829,6 +835,9 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         /* The core announces a root attachment only with no slot bound, so no
          * device state from an earlier attachment can remain in use. */
         ++n->attach_notices;forget(0);
+#ifdef SUNSTONE_USB_ECM
+        usb_ecm_deinit();
+#endif
         halt_forget(~0u); /* Every device of the earlier attachment is gone. */
         for(unsigned i=0;i<hub_count(n);++i)hub_release(&n->hubs[i]);
         n->control_buffer=NULL;n->control_bytes=0;
@@ -844,6 +853,9 @@ void a733_usb2_host_notice(void *cookie,const struct a733_xhci_notice *event)
         n->control_buffer=NULL;n->control_bytes=0;
 #ifdef SUNSTONE_USB_CAN
         gs_usb_deinit();
+#endif
+#ifdef SUNSTONE_USB_ECM
+        usb_ecm_deinit();
 #endif
         halt_forget(~0u);
         mounted_update();hcd_event_device_remove(0,false);
@@ -1478,6 +1490,9 @@ void tuh_mount_cb(uint8_t address)
 {
     if(owner()&&generic_at(address)){
         generic_at(address)->mounted=1;mounted_update();
+#ifdef SUNSTONE_USB_ECM
+        usb_ecm_mount(address);
+#endif
 #ifdef SUNSTONE_USB_CAN
         gs_usb_mount(address);
 #endif
@@ -1719,9 +1734,24 @@ static bool can_class_deinit(void)
     gs_usb_deinit();return true;
 }
 #endif
+#ifdef SUNSTONE_USB_ECM
+static uint16_t ecm_class_open(uint8_t port,uint8_t address,const tusb_desc_interface_t *itf,uint16_t bytes)
+{
+    return port ? 0 : usb_ecm_open(address,(const uint8_t *)itf,bytes);
+}
+static bool ecm_class_config(uint8_t address,uint8_t interface)
+{
+    usbh_driver_set_config_complete(address,interface+1);
+    return true;
+}
+#endif
 usbh_class_driver_t const *usbh_app_driver_get_cb(uint8_t *count)
 {
     static const usbh_class_driver_t drivers[]={
+#ifdef SUNSTONE_USB_ECM
+        {.name="CDC ECM",.init=host_class_init,.deinit=usb_ecm_deinit,.open=ecm_class_open,
+         .set_config=ecm_class_config,.xfer_cb=host_class_transfer,.close=usb_ecm_disconnect},
+#endif
         {.name="UVC",.init=host_class_init,.deinit=host_class_deinit,.open=camera_class_open,
          .set_config=camera_class_config,.xfer_cb=host_class_transfer,.close=camera_disconnect},
 #ifdef SUNSTONE_USB_CAN
