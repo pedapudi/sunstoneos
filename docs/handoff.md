@@ -50,15 +50,14 @@ can survive a power loss in part. Use staged replacement for atomic updates.
 
 ## Board state and recovery
 
-On 3-3, CAM1 is beside the fan header. The operator identified the camera
-as a [Waveshare RPi Camera (B)](https://www.waveshare.com/rpi-camera-b.htm)
-(SKU 8193, OV5647) and reported that the ribbon stopped heating after reorientation.
-[CAM1](status/camera-isp.md) still gets no acknowledgement with a single
-enable. Input readings cannot distinguish a high-impedance module from
-an open contact. Port 3-3 returned to FEL. Disconnect all power before
-handling either socket. Check the contact faces and continuity of the
-[existing adapter](camera.md#connector-routes-require-module-specific-electrical-verification).
-Confirm supply, enable and I2C at the module. Read chip ID `0x5647` before capture.
+On 3-3, [CAM1](status/camera-isp.md) beside the fan header identifies
+the [Waveshare RPi Camera (B)](https://www.waveshare.com/rpi-camera-b.htm)
+as an OV5647. The stock service read `0x5647` and closed cleanly.
+The board returned to FEL. Leave the working connection in place.
+The [ribbon](camera.md#connector-routes-require-module-specific-electrical-verification)
+previously heated in a different orientation. Disconnect power before
+handling either socket. Next, check module timing and verify a RAW10
+frame, buffer release and stop.
 
 <a id="coordinator-launch-and-capture"></a>
 
@@ -104,7 +103,7 @@ passed all of them. Host models check software behavior. Only the
 | [Wi-Fi and Bluetooth](status/radio.md) | WPA2, DHCP, TCP reconnect, LE, Classic and emulated voice during Wi-Fi uploads | External access-point loss, scan recovery under load, real headset capture and long sessions |
 | [SSH and console](status/ssh.md) | Shell, exec, SFTP and application commands. Host tests cover USB reporting of listener startup and failure. | Test recovery through link changes and resource pressure |
 | [Audio](status/audio.md) | Recorded PCM and Bluetooth voice captures. I2S0 internal loopback verified 16 kHz mono and stereo playback and a switch to 44.1 kHz stereo. | Verify the last sample and clock timing externally. Microphone and physical headset remain open. |
-| [Camera and ISP](status/camera-isp.md) | OV5640 and OV5647 paths have host coverage. USB camera results use a separate path. | Module control, real CSI frames, ISP output and safe buffer reuse |
+| [Camera and ISP](status/camera-isp.md) | CAM1 reads the OV5647 chip ID on 3-3. OV5640 has host coverage. | Module control, real CSI frames, ISP output and safe buffer reuse |
 | [Display and G2D](status/display-g2d.md) | HDMI disconnected detection, VE0 to G2D conversion of a saved JPEG, output-axis flips after a 90° rotation and exact 224 × 224 scaling from generated YUYV and VGA NV16 | Live camera conversion, active HDMI flips and shutdown, DSI and DisplayPort integration and sinks |
 | [Video](status/video.md) | Selected JPEG, H.264, HEVC and deinterlacing operations | More streams, error recovery and safe handoff between capture, codecs and consumers |
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |

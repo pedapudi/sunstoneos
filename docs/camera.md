@@ -3,9 +3,10 @@
 The [OV5640 driver](../drivers/camera/ov5640.c) implements sensor power sequencing,
 identity checks, the reference driver's ten output sizes in three CSI-2 pixel
 formats, stream start/stop, and bounded shutdown. The OS service uses this
-driver for OV5640 and selects a separate OV5647 driver for RAW10. Software checks exercise both sensor routes on modeled
-hardware. Physical sensor control, receiver timing, frame capture and
-shutdown remain unqualified. FreeRTOS runs the drivers.
+driver for OV5640 and selects a separate OV5647 driver for RAW10.
+[CAM1 identifies the OV5647](status/camera-isp.md) on board 3-3.
+Host checks exercise both sensor routes. Sensor programming, receiver
+timing, frame capture and stream shutdown still need hardware checks. FreeRTOS runs the drivers.
 
 ## Modes follow the reference driver's mode table
 

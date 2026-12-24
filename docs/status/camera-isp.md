@@ -1,7 +1,7 @@
 # Camera, CSI and ISP
 
-**CSI capture is implemented and host-checked. Physical capture remains
-unqualified. ISP0 processing is driver code only.**
+**CAM1 identifies the OV5647 on board 3-3. Physical frame capture
+remains unqualified. ISP0 processing is driver code only.**
 
 The [OS camera service](../../apps/os/camera.c) selects OV5640 or OV5647 by
 chip ID on either CSI connector and exposes the
@@ -20,25 +20,19 @@ Both routes use capture DMA0. See [camera integration](../camera.md).
 | Two- or four-slot capture, IRQ wake, cache maintenance and guarded IOMMU mappings | The host model covers normal capture and buffer retention if capture or VIPP stays active. Detach checks for pending and prior translation faults under the IOMMU lock and fails closed on a failed scan. | [Service check](../../checks/camera-service.py) and [application](../../apps/camera-capture/main.c) |
 | ISP0 idle clock/reset control | A standalone probe on port 3-3 configured 324 MHz and restored the entry reset and PLL words. The measured control work took 8.905 ms. | [Board evidence](../evidence/camera-isp.jsonl) |
 | ISP0 processing from memory | Driver and host comparison retained. No OS image links the driver. A replay board run stopped before the frame trigger. | [ISP0 driver and qualification](../camera-isp0.md) |
-| CSI sensor-to-memory capture | Unqualified. Confirm the module wiring and read the sensor ID before capture. | [Connector wiring and acceptance](../camera.md) |
+| CSI sensor-to-memory capture | Unqualified. Verify the first RAW10 frame, buffer release and stop. | [Connector wiring and acceptance](../camera.md) |
 
-On 3-3 the [CAM1 service](../os-device-services.md#csi-camera) passed
-its clock, PHY calibration and I2C idle checks and closed cleanly.
-TWI11 received [no acknowledgement](../evidence/camera-isp.jsonl)
-at the [OV5647 address](https://github.com/raspberrypi/linux/blob/rpi-6.12.y/arch/arm/boot/dts/overlays/ov5647.dtsi)
-`0x36` with PE6 low or high at 100 and 400 kHz. The pin functions,
-PE6 output latch and clock settings matched the intended configuration
-at 100 kHz. Even with PE5 disabled and a single 50 ms enable before
-the request, TWI11 sampled `0x6c` and SDA high on the ninth clock.
-CAM1 and the spare connector responded alike to weak pulls on their
-control pins. Neither observation establishes continuity or power at
-the [camera](../handoff.md#board-state-and-recovery).
+The [CAM1 service](../os-device-services.md#csi-camera) on 3-3 reads
+chip ID `0x5647` at address `0x36` with TWI11 configured for 400 kHz.
+The [identification checks](../evidence/camera-isp.jsonl) cover the
+control bus and clean close. They leave the module clock, CSI data
+lanes and frame delivery unverified.
 
 ## Open work
 
-1. Verify the OV5647 connection on CAM1 and read its ID. For both OV5647
-   and OV5640, confirm the module clock and sensor configuration before
-   capture. Check PHY settle and deskew,
+1. Confirm the module clock and sensor configuration for the OV5647
+   on CAM1. Identify the OV5640 when available. For both sensors,
+   check PHY settle and deskew,
    DMA address latching, IRQ delivery, pixel layout and coherence, then
    qualify stop and restart on each connector.
 2. Integrate ISP0 replay with an OS owner that controls TOP, ISP0, VIPP0
@@ -57,7 +51,7 @@ The USB host's UVC camera path uses a separate controller and buffers.
 Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp.jsonl`.
 
 <!-- evidence-table:begin -->
-9 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+11 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -70,4 +64,6 @@ Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp
 | `1798078505250029799-040878af` | 2026-12-24 | 3-3 | `b8d492898b74` | returned | failed | run_total 18.465 s, configured_hz 100000, pe6_high_hold_us 21005, clock_edges 9, address_byte 108, ack_bit 1, id_bytes 0, frames 0 |
 | `1798079928621334922-c6323b03` | 2026-12-24 | 3-3 | `7f965b2da5a0` | returned | failed | run_total 18.359 s, configured_hz 100000, pe6_low_hold_us 26006, pe6_high_hold_us 50005, clock_edges 9, address_byte 108, ack_bit 1, id_bytes 0 |
 | `1798080126997105576-96e18bf9` | 2026-12-24 | 3-3 | `6401d3316bf2` | returned | inconclusive | run_total 18.351 s, pe_pull_up_mask 2016, pe_pull_down_mask 384, transactions 0 |
+| `1798080960631138128-ef236433` | 2026-12-24 | 3-3 | `7f965b2da5a0` | returned | passed | run_total 19.363 s, configured_hz 100000, pe6_high_hold_us 50005, clock_edges 9, address_byte 108, ack_bit 0, id_bytes 2, sensor_id 22087, frames 0 |
+| `1798081092670487121-292df908` | 2026-12-24 | 3-3 | `7ead6d69b86d` | returned | passed | run_total 18.313 s, configured_hz 400000, open_status 1, close_status 1, fault 0, open_us 29415, sensor_id 22087, frames 0 |
 <!-- evidence-table:end -->
