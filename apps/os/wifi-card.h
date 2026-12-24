@@ -49,6 +49,12 @@ int os_wifi_card_loading(void);
 int os_wifi_card_active(void);
 /* The profiles loaded from the card or joined since; 0 before the card has loaded. Radio owner only. */
 int os_wifi_card_profiles(void);
+/* Radio owner only. A profile retains its failure counts across attempts at other networks. */
+struct os_wifi_retry { uint64_t until_us; uint8_t refused, auth_failed; };
+struct os_wifi_retry *os_wifi_card_retry(void);
+/* Release expired delays before a scan and return the earliest time any profile can join.
+ * Keep the set fixed during the scan so a delay expiring mid-scan cannot favor a later beacon. */
+uint64_t os_wifi_card_ready(uint64_t now);
 /* Return the candidate index or -1. Preference compares it to the selected network. */
 int os_wifi_card_match(const uint8_t *ssid, size_t bytes, int *preference);
 int os_wifi_card_select(int index);
