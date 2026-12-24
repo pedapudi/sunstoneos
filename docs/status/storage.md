@@ -8,15 +8,16 @@ with exact read-back. Returning PIO and DMA reads restored controller state, clo
 RAM. Neither board has populated eMMC or UFS. The failed UFS probe stays
 disabled. [SD card reference](../sd-card.md) · [Storage inventory](../storage.md)
 
-The owner approved writes to the replacement 64 GB microSD on 3-1.
-Its partition table lists a 128 MiB FAT32 partition starting at sector
-2,048 and a Linux-type partition from sector 264,192 to the end of the
-card (124,735,488 sectors). The FAT32 partition overlaps the SunstoneOS
-boot area, so the [write fence](../../include/a733_storage_fence.h)
-rejects it. Keep the card read-only until a verified full backup and a
-compatible layout are available. The [identity check](../evidence/storage.jsonl)
-`1798145343865573917-84e8d5e1` captured only sectors 0 through 33.
-The boot and write results above apply to the previous card on 3-1.
+The replacement 64 GB microSD on 3-1 is scratch storage. It has
+124,735,488 sectors. The first 68 MiB are reserved for boot. A single
+FAT32 partition fills the rest, starting at sector 139,264. Its data area
+starts at sector 212,992 on an 8 MiB allocation unit boundary. The new
+volume has 59.38 GiB free. The owner released the previous contents for
+erasure. The host retains a 497-sector metadata capture only.
+
+The runner admits data writes on this card. No bootloader or slot image
+is installed. The [storage records](../evidence/storage.jsonl) include the
+read-only verification after reset (`1798146888299807238-a118d1b7`).
 
 On a card boot the storage worker mounts FAT32 over SMHC0 and serializes file
 requests from applications and system services. A bench boot mounts the volume
@@ -27,8 +28,8 @@ not detect longer cycles. A failed read can leave a partial copy in memory.
 
 One FreeRTOS SD owner operates the controller in either case. Its write fence
 admits the card's FAT32 partition at or after sector 139,264 and temporarily
-admits the header and payload of one explicit boot update target. Physical
-writes require a host backup and an approved target. [SD ownership](../sd-card.md#2-layers-and-ownership) · [Storage rules](../goal.md)
+admits the header and payload of one explicit boot update target. Use the approved
+target and preserve a host backup for any data that must survive a write. [SD ownership](../sd-card.md#2-layers-and-ownership) · [Storage rules](../goal.md)
 
 Bench launches pass the approved card ID and capacity to the OS. Record
 the independently identified capacity in 512-byte sectors in the scratch
@@ -100,14 +101,13 @@ host coverage on a RAM volume.
 
 ## Open work
 
-1. Confirm autonomous power-on on port 3-1 from the flagged stop-on-finish
-   slot and read the retained result on its first FEL contact. Qualify
+1. Prepare a bootable card for 3-1 before testing autonomous power-on.
+   Read the retained result on the first FEL contact. Qualify
    BOOT-input renewal for images that continue running, reset retirement and
    interrupted installation recovery. [Card boot design](../designs/card-boot.md)
 2. Exercise the SD models against the linked OS image across modes and
-   operations. Confirm the current progress-based write allowance and write
-   admission on a backed-up scratch card, including entry from 3.3 V and
-   re-entry while the card still signals 1.8 V. Exercise the owner's request
+   operations. On the replacement card, check data writes on re-entry
+   while the card still signals 1.8 V. Exercise the owner's request
    publication, completion and open-result handoffs under ThreadSanitizer.
    [Owner model](../../checks/event-sd.py)
 3. Qualify failure return at unsafe filesystem write phases. Extend
@@ -128,7 +128,7 @@ host coverage on a RAM volume.
 Board results are in [the storage evidence](../evidence/storage.jsonl). Add records with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl).
 
 <!-- evidence-table:begin -->
-114 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+118 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -246,4 +246,8 @@ Board results are in [the storage evidence](../evidence/storage.jsonl). Add reco
 | `1797800411330158132-96ddf06c` | 2026-12-20 | 3-3 | `e71f8c12aa12` | returned | passed | run_total 13.565 s, extent_sectors 482, written_bytes 247296 B, mismatches 0, write_time 0.03569 s, readback_time 0.025244 s |
 | `1797953275068285711-d82e101f` | 2026-12-22 | 3-1 | `b0f2e761a175` | returned | passed | run_total 35.043 s, requests 22, interrupts 22, mismatches 0, restarts 0, irq_rechecks 0, pass_one 93.887 ms, pass_two 91.676 ms, pass_three 91.672 ms, pass_four 94.049 ms, rate_2040 89.271 MB/s, rate_8192 91.505 MB/s, max_request_2040 11.936 ms, max_request_8192 46.039 ms |
 | `1798145343865573917-84e8d5e1` | 2026-12-24 | 3-1 | `1f9c1239e863` | returned | passed | run_total 12.175 s, card_sectors 1.24735e+08, sectors_captured 34, fat32_first 2048, fat32_sectors 262144, linux_first 264192, linux_sectors 1.24471e+08 |
+| `1798145672466017732-e8ebb6f9` | 2026-12-24 | 3-1 | `1f9c1239e863` | returned | passed | run_total 12.571 s, card_sectors 1.24735e+08, sectors_captured 497 |
+| `1798146672008540211-a4928c86` | 2026-12-24 | 3-1 | `bb516ad5ff1c` | returned | passed | run_total 15.973 s, backup_sectors_verified 497, write_commands 1, written_bytes 512 B, written_us 2694 us, readback_us 537 us |
+| `1798146726214018461-04514c66` | 2026-12-24 | 3-1 | `e53d699b76d3` | returned | passed | run_total 27.149 s, format_us 4.9878e+06 us, zeroed_bytes 3.11583e+07 B, au_sectors 16384, busy_timeouts 25, restarts 0 |
+| `1798146888299807238-a118d1b7` | 2026-12-24 | 3-1 | `1f9c1239e863` | returned | passed | run_total 12.136 s, sectors_captured 39, free_clusters 3.89133e+06, first_cluster_sector 212992 |
 <!-- evidence-table:end -->

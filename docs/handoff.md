@@ -102,9 +102,9 @@ DRAM contract. Preserve failed instances and their evidence for recovery.
 Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
-The owner approved writes to the [replacement card on 3-1](status/storage.md).
-Its FAT32 partition overlaps the boot area. The runner has no active
-write assignment for this card.
+The [replacement microSD on 3-1](status/storage.md) is ready for FAT32
+data writes. The first 68 MiB are reserved for boot. No bootloader or
+slot is installed. The previous boot-once result belongs to the removed card.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -310,12 +310,11 @@ descriptor. Verify retirement on hardware. Reserved IDST bits cannot prove it.
    packet length is known. A zero count on a loss marker means unknown.
    [Transcript differences](status/mimus.md#transcript-differences) remain open.
 3. **Prepare the runner before any bench card write.** The daemon and client
-   need the same [admission policy](board-runner.md). The 34-sector capture on 3-1
-   identifies the replacement. The 395-sector restore file belongs to
-   the removed card.
-   Port 3-3 reported 61,067,264 sectors in `1797798549385605862-42dd51be`.
-   Its 589-sector restore file omits FAT32. Preserve a [verified full
-   backup](boot-slots.md) of the target card before writes.
+   need the same [admission policy](board-runner.md). The owner released the
+   replacement card on 3-1 for erasure. Its 497-sector capture covers only
+   the old partition table and first-stage area. Port 3-3's 589-sector
+   restore file omits FAT32. Keep a [verified full backup](boot-slots.md)
+   before a boot installation or changes to data that must be preserved.
    [Storage records](evidence/storage.jsonl) ·
    [Backup and approval rules](goal.md)
 4. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
