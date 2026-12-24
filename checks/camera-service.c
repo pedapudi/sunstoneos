@@ -139,6 +139,9 @@ void os_owner_wr(uintptr_t a,uint32_t v)
         return;
     }
     if(!csic_clocked(a))return;
+    /* With automatic geometry, DMA derives these values instead of accepting the software layout. */
+    if(a==DMA+0x238&&!(get(DMA)&BIT(29)))return;
+    if(a==DMA+0x23c&&!(get(DMA)&BIT(28)))return;
     if(dma_stuck&&a==DMA+0x200&&(get(a)&1u)&&!(v&1u))return;
     if(a==DMA_STATUS||a==VIPP+0x30||a==PORT(0)+0x118||a==PARSER(0)+0x44){put(a,get(a)&~v);return;}
     if(a==VIPP+0x40&&(get(a)&1u)&&!(v&1u)&&sensor_streaming)vipp_off_pending=1;

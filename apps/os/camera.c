@@ -711,8 +711,10 @@ static unsigned dma_arm(void)
     const uint32_t w=cam.mode.width,h=cam.mode.height,st=cam.stride;
     const uint32_t cfg=raw?UINT32_C(0x00010800):UINT32_C(0x00040800);
     const uint32_t flip=raw?(h<<16|w):(h<<16|2u*w);
+    /* DMA_TOP bits 29 and 28 select software stride and flip geometry (manual 16.1.14.1).
+     * Automatic length ignores the programmed stride. Keep vertical address generation in hardware. */
     const struct step s[]={
-        {DMA,UINT32_C(0x70007301),1,RMW},{DMA+4,1,0,RMW},{DMA+0x200,0x183,0,RMW},
+        {DMA,UINT32_C(0x70007301),BIT(29)|BIT(28)|1,RMW},{DMA+4,1,0,RMW},{DMA+0x200,0x183,0,RMW},
         {DMA+0x204,UINT32_C(0x002f3ffc),cfg,RMW},
         {DMA+0x210,UINT32_C(0x3fff3fff),w<<16,RMW},{DMA+0x214,UINT32_C(0x3fff3fff),h<<16,RMW},
         {DMA+0x238,UINT32_C(0x3fff3fff),st<<16|st,RMW},{DMA+0x23c,UINT32_C(0x3fff3fff),flip,RMW},
