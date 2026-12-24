@@ -701,8 +701,32 @@ int main(int argc,char **argv)
         assert(f->completed_us&&f->completed_us<=m.now&&!f->no_slot_drops);
         for(unsigned i=0;i<f->slices;++i){assert(f->slice[i].data>=dma&&f->slice[i].data<dma+sizeof(dma));
             for(size_t k=0;k<f->slice[i].bytes;++k)assert(f->slice[i].data[k]==(uint8_t)(count++*17+3));}
+        if(fixture_class==5){
+            /* One interrupt covers an intact frame, a frame with a transaction error in the
+             * middle and another intact frame. Keep the original DMA page borrowed throughout. */
+            struct a733_xhci_isoch *s=&n.core.isoch;
+            const struct a733_xhci_device *d=&n.core.devices[s->device-1];
+            const struct a733_xhci_endpoint *e=&d->endpoints[s->endpoint];
+            const uint8_t flags[]={3,0,0,2,3}; /* FID 1, 0, 1 with EOF on each last packet. */
+            assert(!s->done&&s->count>=sizeof flags);
+            for(unsigned i=0;i<sizeof flags;++i){
+                const struct a733_xhci_isoch_td *td=&s->td[(s->head+i)%s->depth];
+                uint8_t *p=dma+A733_XHCI_DATA_OFFSET+td->buffer*A733_XHCI_ISOCH_PACKET;
+                p[0]=2;p[1]=flags[i];p[2]=(uint8_t)i;
+                event(32,td->trb,i==2?4:13,e->packet*(e->burst+1)-3,e->number,d->slot);
+            }
+            for(unsigned k=0;k<1000&&!n.failed&&!s->dropped;++k)poll();
+            assert(!n.failed&&s->dropped==1);
+            for(unsigned i=0;i<=4;i+=4){
+                const struct sunstone_uvc_frame *good=a733_usb2_camera_acquire(&n);
+                assert(good&&good->bytes==1&&good->slice[0].data[0]==i);
+                assert(a733_usb2_camera_release(&n,good,good->generation,good->sequence)==1);
+            }
+            assert(!a733_usb2_camera_acquire(&n)&&f->slice[0].data[0]==3);
+        }
         assert(count==total&&a733_usb2_camera_release(&n,f,f->generation,f->sequence)==1);
-        puts("PASS generic TinyUSB UVC probe/commit and zero-copy VGA YUYV frame");
+        puts(fixture_class==5?"PASS zero-copy MJPEG frames before and after a lost packet in one interrupt":
+            "PASS generic TinyUSB UVC probe/commit and zero-copy VGA YUYV frame");
     }
     assert(irq_begins&&irq_releases);return 0;
 }

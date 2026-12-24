@@ -47,7 +47,9 @@ Frame identifier changes complete a nonempty frame without a preceding error.
 End-of-frame also marks complete frames. Payload errors, malformed headers, lost packets and overflow discard
 frames until the next frame identifier. If a failed transfer has no trustworthy
 header, the class also discards the first subsequent observed frame before
-resynchronizing.
+resynchronizing. The host records the loss count at each packet completion.
+When one interrupt covers several frames, the first packet after a loss
+signals the gap to the assembler. Earlier packets remain usable.
 
 If no listed mode matches or the queue cannot hold the selected mode, the
 application wakes and acquire returns `-1`. Selecting another mode on the same

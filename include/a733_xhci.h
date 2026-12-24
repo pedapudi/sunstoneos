@@ -113,6 +113,7 @@ static inline unsigned a733_xhci_endpoint_count(const struct a733_xhci_device *d
 struct a733_xhci_isoch_td {
     uint64_t trb;
     unsigned buffer,bytes,state; /* 1 submitted, 2 data, 3 no data. */
+    uint32_t losses; /* Drops and overruns preceding this packet. */
 };
 struct a733_xhci_isoch {
     unsigned device,endpoint,requested,head,count,done,skip,depth;
@@ -124,6 +125,7 @@ struct a733_xhci_isoch {
     uint16_t free_list[A733_XHCI_ISOCH_BUFFERS];
     unsigned free_count,fresh;
     uint32_t dropped,overruns; /* Intervals without data; empty-ring reports. */
+    uint32_t acquired_losses; /* Loss count at the last successful acquire. */
 };
 /* Each device has EP0 and three bulk or interrupt endpoints. Only the owning
  * task calls this API. The private NC parent and every object stay at their

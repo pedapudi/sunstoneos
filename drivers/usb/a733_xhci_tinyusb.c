@@ -1657,7 +1657,7 @@ static void camera_poll(void)
             /* Intervals lost since the last payload break the frame being assembled: TDs that ended without data, and
              * the ring running empty (Ring Overrun, xHCI 1.2 section 4.10.3.1: the endpoint left the schedule, so the
              * camera's packets for those intervals were never received). */
-            const uint32_t lost=host->core.isoch.dropped+host->core.isoch.overruns;
+            const uint32_t lost=host->core.isoch.acquired_losses;
             unsigned gap=camera.dropped!=lost;
             camera.dropped=lost;
             (void)sunstone_uvc_payload(&camera.stream,camera.generation,buffer,bytes,(void *)(uintptr_t)token,(int)gap);
