@@ -238,6 +238,7 @@ def wrappers(out):
         assert any(path.name == 'payload-zero.bin' for _, path in plan['uploads']) != bss
     passed('payload-zeroed-by-image-has-no-zero-upload')
     for name, entry in [('CPU-control', None), ('generic-class', 'ss_usb_storage_read'),
+                        ('retained-storage', 'ss_storage_read'),
                         ('serial-discovery', 'ss_usb_serial_next'), ('serial-send', 'ss_usb_serial_write_to')]:
         selected = entry is not None
         folder = out/name
