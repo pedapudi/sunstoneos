@@ -704,6 +704,8 @@ int main(int argc,char **argv)
     memset(trace,0,sizeof trace);events=0;
     assert(camera.ops->start(camera.context,&m,now_us+2000000u)==1&&held_memory&&attached&&sensor_streaming);
     assert((sensor[0x380e]*256+sensor[0x380f])==1154&&cam.frame_us==38467);
+    /* At VGA the filter steps span 250 lines at 60 Hz and 300 at 50 Hz. */
+    assert(sensor[0x3a0d]==4&&sensor[0x3a0e]==3);
     assert(ss_csi_camera_current_mode(&m)==1&&m.interval_num==577&&m.interval_den==15000);
     /* A start adds the time its caller's deadline leaves. */
     assert(last_extra==2000000u);
@@ -771,6 +773,10 @@ int main(int argc,char **argv)
     assert(camera.ops->stop(camera.context,0)==1&&!sensor_streaming&&pwdn_level==1&&!attached&&!held_memory&&!gic_dma);
     assert(!(get(PORT(0))&1u)&&!(get(DMA+0x200)&1u)&&!(get(VIPP)&3u)&&!(get(PHY(0))&1u)&&sensor[0x300e]==0x40);
     assert(cnext(&f)==-1);
+    m.interval_num=504;m.interval_den=30000;
+    assert(camera.ops->start(camera.context,&m,now_us+2000000u)==1);
+    assert(sensor[0x380e]*256+sensor[0x380f]==504&&sensor[0x3a0d]==2&&sensor[0x3a0e]==1);
+    assert(camera.ops->stop(camera.context,0)==1);
     available=UINT64_C(20)<<20;
     assert(cstart(2592,1944)==1&&cnext(&f)==1&&f.bytes[0]==2592u*1944u&&f.bytes[1]==f.bytes[0]);
     assert(ss_csi_camera_info(&info)==1&&info.slots==2&&maps[1].physical==maps[0].physical+maps[0].bytes);

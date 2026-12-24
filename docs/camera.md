@@ -21,7 +21,7 @@ uses the reference driver's mode geometry and clock calculations.
 - The PLL multiplier and system divider, chosen as the first PLL output at or
   above the required rate with the smallest excess.
 - The timing clock the sensor derives from those dividers, and the 50 Hz and
-  60 Hz automatic-exposure band steps for the default frame length.
+  60 Hz automatic-exposure band steps and limits for the selected frame length.
 
 The formats are UYVY and YUYV, both CSI-2 data type `0x1e` with 16 bits per
 pixel, and 8-bit raw Bayer starting with a blue/green row (`SBGGR8`), data type
@@ -45,9 +45,8 @@ The table gives the YUV422 clocks. In Bayer mode the four lowest sizes use
 24 MHz and 96 MHz, and NTSC, PAL and XGA use 48 MHz and 192 MHz. A frame takes `htotal × vtotal` timing-clock periods. The frame
 length `vtotal` may be set between the output height plus 24 lines and 3,375
 lines, the range of the reference vertical-blanking control. For example, VGA
-with 2,000 lines runs at 15 frames/s. The automatic-exposure limits and band
-steps stay those of the reference frame length, as they do in the reference
-driver after its blanking control changes the frame length.
+with 2,000 lines runs at 15 frames/s. Changing the frame length changes how
+many complete anti-banding steps fit in a frame. The step sizes in lines stay fixed for that mode.
 
 For VGA UYVY the link clock is 192 MHz, 384 Mbit/s per data lane, and the
 48 MHz timing clock divided by 1,600 clocks per line and 1,000 lines per frame
@@ -327,13 +326,14 @@ established independently. Lower-resolution modes remain candidates. Hawkeye
 sensor/actuator programming, firmware terms and physical module compatibility
 remain separate work. OwlSight documentation describes a different product.
 
-## Sensor configuration matches the pinned reference driver
+## OV5640 reference comparison and host checks
 
 A software comparison against the pinned Linux OV5640 driver matched the
 65,536-byte modeled sensor image, including the selected color-bar profile.
 It covered all size and format combinations and six additional frame
-lengths, including the ends of the admitted range. The comparison also
-matched link clock, timing clock, line length and frame length. Block
+lengths, including the ends of the admitted range. For custom frame lengths
+the comparison covers clock and frame timing only. The camera service check
+verifies the anti-banding limits at 1,154 and 504 lines in VGA mode. Block
 writes preserved the individual register values and their order. The
 comparison harness is outside the repository. [Reference comparison evidence](evidence/camera.jsonl)
 
