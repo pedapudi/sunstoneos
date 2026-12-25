@@ -88,7 +88,7 @@ void os_application_wake_task_from_isr(TaskHandle_t,long *woken); /* a BaseType_
  * Like os_application_wait_ready, it can also return on another wake or at the deadline. */
 enum wake_source {
     WAIT_TASK=0, WAIT_USB=SS_WAIT_USB, WAIT_SERIAL=SS_WAIT_SERIAL,
-    WAIT_TIME=4, WAIT_GPIO=SS_WAIT_GPIO, WAIT_RTC=16
+    WAIT_TIME=SS_WAIT_TIME, WAIT_GPIO=SS_WAIT_GPIO, WAIT_RTC=16
 };
 int os_application_wait_event(enum wake_source source,uint64_t until,int (*ready)(void *),void *context);
 void os_application_changed(enum wake_source source);

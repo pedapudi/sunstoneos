@@ -533,18 +533,25 @@ void os_application_serial_changed_from_isr(long *woken)
 }
 struct ss_wait_set ss_wait_snapshot(unsigned sources)
 {
-    return (struct ss_wait_set){.sources=sources,
+    struct ss_wait_set set={.sources=sources,
         .usb=sources&SS_WAIT_USB?ss_usb_generation():0,
         .serial=sources&SS_WAIT_SERIAL?ss_serial_events():0,
         .gpio=sources&SS_WAIT_GPIO?ss_pin_events():0};
+    if(sources&SS_WAIT_TIME){
+        struct ss_time_status status;
+        ss_time_status(&status);
+        set.time_generation=status.generation;
+    }
+    return set;
 }
 static int wait_changes(void *context)
 {
-    const struct ss_wait_set *set=context;
+    struct ss_wait_set *set=context;
     int changed=0;
     if((set->sources&SS_WAIT_USB)&&ss_usb_generation()!=set->usb)changed|=SS_WAIT_USB;
     if((set->sources&SS_WAIT_SERIAL)&&ss_serial_events()!=set->serial)changed|=SS_WAIT_SERIAL;
     if((set->sources&SS_WAIT_GPIO)&&ss_pin_events()!=set->gpio)changed|=SS_WAIT_GPIO;
+    if((set->sources&SS_WAIT_TIME)&&time_generation_changed(&set->time_generation))changed|=SS_WAIT_TIME;
     return changed;
 }
 static int wait_once(struct ss_wait_set *set,uint64_t until)
@@ -553,7 +560,7 @@ static int wait_once(struct ss_wait_set *set,uint64_t until)
 }
 int ss_wait_set_until(struct ss_wait_set set,uint64_t until_us)
 {
-    if(!set.sources||(set.sources&~(SS_WAIT_USB|SS_WAIT_SERIAL|SS_WAIT_GPIO)))return -1;
+    if(!set.sources||(set.sources&~(SS_WAIT_USB|SS_WAIT_SERIAL|SS_WAIT_GPIO|SS_WAIT_TIME)))return -1;
     /* Ignore unrelated task hints and recheck the generations on timeout. */
     while(sunstone_deadline_now_us()<until_us){
         int result=wait_once(&set,until_us);

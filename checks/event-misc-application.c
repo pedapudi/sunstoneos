@@ -220,6 +220,17 @@ static void time_owner(void *unused)
     assert(host_time_us()==2000&&!waiters);
     assert(ss_time_wait(2,3000)==0);
     assert(host_time_us()>=3000&&!waiters&&!waits);
+
+    const uint64_t now=host_time_us();
+    struct ss_wait_set set=ss_wait_snapshot(SS_WAIT_TIME|SS_WAIT_USB);
+    host_run_at(now+1000,publish_time,NULL);
+    assert(ss_wait_set_until(set,now+3000)==SS_WAIT_TIME);
+    assert(host_time_us()==now+1000&&!waiters);
+    set.sources&=~SS_WAIT_TIME;
+    host_run_at(now+1500,publish_time,NULL);
+    host_run_at(now+2000,publish_usb,NULL);
+    assert(ss_wait_set_until(set,now+3000)==SS_WAIT_USB);
+    assert(host_time_us()==now+2000&&!waiters);
 }
 /* sunstone_app.h: a deadline at or before the current time returns at once, however long ago it passed. A deadline
  * older than the supervision window took the board down from the main task (card run 1797314090040347818-1092737a). */
