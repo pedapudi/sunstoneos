@@ -4,7 +4,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 from pathlib import Path
-from harness import available_gib
 
 CHECK_INPUTS = ['checks/qemu-os-boot.py', 'checks/qemu-os/clock-api-*',
                 'kernel/scheduler/*', 'patches/freertos-*.patch', 'platform/qemu-os/*']
@@ -14,7 +13,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     output = parser.parse_args().output.resolve()
-    assert available_gib() is None or available_gib() >= 32, '32 GiB free required before build'
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location('clock_qemu', root/'checks/qemu-os-boot.py')
     qemu = importlib.util.module_from_spec(spec)
