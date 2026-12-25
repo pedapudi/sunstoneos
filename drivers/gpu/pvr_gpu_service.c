@@ -871,7 +871,10 @@ static void advance_locked(struct pvr_gpu_service *s)
             if (!begin_recovery(s)) fail(s,PVR_GPU_SERVICE_COMPUTATION);
             return;
         }
-        if (q && pvr_compute_queue_poll(q)<0) {
+        /* Render and performance work bypass the direct shortcut. Consume
+         * attached faults here too, before the worker arms its next wait. */
+        if (q && (pvr_compute_queue_poll(q)<0 ||
+            (s->config.job_irq_ack && !poll_direct_contexts(pvr_compute_queue_next(q))))) {
             if (!begin_recovery(s)) fail(s,PVR_GPU_SERVICE_COMPUTATION);
             return;
         }
@@ -1348,14 +1351,16 @@ static uint64_t wait_deadline(struct pvr_gpu_service *s)
              * it acquires the lock. Only shutdown can finish without it. */
             return closing ? s->quiesce.deadline : PVR_GPU_SERVICE_WAIT_CONTENTION;
         }
-        if (atomic_load_explicit(&q->fast.irq_error, memory_order_acquire)) {
-            atomic_store_explicit(&q->fast.armed_deadline, 0, memory_order_release);
-            pvr_compute_fast_unlock(q);
-            xTaskNotifyGive(s->worker);
-            return PVR_GPU_SERVICE_WAIT_CONTENTION;
-        }
         for (struct pvr_compute_queue *c = q; c; c = pvr_compute_queue_next(c)) {
             if (!atomic_load(&c->fast.enabled)) continue;
+            /* A contended step can miss the wake for a completed fence.
+             * Its fault still needs service even with no deadline left. */
+            if (atomic_load_explicit(&c->fast.irq_error, memory_order_acquire)) {
+                atomic_store_explicit(&c->fast.armed_deadline, 0, memory_order_release);
+                pvr_compute_fast_unlock(q);
+                xTaskNotifyGive(s->worker);
+                return PVR_GPU_SERVICE_WAIT_CONTENTION;
+            }
             const uint32_t complete = atomic_load_explicit(&c->fast.completed, memory_order_acquire);
             const uint32_t submitted = atomic_load_explicit(&c->fast.submitted, memory_order_acquire);
             const struct pvr_compute_fast_entry *first = pvr_compute_fast_first_pending(&c->fast, complete, submitted);

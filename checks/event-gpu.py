@@ -103,6 +103,16 @@ def run(image_path, case):
         set_field(fast, 'pvr_compute_fast', 'used', 1, 4)
         if case == 'completed-job':
             set_field(fast, 'pvr_compute_fast', 'completed', 1, 4)
+    if case == 'attached-fault':
+        # The producer released the lock after step missed it but before the worker armed its wait.
+        peer = SCRATCH + 0x18000
+        set_field(queue, 'pvr_compute_queue', 'next', peer)
+        set_field(peer, 'pvr_compute_queue', 'transport_owner', queue)
+        peer_fast = field(peer, 'pvr_compute_queue', 'fast')
+        for name in ('enabled', 'submitted', 'completed', 'used'):
+            set_field(peer_fast, 'pvr_compute_fast', name, 1, 4)
+        set_field(peer_fast, 'pvr_compute_fast', 'irq_error', enums['GPU_QUEUE_HANG'], 4)
+        set_field(peer_fast, 'pvr_compute_fast', 'armed_deadline', 12345)
     if case in ('close-performance-busy', 'shutdown-lock-expiry', 'owner-lock'):
         # An expired performance ticket cannot retire until the producer unlocks.
         perf = field(service, 'pvr_gpu_service', 'performance')
@@ -271,6 +281,8 @@ def run(image_path, case):
         elif name == 'uxQueueMessagesWaiting':
             ret()
         elif name == 'xTaskGenericNotify':
+            if case == 'attached-fault':
+                assert args[0] == task and args[1] == 0
             state['notified'] += 1
             ret(1)
         elif name == 'xQueueReceive' and case == 'cpu-work':
@@ -475,6 +487,9 @@ def run(image_path, case):
     elif lifecycle_case:
         assert state['waits'] == [150], state
         assert state['samples'] == (1 if case == 'worker-start-wait' else 0), state
+    elif case == 'attached-fault':
+        assert state['notified'] == 1 and not state['waits'], state
+        assert not get(field(peer_fast, 'pvr_compute_fast', 'armed_deadline'))
     elif case == 'job-deadline':
         assert state['waits'] == [12345], state
     elif case == 'cpu-work':
@@ -495,7 +510,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--baseline-image', type=Path)
     args = parser.parse_args()
-    rows = [run(args.image, case) for case in ('idle', 'idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow', 'completed-job', 'job-deadline', 'owner-lock',
+    rows = [run(args.image, case) for case in ('idle', 'idle-measured', 'idle-immediate', 'idle-clock-reversal', 'idle-duration-overflow', 'completed-job', 'attached-fault', 'job-deadline', 'owner-lock',
                                               'shutdown-lock-expiry', 'shutdown-lock-timer-error',
                                               'before-arm', 'during-arm', 'expiry', 'direct-during-arm', 'direct-expiry', 'subtick-close', 'close-performance-busy',
                                               'client-notify-phase', 'direct-wait-refused', 'close-wait-refused',
