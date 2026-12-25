@@ -26,8 +26,12 @@ struct frame_record {
     int32_t raw_mean_milli; /* -1 when unmetered */
     uint64_t sequence, ticks;
 };
+struct raw_range {
+    uint16_t minimum, maximum;
+    uint32_t saturated, darkest_sum, brightest_sum;
+};
 struct report {
-    uint64_t magic;            /* "CAMERA_D" */
+    uint64_t magic;            /* "CAMERA_E" */
     int32_t open_status, start_status, stop_status, close_status;
     uint32_t modes;
     struct sunstone_camera_mode mode;
@@ -37,6 +41,7 @@ struct report {
         int32_t read_status, set_status;
         struct ss_csi_exposure settings;
     } exposure[3];             /* after report entries 2, 5 and 8 */
+    struct raw_range range[3]; /* same frames as exposure[] */
     /* Optional last frame, either SBGGR10 or half-size XRGB8888. */
     uint8_t pixels[];
 };
@@ -50,6 +55,32 @@ static uint32_t checksum(const struct sunstone_camera_frame *f)
     for(unsigned p=0;p<2;++p)
         for(size_t i=0;i<f->bytes[p];++i)h=(h^f->plane[p][i])*16777619u;
     return h;
+}
+
+/* Cover VGA with equal 80x80 tiles of complete Bayer cells. Compare sums
+ * so a fraction of a raw code per sample is still visible near black. */
+static struct raw_range meter_vga(const struct sunstone_camera_frame *f)
+{
+    enum { TILE=80 };
+    struct raw_range r={.minimum=UINT16_MAX,.darkest_sum=UINT32_MAX};
+    for(unsigned y=0;y<HEIGHT;y+=TILE){
+        for(unsigned x=0;x<WIDTH;x+=TILE){
+            uint32_t sum=0;
+            for(unsigned row=y;row<y+TILE;++row){
+                const uint8_t *p=f->plane[0]+((size_t)row)*f->stride[0]+2*x;
+                for(unsigned i=0;i<TILE;++i,p+=2){
+                    const uint16_t v=p[0]|(p[1]<<8);
+                    if(v<r.minimum)r.minimum=v;
+                    if(v>r.maximum)r.maximum=v;
+                    r.saturated+=v==1023;
+                    sum+=v;
+                }
+            }
+            if(sum<r.darkest_sum)r.darkest_sum=sum;
+            if(sum>r.brightest_sum)r.brightest_sum=sum;
+        }
+    }
+    return r;
 }
 
 void camera_capture_init(void)
@@ -70,7 +101,7 @@ void camera_capture_main(void)
     if(!report)ss_fail(1);
     memset(report,0,sizeof(*report));
     size_t used=offsetof(struct report,pixels);
-    report->magic=UINT64_C(0x445f4152454d4143);
+    report->magic=UINT64_C(0x455f4152454d4143);
     struct sunstone_camera camera;
     report->open_status=ss_csi_camera_open(CONNECTOR,25000000u,&camera);
     if(report->open_status==1){
@@ -105,6 +136,8 @@ void camera_capture_main(void)
             r->bytes[0]=(uint32_t)f.bytes[0];r->bytes[1]=(uint32_t)f.bytes[1];r->stride[0]=f.stride[0];r->stride[1]=f.stride[1];
             r->checksum=checksum(&f);
             r->raw_mean_milli=exposure?ss_csi_raw_mean_milli(&report->mode,&f):-1;
+            const int readback=exposure&&(i==1||i==4||i==7);
+            if(readback&&r->raw_mean_milli>=0)report->range[i/3]=meter_vga(&f);
             if(export_raw&&i==FRAMES-1&&report->mode.format==SUNSTONE_CAMERA_SBGGR10&&
                f.stride[0]==2u*WIDTH&&f.bytes[0]==RAW10_BYTES){
                 memcpy(report->pixels,f.plane[0],RAW10_BYTES);
@@ -114,7 +147,7 @@ void camera_capture_main(void)
             }
             r->release_status=ops->release(camera.context,f.token,capture_now_us()+FRAME_US);
             if(r->release_status!=1)break;
-            if(exposure&&(i==1||i==4||i==7)){
+            if(readback){
                 const unsigned k=i/3;
                 const uint64_t until=capture_now_us()+FRAME_US;
                 struct ss_csi_exposure *settings=&report->exposure[k].settings;

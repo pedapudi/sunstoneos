@@ -728,11 +728,19 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     assert(r->exposure[0].settings.lines==500&&r->exposure[0].settings.gain_x16==32);
     assert(!r->exposure[1].settings.automatic&&r->exposure[1].settings.lines==250&&r->exposure[1].settings.gain_x16==128);
     assert(r->exposure[2].settings.automatic);
-    assert(offsetof(struct report,pixels)==668);
+    assert(!memcmp(data,"CAMERA_E",8)&&offsetof(struct report,pixels)==716);
+    const struct raw_range *dim=&r->range[0], *bright=&r->range[1];
     if(!preview_requested){
         assert(r->frame[1].raw_mean_milli==12000&&r->frame[4].raw_mean_milli==901000);
+        assert(dim->minimum==12&&dim->maximum==12&&!dim->saturated);
+        assert(dim->darkest_sum==12*6400&&dim->brightest_sum==12*6400);
+        assert(bright->darkest_sum==901*6400&&bright->brightest_sum==901*6400);
         printf("PASS exposure metering without pixels, %zu report bytes\n",bytes);
     }else{
+        assert(dim->minimum==0&&dim->maximum==1023&&dim->saturated==1);
+        assert(dim->darkest_sum==12*6400&&dim->brightest_sum==12*6396+2046);
+        assert(bright->darkest_sum==901*6396+2046&&bright->brightest_sum==901*6400);
+        assert(r->range[2].saturated==1);
         const uint8_t expected[]={255,128,0,255};
         assert(!memcmp(r->pixels+WIDTH*HEIGHT-4,expected,4));
         printf("PASS live exposure and preview, %zu report bytes\n",bytes);

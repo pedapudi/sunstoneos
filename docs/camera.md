@@ -314,8 +314,14 @@ lighting without saving pixels, supply only `/input/exposure`. Compare
 the first two reported means with the next three under manual control.
 The last three show whether brightness continues to change under automatic control.
 
+For the last frame of each group with a valid mean, the app also reports
+the minimum and maximum sample, the count at 1023 and the lowest and
+highest sums over 80 × 80 tiles. Divide each sum by 6,400 for the tile
+mean. A single bright pixel can raise the maximum while leaving every
+tile near black. Compare the tile means to detect larger bright regions.
+
 With a one-byte `/input/raw10` file, a successful OV5647 capture
-appends the last frame to the 668-byte `CAMERA_D` report. Read
+appends the last frame to the 716-byte `CAMERA_E` report. Read
 614,400 bytes as little-endian 16-bit samples. The diagnostic reserves
 this capacity even when the marker is absent. For continuous input see
 [vision-control](../apps/vision-control/README.md#use-cam1).
