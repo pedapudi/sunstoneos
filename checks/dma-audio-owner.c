@@ -1798,6 +1798,9 @@ static void test_hdmi_output(void)
     assert(ss_i2s_play_commit() == 1);
     pump_owner(4);
     assert(sink_held && hw_dma.ch[0].enable);
+    cur_task = worker;
+    assert(ss_i2s_play_stop() == -1);
+    cur_task = main_task_handle;
     sink_ready = 0;
     hw_dma.ch[0].pending = 4;
     pump_owner(4);

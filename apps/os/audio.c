@@ -1355,11 +1355,12 @@ int ss_i2s_play_done(void)
 
 int ss_i2s_play_stop(void)
 {
-    if (audio && audio->loan_bytes) {
+    if (!audio || atomic_load_explicit(&audio->waiter, memory_order_acquire) != xTaskGetCurrentTaskHandle()) return -1;
+    if (audio->loan_bytes) {
         if (ss_i2s_play_cancel() != 1) return -1;
         if (!audio->tx_period_bytes) return 1;
     }
-    if (!audio || os_application_live() != 1 || !audio->client.playback || os_audio_quiesce_requested() ||
+    if (os_application_live() != 1 || !audio->client.playback || os_audio_quiesce_requested() ||
         !atomic_load_explicit(&audio->requested, memory_order_relaxed)) return -1;
     int rc = os_audio_stream_stop();
     if (rc == 1) audio->tx_period_bytes = 0;
