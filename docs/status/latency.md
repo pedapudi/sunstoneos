@@ -260,6 +260,12 @@ longest release to RAM store took 80.75 µs. All 1,800 frame results matched
 within 19.558 ms. The GPU verified 534,358 jobs with gaps up to 217 µs.
 Run `1798178823529631250-b2679401` covered normal operation.
 
+With a submission cutoff before NPU cache handoff, [replay on 3-1](../evidence/latency.jsonl)
+matched all 1,800 frames within 19.629 ms and all 60,000 commands within
+80 µs. The GPU verified 534,421 jobs with a maximum gap of 218 µs.
+No frame expired in run `1798240552514655577-995c4d45`. The [host check](../../checks/npu-app-queue.c)
+covers refusal at the cutoff.
+
 On 3-1, RAM run `1798180829965420893-6acc0ecb` deliberately stopped a
 worker after a shared heap exchange. Main kept reporting every 50 ms.
 The supervisor samples every 20 ms. With a 500 ms window it recorded

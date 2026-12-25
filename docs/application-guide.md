@@ -298,11 +298,13 @@ Images with no `thread_local` variables pay zero stack overhead.
   condition. For periodic loops, call `ss_sleep_until(absolute_us)`, which
   ignores device hints and returns `1` at or after the deadline (handle `0`
   as a failed sleep).
-- **Waiting on USB, UART, and GPIO together.** Include
+- **Waiting on devices and UTC updates.** Include
   [sunstone_wait.h](../include/sunstone_wait.h) and rebuild callers against
   the current `struct ss_wait_set`. Take a snapshot with
   `ss_wait_snapshot(SS_WAIT_USB | SS_WAIT_SERIAL | SS_WAIT_GPIO)` before
-  polling your devices. For Controller Area Network ([CAN](can.md)),
+  polling your devices. Include `SS_WAIT_TIME` to wake when the UTC generation
+  changes. The deadline stays on the monotonic clock.
+  For Controller Area Network ([CAN](can.md)),
   `SS_WAIT_USB` covers `gs_usb` and SLCAN adapters, while `SS_WAIT_GPIO`
   covers a wired MCP2515 interrupt pin. Drain reads, check pending write
   results, and call `ss_mcp2515_wait(0)` to detect an already-asserted
@@ -409,6 +411,12 @@ workers. GPU peers can use free A76 cores outside `ss_worker_cores()`. See
 The queue verifies both caller identity and current core on every call,
 while other workers remain free to migrate. See
 [runtime/npu_app_queue.c](../runtime/npu_app_queue.c).
+
+**NPU submission deadlines.** Use [`ss_npu_queue_submit_before`](../include/sunstone_npu_queue.h)
+with an absolute cutoff in `ss_counter_ticks()` units. On `SS_NPU_QUEUE_EXPIRED`,
+buffer ownership and the output fence stay unchanged. Accepted jobs run in
+submission order. The separate device timeout starts at execution and uses
+microseconds.
 
 **Heterogeneous work splitting.** The FreeRTOS scheduler treats all cores as
 equal-speed CPUs. When built with `SUNSTONE_A733_CPU_TOPOLOGY=ON`, call

@@ -34,6 +34,11 @@ int opened = ss_mcp2515_open(&bus, 16000000, 0, 22);
 
 Pass `0` for the interrupt pin to poll instead of waiting on an interrupt. After opening, drain reads and collect any pending write result before calling `ss_mcp2515_wait`. Each write attempts one transmission, and the caller must inspect its result before submitting again. Listen-only mode can still report malformed traffic. Verify the return value of close before assuming transmission has stopped.
 
+For time-sensitive commands, `ss_mcp2515_write_until` checks an absolute
+deadline in monotonic microseconds before loading the frame and before
+requesting transmission. On `SS_CAN_EXPIRED` there is no result to collect
+for that frame. Arbitration can still delay an accepted transmission.
+
 ## Use a USB adapter
 
 ### gs_usb (candleLight)

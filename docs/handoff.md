@@ -51,7 +51,10 @@ USB console has no filesystem binding.
 
 ## Device integration
 
-Rebuild callers for the updated camera, CAN, microphone and wait interfaces.
+Rebuild callers for the updated wait set. `SS_WAIT_TIME` adds UTC changes
+to USB, serial and GPIO waits. [NPU admission](application-guide.md)
+can reject stale work before tensor handoff. The [MCP2515](can.md)
+checks expiry before asking the controller to transmit.
 Select a [USB microphone](../include/sunstone_usb_mic.h) by attachment.
 Release each borrowed period before the next read, even after unplug.
 Select a [USB CAN stream](can.md) by attachment and channel. Channels share
@@ -247,10 +250,9 @@ stalled GPU with active DMA still needs proof.
 processed live VGA at 60 fps with automatic exposure selected. The
 [longest frame](status/latency.md) took 4.028 ms from the DMA completion
 interrupt. All 60,000 commands matched replay and reached RAM within
-80.292 µs. The GPU checked 540,984 jobs. In a
-[replay on 3-1](status/latency.md), a supervised worker committed all
-60,000 commands within 80.75 µs each. All 1,800 results on saved 1080p
-scenes matched the simulator. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
+80.292 µs. The GPU checked 540,984 jobs. In [replay on 3-1](status/latency.md), all 60,000 commands reached RAM
+within 80 µs each. All 1,800 saved 1080p frames met their deadlines and
+matched the simulator. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
 with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
 requires a model with documented classes and labeled inputs.
 
