@@ -482,7 +482,7 @@ static void udp_header(uint8_t *u, uint16_t sport, uint16_t port, uint16_t bytes
 /* The fragment offset is in units of eight bytes (RFC 791 §3.1). The ring
  * record remains published until the last fragment, so transmitting any
  * fragment needs only one copy from the ring into the link's TX buffer. */
-static long udp_fragment(struct net *n, struct net_sock *s, uint8_t *f)
+static long udp_fragment(struct net *n, struct net_sock *s, uint8_t *f, const uint8_t mac[6])
 {
     uint16_t offset = s->udp_tx.offset;
     size_t bytes = s->udp_tx.bytes - offset;
@@ -499,7 +499,7 @@ static long udp_fragment(struct net *n, struct net_sock *s, uint8_t *f)
     struct ss_kernel *k = &s->k;
     ss_ring_read(k->tx, k->tx_size, k->tx_cons + SS_RECORD_HEADER + offset + header - UDP,
                  data + header, bytes - header);
-    ip_header(n, f, s->udp_tx.mac, n->addr, s->udp_tx.dst, 17, bytes, s->udp_tx.id, flags);
+    ip_header(n, f, mac, n->addr, s->udp_tx.dst, 17, bytes, s->udp_tx.id, flags);
     offset += (uint16_t)bytes;
     if (offset == s->udp_tx.bytes)
         udp_finish_fragments(s);
@@ -513,8 +513,17 @@ static long udp_fragment(struct net *n, struct net_sock *s, uint8_t *f)
 static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
 {
     struct ss_kernel *k = &s->k;
-    if (s->udp_tx.offset)
-        return udp_fragment(n, s, f);
+    uint8_t mac[6];
+    if (s->udp_tx.offset) {
+        /* DHCP can change the gateway between fragments without changing our address. */
+        int hop = net_lwip_next_hop(n, s->udp_tx.dst, mac);
+        if (hop > 0)
+            return udp_fragment(n, s, f, mac);
+        if (!hop)
+            return -1;
+        n->stats.unroutable++;
+        udp_finish_fragments(s);
+    }
     while (k->tx_seen - k->tx_cons >= SS_RECORD_HEADER) {
         uint8_t h[SS_RECORD_HEADER];
         ss_ring_read(k->tx, k->tx_size, k->tx_cons, h, sizeof h);
@@ -527,7 +536,6 @@ static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
         }
         if (!addr)
             addr = s->raddr, port = s->rport;
-        uint8_t mac[6];
         int hop = addr && port ? net_lwip_next_hop(n, addr, mac) : -1;
         if (hop == 0)
             return -1;
@@ -560,8 +568,7 @@ static long udp_frame(struct net *n, struct net_sock *s, uint8_t *f)
             s->udp_tx.dst = addr;
             s->udp_tx.bytes = bytes;
             s->udp_tx.id = id;
-            memcpy(s->udp_tx.mac, mac, 6);
-            return udp_fragment(n, s, f);
+            return udp_fragment(n, s, f, mac);
         }
         ip_header(n, f, mac, n->addr, addr, 17, bytes, id, 0);
         k->tx_cons += SS_RECORD_HEADER + len;

@@ -662,6 +662,22 @@ static void test_udp_fragments(void)
     uint32_t pseudo = (ADDR >> 16) + (ADDR & 0xffff) + (GW >> 16) + (GW & 0xffff) + 17 + sizeof dgram;
     CHECK(stcp_csum_fold(stcp_csum_add(pseudo, dgram, sizeof dgram)) == 0);
 
+    /* A new gateway takes over while the device is full. Resolve it before sending the tail. */
+    nframes = 0;
+    room = 1;
+    CHECK(ss_sock_sendto(&a, 0xc6336401u, 5001, payload, 1500) == 1500);
+    net_pass(net, 1002);
+    CHECK(nframes == 1 && rd16(frames[0] + 20) == 0x2000);
+    id = rd16(frames[0] + 18);
+    net_set_address(net, ADDR, 0xffffff00u, GW + 1);
+    nframes = 0;
+    room = 64;
+    net_pass(net, 1002);
+    CHECK(nframes == 1 && rd16(frames[0] + 12) == 0x0806 && rd32(frames[0] + 38) == GW + 1);
+    arp_reply_from(GW + 1, 1002);
+    net_pass(net, 1002);
+    CHECK(nframes == 2 && rd16(frames[1] + 18) == id && rd16(frames[1] + 20) == 1480 / 8);
+
     /* The device stalls after one fragment. The address returns before output resumes. */
     nframes = 0;
     room = 1;
