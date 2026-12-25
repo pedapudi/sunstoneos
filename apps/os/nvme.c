@@ -78,11 +78,20 @@ static struct {
 } drive;
 
 static void nvme_note(unsigned step,uint32_t detail){if(!drive.info.fault){drive.info.fault=step;drive.info.fault_detail=detail;}}
-static uint32_t rd(unsigned r){return os_owner_rd(drive.bar+r);}
-static void wr(unsigned r,uint32_t v){os_owner_wr(drive.bar+r,v);}
+static uint32_t rd(unsigned r){return os_pcie_port_up()?os_owner_rd(drive.bar+r):UINT32_MAX;}
+static int wr(unsigned r,uint32_t v)
+{
+    if(!os_pcie_port_up())return 0;
+    os_owner_wr(drive.bar+r,v);
+    return 1;
+}
 static uint32_t physical(const void *p){return (uint32_t)(uintptr_t)p;}
 static uint8_t *page(unsigned i){return drive.control+(size_t)i*PAGE;}
-static void doorbell(unsigned index,uint16_t value){wr(0x1000u+index*drive.stride,value);}
+static int doorbell(unsigned index,uint16_t value)
+{
+    if(wr(0x1000u+index*drive.stride,value))return 1;
+    drive.hung=1;nvme_note(N_PORT,0);return 0;
+}
 static int settled(unsigned r,uint32_t mask,uint32_t value,uint64_t us)
 {return os_pcie_settled(drive.bar+r,mask,value,os_owner_now_us()+us);}
 
@@ -99,7 +108,7 @@ static int run(unsigned y,uint32_t command[16])
     command[0]|=(uint32_t)drive.cid<<16;
     for(unsigned i=0;i<16;++i)q->sq[q->tail*16u+i]=command[i];
     q->tail=(uint16_t)((q->tail+1u)%ENTRIES);
-    doorbell(2u*y,q->tail);            /* the write's leading DSB orders the entry before the doorbell */
+    if(!doorbell(2u*y,q->tail))return 0;            /* the write's leading DSB orders the entry before the doorbell */
     if(!os_owner_wait(completed,q,os_owner_now_us()+(y?IO_US:ADMIN_US))){
         drive.hung=1;nvme_note(N_TIMEOUT,command[0]&0xffu);return 0;}
     /* The entry, then the data it completes. The drive writes both from the outer shareable domain, which an acquire fence
@@ -116,7 +125,7 @@ static int run(unsigned y,uint32_t command[16])
     ++drive.cid;
     q->head=(uint16_t)((q->head+1u)%ENTRIES);
     if(!q->head)q->phase^=1u;
-    doorbell(2u*y+1u,q->head);
+    if(!doorbell(2u*y+1u,q->head))return 0;
     const uint32_t status=dw3>>17;
     if(status){drive.info.status=status;return 0;}
     return 1;
@@ -139,12 +148,14 @@ int os_nvme_stop(void)
         /* Delete the I/O submission queue, then its completion queue (NVMe Base 3.5.3). */
         if(!admin(0x00,0,NULL,1,0)||!admin(0x04,0,NULL,1,0))ok=0;
     }
-    if(drive.bar&&os_pcie_port_up()&&(rd(CSTS)&CSTS_RDY)){
+    const uint32_t status=drive.bar?rd(CSTS):0;
+    if(status!=UINT32_MAX&&(status&CSTS_RDY)){
         wr(CC,(rd(CC)&~(3u<<14))|CC_SHN_NORMAL);
         if(!settled(CSTS,CSTS_SHST,CSTS_SHST_DONE,drive.shutdown_us)){nvme_note(N_SHUTDOWN,rd(CSTS));ok=0;}
     }
     /* Port close disables INTx and checks the result before asserting reset. */
-    if(os_pcie_port_up())os_pcie_command(0);
+    os_pcie_command(0);
+    if(drive.bar&&(status==UINT32_MAX||!os_pcie_port_up())){nvme_note(N_PORT,0);ok=0;}
     drive.open=0;drive.hung=0;drive.bar=0;
     /* A failed port close can leave DMA active. Keep both allocations until reboot
      * even if the failure occurred after reset during lease release. */

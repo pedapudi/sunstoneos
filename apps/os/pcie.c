@@ -125,7 +125,7 @@
 #define FIRST_STEP_US 100u
 
 enum fault { F_NONE, F_PARENT, F_CLOCK, F_SERDES, F_PINS, F_RESET, F_PHY, F_ROOT, F_ATU, F_READY, F_CLOSE, F_BAR, F_GIC,
-    F_BUSY, F_RAIL };
+    F_BUSY, F_RAIL, F_LINK };
 /* The longest call of the port itself is the open (device-owner.h bound_us): the leases of the rail, the clock and the pins
  * and the stop that returns them, the register-lock updates of the SERDES, the PHY's lock, the 100 ms of slot power and the
  * 100 ms of PERST# hold, the link's training wait and the device's readiness wait (1 s each), the first configuration wait
@@ -160,8 +160,13 @@ void os_pcie_irq(void)
 static void note(unsigned step,uint32_t detail){if(!port.info.fault){port.info.fault=step;port.info.fault_detail=detail;}}
 int os_pcie_settled(uintptr_t address,uint32_t mask,uint32_t value,uint64_t until)
 {
+    const int endpoint=address>=MEM&&address<MEM+MEM_BYTES;
     for(uint64_t step=FIRST_STEP_US;;step*=2){
-        if((os_owner_rd(address)&mask)==value)return 1;
+        if(endpoint&&!os_pcie_port_up())return 0;
+        const uint32_t status=os_owner_rd(address);
+        /* A missing completion can read as all ones, including CSTS.RDY. */
+        if(endpoint&&status==UINT32_MAX)return 0;
+        if((status&mask)==value)return 1;
         const uint64_t now=os_owner_now_us();
         if(now>=until)return 0;
         os_owner_sleep_us(step<until-now?step:until-now);
@@ -333,9 +338,12 @@ static int atu(unsigned r,uint32_t type,uint32_t cpu,uint32_t bytes,uint32_t tar
 }
 static int config_target(unsigned function)
 {
-    if(port.cfg_function==function)return 1;
-    if(!atu(0,ATU_CFG0,CFG,4096,BUS1|function<<16))return 0;
-    port.cfg_function=function;return 1;
+    if(!port.open)return 0;
+    if(port.cfg_function!=function){
+        if(!atu(0,ATU_CFG0,CFG,4096,BUS1|function<<16))return 0;
+        port.cfg_function=function;
+    }
+    return os_pcie_port_up();
 }
 
 int os_pcie_port_open(void)
@@ -373,32 +381,42 @@ int os_pcie_port_open(void)
     os_owner_wr(DBI+0x80c,width_speed|B(17));
     (void)os_pcie_settled(DBI+0x80c,B(17),0,released+READY_US);
     os_owner_sleep_us(CONFIG_WAIT_US);
-    if(!config_target(0)){(void)stop();return -1;}
-    uint32_t id=os_owner_rd(CFG);
+    port.open=1;
+    uint32_t id=os_pcie_config_read(0);
     for(uint64_t step=FIRST_STEP_US;(id&0xffffu)==0xffffu||(id&0xffffu)==1u;step*=2){
         /* FFFFh no successful completion yet, 0001h a Configuration Request Retry Status (PCIe Base 6.6.1). */
         const uint64_t now=os_owner_now_us();
-        if(now>=released+READY_US){note(F_READY,id);(void)stop();return -1;}
+        if(port.info.fault||now>=released+READY_US){note(F_READY,id);(void)stop();return -1;}
         os_owner_sleep_us(step<released+READY_US-now?step:released+READY_US-now);
-        id=os_owner_rd(CFG);
+        id=os_pcie_config_read(0);
     }
     if(!(id&0xffffu)){note(F_READY,id);(void)stop();return -1;}
     port.info.ready_us=(uint32_t)(os_owner_now_us()-released);
     const uint32_t status=os_owner_rd(DBI+port.root_cap+0x10)>>16;
     port.info.vendor=(uint16_t)id;port.info.device=(uint16_t)(id>>16);
-    port.info.class_revision=os_owner_rd(CFG+0x08);
-    port.info.header_type=(uint8_t)(os_owner_rd(CFG+0x0c)>>16);
+    port.info.class_revision=os_pcie_config_read(0x08);
+    port.info.header_type=(uint8_t)(os_pcie_config_read(0x0c)>>16);
     port.info.speed=(uint8_t)(status&15u);port.info.width=(uint8_t)((status>>4)&0x3fu);
-    if(!atu(1,ATU_MEM,MEM,MEM_BYTES,MEM)){(void)stop();return -1;}
-    port.info.attached=1;port.open=1;port.next_bar=MEM;
+    if(!port.open||!atu(1,ATU_MEM,MEM,MEM_BYTES,MEM)){(void)stop();return -1;}
+    port.info.attached=1;port.next_bar=MEM;
     return 1;
 }
-int os_pcie_port_up(void){return port.open;}
+/* A retrained link does not establish that the endpoint still owns the same queues.
+ * After either layer drops, require reset and enumeration before the next access. */
+int os_pcie_port_up(void)
+{
+    if(!port.open)return 0;
+    const uint32_t link=os_owner_rd(LINK);
+    if((link&3u)==3u)return 1;
+    port.open=0;port.info.attached=0;
+    note(F_LINK,link);
+    return 0;
+}
 int os_pcie_port_close(void){return stop()?1:-1;}
 uint32_t os_pcie_config_read(unsigned offset)
-{return port.open&&config_target(0)?os_owner_rd(CFG+offset):UINT32_MAX;}
-void os_pcie_config_write(unsigned offset,uint32_t value){if(port.open&&config_target(0))os_owner_wr(CFG+offset,value);}
-void os_pcie_command(uint16_t value){if(port.open&&config_target(0))os_owner_wr16(CFG+4,value);}
+{return config_target(0)?os_owner_rd(CFG+offset):UINT32_MAX;}
+void os_pcie_config_write(unsigned offset,uint32_t value){if(config_target(0))os_owner_wr(CFG+offset,value);}
+void os_pcie_command(uint16_t value){if(config_target(0))os_owner_wr16(CFG+4,value);}
 /* PCI Local Bus 3.0 6.2.5.1: with decode off, all ones written to a BAR read back with the size's low bits clear. Each
  * BAR is placed at its natural alignment after the previous one, inside the window. */
 int os_pcie_bar(unsigned index,uintptr_t *base,uint32_t *bytes)
@@ -456,7 +474,7 @@ static int config_op(void *p)
 {
     const struct config_args *a=p;
     if(!port.open||a->function>7||(a->function&&!(port.info.header_type&0x80u))||a->offset>4092||(a->offset&3))return -1;
-    if((os_owner_rd(LINK)&3u)!=3u||!config_target(a->function))return -1;
+    if(!config_target(a->function))return -1;
     *a->value=os_owner_rd(CFG+a->offset);
     return 1;
 }

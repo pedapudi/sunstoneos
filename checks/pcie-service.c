@@ -442,10 +442,12 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 }
 uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
+static int disconnect_on_wait;
 /* Only the NVMe completions wait here: each must have been woken by the port's interrupt. */
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 {
     if(ready(context)){assert(notified);notified=0;return 1;}
+    if(disconnect_on_wait)device=ABSENT;
     now_us=until;return ready(context);
 }
 void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&os_pcie_owner);notified=1;}
@@ -511,7 +513,7 @@ int os_owner_pins_write(const struct a733_pin_lease_banked *l,unsigned bank,uint
         perst_high=1;perst_high_at=now_us;
     }else{
         if(perst_high&&inject(ASSERT_PERST))return 0;
-        if(perst_high){assert(!ep_command);perst_low_at=now_us;}
+        if(perst_high){assert(!ep_command||port.info.fault==F_LINK);perst_low_at=now_us;}
         perst_high=0;training_at=link_at=0;nvme_reset();
     }
     return 1;
@@ -654,6 +656,17 @@ static void nvme_checks(void)
         completion=MATCH;
     }
 
+    /* A lost link stays unusable even if the device reappears with stale queues. */
+    assert(ss_nvme_open(1)==1);
+    device=ABSENT;
+    uint32_t value;
+    assert(ss_pcie_config_read(0,0,&value)==-1);
+    device=ATTACHED;
+    cmd=commands;
+    assert(ss_nvme_read(0,1,out,&done)==-1&&done==0&&commands==cmd);
+    assert(port.info.fault==F_LINK&&!port.info.attached&&drive.info.fault==N_PORT);
+    nvme_closed();
+
     /* A drive that stops answering: the command's bound passes, the drive is shut down and the port reset. */
     assert(ss_nvme_open(1)==1);
     nv.stall=1;const uint64_t t=now_us;
@@ -718,7 +731,7 @@ static void nvme_checks(void)
 
 /* Each terminal fault starts with the same closed service. A child keeps its
  * leases and mappings until exit, just as the owner keeps them until reboot. */
-enum session { PORT_ONLY, DRIVE, EMPTY_SLOT };
+enum session { PORT_ONLY, DRIVE, EMPTY_SLOT, LOST_DRIVE };
 static void failed_stop(enum session session,enum stop_error error,unsigned step,uint32_t detail)
 {
     const pid_t child=fork();
@@ -730,12 +743,20 @@ static void failed_stop(enum session session,enum stop_error error,unsigned step
     }
     nvme_closed();
     assert(!faults&&!pending);
+    const int has_drive=session==DRIVE||session==LOST_DRIVE;
     if(session==EMPTY_SLOT)device=ABSENT;
-    else if(session==DRIVE)assert(ss_nvme_open(1)==1);
+    else if(has_drive)assert(ss_nvme_open(1)==1);
     else assert(ss_pcie_open()==1);
     uint8_t *control=drive.control,*data=drive.data;
     pending=error;
-    assert((session==EMPTY_SLOT?ss_pcie_open():ss_pcie_close())==-1);
+    if(session==LOST_DRIVE){
+        /* The link drops with a read outstanding. PERST# fails while bus mastering remains enabled. */
+        uint8_t out[512];uint32_t done;
+        nv.stall=disconnect_on_wait=1;
+        assert(ss_nvme_read(0,1,out,&done)==-1&&done==0);
+        assert(device==ABSENT&&drive.info.fault==N_TIMEOUT&&drive.retained&&ep_command==6);
+        assert(ctl.sq[1].head!=ctl.sq[1].tail);
+    }else assert((session==EMPTY_SLOT?ss_pcie_open():ss_pcie_close())==-1);
     assert(!pending&&faults==1&&fault_step==step&&port.info.fault_detail==detail);
     assert(!port.open&&!drive.open);
     assert(perst_high==(error==DISABLE_IRQ||error==ASSERT_PERST));
@@ -754,7 +775,7 @@ static void failed_stop(enum session session,enum stop_error error,unsigned step
     assert(faults==1&&rail_held&&port.rail.id);
     assert(clock_held==(error!=RELEASE_RAIL)&&!!port.clock.id==clock_held);
     assert(perst_leased==(error!=RELEASE_CLOCK&&error!=RELEASE_RAIL)&&!!port.perst.id==perst_leased);
-    assert(live_allocations==(session==DRIVE?2u:0u)&&drive.control==control&&drive.data==data);
+    assert(live_allocations==(has_drive?2u:0u)&&drive.control==control&&drive.data==data);
     _exit(0);
 }
 
@@ -844,6 +865,7 @@ int main(void)
     failed_stop(PORT_ONLY,DISABLE_IRQ,F_GIC,0);
     failed_stop(DRIVE,DISABLE_IRQ,F_GIC,0);
     failed_stop(DRIVE,ASSERT_PERST,F_PINS,1);
+    failed_stop(LOST_DRIVE,ASSERT_PERST,F_LINK,0);
     failed_stop(DRIVE,RESET_PORT,F_RESET,PCIE_BGR);
     failed_stop(DRIVE,RELEASE_PINS,F_CLOSE,1);
     failed_stop(DRIVE,RELEASE_CLOCK,F_CLOSE,2);
