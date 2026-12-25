@@ -817,10 +817,6 @@ void sunstone_dhcp_sent(unsigned type, int sent)
 void sunstone_dhcp_received(unsigned type)
 {
     dhcp_trace(type, false);
-    /* A renewal can change the route without changing our address. Parked
-     * flows look up their next hop during output, after lwIP applies the ACK. */
-    if (type == DHCP_ACK && g_net->addr)
-        net_arp_changed(g_net);
 }
 
 static err_t link_output(struct netif *netif, struct pbuf *p)
@@ -1306,6 +1302,10 @@ int sunstone_dhcp_dns_commit(void)
     }
     sunstone_dhcp_dns_discard();
     sunstone_dns_set_servers(servers, used);
+    /* lwIP now accepts the ACK. A renewal can change the route without changing
+     * our address. Parked flows retry after lwIP binds the lease, during output. */
+    if (g_net->addr)
+        net_arp_changed(g_net);
     return 1;
 }
 
