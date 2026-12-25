@@ -145,6 +145,17 @@ int npu_runtime_queue_ungate(struct npu_runtime_queue *q)
     npu_runtime_queue_unlock(saved);
     return ready;
 }
+#if configSS_LOCAL_TIMERS
+static void job_alarm(void *cookie);
+static void arm_job(struct npu_runtime_queue *q)
+{
+    /* Keep the earlier alarm across short jobs to avoid a timer write
+     * on every submission. It will check the then-current head. */
+    const uint64_t expiry = q->started + q->timeout_ticks;
+    if ((!q->alarm_ticks || expiry < q->alarm_ticks) && ss_kernel_device_alarm(expiry, job_alarm, q))
+        q->alarm_ticks = expiry;
+}
+#endif
 static int start(void *cookie, const struct a733_npu_command *c, uint64_t timeout)
 {
     struct npu_runtime_queue *q = cookie;
@@ -155,10 +166,13 @@ static int start(void *cookie, const struct a733_npu_command *c, uint64_t timeou
     }
     q->timeout_ticks = timeout * q->frequency / 1000000;
     if (!q->timeout_ticks) return 0;
+    q->started = ticks();
+#if configSS_LOCAL_TIMERS
+    if (q->power.initialized) arm_job(q);
+#endif
     /* A warm job can expire before the next busy alarm. A start in
      * the completion handler uses the IRQ notification path below. */
-    if (q->power.initialized && timeout < q->power.part->delay_us) q->power_rearm = 1;
-    q->started = ticks();
+    if (!q->alarm_ticks && q->power.initialized && timeout < q->power.part->delay_us) q->power_rearm = 1;
     q->power_resume_irq = 0;
     const uintptr_t base = q->runtime->native.registers;
     /* VIPLite vip_drv_hardware.c:882-893: address, full barrier, fetch word.
@@ -425,11 +439,11 @@ static void power_failed(struct npu_runtime_queue *q)
     sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU),
         q->power.failure.site | q->power.failure.phase << 16, SUNSTONE_CRUMB_HERE());
 }
-/* The interrupt checks a job's time when the job ends (complete). A job that never ends raises none, so the owner, which
- * wakes while the device is busy, fails the queue once that time is over; the caller holds the queue lock. */
+/* With local IRQs masked, head, started and timeout_ticks always refer
+ * to the same job. Keep the head and its DMA buffers on failure. */
 static int job_overdue(struct npu_runtime_queue *q, uint64_t now)
 {
-    if (!q->queue.head || atomic_load_explicit(&q->queue.failed, memory_order_acquire) ||
+    if (q->alarm_ticks || !q->queue.head || atomic_load_explicit(&q->queue.failed, memory_order_acquire) ||
         now - q->started < q->timeout_ticks) return 0;
     atomic_store_explicit(&q->queue.failed, 1, memory_order_release);
     atomic_store_explicit(&q->runtime->service.signals->runtime_failed, 1, memory_order_release);
@@ -437,6 +451,23 @@ static int job_overdue(struct npu_runtime_queue *q, uint64_t now)
     sunstone_crumb_fail(SUNSTONE_CRUMB_FAIL_SITE(NPU), (uint32_t)(now - q->started), SUNSTONE_CRUMB_HERE());
     return 1;
 }
+#if configSS_LOCAL_TIMERS
+static void job_alarm(void *cookie)
+{
+    struct npu_runtime_queue *q = cookie;
+    q->alarm_ticks = 0;
+    if (!q->queue.head || atomic_load_explicit(&q->queue.failed, memory_order_acquire)) return;
+    if (!job_overdue(q, ticks())) {
+        arm_job(q);
+        return;
+    }
+    /* Publish failure to the producer even if neither owner can run. */
+    BaseType_t woken = pdFALSE;
+    if (q->progress_from_isr) q->progress_from_isr(q->progress_cookie, &woken);
+    vTaskNotifyGiveFromISR(q->task, &woken);
+    portYIELD_FROM_ISR(woken);
+}
+#endif
 /* A busy device, an idle device before its delay and a transiently non-quiet
  * interrupt controller each leave the owner an alarm; none polls the device. */
 #define QUIET_RETRY_US UINT64_C(1000)
@@ -480,7 +511,7 @@ static void power_owner(void *argument)
                 notify_ready = 1;
             } else if (!power_idle(q)) {
                 deadline = ticks_to_us(q, now) + delay_us;
-                if (q->queue.head) {
+                if (q->queue.head && !q->alarm_ticks) {
                     const uint64_t expiry = ticks_to_us(q, q->started + q->timeout_ticks);
                     if (expiry < deadline) deadline = expiry;
                 }
@@ -524,8 +555,6 @@ static void power_owner(void *argument)
 int npu_runtime_queue_power_start(struct npu_runtime_queue *q,
                                  const struct npu_runtime_queue_power_config *config)
 {
-    /* The owner must outrank the producer on the route core; the caller
-     * guarantees that, because the kernel build does not query priorities. */
     if (!owner(q) || !config || !config->part || config->enabled > 1 || config->strict > 1 ||
         !config->quiet || !config->priority || config->priority >= configMAX_PRIORITIES ||
         q->power.initialized || q->power_task || q->queue.head ||
@@ -577,6 +606,12 @@ int npu_runtime_queue_return(struct npu_runtime_queue *q)
     if (!owner(q) || !npu_queue_idle(&q->queue)) return -1;
     if (q->power.initialized) {
         const uint64_t stop_saved = npu_runtime_queue_lock();
+#if configSS_LOCAL_TIMERS
+        if (q->alarm_ticks) {
+            ss_kernel_device_alarm(UINT64_MAX, job_alarm, q);
+            q->alarm_ticks = 0;
+        }
+#endif
         q->power_stop = 1;
         npu_runtime_queue_unlock(stop_saved);
         xTaskNotifyGive(q->power_task);

@@ -264,8 +264,8 @@ static int open_queue(void *unused,unsigned depth)
     for(unsigned i=0;i<rt->slots;++i)
         if(!npu_queue_register(&direct.queue,&commands[i],&rt->commands[i+1]))return QFAIL(0x70b);
     /* The idle NPU's clocks are gated after 10 ms without a job and ungated by the next doorbell
-     * (docs/designs/npu-idle-power-owner.md). The owner runs on this core at the OS NPU client's priority: a producer above
-     * it that never blocks only delays the gate. */
+     * (docs/designs/npu-idle-power-owner.md). The local one-shot timer enforces job deadlines
+     * even when a higher-priority application delays the idle gate. */
     const struct npu_runtime_queue_power_config power={.part=&a733_npu_idle_part,.enabled=1,.strict=0,.priority=OS_PRIORITY_NPU_POWER,
         .quiet=npu_application_irq_quiet};
     if(npu_runtime_queue_power_start(&direct,&power)!=1)return QFAIL(0x70e);
@@ -348,9 +348,8 @@ static void cache_complete(void *unused)
      * producer publishes a job or regains access to the outputs. */
     CPU_DSB();
 }
-/* FreeRTOS task notifications can unmask interrupts. Defer the wake until
- * after ERET. Waiting for the first completion would leave a stalled job
- * without a deadline because the gated owner has no alarm. */
+/* The one-shot job timer arms inside start(). Wake the idle gate owner
+ * after ERET because a FreeRTOS notification can unmask interrupts. */
 enum { REARM_AFTER_RESUME = 2 };
 static int dispatch_masked(void)
 {

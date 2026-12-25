@@ -265,7 +265,7 @@ struct ssKernelCPU {
     bool slice_active, idle_marked, control_seen_dirty;
     uint8_t pull_targets_local;
     uint8_t object_mask, o_mask, control_open_mask;
-    uint8_t pad_hot;
+    bool device_armed;
     uint16_t preempt, object_depth, critical_depth, suspend_depth, isr_depth;
     /* The per-object lock domain (SS_OBJECT_SLOTS). o_depth counts the holds of the task-side lock (critical sections
      * and suspensions), o_critical the critical sections, o_suspend the suspensions and o_isr the interrupt-side regions.
@@ -304,6 +304,11 @@ struct ssKernelCPU {
     /* Idle pull. pull_targets: CPUs that a ready migratable task here may move to.
      * pull_requests: idle CPUs that asked this owner for work. */
     _Atomic uint64_t pull_targets, pull_requests;
+#if configSS_LOCAL_TIMERS
+    uint64_t device_at;
+    void (*device_expire)(void *);
+    void *device_cookie;
+#endif
 };
 _Static_assert(offsetof(struct ssKernelCPU, yield_tail) / SS_CACHE_LINE ==
                (offsetof(struct ssKernelCPU, timer_armed) + sizeof(uint64_t) - 1) / SS_CACHE_LINE,
@@ -1722,6 +1727,7 @@ static inline uint64_t ssKernelLocalCompareWithEpoch(const struct ssKernelCPU *c
             compare = epoch + (slice - configINITIAL_TICK_COUNT) * ssKernelTimebase.period;
     }
     if (ss_deadline_next(&cpu->deadlines, &next) && next < compare) compare = next;
+    if (cpu->device_armed && cpu->device_at < compare) compare = cpu->device_at;
     return compare;
 }
 
@@ -1741,8 +1747,29 @@ static inline void ssKernelLocalProgram(unsigned c, struct ssKernelCPU *cpu,
     cpu->timer_armed = compare;
 }
 
+int ss_kernel_device_alarm(uint64_t counter, void (*expire)(void *), void *cookie)
+{
+    const unsigned c = ssKernelCPUId();
+    struct ssKernelCPU *cpu = &ssKernelCPUs[c];
+    if (!ssKernelUsesLocalTimer(c) || !ssKernelCounterKeys()) return 0;
+    /* A leaf SVC retains its caller's EL0 tag in TPIDRRO_EL0. Read
+     * the actual IRQ mask here, since this interface is EL1-only. */
+    uint64_t daif;
+    __asm__ volatile("mrs %0, daif" : "=r"(daif));
+    configASSERT((daif & 0x80) && expire &&
+                 (!cpu->device_armed || (cpu->device_cookie == cookie && cpu->device_expire == expire)));
+    cpu->device_armed = counter != UINT64_MAX;
+    cpu->device_at = counter;
+    cpu->device_expire = expire;
+    cpu->device_cookie = cookie;
+    /* A later key or cancellation can leave one early interrupt. */
+    if (counter < cpu->timer_armed)
+        ssKernelLocalProgram(c, cpu, counter, cpu->timer_armed == UINT64_MAX);
+    return 1;
+}
+
 /* Verify and synchronize hardware CNTP registers at EL1 against
- * min(deadlines, slice). Used on idle-bound paths (switching to idle,
+ * the earliest task, slice or device deadline. Used on idle-bound paths (switching to idle,
  * returning to idle from a serviced IRQ exit, and CPU0 active idle before
  * WFI) so hardware drift cannot leave a sleeping CPU without an alarm.
  * Returns the computed compare (UINT64_MAX when idle). */
@@ -1795,7 +1822,7 @@ static inline void ssKernelTimerFinish(unsigned c, struct ssKernelCPU *cpu, bool
         return;
     }
     if (__builtin_expect(
-            !cpu->deadline_count && !cpu->slice_active &&
+            !cpu->deadline_count && !cpu->slice_active && !cpu->device_armed &&
             cpu->timer_armed == UINT64_MAX, 1)) {
         if (__builtin_expect(cpu->timer_deferred, 0)) cpu->timer_deferred = false;
         return;
@@ -1847,6 +1874,11 @@ SS_WAKE_HOT void ss_kernel_local_timer_irq(void)
         cpu->timer_deferred = true;
     } else if (__builtin_expect(cpu->control_draining, 0)) {
         cpu->timer_deferred = true;
+    }
+    /* Dispatch last. A FromISR notification can unmask IRQs. */
+    if (cpu->device_armed && cpu->device_at <= ssKernelKeyNow()) {
+        cpu->device_armed = false;
+        cpu->device_expire(cpu->device_cookie);
     }
 }
 #endif

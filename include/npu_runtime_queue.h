@@ -30,7 +30,7 @@ struct npu_runtime_queue {
     struct npu_runtime *runtime;
     struct npu_service_direct direct;
     TaskHandle_t task;
-    uint64_t started, timeout_ticks, frequency, observed;
+    uint64_t started, timeout_ticks, frequency, observed, alarm_ticks;
 #ifdef SUNSTONE_NPU_QUEUE_TIMING
     uint64_t irq_cpu_ticks;
 #endif
@@ -68,7 +68,8 @@ struct npu_runtime_queue {
 };
 int npu_runtime_queue_claim(struct npu_runtime_queue *, struct npu_runtime *);
 /* Claim and bulk registration precede this optional call. The static EL1
- * power owner runs on the IRQ core above the producer's priority. Default
+ * power owner runs on the IRQ core. Without a local one-shot timer it must
+ * outrank the producer to enforce the job timeout. Default
  * queues create no owner and remain on. The owner remains parked after return
  * because the shared deadline registry retains its task identity. */
 int npu_runtime_queue_power_start(struct npu_runtime_queue *, const struct npu_runtime_queue_power_config *);

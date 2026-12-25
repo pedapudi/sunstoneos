@@ -37,9 +37,12 @@ extern bool ss_kernel_test_move(TaskHandle_t task, unsigned cpu);
 extern uint32_t qemu_smp_timer_irqs[configNUMBER_OF_CORES];
 extern uint32_t qemu_smp_sgi_irqs[configNUMBER_OF_CORES];
 
+extern void npu_busy_peer(void);
+extern void npu_lost_irq(void *);
+extern void npu_timeout_check(TaskHandle_t, TaskHandle_t);
 enum phase {
     START, FUTURE, DUE, MANDATORY_FRAME, CPU1_DESYNC, REMOTE_SELECT_IDLE,
-    IDLE_CONTROL_WAKE, IDLE_SERVICE_EXPIRED
+    IDLE_CONTROL_WAKE, IDLE_SERVICE_EXPIRED, NPU_TIMEOUT
 };
 static volatile enum phase phase;
 static bool injected, early_finished, hold_finished, slept_future;
@@ -279,6 +282,7 @@ static void cpu1_waiter(void *unused)
     for (;;) {
         require(ulTaskNotifyTake(pdTRUE, portMAX_DELAY) == 1, "cpu1 waiter trigger");
         require(portGET_CORE_ID() == 1, "cpu1 waiter not on CPU1");
+        if (phase == NPU_TIMEOUT) npu_busy_peer();
         xTaskNotifyGive((TaskHandle_t)&cpu1_corruptor_tcb);
         require(ss_kernel_notify_take_until(0, cpu1_key) == 2, "cpu1 wait did not expire");
         __atomic_store_n(&cpu1_woke, 1, __ATOMIC_RELEASE);
@@ -500,6 +504,8 @@ static void wait_at_idle(void *unused)
             __atomic_load_n(&expired, __ATOMIC_RELAXED) == 11,
             "idle-service expiry phase did not exercise service window");
 
+    phase = NPU_TIMEOUT;
+    npu_timeout_check((TaskHandle_t)&cpu1_corruptor_tcb, (TaskHandle_t)&cpu1_waiter_tcb);
     platform_puts("PASS idle timer: low-word rollover, counter catch-up, deferred PPI30, mandatory-frame expiry, CPU0/CPU1 desync repair, remote idle-select wake and active-idle service wake\n");
     platform_exit(0);
 }
@@ -524,7 +530,7 @@ static void hold_preemption(void *unused)
 BaseType_t npu_service_task_privileged(TaskFunction_t entry, void *argument)
 {
     (void)argument;
-    return entry == hold_preemption || entry == cpu1_corruptor ||
+    return entry == npu_lost_irq || entry == hold_preemption || entry == cpu1_corruptor ||
            ss_kernel_active_idle_entry(entry);
 }
 

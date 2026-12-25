@@ -143,7 +143,7 @@ apply_build_patch("${smp_build}/port-idle-timer.c" "${smp_build}/port.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/patches/freertos-smp-privileged.patch")
 add_executable(scheduler-idle-timer-qemu EXCLUDE_FROM_ALL
   platform/qemu-smp/start.S platform/qemu-smp/platform.c runtime/memory.c
-  checks/scheduler-idle-timer-qemu.c
+  checks/scheduler-idle-timer-qemu.c checks/npu-idle-queue-qemu.c drivers/npu/npu_queue.c drivers/npu/npu_idle.c
   "${smp_build}/tasks.c" "${FREERTOS_DIR}/queue.c" "${FREERTOS_DIR}/list.c"
   "${smp_build}/port-idle-timer.c" "${smp_build}/portASM.S")
 target_include_directories(scheduler-idle-timer-qemu PRIVATE
