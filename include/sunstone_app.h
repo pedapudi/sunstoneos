@@ -11,7 +11,6 @@
  * files under /output/ (sunstone_storage.h). */
 #include <stddef.h>
 #include <stdint.h>
-#include "gpu_queue.h"
 #include "sunstone_npu_queue.h"
 #include "sunstone_cpu_topology.h"
 #include "sunstone_cpu_observation.h"
@@ -58,6 +57,7 @@ struct ss_span {
 /* ss_main_core when the main task may run on any of several cores (ss_main_task). */
 #define SS_MAIN_CORE_ANY 0xffffffffu
 
+struct gpu_queue_program;
 /* Optional composition of trusted GPU submitters in the application
  * image. Each peer runs on a distinct core outside the main affinity and
  * real-time reservation, including A76 cores omitted from the worker hint.

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "peer.h"
+#include "gpu_queue.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include <stdatomic.h>

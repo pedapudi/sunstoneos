@@ -1,7 +1,6 @@
 #ifndef SUNSTONE_GPU_QUEUE_TIMING_H
 #define SUNSTONE_GPU_QUEUE_TIMING_H
 #include <stdint.h>
-#include "gpu_queue.h"
 #ifdef SUNSTONE_GPU_NSI_PMU
 #include "a733_gpu_nsi_pmu.h"
 #endif
