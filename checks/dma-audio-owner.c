@@ -558,7 +558,7 @@ void os_owner_wr(uintptr_t a, uint32_t v)
         assert(ch < 16u);
         switch (ro) {
         case A733_DMA_REG_ENABLE:
-            if (!ch && !v && reject_disable) return;
+            if (!v && (reject_disable & BIT(ch))) return;
             hw_dma.ch[ch].enable = v & 1u;
             if (v & 1u) {
                 hw_dma.ch[ch].packages = !ch && inject_initial_package;
@@ -1300,6 +1300,8 @@ static void test_audio_fault_containment(void)
     assert(ss_capture_close() == -1 && !released_buffer);
     trigger_os_stop();
     assert(os_quiesce_result(&audio_quiesce) == OS_QUIESCE_FAULT);
+    assert(os_quiesce_result(&os_dma_owner.quiesce) == OS_QUIESCE_FAULT);
+    assert(a733_clock_token_status(&providers.shared.clocks, &dma.token) == A733_CLOCK_OK);
     assert(a733_clock_token_status(&providers.shared.clocks, &audio->local_token) == A733_CLOCK_OK);
     assert(a733_clock_token_status(&providers.shared.clocks, &audio->audio_token) == A733_CLOCK_OK);
     puts("PASS test 7: partial clock and DMA starts leave ch1 working, stuck ch0 fails shutdown");
@@ -1320,27 +1322,34 @@ static void test_dma_faults_and_stats_distinction(void)
     assert(ss_dma_owner_stats(&st) == 0); /* unadmitted: distinguishes "not available" from post-adoption failure */
     assert(svc_absent[OS_SERVICE_DMA] == 1);
 
-    /* 8b: Channel 1 copy timeout after adoption -> ch1 stops, DMA faults, stats still returns 1, contained quiesce. */
-    reset_all();
-    boot_services(1);
-    assert(ss_dma_open(&bufs) == 0);
-    pump_owner(4);
-    assert(ss_dma_open(&bufs) == 1);
-    inject_copy_stall = 1;
-    assert(ss_dma_submit(0, 0, bufs.bytes) == 0);
-    pump_owner(4);
-    assert(ss_dma_submit(0, 0, bufs.bytes) == 1);
-    assert(ss_dma_complete() == 0);
-    /* Advance past DMA0_COPY_TIMEOUT_US (500 ms). */
-    sim_now_us += DMA0_COPY_TIMEOUT_US + 1000u;
-    sim_wait_result = SUNSTONE_DEADLINE_EXPIRED;
-    pump_owner(4);
-    assert(os_dma0_is_failed() && ss_dma_complete() == -1);
-    assert(hw_dma.ch[1].enable == 0 && hw_irq_retired_flag == 1 && dma.token.id == 0);
-    assert(ss_dma_owner_stats(&st) == 1 && st.retired == 0);
-    assert(dma.contained == 1);
-    trigger_os_stop();
-    assert(os_quiesce_result(&os_dma_owner.quiesce) == OS_QUIESCE_DONE);
+    /* A timed-out copy may release DMA0 only if channel 1 drains. */
+    for (unsigned stuck = 0; stuck <= 1; ++stuck) {
+        reset_all();
+        boot_services(1);
+        assert(ss_dma_open(&bufs) == 0);
+        pump_owner(4);
+        assert(ss_dma_open(&bufs) == 1);
+        inject_copy_stall = 1;
+        reject_disable = stuck ? BIT(1) : 0;
+        assert(ss_dma_submit(0, 0, bufs.bytes) == 0);
+        pump_owner(4);
+        assert(ss_dma_submit(0, 0, bufs.bytes) == 1);
+        assert(ss_dma_complete() == 0);
+        sim_now_us += DMA0_COPY_TIMEOUT_US + 1000u;
+        sim_wait_result = SUNSTONE_DEADLINE_EXPIRED;
+        pump_owner(4);
+        assert(os_dma0_is_failed() && ss_dma_complete() == -1);
+        assert(ss_dma_owner_stats(&st) == 1 && st.retired == 0);
+        assert(hw_dma.ch[1].enable == stuck && dma.contained == !stuck);
+        if (stuck)
+            assert(a733_clock_token_status(&providers.shared.clocks, &dma.token) == A733_CLOCK_OK);
+        else
+            assert(hw_irq_retired_flag == 1 && dma.token.id == 0);
+        trigger_os_stop();
+        assert(os_quiesce_result(&os_dma_owner.quiesce) == (stuck ? OS_QUIESCE_FAULT : OS_QUIESCE_DONE));
+        if (stuck)
+            assert(a733_clock_token_status(&providers.shared.clocks, &dma.token) == A733_CLOCK_OK);
+    }
     puts("PASS test 8: DMA0 adoption refusal (unadmitted) and ch1 timeout containment (admitted)");
 }
 

@@ -379,17 +379,10 @@ static int dma_fault(unsigned step, uint32_t detail)
         const int ok = copy_shutdown(COPY_FAULT);
         os_audio_on_dma_fault();
         dma.up = 0;
-        if (dma.token.id) {
-            if (ok && verify_adopted() && dma_irq_retire() && os_owner_clock_release(&dma.token)) {
-                dma.contained = 1;
-            } else {
-                if (a733_clock_retain(&providers.shared.clocks, &dma.token) != A733_CLOCK_BUSY)
-                    dma.token = (struct a733_clock_token){0};
-                dma.contained = 0;
-            }
-        } else {
-            dma.contained = (unsigned)ok;
-        }
+        /* A channel that failed to drain still owns DMA0 and its parents.
+         * a733_clock_retain frees the slot, so keep the live token here. */
+        dma.contained = ok && (!dma.token.id ||
+            (verify_adopted() && dma_irq_retire() && os_owner_clock_release(&dma.token)));
         if (dma.contained) os_quiesce_contained(&os_dma_owner.quiesce);
         os_owner_fault(&os_dma_owner, step, detail);
         copy_finish_req(-1);
@@ -471,7 +464,7 @@ static int dma_close_all(void)
     } else if (os_dma0_is_failed() && !dma.contained) {
         ok = 0;
     }
-    if (!os_owner_clock_release(&dma.token)) ok = 0;
+    if (ok) ok = os_owner_clock_release(&dma.token);
     if (ok) atomic_store_explicit(&dma.copy_retired, 1, memory_order_release);
     return ok;
 }
