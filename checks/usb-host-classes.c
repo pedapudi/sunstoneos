@@ -1230,7 +1230,16 @@ int main(int argc,char **argv)
         }
         until_mounted();
         if(has("bus-self-tier")){read_sector();puts("PASS a self-powered hub below a bus-powered hub supplies a 500 mA storage leaf");return 0;}
-        hid_reports(leaf,1);puts("PASS bus-powered hub within its 500 mA budget serves a 100 mA full-speed keyboard");return 0;
+        hid_reports(leaf,1);
+        /* Both edges precede GET_STATUS. Only C_PORT_CONNECTION survives the bounce. */
+        unplug_child(root,1);replug_child(root,1);
+        for(unsigned i=0;i<60000&&hid_attached<2&&!n.failed;++i)poll();
+        assert(!n.failed&&hid_detached==1&&hid_attached==2&&disable_count==1&&leaf->configured);
+        unsigned inputs=generic_inputs;
+        ++leaf->hid_reports;
+        for(unsigned i=0;i<20000&&generic_inputs==inputs&&!n.failed;++i)poll();
+        assert(!n.failed&&generic_inputs>inputs);
+        puts("PASS bus-powered hub serves a 100 mA keyboard after a quick unplug and reconnect");return 0;
     }
     FAIL("unknown case %s",mode);
 }
