@@ -64,7 +64,7 @@
 /* The control pages: admin SQ and CQ, I/O SQ and CQ, identify, PRP list. */
 enum { P_ASQ, P_ACQ, P_IOSQ, P_IOCQ, P_IDENTIFY, P_LIST, P_COUNT };
 enum nvme_fault { N_NONE, N_PORT, N_CLASS, N_BAR, N_CAP, N_MEMORY, N_DISABLE, N_ENABLE, N_INTX, N_IDENTIFY, N_NAMESPACE,
-    N_FORMAT, N_QUEUES, N_COMMAND, N_TIMEOUT, N_SHUTDOWN, N_RELEASE, N_PCI_COMMAND };
+    N_FORMAT, N_QUEUES, N_COMMAND, N_TIMEOUT, N_SHUTDOWN, N_RELEASE, N_PCI_COMMAND, N_COMPLETION };
 
 struct queue { volatile uint32_t *sq, *cq; uint16_t tail, head; uint32_t phase; };
 static struct {
@@ -92,7 +92,7 @@ static int completed(void *context)
     return (q->cq[q->head*4u+3u]>>16&1u)==q->phase;
 }
 /* Submit one command on queue pair y and wait for its completion: 1 success; 0 failed (its status kept in
- * info.status) or timed out (the drive then counts as hung). */
+ * info.status), timed out or returned an unrelated completion. */
 static int run(unsigned y,uint32_t command[16])
 {
     struct queue *q=&drive.q[y];
@@ -108,11 +108,17 @@ static int run(unsigned y,uint32_t command[16])
     __asm__ volatile("dmb oshld" ::: "memory");
 #endif
     const uint32_t dw3=q->cq[q->head*4u+3u];
+    /* A completion for another submission queue or command leaves our DMA outstanding.
+     * Stop as on timeout before reusing either the queue or the data buffer. */
+    const uint32_t sqid=q->cq[q->head*4u+2u]>>16,cid=dw3&0xffffu;
+    if(sqid!=y||cid!=drive.cid){
+        drive.hung=1;nvme_note(N_COMPLETION,sqid<<16|cid);return 0;}
+    ++drive.cid;
     q->head=(uint16_t)((q->head+1u)%ENTRIES);
     if(!q->head)q->phase^=1u;
     doorbell(2u*y+1u,q->head);
     const uint32_t status=dw3>>17;
-    if((dw3&0xffffu)!=drive.cid++||status){drive.info.status=status;return 0;}
+    if(status){drive.info.status=status;return 0;}
     return 1;
 }
 static int admin(uint8_t opcode,uint32_t nsid,const void *prp1,uint32_t cdw10,uint32_t cdw11)

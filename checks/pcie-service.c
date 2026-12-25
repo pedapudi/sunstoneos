@@ -100,6 +100,7 @@ static uint32_t link_status(void)
 static uint32_t class_revision=0x01080200u,bar_lo,bar_hi;
 static uint16_t ep_command;
 static unsigned master_requests;
+static enum { MATCH, WRONG_SQ, WRONG_CID } completion;
 static enum { COMMAND_OK, REFUSE_DECODE, REFUSE_MASTER, LOST_READBACK } command_error;
 #define BAR_BYTES 0x4000u
 struct mq { uint64_t base; uint32_t size, head, tail, phase, cqid, ien; int live; };
@@ -144,6 +145,8 @@ static void post(unsigned y,unsigned sqid,uint32_t cid,uint32_t status)
     assert(q->live&&(q->tail+1u)%q->size!=q->head);
     uint32_t *e=dma(q->base+16u*q->tail,16);
     e[0]=e[1]=0;e[2]=ctl.sq[sqid].head|sqid<<16;e[3]=cid|q->phase<<16|status<<17;
+    if(completion==WRONG_SQ)e[2]^=1u<<16;
+    if(completion==WRONG_CID)e[3]^=1u;
     if(++q->tail==q->size){q->tail=0;q->phase^=1u;}
 }
 static void identify(uint32_t cns,uint32_t nsid,uint8_t *page)
@@ -248,7 +251,7 @@ static void controller_wr(unsigned r,uint32_t v)
         if(!(v&1u)){const uint32_t aqa=ctl.aqa;const uint64_t asq=ctl.asq,acq=ctl.acq;memset(&ctl,0,sizeof ctl);
             ctl.aqa=aqa;ctl.asq=asq;ctl.acq=acq;}
         if((v>>14&3u)==1u&&!ctl.shutdown_at){
-            assert(ctl.cc&1u);assert(!ctl.sq[1].live||nv.stall);
+            assert(ctl.cc&1u);assert(!ctl.sq[1].live||nv.stall||completion!=MATCH);
             ctl.shutdown_at=nv.no_shutdown?UINT64_MAX:now_us+3000;++shutdowns;
         }
         ctl.cc=v;return;
@@ -637,6 +640,19 @@ static void nvme_checks(void)
     device=ABSENT;
     assert(ss_nvme_open(1)==0);nvme_closed();
     device=ATTACHED;
+
+    /* A different command completed. Neither copy data nor submit another command until reset. */
+    for(unsigned error=WRONG_SQ;error<=WRONG_CID;++error){
+        assert(ss_nvme_open(1)==1);
+        completion=error;
+        memset(out,0xa5,512);
+        cmd=commands;
+        assert(ss_nvme_read(0,1,out,&done)==-1&&done==0&&commands==cmd+1);
+        assert(ss_nvme_info(&ni)==1&&ni.fault==N_COMPLETION);
+        for(unsigned i=0;i<512;++i)assert(out[i]==0xa5);
+        nvme_closed();
+        completion=MATCH;
+    }
 
     /* A drive that stops answering: the command's bound passes, the drive is shut down and the port reset. */
     assert(ss_nvme_open(1)==1);
