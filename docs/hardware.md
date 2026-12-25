@@ -69,7 +69,7 @@ measurements and frozen-input details.
 
 ## Subsystem expansion
 
-These proposals extend the application interfaces and add optional peripherals.
+These interfaces support applications and optional peripherals.
 The issues track implementation and evidence. An optional adapter or sensor
 does not change the qualification requirements for onboard hardware.
 
@@ -84,21 +84,21 @@ does not change the qualification requirements for onboard hardware.
 - [Image buffers](https://github.com/pedapudi/sunstoneos/issues/23). Pass a
   decoded JPEG frame to G2D with its layout and valid ranges. Hold the buffer
   until both engines have finished using it.
-- [Continuous PCM](https://github.com/pedapudi/sunstoneos/issues/24). Extend
-  the audio service so applications can acquire and release periods during
-  capture and playback. Report overruns, underruns and restarts.
+- [Continuous PCM](https://github.com/pedapudi/sunstoneos/issues/24).
+  Applications can [borrow capture and playback periods](../include/sunstone_audio_stream.h).
+  Verify continuity and restart with an external source or sink.
 
 ### USB peripherals and robotics
 
-- [USB Ethernet](https://github.com/pedapudi/sunstoneos/issues/25). Connect a
-  wired adapter to the existing network stack. Define route selection alongside
-  Wi-Fi and check a fresh SSH connection after reattachment.
-- [USB audio](https://github.com/pedapudi/sunstoneos/issues/26). Use the generic
-  USB host to stream a microphone into the PCM service. Retire transfers safely
-  when a user unplugs the microphone.
+- [USB Ethernet](https://github.com/pedapudi/sunstoneos/issues/25).
+  An application can select CDC ECM in place of Wi-Fi. Check DHCP and a
+  fresh SSH connection after physical reattachment.
+- [USB audio](https://github.com/pedapudi/sunstoneos/issues/26).
+  A [borrowed microphone period](../include/sunstone_usb_mic.h) remains valid
+  through unplug in the host model. Check a microphone alongside hub traffic.
 - [Concurrent CAN](https://github.com/pedapudi/sunstoneos/issues/36).
-  Check [separate adapters](can.md) with physical peers. Measure queue delay
-  and distinguish a host expiry from a command already on the bus.
+  The [USB driver](can.md) supports independent channels on a shared adapter.
+  Measure queue delay and bus timing with physical peers.
 - [Pulse counting and timed outputs](https://github.com/pedapudi/sunstoneos/issues/27).
   Count GPIO interrupts without storing every event. Let a caller specify the
   output level to apply when a command expires.
@@ -110,19 +110,21 @@ does not change the qualification requirements for onboard hardware.
 
 - [External time](https://github.com/pedapudi/sunstoneos/issues/29). Relate a
   pulse-per-second input to local samples and report timing uncertainty.
-- [Removable storage](https://github.com/pedapudi/sunstoneos/issues/30). Mount a
-  selected USB volume read-only and invalidate its file handles on disconnect.
+- [Removable storage](https://github.com/pedapudi/sunstoneos/issues/30).
+  The [USB reader](../sdk/usb-file/usb_file.h) finds one primary FAT32 partition
+  or takes explicit bounds. Verify media replacement during a read.
 - [Application recovery](https://github.com/pedapudi/sunstoneos/issues/31).
   Validate typed settings, supervise application health and recover a working
   configuration and image after an interrupted update.
 - [Worker supervision](https://github.com/pedapudi/sunstoneos/issues/35).
-  A [worker watch](designs/app-abi.md) reports stalled application tasks.
-  Verify which diagnosis survives a restart.
+  A [worker watch](designs/app-abi.md) on 3-1 detected a stalled task.
+  The [RTC record](status/latency.md) survived the reset to FEL. Retaining
+  the diagnosis across an autonomous card restart belongs to application recovery.
 - [Touch and graphics](https://github.com/pedapudi/sunstoneos/issues/32).
   Combine display and input services in an optional drawing and touch library.
 - [Suspend and wake](https://github.com/pedapudi/sunstoneos/issues/33).
   Identify which devices can block sleep or wake the board and who owns shared
   resources while the application cores sleep.
 - [Industrial serial links](https://github.com/pedapudi/sunstoneos/issues/34).
-  Coordinate UART transmission and RS-485 direction control. Keep Modbus
-  framing in a library above the serial driver.
+  [RS-485](designs/serial-class.md) holds the UART through direction release.
+  Measure turnaround with a transceiver and peer.
