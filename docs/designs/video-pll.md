@@ -1,190 +1,164 @@
 # Design: the video decoder at the vendor's 624 MHz
 
-Status: implemented and host-modeled; not run on a board.
+This cold-start design is implemented, host-modeled and board-tested on port
+3-1 for both Video Engine 0 (`VE0`, decoder) on `PLL_VE0` and Video Engine 1
+(`VE1`, encoder) on `PLL_VE1` at 624 MHz. See [video status](../status/video.md)
+for the board evidence records.
 
-The video engine's PLLs are disabled at FEL entry (record
-`video-pll-fel-clock-dump` in [video-pll.jsonl](../evidence/video-pll.jsonl)),
-and the [clock audit](../clock-audit.md) found that the decoder and encoder
-bindings otherwise admitted only a PLL already running at the rate their launch named. The
-decoder's cold start therefore programs PLL_VE0 to the vendor's 624 MHz. The
-decoder serves the H.264, HEVC and JPEG decode applications. The encoder, which
-also serves JPEG encoding, has its own cold start (see
+At boot ROM Fast Execution Loader (FEL) entry, both video-engine Phase-Locked
+Loops (`PLL_VE0` and `PLL_VE1`) are disabled (record
+`video-pll-fel-clock-dump` in [video-pll.jsonl](../evidence/video-pll.jsonl)).
+Because the original inherited-clock bindings admitted only an already-running
+PLL, the cold-start path programs `PLL_VE0` to the vendor's 624 MHz operating
+point for the OS decoder service (JPEG, H.264 and HEVC). The OS encoder
+service (JPEG and H.264) uses a matching cold start on `PLL_VE1` (see
 [Encoder](#encoder)).
 
 ## Reference: the vendor runs both units at 624 MHz from their own PLL
 
-- **Operating point.** The VE table of `sun60iw2p1-cpu-vf.dtsi`
-  (lines 2142–2189) lists 624 MHz at 800 mV for every speed bin, vf0400 at
-  lines 2169–2172 included. `ve_plat_sun60iw2.c` takes the bin's row as the
-  default rate and falls back to `VE_DVFS_MAX_FREQ`, 624 (line 78).
-- **Parents.** The device tree (`sun60iw2p1.dtsi` lines 847–898) gives the
-  decoder `CLK_PLL_VE0` with `CLK_VE_DEC`, and the encoder `CLK_PLL_VE1` with
-  `CLK_VE_ENC0`. `cedar_ve.c` sets that parent at probe
-  (`clk_set_parent(ve_clk, pll_ve)`). In both module clocks' parent lists
-  (`ccu-sun60iw2.c` lines 965–981) that PLL is mux value 1, so the vendor's
-  module word is `0x01000000` before the gate: mux 1, divider 1.
-- **Rate.** `setup_ve_freq` (`cedar_ve.c` lines 351–366) disables the module
-  clocks, calls `clk_set_rate(ve_clk, 624 MHz)` and enables them again. The
-  module clock passes the rate to its parent (`CLK_SET_RATE_PARENT`), and the
-  divider stays at 1 because the PLL reaches 624 MHz exactly.
-  `ccu_nm_find_best` walks N upward from 53 and the output divider P0 from 1
-  and keeps the first exact rate: N=78 and P0=3, a 1,872 MHz oscillator
-  divided by 3. The manual gives 1.872 GHz as PLL_VE's typical oscillator
-  (UM 4.1.3.2). The control word's factor fields are `0x00204d00`.
-- **Enable.** The kernel's PLL enable helper (`ccu_gate.c` lines 157–211)
-  sets the LDO, enable and lock enable, waits for LOCK, then opens the output
-  gate. Its lock wait (`ccu_common.c` lines 47–64) reads the word, waits
-  3 µs, and repeats until three reads in a row show LOCK, at most 100 reads,
-  then waits 20 µs. A rate change clears and sets lock enable again before
-  the same wait (`ccu_nm.c` lines 327–334). The manual's enable method 2
-  (4.1.4.1) orders the same steps with the factors written before the enable.
-  The kernel enables the PLL at its reset factors and then retunes it
-  (`ccu_nm_set_rate`); both orders end in the same control word, and method 2
-  needs one lock instead of two, as the [NPU startup](../npu-pll.md) does.
-- **Order of the module clock.** `enable_cedar_hw_clk_module` opens the AHB,
-  MBUS and bus gates and then the module clock last (`cedar_ve.c`
-  lines 450–472), with the parent that `clk_set_parent` chose at probe
-  (line 1789).
-- **Supply.** VDD-VE is on DCDC2, together with VDD-SYS, VDD-DRAM, VDD-NPU and
-  the HDMI, UFS and COMBO 0.8 V nets. Board schematic v1.2 shows this twice:
-  the PMIC sheet (sheet 6, "06_POWER AXP318") draws DCDC2's output with the
-  net labels VDD-SYS, VDD-VE, VDD-COMB0, VDD08-HDMI, VDD-DRAM and VDD08-UFS,
-  and DCDC5's with VDD-CPUL. The power-sequence table on sheet 2 lists VDD-VE
-  under DCDC2 at 0.8 V. The vendor U-Boot device tree's `ve-supply` names DCDC5
-  (`u-boot-current.dts` lines 1949 and 4197–4204), which contradicts both
-  sheets; the board kernel's device tree has no `ve-supply`. One row of the
-  sheet 2 table lists VDD-CPUL on DC-DC3, which contradicts sheet 6 (DCDC5 to
-  VDD-CPUL); sheet 6, the PMIC wiring, governs. SunstoneOS takes DCDC2: the
-  H.264, HEVC and JPEG decode admissions require the DCDC2 lease at 800 mV
-  (`apps/jpeg/admission.c:15`, `apps/hevc/admission.c:20`,
-  `apps/h264/admission.c:24`). DCDC2 also feeds DRAM, so no CPU-L operating
-  point constrains the video engine. Performance-mode work must keep DCDC2 at
-  800 mV or more while the video engine runs; DCDC5 carries no such floor.
+- **Operating point.** The Video Engine (VE) voltage-frequency table in
+  `sun60iw2p1-cpu-vf.dtsi` (lines 2142–2189) specifies 624 MHz at 800 mV for
+  every speed bin, including `vf0400` (lines 2169–2172). `ve_plat_sun60iw2.c`
+  uses the speed bin's rate and falls back to `VE_DVFS_MAX_FREQ`, 624 MHz
+  (line 78).
+- **Parents.** The SoC device tree (`sun60iw2p1.dtsi` lines 847–898) assigns
+  `CLK_PLL_VE0` to decoder clock `CLK_VE_DEC` and `CLK_PLL_VE1` to encoder
+  clock `CLK_VE_ENC0`. In `ccu-sun60iw2.c` (lines 965–981), each engine's own
+  PLL sits at mux selector `1`, giving module control word `0x01000000` (mux
+  1, divide by 1) before the clock gate bit is set.
+- **Rate.** `setup_ve_freq` (`cedar_ve.c` lines 351–366) closes the module
+  clock, sets 624 MHz on the parent PLL and reopens the gate. Walking
+  multiplier `N` upward from 53 and output divider `P0` from 1,
+  `ccu_nm_find_best` picks the first exact match, `N = 78` and `P0 = 3` (a
+  1,872 MHz oscillator divided by 3, matching A733 User Manual §4.1.3.2). The
+  encoded factor bits are `0x00204d00`.
+- **Enable sequence.** The Linux Clock Control Unit (CCU) helper
+  (`ccu_gate.c` lines 157–211) enables the Low-Dropout Regulator (LDO), PLL
+  and lock detection, waits for three consecutive `LOCK` reads spaced 3 µs
+  apart (up to 100 reads, `ccu_common.c` lines 47–64), waits 20 µs, and opens
+  the output gate. SunstoneOS follows manual enable method 2 (§4.1.4.1),
+  writing the factors before enabling the PLL so only one lock wait occurs,
+  matching [NPU startup](../npu-pll.md).
+- **Module clock order.** `enable_cedar_hw_clk_module` (`cedar_ve.c` lines
+  450–472) opens the Advanced High-performance Bus (AHB), Memory Bus (MBUS)
+  and bus gates before opening the module clock gate last.
+- **Supply rail.** On Orange Pi Zero 3W schematic v1.2 (sheet 6, `06_POWER
+  AXP318`, and sheet 2 power-sequence table), `DCDC2` at 0.8 V supplies
+  `VDD-VE` alongside `VDD-SYS`, `VDD-DRAM`, `VDD-NPU`, `VDD-COMB0`,
+  `VDD08-HDMI` and `VDD08-UFS`, while `DCDC5` feeds `VDD-CPUL`. Although
+  vendor U-Boot's device tree lists `DCDC5` for `ve-supply`, the physical PMIC
+  wiring on sheet 6 governs. Both OS video services (`apps/os/video_decode.c`
+  and `apps/os/video_encode.c`) acquire a shared `DCDC2` rail lease verified
+  at 800 mV through `apps/os/video-unit.c`. Performance scaling must keep
+  `DCDC2` at or above 800 mV while either video engine runs.
 
 ## Decoder cold start
 
-A decoder configuration with a cold start from the boot ROM's FEL state, the
-module word `0x81000000` and `module_hz` 624,000,000 programs PLL_VE0. Any
-other decoder configuration shares a running PLL. The encoder has a separate
-cold start that programs PLL_VE1 at 624 MHz. See the
-[encoder design](video-encode.md#the-cold-start-of-the-encoder).
+A decoder binding configured for cold start from FEL entry with module word
+`0x81000000` and `module_hz = 624000000` programs `PLL_VE0`. Other decoder
+configurations share an already-running PLL. The encoder uses a parallel cold
+start on `PLL_VE1` ([encoder design](video-encode.md#the-cold-start-of-the-encoder)).
 
-- **Clock ownership.** A programmed PLL is an exclusive scope. The binding's
-  scopes leave PLL_VE0 out of the shared set, and
-  `a733_video_platform_exclusive` returns `VE_DEC | PLL_VE0`, which the H.264,
-  HEVC and JPEG decode applications pass to the clock registry. Another
-  PLL_VE0 consumer, such as an NPU that selects it, then cannot hold it.
-- **Entry state.** The first register pass admits PLL_VE0 in one of three
-  states:
-  - disabled: enable, lock enable, LOCK and the output gate clear, the
-    lock-level fields (bits 7:5) zero, and no other bit set but the LDO, the
-    factors and reserved bit 24;
-  - enabled at the vendor factors with its output closed, lock enable and
-    LOCK either way, which a start that failed after its enable write leaves;
-    lock enable is cleared and set and the lock qualified again, so a failure
-    never needs a power cycle;
-  - running the vendor profile with LOCK and its output open, which an earlier
-    image in the same power lifetime leaves; it is adopted without a PLL write.
+- **Clock ownership.** Programming a PLL requires exclusive ownership.
+  `a733_video_platform_exclusive` returns `A733_CLOCK_VE_DEC |
+  A733_CLOCK_PLL_VE0`, preventing any other consumer (such as the NPU) from
+  sharing `PLL_VE0` while the decoder owns it.
+- **Admitted entry states.** Before writing any register, the binding admits
+  `PLL_VE0` in three states and refuses every other state.
+  - Disabled, with enable, lock enable, `LOCK`, output gate and lock-level
+    bits (7:5) all zero, and only LDO, factors and reserved bit 24 set.
+  - Enabled at the vendor factors (`N = 78`, `P0 = 3`) with output gate
+    closed, as left by an earlier interrupted start, in which case lock enable
+    is cycled and `LOCK` re-qualified without needing a power cycle.
+  - Already running at the vendor profile with `LOCK` and output gate open, as
+    left by an earlier run in the same power cycle, which is adopted with no
+    PLL write.
 
-  Every other state refuses before any write. The gate controls and pattern
-  words must read as on the board, and the module gate must be closed.
-- **Position.** The table starts after the owner has answered the domain-2
-  row ON, the `0x5e4` gate is open, the reset is released and the bus gate is
-  open, and ends before the module gate opens, matching the vendor's order
-  for the module clock ([video-platform.md](../video-platform.md)).
-- **Start**, at the end of hold A under the register lock. Each write is a
-  read-modify-write with readback, built on the previous readback; a field
-  that already holds its value is not written. LOCK is written as zero and the
-  readback ignores it; bit 24 keeps its read value.
-  1. Module selector and divider: `0x01000000` into `+0xa88` bits 26:24 and
-     4:0, gate closed.
-  2. For a disabled PLL: LDO (bit 30), factors `0x00204d00` into N, P0 and M1,
-     enable (bit 31), lock enable (bit 29). For a PLL left enabled: lock
-     enable cleared (skipped when already clear), then set.
-- **Wait**, in the same acquire call, without the register lock. The exclusive PLL_VE0
-  token makes the decoder the only writer of the word, as the PLL_NPU token
-  does for the NPU startup. The lock wait is the one the CPU clock and the NPU
-  startup use (`include/a733_pll_lock.h`): each read starts at least 3 µs after
-  the previous read ended, three reads in a row must show LOCK, at most 100
-  reads, then 20 µs after the third. Every read must equal the expected word
-  apart from LOCK, so a changed field or another writer ends the wait. Times
-  are whole microseconds, so each gap is 4 µs on the counter.
-- **Open**, in the same call, at the start of hold B under the register lock: the word must read enabled
-  and locked, the output gate opens, and the readback must be `0xf9204d00` with
-  the board's bit 24. The module gate then opens, and every later clock check
-  requires that exact PLL word.
-- **Faults.** A refused step, a missing LOCK or a deadline fails the unit and
-  retains every token. PLL_VE0 then stays enabled with its output closed and
-  the module gate stays closed; the next start admits that state.
-- **Quiesce** (`a733_video_decoder_close`), with the module gate already
-  closed in the same hold: output gate, lock enable, enable, then LDO
-  cleared, as `ccu_pll_gate_helper_disable` (`ccu_gate.c` lines 40-69) does.
-  The word ends at `0x01204d00` with the board's bit 24, a disabled entry
-  state. Only a PLL that this start programmed or adopted is stopped.
-- **Native access.** The decoder's write allowlist is a pure rule,
-  `a733_video_platform_write_policy`, which `native_write` applies with native
-  reads. It accepts PLL_VE0 with the owned bits `0xf870ff02` only while none of
-  PLL_VE0's consumers runs on it. The encoder's module clock at mux 0, the
-  decoder's at mux 1 and the NPU's at mux 4 (`ccu-sun60iw2.c` lines 965–1015)
-  must each have the gate closed or select another source. It accepts the
-  decoder's selector and divider only while the decoder's module gate is
-  closed. The SMP boots make the CCU's PLL registers non-secure before EL1 runs
-  (`include/a733_el3_security.h`, write 14).
-- **Launch producers (deleted 2026-12-13).** The HEVC, H.264 encoder and JPEG encoder launch producers
-  defaulted to module `0x01000000` at 624,000,000 Hz; the OS encoder programs PLL_VE1 at its start (`apps/os/video_encode.c`). The decoder's mux 1 is
-  PLL_VE0, and the encoder's is PLL_VE1, the vendor's parent for each.
+  In all three states, the gate control and pattern registers must match board
+  defaults and the decoder module gate must be closed.
+- **Order in startup.** PLL programming runs after the power-domain owner
+  confirms PCK600 domain 2 ON, `0x5e4` bit 18 is open, decoder reset is
+  released and the bus gate is open, and completes before opening the module
+  gate ([video-platform.md](../video-platform.md)).
+- **Start (end of hold A, register lock held).** Each read-modify-write reads
+  back the register, skips fields already at their target value, writes `LOCK`
+  as 0 and preserves bit 24. First it sets mux 1 and divider 1 (`0x01000000`)
+  in CCU `+0xa88` with the gate closed. Next, for a disabled PLL it writes LDO
+  (bit 30), factors (`0x00204d00`), enable (bit 31) and lock enable (bit 29).
+  For a PLL left enabled with output closed, it clears (if set) and sets lock
+  enable.
+- **Lock wait (register lock released).** Because the exclusive `PLL_VE0`
+  lease prevents concurrent writers, the binding releases the shared register
+  lock and polls `LOCK` through [`include/a733_pll_lock.h`](../../include/a733_pll_lock.h).
+  Reads are spaced by at least 3 µs (4 µs in whole microseconds), require
+  three consecutive locked reads within 100 reads, verify every non-`LOCK`
+  field on each read so unexpected mutation aborts immediately, and finish
+  with a 20 µs settle wait.
+- **Open (start of hold B, register lock held).** The binding verifies `PLL_VE0`
+  is enabled and locked, opens the output gate, checks readback `0xf9204d00`
+  (preserving board bit 24) and opens the decoder module gate (`0xa88` bit 31).
+- **Faults.** Any mismatch, missing lock or deadline expiry faults the unit
+  and retains tokens while leaving `PLL_VE0` output closed and the module gate
+  closed, a state the next open can recover.
+- **Quiesce (`a733_video_decoder_close`).** With the module gate already
+  closed in the same register-lock hold, close clears output gate, lock
+  enable, enable and LDO in the vendor's order (`ccu_pll_gate_helper_disable`,
+  `ccu_gate.c` lines 40–69), leaving `0x01204d00` (with board bit 24), which
+  is a valid disabled entry state for a subsequent reopen. Close stops only a
+  PLL that this binding programmed or adopted.
+- **Native write policy.** `a733_video_platform_write_policy` permits writing
+  `PLL_VE0` bits `0xf870ff02` only when all three potential `PLL_VE0`
+  consumers (encoder mux 0, decoder mux 1 and NPU mux 4) are either gated off
+  or selecting another parent, and permits changing the decoder mux and
+  divider only while the decoder module gate is closed. EL3 startup marks CCU
+  PLL registers non-secure before EL1 runs (`include/a733_el3_security.h`).
 
 ### Cost of a cold start
 
-The register-lock holds and their budget are in the [platform binding](../video-platform.md#register-lock-holds-bound-band-2-waits).
+Register-lock hold counts and measured board durations are detailed in
+[video-platform.md](../video-platform.md#register-lock-holds-bound-band-2-waits).
 
 ### Shared lock wait
 
-The CPU clock (`drivers/clock/a733_cpu_clock.c`), the NPU startup
-(`drivers/npu/a733_npu_startup.c`) and the video unit count LOCK with
-`a733_pll_lock_count`; the NPU startup and the video unit spin with
-`a733_pll_lock_wait`. The CPU clock polls instead of spinning, so it bounds its
-wait by its 70 ms lock timer and ignores locked reads that come sooner than the
-gap after the last counted one. The NPU startup spaces each read from the
-previous read. The helper is a header, so no build list references it.
+The CPU clock driver (`drivers/clock/a733_cpu_clock.c`), NPU startup
+(`drivers/npu/a733_npu_startup.c`) and video unit core all share
+`a733_pll_lock_count` in [`include/a733_pll_lock.h`](../../include/a733_pll_lock.h).
+NPU startup and the video unit spin via `a733_pll_lock_wait`, while the CPU
+clock driver polls non-blockingly under a 70 ms timer.
 
 ## Encoder
 
-The encoder's cold start programs PLL_VE1 to the same word and follows the same order on the encoder's registers; it is
-designed in [video-encode.md](video-encode.md) and host-modeled, with no board run.
+The encoder cold start programs `PLL_VE1` (`CCU+0x240`) to the same
+`0xf9204d00` control word using the same sequence on encoder registers. See
+[the video encoder design](video-encode.md#the-cold-start-of-the-encoder).
 
 ## Qualified figures
 
 | Figure | Value | Record |
 | --- | --- | --- |
-| PLL word after open | `0xf9204d00` (N=78, P0=3, 624 MHz) | [video-pll.jsonl](../evidence/video-pll.jsonl) `video-pll-host` (host model) |
+| PLL word after open | `0xf9204d00` (N=78, P0=3, 624 MHz) | [video-pll.jsonl](../evidence/video-pll.jsonl) `video-pll-host` (host model), verified on port 3-1 in [video.jsonl](../evidence/video.jsonl) |
 | Cold start accesses, once per power lifetime | 95 accesses, 11 of them writes, in three holds, from the FEL words (host model) | `checks/video-cold.py` |
 | Lock wait without the register lock | at most about 420 µs | same |
-| FEL entry words | PLL_VE0 `0x41305a00`, PLL_VE1 `0x41205600`, both disabled | `video-pll-fel-clock-dump` |
+| FEL entry words | `PLL_VE0` `0x41305a00`, `PLL_VE1` `0x41205600`, both disabled | `video-pll-fel-clock-dump` |
 
 ## Checks
 
-no host check (evidence: video-pll-host; video-pll-fel-clock-dump; docs/status/video.md) compares the profile with the pinned manual, kernel clock
-driver, device trees, operating-point table, `cedar_ve.c`, U-Boot and kernel
-device trees and the schematic text and the port 3-3 dump words. The comparison
-includes the order of the vendor's enable, lock wait, lock-enable toggle and
-module clock gates. `checks/video-cold.py` builds and runs the cold model, composed with the
-power-domain owner, with address and undefined-behavior sanitizers, and
-twenty-eight driver mutants that it must refuse. It
-also compiles the changed drivers for AArch64. `checks/a733-video-cold.c` is
-the cold-start model, `checks/a733-video-platform.c` the inherited-start model.
+The archived reference cross-check (`video-pll-host` and
+`video-pll-fel-clock-dump` in [video-pll.jsonl](../evidence/video-pll.jsonl))
+compared the profile against the A733 manual, Linux clock and VE drivers,
+device trees, operating-point tables, schematic v1.2 and port 3-3 FEL clock
+dumps, and is not re-executed by an in-tree script. Actively in tree,
+[`checks/video-cold.py`](../../checks/video-cold.py) compiles and runs the
+cold-start model (`checks/a733-video-cold.c`, composed with the power-domain
+owner) under AddressSanitizer and UndefinedBehaviorSanitizer, verifies that 28
+driver mutants are rejected, and compiles the drivers for AArch64.
+`checks/a733-video-platform.c` covers the inherited-PLL path.
 
 ## Open work
 
-1. PLL table alone: a FEL bundle on port 3-3 writes the table into PLL_VE0 with
-   readback, reads LOCK until three reads in a row show it, opens the output,
-   reads `0xf9204d00`, then writes back `0x41305a00` and reads it. The VE power
-   domain stays off. This qualifies the factors, LOCK and the write order.
-2. Decode at 624 MHz: the JPEG decode application's cold start on port 3-3,
-   comparing the decoded picture with the host decoder and reading the PLL
-   word after the run. It needed the physical evidence records that its launch
-   required; none exist.
-3. Encoder: a cold start for PLL_VE1, then the H.264 and JPEG encoder
-   applications with frame timing.
-
-The prediction for these runs is recorded as `video-pll-board-plan`.
+Port 3-1 has verified `PLL_VE0` and `PLL_VE1` cold starts at 624 MHz, JPEG,
+H.264 and HEVC decode, JPEG and H.264 encode, and clean close and reopen
+within one power cycle ([video status](../status/video.md)). Remaining
+qualification covers sustained multi-stream operation, fault recovery during
+PLL or domain transitions, and independent hardware clock-rate measurement.
+The original pre-run board plan is preserved as `video-pll-board-plan`.

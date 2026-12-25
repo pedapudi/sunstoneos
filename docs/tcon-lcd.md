@@ -1,205 +1,223 @@
 # LCD1 supplies the DSI1 timing and pixel-request path
 
-The native TCON LCD component configures LCD1 to feed DSI1 from a display-engine
-pixel producer. It prepares timing and trigger registers, starts the local
-controller, samples status, and disables the local controller after external
-quiescence. Source comparisons, a host lifecycle model and AArch64 compilation
-provide software evidence. Physical scanout remains unqualified.
-
-The implementation is `drivers/display/a733_tcon_lcd.c`, with its interface in
-`include/a733_tcon_lcd.h`. This document assumes familiarity with peripheral
-register programming. TCON is the timing controller; DE is the display engine
-that supplies its pixels. DSI serializes those pixels for a panel.
+A display scanout pipeline on the A733 has three stages. The Display Engine
+(DE) reads framebuffers from memory and composites layers, a Timing Controller
+(TCON) generates horizontal and vertical video timing and paces pixel bursts,
+and a serial transmitter such as MIPI Display Serial Interface (DSI) sends
+those pixels over differential lanes to a panel. The native TCON LCD component
+([`drivers/display/a733_tcon_lcd.c`](../drivers/display/a733_tcon_lcd.c),
+[`include/a733_tcon_lcd.h`](../include/a733_tcon_lcd.h)) configures `TCON_LCD1`
+to feed `DSI1` from a DE pixel producer. It validates and programs timing and
+trigger registers, starts the local controller, samples status on demand, and
+disables the local controller after external quiescence. Source comparisons, a
+host lifecycle check and AArch64 compilation provide software evidence.
+Physical scanout remains unqualified.
 
 ## The admitted route is LCD1 to DSI1
 
-LCD1 registers occupy `0x05502000`; the shared video-output control block starts
-at `0x05500000`. DSI1 connects to the board LCD connector. The A733 manual defines
-DSI1 source-selection bit 4 at shared offset `0x04`: zero selects LCD1 and one
-selects LCD0. The selector is not the numeric TCON index.
+`TCON_LCD1` registers begin at `0x05502000`, and the shared TCON top-level
+control block (`TCON_TOP`) begins at `0x05500000`. The board routes `DSI1` to
+its LCD connector. In `TCON_TOP` offset `0x04`, bit 4 selects the `DSI1`
+pixel source, where `0` selects `LCD1` and `1` selects `LCD0`. That selector
+encoding is inverted relative to the numeric TCON index.
 
-The component selects LCD1 and the display PLL clock for LCD1. The DSI1 PHY clock
-source must already select the display PLL before PHY preparation, while that
-PHY is inactive. The component checks this prerequisite and preserves that mux
-bit. It never switches a live PHY clock or programs a PLL or CCU register.
-The LCD1-to-DSI output gate at shared offset `0x20`, bit 17, stays closed during
-preparation and opens only during authenticated start.
+The driver selects `LCD1` as the `DSI1` source and routes the display
+Phase-Locked Loop (PLL) clock to `LCD1` (`TOP+0x0c` bit 1). Before PHY
+preparation begins, the `DSI1` combo physical layer (PHY) clock source bit
+(`TOP+0x0c` bit 5) must already select the display PLL while the PHY is
+inactive. This component verifies that bit during baseline reads and preserves
+it. It never switches a live PHY clock mux and never writes PLL or Clock
+Control Unit (CCU) registers. The `LCD1`-to-`DSI` output gate (`TOP+0x20`
+bit 17) stays closed during preparation and opens only during an authorized
+start.
 
-The shared source, clock-selection and output-gate words also affect other
-outputs. Their complete words require exclusion of every competing writer
-through the component's lifetime. Read/modify/write operations span polls;
-locking only the changed bit is insufficient. Unrelated bits are preserved.
+Because `TCON_TOP` offsets `0x04`, `0x0c` and `0x20` also control other video
+outputs, the platform owner must exclude every competing writer across those
+complete 32-bit words for the entire lifetime of `struct a733_tcon_lcd`.
+Read-modify-write updates span multiple polls, so locking only a single bit
+would race other display owners. Unrelated bits in every shared word are read
+and preserved.
 
-The pixel-source selector chooses DE. Programming this selector does not route
-a particular DE output: the source's `tcon_de_attach()` returns without changing
-hardware on this generation. A production DE binding must establish the actual
-DE-to-LCD1 route, mapped buffers, visibility and ownership before start.
+Setting the `LCD1` pixel-source field selects `DE` locally. On this A733
+generation, the vendor helper `tcon_de_attach()` performs no hardware writes,
+so programming `LCD1` alone does not connect a specific DE output channel. An
+OS display owner must separately configure the DE-to-`LCD1` route, map
+framebuffers through the Input-Output Memory Management Unit (IOMMU), flush
+caches and hold memory ownership before starting `LCD1`.
 
-LCD0 routes, dual-link operation, RGB, LVDS, interlaced timing, CPU-panel command
-mode, dither, color processing and other DSI profiles remain required work.
-This component admits progressive, single-link LCD1 operation up to 1920×1080
-with the four-lane RGB888 or loose-RGB666 modes described in
-[DSI video preparation](dsi-video.md). These admission limits do not establish
-a qualified resolution or refresh rate.
+`LCD0` routes, dual-link DSI, parallel RGB, Low-Voltage Differential Signaling
+(LVDS), interlaced video, CPU-panel command mode, dithering, color processing
+and other DSI profiles remain separate work. This component admits progressive
+single-link `LCD1` operation up to 1920 × 1080 with the four-lane `RGB888` or
+loose `RGB666` video modes described in [DSI video preparation](dsi-video.md).
+Passing admission verifies register field ranges only and does not qualify a
+physical resolution or refresh rate.
 
 ## Actual DCLK is explicit and uses only phase zero
 
-The caller supplies both the DSI timing configuration and `actual_dclk_hz`.
-The latter must equal the authenticated DSI1 display PLL low-speed output.
-The internal divider is one, so LCD1's actual pixel clock, DCLK, equals that
-PLL output. The existing DSI planner validates the exact PLL and lane-rate
-relationships. No register comparison measures the actual clock frequency.
+Callers supply a `struct a733_tcon_lcd_timing` containing both the DSI video
+timing and `actual_dclk_hz`. `actual_dclk_hz` must equal the authenticated
+`DSI1` display-PLL low-speed output (`dsi.ls_hz`). Because `LCD1` uses an
+internal divider of 1, its dot clock (`DCLK`) equals that PLL output. The
+embedded call to `a733_dsi_video_plan` validates the exact PLL and lane-rate
+ratios. Register checks cannot measure physical clock frequency on silicon.
 
-For nonburst video, DCLK equals the DSI nominal pixel rate. For burst video,
-DCLK equals ten ninths of that nominal rate. The application must distinguish
-these values when choosing timing and evaluating frame cadence. The native
-planner computes its safe-period FIFO threshold from actual DCLK; the Linux
-wrapper configures TCON before raising the burst transport clock. The unchanged
-low-level comparison receives actual DCLK explicitly.
+In nonburst DSI video mode, `DCLK` equals the nominal pixel rate. In burst
+mode, `DCLK` equals `10/9` of the nominal pixel rate so pixels transfer faster
+during active lines and leave more time for low-power blanking. Callers must
+distinguish these two rates when picking panel timings and checking frame
+cadence. The native planner computes the safe-period first-in, first-out
+(FIFO) threshold directly from `actual_dclk_hz`. The Linux wrapper programs
+TCON before scaling up the burst clock, so host comparisons pass
+`actual_dclk_hz` explicitly.
 
-The published driver opens all three DCLK phases with enable value `0xf`.
-The manual requires a divider of at least six when phases one or two are used.
-At divider one, the native driver enables only phase zero with value `0x1`.
-The selected CPU-trigger DSI path requires the ordinary pixel clock. Electrical
-qualification must confirm this path and the actual source frequency.
+The vendor Linux driver enables all three `DCLK` clock phases (`0xf` in
+`LCD+0x44` bits 31:28). The A733 manual requires a divider of at least 6 when
+phases 1 or 2 are enabled. At divider 1, the native driver enables only phase
+0 (`0x1` in bits 31:28, yielding `0x10000000` with divider 1 in bits 6:0),
+which suffices for the CPU-trigger DSI path. Electrical tests must later
+confirm this clock configuration and actual frequency on hardware.
 
 ## Timing arithmetic rejects field overflow and insufficient blanking
 
-Horizontal timing values are pixels and vertical values are lines. Let `HT`
-and `VT` denote their totals, and `W` and `H` denote the active dimensions.
-The component writes the source's timing encodings:
+Horizontal timings are counted in pixels and vertical timings in lines. Let
+`W` and `H` be active width and height, and let `HT` and `VT` be horizontal
+and vertical totals (active plus front porch, sync width and back porch).
+Calling `a733_tcon_lcd_plan` validates every bound before writing any field of
+`struct a733_tcon_lcd_plan` and encodes these values.
 
 | Register field | Encoded value |
 | --- | --- |
 | Active width and height | `W - 1`, `H - 1` |
 | Horizontal total | `HT - 1` |
-| Horizontal back porch | horizontal back porch + sync width − 1 |
+| Horizontal back porch | `hback + hsync - 1` |
 | Vertical total | `2 * VT`, in half-line units |
-| Vertical back porch | vertical back porch + sync width − 1 |
-| Horizontal and vertical sync | respective sync width − 1 |
+| Vertical back porch | `vback + vsync - 1` |
+| Horizontal and vertical sync | `hsync - 1`, `vsync - 1` |
 | Trigger block size and count | `W - 1`, `H - 1` |
 | Trigger block space | `HT - W - 40` |
 | Trigger start delay | `floor(3 * HT / 8) - 1` |
 | Transmission start threshold | 10 pixels |
 | Safe-period FIFO threshold | `floor(actual_dclk_hz * 15 / 1000000)` |
 
-The source block-space expression reduces to `HT - W - 40` for the admitted
-24-bit, four-lane profile with DSI divider six. The manual requires block space
-greater than twenty pixel periods. The planner rejects blanking totals of sixty
-pixels or fewer instead of allowing unsigned subtraction to wrap.
+For the admitted 24-bit, four-lane profile with DSI divider 6, the vendor
+trigger block-space formula simplifies to `HT - W - 40`. The hardware manual
+requires block space strictly greater than 20 pixel periods, so the planner
+rejects horizontal blanking (`HT - W`) of 60 pixels or fewer so unsigned
+subtraction cannot wrap.
 
-Vertical back porch must be at least four lines, avoiding the source's warning
-path for smaller porches. Vertical front porch must be at least two lines.
-Sync widths fit ten bits after subtraction, combined back porches fit twelve
-bits, and `2 * VT` fits thirteen bits. The existing DSI limits and all TCON
-field bounds apply before the output plan is changed.
+Vertical back porch must be at least 4 lines (avoiding the Linux driver's
+short-porch warning) and vertical front porch at least 2 lines. Register bit
+widths cap `hsync` and `vsync` at 1,024 (`10` bits after subtracting 1),
+combined back porches (`hback + hsync - 1` and `vback + vsync - 1`) and `VT`
+at 4,095 (`12` bits, with `2 * VT` fitting `13` bits), block space at 4,095,
+start delay at 65,535, and safe-period FIFO threshold at 8,191. Every DSI
+video limit also applies before any output plan is written.
 
-The trigger FIFO and direct pixel transfer path are prepared with trigger mode
-disabled. Only writable control fields are emitted. The frame-start bit is
-write-one-to-start; native read/modify/write operations never copy it back as
-one. Read-only CPU access flags and the current-block counter are also excluded
-from write values and readback equality.
+Preparation configures the trigger FIFO and direct pixel transfer path with
+trigger mode disabled. In `LCD+0x60`, bit 1 (frame start) is
+read/write-one-to-set (`R/W1S`) and bits 23:22 are read-only CPU flags, while
+in `LCD+0x164` the upper 16 bits hold a read-only current-block counter.
+`readback_mask()` excludes those bits from both write values and readback
+checks so a read-modify-write can never accidentally write `1` back to
+frame-start or fail on moving hardware counters.
 
 ## Start requires a DE producer and prepared DSI host
 
-Initialization copies the configuration and pure register plan. Preparation
-requires stable power, bus clocks, released CCU reset, resolved boot ownership,
-qualified pins and independent watchdog recovery. A nonzero lease identifier
-alone proves none of these conditions. The production resource provider remains
-unimplemented.
+Calling `a733_tcon_lcd_init` validates the configuration and copies the pure
+register plan into zeroed storage without touching hardware. Preparation
+requires stable power, active bus clocks, released CCU reset, resolved boot
+ownership, configured pins and independent watchdog recovery. A nonzero lease
+number proves none of those conditions on its own, and the production platform
+provider remains unimplemented.
 
-Baseline reads require a disabled global/output controller, no enabled DCLK,
-no active CPU transfer, and no competing interrupt or test mode. Color
-processing, dither, dual-link synchronization, LVDS output and frame-sync
-production must be inactive. A reported FIFO underflow prevents preparation.
-The controller performs fourteen masked writes with readback and completes a
-barrier before reporting `READY`.
-
-The source configures several enables inside its timing routine. Native
+During `A733_TCON_PREPARE`, baseline reads verify that global control, LCD
+output, `DCLK`, CPU transfers, interrupts, test modes, color processing,
+dithering, dual-link sync, LVDS output and frame-sync output are all disabled,
+and that no FIFO underflow is latched. The driver then applies 14 masked
+writes with full readback and executes a write-completing barrier before
+entering `A733_TCON_READY`. Unlike the vendor Linux timing routine, native
 preparation defers global enable, LCD output enable, trigger enable and the
-shared output gate. `READY` therefore leaves the output inactive.
+shared output gate so `READY` keeps the output inactive.
 
-Start requires a separate authority check: DSI1 and its panel are prepared,
-the DSI engine remains idle, and DE is armed with correctly routed, visible
-pixels of the required format and dimensions. The native sequence enables the
-global controller, shared output gate, phase-zero DCLK, trigger mode and LCD
-output, with readback. It then checks status and completes a barrier.
-`ACTIVE` reports local enable/readback completion. It does not prove a displayed
-frame, panel acceptance or pixel delivery.
+Requesting `A733_TCON_START` via `a733_tcon_lcd_request` requires the `admit`
+callback to prove that `DSI1` and the panel are prepared, the `DSI1`
+instruction engine is idle, and `DE` is armed with visible pixels matching the
+exact format and timing. Start enables global control, the shared output gate,
+phase-0 `DCLK`, trigger mode and LCD output with readback, checks underflow
+status (`LCD+0xfc` bit 31 and `LCD+0x04` bits 31:16 and bit 9) and runs a
+barrier. Reaching `A733_TCON_ACTIVE` confirms local register enables and
+readbacks only. It does not prove a visible frame or panel acceptance.
 
-An explicit observation request checks the active control profile and samples
-the current-line and status registers. It reports FIFO underflow and DSI-trigger
-underflow as retained faults. Ordinary event flags remain untouched. The driver
-never acknowledges interrupt flags; the manual defines them as write-zero-to-clear.
-A line sample does not establish frame progression. The caller must schedule
-observations because the object performs no implicit background polling.
+Requesting `A733_TCON_OBSERVE` verifies active control registers and samples
+`debug_status` (`LCD+0xfc`, including current line) and `irq_status`
+(`LCD+0x04`). FIFO or DSI-trigger underflow moves the driver into
+`A733_TCON_RETAINED` with `A733_TCON_UNDERFLOW`. Ordinary event bits stay
+untouched because the manual defines them as write-zero-to-clear (`W0C`) and
+this driver never acknowledges interrupts. A single line reading does not
+prove continuous scanout, and callers must schedule `OBSERVE` calls explicitly
+because the driver runs no background polling.
 
 ## Shutdown requires DSI idle and a drained DE producer
 
-DSI must stop first while the TCON feed remains available. After DSI idle is
-established, the higher-level owner must quiesce DE and drain its transactions.
-The stop admission callback authenticates both facts independently. This
-component's register reads cannot establish DMA drain or return framebuffer
-ownership to the CPU.
+During teardown, the `DSI1` host must stop first while `TCON_LCD1` is still
+supplying pixel requests. Once `DSI1` is idle, the higher-level owner must
+quiesce `DE` and prove that its memory transactions have drained. The `admit`
+callback for `A733_TCON_STOP` authenticates both facts independently, because
+`TCON_LCD1` register reads cannot verify Direct Memory Access (DMA) drain or
+return framebuffer ownership to the CPU.
 
-Stop clears LCD output enable and then global enable. The manual states that
-disabling global control resets the local module to idle. Only after those
-writes and readbacks does the component disable DCLK and the shared output gate.
-This ordering avoids relying on LCD output disable alone, which the manual
-samples at the first blank line. Final status reads and a barrier establish
-`STOPPED`. The control profile remains held; no restart or resource release is
-provided.
+Stop clears LCD output enable (`LCD+0x40` bit 31) and then global enable
+(`LCD+0x00` bit 31), which the manual documents as resetting the local TCON
+state machine to idle. Only after both readbacks succeed does the driver
+disable `DCLK` and close the shared output gate (`TOP+0x20` bit 17). Clearing
+global enable avoids waiting on LCD output disable alone, which hardware
+samples only at the next blanking line. Final status checks and a barrier
+reach `A733_TCON_STOPPED`. Stop releases no clocks, pins or leases and allows
+no restart.
 
-Each poll performs at most one admission, register or barrier operation, with
-monotonic deadline checks before and after it. I/O failure, uncertain writes,
-failed readback, expired or regressed time, lost authority and callback reentry
-cause `RETAINED`. The driver performs no rollback, reset retry or later I/O from
-a retained state. Buffers, clocks, pins and shared ownership remain held until
-an independent owner resolves recovery.
+Every `a733_tcon_lcd_poll` call performs at most one admission, memory-mapped
+I/O (MMIO) or barrier operation, checking monotonic microsecond deadlines
+before and after. Any I/O error, failed readback, expired or backward clock,
+lost authority, underflow or callback reentry enters `A733_TCON_RETAINED`.
+That state is terminal and issues no further callbacks, leaving all buffers,
+clocks, pins and shared registers held until external recovery resolves them.
 
 ## Preserved evidence separates source agreement from physical qualification
 
-The source reference uses Orange Pi Linux revision
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`:
+Register definitions and sequences come from Orange Pi Linux revision
+`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f` and the A733 hardware manual.
 
 - `bsp/drivers/drm/sunxi_device/hardware/lowlevel_lcd/tcon_lcd.c` and its
   adjacent headers define timing, trigger, enable and stop operations.
 - `bsp/drivers/drm/sunxi_device/hardware/lowlevel_tcon/tcon_top.c` and
   `tcon_top_type.h` define shared source, clock and gate registers.
-- The A733 User Manual V1.00, sections 15.1.9 and 15.1.10, defines selector
-  polarity, phase/divider restrictions, trigger access types and idle reset.
+- A733 User Manual V1.00 (sections 15.1.9 and 15.1.10, PDF SHA-256
+  `cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d`) defines
+  selector polarity, phase-divider rules, trigger access types and idle reset.
 
-The manual PDF SHA-256 is
-`cdd77e5779d3c69d41b5f237f3db3db51c67fdf0f3aca9a2eedc77d9420f248d`.
-Source hashes and commands are recorded with the evidence.
+In the host check ([`checks/a733-tcon-lcd.py`](../checks/a733-tcon-lcd.py)),
+eight timing profiles cover both admitted video modes and both pixel formats
+at ordinary and minimum-blanking timings. Each run compares the complete
+defined `LCD1` and `TCON_TOP` register images after prepare, start and stop
+against the unchanged vendor functions, asserting the vendor's exact enable
+values before accounting for the four deferred enables and the phase-0
+correction.
 
-Eight source profiles cover both admitted video modes and formats at ordinary
-and constrained blanking timings. Each comparison checks the complete defined
-LCD and shared-top register images after preparation, start and stop. The
-comparison explicitly asserts the source's enable values before applying the
-four deferred-enable differences and the phase-zero correction. It performs no
-other normalization.
+The host fault model runs under AddressSanitizer and UndefinedBehaviorSanitizer
+and exercises authorization, timing bounds, shared-word preservation, readback
+mismatch, failed writes, deadlines, clock regression, reentry, underflow,
+quiet retained states and refusal to stop when `DSI1` is active or `DE` has
+not drained. Detailed host evidence is archived under
+`~/.cache/sunstoneos/evidence/tcon-lcd-20261016/`.
 
-The source comparisons completed before a fault-model assertion exposed an
-invalid simulated clock regression: its initial time was already zero.
-The initial executable, inputs and failure record remain preserved. Correcting
-the model's initial time allowed the fault cases to pass separately; the runtime
-and completed source comparisons were unchanged. AddressSanitizer and
-UndefinedBehaviorSanitizer reported no memory or arithmetic failures.
+The freestanding AArch64 object occupies 3,040 bytes of code and read-only
+data, with direct stack frames of 672 bytes for planning, 320 bytes for
+initialization and 80 bytes for polling (excluding nested `a733_dsi_video_plan`
+and callback frames). These are static build sizes from the compiler and
+linker.
 
-The fault model covers authorization, field refusal, shared-word preservation,
-readback corruption, applied writes followed by failure, callback deadlines,
-time regression, reentry, underflow and quiet retained states. It also verifies
-that missing DSI idle or DE drain prevents shutdown writes. Existing DSI packet,
-PHY and video check corpora were reused without repetition.
-
-Evidence is under `~/.cache/sunstoneos/evidence/tcon-lcd-20261016/`.
-The AArch64 object contains 3040 bytes of code and read-only data. Direct stack
-frames are 672 bytes for planning, 320 bytes for initialization and 80 bytes
-for polling. Planning calls the existing DSI planner, so stack provisioning
-must include nested frames. These are build facts, not performance measurements.
-
-Physical qualification still requires the combined resource provider, DE route
-and buffer binding, panel power/reset and initialization, verified clocks and
-signal timing, frame-progress evidence and recovery. Other display routes and
-profiles remain separate completion requirements.
+Physical qualification still requires an OS display owner with combined
+resource admission, DE routing and framebuffer binding, panel power and
+initialization sequencing, verified clocks and signal timing, frame-progress
+evidence and recovery. Other display routes and profiles remain open work.

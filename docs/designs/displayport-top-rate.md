@@ -1,72 +1,89 @@
 # Use the vendor's 5.4 Gb/s DisplayPort rate
 
-Status: implemented and host-tested. No board run qualifies the rate; the
-retained image has no qualified normal return and stays blocked from
-scheduling.
+This component is implemented and host-tested. No physical board run qualifies
+the 5.4 Gb/s link rate, and the standalone DisplayPort image was retired
+without a qualified normal return path.
 
-The four-lane native DisplayPort profile uses 5.4 Gb/s per lane, also
-called HBR2. The pinned Trilinear controller reports that maximum through
-`trilinear_get_max_rate()`, and the pinned Cadence PHY supplies the matching
-rate sequence and signal-level table. The pixel source selects a progressive 720p or
-1080p CTA timing. The controller checks the exact timing against EDID
-and asks the source to confirm that it has armed that mode before stream
-enable. The link carries RGB888.
+The native DisplayPort component
+([`drivers/display/a733_dp.c`](../../drivers/display/a733_dp.c),
+[`include/a733_dp.h`](../../include/a733_dp.h)) configures a four-lane link at
+5.4 Gb/s per lane, known in DisplayPort 1.4 as High Bit Rate 2 (HBR2). In the
+pinned Linux driver, the Trilinear DisplayPort controller reports 5.4 Gb/s as
+its maximum rate via `trilinear_get_max_rate()`, and the Cadence combo physical
+layer (PHY) driver supplies the matching initialization sequence and voltage
+swing and pre-emphasis tables. The pixel source selects a progressive 720p or
+1080p Consumer Technology Association (CTA) timing carrying 24-bit RGB888.
+During preparation, the controller verifies that the exact timing appears in
+the sink's Extended Display Identification Data (EDID), and before enabling
+the stream it calls the source's `armed` callback to confirm that scanout is
+armed for that exact timing.
 
-The source manifest is `drivers/display/displayport-sources.json`, at Linux revision
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`; source code executes through the
-FreeRTOS adapters. The source maximum comes from `trilinear_dp14.c`, the PHY
-tables from `sunxi-cadence-combophy.c`, and training-pattern selection from
-`sunxi_edp.c`.
+Reference sources are pinned in
+[`drivers/display/displayport-sources.json`](../../drivers/display/displayport-sources.json)
+at Linux revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`, adapted to run
+under FreeRTOS. Maximum link rate comes from `trilinear_dp14.c`, PHY tables
+come from `sunxi-cadence-combophy.c`, and link training pattern selection
+comes from `sunxi_edp.c`.
 
-One internal constant (`A733_DP_LINK_RATE_MBPS`, 5400) selects the rate in PHY
-initialization, signal-level programming, sink admission and controller
-programming. A sink must advertise at least 5.4 Gb/s and four lanes; a
-lower-capability sink is refused before transmitter enable, and there is no
-automatic rate fallback. Channel equalization selects training pattern 3 when
-the sink advertises it and pattern 2 otherwise. The receiver enters training
-before the source.
+One internal constant (`A733_DP_LINK_RATE_MBPS`, set to `5400`) drives PHY
+initialization, signal-level tables, sink admission and controller setup. The
+sink must advertise at least 5.4 Gb/s and four lanes in its DisplayPort
+Configuration Data (DPCD) registers. A sink with lower link capability is
+rejected before transmitter enable with no automatic fallback to 2.7 or
+1.62 Gb/s. During link training, the receiver enters training mode before the
+transmitter sends patterns (A733 manual §15.4.5.1). Channel equalization
+selects Training Pattern Sequence 3 (TPS3) when DPCD byte 2 bit 6 advertises
+support, and TPS2 otherwise.
 
-The [EDID check](../../checks/display-edid.c) verifies the transport words
-at both pixel clocks. The link uses bandwidth code 20 and NVID 540000.
-Trilinear truncates the fractional symbol count to sixteenths.
+The [EDID host check](../../checks/display-edid.c) verifies the Trilinear
+stream transport registers for both pixel clocks. At 5.4 Gb/s, DisplayPort uses
+link bandwidth code `20` (`20 × 270 MHz = 5.4 Gb/s`) and `NVID = 540000`, so
+the ratio `MVID / NVID` reproduces the pixel clock from the 540 MHz link
+symbol clock. Trilinear truncates the fractional active-symbol count per
+transfer unit to sixteenths.
 
 | Timing | MVID | Transfer unit | Secondary window in link clocks |
 | --- | ---: | --- | ---: |
 | 720p60 | 74250 | `0x09060040` | 945 |
 | 1080p60 | 148500 | `0x030d0040` | 349 |
 
-An immutable linked rate marker identifies 5400 Mb/s to host preparation.
-Physical analog and SERDES authority must explicitly cover that rate. The
-shared preparer rejects missing or lower-rate authority and a mismatched linked
-marker, so such an image cannot be scheduled. Session sizes and application
-interfaces are unchanged; the build identity binds the driver and marker.
+An immutable linked rate marker encodes `5400` Mb/s for host preparation
+checks. Physical analog and serializer/deserializer (SERDES) authority must
+explicitly authorize 5.4 Gb/s, because the shared preparer refuses missing
+authority, lower-rate authority or a mismatched marker before scheduling an
+image. Session sizes and public interfaces stay fixed, and the build identity
+binds the driver and marker together.
 
-Initialization runs once. Training allows at most ten clock-recovery attempts
-and five equalization attempts, with four lane-level settings per receiver
-update. Accepted operation adds no allocation, data copy, translation, lock,
-periodic wakeup or extended timeout, and the service and stop paths keep their
-bounds. All failures retain clocks, rails, PHY ownership, mappings and pixel
-memory. The rate uses the existing supplies and power domains and adds no
-voltage or domain transition.
+Link initialization runs once per open. Training permits at most ten
+clock-recovery attempts and five channel-equalization attempts, updating all
+four lanes' drive levels on each sink request. Running at 5.4 Gb/s adds no
+heap allocation, extra data copy, Input-Output Memory Management Unit (IOMMU)
+translation, lock, periodic wakeup, extended timeout, voltage change or
+power-domain transition. Every failure moves the controller into
+`A733_DP_FAILED_RETAINED`, keeping clocks, power rails, PHY ownership, memory
+mappings and pixel buffers held until independent recovery isolates hardware.
 
 ## Checks and qualified figures
 
-No host check compares the linked PHY trace with the pinned vendor functions,
-the transport calculations, the controller fault cases (AUX timeout, repeated
-DEFER, short replies, lost clock recovery, configuration mutation) or the
-preparation rule that accepts only explicit 5.4 Gb/s authority with the linked
-marker. The figures below are recorded values and no current check reproduces
-them. All fixture facts were modeled; production authority rejects them.
+The standalone PHY trace comparator and fault-injection host harness were
+deleted with the standalone DisplayPort image. No current in-tree host check
+reproduces the PHY trace match against vendor functions, the Auxiliary Channel
+(AUX) timeout, repeated `DEFER`, short reply, lost clock recovery and
+configuration mutation faults, or the preparer marker rule. The table below
+preserves the recorded values from the archived host run, where all hardware
+facts were modeled and rejected by production authority.
 
 | Figure | Value | Record |
 | --- | --- | --- |
-| Matching PHY traces; linked controller cases | 22; 4 (both polarities, patterns 2 and 3) | [displayport-top-rate.jsonl](../evidence/displayport-top-rate.jsonl) `displayport-top-rate-host` |
-| Preparation MMIO and wait operations | 1483 (1487 at 1.62 Gb/s) | same |
+| Matching PHY traces and linked controller cases | 22 PHY traces, 4 controller cases (both Type-C orientations, patterns 2 and 3) | [displayport-top-rate.jsonl](../evidence/displayport-top-rate.jsonl) `displayport-top-rate-host` |
+| Preparation memory-mapped I/O (MMIO) and wait operations | 1483 (1487 at 1.62 Gb/s) | same |
 | Operations per signal-level update | 26 | same |
 
 ## Open work
 
-A board run needs coordinator approval of this clock point, matching preparer
-validation, a reviewed watchdog return path, independent AUX host-clock
-evidence and a suitable Type-C DisplayPort sink. Physical frequency, signal
-quality, sink output, interrupts and drain are unqualified.
+Physical qualification requires coordinator approval of the 5.4 Gb/s operating
+point, matching host preparer validation, a reviewed watchdog return path,
+independent AUX host-clock evidence, an OS DisplayPort owner integrated with
+Type-C alternate-mode negotiation, and a compatible Type-C DisplayPort monitor.
+Physical link frequency, signal integrity, visible sink output, interrupts and
+buffer drain remain unqualified.

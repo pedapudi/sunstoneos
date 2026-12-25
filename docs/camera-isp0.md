@@ -47,9 +47,11 @@ The privileged [camera owner](../apps/os/camera.c) would have to exclude
 live CSI capture for the entire replay. Both routes use VIPP0, capture
 DMA0 and the same clock and reset controls. The OS allocates device
 addresses in a [shared directory](iommu.md). Replay still programs fixed
-addresses without reserving them there. It also reads ISP and VIPP state
-before it opens their local clocks. The owner needs to open those clocks
-before checking for inherited capture enables (manual §§16.1.8.3–4).
+addresses without reserving them there. The driver checks the MBUS reset state and
+opens the ISP and VIPP clocks before reading either block (manual
+§§16.1.8.3–4). It waits for ISP parameter readiness before enabling
+capture. The [host check](../checks/isp0-reference.py) covers this order.
+The remaining question is when memory can safely be reused.
 
 The [A733 manual](../sources.lock.json) and the pinned VIN sources above
 distinguish local completion from the conditions needed to return memory.

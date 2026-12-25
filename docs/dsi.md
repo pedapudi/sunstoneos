@@ -1,159 +1,157 @@
 # DSI low-power command transport
 
-SunstoneOS implements a bounded low-power transmit path for the A733 DSI
-controllers. It constructs generic and Display Command Set (DCS) write packets,
-loads command SRAM, starts the instruction engine, and observes local completion.
-AArch64 compilation passes; no host check remains. Physical signaling and panel operation
-remain unqualified. No panel has been selected.
+Before a MIPI Display Serial Interface (DSI) panel can accept high-speed video
+frames, the host sends configuration commands in low-power (`LP`) mode to wake
+the panel, set its pixel format and turn on its display. SunstoneOS implements
+a bounded low-power command transmitter for both A733 DSI controllers
+([`include/a733_dsi.h`](../include/a733_dsi.h)). It encodes generic and
+Display Command Set (DCS) write packets, copies them into the controller's
+256-byte command static RAM (SRAM), triggers the built-in instruction engine
+and polls for local engine completion. AArch64 compilation passes, no in-tree
+host check remains, no panel is selected, and physical signaling and panel
+operation remain unqualified.
 
-The controller API requires a prepared host and physical layer (PHY).
-The standalone scanout application (`apps/dsi-scanout`), which bound the PHY,
-video timing, display engine and selected panel commands, was deleted; the OS
-display service that replaces it comes in a separate stream. A display needs a
-fitted panel and independently qualified electrical and clock authority.
-[Controller API](../include/a733_dsi.h).
+This controller requires an already prepared host and physical layer (PHY),
+described in [DSI PHY preparation](dsi-phy.md). The earlier standalone scanout
+application (`apps/dsi-scanout`) was deleted, and OS-level DSI scanout awaits
+a selected panel, an OS display owner and independently qualified electrical
+and clock authority.
 
 ## Register ownership follows the shared host and PHY reset
 
-The pinned A733 device tree and display driver identify these resources:
+The pinned A733 device tree and vendor display driver map the two DSI
+controllers to these hardware resources.
 
 | Resource | DSI0 | DSI1 |
 | --- | --- | --- |
 | Host base | `0x05506000` | `0x05508000` |
 | Display combo PHY base | `0x05507000` | `0x05509000` |
-| GIC interrupt ID | 91, from SPI 59 | 92, from SPI 60 |
-| CCU module clock offset | `0x1580` | `0x1588` |
-| Shared host/PHY gate and reset offset | `0x1584` | `0x158c` |
+| Generic Interrupt Controller (GIC) interrupt ID | 91, from Shared Peripheral Interrupt (SPI) 59 | 92, from SPI 60 |
+| Clock Control Unit (CCU) module clock offset | `0x1580` | `0x1588` |
+| Shared host/PHY bus gate and reset offset | `0x1584` | `0x158c` |
 | Four-lane pin group | PD0–PD9 | PD10–PD19 |
 | Pixel timing controller route | TCON0 | TCON0 or TCON1 |
 
-The CCU base is `0x02002000`. Each shared gate/reset word uses bit 0 for the
-bus gate and bit 16 for reset release. The host and PHY must retain the same
-authority over this word; stopping one consumer cannot reset the other.
-Each module clock has a five-bit divider, a source selector at bits 24–26,
-and a gate at bit 31. Sources are the 24 MHz system clock and 200/150 MHz
-outputs from the peripheral PLL. The device tree selects the 150 MHz output.
+The CCU starts at `0x02002000`. In each shared gate/reset word, bit 0 gates
+the bus clock and bit 16 releases reset. Because the host and combo PHY share
+that single register word, both must remain under one combined owner so
+stopping one block cannot reset the other. Each module clock register holds a
+5-bit divider, a source selector at bits 26:24 and a gate at bit 31, choosing
+among the 24 MHz oscillator and 200 MHz or 150 MHz peripheral Phase-Locked
+Loop (PLL) outputs. The device tree selects 150 MHz.
 
-The [hardware inventory](hardware.md) records four DSI1 lanes on the board's LCD
-connector. The published board configuration also selects DSI1 and contains a
-disabled panel example. Its reset, power, command sequence and timing values
+The [hardware inventory](hardware.md) records four `DSI1` lanes routed to the
+Orange Pi Zero 3W LCD connector. The vendor board device tree also enables
+`DSI1` with a disabled example panel whose power, reset, commands and timing
 are not an adopted SunstoneOS panel configuration.
 
-The display engine at `0x05000000` supplies pixels to a timing controller
-(TCON), which drives the chosen output. Both display-engine outputs can route
-to TCON0 or TCON1. TCON0 is at `0x05501000`; TCON1 is at `0x05502000`.
-Their top-level control block at `0x05500000` uses the VO power domain.
-The display engine has a separate power domain, clocks, resets, memory traffic
-path and IOMMU attachment. Command SRAM transfers do not establish any of these
-pixel-fetch dependencies.
+During scanout, the Display Engine (DE) at `0x05000000` supplies pixels to a
+Timing Controller (TCON), which feeds the serial transmitter. Both DE channels
+can route to `TCON0` (`0x05501000`) or `TCON1` (`0x05502000`). Their shared
+top-level control block at `0x05500000` sits in the Video Output (`VO`) power
+domain, whereas DE uses its own power domain, clocks, resets, memory bus and
+Input-Output Memory Management Unit (IOMMU) master. Sending low-power packets
+from command SRAM exercises none of those pixel-fetch blocks.
 
-HDMI remains a separate required path: display engine → TCON3 at `0x05730000`
-→ HDMI at `0x05520000`, under the VO1 power domain. TCON4 at `0x05731000`
-routes to eDP. The source also exposes RGB, LVDS, dual DSI and display-stream
-compression. Shared combo PHY and pin modes require explicit exclusion when
-those paths are implemented.
+Mini-HDMI uses a separate path from DE through `TCON3` (`0x05730000`) to the
+HDMI controller (`0x05520000`) in the `VO1` power domain. `TCON4`
+(`0x05731000`) feeds Embedded DisplayPort (eDP). The SoC also defines parallel
+RGB, Low-Voltage Differential Signaling (LVDS), dual-link DSI and Display
+Stream Compression (DSC), which share combo PHYs or pins and require explicit
+exclusion when added.
 
 ## Packet bytes include the complete protocol overhead
 
-Command SRAM holds 256 bytes at host offsets `0x300`–`0x3ff`. A short packet
-occupies four bytes. A long packet contains a four-byte header, payload, and
-two-byte CRC; the admitted payload limit is therefore 250 bytes.
+Command SRAM spans 256 bytes at host offsets `0x300` through `0x3ff`. A short
+packet takes 4 bytes total. A long packet consists of a 4-byte header, a
+variable payload and a 2-byte Cyclic Redundancy Check (CRC), capping the long
+payload at 250 bytes (`A733_DSI_LONG_PAYLOAD_MAX`).
 
 | Packet | Data type | Admitted payload bytes |
 | --- | --- | --- |
 | Generic short write | `0x03`, `0x13`, `0x23` | 0, 1, 2 respectively |
-| DCS short write | `0x05`, `0x15` | 1, 2 respectively, including command |
+| DCS short write | `0x05`, `0x15` | 1, 2 respectively, including command byte |
 | Generic or DCS long write | `0x29`, `0x39` | 1–250 |
 
-Virtual channels 0–3 are supported. The encoder supplies six header parity bits
-and clears the two reserved ECC bits. Long-packet CRC uses the reflected
-polynomial `0x8408`, initial value `0xffff`, and the payload length. Header and
-CRC bytes are excluded from that length. Unused packet storage is zeroed,
-including padding needed for the final 32-bit SRAM write.
+Calling `a733_dsi_encode` builds a packet in caller storage without touching
+hardware, supporting virtual channels 0 through 3. It computes the 6-bit
+header Error-Correcting Code (ECC) parity and sets the two reserved top ECC
+bits to zero. For long packets it computes CRC-16 with reflected polynomial
+`0x8408` and initial seed `0xffff` over the payload bytes only (excluding
+header and CRC). Unused bytes in the 256-byte buffer, including padding for
+the final 32-bit SRAM write, are zeroed.
 
-Two defects in the published board wrapper are excluded from the native path.
-Its long-write wrapper passes `payload_length + 1` to the CRC primitive, reading
-past the declared payload. Its ECC primitive leaves the two reserved bits
-uninitialized. The unchanged common Linux packet constructor and upstream
-sun6i DSI implementation establish payload length and defined ECC bits.
-The board primitive's six parity bits and its CRC function are also checked.
+This encoder avoids two bugs found in the vendor board wrapper. The vendor
+long-write wrapper passes `payload_length + 1` to its CRC routine (reading one
+byte past the payload), and its ECC helper leaves the two reserved bits
+uninitialized. Both fixes align with the common Linux DSI packet constructor
+and upstream `sun6i` DSI driver.
 
 ## A failed transfer retains ownership without resetting hardware
 
-One privileged owner initializes the controller and submits one packet at a
-time. Submission copies and encodes the payload before returning. Rejected
-submissions leave driver storage unchanged and invoke no callbacks.
-The caller supplies an absolute monotonic deadline in microseconds.
+One privileged owner initializes a zeroed `struct a733_dsi` once via
+`a733_dsi_init` and submits one packet at a time via `a733_dsi_submit` with an
+absolute monotonic microsecond deadline. Submission copies and encodes the
+payload before returning. Any rejected submission leaves driver state
+untouched and invokes no callbacks.
 
-Before writing, the controller authenticates its combined host/PHY lease and
-checks the enabled, idle host. It requires disabled interrupt delivery, the
-source's LP11 and low-power data-transmit instructions, and their loop counts.
-LP11 means the lanes' idle low-power state. Conditional branches must be
-disabled or target the source's NOP-to-clock-exit branch outside this command
-path. Clock, rail, pin, PHY and remote-firmware ownership remain obligations
-of the privileged platform provider.
+Before writing registers, `a733_dsi_poll` calls the `admit` callback to
+authenticate the combined host and PHY lease and verifies that the host is
+enabled and idle, interrupts are disabled, the `LP11` (low-power idle) and
+`LPDT` (low-power data transmission) instructions and loop counts are loaded,
+and conditional branches are disabled or point only to the vendor's safe
+NOP-to-clock-exit branch. Ensuring valid clocks, power rails, pins, PHY setup
+and exclusion of remote firmware belongs to the platform provider.
 
-Each poll performs at most one admission, register or barrier operation with
-time checks before and after it. The sequence loads packet words, writes and
-verifies the byte count, and writes and verifies `LP11 → LPDT → END` at offset
-`0x48`. It completes a write barrier, rechecks the saved control word, and
-performs the source's start-bit clear/set sequence at offset `0x10`.
-After another barrier it waits for the engine's start bit to clear.
+Each poll runs at most one admission, register access or barrier, checking the
+deadline before and after. The sequence writes packet words into SRAM, sets
+and verifies the byte count, installs and verifies the `LP11 -> LPDT -> END`
+instruction link at offset `0x48`, issues a write barrier, rechecks the saved
+control word, clears and sets the start bit at offset `0x10`, runs a barrier,
+and polls until the start bit clears.
 
-`ENGINE_DONE` reports local instruction-engine completion. Panel reception,
-command acceptance and resulting display state require separate evidence.
-The source identifies transmit-status bits as unreliable. Panel acknowledgments,
-bus turnaround and read transactions remain outstanding in this command
-transport. The display coordinator supports a separate video mode.
+Reaching `A733_DSI_ENGINE_DONE` proves only that the local instruction engine
+stopped. Confirming that the panel received or applied the command requires
+separate evidence, because the vendor driver notes that hardware transmit
+status flags are unreliable and this transport omits panel acknowledgments
+(ACK), bus turnaround (BTA) and readback transactions. High-speed video
+scanout uses the separate [DSI video host](dsi-video.md).
 
-Successful completion retains the lease. The owner explicitly reaps the result
-before another submission. A failed or late callback, clock regression,
-unexpected register value or reentrant operation enters `RETAINED`.
-Failed writes may already have affected hardware. Faults retain packet storage
-and ownership, and further polls perform no I/O. There is no reset, release,
-rollback, cancellation or automatic retry API.
+Completion keeps the combined lease held. Call `a733_dsi_reap` to acknowledge
+`A733_DSI_ENGINE_DONE` and return to `A733_DSI_IDLE` before submitting another
+packet. Any failed or overdue callback, backward clock, readback mismatch or
+reentrant poll enters `A733_DSI_RETAINED`. Because partial writes may already
+have reached hardware, a retained fault locks the driver quietly with no
+further I/O, reset, rollback, cancellation or automatic retry.
 
 ## PHY setup verifies inherited clocks and prepares command transmission
 
-The [native PHY controller](dsi-phy.md) prepares analog controls and host
-instructions under an admitted, already-running display PLL. It derives exact
-high-speed and low-speed rates from the 24 MHz reference, verifies inherited
-factors and repeated lock observations, then composes with command transmission.
-It rejects inherited test controls that could force transmitter output.
+The [native PHY controller](dsi-phy.md) initializes analog PHY controls and
+low-power host instructions on top of an already-running display PLL. It
+computes exact high-speed and low-speed dividers from the 24 MHz reference,
+confirms inherited factors and filtered lock samples, rejects inherited manual
+transmit overrides and then composes with this command driver via
+`a733_dsi_phy_ready`.
 
-The A733 manual specifies an operating oscillator range of 1.26–2.4 GHz,
-a high-speed output limit of 1 GHz and a low-speed output limit of 1.2 GHz.
-Those specified limits do not establish a qualified board or panel lane rate.
-Native compilation passes. Physical signaling remains unqualified.
-
-The deleted scanout application composed display PLL and media-clock
-admission, timing-controller routing, immutable framebuffer ownership and panel
-command sequencing. Physical PLL operation, signaling, interrupt delivery and panel behavior
-remain unqualified.
+The A733 manual specifies a display-PLL oscillator range of 1.26–2.4 GHz, a
+high-speed output cap of 1 GHz and a low-speed output cap of 1.2 GHz. Those
+silicon limits do not qualify a specific board or panel lane rate. Native
+compilation passes, while physical signaling remains unqualified.
 
 ## No host check compares packets and register images
 
-No host check compares the packet header construction, ECC implementations, CRC
-and command loading with the unchanged published functions. No host check
-compares the 256 packet bytes and the 1 KiB host register image for both controller addresses, all lane
-counts and virtual channels, supported short writes and long-packet
-alignment and capacity boundaries. The driver is designed to model hardware
-clearing the start bit after transmission. It is also designed to handle
-failure, late return
-and reentry at each operation of a long transfer, malformed profiles, failed
-readback, missing authority, an engine that never completes, clock regression,
-copied inputs, atomic refusal, retained leases and quiet terminal states. None
-of these has a host check. Physical PHY signaling, panel behavior and register
-access are unproven.
+The former host test harness for this component was removed, leaving no active
+in-tree check that compares packet headers, ECC, CRC, 256-byte SRAM buffers,
+1 KiB register images or fault-injection paths against the vendor driver.
+Physical PHY signaling, panel behavior and hardware register access remain
+unverified.
 
-The freestanding AArch64 object contains 2,678 bytes of code/read-only data.
-Its largest direct stack frame is 96 bytes; callback and nested-call frames
-are additional. It requires the runtime's `memcpy` and `memset`. No physical
-board access or performance measurement has run.
+The freestanding AArch64 object occupies 2,678 bytes of code and read-only
+data, with a maximum direct stack frame of 96 bytes (excluding nested callback
+frames), and depends on `memcpy` and `memset`. No physical board run or
+performance measurement has been performed.
 
-Published reference files are pinned to Linux revision
-`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`. The cache's
-`display/manifest.json` records URLs and hashes for the device tree, clock,
-host, PHY, TCON and packet references.
-
-The recorded results of the removed host checks are in [the evidence record](evidence/dsi.jsonl).
+Reference sources are pinned to Orange Pi Linux revision
+`2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`, with URLs and hashes recorded in
+the cache's `display/manifest.json`. Archived results from the removed host
+checks are preserved in [the DSI evidence record](evidence/dsi.jsonl).

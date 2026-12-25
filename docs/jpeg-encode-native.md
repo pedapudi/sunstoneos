@@ -1,114 +1,98 @@
 # Historical retained A733 JPEG encoder
 
-This record describes the retired single-picture probe and its host evidence.
-The [OS encoder service](designs/video-encode.md) provides the current JPEG path.
+This historical record documents the retired single-picture Video Graphics
+Array (VGA) JPEG encode probe and its archived host evidence. For the active
+multi-size, multi-format FreeRTOS service, see the
+[OS video encoder service](designs/video-encode.md) and
+[video status](status/video.md).
 
-The FreeRTOS encoder application implements one retained VGA job: caller-supplied
-640×480 NV12 pixels, stride 640, quality 75, and copied baseline JPEG output of at
-most 1 MiB. Its linked native path and focused host models pass. Physical encoding,
-JPEG numerical correctness, device burst confinement and memory visibility
-remain unqualified. Other dimensions, formats, qualities, repeated capture and
-broader H.264/H.265 encoding remain required hardware scope. A retained VGA
-IDR/P mode is implemented in the native H.264 encoder.
+The retired standalone probe implemented one retained 640 × 480 `NV12` job
+(stride 640, quality 75, copied baseline JPEG up to 1 MiB) whose host models
+and native build passed. Physical JPEG and H.264 encoding were subsequently
+verified through the OS encoder service on port 3-1.
 
 ## Encoder authority comes from the encoder resource
 
-The encoder uses MMIO 0x01c10000, TOP+0x800, ENCPP+0xa00 and JPEG+0xb00,
-IOMMU master 3, IRQ 80, NSI 9 and PCK domain 3. Its VE0/VE1 clock mux order differs
-from the decoder. The provider owns the exclusive VE_ENC lease and stable
-parent, fabric, rail and OSC/PCK backbone leases. IOMMU preparation separately
-excludes SYS/VI/DE/VE_DEC writers without reacquiring VE_ENC.
+Video Engine 1 (`VE1`) uses memory-mapped I/O (MMIO) base `0x01c10000`
+(`TOP+0x800`, `ENCPP+0xa00` and `JPEG+0xb00`), Input-Output Memory Management
+Unit (IOMMU) master 3, interrupt `INTID 80`, NSI port 9 and PCK600 power
+domain 3, with `PLL_VE0` and `PLL_VE1` swapped in its clock mux relative to
+the decoder. The provider holds exclusive `A733_CLOCK_VE_ENC` ownership plus
+shared parent, fabric, rail and oscillator/PCK leases, while IOMMU setup
+excludes `SYS`, `VI`, `DE` and `VE_DEC` writers without reacquiring `VE_ENC`.
 
-The first mode adopts already powered hardware. Before any encoder MMIO, it
-checks PCK3 command/status low nibbles 8, module and shared gates, parent rate,
-external reset deassertion and masked, inactive IRQ 80. Authenticated physical
-admission must establish prior transactions/walks drained, all masters excluded,
-skipped masters physically quiescent and no remote writers. Idle register
-readback cannot create that authority. The supported compound identity is
-0x0003331000021320; its board observation remains outstanding.
+The probe's inherited mode adopted already-powered hardware. Before accessing
+encoder registers, it verified PCK3 policy and status low nibbles equal to 8
+(ON), module and shared clock gates, parent rate, released external reset and
+a masked, inactive `INTID 80`. Physical admission also required drained prior
+transactions, excluded IOMMU masters and absent remote writers. The admitted
+compound hardware identity is `0x0003331000021320` (later confirmed on port
+3-1 by the OS encoder service).
 
-The reviewed encoder branch pulses TOP+4 bit 24 high, rereads, then clears it.
-It selects TOP bit 6, rereads, then selects bit 7. This branch does not cycle
-external reset. The effective library's creator sets decoder 0/encoder 1; both
-flags govern TOP routing. A zero-filled context does not select encoder TOP.
+The reviewed encoder reset branch pulses `TOP+4` bit 24 high with readback,
+then clears it, and selects `TOP` bit 6 with readback followed by bit 7
+without toggling external CCU reset. In the vendor library, the creator flags
+`decoder = 0, encoder = 1` select encoder `TOP` at `+0x800` (a zeroed context
+routes to decoder `TOP`).
 
-Register authority is the pinned A733 package in
-[the dependency record](vendor-firmware/jpeg-encode-sources.json), not guessed decoder
-constants. Relevant anchors are libvencoder VideoEncCreate 0x2a5c–0x2a64 and libVE
-VeInitialize 0x53d4–0x5428, VeReset 0x7854–0x786c and
-enableEncoder 0x6c64–0x6c7c. OrangePi cedar_ve.c:507–535 describes the separate
-power/external-reset/clock path. PCK600 domain offsets and domain 3 values are in
-pck600_domains.c:87–118,547–569. The cached disassemblies and original notices
-remain pinned outside the repository. The opaque library is used only in
-isolated host instruction tracing and is not linked or loaded natively.
+Register derivations come from the pinned A733 CedarC package in
+[the JPEG encode source manifest](vendor-firmware/jpeg-encode-sources.json),
+including `libvencoder` (`VideoEncCreate` `0x2a5c`–`0x2a64`), `libVE`
+(`VeInitialize` `0x53d4`–`0x5428`, `VeReset` `0x7854`–`0x786c`,
+`enableEncoder` `0x6c64`–`0x6c7c`), `cedar_ve.c` lines 507–535 and
+`pck600_domains.c` lines 87–118 and 547–569. The opaque vendor binaries were
+used strictly for offline host instruction tracing and are never linked into
+FreeRTOS images.
 
 ## One sealed input and one copied output remain owned
 
-The encoder session is 856 bytes with the ordinary 592-byte board prefix. It binds
-the executable, target/generation, resource owners, four physical evidence
-digests and a nonzero SHA-256 of exactly 460,800 caller bytes. The reference field
-must be zero; normal encoding does not require a numerical oracle. The private
-boot preserves and publishes the full session before provider construction.
-The protected contract remains 224 bytes and its synchronous board view does not
-escape validation. Startup otherwise retains the existing cached multicore
-path and its physical prerequisites.
+The retired probe used an 856-byte session struct (including the 592-byte
+board prefix) binding executable identity, target generation, resource owners,
+four physical evidence digests and a nonzero SHA-256 of the 460,800-byte
+input, with the reference digest field zeroed. Its 224-byte protected contract
+preserved validation across the cached multicore startup path.
 
-The USB upload header binds length, epoch and generation. Private WB RAM receives
-bounded fragments; complete hashing precedes publication and all encoder access.
-Truncation cannot publish provider access. Duplicate commits, writes after
-commit and changed session identities refuse. The application never starts a
-second job, including after copied-output ACK.
+USB upload headers bound length, epoch and generation into private write-back
+(WB) RAM, hashing the full upload before publishing it to the encoder and
+rejecting truncation, duplicate commits, post-commit writes or mismatched
+sessions. Only one encode ran per boot.
 
-The actual compact allocation uses 1,560,576 NC bytes for 32 KiB tables,
-page-rounded input/output and two guard pages around each buffer. WB upload and
-copied JPEG use 1,511,424 bytes. Actual application metadata, including its 32 KiB
-task stack, occupies 36,192 bytes within the 64 KiB budget. The allocator validates
-exact capacities/alignment before exposing spans. Master 3 maps input read-only
-and output read/write, with no external device scratch observed in the traced
-profile. These minimum extents do not establish physical DMA burst bounds.
+Memory allocations comprised 1,560,576 non-cacheable (NC) bytes (32 KiB page
+tables, page-rounded input and output buffers and two guard pages per buffer),
+1,511,424 WB bytes for upload and copied JPEG output, and 36,192 bytes of
+application metadata (including a 32 KiB task stack within a 64 KiB budget).
+Master 3 mapped input read-only and output read-write with no extra scratch
+buffer observed in the traced profile.
 
-The CPU supplies the 623-byte JPEG prefix and 128 reciprocal quantization words.
-Hardware supplies entropy data. The controller clears observed stale status,
-requires clean low status bits before triggering, then accepts only a fresh
-low-nibble finish value 1. Stall/error bits fail. Absolute bit count must include
-nonempty, byte-aligned entropy and leave two bytes for EOI without wrap.
-This is a stricter completion gate than the opaque wait implementation.
+The CPU wrote the 623-byte JPEG header and 128 reciprocal quantization words,
+while hardware generated the entropy bitstream. The controller cleared stale
+status, verified clean low status bits before trigger, accepted only a fresh
+low-nibble finish value of `1` (failing on stall or error bits), and required
+a nonempty, byte-aligned bit count leaving 2 bytes for the End-of-Image (EOI)
+marker without overflow.
 
-The application checks status, count, guards and fresh IOMMU scans around each
-copy chunk of at most 32 KiB. It appends EOI to private copied RAM and hashes the
-complete JPEG before publication. The result header binds actual length,
-format, dimensions, quality, input hash, copied hash and session identity.
-The host fsyncs fragments, JPEG and result record before generation/digest ACK.
-TinyUSB may emit intermediate zero-length packets; capture retains them and
-continues under the existing deadline. Transfer completion gates ACK processing.
-All buffers, mappings, leases and uncertain effects remain retained through
-success, fault, deadline and ACK until whole-board power removal. No codec
-status, copy or ACK establishes fabric drain or permission to reclaim memory.
+The probe checked status, bit count, guard pages and fresh IOMMU scans around
+each copy chunk (at most 32 KiB), appended EOI in private RAM and hashed the
+finished JPEG before publication. The host `fsync`ed fragments, JPEG bytes and
+result header before acknowledging completion, tolerating intermediate
+TinyUSB zero-length packets. All buffers, mappings and leases stayed retained
+until whole-board power removal because neither codec status nor host
+acknowledgment proved fabric drain.
 
 ## Evidence separates modeled bytes from hardware qualification
 
-The preserved native candidate is
-`~/.cache/sunstoneos/evidence/jpeg-encode-native-20261020/build/sunstone-a733-jpeg-encode.elf`,
-SHA-256 `71eb42dc31533beccc53f2c73a3e182082fd91a4c650a58e1df288a7359a945c`.
-Its compiled inventory is `compiled/image-input-manifest.json`: 169 linked
-objects and 447 compiler inputs. The root static startup/layout review is
-`root/layout-review.json`; no CPU startup or hardware execution was repeated.
+The archived ELF binary is
+`~/.cache/sunstoneos/evidence/jpeg-encode-native-20261020/build/sunstone-a733-jpeg-encode.elf`
+(SHA-256 `71eb42dc31533beccc53f2c73a3e182082fd91a4c650a58e1df288a7359a945c`,
+169 linked objects and 447 compiler inputs in `compiled/image-input-manifest.json`,
+layout review in `root/layout-review.json`).
 
-Focused checks cover actual allocation, authenticated upload, real lower native
-MMIO policy, encoder programming, IOMMU accesses restricted to master 3, copied output,
-completion/count failures, later-copy fault retention, launcher admission,
-supervisor entry and durable host capture. Device completion and entropy are
-explicit model inputs. The emulator runs one core, so it returns from the
-kernel critical-section calls that the device-memory ledger makes without
-executing them. A placeholder entropy payload cannot establish JPEG
-arithmetic; physical qualification needs independently decoded captured JPEG
-pixels plus guard/fault, visibility and bounded completion observations.
-
-The reference trace and source review are preserved in
+Host checks verified allocation bounds, upload checks, lower native MMIO
+policy, register writes, master-3 IOMMU isolation, copied output, completion
+and count errors, late-copy retention, launcher admission, supervisor entry
+and durable host capture using modeled hardware completion and placeholder
+entropy bytes. Because the single-core emulator skipped real kernel critical
+sections in the memory ledger and placeholder entropy could not prove JPEG
+math, physical pixel quality remained for later board runs. Reference traces
+and fixture notes are archived at
 `~/.cache/sunstoneos/evidence/jpeg-encode-trace-20261020`.
-The native evidence retains fixture repairs and their limits. An early USB
-fixture waited indefinitely while deliberately withholding transfer completion;
-the bounded continuation reuses the completed checkpoint. Accepted earlier
-cases and the native image remain unchanged. An inherited launcher report
-summary mentioned historical VGA cases; its clarification identifies the actual
-encoder version 1 and invalid version 2 cases without replay.

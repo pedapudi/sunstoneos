@@ -1,12 +1,16 @@
 # Compare captured HEVC pictures with a CPU decoder
 
-The OS `hevc-decode` application (`apps/vdec-check/return-check.c`) decodes a
-640-by-480 Main-profile IDR picture and a P picture. Each copied picture is NV12,
-with 307,200 luma bytes followed by 153,600 interleaved chroma bytes.
-Each file contains 460,800 bytes.
+[`tools/hevc-pixel-reference.py`](../tools/hevc-pixel-reference.py) is an
+offline host comparator for two decoded 640 × 480 High Efficiency Video Coding
+(HEVC) Main-profile 8-bit pictures (one Instantaneous Decoder Refresh (IDR)
+picture and one predicted P picture). Each picture uses packed `NV12` layout
+with 307,200 luma (`Y`) bytes followed by 153,600 interleaved chroma (`U`, `V`)
+bytes, totaling 460,800 bytes per file. (The current OS `hevc-decode` check in
+`apps/vdec-check/return-check.c` decodes four 2048 × 1080 pictures verified by
+`apps/vdec-check/return-host.py`.)
 
-Run the offline comparator after capture, using the frozen input clip and
-the two saved pictures:
+Run the offline comparator after capture using the frozen bitstream clip and
+the two saved `NV12` files.
 
 ```sh
 ~/.cache/sunstoneos/venv/bin/python3 -B tools/hevc-pixel-reference.py \
@@ -16,28 +20,30 @@ the two saved pictures:
   --output ~/.cache/sunstoneos/build/video-1031/pixel-comparison
 ```
 
-Replace the input paths with the selected run's files. The output directory
-must be new. The command reads local files and accesses no board or network.
-It freezes the bytes it compares and retains the reference, commands, tool
-versions, hashes and diagnostic logs in that directory.
+Substitute the paths from the target capture, and pass a new directory to
+`--output`. The tool reads local files only and opens no board or network
+connection. It copies the compared bytes into the output directory alongside
+the CPU reference output, exact commands, tool versions, SHA-256 hashes and
+logs.
 
-The comparator requires one Main-profile, 8-bit 640-by-480 video stream.
-FFmpeg's software HEVC decoder runs on one host CPU thread with hardware
-acceleration disabled. Passthrough timing prevents frame duplication or
-dropping. The complete clip must decode to two pictures; extra output,
-decode errors and incomplete copies fail the check.
+The comparator requires one Main-profile 8-bit 640 × 480 HEVC stream. It runs
+FFmpeg's software HEVC decoder on one host CPU thread with hardware
+acceleration disabled (`-hwaccel none`) and passthrough frame timing
+(`-fps_mode passthrough`) so FFmpeg neither duplicates nor drops frames. The
+clip must decode to exactly two pictures, or the tool fails.
 
-Success requires every Y, U and V sample in both pictures to match.
-`result.json` records `pixels_equal`, per-picture hashes and per-plane
-differences. A mismatch returns a nonzero exit code and preserves its first
-differing offset and maximum absolute error. Short copies, invalid streams
-and tool failures also return a nonzero exit code with a retained report.
+A passing run requires every `Y`, `U` and `V` byte in both pictures to match.
+`result.json` records `pixels_equal`, per-picture hashes and per-plane error
+counts. Any pixel mismatch, truncated copy, invalid stream or tool error exits
+nonzero while retaining the first differing byte offset and maximum absolute
+error in the report.
 
-Before using equality as board evidence, match the report's clip and copy
-hashes to the authenticated capture record. Keep the run log, image hash
-and source revision with that record. The comparator always reports
-`physical_qualified: false`: it does not establish native execution, IRQ
-delivery, DMA confinement, memory visibility, drain or recovery.
+Before citing pixel equality as board evidence, verify that the report's clip
+and copy hashes match the authenticated capture record, and keep the run log,
+image hash and source revision together. `result.json` always sets
+`physical_qualified` to `false` because offline pixel equality cannot prove
+native execution, interrupt delivery, Direct Memory Access (DMA) confinement,
+cache visibility, transaction drain or fault recovery.
 
 ## Check the comparator with altered CPU output
 
@@ -47,16 +53,17 @@ delivery, DMA confinement, memory visibility, drain or recovery.
   --output ~/.cache/sunstoneos/build/video-1031/pixel-comparator-check
 ```
 
-The host check uses CPU-decoded copies. It verifies equality, altered Y/U/V
-samples in each picture, swapped pictures, extent errors, extra decoded
-pictures, wrong geometry, failed probing and CLI failure reports.
-Those results validate the comparison tool and supply no native pixel evidence.
+This host test runs against CPU-decoded copies to verify exact matches,
+single-byte `Y`/`U`/`V` corruptions in each picture, swapped pictures, size
+errors, extra decoded pictures, wrong resolution, failed `ffprobe` inspection
+and CLI failure reports. It validates the comparator script itself and supplies
+no board evidence.
 
 ## FFmpeg executes only on the host
 
-[The source record](hevc-pixel-reference-sources.json) identifies the installed
-reference tools, their source package and license. FFmpeg source is available;
-no FFmpeg library or executable is linked into the native image.
-Every comparison records the selected executable hashes and version strings.
-Use `--ffmpeg` and `--ffprobe` to select another installed reference build;
-retain its source and license record with the comparison evidence.
+[The source record](hevc-pixel-reference-sources.json) documents the host
+FFmpeg and `ffprobe` binaries, source package and license. No FFmpeg library
+or binary is linked into any SunstoneOS board image. Every comparison records
+the executable hashes and version strings used. Pass `--ffmpeg` and
+`--ffprobe` to select an alternate host build and retain its source and
+license metadata with the evidence.
