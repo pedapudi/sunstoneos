@@ -1,107 +1,38 @@
 # Validate encoded NPU circular-buffer ranges
 
-Native assembly now validates complete encoded circular-buffer ranges before
-writing caller buffers. The implementation is **host-tested** against the pinned
-model and isolated SDK field packing. It does not establish that hardware accesses
-or prefetch stay within those ranges. Physical execution remains unqualified.
+Circular-buffer (ring) validation in the native assembler is **implemented, host-tested, and active on hardware** ([status/npu.md](status/npu.md)). Before writing caller buffers, [nbg_assembly.c](../drivers/npu/nbg_assembly.c) verifies every encoded circular-buffer span inside 192-byte neural descriptors and encodes exclusive ring ends via `NBG_ADDRESS_END_SHIFT6` in [nbg_relocation.c](../drivers/npu/nbg_relocation.c).
 
-This document assumes familiarity with address ranges and binary descriptors.
-A circular buffer has a byte length and an exclusive end address. Its first
-address is `end - length`; the end itself is outside the readable range.
+A circular buffer is specified by a byte length and an exclusive end address. Its valid readable and writable byte range is `[end - length, end - 1]`. The exclusive end address itself lies one byte past the buffer.
 
-## Pair tensor addresses with their encoded rings
+## Descriptor ring fields and validation rules
 
-The [assembler](nbg-assembly.md) permits descriptor patches only at the observed
-weight, input, output, output-ring-end, and input-ring-end fields. Tensor pointers
-use full 32-bit addresses; weights and ring ends use addresses shifted by six.
-Input pointers may name the input tensor, working pool, or internal SRAM. Output
-pointers may name the output tensor, working pool, or SRAM. Weight pointers must
-name a coefficient-table entry.
+The assembler permits descriptor pointer patches only at the observed pointer and ring-end offsets documented in [npu-command-formats.md](hardware/npu-command-formats.md). Full 32-bit tensor pointers use `NBG_ADDRESS_WORD`, while weights and ring ends use 64-byte-shifted encodings.
 
-The low 26 bits of descriptor words 18 and 20 encode output and input ring lengths
-in 64-byte units. Words 19 and 21 hold the corresponding exclusive ends in the
-same units. For each nonzero length, assembly requires:
+| Ring role | Size word and unit | Exclusive end word | Disabled sentinel |
+| --- | --- | --- | --- |
+| Output ring | Word 18 low 26 bits (64-byte units) | Word 19 (`NBG_ADDRESS_END_SHIFT6`) | `0x03ffffff` |
+| First-input ring | Word 20 low 26 bits (64-byte units) | Word 21 (`NBG_ADDRESS_END_SHIFT6`) | `0x03ffffff` |
+| Second-input ring (VIP SRAM only) | Word 33 low 26 bits (32-byte units) | Word 35 (`NBG_ADDRESS_END_SHIFT6`) | `0x03ffffff` |
 
-- An end relocation and a tensor-address relocation for the same source allocation.
-- A complete range from `end - length` through `end - 1` inside that allocation.
-- The tensor address within that range.
-- A representable, 64-byte-aligned exclusive end.
+For every active (nonzero-length) ring, assembly enforces four invariants.
 
-A zero length requires an unpatched end field containing the observed disabled
-sentinel, `0x03ffffff`. A missing tensor pointer, unknown destination, duplicate
-pointer field, mismatched source, underflow, or range overflow refuses the entire
-assembly. Source identity is checked explicitly even during requirements planning,
-when temporary allocation addresses may coincide.
+- **Matched source allocation.** Both the tensor pointer and the ring-end relocation reference the same source allocation (checked by source ID and device base, even during layout planning).
+- **Complete span inside source.** `end - length` through `end - 1` fits inside that allocation without underflow or overflow.
+- **Tensor pointer inside span.** The tensor start offset satisfies `end - length <= start < end`.
+- **Representable exclusive end.** `NBG_ADDRESS_END_SHIFT6` validates the nonempty span and writes `(end >> 6)` while preserving destination bits 31:26. The end may equal the allocation end, must be 64-byte aligned, and must remain strictly below `2^32`.
 
-The address encoder's `NBG_ADDRESS_END_SHIFT6` mode takes the start and length of
-a nonempty span. After validating the span, it writes the exclusive end shifted
-by six and preserves the upper six destination bits. The end may equal the
-allocation end. An end of `2^32` is refused because it cannot be represented in
-the descriptor, even when the preceding data fits in the address space.
+When a ring size is zero, no end relocation may exist and the low 26 bits of the end word must equal the disabled sentinel `0x03ffffff`. A second input outside VIP SRAM (source 1, 2, 3, or 6) has no ring-end patch, requires word 33 to be 0 or 1, and requires the disabled sentinel in word 35. An absent first input or output (such as a constants-only stream-processor operation) requires an unpatched pointer word below `NBG_ASSEMBLY_LOW_RESERVED` (1 MiB) and a disabled ring.
 
-The pinned model contains 105 input rings and 102 output rings. All 207 complete
-ranges fit their declared sources. Twenty input descriptors and 23 output
-descriptors use the disabled-ring form. Linear tensor accesses and the 77 weight
-references still use one-byte address checks; their complete access extents and
-prefetch requirements remain unresolved.
+In the pinned ShuffleNetV2 model, all 105 input rings and 102 output rings fit their declared allocations, while 20 input descriptors and 23 output descriptors use the disabled-ring form.
 
-## SDK packing confirms field locations without proving execution semantics
+## SDK HAL packing provenance
 
-The inspected library is `libVIPhal.so` from the
-[pinned A733 SDK](https://github.com/ZIFENG278/ai-sdk/tree/fc90006d0f6569da2f6726c2d8395877686f5aca).
-Its SHA-256 is
-`3ed5357b26bd6c4fb68fbdc0b21d637227dda711d1fe67b9e28accdc48bb11f2`.
-The exported transpose helper calls a leaf encoder at ELF offset `0x4620`.
-That encoder converts a 184-byte parameter record into a 192-byte descriptor.
+Ring field positions and units were cross-checked against `libVIPhal.so` (SHA-256 `3ed5357b26bd6c4fb68fbdc0b21d637227dda711d1fe67b9e28accdc48bb11f2`) from the [pinned A733 SDK](https://github.com/ZIFENG278/ai-sdk/tree/fc90006d0f6569da2f6726c2d8395877686f5aca). Its transpose helper invokes a leaf encoder spanning ELF offsets `0x4620` to `0x497c` that converts a 184-byte parameter struct into a 192-byte descriptor.
 
-The instruction comparison invokes only offsets `0x4620` through `0x497c`.
-It supplies synthetic parameters, restricts instruction execution to that range,
-and allows at most 512 instructions or one second per call. No library initializer,
-Linux call, allocation service, or device operation is provided.
+Isolated Unicorn execution of `0x4620` to `0x497c` confirmed that the encoder copies tensor pointers from parameter offsets `0x20` and `0x48` and shifts input ring length/end (`0x88`/`0x8c`) and output ring length/end (`0x90`/`0x94`) right by six into words 18 to 21, matching Mesa's ring layout. That HAL encoder also sets bit 1 of word 31, matching the 48 weight-free descriptors in ShuffleNetV2 (whose word 35 is 0), whereas the 77 weight-bearing descriptors clear bit 1 and store `0x07ffffff` in word 35.
 
-The encoder copies tensor addresses from parameter offsets `0x20` and `0x48`.
-It shifts input ring length/end at `0x88`/`0x8c` and output length/end at
-`0x90`/`0x94` right by six into the fields used by native validation. This agrees
-with Mesa's candidate ring layout. The synthetic records establish packing;
-they are not complete executable workloads.
+## Evidence and containment boundary
 
-The HAL encoder sets bit 1 of descriptor word 31. The model's 48 descriptors
-without coefficient relocations share that selector. Its 77 weight-bearing
-descriptors clear it and contain `0x07ffffff` in word 35; the other descriptors
-have zero there. The selector correspondence is a useful instruction-family
-distinction, but word 35's meaning and full family-specific semantics remain unresolved.
+Fifteen isolated HAL packing comparisons (across SRAM-like, ordinary, high, and near-limit device addresses), sanitizer refusal suites, and full ShuffleNetV2 submission comparisons are recorded in [evidence/nbg-rings.jsonl](evidence/nbg-rings.jsonl) (viewable via `tools/evidence.py table nbg-rings`), with raw local artifacts under `~/.cache/sunstoneos/evidence/nbg-rings-20261016/`.
 
-## Focused checks preserve the complete saved submission
-
-One encoder ASan/UBSan check passed 24 parameter-refusal cases, existing encoding
-and flag cases, full-batch bounds, and the added exclusive-end boundaries.
-One assembly sanitizer check passed the complete fixture and 120 refusal cases.
-Added cases cover ring underflow, overflow, missing or disabled end fields,
-source mismatch, tensor addresses outside a ring, and unsupported pointer fields.
-A separate valid case places a ring end at the source allocation's end.
-
-Fifteen isolated HAL comparisons passed across SRAM-like, ordinary, high, and
-near-limit device addresses. They compare complete descriptor bytes after native
-address encoding and check output guards. One integration comparison also passes
-all 534 descriptor relocations, 125 command-pointer relocations, and complete
-allocations against the saved SDK submission after address/event adaptation.
-The full SDK loader session was not repeated.
-
-Both affected AArch64 objects build. The address encoder contains 428 bytes of
-code and has no external references. The assembler contains 5,524 bytes of text
-and read-only data. Its per-operation frame is 528 bytes, reduced from 1,872 by
-limiting relocation scratch to the five recognized pointer fields. Other caller
-and helper frames are additional. Current object identities are recorded in
-[nbg-relocation.md](nbg-relocation.md) and [nbg-assembly.md](nbg-assembly.md).
-
-The checks are nbg-relocation.c (since removed) and the existing
-assembly checks. No host check compares the ring fields with the pinned HAL
-library. Raw evidence, range
-inventory, disassembly, commands, and hashes are under
-`~/.cache/sunstoneos/evidence/nbg-rings-20261016/`.
-
-Unchanged kernel, controller, service, DMA, and mimus suites were not repeated.
-No board request occurred. Ring geometry validation is one prerequisite for
-admission; it cannot authorize submission on its own.
-
-Results of host checks that no longer exist are kept in the evidence record [nbg-rings.jsonl](evidence/nbg-rings.jsonl).
+Validating encoded ring spans checks descriptor self-consistency and keeps patched ring pointers inside declared allocations, while linear tensor and weight references still check one addressed byte. Hardware containment for all accesses and prefetch relies on per-slot NPU MMU page tables ([designs/npu-loader-admission.md](designs/npu-loader-admission.md)).

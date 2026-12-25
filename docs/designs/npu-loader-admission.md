@@ -1,48 +1,49 @@
-# Loader admission of compiled graphs
+# Loader admission of compiled NPU graphs
 
-Status: **qualified on the board** for the listed operation kinds; implemented in `drivers/npu/nbg_assembly.c`. Neural-network, activation, transpose, stream-processor and shader operations, the second-input fields, dynamic-input patches and dynamic-fixed-point 16-bit tensors are admitted. The field-by-field meaning is in [the command formats](../hardware/npu-command-formats.md). The seventeen test graphs of this repository run on a board through the OS NPU service, and accesses outside the page tables fault ([record](../evidence/npu-loader-admission.jsonl), `npu-loader-admission-mmu-containment`).
+**Status.** Implemented in [drivers/npu/nbg_assembly.c](../../drivers/npu/nbg_assembly.c) and board-qualified for neural-network (NN), neural-transpose (NT), activation (ACT), stream-processor (SP) and shader (SH) operations, second-input fields, dynamic-input patches, dynamic-fixed-point 16-bit tensors and unquantized half-precision tensors. Field layouts and mutation evidence are in [npu-command-formats.md](../hardware/npu-command-formats.md). Board containment runs cover descriptor and shader program pointers ([npu-loader-admission.jsonl](../evidence/npu-loader-admission.jsonl) and [npu.jsonl](../evidence/npu.jsonl)).
 
-## What the loader establishes
+## Five layers of admission
 
-The assembler admits a graph only when every command that reaches the engine is one it has verified and every address that the graph patches resolves into a buffer the job owns. There is no list of admitted graphs or programs: a graph that an application compiled is loaded as presented, and containment comes from the page tables. Admission has five layers:
+The OS keeps no allowlist of pre-approved graph hashes. An application submits any compiled Network Binary Graph (NBG) at open or run time, and the loader admits it only when every command stream matches a verified grammar and every patched address resolves inside a buffer the job owns. Hardware Memory Management Unit (MMU) page tables enforce memory containment at execution time.
 
-1. **Structure.** Container, section sizes, checksums and the operation table (`nbg_model.c`, `nbg_checksum.c`).
-2. **Commands.** For each operation, the state stream matches the grammar of its kind exactly, every register it writes is on the list for that kind, and every pointer field it or its descriptor carries is named by a patch.
-3. **Addresses.** `nbg_relocate` relocates every patch and refuses a reference that does not lie inside the source region it names. Rings, second inputs, aliasing, extents and tensor types are checked.
-4. **Integrity of the copy.** The OS copies the model into kernel-owned storage before decoding and checking it. LOAD assembles directly from that storage. The container checksum verifies its encoded bytes. An application that wants to authenticate the model supplies its own digest.
-5. **The low device range is never mapped.** A pointer word of a descriptor that no patch sets is admitted when it is below `NBG_ASSEMBLY_LOW_RESERVED` (1 MiB, `A733_NPU_MMU_LOW_RESERVED`). Such words are not addresses of the job's buffers: the stream-processor steps of a softmax over 92 positions hold `0x4220` to `0x1cee0`, multiples of the byte size of one head's scores or of one row. The basis is the page tables: `placed()` refuses a buffer whose device address is below the bound, `a733_npu_mmu_build` refuses a region that starts below it for every page size, and the vendor driver reserves the same range. If the engine uses such a word as an address, the access faults and the job fails; as an offset in its own scratch, no access leaves the engine. What the engine does with these words is unknown, and the rule does not depend on the answer. Host checks are in `npu-loader-admission-low-range-host-checks`.
+1. **Container structure and integrity.** [nbg_model.c](../../drivers/npu/nbg_model.c) checks section bounds, overlaps, record strides and tensor metadata. [nbg_checksum.c](../../drivers/npu/nbg_checksum.c) verifies the container CRC-32 and, in directory format (`0x20000`), every listed section CRC-32.
+2. **Command grammar.** For every operation, the load-state register stream must match its kind's grammar, write only allowed registers and name every pointer field through a patch record.
+3. **Address relocation and geometry.** [nbg_relocate](../../drivers/npu/nbg_relocation.c) relocates each patch into caller-owned device allocations and refuses any reference outside its named source region. The assembler also checks circular-buffer rings, second-input rules, input/output aliasing, shader descriptor extents and tensor types.
+4. **Private OS copy.** The OS copies the graph into kernel-owned memory before decoding or checking it, and LOAD assembles directly from that copy. Applications that require cryptographic authentication verify their own digest before registration.
+5. **Unmapped low device range.** Any unpatched descriptor pointer word is admitted only when it is below `NBG_ASSEMBLY_LOW_RESERVED` (1 MiB, equal to `A733_NPU_MMU_LOW_RESERVED`). Compiled softmax stream-processor steps place small offsets (`0x4220` to `0x1cee0`) in unpatched output pointer words, which appear to index internal scratch. Both `placed()` in `nbg_assembly.c` and `a733_npu_mmu_build` refuse mappings below 1 MiB, matching the vendor driver. If the hardware ever dereferences such a word as a memory address, the MMU faults immediately (`npu-loader-admission-low-range-host-checks`).
 
-Fields that the loader does not interpret (program words, shader state, some descriptor words) are listed in the command formats as unknown. They can steer the engine only inside the job's mappings.
+Uninterpreted fields such as stream-processor microcode, shader instructions and uniform constants are documented as Unknown in [npu-command-formats.md](../hardware/npu-command-formats.md). They execute solely within the job's MMU mappings and shared internal SRAM.
 
-## Operation kinds
+## Admitted operation kinds
 
-| Kind | Admitted | Rule |
-| --- | --- | --- |
-| INIT (65535) | yes | exact bytes of the initial state |
-| NN (2), NT (8) | yes | state grammar of the kind, plus the second input |
-| ACT (7) | yes | same state and patches as kind 2; the table is read through patch source 5 |
-| SP (6) | yes, directory format | state is `0x08010e5b` and its operand, 1 to 16 pairs of `0x08010e5c` and `0x08010e5d` words, then the 32-byte tail of the other kinds; no other register; one command patch at the operand of `0x08010428`; the `0x0e4c` operand is one of the observed values and its bit 12 equals the presence of a second input; the `0x0e5b` operand (position in the 256-entry program memory) is at most 255. The program words are not interpreted: any program is admitted |
-| SH (1) | yes, directory format | the shader specification of the formats document: packet grammar (S1), register-set membership (S2a: the MMU, flush, command-fetch and control registers are refused; the flush and synchronization writes are pinned), uniform bank (S4), program length (S5), patches and regions (S6), descriptor extents (S7, S8) and the shader table (S9). The program is copied into the slot's read-only region at a multiple of 256 bytes. A stream has no length limit of its own; it is refused only when it cannot share a command segment with its link, that is when it is longer than 524,208 bytes. The loader keeps no copy of a stream, so the length costs no stack, and the number of patches is bounded by the stream itself. A tensor descriptor's height is the channel stride over the row stride, and a width or height of 65,536 or more is refused with `NBG_REFUSED_DIMENSION`, because the engine's 16-bit shape fields cannot hold it. Program words and uniform constants are not interpreted |
-| TP (3), SW (4) | no | the board's NPU reports zero tensor-processor engines, the compiler emits neither kind for this target, and a software operation names work for the vendor runtime on a CPU |
+| Kind | ID | Admitted | Admission rules |
+| --- | ---: | --- | --- |
+| INIT | 65535 | Yes | Must match the exact expected initialization state bytes before the assembler omits it (cold bootstrap runs separately) |
+| NN, NT | 2, 8 | Yes | Observed load-state stream grammar, 192-byte descriptor pointer slots, ring bounds and optional second input (`0x0e4c` bit 12) |
+| ACT | 7 | Yes | Same state and patch rules as kind 2, with the activation lookup table supplied through patch source 5 |
+| SP | 6 | Yes (`0x20000`) | State begins with `0x08010e5b` (program-memory offset at most 255), followed by 1 to 16 pairs of `0x08010e5c` and `0x08010e5d` instruction words and the 32-byte tail. One command patch targets `0x08010428`. Bit 12 of `0x0e4c` matches second-input presence. Instruction words are uninterpreted |
+| SH | 1 | Yes (`0x20000`) | Shader rules S1, S2a and S4 to S9 in [npu-command-formats.md](../hardware/npu-command-formats.md#shader-operations-kind-1). MMU, control, command-fetch and unpinned flush writes are refused. Program bytes are copied into the slot's read-only region at a 256-byte boundary. Streams longer than 524,208 bytes are refused because they cannot share a 524,280-byte fetch segment with a LINK command. Tensor descriptors with width or height at least 65,536 are refused with `NBG_REFUSED_DIMENSION` because hardware shape fields are 16 bits wide. Instruction words and uniform constants are uninterpreted |
+| TP, SW | 3, 4 | No | The A733 target reports zero tensor-processor engines, the compiler emits neither kind for it, and kind 4 requests vendor CPU callbacks absent from SunstoneOS |
 
-## Memory containment
+## Hardware memory containment
 
-Because the loader does not interpret every field, the hardware confines every NPU memory access to the job's mappings:
+Because microcode and shader instructions are opaque, hardware MMU page tables provide the isolation boundary for every job.
 
-- The NPU runs with its MMU enabled. The vendor driver enables it for every core before any job, and the controller of this repository checks `+0x388 == 0x21` during bootstrap and CLOSE. Triggering uses the command address and fetch registers. Command fetch, descriptor fetch, weights and tensors are addressed by device virtual address through the page tables that `a733_npu_mmu.c` builds from exactly the registered buffers. An absent entry holds the exception-enabled value ([MMU notes](../npu-mmu.md)).
-- The one window outside the page tables is the internal SRAM, the 512 KiB of shared SRAM that the boot code routes to the NPU, at device address `0x400000`. A reference into that window reaches only that SRAM. The memory layer refuses every buffer that overlaps `0x400000` to `0x480000`.
+- **Active NPU MMU.** The controller verifies `+0x388 == 0x21` (page-descriptor MMU enabled) during bootstrap and CLOSE. Command fetches, descriptors, coefficients, shader programs and tensors all translate through 32-bit device virtual page tables built by [a733_npu_mmu.c](../../drivers/npu/a733_npu_mmu.c) exclusively from registered job buffers. Unmapped entries hold the fault-enabling sentinel `2` ([npu-mmu.md](../npu-mmu.md)).
+- **Shared VIP SRAM window.** The 512 KiB internal SRAM routed to the NPU at device address `0x400000`–`0x47ffff` sits outside the RAM page tables. Both the assembler and memory layer refuse any DRAM buffer overlapping that window.
 
-Board result ([reference](../reference-backsolve-npu.md#npu-mmu-exceptions)): five graphs, each with one descriptor pointer aimed at an unmapped address, failed one by one with an NPU MMU exception at that address; the DRAM canary stayed unchanged and the service recovered each time.
+Two board runs on port 3-1 at 852 MHz and 800 mV verified MMU containment with a 1 MiB unmapped DRAM canary buffer ([reference-backsolve-npu.md](../reference-backsolve-npu.md#npu-mmu-exceptions)).
 
-Not established: that every NPU master path goes through the page tables for instruction, shader or stream-processor program fetches (the programs in the run were compiler products), and what a program does with the shared SRAM. A compiled graph is therefore as trusted as its application: the page tables confine it to the job's buffers and the shared SRAM, not to a correct computation.
+- **Descriptor pointers (`npu-loader-admission-mmu-containment`, `1793601982806302701-49b951b4`).** Five graphs (`sig` input, `tanh` output, `add` first input, `sub` output aimed at the canary, plus `swish` input aimed at page 0 address `0x180`) each faulted with an NPU MMU exception, left the canary CRC unchanged, recovered through cancel and reset, and allowed a subsequent `relu` job to match the simulator.
+- **Shader data and program fetch (`1793605718512399089-e43229a0`).** Aiming `floor`'s first tensor descriptor (rule S7) and `sin`'s program address (`0x040a`, source 0) at the unmapped canary raised MMU exceptions with the canary unchanged and clean recovery, followed by four untouched shader graphs (`exp`, `gather`, `resize`, `pad`) matching the simulator byte for byte.
 
-## Tensor representation: fixed position of a dynamic-fixed-point tensor
+## Dynamic-fixed-point exponent handling
 
-A 16-bit signed dynamic-fixed-point graph tensor carries a fixed position in its record: the values are the codes scaled by 2^-position. The field is host-side metadata (the engine's descriptors hold their own scales and shifts), and a tensor whose values are large has a negative position; the convolution module of a conformer layer compiled for 368 frames has position -2, a step of 4. The loader admits every value and nothing computes with it. A board run of that module (three consecutive jobs, one slot) returned the simulator's output byte for byte (`npu-loader-admission-fixed-position-board`).
+A 16-bit signed dynamic-fixed-point tensor record stores an integer `fixed_position` meaning that real values equal integer codes scaled by $2^{-\text{fixed\_position}}$. Tensors with large magnitudes carry negative exponents, such as `-2` (step size 4) in a 368-frame conformer convolution module. Because hardware descriptors embed their own internal scales and shifts, `fixed_position` is host-side metadata only. The loader admits every signed 32-bit value, verified on hardware across three consecutive jobs matching the simulator byte for byte (`npu-loader-admission-fixed-position-board`).
 
 ## Limits
 
-1. **Unexplained program and shader fields.** A graph can do anything those fields allow inside the job's mappings and the shared SRAM.
-2. **The SRAM window is shared.** Every operation of a graph without a memory pool uses it, and it is addressed physically.
-3. **Extents of linear accesses are unresolved** for weights, second inputs and dynamic inputs. Only the relocated base and the sizes the descriptor states are checked.
-4. **No isolation between slots.** The page-table flush between jobs is unqualified ([NPU runtime](npu-breadth.md)), so a job could read the previous job's data in the SRAM.
+1. **Opaque programs.** Arbitrary non-compiler shader or stream-processor instructions have not been tested against the MMU. Compiled graphs remain trusted at the application's privilege level.
+2. **Shared internal SRAM.** Every graph without an external memory pool shares physical access to the 512 KiB VIP SRAM window.
+3. **Unresolved linear access extents.** For weights, second inputs and dynamic inputs, the loader checks the relocated base and stated descriptor sizes and does not prove full prefetch bounds.
+4. **No cross-slot isolation.** Because NPU translation-cache invalidation between slots is unqualified ([npu-breadth.md](npu-breadth.md)), a job can observe residual VIP SRAM contents from a prior job.

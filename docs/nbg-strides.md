@@ -1,88 +1,38 @@
-# NPU simulator stride interpretation
+# NPU simulator channel-stride interpretation
 
-This is **research evidence**. Hardware access validation remains incomplete. The pinned
-compiler's simulator selects its revision-9.2 neural decoder for the A733
-target. Isolated instructions from that decoder establish channel-stride
-packing and limited address arithmetic. Full access extents remain unresolved.
+This document records **host research evidence** from isolated Unicorn execution of the pinned SDK simulator library `libEmulator.so`. It establishes that the A733 target selects the Vivante revision-9.2 neural descriptor decoder (`cmoNeuralNetV92`) and shows how that decoder packs 32-bit input and output channel strides inside 192-byte neural descriptors. Complete hardware access bounds remain enforced by per-slot NPU MMU page tables ([designs/npu-loader-admission.md](designs/npu-loader-admission.md)) alongside the full descriptor word map in [hardware/npu-command-formats.md](hardware/npu-command-formats.md).
 
-The reader is assumed to understand binary descriptors, byte offsets, and
-instruction emulation. Descriptor words below are zero-based little-endian
-32-bit integers. A channel stride is the address difference between adjacent
-image channels in the applicable layout.
+Descriptor words below are zero-based little-endian 32-bit integers. A channel stride is the byte offset between adjacent feature-map channels in device memory.
 
-## The target selects the revision-9.2 decoder
+## Target lookup selects the revision-9.2 decoder
 
-The [compiler image](npu-compiler.md) contains `libEmulator.so` at
-`/root/Vivante_IDE/VivanteIDE5.11.0/cmdtools/vsimulator/lib/`. Its SHA-256 is
-`2d102725286968ffa4b011dfb7f92ca9f4434a71fd19920beaf4045923bbac6a`.
-The library was copied from a stopped container; extraction did not start it.
+`libEmulator.so` (SHA-256 `2d102725286968ffa4b011dfb7f92ca9f4434a71fd19920beaf4045923bbac6a`) was extracted from `/root/Vivante_IDE/VivanteIDE5.11.0/cmdtools/vsimulator/lib/` inside the stopped compiler container ([npu-compiler.md](npu-compiler.md)). Its feature lookup accepts model `0x9000`, revision `0x9202`, product `0x05090009`, customer `0x08000000`, and target `0x1000003b`, returning the record at ELF virtual address `0x5432e0`. Isolated execution of the version predicates returns true for revision 9.2 and false for revision 9, dispatching descriptor decoding to `cmoNeuralNetV92`.
 
-Its feature lookup accepts model `0x9000`, revision `0x9202`, product
-`0x05090009`, customer `0x08000000`, and target `0x1000003b`. The isolated
-lookup returns the matching record at ELF virtual address `0x5432e0`.
-The decoder predicates return true for revision 9.2 and false for revision 9.
-Static inspection of the simulator's constructor and execution dispatch
-connects those predicates to `cmoNeuralNetV92`.
-
-The relevant ELF addresses are:
-
-| Function | Address | Evidence |
+| Routine in `libEmulator.so` | ELF address | Verification scope |
 | --- | --- | --- |
-| Feature lookup | `0xc99c6` | Isolated execution against the embedded table |
-| Revision-9.2 predicate | `0xc9e24` | Isolated execution with the returned record |
-| Revision-9 predicate | `0xc9e52` | Isolated execution with the returned record |
-| Descriptor decoder | `0x1583e6` | Static inspection; selected arithmetic blocks executed |
-| Input address calculation without SRAM | `0x15985c` | Selected branch executed with synthetic state; stopped before memory helper |
+| Feature lookup | `0xc99c6` | Isolated execution against embedded table |
+| Revision-9.2 predicate | `0xc9e24` | Isolated execution with returned target record |
+| Revision-9 predicate | `0xc9e52` | Isolated execution with returned target record |
+| Descriptor decoder | `0x1583e6` | Static inspection plus selected arithmetic blocks |
+| Input address calculation (non-SRAM branch) | `0x15985c` | Selected branch with synthetic state, halted before memory helper |
 | Output address calculation | `0x16bb66` | Isolated execution with synthetic state |
 
-## Channel strides combine two descriptor fields
+## Split 32-bit channel-stride fields
 
-The decoder combines these halves directly:
+The arithmetic block at `0x1591ee` to `0x15921a` concatenates two 16-bit halves directly without multiplying by row stride (the older revision-9 decoder multiplied them, which overestimated channel spacing on A733 descriptors).
 
-| Value | Low 16 bits | High 16 bits |
+| Stride value | Low 16 bits | High 16 bits |
 | --- | --- | --- |
-| Input channel stride | Word 16, bits 16–31 | Word 26, bits 0–15 |
-| Output channel stride | Word 8, bits 16–31 | Word 26, bits 16–31 |
+| Input channel stride | Word 16, bits 16 to 31 | Word 26, bits 0 to 15 |
+| Output channel stride | Word 8, bits 16 to 31 | Word 26, bits 16 to 31 |
 
-The block at `0x1591ee` through `0x15921a` performs this combination without
-multiplying by row stride. The older decoder multiplies the corresponding
-fields, which explains why adopting its interpretation would overestimate
-the first saved A733 descriptor's channel spacing.
+Low row-stride fields sit in word 16 bits 0 to 15 (input) and word 17 bits 0 to 15 (output). Extended row-stride bits exist in the format and were not exercised by this check.
 
-For the saved convolution, input row/channel strides are 8 and 64;
-output row/channel strides are 6 and 36. For the first saved ShuffleNet
-descriptor, they are 224 and 50,176 for input and 112 and 12,544 for output.
-The low row-stride fields are word 16 bits 0–15 and word 17 bits 0–15.
-Additional row-stride bits exist in the extended format; their activation
-conditions have not been verified by this check.
+- **Compiled `conv8` descriptor.** Input row and channel strides are 8 and 64 bytes. Output row and channel strides are 6 and 36 bytes. On synthetic byte-element non-interleaved state, the exercised input leaf computes `base + channel * channel_stride + row * row_stride + column`, reaching offset 191 at the final input coordinate.
+- **First ShuffleNetV2 descriptor.** Input row and channel strides are 224 and 50,176 bytes. Output row and channel strides are 112 and 12,544 bytes.
 
-With synthetic byte-element, non-interleaved state, the exercised input
-branch calculates base plus channel times channel stride, plus row times
-row stride, plus column. The convolution's final input coordinate produces
-offset 191. The output leaf adds a caller-supplied channel offset to the base
-and multiplies the row/column contribution by an interleave factor.
+## Limits and archived evidence
 
-These expressions do not establish complete accesses. The input branch was
-selected synthetically: its controlling feature is zero in the returned target
-record. The target's general input path, SRAM routing, offsets, pooling,
-transpose operations, coefficient streams, burst alignment, and prefetch
-still require analysis. Output callers must also be traced to establish
-how they calculate channel offsets and apply circular-buffer wrapping.
+Because the exercised non-SRAM input branch was selected synthetically (its feature bit is zero in the returned target record), these expressions do not establish complete hardware accesses across SRAM routing, pooling, transpose operations, coefficient streams, burst alignment, prefetch, or circular-buffer wrapping.
 
-## No host check preserves the interpretation
-
-No host check covers the stride interpretation. A bounded one-time comparison pinned the simulator and
-both saved model hashes and confined execution to selected instruction ranges
-with time and instruction limits. It checked the target lookup and predicates,
-two saved descriptor stride pairs, and two synthetic pairs with nonzero high
-halves. Address samples used synthetic state for the two saved descriptors.
-No inference, external-memory helper, or device access executed. The simulator
-feature field is zero for the target and does not represent the board's SRAM
-capacity.
-
-Raw extraction records, disassembly, the check copy, and results are under
-`~/.cache/sunstoneos/evidence/nbg-access-research-20261016/`.
-The passing result is `stride-check-corrected/comparison.json`.
-Native assembly, inference, and performance checks were not repeated.
-
-Results of host checks that no longer exist are kept in the evidence record [nbg-strides.jsonl](evidence/nbg-strides.jsonl).
+No active host check re-runs the Unicorn comparison. The one-time verification results, disassembly, and passing comparison (`stride-check-corrected/comparison.json`) are archived under `~/.cache/sunstoneos/evidence/nbg-access-research-20261016/` and summarized in [evidence/nbg-strides.jsonl](evidence/nbg-strides.jsonl) (viewable via `tools/evidence.py table nbg-strides`).

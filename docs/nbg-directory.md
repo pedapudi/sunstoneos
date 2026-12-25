@@ -1,25 +1,12 @@
-# Decode the compiled convolution's section directory
+# NBG `0x20000` directory container wire format
 
-The NBG `0x20000` directory and checksum findings provide **reference evidence**.
-The [native decoder](nbg-model.md) now supports its 32-bit-address layout;
-native checksum verification also passes host checks. The [native assembler](nbg-assembly.md)
-now matches saved SDK buffers for the numerical fixture.
-The [compiled convolution](npu-compiler.md)
-provides a pinned numerical fixture for implementing support without weakening
-the existing `0x1001e` checks. This document assumes familiarity with binary
-formats, address relocation, and CRC checksums.
+This document is the **wire-format reference** for the Vivante network binary graph (NBG) `0x20000` directory container produced by the pinned A733 compiler ([npu-compiler.md](npu-compiler.md)). The native decoder ([nbg-model.md](nbg-model.md)), checksum verifier ([nbg-checksum.md](nbg-checksum.md)), and assembler ([nbg-assembly.md](nbg-assembly.md)) implement and enforce this 32-bit-address layout.
 
-## The directory supplies offsets, sizes, and record widths
+## Header, subheader, and 44-byte section records
 
-The fixture has a 48-byte format header, one 12-byte subheader at offset 48,
-and thirteen 44-byte section records at offset 60. Payloads occupy bytes
-632–1927 without gaps. Header byte 12 holds the checksum; bytes 16–23 hold the
-64-bit total size. Bytes 24, 28, and 32 hold the subheader offset, size, and count.
+A packed 32-bit-address `0x20000` container opens with a 48-byte format header, one 12-byte subheader at offset 48, and consecutive 44-byte section directory records starting at offset 60. In the header, bytes 12 to 15 hold the primary CRC-32 checksum, bytes 16 to 23 hold the 64-bit total file length, and bytes 24, 28, and 32 hold the subheader offset, size, and count.
 
-Each section record contains a type, 64-bit file offset, 64-bit byte count,
-64-bit address, alignment, entry size, and two reserved words. All address and
-reserved fields are zero in this fixture. The coefficient section requires
-64-byte alignment; other alignment fields are zero.
+Each 44-byte section record holds a section type, 64-bit file offset, 64-bit byte count, 64-bit address, alignment, entry size, and two reserved words. In the pinned 8×8 convolution fixture (`conv8`, SHA-256 `db42d815100417f4b8913896462ed031beafae35fb4ee1c28569ac950a9e8fca`, 1,928 bytes), all address and reserved fields are zero, only the coefficient section specifies 64-byte alignment, and the thirteen payloads occupy bytes 632 to 1927 with no gaps.
 
 | Section | Type | Offset | Bytes | Entry bytes |
 | --- | ---: | ---: | ---: | ---: |
@@ -37,88 +24,25 @@ reserved fields are zero in this fixture. The coefficient section requires
 | Coefficients | 24 | 1600 | 256 | 1 |
 | Command states | 21 | 1856 | 72 | 1 |
 
-SDK debug information and reader instructions establish the changed layouts.
-Tensor records use an eight-byte quantization union at byte 40 and a 64-byte
-name at byte 48. Asymmetric quantization stores the scale at 40 and zero point
-at 44. The older format stores separate fixed-point, scale, and zero-point fields
-and starts the name at 52.
+## Record layout changes from format `0x1001e`
 
-The fixture declares 32-bit addresses and uses seven-word, 28-byte patches.
-The words hold patch type, destination offset, source type, source index,
-source offset, transformation, and name identifier. The SDK selects a separate
-40-byte patch layout for a declared 40-bit address width. Native support must
-validate the selected width before reading records.
+DWARF type records and reader routines in the pinned SDK inspector `nbinfo` (SHA-256 `5ef6bb4f1590e0d1b9603506574bee09321d6159e32a6b3aaef66148085b2639`, network reader at ELF offset `0x40d82d` and patch reader at `0x40ea8c`) establish four format changes relative to `0x1001e`.
 
-Network attributes also moved: the first word at network-information byte 92
-contains the change-parameter bit, two-bit neural width selector, two-bit tensor
-width selector, and two-bit DMA selector, starting at bits 0, 1, 3, and 5.
-The fixture's word is `0x0a`; both command-width selectors are one, meaning
-192 bytes in the inspected SDK.
+- **Tensor records (112 bytes).** Store an 8-byte quantization union at byte 40 and a 64-byte name at byte 48. Asymmetric quantization stores scale at byte 40 and zero point at byte 44 (in `0x1001e`, fixed-point, scale, and zero-point fields sit separately and the name begins at byte 52).
+- **Address patches (28 bytes for 32-bit addresses).** Seven 32-bit words store patch type, destination offset, source type, source index, source offset, transformation flag, and name identifier. A declared 40-bit address width selects a 40-byte patch record, which [nbg-model.md](nbg-model.md) refuses.
+- **Network-information flags.** The 32-bit word at `NBG_NETWORK_INFO` byte 92 packs the change-parameter bit (bit 0), two-bit neural width selector (bits 1 to 2), two-bit tensor width selector (bits 3 to 4), and two-bit DMA selector (bits 5 to 6). `conv8` stores `0x0a`, setting both command-width selectors to 1 (192-byte descriptors).
+- **Ambiguous `operation_count` field.** Byte 80 of `NBG_NETWORK_INFO` (named `operation_count` in SDK debug symbols) holds 5 in `conv8`, while the operations section holds 2 records (64 bytes) and `nbinfo` reports 2 operations. The native decoder derives `header.operation_count` from the validated operation section size and leaves byte 80 accessible only through raw `NBG_NETWORK_INFO`.
 
-One count remains ambiguous. The network-information field named
-`operation_count` in SDK debug information contains five, while the operation
-section contains two records and the SDK inspector reports two operations.
-The five address patches do not establish that this field counts patches.
-Use the checked section size for record bounds and resolve this discrepancy
-before assigning a semantic invariant to that field.
+## Payload and section checksums
 
-## The payload checksum excludes the header and directory
+CRC-32/ISO-HDLC verification rules are implemented in [nbg-checksum.md](nbg-checksum.md). On `conv8`, hashing declared payloads across bytes 632 to 1927 with the three checksum-value words at bytes 860, 868, and 876 treated as zero (keeping section-type words) reproduces the stored primary CRC `0xe5e19256` and all three section CRCs.
 
-The stored value `0xe5e19256` matches CRC-32/ISO-HDLC over bytes 632–1927 when
-the checksum-value words at bytes 860, 868, and 876 are treated as zero.
-The checksum records' section-type words remain included. Computing the CRC
-over the complete file with the header checksum zeroed does not match.
-
-This fixture has no gap between payloads. The compiled two-stage graph shows
-how a gap is treated: in that file, bytes 2084–2111 are zero
-padding before its 64-byte-aligned coefficients. Concatenating the declared
-payloads in directory order, with checksum values normalized, gives its stored
-CRC `0xe864f719`. Including the gap gives `0xa44bd11c` and does not match, so
-alignment gaps are excluded. All three independent section CRCs also match. Its
-full identity and SDK preparation are recorded in
-[the graph support document](npu-two-stage.md).
-
-The section checksums independently match their payloads:
-
-| Payload | Stored and computed CRC |
+| `conv8` payload | Stored and computed CRC |
 | --- | --- |
 | Neural descriptor | `0x9c9826b8` |
 | Coefficients | `0xf326459f` |
 | Command states | `0xef85cb7a` |
 
-A changed target ID leaves the payload checksum unchanged. Successful CRC
-verification therefore cannot establish header or directory integrity. Structural
-validation, target admission, and a trusted model identity remain separate
-requirements. CRC also supplies no authentication for the payloads it covers.
+The padded [two-stage graph](npu-two-stage.md) confirms gap handling. Bytes 2084 to 2111 are zero padding before 64-byte-aligned coefficients, excluding that gap reproduces the stored primary CRC `0xe864f719`, and including it yields `0xa44bd11c`. Because header and directory bytes sit outside CRC coverage, modifying the target ID leaves every CRC unchanged.
 
-## The focused comparison reuses the numerical fixture
-
-no host check (evidence: docs/nbg-directory.md) accepts the
-pinned model, the SDK inspector and a new output directory. It extracts the
-relevant DWARF type definitions from the inspector, records directory and tensor
-data, and computes every checksum with Python zlib. No vendor code executes.
-The check is specific to the pinned fixture and does not validate other
-containers.
-
-The check passes all three section checksums and the normalized payload
-checksum. The CRC computed incrementally across the thirteen payloads in
-directory order equals the CRC of their concatenation. Both mutation cases
-behave as described above: a changed target ID leaves the payload CRC unchanged,
-and a changed payload byte changes it.
-
-The inspected files have these SHA-256 identities:
-
-- SDK inspector: `5ef6bb4f1590e0d1b9603506574bee09321d6159e32a6b3aaef66148085b2639`.
-- Compiled model: `db42d815100417f4b8913896462ed031beafae35fb4ee1c28569ac950a9e8fca`.
-
-The SDK inspector's network and patch readers start at `0x40d82d` and
-`0x40ea8c`. The extracted types and the inspector's reader listings are under
-`~/.cache/sunstoneos/evidence/nbg-directory-20261016/`.
-
-Bounded native directory decoding and version-specific record accessors now
-have host evidence in [nbg-model.md](nbg-model.md). The
-[checksum verifier](nbg-checksum.md) now implements the primary and section rules.
-The [convolution capture](nbg-conv-loader.md) supplies allocation and command bytes
-for extending assembly to the legitimate empty working pool.
-Model admission, cold initialization, physical execution, and
-the remaining hardware capabilities are still outstanding.
+Extracted DWARF definitions and inspector reader listings remain archived under `~/.cache/sunstoneos/evidence/nbg-directory-20261016/`.

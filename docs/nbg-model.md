@@ -1,153 +1,36 @@
 # Native decoding of compiled NPU containers
 
-The native C decoder is **implemented and host-tested** for NBG format
-`0x1001e` and the 32-bit-address form of `0x20000`. It exposes bounded views
-without allocating memory or invoking drivers. The older format reproduces
-the saved SDK command-buffer reference. The compiled convolution's directory
-records match the saved SDK layout evidence. The
-[native assembler](nbg-assembly.md) now consumes these views for the observed
-neural-operation profile. Command admission and physical inference remain outstanding.
+The native C decoder is **implemented, host-tested, and active on hardware** in the SunstoneOS neural processing unit (NPU) runtime ([status/npu.md](status/npu.md)). It parses Vivante network binary graph (NBG) containers in format `0x1001e` and the 32-bit-address form of format `0x20000`, publishing a bounded zero-copy view without heap allocation or driver calls.
 
-This document assumes familiarity with binary formats and borrowed memory.
-A borrowed view refers to caller-owned model bytes; the decoder does not copy
-the complete file. The interface is [nbg_model.h](../include/nbg_model.h),
-implemented in [nbg_model.c](../drivers/npu/nbg_model.c).
+The public interface is [nbg_model.h](../include/nbg_model.h), implemented in [nbg_model.c](../drivers/npu/nbg_model.c). A borrowed view points directly into caller-owned file bytes so the decoder never copies the model file.
 
-## Validate structure before publishing a view
+## Structural validation before publishing a view
 
-Fixed-header files require at least 592 bytes. Each section has a 32-bit
-offset and a 32-bit length, so its end can exceed 4 GiB. The decoder checks
-both fields against the caller's byte span and rejects overlap using wide
-arithmetic. The supported directory profile requires the total size, offsets,
-and lengths to fit 32 bits. The decoder reads little-endian fields explicitly
-and permits unaligned input. [Directory container layout](nbg-directory.md)
-A successful view has 40 section slots; absent sections have zero length.
-The older format populates its original 27 slots. Validation covers:
+`nbg_model_open` validates the entire container before writing to `*result`, leaving `*result` unchanged on any refusal and rejecting overlap between `*result` and the input buffer. Input bytes may be unaligned, and all multi-byte little-endian fields are decoded explicitly without relying on out-of-range signed conversions or floating-point arithmetic. Validation runs in linear time in record count plus a fixed pairwise overlap check across the 40 section slots (`NBG_SECTION_COUNT`).
 
-- NBG magic and version, supported neural and tensor command sizes, and
-  power-of-two working-pool alignment.
-- Section bounds, nonempty section overlap, known record strides, and header
-  counts for tensors, layers, and operations.
-- Offset/length entries for coefficient headers, coefficients, programmable
-  instructions, dynamic I/O, load states, and instruction data.
-- Tensor dimensions, element formats, logical byte counts, and quantization.
-  Size calculations refuse overflow before multiplying. Asymmetric scales
-  must be positive finite binary32 values; positive subnormals are accepted.
-- Operation state and relocation ranges, known neural/tensor command indices,
-  layer indices for known operation kinds, hardware-initialization references,
-  and input/output tensor indices in relocations.
+- **Fixed-header format (`0x1001e`).** Requires at least 592 bytes and populates the original 27 section slots. Wide arithmetic guards against 32-bit overflow when checking section offsets and lengths against the supplied buffer size.
+- **Directory format (`0x20000`).** Requires a 48-byte header, one 12-byte subheader, and up to 40 unique 44-byte section records with valid entry sizes and zero address and reserved fields ([nbg-directory.md](nbg-directory.md)). The declared total file size must equal the supplied buffer length. Header, subheader, directory, and nonempty payload ranges cannot overlap, and directory order is independent of section ID. Forty-bit-address directory files return `NBG_DECODE_UNSUPPORTED`.
 
-Complete validation precedes publication of the view. Invalid input and
-unsupported layouts leave the caller's result unchanged. The result cannot
-overlap the input file. Validation time is linear in the record count, plus
-a fixed comparison of section ranges; there is no heap allocation.
+Across both formats, `nbg_model_open` checks magic, version, supported neural and tensor command widths, power-of-two working-pool alignment (directory files omit this field and receive the SDK 64-byte convention), section bounds and overlap, record strides, header counts, offset/length tables (`COEFF_HEADER_TABLE`, `COEFF_TABLE`, `PPU_INSTR_TABLE`, `DYNA_IO_TABLE`, `LOAD_STATES_TABLE`, `ICDT`), tensor dimensions and overflow-safe logical byte sizes, positive finite IEEE binary32 asymmetric scales (stored raw in `scale_bits`), operation state and patch ranges, layer indices, and tensor patch indices.
 
-Unknown operation kinds, relocation sources, and relocation kinds remain
-available as raw values. Undecoded sections remain byte spans. Later loader
-policy must reject unsupported execution modes explicitly. Successful decoding
-does not establish that an unknown operation can execute.
+In `0x20000` files, `NBG_NETWORK_INFO` supplies tensor and layer counts, command widths, core count, and version-specific flags, while `header.operation_count` comes from the validated operation section size so the ambiguous count at network-info byte 80 does not govern reads. Optional scalar sections (`NBG_MEMORY_POOL`, `NBG_VIP_SRAM`, `NBG_AXI_SRAM`) default to zero when absent. Names preserve 64 raw bytes plus a guaranteed NUL byte without checking UTF-8.
 
-The header retains target, feature flags, core count, memory requirements,
-and stored checksum. The decoder does not verify checksum or hardware
-compatibility. The separate [checksum verifier](nbg-checksum.md) checks
-complete-file integrity for `0x1001e` and payload/section integrity for the
-supported `0x20000` layout. The assembler accepts the observed profiles in both
-formats. Names preserve the original 64 bytes and add a terminating NUL;
-they are not checked for valid UTF-8. Signed fields are decoded without
-relying on an out-of-range unsigned-to-signed conversion.
+Unknown operation kinds, relocation sources, and relocation kinds remain visible as raw values, and undecoded sections (such as debug or customer data) remain accessible as raw byte spans. `nbg_model_open` does **not** verify checksums, target compatibility, or command safety. Callers pair it with the [checksum verifier](nbg-checksum.md) and [native assembler](nbg-assembly.md).
 
-## Validate directory records before decoding their payloads
+## Immutability contract and accessors
 
-Directory files require one 12-byte subheader and at most 40 unique section IDs.
-The 44-byte section records must have bounded offsets and lengths, valid entry
-sizes, and zero address/reserved fields. The declared total must equal the
-supplied file length. Header, subheader, directory, and nonempty payload ranges
-must not overlap. Directory order and file placement are independent of section IDs.
+The caller must keep both the input file bytes and the published `struct nbg_model` immutable and alive until all accessor calls and returned `struct nbg_span` slices finish. The decoder performs no locking, cache maintenance, or memory mapping.
 
-The [directory reference](nbg-directory.md) establishes the wire layout. Tensor
-records occupy 112 bytes; 32-bit-address patches occupy 28 bytes. Accessors
-normalize the quantization union and set absent high-address patch fields to zero.
-Forty-bit-address directory files remain unsupported. Debug and customer sections
-are retained as raw spans; their internal semantics are not validated.
+Five accessors inspect a published view and return 1 on success or 0 on refusal (leaving output unchanged and rejecting output overlap with the view or file).
 
-The network-information section supplies tensor/layer counts, command sizes,
-core count, and version-specific flag bits. The decoded operation count comes
-from the operation section's validated size. The ambiguous count at network byte
-80 remains visible through `NBG_NETWORK_INFO`; it does not control record reads.
-Memory-pool and SRAM requirements are optional bounded scalar sections. Absent
-requirements are zero. Directory pool alignment uses the SDK's 64-byte allocation
-convention; the file does not contain an alignment field for this requirement.
+- **`nbg_model_section`.** Returns the raw `struct nbg_span` of any of the 40 section slots (absent sections have length zero).
+- **`nbg_model_tensor`.** Decodes an input or output tensor (112 bytes in `0x20000`), normalizing the quantization union and separating `logical_bytes` from device allocation padding.
+- **`nbg_model_operation`.** Returns the operation kind, descriptor index, layer index, state index, patch range, and two preserved auxiliary words.
+- **`nbg_model_patch`.** Decodes a relocation record (40 bytes in `0x1001e`, 28 bytes in 32-bit `0x20000` with absent high-address fields zeroed).
+- **`nbg_model_table`.** Resolves an index in one of the six offset/length tables to its bounded payload `struct nbg_span` (zero-length entries return an empty span).
 
-## Keep the file and view immutable while using accessors
+## Build target and evidence
 
-The caller must retain an immutable file and an unchanged successful view until
-all accessors and returned spans are finished. Concurrent mutation is outside
-the interface contract. The decoder performs no locking, cache maintenance,
-device mapping, or memory protection.
+The isolated AArch64 CMake target is `nbg-model` in [cmake/npu.cmake](../cmake/npu.cmake). Host verification runs through [checks/nbg-model.py](../checks/nbg-model.py) and downstream assembler checks ([checks/nbg-graph-admission.py](../checks/nbg-graph-admission.py), [checks/os-npu-graphs.py](../checks/os-npu-graphs.py)). Historical ASan/UBSan test campaigns (635 fixed-header refusals, 512 deterministic mutations, 84 directory refusals, and directory comparison against the SDK reference) are recorded in [evidence/nbg-model.jsonl](evidence/nbg-model.jsonl) (viewable via `tools/evidence.py table nbg-model`), with local artifacts under `~/.cache/sunstoneos/evidence/nbg-model-20261016/` and `~/.cache/sunstoneos/evidence/nbg-directory-native-20261016/`.
 
-Accessors return sections, decoded tensors, operations, relocations, and table
-entries resolved to their payload spans. They check requested indices and
-ranges before reading. Refusal leaves output unchanged. Output cannot overlap
-the view or its file. These checks cannot validate an arbitrary CPU pointer
-or prevent a caller from violating the immutability contract.
-
-Tensor results distinguish logical bytes from device allocation size. They
-preserve scale bits directly, so decoding requires no floating-point runtime.
-Operation auxiliary words and relocation transformation fields remain visible
-for contextual interpretation. A transformed neural command pointer differs
-from a transformed data address, as shown by the
-[complete loader trace](nbg-loader-trace.md).
-
-## Focused evidence includes recorded SDK output
-
-One ASan/UBSan check passed the pinned ShuffleNetV2 fixture, an unaligned input,
-atomic refusal, accessor output preservation, name termination, signed fields,
-logical-size boundaries, all six table types, and empty payload spans.
-It exercises 635 refusal cases, including every shorter-than-header prefix.
-A deterministic campaign of 512 mutations changes header, operation, or patch
-bytes and selected file lengths. Accepted mutations are traversed through the
-accessors; refused mutations preserve the output view. This is bounded mutation
-coverage, not exhaustive fuzzing or command-safety verification.
-
-The directory-specific ASan/UBSan check passes the compiled convolution and
-84 atomic refusals. It covers truncated allocations, malformed subheaders and
-sections, overlap, duplicate IDs, record widths, scalar memory requirements,
-quantization, reference bounds, and accessor aliases. A relocated, reversed
-directory also passes. Assembly has separate profile checks.
-
-One comparison with the saved directory reference matches thirteen sections,
-two operations, five patches, two tensors, and three payload ranges. Its initial
-comparison treated the serialized source index as unsigned; converting the
-`0xffffffff` sentinel to the native signed value resolved that check failure.
-Only that comparison was repeated. Native code and its successful checks were unchanged.
-
-The shared view grew, so the existing assembly sanitizer check was also run and
-passed the full fixture and 120 refusal cases. One native assembly comparison
-matches all six saved SDK buffers, including 534 descriptor and 125 command
-relocations. It verifies the capture's hashes before reuse. No SDK loader,
-compiler, simulator, kernel, or application suite was executed again.
-
-The AArch64 decoder object contains 10,816 bytes of text and read-only data,
-no writable static data, and references only `memcpy` and `memset`. Its SHA-256 is
-`bc739fb8d203f99c4152b6f4ebdacce81489844ccf41872490d1caf452956cc9`.
-The 64-bit view occupies 480 bytes. Disassembly shows a 736-byte open frame,
-192-byte directory-header frame, and 208-byte tensor frame. The open-to-tensor
-path uses 944 bytes before memory-helper stack use. The isolated CMake target
-is `nbg-model`; the affected assembler target also builds.
-
-The check is nbg-model.c (since removed). No host check compares the
-directory path with the saved reference JSON. Earlier commands, results, artifacts, and
-input identities are under
-`~/.cache/sunstoneos/evidence/nbg-directory-native-20261016/`.
-Earlier fixed-format evidence remains under
-`~/.cache/sunstoneos/evidence/nbg-model-20261016/`.
-
-The [native assembler](nbg-assembly.md) resolves caller-owned allocations and
-assembles the observed command profile from these views. Descriptor access extents, device padding,
-relocation destinations, software-operation semantics, command permissions,
-and SRAM placement remain separate admission requirements. Directory checksum
-verification and assembly with an empty working pool have host evidence.
-Complete admission remains required before numerical execution.
-The assembler adapts the completion event and reserves the controller's full fetch span.
-
-Results of host checks that no longer exist are kept in the evidence record [nbg-model.jsonl](evidence/nbg-model.jsonl).
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/nbg-model.md#L129-L134)

@@ -1,114 +1,104 @@
-# Length-independent NPU execution: tile graphs and job lists
+# Length-independent NPU execution with tile graphs
 
-**Status: the tile graphs are implemented and qualified on the board through the existing queue (copy per job); the rebinding calls of section 5 are open.**
+**Status.** Tiled encoder graphs and end-to-end NPU-assisted recognition run on the board through the resident copy-per-job queue ([status/npu.md](../status/npu.md), [status/mimus.md](../status/mimus.md)). The per-job tensor rebinding API in Section 5 is **proposed and not implemented**.
 
-The graphs (entry, attention step, output, convolution, subsampling and head) are built, quantized and compiled for the 16 layers of the conformer encoder of the mimus speech recognizer (176 channels, four attention heads, 704-wide feed-forward, depthwise convolution kernel 31). The model-specific builders live in the mimus repository; this note covers the part that belongs to the operating system and the application kit. Records: [npu-tiled-execution.jsonl](../evidence/npu-tiled-execution.jsonl).
+This design explains how a fixed-shape NPU executes variable-length sequence models, using the 16-layer conformer encoder of the external mimus speech recognizer (176 channels, 4 attention heads of 44 channels, 704-wide feed-forward layers and depthwise convolution kernel width 31) as its concrete workload. Model-specific graph builders live in the mimus repository. Design evidence records are in [npu-tiled-execution.jsonl](../evidence/npu-tiled-execution.jsonl).
 
-## 1. Requirement
+## 1. Why variable-length models use fixed tiles
 
-A model offload must accept input of any length. The mimus recognizer encodes each voice-activity segment of at most 20 s (about 500 encoder frames of 40 ms) with attention over the whole segment, and other models offloaded through the SDK have their own lengths. One graph set per length does not meet this:
+Every compiled Network Binary Graph (NBG) fixes its tensor dimensions at compile time. Supporting arbitrary audio segment lengths (up to 20 s, or about 500 encoder frames at 40 ms per frame) by compiling separate full-length graphs fails for three reasons.
 
-- every set repeats the weights, and the resident memory grows with the number of sets (a 276-frame set needs about 60 MB of NPU pool, a 368-frame set about 84 MB);
-- the attention cost and the intermediate tensors grow with the square of the length;
-- the engine's shape fields are 16 bits wide, so a flat shader tensor of 65,536 elements or more cannot run ([command formats](../hardware/npu-command-formats.md), "Long tensors").
+- **Weight duplication.** Each full-length graph set duplicates all model weights in the NPU pool (roughly 60 MB at 276 frames and 84 MB at 368 frames).
+- **Quadratic memory growth.** Full self-attention score tensors grow as $O(T^2)$ with frame count $T$ and spill out of the 512 KiB on-chip VIP SRAM into DRAM.
+- **16-bit shader shape limit.** The hardware shader clamps tensor width and height to 16 bits, so any flat shader tensor of 65,536 elements or more fails ([npu-command-formats.md](../hardware/npu-command-formats.md#shader-operations-kind-1)).
 
-The design compiles a small set of graphs for a fixed tile of N frames. A runtime job list runs them over any number of tiles. No tensor dimension of any graph depends on the input length, the pool holds one tile set, and the memory that grows with length is the application's own activation buffers (about 1 MB for 500 frames).
+Tiling compiles one fixed set of graphs for a tile of $N$ frames and executes them repeatedly across $n = \lceil T / N \rceil$ tiles. Every weight resides in the NPU pool once regardless of $T$, and only the application's activation buffers grow with input length (roughly 1 MB at 500 frames).
 
-## 2. Decomposition of one conformer layer
+## 2. Conformer layer decomposition
 
-The layer is the sequence feed-forward 1, self-attention with relative positions, convolution module, feed-forward 2, final layer norm. Every part except attention and the depthwise convolution is a function of one frame.
+Each conformer layer applies feed-forward 1, relative-position self-attention, a depthwise convolution module, feed-forward 2 and final layer normalization. Every stage except self-attention and the depthwise convolution acts independently on each frame.
 
-| Graph | Per-job input | Per-job output | Weights it holds |
+| Graph | Per-job inputs | Per-job outputs | Weights stored |
 | --- | --- | --- | --- |
-| Entry (fused: convolution-module tail of the previous layer and head of this one) | tile `g` window of N + 30 frames (depthwise input), tile `x2` of N frames | tile `x1` (after feed-forward 1), `q+u`, `q+v`, `k`, `v` (4 x N x 44 each) | depthwise kernel, pointwise 2, feed-forward 2 and final norm of layer L - 1; feed-forward 1, layer norm and projections of layer L |
-| Attention step | `q+u`, `q+v` tile i; `k`, `v` tile j; positional slice (4 x 44 x (2N - 1)); key mask (N); carried `o`, `m`, `l` | updated `o`, `m`, `l` | none |
-| Output (per-frame) | `o` tile, `x1` tile | `x2` tile (after output projection), `g` tile (pointwise 1 and gate) | output projection, layer norm and pointwise 1 |
+| Entry (fused tail of layer $L - 1$ and head of layer $L$) | Tile window `g` of $N + 30$ frames (depthwise halo), tile `x2` of $N$ frames | Tile `x1` (after feed-forward 1), `q+u`, `q+v`, `k`, `v` ($4 \times N \times 44$ each) | Depthwise kernel, pointwise 2, feed-forward 2 and final norm of layer $L - 1$, plus feed-forward 1, layer norm and projections of layer $L$ |
+| Attention step | `q+u` and `q+v` for query tile $i$, `k` and `v` for key tile $j$, positional slice ($4 \times 44 \times (2N - 1)$), key mask ($N$), carried state `o`, `m`, `l` | Updated `o`, `m`, `l` | None |
+| Output (per-frame) | Attention result `o` tile, residual `x1` tile | Tile `x2` (after output projection), tile `g` (pointwise 1 and gate) | Output projection, layer norm and pointwise 1 |
 
-The depthwise convolution (kernel 31) needs 15 frames either side. The entry graph of the next layer consumes `g` as a window of N + 30 frames, so the application keeps `g` in one buffer of T + 30 frames (zeros in the 15 frames at each end and in the padding beyond T). The job reads the window that starts N frames after the previous one. A tile is exact at its edges because the halo frames are the true neighbours. Each weight appears in exactly one graph, so the weights are stored once whatever the length. There are 16 output graphs, 17 entry graphs (the first has no convolution tail, the last has no head), the attention step graph (one per layer, see section 4), plus the subsampling and head tiles. The subsampling convolution (two stride-2 convolutions) tiles in the same way with a halo of the receptive field in input frames. The head is per-frame.
+A depthwise convolution of kernel width 31 requires 15 neighboring frames on each side. The application stores `g` in a single buffer of $T + 30$ frames with 15 zero-padded frames at each end, and each entry job reads the $(N + 30)$-frame window starting at offset $t \cdot N$. Because halo frames come from neighboring tiles, tile boundaries remain numerically exact. Subsampling (two stride-2 convolutions) tiles with an analogous receptive-field halo.
 
-**Two sizes for the per-frame graphs.** Only the attention step is bounded by the 16-bit limit. A tile set holds each per-frame graph at a large size (for example 256 frames) and a small one (32). The runtime covers T with as many large tiles as fit and small tiles for the rest, so the last tile pads at most 31 frames. The attention step stays at N = 128 for the query side and the key side; its query tiles are the per-frame tiles regrouped (two tiles of 64 or one of 128), a view in the same buffer. A set is a list of (size, handle) pairs and the job list names the handle of the size it uses.
+## 3. Tiled relative-position self-attention
 
-## 3. Attention in two directions
+Attention processes query tile $i$ against key tile $j$ using an online running softmax per query row (as in FlashAttention). For each head, let $s = (q + u) k^\top + (q + v) p$ be the scaled score matrix ($1 / \sqrt{44}$) with key padding masks added, and let $(o, m, l)$ be the carried normalized output, running row maximum and running exponential sum. Each key tile updates them as follows.
 
-Query tile i against key tile j, with a running softmax per query row, as in FlashAttention. For one head, with scores `s = (q+u) k^T + (q+v) p`, scale `1/sqrt(44)`, mask added:
-
-```
-m'  = max(m, rowmax(s))
-l'  = l * exp(m - m') + rowsum(exp(s - m'))
-o'  = (o * l * exp(m - m') + exp(s - m') v) / l'        (o carried normalized)
+```text
+m' = max(m, rowmax(s))
+l' = l * exp(m - m') + rowsum(exp(s - m'))
+o' = (o * l * exp(m - m') + exp(s - m') * v) / l'
 ```
 
-Keeping `o` normalized keeps its range at the range of `v`, which a 16-bit dynamic fixed-point tensor needs. The first key tile starts from `m = -large`, `l = 0`, `o = 0`, which the runtime writes once per query tile. After the last key tile `o` is the attention output for the tile. The number of steps is `n^2` for `n = ceil(T / N)`.
+Keeping $o$ normalized bounds its magnitude to the range of $v$, which preserves precision in 16-bit dynamic fixed point. The first key tile starts from $m = -\text{large}$, $l = 0$ and $o = 0$. After all $n$ key tiles finish, $o$ holds the exact attention output for query tile $i$.
 
-**Relative-position term.** The score table uses the offset `d = (query position) - (key position)`. For tiles i and j the offsets run over `(i - j) N - (N - 1)` to `(i - j) N + (N - 1)`, which is 2N - 1 consecutive values. The layer's table of projected positional embeddings, indexed by offset, is a constant of the layer. The runtime feeds the step the 2N - 1 columns that start at `C0 - ((i - j) N + N - 1)`, where `C0` is the column of offset zero. Inside the step the shifted index of row a and column b is `N - 1 - a + b` for every tile pair, so **one compiled graph serves every tile pair** and the gather index table is `N x N` and constant. The table of one layer for 500 frames is 4 x 44 x 999 x 2 bytes, 352 KB, and 5.6 MB for 16 layers (stored once, packed with the model).
+- **Shared graph across all tile pairs.** Relative offsets $d = \text{query\_pos} - \text{key\_pos}$ for tile pair $(i, j)$ span $(i - j)N - (N - 1)$ through $(i - j)N + (N - 1)$, a contiguous slice of $2N - 1$ columns from the layer's precomputed positional table starting at $C_0 - ((i - j)N + N - 1)$ (where $C_0$ is offset zero). Inside the step graph, row $a$ and column $b$ always index $N - 1 - a + b$, so one compiled graph handles every $(i, j)$ pair. At $T = 500$, the 16 positional tables occupy 5.6 MB total.
+- **Padding and 16-bit bounds.** The key mask adds a large negative bias to padded columns in the final key tile, and padded query rows beyond $T$ are discarded. Flattening the positional gather input gives $N(2N - 1)$ elements per head (32,640 at $N = 128$, staying below 65,536 up to $N = 180$).
+- **On-NPU state merge.** Computing the update inside the step graph allows consecutive steps for query tile $i$ to chain through queue tensor links without CPU intervention. A fallback CPU merge of block-local $(o, m, l)$ costs roughly 4% of NPU time if 16-bit rescaling ever loses accuracy.
 
-**Padding.** The key mask input adds a large negative number to the scores of padded keys of the last key tile. Query rows beyond T are computed and discarded. The score tensor of a step is 4 x N x N and the gather input 4 x N x (2N - 1) flattened to 4 x N(2N - 1), which for N = 128 is 32,640, below the 16-bit limit. N up to 180 stays below it (180 x 359 = 64,620). The loader refuses any larger.
+## 4. Schedule, quantization and per-layer constants
 
-**Where the merge runs.** The merge is inside the step graph (carried-state form), so consecutive steps of one query tile are chained by the queue's tensor links and the CPU is not in the loop. A CPU merge of block-local `o`, `m`, `l` is the fallback if a layer's exponentials and rescale lose precision in 16 bits; it costs an estimated 4% of the NPU time.
+Each layer runs $n$ independent entry jobs, $n$ independent chains of $n$ sequential attention steps and $n$ output jobs, totaling $2n + n^2$ jobs per layer.
 
-## 4. Runtime schedule, quantization and per-layer constants
-
-For a segment of T frames, n tiles, per layer:
-
-```
-for tile t in 0..n-1:      entry(t)                      # n jobs, independent
-for tile i in 0..n-1:                                    # n chains, independent
-    for tile j in 0..n-1:  step(i, j)  after step(i, j-1)  # chain of n jobs, state carried by link
-for tile t in 0..n-1:      output(t)  after chain t      # n jobs
+```text
+for tile t in 0..n-1:        entry(t)
+for tile i in 0..n-1:
+    for tile j in 0..n-1:    step(i, j)  after step(i, j - 1)
+for tile t in 0..n-1:        output(t)   after step(i, n - 1)
 ```
 
-That is `n` entry jobs, `n^2` steps and `n` output jobs, `2n + n^2` in all. The chains of different query tiles are independent, so the ring (depth 64) keeps the NPU busy while the CPU prepares the next job. The same graph is registered under two or three handles so that rebinding for one job never overlaps a running job of the same handle.
+All tensors use 16-bit dynamic fixed point with static per-tensor scales. Per-frame graphs calibrate across frames from diverse utterances. Because attention score ranges vary sharply across layers (near zero in early layers versus $-515$ to $+661$ in the final layer), each layer declares its own padding mask value and initial running maximum in a host-checked manifest guaranteeing that every masked key lies at least 25 below the smallest valid row maximum (`npu-tiled-execution-layer-constants`). The step packs `q+u` and `q+v` into one 8-head tensor. Compiler, simulator and board hardware all preserve negative row maxima ([npu-command-formats.md](../hardware/npu-command-formats.md#maximum-of-negative-values)).
 
-Each graph has fixed scales per tensor (dynamic fixed point, 16 bits). The per-frame graphs are calibrated on frames from many utterances; the lengths do not matter because the graph sees one frame at a time. The attention step needs ranges for `q+u`, `q+v`, `k`, `v`, the score, `m`, `l` and `o`; `l` ranges up to T and `m` over the score range. Because score ranges differ by layer (about -515 to 661 in the last layer, near zero in the first), each layer's step takes its own mask value and initial running maximum, derived from the layer's score statistics. They are declared in a manifest beside the five graphs of the layer and checked on the host: every masked padded key must lie at least 25 below the smallest valid row maximum (`npu-tiled-execution-layer-constants`).
+## 5. Implemented execution and proposed tensor rebinding
 
-The step has nine inputs and three outputs, more than the loader's default of eight tensors, so `qu` and `qv` travel as one tensor of eight heads. The compiler, simulator and hardware keep the maximum of negative values ([command formats](../hardware/npu-command-formats.md), "Maximum of negative values").
+**Implemented today.** The resident queue (`include/sunstone_npu_queue.h`) binds fixed tensor buffers to each registered graph handle at open. Applications write tile data via `ss_npu_queue_tensor`, mark CPU writes with `ss_npu_queue_dirty`, pass inter-graph state without CPU copies via `ss_npu_queue_open_linked` and read outputs after acquiring the handle. The loader admits graphs whose output tensor is also read as an intermediate by later operations (such as the entry graph's residual stream). A full encoder pack requires at least a 24 MiB NPU pool to accommodate the subsampling graphs.
 
-## 5. Implemented execution and the proposed SDK interface
+On port 3-1, the 96-graph encoder-only pack opened in 33.719 ms and ran 768 jobs in 233.524 ms with every output CRC matching the simulator (`1796968809383531182-4974dfe6`). Full NPU-assisted Mimus recognition (145 double-buffered graphs) processed 512 frames in 249.164 ms across 772 jobs (`1797917407238779442-fcf738b1`), 1,024 frames in 737.111 ms across 2,568 jobs (`1797922275709117299-090b2107`) and 32 warm recordings in 3,417.007 ms (`1797957574363338335-91fe3ed6`), with 5 of 32 transcripts differing from CPU recognition ([status/mimus.md](../status/mimus.md)).
 
-**What runs.** Every tile graph of the 16 layers is compiled and runs on the board with outputs equal to the SDK simulator's (byte for byte for the neural-network, stream-processor and activation graphs; within the engine's half-precision rounding for graphs that carry half-precision tensors). The loader admits the entry graph, whose residual-stream tensor is both an intermediate and a result, because it accepts a graph output that later operations read again as an input. The compiled set needs an NPU pool of 24 MiB or more for the subsampling graphs; an 8 MiB pool refuses the reservation.
+**Proposed, not implemented.** Every tile job currently copies its tile into and out of fixed handle buffers. Adding per-job tensor rebinding would let one handle operate directly on windows of an application-registered region without copying.
 
-**How the jobs run.** Each tile graph is one resident handle with tensors fixed at registration. Tile data reach a graph by writing its input tensors (`ss_npu_queue_tensor`, then `ss_npu_queue_dirty` for the written ranges) and leave it by acquiring the handle and reading its output tensors. State that passes between two graphs without the CPU uses a tensor link declared at open (`ss_npu_queue_open_linked`). Each job therefore costs a copy of its tile in and out, and a handle is never rebound while in flight.
-
-**Proposed, not implemented.** `ss_npu_queue_register_set`, `ss_npu_queue_region` and `ss_npu_queue_submit_jobs` are not in `include/sunstone_npu_queue.h` or the operating system service. They would let a tile loop run the same graph on many windows of one application buffer:
-
-```
-int ss_npu_queue_register_set(struct ss_npu_queue *, const unsigned *prepared_entries, size_t count, ss_npu_handle *out);
-int ss_npu_queue_region(struct ss_npu_queue *, void *data, size_t bytes, enum ss_npu_access, ss_npu_region *out);
+```c
+int ss_npu_queue_register_set(struct ss_npu_queue *, const unsigned *prepared_entries,
+                              size_t count, ss_npu_handle *out);
+int ss_npu_queue_region(struct ss_npu_queue *, void *data, size_t bytes,
+                        enum ss_npu_access, ss_npu_region *out);
 struct ss_npu_binding { ss_npu_region region; uint32_t offset; };
-struct ss_npu_job { ss_npu_handle handle; struct ss_npu_binding in[SS_NPU_QUEUE_MAX_TENSORS], out[SS_NPU_QUEUE_MAX_TENSORS];
-                    struct ss_npu_fence after; };
-int ss_npu_queue_submit_jobs(struct ss_npu_queue *, const struct ss_npu_job *, size_t count, struct ss_npu_fence *last);
+struct ss_npu_job {
+    ss_npu_handle handle;
+    struct ss_npu_binding in[SS_NPU_QUEUE_MAX_TENSORS], out[SS_NPU_QUEUE_MAX_TENSORS];
+    struct ss_npu_fence after;
+};
+int ss_npu_queue_submit_jobs(struct ss_npu_queue *, const struct ss_npu_job *,
+                             size_t count, struct ss_npu_fence *last);
 ```
 
-`submit_jobs` publishes a list (a layer's `2n + n^2` jobs) in one call; the ring accepts as many as it has room for and reports the count taken. For each job the EL1 service checks that every offset plus the tensor's byte size lies inside its region, then rewrites the address words of the slot's command stream and tensor descriptors for that tensor. The loader keeps the list of word positions and the tensor offsets, which the relocation step already computes. The service then cleans those cache lines before the job's doorbell. The same pattern serves a convolutional model tiled by rows with a halo, a transformer decoder running a query tile against key and value tiles of a cache, and a model with a per-frame body.
+Under this proposal, the EL1 service validates each job before rewriting any address word. The region must belong to the queue with matching read or write access, `offset + tensor_bytes` must stay in bounds without 64-bit overflow, `offset` must preserve 64-byte alignment, and no output window may overlap another in-flight output window. Rewrites update only patch offsets recorded at admission, occur only when no prior job on that handle is queued or running, and clean modified cache lines before ringing the doorbell. Hardware MMU page tables still confine accesses to registered regions if software errs. Planned negative checks are listed in `npu-tiled-execution-rebinding-tests`.
 
-**Containment of the rebinding service (proposed).**
+## 6. Cost model and measured figures
 
-- The application names, per tensor, a region it registered and a byte offset. It never writes an address.
-- Before writing anything the service checks in EL1: the region belongs to this queue; the region's access kind admits the tensor (read for an input, write for an output); `offset + tensor bytes` lies inside the region with no 64-bit overflow; the offset keeps the tensor's 64-byte alignment; no output window overlaps another output window of an unfinished job of the same queue. A job failing any check is refused whole, with nothing rewritten.
-- It rewrites only the address words at positions the loader recorded and confined at admission, with the value `region device base + offset` (plus the tensor's own sub-offset).
-- Containment holds without the service being right: the NPU's page tables map only registered regions and the buffers of loaded graphs, so a wrong word faults at an unmapped address.
-- A rewrite for a handle is applied only when no job of that handle is in flight or queued ahead of it; the service orders it after the completion of the handle's previous job, in the same step that publishes the job, and cleans the rewritten cache lines before the doorbell.
+With tile width $N = 128$, per-job handshake overhead (25 µs) stays at or below 3% of job time, score and positional tensors fit VIP SRAM and the 16-bit shader limit, and padding waste averages 64 frames. Splitting each 128-row attention step into two 64-query-row jobs avoids VIP SRAM spills ([npu-op-placement.md](../hardware/npu-op-placement.md)).
 
-The negative tests to write are listed in `npu-tiled-execution-rebinding-tests`.
+With padded length $T_p = nN$ and attention rate $b \in [45, 67]\text{ ns}$ per query-key pair, the analytical cost model is
 
-## 6. Cost
+$$\text{NPU}(T) = 16\bigl(10\text{ }\mu\text{s}\cdot T_p + b\cdot T_p^2 + 0.025\text{ ms}\cdot(2n + n^2)\bigr) + 0.048\text{ ms}\cdot T_p + 2.1\text{ ms}.$$
 
-The tile size N = 128: per-job overhead (0.025 ms for the SDK handshake) is 3% or less of a job, the score tensor and flat positional tensor stay in VIP SRAM and under the 16-bit limit, and padding waste averages 64 frames. The tile size is a parameter of the compiled set. Beyond about 400 frames the quadratic attention work sets the time.
-
-| Figure | Value | Record |
+| Measurement | Value | Record |
 | --- | --- | --- |
-| 92-frame layer, whole | 1.26 ms | `npu-tiled-execution-cost-model` |
-| 368-frame layer in 64-row attention blocks | 12.8 ms | same |
-| Attention step, two jobs of 64 query rows against 128 keys | 458.8 µs (229.4 µs each) | `npu-tiled-execution-step-cost` |
-| Step error against float, nine tile pairs of 294 frames, last layer | 1.2% of signal RMS (shader form: 4.7%) | same |
-| Tiled encoder at 100, 250, 498 frames (composed from per-job board times, not an end-to-end run) | 44.9, 117, 345 ms | `npu-tiled-execution-composed-times` |
-
-The cost model is `NPU(T) = 16 * (10 µs * Tp + b * Tp^2 + 0.025 ms * (2n + n^2)) + 0.048 ms * Tp + 2.1 ms` with padded length `Tp = n N` and `b` between 45 and 67 ns per query-key pair.
+| 92-frame whole layer (board, 852 MHz / 800 mV) | 1.26 ms | `npu-tiled-execution-cost-model` |
+| 368-frame layer in 64-row attention blocks (board) | 12.8 ms | `npu-tiled-execution-cost-model` |
+| Attention step, two 64-row jobs against 128 keys (board) | 458.8 µs (229.4 µs each) | `npu-tiled-execution-step-cost` |
+| Last-layer step error vs float (9 tile pairs, 294 frames, simulator) | 1.2% of signal RMS (shader form 4.7%) | `npu-tiled-execution-step-cost` |
+| Composed tiled encoder estimate at 100, 250, 498 frames | 44.9 ms, 117 ms, 345 ms | `npu-tiled-execution-composed-times` |
+| End-to-end 96-graph encoder on board (768 jobs) | 233.524 ms | `docs/evidence/npu.jsonl`, `1796968809383531182-4974dfe6` |
 
 ## 7. Open work
 
-1. **The rebinding calls and the EL1 rebinding service are not implemented.** Until they exist every tile job pays a copy of its tile in and out, and an application cannot publish a layer's `2n + n^2` jobs in one call. The step runs as two jobs per tile pair that share the key, value and position inputs, so the copies per step double. The share of the copies in the step time is not measured.
-2. **The production image needs an NPU pool of 24 MiB or more** for the subsampling graphs.
-3. **The subsampling tile sizes are untuned.** Subsampling graphs for 32, 64 and 128 frames take 2.2, 3.7 and 8.7 ms on the board and are not compared with the schedule's other costs.
-4. An end-to-end board run of the tiled encoder at several lengths; the figures above are composed.
+1. **Measure copy pressure before implementing rebinding.** In the 512-frame recognition profile, step copies took 59.2 ms of CPU time and overlapped NPU execution ([status/npu.md](../status/npu.md)). Measure whether those copies increase memory contention under concurrent CPU and GPU load before adding the EL1 rebinding service.
+2. **Subsampling tile tuning.** Subsampling graphs of 32, 64 and 128 frames take 2.2 ms, 3.7 ms and 8.7 ms on hardware (`npu-tiled-execution-rebinding-tests`). Trade-offs against padding and pool size remain open.
+3. **Quantized transcript parity.** Localize and resolve the five transcript differences observed across the 32-recording NPU batch ([status/mimus.md](../status/mimus.md#transcript-differences)).

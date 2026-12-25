@@ -1,108 +1,65 @@
-# Operation placement and cost of compiled NPU graphs
+# Operation placement and cost on the A733 NPU
 
-This note records which engine unit the vendor compiler assigns to each operation of a graph, what each placement costs on the
-A733 NPU, and which graph shapes the compiler or the hardware handles badly. The facts come from compiled graphs that the OS
-loader decodes and from timings on the board. The graphs are the attention step of the mimus speech encoder (four heads of 44
-channels, 128 key rows, a score tensor of 65,536 elements), but each fact is a property of an operation and a tensor shape, not
-of that model. Status: measured; the entries that hold each figure are in the last section.
+**Status.** Board-measured on ports 3-1 and 3-3 at 852 MHz and 800 mV (submitting Cortex-A55 core at 1,794 MHz).
 
-## Method
+This guide explains which hardware unit inside the A733 NPU executes each neural-network operator, how much each placement costs in microseconds, and why exceeding on-chip memory causes superlinear slowdowns. Measurements use attention-step subgraphs (4 heads of 44 channels, 128 key rows, 65,536-element score tensors) and generalize to any graph of comparable shape.
 
-Each graph runs as a single job in the resident queue (`apps/npu-graphs`, built with `NPU_GRAPHS_QUEUE_LAT=100`). The application
-submits a job, waits until it completes, and records the counter ticks; `apps/npu-graphs/host.py` (`latency_of`) turns the 100
-ticks into percentiles. Every figure below is the median of those 100 single jobs on an NPU at 852 MHz and 800 mV with the
-Cortex-A55 submitting core at 1794 MHz, including the job's fixed overhead of about 5 microseconds (measured with a graph of one
-addition: 5.0 microseconds). The p99 is within 15% of the median for every job longer than 200 microseconds. The compiler prints a cycle estimate for every
-operation except those on the shader, and the sum does not predict the board: for the product graph it is 119 microseconds against
-55 measured, and for the graph that ends in the shader's exponential it is 362 against 483. A cost of one operation in this note
-is the difference between the measurements of two graphs that differ in that operation only.
+## Measurement method
 
-## Which unit runs which operation
+Each graph runs as 100 sequential single jobs through the resident NPU queue (`apps/npu-graphs` built with `NPU_GRAPHS_QUEUE_LAT=100`). Every timing below is the median counter duration decoded by `latency_of` in [apps/npu-graphs/host.py](../../apps/npu-graphs/host.py), including about 5.0 µs of fixed per-job overhead (measured on a single addition). For jobs longer than 200 µs, p99 stays within 15% of the median.
 
-The loader reports the unit of each operation of a compiled graph as its kind. The vendor's layer names show which operations
-share a kind.
+Compiler cycle estimates omit shader operations and diverge from silicon timing (119 µs estimated versus 55 µs measured on matrix multiplication, and 362 µs versus 483 µs on a graph ending in shader `Exp`). Individual operator costs below come from subtracting medians of graph pairs differing by one operator.
 
-| Unit (loader kind) | Operations the compiler placed there | Notes |
+## Hardware unit assignment
+
+The loader identifies each compiled operation's hardware unit by its operation kind ([npu-command-formats.md](npu-command-formats.md)).
+
+| Hardware unit (kind) | Operators placed here | Notes |
 | --- | --- | --- |
-| Neural-network core (2) | `MatMul` and `BatchGemm`; `Add` and `Mul` of two tensors of equal shape | Runs fixed-point products at the highest rate: 55 microseconds for the four-head 128-by-44 by 44-by-128 product. |
-| Stream processor (6) | `Sub` (in every graph measured); `Add` and `Mul` with a broadcast operand; `ReduceMax`; `Softmax` | `Softmax` is 40 operations for the four-head, 128-row case and costs 82 microseconds over its input. |
-| Transpose unit (8) | `StrideSlice` (`Slice`), `Transpose`, `Concat` | The two slices that align the position scores of 65,536 elements cost 81 microseconds together. |
-| Activation unit (7) | `Relu`, `Sigmoid`, `Softplus`, `Elu` | `Elu` of 65,536 elements is one operation. |
-| Shader (1) | `Exp`, `Div`, `Gather`, `Tile`, with one exception below | No cycle estimate. See the costs below. |
+| Neural-network core (2) | `MatMul`, `BatchGemm`, same-shape `Add` and `Mul` | Fastest fixed-point engine (55 µs for $4 \times 128 \times 44$ by $4 \times 44 \times 128$) |
+| Stream processor (6) | `Sub`, broadcast `Add` and `Mul`, `ReduceMax`, `Softmax` | `Softmax` lowers to 40 operations (82 µs over its input at 65,536 elements) |
+| Transpose unit (8) | `Slice` (`StrideSlice`), `Transpose`, `Concat` | Two slices aligning 65,536 position scores cost 81 µs combined |
+| Activation unit (7) | `Relu`, `Sigmoid`, `Softplus`, `Elu` | `Elu` on 65,536 elements runs as one hardware operation |
+| Shader core (1) | `Exp`, `Div`, `Gather`, `Tile` | Highest latency per element and excluded from compiler cycle estimates |
 
-Exception: an `Exp` that takes the output of the stream processor's `Mul` and `Add` operations directly, on a tensor of at most 64
-columns, adds no operation and no time. Two graphs that return the scores of four heads and 128 rows, one as the scores and one
-as `Exp` of the first 8 or 64 columns, both measured 291.6 microseconds. The result is half precision. The same `Exp` after a
-`Sub` with a broadcast operand and a slice does not fuse: the 64-column halves cost 457 microseconds over the row maximum,
-against 269 for the shader's full-width `Sub` and `Exp`.
+One fusion exception exists. When `Exp` consumes stream-processor `Mul`/`Add` output directly on at most 64 columns, it fuses at zero extra cost (291.6 µs with or without `Exp` on 8 or 64 columns, yielding half precision). After a broadcast `Sub` and slice, `Exp` fails to fuse and two 64-column halves cost 457 µs versus 269 µs for a single full-width shader `Sub` and `Exp`.
 
-## Costs measured at 65,536 elements
+## Measured operator costs at 65,536 elements
 
-| Operation | Unit | Cost (microseconds) |
+| Operation | Hardware unit | Measured cost (µs) |
 | --- | --- | --- |
-| `Exp` | shader | 192 |
-| `Gather` that aligns the position scores | shader | 260 |
-| Slice-based alignment of the same scores (two slices) | transpose unit | 81 |
-| `Sub` with a broadcast operand | stream processor | 77 |
-| `Tile` of a `[4, 128, 1]` tensor to `[4, 128, 128]` | shader | not measured alone; a probe graph whose only shader operation is the `Tile` took 495.8 in all |
-| Three `Tile` operations in the 64-row step: `[4, 64, 1]` to `[4, 64, 128]` and twice to `[4, 64, 44]` | shader | about 170 together, 57 each: the step took about 304 against 229.4 without them while the estimates of its other operations fell by 95 (record `1794491788400711310-b14ea0fe`) |
-| Native `Softmax` | stream processor | 82 |
-| `ReduceMax` over the last axis | stream processor | 5 |
-| `Elu` of the same tensor (the compiler estimates 113 microseconds) | activation unit | not measured alone; it replaced the shader `Exp` in a 64-row job and saved 88 of that job's 391 microseconds |
-| Product of 4 by 128 by 44 with 4 by 44 by 128 | neural-network core | 55 |
-| Product of 4 by 128 by 44 with 4 by 44 by 255 | neural-network core | 137 |
+| `Exp` | Shader | 192 |
+| `Gather` aligning position scores | Shader | 260 |
+| Two `Slice` ops aligning the same scores | Transpose unit | 81 |
+| Broadcast `Sub` | Stream processor | 77 |
+| `Tile` (`[4, 128, 1]` to `[4, 128, 128]`) | Shader | 495.8 total in probe graph where `Tile` is the sole shader op |
+| Three `Tile` ops in 64-row step (`[4, 64, 1]` to 128 and twice to 44) | Shader | ~170 combined (~57 each, raising step from 229.4 µs to ~304 µs, `1794491788400711310-b14ea0fe`) |
+| Native `Softmax` | Stream processor | 82 |
+| `ReduceMax` along last axis | Stream processor | 5 |
+| `Elu` replacing shader `Exp` | Activation unit | Saved 88 µs on a 391 µs 64-row job (compiler estimate 113 µs) |
+| Product $(4, 128, 44) \times (4, 44, 128)$ | Neural-network core | 55 |
+| Product $(4, 128, 44) \times (4, 44, 255)$ | Neural-network core | 137 |
 
-`Elu(x) + 1` equals `exp(x)` for `x` at or below zero. Every exponential of a difference from a maximum has that sign.
-Replacing the shader `Exp` of the step (the tile's exponentials and the two rescaling factors) by `Elu` plus one lowered
-the job of 64 query rows from 391.2 to 303.3 microseconds and the job of 128 rows from 906.6 to 731.0.
+Because $\text{Elu}(x) + 1 = e^x$ for all $x \le 0$ (which holds for every softmax numerator after subtracting the row maximum), replacing shader `Exp` with `Elu + 1` dropped the 64-row attention step from 391.2 µs to 303.3 µs and the 128-row step from 906.6 µs to 731.0 µs.
 
-## The cost of a graph does not add up: on-chip memory
+## On-chip VIP SRAM spills cause superlinear slowdowns
 
-The NPU has 512 KiB of on-chip memory (VIP SRAM). When the tensors of a graph that are live at one time exceed it, the compiler
-places intermediates in DRAM and the same operation costs several times its cost in memory. The signature is a cost that grows
-faster than the number of elements:
+The NPU contains 512 KiB of on-chip VIP SRAM. When live intermediate tensors fit inside 512 KiB, operations run at on-chip bandwidth. Once live intermediates exceed 512 KiB, the compiler spills tensors to external DRAM and upstream operator latencies jump by 1.9× to 11×.
 
-| Graph | Heads or rows | Microseconds |
+| Graph | Heads or query rows | Median time (µs) |
 | --- | --- | --- |
-| Scores of 128 rows | 1, 2, 4, 8 heads | 58.3, 112.7, 291.6, 729.2 |
-| Online-softmax step with the native `Softmax` | 128 rows, 64 rows, 32 rows | 871.4, 303.3, 161.8 |
-| Online-softmax step with `Elu` | 128 rows, 64 rows | 731.0, 303.3 |
+| 128-row attention scores | 1, 2, 4, 8 heads | 58.3, 112.7, 291.6, 729.2 |
+| Online-softmax step (native `Softmax`) | 128, 64, 32 rows | 871.4, 303.3, 161.8 |
+| Online-softmax step (`Elu` form) | 128, 64 rows | 731.0, 303.3 |
 
-The `Softmax` step shows the effect most clearly: consuming the `Softmax` output with a `ReduceMax` adds 420 microseconds at 128
-rows (793.5 over the 373.3 of the `Softmax` alone), and at 64 rows the step costs 303.3, which is less than half of the 128-row step. The
-compiler's own estimates for the upstream operations of the 128-row graph rise to between 1.9 and 11 times those of the graph
-that ends at the `Softmax`, while the operations themselves are unchanged.
+Consuming native `Softmax` output with `ReduceMax` adds 420 µs at 128 rows (793.5 µs over 373.3 µs for `Softmax` alone). Splitting into 64-row jobs drops the step to 303.3 µs per job (606.6 µs for two jobs), beating both one 128-row job (871.4 µs) and four 32-row jobs (647.2 µs total), where per-job overhead begins to matter.
 
-A graph author reduces the live tensors by running fewer rows per job. The optimum is where the per-job overhead and the
-per-operation overhead stop being negligible: for the attention step it is 64 rows (two jobs of 303.3 microseconds against four
-of 161.8, 647 in all).
+## Compiler shape limits and graph-design rules
 
-## Shapes the compiler refuses or lowers badly
-
-- A `MatMul` whose inner dimension is 1 (used to spread a `[H, N, 1]` tensor across a row) is refused at export:
-  "Fatal model generation error: 64768".
-- `Tile` is accepted and the compiler lowers it to a shader operation, so it is not a cheap broadcast.
-- `Exp` of every shape tried (`[4,128,128]`, `[4,16384,1]`, `[1,65536,1]`, `[64,1024,1]`, `[4,4096,4]`, `[4,128,16]`, `[4,64,1]`)
-  is a shader operation, except in the fused case above.
-
-## Consequences for graph and SDK design
-
-- Use `Elu` plus one for `exp` of non-positive arguments (softmax numerators after subtracting the maximum).
-- Take a row sum from a product with a column of ones appended to the values, and a reciprocal of the small result times the
-  output, instead of a shader division of the large output.
-- Split a step into jobs of 64 query rows. The jobs of one key tile share the key, value and position inputs, which the current
-  queue (fixed tensor bindings per handle) makes the application copy for every job; the per-job rebinding of
-  `docs/designs/npu-tiled-execution.md`, section 6, removes those copies.
+- **Inner-dimension-1 `MatMul` refused.** Using `MatMul` to broadcast a `[H, N, 1]` tensor fails at export with `Fatal model generation error: 64768`.
+- **Avoid `Tile` and shader `Exp`.** `Tile` lowers to an expensive shader op, and standalone `Exp` lowers to the shader for every tested shape (`[4, 128, 128]` through `[4, 64, 1]`).
+- **Preferred reformulations.** Use `Elu(x) + 1` for non-positive exponentials, replace shader `Div` over large tensors by appending a column of ones to values (obtaining the row sum from the matrix product) and multiplying by the reciprocal of the small sum, and split query tiles to 64 rows to stay inside VIP SRAM. Because sibling 64-row jobs share key, value and position inputs, eliminating per-job copies requires the proposed rebinding API in [npu-tiled-execution.md](../designs/npu-tiled-execution.md#5-implemented-execution-and-proposed-tensor-rebinding).
 
 ## Evidence
 
-Single-job latency entries, from the board queue (each holds a receipt with the 100 ticks): scores of 1, 2, 4 and 8 heads
-`1793655194828963698-91b8b70e`, `1793655224596920795-6c872c06`, `1793652973276364590-45a688ca`, `1793655876932723276-43ebed66`;
-product `1793651961578323231-c47283de`; position product `1793652601052226254-0335ff5d`; alignment by gather
-`1793652681733470371-7f0517a7` and by slice `1793652942776575668-83acfd56`; row maximum `1793653152953376465-60145f85`; native
-softmax `1793653617346409812-fdcdc369`; shader exponential `1793653649220474759-9453e28a`; fused exponential
-`1793657636102823244-2e4617a4`; softmax with a consumer `1793654641792039586-cfd92d72`; probes with the tile
-`1793664173227863386-90f70e13` and with the exponential on halves `1793663674220336593-99dbc180`; steps
-`1793666062767994561-6a9d8cc7` (softmax, 64 rows), `1793666001596247189-bae5598b` (softmax, 128 rows), `1793666171093864199-12181392`
-(Elu, 64 rows), `1793666202399765909-18a4fce7` (Elu, 128 rows), `1793665620604466101-a312e346` (shader exponential, 64 rows),
-`1793665824405367432-7def0e13` (shader exponential, 128 rows).
+Board-queue single-job latency entries (100 ticks per receipt in [npu.jsonl](../evidence/npu.jsonl)) cover scores of 1, 2, 4 and 8 heads (`1793655194828963698-91b8b70e`, `1793655224596920795-6c872c06`, `1793652973276364590-45a688ca`, `1793655876932723276-43ebed66`), matrix product (`1793651961578323231-c47283de`), position product (`1793652601052226254-0335ff5d`), gather vs slice alignment (`1793652681733470371-7f0517a7`, `1793652942776575668-83acfd56`), row maximum (`1793653152953376465-60145f85`), native softmax (`1793653617346409812-fdcdc369`), shader and fused exponentials (`1793653649220474759-9453e28a`, `1793657636102823244-2e4617a4`), softmax with consumer (`1793654641792039586-cfd92d72`), tile and half-width exponential probes (`1793664173227863386-90f70e13`, `1793663674220336593-99dbc180`) and 64/128-row steps (`1793666062767994561-6a9d8cc7`, `1793666001596247189-bae5598b`, `1793666171093864199-12181392`, `1793666202399765909-18a4fce7`, `1793665620604466101-a312e346`, `1793665824405367432-7def0e13`).

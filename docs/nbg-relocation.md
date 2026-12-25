@@ -1,120 +1,36 @@
 # Checked address relocation for compiled NPU models
 
-The native address encoder is **implemented and host-tested**. It patches
-resolved 32-bit device addresses into an offline command buffer. It is a
-component of model loading; complete NBG loading and physical inference remain
-unimplemented or untested. This document assumes familiarity with binary formats,
-device addresses, and memory bounds.
+The native address encoder is **implemented, host-tested, and active on hardware** inside the SunstoneOS neural processing unit (NPU) assembler ([status/npu.md](status/npu.md)). It patches resolved 32-bit device virtual addresses into an offline, caller-owned descriptor or command buffer.
 
-The interface is [nbg_relocation.h](../include/nbg_relocation.h), implemented in
-[nbg_relocation.c](../drivers/npu/nbg_relocation.c). A relocation supplies a
-destination byte offset, source allocation address and length, source offset,
-referenced access length, and encoding. These are resolved loader inputs, not
-serialized NBG records. The loader must derive access lengths from the device
-operation, including padding and prefetch. Logical tensor dimensions alone are
-insufficient.
+The interface is [nbg_relocation.h](../include/nbg_relocation.h), implemented in [nbg_relocation.c](../drivers/npu/nbg_relocation.c). Each `struct nbg_relocation` supplies already-resolved loader inputs (destination byte offset, source allocation device base and length, source byte offset, referenced access length, and encoding mode). The encoder does not parse serialized network binary graph (NBG) patch records, map memory, or authorize execution.
 
-## Validate the entire batch before changing the buffer
+## Atomic validation and supported encodings
 
-The encoder accepts one through 4,096 relocations. Every destination is a
-four-byte little-endian word at a four-byte offset. The CPU buffer may be
-unaligned. The supported encodings are:
+`nbg_relocate(buffer, bytes, patches, count)` writes little-endian 32-bit words at 4-byte-aligned destination offsets inside `buffer` (the CPU buffer pointer itself may be unaligned). Every destination offset in a batch must be distinct, so `count` must satisfy `1 <= count <= bytes / 4` (there is no fixed 4,096-entry limit).
 
-| Encoding | Written value | Required address alignment |
+| Encoding enum | Written 32-bit word | Required alignment |
 | --- | --- | --- |
-| Full word | Resolved device address | One byte |
-| Shifted address | Existing bits 31:26 followed by address bits 31:6 | 64 bytes |
-| Address with flags | Aligned address with existing bits 5:0 | 64 bytes |
-| Exclusive end | Existing bits 31:26 followed by span-end bits 31:6 | End aligned to 64 bytes |
+| `NBG_ADDRESS_WORD` | Full resolved device address | 1 byte |
+| `NBG_ADDRESS_SHIFT6` | Existing bits 31:26 plus address bits 31:6 | 64 bytes |
+| `NBG_ADDRESS_FLAGS6` | Aligned address bits 31:6 plus existing bits 5:0 | 64 bytes |
+| `NBG_ADDRESS_END_SHIFT6` | Existing bits 31:26 plus exclusive span-end bits 31:6 | End aligned to 64 bytes |
 
-The complete source allocation must lie in the 32-bit device address space,
-with a nonzero base and length. The requested access must have nonzero length
-and fit within that allocation. Destination words must fit within the CPU
-buffer. Unknown encodings, duplicate destinations, wrapping CPU ranges, and
-overlap between metadata and the destination buffer are refused.
-Exclusive-end encoding validates the start and length of the complete span,
-then encodes its end. That end may equal the allocation end but must fit in
-32 bits. [Circular-buffer validation](nbg-rings.md) uses this mode.
+Every entry is validated before any byte of `buffer` is modified, so refusal returns 0 and leaves `buffer` unchanged. Validation enforces all of the following invariants.
 
-Validation precedes all writes, so any refusal leaves the buffer unchanged.
-The caller must keep the buffer and relocation array stable and exclusively
-owned throughout the call. Duplicate detection uses at most 8,386,560 pair
-comparisons at the maximum batch size. No heap allocation, cache operation,
-device access, or locking occurs. AArch64 stack use is limited to compiler
-register spills; the implementation has no temporary batch array.
+- **Device range.** Source base and `source_bytes` are nonzero and fit inside the 32-bit device virtual address space (`<= 2^32`).
+- **Access span.** `referenced_bytes` is nonzero and `source_offset + referenced_bytes <= source_bytes`. For `NBG_ADDRESS_END_SHIFT6`, the exclusive end (`source_device + source_offset + referenced_bytes`) may equal the allocation end, must be 64-byte aligned, and must remain strictly below `2^32` so it fits in 32 bits ([nbg-rings.md](nbg-rings.md)).
+- **Buffer hygiene.** Destination offsets are 4-byte aligned, in bounds, and pairwise distinct. CPU ranges cannot wrap, and the `patches` metadata array cannot overlap `buffer`.
 
-The encoder does not resolve NBG source kinds, establish device mappings,
-interpret command semantics, or authorize submission. It cannot prove that a
-caller-supplied access length covers the actual device operation. Split high
-address fields and wider device addresses are unsupported. Device addresses
-remain distinct from the 40-bit physical addresses supported by the NPU MMU.
+The caller must keep `buffer` and `patches` stable and exclusively owned during the call. `nbg_relocate` uses no heap memory, cache maintenance, MMIO, locks, or temporary batch array. Device virtual addresses are 32-bit values mapped by the NPU MMU to 40-bit physical addresses ([npu-mmu.md](npu-mmu.md)). Split high-address fields are unsupported.
 
-## Reference instructions establish the supported encodings
+## SDK reference provenance
 
-The inspected SDK library is
-`viplite-tina/lib/aarch64-none-linux-gnu/v2.0/libNBGlinker.so` from
-[the pinned A733 SDK](https://github.com/ZIFENG278/ai-sdk/tree/fc90006d0f6569da2f6726c2d8395877686f5aca).
-Its SHA-256 is
-`82f049b0ed0065dd4d443e37eeb1edfcbef24457c9c24e36170d64d5b748ca66`.
-The memory-pool relocation routine starts at ELF virtual address `0xb830`.
-The SRAM routine starts at `0xb920`; its source-kind-eight branch supplies the
-internal-SRAM base. Both use a source offset directly for format `0x1001e`.
-Encoding one preserves the upper six destination bits and shifts the resolved
-address right by six; encoding zero writes the full low word.
+The encodings were cross-checked against `viplite-tina/lib/aarch64-none-linux-gnu/v2.0/libNBGlinker.so` (SHA-256 `82f049b0ed0065dd4d443e37eeb1edfcbef24457c9c24e36170d64d5b748ca66`) from the [pinned A733 SDK](https://github.com/ZIFENG278/ai-sdk/tree/fc90006d0f6569da2f6726c2d8395877686f5aca). In that binary, the memory-pool relocation routine begins at ELF virtual address `0xb830` and the internal-SRAM routine begins at `0xb920`.
 
-The reference check maps the pinned ELF in Unicorn and invokes only these
-routines with synthetic memory. An instruction hook rejects execution outside
-their allowed ranges and the mask-bit-position helper. Each call has a
-512-instruction limit. There is no dynamic loader, HAL implementation, system
-call interface, or physical device connection. The library remains an external
-research input and is not linked into the OS.
+Isolated Unicorn execution compared `nbg_relocate` byte for byte against those SDK routines on all 241 memory-pool and 215 internal-SRAM relocations in the pinned ShuffleNetV2 model plus 264 constructed edge cases, followed by full-buffer verification in [nbg-loader-trace.md](nbg-loader-trace.md) (all 659 active relocations at two device bases) and 15 isolated HAL ring-packing comparisons in [nbg-rings.md](nbg-rings.md). `libNBGlinker.so` is a research reference only and is never linked into SunstoneOS.
 
-The SDK also has branches for older format versions and high address fields.
-Those branches do not establish support in the native encoder. The comparison
-uses only format `0x1001e` and 32-bit device addresses.
+## Build target and evidence
 
-## Focused evidence and remaining loader work
+The isolated AArch64 CMake target is `nbg-relocation` in [cmake/npu.cmake](../cmake/npu.cmake). Historical ASan/UBSan test runs and isolated SDK comparison records are archived in [evidence/nbg-relocation.jsonl](evidence/nbg-relocation.jsonl) (viewable via `tools/evidence.py table nbg-relocation`), with raw host evidence under `~/.cache/sunstoneos/evidence/npu-relocation-20261016/`, `~/.cache/sunstoneos/evidence/nbg-loader-20261016/`, and `~/.cache/sunstoneos/evidence/nbg-rings-20261016/`.
 
-One updated ASan/UBSan host check passed encoding examples, all low-six-bit flag
-patterns, source and destination
-bounds, guards, a full 4,096-entry batch, and atomic refusal with an invalid
-last entry. Twenty-four parameter-refusal cases check unchanged destination bytes;
-additional cases cover null pointers, wrapping CPU ranges, and metadata aliases.
-
-The initial isolated reference comparison passed all 241 memory-pool and 215 internal-SRAM
-records in the pinned ShuffleNetV2 fixture. It also passed 264 constructed
-cases covering address carry, the final device byte, address alignment, and
-all upper-six-bit patterns. Each comparison checks the entire destination
-buffer against the SDK instruction result.
-
-These comparisons use synthetic destination contents and allocation bases.
-They establish address encoding for those records, not operation placement,
-access sizes, tensor binding, or a runnable model. The subsequent
-[complete loader trace](nbg-loader-trace.md) resolves all 659 active relocations,
-including command pointers, weights, and deferred tensor bindings. Its full-buffer
-comparison passes at two allocation bases. The model's one initialization
-relocation is omitted by the SDK and remains explicit in the report.
-
-Fifteen [isolated HAL packing comparisons](nbg-rings.md) also pass the new
-exclusive-end mode. The current assembly comparison reuses the saved SDK capture
-and checks every active relocation and complete allocation.
-
-One AArch64 object build passed. The current object contains 428 bytes of code, no
-static data, and no undefined symbols. Its SHA-256 is
-`0981aaf008d21652bca56b227217d26da6c70b1df7ade0339c1a8651e402bd85`.
-Current native evidence is under `~/.cache/sunstoneos/evidence/nbg-rings-20261016/`.
-Complete-loader captures remain under `~/.cache/sunstoneos/evidence/nbg-loader-20261016/`.
-The initial isolated comparison remains under
-`~/.cache/sunstoneos/evidence/npu-relocation-20261016/`.
-Existing kernel, service, DMA, and application evidence was reused; no board
-request or kernel rebuild occurred.
-
-The focused check is nbg-relocation.c (since removed). No host
-check compares the encoder with the pinned SDK library. The isolated AArch64 CMake target is `nbg-relocation`.
-
-The native assembler resolves the observed profile's sources and validates
-encoded ring ranges. Complete access extents and command semantics still require
-validation before publication. Internal-SRAM routing, output
-padding, dynamic command registration, and numerical inference remain required.
-
-Results of host checks that no longer exist are kept in the evidence record [nbg-relocation.jsonl](evidence/nbg-relocation.jsonl).
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/nbg-relocation.md#L101-L106)

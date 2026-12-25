@@ -1,23 +1,12 @@
-# Capture SDK preparation of the numerical convolution
+# SDK loader capture on the `0x20000` convolution (`conv8`)
 
-SDK preparation of the [compiled convolution](npu-compiler.md) is **captured in a
-host instruction emulator**. The trace stops at the submission call before any
-device operation. It supplies allocation and command bytes for extending native
-assembly. The [native assembler](nbg-assembly.md) matches these saved bytes
-after address and completion-event adjustments. Physical execution remains outstanding.
+This document records a **historical host Unicorn capture** of `libNBGlinker.so` preparing the compiled 8×8 numerical convolution (`conv8`, format `0x20000`, [npu-compiler.md](npu-compiler.md)). The capture verified how the vendor loader handles an empty working pool and `0x20000` state values, supplying reference buffers matched by the native C assembler ([nbg-assembly.md](nbg-assembly.md)).
 
-The reader is assumed to understand device buffers and address relocation.
-The capture reuses the
-synthetic HAL and bounded calls from the [earlier loader trace](nbg-loader-trace.md).
-It initializes the SDK, creates and prepares the network, binds tensors using
-the directory format's quantization union, and intercepts submission.
-Each SDK call has a five-second and five-million-instruction limit.
+## Trace setup and five-buffer allocation layout
 
-## The empty working pool needs no allocation
+The trace reused the bounded Unicorn environment and synthetic A733 HAL from [nbg-loader-trace.md](nbg-loader-trace.md) (5 seconds and 5 million instructions per public API call), binding `libNBGlinker.so` (SHA-256 `82f049b0ed0065dd4d443e37eeb1edfcbef24457c9c24e36170d64d5b748ca66`) and `conv8` (SHA-256 `db42d815100417f4b8913896462ed031beafae35fb4ee1c28569ac950a9e8fca`) using the `0x20000` quantization union and stopping at the intercepted HAL submission call.
 
-One trace reached the submission boundary with five device-buffer allocations.
-The network's working-pool pointer is zero. Allocation sizes include the SDK's
-padding and do not include the native allocator's page rounding:
+Because `conv8` requires zero working-pool bytes, the SDK leaves the working-pool pointer null and allocates five device buffers (unrounded by the 4 KiB page allocator used natively).
 
 | Buffer | Payload bytes | SDK allocation bytes | SDK alignment |
 | --- | ---: | ---: | ---: |
@@ -27,51 +16,17 @@ padding and do not include the native allocator's page rounding:
 | Input | 192 | 256 | 64 |
 | Output | 72 | 192 | 64 |
 
-The input and output padding agree with the existing native allocation formula:
-round logical bytes to 64, then add 64. Coefficients reserve an additional
-128 bytes. The earlier inspector's 128-byte output reservation is therefore
-insufficient to reproduce this loader allocation; the trace records 192 bytes.
+Input and output sizes follow the same formula seen in ShuffleNetV2 (round logical bytes up to 64, then add 64), and coefficients add 128 bytes. The captured 192-byte output allocation exceeds the 128-byte size printed by `nbinfo`.
 
-## Commands retain a format-specific state value
+## Format-specific command differences
 
-The command image contains a 48-byte prefix, 32 bytes for the single neural
-operation, and a 56-byte footer. The task property reports an 80-byte command
-body. The prefix and footer match the older capture, including SDK completion
-event 4. Native assembly uses completion event 0 and must retain its larger
-controller fetch reservation.
+The 136-byte command image consists of the same 48-byte prefix, one 32-byte neural operation state (80-byte registered body), and the same 56-byte footer using SDK completion event 4 (adapted natively to event 0). Two wire fields differ from `0x1001e`.
 
-The operation's state value is `0x0493e040`; the older native template uses
-`0x0491e040`. Their difference is bit 17. This observation does not establish
-that bit's hardware meaning. The initialization operation also uses layer
-identifier `0xffffffff`, compared with `0xffff` in the older fixture.
-The initialization command bytes match the existing template.
+- **Operation state word 1.** Uses `0x0493e040` in `conv8` compared with `0x0491e040` in ShuffleNetV2 (bit 17 differs, hardware meaning unresolved).
+- **Initialization layer ID.** Uses `0xffffffff` in `conv8` compared with `0xffff` in ShuffleNetV2, while the initialization command bytes match.
 
-The SDK patches the neural descriptor's coefficient, input, and output addresses,
-plus the command's descriptor address. The descriptor's remaining bytes match
-the compiled payload in this capture. Native comparison now passes every allocation.
-Do not treat the capture as proof of cold initialization, access bounds, SRAM
-routing, or numerical behavior on the board.
+The SDK patches only the descriptor's coefficient, input, and output pointers plus the command's descriptor pointer, leaving all other descriptor bytes identical to the compiled payload.
 
-## Reuse the captured bytes for native comparison
+## Archived artifacts
 
-The pinned loader SHA-256 is
-`82f049b0ed0065dd4d443e37eeb1edfcbef24457c9c24e36170d64d5b748ca66`.
-The model SHA-256 is
-`db42d815100417f4b8913896462ed031beafae35fb4ee1c28569ac950a9e8fca`.
-The [source record](npu.md) and [compiler record](npu-compiler.md) establish their
-provenance. The emulated hardware features and allocation policy are inherited
-from the earlier synthetic HAL; they are not physical measurements.
-
-Snapshots after creation, preparation, binding, and intercepted submission are
-under `~/.cache/sunstoneos/evidence/nbg-directory-checksum-20261016/sdk/`.
-The parent manifest records their hashes. `trace.json` records calls, allocations,
-bindings, and task properties. Its comparison field remains empty because the
-capture preceded native assembly. The assembly comparison verifies its saved
-identities and intercepted-submission status, then records a separate result.
-The capture reader retains its previous comparison requirement by default;
-the convolution comparison explicitly accepts this hash-verified trace without
-a previous comparison result.
-
-The native comparison and resource plan are recorded in [nbg-assembly.md](nbg-assembly.md).
-Complete descriptor admission, cold initialization, and physical numerical
-execution remain required.
+Stage snapshots (`trace.json`, allocation dumps, and hash manifests) remain archived under `~/.cache/sunstoneos/evidence/nbg-directory-checksum-20261016/sdk/`. Native C assembly comparisons against these captured buffers are recorded in [nbg-assembly.md](nbg-assembly.md) and [evidence/nbg-assembly.jsonl](evidence/nbg-assembly.jsonl).

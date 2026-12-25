@@ -1,129 +1,41 @@
 # Verify compiled-model integrity before assembly
 
-Native checksum verification is **implemented and host-tested** for NBG formats
-`0x1001e` and the supported `0x20000` directory layout. Coverage differs by format:
-the older format covers the complete file; the directory format excludes its
-header and directory. Successful verification detects corruption within that
-coverage. It does not authenticate a model or establish command safety.
+Native checksum verification is **implemented, host-tested, and active on hardware** in the SunstoneOS neural processing unit (NPU) runtime ([status/npu.md](status/npu.md)). It checks CRC-32/ISO-HDLC integrity for Vivante network binary graph (NBG) format `0x1001e` and the packed 32-bit-address layout of format `0x20000`.
 
-This document assumes familiarity with binary formats and checksums. The interface
-is [nbg_checksum.h](../include/nbg_checksum.h), implemented in
-[nbg_checksum.c](../drivers/npu/nbg_checksum.c).
+The interface is [nbg_checksum.h](../include/nbg_checksum.h), implemented in [nbg_checksum.c](../drivers/npu/nbg_checksum.c). Verification detects corruption within each format's covered bytes without modifying caller memory. A CRC match does **not** authenticate a model, establish target compatibility, or prove command safety.
 
-## Fixed-header files cover every byte with the checksum field zeroed
+## Algorithm and hardware acceleration
 
-The algorithm is CRC-32/ISO-HDLC: reflected polynomial `0xedb88320`, initial state
-`0xffffffff`, and final complement. For `0x1001e`, the field at bytes 108–111 is treated
-as four zero bytes during computation. The implementation substitutes those bytes
-while reading; it never modifies the input file.
+Both formats use CRC-32/ISO-HDLC (reflected polynomial `0xedb88320`, initial state `0xffffffff`, final bitwise complement). On AArch64 builds without `NBG_CRC_SOFTWARE`, [nbg_checksum.c](../drivers/npu/nbg_checksum.c) executes Armv8 hardware CRC instructions (`__crc32d` over 8-byte aligned chunks and `__crc32b` for unaligned head and tail bytes). Host builds and software-fallback builds use a 64-byte read-only 4-bit lookup table. Neither path uses heap memory, mutable static state, locks, or device registers.
 
-The whole-file coverage rule is inferred from two independently published models
-with matching stored checksums:
+## Format coverage rules
 
-| Published model | Format | Bytes | Stored and computed CRC |
-| --- | --- | ---: | --- |
-| A733 SDK ShuffleNetV2 UINT8 | `0x1001e` | 964,224 | `0xdd476ad1` |
-| TIM-VX convolution/ReLU/max-pool FP32 | `0x1001e` | 9,152 | `0x48739b09` |
+Coverage differs sharply between the two NBG container versions.
 
-The [NPU source record](npu.md) pins both repositories. The model SHA-256 values are
-`fc0d50bdc863e4dfc74eef6dad9d34655c560e759a2f426979a01c505fa9b95f` and
-`e898680018e90837ec6941c9f0fa5566bde8876ac29a366d9ee53469342cb276`, respectively.
-The TIM-VX model targets `0xba`; it supplies checksum evidence and is not admitted
-by the A733 assembler. The cached older SDK model uses format `0x10014` and has
-a zero field. This verifier refuses that format; its checksum semantics remain unresolved.
+- **Fixed-header format (`0x1001e`).** Requires at least 592 bytes and hashes the entire file while substituting four zero bytes for the stored checksum field at bytes 108 to 111. This rule matches the pinned SDK CRC routine at ELF offset `0x12b70` and two independently published models (provenance pinned in [npu.md](npu.md)). Format `0x10014` is refused.
+- **Directory format (`0x20000`).** First calls [nbg_model_open](nbg-model.md) and requires 32-bit addresses, the 48-byte header, a 12-byte subheader at offset 48, and consecutive 44-byte directory records starting at offset 60 ([nbg-directory.md](nbg-directory.md)). It further enforces ascending nonempty payload offsets, zero-filled alignment gaps (excluded from the CRC), and no trailing bytes. In a single pass over declared payloads in 4 KiB chunks, it computes both the primary CRC (treating each checksum-value word in `NBG_SECTION_CHECKSUM` as zero while keeping section-type words) and every listed section CRC. The section-checksum table must be nonempty, name distinct present sections, and exclude itself.
 
-The pinned SDK routine at offset `0x12b70` implements the same reflected CRC
-primitive. An isolated instruction check computes both normalized model checksums
-and matches native C and Python zlib. This does not establish that the SDK loader
-enforces whole-file integrity. Its separate section-checksum routine has a
-version-bit guard that excludes the inspected `0x1001e` files.
+| Published or compiled model | Format | Bytes | Stored and computed CRC | SHA-256 |
+| --- | --- | ---: | --- | --- |
+| A733 SDK ShuffleNetV2 UINT8 | `0x1001e` | 964,224 | `0xdd476ad1` | `fc0d50bdc863e4dfc74eef6dad9d34655c560e759a2f426979a01c505fa9b95f` |
+| TIM-VX conv/ReLU/max-pool FP32 (target `0xba`) | `0x1001e` | 9,152 | `0x48739b09` | `e898680018e90837ec6941c9f0fa5566bde8876ac29a366d9ee53469342cb276` |
+| Compiled 8×8 convolution (`conv8`) | `0x20000` | 1,928 | `0xe5e19256` | `db42d815100417f4b8913896462ed031beafae35fb4ee1c28569ac950a9e8fca` |
+| Compiled padded two-stage graph (`subsample2`, [npu-two-stage.md](npu-two-stage.md)) | `0x20000` | 2,720 | `0xe864f719` | `6110a0d5a6146cd31473c217060ec2ae875025f25a39fa993476c5912d6a8544` |
 
-## Directory files require payload and listed section checksums
+In format `0x20000`, header and directory bytes lie **outside checksum coverage**. Modifying the target ID in the header leaves the primary and section CRCs unchanged, so structural decoding, target admission, and trusted model identity must be checked independently.
 
-For `0x20000`, the verifier first calls [nbg_model_open](nbg-model.md). It requires
-32-bit addresses, the 48-byte header, a 12-byte subheader immediately afterward,
-and consecutive 44-byte directory records starting at byte 60. Other placements
-can pass structural decoding but have no established checksum coverage and are
-refused by the verifier.
+## API contract
 
-The primary CRC covers the concatenation of declared section payloads in emitted
-directory order. Alignment gaps are excluded. Each checksum-value word in the
-section-checksum table is treated as zero; section-type words remain included.
-The verifier then checks every listed section against its stored CRC. The table
-must be nonempty, name distinct present sections, and exclude itself. Repairing
-the primary CRC cannot conceal a failure in a listed section checksum.
+`nbg_checksum_verify(data, bytes, result)` accepts unaligned readable input and a writable `struct nbg_checksum` disjoint from the input span. A stored checksum of zero is compared normally and never disables checking.
 
-The [directory reference](nbg-directory.md) establishes the coverage from the
-pinned compiler writer and two emitted artifacts, including the padded
-[two-stage graph](npu-two-stage.md). Native admission additionally requires
-ascending nonempty payload offsets, zero uncovered gaps and no trailing bytes.
-These are conservative native layout restrictions; the CRC does not protect
-excluded bytes. The decoder independently bounds nonoverlapping sections and
-section-relative tables. The assembler obtains descriptor and coefficient bytes
-only through those declared, checked sections, so gap bytes cannot become loaded
-payload through a file-relative offset.
+- **`NBG_CHECKSUM_MATCH`.** Returns the primary stored and computed CRC pair.
+- **`NBG_CHECKSUM_MISMATCH`.** Returns the first failing pair, testing the primary CRC before section CRCs in table order.
+- **`NBG_CHECKSUM_INVALID`.** Leaves `*result` unchanged when the container fails header, structure, gap, or checksum-table checks.
 
-Header and directory bytes are **outside checksum coverage**. A structurally valid
-changed target ID still passes checksum verification. Target compatibility,
-trusted model identity, and command admission must be checked separately.
+`nbg_assembly_layout` and `nbg_assemble_layout` require `NBG_CHECKSUM_MATCH` on every call ([nbg-assembly.md](nbg-assembly.md)). Stepwise loading (`nbg_assembly_begin`) skips the CRC pass only when the runtime already authenticated the file digest at admission.
 
-## Preserve input bytes and distinguish invalid input from corruption
+## Build target and evidence
 
-`nbg_checksum_verify` reads the stable byte span supplied by the caller. Fixed-header
-files require at least 592 bytes. Directory files require successful structural
-decoding before checksum reads. Input may be unaligned. The writable result
-must not overlap the file.
+The isolated AArch64 CMake target is `nbg-checksum` in [cmake/npu.cmake](../cmake/npu.cmake), which links against [nbg_model.c](../drivers/npu/nbg_model.c). Historical ASan/UBSan test campaigns (both published fixed-header models, zero-CRC fixtures, 64 corruption cases, 18 invalid-input cases, directory section corruption, and isolated SDK CRC comparisons) are recorded in [evidence/nbg-checksum.jsonl](evidence/nbg-checksum.jsonl) (viewable via `tools/evidence.py table nbg-checksum`), with local archives under `~/.cache/sunstoneos/evidence/nbg-checksum-20261016/`, `~/.cache/sunstoneos/evidence/nbg-directory-checksum-20261016/`, and `~/.cache/sunstoneos/evidence/npu-two-stage-20261019/`.
 
-A match returns the primary stored/computed pair. A mismatch returns the first
-failing pair: the primary checksum first, then section checksums in table order.
-Invalid input leaves the result unchanged. These checks cannot establish whether
-an arbitrary pointer names readable memory. A stored zero is compared normally;
-zero never disables verification. Generated zero-CRC cases cover both formats.
-The directory zero-CRC fixture changes bytes within the final declared payload
-and repairs its listed section CRC; it does not append untracked bytes.
-
-The implementation processes each byte with two four-bit table steps. It reserves
-64 bytes of read-only table storage and uses no heap, mutable static state,
-initialization lock, or device interface. Work is linear in file size. Distinct,
-nonoverlapping section ranges bound the additional section-CRC pass.
-
-The assembler requires a matching checksum on each requirements or assembly call.
-The [assembler](nbg-assembly.md) supports the observed fixed-header and directory
-profiles; checksum success alone does not establish profile compatibility.
-Callers keep the file and decoded view immutable during use.
-
-## Focused checks cover both formats and section integrity
-
-One ASan/UBSan check passed both published fixed-header models, the saved zero-CRC
-file, unaligned input, 64 corruption cases, and 18 invalid-input cases. This check
-was repeated because the byte-update helper and version dispatch changed. The
-existing isolated SDK CRC comparison was reused.
-
-The pinned writer's declared-payload coverage defines the CRC; the fixture
-producer creates zero CRC inside a declared payload. No host check covers directory corruption, repaired-primary
-section corruption, duplicate references, metadata bounds, output aliasing,
-nonzero gap endpoints, trailers, reordered payloads, overlap, coefficient-relative
-escape, or independently corrupted payloads after primary repair. Earlier
-ASan/UBSan runs of these cases and the actual padded graph and two-operation
-assembly requirements are in `~/.cache/sunstoneos/evidence/npu-two-stage-20261019/`.
-
-The earlier AArch64 verifier contained 1,128 bytes of text and read-only data,
-no writable static data, and one external reference to `nbg_model_open`. Its
-SHA-256 is `8915adbe2297ac15dc6e0b87750add313b175f965722809a7a82b86f51de2b60`.
-Its recorded frame occupied 528 bytes. The directory path adds the decoder's 944-byte
-open-to-tensor path, totaling 1,472 bytes before memory-helper stack use.
-The isolated target is `nbg-checksum`. Host links now require `nbg_model.c` too.
-
-Current commands, artifacts, input identities, and results are under
-`~/.cache/sunstoneos/evidence/nbg-directory-checksum-20261016/`. The fixed-header
-reference evidence remains under `~/.cache/sunstoneos/evidence/nbg-checksum-20261016/`.
-nbg-checksum.c (since removed) consumes the two published models and
-saved zero-CRC fixture. No host check repeats the isolated SDK comparison.
-
-The separate [convolution loader capture](nbg-conv-loader.md) records SDK preparation
-for the verified model. It stops before device submission and supplies
-allocation and command evidence matched by native assembly.
-Descriptor access bounds, SRAM routing, command admission, and physical inference
-remain outstanding.
-
-Results of host checks that no longer exist are kept in the evidence record [nbg-checksum.jsonl](evidence/nbg-checksum.jsonl).
+[Earlier build fingerprints](https://github.com/pedapudi/sunstoneos/blob/7bd3ae1502b776485888e421ce587101cc46583e/docs/nbg-checksum.md#L109-L114)
