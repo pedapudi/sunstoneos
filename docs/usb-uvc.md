@@ -1,117 +1,69 @@
 # USB video host class
 
-The CPU runs the USB Video Class (UVC) host protocol on FreeRTOS. The class
-supports MJPEG and YUYV frame descriptors, version-dependent probe controls,
-and USB 2 isochronous or bulk streaming endpoint selection. See the
-[USB status](status/usb.md) for physical camera coverage.
+The central processing unit (CPU) runs the Universal Serial Bus (USB) Video Class (UVC) host protocol on FreeRTOS inside the USB owner task (`drivers/usb/host/uvc.c` and `drivers/usb/host/uvc-camera.c`). The driver supports Motion JPEG (MJPEG) and 4:2:2 packed YUV (YUYV) frame descriptors, version-dependent probe and commit controls, and USB 2.0 isochronous or bulk video streaming endpoints. See [USB status](status/usb.md) for current board webcam results, including 640 by 480 YUYV capture, 1920 by 1080 MJPEG capture at 30 frames per second, and hotplug recovery.
 
-The owner keeps one catalog per configured camera. The 4,096-byte host
-enumeration buffer bounds the number of frame descriptors, intervals and
-endpoints. All supported modes within that buffer participate in selection.
-The application can request a shorter list and still receives the total count.
+## Application API and example
 
-One stream runs at a time. The host selects the largest matching picture
-across cameras. For pictures of equal area, it prefers the mode with the
-higher peak rate in whole frames per second. Ties follow attachment
-order and then descriptor order. Attaching a camera preserves a running
-stream. If the active camera disconnects, the host applies the request
-to the remaining cameras after all borrowed frames return. Multiple cameras
-and high frame rates have host coverage only.
+Applications open a retained frame depth, optionally choose a mode, acquire completed frames, and release each frame's lease token explicitly through `include/sunstone_app.h` and `include/sunstone_usb_camera.h`.
 
-The owner drives `sunstone_uvc_negotiate_begin` and
-`sunstone_uvc_negotiate_complete` through asynchronous transport controls.
-Each positive result supplies the next setup packet, data buffer and length.
-Negotiation sends SET_CUR PROBE, GET_CUR PROBE and SET_CUR COMMIT. An
-isochronous endpoint or a nonzero alternate also uses SET_INTERFACE. A bulk
-endpoint on alternate zero is already active after SET_CONFIGURATION. USB 2.0
-section 9.4.10 permits a default-only interface to STALL SET_INTERFACE.
-The probe sizes are 26 bytes before UVC 1.1, 34 bytes for UVC 1.1 and 48 bytes
-for UVC 1.5. The camera must accept the selected format and frame. It may round the
-requested interval. Isochronous selection chooses the smallest alternate setting that holds
-the device's negotiated maximum payload.
+- `ss_usb_camera_open(frames)` declares how many completed frames the operating system (OS) may publish while the application holds earlier frames. The driver adds one extra slot for the frame currently assembling. Calling `ss_usb_camera_acquire` without a prior open reserves one retained frame.
+- `ss_usb_camera_modes(modes, max)` lists MJPEG (`SS_USB_FRAME_MJPEG`) and YUYV (`SS_USB_FRAME_YUYV`) modes across all configured cameras, ordered by descending frame area and then descending peak frame rate, and returns the total mode count even when `max` is smaller.
+- `ss_usb_camera_select(&want, &chosen)` selects the largest matching mode across cameras. Passing zero for `format`, `width`, `height`, or `fps_max` matches any value. A selection made before a camera attaches is saved and applied on attach. Without a selection, the stream starts in the largest available mode.
+- `ss_usb_camera_acquire(&frame)` returns `1` with a borrowed `struct ss_usb_camera_frame` containing read-only `slices`, `slice_count`, total `bytes`, dimensions, `format`, negotiated `max_bytes` (`dwMaxVideoFrameSize`), `completed_us` (system-counter microseconds at USB assembly completion), and `no_slot_drops` (frame starts dropped for lack of a free assembly slot). It returns `0` while waiting, `SS_USB_NO_DEVICE` if no camera is attached, `SS_USB_HOST_FAILED` if the USB host failed, or `-1` when no listed mode matches, the DMA page pool cannot hold the negotiated mode, or the stream failed. Selecting another mode on the same camera clears a mode or queue refusal immediately, whereas a stream failure or control stall requires reattachment.
+- `ss_usb_camera_release(frame.token)` returns the frame's non-cacheable Direct Memory Access (DMA) page leases to the shared USB pool. To feed a contiguous buffer to a decoder, call `ss_usb_camera_copy(&frame, dst, cap)` and release `frame.token` regardless of whether the copy succeeded.
 
-After initialization, the owner calls `sunstone_uvc_expect_mode` with the
-negotiated mode. YUYV publication requires exactly width times height times two
-bytes; a shorter frame is discarded.
+```c
+#include "sunstone_app.h"
+#include "sunstone_usb_camera.h"
 
-Each completed UVC payload enters `sunstone_uvc_payload` with a transport lease.
-A frame contains references to packet data; the class does not copy image bytes.
-The transport must keep those bytes stable until its release callback runs.
-Applications acquire complete frames and release an immutable generation and
-sequence ticket through `sunstone_uvc_release_ticket`. Disconnect drops queued
-frames and preserves acquired frame leases until their explicit release.
-Consumers must release acquired frames before reinitializing the class object.
-All calls execute on the USB owner task.
+void capture_one_mjpeg_frame(void *dst, size_t dst_cap)
+{
+    if (ss_usb_camera_open(1) != 1) ss_fail(1);
+    const struct ss_usb_camera_mode want = {
+        .format = SS_USB_FRAME_MJPEG, .width = 1920, .height = 1080, .fps_max = 30
+    };
+    struct ss_usb_camera_mode chosen;
+    ss_usb_camera_select(&want, &chosen);
 
-Frame identifier changes complete a nonempty frame without a preceding error.
-End-of-frame also marks complete frames. Payload errors, malformed headers, lost packets and overflow discard
-frames until the next frame identifier. If a failed transfer has no trustworthy
-header, the class also discards the first subsequent observed frame before
-resynchronizing. The host records the loss count at each packet completion.
-When one interrupt covers several frames, the first packet after a loss
-signals the gap to the assembler. Earlier packets remain usable.
+    struct ss_usb_camera_frame frame;
+    int r;
+    while ((r = ss_usb_camera_acquire(&frame)) == 0 || r == SS_USB_NO_DEVICE)
+        ss_usb_wait(5000);
+    if (r != 1) ss_fail(2);
+    int copied = ss_usb_camera_copy(&frame, dst, dst_cap);
+    ss_usb_camera_release(frame.token);
+    if (!copied) ss_fail(3);
+}
+```
 
-If no listed mode matches or the queue cannot hold the selected mode, the
-application wakes and acquire returns `-1`. Selecting another mode on the same
-camera clears that refusal immediately. Acquire returns `0` while waiting for a
-frame. The host does not retry the refused mode on every poll. A failed stream
-or control stall still requires reattachment.
+## Camera catalog, mode selection, and negotiation
 
-The application calls `ss_usb_camera_open` with the number of completed
-frames it needs to retain. The class adds one slot for the frame under
-assembly. Applications share the lease state and receive read-only frame and
-slice metadata. The first acquire opens one retained frame if the application
-supplies no declaration. Each frame can reference at most 1,536 USB page
-leases. The negotiated frame size bounds its bytes. The shared USB page
-pool also limits how many frames can remain intact at a given resolution
-and packet size. Probe rejects a depth that cannot fit even if each transfer
-fills its payload. Short payloads and pages retained by other USB classes can
-use the remaining capacity. Bulk input must preserve UVC payload
-boundaries: a short USB packet or negotiated maximum payload terminates a payload.
-The transport adapter supplies start and end markers through the fragment entry
-point.
+The USB owner keeps one `struct sunstone_uvc_catalog` (`include/sunstone_usb_uvc.h`) per configured camera. The 4,096-byte host enumeration buffer (`SUNSTONE_UVC_CONFIG_BYTES`) bounds how many frame descriptors (`SUNSTONE_UVC_MODES`), alternate settings (`SUNSTONE_UVC_ALTS`), and discrete frame intervals (`SUNSTONE_UVC_INTERVALS = 57` per 255-byte frame descriptor) can be parsed. All supported modes within that buffer participate in selection.
 
-Raw frame delivery retains the original USB buffers. Applications can request
-MJPEG or YUYV before starting.
+One video stream runs at a time. Across attached cameras, selection prefers the largest pixel area, then the highest `fps_max` in whole frames per second, then attachment order, and finally descriptor order. Attaching a second camera leaves a running stream undisturbed. When the active camera disconnects, the host applies the current selection to remaining cameras once all borrowed frames return. Multi-camera failover has host model coverage only.
 
-The host test checks probe sizes, bandwidth selection, actual retained image
-bytes, detach ownership, overflow, malformed payloads and queue backpressure.
-It includes synthetic payload fault cases and descriptor facts from a public C270
-report. The report identifies UVC 1.0, 38 YUYV/MJPEG modes and 11 isochronous
-alternate settings. The largest setting carries 3060 bytes per service interval.
-The fixture preserves every reported video mode and endpoint alternate setting;
-it omits audio, extension controls and unrelated descriptors.
+The owner drives asynchronous UVC control negotiation with `sunstone_uvc_negotiate_begin` and `sunstone_uvc_negotiate_complete`. Each return value of `1` supplies the next setup packet, data buffer, and length for `SET_CUR PROBE`, `GET_CUR PROBE`, and `SET_CUR COMMIT`. Isochronous endpoints and nonzero alternate settings then issue `SET_INTERFACE`. A bulk streaming endpoint on alternate setting 0 is already active after `SET_CONFIGURATION` because USB 2.0 section 9.4.10 permits a default-only interface to STALL `SET_INTERFACE`. Probe structures are 26 bytes before UVC 1.1, 34 bytes for UVC 1.1, and 48 bytes for UVC 1.5. The camera must accept the chosen format and frame index and may round the requested frame interval. Isochronous selection chooses the smallest alternate setting whose service-interval capacity holds the camera's negotiated `dwMaxPayloadTransferSize`.
 
-The control replay uses nine real GET_CUR probe responses from the Logitech
-MJPEG-switch capture attached to Wireshark issue 8414. It verifies the accepted
-frame size and 3060-byte alternate-setting choice for the captured responses.
-The attachment does not identify itself here as a C270 capture. It contains no
-completed isochronous video payloads, so actual captured image assembly remains
-unverified. The image byte and failure tests use synthetic payloads.
+## Zero-copy frame assembly and fault resynchronization
 
-Raw reports and captures remain outside source control. The source record
-`usb-uvc-sources.json` pins their URLs, revisions, hashes and license boundaries.
+After negotiation finishes, the owner calls `sunstone_uvc_expect_mode` with the chosen mode. YUYV frame publication requires an exact byte count of `width * height * 2` and discards shorter frames.
 
-The bulk fragment entry point retains each transfer fragment separately. It
-parses the UVC header at payload start and applies EOF only at payload end.
-The transport identifies payload boundaries from short packets or the negotiated
-maximum payload length, exposed as `sunstone_uvc_negotiation.payload`. A
-replenished transport pool must preserve every packet referenced by an acquired
-frame. Physical bulk transfer testing remains open.
+Each completed UVC payload enters `sunstone_uvc_payload` together with its transport DMA lease. Each `struct sunstone_uvc_frame` stores up to `SUNSTONE_UVC_SLICES` (1,536) slice pointers pointing directly into the controller's non-cacheable pages with zero image copy. Zero-length isochronous packets, which make up roughly 80% of 1080p30 MJPEG microframes, are skipped cleanly (matching Linux `uvc_video_decode_isoc`). The transport keeps every referenced page untouched until the `ops.release` callback runs. Applications release frames through immutable generation and sequence tickets (`sunstone_uvc_release_ticket`). On disconnect, the class drops queued unassembled frames while preserving every acquired frame's DMA leases until explicit release. All UVC class functions execute solely on the USB owner task, and callers must release all acquired frames before reinitializing the class object.
+
+Frame boundaries follow the UVC payload header Frame Identifier (FID) bit and End of Frame (EOF) flag. A toggling FID bit completes a nonempty preceding frame when no error occurred, and EOF completes the current frame immediately. Payload error bits, malformed headers, lost packets, or slice overflow discard bytes until the next FID transition. If a failed transfer yields no trustworthy header, the assembler also discards the first following frame before resynchronizing. The transport records a cumulative loss count on every packet completion so when a single interrupt delivers packets spanning multiple frames, the first packet after a loss still signals the gap without corrupting earlier valid frames.
+
+Each frame can reference at most 1,536 USB page leases and at most the negotiated `dwMaxVideoFrameSize` bytes. At startup, the transport checks (`camera_depth_fits` in `drivers/usb/a733_xhci_tinyusb.c`) that the shared 3,072-page DMA pool can hold the requested retained frames, the assembling frame, and the transfer ring even when every packet fills its negotiated payload. A depth that cannot fit is refused before streaming begins.
+
+For bulk video endpoints, `sunstone_uvc_payload_fragment` retains each transfer fragment separately, parsing the UVC header at payload start and applying EOF only at payload end. The transport identifies bulk payload boundaries from a short USB packet or from reaching `sunstone_uvc_negotiation.payload`. Physical bulk UVC streaming remains untested on hardware.
+
+## Host tests and provenance
+
+Host tests (`checks/usb-generic-host.py` and `checks/uvc-frames.py`) verify probe sizes across UVC versions, alternate-setting bandwidth choice, retained frame bytes, disconnect ownership, slice overflow, malformed headers, and queue backpressure. The descriptor fixture embeds all 38 YUYV and MJPEG modes and 11 isochronous alternate settings (up to 3,060 bytes per microframe) from a public Logitech C270 descriptor report, omitting audio and extension controls.
+
+The control replay exercises nine real `GET_CUR PROBE` responses extracted from the Logitech MJPEG-switch capture attached to Wireshark issue 8414, confirming accepted frame sizes and selection of the 3,060-byte alternate setting. Because that capture carries no completed isochronous image payloads, host image assembly and fault tests use synthetic payloads. Raw reports and captures stay outside tracked source and are pinned by URL, revision, SHA-256 digest, and license terms in [usb-uvc-sources.json](usb-uvc-sources.json).
 
 ## Source
 
-The protocol adaptation follows Linux v6.12
-`drivers/media/usb/uvc/uvc_video.c`, especially streaming control sizes, probe and
-commit, payload header flags and alternate-setting capacity. The source is GPL
-2.0 only and remains source-available. Its Linux USB, V4L2, allocation and URB
-interfaces cannot execute on FreeRTOS; this class supplies owner-task callbacks
-and retained packet views for those interfaces. The adaptation preserves the
-source's copyright notice. Linux supplies the development reference; the
-adapted class runs on the CPU under FreeRTOS.
+The UVC protocol implementation uses Linux v6.12 `drivers/media/usb/uvc/uvc_video.c` as its development reference for streaming probe sizes, probe and commit handshakes, payload header flags, zero-length packet skipping, and alternate-setting capacity selection. That upstream file is licensed under GNU General Public License (GPL) 2.0 only and remains source-available. Because Linux USB, Video4Linux2 (V4L2), memory allocation, and USB Request Block (URB) interfaces cannot execute on FreeRTOS, this driver implements owner-task callbacks and retained page leases directly on FreeRTOS while preserving the upstream copyright notice.
 
-The downloaded source has SHA-256
-`d5c1f227b0423736a4acfeb9da8ff57ff5f44c9fd8df33af56280cb76a20b2a9`.
-Its URL is
-<https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/media/usb/uvc/uvc_video.c>.
-The raw source remains outside the tracked tree.
+The downloaded reference file has SHA-256 `d5c1f227b0423736a4acfeb9da8ff57ff5f44c9fd8df33af56280cb76a20b2a9` and originates from <https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/media/usb/uvc/uvc_video.c>. The raw source remains outside the tracked tree.

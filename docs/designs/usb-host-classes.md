@@ -1,91 +1,38 @@
 # USB host classes share one OS owner
 
-Status: implemented and host-tested; qualified on the board only for the
-source-disabled Type-C control cases in [the USB status](../status/usb.md).
-Physical devices, DMA visibility, sustained traffic and recovery are open.
+All Universal Serial Bus (USB) host classes run under one operating system (OS) owner task on FreeRTOS. The USB host stack is implemented, host-tested, and physically verified on Orange Pi Zero 3W boards for empty-port bus power (VBUS) control, full-speed ESP32-S3 Communications Device Class Abstract Control Model (CDC ACM) serial, 1080p30 USB Video Class (UVC) Motion JPEG (MJPEG) capture and hotplug, direct Human Interface Device (HID) boot keyboard input, and bus-powered hub enumeration. See [the USB status](../status/usb.md) for current board evidence and open qualification items.
 
-Applications use input events, camera frames and serial streams through the
-application kit. The USB owner task performs enumeration, class requests and
-transfer completion. Application tasks receive completed data and release it
-explicitly; they never access controller registers.
+Applications consume input events, camera frames, microphone audio, Ethernet sockets, Controller Area Network (CAN) frames, and serial streams through the application kit (`include/sunstone_app.h`). The single USB owner task executes enumeration, class control transfers, and transfer completion. Application tasks acquire completed data and release each lease explicitly without accessing controller registers.
 
 ## TYPEC24 carries the host connection
 
-The pinned vendor board device tree selects the USB2 controller's default host
-role, its independent USB2 PHY and COMB0 for SuperSpeed. The board schematic
-connects these signals to TYPEC24, the Type-C/DisplayPort connector. The FUSB302
-on S_TWI1 detects attachment. PL8 enables the SY6280 switch from the board's
-5 V supply to connector VBUS. TYPEC16 supplies board power and carries USB0,
-including FEL. USB1 data pads have no documented connector route.
+The pinned vendor board device tree selects the USB2 controller's host role, its independent USB2 physical layer (PHY), and the COMB0 PHY for SuperSpeed. The board schematic wires those signals to the TYPEC24 Type-C and DisplayPort connector. An FUSB302 Type-C controller on Secure Two-Wire Interface 1 (S_TWI1) detects cable attachment, and General-Purpose Input/Output (GPIO) pin PL8 enables the SY6280 current-limited switch from the board's 5 V rail to connector VBUS. Connector TYPEC16 supplies board power and carries USB0, including Allwinner FEL boot mode. USB1 data pads have no documented connector route on this board.
 
-The host classes use the Type-C, clock, rail and power-domain providers and
-change no supply voltage or clock operating point. USB2 uses the vendor
-reference clocks: 24 MHz reference, microframe and suspend clocks, and the
-480 MHz PERI0 branch divided by four for replacement PIPE. These register
-settings need physical verification; a device-tree selection does not
-establish actual connector power or fitted-board wiring.
+The host classes use the Type-C, clock, rail, and power-domain providers and change no supply voltage or clock operating point. USB2 runs on the vendor reference clocks, which are the 24 MHz reference, microframe, and suspend clocks alongside the 480 MHz PERI0 branch divided by four for replacement PIPE clocking. Routing evidence and source pins live in [USB host support](../usb2-host.md), [Type-C power](../typec.md), and [cold USB preparation](../usb-platform.md).
 
-The source pins and routing evidence are in [USB host support](../usb2-host.md),
-[Type-C power](../typec.md) and [cold USB preparation](../usb-platform.md).
+## Class code builds on TinyUSB and native adapters
 
-## Class code uses the existing host stack
+TinyUSB supplies USB host enumeration, multi-tier hub handling, HID, Mass Storage Class (MSC), and CDC serial control protocols. The pinned CDC driver supports ACM, CP210x, CH34x, FTDI, and PL2303 bridges. Its first-in, first-out (FIFO) receive path is adapted by `drivers/usb/host/serial-source.py` to expose controller-owned Direct Memory Access (DMA) buffers directly and strip two-byte FTDI status headers per USB packet. Because TinyUSB provides no video, audio, Ethernet, or CAN host classes in the pinned tree, SunstoneOS implements native host class drivers for UVC, USB Audio Class 1.0 (UAC1) microphones, CDC Ethernet Control Model (ECM), and `gs_usb` CAN adapters using the USB class specifications and Linux kernel drivers as development references.
 
-TinyUSB supplies host enumeration, hubs, HID and CDC serial control protocols.
-The pinned CDC driver includes ACM, CP210x, CH34x, FTDI and PL2303 support.
-Its FIFO receive path is adapted to expose completed DMA buffers and to remove
-FTDI status headers from every USB packet. TinyUSB has no video host
-class in the pinned source. UVC negotiation and payload handling therefore use
-the USB Video Class layouts and the Linux UVC driver as references.
-
-The storage profile keeps its narrower descriptor admission. A device the generic
-classes can serve is admitted with its complete configuration descriptor,
-class controls and endpoints together; a parser alone does not make a device
-reachable through the native controller.
+The narrower storage profile restricts descriptor admission to mass storage. Under the OS host profile, the eXtensible Host Controller Interface (xHCI) adapter admits complete configuration descriptors, class controls, and endpoints together so any supported device class works through the same native controller path.
 
 ## DMA ownership lasts through application release
 
-The native controller allocates buffers from its retained, non-cacheable DMA
-reservation. A transfer submission owns its destination until completion.
-Completed camera payloads and serial packets remain in that memory while an
-application holds a lease. Camera frames may consist of multiple payload spans;
-UVC headers and bridge status bytes are excluded by adjusting span boundaries.
-Neither operation requires a payload copy.
+The native xHCI driver allocates transfer buffers from its retained non-cacheable DMA arena (`include/a733_usb_memory.h`). A submitted transfer owns its destination page until hardware completes or tears down the endpoint. Completed camera payloads and serial packets stay in that non-cacheable memory while an application holds a lease. Camera frames consist of arrays of slice pointers into those pages, and UVC headers or FTDI status bytes are excluded by advancing slice start offsets with zero payload copy.
 
-An attachment generation and a release ticket identify each completed lease.
-Disconnect retires unpublished data and input state. It preserves memory held
-by an application until release. A completion, timeout or detach notification
-alone cannot release memory that the controller may still write; slot and
-endpoint teardown establish that condition independently.
+An attachment generation and a unique release token identify every completed lease. Device disconnect retires unpublished data and queued input state while preserving every page still leased by an application until the application releases it. A completion notice, timeout, or detach callback alone never releases memory that the controller might still write. Slot and endpoint teardown (`Stop Endpoint` and `Disable Slot`) prove hardware quiescence independently.
 
-## Budgets for the requested traffic
+## Bandwidth and buffer budgets
 
-At 1 Mbaud with eight data bits, one start bit and one stop bit, a serial
-stream carries 100,000 payload bytes per second. Four 4 KiB receive buffers
-provide about 164 ms of storage before accounting for bridge packet headers.
-Qualification measures maximum application hold time, queue occupancy and
-device overrun status; passing baud-control tests cannot establish loss-free
-physical streaming.
+Serial reception at 1 Mbaud with 8 data bits, 1 start bit, and 1 stop bit delivers 100,000 payload bytes per second. Four 4 KiB receive pages hold about 164 ms of raw bytes before subtracting bridge status headers. Physical qualification must measure worst-case application hold time, queue occupancy, and bridge Universal Asynchronous Receiver-Transmitter (UART) overrun status because host baud-control checks cannot prove lossless streaming at 1 Mbaud.
 
-A 640 by 480 YUYV frame contains 614,400 bytes. At 30 frames per second it
-requires 18.432 MB/s of payload. A high-speed endpoint with three 1,024-byte
-transactions per microframe has a nominal service capacity of 24.576 MB/s.
-Endpoint and memory admission cover the negotiated mode, including UVC
-headers. The retained packet pool holds complete queued frames while new
-transfers run; a larger span count alone supplies no memory.
+An uncompressed 640 by 480 YUYV (4:2:2 packed YUV) frame contains 614,400 bytes, requiring 18.432 MB/s at 30 frames per second. A high-speed isochronous endpoint with three 1,024-byte transactions per 125 us microframe supplies a nominal 24.576 MB/s service rate, leaving headroom for UVC payload headers. Endpoint admission and memory admission validate the negotiated mode together because raising the metadata slice count alone adds no DMA pages.
 
-A 1920 by 1080 YUYV frame contains 4,147,200 bytes; at 30 frames per second
-it needs 124.4 MB/s, five times that endpoint's 24.576 MB/s, so a USB 2.0
-camera offers uncompressed 1080p only at a few frames per second and carries
-its large modes at full rate as MJPEG. Cameras commonly report the
-uncompressed size as the MJPEG mode's dwMaxVideoFrameSize. The retained data
-pool is 12 MiB (3,072 pages of 4 KiB, one per isochronous payload): two such
-frames of 1,351 payloads of 3,070 bytes, plus the transfer ring, fit
-(include/a733_usb_memory.h).
+An uncompressed 1920 by 1080 YUYV frame contains 4,147,200 bytes. At 30 frames per second that requires 124.4 MB/s, which exceeds the 24.576 MB/s USB 2.0 high-speed isochronous ceiling by five times. USB 2.0 webcams therefore expose uncompressed 1080p only at low frame rates and carry 1080p30 as MJPEG. Webcams commonly still report the uncompressed 4,147,200-byte size as `dwMaxVideoFrameSize` for MJPEG modes. The OS ledger image reserves a 12 MiB shared data pool (3,072 pages of 4 KiB, one per isochronous payload), which fits two full 4,147,200-byte frames (1,351 payloads of 3,070 image bytes each, 2,702 pages total) plus a full 254-slot isochronous transfer ring (2,956 of 3,072 pages in `include/a733_usb_memory.h`).
 
 ## Choosing the camera mode
 
-An application lists the attached camera's modes and chooses one
-(include/sunstone_app.h):
+An application lists attached camera modes and selects one through `include/sunstone_app.h`.
 
 ```c
 struct ss_usb_camera_mode { uint32_t format, width, height, fps_max; };
@@ -94,79 +41,29 @@ int ss_usb_camera_select(const struct ss_usb_camera_mode *want,
                          struct ss_usb_camera_mode *chosen);
 ```
 
-The list combines MJPEG and YUYV modes from all configured cameras, largest
-first and then by rate. The function writes up to `max` modes and returns
-the full count. The field `fps_max` gives the rate at the shortest interval
-rounded to whole frames per second. In a request, zero means any: format,
-size or rate. Among the modes that match, the largest picture wins, then the
-higher rate, then camera attachment order and descriptor order. A rate selects the frame interval
-the camera lists that rounds to it; in a continuous range, the step nearest
-the rate, if that step rounds to it. Select
-returns -1 when nothing matches. A selection made before a camera attaches is
-kept and applies when the stream next starts; without one the stream takes the
-largest mode. The negotiated dwMaxVideoFrameSize reaches the application as
-each frame's `max_bytes`, which sizes its buffers. A mode whose negotiated
-frames the retained pages cannot hold is refused at start: the application's
-acquire answers -1.
+`ss_usb_camera_modes` merges MJPEG and YUYV modes across all configured cameras, ordered from largest frame area downward and then by frame rate. It writes up to `max` entries and returns the full mode count. `fps_max` reports the shortest frame interval rounded to whole frames per second. Passing zero for format, size, or rate in `want` matches any value for that field. Among matching modes, selection chooses the largest frame area, then the highest frame rate, then camera attachment order, and finally descriptor order. A nonzero requested rate selects the listed frame interval that rounds to it, or in a continuous range the nearest step that rounds to it.
 
-Transfer completion wakes the owner through the existing USB2 CPU interrupt
-route. The owner drains the event ring and rearms the source with the existing
-empty-ring race check. Host checks exercise the interrupt-selected build. Physical qualification
-measures sustained completion latency and data continuity with the actual hub,
-cable and peripheral.
+`ss_usb_camera_select` returns `-1` when no mode matches. A selection made before a camera attaches is stored and applied when the stream starts. Without an explicit selection, the stream starts in the largest available mode. The camera's negotiated `dwMaxVideoFrameSize` reaches the application in `frame.max_bytes` so the caller can size downstream buffers. If the retained page pool cannot hold the negotiated mode's frames and transfer ring, stream startup refuses the mode and `ss_usb_camera_acquire` returns `-1`.
 
-The isochronous queue holds up to one negotiated frame of service
-intervals within the transfer ring and the page budget remaining after
-reserving the requested frames. The queue depth multiplied by the endpoint
-service interval is the time available to replenish the ring. At 1920x1080
-MJPEG the camera's commit asks for 3072 bytes per interval
-(dwMaxPayloadTransferSize), which selects the 3 x 1024-byte alternate setting
-at bInterval 1: one TD per 125 us microframe, 8000 per second. The ring holds
-254 TDs (the TRB limit; a frame of dwMaxVideoFrameSize would need 1350), so it
-covers 31.75 ms, and the owner must return TDs at 8000 per second on average.
-When the ring runs empty, the controller reports Ring Overrun, takes the
-endpoint off its schedule until the next doorbell (xHCI 1.2 section 4.10.3.1),
-and the camera's packets for those intervals are lost. Three causes kept the
-owner below that rate. Each is fixed where it arose:
+## Isochronous pacing, batching, and interrupt load
 
-- The core consumed one event per poll and refilled only once the event ring
-  was empty. It returned about 4000 TDs per second, and the ring ran empty
-  every 63.5 ms. The poll now consumes each run of isochronous completions
-  together and tops the ring up after it.
-- Each barrier around DMA memory repeated the platform liveness observation
-  that a register access needs: 17 observations per TD at about 6 us each. A
-  barrier now checks only that the memory is still held and that the deadline
-  has not passed.
-- About 80% of the camera's packets are empty (zero-length) intervals. UVC
-  assembly took them for broken headers and dropped the frame around them; it
-  now skips them, as Linux uvc_video_decode_isoc does.
+Transfer completion wakes the USB owner task through the USB2 CPU interrupt route. The owner drains the event ring and rearms the interrupt source with an empty-ring race check before returning to wait.
 
-The 100 ms isochronous bound is also part of the owner's wake deadline, so a
-controller that stops posting completions is found even when no interrupt
-arrives. While the ring is open, interrupts are moderated to 1 ms instead of
-40 us. At 40 us each completion was its own interrupt and owner pass, about
-80 us of core 0 each. That held the service core and starved the PMIC owner
-past its supervision window. At 1 ms, a pass takes about 8 completions. Serial backpressure uses the
-bridge's supported flow control or an application hold-time bound; finite
-receive memory cannot preserve an indefinitely stalled UART source.
+The isochronous transfer ring holds up to one negotiated frame of service intervals bounded by the 254 Transfer Descriptor (TD) ring limit (a 4 KiB page holds 256 Transfer Request Blocks (TRBs) minus one Link TRB and one dequeue slot) and the data pages remaining after reserving the requested frames. The ring depth multiplied by the endpoint service interval sets the refill budget. At 1920 by 1080 MJPEG, a typical commit negotiates `dwMaxPayloadTransferSize = 3072`, selecting the 3 times 1,024-byte alternate setting at `bInterval = 1` (one TD every 125 us microframe, 8,000 TDs per second). A 254-TD ring spans 31.75 ms, so the owner must consume and refill at an average rate of 8,000 TDs per second. If the ring empties, xHCI reports Ring Overrun, removes the endpoint from its schedule until the next doorbell (xHCI 1.2 section 4.10.3.1), and drops packets for the missed intervals.
 
-## Validation
+Four design mechanisms in `drivers/usb/a733_xhci.c` and `drivers/usb/host/uvc.c` keep CPU overhead low and sustain 8,000 TDs per second without starving other tasks on core 0.
 
-Acceptance uses public device descriptors and recorded traffic for boot
-keyboards, mice, a C270-class camera, a CP2102 lidar adapter, CH340 and FT232R.
-Raw captures and downloaded sources remain in the cache. Component source
-records identify download URLs, revisions, hashes, licenses and execution roles.
-Tests cover malformed descriptors, packet boundaries, short transfers,
-backpressure, detach, stale completion and explicit release.
+- **Batching isochronous interrupts with Block Event Interrupt (BEI).** The xHCI Interrupt Moderation (`IMOD`) interval stays at 40 us (`IMOD_INTERVAL = 160` units of 250 ns, matching Linux `xhci-plat`). Every isochronous TD still writes a completion event carrying its byte count and status, while `isoch_refill` sets `BEI` (Isoch TRB bit 9, xHCI 1.2 section 6.4.1.3) on every TD except the last TD of each batch of `depth / ISOCH_BATCH_FRACTION` (`ISOCH_BATCH_FRACTION = 8`). On a 254-TD ring, each batch is 31 TDs (3.875 ms per interrupt), leaving seven eighths of the ring (27.8 ms) still queued as margin when the interrupt arrives. If a refill runs out of free pages and leaves the ring short, its last queued TD also omits `BEI` so completion still wakes the owner.
+- **Draining contiguous stream completions before releasing EHB.** Each owner poll consumes contiguous isochronous completions together in a loop up to `depth` and tops the ring up immediately. In `a733_xhci_interrupt_finish`, the driver also drains any stream completions written during the pass before publishing the Event Ring Dequeue Pointer (`ERDP`) and clearing Event Handler Busy (`EHB`), because releasing `EHB` with unread events behind `ERDP` causes xHCI to assert an immediate follow-up interrupt regardless of `BEI` (xHCI 1.2 sections 4.17.2 and 5.5.2.3.3). Non-isochronous events still drain one per pass so control and bulk requests complete deterministically.
+- **Caching platform liveness across each pass.** Register accesses check `admitted()`, which caches platform liveness for `PASS_US` (1,000 us) per pass. Pure DMA memory barriers (`barrier()`) and isochronous acquire or release calls check only `memory_held()` (that the parent pool remains `DEVICE`-owned and the deadline has not passed) and avoid repeating full platform liveness queries on every TD.
+- **Skipping empty isochronous intervals.** Roughly 80% of 1080p30 MJPEG microframes carry zero payload bytes. The UVC assembler skips zero-length packets cleanly, matching Linux `uvc_video_decode_isoc`, without treating them as malformed headers.
 
-The native class images link the transport, class and service branches. Each
-image record names its hash, Git revision,
-accessory, connector, expected result and remaining launch prerequisites.
-Missing electrical admission, peripherals or recovery authority blocks a board
-run and is listed in the handoff; host checks do not supply that authority.
+The 100 ms isochronous inactivity bound (`ISOCH_US`) feeds into the owner task's wake deadline so a stalled controller is detected even when no interrupt arrives. Serial backpressure relies on bridge hardware flow control or an explicit application hold-time bound because finite receive pages cannot absorb an indefinitely unthrottled UART sender.
 
-## Open work
+## Host validation
 
-The returning serial probe has qualified the attached full-speed ESP32-S3
-on port 3-3. HID, UVC and the UVC JPEG path need runs with their matching
-accessories. See [USB status](../status/usb.md#open-work).
+Host test suites run under AddressSanitizer and UndefinedBehaviorSanitizer using public device descriptors and recorded traffic for boot keyboards, mice, a C270-class webcam, and CP2102, CH340, and FT232R serial bridges. Raw captures and downloaded sources stay outside tracked source, pinned by URL, revision, SHA-256 hash, license, and execution role in the component source records (`docs/usb-*-sources.json`). Checks exercise malformed descriptors, packet boundaries, short transfers, pool backpressure, disconnect races, stale completions, and explicit lease release.
+
+## Remaining board work
+
+See [USB status](../status/usb.md#open-work) for the current list of unverified physical cases, including 1 Mbaud serial stress, USB audio, USB Ethernet, `gs_usb` CAN, multi-device hubs under load, and device removal during active DMA.

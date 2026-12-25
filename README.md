@@ -1,27 +1,39 @@
 # SunstoneOS
 
 SunstoneOS is a FreeRTOS-based embedded operating system for the Orange Pi
-Zero 3W (Allwinner A733). An image links one trusted C or C++ application
-with the OS. The application and kernel share an address space. Tasks can
-use six Cortex-A55 and two Cortex-A76 cores.
+Zero 3W, a single-board computer built around the Allwinner A733 system on a
+chip (SoC). Each build links one trusted C or C++ application together with
+the kernel and device drivers into a single Executable and Linkable Format
+(ELF) image. The application and kernel share one virtual address space, so
+no hardware memory protection isolates them. Tasks can run across all eight
+64-bit Arm (AArch64) cores, six efficiency Cortex-A55 cores and two
+performance Cortex-A76 cores.
 
-The boards have run eight-worker speech recognition, GPU compute and
-offscreen graphics, NPU inference, USB camera capture and a Wi-Fi SSH shell.
-A microSD slot has booted autonomously on one board. These results come from
-different images and fixtures. The [subsystem index](docs/handoff.md)
-links each result to its limits and the work still needed for
-[full hardware support](docs/hardware.md).
+Physical boards have run eight-worker speech recognition, graphics processing
+unit (GPU) compute and offscreen graphics, neural processing unit (NPU)
+inference, USB camera capture, and a Wi-Fi Secure Shell (SSH) server. One
+board has also booted autonomously from a microSD card slot. Those
+demonstrations come from separate images and test fixtures. The
+[subsystem index](docs/handoff.md) links each result to its current limits
+and the remaining work toward [full hardware support](docs/hardware.md).
 
 ## Get started
 
-1. [Set up the build](docs/build.md) and [build an image](docs/os-image.md).
-   Start with `hello-compute` or `ssh-shell`. Both build without Mimus.
-2. [Write an application](docs/application-guide.md). The guide covers tasks,
-   memory, devices, completion and the [C and C++ runtime](docs/runtime.md).
-3. For development, follow the [board runner](docs/board-runner.md).
-   For a standalone system, read the [card installation and rollback guide](docs/boot-slots.md#install-update-and-rollback)
-   before writing the card. [Board setup](docs/designs/board-setup.md) covers
-   Wi-Fi, login keys, discovery and the USB console.
+1. [Set up the build](docs/build.md) and [build an image](docs/os-image.md)
+   on a Linux host with Clang, LLD, CMake, and Python. Start with
+   `hello-compute` (which computes the Adler-32 checksum of an input file) or
+   `ssh-shell` (an interactive SSH shell with optional MicroPython). Both
+   build without Mimus, the separate external speech-recognition application.
+2. [Write an application](docs/application-guide.md) using FreeRTOS tasks and
+   the `ss_*` operating system calls. The guide covers task placement,
+   memory allocation, device access, completion, and the
+   [C and C++ runtime](docs/runtime.md).
+3. Run development images in RAM over USB using the
+   [board runner](docs/board-runner.md), or prepare a standalone system by
+   reading the [card installation and rollback guide](docs/boot-slots.md#install-update-and-rollback)
+   before writing a microSD card. [Board setup](docs/designs/board-setup.md)
+   covers Wi-Fi credentials, SSH login keys, local network discovery, and the
+   USB diagnostic console.
 
 ## Develop and verify
 

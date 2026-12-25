@@ -1,16 +1,22 @@
 # Build and exercise the kernel foundation
 
-The original emulator target is a FreeRTOS AArch64 kernel check for QEMU's `virt`
-machine. The [physical A733 check](a733-kernel.md) adds an EL3 monitor and board
-interrupt/timer setup.
-It runs at EL1 on one emulated Cortex-A55 with a GICv3 interrupt controller,
-a physical generic timer, and 128 MiB RAM. It is not an Orange Pi boot image.
+SunstoneOS cross-compiles on a Linux host for 64-bit Arm (AArch64) targets.
+The smallest check target is `kernel-check`, a single-core FreeRTOS AArch64
+kernel test built for the QEMU `virt` virtual machine. It runs at Exception
+Level 1 (EL1, the operating system kernel privilege level) on one emulated
+Cortex-A55 core with a Generic Interrupt Controller version 3 (GICv3), a
+physical generic timer, and 128 MiB of RAM. It runs only in QEMU and cannot
+boot an Orange Pi board. The [physical A733 check](a733-kernel.md) adds an
+Exception Level 3 (EL3, the secure monitor privilege level) monitor and A733
+interrupt and timer initialization, and [os-image.md](os-image.md) covers
+full eight-core OS images built with `tools/configure.py`.
 
-Clang 21, LLD 21, CMake, GNU patch, Python 3.12 or later, and
-`qemu-system-aarch64` are required. Configuration stops when the C compiler is
-not Clang 21 or later. Python verifies source archive hashes against
-[the dependency manifest](../sources.lock.json). Downloaded sources and build
-output stay in the user cache.
+Building requires Clang 21 or later, the LLVM linker LLD 21, CMake 3.24 or
+later, GNU patch, Python 3.12 or later, and `qemu-system-aarch64`. CMake
+stops during configuration when the C compiler is older than Clang 21.
+`tools/fetch-sources.py` downloads pinned upstream archives and checks their
+SHA-256 digests against [the dependency manifest](../sources.lock.json).
+Downloaded sources and build directories live under `~/.cache/sunstoneos/`.
 
 ```sh
 set -e
@@ -24,43 +30,49 @@ cmake --build "$cache/build/qemu-virt" -j 8
 python3 tools/check-kernel.py "$cache/build/qemu-virt/kernel-check.elf"
 ```
 
-On the development host, LLD and QEMU were extracted from Ubuntu packages into
-`~/.cache/sunstoneos/host`. Before configuring, prepend
-`$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin` to `PATH`. Pass
-`--qemu "$HOME/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64"` to the checker.
-The installed host supplies their shared libraries; no system package installation
-was required. Package versions were LLD `1:21.1.8-6ubuntu1` and QEMU
-`1:10.2.1+ds-1ubuntu3.2`.
+On the reference development host, LLD (`1:21.1.8-6ubuntu1`) and QEMU
+(`1:10.2.1+ds-1ubuntu3.2`) are extracted from Ubuntu packages into
+`~/.cache/sunstoneos/host` so no system-wide package installation is needed.
+Before configuring, prepend `$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin`
+to `PATH`, and pass
+`--qemu "$HOME/.cache/sunstoneos/host/usr/bin/qemu-system-aarch64"` to
+`tools/check-kernel.py`. The host operating system supplies their shared
+libraries.
 
-The central configuration also prepares storage targets that require TinyUSB.
-Configuration therefore stops when `TINYUSB_DIR` is missing, even when only a
-kernel or PMIC target will be built; those targets do not link USB code.
-Configuration also compares the FreeRTOS and TinyUSB files that the build
-compiles with the digests in the dependency manifest, through
-`tools/fetch-sources.py <name> --verify <directory>`. A tree that differs is
-refused, and editing one of those files later triggers the comparison again.
+The central `CMakeLists.txt` always configures USB targets that patch
+TinyUSB, so configuration refuses to proceed when `TINYUSB_DIR` is missing,
+even if you build only `kernel-check` or `a733-power-probe`. Those targets
+do not link TinyUSB code. During configuration, CMake also verifies the
+FreeRTOS and TinyUSB source files that the build compiles against
+`sources.lock.json` by running
+`tools/fetch-sources.py <name> --verify <directory>`. Any mismatch stops
+configuration, and editing a verified file later triggers re-verification.
 
-The toolchain preserves explicitly supplied `CMAKE_C_COMPILER`,
-`CMAKE_ASM_COMPILER` and `CMAKE_CXX_COMPILER` paths. Set `SUNSTONE_LLD` to the
-`ld.lld` driver when selecting a linker outside `PATH`; CMake propagates that
-selection into its compiler checks. Use a fresh build directory when changing
-toolchains, because CMake caches compiler and linker flags.
+The toolchain file `cmake/aarch64-clang.cmake` preserves explicitly passed
+`CMAKE_C_COMPILER`, `CMAKE_ASM_COMPILER`, and `CMAKE_CXX_COMPILER` paths.
+Set `-DSUNSTONE_LLD=/path/to/ld.lld` when selecting a linker outside `PATH`
+so CMake passes the same linker to its compiler probe steps. Start in a
+fresh build directory when switching toolchains, because CMake caches
+compiler and linker flags from the first run.
 
 ## Build patches apply exactly
 
-Many images compile sources that the build generates by applying a reviewed
-patch to a repository or upstream file, often to the output of an earlier
-patch. `apply_build_patch` in [cmake/patch.cmake](../cmake/patch.cmake) runs
-GNU patch with `--fuzz=0`, so every hunk must match its recorded context lines
-exactly. GNU patch would otherwise accept up to two mismatched context lines,
-and a change to a base file could move a hunk beside code that it was never
-reviewed against. Configuration stops with the patch report when a hunk does
-not match. A hunk whose exact context sits a few lines away from its recorded
-line is still accepted. No reject file is written.
+Several images compile generated C or assembly files created by applying
+reviewed patches to repository or upstream files, sometimes in a chain.
+`apply_build_patch` in [cmake/patch.cmake](../cmake/patch.cmake) invokes GNU
+`patch` with `--fuzz=0`, which requires every hunk's context lines to match
+verbatim. Default GNU `patch` accepts up to two mismatched context lines,
+which could let an upstream edit silently shift a patch beside unreviewed
+code. Configuration stops with the patch error report when context lines do
+not match, and no `.rej` file is written. A hunk whose exact context has
+shifted by a few lines (an offset) is still accepted. When regenerated text
+is unchanged, `apply_build_patch` preserves the existing output timestamp to
+avoid unnecessary rebuilds.
 
-The central `CMakeLists.txt` uses this function for every profile it includes.
-The standalone projects (`apps/latency`, `apps/latency-cost` and the
-`platform/a733-smp*` projects) include the same file. A host check exercises exact, offset and fuzzy patch application.
+The central `CMakeLists.txt` and the standalone CMake projects
+(`apps/latency` and `apps/latency-cost`) all include `cmake/patch.cmake`.
+Run the host safety check to exercise exact, offset, and rejected fuzzy
+patches along with reproducible path-mapping rules.
 
 ```sh
 PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH" \
@@ -69,9 +81,13 @@ PATH="$HOME/.cache/sunstoneos/host/usr/lib/llvm-21/bin:$PATH" \
 
 ## Reproducible images
 
-The central build gives every target `-ffile-prefix-map` options through the
-`sunstone-path-maps` interface library. Each option replaces one absolute root
-with a fixed name in `__FILE__` strings and debug information:
+An assertion macro such as `configASSERT` embeds `__FILE__` strings into
+compiled code, and DWARF debug records embed directory paths. Without path
+remapping, identical source trees checked out at different paths would
+produce different binary images. The central build attaches
+`-ffile-prefix-map` flags to every target through the `sunstone-path-maps`
+interface library (`cmake/aarch64-clang.cmake`), rewriting each absolute
+root to a fixed logical name.
 
 | Root | Name |
 | --- | --- |
@@ -83,141 +99,132 @@ with a fixed name in `__FILE__` strings and debug information:
 | `NEWLIB_ROOT`, `NEWLIB_SMP_ROOT` | `newlib`, `newlib-smp` |
 | `SUNSTONE_SOURCE_CACHE` (default `~/.cache/sunstoneos/sources`) and its parent | `sources`, `cache` |
 
-`configASSERT` passes `__FILE__` to `platform_panic`, so without these maps the
-loaded image bytes would contain the checkout and cache paths. With them,
-`kernel-check`, `sunstone-a733-board` and `sunstone-a733-storage-maintenance`
-built from two checkouts at different paths into two build directories produce
-identical ELF files, and their loadable segments contain no `/home` path. The
-maps are kept out of target `COMPILE_OPTIONS` because several image identities
-hash those options. Standalone projects under `apps/` and `platform/` do not
-use the central `CMakeLists.txt` and therefore do not receive the maps.
+With these maps, central targets such as `kernel-check` and integrated OS
+images built from two checkouts at different paths produce the same build
+identities and carry no host `/home` path inside loadable Executable and
+Linkable Format (ELF) segments. The maps live on the interface library
+instead of individual target `COMPILE_OPTIONS` because image build
+identities hash those compile options, and hashing the map flags would
+re-introduce the raw paths. Standalone CMake projects (`apps/latency` and
+`apps/latency-cost`) do not go through the central `CMakeLists.txt` and do
+not receive `sunstone-path-maps`.
 
-An OS image's build directory also holds `build-id-inputs.txt`, which lists the
-identity behind its `build-id.txt`: first the text components, one per line,
-then one line `<sha256>  <path>` for each input file and library, in the order
-of hashing. Joining the text lines with `;` and appending the digests gives
-the string whose SHA-256 is the build ID, so two builds of one source that
-disagree can be compared line by line with `diff`.
-`checks/build-id-inputs.py` verifies this, with `--build DIRECTORY` for a
-configured image.
+Each OS image build directory records `build-id.txt` and
+`build-id-inputs.txt`. The file `build-id-inputs.txt` lists the text
+components of the build identity first (one per line), followed by
+`<sha256>  <path>` lines for every hashed input file and static library in
+canonical portable-path order. Joining the text lines with `;` and appending
+the 64-character hex digests forms the exact string whose SHA-256 is
+`build-id.txt`, so two disagreeing builds can be compared line by line with
+`diff`. Run `checks/build-id-inputs.py` (with `--build DIRECTORY` for a
+configured image) to verify that the record reproduces `build-id.txt`.
 
-`checks/build-id-checkout-path.py` configures the tree from two checkout paths
-and requires the same build IDs. `checks/build-identity.py` checks that the OS
-image identity follows its sources, compiler flags and options; pass the usual cache options after `--`:
+Two additional host checks test build identity behavior without running a
+board. `checks/build-id-checkout-path.py` configures copies of the checkout
+at two different directory depths and verifies that every generated
+`build-id.txt` matches while a one-byte source edit changes the OS image ID.
+`checks/build-identity.py` checks that OS image identities change when
+linked headers, flags, or options change, and stay unchanged when unrelated
+emulator-only sources change. Pass the central cache options after `--`.
 
 ```sh
 python3 checks/build-identity.py --work "$cache/build/identity-check" -- \
   -DFREERTOS_DIR="$freertos" -DTINYUSB_DIR="$tinyusb" ...
 ```
 
-The board resolves the pinned Cadence PHY source through its lock archive path
-under `SUNSTONE_SOURCE_CACHE`, as `tools/fetch-sources.py pcie-sunxi-cadence-combophy-c`
-stores it. Caches that only hold the extracted board-kernel tree at
-`pcie/kernel/bsp/drivers/phy/` are still accepted; either copy must match the
-pinned digest.
+For USB3 physical layer (PHY) register tables, the OS build locates the
+pinned Cadence PHY source at its lock archive path under
+`SUNSTONE_SOURCE_CACHE`, where
+`tools/fetch-sources.py pcie-sunxi-cadence-combophy-c` places it. Older
+caches holding the extracted board-kernel path
+`pcie/kernel/bsp/drivers/phy/sunxi-cadence-combophy.c` are still accepted,
+and `drivers/usb/host/cadence-source.py` verifies the pinned digest on
+whichever copy is present.
 
-Builders that link new units with objects accepted from earlier evidence, such
-as `apps/npu-returning/build.py`, compare each reused object's recorded header
-dependencies with the current files through `tools/returning_build.py`. They
-refuse to link when a header has changed, because the reused object still
-holds the earlier structure layouts. The reused objects must then be rebuilt
-from current source. Recorded paths under the original worktree are mapped to
-the current tree. A recorded header that remains in another git checkout, such
-as a different worktree, is also refused, because comparing it with that
-checkout would not test the current tree.
+### Shared helper for returning-platform builds
 
-The returning images link a finite client against one returning platform:
-the monitor, boot, I2C and FreeRTOS objects of the `a733-power-probe` target
-and the counter, lock, clock, rail, PMIC, pin, GPU-resource, task and queue
-units of the PMIC provider probe, which use the probe's FreeRTOS configuration
-in `checks/pmic-provider-probe`. `ReturningPlatform` in
-`tools/returning_build.py` supplies that platform to these builders:
+`tools/returning_build.py` provides `ReturningPlatform` for builders that
+link new translation units against prebuilt platform objects (monitor, boot,
+I2C, FreeRTOS, and power management integrated circuit (PMIC) provider units
+matching `a733-power-probe` and `checks/pmic-provider-probe`). When reusing
+accepted objects from earlier evidence (defaulting to
+`pmic-provider-probe-20261018`), `ReturningPlatform` checks every recorded
+header dependency against the current checkout and refuses to link if any
+header changed or still points into another Git worktree, because reused
+objects retain their original struct layouts. Passing
+`--platform-build <dir>` against a central build directory configured from
+this checkout with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` builds
+`a733-power-probe` and compiles the provider units from current source with
+`-Werror`, removing any dependence on earlier evidence. The older standalone
+`apps/*-returning` and `apps/npu-finite` builder scripts have been retired
+in favor of the integrated OS image.
 
-| Builder | Images |
-| --- | --- |
-| `apps/rtc-returning/build.py` | read-only RTC client and its check-only policy ELF |
-| `apps/rtc-source-returning/build.py` | RTC source initialization, or alarm with `--operation alarm` |
-| `apps/npu-returning/build.py` | NPU supply client |
+### Building the patched FEL recovery tool
 
-By default the platform is the accepted objects of the
-`pmic-provider-probe-20261018` evidence, with the header check described
-above. Recorded compile flags are mapped from the checkout named in that
-evidence's source snapshot to the current repository. With
-`--platform-build <dir>`, where `<dir>` is a central build directory configured
-from this checkout with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`, the builder
-builds `a733-power-probe` there, links its platform objects and compiles the
-provider units from the current tree with that target's flags, the provider
-probe's configuration and `-Werror`. Such an
-image depends on no earlier evidence, and its `input-identities.json` records
-the platform objects and the provider units' header closure. The USB builder
-also links accepted TinyUSB objects that exist only in evidence, so it accepts
-only the evidence platform.
-
-`apps/npu-finite/build.py` rebuilds the single-core NPU application from its
-recorded configuration and replaces its monitor and platform exit;
-`--interrupt`, which `apps/npu-interrupt/build.py` passes, selects the
-interrupt-driven variant.
-
-The patched FEL recovery tool is built only on the host:
+Allwinner's FEL protocol is the USB recovery loader built into the A733 boot
+ROM. Build the patched host `sunxi-fel` binary from the locked `sunxi-tools`
+archive with one command (host-only, no USB access).
 
 ```sh
 python3 tools/build-sunxi-fel.py --output "$cache/build/sunxi-fel-rebuild"
 ```
 
-The script extracts the locked sunxi-tools archive, applies the four patches in
-the order recorded in [the source record](sources.md#local-compatibility-patches)
-without fuzz, runs `make sunxi-fel` and writes `build.json` with the tool's
-SHA-256. It never runs the tool. The script records compiler-dependent output
-hashes. The obsolete `--allow-different` option has been removed. Existing output
-directories receive a unique child, and the script prints the actual tool and
-build-record paths. When the host lacks the libusb-1.0 and libfdt development
-packages, pass make variables that point at extracted headers, for example `LIBUSB_CFLAGS=-I<dir>/usr/include/libusb-1.0 LIBUSB_LIBS=-l:libusb-1.0.so.0`.
-The recorded build used GCC 15.2.0 and headers from `libusb-1.0-0-dev`
-`2:1.0.29-2build1` and `libfdt-dev` `1.7.2-2ubuntu1`. Its four-patch tool hash is
-`4a54cdc179baafbdecac47eb85714c3745d6d9952e05b482c7016afd4b22bf3e`. The
-model-readback evidence records that build. Updated launchers use the selected
-FEL tool with bounded transport and ROM/protocol checks. Their tool hashes identify
-the actual executable bytes. The earliest DDR and AArch64 probes used an earlier build with
-only the first three patches.
+The script extracts the locked `sunxi-tools` archive, applies the four
+patches listed in [the source record](sources.md#local-compatibility-patches)
+with `--fuzz=0`, runs `make sunxi-fel`, and writes `build.json` recording
+the compiler version and binary SHA-256 without executing the tool. If the
+output path already exists, the script creates a unique child directory and
+prints the resulting binary and record paths. When the host lacks system
+`libusb-1.0` or `libfdt` development packages, append make variables such as
+`LIBUSB_CFLAGS=-I<dir>/usr/include/libusb-1.0 LIBUSB_LIBS=-l:libusb-1.0.so.0`.
+The reference host build used GCC 15.2.0 with headers from
+`libusb-1.0-0-dev` `2:1.0.29-2build1` and `libfdt-dev` `1.7.2-2ubuntu1`,
+producing SHA-256
+`4a54cdc179baafbdecac47eb85714c3745d6d9952e05b482c7016afd4b22bf3e`.
 
 ## What the check establishes
 
-Three statically allocated tasks exercise the timer and scheduler. A producer
-sends sequential values through a queue. A higher-priority consumer checks their
-order. A lower-priority task runs continuously without yielding, requiring timer
-preemption for the other tasks to resume.
+`checks/kernel.c` creates three statically allocated tasks to verify the
+AArch64 FreeRTOS port under QEMU. A producer task (priority 3) sends
+integers 1 through 100 over a four-entry queue. A higher-priority consumer
+task (priority 4) receives and verifies every value in order. A
+lower-priority busy task (priority 1) loops without yielding, forcing timer
+preemption to give the other tasks CPU time.
 
-Both blocking tasks retain distinct values in a callee-saved floating-point
-register across context switches. The check stops after 100 successful exchanges
-and requires at least 100 ticks and progress by the non-yielding task. A missing
-interrupt, corrupted queue value, failed register comparison, assertion, or
-ten-second timeout fails the check.
+Both the producer and consumer preserve distinct values in callee-saved
+floating-point registers across context switches (`checks/fp-context.S`).
+The run passes after 100 ordered exchanges, at least 100 kernel ticks, and
+nonzero progress by the busy task. Any missing interrupt, corrupted queue
+value, register mismatch, failed assertion, or 10-second timeout fails the
+check.
 
-The ELF uses identity mappings for peripheral and RAM addresses. RAM uses normal
-cacheable attributes; peripherals use device attributes. Code and data currently
-share writable/executable mappings. Per-region permissions, multicore operation,
-dynamic allocation, and physical board services remain unfinished.
+The `kernel-check` ELF uses identity mappings (virtual address equals
+physical address) with Normal Cacheable attributes for RAM and Device
+attributes for peripherals. In this minimal QEMU target, code and data share
+writable and executable mappings. Separate section permissions, symmetric
+multiprocessing (SMP), dynamic allocation, and physical A733 services belong
+to the full OS image ([os-image.md](os-image.md)) and its memory layout
+([application-memory-layout.md](designs/application-memory-layout.md)).
 
-The successful image recorded on 2026-10-15 has SHA-256
-`d0fcaa3f5985c4ad726000399e5eaeaed53064e27ed3789b7aa1ef7c81ce7787`.
-It completed 100 exchanges in 100 ticks. ELF section totals are 18,168 bytes of
-text/read-only data, 8 bytes of initialized data, and 71,024 bytes of reserved
-RAM, including stacks and translation tables.
+The recorded reference image from 2026-10-15 has SHA-256
+`d0fcaa3f5985c4ad726000399e5eaeaed53064e27ed3789b7aa1ef7c81ce7787` and
+completed 100 exchanges in 100 ticks. Its ELF sections total 18,168 bytes of
+code and read-only data, 8 bytes of initialized data, and 71,024 bytes of
+reserved RAM including stacks and page tables.
 
-The checker writes raw output and input identities to
-`~/.cache/sunstoneos/evidence/kernel-check.json`. It reuses a successful result
-when the image, emulator, linked host libraries, command, and checker match.
-Documentation edits and commits do not require another emulator run.
+`tools/check-kernel.py` saves raw output and input digests to
+`~/.cache/sunstoneos/evidence/kernel-check.json`. When the ELF, QEMU binary,
+QEMU's shared libraries, command line, and checker script all match a prior
+passing run, the checker reuses the stored result instead of re-running QEMU.
 
-The separate [SMP target](smp.md) tests two-core scheduling with shared memory,
-queues, and mutexes. Select `smp-kernel-model` explicitly to build it; the original
-single-core check and physical board images retain their own ports.
+The separate [SMP target](smp.md) exercises multi-core scheduling with
+shared memory, queues, and mutexes in QEMU. Select `smp-kernel-model`
+explicitly to build it, while `kernel-check` and the single-core A733 checks
+keep their single-core port.
 
-The storage maintenance image, which connected the PMIC, storage and USB tasks
-with watchdog supervision, was deleted on 2026-12-13. The OS image's
-storage service writes the card in its place.
-
-The OS image composes its sources, options and USB host objects in
-`cmake/sunstone-os-core.cmake` on the cached eight-core platform. Its radio needs
-`SUNSTONE_RSN_DIR` to identify the authenticated supplicant source. Every OS image
-runs until it is stopped; `add_sunstone_image` takes only the application.
+The integrated OS image composes its sources, options, and USB host objects
+in `cmake/sunstone-os-core.cmake` on the cached eight-core platform, and its
+storage service handles microSD card writes. When `SUNSTONE_RADIO=ON` (the
+default), it requires `SUNSTONE_RSN_DIR` for the authenticated
+`wpa_supplicant` source. Every OS image runs until stopped, and
+`add_sunstone_image` takes only the `APPLICATION` argument.

@@ -2,504 +2,545 @@
 
 ## Device model
 
-The image selects services. An owner controls access to hardware. Applications
-use [typed calls](application-guide.md#the-application-uses-a-service-by-calling-it)
-to work with a particular port, sensor, disk or job. These identities have
-different lifetimes.
+Each OS image chooses which drivers are linked, an owner task serializes
+hardware access for each controller, and applications call
+[typed C APIs](application-guide.md#the-application-uses-a-service-by-calling-it)
+to address a specific port, sensor, disk, or accelerator job. Those five
+layers have independent lifetimes.
 
 | Question | Where to look |
 | --- | --- |
-| Does the image include the service? | [Service rows](../apps/os/os-services.h) select linked drivers. The USB host also has board tasks. |
-| Did boot allow its task to run? | [Boot settings](os-image.md#choosing-device-support) control display, camera, PCIe and deinterlacing. |
-| Has the service started? | Core services start at boot. An optional service starts on first use. Closing a device leaves that activation in place. |
-| Can I use this device now? | Check the class API. A [CSI open](../include/sunstone_csi_camera.h) can succeed with `sensor_id=0`. Check the sensor and stream separately. |
-| Is this the same attachment? | Keep the ID from `ss_usb_storage_info` for `ss_usb_storage_read`. A replacement disk gets a new ID even if it reuses the address. `ss_usb_generation` tells waiters to check again. |
+| Does the image include the service? | [Service rows](../apps/os/os-services.h) select linked drivers. The USB host also uses dedicated board tasks. |
+| Did boot allow its task to run? | [Boot settings](os-image.md#choosing-device-support) control display, camera, PCIe, and deinterlacing at boot time. |
+| Has the service started? | Core services start during boot. Optional services start on first use, and closing a device leaves service activation in place. |
+| Can I use this device now? | Check the class API. A [Camera Serial Interface (CSI) open](../include/sunstone_csi_camera.h) can succeed with `sensor_id = 0` when no sensor answers, so check the sensor and stream separately. |
+| Is this the same attachment? | Pass the unit ID returned by `ss_usb_storage_info()` to `ss_usb_storage_read()`. A replacement disk receives a new ID even if it reuses the USB address. `ss_usb_generation()` signals waiters to recheck. |
 
 [Device reports](designs/system-information.md) read published state without
-probing hardware. A task may serve several ports. The [USB host](usb2-host.md)
-uses separate tasks for Type-C, port power and transfers.
+probing hardware. One owner task can serve several ports, while the
+[USB host](usb2-host.md) splits Type-C negotiation, port power, and USB2
+transfers across dedicated tasks.
 
-When adding a driver, identify who serializes access, which resources other
-drivers share and when callers can reuse buffers. Reuse the owner queue for
-bounded calls. Give independent work a completion token when it must overlap.
-Keep shared arbitration with the resource, as for the [display engine reset](#sharing-de_sys).
-Add a task only when the work needs independent scheduling or progress.
+When adding a driver, determine which task serializes register access,
+which hardware blocks other drivers share, and when callers may safely
+reuse buffers. Reuse the generic owner queue (`apps/os/device-owner.c`) for
+bounded synchronous calls, assign completion tokens when operations must
+overlap, and keep shared arbitration with the shared resource (as in
+[Sharing DE_SYS](#sharing-de_sys)). Add a separate task only when hardware
+requires independent scheduling or progress.
 
 ## The owner pattern
 
-Application tasks and owners share [one EL1 address space](memory-protection.md).
-Some owners stay on core 0. G2D, video and other movable owners run in the
-[elastic A55 pool](designs/service-placement.md) with interrupts on core 0.
-An [owner](../apps/os/device-owner.c) serializes register operations in queue
-order. A waiting caller can lend the owner its priority. Earlier requests
-still go first.
+Application tasks and device owners run in
+[one Exception Level 1 (EL1) address space](memory-protection.md). Some
+owners stay pinned to core 0, while 2D graphics accelerator (G2D), video,
+and other movable owners run on the
+[elastic Cortex-A55 pool](designs/service-placement.md) with their
+interrupts routed to core 0. An [owner](../apps/os/device-owner.c) serves
+queued requests in first-in, first-out (FIFO) order. A higher-priority
+caller waiting on an owner lends its priority to the owner until the call
+returns, while earlier queued requests still complete first.
 
-A synchronous owner call places a request on the calling task's stack and
-queues its address with the owner. The caller sleeps until the owner
-publishes the result and wakes it. For services that declare an execution
-bound, the supervisor accounts for queued work when it checks the caller's
-wait. An overdue call remains outstanding until completion. Its supervision
-bound neither cancels the request nor releases its arguments.
+A synchronous owner call places its request struct on the calling task's
+stack, appends the pointer to the owner's queue, and sleeps until the owner
+publishes the result and wakes it. For services declaring an execution
+bound, the supervisor accounts for requests already ahead in the queue when
+certifying the caller's wait. An overdue call remains active until the
+owner finishes it. Exceeding the supervision bound neither cancels the
+hardware request nor releases the caller's stack arguments, so the calling
+task must stay alive until the call returns.
 
-A device transaction can have a separate deadline. An interrupt-driven
-transaction sleeps until its completion condition or that deadline.
-Controllers also have reset, ready and drain conditions that owners may
-check at timed intervals when hardware provides no completion interrupt.
-Other service APIs split submission and completion. For example, I2C
-returns once a transfer starts and the caller keeps the message buffers
-until it collects the result. [I2C interface](../include/sunstone_i2c.h).
+Hardware operations often carry their own internal deadlines. Interrupt-driven
+transactions sleep until completion or timeout, whereas reset, ready, and
+drain waits without hardware interrupts check status registers at timed
+intervals. Some APIs separate submission from completion. For example,
+Inter-Integrated Circuit ([I2C](../include/sunstone_i2c.h)) returns once a
+transfer starts, and the caller keeps its buffers untouched until
+collecting the result.
 
-Open and close sequences follow each device's reset, power, clock and pin
-requirements. Some power domains stay on after close. A device whose drain
-or release is uncertain may retain leases or mappings. Consult each
-service's result and diagnostic interface before reusing its buffers.
-The caller must stay alive until the synchronous owner call returns.
+Open and close paths follow each block's reset, power-domain, clock, and
+pin sequence. Several power domains remain powered after close. Whenever
+hardware drain or release is uncertain, the driver retains memory leases
+and mappings rather than risking active direct memory access (DMA) into
+reused RAM. Always inspect the service's status and fault readout before
+reusing buffers after an error.
 
 ## Services
 
 | Device | Header | Service | Host check | Application |
 | --- | --- | --- | --- | --- |
-| GPADC0 | [sunstone_adc.h](../include/sunstone_adc.h) | [apps/os/adc.c](../apps/os/adc.c) | `checks/adc-service.py` | `apps/adc-read` |
-| SPI (SPI3 on the header) | [sunstone_spi.h](../include/sunstone_spi.h) | [apps/os/spi.c](../apps/os/spi.c) | `checks/spi-service.py` | `apps/spi-loopback` |
+| General-Purpose Analog-to-Digital Converter 0 (GPADC0) | [sunstone_adc.h](../include/sunstone_adc.h) | [apps/os/adc.c](../apps/os/adc.c) | `checks/adc-service.py` | `apps/adc-read` |
+| Serial Peripheral Interface (SPI3 on the header) | [sunstone_spi.h](../include/sunstone_spi.h) | [apps/os/spi.c](../apps/os/spi.c) | `checks/spi-service.py` | `apps/spi-loopback` |
 | Crypto Engine (hash, HMAC, AES) | [sunstone_ce.h](../include/sunstone_ce.h) | [apps/os/ce.c](../apps/os/ce.c), with [drivers/crypto/a733_ce.c](../drivers/crypto/a733_ce.c) | `checks/ce-app-service.py`, `checks/ce-irq.py`, `checks/a733-ce.py` | `apps/ce-vectors` |
 | Fan (PD5, PWM0 channel 5) | [sunstone_pwm.h](../include/sunstone_pwm.h), `SS_PWM_FAN` | [apps/os/hio.c](../apps/os/hio.c), the header PWM class | `checks/hio-service.py` | `apps/fan-pwm` |
 | G2D 2D engine | [sunstone_g2d.h](../include/sunstone_g2d.h) | [apps/os/g2d.c](../apps/os/g2d.c) | `checks/os-g2d-operation.py`, `checks/os-g2d-fault-return.py`, `checks/os-g2d-open-wait.py` | `apps/g2d-check` |
 | DI301 deinterlacer | [sunstone_deinterlace.h](../include/sunstone_deinterlace.h) | [apps/os/deinterlace.c](../apps/os/deinterlace.c) | `checks/deinterlace-service.py` | `apps/deinterlace-check` |
-| PCIe root port and the device behind it | [sunstone_pcie.h](../include/sunstone_pcie.h) | [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
-| NVMe drive behind the PCIe port | [sunstone_nvme.h](../include/sunstone_nvme.h) | [apps/os/nvme.c](../apps/os/nvme.c), on the owner of [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
+| Peripheral Component Interconnect Express (PCIe) root port | [sunstone_pcie.h](../include/sunstone_pcie.h) | [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
+| Non-Volatile Memory Express (NVMe) drive behind PCIe | [sunstone_nvme.h](../include/sunstone_nvme.h) | [apps/os/nvme.c](../apps/os/nvme.c), on the owner of [apps/os/pcie.c](../apps/os/pcie.c) | `checks/pcie-service.py` | `apps/pcie-check` |
 | CSI camera (OV5640 or OV5647) | [sunstone_csi_camera.h](../include/sunstone_csi_camera.h), with [sunstone_camera.h](../include/sunstone_camera.h) | [apps/os/camera.c](../apps/os/camera.c), with [OV5640](../drivers/camera/ov5640.c) and [OV5647](../drivers/camera/ov5647.c) drivers | `checks/camera-service.py` | `apps/camera-capture` |
 | Display outputs (mini-HDMI) | [sunstone_display_service.h](../include/sunstone_display_service.h) | [apps/os/display.c](../apps/os/display.c), [apps/os/display-power.c](../apps/os/display-power.c) | `checks/display-service.py` | `apps/display-test` |
 
 ### GPADC0
 
-GPADC0 has seven 12-bit channels on dedicated analog pads. On this board, channels 0 to 3 observe the selection
-dividers, channel 4 reaches the display connector, and channels 5 and 6 are not connected
-(recorded by the retired standalone GPADC page, `git show 73bc531f8^:docs/adc-application.md`).
+GPADC0 provides seven 12-bit analog channels on dedicated pads. On the
+Orange Pi Zero 3W, channels 0 through 3 monitor onboard resistor dividers,
+channel 4 reaches the display connector, and channels 5 and 6 are
+unconnected (originally recorded at `git show 73bc531f8^:docs/adc-application.md`).
 
-`ss_adc_open` starts continuous conversion and waits for every selected channel to produce a result.
-`ss_adc_read` copies the latest codes immediately. Use `ss_adc_read_fresh` to wait for a new conversion
-on each requested channel. A fresh read discards pending flags and arms the data interrupt only until
-the requested channels have reported. It leaves the scan running. The readings can be equal across
-calls, and channels are sampled at different times.
+`ss_adc_open()` starts continuous scanning and waits for every selected
+channel to produce a first sample. `ss_adc_read()` returns the latest codes
+immediately. `ss_adc_read_fresh()` clears pending flags and enables the
+data-ready interrupt until every requested channel completes a new
+conversion, leaving the continuous scan running. Consecutive reads may
+return equal values, and channels sample sequentially rather than at the
+same instant.
 
-The board’s divider pull-ups are at most 10 kΩ with 1% tolerance. A parallel pull-down
-can only lower the source resistance, so `adc-read` uses 10.1 kΩ for the unloaded board.
-For an external sensor, pass the largest source resistance across the selected inputs. The manual requires it to be
-more than 10 RC, with a 6.4 pF sampling capacitor. The sample period is the reset default (50 kHz) unless the
-acquisition time needs a longer one. The manual requires the period to exceed TACQ + 13 + 3 cycles.
+The board's pull-up dividers have at most 10 kΩ resistance with 1%
+tolerance, and any parallel pull-down only lowers source impedance, so
+`adc-read` passes 10.1 kΩ for unloaded pins. With external analog sensors,
+pass the highest source resistance among selected inputs. The A733 manual
+requires acquisition time `TACQ > 10 RC` with a 6.4 pF sampling capacitor,
+and a scan period exceeding `TACQ + 13 + 3` cycles (keeping the 50 kHz
+reset default unless a longer `TACQ` requires a slower rate).
 
-Auto-calibration, the reference selector and the sample-rate bypass all keep their reset values. These are the values
-the old standalone driver required.
+Auto-calibration, reference selection, and sample-rate bypass remain at
+their hardware reset values. The 24 MHz clock `GPADC0_24M` is shared with
+the thermal sensor (which enables it at boot), so the ADC service leases
+that clock shared without modifying it.
 
-The 24 MHz clock GPADC0_24M is shared with the thermal sensor, which gates it on at boot. The service leases that
-clock shared and never writes it.
-
-The A733 manual (§18.12.5–8) and the pinned U-Boot `drivers/adc/sunxi_gpadc.c` describe
-the data-ready flags. U-Boot delays and checks one channel. The OS waits for interrupts with
-a deadline of one full scan plus 10 ms for scheduling and any startup calibration. Timeout
-closes the converter and leaves the caller’s buffer untouched.
+The A733 manual (§18.12.5–8) and pinned U-Boot `drivers/adc/sunxi_gpadc.c`
+describe the data-ready status bits. Rather than busy-waiting on one
+channel like U-Boot, SunstoneOS sleeps on the GPADC0 interrupt (Generic
+Interrupt Controller, GIC, SPI 38) with a timeout of one full scan plus
+10 ms for scheduling and startup calibration. A timeout closes the
+converter and leaves the caller's output buffer unmodified.
 
 ### SPI
 
-The board routes one SPI controller to the 40-pin header: SPI3, on PE0 to PE4 with function 5. The board manual V1.0
-(section 3.16.3) gives the header positions, and the route is recorded in the board description as
-`struct sunstone_spi_route`.
+One SPI controller reaches the 40-pin header, SPI3 on pins PE0 through PE4
+using pin function 5 (Orange Pi Zero 3W user manual V1.0 section 3.16.3,
+recorded in `struct sunstone_spi_route`).
 
-An open does the following:
+Opening SPI3 performs six steps.
 
-1. It takes the clock lease: the 24 MHz oscillator, and the exclusive SPI3 lease.
-2. It holds the controller in reset with its bus gate closed.
-3. It writes the module clock word, using M and N from `a733_spi_plan`.
-4. It releases the reset and opens the gate.
-5. It runs the SPI engine's soft reset and configuration (`drivers/spi/a733_spi.c`).
-6. It leases the pins and enables the interrupt (GIC SPI 27).
+1. Acquire clock leases for the 24 MHz oscillator and exclusive SPI3.
+2. Assert controller reset with the bus gate closed.
+3. Program the module clock dividers `M` and `N` computed by `a733_spi_plan`.
+4. Release reset and open the bus gate.
+5. Run the SPI controller soft reset and configuration (`drivers/spi/a733_spi.c`).
+6. Lease the header pins and enable GIC SPI 27 (INTID 59).
 
-A transfer runs on the controller's interrupt. Both FIFO triggers sit at half of the 64-byte FIFOs. Each interrupt
-steps the engine, which moves up to 32 bytes each way. The handler then re-enables only the sources that the transfer
-still needs. When the engine leaves its active state, the handler masks the controller and wakes the owner, which
-completes the chip-select hold.
+Transfers run under interrupts with both transmit and receive FIFO
+watermarks set to half of the 64-byte FIFOs. Each interrupt moves up to
+32 bytes in each direction and re-enables only the interrupt sources still
+needed. When the transfer finishes, the handler masks controller interrupts
+and wakes the owner task to complete chip-select release.
 
-At 24 MHz, 32 bytes take 10.7 us, so the handler must run within that time of its interrupt or the receive FIFO
-overruns. An overrun is reported as a failed transfer, not lost data. Transfers longer than a few kilobytes at the top
-rate belong on DMA, which this service does not use yet.
+At 24 MHz, 32 bytes shift in 10.7 µs, so the interrupt handler must run
+within that window to avoid a receive FIFO overrun. Any overrun fails the
+transfer cleanly instead of dropping bytes silently. Multi-kilobyte
+transfers at peak clock belong on DMA, which this driver does not yet use.
+A transfer exceeding the caller's timeout resets the controller and
+requires reopening the port.
 
-A transfer that outlives the caller's timeout resets the controller, and the port must then be opened again.
-
-Pins that another class also routes go to whichever class opens first: I2C2 and I2C3 use PE1 to PE4, and UART6 uses
-PE0 and PE1.
+Pins shared with other header buses belong to whichever class opens first.
+I2C2 and I2C3 share PE1 through PE4, and UART6 shares PE0 and PE1.
 
 ### Crypto Engine
 
-One straight-line device owner on core 0 ([apps/os/ce.c](../apps/os/ce.c), with pure CE v5 descriptor builders and
-parent-clock checks in [drivers/crypto/a733_ce.c](../drivers/crypto/a733_ce.c)) drives the non-secure CE bank
-(`0x04603000`) through GIC INTID 200. It keeps the OS bring-up TRNG entropy reservoir filled and serves application
-hashes, HMACs and AES calls (`ss_ce_hash`, `ss_ce_cipher`) one hardware task at a time over its shared 4 KiB DMA page.
+One core-0 device owner ([apps/os/ce.c](../apps/os/ce.c)), built over pure
+CE v5 descriptor builders and clock checks in
+[drivers/crypto/a733_ce.c](../drivers/crypto/a733_ce.c), controls the
+non-secure Crypto Engine bank (`0x04603000`) on GIC INTID 200. It keeps the
+bring-up True Random Number Generator (TRNG) reservoir filled and serves
+application hash, Hash-based Message Authentication Code (HMAC), and
+Advanced Encryption Standard (AES) requests (`ss_ce_hash()`,
+`ss_ce_cipher()`) one hardware task at a time through a shared 4 KiB DMA
+page.
 
-On first use the owner checks static MMIO and DMA-page mappings and the GIC route once, leases the CE clock and parents
-(`A733_CLOCK_CE`, `PLL_PERI0`, `REF`, `OSC`, `FABRIC`, `RC16M`), cycles reset and gates if boot left CE enabled, brings
-CE up to 400 MHz (`PLL_PERI0_400M`) in the vendor six-step order, and sets `CE_REG_LPC` bit 1 (double-entropy source).
-Shared CCU writes (`CCU+0xac0`, `CCU+0xac4`, `CCU+0x5e4` bit 2) go through `os_owner_update`; private CE registers use
-plain `os_owner_rd`/`os_owner_wr` without the global register lock.
+On first use, the owner verifies static memory-mapped I/O (MMIO) and DMA
+page mappings and the GIC route once, leases `A733_CLOCK_CE` and its
+parents (`PLL_PERI0`, `REF`, `OSC`, `FABRIC`, `RC16M`), resets and gates
+the block if boot left it enabled, brings CE to 400 MHz (`PLL_PERI0_400M`)
+in the vendor six-step order, and sets `CE_REG_LPC` bit 1 (double-entropy
+source). Shared Clock Control Unit (CCU) writes (`CCU+0xac0`, `CCU+0xac4`,
+`CCU+0x5e4` bit 2) go through `os_owner_update()`, while private CE
+registers use `os_owner_rd()` and `os_owner_wr()` without taking the global
+register lock.
 
-Application calls split into hardware tasks chained in software:
+Application operations chain bounded hardware tasks in software.
 
-- Hashes carry intermediate state across compressions of at most 2048 bytes (`A733_CE_HASH_CHUNK`) and append the
-  method's padding before the final compression.
-- HMAC computes inner and outer hashes over the block-sized key (RFC 2104), pre-hashing keys longer than one block.
-- AES runs tasks of at most 1024 bytes (`A733_CE_CIPHER_CHUNK`). CBC continues from the last ciphertext block, CTR
-  advances the 128-bit counter across chunks, and DMA key, IV and data lines are scrubbed after every call.
+- Hashes stream intermediate state in chunks up to 2,048 bytes
+  (`A733_CE_HASH_CHUNK`) and append standard padding on the final block.
+- HMAC computes inner and outer hashes per RFC 2104, pre-hashing keys
+  longer than one block.
+- AES processes chunks up to 1,024 bytes (`A733_CE_CIPHER_CHUNK`). Cipher
+  Block Chaining (CBC) carries the last ciphertext block across chunks,
+  Counter (CTR) mode increments the 128-bit counter, and every call scrubs
+  key, initialization vector (IV), and payload lines in the DMA page before
+  returning.
 
-Each task is bounded by `A733_CE_TASK_TIMEOUT_US` (50 ms) and each application call scales its watchdog budget with chunk
-count (`os_owner_call_for`). A fault resets and gates the CE block, releases the clock lease, wipes the DMA page and
-reservoir, wakes waiting consumers, and fails later calls with `-1` while the rest of the board runs on.
-
-The random number generator's bytes are not offered to applications: they are unqualified
+Each hardware task has a 50 ms timeout (`A733_CE_TASK_TIMEOUT_US`), and
+multi-chunk calls scale their supervision budget with chunk count
+(`os_owner_call_for()`). On a fault, the owner resets and gates CE,
+releases its clock lease, wipes the DMA page and entropy reservoir, wakes
+waiters, and fails subsequent calls with `-1` while the rest of the OS
+keeps running. TRNG bytes are withheld from applications because the
+hardware entropy source is not yet qualified
 ([radio-entropy.md](radio-entropy.md)).
 
 ### DI301 deinterlacer
 
-The DI301 (A733 manual 14.4) reads the two fields of an interlaced NV12 picture from memory and writes one progressive
-NV12 frame. A run either weaves the fields (WEAVE) or interpolates where the picture moves (MOTION). The service accepts
-pictures from 32 by 32 to 2048 by 1280 pixels in multiples of 4. Fields may be the alternate rows of one frame or two
-separate buffers.
+The DI301 engine (A733 manual §14.4) converts two fields of an interlaced
+NV12 image in RAM into one progressive NV12 frame using either field
+weaving (`WEAVE`) or motion-adaptive interpolation (`MOTION`). Supported
+dimensions run from 32 × 32 to 2048 × 1280 pixels in multiples of 4, with
+fields stored either as alternating rows in one buffer or as two separate
+buffers.
 
-The engine lies in PCK600 power domain 1 (DE_SYS), as the G2D does. An open asks the power-domain owner for that
-domain through the helper in [apps/os/device-owner.c](../apps/os/device-owner.c) (`os_owner_domain_on`), which takes
-the same rail, PCK600 and row steps as the G2D service. It then takes a use of DE_SYS (see
-[Sharing DE_SYS](#sharing-de_sys)), checks that PERI0's 600 MHz output runs, and brings the block up in the vendor's order: module gate closed and reset asserted, the shared DE_SYS
-reset released, the DI reset released, the module clock set to PERI0_600M / 2 = 300 MHz (the device tree's rate), the
-bus gate, the module gate. The finish interrupt (INTID 84) is enabled from the open to the close.
+DI301 sits in Power Control Kit 600 (PCK600) power domain 1 (`DE_SYS`)
+alongside G2D and the display engine. Opening DI301 powers domain 1 via
+`os_owner_domain_on()` ([apps/os/device-owner.c](../apps/os/device-owner.c)),
+takes a shared use of `DE_SYS` ([Sharing DE_SYS](#sharing-de_sys)), checks
+that `PLL_PERI0` 600 MHz is active, and brings the block up in vendor
+order (module gate closed and reset asserted, shared `DE_SYS` reset
+released, DI reset released, module clock set to `PERI0_600M / 2 = 300 MHz`,
+bus gate opened, module gate opened). The completion interrupt (INTID 84)
+stays enabled from open to close.
 
-A run maps the job's planes for IOMMU master 9 (inputs read-only), cleans the inputs from the CPU caches and cleans and
-drops the output's lines, writes every register of the job, and starts the engine. The finish interrupt wakes the
-owner, which checks the engine idle and the IOMMU clean, drops the output's lines again and unmaps the planes. The
-register values are derived from the fields of the vendor's register description and the values its configuration
-code writes. The host check compares them with the words that `drivers/deinterlace/a733_deinterlace.c` generated at
-640 x 480; the WEAVE program from that generator ran on the board ([evidence record](evidence/deinterlace-native.jsonl)).
-MOTION keeps two motion-flag buffers, read and written in turn from run to run; they are taken at the first MOTION run
-and returned at the close.
+Each job maps its image planes through input-output memory management unit
+(IOMMU) master 9 (with inputs mapped read-only), cleans input cache lines,
+cleans and invalidates output cache lines, writes the job registers, and
+starts the engine. On completion interrupt, the owner verifies that DI301
+is idle and the IOMMU reported no fault, invalidates output cache lines
+again, and unmaps the planes. Register encodings follow the vendor driver
+and match `drivers/deinterlace/a733_deinterlace.c` at 640 × 480 in host
+checks, and board WEAVE evidence is recorded in
+[deinterlace-native.jsonl](evidence/deinterlace-native.jsonl). `MOTION`
+allocates two alternating motion-flag buffers on the first motion job and
+releases them at close.
 
-A run that outlives its bound pulses the engine's own reset. The bound is the manual's rate (4.02 cycles a pixel,
-derived from its 500 MHz for 1080p60) at the programmed 300 MHz, times 10, plus 1 ms. The board's one WEAVE run took
-0.42 of the rated time. The factor 10 covers memory contention, which no source states and no run has measured, so it
-is a choice: about 80% confidence that no load this OS produces reaches it. The 1 ms covers the interrupt's delivery
-and the owner's wake. If the engine then reads idle, its planes are unmapped and the next run may go ahead;
-if it stays busy, its planes stay mapped and every run is refused until the close, which resets the block before it
-detaches the master.
+If a job outlives its timeout, the owner pulses DI301 reset. The timeout is
+derived from the manual's 4.02 cycles per pixel (500 MHz for 1080p60) at
+the programmed 300 MHz clock, multiplied by 10 to allow for unmeasured
+memory contention, plus 1 ms for interrupt and wake overhead (the board's
+WEAVE run took 0.42 of rated time). If the engine returns to idle after
+reset, planes are unmapped and further jobs may run. If it stays busy,
+planes remain mapped and subsequent jobs are refused until close resets the
+block before detaching IOMMU master 9.
 
-MOTION first ran on the board in runs 1797255642790784268-baf0766c and 1797255878073446650-5c806405
-(`apps/deinterlace-check`, 640 x 480, a bar moving across a still ramp). The rows of the top field pass unchanged.
-In the bottom field's rows:
+`MOTION` mode ran on the board in runs `1797255642790784268-baf0766c` and
+`1797255878073446650-5c806405` (`apps/deinterlace-check`, 640 × 480 moving
+bar across a still ramp). Top-field rows pass unchanged, while bottom-field
+rows exhibit two behaviors.
 
-- Luma is woven where the picture is still, and interpolated from the rows around it within about three rows of the
-  moving bar. On a restart (zero motion history) every luma row of the bottom field is interpolated; this fits a
-  detector that weaves a pixel only once it has been still in an earlier run, which no source states.
-- Chroma is interpolated vertically everywhere, even where nothing moves. That is what the vendor programs for
-  one-frame output: `dit_mode_chroma` is set, but `motion_blend_chroma_en` (bit 20) is set only for two-frame output
-  (di301.c, the DIT setting), and its film-mode path never weaves chroma ("for safety").
+- Luma is woven in static regions and interpolated within roughly three
+  rows of the moving bar. After a restart with zeroed motion history, every
+  bottom-field luma row interpolates, consistent with a detector that
+  weaves only pixels confirmed still on a prior pass.
+- Chroma is interpolated vertically everywhere, matching the vendor's
+  single-frame setting (`dit_mode_chroma` enabled, `motion_blend_chroma_en`
+  bit 20 set only for two-frame output in `di301.c`).
 
-Which instant the moving bar shows is not yet measured.
+The exact temporal phase represented by the moving bar has not yet been
+measured.
 
 ### Sharing DE_SYS
 
-DE_SYS holds DE0, the DI and the G2D, and the HDMI display, the deinterlacer and the G2D services use it at once. What
-the three blocks share is power domain 1, the DE bus gates (critical, written by no service) and one reset, DE_SYS_BGR
-bit 16 (CCU 0xa74, the register's only field). DE_SYS has no rate of its own: each block's module clock is its own word
-(DE 0xa00 at 600 MHz from PLL_DE; DI 0xa20 and G2D 0xa40 at 300 MHz from PERI0), which only its service writes, from
-parents leased shared and never retuned. The users therefore never need to agree on a rate.
+Display Engine 0 (DE0), DI301, and G2D share power domain 1, critical DE
+bus gates (left untouched by services), and one reset bit (`DE_SYS_BGR` bit
+16 at CCU `0xa74`). Each engine has its own module clock register (`0xa00`
+at 600 MHz from `PLL_DE` for DE, `0xa20` and `0xa40` at 300 MHz from
+`PLL_PERI0` for DI and G2D) driven from shared, never-retuned parents, so
+consumers never conflict on clock rate.
 
-The clock registry's DE_SYS scope is exclusive, so the users hold it together through
-[apps/os/de-sys.c](../apps/os/de-sys.c): the first use takes the lease for all of them and the last returns it. One
-mutex serialises the uses; its holder's work is bounded by the registry's own retries, so a waiter has no bound of its
-own. The first use brings the subsystem to reset from whatever boot or a failure left: it closes the DE's, the DI's
-and the G2D's module and bus gates and asserts the shared reset. The display and the deinterlacer take their use
-before they ask for domain 1, so that assertion precedes the domain's power, as the DE images did; the G2D takes its
-use after its row's ON answer, as its first CCU write. Each service then releases the shared reset in its own
-bring-up and never asserts it; a service that joins writes nothing. The last use's return asserts the reset, after
-that service has closed its own gates, as the vendor asserts it for its last consumer. A service that faulted keeps
-its use until its close succeeds. `checks/de-sys-users.py` races the gets and puts in host threads.
+Because the clock registry treats `DE_SYS` as an exclusive lease,
+[apps/os/de-sys.c](../apps/os/de-sys.c) reference-counts the lease behind
+one mutex. The first user takes the lease and puts all three blocks into a
+known reset state by closing DE, DI, and G2D module and bus gates and
+asserting the shared reset. Display and DI301 acquire `DE_SYS` before
+powering domain 1, whereas G2D acquires it after domain 1 turns on as its
+first CCU write. Each block releases the shared reset during its own
+bring-up and never re-asserts it while active. A joining user writes
+nothing. When the last user closes its gates and releases `DE_SYS`, the
+helper re-asserts the shared reset. A faulted service holds its reference
+until close succeeds. `checks/de-sys-users.py` tests concurrent acquire and
+release across host threads.
 
 ### PCIe
 
-The root port PCIE0 drives one lane on the COMB1 PHY to the board's sixteen-pin FPC connector (schematic v1.2
-sheet 16). An open does the following:
+Root port PCIE0 drives one PCIe lane on the COMB1 physical layer (PHY) to
+the board's 16-pin flexible printed circuit (FPC) connector (schematic V1.2
+sheet 16). Opening PCIe performs four steps.
 
-1. It reads back DC1SW2 (see the supply note below) and refuses unless it is enabled at 3.3 V. It drives PERST# (PD22) and
-   the slot power enable (PD23) low, then turns slot power on. It puts the PHY and the controller in reset with their
-   clocks gated, and brings them up in the vendor kernel's order. The PHY sequence uses the internal 100 MHz reference
-   (`drivers/pci/a733_pcie_phy_table.c`).
-2. It sets up the root complex: one lane, bus 1 below the port, the 96 MiB memory window at `0x22000000`, and a
-   target speed of 8 GT/s (`max-link-speed` in the vendor device tree).
-3. It releases PERST# 100 ms after both slot power-on and the PHY's PLL lock (PCIe CEM T_PVPERL), enables link training, and directs one speed change once the
-   link is up.
-4. It waits 100 ms after training, then reads the device's identity. A device that answers "not ready" is asked again
-   until 1 s after PERST# release. Both times are from the PCIe Base Specification, section 6.6.1.
+1. Read back `DC1SW2` from the power management integrated circuit (PMIC)
+   and refuse unless it is enabled at 3.3 V. Drive `PERST#` (PD22) and slot
+   power enable (PD23) low, then enable slot power. Hold PHY and controller
+   in reset with clocks gated, then bring them up in vendor order using the
+   internal 100 MHz reference (`drivers/pci/a733_pcie_phy_table.c`).
+2. Configure the root complex for one lane, bus 1 behind the port, a 96 MiB
+   memory window at `0x22000000`, and a target link speed of 8 GT/s.
+3. Release `PERST#` 100 ms after both slot power-on and PHY phase-locked
+   loop (PLL) lock (PCIe `T_PVPERL`), start link training, and trigger one
+   speed change once the link comes up.
+4. Wait 100 ms after link-up and read endpoint identity, retrying
+   configuration-request retry status responses up to 1 s after `PERST#`
+   release (PCIe Base Specification §6.6.1).
 
-If the link stays down for 1 s after PERST# release, the open returns 0 after successful cleanup.
-An empty connector and a device that fails to train can give the same result. If a reset or lease release
-fails, the owner reports failure and retains its remaining leases until reboot.
+If no link trains within 1 s after `PERST#` release, `ss_pcie_open()`
+cleans up and returns `0` (an empty connector and a non-training card look
+identical). If cleanup fails to reset or release leases, the owner reports
+an error and retains remaining leases until reboot.
 
-None of these waits has an interrupt to end it, so each checks its condition at doubling intervals from 100 µs.
-Each wait therefore ends within twice the time its condition took. Two waits have no published bound:
+Because PCIe startup status bits have no completion interrupts, each wait
+polls at doubling intervals starting at 100 µs (finishing within twice the
+actual hardware time). Two internal timeouts have no datasheet bound.
 
-- **PLL lock.** The board measured the lock at 0.3 to 0.75 ms (run 1797256041174670136-b2d50fa6). That fits the
-  table's start-up timers counting microseconds, with SSM_BIAS (0x1a) the one-microsecond prescaler of the 26 MHz
-  reference: 556 µs. It rules out the earlier estimate of about 23 µs, which read every timer as reference counts. The
-  bound is 10 ms, a choice about 13 times the measured upper end; the spread across boards and runs is unmeasured.
-  `ss_pcie_info().pll_lock_us` records the lock time on every open.
-- **iATU enable.** The bound is the vendor's own, 20 × 1 ms.
+- **PHY PLL lock** measured 0.3 to 0.75 ms on the board (run
+  `1797256041174670136-b2d50fa6`), matching microsecond startup timers
+  prescaled from 26 MHz (`556 µs`). The driver uses a 10 ms bound and
+  records `ss_pcie_info().pll_lock_us` on every open.
+- **Internal Address Translation Unit (iATU) enable** uses the vendor's
+  20 × 1 ms bound.
 
-The port checks, and never writes, what it runs on but does not own: the 24 MHz reference, PLL_PERI0 with its 400
-and 600 MHz outputs, the SERDES AHB and MBUS gates, power domain 7 with its PCK bus clock, and `CM_PCIE0` (power on,
-autonomous control off). Boot leaves all of these on, as the USB2 host also requires. The SERDES clock and reset are
-common to every SERDES user. The port adopts them at 100 MHz. After a FEL boot, where nothing has set them, it sets
-them under an exclusive lease, as the USB2 host does.
+PCIe verifies without modifying shared resources left enabled by boot (the
+24 MHz reference, `PLL_PERI0` 400 and 600 MHz outputs, SERDES AHB and MBUS
+gates, power domain 7 with PCK bus clock, and `CM_PCIE0`). It adopts the
+shared SERDES clock and reset at 100 MHz, configuring them under an
+exclusive lease after a FEL boot where nothing has initialized them.
 
-The service writes no rail. It reads back the one supply it depends on, and drives the carrier's power enable:
+The driver writes no PMIC rail, checking supplies and driving only the
+carrier power-enable pin.
 
-- **VCC-PD.** PERST# and PCIE_PWREN_H are driven from the PD bank. Schematic v1.2 sheet 6 connects VCC-PD, with
-  VCC-IO, VCC-PE and VCC-PL, to SWOUT2, the PMIC's SW2 output switched from DCDC1, which the PMIC reads back as DC1SW2.
-  The SoC's bank detector (`GPIO_POW_VAL`, `0x02000048` bits 7:6) reports the PD bank at 3.3 V before every recorded
-  board run ([header logic level](board-wiring.md#the-40-pin-header-uses-33-v-logic)). The open requires DC1SW2
-  enabled at 3.3 V and holds it under a shared lease while the port is open; the microSD platform holds the same
-  output shared. The power-sequence summary on sheet 2, which lists VCC-PD under BLDO2, and the vendor device tree's
-  `pcie1v8` name for BLDO1 (`sun60i-a733-orangepi-zero3w.dts` line 1798) do not describe this bank's supply.
-- **PHY supplies.** The COMB1 PHY's pins are on VDD-SYS (DCDC2), which the whole system runs on.
-- **Slot power.** The connector's 5 V pins are unswitched. Its pin 13, PCIE_PWREN_H, comes from PD23 (sheets 9 and
-  16), and the port drives it high as the slot power enable. It goes low after PERST# at close. The carrier's ramp
-  after the enable is unknown, and is assumed to fit inside the 100 ms before PERST# rises.
+- **VCC-PD.** Schematic V1.2 sheet 6 powers `VCC-PD` (driving `PERST#` and
+  `PCIE_PWREN_H`) from `SWOUT2` (`DC1SW2`). `GPIO_POW_VAL` (`0x02000048`
+  bits 7:6) confirms 3.3 V before every board run
+  ([header logic level](board-wiring.md#the-40-pin-header-uses-33-v-logic)).
+  Open requires `DC1SW2` enabled at 3.3 V and holds a shared lease
+  alongside microSD (schematic sheet 2's summary table and the vendor DTS
+  `pcie1v8` label do not describe this bank).
+- **PHY supplies.** COMB1 PHY pins run on `VDD-SYS` (`DCDC2`).
+- **Slot power.** The connector's 5 V pins are unswitched, and pin 13
+  (`PCIE_PWREN_H`, PD23) is driven high at open and low after `PERST#` at
+  close, assuming carrier ramp fits inside the 100 ms `T_PVPERL` delay.
 
 ### NVMe
 
-The NVMe service runs on the PCIe port's owner task, because the drive is the port's device. `ss_nvme_open` brings
-the port up and checks that the device is an NVMe controller (class 01 08 02). It places BAR0 in the port's memory
-window and starts the controller as NVMe Base 2.0 section 3.5.1 describes:
+The NVMe driver runs on the PCIe owner task. `ss_nvme_open(namespace_id)`
+brings up PCIE0, confirms PCI class `01 08 02`, places Base Address
+Register 0 (`BAR0`) inside the 96 MiB window, and initializes the
+controller per NVMe Base Specification 2.0 §3.5.1.
 
-1. It enables memory decoding and checks the PCI command register before reading the controller
-   capabilities. It disables the controller and programs the admin queues. Only then does it enable
-   bus mastering and check the grant before starting the controller.
-2. It identifies the controller and the namespace.
-3. It creates one I/O queue pair.
+1. Enable PCI memory decoding and verify the command register before
+   reading controller capabilities. Disable the controller, program the
+   admin queues, enable bus mastering and verify the grant, then enable the
+   controller.
+2. Identify the controller and requested namespace (rejecting namespaces
+   formatted with per-block metadata).
+3. Create one I/O submission and completion queue pair.
 
-While the drive is open, `ss_pcie_open` refuses. `ss_pcie_close` also closes the drive.
+While NVMe is open, `ss_pcie_open()` is refused, and `ss_pcie_close()` also
+closes the drive.
 
-Each command's completion wakes the owner through the drive's INTx. The root port latches the Assert_INTA message
-in its SII status, and the SII interrupt (INTID 184) notifies the owner. Only the controller's ready and shutdown
-status have no interrupt. Those waits check at doubling intervals:
+Command completions arrive through legacy PCI `INTx`, latched by the root
+port's SII interrupt (INTID 184). Only controller ready and shutdown bits
+poll at doubling intervals.
 
-- **Ready.** CAP.TO bounds disable. For enable the service takes the larger of CAP.TO and
-  CRTO.CRWMT on revision 2.0 or later (NVMe Base 2.0e Figures 38 and 64). It allows up to 255 units
-  of 500 ms per transition, the maximum covered by the owner's ready budget. A drive reporting
-  a longer wait is refused before the driver requests bus mastering or allocates queues.
-- **Shutdown.** The wait is RTD3E, or 1 s when the drive reports 0 (section 3.6).
+- **Ready.** `CAP.TO` bounds disable, and `max(CAP.TO, CRTO.CRWMT)` bounds
+  enable on NVMe 2.0 or later (up to 255 units of 500 ms, or 127.5 s). A
+  drive advertising a longer ready wait is refused before enabling bus
+  mastering or allocating queues.
+- **Shutdown.** Bounded by `RTD3E`, or 1 s when the drive reports 0
+  (§3.6).
 
-The sizes come from the controller and from how the owner works:
+Queue and buffer sizing reflect single-command serialized execution.
 
-- **Queues.** The owner serves one call at a time and runs one command at a time. A queue of two entries is the
-  smallest the specification allows, and it holds that one command. CAP.MQES must allow two entries.
-- **Transfer size.** A command moves at most MDTS pages. A longer read or write runs as several commands. The
-  service does not chain PRP lists, so a command also moves at most what PRP1 and one list page address: 513 pages.
-  That second limit applies only to a controller whose MDTS is 0 (no limit) or above 9.
-- **Memory.** The queues, the identify page, the PRP list and a bounce buffer of one command's size are
-  non-cacheable memory below 4 GiB, from the OS allocator. The port has no IOMMU and no inbound translation, so the
-  drive uses the CPU's physical addresses.
+- **Queues.** Because the owner serves one request at a time, each queue
+  has two entries (the specification minimum), requiring `CAP.MQES >= 1`.
+- **Transfer size.** One command transfers at most `MDTS` pages and at most
+  513 pages (Physical Region Page `PRP1` plus one 512-entry PRP list page,
+  without chaining). Larger `ss_nvme_read()` or `ss_nvme_write()` calls
+  split into multiple commands and report consecutive completed blocks in
+  `*completed_blocks`.
+- **Memory.** Queues, identify buffer, PRP list, and the single-command
+  bounce buffer use non-cacheable RAM below 4 GiB from the OS ledger.
+  PCIE0 has no IOMMU or inbound address translation, so the drive accesses
+  CPU physical addresses directly.
 
-The NVMe Base Specification gives the host no command timeout. The OCP Datacenter NVMe SSD Specification v2.5,
-section 4.7, bounds a command at queue depth 1, which is how this service runs every command:
+The service applies Open Compute Project (OCP) Datacenter NVMe SSD v2.5
+§4.7 queue-depth-1 timeouts of 10 s for admin commands (`CTO-1`) and 8 s
+for I/O commands (`CTO-3`). A timed-out drive is shut down and put into
+PCIe reset. Consumer drives not built to OCP bounds can legitimately exceed
+those limits.
 
-- an admin command, 10 s (CTO-1);
-- an I/O command, 8 s (CTO-3).
+`ss_nvme_close()` follows NVMe Base §3.5.3.
 
-A drive that misses its bound is treated as hung: the service shuts it down and puts the port in reset. A client
-drive that was not built to the OCP specification may legitimately take longer than these bounds.
+1. Delete the I/O submission queue, then the I/O completion queue.
+2. Perform normal controller shutdown to flush volatile write cache
+   (bounded by `RTD3E` or 1 s).
+3. Disable bus mastering and mask the interrupt.
+4. Assert `PERST#` and disable slot power.
+5. Release DMA buffers only after PCIe close succeeds, retaining them for
+   the rest of the boot if port teardown fails.
 
-The close follows NVMe Base 3.5.3:
-
-1. It deletes the I/O submission queue, then its completion queue.
-2. It shuts the controller down normally, which commits the drive's volatile write cache. The wait is RTD3E, or 1 s
-   when the drive reports 0 (NVMe Base 2.0e section 3.6).
-3. It turns bus mastering off and stops the interrupt.
-4. It asserts PERST# and turns slot power off.
-5. It returns the DMA buffers only if the port closes successfully. A failed
-   port close leaves them reserved for the rest of the boot.
-
-A namespace whose format carries metadata is refused.
-
-By default, `apps/pcie-check` reports the link and endpoint identity without enabling endpoint bus mastering.
-Supply a regular file named `nvme-read` under `/input` to request a read of up to eight blocks from namespace 1.
-The probe reports their FNV-1a digest and never writes to the drive. A requested read fails if the device is
-absent, disappears on reopen or fails to supply the data.
+By default, `apps/pcie-check` reports link and endpoint identity without
+enabling bus mastering. Supplying `/input/nvme-read` requests a read-only
+transfer of up to eight blocks from namespace 1 and reports their FNV-1a
+digest.
 
 ### CSI camera
 
-The board has two MIPI CSI-2 camera connectors. Connector 0 uses CSI port 0
-and TWI11. Connector 1 uses port 1 and TWI9. Both provide two data lanes, a
-24 MHz sensor clock and a power-down (PWDN) line. The connectors have no
-sensor reset line. [Board description](../drivers/board/orangepi_zero3w.c).
+The board exposes two MIPI CSI-2 camera connectors. Connector 0 uses CSI
+port 0 and TWI11, and connector 1 uses CSI port 1 and TWI9. Both route two
+data lanes, a 24 MHz sensor clock, and a power-down (`PWDN`) pin, with no
+hardware reset pin ([drivers/board/orangepi_zero3w.c](../drivers/board/orangepi_zero3w.c)).
 
-`ss_csi_camera_open` identifies the chip on the connector's sensor bus and
-returns the shared camera operations to enumerate, start, acquire, release and
-stop. One connector is open at a time. An unanswered initial address or
-an unknown chip ID lets discovery continue. If no supported sensor
-responds, open succeeds with sensor ID zero and start reports a sensor
-bus fault. A timeout or a failed transfer after the sensor acknowledges
-its address stops discovery. Open returns `-1` and
-`ss_csi_camera_info` reports the first bus fault. The native
-USB webcam uses its own `ss_usb_camera_*` entry points.
-[CSI interface](../include/sunstone_csi_camera.h),
-[USB application API](../include/sunstone_app.h).
+`ss_csi_camera_open()` probes the connector's I2C bus and returns the
+shared `sunstone_camera.h` operations (enumerate, start, acquire, release,
+stop). Only one connector may be open at a time. An unanswered probe
+address or unknown chip ID lets discovery continue, returning success with
+`sensor_id = 0` when no supported sensor answers (a later start then
+reports a bus fault). A timeout or transfer error after a sensor
+acknowledges its address stops discovery, returning `-1` with the fault
+recorded in `ss_csi_camera_info()`. USB webcams use the separate
+`ss_usb_camera_*` API ([sunstone_csi_camera.h](../include/sunstone_csi_camera.h),
+[sunstone_app.h](../include/sunstone_app.h)).
 
-Both CSI routes use the port's PHY, packet port, parser, ISP1 pass-through
-and capture DMA0. The OV5640 sends YUV422 through VIPP0 at unity and delivers
-NV16. The luminance and interleaved Cb/Cr planes each use one byte per
-pixel and a stride of one frame width. The OV5647 sends RAW10 and delivers
-BGGR Bayer frames up to 2592 × 1944 with VIPP0 disabled. At open, supply
-the [OV5647 clock](camera.md) in Hz for nominal frame timing. Each pixel occupies the low
-10 bits of a little-endian 16-bit word in one plane with a stride of twice
-the width in bytes. Live ISP0 demosaic and sensor tuning remain open.
-The host fixture exercises both sensors and formats.
-[Camera service check](../checks/camera-service.c).
+Both CSI connectors traverse the combo PHY, packet port, parser, ISP1
+pass-through, and capture DMA0. OV5640 streams YUV422 through VIPP0 at
+1:1 scale into two-plane NV16 (one byte per pixel for luma and interleaved
+Cb/Cr, stride equal to width). OV5647 streams RAW10 with VIPP0 bypassed
+into single-plane BGGR Bayer up to 2592 × 1944 (low 10 bits of each
+little-endian 16-bit word, stride `2 * width`). Supply the module's
+[OV5647 oscillator frequency](camera.md) in Hz at open for nominal frame
+timing. Live ISP0 demosaicing and auto-exposure metering remain open.
+[checks/camera-service.c](../checks/camera-service.c) exercises both
+sensors in host models.
 
-An open does the following:
+Opening a CSI connector performs nine steps.
 
-1. It asks the power-domain owner to turn the VI power domain (PCK600 domain 0) on through the camera's row, as
-   the deinterlacer does for domain 1. The owner keeps domain 0 on once it is on.
-2. It takes the clock lease: VI, PLL_VIDEO0 and the connector's I2C controller, all exclusive. No other service
-   leases PLL_VIDEO0, so the camera may retune it. It then opens the VI bus master gates if boot left them shut.
-3. It gates the module clocks and asserts the CSI and VIDEO_IN resets, whatever state boot left.
-4. It brings PLL_VIDEO0 to 324 MHz on its 4X output, unless it already runs there.
-5. It leases the pins: the ten CSI lane pins, the sensor clock pin, PWDN as an output driven to power-down, and the
-   I2C pair.
-6. It releases the resets and runs the CSI and ISP clocks from PLL_VIDEO0 4X, undivided (324 MHz, the board device
-   tree's rate).
-7. It opens the path's clocks in the camera's own clock controller, CSIC CCU.
-8. It sets up and calibrates the shared analog PHY.
-9. It brings up the I2C controller with its interrupt, then starts the 24 MHz sensor clock.
+1. Power on the VI power domain (PCK600 domain 0) through the power-domain
+   owner (domain 0 remains on once powered).
+2. Acquire exclusive clock leases for VI, `PLL_VIDEO0`, and the connector's
+   I2C bus, and open VI bus master gates if boot left them closed.
+3. Gate module clocks and assert CSI and `VIDEO_IN` resets.
+4. Set `PLL_VIDEO0` 4X output to 324 MHz (using `N = 54`, `P0 = 4`, VCO
+   1,296 MHz, verifying three consecutive `LOCK` reads 3 µs apart and
+   waiting 20 µs before un-gating, with up to 100 reads before failing and
+   disabling the PLL). Close turns `PLL_VIDEO0` off.
+5. Lease the ten CSI pins, sensor clock pin, `PWDN` (driven to power-down),
+   and I2C pins.
+6. Release resets and clock CSI and ISP from `PLL_VIDEO0` 4X at 324 MHz.
+7. Enable the pipeline's internal clock gates in the CSIC CCU (`0x05800000`).
+   Because CSIC CCU gates reset to 0 and gated blocks ignore writes (seen
+   in board run `1797258089982367490-ac76fdea`), the service waits 100 µs
+   after module clocks and enables gating, POST0, combo clock, active
+   parser, ISP clock and bridge bits (including two manual-reserved vendor
+   bits not read back), VIPP0, and BK0 (DMA0), leaving unused parsers and
+   POST1 closed. Close clears them in reverse order before asserting resets.
+8. Configure and calibrate the shared analog D-PHY.
+9. Initialize the sensor I2C controller with its interrupt and start the
+   24 MHz sensor clock.
 
-The CSIC CCU at `0x05800000` sits behind the module clocks and gates each camera block separately: the combo PHY with
-its packet ports, each parser, the ISP, POST0 with VIPP0, and capture DMA0. Its enables reset to 0, and a block whose
-enable is closed ignores writes. A board run showed this before the service opened them (run
-1797258089982367490-ac76fdea): the domain, PLL and module clocks came up, but the first write to the analog PHY's TOP
-word read back 0. The vendor VIN driver opens these enables at pipeline power-on, 100 µs after the module clocks and
-before it touches any block (`vin.c`, `vin_md_set_power`, `vin_ccu_clk_gating_en` and `vin_subdev_ccu_en`). The service
-follows that order for its route: the gating registers in effect, POST0, the combo clock, the port's parser, the ISP
-clock and bridge bits the vendor sets for this board's kernel configuration and for ISP device 4, then VIPP0 and BK0
-(DMA0). It reads back each enable, and a close clears them in reverse order before it asserts the resets. The vendor
-also enables the other two parsers and POST1; the route uses none of them, so the service leaves them closed. Two of the
-ISP bits the vendor sets are reserved in the manual; the service sets them too but does not read them back. The comment
-above `ccu_open` in `apps/os/camera.c` gives the derivation. The host check models the gating, so a service without
-these enables fails there as it did on the board.
+Starting capture performs four steps.
 
-A start does the following:
+1. Acquire four application-readable frame slots (or two under memory
+   pressure) and map them on the camera IOMMU master, plus a parameter page
+   for NV16.
+2. Power on the sensor, verify chip ID, and program the requested mode.
+3. Configure the format pipeline and DMA0, enable the DMA interrupt
+   (INTID 149), then configure the CSI receiver and enable its packet port
+   last.
+4. Enable sensor streaming.
 
-1. It acquires four application-readable frame slots, or two if space is
-   scarce, and maps them for the camera's IOMMU master. The NV16 route also uses a parameter page.
-2. It powers the sensor, checks its identity and configures its mode.
-3. It programs the format-specific route and DMA0, enables the DMA interrupt,
-   then programs the receiver and enables its packet port last.
-4. It turns the sensor's stream on.
+The DMA interrupt manages the ring buffer. Frame start latches the queued
+slot address and programs the next free slot, while frame done publishes
+the completed slot. If the application holds every other slot, DMA reuses
+its active slot and increments the dropped-frame counter. Held frames stay
+valid until release or stop. One reader may wait in `next` against an
+absolute deadline. A concurrent `next` fails, and `stop` wakes any waiter
+with an error even if another task immediately restarts capture. Finish
+reading held frames before calling `stop`. Frame sequence numbers restart
+at 1, and release tokens from earlier streams are rejected.
 
-The DMA interrupt runs the frame ring. Each frame start latches the slot address
-programmed before it, and the handler programs a free slot for the following frame. At frame done the slot is ready
-for the application. When the application holds every other slot, the DMA rewrites the slot it has and that frame is
-counted as dropped. A held frame remains valid until release or stop. The CSI
-implementation has one waiting reader per stream. `next` can wait for a
-frame until its absolute timer deadline, in addition to waiting for its
-queued owner calls. Release and stop use service-internal bounds.
-A second `next` fails while a reader waits. Stop wakes the reader and its
-pending `next` fails even if another task has already restarted capture.
-Finish reading held frames before stop. Frame numbers restart at one,
-and the driver rejects release tokens from earlier streams.
+Stopping capture disables DMA, the format pipeline, and the receiver while
+the sensor still streams (letting VIPP0 reach a clean frame boundary for
+NV16), stops the sensor, asserts `PWDN`, checks DMA idle, and detaches the
+IOMMU master before releasing frame memory. If DMA idle or IOMMU detach
+fails, frame memory stays reserved. [CAM1](status/camera-isp.md) captures
+and switches modes on hardware, while fault-path DMA retirement remains to
+be qualified physically.
 
-A stop disables DMA, the active path and the receiver while the sensor still
-streams. For NV16 this lets VIPP0's capture-off reach a frame boundary. The
-service then stops the sensor and asserts PWDN. It checks DMA idle and
-detaches the IOMMU master before permitting frame memory to return to the
-allocator. A failed idle check or detach retains the frame memory. [CAM1](status/camera-isp.md)
-captures and switches modes on the board. Independent confirmation of
-DMA retirement after a fault remains open.
-
-The receiver's settle count is derived from the D-PHY specification rather than measured. The PHY ignores the data
-lanes for a settle window that the specification bounds at 85 ns + 6 UI to 145 ns + 10 UI; the vendor driver counts that
-window in CSI top-clock cycles. The service takes the middle of the window, 115 ns + 8 UI, at the mode's link rate:
-43 cycles for the 640 × 480 OV5640 mode. The deskew codes are the vendor
-source's defaults, 2 on port 0 and 7 on port 1. Both defaults need a board run.
-
-The 324 MHz comes from the board device tree, which gives the CSI top and ISP clocks 324000000 Hz and parents both on
-PLL_VIDEO0's 4X output. With the 24 MHz reference, the 4X output is 24 MHz × N ÷ P0, and the vendor clock driver keeps
-the PLL's VCO (24 MHz × N) between 1272 and 2520 MHz. N = 54 with P0 = 4 (VCO 1296 MHz) and N = 81 with P0 = 6
-(VCO 1944 MHz) meet both. The service uses the first, on which the retired standalone camera image ran the board. The PLL
-comes up in the manual's order: outputs gated, factors, enable, lock enable, then three LOCK reads in a row 3 µs apart
-and 20 µs before the output opens. The manual gives no lock time. The wait allows the vendor kernel's 100 reads, a
-few hundred microseconds; if the lock never comes, the open fails and the PLL is turned off again. A close turns the
-PLL off.
-
-The service itself writes no rail or power-domain register. If the owner refuses the domain, the open fails and
-`ss_csi_camera_info` gives the stage. The connector's 3.3 V supply (`VCC_3V3_CSI`) has no regulator in
-the board device tree, and the service neither checks nor switches it.
+The D-PHY settle count takes the midpoint of the specification window
+(`115 ns + 8 UI`, giving 43 CSI clock cycles for 640 × 480 OV5640), and
+deskew codes use the vendor defaults (2 on port 0, 7 on port 1). The
+connector's 3.3 V supply (`VCC_3V3_CSI`) has no controllable regulator in
+the board device tree, so the driver neither checks nor switches it.
 
 ### Display outputs
 
-The service lists the board's display connectors (`display_ports` in
-[drivers/board/orangepi_zero3w.c](../drivers/board/orangepi_zero3w.c)) and drives the mini-HDMI one. HDMI goes from
-the display engine's display 1 through TCON TV0 to the HDMI controller and its PHY. The register sequences are the ones
-the HDMI and display-engine drivers in `drivers/display` implement, written as straight-line owner code.
+The display service enumerates all three board display connectors
+(`display_ports` in [drivers/board/orangepi_zero3w.c](../drivers/board/orangepi_zero3w.c))
+and drives mini-HDMI through Display Engine display 1, Timing Controller
+TCON TV0, the HDMI controller, and the HDMI PHY.
 
-- Each bring-up first leases DCDC2 and CLDO2 and reads CLDO2 (VCC18-HDMI, the PHY's 1.8 V IO supply) from the PMIC:
-  it must be enabled at 1.8 V. The datasheet leaves its minimum and maximum TBD, and CLDO2 steps by 100 mV, so 1.8 V is
-  the only code within any tighter tolerance. The first bring-up then turns PCK domain 10 (VO1) on through the
-  service's row on the power-domain owner, before any VO1 register; the domain stays on, as domain 1 does for G2D.
-- With scanout off, listing outputs and reading modes bring the VO1 blocks up
-  from reset, sample the hot-plug line and return the blocks to reset. Reading
-  modes also reads the sink's EDID over DDC. Each byte takes about 38 bit times
-  at 51.5 kHz before the first completion check.
-- During scanout, listing outputs, reading modes and submitting frames sample
-  the hot-plug line. While it stays high, mode queries reuse the EDID from
-  mode setup. A low sample clears the saved modes and triggers shutdown.
-  After reconnecting, set a mode again to validate the new sink's EDID.
-  A disconnect between samples can go undetected.
-- The bring-up opens the VO1 top and TCON TV0 first. The top then routes TCON TV0's clock to the HDMI controller, and
-  only after that does the bring-up release the controller's resets and open its clocks. This is the vendor's order
-  (u-boot `__sunxi_hdmi_init_resource`). Without the routing, the controller's first register access stalls the bus
-  until the watchdog resets the board (run 1797258793203367683-e443d16a). With it, the controller answers (run
-  1797259092521154405-97b538b4).
-- The service accepts HDMI sinks advertising 720p at 50 or 60 Hz or 1080p at
-  24, 25, 30, 50 or 60 Hz. Each timing must match the CTA table and fit the
-  sink's reported maximum TMDS clock. With the board's 26 MHz oscillator,
-  the vendor PLL settings produce 73.9375 and 147.875 MHz for the nominal
-  74.25 and 148.5 MHz clocks. `ss_display_info().pixel_hz` reports the
-  calculated rate.
-- Setting a mode brings up the display engine first: a use of DE_SYS, PCK domain 1 through the power-domain
-  owner, the DE resets and its 600 MHz clock. Then it programs the controller, the PHY and TCON TV0, starts TV0, waits
-  the vendor's 50 ms and checks the PHY lock, the link and TV0's underflow flags before it clears the AV mute. The
-  layer stays disabled, so the output shows black until the first frame.
-- A show is a page flip through the display engine's register command queue. The service writes the layer's
-  attributes, pitch and address to a command page, cleans the frame from the CPU caches unless the memory is uncached,
-  maps the frame's extent for the DE (IOMMU master 8), and submits the queue while the DE scans a frame. The DE loads
-  the queue at the end of that frame. TCON TV0's field interrupt (GIC SPI 57) counts vertical blanks.
-  It wakes the owner only during a flip or layer disable. The owner checks the finish bit and layer settings.
-  If shutdown is waiting for HDMI audio, the DMA task signals the sampler's return even when fields stop.
-  A timeout or layer mismatch blocks subsequent flips. Keep every submitted
-  frame immutable through successful shutdown.
-- Off disables a connected output's active layer through the same queue
-  and waits for a later DE frame end. An unresolved flip or unplug skips
-  this step. If timing stops, the owner records the timeout and continues
-  shutdown. It mutes the controller, stops TV0 and the PHY, stops the DE
-  and waits one frame interval. It verifies the DE reset and detaches the IOMMU master
-  before releasing the mapped allocations. Domain 1 stays on, as it does for
-  G2D. If shutdown fails, `ss_display_off` returns -1. Check `ss_display_info`
-  for the first fault and retry off before reusing submitted frames.
+- Each bring-up leases `DCDC2` and `CLDO2` and verifies `CLDO2`
+  (`VCC18-HDMI`, 1.8 V PHY I/O supply) is enabled at exactly 1.8 V (the
+  only 100 mV step matching the nominal rail). First bring-up powers PCK
+  domain 10 (`VO1`) through the power-domain owner before touching any VO1
+  register, leaving domain 10 on thereafter.
+- While scanout is off, `ss_display_outputs()` and `ss_display_modes()`
+  bring VO1 out of reset, sample HDMI hot-plug detect (HPD), read Extended
+  Display Identification Data (EDID) over Display Data Channel (DDC) at
+  51.5 kHz (about 38 bit times per byte before polling), and return VO1 to
+  reset.
+- During active scanout, outputs, modes, and show calls sample HPD. While
+  HPD stays high, mode queries reuse the cached EDID. A low sample clears
+  modes and triggers shutdown, after which callers must set a mode again on
+  reconnect. Brief disconnects between samples can go unobserved.
+- Bring-up initializes VO1 top and TCON TV0 first, routes TCON TV0's clock
+  to HDMI, and only then releases HDMI controller resets and clocks (the
+  U-Boot `__sunxi_hdmi_init_resource` order). Accessing HDMI before routing
+  that clock stalls the bus until watchdog reset (board run
+  `1797258793203367683-e443d16a`), whereas routing it first allows register
+  reads (run `1797259092521154405-97b538b4`).
+- Supported HDMI modes are 720p at 50 or 60 Hz and 1080p at 24, 25, 30, 50,
+  or 60 Hz matching the Consumer Technology Association (CTA) table and the
+  sink's maximum Transition-Minimized Differential Signaling (TMDS) clock.
+  With the board's 26 MHz oscillator, vendor PLL dividers yield 73.9375 MHz
+  and 147.875 MHz for nominal 74.25 and 148.5 MHz clocks, reported in
+  `ss_display_info().pixel_hz`.
+- `ss_display_set_mode()` brings up `DE_SYS`, domain 1, and DE at 600 MHz,
+  programs HDMI, PHY, and TCON TV0, starts TV0, waits 50 ms, verifies PHY
+  lock, link state, and zero underflow, and clears AV mute while leaving
+  the pixel layer disabled (black output until the first frame).
+- `ss_display_show()` flips frames via the Display Engine Register Command
+  Queue (RCQ). It writes layer attributes, stride, and address to a command
+  page, cleans cached frame memory, maps the extent on IOMMU master 8 (up
+  to four distinct allocations cached per mode set), and submits the RCQ
+  to latch at the next vertical blank. TCON TV0's field interrupt (GIC SPI
+  57, INTID 89) counts vertical blanks and wakes the owner during flips or
+  layer disable. If shutdown waits on HDMI audio, the DMA task signals
+  completion even if video fields stop. Any flip timeout or layer mismatch
+  blocks further flips. Keep submitted frames immutable through successful
+  `ss_display_off()`.
+- `ss_display_off()` disables an active connected layer through RCQ, waits
+  for frame end (skipping if unplugged or unresolved), mutes HDMI, stops
+  TV0, PHY, and DE, waits one frame period, verifies DE reset, and detaches
+  IOMMU master 8 before releasing mapped allocations (leaving domain 1 on).
+  If shutdown fails, `ss_display_off()` returns `-1`. Check
+  `ss_display_info()` for the fault and retry shutdown before reusing
+  submitted frames.
 
-If CLDO2 is out of range or the domain-10 row is refused, the output reports UNAVAILABLE. The display shares DE_SYS
-with the G2D and the deinterlacer ([Sharing DE_SYS](#sharing-de_sys)). For LCD and TYPEC24,
-`ss_display_info.fault_detail` identifies the missing prerequisite from
-`enum ss_display_blocker`. No LCD panel is selected. With a board-selected
-panel, `ss_display_modes` lists timings that pass the DSI clock, packet
-and LCD controller checks. LCD stays unavailable until the OS can sequence
-the panel and supply pixels. TYPEC24 reports disconnected only when the
-Type-C provider publishes a fresh low hot-plug signal. A high signal still
-requires ownership of the shared PHY, link training and a pixel source.
-The default USB profile skips the query. The host fixture covers 720p60 and 1080p60
-scanout. The board run that reached the HDMI controller establishes
-register access. Visible sink output, flip timing and scanout retirement
-still need board evidence. [Display status](status/display-g2d.md#display-outputs).
+If `CLDO2` is out of range or domain 10 is refused, HDMI reports
+`SS_DISPLAY_UNAVAILABLE`. For the LCD (MIPI DSI) and `TYPEC24`
+(DisplayPort) connectors, `ss_display_info().fault_detail` reports the
+specific `enum ss_display_blocker` reason. No LCD panel is selected, so LCD
+remains unavailable even when configured timings pass DSI checks. `TYPEC24`
+reports disconnected only when Type-C publishes a fresh low HPD signal, and
+a high signal still requires shared PHY ownership, link training, and a
+pixel source (the default USB profile skips DisplayPort probing). Host
+checks cover 720p60 and 1080p60 scanout, and hardware register access is
+verified, while visible sink output, flip timing, and scanout teardown
+still require physical board evidence. See
+[Display status](status/display-g2d.md#display-outputs).

@@ -1,9 +1,14 @@
 # Retired: Returning OS capture on I2S0
 
-This design described I2S0 capture in the returning OS lifetime, tested by the deleted `audio-returning` fixture. It was retired on 2026-12-13 with the session. The OS has one lifetime, run until stopped; capture is the I2S service of the OS image ([I2S](../i2s.md)).
+This design described Inter-IC Sound 0 (I2S0) audio capture in the retired
+returning-OS lifetime tested by the deleted `audio-returning` fixture. It
+was retired on 2026-12-13. Every OS image now runs until stopped, and audio
+capture is provided by the integrated OS I2S service ([I2S](../i2s.md)).
 
-The design as it stood, which the runs in [docs/evidence/audio.jsonl](../evidence/audio.jsonl) cite by this path, is in Git history at `docs/history/os-i2s-return-20261213.md`.
+The archived design cited by runs in
+[docs/evidence/audio.jsonl](../evidence/audio.jsonl) remains in Git history
+at `docs/history/os-i2s-return-20261213.md`.
 
-Sections the records cite:
+Evidence records link to the section anchor preserved below.
 
 - <a id="vendor-sequence-and-os-handoff"></a>vendor-sequence-and-os-handoff

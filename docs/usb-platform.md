@@ -1,261 +1,83 @@
 # Cold USB0 device preparation
 
-The USB platform driver initializes the A733 USB0 reference, device bus clock,
-reset, PHY setting and device route. It finishes with the controller detached,
-interrupt generation disabled and all sixteen internal DMA channels inactive.
-Source comparison, sanitized host composition and native instruction checks
-pass. Physical clocks, PHY behavior, connector power and recovery remain
-unqualified.
+The USB0 platform driver (`drivers/usb/a733_usb_platform.c`) prepares the Allwinner A733 USB0 clock reference, device bus clock, resets, physical-layer transceiver (`PHY`) tuning, and device-mode route. It finishes with the controller detached from the host, interrupt generation disabled, and all sixteen internal Direct Memory Access (`DMA`) channels inactive. In the integrated OS image, `apps/os/usb0.c` invokes this driver through `platform/a733/native_usb.c` before starting the TinyUSB device stack. Source verification, sanitized host composition, native instruction checks, and board OS boots all exercise this path, while standalone cold-clock and `PHY` electrical calibration remain unqualified.
 
-This is cold initialization of the USB0 device hardware under admitted upstream
-conditions. It requires established supplies and fabric clocks. It does not
-replace the inherited-clock adapter used by the existing [USB runtime](usb.md).
-Connecting that runtime requires an adapter that adopts the retained owner and
-avoids repeating clock/reset initialization outside the shared registry.
+This driver performs full local USB0 block initialization under admitted upstream power and fabric clocks. The separate standalone diagnostic target (`a733-usb-runtime` in [docs/usb.md](usb.md)) still uses the simpler inherited-clock helper in `drivers/usb/a733_usb.c`.
 
 ## Board routing constrains the roles
 
-The [V1.2 schematic](https://drive.google.com/file/d/1layhtSvMpQo-z_iMJjNfNVvhPhObpsvW/view),
-sheet 11, connects USB0 to the power-input Type-C socket. Both configuration
-channel pins have fixed 5.1 kΩ sink resistors. VBUS connects directly to the
-board's VCC-5V supply. This socket has no software-controlled VBUS source or
-configuration-channel role switch. The driver admits only a device session
-with externally established power and cable ownership.
+The [Orange Pi Zero 3W V1.2 schematic](https://drive.google.com/file/d/1layhtSvMpQo-z_iMJjNfNVvhPhObpsvW/view) (sheet 11) connects USB0 to `TYPEC16`, the power-input Type-C connector. Both Configuration Channel (`CC`) pins carry fixed 5.1 kΩ sink pull-down resistors, and connector `VBUS` wires directly to board `VCC-5V`. Because `TYPEC16` has neither a software-controlled `VBUS` switch nor a `CC` role controller, USB0 operates exclusively in device role under externally supplied power and cable ownership.
 
-The separate Type-C/DisplayPort socket carries USB2 and the combo-PHY lanes.
-Its FUSB302 controller uses S_TWI1; a SY6280 switch controls VBUS through
-TYPEC_EN, mapped to PL8 in the board description. That route requires its own
-Type-C, power, orientation and USB2/DWC3 drivers. Sheet 10 shows USB1 data pins
-without a connector net; a usable physical route remains to be established.
+The second Type-C connector, `TYPEC24`, carries USB2 and the `COMB0` SuperSpeed/DisplayPort lanes. Its `FUSB302` controller sits on `S_TWI1`, and a `SY6280` load switch gates `VBUS` from General-Purpose Input/Output (`GPIO`) pin `PL8` (`TYPEC_EN`). Those functions use the separate [Type-C power](typec.md) and [USB2 host](usb2-host.md) drivers. Sheet 10 leaves USB1 data pins unconnected on this board revision, so USB1 has no exposed connector route.
 
-The SoC's host capabilities remain in scope. USB0 host mode cannot be qualified
-by treating the fixed-sink socket as a switchable source. USB1 EHCI/OHCI and
-USB2 host/device/OTG operation require separate implementations and physical
-routes. Publishing the common USB0/1 reference does not establish USB1 PHY or
-controller operation.
+USB0 host mode cannot be qualified on the fixed-sink `TYPEC16` socket, and USB1 EHCI/OHCI or USB2 device/OTG roles require separate drivers and physical routes. Publishing the shared `USB01_REF` clock does not establish USB1 `PHY` or controller operation.
 
 ## Ownership precedes every register access
 
-The driver acquires an exclusive USB0 scope from the common clock registry.
-That scope covers the device, EHCI/OHCI companions, shared PHY and role writers.
-It also reserves fabric and selected parent clocks against retuning. The common
-register mutex serializes writes to shared register words.
+Before touching hardware, the driver acquires an exclusive `USB0` clock lease (`A733_CLOCK_USB0`) and an exclusive `USB01_REF` lease (`A733_CLOCK_USB01_REF`) from the shared clock registry (`drivers/clock/a733_clock_leases.c`). The `USB0` scope covers the device controller, EHCI/OHCI companion bits, shared `PHY`, and role controls. The driver also holds shared leases on `FABRIC`, `REF`, `OSC`, and (when any fabric parent uses it) `PERI0` so no other owner retunes upstream clocks during preparation. The platform register mutex serializes writes to shared register words.
 
-The start has one form, whatever state it finds USB0 in. It first records the
-USB0, USB1 and reference words and resets USB0's own block: the device, EHCI
-and OHCI resets are asserted, then their bus gates, the PHY reset and the USB0
-clock gate are turned off. After a 1 ms hold it checks the cold baseline and
-initializes the reference. A card boot finds the block already cold; a FEL
-launch finds the ROM's device running (see below).
+Startup uses one uniform sequence regardless of prior USB0 state. First, `BLOCK_RESET` records the inherited values of Clock Control Unit (`CCU`) registers `0x1300`, `0x1304`, `0x1308`, `0x130c`, and `0x1340` into `found[]`, asserts USB0's device, EHCI, and OHCI resets, gates their buses off, asserts the `PHY` reset, and gates the USB0 clock off. After a 1 ms hold, `BASELINE` verifies that USB0 and USB1 local gates and resets are inactive and checks upstream fabric clocks. A microSD card boot finds USB0 already cold, while a boot-ROM recovery (`FEL`) launch hands over a running device that `BLOCK_RESET` returns to the same cold state.
 
-Reference initialization acquires exclusive USB01_REF and verifies that both
-ports have their bus gates disabled and resets asserted. Native port
-users reserve this parent through the registry. The external authority must
-exclude remote firmware and other consumers that the registry cannot observe.
-Reference initialization selects selector1 DCXO for a 24 MHz DCXO and
-SYS_CLK24M for 19.2 or 26 MHz DCXO. Final verification requires the chosen
-selector and gate unchanged; selector1 also requires DCXO to remain 24 MHz.
+Reference initialization disables `CCU+0x1340`, selects selector 1 (raw `DCXO`) when the crystal oscillator runs at 24 MHz or selector 0 (`SYS_CLK24M`) when `DCXO` runs at 19.2 MHz or 26 MHz, and re-enables the reference. Because USB1 shares `USB01_REF`, the driver holds `USB01_REF` exclusively until final verification passes, then calls `a733_clock_publish_stable` to replace its exclusive lease atomically with a shared `USB01_REF` lease while keeping `USB0` exclusive. That replacement issues a new clock token and invalidates the old one, allowing a future USB1 owner to acquire its own local scope.
 
-After final readback, reference initialization atomically replaces its exclusive
-parent scope with a shared reservation. The new token retains USB0 ownership;
-the previous token becomes invalid. USB1 may then acquire its own local scope.
-A consumer must adopt the new token before accessing USB0.
-
-An initialized object is bound to its address and refuses byte copies before
-callbacks or atomic operations. Completed polls authenticate the retained token
-and registry health. They do not repeat hardware observations. The operation
-deadline bounds initialization; it does not release completed ownership.
+An initialized `struct a733_usb_platform` binds to its own address (`self`) and rejects copied structs. Once preparation finishes (`COMPLETE`), subsequent health polls validate the retained clock token and registry health without repeating hardware register reads.
 
 ## Native sequence and admission
 
-The native adapter permits only the addresses and fields used by this device
-profile. PMIC, watchdog, host, DMA start, controller register and upstream
-fabric writes are refused. USB0's own resets may be asserted and its gates
-turned off (the block reset); only the PHY reset and the device reset and bus
-gate may be released or opened again. The checks are in
-`a733_usb_platform_native_write` (`drivers/usb/a733_usb_platform_native.c`).
-Every consumer of the provider reaches it through that function: gpu-display, hdmi-audio and
-npu-convolution call it directly, and the usb-returning and other
-`a733_native_usb` images through `platform/a733/native_usb.c`. All accesses
-use Device mappings and full-system barriers.
+Every native OS register access passes through `a733_usb_platform_native_read` and `a733_usb_platform_native_write` (`drivers/usb/a733_usb_platform_native.c`), called via `platform/a733/native_usb.c`. The write guard permits only the exact addresses and bit masks listed below, refusing Power Management Integrated Circuit (`PMIC`), watchdog, host, `DMA` start, and fabric writes. During `BLOCK_RESET`, any of USB0's own resets may be asserted and gates turned off, whereas only the `PHY` reset (`CCU+0x1300` bit 30) and the device reset and bus gate (`CCU+0x1304` bits 24 and 8) may be released or enabled again. Every access uses Device-nGnRnE page mappings and full-system data synchronization barriers (`dsb sy`).
 
 | Register | Operation |
 | --- | --- |
-| CCU `0x1304`, `0x1300` | Block reset: assert USB0's device, EHCI and OHCI resets, gate their buses, assert the PHY reset and gate the USB0 clock; hold 1 ms |
-| CCU `0x1340` | Disable the common reference, select a 24 MHz source, enable it; preserve other fields |
-| CCU `0x1304` | Deassert USB0 device reset, then enable its bus gate; preserve host controls |
-| USB0 `0x410` | Clear PHY loopback and SIDDQ; set external VBUS-valid under admitted sink-session ownership |
-| CCU `0x1300` | Deassert USB0 PHY reset; preserve the OHCI clock and selector |
-| USB0 `0x420` | Select the device controller's PHY route |
-| USB0 `0x418` | Apply the board's `phy_range=0x188`, encoded as `0x806` under mask `0xf3f` |
-| USB0 `0x400` | Force device ID and valid VBUS; write zero to W1C edge-status bits `0x70` |
+| `CCU+0x1304`, `CCU+0x1300` | Block reset asserting USB0 device, EHCI, and OHCI resets, gating their buses, asserting `PHY` reset, and gating the USB0 clock, held for 1 ms |
+| `CCU+0x1340` | Disable `USB01_REF`, select a 24 MHz source (selector 0 `SYS_CLK24M` or selector 1 24 MHz `DCXO`), and enable it while preserving other fields |
+| `CCU+0x1304` | Deassert USB0 device reset (bit 24), then enable its bus gate (bit 8) while preserving host fields |
+| `USB0+0x410` | Clear `PHY` loopback and `SIDDQ` (bits 7 and 3) and set external `VBUS`-valid (bit 5) under admitted sink ownership |
+| `CCU+0x1300` | Deassert USB0 `PHY` reset (bit 30) while preserving OHCI clock and selector bits |
+| `USB0+0x420` | Select the device controller's `PHY` route (bit 0) |
+| `USB0+0x418` | Apply board `phy_range=0x188` encoded as `0x806` (`TXVREF=8`, `RISE=0`, `PREEMP=2`, `RES=1`) under mask `0xf3f` |
+| `USB0+0x400` | Force device ID and valid `VBUS` (bits 15:12) while writing zero to write-one-to-clear (`W1C`) edge-status bits `0x70` |
 
-CCU is at `0x02002000`; USB0 is at `0x04100000`. The source sequence waits
-10 μs after reference enable and 40 μs after device bus enable before PHY
-programming. Polling returns while these absolute counter deadlines are pending.
-There is no busy wait or additional assumed PHY delay.
+`CCU` sits at `0x02002000` and `USB0` sits at `0x04100000`. The driver sleeps on absolute counter deadlines for 10 µs after enabling `USB01_REF` and 40 µs after enabling the device bus gate, adding 1 µs to protect against floored microsecond sampling. Each poll issues at most one register write and returns `A733_USB_PLATFORM_PENDING` during waits, with no busy-wait loops.
 
-Before PHY programming and at final verification, the driver checks soft-connect,
-host request/mode controls, endpoint and USB interrupt enables, DMA interrupt
-enables, all sixteen DMA start bits, and the interface-status register's edge
-interrupt enables. Readback preserves pending W1C flags. These observations do
-not prove completion of previously accepted external memory transactions.
+Both before `PHY` setup (`CORE_CHECK`) and at final verification (`VERIFY`), the driver checks that soft-connect (`USB0+0x40` bit 6), `HOSTREQ` (bit 9), `HOSTMODE` (bit 10), endpoint and USB interrupt enables (`0x48`, `0x50`), `DMA` interrupt enables (`0x500`), all sixteen internal `DMA` channel start bits (`0x540 + 16n` bit 31), and interface-status edge interrupt enables (`0x400` bits 3:0) are all clear while preserving pending `W1C` flags.
 
-Upstream admission checks AHB, NSI and MBUS selectors and rates, MSI_LITE2 gate
-and resets at CCU `0x5a4`, USB_SYS at `0x5c0`, and MSI_LITE2 MBUS at `0x5e0`.
-It decodes the detected DCXO rate and requires enabled, stable DCXO and exact
-24 MHz PLL_REF, with selected PERI0 outputs checked when used.
-The corresponding FABRIC scope remains shared; this driver never changes those
-global controls. Complete cold fabric initialization is separate required work.
+Upstream admission checks `AHB` (`CCU+0x500`), `NSI` (`CCU+0x580`), and `MBUS` (`CCU+0x588`) selectors and rates, `MSI_LITE2` gate and resets (`CCU+0x5a4`), `USB_SYS` (`CCU+0x5c0` bit 9), and `MSI_LITE2` `MBUS` (`CCU+0x5e0` bit 31). It decodes the active `DCXO` frequency, confirms an exact 24 MHz `PLL_REF`, and verifies any `PERI0` branch used by the fabric. The `FABRIC` lease stays shared and the driver never alters global fabric registers.
 
-The platform authority must hold the USB supplies, connector session, reset and
-security permissions throughout the operation. USB0 GIC INTIDs 188, 189 and 190
-must be disabled without pending or active interrupts or an executing ISR.
-Actual rail, interrupt, external-DMA exclusion and independent-recovery bindings
-remain required. The driver does not guess PMIC voltages or count authorization
-callbacks as physical evidence.
-
-A failed observation, write, deadline or token check retains ownership. An
-uncertain register operation also retains the register mutex. If registry fault
-retention is busy, later polls retry only that metadata operation. Terminal
-fault polls issue no callbacks or MMIO. There is no release API until a device
-binding can establish complete shutdown and drain.
+Platform startup must hold USB power supplies, sink-session authority, and security permissions throughout, with USB0 Generic Interrupt Controller (`GIC`) `INTID`s 188, 189, and 190 initially disabled and inactive. On any failed read, write, value check, deadline, or token check, the driver records the first failure in `struct a733_usb_failure` (distinguishing momentary metadata `BUSY` with no `MMIO` from actual I/O faults), calls `block_off()` to assert USB0's resets and gate its clocks off without touching shared `USB01_REF`, and permanently retains its clock token and (if held) register mutex.
 
 ## A FEL launch hands over the ROM's running device
 
-After a FEL launch the boot ROM's recovery-mode driver still owns USB0: CCU
-`0x1300` reads `0x40000000`, `0x1304` reads `0x01000100`, the reference
-`0x1340` reads `0x80000000`, and the packed word at USB0+0x40 reads
-`0x00029940` (soft-connect, SESSION, valid VBUS, B-device, endpoint index 2).
-The block reset records these words (`found` in the provider) and resets the
-block, so the host sees a disconnect and the start continues as from a card
-boot. An earlier start mode took the ROM's device over in place: it checked
-the controller, masked its interrupts, removed soft-connect with a PCTL byte
-store, waited 150 ms and reset only the device; its design is kept in
-[USB0 takeover](designs/usb-session-takeover.md).
+When an image boots through the Allwinner `FEL` recovery loader, the boot ROM's USB0 device driver is still active. At entry, `CCU+0x1300` reads `0x40000000`, `CCU+0x1304` reads `0x01000100`, `CCU+0x1340` reads `0x80000000`, and the packed word at `USB0+0x40` reads `0x00029940` (soft-connect, `SESSION`, valid `VBUS`, B-device, endpoint index 2). `BLOCK_RESET` records those inherited words and resets USB0, causing the development host to observe a clean disconnect before TinyUSB re-enumerates the OS device. An earlier in-place takeover design (deleted on 2026-12-14) is archived in [USB0 takeover](designs/usb-session-takeover.md) because older evidence records reference it.
 
-Resetting USB0 is safe only if no USB DMA is in flight. The provenance below
-shows that the matched ROM moves USB0 data by PIO, so its FEL session leaves no
-internal USB DMA running. Completion of external DMAC work after storage or
-DDR initialization is a separate question, as before.
+Resetting USB0 in place is safe only when no USB `DMA` transfer is active. The ROM provenance below confirms that the matched boot ROM transfers USB0 data strictly by Programmed Input/Output (`PIO`), leaving no internal USB `DMA` running. Completion of external `DMAC` transfers from earlier storage or DRAM initialization remains an independent requirement.
 
 ## ROM transfer provenance
 
-The captured secure ROM under `rom-copy-20261016-084055/` has SHA-256
-`a8e31821e8a1611d75867825914c58373c732742cb8f2235e8168c1d7e93b5aa` and
-covers addresses `0` through `0x10fff`. Its FEL dispatcher loads `0x17000`
-at `0x2580` and branches through the `MOV pc,r0` instruction at `0x1061c`.
-The capture therefore does not contain the USB/FEL implementation.
+The captured secure ROM (`rom-copy-20261016-084055/`, SHA-256 `a8e31821e8a1611d75867825914c58373c732742cb8f2235e8168c1d7e93b5aa`) covers `0x0` through `0x10fff`. Its `FEL` dispatcher loads `0x17000` at `0x2580` and branches through `MOV pc, r0` at `0x1061c`, so the USB `FEL` implementation resides in the nonsecure ROM.
 
-The separately pinned nonsecure-ROM reference occupies `0x17000` through
-`0x21fff` and has SHA-256
-`95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169`.
-The following offsets apply only after the target's complete nonsecure-ROM
-capture matches that hash. At offset `0x850c`, the mode function reads the
-word at `0xf355c`; zero selects USB0, while nonzero selects the separate USB3
-implementation. Main dispatch at offsets `0x5a8` through `0x5bc` and transfer
-dispatch at `0x27f0` through `0x2838` use that selection.
+The pinned nonsecure ROM spans `0x17000` through `0x21fff` with SHA-256 `95be69c916846a8259578565f3193a6b9ab0625294d5374f3dc6c2f667fc6169`. The following offsets apply only after a board's full nonsecure-ROM capture matches that digest. At offset `0x850c`, the mode selector reads `0xf355c`, where zero selects USB0 and nonzero selects USB3. Main dispatch (`0x5a8`–`0x5bc`) and transfer dispatch (`0x27f0`–`0x2838`) follow that flag.
 
-For USB0, receive processing calls the CPU FIFO-copy helper at offset `0x1de4`;
-its byte loop reads a fixed FIFO address and stores to CPU memory at `0x1e38`
-and `0x1e3c`. Word and halfword variants perform the same transfer at `0x1e70`
-and `0x1e84`. Transmit processing calls the helper at `0x1ed8`, whose loop
-loads CPU memory and writes a fixed FIFO address at `0x1f30` and `0x1f34`.
-The ordinary FEL read/write commands reach these helpers through transfer
-submission at `0x27e0`. Endpoint initialization at `0x18f0` writes CSR constants
-with DMA request enable clear. Execute processing sends its acknowledgment at
-`0x3118`, waits for TX packet-ready to clear at `0x312c`, and calls the target
-at `0x3134`. This path preserves the USB controller. These anchors support a
-PIO handoff for the matched implementation and reviewed FEL command history;
-they do not establish the effects of arbitrary executed payloads.
+For USB0, receive processing calls the CPU FIFO-copy helper at `0x1de4` (byte loop at `0x1e38`/`0x1e3c`, word and halfword variants at `0x1e70`/`0x1e84`), and transmit processing calls `0x1ed8` (loop at `0x1f30`/`0x1f34`). Standard `FEL` read and write commands submit through `0x27e0`. Endpoint setup at `0x18f0` writes control-status constants with `DMA` request enable clear. Execute processing sends its acknowledgment at `0x3118`, waits for transmit packet-ready to clear at `0x312c`, and branches to the payload at `0x3134` while leaving USB0 intact. These anchors confirm a `PIO`-only handoff for the matched ROM and reviewed `FEL` command sequences, without proving the behavior of unreviewed payloads.
 
-Prior storage and DDR operations need separate external DMA evidence. The
-captured secure boot path can call storage dispatch at `0xbd0` before entering
-FEL. Its DMA disable helper at `0x1090` clears channel controls without polling
-the DMA status register. The pinned DDR wrapper calls board initialization at
-`0x48fad` and DRAM initialization at `0x49bdd`; the wrapper model substitutes
-both calls and cannot establish their DMA effects. The A733 manual section
-13.1.7.3 defines external DMAC status at `0x04601030`: bit 31 reports a nonempty
-MBUS FIFO, and bits 15 through 0 report busy channels. Observing those fields
-clear, channel enables clear and writer exclusion supplies concrete current
-state evidence after the DMAC clock/reset access conditions are admitted.
-It does not follow from a host authority boolean.
+Prior storage or DRAM boot steps require separate external `DMA` verification. The secure boot path can call storage dispatch (`0xbd0`) before entering `FEL`, and its disable helper (`0x1090`) clears channel enables without polling `DMAC` status. The pinned DRAM wrapper calls board setup (`0x48fad`) and DRAM training (`0x49bdd`), whose `DMA` activity a host model cannot establish. A733 user manual section 13.1.7.3 places external `DMAC` status at `0x04601030` (bit 31 nonempty `MBUS` FIFO, bits 15:0 busy channels), so checking those fields clear with channel enables off establishes current external `DMAC` quiescence once `DMAC` clocks are admitted.
 
-The second board's returning capture on port `3-3` matches both ROM hashes
-above, and the subsequently read mode word at `0xf355c` is zero. The record is
-`second-board-20261018-3-3/rom-usb-capture/runtime/session.json`. Independent
-hash comparisons and byte comparisons confirm the captured ROM identities
-and exact restoration of the DDR buffer and 128-byte helper workspace.
-Detailed findings and input identities are preserved in
-`usb-rom-handoff-20261018-native/rom-provenance.json`.
+The returning ROM capture on board port `3-3` (`second-board-20261018-3-3/rom-usb-capture/runtime/session.json`, provenance in `usb-rom-handoff-20261018-native/rom-provenance.json`) matches both ROM SHA-256 digests above with mode word `0xf355c` equal to zero, confirming exact restoration of the DDR buffer and 128-byte helper workspace.
 
-Normal USB0 entry calls offset `0xa20`: offset `0x948` asserts the device reset
-and disables its gate, `0x9a8` asserts PHY reset, and `0x968` deasserts the device
-reset and enables the gate. PHY and endpoint PIO setup follows at `0x1cf0`.
-This initialization and the selected USB0 transfer loop do not program internal
-DMA channels. They create no undrained internal USB DMA during ordinary FEL
-reads, writes and execute acknowledgments. The existing native checks of all
-sixteen channel start bits therefore supply the smallest current internal DMA
-state check for this recorded, trusted PIO history. A previous unreviewed payload
-that enabled USB DMA would require its own completion evidence; a clear start
-bit would not establish its drain. The matched PIO path does not establish
-external DMAC completion after storage or DDR initialization.
+Normal ROM USB0 entry (`0xa20`) asserts device reset and disables its gate (`0x948`), asserts `PHY` reset (`0x9a8`), deasserts device reset and enables the gate (`0x968`), and configures `PHY` and `PIO` endpoints (`0x1cf0`). Because no internal USB `DMA` channel is programmed during `FEL` transfers, verifying all sixteen internal `DMA` start bits clear is the minimal current-state check for a reviewed `PIO` session.
 
 ## Sources and focused evidence
 
-The pinned [A733 kernel source](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f)
-supplies the CCU fields, device-tree clock bindings, USB0 reset/PHY sequence,
-register definitions and sixteen-channel DMA layout. The relevant USB files are
-`sunxi_udc_board.c`, `sunxi_udc_dma.h`, `usbc.c`, `usbc_phy.c`, `usbc_dev.c` and
-`sunxi_usb_bsp.h`. The A733 user manual supplies clock routing and register
-semantics. Its USB3 interface-status register is a separate block; USB0's W1C
-mask comes from the USB0 source definitions.
+The pinned [A733 kernel source](https://github.com/orangepi-xunlong/linux-orangepi/tree/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f) supplies the `CCU` fields, device-tree clock bindings, USB0 reset and `PHY` programming, register map, and sixteen-channel `DMA` layout across `sunxi_udc_board.c`, `sunxi_udc_dma.h`, `usbc.c`, `usbc_phy.c`, `usbc_dev.c`, and `sunxi_usb_bsp.h`. The A733 user manual supplies clock routing and register semantics, while USB0's `W1C` mask comes from the USB0 source definitions because the manual's interface-status register belongs to USB3.
 
-Downloaded references and hashes are under
-`~/.cache/sunstoneos/sources/usb-platform/`. Evidence is under
-`~/.cache/sunstoneos/evidence/usb-platform-20261016/`. The sanitized composition
-passed in `batch2`; native adapter execution passed in `native-followup` using
-the same reviewed runtime inputs. The latter reused the successful host and
-source checks after correcting the linker's command-line option.
-
-The checks execute the published PHY encoding function, exercise ownership and
-failure paths with modeled registers, and run native MMIO guards in Unicorn.
-They preserve exact executables, sources, commands and logs. No USB application,
-mimus workload, board operation or performance benchmark was repeated.
-
-## Bounded native observation and return
-
-The finite USB diagnostic (deleted on 2026-12-13) composed the existing
-PMIC and USB providers with the accepted returning FreeRTOS platform. It observes
-one complete PIO response within a fixed window, parks PMIC work, masks controller
-interrupt generation, detaches, and verifies quiescence before the monitor enters
-the source-backed forced-FEL initialization path. Every resource stays retained
-through reset. Observation expiry reports a controlled negative; it does not
-establish a successful transfer. One supervised image returned status 1 before
-TinyUSB initialization; its original report omitted the failing platform stage
-and write history. The provider now preserves the first failed predicate and
-separates no-access metadata BUSY from I/O failure. It retries only polls without
-a successful write; partial write/reset state stays retained. Focused software
-checks pass. The corrected image remains physically unqualified and requires
-fresh admission after the failed lifetime's cold recovery.
+Downloaded references remain cached under `~/.cache/sunstoneos/sources/usb-platform/`, and archived host composition and Unicorn native-guard evidence remain under `~/.cache/sunstoneos/evidence/usb-platform-20261016/` (`batch2` and `native-followup`). Those host checks execute the `PHY` encoding function, ownership and fault paths against modeled registers, and native `MMIO` write guards under Unicorn.
 
 ## USB supplies
 
-USB0, the USB2 host and the Type-C controller read the PMIC outputs they run on
-and write none. Each checks every output with one function,
-`a733_usb_supply_ok` (`include/a733_usb_supply.h`), against what the output's
-consumers are specified for. Where a source publishes a range, the check uses
-it; where none is published, the check uses the typical value rather than a
-margin of our own:
+USB0 (`platform/a733/native_usb.c`), the USB2 host (`drivers/usb/a733_usb2_platform.c`), and the Type-C controller (`platform/a733/typec_native.c`) read their shared `PMIC` outputs through `a733_usb_supply_ok` (`include/a733_usb_supply.h`) and never write `PMIC` registers. Each check enforces the published datasheet range where one exists, or the published typical voltage where minimum and maximum limits are unpublished.
 
-- DCDC1 and DC1SW2 feed VCC33-USB, VCC33-18-USB and VCC-PL (also the FUSB302's
-  VDD). Check: 3.3 V. The A733 datasheet V0.93 gives these 3.3 V typical in
-  table 5-2, with minimum and maximum TBD. The FUSB302 data sheet Rev. 2 gives
-  3.0 to 5.5 V.
-- ELDO6 feeds VDD08-USB. Check: 0.744 to 0.88 V (table 5-1). DCDC9 is ELDO6's
-  input, so it must be above ELDO6.
-- CLDO5 feeds AVDD-H-COMB0. Check: 1.8 V typical.
-- DCDC2 feeds VDD-COMB0. Check: 0.8 V typical.
+- `DCDC1` and `DC1SW2` supply `VCC33-USB`, `VCC33-18-USB`, and `VCC-PL` (including `FUSB302` `VDD`). The check requires 3.3 V, matching the A733 datasheet V0.93 table 5-2 typical value (3.3 V) and the `FUSB302` Rev. 2 operating range (3.0–5.5 V).
+- `ELDO6` supplies `VDD08-USB` and must lie within 0.744–0.88 V (datasheet table 5-1). `DCDC9` feeds `ELDO6` and must read strictly above `ELDO6`.
+- `CLDO5` supplies `AVDD-H-COMB0` (combo `PHY` analog supply) and must read 1.8 V typical.
+- `DCDC2` supplies `VDD-COMB0` (checked in SuperSpeed mode) and must read 0.8 V typical.
 
-The boards hand over DCDC9 at 1.24 V and ELDO6 at 0.8 V (register `0x1a` =
-`0xc8` and `0x3f` = `0x0c`, docs/power.md).
+USB0 checks the four rails it depends on (`DCDC1`, `DC1SW2`, `DCDC9`, and `ELDO6`). On both boards, boot firmware hands over `DCDC9` at 1.24 V (`0x1a = 0xc8`) and `ELDO6` at 0.8 V (`0x3f = 0x0c`), as documented in [docs/power.md](power.md).

@@ -1,122 +1,76 @@
 # USB keyboard and mouse input
 
-Port 3-1 [delivered press and release events](status/usb.md) from a direct
-keyboard and enumerated a keyboard through a hub. Input through the hub,
-physical hotplug and electrical timing remain unverified. TinyUSB enumerates
-the interfaces and runs interrupt transfers. The USB owner task decodes the
-report descriptor and copies of completed reports.
+Universal Serial Bus (USB) Human Interface Device (HID) keyboards and mice run under the single USB owner task on FreeRTOS. On board port `3-1`, a directly attached boot keyboard [delivered press and release events](status/usb.md) and a keyboard enumerated behind a USB2 hub. Input traffic through a hub, physical hotplug, mice, and electrical timing remain unverified on hardware. TinyUSB enumerates HID interfaces and drives interrupt IN transfers. The USB owner task parses each interface's HID report descriptor (`drivers/usb/host/hid.c`), decodes completed reports, and publishes transitions to the application kit.
 
-The interface in `include/sunstone_usb_hid.h` accepts caller-owned state and a
-synchronous event callback. The callback receives keyboard usages, button
-changes, relative X/Y/wheel motion and interface attachment changes. Keyboard
-usages are USB HID usage-page-7 numbers; modifiers use usages 224 through 231.
-The decoder emits changes once and leaves key repeat to its consumer.
-Attachment and detachment events carry capability bits for keyboard and pointer
-input. The consumer must copy each event before returning and must report queue
-overflow explicitly. Callbacks must not reenter the decoder.
+## Application API and example
+
+Applications read discrete keyboard and pointer events through `include/sunstone_app.h` using `ss_input_open`, `ss_input_event`, and `ss_input_dropped`. One application consumer owns the input queue. Call `ss_input_open(events)` once with a power-of-two capacity up to `2^31`, sized for the peak report rate multiplied by the longest interval between reads. The queue comes from the memory ledger and persists until the operating system (OS) stops. `ss_input_open` returns `1` on success (including a repeat call with the same depth) and `-1` on refusal. Events arriving before open are dropped.
+
+`ss_input_event` copies the oldest queued `struct ss_input_event` and returns `1`. When no event is waiting, it returns `0` while any input device stays attached, `SS_USB_NO_DEVICE` if no input device has attached yet, `SS_USB_HOST_FAILED` if the USB host failed, or `-1` after the last input device disconnects or before `ss_input_open`. Track held keys and buttons by `event.attachment`. If an interface detaches, the queue discards its unread presses and motion while delivering queued release events under the old attachment number with cleared button and modifier masks. If the queue fills, incoming events (including releases) are dropped and counted by `ss_input_dropped`.
+
+```c
+#include "sunstone_app.h"
+
+void read_input_loop(void)
+{
+    if (ss_input_open(64) != 1) ss_fail(1);
+    for (;;) {
+        struct ss_input_event ev;
+        int r = ss_input_event(&ev);
+        if (r == 1) {
+            /* Handle SS_INPUT_KEY (ev.usage, ev.value, ev.modifiers)
+             * or SS_INPUT_POINTER (ev.x, ev.y, ev.wheel, ev.buttons). */
+        } else if (r == 0 || r == SS_USB_NO_DEVICE) {
+            ss_usb_wait(10000);
+        } else {
+            break;
+        }
+    }
+}
+```
+
+The legacy `ss_key_report` mailbox remains available for applications that consume raw eight-byte boot snapshots. It preserves the first unread snapshot while each keyboard interface retains its newest pending snapshot. As the reader consumes the mailbox, the USB owner publishes pending snapshots in sequence order. Detach invalidates unread snapshots for that attachment while letting a reader finish copying a snapshot it already claimed. Prefer `ss_input_event` for new code because it handles arbitrary report descriptors and mice alongside keyboards.
+
+## Decoder interface inside the USB owner
+
+The internal decoder interface in `include/sunstone_usb_hid.h` accepts caller-owned `struct sunstone_usb_hid` state and a synchronous `sunstone_hid_emit` callback running on the USB owner task. The callback receives `SUNSTONE_HID_ATTACH`, `SUNSTONE_HID_KEY`, `SUNSTONE_HID_BUTTON`, `SUNSTONE_HID_MOTION`, and `SUNSTONE_HID_DETACH` events. Keyboard usages follow USB HID Usage Page 7, with modifier keys mapped to usages 224 through 231 (`0xe0` through `0xe7`). The decoder emits state transitions once and leaves key repeat to the consumer. Attach and detach events carry `SUNSTONE_HID_KEYBOARD` and `SUNSTONE_HID_POINTER` capability flags. Callbacks must copy each event before returning, report queue overflow explicitly, and avoid reentering the decoder.
 
 ## Report protocol and state ownership
 
-Boot keyboards and three-byte boot mice work through their report descriptors.
-TinyUSB must select Report protocol before mounting a boot-capable interface:
-call `tuh_hid_set_default_protocol(HID_PROTOCOL_REPORT)` before enumeration.
-TinyUSB's default Boot protocol would make a report-ID descriptor disagree with
-the received bytes. A failed protocol change must prevent decoder admission.
+Boot keyboards and three-byte boot mice work through their standard HID report descriptors. TinyUSB must switch boot-capable interfaces to Report protocol before mounting by calling `tuh_hid_set_default_protocol(HID_PROTOCOL_REPORT)` prior to enumeration. Leaving TinyUSB in its default Boot protocol would cause a report-ID descriptor to disagree with the received wire layout. A failed protocol switch blocks decoder admission.
 
-TinyUSB assigns each HID interface a bus-wide instance number. The host
-reserves one decoder record per shared non-control endpoint, up to 255
-records because TinyUSB reserves instance 255 for failed lookups. The
-default image has 255 records. Other classes share the endpoint pool.
-The device descriptor parser and TinyUSB accept interface numbers 0 to 31.
+TinyUSB assigns each mounted HID interface a bus-wide `uint8_t` instance number and reserves `255` (`UINT8_MAX`) for lookup failure. The host therefore reserves one decoder record per shared non-control endpoint up to 255 records (`A733_XHCI_HID_INTERFACES` in `include/a733_xhci.h`), which evaluates to 255 in the default 127-device image. Other USB classes share the same non-control endpoint pool. Both the device descriptor parser and TinyUSB accept interface numbers 0 through 31.
 
-Each mounted interface binds its USB address, TinyUSB instance and nonzero
-attachment generation. The transport supplies a distinct generation when an
-address or interface is reused. Reports and detach operations with another
-generation are refused. A generation check supplements the transport's DMA
-completion and session checks; it cannot establish hardware quiescence.
+Each mounted interface binds its USB bus address, TinyUSB instance, and nonzero attachment generation. The transport assigns a fresh generation whenever an address or interface is reused, and the decoder refuses reports or detach calls with a mismatched generation. This generation guard supplements transport Direct Memory Access (DMA) completion and session checks without replacing hardware quiescence proof.
 
-Parsing a report first computes its complete replacement state. Malformed or
-short input publishes no events and preserves held keys and buttons. Keyboard
-rollover reports also preserve state and return a separate result. Reports with
-different IDs retain independent held states. The decoder publishes the union,
-so releasing one report ID cannot release a key still held by another.
-Detachment releases every held key and button before publishing the detach
-event. The decoder retains the parsed layout and owns its receive buffer.
+When decoding a report, `sunstone_usb_hid_report` computes the full replacement state before emitting any event. Short or malformed reports publish nothing and leave held keys and buttons unchanged. Keyboard rollover reports (`0x01` ErrorRollOver) also preserve held state and return `2`. On a valid update, the decoder emits ordinary key releases first, modifier transitions next, and new ordinary key presses last so six-key rollover slots vacate cleanly. Reports with distinct report IDs maintain independent held bitmaps and publish their union, preventing one report ID from releasing a key still held by another. On unmount, the decoder emits releases for every held key and button before emitting `SUNSTONE_HID_DETACH`.
 
 ## Report descriptors size decoder storage
 
-The parser supports short HID items, global Push/Pop, nested
-collections, report IDs, explicit usage lists and usage ranges. Keyboard arrays
-and variable bitmaps are supported, including modifier bits and bitmap reports
-that represent many simultaneously held keys. Mouse input supports variable
-buttons and signed relative X, Y and wheel fields, including packed 12-bit axes.
-The parser skips fields in other application collections while preserving their
-input offsets and report IDs.
+The descriptor parser supports short HID items, global Push and Pop stacks, nested collections, report IDs, explicit usage lists, and usage ranges. Keyboard input supports both selector arrays and variable bitmaps, including modifier fields and n-key rollover bitmaps. Mouse input supports variable buttons and signed relative X, Y, and wheel axes, including packed 12-bit fields. Fields belonging to other application collections are skipped while preserving byte and bit offsets and report IDs.
 
-The decoder allocates report records, input fields, explicit usages and
-temporary parser stacks as it reads the descriptor. It derives the receive
-buffer from the longest input report, including the report-ID byte when
-present. TinyUSB fetches the descriptor length declared by the interface and
-requires that length in the completed transfer. Its enumeration buffer and the
-xHCI bounce extent bound the descriptor and report transfers respectively.
-A report that exceeds the admitted transfer size prevents the decoder from
-mounting that interface.
+During `sunstone_usb_hid_mount`, the decoder allocates report records, input fields, explicit usage tables, and temporary parser stacks from cached kernel ledger memory (`apps/os/usb-service.c` and `drivers/usb/host/hid.c`), sizing its receive buffer from the longest declared input report plus the report-ID byte when numbered. TinyUSB requests the exact descriptor length declared by the interface and the transport requires that full byte count before passing the descriptor onward. Truncated replies stay refused with their control state retained so leftover bytes from an earlier enumeration cannot complete a descriptor. TinyUSB's enumeration buffer and the eXtensible Host Controller Interface (xHCI) 4 KiB bounce extent bound descriptor and report transfer sizes. An interface whose longest input report exceeds `input_limit` fails to mount.
 
-Each field has at most 32 bits per element. The event interface represents
-keys through usage 255 and up to 32 mouse buttons. Consumer controls,
-horizontal pan, absolute pointers, LEDs and output reports have no event API.
-The parser rejects long items, usage delimiters and mouse arrays.
-After attachment, report decoding uses the allocated state without allocating.
-The host revokes the controller's bounced transfer destinations before
-releasing the report buffer on detach.
+Each decoded field holds at most 32 bits per element. The event API represents keyboard usages 0 through 255 and up to 32 mouse buttons. Consumer control pages, horizontal pan, absolute pointers, light-emitting diode (LED) states, and output reports have no event API. The parser rejects long items, usage delimiters, and mouse arrays. After mount completes, report decoding performs no dynamic allocation. On detach, the host revokes controller bounce destinations before freeing the interface's report buffer.
 
-## Host evidence
+## Host evidence and remaining hardware checks
 
-The generic host check runs the TinyUSB class, descriptor decoder and xHCI
-driver against a controller model. It receives an ordinary keyboard report and
-a 67-byte report described by a descriptor over 1 KiB with nine report IDs.
-That descriptor contains more than 48 fields, 33 explicit usages in one
-input item, nested collections and five consecutive global Push items.
-The ledger check exercises allocation and initialization failures and verifies
-that the class unmount callback preserves the report buffer until device close.
+Host test suites compile the actual TinyUSB HID class, descriptor decoder, xHCI driver, and OS service under AddressSanitizer and UndefinedBehaviorSanitizer.
 
-Public Wireshark recordings supply independent descriptor and traffic evidence:
+- `checks/usb-generic-host.py` tests a standard keyboard report and a 67-byte report governed by a descriptor exceeding 1 KiB with 9 report IDs, more than 48 fields, 33 explicit usages in one item, nested collections, and 5 consecutive global Push items.
+- `checks/usb-hid-ledger.py` checks cached parser allocation, initialization failure paths, and preservation of the report buffer until device close across 1 and 127 enabled slots.
+- The transport adapter regression covers every truncated HID report descriptor length alongside exact completion.
+- `checks/usb-keyboard-client.py` tests two keyboards, unplug, address reuse, and concurrent mailbox reads under AddressSanitizer, UndefinedBehaviorSanitizer, and ThreadSanitizer.
+- `checks/app-usb-service.c` tests `ss_input_event` detach handling with a second keyboard or mouse attached, interface reuse, and queue overflow.
+
+Public Wireshark captures supply independent descriptor and report replay checks.
 
 | Recording | Descriptor | Captured reports | Decoder result |
 | --- | --- | --- | --- |
-| Microsoft keyboard | Packet 20, 60 bytes | 211 | 18 key changes and attachment/detachment |
-| Logitech receiver keyboard | Packet 22, 59 bytes | 106 idle reports | Attachment/detachment; no captured key press |
-| Logitech receiver mouse | Packet 29, 148 bytes | 128 | 128 motion events and attachment/detachment |
+| Microsoft keyboard | Packet 20, 60 bytes | 211 | 18 key changes with attachment and detachment |
+| Logitech receiver keyboard | Packet 22, 59 bytes | 106 idle reports | Attachment and detachment with no captured key press |
+| Logitech receiver mouse | Packet 29, 148 bytes | 128 | 128 motion events with attachment and detachment |
 
-The replay check extracts descriptors by pairing USB control requests and
-completions. It compares every resulting event with a separate decoder of the
-recorded fixed report layouts. The receiver mouse uses report ID 2 and packed
-12-bit signed axes. Raw captures and extracted fixtures remain outside tracked
-source. [The source record](usb-hid-sources.json) identifies their download URLs,
-hashes, descriptor packets and redistribution limits.
+The replay fixture extracts each descriptor by pairing USB control requests with completions and compares every emitted event against an independent fixed-layout decoder. The Logitech receiver mouse uses report ID 2 and packed 12-bit signed axes. Raw captures stay outside tracked source and are pinned by URL, SHA-256 digest, packet number, and license limits in [usb-hid-sources.json](usb-hid-sources.json).
 
-The transport requires the complete advertised HID report descriptor before
-passing it to TinyUSB. A short reply is refused while its control state stays
-retained; bytes left by an earlier enumeration cannot complete the descriptor.
-The adapter regression covers every short length and exact completion.
-
-The legacy `ss_key_report` API preserves the first unread snapshot.
-Each keyboard interface also retains its latest pending snapshot. The USB
-owner publishes pending snapshots in sequence order as the reader frees
-the mailbox. An update replaces only its own interface's pending snapshot.
-Detach invalidates unread snapshots from that attachment. A reader that
-already claimed a snapshot can finish copying it.
-Use `ss_input_event` for individual transitions. Track held keys and buttons
-by attachment ID. After unplug, the queue discards pending presses and
-motion from that attachment and delivers queued releases under its old ID.
-The last disconnect returns `-1` once those releases are consumed. If the
-queue filled, `ss_input_dropped` can reveal lost events, including releases.
-
-The [mailbox check](../checks/usb-keyboard-client.py) exercises two keyboards,
-unplug, address reuse and concurrent reads under AddressSanitizer and
-UndefinedBehaviorSanitizer.
-
-The [input queue check](../checks/app-usb-service.c) covers unplug with a
-second keyboard or mouse attached, interface reuse and overflow. Hardware
-checks remain for held-key and held-button release on unplug, reuse of an
-address with a new generation, transfer failures and combined receivers.
+Physical board checks remain open for mouse input, hub-attached keyboard traffic, held-key and held-button release during unplug, bus address reuse with a new generation, transfer errors, and combined keyboard-mouse receivers.

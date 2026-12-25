@@ -1,320 +1,93 @@
 # TYPEC24 host power and DisplayPort negotiation
 
-The FUSB302 and SY6280 on the Orange Pi Zero 3W control attachment and VBUS
-for the exposed TYPEC24 connector. The OS is a USB2 data host and supplies
-default USB power (500 mA). It can offer 5 V at up to 1.2 A to a USB Power
-Delivery (PD) sink on a qualified supply. DisplayPort uses a separate profile.
-The physical USB runs used default power. Both PD profiles need hardware tests.
-See [USB evidence](status/usb.md#evidence).
+The `FUSB302` Type-C controller and `SY6280` load switch on the Orange Pi Zero 3W manage cable attachment, orientation, and `VBUS` (USB bus power) on the exposed `TYPEC24` connector. By default, SunstoneOS operates `TYPEC24` as a USB 2.0 data host supplying standard USB power (5 V at 500 mA). On a supply qualified for higher current, the same driver can offer 5 V at up to 1.2 A to a USB Power Delivery (`PD`) sink. DisplayPort alternate-mode negotiation uses a separate opt-in profile. All physical board USB runs to date used default 500 mA power. Both the 6 W `PD` profile and the DisplayPort profile have host-model coverage only and still require physical board qualification. See [USB evidence](status/usb.md#evidence).
 
-The implementation uses the shared byte I2C engine on S_TWI1, the native pin
-manager, common clock and rail leases, and read-only PMIC snapshots. It performs
-actual controller and GPIO operations. It does not supply successful electrical
-observations through application callbacks.
+In the OS image, the Type-C subsystem is implemented in `drivers/usb/a733_typec.c`, `drivers/usb/a733_typec_pd.c`, and `platform/a733/typec_native.c`, with interrupt and deadline waits in `apps/os/typec-wait.h`. It uses the shared byte Inter-Integrated Circuit (`I2C`) engine on `S_TWI1`, the native pin manager, common clock and rail leases, and read-only Power Management Integrated Circuit (`PMIC`) snapshots. Software performs real controller and General-Purpose Input/Output (`GPIO`) operations and never uses synthetic callbacks for voltage or current claims.
 
 ## Board and source constraints
 
-The board schematic revision 1.2, sheet 11, connects FUSB302MPX at seven-bit
-address `0x22` to S_TWI1 on PL12/PL13, function 3. PL9 observes its active-low,
-open-drain interrupt. PL8 enables the SY6280 switch with a high output. The
-switch connects VCC5V to VBUS_TYPEC; its enable has a 100 kΩ pulldown.
-TYPEC16 is a separate power-input/USB0 connector.
+The Orange Pi Zero 3W schematic (revision 1.2, sheet 11) connects the `FUSB302MPX` at seven-bit `I2C` address `0x22` to `S_TWI1` on pins `PL12` and `PL13` (function 3). Pin `PL9` receives its active-low, open-drain interrupt (`INT_N`). Pin `PL8` drives the `SY6280` load switch active-high to connect board `VCC5V` to `VBUS_TYPEC`, with a 100 kΩ pulldown keeping the switch off when undriven. `TYPEC16` is a separate fixed-sink connector that carries board power input and the USB0 device link.
 
-The [SY6280 data sheet](https://www.silergy.com/zh/download/downloadFile?ftype=note&id=4369&type=product#page=7) revision 1.0E distinguishes two parts. SY6280 discharges
-its output when disabled; SY6280A does not. Both block reverse current while
-disabled. The 4.7 kΩ current-setting resistor gives a nominal limit near 1.45 A,
-which does not establish the board's available power budget. The admitted image
-must identify the populated part, qualify discharge and reverse blocking, and
-establish a 4.75–5.50 V source capable of at least 500 mA.
+The [SY6280 data sheet](https://www.silergy.com/zh/download/downloadFile?ftype=note&id=4369&type=product#page=7) (revision 1.0E) distinguishes two variants. The `SY6280` actively discharges its output when disabled, whereas the `SY6280A` leaves the output undischarged. Both block reverse current while disabled. The board's 4.7 kΩ current-setting resistor yields a nominal switch limit near 1.45 A, which does not establish the board's usable power budget under load. Electrical admission must confirm the populated part, verify discharge and reverse blocking, and confirm a 4.75–5.50 V supply capable of at least 500 mA.
 
-The [FUSB302 data sheet](https://www.onsemi.com/download/data-sheet/pdf/fusb302-d.pdf),
-revision 2, defines MEASURE register `0x04` with VBUS selection in bit 6 and the
-six-bit threshold code in bits 5:0. The pinned Linux header shifts those fields
-incorrectly. This implementation follows the primary data sheet. Its code-zero
-VBUS threshold is nominally 420 mV; the electrical table gives no minimum or
-maximum accuracy. Admission therefore requires a qualified upper threshold no
-greater than the USB Type-C vSafe0V limit of 800 mV. VBUSOK alone cannot establish
-that limit or an accurately regulated 5 V output.
+The [FUSB302 data sheet](https://www.onsemi.com/download/data-sheet/pdf/fusb302-d.pdf) (revision 2) places `VBUS` measurement selection in bit 6 of `MEASURE` register `0x04` and the six-bit threshold code in bits 5:0. The pinned Linux header shifts those fields incorrectly, so this driver follows the primary data sheet. Code zero selects a nominal 420 mV `VBUS` threshold, and the electrical table specifies no tolerance band. Admission therefore requires the actual upper threshold to stay at or below the USB Type-C `vSafe0V` bound of 800 mV. The `VBUSOK` comparator alone confirms neither `vSafe0V` nor a regulated 5 V output.
 
-The same data sheet defines source polling, CC pull-ups, comparator selection,
-latched comparator-change status, VBUS status, and interrupt masks. The code uses
-the published Linux driver's default-current CC thresholds: code 4 for Ra and
-code 38 for the Rd/open boundary, with a 100 µs settling interval after a
-measurement change. CC means configuration channel; Rd identifies a sink
-termination, and Ra identifies a cable termination. The provider accepts one Rd with the other pin open, or Rd on
-both pins for a USB 2.0 debug accessory. The OS also accepts Rd with Ra on
-the other pin in either orientation with either USB2 power setting.
-The D+/D− path leaves VCONN off (USB Type-C 2.0 tables 4-4 and 4-10).
-The Rd/Rd accessory has no unique PD wire and stays at default power.
-A device that needs VCONN cannot rely
-on this path. Ra on both pins never authorizes VBUS.
+USB Type-C detects a connected partner by placing a pull-up (`Rp`) on the source's Configuration Channel (`CC1` and `CC2`) pins and sensing the partner's pull-down resistors. A sink presents `Rd`, an active cable or accessory presents `Ra`, and an unused pin reads open. Following the `FUSB302` data sheet and the published Linux driver's default-current thresholds, the driver uses `MEASURE` code 4 for `Ra` and code 38 for the `Rd`/open boundary, waiting 100 µs for the comparator to settle after each change.
 
-The A733 manual section 18.11.7 gives S_TWI1 the TWI0 register map at
-`0x07084000`. Its R_CCU word `0x0701019c` uses gate bit 1 and reset bit 17.
-S_TWI0's additional PMU registers are absent from the S_TWI1 map and are never
-probed. The native adapter accepts APBS1 with divider 1 and either source 0
-or source 4. Manual section 4.2.5.3 and the pinned CCU driver identify source 0
-as raw DCXO and source 4 as the normalized 24 MHz reference. Under its
-OSC/APBS1/REF leases, the provider verifies the selected reference against the
-oscillator and clock registers and derives the I2C divider from that rate. It observes both local gate/reset bits clear, releases reset, enables the gate, and programs a source-derived divider
-at or below 100 kHz. Legacy, autonomous driver, DMA, FIFO and IRQ conditions
-must be inactive before transactions begin.
+- In USB 2.0 mode, the provider accepts one `Rd` with the other pin open, one `Rd` with `Ra` on the other pin (in either orientation, under either 500 mA or 1.2 A source settings), or `Rd` on both pins (a USB 2.0 debug accessory).
+- The USB 2.0 `D+`/`D−` path keeps `VCONN` (cable power) off, following USB Type-C 2.0 tables 4-4 and 4-10. An `Rd`/`Rd` debug accessory has no unique `CC` wire for `PD` messaging and stays at default 500 mA power.
+- Devices requiring `VCONN` cannot rely on this path. `Ra` on both pins never authorizes `VBUS`.
+
+The A733 user manual (section 18.11.7) assigns `S_TWI1` the `TWI0` register map at `0x07084000`, with its `R_CCU` clock gate in bit 1 and reset in bit 17 of `0x0701019c`. The extra `PMU` registers present on `S_TWI0` do not exist in `S_TWI1` and are never accessed. Under its shared `OSC`, `APBS1`, and `REF` leases, the native adapter inspects `APBS1` (`0x07010010`) and accepts either source 0 (raw `DCXO` oscillator) or source 4 (normalized 24 MHz `SYS_CLK24M`, manual section 4.2.5.3) with any divider value `M + 1` in bits 4:0. It verifies the selected reference against the oscillator and clock registers and derives a local `S_TWI1` divider at or below 100 kHz without changing `APBS1` or `S_TWI0`.
+
+Because a warm watchdog reset preserves the `R_CCU` domain and can leave `S_TWI1` clocked or leave the external `FUSB302` holding `SDA` low mid-byte, preparation first gates and resets `S_TWI1` (preserving `S_TWI0`), then releases reset and enables the gate. If `SDA` or `SCL` reads low after reset, `bus_clear()` clocks up to nine `SCL` pulses through the line-control register (`0x20`) followed by a `START` and `STOP` sequence (NXP UM10204 §3.1.16) to free the bus. Legacy, autonomous driver, Direct Memory Access (`DMA`), First-In First-Out (`FIFO`), and interrupt status fields must all read idle before transfers begin.
 
 ## Admission and ownership
 
-Construct one `a733_typec_native` before scheduling. Its address, configuration,
-provider tasks and shared managers remain private and immutable. The two tasks
-must be distinct: one runs `a733_typec_poll`, and the other runs
-`a733_typec_native_power_poll`. The PMIC provider uses its own existing task.
-All three use the same monotonic counter and shared lock services.
+The OS constructs one `a733_typec_native` instance before starting the FreeRTOS scheduler. Its address, configuration, task handles, and shared manager references stay fixed for the boot lifetime. Two distinct tasks on CPU0 own the hardware so that a stalled `I2C` transfer can never block power cutoff.
 
-The native path acquires exclusive S_TWI1 ownership and its dedicated controller
-mutex, separately from the PMIC's S_TWI0 mutex. Both controllers use the common
-register mutex for shared clock/reset words. It holds stable APBS1/REF/OSC,
-DCDC1/DC1SW2 rail leases, and PL8/9/12/13 pin leases. The rail ledger also reserves
-the aliases of DCDC1's voltage word. Actual PMIC reads must report both supplies
-enabled at 3.3 V. Their requests and rail borrows stay held. Pin acquisition
-requires an authenticated bank-L output-latch handoff and initially input or
-disabled functions. Mapping checks precede native S_TWI1 access.
+- `board-typec` runs `a733_typec_poll` and owns `S_TWI1` communication with the `FUSB302`.
+- `board-power` runs `a733_typec_native_power_poll` and owns `PL8` writes through the pin manager.
+- `board-pmic` runs in its own task and supplies read-only `PMIC` rail snapshots.
 
-The privileged image must establish electrical qualification, Device mappings,
-EL1 security access, stable pin-bank power, remote-controller exclusion and
-independent recovery from a stalled interconnect.
+All three tasks share the 24 MHz monotonic system counter and the platform lock services.
+
+During preparation, the native adapter acquires exclusive `S_TWI1` clock ownership and its dedicated `I2C1` mutex, kept separate from the `PMIC` owner's `S_TWI0` mutex. Shared clock and reset words still use the common register mutex. The adapter holds shared `APBS1`/`REF`/`OSC` clock leases, shared `DCDC1`/`DC1SW2` rail leases (whose ledger also protects aliases of `DCDC1`'s voltage register), and banked pin leases for `PL8`, `PL9`, `PL12`, and `PL13`. `PMIC` snapshots must confirm both `DCDC1` and `DC1SW2` enabled at 3.3 V (`include/a733_usb_supply.h`). Pin acquisition uses an authenticated bank-L output-latch handoff and primes `PL8` low immediately. Device-memory page-table mapping checks precede all `S_TWI1` and `R_CCU` accesses.
+
+The privileged boot image must establish electrical qualification, Device-nGnRnE page mappings, Exception Level 1 (`EL1`) security access, stable pin-bank power, exclusion of remote writers, and independent recovery from a stalled interconnect.
 
 ## Attachment and independent shutdown
 
-The provider first confirms the GPIO disable output, verifies the qualified FUSB302 device
-identity and initializes source-only toggling with VCONN and PD transmission off.
-Every interrupt source stays masked except I_TOGDONE, as in the Linux driver's
-`fusb302_init_interrupt()` and `fusb302_set_toggling()`. The provider sleeps
-until toggling stops on a result and INT_N falls. It then reads INTERRUPTA,
-which clears the interrupt, and the result in STATUS1A. After toggling stops it
-reads INTERRUPTA once more, so INT_N is high before VBUS can rise.
-For USB2 the provider selects one pull-up at a time while measuring each
-pin, as in Linux `fusb302_get_src_cc_status`. Both pull-ups stay on for the
-120 ms debounce interval. The active comparator detects an open contact
-during that interval. It cannot continuously distinguish Rd from Ra.
-A contact that opens before the debounce starts returns the provider to
-source toggling. The comparator-change interrupt latches while masked, so one read at the end of
-the 120 ms finds a change at any time in the window and restarts attachment.
-After debounce the provider confirms the original pair, reading the inactive
-pin first. It verifies low VBUS and checks both thresholds on the active pin
-before asking the GPIO owner to enable the switch.
+When the USB host service opens, the Type-C provider first confirms `PL8` is off, verifies the `FUSB302` device ID (`0x80`–`0x82`), issues a software reset (`SW_RES`, `0x0c` bit 0) with a 2 ms recovery wait followed by an ID re-read, and enables source-only toggling with `VCONN` and `PD` transmission disabled. Every `FUSB302` interrupt remains masked except `I_TOGDONE`, matching Linux `fusb302_init_interrupt()` and `fusb302_set_toggling()`.
 
-VBUS must rise within 275 ms. The provider reads STATUS0 every 5 ms until VBUSOK
-rises; each read renews the progress lease. If VBUS does not rise in that time, or the
-sink leaves before it does, the provider turns the switch off, waits up to 650 ms
-for VBUS to fall, resets the FUSB302 and looks for a sink again. No token names the
-attachment before VBUS is up, so the USB host does not see the failed attempt. The
-OS logs the first one. The GPIO task's own limit is 10 ms later, and ends the
-port for good if the provider has not acted. After VBUSOK the provider clears the interrupt registers
-and unmasks only the VBUSOK, comparator-change and overcurrent/temperature
-interrupts. Status reads do not clear them, so INT_N on PL9 stays low after any
-such change, and a low INT_N ends the attachment: the port turns off and starts again. Each attached poll samples
-INT_N. While it stays high, the provider refreshes the attachment every
-5 ms and reads STATUS0 and STATUS1 together every 50 ms. The token carries
-the provider, owner, generation, polarity, observation time and negotiated
-operating current. It expires after 10 ms. A short
-atomic publication lock and permanent revocation flag protect concurrent host
-snapshot/validation calls; the host never reads mutable service fields.
+When a sink appears, toggling stops and pulls `INT_N` low, waking the provider. The provider reads `INTERRUPTA` to clear the interrupt, inspects `STATUS1A` for the toggle outcome, turns toggling off, and reads `INTERRUPTA` again so `INT_N` returns high before `VBUS` can rise. In USB 2.0 mode, classification enables one pull-up at a time while measuring each pin (matching Linux `fusb302_get_src_cc_status`), because enabling both pull-ups can misread `Rd` as `Ra`. Both pull-ups remain enabled during the 120 ms debounce window while the active comparator watches for an open contact. Because `I_COMP_CHNG` latches even while masked, reading the interrupt register at the end of the 120 ms window detects any transient disconnect during debounce and restarts toggling. After debounce, the provider confirms the original pair (inactive pin first), checks that `VBUS` is below `vSafe0V`, re-verifies both `Ra` and `Rd` thresholds on the active pin, and only then requests `PL8` enable from `board-power`.
 
-Each provider poll records when it next needs one (`wait_until`) and whether
-INT_N carries the event it waits for (`wait_irq`). Holds that are minimums
-(comparator settle, debounce) end at their deadline. Waits on the GPIO task end
-on its notification. An I2C transfer in flight is polled again at once, with a
-task yield. A late poll does no harm, so the provider has no service-gap limit.
-While VBUS is on, the GPIO task drops it when the progress or attachment lease
-lapses, whatever the provider does. PL9 is an EINT at level low, on GPIOL's
-interrupt (INTID 230). In the OS image both tasks sleep on precise deadlines
-and that interrupt ([`typec-wait.h`](../apps/os/typec-wait.h)). In a modeled
-100 ms of attached monitoring, each task wakes 20 times, with 20 attachment
-refreshes. With an empty port neither task wakes. A restored one-tick loop
-wakes the GPIO task 99 times in either case. Physical scheduler latency remains
-unqualified.
+`VBUSOK` must rise within 275 ms (`RISE_US`). While waiting, the provider reads `STATUS0` every 5 ms (`A733_TYPEC_REFRESH_US`), renewing its progress lease on each state change. If `VBUSOK` fails to rise in time or the sink detaches during rise, the provider requests `PL8` off, waits up to 650 ms (`FALL_US`) for `VBUSOK` to clear, resets the `FUSB302`, and resumes source toggling. No attachment token is published before `VBUSOK` asserts, so the USB host receives no failed attempt, and the OS logs the first retry milestone. The separate `board-power` task enforces a lease limit 10 ms past the 275 ms rise deadline and permanently stops the port if the provider stalls.
 
-The GPIO task checks deadlines renewed only by real provider
-progress and attachment observations. Host activity never extends them. While
-VBUS is on or commanded, it sleeps until the earlier of the two leases expires;
-otherwise it waits for a command, GPIO readiness or a stop
-request. A revocation while VBUS is on therefore takes effect within one lease,
-at most 10 ms, or at the provider's next refresh, at most 5 ms. Expiry or
-failure closes host admission permanently. The GPIO task lowers PL8
-independently of the I2C task and continues even when that task retains the
-S_TWI1 mutex.
+Once `VBUSOK` asserts, the provider clears pending interrupt registers and unmasks only `VBUSOK`, comparator-change, and overcurrent/overtemperature interrupts. Status reads do not clear those latched interrupts, so `INT_N` on `PL9` stays low if any of them fires, immediately triggering disconnect handling. While attached and `INT_N` stays high, the provider samples `PL9` and refreshes the published attachment token every 5 ms, and reads `STATUS0` and `STATUS1` together every 50 ms (`A733_TYPEC_STATUS_US`, half the 100 ms Type-C debounce window) as an extra check against a stuck interrupt line. Each published `a733_typec_token` records the provider pointer, owner, generation, cable polarity (`1` for `CC1`, `2` for `CC2`), observation timestamp, and negotiated `PD` current (`pd_ma`). A token expires after 10 ms (`A733_TYPEC_FRESH_US`). A short atomic publication lock and a permanent revocation flag serialize concurrent `a733_typec_snapshot` and `a733_typec_validate` calls so the USB host never reads mutable provider state.
 
-Ordinary metadata or pin-lock contention before effects leaves shutdown pending
-for at most 5 ms. A return of `-1` revokes host admission but does not terminate
-that pending power task. Actual authority loss, uncertain pin writes, clock
-failure or an exhausted shutdown deadline requires independent system recovery;
-software then cannot claim that VBUS is off. An already-observed low GPIO output
-can acknowledge another shutdown request without another hardware write.
+Each `a733_typec_poll` call outputs the next wake time (`wait_until`) and whether `INT_N` carries the awaited event (`wait_irq`). Minimum holds such as comparator settling and debounce sleep until their exact deadline. Requests to `board-power` wake on its task notification. While an `I2C` byte is shifting on the wire (`A733_TWI_WAIT` or `A733_TWI_BEGIN`), `apps/os/typec-wait.h` sleeps for one `I2C` byte time (about 90 µs at 100 kHz) to avoid spinning on CPU0, and yields immediately when the next byte is ready to write or complete. Because late provider polls only lengthen minimum waits while `board-power` independently enforces the 10 ms `VBUS` leases, the provider task needs no separate service-gap limit. `PL9` is configured as a level-low external interrupt (`EINT`) on `GPIOL` (Generic Interrupt Controller `INTID` 230). In the OS image, both tasks sleep on precise counter deadlines and `INTID` 230. In a modeled 100 ms attached window, each task wakes 20 times for 20 refreshes, and with an empty port neither task wakes, whereas a one-tick polling loop wakes `board-power` 99 times in either case. Physical scheduler wake latency on this path remains unqualified.
 
-After successful GPIO shutdown, the I2C task attempts a bounded low-VBUS
-observation if its bus remains usable. A retained bus prevents that observation,
-so discharge remains uncertain even if the GPIO task confirmed PL8 low. Every
-clock, rail, pin, PMIC request and bus reservation remains held. There is no
-resource release after a failure or the stop.
+The `board-power` task checks two independent deadlines renewed only by real provider progress and fresh attachment observations. USB host traffic never extends them. While `VBUS` is enabled or commanded, `board-power` sleeps until the earlier deadline expires. Otherwise it waits for a command, GPIO readiness, or a stop request. Revocation while `VBUS` is on therefore takes effect within at most 10 ms (one lease) or at the next 5 ms provider refresh. Expiry or failure permanently closes host admission, and `board-power` drives `PL8` low even if `board-typec` still holds the `S_TWI1` mutex.
+
+Momentary metadata or pin-lock contention retries every 50 µs (`POWER_RETRY_US`) and leaves a shutdown pending for at most 5 ms. Returning `-1` revokes host admission while keeping `board-power` alive to finish driving `PL8` low. Actual authority loss, uncertain pin writes, clock failure, or an expired shutdown deadline requires independent system recovery, because software can no longer guarantee that `VBUS` is off. An already-confirmed low `PL8` output acknowledges repeated shutdown requests without issuing another hardware write.
+
+After `PL8` is confirmed low, `board-typec` attempts a bounded `VBUS` discharge check if `S_TWI1` remains usable. A retained or faulted `I2C` bus prevents that check, leaving discharge state uncertain (`A733_TYPEC_UNCERTAIN`) even when `PL8` is low. On a fault, `block_off()` clears and stops the `I2C` bus if a transfer was in flight before gating and resetting `S_TWI1`, and all clock, rail, pin, and bus leases stay retained. During a clean OS stop (`a733_typec_native_provider_stop_poll`), the provider drains any active `I2C` transfer, turns off `VBUS`, confirms discharge, reaps its two `PMIC` supply requests so the `PMIC` owner can stop cleanly, gates and resets `S_TWI1`, and releases its banked pin lease.
 
 ## A sink that leaves frees the port for the next
 
-When the sink leaves, its CC line opens and INT_N falls. The provider reads the
-status registers, withdraws its token, has the GPIO task turn VBUS off, waits up
-to 650 ms for VBUS to fall, resets the FUSB302 and looks for a sink again. The
-same happens when VBUS falls under load. The next attachment starts from the
-beginning: its own classification, debounce, orientation and low-VBUS check.
-VBUS that stays high with the switch off is driven by something else, and ends
-the port for good. An overtemperature or overcurrent report from the FUSB302
-does too.
+When a sink detaches, its `CC` line opens and pulls `INT_N` low. The provider reads `STATUS0` and `STATUS1`, withdraws its published token, directs `board-power` to disable `PL8`, waits up to 650 ms for `VBUSOK` to fall, resets the `FUSB302`, and resumes source toggling. A `VBUS` drop under load follows the same path. The next device goes through full classification, 120 ms debounce, orientation selection, and low-`VBUS` verification from scratch. `VBUS` remaining high while `PL8` is off indicates an external voltage source and permanently faults the port. An overtemperature or overcurrent report in `STATUS1` permanently faults the port as well.
 
-The USB host does not end with the attachment. Its controller needs the first
-attachment to start and runs from then on, so a device that leaves is a
-disconnect on the root port.
+The USB2 host controller outlives individual attachments. It starts once on the first valid Type-C attachment and stays running until OS stop or a fatal Type-C fault, so an unplugged peripheral appears as a normal root-port disconnect.
 
 ## Bounded PD and DisplayPort profile
 
-The [board device tree](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-zero3w.dts#L2612-L2623)
-lists 500 mA and 1.2 A at 5 V. For the 6 W profile configure
-`-DSUNSTONE_USB_PD_6W_QUALIFIED=ON` only on a system where measured VBUS
-settles to 4.75–5.25 V within 100 ms of VBUSOK and stays in range at 1.2 A
-under simultaneous board load. Include the input supply and cables in that
-check. This option asserts those conditions. The FUSB302 cannot measure them.
+The [board device tree](https://github.com/orangepi-xunlong/linux-orangepi/blob/2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f/arch/arm64/boot/dts/allwinner/sun60i-a733-orangepi-zero3w.dts#L2612-L2623) lists 500 mA and 1.2 A source capabilities at 5 V. Enable `-DSUNSTONE_USB_PD_6W_QUALIFIED=ON` only on a hardware setup whose measured `VBUS` settles within 4.75–5.25 V inside 100 ms of `VBUSOK` and stays within that band at 1.2 A under concurrent board load, including the board's power supply and cables. That build option declares those electrical facts, because the `FUSB302` cannot measure voltage accuracy or load current.
 
-USB2 offers one fixed 5 V, 1.2 A object. The sink must explicitly request
-power. Default Rp stays in effect until the sink acknowledges PS_RDY.
-The source then selects the Type-C 1.5 A signal as required during the
-contract. The sink is still bound by the contract. The CC token's `pd_ma`
-reports the agreed operating current in mA, or zero without a contract.
-It cannot measure draw. A change in the agreement wakes the USB2 host
-to recheck the [direct hub's total budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget).
-USB2 descriptor and downstream socket limits still apply.
+In USB 2.0 `PD` mode, the provider advertises one fixed 5 V, 1.2 A Power Data Object (`PDO`). The sink must request power explicitly. Default `Rp` stays active until the sink acknowledges `PS_RDY` with `GoodCRC`, after which the source switches `Rp` to the Type-C 1.5 A advertisement as required during an explicit contract. The sink remains bound by the contract's operating current. The published token field `pd_ma` reports the agreed operating current in mA, or zero without a contract, without claiming to measure actual draw. Any contract change notifies the USB2 host task so it rechecks the [direct bus-powered hub current budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget). Standard USB 2.0 descriptor and downstream socket limits continue to apply.
 
-The independent DisplayPort profile uses `electrical.displayport=1` with
-USB2-only mode off, a fixed 5 V, 500 mA offer and the same 4.75–5.25 V
-range. The image must exclude USB3 and hold COMB0 before configuring DP.
+The separate DisplayPort profile sets `electrical.displayport=1` with `usb2_only=0`, offers one fixed 5 V, 500 mA `PDO` within the same 4.75–5.25 V band, and requires the image to exclude USB3 and hold the `COMB0` PHY lease before configuring DisplayPort.
 
-The existing Type-C task services the real FUSB302 through the already-owned
-S_TWI1 engine. Each FIFO transfer is one bounded I2C transaction, with a
-repeated START for reads, ACK for intermediate bytes, a final NACK, and completed
-STOP before publication. The maximum copied transfer is 40 bytes. The original
-single-byte API remains available. FUSB302 hardware sends GoodCRC acknowledgments;
-software verifies received CRC32, SOP framing, message identifiers, roles and
-protocol fields before advancing negotiation.
+`drivers/usb/a733_typec_pd.c` runs on `board-typec` over the existing `S_TWI1` engine. Each `FUSB302` `FIFO` transfer executes as one bounded `I2C` block transaction (up to 40 bytes), using a repeated `START` for reads, `ACK` for intermediate bytes, a final `NACK`, and a completed `STOP` before publishing received data. The single-byte `I2C` API remains unchanged. `FUSB302` hardware sends `GoodCRC` acknowledgments automatically (`AUTO_GCRC`), while software checks received Cyclic Redundancy Check (`CRC32`), Start-of-Packet (`SOP`) framing, message IDs, roles, and protocol fields before advancing state.
 
-Only the DisplayPort profile proceeds to Discover Identity,
-Discover SVIDs, Discover Modes, Enter Mode, DP Status and DP Configure. SVID is
-the protocol's alternate-mode identifier; the DP value is `0xff01`. The provider
-selects a supported four-lane pin assignment C or E, accounts for partner plug
-versus receptacle capability fields, and requires the Configure acknowledgment.
-Both CC orientations select their corresponding FUSB302 transmit pin.
+Only the DisplayPort profile runs structured Vendor Defined Message (`VDM`) discovery (`Discover Identity`, `Discover SVIDs`, `Discover Modes`, `Enter Mode`, `DP Status`, and `DP Configure`). Standard or Vendor ID (`SVID`) `0xff01` identifies DisplayPort. The provider chooses four-lane pin assignment C or E, honors partner plug versus receptacle capability bits, requires the `DP Configure` acknowledgment, and routes `FUSB302` transmit onto the active `CC` pin for either cable orientation.
 
-Discovery starts after 120 ms. With no acknowledgment, the source waits
-120 ms after each hardware retry failure and stops after 50 offers. A
-non-PD device keeps default power. After acknowledgment, the exchange has
-a one-second deadline and individual response waits have 30 ms limits.
-In USB2 mode a sink can request the offer again. A refused increase leaves
-a valid contract in force. An initial over-budget request leaves default
-power until detach. Protocol faults and timeouts revoke admission and
-trigger shutdown. The separate GPIO task still supervises VBUS.
+`PD` discovery begins 120 ms after attachment. If a non-`PD` sink never sends `GoodCRC`, the source waits 120 ms after each hardware retry failure and disables `PD` after 50 offers while preserving default 500 mA power. Once a sink acknowledges an offer, the full exchange has a 1-second deadline, individual responses have 30 ms timeouts, and `PS_RDY` waits 25 ms after `Accept`. In USB 2.0 mode a sink may send a fresh request or `Get_Source_Cap`. A rejected current increase leaves the existing contract active, and an initial over-budget request leaves default power active until detach. Protocol faults and timeouts revoke admission and shut down the port, while `board-power` continues supervising `VBUS`.
 
-The DisplayPort token binds the permanent provider, owner, attachment generation, CC polarity,
-pin assignment, HPD level and HPD event sequence. HPD means Hot Plug Detect;
-its state comes from DP Status and Attention messages because the A733 HPD pad
-is unconnected. The attachment generation stays fixed. The event sequence increases on a published-mode HPD level change or an HPD
-interrupt, including level changes without an interrupt. This detects a low/high
-cycle between consumer validations.
+The DisplayPort token (`struct a733_typec_dp_token`) binds the provider pointer, owner, attachment generation, `CC` polarity, pin assignment, Hot Plug Detect (`HPD`) level, and `HPD` event sequence (`hpd_irq`). Because the A733 `HPD` pad is unconnected on this board, `HPD` state arrives through `DP Status` and `Attention` messages. The attachment generation stays constant while `hpd_irq` increments on every published `HPD` level change or `HPD` interrupt, including level changes without an interrupt bit, so consumers detect a low-then-high cycle between validations.
 
-Validation requires a current CC/VBUS observation younger than 10 ms. A token's
-immutable acquisition timestamp may be older while the provider keeps publishing
-fresh observations of the same mode. The timestamp does not represent another
-HPD transition.
-Consumers validate before AUX, training, enable and continued display progress.
-A concurrent HPD change invalidates the old DP token without revoking CC power.
-Identity, freshness or underlying provider loss closes admission permanently.
-The DP consumer owns the separate exclusive COMB0 lease and retains display
-resources when its token becomes invalid.
+Token validation requires a current `CC`/`VBUS` observation younger than 10 ms. A consumer's saved DisplayPort token keeps its original acquisition timestamp while the provider publishes fresher observations of the same mode, and consumers revalidate before `AUX` transfers, link training, scanout enable, and ongoing display work. A change in `HPD` invalidates the old DisplayPort token without revoking `CC` power. Identity mismatch, staleness, or provider revocation closes admission permanently. The DisplayPort consumer owns the exclusive `COMB0` lease separately and retains display resources if its token becomes invalid.
 
-Neither profile implements role swaps, VCONN sourcing, cable messaging or
-PD Hard Reset recovery. A missing DP SVID in
-the bounded discovery response is a retained refusal. DP controller/PHY setup,
-AUX, link training and visible output belong to the display consumer.
+Neither `PD` profile implements power or data role swaps, `VCONN` sourcing, cable messaging, or `PD` Hard Reset recovery. A partner that omits `SVID` `0xff01` results in a retained refusal. DisplayPort controller and `PHY` setup, `AUX` transactions, link training, and scanout belong to the display consumer.
 
-See [USB PD 2.0 v1.3](https://www.hwwiki.net/lib/exe/fetch.php?media=%E6%A0%87%E5%87%86%3Ausb%3Apd%3Ausb_pd_r2_0_v1.3_-_20170112.pdf)
-(12 January 2017, §§6.3.4, 6.4.2, 6.5.4, 6.6.4, 6.9.2.1.9, 8.3.3.2 and tables
-10-2/3) and [USB Type-C 2.0 §4.6.2.4](https://www.usb.org/sites/default/files/USB%20Type-C%20Spec%20R2.0%20-%20August%202019_0.pdf#page=222).
-The PD document is a reference only, SHA-256
-`13ec64f288c9fc6607cbb7d8cc02ccc202dceeec475298f5b44de904663745cf`.
-
-The [source manifest](typec-pd-sources.json) pins the board Linux FUSB302, TCPM,
-PD definitions and DisplayPort references. The adapted code runs on the native
-FreeRTOS CPU; Linux supplies no runtime service. The combined adaptation uses
-[GPL version 2](typec-pd-GPL-2.0.txt).
+Reference specifications are [USB PD 2.0 v1.3](https://www.hwwiki.net/lib/exe/fetch.php?media=%E6%A0%87%E5%87%86%3Ausb%3Apd%3Ausb_pd_r2_0_v1.3_-_20170112.pdf) (12 January 2017, §§6.3.4, 6.4.2, 6.5.4, 6.6.4, 6.9.2.1.9, 8.3.3.2, and tables 10-2/3; reference SHA-256 `13ec64f288c9fc6607cbb7d8cc02ccc202dceeec475298f5b44de904663745cf`) and [USB Type-C 2.0 §4.6.2.4](https://www.usb.org/sites/default/files/USB%20Type-C%20Spec%20R2.0%20-%20August%202019_0.pdf#page=222). The [source manifest](typec-pd-sources.json) pins the Linux `FUSB302`, `TCPM`, `PD`, and DisplayPort reference sources. The adapted C code runs directly on FreeRTOS with no Linux runtime dependency and uses [GPL version 2](typec-pd-GPL-2.0.txt).
 
 ## Evidence and remaining integration
 
-A host composition of the actual native Type-C, TWI, PMIC, pin, rail, clock,
-counter, translation and lock implementations completed attachment and detach in
-both cable orientations. FreeRTOS task and queue behavior, MMIO responses and
-electrical qualification were modeled. Saved checkpoints also covered pre-pin
-authority loss, external VBUS refusal, retained I2C failure, stale observation,
-invalid tokens and brief registry contention, and the compiled adapter passed
-both single-core and SMP configurations. The trace preserved S_TWI0's shared
-clock/reset bits, selected 100 kHz I2C, held VCONN off, selected source/data-host
-role, and waited more than 120 ms before enabling power. See the
-[attachment evidence](evidence/typec.jsonl).
+On physical hardware, `TYPEC24` has passed empty-port `VBUS` control, 1-second pulse, and 10-second hold runs on port `3-1`, empty-port idle-wake runs on `3-1` (`typec_wakes` 1, `power_wakes` 0, `host_wakes` 0 in one second), and default-power attachment, enumeration, and clean stop with a full-speed `ESP32-S3` (`Rd`/`Rd`), a USB 2.0 webcam, a boot keyboard, and a bus-powered hub. See [docs/status/usb.md](status/usb.md) for the exact board records.
 
-The [native model](../checks/a733-typec-native.py) exercises a 1.2 A contract,
-a refused increase after a fresh offer, a 900 mA request after an unanswered
-offer, and rejection of a 1.21 A request on initial contact. It models the
-FUSB302 and the sink. Physical response timing, load regulation, interoperability
-and fault recovery remain open.
+On the host, [checks/a733-typec-native.py](../checks/a733-typec-native.py) composes the compiled native Type-C, `TWI`, `PMIC`, pin, rail, clock, counter, page-table translation, and lock implementations against modeled `MMIO` and FreeRTOS scheduling. It verifies attachment and detach in both cable orientations, warm `S_TWI1` reset and bus-clear recovery, pre-pin authority loss, external `VBUS` refusal, retained `I2C` failure, stale observations, invalid tokens, brief registry contention, and both single-core and `SMP` builds. Its `PD` cases exercise a 1.2 A contract, a rejected increase after a fresh offer, a 900 mA request after an unanswered offer, and rejection of a 1.21 A initial request. See [docs/evidence/typec.jsonl](evidence/typec.jsonl).
 
-The host validates the first attachment before starting its controller. It
-retains DMA objects on provider failure. A host fault must leave both Type-C
-tasks running.
+Archived `PD` and DisplayPort host evidence under `~/.cache/sunstoneos/evidence/typec-pd-20261020/` and `~/.cache/sunstoneos/evidence/displayport-native-20261020/typec-negotiated-9164/` (executable SHA-256 `916462470c39d569d6a573cffbf33aa9d1f01117c534877eb46e65333289ddac`) covers both cable orientations selecting pin assignments C and E, `HPD` interrupts, stale-token rejection, over-budget requests, negative `VDM` answers, `CRC32` corruption, wrong `SVID`s, late responses, duplicate packets, the 1-second negotiation bound, three-byte repeated-`START` `I2C` reads, and a 26 MHz `DCXO` divider of 97 (100 kHz). Those runs model the `FUSB302`, partner sink, electrical supply, and cooperative single-threaded scheduling, so they do not qualify `SMP` preemption, physical `PD` message timing, load regulation, or DisplayPort scanout.
 
-The PD software evidence is under
-`~/.cache/sunstoneos/evidence/typec-pd-20261020/`. The real CC monitor, PD service,
-TWI state machine and copied-token APIs execute against modeled hardware.
-Both orientations complete a contract and DP configuration, selecting C and E.
-Checks cover HPD interrupts, old-token refusal, over-budget requests, negative
-VDM responses, CRC corruption, wrong SVIDs, late responses, duplicate traffic
-and the original negotiation deadline. Electrical admission and task authority
-are modeled; these results do not qualify a cable, power source or display.
-
-The native composition additionally executes the actual pin, PMIC, clock, rail,
-TWI and lower MMIO adapter paths. It verifies the byte API and
-a three-byte repeated-START read, intermediate ACKs, final NACK and completed
-STOP. The affected 26 MHz configuration verifies a source-derived 100 kHz I2C
-rate. Frozen inputs, artifacts and checkpoints preserve the exact executable
-for each case. The original independent GPIO/I2C-failure evidence remains
-applicable to the retained shutdown mechanism; a physical PD fault is untested.
-
-The composed DisplayPort executable also completes one PD-enabled native path
-with CC1 selected, pin C configured and HPD high. The actual PMIC, display,
-Type-C and power task bodies execute from the admitted constructor checkpoint;
-the real token validator accepts the negotiated publication. At the first DP
-supply request, the trace records the PMIC holding controller mutex 1 while
-Type-C holds controller mutex 2 and advances an S_TWI1 transaction. The DP
-controller has not been prepared at this checkpoint. Raw DCXO is 26 MHz and the
-native TWI divider is 97, giving 100 kHz.
-
-This composition evidence is frozen under
-`~/.cache/sunstoneos/evidence/displayport-native-20261020/typec-negotiated-9164/`.
-`negotiated-manifest.json` binds the exact executable, admitted session, runtime
-contract, constructor, task contexts, hardware state and check sources. The
-selected executable SHA-256 is
-`916462470c39d569d6a573cffbf33aa9d1f01117c534877eb46e65333289ddac`.
-The affected successor case uses unchanged check sources and preserves the
-earlier image's evidence separately. Negotiation and initial token validation
-do not establish sustained freshness during later consumer execution.
-The scheduler model preserves task priorities and the actual delay and SVC 105
-yield boundaries. It is serialized and cooperative; it does not qualify SMP
-execution, tick preemption, priority inheritance or physical scheduling latency.
-The 200 MHz DP APB value is a qualified model input, not a measurement. Earlier
-stopped fixtures remain separate: they do not count as native driver failures
-or as completed negotiation. The later DisplayPort consumer continues from this
-checkpoint rather than fabricating a token or substituting a validator.
-
-Full hardware support still requires dual-role/device operation, role swaps,
-VCONN and applicable cable/accessory support, further PD profiles, and physical
-SuperSpeed and DisplayPort qualification.
+The USB2 host validates the first Type-C attachment before starting xHCI and retains its `DMA` objects if the Type-C provider fails. A host fault leaves both Type-C tasks running until OS stop. Full hardware support still requires physical qualification of the 6 W `PD` offer under measured load, physical DisplayPort negotiation and scanout, SuperSpeed `COMB0` qualification, dual-role/device operation, role swaps, `VCONN` sourcing, and cable messaging.

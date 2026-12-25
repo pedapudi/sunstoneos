@@ -1,57 +1,45 @@
 # Empty TYPEC24 source diagnostic
 
-This diagnostic is implemented and software-tested. Physical operation remains
-unqualified. The coordinator admits an empty TYPEC24 connector on port 3-1 and
-owns the PL8 cutoff before launch. The image measures FUSB302 VBUSOK and CC
-comparators; these observations establish neither regulated voltage nor vSafe0V.
+This standalone FreeRTOS probe tests the `TYPEC24` connector's VBUS (USB bus power) switch and `FUSB302` Type-C controller on the Orange Pi Zero 3W before any external peripheral is attached. The probe is implemented, host-tested, and physically verified on board port `3-1` with an empty `TYPEC24` connector across all three timing modes (`1793570915607590841-5a219698`, `1793571535501560347-d0b1985c`, and `1793571557988499335-8426c3ed` in [docs/status/usb.md](../../docs/status/usb.md)). In the 1-second and 10-second board runs, `VBUSOK` rose within 6.8 ms and fell within 2.0 ms. Because the probe reads only the `FUSB302` `VBUSOK` and Configuration Channel (`CC`) comparators, those board runs establish neither regulated output voltage nor the USB Type-C `vSafe0V` limit (0.8 V). Loaded current delivery and voltage regulation remain physically unqualified.
 
-Include `apps/usb-vbus/probe.cmake` through `CMAKE_PROJECT_sunstoneos_INCLUDE`.
-Build `sunstone-a733-usb-vbus-0`, `sunstone-a733-usb-vbus-1` and
-`sunstone-a733-usb-vbus-10`. Mode zero keeps the source disabled. Powered modes
-reserve 2 ms before their nominal duration for shutdown scheduling. The report
-measures the interval from the first PL8-high write attempt through confirmed low.
-The accepted measured intervals are 0.980–1.000 seconds and
-9.980–10.000 seconds, respectively.
+## How the probe operates
 
-Both tasks use the existing precise deadline runtime with CNTV/PPI27. Their
-maximum service gap is 2 ms. I2C transactions use the shared byte engine with a
-5 ms deadline and 50 µs retries. Initialization adopts the shared APBS1
-parent, records inherited registers and resets S_TWI1 within 20 ms. The local
-400 kHz divider follows the selected parent; S_TWI0 and shared clocks stay
-unchanged. Software reset must self-clear and the physical bus must become idle. The vendor requests 400 kHz; the image chooses
-the fastest representable divider at or below that rate. CC measurements settle
-for at least 100 µs. STATUS1 thermal and VCONN overcurrent bits stop the
-source; the switch current limit has no independent software observation. VBUSOK must rise within 275 ms and fall within 650 ms.
+On the Orange Pi Zero 3W, General-Purpose Input/Output (`GPIO`) pin `PL8` enables the `SY6280` load switch that connects board 5 V to `TYPEC24` `VBUS`, and the `FUSB302` controller sits at Inter-Integrated Circuit (`I2C`) address `0x22` on bus `S_TWI1`. The board coordinator admits an empty `TYPEC24` connector on port `3-1` and verifies `PL8` cutoff ownership before launching any image.
 
-Normal completion requires observed PL8 low, VBUSOK low, an idle I2C engine,
-masked controller interrupts and a retired timer and guard task. The image
-then gates and resets S_TWI1, restores its pin configuration and retains PL8
-as a confirmed-low GPIO output for the runner. Fatal entry
-uses the shared probe hook to clear PL8 without reading EL1 memory. A stalled
-interconnect can prevent this write; the runner must observe and recover PL8.
+Include `apps/usb-vbus/probe.cmake` through `CMAKE_PROJECT_sunstoneos_INCLUDE` to build three targets.
 
-The FUSB302 sequence follows `drivers/usb/a733_typec.c` and its pinned sources
-in `docs/typec-pd-sources.json`. Board routing comes from the existing board
-description. This image initializes no USB controller, PHY or DMA engine.
-It makes no PMIC writes and claims no measured supply voltage.
+- `sunstone-a733-usb-vbus-0` (mode 0) verifies `FUSB302` identity, open `CC1` and `CC2` lines, and low `VBUSOK` while keeping `PL8` disabled.
+- `sunstone-a733-usb-vbus-1` (mode 1) enables `PL8` for up to 1 second and confirms `VBUSOK` rise and discharge.
+- `sunstone-a733-usb-vbus-10` (mode 10) enables `PL8` for up to 10 seconds under the same checks.
 
-Run `check.py --image IMAGE.elf --evidence CACHE_DIRECTORY` with the configured
-Python environment. It executes the actual diagnostic state machine, linked
-cutoff task and linked fatal hook against modeled hardware, then checks payload
-decoding. The coordinator supplies physical evidence separately.
+Two FreeRTOS tasks run on the boot core using the precise deadline runtime over the ARM virtual timer (`CNTV`, Private Peripheral Interrupt `PPI27`). The main task (`vbus`, priority 2) drives the `FUSB302` state machine, while an independent cutoff task (`vbus-cutoff`, priority 3) wakes every 500 µs and forces `PL8` low if either task exceeds a 2 ms service gap, if the overall 14-second work deadline expires, or if the powered-mode cutoff time arrives. Powered modes set that cutoff 2 ms before the nominal 1-second or 10-second duration so shutdown scheduling completes inside the budget. The report measures `on_us` from the first `PL8`-high write attempt through confirmed `PL8`-low readback, and the decoder accepts 0.980–1.000 seconds for mode 1 and 9.980–10.000 seconds for mode 10.
 
-The payload decoder is `decoder.py`. Fatal site `0xa0` means native preparation
-failed; `0xa2` means I2C or discharge cleanup remained incomplete. The retained
-RTC fault record identifies the first failure. A nonzero payload failure reports
-a controlled mismatch after complete cleanup.
+`I2C` transfers use the shared byte engine (`drivers/i2c/a733_twi.c`) with a 5 ms transaction deadline and 50 µs retry waits. Preparation adopts the shared `APBS1` clock parent (either raw `DCXO` source 0 or normalized 24 MHz `SYS_CLK24M` source 4) without altering `S_TWI0` (the Power Management Integrated Circuit bus) or shared parent clocks, records the inherited clock and controller registers, and resets `S_TWI1` within 20 ms. The vendor driver requests 400 kHz, so the probe chooses the fastest representable clock divider at or below 400 kHz for the actual `APBS1` frequency (`400000`, `384000`, or `371428` Hz). The `S_TWI1` software reset bit must self-clear and the bus lines must become idle before transactions start.
 
-Build with the cached configuration helper and private CMake hook:
+Each `CC` comparator measurement settles for at least 100 µs at the source `Rd`/open threshold (code 38). Both `CC1` and `CC2` must read open, and `STATUS1` thermal or `VCONN` overcurrent bits immediately stop the source. Software cannot observe the `SY6280` hardware current limit directly. `VBUSOK` must rise within 275 ms of enabling `PL8` and fall within 650 ms of disabling `PL8`.
+
+## Shutdown, fault containment, and error codes
+
+Normal completion requires confirmed `PL8` low, `VBUSOK` low, an idle `I2C` engine, masked `FUSB302` interrupts, a parked cutoff task, and a disabled `CNTV`/`PPI27` timer with its original priority restored. The probe then gates and resets `S_TWI1`, restores `PL9`, `PL12`, and `PL13` along with original drive and pull fields, and leaves `PL8` configured as a confirmed-low `GPIO` output for runner readback.
+
+On any fatal fault, Exception Level 3 (`EL3`) runs `sunstone_probe_abort_devices` to clear `PL8` directly without reading Exception Level 1 (`EL1`) memory, because dirty Non-secure cache lines cannot authorize a Secure `EL3` write. A stalled bus interconnect can still block that hardware write, so the board runner independently reads back and recovers `PL8`.
+
+The `FUSB302` register sequence follows `drivers/usb/a733_typec.c` and its pinned references in `docs/typec-pd-sources.json`. Pin and controller wiring come from `drivers/board/orangepi_zero3w.c`. The probe initializes no USB controller, physical-layer transceiver (`PHY`), or Direct Memory Access (`DMA`) engine, writes no Power Management Integrated Circuit (`PMIC`) registers, and makes no claim about measured supply voltage.
+
+The payload decoder is `apps/usb-vbus/decoder.py`, which unpacks the 208-byte (`26` little-endian 64-bit fields) report at `0x42000100`. A nonzero `failure` field in a returned payload reports a controlled mismatch after complete cleanup (`0x10` deadline or service gap, `0x11` invalid mode, `0x12` unexpected `FUSB302` device ID, `0x13` `CC` pin read closed, `0x14` `VBUSOK` dropped while enabled, `0x15` thermal or overcurrent bit set, `0x16` `VBUSOK` rise timeout, `0x17` `VBUSOK` already high before enable, `0x18` insufficient remaining deadline, `0x19` `VBUSOK` fall timeout, `0x20` `I2C` error, `0x21` external guard revocation, `0x22` on-time budget exceeded, `0x30` `PL8` write or readback failure). Fatal probe sites are latched in the retained Real-Time Clock (`RTC`) fault record, with the first failure preserved.
+
+- `0xa0` means native preparation failed (`APBS1`, pins, `S_TWI1` reset, or bus idle check).
+- `0xa1` means `PL8` could not be forced low after the state machine exited.
+- `0xa2` means the diagnostic exited without confirmed `VBUSOK` discharge or left an `I2C` fault or active transaction.
+- `0xa3` means masking `FUSB302` interrupts failed during shutdown.
+- `0xa4`–`0xac` cover stack overflow (`0xa4`), task or scheduler startup (`0xa5`–`0xa6`), deadline timer registration or wait failure (`0xa7`–`0xa8`), timer setup or retirement (`0xa9`–`0xaa`), `S_TWI1` retirement (`0xab`), and cutoff task parking timeout (`0xac`).
+
+## Build and verification
+
+Configure and build with `tools/configure.py` and the private CMake hook, then run the host check (`apps/usb-vbus/check.py`) with the configured Python virtual environment. The host check executes the C diagnostic state machine against a host model, runs the linked `vbus-cutoff` task, `EL3` abort hook, and `prepare`/`retire_bus` paths under Unicorn emulation against modeled registers, and validates `decoder.py` against nominal and faulted payloads.
 
 ```sh
-~/.cache/sunstoneos/bin/cfg.sh "$PWD" "$VBUS_BUILD" \
-  -DCMAKE_C_COMPILER=/usr/bin/clang-21 \
-  -DCMAKE_ASM_COMPILER=/usr/bin/clang-21 -DCMAKE_CXX_COMPILER=/usr/bin/clang++-21 \
-  -DPython3_EXECUTABLE="$HOME/.cache/sunstoneos/venv/bin/python3" \
+~/.cache/sunstoneos/venv/bin/python3 tools/configure.py "$PWD" "$VBUS_BUILD" \
   -DCMAKE_PROJECT_sunstoneos_INCLUDE="$PWD/apps/usb-vbus/probe.cmake"
 cmake --build "$VBUS_BUILD" -j2 --target sunstone-a733-usb-vbus-0 \
   sunstone-a733-usb-vbus-1 sunstone-a733-usb-vbus-10
@@ -59,8 +47,7 @@ cmake --build "$VBUS_BUILD" -j2 --target sunstone-a733-usb-vbus-0 \
   --image "$VBUS_BUILD/sunstone-a733-usb-vbus-1.elf" --evidence "$VBUS_CHECK"
 ```
 
-The coordinator uses the runner with mandatory PL8 admission, return and
-recovery checks before submitting any image. Its offline check has this form:
+Before submitting any probe image to hardware, the coordinator validates its probe marker, decoder, and mandatory `PL8` admission rules offline with `tools/board.py check`.
 
 ```sh
 ~/.cache/sunstoneos/venv/bin/python3 tools/board.py check \

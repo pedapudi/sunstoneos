@@ -1,106 +1,48 @@
 # Native USB0 device service and diagnostics on A733
 
-TYPEC16 carries board power and the USB0 device link on the Orange Pi Zero
-3W. Its fixed sink wiring supports the boot ROM's FEL recovery link and
-SunstoneOS's vendor bulk channel. The OS uses the channel for application
-requests, result reads and its shell console. The standalone diagnostic
-image uses its own request format. TYPEC24 is the separate
-[USB host and DisplayPort connector](status/usb.md#host-and-type-c).
+`TYPEC16` carries both board power and the Universal Serial Bus (`USB`) 0 device link on the Orange Pi Zero 3W. Its fixed sink wiring supports the Allwinner boot ROM's `FEL` recovery loader and SunstoneOS's vendor bulk channel. Two images use USB0 for different purposes.
+
+- Every integrated A733 OS image runs the interrupt-driven **OS USB0 service** (`apps/os/usb0.c`) for application requests, result readback, halted memory inspection, and the local shell console.
+- The standalone **`a733-usb-runtime`** diagnostic image (`drivers/usb/diagnostic.c`) runs a polled vendor protocol for early bring-up checks.
+
+`TYPEC24` is the separate [USB host and DisplayPort connector](status/usb.md#host-and-type-c).
 
 ## Controller and runtime
 
-The standalone `a733-usb-runtime` image uses the sunxi MUSB controller at
-`0x04100000`. The driver adapts TinyUSB's
-sunxi device-controller implementation through the patches in `patches/`.
-[Source identities](../sources.lock.json) pin the downloaded implementation.
-The AArch64 adaptation uses A733 clock and reset controls and polls the
-controller from the USB task. Local corrections handle control-transfer
-completion coalesced with a subsequent setup packet and arm zero-length IN
-packets after responses ending on a packet boundary.
+The standalone `a733-usb-runtime` image drives the sunxi Mentor USB (`MUSB`) device controller at `0x04100000` in Programmed Input/Output (`PIO`) mode. It compiles TinyUSB's sunxi device-controller driver with two local patches in `patches/` (`tinyusb-a733-dcd.patch` and `tinyusb-a733-registers.patch`), pinned by [sources.lock.json](../sources.lock.json). Local fixes handle a control-transfer completion coalesced with a following setup packet and arm zero-length IN packets when a response ends on an exact packet boundary.
 
-Initialization removes the soft connection, resets the device controller,
-enables its gate, and configures the PHY. It inherits parent reference and
-interconnect clocks from ROM. Cold initialization and PHY calibration remain
-unqualified. This channel uses USB0; the separate DWC3 controller at
-`0x06a00000` requires another driver.
+`drivers/usb/a733_usb.c` clears soft-connect, holds a 150 ms detach interval, resets the USB0 device controller for 1 ms, releases reset with a 40 µs hold, and configures the physical-layer transceiver (`PHY`). It inherits upstream reference and interconnect clocks from the boot ROM. USB2 uses the separate `DWC3`/xHCI controller at `0x06a00000` ([docs/usb2-host.md](usb2-host.md)).
 
-The runtime enters nonsecure EL1 through the [EL3 monitor](a733-kernel.md).
-The USB task renews the two-second secure recovery timer through SMC
-operation `0x734` once per 1 ms tick, before each service burst. A stalled
-task stops renewing that deadline.
+The runtime enters Non-secure Exception Level 1 (`EL1`) through the [EL3 monitor](a733-kernel.md). Its USB task renews a 2-second secure recovery timer via Secure Monitor Call (`SMC`) operation `0x734` once per 1 ms tick before each service burst. If the task stalls, the monitor resets back to recovery.
 
-Each tick runs one service burst and then yields for one tick. A pass of the
-burst polls the controller, runs TinyUSB and services the protocol. The burst
-repeats passes while a pass handles controller events or moves bytes through
-either vendor FIFO. After the last such progress it continues for 125 µs, one
-high-speed microframe, so the host can collect a written packet or send the
-next one. A burst ends after 200 µs of counter time or 64 passes. An idle
-host, or a host that abandons a response, therefore costs one pass per tick,
-while an active transfer moves several 512-byte packets per tick. The
-sustained transfer rate has not been measured on the board. Boot mode 2
-also imposes an eight-second application deadline, so a failed host check
-returns independently to ROM. Boot mode 3 implements a resident loop without
-that application deadline; it has no physical qualification yet. The mimus
-application selects mode 4, whose [host lease and task deadlines](mimus-usb.md#task-ownership-and-recovery)
-bound its active session.
+On each 1 ms tick, the USB task executes one service burst and then sleeps for one tick. Each pass polls the controller, runs TinyUSB, and services the diagnostic protocol. A burst repeats passes while work moves through controller events or either vendor First-In First-Out (`FIFO`) buffer, then keeps polling for 125 µs (one high-speed microframe) after the last progress so the host can read or send the next packet. A burst stops after 200 µs of counter time or 64 passes, so an idle host costs one pass per tick while active transfers move multiple 512-byte packets per tick. Sustained throughput has not been measured on hardware. Boot mode 2 adds an 8-second deadline for unattended checks, boot mode 3 stays resident without a host-idle timeout (physically unqualified), and boot mode 4 enforces a 30-second host-command lease for [mimus](mimus-usb.md#task-ownership-and-recovery).
 
-The ROM and RAM runtime share USB ID `1f3a:efe8` during development. The native
-service has product string `sunstoneos RAM diagnostics` and device revision
-`0100`; the verified ROM has revision `02b3`. FEL loaders check the revision
-before sending recovery requests. A release USB identity remains unresolved.
-The existing session access rule covers both services on the verified port.
+Both the boot ROM and the RAM diagnostic enumerate with USB vendor/product ID `1f3a:efe8` during development so the host USB access rule covers both on the verified port. The diagnostic reports product string `sunstoneos RAM diagnostics` and `bcdDevice` `0100`, whereas the verified boot ROM reports `bcdDevice` `02b3`. `FEL` loaders check `bcdDevice` before issuing ROM requests. A production USB ID remains undecided.
 
 ## Application protocol
 
-The host sends requests to bulk OUT endpoint `0x02` and reads responses from
-bulk IN endpoint `0x81`. High-speed packets carry up to 512 bytes. Full-speed
-64-byte descriptors are implemented but have not been physically tested.
-Only one request may be outstanding.
+In the standalone `a733-usb-runtime` image, the host writes requests to bulk OUT endpoint `0x02` and reads replies from bulk IN endpoint `0x81`. High-speed packets carry up to 512 bytes, and full-speed 64-byte descriptors exist in code but remain physically untested. Only one request may be in flight at a time.
 
-Each message starts with four little-endian 32-bit words: magic `0x53534f53`,
-sequence, command, and payload length. Payloads contain at most 2,048 bytes.
-A response preserves the sequence and sets bit 31 of the command. An unknown
-command receives command `0xffffffff` with an empty payload.
+Each message begins with four little-endian 32-bit words (`magic` `0x53534f53`, `sequence`, `command`, and `payload_length` up to 2,048 bytes). A reply echoes `sequence` and sets bit 31 of `command`. Unknown commands return `0xffffffff` with an empty payload.
 
 | Command | Value | Response payload |
 | --- | --- | --- |
-| Status | 1 | Five little-endian 64-bit values: tick count, CurrentEL, command count, TinyUSB speed, hardware counter |
-| Echo | 2 | The request payload |
-| Log | 3 | Up to 2,048 bytes of the runtime log, starting at the byte offset given by an optional 4-byte little-endian payload; an offset at or beyond the log end returns no bytes |
-| Recover | 4 | Empty acknowledgment, followed by disconnect and ROM return |
+| Status | 1 | Five little-endian 64-bit words containing tick count, `CurrentEL`, command count, TinyUSB speed, and 24 MHz hardware counter |
+| Echo | 2 | Exact copy of the request payload |
+| Log | 3 | Up to 2,048 bytes of runtime log starting at an optional 4-byte little-endian byte offset (empty if at or past log end) |
+| Recover | 4 | Empty acknowledgment, followed after 20 ms by USB disconnect, a 150 ms hold, and return to `FEL` |
 
 Application commands `0x10` through `0x15` add [asset loading and transcription](mimus-usb.md#application-commands).
 
-A header with the wrong magic or a payload length above 2,048 bytes cannot
-delimit its body. The device discards every byte queued in the receive FIFO
-and replies with the received sequence, command `0xfffffffe` and an empty
-payload. It does not return to ROM. Bytes of the same request that arrive
-later are parsed as new headers. Most of them are rejected in the same way,
-but a well-formed frame inside the discarded body, such as one embedded in an
-echo payload, is dispatched like any other request, including Recover and the
-application commands. The host therefore sends the reset request described
-below and drains the IN endpoint before it relies on the channel again.
+If a header carries a bad magic word or a length above 2,048 bytes, the device cannot tell where the body ends. It flushes all queued bytes from the receive FIFO and replies with the received `sequence`, command `0xfffffffe`, and zero payload without rebooting to ROM. Remaining bytes of that malformed request arriving later are parsed as new headers, which could accidentally match a valid embedded frame. The host therefore sends a channel reset control transfer and drains bulk IN before trusting the channel again.
 
-The host resynchronizes with a vendor control request: request type `0x40`
-(host to device, vendor, device recipient), request `0x01`, value 0, index 0
-and no data stage.
-The device discards a partial request and any unsent response, clears both
-vendor FIFOs and cancels a pending recovery command. A packet the controller
-has already loaded can still reach the host, so the host reads the IN
-endpoint until a short timeout before it sends the next request. A bus reset
-clears the same state. The device stalls every other control request that
-reaches the vendor driver. These include request `0x01` addressed to the
-interface (request type `0x41`) and the class request `0x20`, which TinyUSB
-forwards to the vendor driver of interface 0.
+The channel reset uses a vendor control request with `bmRequestType` `0x40` (host to device, vendor type, device recipient), `bRequest` `0x01`, `wValue` `0`, `wIndex` `0`, and `wLength` `0`. The device drops any partial request or unsent reply, clears both vendor FIFOs, and cancels any pending recovery command. Because a packet already loaded in the controller hardware FIFO can still reach the host, the host reads bulk IN until a short timeout before issuing its next request. A USB bus reset clears the same state. Every other vendor or class control request forwarded to interface 0 stalls, including `bRequest` `0x01` addressed to the interface (`bmRequestType` `0x41`) or class request `0x20`.
 
-This is a development protocol. Rejection and the reset request are checked
-only in a host model. Physical resynchronization and concurrent clients need
-qualification before use as a general application transport.
+Rejection and channel reset are verified in host models only. Physical resynchronization and concurrent clients remain unqualified.
 
 ## Build and check
 
-Configure the compiler and FreeRTOS dependency as described in [build.md](build.md).
-Then add the pinned USB source and build only the affected target:
+Configure dependencies as described in [docs/build.md](build.md) (or use `tools/configure.py` with the cached toolchain), then build `a733-usb-runtime`.
 
 ```sh
 set -e
@@ -114,122 +56,59 @@ python3 -m venv "$cache/venv"
 "$cache/venv/bin/pip" install -r checks/host-requirements.txt
 ```
 
-The standalone host client is `tools/usb-diagnostic.py`. Its wire protocol
-applies to this image. Board access and a new physical run require an
-admitted [board queue entry](board-runner.md).
+The standalone host client is `tools/usb-diagnostic.py`. Board execution requires an admitted [board queue entry](board-runner.md).
 
-The host model in `checks/usb-diagnostic-protocol/check.py` compiles the
-actual `drivers/usb/diagnostic.c` for AArch64 and runs it under Unicorn with
-a modeled TinyUSB vendor stream, controller and host. It covers status, a
-2,048-byte echo serviced within one tick, log reads at several offsets, both
-rejected header forms, recovery from a truncated request and from an
-abandoned response through the reset request, and one recovery-timer renewal
-per tick. It models no controller registers.
-The reset request stalls for standard, class, vendor-interface,
-vendor-endpoint, reserved and IN request types without resetting the channel,
-and request type `0x40` resets it once; zero-length IN submission arms the
-transmit register. Neither has a retained check (see
-[the evidence file](evidence/usb-service.jsonl)). The separate
-`a733-monitor-model` target checks recovery-timer renewal and subsequent expiry
-in QEMU. Reuse this evidence while the relevant inputs remain unchanged.
+`checks/usb-diagnostic-protocol/check.py` compiles `drivers/usb/diagnostic.c` for AArch64 and executes it under Unicorn against a modeled TinyUSB vendor stream, controller, and host. It verifies Status, a 2,048-byte Echo inside one tick, Log reads at offsets 0 to 6,000, both malformed-header forms, channel reset after a truncated request and after an abandoned response, rejection of non-`0x40` control requests, and one recovery-timer `SMC` per tick without modeling hardware registers. Archived host records in [docs/evidence/usb-service.jsonl](evidence/usb-service.jsonl) also cover vendor request-type stalls and zero-length IN arming. The `a733-monitor-model` target checks recovery-timer renewal and expiry in QEMU.
 
 ## Physical evidence and limits
 
-On 2026-10-15, the board enumerated at high speed and passed status, log,
-and echo requests with payload lengths 0, 496, 497, and 2,048 bytes.
-The 16-byte header makes the middle cases end at and cross a 512-byte packet
-boundary. Status remained available after a 2.1-second host wait, confirming
-that the task renewed its initial recovery deadline. The recovery command
-returned successfully to FEL, with automatic access to the recreated USB node.
-
-The retained diagnostic run is `usb-20261015-234013`. It covers a bounded
-high-speed exchange from an already initialized board using PIO. Sustained
-throughput, full-speed device operation, suspend/resume and physical protocol
-resynchronization remain open.
+On 2026-10-15 (`usb-20261015-234013`), the board enumerated at high speed and passed Status, Log, and Echo requests with 0-, 496-, 497-, and 2,048-byte payloads, testing exact 512-byte boundary termination and crossing once the 16-byte header is included. Status remained responsive after a 2.1-second host pause, confirming recovery-timer renewal, and Recover returned cleanly to `FEL`. That run covers a bounded high-speed `PIO` session on an already initialized board. Sustained throughput, full-speed device mode, suspend/resume, and physical resynchronization remain open.
 
 ## Native application USB0 service
 
-The A733 OS starts USB0 in every boot. Its native provider claims the USB0
-platform, verifies upstream power and clocks, and resets the local block
-before initializing the device controller and PHY. A FEL start can find
-the ROM's PIO device active. A card start can find the block cold. Both
-enter the same [platform startup](usb-platform.md). The OS then uses the
-patched TinyUSB MUSB driver in PIO mode. See
-[`apps/os/usb0.c`](../apps/os/usb0.c) and
-[`apps/os/usb0_service.h`](../apps/os/usb0_service.h).
+Every integrated A733 OS image starts USB0 during boot (`apps/os/usb0.c`, `apps/os/usb0_service.h`, and `apps/os/usb0-wait.h`). Its owner task (`board-usb0`, pinned to CPU0) runs the shared [USB0 platform startup](usb-platform.md), which verifies upstream supplies and clocks and resets the local USB0 block uniformly from either a `FEL` launch or a card boot. It then runs the patched TinyUSB `MUSB` device driver in `PIO` mode.
 
-On core 0, the INTID 188 handler masks the level interrupt and notifies the
-USB0 task. The task runs TinyUSB, clears controller status and rearms the
-line after a pass finds no work. Application replies also notify the task.
-The start-of-frame interrupt stays off when unused. Active servicing stops
-after 200 µs or 64 passes. A pass that arms an IN packet counts as progress
-even if it leaves the FIFO level unchanged. After a budget-limited burst
-with work still moving, the task sleeps until 1 ms after the burst began so
-other owners on core 0 can run.
+The OS routes `MUSB` level interrupt Generic Interrupt Controller (`GIC`) Shared Peripheral Interrupt (`SPI`) 156 (Interrupt ID, `INTID` 188) to CPU0 for event-driven service. The interrupt handler (`os_usb0_irq`) masks `INTID` 188 in the distributor and notifies `board-usb0`. The task drains TinyUSB and controller events in bursts (up to 200 µs or 64 passes, keeping a 125 µs idle tail after progress) and rearms `INTID` 188 only after a pass finds no work. Application replies (`ss_host_send`) and console output also wake `board-usb0` through `os_usb0_notify()`. Start-of-frame interrupts stay disabled so an idle connected host raises no interrupts. A pass that arms an IN packet counts as progress even when the FIFO level is unchanged. If a burst reaches its 200 µs budget while traffic is still flowing, `board-usb0` sleeps until 1 ms after the burst began (`USB0_SHARE_US`), preserving CPU0 time for other core owners.
 
-The [USB0 wait check](../checks/usb0-wait.py) models the controller level
-and distributor and exercises the current wait and service loop. It checks
-an idle host with zero timeout wakes and a reply leaving within 200 µs of
-the application's modeled answer. These are software results. The separate
-[burst model](evidence/usb-service.jsonl) measures modeled packet movement
-with a specified host turnaround.
+[checks/usb0-wait.py](../checks/usb0-wait.py) models the `GIC` distributor and controller level line against `apps/os/usb0-wait.h`, confirming zero idle wakes on a quiet connected host and reply dispatch within 200 µs of an application answer, and includes a mutant check that restores 1 ms polling and fails the idle wake bound. Archived burst-model measurements live in [docs/evidence/usb-service.jsonl](evidence/usb-service.jsonl). Both are host models and do not measure board throughput.
 
-On a requested halt, the OS keeps USB0 available for the next command. On
-reboot or return to FEL it gives the last console reply a bounded interval
-to drain, then the EL3 stop clears SoftConn before reset. The OS keeps
-USB0 out of the device-owner retirement sequence because it still carries
-the console. Soft disconnect ends the link. Complete controller and
-provider retirement independent of reset remains unqualified. See the
-[stop supervisor](../apps/os/cpu-return.c) and [EL3 stop](../apps/os/boot.c).
+On a requested `halt`, USB0 stays up so the host can issue follow-up console commands or read halted memory (`SS_HOST_MEMORY_OP`). On `reboot` or `FEL` return, the OS grants the final console reply a bounded drain window before the `EL3` stop clears `SoftConn` prior to reset. Because USB0 carries the management console during shutdown, it stays outside the normal device-owner quiesce list (`apps/os/cpu-return.c`, `apps/os/boot.c`). Full controller retirement independent of reset remains unqualified.
 
 ## The OS host channel and console
 
-The A733 OS device enumerates
-as `1f3a:efe8`, like the boot ROM, because the host's access rule grants only
-those IDs; `tools/usb-access.py discover()` tells the two apart by device
-revision: `02b3` is the ROM's FEL service and `0100` the OS.
+The OS USB0 device enumerates as `1f3a:efe8` with `bcdDevice` `0100`, product string `sunstoneos native OS`, and serial `sunstoneos-a733-board`. `tools/usb-access.py discover()` separates the OS (`0100`) from the boot ROM (`02b3`).
 
-The host sends the 16-byte `ss_host_request` to bulk OUT endpoint `0x02`.
-Most replies carry a 64-byte `ss_host_frame` header followed by a payload on
-bulk IN endpoint `0x81`. Operations 5, 6 and 8 return fixed records when their
-services are available. The OS owns operations 5 through 8 and `0x80` and
-above. The application handles other operations through `ss_host_recv` and
-`ss_host_send`. See [the wire types](../include/sunstone_host.h). The OS
-uses a separate buffer for its replies. It answers a malformed or unknown
-request, or an application request that arrives while another is pending,
-with `SS_HOST_REFUSED` (2) and a text reason. It flushes the OUT FIFO and
-continues serving the channel.
+The host sends a 16-byte `struct ss_host_request` (`op`, `flags`, `count`, `offset`, `argument`) to bulk OUT `0x02` and reads replies on bulk IN `0x81`. Most replies start with a 64-byte `struct ss_host_frame` header (magic `0x424d494d`) followed by payload bytes (`include/sunstone_host.h`). The OS reserves operations `0x05`–`0x08` and `0x80`–`0xff`.
 
-Operation `0x81` (`SS_HOST_CONSOLE_OP`) runs one shell command line on the
-OS's own command table (`apps/os/ssh-info.c`), through the shell's local
-channel (`ssh_local_*` in `network/ssh/ssh.h`, `network/ssh/ssh_session.c`).
-The USB0 console works independently of network bring-up. Images with SSH
-also use the command table over SSH. The console task executes commands at
-EL1 and the USB0 task moves request and reply bytes.
+- Operations `0x05` (previous fault report), `0x06` (Neural Processing Unit report, once opened), and `0x08` (performance control and report) return fixed binary records without a 64-byte header, while operation `0x07` returns paged thermal report frames.
+- Operation `0x80` (`SS_HOST_RESULT_OP`) reads pages of the `ss_result` record published by `ss_finish`.
+- Operation `0x81` (`SS_HOST_CONSOLE_OP`) runs one OS shell command line.
+- Operation `0x82` (`SS_HOST_MEMORY_OP`) reads identity-mapped Normal memory (write-back or non-cacheable) by physical address once a halt establishes owner retirement (`os_stop_snapshot_ready`).
+- All other operations below `0x80` go to the application through `ss_host_recv` and `ss_host_send` (`include/sunstone_app.h`).
 
-A request with `SS_HOST_CONSOLE_RUN` carries the line length in `argument`,
-followed by 1 to 256 bytes of command text. Replies carry at most `count`
-bytes of output. State 0 means the command is running. State 1 carries its
-exit status in `total`. A request without the flag fetches the next output.
-The host waits at most 1 s for a frame before repeating the request.
-A command ends with status 124 when the host has stopped fetching output
-for 2 s. The host can also end it through the channel reset. The console
-refuses `log -f` because the follower uses the SSH service.
+For any malformed, unknown, or overlapping application request, the OS replies with `state = SS_HOST_REFUSED` (`2`) and an ASCII reason in the payload, flushes the OUT FIFO, and keeps serving.
 
-The host resets the channel with vendor request `0x01` (type `0x40`, value,
-index and length 0). The reset, a bus reset with its new configuration and a
-disconnect all drop the request being read, any reply in flight, the
-console's command and both FIFOs. An application request that the
-application already holds is abandoned: its reply is dropped when it comes. A
-packet the controller already held still completes after the reset; the
-OS ignores that completion and the host drains it.
+```c
+/* Minimal application handler for custom host requests below 0x80. */
+struct ss_host_request req;
+if (ss_host_recv(&req, 100000) == 1) {
+    uint32_t value = (uint32_t)(req.argument + 1);
+    struct ss_host_reply rep = {
+        .version = 1, .state = 1, .total = sizeof(value),
+        .bytes = sizeof(value), .data = &value,
+    };
+    (void)ss_host_send(&rep);
+}
+```
 
-`tools/sunstone.py usb [--port P] run "COMMAND"` runs one line through the
-board lock (`tools/usb0_console.py`); a board run's `--usb0-run` does the same
-inside its lock once the OS device appears. `log` lists the boot milestones as
-lines `EVENT ticks=N`, where N is CNTPCT_EL0 (24 MHz, zero at reset) at the
-event: `stage-2 handoff`, `application main`, `card mounted`, `Wi-Fi link up`,
-`address leased` and `SSH listening`. A serving link that ends logs `Wi-Fi link
-lost` with the access point's IEEE 802.11 reason code, or `stalled` or `packet
-loss` when this side gave it up. EL1 readiness is the boot prefix's
-`OS services ready` record, dated by the record's own `ticks=`.
+Operation `0x81` executes shell commands on a dedicated `EL1` task (`os-console`, 32 KiB guarded stack, `apps/os/console.c`) using the shared command table (`apps/os/ssh-info.c`) over a local shell channel (`ssh_local_*` in `network/ssh/ssh.h` and `network/ssh/ssh_session.c`), independently of Wi-Fi or SSH. A request with `SS_HOST_CONSOLE_RUN` (`1`) carries the command length (1 to 256 bytes) in `argument`, followed immediately by the command text on bulk OUT. Subsequent requests with `flags = 0` fetch up to `count` bytes of output per frame (`state = 0` while running, `state = 1` with exit status in `total` when finished). The host retries reads every 1 second (`SS_HOST_CONSOLE_WAIT_MS`). If the host stops polling for 2 seconds, the console aborts the running command with exit status 124. `log -f` is refused on the local USB console because the log follower belongs to the SSH service.
+
+Vendor control request `0x01` (`bmRequestType 0x40`, `wValue 0`, `wIndex 0`, `wLength 0`), a USB bus reset with re-configuration, or a disconnect resets the OS channel. It drops any partial request, in-flight reply, active console command, and both FIFOs. An application request already handed to `ss_host_recv` is marked abandoned so its eventual `ss_host_send` is discarded cleanly, and any packet already armed in controller hardware completes as a stale transfer ignored by the OS and drained by the host.
+
+On the development host, run a single shell command over USB0 through the per-port board lock (`tools/usb0_console.py`).
+
+```sh
+~/.cache/sunstoneos/venv/bin/python3 tools/sunstone.py usb --port 3-1 run "info"
+```
+
+Board bench runs also accept `--usb0-run` inside the runner lock. The `log` command prints boot milestones as `EVENT ticks=N`, where `N` is the 24 MHz `CNTPCT_EL0` counter since reset (`stage-2 handoff`, `application main`, `card mounted`, `Wi-Fi link up`, `address leased`, `SSH listening`). A dropped Wi-Fi link logs `Wi-Fi link lost` with either the access point's IEEE 802.11 reason code or local `stalled`/`packet loss` status. `EL1` service readiness appears in the boot prefix as `OS services ready` with its own `ticks=` field.

@@ -461,6 +461,25 @@ block device. The physical write is a separate operation that writes only the
 extents of a checked plan, through the board runner's storage runs
 ([card-boot.md](designs/card-boot.md)).
 
+### Try a candidate on a working image
+
+`tools/boot-slots.py stage` tests a single-use update on an exclusive
+regular file. Use a disposable full image with a measured allocation.
+Keep the original backup untouched. Supply the same image arguments as
+`plan`, plus `--allocation allocation.json --card-image WORKING` and,
+for example, `--compatible-with A:1`. That last argument asserts that
+slot A generation 1 serves successfully and both versions can use the
+installed files unchanged. The tool verifies the selected slot, writes
+the standby payload and publishes a pending header last.
+
+The [host model](../checks/standalone-boot-slots.py) calls `trial_boot`.
+It clears the pending header, syncs and verifies the write before handing
+control to the candidate. Only a callback that returns the same identity
+object after useful progress confirms the update. A stalled or failed trial
+leaves the older slot available for the next boot. The installed loader
+rejects pending headers. This experiment supplies no autonomous rollback
+on a physical card.
+
 ### Owner-released scratch cards
 
 Use this path only for a card the owner released for erasure. Bind approval
