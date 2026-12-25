@@ -224,6 +224,8 @@ def application_symbols(elf, objects, libraries, runtime_libraries, nm):
     # semicolon and hide that declaration (the comment before ss_usb_serial_write_to in sunstone_app.h).
     header = re.sub(r'/\*.*?\*/|//[^\n]*', '', header, flags=re.S)
     public_calls = set(re.findall(r'\b((?:ss_|gpu_queue_|gpu_render_)[a-z0-9_]+)\s*\([^;{}]*\)\s*;', header))
+    # The USB file reader uses the image's read-only FAT32 code with a caller-owned device.
+    public_calls |= {'fat32_mount', 'fat32_lookup', 'fat32_open', 'fat32_cursor_init', 'fat32_cursor_next'}
     # Two libraries that every image links and that act only on the caller's memory: the FAT32 writer (include/fat32_rw.h,
     # drivers/storage/fat32_rw.c; its device is the caller's, such as the card from ss_card_open) and software SHA-256
     # (include/a733_storage_digest.h). An application that formats or installs files on the card calls them; a second copy

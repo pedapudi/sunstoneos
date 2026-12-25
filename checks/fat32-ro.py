@@ -239,7 +239,7 @@ def main():
     binary = out / 'fat32-ro'
     run(['clang-21', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
          '-fno-omit-frame-pointer', f'-I{ROOT}/include', ROOT / 'checks/fat32-ro.c', ROOT / 'drivers/storage/fat32_ro.c',
-         ROOT / 'drivers/storage/storage_digest.c', '-o', binary])
+         f'-I{ROOT}/sdk/usb-file', ROOT / 'sdk/usb-file/usb_file.c', ROOT / 'drivers/storage/storage_digest.c', '-o', binary])
     env = {**harness.environment(), 'ASAN_OPTIONS': 'detect_leaks=0'}
 
     def tool(*a):
@@ -323,6 +323,10 @@ def main():
             calls, over, req = int(fields['calls']), int(fields['overlapped']), int(fields['requests'])
             assert calls == req and (calls == 0 or over == calls - 1), (path, fields)   # every consume but the last overlaps a request
         ok(f'{label}-pipelined-stream')
+
+        for path in ('fragmented.bin', 'sunstone-region-test.bin'):
+            assert tool('usb', image, base, path) == hashlib.sha256(files[path]).hexdigest()
+        ok(f'{label}-usb-timeout-detach-and-reopen')
 
         # Malformed images.
         first = lambda key: info[key]['clusters']

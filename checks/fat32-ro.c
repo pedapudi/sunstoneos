@@ -5,7 +5,7 @@
  *   open IMAGE BASE PATH  print the status of fat32_lookup and fat32_open
  *   extents IMAGE BASE PATH MAX   print the extents of a file
  *   stream IMAGE BASE PATH OUT    stream a file through two buffers, write the bytes to OUT */
-#include "fat32_ro.h"
+#include "usb_file.h"
 #include "a733_storage_digest.h"
 #include <assert.h>
 #include <stdio.h>
@@ -31,6 +31,63 @@ static int device_read(void *c, uint64_t sector, uint32_t count, uint8_t *buffer
     fseeko(image, (off_t)(sector * 512), SEEK_SET);
     return fread(buffer, 512, count, image) == count;
 }
+/* The USB mailbox retains one request until the caller collects its result. */
+static uint64_t attached = 16, now;
+static int stalled;
+uint64_t ss_counter_ticks(void) { return now * 24; }
+uint64_t ss_usb_generation(void) { return now; }
+void ss_usb_wait_since(uint64_t generation, uint64_t until)
+{
+    assert(generation == now && until > now && busy);
+    now = stalled ? until : now + 1;
+}
+int ss_usb_storage_read(uint64_t id, uint32_t lba, unsigned count, void *data, size_t bytes)
+{
+    assert(count && count <= 8 && bytes == count * 512);
+    if (id != attached) return -1;
+    if (!busy) {
+        busy = 1;
+        pending_sector = lba;
+        pending_count = count;
+        return 0;
+    }
+    assert(lba == pending_sector && count == pending_count);
+    if (stalled) return 0;
+    busy = 0;
+    return device_read(NULL, lba, count, data) ? 1 : -1;
+}
+
+static void usb_read_file(uint32_t base, const char *path)
+{
+    struct ss_usb_storage_unit u = {attached, device_sectors, 512, 8, 1, 0};
+    struct usb_file f;
+    uint8_t buf[4096];
+    uint32_t length = u.blocks - base;
+    assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
+    stalled = 1;
+    assert(usb_file_read(&f, buf, sizeof buf, now + 1) == FAT32_IO && busy);
+    assert(!usb_file_drain(&f, buf, sizeof buf));
+    stalled = 0;
+    assert(usb_file_drain(&f, buf, sizeof buf) == 1 && !busy);
+
+    assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
+    assert(usb_file_read(&f, buf, 512, UINT64_MAX) == 512);
+    u.id = attached += 16; /* same address and LUN, new attachment */
+    assert(usb_file_read(&f, buf, sizeof buf, UINT64_MAX) == FAT32_IO);
+    assert(usb_file_read(&f, buf, sizeof buf, UINT64_MAX) == FAT32_INVALID);
+
+    assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
+    struct storage_digest digest;
+    storage_digest_init(&digest);
+    int n;
+    while ((n = usb_file_read(&f, buf, sizeof buf, UINT64_MAX)) > 0)
+        storage_digest_add(&digest, buf, n);
+    assert(!n && !busy);
+    uint8_t sum[32];
+    storage_digest_end(&digest, sum);
+    for (unsigned i = 0; i < sizeof sum; ++i) printf("%02x", sum[i]);
+}
+
 static int submit(void *c, uint64_t sector, uint32_t count, uint8_t *buffer)
 {
     (void)c;
@@ -86,6 +143,7 @@ int main(int argc, char **argv)
     fseeko(image, 0, SEEK_END);
     device_sectors = (uint64_t)ftello(image) / 512;
     uint64_t base = strtoull(argv[3], 0, 0);
+    if (argc == 5 && !strcmp(argv[1], "usb")) { usb_read_file(base, argv[4]); return 0; }
     static struct fat32 f;
     struct fat32_device dev = {0, device_read, device_sectors};
     int s = fat32_mount(&f, &dev, base, device_sectors - base);
