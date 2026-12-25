@@ -84,10 +84,11 @@ and stop calls as for header playback. The two outputs share DMA0 channel 0.
 The display service holds the video mode during playback. Frame flips can
 continue. The sampler uses automatic clock regeneration at both nominal
 pixel rates, 74.25 and 148.5 MHz. The audio owner checks the connection
-and clock lock when it services playback. A refused or lost sink causes
-`ss_i2s_play_done()` to return −1. Stop playback before changing the mode
-or retrying. Success confirms DMA retirement and an empty I2S3 FIFO.
-A receiver must verify the last frame and audible output.
+and clock lock when it services playback. If the owner detects sink refusal
+or loss, `ss_i2s_wait_until()` and `ss_i2s_play_done()` return −1. Stop
+playback before changing the mode or retrying. Successful completion
+confirms DMA retirement and an empty I2S3 FIFO. A receiver must verify the
+last frame and audible output.
 
 The [display test](../apps/display-test/main.c) plays a raw, headerless
 recording with `--input pcm=PATH`. Supply 48 kHz stereo S16LE. The app

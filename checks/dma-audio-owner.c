@@ -1762,7 +1762,7 @@ static void test_hdmi_output(void)
     assert(ss_i2s_play_commit() == 1);
     pump_owner(4);
     assert(ss_i2s_play_done() == -1 && !os_audio_failed() && !hw_dma.ch[0].enable && !audio->outputs);
-    assert(ss_i2s_play_stop() == 1);
+    assert(ss_i2s_wait_until(sim_now_us) == -1 && ss_i2s_play_stop() == 1);
     sink_ready = 1;
     assert(ss_hdmi_audio_reserve(1024, SS_I2S_PERIOD, &pcm) == 1);
     memset(pcm, 0x25, 1024);
@@ -1805,7 +1805,7 @@ static void test_hdmi_output(void)
     hw_dma.ch[0].pending = 4;
     pump_owner(4);
     assert(ss_i2s_play_done() == -1 && !sink_held && !hw_dma.ch[0].enable && !os_audio_failed());
-    assert(ss_i2s_play_stop() == 1);
+    assert(ss_i2s_wait_until(sim_now_us) == -1 && ss_i2s_play_stop() == 1);
     const int16_t pair[2]={0};
     assert(ss_i2s_play(48000, 2, pair, sizeof pair) == 1);
     pump_owner(4);

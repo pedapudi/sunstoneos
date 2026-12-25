@@ -1373,17 +1373,17 @@ int ss_i2s_play_stop(void)
 static int i2s_finished(void)
 {
     if (os_audio_failed() || os_audio_quiesce_requested() || os_application_live() != 1) return -1;
-    if (audio->tx_period_bytes && !audio->tx_last_bytes &&
-        atomic_load_explicit(&audio->halted, memory_order_relaxed) != atomic_load_explicit(&audio->requested, memory_order_relaxed)) {
+    if (audio->client.playback || audio->ring) {
+        const unsigned run = atomic_load_explicit(&audio->requested, memory_order_relaxed);
+        if (atomic_load_explicit(&audio->halted, memory_order_relaxed) == run)
+            return atomic_load_explicit(&audio->stopped, memory_order_acquire) == run;
+        if (audio->ring)
+            return audio->read != atomic_load_explicit(&audio->written, memory_order_acquire);
+        /* A refused or disconnected HDMI sink also retires the run. */
+        if (!audio->tx_period_bytes || audio->tx_last_bytes) return ss_i2s_play_done();
         unsigned slot = atomic_load_explicit(&audio->tx_free, memory_order_acquire);
         return slot == TX_STARVED ? -1 : slot != TX_FULL;
     }
-    if (audio->ring && atomic_load_explicit(&audio->halted, memory_order_relaxed) !=
-                       atomic_load_explicit(&audio->requested, memory_order_relaxed))
-        return audio->read != atomic_load_explicit(&audio->written, memory_order_acquire);
-    if (audio->client.playback || audio->ring)
-        return atomic_load_explicit(&audio->stopped, memory_order_acquire) ==
-               atomic_load_explicit(&audio->requested, memory_order_relaxed);
     return atomic_load_explicit(&audio->capture.done, memory_order_acquire) ==
            atomic_load_explicit(&audio->capture.request, memory_order_relaxed);
 }
