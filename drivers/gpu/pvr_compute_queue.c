@@ -729,6 +729,18 @@ static int submit_batch(struct pvr_compute_queue *q, unsigned client,
         goto discard;
     }
 
+    /* Ring writes can outlast a job's admission window. The chained jobs
+     * share one KICK, so discard them together while the tail is private. */
+    if (not_after != UINT64_MAX) {
+        if (!queue_now(q, 1, &now) || !a733_deadline_after(now, q->job_us, &deadline)) {
+            result = FAST_FAIL(q, GPU_QUEUE_SERVICE, last_sequence);
+            goto discard;
+        }
+        if (now >= not_after) {
+            result = GPU_QUEUE_REFUSED;
+            goto discard;
+        }
+    }
     /* The IRQ can acquire the new timeline as soon as the doorbell goes out. */
     atomic_store_explicit(&q->fast.submitted, last_serial, memory_order_release);
 #ifdef SUNSTONE_GPU_FAST_TIMING

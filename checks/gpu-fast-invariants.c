@@ -22,7 +22,7 @@ static unsigned cccb_control_reads;
 static unsigned cache_cleans;
 static unsigned doorbells;
 static int fail_doorbell, fail_output;
-static uint64_t mock_now = 1000;
+static uint64_t mock_now = 1000, advance_on_write;
 /* The calling task's count of OS locks (include/os_space.h): a stop leaves a task with a count to run. */
 static int locks_held;
 void os_space_lock_count(int change) { locks_held += change; assert(locks_held >= 0); }
@@ -126,6 +126,8 @@ static int mock_cccb_write(void *ctx, enum pvr_cccb_region r, uint32_t off, cons
     size_t lim = r == PVR_CCCB_CONTROL ? sizeof(cccb_ctrl) : sizeof(cccb_ring);
     if (off + n > lim) return 0;
     memcpy(dst + off, in, n);
+    mock_now += advance_on_write;
+    advance_on_write = 0;
     return 1;
 }
 static int mock_cccb_barrier(void *ctx, enum pvr_ccb_barrier k) { (void)ctx; (void)k; return 1; }
@@ -432,8 +434,31 @@ static void last_fence(void)
     assert(pvr_compute_fast_poll(&q) == 0 && q.phase == PVR_COMPUTE_QUEUE_READY && !q.owed);
 }
 
+static void expire_during_append(void)
+{
+    setup_queue(GPU_QUEUE_ABI_GRID, 7);
+    struct gpu_queue_job first = make_job(1, 0);
+    struct gpu_queue_job jobs[] = {make_job(2, 64), make_job(3, 128)};
+    struct gpu_queue_fence fences[2] = {0};
+    uint32_t serial, accepted;
+    assert(pvr_compute_fast_submit(&q, 0, &first, &serial) == GPU_QUEUE_OK);
+    const uint64_t deadline = entries[0].deadline;
+    const uint32_t tail = q.client.write;
+    jobs[1].not_after_us = mock_now + 1;
+    advance_on_write = 1;
+    assert(pvr_compute_fast_submit_batch(&q, 0, jobs, 2, fences, &accepted) == GPU_QUEUE_REFUSED);
+    assert(mock_now == jobs[1].not_after_us && !accepted && !fences[0].serial && !fences[1].serial);
+    assert(q.client.write == tail && q.client.cursor == tail && doorbells == 1);
+    assert(q.fast.used == 1 && q.fast.submitted == 1 && entries[0].deadline == deadline);
+    jobs[1].not_after_us = mock_now + 1;
+    assert(pvr_compute_fast_submit_batch(&q, 0, jobs, 2, fences, &accepted) == GPU_QUEUE_OK);
+    assert(accepted == 2 && fences[0].serial == 2 && fences[1].serial == 3 && doorbells == 2);
+    assert(pvr_compute_fast_poll(&q) == 0 && q.deadline == deadline);
+}
+
 int main(void)
 {
+    expire_during_append();
     deadline_interrupt(0);
     deadline_interrupt(1);
     last_fence();
