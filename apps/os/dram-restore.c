@@ -34,7 +34,8 @@ int board_dram_restore_prepare(uint64_t boot_source, uint64_t deadline)
     if (el != 12 || (sctlr & 5)) return 0;
     uint32_t decision = 0;
     struct a733_boot_timeline *tl = &dram_restore.timeline;
-    tl->os_start_ticks = ((const volatile struct a733_smp_result *)(uintptr_t)A733_SMP_RESULT_ADDRESS)->start_counter;
+    const volatile struct a733_smp_result *result = (const void *)(uintptr_t)A733_SMP_RESULT_ADDRESS;
+    tl->os_start_ticks = result->start_counter;
     if (boot_source == A733_BOOT_SOURCE_CARD) {
         a733_mmio_dsb_sy();
         /* Shared SRAM 0x74000..0xf3fff is readable only while SYSCTRL 0x03000008 bit 1 routes it to the CPU. */
@@ -52,7 +53,13 @@ int board_dram_restore_prepare(uint64_t boot_source, uint64_t deadline)
         }
         /* Stage-2 report words (struct stage2_report in boot/a733/stage2/loader.c). */
         const volatile uint64_t *stg2 = (const volatile uint64_t *)(uintptr_t)A733_STAGE2_REPORT_ADDR;
-        if (stg2[0] == A733_STAGE2_REPORT_MAGIC && stg2[3] == A733_STAGE2_STATUS_ENTERED) {
+        /* Match the loader's watchdog restart tick (the card epoch) and generation
+         * to the admitted image before attributing a retained report to this boot. */
+        if (stg2[0] == A733_STAGE2_REPORT_MAGIC && stg2[1] == 1 && stg2[2] == 512 &&
+            stg2[3] == A733_STAGE2_STATUS_ENTERED && stg2[5] < 2 &&
+            stg2[6] == result->generation && stg2[14] == result->epoch) {
+            tl->slot = stg2[5];
+            tl->generation = result->generation;
             tl->stage2_start_ticks = stg2[8];
             tl->stage2_handoff_ticks = stg2[9];
             tl->sd_timing = stg2[40];

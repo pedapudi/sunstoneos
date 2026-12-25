@@ -301,7 +301,7 @@ int main(void)
     /* diag/boot-timeline: a zero field stays unpopulated (not 0); a full card timeline reports every tick and the SD mode. */
     static const char *const names[]={"gate_ticks","dram_enter_ticks","dram_ready_ticks","stage2_start_ticks",
         "stage2_header_ticks","stage2_hash_ticks","stage2_handoff_ticks","os_start_ticks","os_ready_ticks",
-        "stage2_read_bytes","sd_mode","sd_clock_hz"};
+        "stage2_read_bytes","sd_mode","sd_clock_hz","slot","generation"};
     boot_timeline_fixture=(struct a733_boot_timeline){0};
     for(unsigned i=0;i<sizeof names/sizeof names[0];++i) assert(!field("diag/boot-timeline",names[i]).present);
     boot_timeline_fixture=(struct a733_boot_timeline){.os_start_ticks=190609946u,.os_ready_ticks=191832000u};
@@ -312,11 +312,13 @@ int main(void)
         .sd_timing=1u, .gate_ticks=9888000u, .dram_enter_ticks=17544000u, .dram_ready_ticks=21648000u,
         .stage2_start_ticks=29592000u, .stage2_header_ticks=29784000u, .stage2_hash_ticks=29280000u,
         .stage2_handoff_ticks=147000000u, .os_start_ticks=190608000u, .os_ready_ticks=191832000u,
-        .stage2_read_bytes=10496000u, .sd_clock_hz=50000000u
+        .stage2_read_bytes=10496000u, .sd_clock_hz=50000000u, .slot=1, .generation=UINT64_C(0x100000002)
     };
     const uint64_t expect[]={9888000u,17544000u,21648000u,29592000u,29784000u,29280000u,147000000u,190608000u,
-        191832000u,10496000u,1u,50000000u};
+        191832000u,10496000u,1u,50000000u,1,UINT64_C(0x100000002)};
     for(unsigned i=0;i<sizeof names/sizeof names[0];++i) assert(field("diag/boot-timeline",names[i]).value==expect[i]);
+    boot_timeline_fixture.slot=0;
+    assert(field("diag/boot-timeline","slot").present && field("diag/boot-timeline","slot").value==0);
     boot_timeline_fixture.sd_timing=9u;
     assert(field("diag/boot-timeline","sd_mode").value==4u); /* "unknown" */
     return 0;

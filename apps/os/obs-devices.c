@@ -463,6 +463,7 @@ static int read_dram_restore(void *ctx, struct os_obs_output *out)
 
 extern int board_boot_timeline(struct a733_boot_timeline *out) __attribute__((weak));
 static const char *const boot_timeline_sd_modes[] = { "ds", "hs", "sdr50", "sdr104", "unknown" };
+static const char *const boot_slots[] = { "A", "B" };
 static const struct ss_obs_field boot_timeline_fields[] = {
     U("gate_ticks", "ticks", "CNTPCT at FEL recovery gate cold path"),
     U("dram_enter_ticks", "ticks", "CNTPCT at boot0 init_DRAM hook entry"),
@@ -475,7 +476,9 @@ static const struct ss_obs_field boot_timeline_fields[] = {
     U("os_ready_ticks", "ticks", "CNTPCT when OS services were ready"),
     U("stage2_read_bytes", "B", "Bytes read from SD by stage 2"),
     E("sd_mode", boot_timeline_sd_modes, "SD bus speed mode used by stage 2"),
-    U("sd_clock_hz", "Hz", "SD bus clock rate used by stage 2")
+    U("sd_clock_hz", "Hz", "SD bus clock rate used by stage 2"),
+    E("slot", boot_slots, "Card slot entered by stage 2"),
+    U("generation", "", "Generation of the running card image")
 };
 static struct ss_obs_writer boot_timeline_row;
 
@@ -501,7 +504,9 @@ static int read_boot_timeline(void *ctx, struct os_obs_output *out)
         MAYBE(tl.os_ready_ticks, tl.os_ready_ticks),
         MAYBE(tl.sd_clock_hz, tl.stage2_read_bytes),
         MAYBE(tl.sd_clock_hz, sd_mode),
-        MAYBE(tl.sd_clock_hz, tl.sd_clock_hz)
+        MAYBE(tl.sd_clock_hz, tl.sd_clock_hz),
+        MAYBE(tl.generation, tl.slot),
+        MAYBE(tl.generation, tl.generation)
     };
     for (size_t i = 0; i < COUNT(values); ++i) {
         int r = os_obs_set(out, i, values[i]);

@@ -19,6 +19,8 @@ struct a733_boot_timeline {
     uint64_t os_ready_ticks;
     uint64_t stage2_read_bytes;
     uint64_t sd_clock_hz;
+    uint64_t slot; /* 0 for A, 1 for B. Valid only with a nonzero generation. */
+    uint64_t generation;
 };
 
 #endif

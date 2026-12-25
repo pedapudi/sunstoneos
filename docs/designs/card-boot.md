@@ -508,7 +508,10 @@ The gate and the optional DRAM hook write the shared SRAM words at
 `include/a733_card_ddr_decision.h`). On card entry the OS reads the words at
 EL3 if SRAM is accessible, then clears the magic. `info diag/boot-timeline`
 gives the same values in ticks, with the bytes stage 2 read and the card's
-bus mode and configured clock. The separate log milestone `stage-2 handoff`
+bus mode and configured clock. The `slot` and `generation` fields identify the
+image that stage 2 entered when its report matches this boot's epoch and
+generation. The `os_ready_ticks` field marks completion of OS startup hooks.
+Application health needs a separate check. The log milestone `stage-2 handoff`
 uses the boot contract's watchdog restart timestamp (`armed_at`), which
 precedes the loader's `handoff` report timestamp.
 
