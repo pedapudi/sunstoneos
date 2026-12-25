@@ -1349,30 +1349,33 @@ static void ssKernelFlush(void)
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     if (ssKernelHolds(cpu)) return;
     ssKernelCommandsRelease();
-    /* Only this CPU sets its publication bits, for slots it has already seen; read the count once. */
+    /* Priority repair uses the control interrupt. Only a real event also
+     * needs a band publication. Both share one pin until the outer unlock. */
     const unsigned words = SS_OWNER_WORDS;
     for (unsigned w = 0; w < words; ++w) {
-        uint64_t bits = cpu->publication[w];
-        cpu->publication[w] = 0;
+        const uint64_t events = cpu->publication[w], repairs = cpu->repair[w];
+        uint64_t bits = events | repairs;
+        if (!bits) continue;
+        cpu->publication[w] = cpu->repair[w] = 0;
         while (bits) {
             unsigned b = (unsigned)__builtin_ctzll(bits), slot = w * 64 + b;
             bits &= bits - 1;
             struct ss_kernel_pin pin = cpu->reference[slot];
             cpu->reference[slot] = (struct ss_kernel_pin){0};
             uint64_t bit = UINT64_C(1) << b;
-            if (cpu->repair[w] & bit) {
-                cpu->repair[w] &= ~bit;
-                ss_control_repair(&ssKernelControl, slot);
-            }
-            (void)ssKernelPublishReference(&pin);
+            if (repairs & bit) ss_control_repair(&ssKernelControl, slot);
+            if (events & bit) (void)ssKernelPublishReference(&pin);
+            else ss_kernel_handle_put(&pin);
         }
     }
 }
-static void ssKernelDefer(struct ss_kernel_pin pin)
+static void ssKernelDefer(struct ss_kernel_pin pin, bool repair)
 {
     struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
     unsigned slot = pin.slot;
     configASSERT(pin.descriptor);
+    uint64_t *pending = repair ? cpu->repair : cpu->publication;
+    pending[slot / 64] |= UINT64_C(1) << (slot % 64);
     if (cpu->reference[slot].descriptor) {
         /* Several event operations can coalesce before the outer lock exits.
          * The first retained reference protects every coalesced inspection. */
@@ -1380,7 +1383,6 @@ static void ssKernelDefer(struct ss_kernel_pin pin)
         return;
     }
     cpu->reference[slot] = pin;
-    cpu->publication[slot / 64] |= UINT64_C(1) << (slot % 64);
 }
 
 #ifdef SUNSTONE_LATENCY
@@ -2835,7 +2837,7 @@ static BaseType_t ssKernelEventWake(ListItem_t *item, TickType_t value, bool uno
     if (yield && ((TCB_t *)ssKernelCPUs[owner].run.current->context)->xPreemptionDisable)
         yield = false;
 #endif
-    if (won) ssKernelDefer(pin); else ss_kernel_handle_put(&pin);
+    if (won) ssKernelDefer(pin, false); else ss_kernel_handle_put(&pin);
     return yield ? pdTRUE : pdFALSE;
 }
 static inline enum ss_notification_action ssKernelNotifyAction(eNotifyAction action)
@@ -3537,6 +3539,24 @@ bool ss_kernel_active_idle_entry(TaskFunction_t entry)
     return !xSchedulerRunning && !ssKernelIdleNext && entry == prvIdleTask;
 }
 
+#ifdef SUNSTONE_LATENCY_CPU0_WFI
+/* One writer with IRQs masked. Outside WFI the value is accumulated wait
+ * time. During WFI it is elapsed non-wait time, so the observer can include
+ * a partial interval without waking CPU0. The 24 MHz counter cannot reach
+ * the tag bit during a diagnostic run. */
+#define SS_WFI_ACTIVE (UINT64_C(1) << 63)
+static _Alignas(SS_CACHE_LINE) _Atomic uint64_t ssKernelWfi;
+uint64_t ss_latency_cpu0_wfi(uint64_t *ticks)
+{
+    const uint64_t state = atomic_load_explicit(&ssKernelWfi, memory_order_acquire);
+    const uint64_t now = ss_latency_now();
+    __asm__ volatile("isb" ::: "memory");
+    if (state != atomic_load_explicit(&ssKernelWfi, memory_order_acquire)) return 0;
+    *ticks = state & SS_WFI_ACTIVE ? now - (state & ~SS_WFI_ACTIVE) : state;
+    return now;
+}
+#endif
+
 static void ssKernelActiveIdleWait(void)
 {
     /* A retirement SGI must remain pending between the last check and WFI.
@@ -3562,7 +3582,14 @@ static void ssKernelActiveIdleWait(void)
         (void)ssKernelTimerSync(0, cpu);
         yield = cpu->run.ready_bitmap != 0 || cpu->reschedule;
     } else if (!pending) {
+#ifdef SUNSTONE_LATENCY_CPU0_WFI
+        const uint64_t outside = ss_latency_now() - atomic_load_explicit(&ssKernelWfi, memory_order_relaxed);
+        atomic_store_explicit(&ssKernelWfi, outside | SS_WFI_ACTIVE, memory_order_release);
+#endif
         vApplicationPassiveIdleHook();
+#ifdef SUNSTONE_LATENCY_CPU0_WFI
+        atomic_store_explicit(&ssKernelWfi, ss_latency_now() - outside, memory_order_release);
+#endif
     }
     __asm__ volatile("msr daifclr, #2" ::: "memory");
     if (yield) portYIELD();
@@ -4604,14 +4631,6 @@ static uint32_t ssKernelNotifyClear(TaskHandle_t handle, UBaseType_t index,
     return clear_state ? result.previous_state == SS_NOTIFY_RECEIVED : result.previous;
 }
 
-/* Called with compatibility object exclusion. The donor commits metadata and
- * retains lifetime before publishing a control hint after the outer unlock. */
-static void ssKernelDonationDefer(struct ss_kernel_pin pin)
-{
-    struct ssKernelCPU *cpu = &ssKernelCPUs[ssKernelCPUId()];
-    cpu->repair[pin.slot / 64] |= UINT64_C(1) << (pin.slot % 64);
-    ssKernelDefer(pin);
-}
 static BaseType_t ssKernelInherit(TaskHandle_t holder)
 {
     if (!holder) return pdFALSE;
@@ -4627,7 +4646,7 @@ static BaseType_t ssKernelInherit(TaskHandle_t holder)
     unsigned donation = atomic_load_explicit(&s->donation, memory_order_relaxed);
     if (priority > donation && priority > base) {
         atomic_store_explicit(&s->donation, priority, memory_order_release);
-        ssKernelDonationDefer(pin);
+        ssKernelDefer(pin, true);
     } else ss_kernel_handle_put(&pin);
     ssDonationLeave(irq);
     return base < priority ? pdTRUE : pdFALSE;
@@ -4655,7 +4674,7 @@ static BaseType_t ssKernelDisinherit(TaskHandle_t holder, bool timeout, unsigned
         donation > atomic_load_explicit(&s->base, memory_order_acquire);
     if (change && donation != target) {
         atomic_store_explicit(&s->donation, target, memory_order_release);
-        ssKernelDonationDefer(pin);
+        ssKernelDefer(pin, true);
     } else ss_kernel_handle_put(&pin);
     ssDonationLeave(irq);
     return lowered ? pdTRUE : pdFALSE;
@@ -4691,7 +4710,7 @@ static void ssKernelLendRelease(struct ssKernelTask *t)
     if (!--s->lenders[level] && level == top) {
         while (top && !s->lenders[top]) --top;
         atomic_store_explicit(&s->lent, top, memory_order_release);
-        ssKernelDonationDefer(pin);
+        ssKernelDefer(pin, true);
     } else ss_kernel_handle_put(&pin);
 }
 void ss_kernel_lend(TaskHandle_t server)
@@ -4710,7 +4729,7 @@ void ss_kernel_lend(TaskHandle_t server)
         ++s->lenders[level];
         if (level > atomic_load_explicit(&s->lent, memory_order_relaxed)) {
             atomic_store_explicit(&s->lent, level, memory_order_release);
-            ssKernelDonationDefer(pin);
+            ssKernelDefer(pin, true);
         } else ss_kernel_handle_put(&pin);
     }
     ssDonationLeave(irq);

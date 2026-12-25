@@ -6,6 +6,7 @@
 #ifdef SUNSTONE_LATENCY_SYSINFO_TOP
 #include "top.h"
 static struct latency_idle_sample quiet_cpu0[2];
+static uint64_t quiet_cpu0_wfi[2];
 #endif
 #ifdef SUNSTONE_LATENCY_CLOCK_PARK
 #include "sunstone_latency_clock_park.h"
@@ -681,6 +682,7 @@ void latency_workload_snapshot(struct latency_workload_report *out)
             {load[7].stream_begin, load[7].stream_end},
         },
         .quiet_cpu0 = {quiet_cpu0[0], quiet_cpu0[1]},
+        .quiet_cpu0_wfi = {quiet_cpu0_wfi[0], quiet_cpu0_wfi[1]},
         .a76_bytes_per_second = {a76_stream_rate[0], a76_stream_rate[1]},
     };
 #ifdef SUNSTONE_LATENCY_CLOCK_PARK
@@ -998,7 +1000,18 @@ void latency_workload_run(struct latency_result *out)
     if (!SUNSTONE_LATENCY_RELEASE_MASK) {
         /* Four 25 ms service intervals with the wake probes and streams asleep. */
         ss_latency_cpu0_idle_sample(&quiet_cpu0[0]);
+#if defined(SUNSTONE_LATENCY_CLOCK_PARK) && defined(SUNSTONE_CPU0_ONESHOT)
+        uint64_t first, last;
+        const uint64_t begin = ss_latency_cpu0_wfi(&first);
+#endif
         wait_period(100);
+#if defined(SUNSTONE_LATENCY_CLOCK_PARK) && defined(SUNSTONE_CPU0_ONESHOT)
+        const uint64_t end = ss_latency_cpu0_wfi(&last);
+        if (begin && end > begin && last - first <= end - begin) {
+            quiet_cpu0_wfi[0] = end - begin;
+            quiet_cpu0_wfi[1] = last - first;
+        }
+#endif
         ss_latency_cpu0_idle_sample(&quiet_cpu0[1]);
     }
 #endif

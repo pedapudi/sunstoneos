@@ -290,7 +290,9 @@ struct latency_workload_report {
     struct { uint64_t begin, end; } a76[2];
     struct latency_idle_sample quiet_cpu0[2];
     /* Little, big and DSU: inclusive begin and exclusive end. */
-    uint64_t clock_park[3][2], a76_bytes_per_second[2], unused[2];
+    uint64_t clock_park[3][2], a76_bytes_per_second[2];
+    /* One-shot CPU0 WFI path over the quiet window: elapsed ticks, wait ticks (both 0 if absent). */
+    uint64_t quiet_cpu0_wfi[2];
 };
 _Static_assert(sizeof(struct latency_workload_report) == 192, "workload report trailer");
 void latency_workload_pace_a76(const uint64_t bytes_per_second[2], uint64_t counter_hz);

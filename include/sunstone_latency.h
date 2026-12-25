@@ -26,6 +26,9 @@ void ss_latency_top_stop(void);
 void ss_latency_top_snapshot(struct latency_top_report *out);
 void ss_latency_cpu0_idle_sample(struct latency_idle_sample *out);
 #ifdef SUNSTONE_LATENCY_CLOCK_PARK
+#ifdef SUNSTONE_CPU0_ONESHOT
+uint64_t ss_latency_cpu0_wfi(uint64_t *ticks);
+#endif
 void ss_latency_clock_park_snapshot(uint64_t intervals_ticks[3][2]);
 #endif
 #endif

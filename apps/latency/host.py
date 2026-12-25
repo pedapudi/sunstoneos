@@ -1684,7 +1684,7 @@ def peel_workload_report(payload):
     if len(payload) >= WORKLOAD_REPORT.size:
         words = WORKLOAD_REPORT.unpack_from(payload, len(payload) - WORKLOAD_REPORT.size)
         if words[0] == WORKLOAD_MAGIC:
-            if not 0 < words[1] < 0x100 or words[1] & 1 or words[2] >= 0x100 or words[3] or any(words[22:]):
+            if not 0 < words[1] < 0x100 or words[1] & 1 or words[2] >= 0x100 or words[3]:
                 raise ValueError('invalid workload report masks or reserved fields')
             return payload[:-WORKLOAD_REPORT.size], words
     return payload, None
@@ -1710,14 +1710,28 @@ def decode_a76_streams(words, cores, bounds, frequency):
 
 def decode_quiet_cpu0(words, busy_end, frequency):
     begin, idle_begin, irq_begin, end, idle_end, irq_end = words[8:14]
+    wfi_elapsed, wfi_ticks = words[22], words[23]
     if words[2]:
-        if any(words[8:14]):
+        if any(words[8:14]) or wfi_elapsed or wfi_ticks:
             raise ValueError('quiet CPU0 data requires locally timed wakes')
         return None
-    if not busy_end <= begin < end or not 0 <= idle_end - idle_begin <= end - begin or irq_end < irq_begin:
+    if (frequency <= 0 or not busy_end <= begin < end or
+            not 0 <= idle_end - idle_begin <= end - begin or irq_end < irq_begin):
         raise ValueError('invalid quiet CPU0 interval or accounting')
-    return dict(begin=begin, end=end, elapsed_us=(end - begin) * 1e6 / frequency,
-                timer_irqs=irq_end - irq_begin, idle_percent=100 * (idle_end - idle_begin) / (end - begin))
+    elapsed = end - begin
+    if (wfi_elapsed == 0 and wfi_ticks) or wfi_elapsed > elapsed or wfi_ticks > wfi_elapsed:
+        raise ValueError('invalid quiet CPU0 WFI interval')
+    timer_irqs = irq_end - irq_begin
+    return dict(
+        begin=begin, end=end, elapsed_ticks=elapsed,
+        elapsed_us=elapsed * 1e6 / frequency,
+        timer_irqs=timer_irqs,
+        timer_irqs_per_second=timer_irqs * frequency / elapsed,
+        idle_percent=100 * (idle_end - idle_begin) / elapsed,
+        wfi_elapsed_ticks=wfi_elapsed if wfi_elapsed else None,
+        wfi_ticks=wfi_ticks if wfi_elapsed else None,
+        wfi_percent=100 * wfi_ticks / wfi_elapsed if wfi_elapsed else None,
+    )
 
 
 def decode_clock_parks(words):

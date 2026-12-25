@@ -437,6 +437,19 @@ def main():
     assert host.decode_latency_cause(bytes(granted), 24000000, 12)['cores'][0]['userenr'] == 12
     harness.refused(lambda: decode(granted), 'cause core', ValueError)
     cases.append('PMUSERENR 12 is accepted only from the wake segment build')
+
+    words = [host.WORKLOAD_MAGIC, 0xf0] + [0] * 22
+    words[8:14] = [10_000_500, 9_000_000, 200, 13_072_500, 12_024_000, 216]
+    def quiet():
+        return host.decode_quiet_cpu0(words, 10_000_000, 24_000_000)
+    assert quiet()['wfi_percent'] is None
+    words[22:] = [3_000_000, 2_940_000]
+    assert host.peel_workload_report(prefix + host.WORKLOAD_REPORT.pack(*words)) == (prefix, tuple(words))
+    assert (quiet()['timer_irqs_per_second'], quiet()['wfi_percent']) == (125.0, 98.0)
+    words[23] = words[22] + 1
+    harness.refused(quiet, 'WFI interval', ValueError)
+    cases.append('quiet CPU0 timer rate and optional wait time')
+
     (out / 'cause-synthetic.bin').write_bytes(original)
     (out / 'ping-synthetic.bin').write_bytes(ping)
     (out / 'result.json').write_text(json.dumps({'passed': True, 'cases': cases,

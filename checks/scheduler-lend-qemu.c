@@ -2,6 +2,7 @@
 #include "task.h"
 #include "platform.h"
 #include "os_priority_order.h"
+#include "bands.h"
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -105,11 +106,27 @@ static uint32_t call(TickType_t ticks)
     return (uint32_t)((counter() - begin) / counts_per_ms());
 }
 
+extern uint32_t qemu_smp_sgis[configNUMBER_OF_CORES][SS_BANDS + 1];
+static uint32_t owner_irqs(unsigned sgi)
+{
+    return __atomic_load_n(&qemu_smp_sgis[0][sgi], __ATOMIC_RELAXED);
+}
+
 static void driver_task(void *unused)
 {
     (void)unused;
     work_ms = WORK_MS;
     vTaskDelay(2);
+    /* No event for the blocked owner. Its priority changes need only SGI 0. */
+    const uint32_t control = owner_irqs(0), low = owner_irqs(1), middle_band = owner_irqs(2);
+    ss_kernel_lend(owner);
+    priority_becomes(owner, 4, "raise the blocked owner");
+    ss_kernel_lend_end();
+    priority_becomes(owner, 2, "restore the blocked owner");
+    vTaskDelay(1);
+    require(owner_irqs(0) != control && owner_irqs(1) == low && owner_irqs(2) == middle_band,
+            "priority repair sent a redundant band interrupt");
+
     /* No loan: the middle task holds the owner off. */
     middle_start();
     require(call(pdMS_TO_TICKS(3 * WORK_MS)) == UINT32_MAX, "the owner served the request ahead of the middle task without a loan");

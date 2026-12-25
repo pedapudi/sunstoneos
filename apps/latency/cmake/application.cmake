@@ -37,6 +37,7 @@ if(SUNSTONE_LATENCY_SYSINFO_TOP)
     target_sources(sunstone-a733-os-core PRIVATE "${SUNSTONE_SOURCE_ROOT}/runtime/latency_clock_park.c")
     target_link_options(sunstone-a733-os-core PRIVATE -Wl,--wrap=a733_cpu_clock_burst)
     target_compile_definitions(${latency_name} PRIVATE SUNSTONE_LATENCY_CLOCK_PARK=1)
+    target_compile_definitions(sunstone-a733-os-core PRIVATE SUNSTONE_LATENCY_CPU0_WFI=1)
   endif()
   set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/../top.c" PROPERTIES
     COMPILE_DEFINITIONS "SUNSTONE_LATENCY_SYSINFO_TOP=1;SUNSTONE_LATENCY_RUN_US=${latency_run_us}")
