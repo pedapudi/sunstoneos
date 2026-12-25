@@ -382,6 +382,19 @@ static void runtime_recovery(uint8_t *buffer)
     pending = 1u << 31;
     assert(a733_mmc_platform_recover(&m.platform, 9000000) == A733_MMC_INVALID);
     assert(!pending && m.platform.core.borrowed == buffer && !sunxi_mmc_recoverable(&m.platform.core));
+    /* End-of-card CMD18 closes DMA before CMD13 confirms the card is ready.
+     * A removal latched after a bad status still forbids another command. */
+    begin(1, 1, 3); assert(settle() == A733_MMC_READY);
+    assert(sunxi_mmc_set_irq(&m.platform.core, take_irq, &pending));
+    u.base.bad_status = 1;
+    assert(a733_mmc_platform_read(&m.platform, m.platform.core.card.sectors - 8, 8,
+                                  buffer, 4096, 9000000) == A733_MMC_PENDING);
+    enum a733_mmc_platform_result last = A733_MMC_PENDING;
+    for (unsigned i = 0; i < 400 && last == A733_MMC_PENDING; ++i) last = uhs_step();
+    assert(last == A733_MMC_ERROR && u.base.commands[u.base.command_count - 1] == 13);
+    pending = 1u << 31;
+    assert(a733_mmc_platform_recover(&m.platform, 9000000) == A733_MMC_INVALID);
+    assert(!pending && !sunxi_mmc_recoverable(&m.platform.core));
     /* An error storm in the tuned modes walks down SDR104, SDR50, SDR25: the card has SDR50 and every fast read fails. */
     begin(1, 1, 3); u.sdr50 = 1; assert(settle() == A733_MMC_READY); u.read_fail_fast = 1;
     for (unsigned i = 0; i < 8 && m.platform.core.card.timing >= 2; ++i) { failed_read(buffer); recover_to_ready(); }

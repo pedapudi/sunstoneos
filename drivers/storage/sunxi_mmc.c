@@ -250,10 +250,15 @@ int sunxi_mmc_expire_transfer(struct sunxi_mmc *h, uint64_t now)
     return 1;
 }
 
+/* A multi-block read through the final sector includes its trailing
+ * status command. Card removal is terminal during either phase. */
+static int read_command(const struct sunxi_mmc *h)
+{ return (h->protocol == P_READ || h->protocol == P_READ_STATUS) && !h->dma_write; }
+
 int sunxi_mmc_recoverable(const struct sunxi_mmc *h)
 {
     return UHS_ON && h && h->initialized && h->state == SUNXI_MMC_FAULT && h->config.kind == SUNXI_MMC_SD &&
-           !(h->protocol == P_READ && !h->dma_write && (h->result.interrupts & (ERRORS & ~SUNXI_SMHC_ERRORS))) &&
+           !(read_command(h) && (h->result.interrupts & (ERRORS & ~SUNXI_SMHC_ERRORS))) &&
            h->config.sd_profile == UHS && (h->result.error == SUNXI_MMC_CONTROLLER || h->result.error == SUNXI_MMC_CARD || h->result.error == SUNXI_MMC_TIMEOUT);
 }
 /* A733 manual Table 11-3. Only a cleared OWN returns the descriptor to
@@ -275,7 +280,7 @@ int sunxi_mmc_restart(struct sunxi_mmc *h, unsigned ceiling, enum sunxi_mmc_mode
     /* The owner has masked the interrupt and waited for the handler. Record
      * any late read status against that fault before setup polls interrupts
      * for the first clock update. Removal and other terminal bits stay fatal. */
-    if (IRQ_ON && h->state == SUNXI_MMC_FAULT && h->protocol == P_READ && !h->dma_write && h->irq_taken) {
+    if (IRQ_ON && h->state == SUNXI_MMC_FAULT && read_command(h) && h->irq_taken) {
         h->entered = 1;
         h->result.interrupts |= h->irq_taken(h->irq_context);
         h->entered = 0;
