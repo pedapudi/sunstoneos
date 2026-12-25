@@ -851,11 +851,22 @@ static void clear_arp(void)
     memset(g_arp_used, 0, sizeof g_arp_used);
 }
 
+static void fail_echoes(void)
+{
+    while (echoes) {
+        struct echo_wait *w = echoes;
+        echoes = w->next;
+        w->done(w->ctx, 0);
+        net_lwip_free(w);
+    }
+}
+
 static void status_changed(struct netif *netif)
 {
     struct net *n = netif->state;
     const uint32_t address = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(netif)));
-    if (n->addr && n->addr != address) {
+    const bool lost_address = n->addr && n->addr != address;
+    if (lost_address) {
         sunstone_reass_clear(); /* A later lease can reuse the same destination and fragment IDs. */
         /* Both ARP and the device control queue hold packets with the old source address. */
         clear_arp();
@@ -872,6 +883,9 @@ static void status_changed(struct netif *netif)
         os_log_milestone("address leased");
     sntp_online(&g_sntp, address != 0, n->now);
     net_address_changed(n, address);
+    /* A reply to the old source address cannot answer a ping on the next lease. */
+    if (lost_address)
+        fail_echoes();
     discovery_sync();
 }
 
@@ -1039,12 +1053,7 @@ void net_lwip_fini(struct net *n)
     sunstone_reass_clear();
     dhcp_release_and_stop(&g_netif);
     dhcp_cleanup(&g_netif);
-    while (echoes) {
-        struct echo_wait *w = echoes;
-        echoes = w->next;
-        w->done(w->ctx, 0);
-        net_lwip_free(w);
-    }
+    fail_echoes();
     /* Let lwIP retire its own DNS callback records before releasing its allocator.
      * With the interface down the native DNS retry count bounds these ticks. */
     netif_set_down(&g_netif);
@@ -1152,12 +1161,7 @@ void net_lwip_link_down(struct net *n)
     dhcp_stop(&g_netif);
     netif_set_addr(&g_netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
     clear_arp();
-    while (echoes) {
-        struct echo_wait *w = echoes;
-        echoes = w->next;
-        w->done(w->ctx, 0);
-        net_lwip_free(w);
-    }
+    fail_echoes();
 }
 
 void net_lwip_link_up(struct net *n)

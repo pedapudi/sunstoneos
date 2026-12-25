@@ -1673,6 +1673,7 @@ static void test_link_loss_and_recovery(void)
     attach(&cu, udp_s);
     CHECK(ss_sock_sendto(&cu, GW + 1, 5051, "old", 3) == 3);
     const unsigned at = nframes;
+    er = dr = (struct dns_result){0};
     net_echo(net, GW + 1, got_dns, &er, 130800300);
     net_pass(net, 130800300);
     CHECK(nframes > at && rd16(frames[at] + 12) == 0x0806 && rd32(frames[at] + 38) == GW + 1);
@@ -1690,9 +1691,9 @@ static void test_link_loss_and_recovery(void)
     udp_dgram(payload, GW, ADDR, 5051, 5050, "data", 4);
     ip_frame(frag, &flen, GW, ADDR, 17, 0x2000, payload, 8);
     net_rx(net, frag, flen, 130800302);
+    CHECK(!er.calls && !dr.calls);
     dhcp_answer(6, NULL, 0, 130800303);
-    net_query_cancel(net, &er);
-    net_query_cancel(net, &dr);
+    CHECK(er.calls == 1 && !er.answer && dr.calls == 1 && !dr.answer);
     net_pass(net, 130800303);
     CHECK(nframes == 0);
     room = 64;
