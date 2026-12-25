@@ -346,8 +346,9 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
          * satisfied predicate must leave the previous certificate intact. */
         if(is_main&&certified&&!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))
             result=SUNSTONE_DEADLINE_ERROR;
-        else result=is_main?sunstone_deadline_wait_until(until):
-                            sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
+        /* All application tasks use the same index. The main task registers at entry,
+         * so the runtime records its wait against the certificate. */
+        else result=sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
     }
     os_wait_end(&self);
     return result;
@@ -511,8 +512,7 @@ int ss_sleep_until(uint64_t until)
             if(sunstone_deadline_now_us()>=until)return 1;
             if(!board_service_blocked_wait(OS_TASK_APPLICATION,until,UINT64_MAX))return 0;
         }
-        const int result=is_main?sunstone_deadline_wait_until(until):
-            sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
+        const int result=sunstone_deadline_task_wait_until(until,SS_NOTIFY_DEADLINE);
         if(result!=SUNSTONE_DEADLINE_NOTIFIED)return result==SUNSTONE_DEADLINE_EXPIRED;
     }while(sunstone_deadline_now_us()<until);
     return 1;

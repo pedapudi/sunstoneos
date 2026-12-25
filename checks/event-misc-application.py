@@ -46,7 +46,7 @@ def main():
     production=waiters+generations+'\n'.join(function(source,name) for name in names)
     (args.output/'application-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-application.c','runtime/deadline.c'],
-                        'application-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
+                        'application-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_task_wait_until'])
     for case in ([],['race'],['time'],['past'],['overdue'],['sleep'],['usb'],['serial'],['private']):
         result=subprocess.run([str(exe),*case],text=True,capture_output=True,env=environment(),timeout=30)
         (args.output/((case[0] if case else 'idle')+'.log')).write_text(result.stdout+result.stderr)

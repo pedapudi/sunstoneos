@@ -44,7 +44,6 @@ static int board_service_blocked_wait(unsigned service,uint64_t until,uint64_t c
 static int board_live(void *unused){assert(!unused);return 1;}
 void ss_progress(void){++progresses;}
 _Noreturn void ss_fail(uint32_t site){fprintf(stderr,"failure %u\n",site);abort();}
-unsigned sunstone_deadline_notify_index(void){return SS_NOTIFY_DEADLINE;}
 static uint64_t time_generation;
 static int publish_before_registration;
 void ss_time_status(struct ss_time_status *status)
@@ -56,9 +55,13 @@ void ss_time_status(struct ss_time_status *status)
         os_time_changed();
     }
 }
-int __real_sunstone_deadline_wait_until(uint64_t);
-int __wrap_sunstone_deadline_wait_until(uint64_t until)
-{++waits;return __real_sunstone_deadline_wait_until(until);}
+int __real_sunstone_deadline_task_wait_until(uint64_t,unsigned);
+int __wrap_sunstone_deadline_task_wait_until(uint64_t until,unsigned index)
+{
+    assert(index==SS_NOTIFY_DEADLINE);
+    if(xTaskGetCurrentTaskHandle()==main_task)++waits;
+    return __real_sunstone_deadline_task_wait_until(until,index);
+}
 static uint32_t gpio_edge;
 uint32_t ss_pin_events(void){return gpio_edge;}
 static uint64_t a733_smp_counter(void){return host_time_us()*24;}
