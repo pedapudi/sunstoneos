@@ -77,7 +77,7 @@ Review artifacts were saved under
 | --- | --- |
 | `checks/npu-idle.py` (`npu-idle/`) | Nine groups covering delayed MMIO, suspended-read limits, injected faults and over-budget resumes in strict and non-strict modes. |
 | Retired handoff check (`npu-queue-handoff/`) | Former standalone handoff check (16 owner cases and 9 relink mutations) now superseded by `checks/npu-idle-queue.py`. |
-| `checks/npu-idle-report.py` (`npu-idle-report/`) | Baseline, control and gating decoding, three-way comparison and 20 corrupted reports. |
+| Retired report check (`npu-idle-report/`) | Baseline, control and gating decoding, three-way comparison and 20 corrupted reports. |
 
 ## Limits of the evidence
 

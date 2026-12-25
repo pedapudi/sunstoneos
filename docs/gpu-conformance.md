@@ -175,18 +175,45 @@ The host self-check runs five reference processes and checks seven properties.
 
 ## Coverage
 
+Each row names one comparison in [the harness](../tools/gpu-conformance.py).
+The [self-check](../checks/gpu-conformance.py) matches these names exactly.
+Closed-form cases have an independent expected result on the host.
+Reference-only cases compare the board capture with the software renderer.
+
 | Feature | Comparison |
 | --- | --- |
 | Fixed clear | Capture against `0xffc08020` |
 | Background clear | Closed form |
-| Interpolated color | Closed form on host, 126-vertex fan on board |
-| Triangle coverage, shared edges, fans, degenerate triangles | Reference-only |
-| Nearest sampling, clamp to edge, scaling, mirror, 255 × 129 stride crop | Closed form |
-| Textured triangles off pixel grid, maximum-width 1920 × 384 frame | Reference-only |
-| Depth compare ops, depth writes, source-over and blend equations | Closed form |
-| Stencil compare ops, stencil ops (fail, depth-fail, pass), compare and write masks | Closed form |
-| Culling, color-write disable, U/V address modes, linear filtering, sRGB, perspective-correct UVs, 16 batches | Closed form |
-| Compute kernels (probe, vector-add, vector-add-dispatch, vector-affine, vector-affine-dispatch, grid-transpose, grid-neighbor) | Closed-form Python expression |
+| Interpolated colour | Closed form on the host; the 126-vertex fan on the board |
+| Triangle coverage, shared edges and fans | Reference-only |
+| Degenerate triangles | Reference-only |
+| Nearest sampling with clamp to edge | Closed form |
+| Texture scaling and mirrored coordinates | Closed form |
+| Row stride crop | Closed form, 255 × 129 with stride 256 |
+| Textured triangles off the pixel grid | Reference-only |
+| Depth test, profile 3 | Closed form |
+| Source-over blending, profile 3 | Closed form |
+| Depth compare operations | Closed form |
+| Depth writes | Closed form |
+| Stencil compare operations | Closed form |
+| Stencil operations on stencil fail, depth fail and pass | Closed form |
+| Stencil compare and write masks | Closed form |
+| Blend equations | Closed form |
+| Culling | Closed form |
+| Colour-write disable | Closed form |
+| Address modes on U and V | Closed form |
+| Linear filtering | Closed form |
+| sRGB decoding | Closed form |
+| Perspective-correct texture coordinates | Closed form |
+| Sixteen index-range batches | Closed form |
+| Maximum-width frame | Reference-only |
+| Compute: probe | Closed-form expression |
+| Compute: vector-add | Closed-form expression |
+| Compute: vector-add-dispatch | Closed-form expression |
+| Compute: vector-affine | Closed-form expression |
+| Compute: vector-affine-dispatch | Closed-form expression |
+| Compute: grid-transpose | Closed-form expression |
+| Compute: grid-neighbour | Closed-form expression |
 
 ## Evidence
 

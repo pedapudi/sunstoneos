@@ -108,6 +108,8 @@ least 184.69 ms. Modeling concurrent CPU and GPU slices using the measured
 packed replay rate predicts at most a 2.37 ms saving (1.75% of total
 recognition time), mostly from offloading 16 subsampling channels and 48
 feed-forward expansion channels while ignoring memory contention, operand
-packing, and readout overhead. Production Mimus recognition therefore keeps all
-layers on the CPU. See Mimus revision `e7e35f3a`
-(`docs/sunstoneos-gpu-measured-budget.md` and `docs/status/sunstoneos-gpu.md`).
+packing, and readout overhead. This estimate explains why
+[CPU recognition remains the default](../recognition-dispatch.md). The
+[checked GPU path](../status/mimus.md#checked-gpu-path) also recomputes the
+results on the CPU, so its measured latency includes verification. The
+original cost model is in the separate Mimus repository at `e7e35f3a`.

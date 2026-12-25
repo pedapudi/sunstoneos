@@ -33,7 +33,7 @@ Each converted check links real source units and runs negative controls that mus
 | `os-gpu-thermal.py` | `apps/os/gpu.c` | Close ignoring active clients |
 | `os-thermal-cadence.py` | Thermal service source | Replacing 25 ms phase advance with a fixed timestamp |
 
-`checks/os-npu-fault.py`, `checks/os-npu-graphs.py`, `checks/npu-pool-size.py`, and `checks/usb-keyboard-client.py` (linking `apps/os/client.c`) also use the shim. `apps/os/gpu-timing.c` substitutes the shim clock and compiler barriers on non-AArch64 builds while leaving AArch64 instructions unchanged.
+`checks/os-npu-fault.py`, `checks/os-npu-graphs.py`, and `checks/usb-keyboard-client.py` (linking `apps/os/client.c`) also use the shim. `apps/os/gpu-timing.c` substitutes the shim clock and compiler barriers on non-AArch64 builds while leaving AArch64 instructions unchanged.
 
 ## Limits and open work
 

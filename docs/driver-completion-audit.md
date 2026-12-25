@@ -1,14 +1,12 @@
 # Driver writes require independent completion evidence
 
-The four inventories below audit `drivers/` at revision `b35fe342e` (243
-tracked files, including 213 C files). Each inventory maps register-writing
-functions to their manual or vendor completion contract, traces native MMIO
-callbacks to their barriers and inter-write holds, and lists files without
-independent hardware-completion protocols. All inventories apply [the driver
-validation rules](driver-validation.md) for `DSB SY` barriers, `Device-nGnRE`
-early acknowledgment, 24 MHz floor-rounded minimum holds and deferred-register
-models. Source review and host models establish software ordering only, leaving
-physical timing, engine drain and repeated board runs to hardware qualification.
+A write barrier can complete while the device is still working. Before using the result, check the device's own
+completion signal and any required wait. See the [validation rules](driver-validation.md).
+
+The counts below describe the original audit at `b35fe342e` (243 files).
+The tables preserve its register contracts and identify current owners where
+paths changed. Use `git show b35fe342e:<path>` to inspect a retired provider. Host checks establish software ordering. Board evidence
+for each operation is separate.
 
 | Inventory | Files | C files | Driver directories |
 | --- | ---: | ---: | --- |
@@ -28,15 +26,15 @@ unless a subsystem manifest is named locally.
   cached text `camera-research/A733_User_Manual_V1.00.txt`.
 - **Orange Pi Linux kernel.** Revision `2ac08e8c7cdc28abbdc5c9a9dd812f887ae9c79f`.
 - **Orange Pi U-Boot.** Revision `b791be842935b27268ae3d00e943a9075495f30a`.
-- **Barrier shorthand.** In the inventory tables, `DSB both` means `DSB SY;
-  access; DSB SY` and `DSB after` means `access; DSB SY` ([a733_mmio.h](../include/a733_mmio.h)).
+- **Barrier shorthand.** In the inventory tables, `DSB both` means `DSB SY →
+  access → DSB SY` and `DSB after` means `access → DSB SY` ([a733_mmio.h](../include/a733_mmio.h)).
 
 ## Reference example and current bindings
 
 The [CPU clock driver](../drivers/clock/a733_cpu_clock.c) illustrates the
-required pattern. Its native adapters bracket writes with `DSB SY`, observe
-boot0's 20 µs hold between staging `N` and setting `UPDATE`, wait for `UPDATE`
-to clear before reading `N`, and check PLL lock separately.
+required pattern. The [OS owner](../apps/os/cpu.c) issues `DSB SY` after each
+write. The driver observes boot0's 20 µs hold between staging `N` and setting `UPDATE`, waits for `UPDATE`
+to clear before reading `N`, and checks PLL lock separately.
 [`checks/register-latency.py`](../checks/register-latency.py) exercises delayed
 readback across three latencies, and
 [`checks/os-cpu-clock-native.py`](../checks/os-cpu-clock-native.py) verifies

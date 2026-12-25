@@ -13,8 +13,7 @@ Status by component.
   images.
 - **Qualified on the board.** Rows 1 to 4, 6 to 8, and 20 to 24 on port 3-3,
   and row 28 on port 3-1 (records below).
-- **Open.** Row 10 (refused until its runner declares completion counts and its
-  owner names admission values) and the items listed under Open work.
+- **Never admitted.** Row 10 lacked completion counts and admission values.
 
 This design extends [the bundle tool design](board-bundles.md) and follows
 [performance-architecture.md](../performance-architecture.md). The bundler
@@ -87,7 +86,7 @@ written user acceptance of an uncovered bus stall.
 | 7 | Returning | Domain 1 ON through the owner, with status read back to back up to the 10 ms bound |
 | 8 | Returning | DRAM bus priority: gates, Non-secure NSI field reads of ports 2, 14 and 15, table write and readback |
 | 9 | Read | Speed-bin word, PLL_NPU, NPU CCU words, domain-4 policy and status, SYSCTRL `0x03000008` |
-| 10 | Terminal | NPU single-core image through `tools/check-a733-npu-supervised.py`; refused |
+| 10 | Terminal | Single-core NPU image, refused before launch (runner retired) |
 | 11 | Returning | GPU provider readiness, port 3-1 |
 | 12 | Returning | GPU TOP5 and CORE6 ON and OFF twice, no GPU register access |
 | 13 | Returning | GPU power and identity in two ON/OFF cycles |
@@ -109,8 +108,8 @@ written user acceptance of an uncovered bus stall.
 Rows 1 to 9 and 20 to 24 run on port 3-3. Rows 11 to 13, 16, 17, 19, 25, 26,
 28, and 29 run on port 3-1 after row 11 in the same power lifetime. A GPU
 firmware row is the final GPU image of its lifetime when its runbook states so.
-Row 10 runs at 492 MHz, and runs at 852 MHz only when row 9's speed bin
-qualifies and row 6 verified DCDC2 at 800 mV. The voltage-change approval rule
+The row 10 plan allowed 492 MHz, or 852 MHz only if row 9's speed bin
+qualified and row 6 verified DCDC2 at 800 mV. The voltage-change approval rule
 in [docs/hardware.md](../hardware.md) covers CPU-L, CPU-B, DCDC5, and DCDC3,
 which the 852 MHz NPU point leaves unchanged.
 

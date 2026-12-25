@@ -1,12 +1,9 @@
 # Accelerator register completion audit
 
-This inventory audits `drivers/gpu`, `drivers/npu`, `drivers/dma`,
-`drivers/iommu` and `drivers/crypto` under [the driver validation rules](driver-validation.md)
-and [shared primary references](driver-completion-audit.md#shared-primary-references).
-The completion and timing rules below are implemented. NPU settle, NPU native
-delays and the DMA reset hold have active host checks, while the remaining
-rules rely on source audit and recorded historical host checks. Physical
-qualification remains open.
+The [original audit](driver-completion-audit.md) covered GPU, NPU, DMA,
+IOMMU and crypto registers. A doorbell starts work. Before the CPU reads
+a result, the owner must verify completion and reclaim the buffer under
+the [driver validation rules](driver-validation.md).
 
 ## Primary references
 
@@ -50,7 +47,7 @@ Offsets are relative to the named register bank.
 | Same | CCU `+0xb24` reset and bus gate, plus PLL disable fields. | Manual §4.1.6.16,122 and CCU disable source. Control readback only (no local reset-done bit). CORE/TOP retirement precedes clock removal. |
 | `a733_gpu_performance.c`, `a733_gpu_platform_performance_poll`, `a733_gpu_platform_performance_off` | CCU `+0xb20` source/divider update. | Manual §4.1.6.121. Both paths poll UPD clear before verifying selector, divider and rate. |
 | `a733_gpu_platform.c`, `supply_raise`, and `a733_gpu_performance.c` voltage stages | PMIC DCDC4 request, completed snapshot and supply settle. | [GPU performance](designs/gpu-performance.md), [GPU power](gpu-power.md). Both sample time after PMIC collection and reap, then wait strictly past `A733_GPU_SUPPLY_SETTLE_US`. |
-| `a733_gpu_resources.c`, `gate`, and native adapter | Shared PCK/fabric gates at RCCU `+0x1ac`, CCU `+0x5c0/+0x5e0` and parent verification. | Manual §4.1.6.82–83. Control readbacks verify retained gate fields and PLL effective gate status (no active host check). |
+| `a733_gpu_resources.c`, `gate`, and native adapter | Shared PCK/fabric gates at RCCU `+0x1ac`, CCU `+0x5c0/+0x5e0` and parent verification. | Manual §4.1.6.82–83. Control readbacks verify retained gate fields and PLL effective gate status. |
 | `pvr_gpu_start.c`, `pvr_gpu_start_poll` | `SYS_BUS_SECURE` `+0xa100`, `SOFT_RESET` `+0x100` write-then-read fence. | GPU host start source. Read fences drain writes, followed by rounded-safe 3 µs holds and a fresh firmware-started word. |
 | Same | `SLC_CTRL_MISC` `+0x3800`, MIPS remaps `+0x810…+0x8c8`, `SLC` coherency `+0x38c0` and GARTEN release. | GPU host start source and `pvr_mips.c`. No per-write busy bit. Publication precedes release and firmware readiness. |
 | `pvr_gpu_stop.c`, `pvr_gpu_stop_poll` | IRQ clear `+0x8b0`, thread associations `+0xb40/+0xb30`, optional unacknowledged `SOFT_RESET` `+0x100`. | DDK `RGXStop:992–1241`, `RGXAckIrqMIPS:420–462`. Polls SIDEKICK `+0x3c8`, SLC idle `+0x3898` and MMU/read status (`+0x1358/+0x1350/+0x1320/+0x1338/+0x3870`) before platform isolation. |
@@ -71,22 +68,18 @@ Offsets are relative to the named register bank.
 | Same, `a733_npu_advance`, completed bootstrap | 10 µs post-bootstrap hold before READY. | VIPLite `vip_drv_hardware.c:848–850`. Separate from reset-event drain, with rounding margin and deadline recheck. |
 | Same, `a733_npu_cancel`, `a733_npu_advance` | Cancel bit 3 at `+0x3a8`, > 100 µs rounded assert, release, completion bit 4 and full idle. | `vipdrv_hw_cancel:1119–1200`. Minimum pulse starts after the assert write while preserving the outer deadline. |
 | Same, `a733_npu_close` | IRQ enable `+0x14 = 0`, MMU `+0x388 = 0`. | NPU hardware source. Readbacks, barrier and full idle precede CLOSED. |
-| `a733_npu_runtime.c`, `npu_convolution.c`, native adapter | Forwarded controller writes and delays. | Allowlists restrict startup fields and issue `DSB SY` after every write. |
+| `a733_npu_runtime.c`, native adapter | Forwarded controller writes and delays. | Allowlists restrict startup fields and issue `DSB SY` after every write. |
 
 ## DMA, IOMMU and crypto completion-sensitive writes
 
 | File and function | Write and required observation | Reference and assessment |
 | --- | --- | --- |
-| `apps/os/dma.c`, `verify_adopted` | CCU `+0x704` reset/gate, `+0x5e4` MBUS gate, fabric parents (EL3 opens DMA0 in `apps/os/dma-open.c`). | Manual §4.1.6.84–85, [DMA0 contract](dma.md). EL1 verifies gates, parents, routes (`CPU_ROUTE=0xffff`, `MCU_ROUTE=0`, `AUTO_GATE=4`) and quiet channels once at adoption. |
+| `apps/os/dma.c`, `verify_adopted` | CCU `+0x704` reset/gate, `+0x5e4` MBUS gate, fabric parents (EL3 opens DMA0 in `apps/os/dma-open.c`). | Manual §4.1.6.84–85, [DMA0 contract](dma.md). EL1 verifies gates, parents, routes (`CPU_ROUTE=0xffff`, `MCU_ROUTE=0`, `AUTO_GATE=4`) and quiet channels at adoption. |
 | `apps/os/dma.c`, `os_dma0_ch_submit` | Channel descriptor `+8`, IRQ enable `+0x34`, `EN` `+0`. | Manual §13.1.7.6,8. Descriptor and IRQ readbacks precede `EN`. Completion requires chain or cyclic event then teardown. |
 | `apps/os/dma.c`, `os_dma0_ch_stop` | IRQ disable, pause, `EN=0`, unpause, W1C pending `+0x38`, descriptor restore. | DMA terminate `:1268–1300`, manual §13.1.7.3,6,7. Polls both `EN=0` and `BUSY=0` before cache invalidation (stronger than reference). |
 | `apps/os/audio.c`, `cyclic_rx_position` | Package count/cursor reads bracketing cyclic copy. | Manual package/count fields. One-period guard on `memcpy`. Physical data-versus-cursor arrival remains unqualified. |
-| IOMMU `sunxi_iommu_hw_init` | Directory `+0x20`, prefetch `+0x2c`, invalidate `+0x40/+0x60`, IRQ masks, bypass, authority `+0x1c`, enable `+0x14`. | IOMMU `sunxi_iommu_hw_init`. Per-write readbacks, explicit skips for unavailable microsets, and enable only after flush and clear. |
-
-MMIO adapters `a733_gpu_resources_native.c`, `a733_gpu_platform_native.c`,
-`a733_npu_platform_native.c` and `a733_dma_platform_native.c` forward these
-writes with barriers, leaving hardware completion to the status and hold checks
-above.
+| [IOMMU owner](../drivers/iommu/a733_iommu_owner.c), `flush` | Bank and micro TLB flush requests | Waits past 10 µs before clearing the bank request. A new master joining an active bank gets a separate micro flush. |
+| [Crypto owner](../apps/os/ce.c) | Task address, interrupt enable, then task load | After wake, checks the selected task's success bits and rejects engine errors or unexpected status. |
 
 ## Native providers preserve write order and inter-write holds
 
@@ -107,68 +100,22 @@ pulse width remains subject to hardware qualification where `nGnRE` is used.
 | NPU local CCU resets/gates, PLL_NPU, SRAM route | `a733_npu_startup.c` → `a733_npu_platform_native.c` | `DSB after` accepted stores, `DSB both` reads. | Manual §4.1.4.1–2, VIPLite clock order and 2 ms post-open hold. |
 | NPU FSCALE, reset, isolation, cancel | Controller → `platform/a733/npu_native.c:write32` | Pre-store `DMB OSHST`, post-store `DSB SY` on accepted writes only. | `reset_vip` 5/20/20/40/50 µs holds, 10 µs post-reset drain, 100 µs cancel pulse. |
 | NPU command address, trigger, output handoff | Controller `trigger/advance` → native adapter | Explicit barrier between address and fetch, full idle before output acquire. | Event + full idle (or cancel ack + full idle) mandatory. |
-| DMA0 local reset, gates, global config | `a733_dma_platform.c` → `a733_dma_platform_native.c` | `DSB both` on RMW and readbacks. | > 20 rounded µs reset hold before release. |
-| DMA descriptors, enable, pause/stop, clear | Controller → `platform/a733/dma_native.c` | `DSB both` writes, `DSB after` reads, explicit barrier callbacks. | Address/IRQ → enable, `EN=0` + `BUSY=0` → output acquire. |
-| IOMMU install and global/micro TLB flush | IOMMU core → media/codec native adapters | `DSB both` (camera/display) or `DSB after` (codec/ISP/G2D/DI). | `sunxi_tlb_flush:516–540`, full 10 µs (+1 µs rounding) hold before bank clear. |
+| DMA0 reset and gates | [EL3 startup](../apps/os/dma-open.c) | `DSB both` | Holds reset for at least 480 ticks of the 24 MHz counter (20 µs). |
+| DMA descriptors, enable and stop | [DMA owner](../apps/os/dma.c) | `DSB both` | Address and IRQ setup precede enable. Wait for `EN=0` and `BUSY=0` before reclaiming output. |
+| IOMMU install and flush | [OS adapter](../apps/os/iommu.c) | `DSB both` | The barrier orders the request. The flush hold is separate. |
 | Accelerator GIC mask/rearm | `gicv3_spi.c` and native IRQ adapters | `DSB after` mask store. | GIC §12.9.1/7. RWP observed separately at rearm or mask callback. |
 
-Adding the post-store `DSB SY` to `platform/a733/npu_native.c` closed the only
-confirmed native barrier gap in this inventory.
+## What the host checks cover
 
-## Focused models cover NPU settle, native delays and the DMA reset hold
+- [NPU startup](../checks/npu-startup-host.c) (`--completion-only`) checks
+  the settle interval from local enable, stopped clocks and ownership on timeout.
+  The [native delay check](../checks/npu-native-delay.py) covers all 24 counter phases.
+- [DMA startup](../checks/os-dma-open.c) models inherited and reset states.
+  The [DMA and audio model](../checks/dma-audio-owner.c) exercises channel failures and
+  [IOMMU checks](../checks/a733-iommu-owner.c) cover translation changes.
 
-Active host checks cover three boundaries.
-
-- **NPU settle.** `checks/npu-startup-host.c --completion-only` anchors the
-  endpoint at the local-enable timestamp, returns PENDING on a stopped clock
-  and retains ownership at deadline expiry.
-- **NPU native delays.** `checks/npu-native-delay.py` compiles the production
-  C delay loop with ASan/UBSan across all 24 fractional phases of a 24 MHz
-  counter for six intervals, checking stopped-clock and bound failures.
-- **DMA reset hold.** `checks/dma-platform.c --reset-minimum-only` uses
-  fractional 24 MHz time, fails release below 480 ticks and retains the token
-  on expiry.
-
-Implemented rules without active host models (covered by source audit and
-historical evidence records) are GPU OFF `GPU_UPD` polling, IOMMU 240-tick
-flush hold, NPU cancel minimum pulse and ack separation, post-reap GPU supply
-settle, DMA `EN=0`/`BUSY=0` bus drain, and CE task load/completion separation.
-
-## Executed native ordering check
-
-A retired Unicorn instruction check (results recorded in
-[driver-completion-accelerators.jsonl](evidence/driver-completion-accelerators.jsonl)
-and local cache `~/.cache/sunstoneos/build/model-fidelity-1031/ordering-followup/accelerators/native-ordering/`)
-executed the compiled native NPU write, read and delay callbacks under a
-posted-write model that drained stores only at `DSB SY`. All six
-reset/FSCALE/cancel cases passed, and replacing the post-store `DSB` opcode
-with `NOP` failed at the positive completion predicate.
-
-## Executed checks and remaining qualification
-
-The active NPU settle, NPU native-delay and DMA reset-hold checks pass, along
-with negative mutation controls (integer-microsecond delay loop and premature
-DMA reset release). Logs and mutation records remain under
-`~/.cache/sunstoneos/build/model-fidelity-1031/accelerators/`. Physical timing
-for GPU OFF updates, NPU pulses and settle holds, IOMMU flush duration, DMA
-cyclic ordering and fault recovery remain unqualified.
-
-## Files without additional completion-sensitive writes
-
-These files hold memory formats, queue orchestration, ownership or forwarding
-adapters with no separate MMIO trigger/completion protocol.
-
-- **GPU.** `LICENSE.pvr`, `a733_gpu_clock_parent.c`, `gpu_queue.c`,
-  `pvr_cccb.c`, `pvr_compute_context.c`, `pvr_compute_job.c`,
-  `pvr_compute_mode.c`, `pvr_compute_programs.c`, `pvr_compute_usc.inc`,
-  `pvr_firmware.c`, `pvr_fw_state.c`, `pvr_gpu_events.c`, `pvr_gpu_service.c`,
-  `pvr_gpu_vm.c`, `pvr_mips.c`, `pvr_render_context.c`, `pvr_render_target.c`.
-- **NPU.** `a733_npu_memory.c`, `a733_npu_mmu.c`, `a733_npu_platform.c`,
-  `a733_npu_runtime_interim.c`, `nbg_assembly.c`, `nbg_checksum.c`,
-  `nbg_command.h`, `nbg_model.c`, `nbg_relocation.c`, `npu_service.c`.
-- **DMA.** `a733_dma.c`, `dma_memory.c`, `dma_service.c`, `dma_service_i2s.c`,
-  `dma_service_i2s_stream.c`.
-- **IOMMU.** Every file appears in the tables above.
-
-Recorded results of retired host checks remain in
-[driver-completion-accelerators.jsonl](evidence/driver-completion-accelerators.jsonl).
+The old DMA platform reset test and the compiled NPU posted-write test
+belong to the [original evidence](evidence/driver-completion-accelerators.jsonl).
+The NPU test failed when the post-store `DSB SY` was removed. For board
+results see [memory and DMA](status/memory-dma.md), [GPU](status/gpu.md),
+[NPU](status/npu.md) and [crypto](status/security.md).

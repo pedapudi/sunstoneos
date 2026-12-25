@@ -120,8 +120,8 @@ the direct fast path (`pvr_ccb_submit_noreply`) across compute, graphics,
 timeout recovery (`pvr_ccb_abort`), and reopen cycles. See
 [GPU status](status/gpu.md).
 
-Host service and fast-path models (`checks/event-gpu.py`, `checks/gpu-fast.py`,
-and the QEMU `gpu-service-model` target) link and exercise `pvr_ccb.c`.
+`checks/gpu-fast-invariants.py` and the QEMU `gpu-service-model` target link
+`pvr_ccb.c`. `checks/event-gpu.py` checks worker waits and client wakeups.
 Historical standalone unit-check results covering ring wrap, callback fault
 injection, and ABI byte comparison are recorded in
 [evidence/gpu-queues.jsonl](evidence/gpu-queues.jsonl). Those standalone checks

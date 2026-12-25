@@ -1,6 +1,6 @@
 # Non-cacheable device memory from the unified ledger
 
-Status is **implemented, host-tested, and board-qualified for cache-policy conversion and mismatched-attribute aliases**. On board 3-1 (`apps/nc-qualify`, record `1797183530912073036-38c97390`), eight buffers converted from chunks filled with dirty write-back poison read zero, retained their patterns across a 64 MiB cache eviction sweep, and read back identically from Cortex-A76 and Cortex-A55 cores. Linked instruction models verify conversion, cache maintenance, Translation Lookaside Buffer (TLB) invalidation, and USB payload aliases. The USB ledger-backed memory path still awaits a board run ([records](../evidence/ledger-nc.jsonl)).
+Status is **implemented, host-tested, and board-qualified for cache-policy conversion and mismatched-attribute aliases**. On board 3-1 (`apps/nc-qualify`, record `1797183530912073036-38c97390`), eight buffers converted from chunks filled with dirty write-back poison read zero, retained their patterns across a 64 MiB cache eviction sweep, and read back identically from Cortex-A76 and Cortex-A55 cores. Linked instruction models verify conversion, cache maintenance and Translation Lookaside Buffer (TLB) invalidation. The USB ledger-backed memory path still awaits a board run ([records](../evidence/ledger-nc.jsonl)).
 
 This design builds on AArch64 stage-1 page tables, cache maintenance, and the [unified memory ledger](unified-memory.md).
 
@@ -48,6 +48,6 @@ uses cached kernel memory sized for the admitted slots and HID instances.
 
 - `checks/ledger-nc.py` exercises the real ledger hook and CPU adapter across all 32,768 maintenance operands per chunk, private copies, pinned extents, and negative controls omitting cache maintenance or TLB invalidation.
 - `checks/usb-ledger-memory.py` and `checks/usb-hid-ledger.py` verify 24- and 127-device layouts, typed parent leases, cached HID allocation, and failure paths.
-- `checks/usb-ledger-alias.py` and `checks/usb-memory-alias.py` verify cold table builds, payload-only EL0 permissions, break-before-make ordering, and early refusal before any table store or barrier.
+- The standalone USB alias checks were retired. `checks/usb-memory.py` checks table permissions, memory attributes and cold checksums for the legacy diagnostic image only.
 
 Models verify instruction sequences and ownership only. Empty-port USB ledger startup, attached-device traffic, repeated lifecycle, and serial slot-depth declaration remain open on hardware.

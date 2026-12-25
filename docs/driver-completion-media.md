@@ -1,12 +1,10 @@
 # Media register completion audit
 
-This inventory audits `drivers/camera` (14 files), `drivers/display` (17
-files), `drivers/video` (10 files), `drivers/deinterlace` (2 files) and
-`drivers/g2d` (2 files), totaling 45 files, under
-[the driver validation rules](driver-validation.md) and
-[shared primary references](driver-completion-audit.md#shared-primary-references).
-All conclusions are source inspection or host models. Physical completion and
-pixel output remain unqualified.
+The [original audit](driver-completion-audit.md) covered camera, display,
+video, deinterlacing and G2D. A command can finish before the output is safe
+to reuse. The owner must also check for errors and retire DMA access.
+See [camera](status/camera-isp.md), [display and G2D](status/display-g2d.md)
+and [video](status/video.md) for board results.
 
 ## Minimum waits account for rounded-down timestamps
 
@@ -14,15 +12,15 @@ Each minimum hold below adds one reported microsecond per
 [the counter-rounding rule](driver-validation.md) while keeping its outer
 deadline.
 
-| Site | Required or source-selected interval | Current treatment |
+| Site | Required or source-selected interval | Audited treatment |
 | --- | --- | --- |
 | `a733_dsi_phy.c:wait_for` | 5 µs lock spacing, 20 µs lock settle, 1 µs analog settle | Targets use 6, 21 and 2 reported µs. |
 | `ov5640.c:delay` | 5 ms power, 1 ms PWDN, 20 ms reset, table delays, 500 µs final timing | Checks overflow and adds 1 reported µs after each triggering callback completes. |
-| `a733_dp_cadence.c` via `apps/displayport/native.c:wait_io` | 5 µs, 10 µs, 1 ms, 10 ms and AUX/training intervals | Requires elapsed reported time strictly greater than request and refuses if no room remains before the deadline. |
+| `a733_dp_cadence.c` via the retired `wait_io` adapter | 5 µs, 10 µs, 1 ms, 10 ms and AUX/training intervals | Requires elapsed reported time strictly greater than request and refuses if no room remains before the deadline. |
 | `a733_video_platform.c:prep_step` | 10 µs external reset hold (`ccu_reset.c:ccu_reset_reset`) | Checked 11 reported µs. |
 
-The focused fixture tracks true time in 24 MHz ticks, tests starting phases 0,
-1 and 23 with 37-tick callbacks, and exercises deadline refusals.
+The original fixture tracked true time in 24 MHz ticks, tested starting phases 0,
+1 and 23 with 37-tick callbacks, and exercised deadline refusals.
 
 ## References identify the completion contract
 
@@ -40,26 +38,23 @@ Short source names map to cached roots under `~/.cache/sunstoneos/sources/`.
 | G2D | `g2d-assessment-20261020/g2d_rcq/` | [G2D manifest](../drivers/g2d/sources.json) |
 | DI | `deinterlace-native/bsp/drivers/di/drv_div3x/lowlevel_v3x/di301/` | [DI manifest](../apps/deinterlace/sources.json) |
 
-## Native providers complete writes before dependent operations
+## How the owners issue commands
 
-Every listed native callback completes its writes with `DSB SY` under
-[the barrier rules](driver-validation.md).
+The [OS register helpers](../apps/os/device-owner.c) bracket reads and writes
+with `DSB SY`. The standalone DisplayPort and ISP0 adapters in the original
+audit have retired. Neither component has an OS owner for those operations.
 
 | Completion-sensitive sites | Effective native provider and barrier | Pinned source order and delay |
 | --- | --- | --- |
-| DP reset, clock/power requests, swing/pre-emphasis, AUX/training | `a733_dp_cadence.c` → `a733_dp.c` → `apps/displayport/native.c:raw_write` (`DSB both`) | `sunxi-cadence-combophy.c`: 1 ms resets, 5 µs polls, 10 µs levels, 10 ms AUX analog settle via `wait_io`. |
+| DP reset, clock/power requests, swing/pre-emphasis, AUX/training | `a733_dp_cadence.c` → `a733_dp.c` → retired `raw_write` (`DSB both`) | `sunxi-cadence-combophy.c`: 1 ms resets, 5 µs polls, 10 µs levels, 10 ms AUX analog settle via `wait_io`. |
 | Sensor power/reset/PWDN lines and register writes | `apps/os/camera.c` (`s_line`, `s_read`, `s_write`, `s_block`) return after pin or TWI completion | Upstream `ov5640.c`: 5 ms power, 1 ms PWDN, 20 ms reset, table delays, 500 µs settle via `ov5640.c:delay`. |
-| ISP0 prepare and retained rearm | `apps/isp0/native.c` (`DSB after` writes, `DSB both` reads) | `top_reg.c`, `sunxi_isp.c`, `isp600_reg_cfg.c` (`isp0-replay-sources.json`). ISP/VIPP load and TOP START clear are independent completions. |
-| ISP0 device IRQ enables and GIC rearm | `apps/isp0/irq.h` (`DSB after`) → `gicv3_spi_rearm` (`DSB SY`) | Waits for GIC `RWP`/inactive state, clears pending and sets enables before rearm. |
+| Live capture | [Camera owner](../apps/os/camera.c) | Both sensors feed capture DMA directly. Stop disables the path and checks DMA idle before releasing mappings. |
+| ISP0 memory replay (historical) | `a733_isp0.c` and retired IRQ adapter | `top_reg.c`, `sunxi_isp.c`, `isp600_reg_cfg.c`. ISP/VIPP load and TOP START clear are separate checks. |
 | VE PLL, module clocks, external/local reset | `a733_video_platform.c`, `a733_video_encode_platform.c` → `a733_video_unit_native_write` (`DSB both`) | Three LOCK samples (4 µs reported spacing), 21 µs settle (`a733_pll_lock.h`), 11 µs external reset hold. |
-| H.264/HEVC flush/trigger, JPEG/H.264 encode reset/trigger/header | Codec adapters → `a733_video_unit_native_write` (`DSB both`) | Cedrus helpers and encoder register inventories. Binary-derived tables cannot prove absence of undocumented delays. |
-| G2D RCQ submit, task-end ack, mixer reset, copy | `apps/g2d/native.c` (`DSB after` writes, `DSB both` reads) | `g2d_top.c`. `drivers/g2d` builds RAM commands only. No independent fabric-drain proof. |
-| DI finish ack, masked config, START | `apps/deinterlace/native.c` (`DSB after` writes, `DSB both` reads) | `di_driver.c:894–920`. `drivers/deinterlace/di-port.h` writes RAM images only and refuses source delays via `di_port_violation`. |
+| H.264/HEVC flush/trigger, JPEG/H.264 encode reset/trigger/header | `a733_video_unit_native_write` brackets each write. `a733_video_unit_native_write_batch` brackets the whole batch. | Cedrus helpers and encoder register inventories. Binary-derived tables cannot prove absence of undocumented delays. |
+| G2D command queue and rotation | [G2D owner](../apps/os/g2d.c) | The interrupt must match the armed block. A stray finish from the other block cannot complete the job. |
+| Deinterlacing | [Deinterlace owner](../apps/os/deinterlace.c) | Clears stale FINISH before START. Requires fresh FINISH with BUSY and START clear. |
 | Page tables, parameter RAM and input publication | `aarch64_device_cache` (camera) or `DSB SY` adapters before triggers | Completes CPU publication only (never replaces mapping or engine drain). |
-
-No missing native barrier or lost source delay was found in these implemented
-paths. Unsupported shutdown, LVDS, SSC, binary codec timing and drain gaps
-remain outside this review.
 
 ## Display completion sites
 
@@ -88,37 +83,12 @@ remain outside this review.
 | `a733_video_jpeg_encode.c:poll` | ENC reset `0x804[24]`, trigger `0xb18`, status `0xb1c`, bit count `0xb90` | `JpegEncEncode`/ENCPP inventory | Resets, clears stale flags, triggers once, waits status low nibble == 1 and checks byte count (no writeback-drain bit). |
 | `a733_video_h264_encode.c:poll` | Same reset/status, header-ready `0xb1c[9]`, header cmd `0xb18 = 0x601` | `h264EncFrame` inventory | Later pictures wait header-ready before `0x601`. All wait success and valid ring cursor. |
 
-## Files without a separate hardware completion site
+## What the models establish
 
-| Directory | Files and boundary |
-| --- | --- |
-| `drivers/camera` | `isp0-sources.json`, `isp0-replay-sources.json`, `isp0-reference-sources.json`, `isp0-replay.h`, `isp600_default.h`, `ov5640_tables.h`. |
-| `drivers/display` | `a733_dp_internal.h`, `a733_dp_regs.h`. |
-| `drivers/video` | `a733_video_jpeg.c`, `a733_video_jpeg_encode_tables.c`, `a733_video_encode_platform.c`. |
-| `drivers/g2d` | `a733_g2d.c`, `g2d_mixer_type.h` (RAM RCQ builders only. MMIO belongs to the application owner). |
-| `drivers/deinterlace` | `a733_deinterlace.c`, `di-port.h` (RAM register images only. MMIO belongs to the application owner). |
+The original display fixtures simulated loss of PLL lock, delayed command
+queue completion and a fresh finish before frame end. Immediate register
+readback in a model cannot reveal a missing barrier. See the
+[validation rules](driver-validation.md) and [archived DisplayPort checks](evidence/driver-completion-media.jsonl).
 
-## Host models must expose delayed and stale status
-
-Many media host callbacks still publish register writes immediately rather than
-queuing posted stores until `DSB SY`. High-value targets for deferred-write
-models are DISPLL (`N` → 20 µs → divider/UPDATE), ISP0 load/READY/GEN/START,
-DE RCQ submit, codec flush/trigger and G2D ack/reset/copy.
-
-The DISPLL fixture drops LOCK on UPDATE and restores it after modeled time
-(without inventing UPDATE auto-clear), and covers permanent lock failure. The
-DE fixture covers read-as-zero READY, 1/30 µs self-clear and fresh RCQ finish
-before frame end. DSI, camera calibration and H.264/HEVC fixtures inject busy
-and error states, though read-count delays should migrate to monotonic virtual
-time. No active host check models DisplayPort PHY write-armed READY, clock ACK
-and A0-over-A2 transitions.
-
-## Validation remains host-only
-
-All 45 filenames and cached source hashes are recorded in
+The audit's source list and hashes are in
 `~/.cache/sunstoneos/build/model-fidelity-1031/ordering-followup/media/source-inspection.json`.
-Focused sanitizer and build results sit under
-`~/.cache/sunstoneos/build/model-fidelity-1031/media/` (`pll/`, `de/`,
-`holds-final3/`, `pll-holds/`, `capture-holds/`). Retired DisplayPort host
-check results remain in
-[driver-completion-media.jsonl](evidence/driver-completion-media.jsonl).
