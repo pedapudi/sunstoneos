@@ -1,0 +1,34 @@
+{
+  "component": "MPU-6050 motion sensor",
+  "execution": "The FreeRTOS application task uses SunstoneOS I2C and GPIO. All references are for development only.",
+  "references": [
+    {
+      "url": "https://www.ic-components.se/files/66/MOD-MPU6050.pdf",
+      "revision": "InvenSense RM-MPU-6000A-00 revision 4.0",
+      "sha256": "ccaa6312b9d86a9da79e26e511101e1150dc85a48255600010a854369cf7c05d",
+      "license": "InvenSense proprietary",
+      "section": "Registers 25–28, 55–72, 107 and 117"
+    },
+    {
+      "url": "https://cdn.sparkfun.com/assets/a/4/6/8/e/MPU_6050.pdf",
+      "revision": "InvenSense PS-MPU-6000A-00 revision 3.4",
+      "sha256": "a4fdf69590b8cbab1cf0a5bcd359327b0ac022061fb233855aff2e191e7e3584",
+      "license": "InvenSense proprietary",
+      "section": "Electrical characteristics, PLL settling time and I2C interface"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/iio/imu/inv_mpu6050/inv_mpu_core.c",
+      "revision": "v6.12",
+      "sha256": "3370ff04d954888aa76a723e86628f5de6514378e4fe6c616d5533b3b8a891a0",
+      "license": "GPL-2.0-only",
+      "section": "Device reset and clock selection"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/iio/imu/inv_mpu6050/inv_mpu_iio.h",
+      "revision": "v6.12",
+      "sha256": "76ff522acc20b29a69494ebb9c298d40d35f75b76c26f6650f6cf28db3de76df",
+      "license": "GPL-2.0-only",
+      "section": "INV_MPU6050_POWER_UP_TIME and INV_MPU6050_GYRO_STARTUP_TIME"
+    }
+  ]
+}
