@@ -228,9 +228,6 @@ static int start(uint32_t nsid)
     memcpy(drive.info.firmware,id+64,8);memcpy(&rtd3e,id+88,4);memcpy(&nn,id+516,4);
     const unsigned mdts=id[77];
     drive.shutdown_us=rtd3e?rtd3e:SHUTDOWN_UNREPORTED_US;
-    /* What a stop of the OS may wait for: the command that is running, the two queue deletions and the shutdown, then
-     * the port's own steps. */
-    os_pcie_owner.quiesce.bound_us=(uint64_t)IO_US+2u*ADMIN_US+drive.shutdown_us+OS_FAILURE_RETURN_US;
     if(!nsid||nsid>nn)return fail(N_NAMESPACE,nn);
 
     /* Identify Namespace (CNS 0): size and the format in use (NVM Command Set 4.1.5.1). */
@@ -262,9 +259,8 @@ static int start(uint32_t nsid)
     drive.open=1;
     return 1;
 }
-static int nvme_open_op(void *p)
+static int nvme_open_op(uint32_t nsid)
 {
-    const uint32_t nsid=*(const uint32_t *)p;
     if(!os_nvme_stop())return -1;
     drive.info=(struct ss_nvme_info){0};drive.cid=0;
     drive.shutdown_us=SHUTDOWN_UNREPORTED_US;   /* until this drive reports its own */
@@ -273,10 +269,14 @@ static int nvme_open_op(void *p)
     return start(nsid);
 }
 
-struct io { uint64_t lba; uint32_t blocks, write; uint8_t *data; uint32_t done; };
-static int io_op(void *p)
+struct request {
+    uint64_t generation, lba;
+    uint32_t blocks, write;
+    uint8_t *data;
+    uint32_t done, nsid;
+};
+static int io_op(struct request *a)
 {
-    struct io *a=p;
     if(!drive.open||!a->blocks||a->lba>=drive.info.blocks||a->blocks>drive.info.blocks-a->lba)return -1;
     while(a->done<a->blocks){
         const uint32_t left=a->blocks-a->done,n=left<drive.info.max_blocks?left:drive.info.max_blocks;
@@ -295,9 +295,8 @@ static int io_op(void *p)
     return 1;
 }
 /* Commit the drive's volatile write cache (NVMe Base 7.1, Flush). */
-static int flush_op(void *unused)
+static int flush_op(void)
 {
-    (void)unused;
     if(!drive.open)return -1;
     uint32_t c[16]={0x00u,drive.info.namespace_id};
     if(run(1,c))return 1;
@@ -305,25 +304,89 @@ static int flush_op(void *unused)
     if(drive.hung)(void)os_nvme_stop();
     return -1;
 }
-static int nvme_close_op(void *unused){(void)unused;return os_nvme_stop()&&os_pcie_port_close()==1?1:-1;}
+/* Publish the command limit and shutdown time together. A call queued behind a
+ * reopen must never use its old budget or buffer on the replacement namespace,
+ * even if the new drive reports identical geometry. Only the owner publishes. */
+static struct nvme_session { uint64_t generation; uint32_t max_blocks, shutdown_us; } active;
+
+static uint64_t close_us(struct nvme_session s)
+{
+    return s.max_blocks?2ull*ADMIN_US+s.shutdown_us:0;
+}
+static uint64_t extra_us(unsigned call,struct nvme_session s,uint32_t blocks)
+{
+    if(call==OS_NVME_OPEN){
+        /* Reopen stops the previous drive. Two ready transitions and five admin
+         * commands can precede a failed start. Its RTD3E is unknown until Identify. */
+        return close_us(s)+2u*READY_MAX_UNITS*READY_UNIT_US+5u*ADMIN_US+UINT32_MAX;
+    }
+    if(call==OS_NVME_CLOSE)return close_us(s);
+    /* Even a hung command can wait for shutdown. At most UINT32_MAX commands
+     * run, each with IO_US of its own. Widen before rounding and multiplying. */
+    const uint64_t commands=call==OS_NVME_FLUSH?1:s.max_blocks?((uint64_t)blocks+s.max_blocks-1)/s.max_blocks:0;
+    return commands*IO_US+s.shutdown_us;
+}
+
+/* The supervisor asks for a stop before sampling this bound. Under the same
+ * lock the owner either sees that request or publishes its in-flight work.
+ * Keep the first bound through cleanup, even if the call finishes meanwhile. */
+static uint64_t running_us;
+static enum os_quiesce_result (*owner_step)(struct os_quiesce *);
+static enum os_quiesce_result stop_step(struct os_quiesce *q)
+{
+    if(!q->bound_us){
+        taskENTER_CRITICAL();
+        q->bound_us=OS_FAILURE_RETURN_US+(running_us?running_us:close_us(active));
+        taskEXIT_CRITICAL();
+    }
+    return owner_step(q);
+}
+void os_nvme_register_stop(void)
+{
+    owner_step=os_pcie_owner.quiesce.step;
+    os_pcie_owner.quiesce.step=stop_step;
+}
 
 int os_nvme_dispatch(unsigned call,void *arg)
 {
+    struct request *a=arg;
+    if(!a||a->generation!=active.generation||call<OS_NVME_OPEN||call>OS_NVME_CLOSE)return -1;
+    /* On success a stop may still have to delete both queues and shut down.
+     * extra_us already includes the shutdown on failure. */
+    const uint64_t budget=extra_us(call,active,a->blocks)+os_pcie_owner.bound_us+
+        (call==OS_NVME_CLOSE?0:2u*ADMIN_US);
+    taskENTER_CRITICAL();
+    if(os_quiesce_requested(&os_pcie_owner.quiesce)){taskEXIT_CRITICAL();return -1;}
+    running_us=budget;
+    taskEXIT_CRITICAL();
+    int result;
     switch(call){
-    case OS_NVME_OPEN:return nvme_open_op(arg);
-    case OS_NVME_IO:return io_op(arg);
-    case OS_NVME_FLUSH:return flush_op(arg);
-    case OS_NVME_CLOSE:return nvme_close_op(arg);
+    case OS_NVME_OPEN:result=nvme_open_op(a->nsid);break;
+    case OS_NVME_IO:result=io_op(a);break;
+    case OS_NVME_FLUSH:result=flush_op();break;
+    case OS_NVME_CLOSE:result=os_nvme_stop()&&os_pcie_port_close()==1?1:-1;break;
+    default:return -1;
     }
-    return -1;
+    taskENTER_CRITICAL();
+    running_us=0;
+    if(call==OS_NVME_OPEN||(!drive.open&&active.max_blocks))
+        active=(struct nvme_session){active.generation+1,drive.open?drive.info.max_blocks:0,drive.open?drive.shutdown_us:0};
+    taskEXIT_CRITICAL();
+    return result;
+}
+static int submit(unsigned call,struct request *a)
+{
+    taskENTER_CRITICAL();
+    const struct nvme_session s=active;
+    taskEXIT_CRITICAL();
+    a->generation=s.generation;
+    const uint64_t extra=extra_us(call,s,a->blocks);
+    if(call==OS_NVME_OPEN)return os_owner_open_for(&os_pcie_owner,call,a,extra);
+    return os_owner_call_for(&os_pcie_owner,call,a,extra);
 }
 int ss_nvme_open(uint32_t namespace_id)
 {
-    /* The caller queues before the owner reads CAP and CRTO. Budget the supported disable and enable
-     * intervals and five admin commands (two Identify, Set Features and two queue creations).
-     * This covers startup only. A reopen or failed start can also spend time shutting down. */
-    const uint64_t ready=2u*READY_MAX_UNITS*READY_UNIT_US;
-    return os_owner_open_for(&os_pcie_owner,OS_NVME_OPEN,&namespace_id,ready+5u*ADMIN_US);
+    return submit(OS_NVME_OPEN,&(struct request){.nsid=namespace_id});
 }
 int ss_nvme_info(struct ss_nvme_info *info)
 {
@@ -334,8 +397,8 @@ int ss_nvme_info(struct ss_nvme_info *info)
 static int nvme_io(uint64_t lba,uint32_t blocks,uint8_t *data,uint32_t write,uint32_t *completed_blocks)
 {
     if(!completed_blocks)return -1;
-    struct io a={lba,blocks,write,data,0};
-    const int result=data?os_owner_call_for(&os_pcie_owner,OS_NVME_IO,&a,IO_US):-1;
+    struct request a={.lba=lba,.blocks=blocks,.write=write,.data=data};
+    const int result=data?submit(OS_NVME_IO,&a):-1;
     *completed_blocks=a.done;
     return result;
 }
@@ -349,10 +412,9 @@ int ss_nvme_write(uint64_t lba,uint32_t blocks,const void *data,uint32_t *comple
 }
 int ss_nvme_flush(void)
 {
-    return os_owner_call_for(&os_pcie_owner,OS_NVME_FLUSH,NULL,IO_US);
+    return submit(OS_NVME_FLUSH,&(struct request){0});
 }
 int ss_nvme_close(void)
 {
-    /* The two queue deletions and the shutdown, as the stop's bound counts them. */
-    return os_owner_call_for(&os_pcie_owner,OS_NVME_CLOSE,NULL,2u*(uint64_t)ADMIN_US+drive.shutdown_us);
+    return submit(OS_NVME_CLOSE,&(struct request){0});
 }

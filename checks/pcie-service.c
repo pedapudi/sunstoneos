@@ -442,10 +442,16 @@ int os_owner_update(uintptr_t a,uint32_t mask,uint32_t value)
 }
 uint64_t os_owner_now_us(void){return now_us;}
 void os_owner_sleep_us(uint64_t us){now_us+=us;}
-static int disconnect_on_wait;
+static int disconnect_on_wait,stop_on_wait;
 /* Only the NVMe completions wait here: each must have been woken by the port's interrupt. */
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 {
+    if(stop_on_wait){
+        stop_on_wait=0;
+        struct os_quiesce *q=&os_pcie_owner.quiesce;
+        q->requested=1;
+        assert(q->step(q)==OS_QUIESCE_PENDING);
+    }
     if(ready(context)){assert(notified);notified=0;return 1;}
     if(disconnect_on_wait)device=ABSENT;
     now_us=until;return ready(context);
@@ -535,8 +541,10 @@ int os_owner_gic_disable(const struct gicv3_spi *g){assert(g->intid==184);if(inj
 int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&os_pcie_owner&&o->task);return dispatch(op,arg);}
 #include "inline-owner.h"
 void os_owner_fault(struct os_owner *o,unsigned step,uint32_t detail){(void)o;(void)detail;++faults;fault_step=step;}
+int os_quiesce_requested(const struct os_quiesce *q){return q->requested;}
+static enum os_quiesce_result pending_step(struct os_quiesce *q){assert(q->requested);return OS_QUIESCE_PENDING;}
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
-{assert(o==&os_pcie_owner&&who==OS_QUIESCE_PCIE&&service==OS_SERVICE_PCIE);return 1;}
+{assert(o==&os_pcie_owner&&who==OS_QUIESCE_PCIE&&service==OS_SERVICE_PCIE);o->quiesce.step=pending_step;return 1;}
 
 /* Everything back in reset with the leases returned. */
 static void assert_closed(void)
@@ -592,7 +600,7 @@ static void nvme_checks(void)
     nv.fail_lba=7;
     assert(ss_nvme_read(0,8,out,&done)==-1&&done==0&&ss_nvme_info(&ni)==1&&ni.status==0x281&&ni.fault==N_COMMAND);
     nv.fail_lba=UINT64_MAX;
-    assert(ss_nvme_read(100,1,out,&done)==1&&done==1&&!memcmp(out,in,512)&&last_extra==IO_US);
+    assert(ss_nvme_read(100,1,out,&done)==1&&done==1&&!memcmp(out,in,512)&&last_extra==IO_US+drive.shutdown_us);
     assert(ss_pcie_open()==-1);                                   /* the port is the drive's while it is open */
     assert(commands==io_reads+io_writes+5&&interrupts-before==commands);
     assert(ss_nvme_flush()==1&&flushes==1);
@@ -607,13 +615,16 @@ static void nvme_checks(void)
     assert(ss_nvme_open(1)==1&&ss_nvme_info(&ni)==1&&ni.block_bytes==4096&&ni.max_blocks==2&&ni.blocks==1024);
     io_reads=0;
     assert(ss_nvme_read(3,5,out,&done)==1&&done==5&&io_reads==3&&!memcmp(out,disk+3*4096,5*4096));
+    assert(last_extra==3u*IO_US+drive.shutdown_us);
+    assert(ss_nvme_read(0,UINT32_MAX,out,&done)==-1&&!done);
+    assert(last_extra==(UINT64_C(1)<<31)*IO_US+drive.shutdown_us);
     /* Commands cover LBAs 3–4, 5–6 and 7. Fail the middle command. */
     nv.fail_lba=5;
     unsigned cmd=commands,irq=interrupts;
     assert(ss_nvme_write(3,5,in,&done)==-1&&done==2);
     assert(commands-cmd==2&&interrupts-irq==2&&!memcmp(disk+3*4096,in,2*4096));
     printf("write: %u commands, %u interrupts, request %zu bytes, %u blocks confirmed\n",
-           commands-cmd,interrupts-irq,sizeof(struct io),done);
+           commands-cmd,interrupts-irq,sizeof(struct request),done);
     memset(out,0xa5,5*4096);
     cmd=commands;irq=interrupts;
     done=0;
@@ -621,10 +632,14 @@ static void nvme_checks(void)
     assert(commands-cmd==2&&interrupts-irq==2&&!memcmp(out,in,2*4096));
     for(unsigned i=2*4096;i<5*4096;++i)assert(out[i]==0xa5);
     printf("read: %u commands, %u interrupts, request %zu bytes, %u blocks confirmed\n",
-           commands-cmd,interrupts-irq,sizeof(struct io),done);
+           commands-cmd,interrupts-irq,sizeof(struct request),done);
     nv.fail_lba=UINT64_MAX;
+    struct request stale={.generation=active.generation,.blocks=1,.write=1,.data=in};
     s=shutdowns;
     assert(ss_nvme_open(1)==1&&shutdowns==s+1&&live_allocations==2);
+    assert(last_extra==2ull*ADMIN_US+drive.shutdown_us+255000000u+5u*ADMIN_US+UINT32_MAX);
+    cmd=commands;
+    assert(dispatch(OS_NVME_IO,&stale)==-1&&!stale.done&&commands==cmd);
     assert(ss_pcie_close()==1&&shutdowns==s+2);nvme_closed();
     nv.mdts=0;nv.dstrd=0;nv.flbas=0;
 
@@ -635,7 +650,11 @@ static void nvme_checks(void)
     nv.flbas=1;
     assert(ss_nvme_open(1)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_FORMAT);nvme_closed();
     nv.flbas=0;
+    nv.rtd3e=UINT32_MAX;nv.no_shutdown=1;
+    const uint64_t failed_start=now_us;
     assert(ss_nvme_open(2)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_NAMESPACE);nvme_closed();
+    assert(now_us-failed_start>=UINT32_MAX&&now_us-failed_start<=last_extra+PCIE_BOUND_US);
+    nv.rtd3e=0;nv.no_shutdown=0;
     nv.mqes=0;
     assert(ss_nvme_open(1)==-1&&ss_nvme_info(&ni)==1&&ni.fault==N_CAP);nvme_closed();
     nv.mqes=63;
@@ -669,9 +688,10 @@ static void nvme_checks(void)
 
     /* A drive that stops answering: the command's bound passes, the drive is shut down and the port reset. */
     assert(ss_nvme_open(1)==1);
-    nv.stall=1;const uint64_t t=now_us;
+    nv.no_shutdown=1;nv.stall=1;const uint64_t t=now_us;
     assert(ss_nvme_read(0,1,out,&done)==-1&&done==0&&now_us-t>=IO_US&&ss_nvme_info(&ni)==1&&ni.fault==N_TIMEOUT);nvme_closed();
-    nv.stall=0;
+    assert(last_extra==IO_US+SHUTDOWN_UNREPORTED_US&&now_us-t==last_extra);
+    nv.no_shutdown=0;nv.stall=0;
     /* An admin command that never completes: 10 s, then the open is refused. */
     nv.stall=1;const uint64_t a=now_us;
     assert(ss_nvme_open(1)==-1&&now_us-a>=ADMIN_US&&ss_nvme_info(&ni)==1&&ni.fault==N_TIMEOUT);nvme_closed();
@@ -687,7 +707,7 @@ static void nvme_checks(void)
      * Ready at the deadline succeeds. A drive ready one microsecond later times out. */
     nv.version=0x00020000u;nv.to=1;nv.crwmt=255;nv.ready_delay=127500000u;
     assert(ss_nvme_open(1)==1&&now_us-enabled_at==127500000u);
-    assert(last_extra==2u*127500000u+5u*ADMIN_US);
+    assert(last_extra==2ull*127500000u+5u*ADMIN_US+UINT32_MAX);
     assert(ss_nvme_close()==1);nvme_closed();
     ++nv.ready_delay;
     assert(ss_nvme_open(1)==-1&&now_us-enabled_at==127500000u);
@@ -768,8 +788,9 @@ static void failed_stop(enum session session,enum stop_error error,unsigned step
     }
 
     /* Both opens may have passed owner admission before the fault. */
-    uint32_t nsid=1,value;
-    assert(dispatch(CALL_OPEN,NULL)==-1&&dispatch(OS_NVME_OPEN,&nsid)==-1);
+    uint32_t value;
+    struct request queued={.generation=active.generation,.nsid=1};
+    assert(dispatch(CALL_OPEN,NULL)==-1&&dispatch(OS_NVME_OPEN,&queued)==-1);
     assert(ss_pcie_open()==-1&&ss_nvme_open(1)==-1&&ss_pcie_config_read(0,0,&value)==-1);
     assert(ss_pcie_close()==-1&&ss_nvme_close()==-1&&close_op(NULL)==-1);
     assert(faults==1&&rail_held&&port.rail.id);
@@ -851,11 +872,6 @@ int main(void)
     rail_uv=3300000;
 
     nvme_checks();
-    /* A stop of the OS shuts a running drive down before the port goes into reset, and may wait for it. */
-    const unsigned s=shutdowns;
-    assert(ss_nvme_open(1)==1&&os_pcie_owner.quiesce.bound_us>=(uint64_t)IO_US+2u*ADMIN_US+drive.shutdown_us);
-    assert(close_op(NULL)==1&&shutdowns==s+1);nvme_closed();
-    assert(close_op(NULL)==1);
     /* Retry only the allocation that failed to return after a successful port close. */
     assert(ss_nvme_open(1)==1);
     data_release_fails=1;
@@ -871,6 +887,21 @@ int main(void)
     failed_stop(DRIVE,RELEASE_CLOCK,F_CLOSE,2);
     failed_stop(DRIVE,RELEASE_RAIL,F_CLOSE,3);
     failed_stop(EMPTY_SLOT,ASSERT_PERST,F_PINS,1);
+    /* Stop during the first of three reads. The original allowance stays in
+     * effect until the owner has closed the drive. */
+    nv.mdts=1;nv.flbas=2;
+    assert(ss_nvme_open(1)==1);
+    const unsigned s=shutdowns;
+    stop_on_wait=1;
+    uint8_t out[5*4096];uint32_t done;
+    assert(ss_nvme_read(0,5,out,&done)==1&&done==5&&!stop_on_wait);
+    struct os_quiesce *q=&os_pcie_owner.quiesce;
+    const uint64_t bound=q->bound_us;
+    assert(bound>=3ull*IO_US+2u*ADMIN_US+drive.shutdown_us);
+    assert(q->step(q)==OS_QUIESCE_PENDING&&q->bound_us==bound);
+    assert(ss_nvme_flush()==-1);
+    assert(close_op(NULL)==1&&shutdowns==s+1);nvme_closed();
+    assert(close_op(NULL)==1);
     puts("PASS pcie-service");
     return 0;
 }

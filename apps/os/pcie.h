@@ -6,6 +6,8 @@
 #include <stdint.h>
 
 extern struct os_owner os_pcie_owner;
+/* During registration, include any in-flight NVMe call in the owner's stop bound. */
+void os_nvme_register_stop(void);
 /* The NVMe service's calls on the port's owner, numbered after the port's own; pcie.c's dispatch hands them to
  * os_nvme_dispatch (apps/os/nvme.c) by a direct call. */
 enum { OS_NVME_CALLS=16, OS_NVME_OPEN=OS_NVME_CALLS, OS_NVME_IO, OS_NVME_FLUSH, OS_NVME_CLOSE };

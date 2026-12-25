@@ -32,6 +32,7 @@
 #include "sunstone_task_capacity.h"
 #include "sunstone_deadline.h"
 #include "sunstone_pcie.h"
+#include "sunstone_nvme.h"
 #include "pcie.h"
 #include "a733_clock_reference.h"
 #include "a733_pcie_phy.h"
@@ -480,13 +481,12 @@ static int config_op(void *p)
 }
 static int close_op(void *unused){(void)unused;const int nvme=os_nvme_stop();return stop()&&nvme?1:-1;}
 
-enum { CALL_OPEN, CALL_CONFIG, CALL_CLOSE };
+enum { CALL_OPEN, CALL_CONFIG };
 static int dispatch(unsigned call,void *arg)
 {
     switch(call){
     case CALL_OPEN:return open_op(arg);
     case CALL_CONFIG:return config_op(arg);
-    case CALL_CLOSE:return close_op(arg);
     }
     return call>=OS_NVME_CALLS?os_nvme_dispatch(call,arg):-1;
 }
@@ -506,6 +506,7 @@ int os_pcie_pins(struct a733_pin_handoff *pins)
 int os_pcie_start(void)
 {
     if(!os_owner_register(&os_pcie_owner,OS_QUIESCE_PCIE,OS_SERVICE_PCIE))return 0;
+    os_nvme_register_stop();
     os_pcie_owner.priority=OS_PRIORITY_PCIE;
     return 1;
 }
@@ -536,7 +537,5 @@ int ss_pcie_config_read(unsigned function,unsigned offset,uint32_t *value)
 }
 int ss_pcie_close(void)
 {
-    /* The close shuts a drive down first: the queue deletions and the shutdown, which the stop's bound (set at the drive's
-     * open, apps/os/nvme.c) counts. */
-    return os_owner_call_for(&os_pcie_owner,CALL_CLOSE,NULL,os_pcie_owner.quiesce.bound_us);
+    return ss_nvme_close();
 }
