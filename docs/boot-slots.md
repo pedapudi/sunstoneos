@@ -460,9 +460,38 @@ block device. The physical write is a separate operation that writes only the
 extents of a checked plan, through the board runner's storage runs
 ([card-boot.md](designs/card-boot.md)).
 
-Every procedure starts from a full-card host backup, verified by hash and kept
-read-only. The working copy of that backup is the image the tool plans
-against and applies to.
+### Owner-released scratch cards
+
+Use this path only for a card the owner released for erasure. Bind approval
+to the card ID (CID), capacity and port. Keep the original restore point.
+The following captures let the installer reject stale plans and restore
+the boot area. They cannot recover discarded files.
+
+1. Use the [read-only probe](../apps/sd-backup-probe/README.md) to capture
+   the current MBR, sectors 16–511, both slot headers, alternate boot
+   locations and the sectors the plan reads or replaces. Check the CID,
+   capacity and allocation sizes on every report. Keep a separate file
+   with exactly `0:1 16:496` for the first-stage writer.
+2. For the 3-1 replacement, use `boot-slots.py plan --scratch-sectors
+   124735488 --allocation-unit-sectors 16384 --capture headers.bin
+   --capture payload.bin --card-image NEW_MODEL` with the image, entry,
+   ELF, container and output arguments below. Omit `--allocation`.
+   The planner requires the single full-length scratch partition and
+   rejects missing or conflicting sector records. Its sparse model holds
+   the captured ranges for `card.py install`. Never use it as a backup.
+3. Install the files, first slot and monitor through the bench installer.
+   Plan the other slot from the updated captures. Replace old sectors
+   only with bytes verified by readback. On later updates, keep the
+   active slot intact until the new one verifies.
+4. For initial provisioning, install the [FEL-gated first stage](designs/card-fel-recovery.md)
+   last through the [bounded writer](../apps/sd-boot-write-probe/README.md).
+   The container's stock boot0 lacks the recovery gate. Check a supervised
+   [boot from the card](board-runner.md#boot-the-card-once) before testing power-on.
+
+### Cards with data to preserve
+
+Keep a verified full-card host backup read-only. Plan and apply changes
+to a working copy of that backup.
 
 **Install.**
 
@@ -564,11 +593,8 @@ arguments are read.
 --allocation allocation.json --output DIR` plans one zero-sector write
 over the active header. It refuses unless the other slot's header and payload verify.
 After rollback the older generation is selected again, and its payload bytes
-are unchanged. When neither slot verifies, the only recovery is restoring the
-backup through FEL recovery and a host card writer.
-
-Installing a new boot0 and TOC1 replaces the card's previous boot chain. The
-full backup is the only way to restore it.
+are unchanged. When neither slot verifies, return to FEL. Reinstall on
+released scratch media or restore the backup for a card with data to preserve.
 
 ## Checks
 

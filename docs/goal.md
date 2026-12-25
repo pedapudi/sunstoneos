@@ -22,7 +22,7 @@ Do not repeat a failed launch without a concrete correction or a narrower diagno
 
 3. Use both boards and parallel development efficiently
 
-Keep independent identities, permissions, locks, queues and evidence for the boards on USB ports 3-1 and 3-3. Preserve the existing contents of both microSD cards; section 4 states which writes are permitted. Qualify the second board’s DDR, platform state and recovery independently.
+Keep independent identities, permissions, locks, queues and evidence for the boards on USB ports 3-1 and 3-3. Follow the card-specific preservation rules in section 4. Qualify the second board’s DDR, platform state and recovery independently.
 
 Use the original board for direct multicore work and the second for eligible independent hardware integration. The primary agent coordinates physical access. Subagents develop without hardware access and submit frozen artifacts for queued testing.
 
@@ -36,8 +36,8 @@ Watchdog-reset tests are allowed and in use through the host-armed watchdog and 
 
 Write paths may be implemented and host-checked at any time. The OS image writes a card only inside the card's FAT32 partition and through the explicit boot-slot update (`include/a733_storage_fence.h`, `apps/os/sd_owner.c`). Physical writes depend on the target:
 
-- Boot area (boot0, the TOC1 package and the stage-2 slots): only through the backup-first update path with slot fallback, after a host backup of the card.
-- A data partition on a microSD card: permitted once a host backup of that card exists and the image confines its writes to that partition.
+- Keep a verified host backup of a microSD card before writing unless the owner has explicitly released that card for erasure. The replacement on 3-1 is released for SunstoneOS. That decision follows the card identity, not the port.
+- On released media, capture only the [sectors needed for boot recovery](boot-slots.md#owner-released-scratch-cards). Use the approved first-stage writer and keep FEL recovery and slot fallback. Confine ordinary data writes to the designated partition on every card.
 - An NVMe device: permitted only on a device the user designates as scratch storage.
 
 5. Run the existing mimus application

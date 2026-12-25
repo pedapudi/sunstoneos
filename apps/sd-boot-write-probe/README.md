@@ -7,11 +7,19 @@ is a standalone probe image rather than an OS image, the OS write fence
 ([include/a733_storage_fence.h](../../include/a733_storage_fence.h)) continues
 to exclude sector 0 and the first stage from every OS build.
 
-The probe runs the production SD0, clock, pin, rail and PMIC providers in two
-FreeRTOS tasks, identifies the card in profile 2 (four-bit high speed, 50 MHz,
-3.3 V), and builds the write-capable SD core (`A733_MMC_BOUNDED_WRITER=1`)
-with `a733_storage_bounds` as the sole CMD25 enforcement in the driver and
-register filter.
+The probe uses the SD0, clock, pin, rail and PMIC providers in two
+FreeRTOS tasks. The driver and register filter enforce the verified
+`a733_storage_bounds` on every CMD25 write.
+
+The default image uses 3.3 V high speed after power-on. To install just
+the first stage on a partitioned scratch card still signalling at 1.8 V,
+build with `-DCMAKE_C_FLAGS=-DSBW_REENTER_SDR25=1`. First verify a
+successful [read-only capture](../sd-backup-probe/README.md) with
+`--uhs-mode 2` on the same uninterrupted power supply. Closing the
+controller restores PF to 3.3 V while the card stays at 1.8 V. The warm
+image selects four-bit SDR25 at 50 MHz without CMD11 or tuning. It checks
+ACMD41, CMD6 and the live partition against the card capacity before
+binding writes. A power interruption invalidates the warm observation.
 
 ## Pre-write verification and write order
 

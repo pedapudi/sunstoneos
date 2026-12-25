@@ -190,12 +190,15 @@ in a design or status document.
   its write fence ([include/a733_storage_fence.h](include/a733_storage_fence.h)):
   the card's FAT32 partition at or after sector 139264, and one boot slot while
   a slot update holds it open. Physical writes follow section 4 of
-  [docs/goal.md](docs/goal.md) and leave the rest of both microSD cards intact:
-  - boot area (boot0, TOC1 and the stage-2 slots): only through the
-    backup-first update path with slot fallback, after a host backup of the card;
-  - a microSD data partition: once a host backup of that card exists and the
-    image confines its writes to that partition;
-  - an NVMe device: only one the user designates as scratch storage.
+  [docs/goal.md](docs/goal.md). Preserve cards unless the owner has
+  explicitly released the specific medium for erasure.
+  - For a released scratch card such as the replacement on 3-1, use
+    [bounded captures](docs/boot-slots.md#owner-released-scratch-cards)
+    for boot recovery. No full-card copy is needed.
+  - For other cards, keep a verified host backup before writing.
+  - Keep the partition fence, card identity checks, verified boot extents,
+    fallback slot and FEL recovery gate in either case.
+  - Write only to NVMe devices the user designates as scratch storage.
 - Stop device communication at the first transport failure or disappearance.
   Do not retry a failed run automatically, loop resets or reconnections, or
   release a live run's lock because an observation timeout elapsed.

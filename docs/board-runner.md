@@ -1006,6 +1006,11 @@ sequence and fails the test.
 The separate refusal probe must receive a refusal. A successful `reboot usb`
 ends the sequence immediately and fails the test if requested steps remain.
 
+For a quick check of a serving slot, use
+`--usb0-run info --usb0-run net --usb0-run 'reboot usb'`. The last
+command returns the board to FEL without waiting for the run deadline.
+Omit it to exercise the automatic refusal probe and repeat.
+
 The step `@stall` sends usb0-hold's stall request (`apps/usb0-hold/main.c`,
 operation `0x10`). Only a ready reply (state 1) confirms the request.
 The image stops reporting, WDT0 resets the board, and the steps continue with
