@@ -11,12 +11,12 @@ static int read_blocks(void *context, uint64_t sector, uint32_t count, uint8_t *
         uint64_t seen = ss_usb_generation();
         int r = ss_usb_storage_read(f->id, sector, count, buffer, (size_t)count * SECTOR);
         if (r) return r == 1;
+        ss_usb_wait_since(seen, f->until_us);
         if (ss_counter_ticks() / 24 >= f->until_us) {
             f->pending_lba = sector;
             f->pending_count = count;
             return 0;
         }
-        ss_usb_wait_since(seen, f->until_us);
     }
 }
 

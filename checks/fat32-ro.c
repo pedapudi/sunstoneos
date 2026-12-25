@@ -64,6 +64,12 @@ static void usb_read_file(uint32_t base, const char *path)
     uint8_t buf[4096];
     uint32_t length = u.blocks - base;
     assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
+    /* A result ready at the deadline still belongs to the drain call. */
+    unsigned before = reads;
+    assert(usb_file_read(&f, buf, sizeof buf, now + 1) == FAT32_IO && busy && reads == before);
+    assert(usb_file_drain(&f, buf, sizeof buf) == 1 && !busy && reads == before + 1);
+
+    assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
     stalled = 1;
     assert(usb_file_read(&f, buf, sizeof buf, now + 1) == FAT32_IO && busy);
     assert(!usb_file_drain(&f, buf, sizeof buf));
