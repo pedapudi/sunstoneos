@@ -36,8 +36,7 @@ static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v
 /* The resets outside WDT0, for a resident stop whose SRST did not reset the board. On port 3-1 a board whose epoch a
  * WDT0 expiry had started, after boot0 ran, took neither WDT0's SRST nor its re-armed expiry (run
  * 1797220648872508626-be829686; card boots on port 3-3 in docs/designs/card-boot-chain.md did the same), and only
- * removing power recovered it. The fallbacks, in order, each recorded in the TIME word as RESET_STEP | n before it runs,
- * so a later contact shows which one reset the board:
+ * removing power recovered it. TIME records the last fallback attempted, in order, before each attempt:
  * 1. The CPUS-domain watchdog's SRST (S_WDG, 0x07021000, the WDT0 register layout, A733 manual 8.3.5) in configuration
  *    1, whole-system reset. It shares no register with WDT0, so whether it resets the board tells a fault in WDT0 from
  *    one further along the reset path.
@@ -49,7 +48,6 @@ static void write32(uintptr_t a,uint32_t v) {barrier();*(volatile uint32_t *)a=v
  * Step 2's word carries, in bits 8-15, the 0x55 value read before the write: bit 3 there is the PMIC's restart when
  * PWROK is pulled low, which U-Boot sets (pmu_axp8191.c, pmu_axp8191_ap_reset_enable) and this boot chain never writes.
  * Step 3 records that both returned with the board still running; the WDT0 re-arm below is then the last resort. */
-#define RESET_STEP UINT32_C(0x52530000)
 static int twi_step(uintptr_t twi,int data,uint32_t control,uint32_t status,uint64_t until)
 {
     if(data>=0)write32(twi+0x8,(uint32_t)data);
@@ -80,17 +78,21 @@ static int pmic_byte(unsigned reg,int write,uint8_t *value)
 static void reset_outside_wdt0(void)
 {
     const uintptr_t time=SUNSTONE_CRUMB_RTC+SUNSTONE_CRUMB_TIME;
-    write32(time,RESET_STEP|1u);
+    /* Keep TIME[31:29] as in sunstone_crumb_el3. Only the timestamp gives way to the reset marker. */
+    uint64_t mpidr;
+    __asm__ volatile("mrs %0, mpidr_el1":"=r"(mpidr));
+    const uint32_t marker=(uint32_t)((mpidr>>8)&7)<<29|UINT32_C(0x12530000);
+    write32(time,marker|1u);
     write32(0x07021010,0x16aa0001u);write32(0x07021008,0x16aa0001u);
     uint64_t from=a733_smp_counter();
     while(a733_smp_counter()-from<A733_SMP_COUNTER_HZ/10u){}
-    write32(time,RESET_STEP|2u);
+    write32(time,marker|2u);
     uint8_t v;
     if((read32(0x07083000u+0xc)&0xff)==0x40&&(read32(0x07083000u+0x10)&0xff)==0xf8&&pmic_byte(0x55,0,&v)){
-        write32(time,RESET_STEP|(uint32_t)v<<8|2u);v=(uint8_t)(v|0x40u);
+        write32(time,marker|(uint32_t)v<<8|2u);v=(uint8_t)(v|0x40u);
         if(pmic_byte(0x55,1,&v)){from=a733_smp_counter();while(a733_smp_counter()-from<A733_SMP_COUNTER_HZ){}}
     }
-    write32(time,RESET_STEP|3u);
+    write32(time,marker|3u);
 }
 static void resident_reset(unsigned target)
 {

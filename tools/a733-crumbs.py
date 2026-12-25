@@ -564,7 +564,6 @@ def decode(words, epoch, elf=None):
     if last:
         result['last'] = stage(last)
         result['last']['core'] = time >> 29
-        result['last']['seconds_since_power_on'] = round((time & 0x1fffffff) * 1024 / 24e6, 4)
         if result['last']['stage'] == 0x0c02:
             result['last']['name'] = 'CARD_FEL_GATE'
             value = result['last']['value']
@@ -611,6 +610,9 @@ def decode(words, epoch, elf=None):
                 # The OS's resident stop (apps/os/cpu-return.c os_stop_supervise, apps/os/cpu-return.h).
                 result['last']['stop'] = {'target': OS_STOP_TARGETS.get(d & 7, 'unknown %d' % (d & 7)),
                                           **{name: bool(d & bit) for name, bit in OS_STOP_FLAGS.items()}}
+                # reset_outside_wdt0 replaces only the timestamp. Never infer the core from a reset step.
+                if time in (0x12530001, 0x12530003) or time & 0xffff00ff == 0x12530002:
+                    result['last']['reset_attempt'] = {1: 'S_WDG', 2: 'PMIC restart', 3: 'WDT0 re-arm'}[time & 255]
             if v >> 12 == 1:
                 legacy = {1: 'unnamed admission refusal (an image built before the refusal names)',
                           2: 'watchdog or reset-redirect state differs from the admitted profile'}
@@ -619,6 +621,8 @@ def decode(words, epoch, elf=None):
                     result['last']['admission_refusal'] = named
                 elif v & 0xfff in legacy:
                     result['last']['admission_refusal'] = {'detail': hex(v & 0xfff), 'meaning': legacy[v & 0xfff]}
+        if 'reset_attempt' not in result['last']:
+            result['last']['seconds_since_power_on'] = round((time & 0x1fffffff) * 1024 / 24e6, 4)
     if fault >> 24 == defines['FAULT_MAGIC'] and (fault >> 16) & 15 in (FAIL_LEVEL, FAIL_LEVEL_SECOND):
         result['board_failure'] = board_failure(words, defines, elf)
         if (fault >> 16) & 15 == FAIL_LEVEL_SECOND:
@@ -648,6 +652,8 @@ def decode(words, epoch, elf=None):
     if 'last' in result:
         r = result['last']
         parts.append(f"last stage {r['name']} ({r['stage']:#06x}) value {r['value']:#x} on core {r['core']}")
+        if 'reset_attempt' in r:
+            parts.append('reset fallback reached ' + r['reset_attempt'])
         if 'gate_progress' in r:
             parts.append('gate '+r['gate_progress'])
     else:

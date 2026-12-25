@@ -20,7 +20,7 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_SP, UC_ARM64_REG_CPACR_EL1
 
 ROOT = Path(__file__).resolve().parents[1]
-CHECK_INPUTS = ['apps/os/continue.S']
+CHECK_INPUTS = ['apps/os/continue.S', 'apps/os/boot.c', 'tools/a733-crumbs.py']
 RTC, CODE, STACK = 0x07090000, 0x100000, 0x300000
 if not __debug__:
     raise RuntimeError('checks require assertions')
@@ -182,6 +182,17 @@ def main():
     decoded = crumbs.decode(words, 0xfa45)
     assert decoded['result'] == {'payload_bytes': 16, 'first_word': '0x7d1c0955'}, decoded
     assert 'result 0x7d1c0955 (16 bytes)' in decoded['summary'], decoded['summary']
+    # The resident reset keeps LAST and the core. TIME no longer reports elapsed time during fallback.
+    words.update(last=0x01116003)
+    for time, attempt in ((0x12530001, 'S_WDG'), (0x12530802, 'PMIC restart'), (0x12530003, 'WDT0 re-arm')):
+        decoded = crumbs.decode(dict(words, time=time), 0xfa45)
+        last = decoded['last']
+        assert last['value'] == 0x6003 and last['core'] == 0 and last['reset_attempt'] == attempt
+        assert 'seconds_since_power_on' not in last and attempt in decoded['summary']
+    for stop, time in ((0x01115000, 0x12530001), (0x01116003, 0x52530001), (0x01116003, 0x12530801)):
+        last = crumbs.decode(dict(words, last=stop, time=time), 0xfa45)['last']
+        assert last['core'] == time >> 29 and 'reset_attempt' not in last
+        assert last['seconds_since_power_on'] == round((time & 0x1fffffff) * 1024 / 24e6, 4)
     # Radio platform retention records (group 0xe).
     radio_aux = (42 & 63) | (2 << 6) | (1 << 10) | (1 << 14)  # RSTAGE_ABORT_PM1, RECOVER_DISCONNECT, CONNECTING, expired
     radio_far = (328 & 0xfff) | (9 << 12) | (2 << 16) | (1 << 20) | (4 << 23) | (3 << 26)
