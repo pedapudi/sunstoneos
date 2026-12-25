@@ -258,9 +258,16 @@ allowed 100 ms between reports. In [one minute of replay](../evidence/latency.js
 on 3-1, all 60,000 commands matched. The longest wake took 1.25 µs and the
 longest release to RAM store took 80.75 µs. All 1,800 frame results matched
 within 19.558 ms. The GPU verified 534,358 jobs with gaps up to 217 µs.
-Run `1798178823529631250-b2679401` covered normal operation. A host model
-detected a stalled worker while main continued. Physical detection delay
-and the retained reset record still need verification.
+Run `1798178823529631250-b2679401` covered normal operation.
+
+On 3-1, RAM run `1798180829965420893-6acc0ecb` deliberately stopped a
+worker after a shared heap exchange. Main kept reporting every 50 ms.
+The supervisor samples every 20 ms. With a 500 ms window it recorded
+reason 8, token 2 and age 513 ms. The [watchdog](../watchdog.md) reset
+lost DRAM and returned to FEL with that record intact. This measures
+one detection delay. Independent device command expiry still belongs
+at the actuator. To reproduce, build `heap-test` with
+`SUNSTONE_HEAP_TEST_MODE=4` for a RAM bench run. Expect an image failure.
 
 With [CAM1](camera-isp.md) on 3-3, [run `1798090170833024349-fc411930`](../evidence/latency.jsonl)
 used fixed exposure and processed 3,600 VGA frames in a minute with no sequence gaps, DMA drops
@@ -325,7 +332,7 @@ include additional masking and assembly work. [Measurement boundaries](../design
 Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/evidence.py add`.
 
 <!-- evidence-table:begin -->
-43 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+44 records in `docs/evidence/latency.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -372,4 +379,5 @@ Board results are records in `docs/evidence/latency.jsonl`; add one with `tools/
 | `1798090170833024349-fc411930` | 2026-12-24 | 3-3 | `961335edf1b2` | returned | passed | run_total 81.309 s, frames 3600, dma_drops 0, sequence_gaps 0, worst_age_us 3999.58, worst_frame_handoff_us 47.792, control_stores 60000, store_max_us 79.542, gpu_jobs 541130, gpu_gap_us 218 |
 | `1798133956305041471-92af4051` | 2026-12-24 | 3-3 | `b1020d451f29` | returned | passed | run_total 81.204 s, frames 3600, dma_drops 0, sequence_gaps 0, worst_age_us 4027.5, worst_frame_handoff_us 42.417, control_stores 60000, store_max_us 80.292, gpu_jobs 540984, gpu_gap_us 217 |
 | `1798178823529631250-b2679401` | 2026-12-24 | 3-1 | `10fb8b45e43c` | returned | passed | run_total 82.445 s, commands 60000, control_late 0, control_max 80.75 us, wake_max 1.25 us, frames 1800, frame_max 19.557 ms, gpu_jobs 534358, gpu_gap 217 us |
+| `1798180829965420893-6acc0ecb` | 2026-12-24 | 3-1 | `d5511d9e654c` | watchdog-reset | passed | run_total 21.763 s, window 500 ms, observed_age 513 ms, detection_lag 13 ms, worker_token 2 |
 <!-- evidence-table:end -->

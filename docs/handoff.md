@@ -41,11 +41,14 @@ USB console has no filesystem binding.
 ## Device integration
 
 Rebuild callers for the updated camera, CAN, microphone and wait interfaces.
-Select a [USB microphone](../include/sunstone_usb_mic.h) or a
-[CAN adapter](can.md) by attachment. CAN supports one channel on each of
-several adapters. A write deadline covers the host queue up to USB submission.
-[Worker supervision](designs/app-abi.md) can detect a stalled application
-task while main continues. A sampled watch cannot enforce a motor deadline.
+Select a [USB microphone](../include/sunstone_usb_mic.h) by attachment.
+Release each borrowed period before the next read, even after unplug.
+Select a [USB CAN stream](can.md) by attachment and channel. Channels share
+the adapter endpoints. Deadlines cover the host queue up to USB submission.
+[Worker supervision](status/latency.md) detected a stalled task on 3-1 at
+513 ms for a 500 ms window while main continued. The watchdog reset
+returned the board to FEL with the correct token. This single observation
+cannot establish a motor deadline.
 [NVMe](../include/sunstone_nvme.h) reads and writes now take a fourth argument
 for the confirmed block count, including on partial failure. The
 [application guide](application-guide.md) covers waiting on USB, UART and GPIO,
@@ -78,7 +81,7 @@ status. Both outputs still need board bindings and scanout.
 [USB](status/usb.md) models cover deeper hubs, camera selection above 64 fps,
 multi-block disk reads, CAN adapter selection and replacing one of six held
 keys while changing modifiers. The [USB file reader](../sdk/usb-file/usb_file.h)
-opens a bounded FAT32 partition on a selected 512-byte device. Test removal
+can locate a single primary FAT32 partition on a 512-byte device. Test removal
 during a read and replacement on the same port. When one interrupt covers several MJPEG
 frames, the host model drops only the frame with a missing packet.
 It replaces a keyboard that reconnects before the next hub status read.
@@ -101,8 +104,9 @@ handling either socket. Sensor color bars fill the ten-bit range.
 exposure and gain and restored automatic mode during one VGA stream
 without dropping frames. The RAW10 mean stayed near black even when
 the product of exposure and gain doubled. Eight frames per setting
-let automatic gain reach 15.5×. Compare one fixed target at two known
-light levels before attributing the low signal to metering.
+let automatic gain reach 15.5×. The brightest 80 × 80 tile at any of the
+three readbacks averaged 14.83 out of 1,023. Compare a fixed target under
+two measured light levels before changing the exposure algorithm.
 [Live vision](../apps/vision-control/README.md#use-cam1)
 selects automatic exposure with `csi` and fixed exposure with `fix`.
 
@@ -124,8 +128,9 @@ Slot A holds `hello-compute`. The [8 MiB layout](boot-slots.md#card-layout)
 fits two 16 MiB slots inside the 68 MiB reservation. No Wi-Fi settings
 or login were provisioned. The installed image predates slot reporting.
 On a new build, `info diag/boot-timeline` can identify the running slot
-and generation when the loader supplies them. This does not confirm
-application health or roll back a failed deployment.
+and generation when the loader supplies them. It also reports main entry
+and result publication. Neither confirms application health. Automatic
+rollback still needs a persistent record of the attempted slot and generation.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the

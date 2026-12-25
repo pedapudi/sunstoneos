@@ -518,7 +518,7 @@ define each call.
 | Host channel over USB0 | `ss_host_recv`, `ss_host_send` | [sunstone_app.h](../include/sunstone_app.h) |
 | USB host classes | `ss_usb_storage_info`, `ss_usb_storage_read`, `ss_key_report`, `ss_input_open`, `ss_input_event`, `ss_usb_wait`, `ss_usb_serial_*`, `ss_usb_camera_*` | [sunstone_app.h](../include/sunstone_app.h), [copy a borrowed frame](../include/sunstone_usb_camera.h) |
 | Audio | [I2S capture and playback](i2s.md), [PCM replay](../include/sunstone_replay.h) | [Finite capture and playback](../include/sunstone_app.h), [borrowed periods](../include/sunstone_audio_stream.h) |
-| USB microphone | Select an attachment with `ss_usb_mic_next`, start, read signed mono PCM, stop and wait for drain | [sunstone_usb_mic.h](../include/sunstone_usb_mic.h) |
+| USB microphone | Select an attachment with `ss_usb_mic_next`, start, borrow mono PCM with `ss_usb_mic_read`, call `ss_usb_mic_release` for each period, then stop and wait for drain | [sunstone_usb_mic.h](../include/sunstone_usb_mic.h) |
 | CAN | [USB, SLCAN and SPI](can.md) | [Receive records](../include/sunstone_can.h) |
 | NPU | `ss_npu_open`, `ss_npu_model_*`, `ss_npu_run`, `ss_npu_register_graph`, `ss_npu_close`; the queue `ss_npu_queue_*` | [sunstone_app.h](../include/sunstone_app.h), [sunstone_npu_queue.h](../include/sunstone_npu_queue.h) |
 | GPU compute | `gpu_queue_*` | [gpu_queue.h](../include/gpu_queue.h) |
