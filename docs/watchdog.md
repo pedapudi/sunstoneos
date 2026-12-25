@@ -106,17 +106,19 @@ The last-stage word is shared across cores, so later progress can replace it.
 It is not a complete event trace.
 
 [apps/os/main.c](../apps/os/main.c) implements `board_fail_at()` and
-`board_fail_note()`. An atomic claim selects the first software failure before
-closing admission. SVC `0x5c0e` stores its group, source line or detail, caller
-and value in the RTC failure words. Later failures preserve that record.
-`SUNSTONE_CRUMB_FAIL_APPLICATION` is group 4;
-[ss_fail()](../apps/os/application.c) records its detail and return address
-through that group before ending the run.
+`board_fail_note()`. An atomic claim selects the first software failure.
+SVC `0x5c0e` stores its group, source line or detail, caller and value in
+the RTC failure words. A contained device fault can occupy this slot before
+a fatal stop, so the retained cause may precede the event that ended the
+boot. [ss_fail()](../apps/os/application.c) reports group 4, its detail and
+return address before ending the run.
 
-Under the same lifetime, the [EL1 vectors](../apps/os/continue.S) also records an EL1/EL3
-fault or deliberate nonzero exit when no failure is present. A successful SMC
-records no fault. For software failures, bit 31 of the site word identifies a
-return address; the decoder symbolizes the preceding call instruction.
+The [vectors](../apps/os/continue.S) can record an exception or deliberate
+nonzero exit when the slot is empty. They check the slot separately from
+the software claim. Simultaneous exceptions on different cores can race.
+A successful SMC records no fault. For software failures, bit 31 of the
+site word identifies a return address. The decoder symbolizes the
+preceding call instruction.
 CPU-clock records also retain the owner phase, cluster and status/refusal word.
 
 OS NPU request failures use group 10 and retain the failing source line and
@@ -156,11 +158,12 @@ new ROM instance. The run is `returned` only when:
 
 DRAM is lost in every case; the result was read before the stop.
 
-If the enable bit was set on return, the transport records a watchdog reset
-in the run record. Mode `0x01` identifies the EL3 shortening.
-The runner reports `watchdog-reset` and the image run fails.
-The verified fresh ROM instance is usable without quarantining that instance,
-but the record keeps resource release forbidden and marks DRAM lost.
+On a watchdog expiry the card gate may disarm WDT0 before the host reads it.
+Check the mode saved by the gate and the retained stop reason. For example,
+the [stalled worker](status/latency.md) left mode `0x41` in the warm gate
+record and zero in the live mode register. The runner reports
+`watchdog-reset` and the image run fails. A verified fresh ROM instance
+can be used again. The old DRAM and its resource state are lost.
 
 ## Reset loses DRAM and preserves PMIC rail settings
 

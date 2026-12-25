@@ -229,7 +229,7 @@ interrupt. All 60,000 commands matched replay and reached RAM within
 80.292 µs. The GPU checked 540,984 jobs. In a
 [replay on 3-1](status/latency.md), a supervised worker committed all
 60,000 commands within 80.75 µs each. All 1,800 results on saved 1080p
-scenes matched the simulator. Physical stall detection remains open. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
+scenes matched the simulator. Check [USB input](../apps/vision-control/README.md#use-a-usb-webcam)
 with a 1080p MJPEG webcam on TYPEC24. Measuring recognition accuracy
 requires a model with documented classes and labeled inputs.
 
