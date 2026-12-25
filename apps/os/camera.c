@@ -887,6 +887,9 @@ static int start_fail(struct start_args *a,unsigned step,uint32_t detail)
     if(!detach_capture(bad)){a->keep_memory=1;retain();return -1;}
     if(cam.frame_range.masters&&os_iommu_release(&cam.frame_range)!=1)a->keep_memory=1;
     if(cam.parameter_range.masters&&os_iommu_release(&cam.parameter_range)!=1)a->keep_memory=1;
+    /* A live reservation still uses the owner's range record. Keep its backing
+     * and refuse another start that would replace cam.frames. */
+    if(a->keep_memory){retain();return -1;}
     cam.frames=NULL;
     return -1;
 }

@@ -291,11 +291,13 @@ int os_memory_device_acquire(uint64_t bytes,unsigned access,uint32_t devices,voi
     held_memory=1;*base=pool;return SS_MEMORY_OK;
 }
 int os_memory_held_release(void *base){assert(held_memory&&base==pool&&!attached);held_memory=0;return SS_MEMORY_OK;}
+static int reservation_fault;
 static uint64_t next_iova=OS_IOMMU_IOVA_BASE;
 static struct a733_iommu_span maps[2];
 int os_iommu_iova(uint64_t bytes,uint64_t align,uint64_t *iova,struct os_iommu_iova *r,uint16_t masters,uint64_t guard)
 {
     assert(masters==CAMERA_MASTERS&&!r->masters&&align==4096);
+    if(reservation_fault&&r==&cam.parameter_range)return -1;
     next_iova+=guard;
     *r=(struct os_iommu_iova){.iova=next_iova,.bytes=bytes,.masters=masters};
     *iova=next_iova;next_iova+=bytes+guard;
@@ -310,7 +312,11 @@ int os_iommu_attach(uint16_t masters,const struct a733_iommu_span *s,unsigned co
     else maps[1]=(struct a733_iommu_span){0};
     attached=1;event('I');return 1;
 }
-int os_iommu_release(struct os_iommu_iova *r){*r=(struct os_iommu_iova){0};return 1;}
+int os_iommu_release(struct os_iommu_iova *r)
+{
+    if(reservation_fault)return -1;
+    *r=(struct os_iommu_iova){0};return 1;
+}
 int os_iommu_detach_clean(unsigned master,struct a733_iommu_owner_fault *f)
 {
     assert(master==1&&attached&&!(get(DMA+0x200)&1u)&&!(os_owner_rd(VIPP+0x40)&5u));
@@ -683,7 +689,12 @@ static void test_retained(const char *failure)
 {
     boot_state(PLL_ON,1);
     assert(ss_csi_camera_open(0,25000000u,&camera)==1);
-    if(!strcmp(failure,"partial-start")){
+    if(!strcmp(failure,"reservation")){
+        /* The IOMMU faults between reserving the frame ring and the parameter page. */
+        reservation_fault=1;
+        assert(cstart(640,480)==-1&&fault_step==F_IOMMU);
+        assert(cam.frame_range.masters==CAMERA_MASTERS&&!cam.parameter_range.masters&&cam.frames==pool);
+    }else if(!strcmp(failure,"partial-start")){
         dma_stuck=1; /* Refuse IRQ routing after arming DMA, then ignore the channel disable. */
         assert(cstart(640,480)==-1&&fault_step==F_GIC&&(get(DMA+0x200)&1u));
     }else{
@@ -699,7 +710,7 @@ static void test_retained(const char *failure)
         }
         else assert(fault_step==F_IOMMU&&cam.info.iommu_fault==(scan_result==0?2u:0u));
     }
-    assert(!get(DMA_ACTIVE)&&held_memory&&attached&&cam.phase==RETAINED&&clock_held&&pins_held);
+    assert(!get(DMA_ACTIVE)&&held_memory&&attached==!reservation_fault&&cam.phase==RETAINED&&clock_held&&pins_held);
     assert(ss_csi_camera_close()==-1&&ss_csi_camera_open(0,25000000u,&camera)==-1);
     printf("PASS retained camera after %s failure\n",failure);
 }
