@@ -94,7 +94,7 @@ struct call {
 };
 static struct slot *slots;
 static size_t slot_count;
-static atomic_uint event_seq,edge_mask,irq_users,pwm_users;
+static atomic_uint event_seq,edge_mask,pwm_users;
 static atomic_uint strays,irq_entries;
 static struct a733_clock_token pwm_clock;
 /* The longest fixed call is an open or a close (device-owner.h bound_us): the leases of the pin and of the PWM clock and
@@ -191,7 +191,6 @@ void os_hio_irq(void)
         struct slot *s=&slots[i];
         if(!s->pin||s->pin->bank!=A733_PIN_D||!(remaining&BIT(s->pin->pin)))continue;
         remaining&=~BIT(s->pin->pin);
-        if(atomic_load_explicit(&s->phase,memory_order_acquire)!=GPIO_OPEN)continue;
         atomic_store_explicit(&s->last_ticks,ticks,memory_order_relaxed);
         const uint64_t n=atomic_load_explicit(&s->event_count,memory_order_relaxed);
         if(s->events){
@@ -233,15 +232,15 @@ static int release_pin(struct slot *s)
     if(r!=A733_PINS_OK){fail(s,F_CLOSE_PINS,(uint32_t)r);return 0;}
     return 1;
 }
-static void gic_line(int on)
+static int gic_line(int on)
 {
     struct gicv3_spi g={GICD,PIO_INTID};
     if(on){
         int r=0;
         for(unsigned t=0;t<100&&!r;++t){r=gicv3_spi_rearm(&g);if(r<0)break;if(!r)delay_us(10);}
-    }else{
-        (void)gicv3_spi_mask(&g);
+        return r;
     }
+    return gicv3_spi_mask(&g);
 }
 static void close_gpio(struct slot *);
 static void open_gpio(struct slot *s,size_t index,const struct ss_gpio_config *c)
@@ -263,21 +262,30 @@ static void open_gpio(struct slot *s,size_t index,const struct ss_gpio_config *c
         return;
     }
     if(c->mode==SS_GPIO_EDGE){
-        atomic_fetch_or_explicit(&edge_mask,UINT32_C(1)<<s->pin->pin,memory_order_acq_rel);
-        if(atomic_fetch_add_explicit(&irq_users,1,memory_order_acq_rel)==0)gic_line(1);
-        const uint64_t limit=lease_now()+50000;
-        (void)PINS(limit,a733_pins_irq_ack(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,limit));
-        s->result_irq=(uint32_t)PINS(limit,a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,1,limit));
+        const uint32_t mask=BIT(s->pin->pin);
+        const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
+        s->result_irq=PINS(limit,a733_pins_irq_ack(&providers.shared.pins,&s->lease,s->pin->bank,mask,limit));
+        if(s->result_irq==A733_PINS_OK){
+            /* Publish the ring after clearing stale status. The first edge can
+             * interrupt irq_enable before the caller sees GPIO_OPEN. */
+            if(!atomic_fetch_or_explicit(&edge_mask,mask,memory_order_release)){
+                const int r=gic_line(1);
+                if(r!=1){note(s,F_GIC,(uint32_t)r);close_gpio(s);return;}
+            }
+            s->result_irq=PINS(limit,a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,mask,1,limit));
+        }
         if(s->result_irq!=A733_PINS_OK){note(s,F_IRQ,s->result_irq);close_gpio(s);return;}
     }
     atomic_store_explicit(&s->phase,GPIO_OPEN,memory_order_release);
 }
 static void close_edge(struct slot *s)
 {
-    atomic_fetch_and_explicit(&edge_mask,~(UINT32_C(1)<<s->pin->pin),memory_order_acq_rel);
-    const uint64_t limit=lease_now()+50000;
-    (void)PINS(limit,a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,UINT32_C(1)<<s->pin->pin,0,limit));
-    if(atomic_fetch_sub_explicit(&irq_users,1,memory_order_acq_rel)==1)gic_line(0);
+    const uint32_t mask=BIT(s->pin->pin);
+    const uint32_t previous=atomic_fetch_and_explicit(&edge_mask,~mask,memory_order_release);
+    if(!(previous&mask))return;
+    const uint64_t limit=lease_now()+OS_OWNER_LEASE_US;
+    (void)PINS(limit,a733_pins_irq_enable(&providers.shared.pins,&s->lease,s->pin->bank,mask,0,limit));
+    if(previous==mask)(void)gic_line(0);
 }
 static int write_output(struct slot *s,unsigned level,uint64_t until)
 {

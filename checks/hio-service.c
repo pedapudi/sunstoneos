@@ -105,8 +105,9 @@ int sunstone_deadline_register(void){abort();}
 int a733_counter_clock_now(void *c,uint64_t *t)
 {assert(c==&providers.shared.counter);*t=sunstone_deadline_now_us();return 1;}
 void os_owner_sleep_us(uint64_t us){ticks+=us*TICKS_PER_US;}
-int gicv3_spi_mask(const struct gicv3_spi *g){assert(g->intid==PIO_INTID);return 1;}
-int gicv3_spi_rearm(const struct gicv3_spi *g){assert(g->intid==PIO_INTID);return 1;}
+static int rearm=1,armed;
+int gicv3_spi_mask(const struct gicv3_spi *g){assert(g->intid==PIO_INTID);armed=0;return 1;}
+int gicv3_spi_rearm(const struct gicv3_spi *g){assert(g->intid==PIO_INTID&&!armed);armed=rearm==1;return rearm;}
 int os_owner_clock(uint64_t owner_id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *token)
 {(void)owner_id;(void)shared;(void)exclusive;(void)token;abort();}
 int os_owner_clock_release(struct a733_clock_token *token){(void)token;abort();}
@@ -121,12 +122,32 @@ enum a733_pins_result a733_pins_acquire_banked(struct a733_pins *pins,uint64_t o
 enum a733_pins_result a733_pins_release_banked(struct a733_pins *pins,
     struct a733_pin_lease_banked *lease,unsigned off,uint64_t t)
 {(void)pins;(void)lease;(void)off;(void)t;if(release_error)return A733_PINS_RECOVERY;const enum a733_pins_result m=manager();leases-=m==A733_PINS_OK;return m;}
+static unsigned edge_on_enable,interrupt_before_ack;
 enum a733_pins_result a733_pins_irq_enable(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
     unsigned bank,uint32_t mask,unsigned enable,uint64_t t)
-{(void)pins;(void)lease;(void)bank;(void)mask;(void)enable;(void)t;return manager();}
+{
+    (void)pins;(void)lease;(void)bank;(void)t;
+    enum a733_pins_result r=manager();
+    if(r==A733_PINS_OK&&enable&&edge_on_enable){
+        assert(armed&&!(pending&mask));
+        pending|=mask;
+        os_hio_irq();
+    }
+    return r;
+}
 enum a733_pins_result a733_pins_irq_ack(struct a733_pins *pins,const struct a733_pin_lease_banked *lease,
     unsigned bank,uint32_t mask,uint64_t t)
-{(void)pins;(void)lease;(void)bank;(void)mask;(void)t;return manager();}
+{
+    (void)pins;(void)lease;(void)bank;(void)t;
+    if(interrupt_before_ack){
+        interrupt_before_ack=0;
+        os_hio_irq();
+        return A733_PINS_BUSY;
+    }
+    enum a733_pins_result r=manager();
+    if(r==A733_PINS_OK)pending&=~mask;
+    return r;
+}
 static uint32_t levels_out;
 static jmp_buf sleeping;
 struct os_owner_call *os_owner_next_until(struct os_owner *o,uint64_t until,int *stop)
@@ -285,6 +306,21 @@ int main(void)
     assert(ss_gpio_event(10,0,&event)==-1&&ss_gpio_lost(10,&lost)==-1);
     assert(ss_gpio_close(10)==1&&ss_gpio_count(10,&tally)==-1);
     bank_routes();
+    /* A failed interrupt setup releases the pin. On reopen, a shared
+     * interrupt can expose stale status while acknowledgement is busy. */
+    rearm=-1;
+    assert(ss_gpio_open(3,&cfg)==-1&&!leases&&!armed&&!atomic_load(&edge_mask));
+    rearm=1;
+    assert(ss_gpio_open(3,&cfg)==1&&armed);
+    const unsigned before=publications;
+    pending=BIT(9);
+    interrupt_before_ack=edge_on_enable=1;
+    cfg.events=1;available_bytes=sizeof event;
+    assert(ss_gpio_open(10,&cfg)==1&&!interrupt_before_ack);
+    edge_on_enable=0;
+    assert(publications==before+1&&ss_gpio_event(10,0,&event)==1&&event.ticks==ticks-tick_step);
+    assert(ss_gpio_count(10,&tally)==1&&tally.edges==1&&!tally.lost);
+    assert(ss_gpio_close(3)==1&&armed&&ss_gpio_close(10)==1&&!armed);
     /* The pin manager is busy with another task at each step: the open, the write of the interrupt enable and the close
      * wait for it. A refused step left the pin held for good, or ended the stop. */
     available_bytes=UINT64_C(1)<<20;cfg.events=16;
