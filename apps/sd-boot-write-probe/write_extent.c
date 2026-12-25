@@ -230,6 +230,10 @@ enum sbw_status sbw_execute(const struct sbw_input *input, const struct sbw_card
     uint8_t sector0_before[512];
     if (ops->read(ops->context, 0, 1, sector0_before) != 1)
         return fail_at(report, SBW_STEP_MBR, SBW_ERR_MBR, 1);
+    /* Reentry provisions an already partitioned scratch card. Its MBR
+     * covers the exact live capacity and leaves no other partition. */
+    if (card->reentered && (repartition || !is_first_stage || !scratch_mbr(sector0_before, card->sectors)))
+        return fail_at(report, SBW_STEP_MBR, SBW_ERR_MBR, 3);
     unsigned fat_idx = 0;
     uint64_t fat_start = 0, fat_count = 0;
     if (!repartition && !parse_mbr_fat32(sector0_before, card->sectors, &fat_idx, &fat_start, &fat_count))

@@ -2,8 +2,8 @@
  * (apps/sd-boot-write-probe/README.md), forked from apps/sd-backup-probe.
  *
  * It runs the production SD0 provider with the production clock, pin, rail and
- * PMIC providers as two FreeRTOS tasks, identifies the card in SD profile 2
- * (four-bit high speed, 50 MHz, 3.3 V), verifies the runner-delivered
+ * PMIC providers as two FreeRTOS tasks, identifies the card at 50 MHz
+ * (high speed at 3.3 V or SDR25 on reentry), verifies the runner-delivered
  * storage_boot_area bounds blob and raw-extent input against the live card's
  * CID, MBR and backup sectors (0:1 16:496) before binding the bounds object or
  * issuing any write command, verifies the extent by readback,
@@ -195,9 +195,14 @@ static int setup(void)
         .owner = owner, .handoff = handoff, .topology = generation ^ owner,
         .deadline_us = s.start + IDENTIFY_US,
         .kind = SUNXI_MMC_SD, .voltage_mask = 0x00300000,
-        .sd_profile = SUNXI_MMC_SD_HIGH_SPEED4,
         .dma_slots = DMA_SLOTS, .dma = DESCRIPTORS,
-        .observe_s18 = 1,
+#ifdef SBW_REENTER_SDR25
+        /* The previous close restored PF, not the card. Use this image only
+         * after a mode 2 read on the same uninterrupted power supply. */
+        .sd_profile = SUNXI_MMC_SD_UHS_SDR104, .sdr25_only = 1, .start_1v8 = 1, .pf_switchable = 1,
+#else
+        .sd_profile = SUNXI_MMC_SD_HIGH_SPEED4, .observe_s18 = 1,
+#endif
         .write_dma_segment = SUNXI_MMC_BLOCK_BYTES,
     };
     if (!s.config.topology) return 0;
@@ -382,7 +387,7 @@ static enum sbw_status run_probe(void)
         rep->failing_step = SBW_STEP_CONSTRUCT; rep->status = SBW_ERR_PLATFORM; return SBW_ERR_PLATFORM;
     }
 
-    /* Identify card in profile 2 (high speed 4-bit, 50 MHz, 3.3 V). */
+    /* Identify the card before admitting any write. */
     rep->last_step = SBW_STEP_IDENTIFY;
     for (;;) {
         uint64_t wake = counter();
@@ -428,11 +433,19 @@ identified:
         rep->failing_step = SBW_STEP_SD_STATUS; rep->status = SBW_ERR_SD_STATUS; return SBW_ERR_SD_STATUS;
     }
 
+    if (!sbw_signalling_matches(&s.card, s.config.start_1v8)) {
+        rep->failing_step = SBW_STEP_CARD;
+        rep->status = SBW_ERR_CARD;
+        rep->detail = 1;
+        return SBW_ERR_CARD;
+    }
+
     /* Run pre-write checks, backup verification, bounds binding, header-last write and verification. */
     struct sbw_card card_info = {
         .cid = {s.card.cid[0], s.card.cid[1], s.card.cid[2], s.card.cid[3]},
         .sectors = s.card.sectors,
         .sector_addressed = s.card.sector_addressed,
+        .reentered = s.card.reentered,
     };
     struct sbw_ops ops = {
         .context = NULL,

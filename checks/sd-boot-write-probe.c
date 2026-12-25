@@ -286,6 +286,14 @@ int main(int argc, char **argv)
         .sectors = CARD_SECTORS,
         .sector_addressed = 1,
     };
+    struct sunxi_mmc_card warm = {.reentered = 1, .signal_1v8 = 1, .bus_width = 4,
+        .timing = 1, .card_hz = 50000000, .switch_status = {[13] = 0x1f}};
+    assert(sbw_signalling_matches(&warm, 1) && !sbw_signalling_matches(&warm, 0));
+    warm.ocr = 1u << 24;
+    assert(!sbw_signalling_matches(&warm, 1));
+    warm.ocr = 0;
+    warm.switch_status[13] = 3;
+    assert(!sbw_signalling_matches(&warm, 1));
     uint8_t cand8[8 * 512];
     for (size_t i = 0; i < sizeof cand8; ++i) cand8[i] = (uint8_t)(0x40u + (i * 31u + i / 512u) % 191u);
     uint8_t blob[128], bsha[32];
@@ -454,6 +462,20 @@ int main(int argc, char **argv)
     g_fx.corrupt_after_writes = 1;
     assert(run_case(&good_card, &rep) == SBW_ERR_MISMATCH);
     assert(g_fx.write_calls == 1 && !rep.first_sector_rezeroed && !rep.sector0_expected);
+
+    /* A warm first stage requires the single, capacity-matched partition. */
+    reset_fx();
+    struct sbw_card reentry = good_card;
+    reentry.reentered = 1;
+    compute_backup_sha(&g_fx.card, bsha);
+    blen = build_bounds_blob(blob, 16, 8, bsha, CARD_CID);
+    fill_input(&g_in, blob, blen, 16, cand8, sizeof cand8);
+    assert(run_case(&reentry, &rep) == SBW_ERR_MBR && !g_fx.bind_calls && !g_fx.write_calls);
+    vcard_write_sec(&g_fx.card, 0, good_mbr);
+    compute_backup_sha(&g_fx.card, bsha);
+    blen = build_bounds_blob(blob, 16, 8, bsha, CARD_CID);
+    fill_input(&g_in, blob, blen, 16, cand8, sizeof cand8);
+    assert(run_case(&reentry, &rep) == SBW_OK && g_fx.write_calls == 3 && !rep.mismatches);
 
     /* 12. Read-back mismatch during VERIFY_REST (sector 18): first sector 16 stays zero, never written with candidate. */
     reset_fx();

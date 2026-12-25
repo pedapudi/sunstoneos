@@ -5,6 +5,7 @@
  * (checks/sd-boot-write-probe.c). */
 #include "a733_storage_bounds.h"
 #include "probe.h"
+#include "sunxi_mmc.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -27,8 +28,18 @@ struct sbw_ops {
 struct sbw_card {
     uint32_t cid[4];
     uint64_t sectors;
-    uint8_t sector_addressed;
+    uint8_t sector_addressed, reentered;
 };
+
+/* The core marks a requested reentry as such. Check the card's ACMD41
+ * and CMD6 responses too, before binding the write filter. */
+static inline int sbw_signalling_matches(const struct sunxi_mmc_card *card, int warm)
+{
+    if (!warm) return !card->signal_1v8 && !sunxi_mmc_card_found_at_1v8(card);
+    return card->reentered && card->signal_1v8 && !(card->ocr & (1u << 24)) &&
+           (card->switch_status[13] & 0x0c) && card->bus_width == 4 &&
+           card->timing == 1 && card->card_hz == 50000000;
+}
 
 /* Caller-owned workspace whose lifetime outlives the SD platform binding (the
  * native adapter keeps a pointer to workspace->bounds, which points into
