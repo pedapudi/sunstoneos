@@ -414,6 +414,7 @@ static void sensor_reset(void)
 
 /* --- the application's side and the DMA producer ------------------------------------------------------------------ */
 static unsigned wakes, frames_made, inject_error;
+static int preview_requested;
 static uint64_t held_y[SLOTS+1];static unsigned holding;
 static unsigned stop_wakes;
 void os_application_wake_task(TaskHandle_t t){assert(t==(void *)1);++stop_wakes;}
@@ -436,6 +437,12 @@ static void produce(void)
         for(unsigned h=0;h<holding;++h)assert((uint64_t)(uintptr_t)py!=held_y[h]);
         ++frames_made;
         for(size_t i=0;i<plane;++i)py[i]=pattern(frames_made,0,i);
+        if(preview_requested){
+            /* Last BGGR cell has blue at full scale, green at half and red at zero. */
+            const uint16_t cell[]={1023,128,895,0};
+            memcpy(py+plane-1280-4,cell,4);
+            memcpy(py+plane-4,cell+2,4);
+        }
     }else{
         const size_t plane=(size_t)cam.mode.width*cam.mode.height;
         uint8_t *py=physical(y,plane),*puv=physical(uv,plane);
@@ -700,13 +707,15 @@ void ss_progress(void){}
 int ss_file_stat(const char *path,uint64_t *bytes,int *directory)
 {
     *bytes=1;*directory=0;
+    if(preview_requested&&!strcmp(path,"/input/xrgb"))return 0;
     return strcmp(path,"/input/exposure")?-1:0;
 }
 _Noreturn void ss_fail(uint32_t detail){(void)detail;abort();}
 _Noreturn void ss_finish(const void *data,size_t bytes)
 {
     const struct report *r=data;
-    assert(bytes==offsetof(struct report,raw10)&&r->open_status==1&&r->close_status==1);
+    assert(bytes==offsetof(struct report,pixels)+(preview_requested?WIDTH*HEIGHT:0));
+    assert(r->open_status==1&&r->close_status==1);
     assert(r->start_status==1&&r->stop_status==1&&!r->info.fault&&!r->info.dropped);
     for(unsigned i=0;i<FRAMES;++i)assert(r->frame[i].sequence==i+1&&r->frame[i].release_status==1);
     for(unsigned i=0;i<3;++i)assert(r->exposure[i].read_status==1);
@@ -715,6 +724,11 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     assert(!r->exposure[1].settings.automatic&&r->exposure[1].settings.lines==250&&r->exposure[1].settings.gain_x16==128);
     assert(r->exposure[2].settings.automatic);
     printf("PASS live exposure, %zu report bytes\n",bytes);
+    if(preview_requested){
+        const uint8_t expected[]={255,128,0,255};
+        assert(!memcmp(r->pixels+WIDTH*HEIGHT-4,expected,4));
+        free((void *)data);
+    }
     longjmp(app_done,1);
 }
 int main(int argc,char **argv)
@@ -925,6 +939,19 @@ int main(int argc,char **argv)
     test_ov5647(MODEL_OV5647_RPI,"rpi-v1.3-active-high-enable");
     boot_state(PLL_ON,1);
     if(!setjmp(app_done))camera_capture_main();
+    preview_requested=1;
+    boot_state(PLL_ON,1);
+    if(!setjmp(app_done))camera_capture_main();
+    preview_requested=0;
+    {
+        const uint16_t raw[]={12,110,0,211,601,0};
+        const struct sunstone_camera_mode mode={2,2,SUNSTONE_CAMERA_SBGGR10,0,0};
+        const struct sunstone_camera_frame f={.plane={(const uint8_t *)raw},.stride={6},.bytes={sizeof raw}};
+        uint8_t dst[4]={0};
+        assert(ss_csi_preview(&mode,&f,100,600,dst,3)==-1&&!dst[3]);
+        assert(ss_csi_preview(&mode,&f,100,600,dst,4)==1);
+        assert(dst[0]==0&&dst[1]==31&&dst[2]==255&&dst[3]==255);
+    }
     sensor_model=MODEL_OV5640;
     /* PLL_VIDEO0 off, or running at another rate as a fractional PLL with its 4X gate closed: open brings it to 324 MHz
      * (the module-clock assertion in os_owner_update) before the resets are released, and close turns it off again. */

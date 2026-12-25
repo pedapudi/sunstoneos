@@ -307,6 +307,18 @@ OV5647 capture appends the eighth frame to the 668-byte `CAMERA_D` report. Read
 this capacity even when the marker is absent. For continuous input see
 [vision-control](../apps/vision-control/README.md#use-cam1).
 
+For a color preview, use a one-byte `/input/xrgb` file instead. The app
+appends 320 × 240 pixels to the same report, with four bytes per pixel
+in blue, green, red, 255 order. The mode and checksum still describe the
+original frame. The raw request takes precedence if both files exist.
+
+Applications can call [`ss_csi_preview`](../include/sunstone_csi_camera.h)
+before releasing a borrowed SBGGR10 frame. Each 2 × 2 cell supplies red,
+blue and the average of its two green samples. The function scales the
+chosen black and white levels to 0 and 255 and clips values outside that
+range. The capture app uses the full 0–1023 range. The preview applies
+neither white balance nor gamma correction.
+
 The owner requests four slots (38.5 MiB at 2592 × 1944). If the allocator
 reports insufficient space, it requests two. With two slots, DMA drops
 frames while the application holds one. The owner maps the ring between

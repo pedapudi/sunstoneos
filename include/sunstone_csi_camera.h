@@ -27,6 +27,47 @@
 extern "C" {
 #endif
 
+/* Use doubled sample values so averaging the two green sites loses no
+ * precision before rounding to eight bits. */
+static inline uint8_t ss_csi_level8(unsigned twice, unsigned black, unsigned white)
+{
+    if (twice <= 2 * black) return 0;
+    if (twice >= 2 * white) return 255;
+    return (uint8_t)(((twice - 2 * black) * 255 + white - black) / (2 * (white - black)));
+}
+
+/* Convert a borrowed SBGGR10 frame before release. Each BGGR cell becomes
+ * one linear XRGB8888 pixel (B, G, R, 255 in memory) in a tightly packed
+ * image of half the width and height. Supply a separate output buffer and
+ * black and white levels in raw codes. No white balance or gamma is applied.
+ * Return 1 on success or -1 before writing if the layout or levels are invalid. */
+static inline int ss_csi_preview(const struct sunstone_camera_mode *mode,
+                                 const struct sunstone_camera_frame *frame,
+                                 unsigned black, unsigned white, uint8_t *dst, size_t bytes)
+{
+    if (!mode || mode->format != SUNSTONE_CAMERA_SBGGR10 || !frame || !frame->plane[0] ||
+        !dst || black >= white || white > 1023) return -1;
+    const size_t w = mode->width, h = mode->height, stride = frame->stride[0];
+    if (!w || !h || ((w | h) & 1) || w > stride / 2 ||
+        h > frame->bytes[0] / stride || h > bytes / w) return -1;
+
+    for (size_t y = 0; y < h; y += 2) {
+        const uint8_t *top = frame->plane[0] + y * stride;
+        const uint8_t *bottom = top + stride;
+        for (size_t x = 0; x < w; x += 2, top += 4, bottom += 4, dst += 4) {
+            unsigned b = top[0] | (top[1] << 8);
+            unsigned g0 = top[2] | (top[3] << 8);
+            unsigned g1 = bottom[0] | (bottom[1] << 8);
+            unsigned r = bottom[2] | (bottom[3] << 8);
+            dst[0] = ss_csi_level8(2 * b, black, white);
+            dst[1] = ss_csi_level8(g0 + g1, black, white);
+            dst[2] = ss_csi_level8(2 * r, black, white);
+            dst[3] = 255;
+        }
+    }
+    return 1;
+}
+
 /* Connector 0 is the board's first camera connector (CSI port 0, I2C on TWI11); 1 the second (port 1, TWI9), as the
  * board description lists them (drivers/board/orangepi_zero3w.c). */
 #define SS_CSI_CAMERA_CONNECTORS 2u

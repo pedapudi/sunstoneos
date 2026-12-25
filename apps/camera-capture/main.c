@@ -36,10 +36,10 @@ struct report {
         int32_t read_status, set_status;
         struct ss_csi_exposure settings;
     } exposure[3];             /* after frames 2, 5 and 8, before each change */
-    /* A one-byte /input/raw10 file requests the last frame as little-endian SBGGR10 words. */
-    uint8_t raw10[];
+    /* Optional last frame, either SBGGR10 or half-size XRGB8888. */
+    uint8_t pixels[];
 };
-const uint32_t ss_result_bytes = offsetof(struct report,raw10) + RAW10_BYTES;
+const uint32_t ss_result_bytes = offsetof(struct report,pixels) + RAW10_BYTES;
 
 static uint64_t capture_now_us(void){return ss_counter_ticks()/24u;}
 /* FNV-1a over both planes, which the host can recompute from a dump of the same frame. */
@@ -61,13 +61,14 @@ void camera_capture_main(void)
     uint64_t bytes;
     int directory;
     const int export_raw=ss_file_stat("/input/raw10",&bytes,&directory)==0&&!directory&&bytes==1;
+    const int preview=!export_raw&&ss_file_stat("/input/xrgb",&bytes,&directory)==0&&!directory&&bytes==1;
     const int exposure=ss_file_stat("/input/exposure",&bytes,&directory)==0&&!directory&&bytes==1;
     /* ss_finish needs one contiguous result after close. Keep the borrowed frame only until release. */
     static struct report summary;
-    struct report *report=export_raw?malloc(ss_result_bytes):&summary;
+    struct report *report=(export_raw||preview)?malloc(ss_result_bytes):&summary;
     if(!report)ss_fail(1);
     memset(report,0,sizeof(*report));
-    size_t used=offsetof(struct report,raw10);
+    size_t used=offsetof(struct report,pixels);
     report->magic=UINT64_C(0x445f4152454d4143);
     struct sunstone_camera camera;
     report->open_status=ss_csi_camera_open(CONNECTOR,25000000u,&camera);
@@ -93,8 +94,10 @@ void camera_capture_main(void)
             r->checksum=checksum(&f);
             if(export_raw&&i==FRAMES-1&&report->mode.format==SUNSTONE_CAMERA_SBGGR10&&
                f.stride[0]==2u*WIDTH&&f.bytes[0]==RAW10_BYTES){
-                memcpy(report->raw10,f.plane[0],RAW10_BYTES);
+                memcpy(report->pixels,f.plane[0],RAW10_BYTES);
                 used+=RAW10_BYTES;
+            }else if(preview&&i==FRAMES-1&&ss_csi_preview(&report->mode,&f,0,1023,report->pixels,RAW10_BYTES)==1){
+                used+=WIDTH*HEIGHT;
             }
             r->release_status=ops->release(camera.context,f.token,capture_now_us()+FRAME_US);
             if(r->release_status!=1)break;
