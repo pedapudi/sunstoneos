@@ -20,8 +20,13 @@ int control_run(uint64_t start_us)
     /* GPADC0 channel 0 observes the onboard boot divider (at most 10.1 kOhm). */
     if (c->core != CONTROL_CORE || !start_us || ss_adc_open(1, 10100) != 1) return -1;
     c->opened = 1;
-    uint64_t due = start_us;
-    for (unsigned i = 0; i < ACCEL_OVERLAP_RELEASES; ++i, due += ACCEL_OVERLAP_PERIOD_US) {
+    /* Use the application's 100 ms device timeout (infer.c) for stalls.
+     * This allows the 10 ms launch lead and is separate from release timing. */
+    static struct ss_worker_watch watch;
+    const uint32_t token = ss_worker_watch_arm(&watch, 100000);
+    int healthy = token != 0;
+    uint64_t due = start_us, next_report = start_us;
+    for (unsigned i = 0; healthy && i < ACCEL_OVERLAP_RELEASES; ++i, due += ACCEL_OVERLAP_PERIOD_US) {
         if (!ss_sleep_until(due)) {
             c->sleep_failed = 1;
             break;
@@ -44,9 +49,15 @@ int control_run(uint64_t start_us)
         record_max(&c->store_max_ticks, store);
         c->late += store >= PERIOD;
         ++c->samples;
+        /* Report a committed command once per supervisor interval. */
+        if (due >= next_report) {
+            healthy = ss_worker_progress(&watch, token) == 0;
+            next_report = due + 20000;
+        }
         if (code[0] < c->min_code) c->min_code = code[0];
         if (code[0] > c->max_code) c->max_code = code[0];
     }
     c->closed = ss_adc_close() == 1;
-    return c->closed && !c->sleep_failed && !c->read_failures ? 1 : -1;
+    if (token && ss_worker_watch_disarm(&watch, token)) healthy = 0;
+    return healthy && c->closed && !c->sleep_failed && !c->read_failures ? 1 : -1;
 }
