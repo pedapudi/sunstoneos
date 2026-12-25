@@ -37,6 +37,7 @@ def main():
     run('depth-64', [exe, '8'])
     run('links-at-open', [exe, '9'])
     run('cancel-open', [exe, '12'])
+    run('timeout-during-acquire', [exe, '13'])
     env['NPU_QUEUE_DEPTH'] = '2000'
     run('depth-2000', [exe, '8'])
     del env['NPU_QUEUE_DEPTH']

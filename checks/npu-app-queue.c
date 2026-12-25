@@ -129,6 +129,12 @@ static void complete(void)
     npu_queue_irq(&native_queue);
     (void)ss_npu_queue_service_progress(&q,1,1);inside=0;
 }
+static void timeout_during_acquire(void *c)
+{
+    cache_complete(c);
+    timed_out=1;
+    complete();
+}
 static void wait(void *c){(void)c;++waits;complete();}
 /* The OS's half of a registration: join handles 1 and 2 into the native command of device 3, which the direct queue accepts
  * only before its first job. */
@@ -391,6 +397,15 @@ int main(int argc,char **argv)
     assert(first==1&&bells==1&&starts==1&&cache_calls==2);
     assert(ss_npu_queue_submit(&q,a,(struct ss_npu_fence){&q,2},100,&unchanged)==SS_NPU_QUEUE_INVALID&&unchanged.value==19);
     assert(ss_npu_queue_submit(&q,bh,f1,100,&f2)==1);
+    if(mode==13){
+        /* The second job times out while the CPU invalidates the first job's output. */
+        complete();
+        assert(running==2&&ss_npu_queue_status(&q,f1)==1);
+        q.backend.cache_complete=timeout_during_acquire;
+        assert(ss_npu_queue_acquire(&q,f1)==-1);
+        assert(q.group[0].device_owned&&q.group[1].device_owned&&native_job.held);
+        goto retained;
+    }
     assert(ss_npu_queue_submit(&q,a,f2,100,&f3)==1&&bells==1&&cache_calls==4);
     assert(ss_npu_queue_submit(&q,a,f3,1000001,&unchanged)==SS_NPU_QUEUE_INVALID);
     assert(ss_npu_queue_submit(&q,a,f3,1000000,&unchanged)==0&&unchanged.value==19);

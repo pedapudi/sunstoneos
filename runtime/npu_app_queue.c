@@ -245,7 +245,7 @@ static unsigned clean_dirty(struct ss_npu_queue *q,struct ss_npu_queue_handle *h
     }
     return pending;
 }
-static void transfer_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsigned to_device)
+static void cache_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,unsigned to_device)
 {
     unsigned pending=0;
     for(unsigned id=g->first;id;){
@@ -262,7 +262,6 @@ static void transfer_group(struct ss_npu_queue *q,struct ss_npu_queue_group *g,u
         id=h->next;
     }
     if(pending)q->backend.cache_complete(q->context);
-    g->device_owned=to_device;
 }
 int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_npu_fence after,
     uint64_t timeout,struct ss_npu_fence *out)
@@ -278,7 +277,10 @@ int ss_npu_queue_submit(struct ss_npu_queue *q,ss_npu_handle handle,struct ss_np
        tail-atomic_load_explicit(&q->released,memory_order_acquire)>=q->depth)return 0;
     struct ss_npu_queue_handle *h=&q->handle[handle-1];
     struct ss_npu_queue_group *g=&q->group[h->group];
-    if(!g->device_owned)transfer_group(q,g,1);
+    if(!g->device_owned){
+        cache_group(q,g,1);
+        g->device_owned=1;
+    }
     if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
     q->entry[tail%q->depth]=(struct ss_npu_queue_entry){handle,after.value,timeout};
     g->last_use=tail+1;
@@ -343,7 +345,12 @@ static int acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
     if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY||!handle||handle>q->handles)return -1;
     struct ss_npu_queue_group *g=&q->group[q->handle[handle-1].group];
     if(atomic_load_explicit(&q->completed,memory_order_acquire)<g->last_use)return 0;
-    if(g->device_owned)transfer_group(q,g,0);
+    if(g->device_owned){
+        cache_group(q,g,0);
+        /* Another job can fail during output invalidation. Keep the lease on failure. */
+        if(atomic_load_explicit(&q->state,memory_order_acquire)!=READY)return -1;
+        g->device_owned=0;
+    }
     return 1;
 }
 int ss_npu_queue_acquire_handle(struct ss_npu_queue *q,ss_npu_handle handle)
