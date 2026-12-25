@@ -36,6 +36,7 @@ class Model(owner.Model):
   self.failures=[];self.callback_after_park=0;self.wakes=0;self.waits=[];self.delays=0;self.expire_short=False
   self.hooks[layout.address('os_application_wake_main')]=self.wake_main
   self.deadline_wait=layout.address('sunstone_deadline_wait_until')
+  self.task_wait=layout.address('sunstone_deadline_task_wait_until')
   self.hooks[layout.address('board_service_blocked_until')]=lambda:1 # the service's health window is the board's, not under test
   self.hooks[layout.address('board_service_blocked_wait')]=lambda:1
   # The application opened the NPU (os_service_open, apps/os/services.c) and the bootstrap published it ready.
@@ -113,7 +114,8 @@ class Model(owner.Model):
   if address==self.layout.address('board_fail_at'):
    self.failures.append((uc.reg_read(prior.fault.REGS[0]),uc.reg_read(prior.fault.REGS[1])))
    self.stop='failure';uc.emu_stop();return
-  if address==self.deadline_wait and not self.thermal_running:
+  if address in (self.deadline_wait,self.task_wait) and not self.thermal_running:
+   if address==self.task_wait:assert uc.reg_read(prior.fault.REGS[1])==2  # SS_NOTIFY_DEADLINE
    until=uc.reg_read(prior.fault.REGS[0]);self.waits.append(until)
    if self.expire_short and until<self.u64(self.n+self.nf['end']):
     # A short exact deadline (the local-stop settle) expires: time advances
