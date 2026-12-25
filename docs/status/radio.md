@@ -135,8 +135,10 @@ different subnet or router, [new connections](../../checks/net-task.c)
 use the current lwIP interface settings. The host check keeps the existing
 connection open and observes ARP for the new gateway.
 
-When an address expires or changes, the stack discards pending ARP
-packets and queued control frames, then retries UDP sends waiting for
+When an address expires or changes, the stack drops incomplete IPv4
+datagrams, pending ARP packets and queued control frames. This keeps
+fragments from different leases separate even if the new lease reuses
+the address. The stack then retries UDP sends waiting for
 address resolution. Frames already handed to the radio are outside this
 queue. The host check verifies that a delayed ARP reply cannot release
 an old echo and that the listener accepts a fresh connection after DHCP

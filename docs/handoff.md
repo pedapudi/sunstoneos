@@ -87,8 +87,9 @@ previously heated in a different orientation. Disconnect power before
 handling either socket. Sensor color bars fill the ten-bit range.
 [Live controls](camera.md#live-ov5647-exposure-and-gain) changed manual
 exposure and gain and restored automatic mode during one VGA stream
-without dropping frames. To check metering, keep a target fixed, increase
-its illumination and read the controls after the scene settles.
+without dropping frames. The RAW10 mean stayed near black even when
+the product of exposure and gain doubled. Check a fixed, lit target
+after queued frames drain before attributing the result to metering.
 [Live vision](../apps/vision-control/README.md#use-cam1)
 selects automatic exposure with `csi` and fixed exposure with `fix`.
 
@@ -104,11 +105,11 @@ Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
 The [replacement microSD on 3-1](status/storage.md) retained a 64 KiB
-file across reset. It reports 4 MiB and 8 MiB allocation units. Use the
-[8 MiB layout](boot-slots.md#card-layout) with two 16 MiB slots inside the
-68 MiB reservation. No bootloader or slot is installed. The first-stage
-writer requires 3.3 V after power removal. The last FAT32 run used 1.8 V.
-The previous boot-once result belongs to the removed card.
+file across reset and booted slot B (`ssh-shell`) on request. USB was
+ready in 6.088 s. The console answered `info` and `net` and returned to FEL.
+Slot A holds `hello-compute`. The [8 MiB layout](boot-slots.md#card-layout)
+fits two 16 MiB slots inside the 68 MiB reservation. No Wi-Fi settings
+or login were provisioned.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -298,9 +299,10 @@ reader and writer tasks.
 
 **Integration.** In host tests, a DHCP renewal that changes only the
 gateway wakes senders waiting for ARP once lwIP accepts the lease. After
-lease loss, the stack discards frames queued under the old address and
-accepts a fresh TCP connection. Headset capture stops even when its event
-queue is full and delivers the stop event before a new recording starts.
+lease loss, the stack drops queued frames and partial IPv4 datagrams
+from the previous address and accepts a fresh TCP connection. Only the
+task that submitted HDMI or header playback can stop it. Headset capture
+stops even when its event queue is full and delivers the stop event before a new recording starts.
 The SD model refuses restart while DMA owns a read descriptor or the card
 is removed during the final status check. Verify DMA retirement on hardware.
 
@@ -315,14 +317,13 @@ is removed during the final status check. Verify DMA retirement on hardware.
    verifies [lost byte counts](../include/sunstone_classic.h) when every
    packet length is known. A zero count on a loss marker means unknown.
    [Transcript differences](status/mimus.md#transcript-differences) remain open.
-3. **Prepare the runner before any bench card write.** The daemon and client
-   need the same [admission policy](board-runner.md). The owner released the
-   replacement card on 3-1 for erasure. Its 497-sector capture covers only
-   the old partition table and first-stage area. Port 3-3's 589-sector
-   restore file omits FAT32. Keep a [verified full backup](boot-slots.md)
-   before a boot installation or changes to data that must be preserved.
-   [Storage records](evidence/storage.jsonl) ·
-   [Backup and approval rules](goal.md)
+3. **Check cold power-on and physical fallback on 3-1.** The replacement
+   card passed a [supervised boot](board-runner.md#boot-the-card-once).
+   Fallback to A has host coverage only. The owner released this card
+   for erasure. Use [bounded captures](boot-slots.md#owner-released-scratch-cards)
+   for boot changes. Normal write approval covers FAT32 only. Keep the
+   [preservation rules](goal.md) for other media. Port 3-3's 589-sector
+   restore file omits FAT32.
 4. **Qualify concurrent operation.** Start with the [1 kHz control task](status/usb.md#measuring-control-during-usb-camera-capture)
    and an undriven header pin 36. Use the idle case without a camera.
    With a webcam, run `camera` and then `decode`. The [saved frame checks](status/display-g2d.md#g2d)

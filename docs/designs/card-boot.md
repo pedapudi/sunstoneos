@@ -420,8 +420,8 @@ back to the other.
 ### Port 3-1's card
 
 The 64 GB card removed from port 3-1 held the layout below. It reported
-122,138,624 sectors. The [replacement](../status/storage.md) has a
-fresh FAT32 partition and an unpopulated boot area.
+122,138,624 sectors. The [replacement](../status/storage.md) uses the
+[8 MiB layout](../boot-slots.md#card-layout) and has both slots installed.
 
 Before setup, a read-only capture of 16,193 sectors in one run
 (`1796800199025383213-1a37d087`, 2026-12-08) found an MBR with one FAT32
@@ -543,22 +543,17 @@ milestone from the target counter's stage-2 handoff.
   the window of one boot target that `ss_card_boot_begin` opens: slot A's or
   slot B's header and payload area, or the monitor package at 32,800..40,959
   (`include/a733_storage_fence.h`). Sector 0 and the first stage are outside
-  every window; replacing them takes FEL and a host card writer.
-- **Backup before every boot-area write.** Goal section 4 requires a host
-  backup of the card and the backup-first update path with slot fallback. A
-  read-only capture immediately before each write supplies the backup of
-  sector 0 and sectors 16..511, whose hash the OS re-reads and compares
-  before its first write; the admission (`admit_boot_area` in
-  `tools/storage_bounds.py`) requires exactly those sectors. Layout extents
-  from sector 512 (the TOC1, slot headers and payloads) are outside that
-  backup; on this scratch card they hold only images that the repository
-  rebuilds, and slot fallback protects the slot being replaced.
+  every window. The [native probe](../../apps/sd-boot-write-probe/README.md)
+  writes those ranges through FEL under separate approvals.
+- **Recovery data.** Follow the [card-specific rule](../goal.md).
+  For an [owner-released card](../boot-slots.md#owner-released-scratch-cards),
+  retain the preimages of the planned extents. The first-stage writer
+  checks exactly sector 0 and sectors 16–511 against a fresh capture.
+  Slot installation separately verifies the monitor, headers and payloads.
 - **Slot fallback.** A new image goes into the slot that is not current, with
   a higher generation, so the other slot remains the fallback.
-- **Boot eligibility follows the card.** On the tested cards the gate
-  returned warm resets to FEL. The [former 3-1 card](#port-3-1s-card)
-  has been removed. Its replacement is ready for data writes only.
-  Slot installation requires a verified full backup and boot approval.
+- **Boot eligibility follows the card.** Bind approval to the card
+  identity, capacity and port. Recheck all three after replacement.
 
 ## Qualification stages
 

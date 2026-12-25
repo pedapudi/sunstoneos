@@ -12,15 +12,26 @@ The replacement 64 GB microSD on 3-1 is scratch storage. It has
 124,735,488 sectors. The first 68 MiB are reserved for boot. A single
 FAT32 partition fills the rest, starting at sector 139,264. Its data area
 starts at sector 212,992 on an 8 MiB allocation unit boundary. The new
-volume has 59.38 GiB free. The owner released the previous contents for
-erasure. The host retains metadata captures but lacks a full card backup.
+volume has 59.38 GiB free. The owner released the card for erasure. The
+[boot recovery captures](../boot-slots.md#owner-released-scratch-cards)
+cover 10,952 sectors (5.35 MiB) and exclude FAT32. The plans, captures
+and installation receipts are under
+`~/.cache/sunstoneos/evidence/3-1-boot-20261224`.
 
 On 3-1, a RAM-booted image created and closed a 64 KiB file on FAT32.
 After reset it reopened the file and verified all bytes at 200 MHz SDR104
 with 1.8 V signalling. Both runs returned to FEL. [Write and read records](../evidence/storage.jsonl)
 `1798159414707561924-145b4723` and `1798159456175543012-80bb8844` cover
-the physical card. The [8 MiB boot layout](../boot-slots.md#card-layout)
-has host coverage only. No bootloader or slot image is installed.
+the physical card.
+
+The replacement uses the [8 MiB boot layout](../boot-slots.md#card-layout).
+Slot A holds `hello-compute` generation 1 and B holds `ssh-shell`
+generation 2. The installer verified both slots and the monitor. The
+[native writer](../../apps/sd-boot-write-probe/README.md) installed the
+FEL-gated first stage at 50 MHz SDR25 on the still-powered card.
+[Boot record](../evidence/storage.jsonl) `1798174724063959306-a9ada7db`
+shows USB ready 6.088 s after a requested card boot. Slot B answered the
+console commands and returned to FEL. Physical fallback remains open.
 
 On a card boot the storage worker mounts FAT32 over SMHC0 and serializes file
 requests from applications and system services. A bench boot mounts the volume
@@ -106,13 +117,11 @@ host coverage on a RAM volume.
 
 ## Open work
 
-1. Prepare a bootable card for 3-1 before testing autonomous power-on.
-   Read the retained result on the first FEL contact. Qualify
-   BOOT-input renewal for images that continue running, reset retirement and
-   interrupted installation recovery. [Card boot design](../designs/card-boot.md)
+1. Check autonomous power-on and fallback to A on the replacement card
+   on 3-1. Qualify BOOT-input renewal for images that continue running,
+   reset retirement and interrupted installation recovery. [Card boot design](../designs/card-boot.md)
 2. Exercise the SD models against the linked OS image across modes and
-   operations. On the replacement card, check data writes on re-entry
-   while the card still signals 1.8 V. Exercise the owner's request
+   operations. Exercise the owner's request
    publication, completion and open-result handoffs under ThreadSanitizer.
    [Owner model](../../checks/event-sd.py)
 3. Qualify failure return at unsafe filesystem write phases. Extend
@@ -133,7 +142,7 @@ host coverage on a RAM volume.
 Board results are in [the storage evidence](../evidence/storage.jsonl). Add records with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl).
 
 <!-- evidence-table:begin -->
-120 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+126 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -257,4 +266,10 @@ Board results are in [the storage evidence](../evidence/storage.jsonl). Add reco
 | `1798146888299807238-a118d1b7` | 2026-12-24 | 3-1 | `1f9c1239e863` | returned | passed | run_total 12.136 s, sectors_captured 39, free_clusters 3.89133e+06, first_cluster_sector 212992 |
 | `1798159414707561924-145b4723` | 2026-12-24 | 3-1 | `039ea1c5cc11` | returned | passed | run_total 22.239 s, file_bytes 65536 B, wear_bytes 87552 B, restarts 0 |
 | `1798159456175543012-80bb8844` | 2026-12-24 | 3-1 | `039ea1c5cc11` | returned | passed | run_total 22.021 s, volume_file_bytes 65536 B, verified_bytes 65536 B, mismatches 0, restarts 0 |
+| `1798174010171895618-6503cb2e` | 2026-12-24 | 3-1 | `1f9c1239e863` | returned | passed | run_total 12.724 s, captured_sectors 581, clock 50 MHz |
+| `1798174297289740643-3fae509c` | 2026-12-24 | 3-1 | `1f9c1239e863` | returned | passed | run_total 22.893 s, captured_sectors 10371, clock 50 MHz |
+| `1798174522353952790-ddd00d8e` | 2026-12-24 | 3-1 | `3f64eacbcb91` | returned | passed | run_total 26.511 s, written_sectors 4852, read_sectors 14550, recoveries 0 |
+| `1798174578254235932-8fa0ef35` | 2026-12-24 | 3-1 | `3f64eacbcb91` | returned | passed | run_total 26.345 s, written_sectors 5588, read_sectors 16762, recoveries 0 |
+| `1798174681091715840-41edf140` | 2026-12-24 | 3-1 | `0a17f8d74332` | returned | passed | run_total 14.865 s, verified_sectors 497, first_stage_sectors 482, write 40.034 ms, readback 24.853 ms, mismatches 0 |
+| `1798174724063959306-a9ada7db` | 2026-12-24 | 3-1 | `1d0d71f6d3f7` | watchdog-reset | passed | run_total 127.135 s, os_usb 6.088 s, fault 0 |
 <!-- evidence-table:end -->

@@ -49,7 +49,12 @@ changed exposure and gain during one VGA stream. The sensor reported
 automatic mode at 502 lines and 2× after frame eight. All eight frames
 arrived in order with no drops. The [record](../evidence/camera-isp.jsonl)
 `1798144859410903017-3d3d3493` covers register readback and clean shutdown.
-It cannot tie the settings to specific pixels.
+The [in-place brightness check](../evidence/camera-isp.jsonl)
+`1798174178879297359-96042c6a` reproduced the readbacks without drops.
+The mean fell from 13.658 to 12.716 out of 1,023 between frames one and
+five. The sensor can have frames in flight when settings change. Without
+a controlled target and a settled reading, light response remains open.
+The capture kept statistics only.
 
 The [preview conversion](../camera.md) maps each 2 × 2 Bayer cell to one
 linear XRGB8888 pixel. The host converted the recorded VGA sensor bars
@@ -79,7 +84,7 @@ The USB host's UVC camera path uses a separate controller and buffers.
 Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp.jsonl`.
 
 <!-- evidence-table:begin -->
-23 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+24 records in `docs/evidence/camera-isp.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -106,4 +111,5 @@ Use `tools/evidence.py add` to record board results in `docs/evidence/camera-isp
 | `1798089438002277259-a62a93ea` | 2026-12-24 | 3-3 | `c5215df48ed5` | returned | passed | run_total 18.263 s, frames 8, releases 8, dropped 0, vts 504, exposure_lines 502, gain_x16 248, mean_raw10 11.847, maximum_raw10 39, first_frame_us 61196 |
 | `1798132596513239814-5ad82864` | 2026-12-24 | 3-3 | `c5215df48ed5` | returned | inconclusive | run_total 18.303 s, frames 8, releases 8, dropped 0, vts 504, exposure_lines 502, gain_x16 248, mean_raw10 27.825, maximum_raw10 374, clipped 0, first_frame_us 61102 |
 | `1798144859410903017-3d3d3493` | 2026-12-24 | 3-3 | `a3820dc4d8b9` | returned | passed | run_total 18.772 s, frames 8, releases 8, dropped 0, initial_lines 500, initial_gain_x16 32, manual_lines 250, manual_gain_x16 128, automatic_lines 502, automatic_gain_x16 32, first_frame_us 60724 |
+| `1798174178879297359-96042c6a` | 2026-12-24 | 3-3 | `49c0b7d5112c` | returned | inconclusive | run_total 18.734 s, frames 8, drops 0, first_mean 13.658, fifth_mean 12.716, last_mean 12.892 |
 <!-- evidence-table:end -->

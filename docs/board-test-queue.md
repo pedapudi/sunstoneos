@@ -15,8 +15,8 @@ explicitly for tests tied to a board, accessory or recovery condition. Use
 The active queue permits one running entry per port. The runner checks
 identity and access under the physical port's lock. A USB enumeration number
 can change during a run. A recovery result, DRAM training record or electrical
-qualification from one board does not transfer to the other. Preserve both
-cards under [section 4 of the objective](goal.md).
+qualification from one board does not transfer to the other. Apply the [write and recovery rules](goal.md)
+to the card identified on that port.
 
 ## Initialize once and submit immutable proposals
 

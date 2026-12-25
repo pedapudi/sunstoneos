@@ -13,9 +13,9 @@ and its inputs as files from the card's FAT32 partition
 ([card files](#the-cards-files)).
 
 The host planner, loader and card tools have [software checks](#checks).
-Earlier slot formats booted on both ports. Port 3-3 has booted the current
-image-only format under runner control, including a sparse six-extent slot
-and a version 3 OS contract. The recorded power cycle used an earlier format.
+Both ports booted the image-only format under runner control. The
+[replacement card on 3-1](status/storage.md) served a USB console from
+slot B. Port 3-3 booted a sparse six-extent slot with a version 3 OS contract. The recorded power cycle used an earlier format.
 See the [card boot evidence](designs/card-boot.md) for the remaining
 qualification of autonomous power-up, fallback and recovery.
 
@@ -31,7 +31,8 @@ selection and updates. FAT32 uses the active bus mode's unit for writes.
 
 | Region | Up to 4 MiB per unit | 8 MiB per unit |
 | --- | --- | --- |
-| Pinned boot0 | 16–495 | 16–495 |
+| Stock boot0 | 16–495 | 16–495 |
+| boot0 with the FEL gate | 16–497 | 16–497 |
 | Slot A header | 8192 | 49152 |
 | Slot B header | 16384 | 16384 |
 | TOC1 monitor package | 32800–40959 | 32800–40959 |
@@ -47,7 +48,7 @@ no room for the optional training records below that partition. The
 separately. Writing the entire container would overwrite slot headers.
 
 The schema 2 allocation record binds the slot regions, reported unit,
-capacity, MBR and backup hash. The planner rejects shared units between
+capacity, MBR and the hash of the backup or hashes of the captured ranges. The planner rejects shared units between
 slots, records and partitions. It rejects GPT because boot0 at sector 16
 overlaps the GPT entry array. Historical schema 1 allocations remain
 readable offline. Physical updates require measured geometry. The slot
@@ -68,8 +69,8 @@ sector 139,264 unchanged (`CARD_ALLOCATION_DEFAULT` in
 live slot headers in the supplied card image and refuse any allocation whose
 slot regions fail to contain existing live slot extents or whose training-record
 extents overlap a live slot extent in sectors or in the reported allocation
-unit. Physical use also requires that card's preserved full backup and
-reviewed reservation.
+unit. For physical use, review the reservation and follow the
+[card-specific backup rules](#install-update-and-rollback).
 [DRAM restore design](designs/dram-training-restore.md#card-training-records-have-reserved-extents)
 
 ## Slot header
@@ -501,8 +502,7 @@ to a working copy of that backup.
 2. Run `boot-slots.py allocate --backup BACKUP --slot-a FIRST:BLOCKS --slot-b
    FIRST:BLOCKS --allocation-unit-sectors AU --output allocation.json`.
    Use the larger of the target card's reported default and UHS allocation
-   units for `AU`, in 512-byte sectors. For the replacement card on 3-1,
-   use `--slot-a 65536:32768 --slot-b 98304:32768 --allocation-unit-sectors 16384`.
+   units for `AU`, in 512-byte sectors.
    The record binds the card size, backup hash and partition sector hash.
 3. Package the loader with `prepare-microsd-boot.py`, then plan:
    `boot-slots.py plan --allocation allocation.json --card-image WORKING
