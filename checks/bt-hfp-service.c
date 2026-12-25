@@ -58,8 +58,18 @@ const struct bt_sco_packet *bt_sco_receive(const struct bt_sco *q)
 { (void)q; return received.state == BT_SCO_RECEIVED ? &received : NULL; }
 int bt_sco_release_receive(struct bt_sco *q, uint64_t id)
 { (void)q; assert(id == received.serial); received.state = BT_SCO_FREE; return 1; }
+static unsigned full, prepared, accepted;
 int bt_sco_send(struct bt_sco *q, uint64_t g, const uint8_t *p, size_t n, uint64_t d, uint64_t *id)
-{ (void)q; (void)g; (void)p; (void)n; (void)d; *id = 1; return 1; }
+{
+    (void)g; (void)d;
+    if (audio_link.codec == 2) {
+        if (full) return 0;
+        assert(p == worker.silence + accepted && n <= q->mtu && accepted + n <= BT_MSBC_FRAME);
+        accepted += n;
+    }
+    *id = q->next_packet++;
+    return 1;
+}
 
 int bt_sco_reopen(struct bt_sco *q, uint64_t old, uint64_t deadline, uint64_t *id)
 {
@@ -70,7 +80,7 @@ int bt_sco_reopen(struct bt_sco *q, uint64_t old, uint64_t deadline, uint64_t *i
 }
 
 void bt_msbc_resync(struct bt_msbc *c) { (void)c; }
-void bt_msbc_silence(struct bt_msbc *c, uint8_t frame[BT_MSBC_FRAME]) { (void)c; (void)frame; assert(!"silence"); }
+void bt_msbc_silence(struct bt_msbc *c, uint8_t frame[BT_MSBC_FRAME]) { (void)c; (void)frame; ++prepared; }
 int bt_msbc_receive(struct bt_msbc *c, uint8_t byte, unsigned damaged, uint8_t pcm[BT_MSBC_PCM])
 {
     static unsigned bytes;
@@ -293,6 +303,17 @@ int main(void)
     assert(configurations == 1 && losses == 1 && frames == 1);
 
     assert(marker.restored == 1 && marker.status == HFP_LOST && !ss_classic_hfp_dropped_cvsd_bytes(&marker));
+    /* A full SCO queue delays the first fragment. The 48-byte and 12-byte
+     * fragments must still share the original sequence header. */
+    controller.transport.now = worker.next_silence;
+    full = 1;
+    wake();
+    assert(prepared == 1 && !accepted);
+    full = 0;
+    wake();
+    assert(prepared == 1 && accepted == BT_MSBC_FRAME);
+    assert(worker.next_silence == controller.transport.now + BT_MSBC_FRAME_US);
+    puts("PASS mSBC silence preserves the sequence across a full SCO queue");
     puts("PASS headset service: CVSD, repeated recognition and mSBC framing across a full queue");
     return 0;
 }

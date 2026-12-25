@@ -30,9 +30,9 @@ static struct hfp_worker {
      * (CVSD) or frames (mSBC); the next PCM event is then a loss marker. */
     unsigned dropped, dropped_cvsd_bytes;
     uint8_t pcm[BT_MSBC_PCM];
-    /* The silence unit being sent; offset 0 starts a new one. */
+    /* Keep the prepared mSBC header even if the transmit queue refuses the first fragment. */
     uint8_t silence[BT_MSBC_FRAME];
-    unsigned silence_offset;
+    unsigned silence_left;
     /* Only the Classic owner forwards requests here. 0 none, 1 off, 2 on. */
     unsigned voice_request;
 } *hfp;
@@ -217,17 +217,19 @@ static int silence(const struct bt_sco_link *link)
         return 0;
     }
     const unsigned wide = link->codec == 2;
-    if (wide && !hfp->silence_offset) bt_msbc_silence(hfp->msbc, hfp->silence);
-    else if (!wide) for (unsigned i = 0; i < sizeof(hfp->silence); ++i) hfp->silence[i] = 0;
-    size_t bytes = wide ? BT_MSBC_FRAME - hfp->silence_offset : sizeof(hfp->silence);
+    if (wide && !hfp->silence_left) {
+        bt_msbc_silence(hfp->msbc, hfp->silence);
+        hfp->silence_left = BT_MSBC_FRAME;
+    } else if (!wide) for (unsigned i = 0; i < sizeof(hfp->silence); ++i) hfp->silence[i] = 0;
+    size_t bytes = wide ? hfp->silence_left : sizeof(hfp->silence);
+    const uint8_t *start = hfp->silence + sizeof(hfp->silence) - bytes;
     if (bytes > sco->mtu) bytes = wide ? sco->mtu : sco->mtu & ~1u;
     if (!bytes) return -1;
     uint64_t serial;
-    const int r = bt_sco_send(sco, hfp->stream, hfp->silence + (wide ? hfp->silence_offset : 0), bytes,
+    const int r = bt_sco_send(sco, hfp->stream, start, bytes,
                               now + sco->acl->hci->command_timeout_us, &serial);
     if (r != 1) return r;
-    if (wide && (hfp->silence_offset += (unsigned)bytes) < BT_MSBC_FRAME) return 1;
-    hfp->silence_offset = 0;
+    if (wide && (hfp->silence_left -= (unsigned)bytes)) return 1;
     const uint64_t period = wide ? BT_MSBC_FRAME_US : bytes / 2 * 125u;
     /* Keep the cadence; after a stall start it again from now. */
     hfp->next_silence = hfp->next_silence + period > now ? hfp->next_silence + period : now + period;
@@ -276,7 +278,7 @@ static int open_audio(struct bt_hfp_ag *ag, const struct bt_sco_link *link, unsi
         }
     }
     hfp->announced = hfp->dropped = hfp->dropped_cvsd_bytes = 0;
-    hfp->silence_offset = 0;
+    hfp->silence_left = 0;
     hfp->next_silence = 0;
     if (hfp->msbc) bt_msbc_resync(hfp->msbc);
     /* An activation has two response intervals for the setup and its fallback;
@@ -515,7 +517,7 @@ int os_classic_hfp_recover(void)
     hfp->stream = hfp->ending = hfp->next_silence = 0;
     hfp->connected = hfp->voice = hfp->local_voice = hfp->announced = hfp->fallback = hfp->discard_stream = hfp->broken = 0;
     hfp->dropped = hfp->dropped_cvsd_bytes = 0;
-    hfp->silence_offset = 0;
+    hfp->silence_left = 0;
     hfp->pending_off = hfp->voice_request = 0;
     ++hfp->progress;
     return 1;
