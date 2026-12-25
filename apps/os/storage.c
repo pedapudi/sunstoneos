@@ -85,7 +85,6 @@ static int mount_status;                 /* -(step << 8 | -status) of the step t
 #define READY_BIT ((EventBits_t)1)
 static StaticEventGroup_t ready_storage;
 static EventGroupHandle_t ready_group;
-static _Atomic(TaskHandle_t) main_waiting;
 
 static struct os_volume *mount;
 static TaskHandle_t worker;
@@ -382,19 +381,20 @@ static int poll(void *unused, void *ticket, struct os_file_request *out, long *r
     return 1;
 }
 
-static void abandon_locked(int fd, bool directory)
+static bool abandon_locked(int fd, bool directory)
 {
     struct job *h = take_handle(fd, directory);
     if (h) enqueue(h);
+    return h != NULL;
 }
 
 static void abandon(void *unused, int fd, bool directory)
 {
     (void)unused;
     taskENTER_CRITICAL();
-    abandon_locked(fd, directory);
+    bool queued = abandon_locked(fd, directory);
     taskEXIT_CRITICAL();
-    xTaskNotifyGive(worker);
+    if (queued) xTaskNotifyGive(worker);
 }
 
 static void cancel(void *unused, void *ticket)
@@ -404,19 +404,11 @@ static void cancel(void *unused, void *ticket)
     taskENTER_CRITICAL();
     bool done = j->done;
     j->canceled = true;
-    if (done && opens(j->request.op) && j->result >= 0)
-        abandon_locked((int)j->result, j->request.op == OS_FILE_OPENDIR);
+    bool queued = done && opens(j->request.op) && j->result >= 0 &&
+                  abandon_locked((int)j->result, j->request.op == OS_FILE_OPENDIR);
     taskEXIT_CRITICAL();
     if (done) release_job(j);
-    xTaskNotifyGive(worker);
-}
-
-/* The waiter learns of the result through its notification index; the application's main task waits in its OS wait,
- * which the same wake ends (call_borrowed). */
-static void wake(TaskHandle_t waiter, unsigned index)
-{
-    xTaskNotifyGiveIndexed(waiter, index);
-    if (waiter == os_application_main_task()) os_application_wake_task(waiter);
+    if (queued) xTaskNotifyGive(worker);
 }
 
 static void serve(struct job *j)
@@ -446,13 +438,16 @@ static void serve(struct job *j)
     j->handle = NULL;
     bool discard = j->canceled;
     if (unclosed) clean = false;
-    /* Once done is set the waiter may release the job: keep what the wake needs. */
-    const TaskHandle_t waiter = j->waiter;
-    const unsigned index = j->notify_index;
-    j->done = true;
     j->result = result;
+    j->done = true;
+    /* Main rechecks done after registering. An earlier completion needs no saved hint.
+     * Other synchronous callers and asynchronous tickets use their own indices. */
+    if (!discard && j->waiter) {
+        if (j->notify_index == SS_NOTIFY_REQUEST_WAIT && j->waiter == os_application_main_task())
+            (void)os_application_wake_task_locked(j->waiter);
+        else xTaskNotifyGiveIndexed(j->waiter, j->notify_index);
+    }
     taskEXIT_CRITICAL();
-    if (!discard) wake(waiter, index);
     if (unused) vPortFree(unused);
     if (discard) release_job(j);
 }
@@ -652,13 +647,15 @@ static void wifi_networks(void)
 static _Atomic uint64_t settled_us;
 static void publish(unsigned outcome)
 {
-    atomic_store_explicit(&settled_us, sunstone_deadline_now_us() | 1u, memory_order_release);
+    const uint64_t now = sunstone_deadline_now_us() | 1u;
+    taskENTER_CRITICAL();
+    atomic_store_explicit(&settled_us, now, memory_order_release);
     atomic_store_explicit(&state, outcome, memory_order_release);
+    /* Wake the application's main task only if it is already registered in its OS wait (main_entry or wait_started). */
+    TaskHandle_t m = os_application_main_task();
+    if (m) (void)os_application_wake_task_locked(m);
+    taskEXIT_CRITICAL();
     (void)xEventGroupSetBits(ready_group, READY_BIT);
-    TaskHandle_t m = atomic_load(&main_waiting);
-    if (m) os_application_wake_task(m);
-    /* The application's main task starts once the mount has settled (apps/os/application.c). */
-    os_application_wake_main();
 }
 int os_storage_settled(void) { return atomic_load_explicit(&state, memory_order_acquire) != STARTING; }
 uint64_t os_storage_settled_us(void) { return atomic_load_explicit(&settled_us, memory_order_acquire); }
@@ -752,13 +749,10 @@ static int started(void *unused)
 static unsigned wait_started(void)
 {
     if (!started(NULL)) {
-        TaskHandle_t self = xTaskGetCurrentTaskHandle();
-        if (self == os_application_main_task()) {
-            atomic_store(&main_waiting, self);
+        if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {
             while (!started(NULL))
                 if (os_application_wait_ready(UINT64_MAX, started, NULL) ==
                     SUNSTONE_DEADLINE_ERROR) break;
-            atomic_store(&main_waiting, NULL);
         } else (void)xEventGroupWaitBits(ready_group, READY_BIT, pdFALSE, pdTRUE, portMAX_DELAY);
     }
     return atomic_load_explicit(&state, memory_order_acquire);

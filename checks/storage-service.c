@@ -3,6 +3,7 @@
  * as the runner's volume. The SD0 owner, the boot record and the Wi-Fi card list are stubs that record what the service
  * asks of them. */
 #include "host_rtos.h"
+#include "sunstone_notify.h"
 #include "os-task.h"
 #include "os-services.h"
 #include "storage.h"
@@ -147,13 +148,26 @@ int os_sd_file_device(struct fwr_device *d)
 int os_sd_file_writable(void) { assert(!bench); return grant; }
 
 /* --- the application -------------------------------------------------------------------------------------------- */
-TaskHandle_t os_application_main_task(void) { return NULL; }
-/* The mount's settling starts the application's main task (apps/os/application.c). */
-static unsigned main_wakes;
-void os_application_wake_main(void) { ++main_wakes; }
-void os_application_wake_task(TaskHandle_t task) { xTaskNotifyGive(task); }
+static TaskHandle_t main_task;
+static int main_waiting;
+TaskHandle_t os_application_main_task(void) { return main_task; }
+int os_application_wake_task_locked(TaskHandle_t task)
+{
+    assert(task && task == main_task);
+    if (!main_waiting) return 0;
+    xTaskNotifyGiveIndexed(task, SS_NOTIFY_DEADLINE);
+    return 1;
+}
 int os_application_wait_ready(uint64_t until, int (*ready)(void *), void *context)
-{ (void)until; (void)ready; (void)context; abort(); }
+{
+    assert(until == UINT64_MAX && main_task == xTaskGetCurrentTaskHandle());
+    taskENTER_CRITICAL();
+    main_waiting = !ready(context);
+    taskEXIT_CRITICAL();
+    if (main_waiting) assert(ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE, pdTRUE, portMAX_DELAY));
+    main_waiting = 0;
+    return 1;
+}
 
 /* --- the radio's Wi-Fi list (apps/os/wifi_card.c) -------------------------------------------------------------- */
 struct board_application board;
@@ -550,11 +564,14 @@ static void run(void *unused)
     assert(card_mounted == 1 && os_storage_settled());
     /* A card boot opens the card once and is writable only with the card's fence bound; a bench boot never opens it. */
     assert(card_opens == !bench);
+    main_task = xTaskGetCurrentTaskHandle();
     /* The first open is served at once: the file system answers, with nothing declared. */
     assert(os_storage_file_call(&(struct os_file_request){.op=OS_FILE_OPEN,.path="/absent.bin",.flags=SS_FILE_READ}) ==
            -ENOENT);
     uint8_t line[SS_BOARD_NAME_READ_BYTES];
     assert(!os_storage_board_name(line));
+    assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_REQUEST_WAIT, pdTRUE, 0));
+    main_task = NULL;
     const struct os_file_system *f = os_storage_file_system();
     ops = os_storage_file_queue();
     assert(f && ops);
@@ -632,7 +649,6 @@ static void run(void *unused)
     assert(ss_storage_space(&(struct ss_volume_space){0}) == -ENODEV);
     assert(ops->submit(ops->ctx, &r, &ticket) == -ENODEV);
     assert((writes != 0) == (grant && !bench));
-    assert(main_wakes == 1);   /* the settled mount woke the application's main task once */
 }
 
 static void card_config(void *mode)

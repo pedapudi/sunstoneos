@@ -47,6 +47,7 @@ struct request {
     const uint8_t *source;
     size_t bytes;
     TaskHandle_t waiter;
+    int indexed;                  /* worker, or main past the supervision bound */
     uint32_t value, token;
     unsigned event, operation, phase;
     _Atomic uint64_t write_until_us;
@@ -194,15 +195,19 @@ static size_t fence_build(const struct a733_storage_fence_window *window, uint8_
     return bytes;
 }
 
-/* The waiter is read before `done` is stored, because the request lives on the waiter's stack and is gone once the waiter
- * sees `done`. The main task waits in its OS wait (post), which a notification on its own index ends. */
+/* Publish under the lock that protects the switch to an indexed wait.
+ * Once done is visible, the caller can release the request immediately. */
 static void finish(struct request *r, int ok)
 {
+    taskENTER_CRITICAL();
     TaskHandle_t waiter = r->waiter;
+    const int indexed = r->indexed;
     atomic_store_explicit(&r->done, ok ? 1 : -1, memory_order_release);
-    if (!waiter) return;
-    xTaskNotifyGiveIndexed(waiter, WAIT_INDEX);
-    if (waiter == os_application_main_task()) os_application_wake_task(waiter);
+    if (waiter) {
+        if (indexed) xTaskNotifyGiveIndexed(waiter, WAIT_INDEX);
+        else (void)os_application_wake_task_locked(waiter);
+    }
+    taskEXIT_CRITICAL();
 }
 
 /* The note for a refused request or a failed open (the first-failure record's value): bits 7:0 the stage, 23:8 its detail (the low 16 bits:
@@ -377,10 +382,12 @@ static int owner_open_allowed(void)
 static _Atomic(TaskHandle_t) main_waiting;      /* the main task while it waits for the open (wait_ready) */
 static void publish_ready(int result)
 {
+    taskENTER_CRITICAL();
     atomic_store(&ready, result);
-    (void)xEventGroupSetBits(ready_group, READY_BIT);
     TaskHandle_t m = atomic_load(&main_waiting);
-    if (m) os_application_wake_task(m);
+    if (m) (void)os_application_wake_task_locked(m);
+    taskEXIT_CRITICAL();
+    (void)xEventGroupSetBits(ready_group, READY_BIT);
 }
 
 /* The SD0 platform's fault number (apps/os/large_sd.c; weak: the host checks of the owner link no binding). The card's
@@ -444,20 +451,6 @@ static uint64_t bound_from_now(uint64_t bound)
 {
     return sunstone_deadline_now_us() + bound;
 }
-/* The main task's wait for a condition, up to `limit`, in its OS wait (os_application_wait_unless): the supervisor counts
- * the main task as blocked up to the limit plus its progress window, so a wait longer than the window does not stop the
- * watchdog's renewal. A write may replace the limit after the owner observes card progress or begins a bounded recovery.
- * Waking at the previous limit observes an extension. The owner wakes the main task when it shortens a limit. */
-static void main_wait(uint64_t limit, int (*done)(void), const _Atomic uint64_t *write_until_us)
-{
-    while (!done()) {
-        if (write_until_us)
-            limit = atomic_load_explicit(write_until_us, memory_order_acquire);
-        if (sunstone_deadline_now_us() >= limit) return;
-        board_service_progress(OS_TASK_APPLICATION);
-        if (os_application_wait_unless(limit, done) == SUNSTONE_DEADLINE_ERROR) return;
-    }
-}
 /* How long the main task may wait for request r before its first expected progress (apps/os/sd_hw.h derives each term). */
 static uint64_t request_bound_us(const struct request *r)
 {
@@ -471,26 +464,32 @@ static uint64_t request_bound_us(const struct request *r)
     };
     return bound[r->kind];
 }
-static _Atomic(struct request *) main_request;      /* the main task's request while it waits for it (post) */
-static int main_request_done(void)
+static int request_done(void *context)
 {
-    struct request *r = atomic_load(&main_request);
-    return r && atomic_load_explicit(&r->done, memory_order_acquire);
+    struct request *r = context;
+    return atomic_load_explicit(&r->done, memory_order_acquire);
 }
-/* The caller's wait for request r, which is posted. The main task first waits in its OS wait, up to its request's bound. The owner holds the
- * request until it finishes, so past the bound the main task waits on as any caller does, and the supervisor stops the watchdog's renewal one
- * progress window later. */
 static void wait_request(struct request *r)
 {
     /* A caller above the owner lends it its priority while it waits (include/os_priority_order.h). */
     const int lent = os_owner_lend(owner, OS_PRIORITY_SD);
     if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {
-        atomic_store(&main_request, r);
-        if (is_write(r->kind)) main_wait(0, main_request_done, &r->write_until_us);
-        else main_wait(bound_from_now(request_bound_us(r)), main_request_done, NULL);
-        atomic_store(&main_request, NULL);
+        uint64_t limit = bound_from_now(request_bound_us(r));
+        while (!request_done(r)) {
+            if (is_write(r->kind)) limit = atomic_load_explicit(&r->write_until_us, memory_order_acquire);
+            if (sunstone_deadline_now_us() >= limit) break;
+            board_service_progress(OS_TASK_APPLICATION);
+            if (os_application_wait_ready(limit, request_done, r) == SUNSTONE_DEADLINE_ERROR) break;
+        }
+        /* A second deadline wait would replace the watchdog's record of the
+         * expired wait. Use the worker index until the owner returns the loan. */
+        if (!request_done(r)) {
+            taskENTER_CRITICAL();
+            r->indexed = 1;
+            taskEXIT_CRITICAL();
+        }
     }
-    while (!atomic_load_explicit(&r->done, memory_order_acquire)) ulTaskNotifyTakeIndexed(WAIT_INDEX, pdTRUE, portMAX_DELAY);
+    while (!request_done(r)) ulTaskNotifyTakeIndexed(WAIT_INDEX, pdTRUE, portMAX_DELAY);
     os_owner_lend_end(lent);
 }
 static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
@@ -504,6 +503,7 @@ static int post(_Atomic(struct request *) *slot, struct request *r, int wait)
     atomic_init(&r->done, 0);
     atomic_init(&r->write_until_us, is_write(r->kind) ? bound_from_now(request_bound_us(r)) : 0);
     r->waiter = wait || r->kind == K_WRITE_RANGE ? xTaskGetCurrentTaskHandle() : NULL;
+    r->indexed = r->waiter != os_application_main_task();
     struct request *none = NULL;
     int posted=atomic_compare_exchange_strong(slot,&none,r);
     atomic_fetch_sub_explicit(&posting,1,memory_order_release);
@@ -542,7 +542,10 @@ static int wait_ready(void)
     TaskHandle_t self = xTaskGetCurrentTaskHandle();
     if (self == os_application_main_task()) {
         atomic_store(&main_waiting, self);
-        main_wait(limit, open_published, NULL);
+        while (!open_published() && sunstone_deadline_now_us() < limit) {
+            board_service_progress(OS_TASK_APPLICATION);
+            if (os_application_wait_unless(limit, open_published) == SUNSTONE_DEADLINE_ERROR) break;
+        }
         atomic_store(&main_waiting, NULL);
         if (open_published() || sunstone_deadline_now_us() >= limit) return atomic_load(&ready) == 1;
     }

@@ -49,8 +49,7 @@ def main():
     hw_header = (ROOT/'apps/os/sd_hw.h').read_text()
     # The bounds and the terms of their derivation, as sd_hw.h defines them.
     terms = hw_header[hw_header.index('#define OS_SD_PAUSE_US'):hw_header.index('struct os_sd_hw {')]
-    declared = '\n'.join([terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;'),
-                          line(owner, 'static _Atomic(struct request *) main_request;')])
+    declared = '\n'.join([terms, line(owner, 'static _Atomic(TaskHandle_t) main_waiting;')])
     # The request kinds and the request, as sd_owner.c defines them (the harness's owner serves these).
     a = owner.index('enum kind {')
     request = owner[a:owner.index('\n};', owner.index('struct request {', a)) + 3] + '\n'
@@ -59,14 +58,14 @@ def main():
     # The main task's OS wait, from apps/os/application.c; the harness supplies its state.
     application = (ROOT/'apps/os/application.c').read_text()
     os_wait = application[application.index('struct os_waiter {'):application.index('static atomic_uint main_wake_pending;')] + '\n'.join(function(application, n) for n in ('os_application_main_task', 'os_notify_waiter', 'os_application_wake_task_locked', 'os_wake', 'os_application_wake_task',
-                         'os_wait_begin', 'os_wait_end', 'application_wait_event',
+                         'os_wait_begin', 'os_wait_end', 'application_wait_event', 'os_application_wait_event', 'os_application_wait_ready',
                          'call_unless', 'application_wait_until_unless', 'os_application_wait_unless'))
     production = (states+'\n'+group+'\n'+declared+'\n'+os_wait+'\n'+function(platform_source,'controller')+'\n'+
                   function(owner,'owner_open_allowed')+'\n'+function(owner,'publish_ready')+'\n'+
                   # The fault-number bookkeeping (apps/os/quiesce.c os_quiesce_order_noted) is not this check's subject.
                   'static void platform_fault_noted(void){}\n'+
                   function(owner,'open_card')+'\n'+entry+'\n'+
-                  '\n'.join(function(owner,n) for n in ('is_write','bound_from_now','os_sd_write_progress','main_wait','open_published','main_request_done'))+'\n'+
+                  '\n'.join(function(owner,n) for n in ('is_write','bound_from_now','os_sd_write_progress','open_published','request_done'))+'\n'+
                   function(owner,'wait_ready')+'\n'+function(owner,'start')+'\n'+
                   function(owner,'finish')+'\n'+
                   function(owner,'request_bound_us')+'\n'+function(owner,'wait_request')+'\n'+function(owner,'post')+'\n'+
@@ -180,13 +179,13 @@ def main():
         # The main task waits as any other caller does, with no OS wait and so no blocked declaration: the supervisor's
         # sample past the progress window finds the application stale.
         main_open = 'if (self == os_application_main_task()) {'
-        main_piece = 'if (xTaskGetCurrentTaskHandle() == os_application_main_task()) {\n        atomic_store(&main_request, r);'
+        main_piece = 'while (!request_done(r)) {'
         # One OS wait only: the wake at 1.6 s ends it, and the main task then waits for the bit undeclared.
-        loop = 'while (!done()) {'
+        loop = 'while (!open_published() && sunstone_deadline_now_us() < limit) {'
+        once = 'for (int once = 1; once && !open_published() && sunstone_deadline_now_us() < limit; once = 0) {'
         for name, text, case in (('open-wait-undeclared', production.replace(main_open, 'if (0) {'), ['15']),
-                                 ('one-os-wait', production.replace(loop, loop.replace('while', 'if', 1)), ['15']),
-                                 ('request-wait-undeclared', production.replace(main_piece, main_piece.replace(
-                                     'xTaskGetCurrentTaskHandle() == os_application_main_task()', '0')), long_inside)):
+                                 ('one-os-wait', production.replace(loop, once), ['15']),
+                                 ('request-wait-undeclared', production.replace(main_piece, 'while (0) {'), long_inside)):
             assert text != production, name
             directory = args.output/name
             directory.mkdir(exist_ok=True)
@@ -218,7 +217,7 @@ def main():
                 # The fence without the read of the partition table it is built from.
                 ('fence-without-read', fence, '[K_FENCE] = OS_SD_BOUND_STEP_US,', bound_case('16', 'K_FENCE'), 'healthy_now'),
                 # A run with no progress path for its pieces.
-                ('range-without-progress', 'if (write_until_us)\n', 'if (write_until_us && !limit)\n', ['20'], 'healthy_now'),
+                ('range-without-progress', 'if (is_write(r->kind)) limit =', 'if (is_write(r->kind) && !limit) limit =', ['20'], 'healthy_now'),
                 ('shortened-bound-without-wake', 'if (limit < previous && r->waiter == os_application_main_task())',
                  'if ((void)previous, 0)', ['21'], 'stale_now')):
             text = production.replace(old, new)

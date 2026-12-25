@@ -368,6 +368,7 @@ static void test(void *unused)
         struct request r={.kind=(enum kind)bound_kind};
         assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+hold_us[0]);
         assert(healthy_samples==samples&&stale_samples==(mode==17));
+        assert(!main_wake_pending && !ulTaskNotifyTakeIndexed(WAIT_INDEX,pdTRUE,0));
         if(mode==16){board_service_progress(OS_TASK_APPLICATION);assert(os_services_healthy(now_us())==1);}
         printf("PASS kind %u: the main task's request held %s its bound of %llu us\n",bound_kind,
                mode==16?"1 us inside":"past",(unsigned long long)bound);
@@ -384,6 +385,7 @@ static void test(void *unused)
         struct request r={.kind=K_WRITE_RANGE,.count=2040};
         assert(post(&writer_slot,&r,1)==1&&served==1&&now_us()==from+hold);
         assert(healthy_samples==samples&&stale_samples==(mode==21));
+        assert(!main_wake_pending && !ulTaskNotifyTakeIndexed(WAIT_INDEX,pdTRUE,0));
         puts(mode==20?"PASS observed write progress renews supervision across a long write":
              "PASS a stalled writer's allowance shrinks to one progress interval and the main task hears it");
     }
