@@ -368,7 +368,7 @@ void card_install_main(void)
     if (card != 2) finish(E_READ_ONLY, 0);
 
     boot_unit = ss_card_boot_unit();
-    int boot_left = 0;
+    int monitor = 0, has_slot = 0;
     for (unsigned i = 0; i < n; ++i)
         if (r.each[i].kind == KIND_BOOT) {
             const uint8_t *h = records[i].head;
@@ -376,9 +376,23 @@ void card_install_main(void)
             if (le32(h + 168) != boot_unit ||
                 !a733_card_payload_valid(boot_unit, r.each[i].target, r.each[i].first, le64(h + 32)))
                 finish(E_WINDOW, r.each[i].target);
+            if (r.each[i].target == SS_CARD_MONITOR) {
+                /* TOC1 contains one monitor at byte 1024. Its first sector
+                 * is the second payload sector after the TOC1 header. */
+                if (boot_unit == A733_CARD_WIDE_UNIT &&
+                    (r.each[i].first != a733_card_header(boot_unit, SS_CARD_MONITOR) + 1 ||
+                     le64(h + 32) < 2 || memcmp(records[i].data + SECTOR + 0x108, "SSAU0001", 8)))
+                    finish(E_WINDOW, SS_CARD_MONITOR);
+                monitor = 1;
+            } else has_slot = 1;
             if (boot_check(i)) r.each[i].done = DONE_EQUAL;
-            else boot_left = 1;
         }
+    if (has_slot && !monitor && boot_unit == A733_CARD_WIDE_UNIT) {
+        /* A slot-only plan relies on the loader still on the card. */
+        const uint32_t sector = a733_card_header(boot_unit, SS_CARD_MONITOR) + 2;
+        if (!card_read(sector, 1, region)) finish(E_READ, sector);
+        if (memcmp(region + 0x108, "SSAU0001", 8)) finish(E_WINDOW, SS_CARD_MONITOR);
+    }
     int files = has_network;
     for (unsigned i = 0; i < n; ++i) files |= r.each[i].kind == KIND_FILE;
     if (files) {
@@ -389,7 +403,7 @@ void card_install_main(void)
         fat_mounted = 0;
         if (rc) finish(E_UNMOUNT, (uint64_t)-rc);
     }
-    for (unsigned i = 0; boot_left && i < n; ++i)
+    for (unsigned i = 0; i < n; ++i)
         if (r.each[i].kind == KIND_BOOT && !r.each[i].done) boot_install(i);
     for (unsigned i = 0; i < n; ++i)
         if (r.each[i].kind == KIND_BOOT) {

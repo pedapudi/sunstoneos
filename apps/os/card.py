@@ -536,6 +536,8 @@ def install_input(files=None, plan=None, card_image=None):
                 require(at == MONITOR_HEADER and len(package) >= 1024, 'The monitor package does not start at sector 32800.')
                 slots.check_monitor(package, unit)
                 boot.append(('monitor', MONITOR_TARGET, at + 1, package[512:], package[:512]))
+            elif unit == slots.WIDE_UNIT:
+                slots.check_monitor(found(MONITOR_HEADER, 3), unit)
             for what, target, first, payload, header in boot:
                 sectors = len(payload) // 512
                 head = (INSTALL_MAGIC + struct.pack('<IIQQQ', INSTALL_BOOT, target, len(payload) + 512, first, sectors) +

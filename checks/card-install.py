@@ -257,6 +257,13 @@ def main():
             assert batch.read_bytes()[:8] == b'SSINST02'
             code, result, _ = model.run(wide, batch, unit=8192)
             assert code == 0 and result['status'] == 'boot window refused' and not result['written_sectors'], result
+        else:
+            # A slot-only update must still match the live monitor.
+            entry = sectors(wide, MONITOR + 2, 1)
+            put(wide, MONITOR + 2, bytes(512))
+            code, result, _ = model.run(wide, batch, unit=16384)
+            assert code == 0 and result['status'] == 'boot window refused' and not result['written_sectors'], result
+            put(wide, MONITOR + 2, entry)
         code, result, _ = model.run(wide, batch, unit=16384)
         assert code == 0 and result['status'] == 'ok', result
         assert slots.verify(SimpleNamespace(card_image=wide, allocation_unit_sectors=16384))['selected'] == name
