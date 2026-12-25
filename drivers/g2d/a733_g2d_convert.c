@@ -183,10 +183,14 @@ static void block(uint8_t *memory,uint32_t rcq,unsigned h,unsigned at,unsigned s
 {
     ((struct head *)(void *)memory)[h]=(struct head){rcq+at,size,1,offset};
 }
-/* The first byte of a rectangle; at or above 2^32 when it cannot be written, since only the low address words are. */
-static uint64_t origin(uint32_t base,uint32_t stride,uint32_t y,uint32_t x_bytes)
+/* All plane addresses use the low 32 bits. Check the entire crop before
+ * narrowing its origin, including the last chroma sample of odd crops. */
+static uint64_t origin(uint32_t base,uint32_t stride,uint32_t x,uint32_t y,uint32_t w,uint32_t h,uint32_t bytes)
 {
-    return (uint64_t)base+(uint64_t)stride*y+x_bytes;
+    if(((uint64_t)x+w)*bytes>stride)return UINT64_MAX;
+    const uint64_t first=base+(uint64_t)stride*y+(uint64_t)x*bytes;
+    if(first>UINT32_MAX||first+(uint64_t)stride*(h-1)+w*bytes>UINT64_C(0x100000000))return UINT64_MAX;
+    return first;
 }
 int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d_convert *c,uint32_t rcq_iova)
 {
@@ -196,19 +200,18 @@ int a733_g2d_convert_commands(void *memory,size_t capacity,const struct a733_g2d
     const int planar=c->format==A733_G2D_YUV420_PLANAR;
     const int packed=c->format-A733_G2D_YUV422_PACKED_FIRST<=A733_G2D_YUV422_PACKED_LAST-A733_G2D_YUV422_PACKED_FIRST;
     if((!packed&&!planar&&c->format!=A733_G2D_YUV422_SP_A&&c->format!=A733_G2D_YUV422_SP_B)||c->out_format>7||!table||
-       !a733_g2d_mixer_valid(w,h,ow,oh)||(c->sx&1)||(uint64_t)c->luma_stride<(uint64_t)w*(packed?2u:1u)||
-       (packed?(w&1)||w>A733_G2D_VSU_MAX_INPUT||c->chroma||c->chroma_stride:c->chroma_stride<((w+1)/2)*(planar?1u:2u))||
-       (uint64_t)c->output_stride<(uint64_t)ow*4||((c->luma|c->chroma|c->cr|c->output|c->luma_stride|c->chroma_stride|
-       c->output_stride)&3))return 0;
+       !a733_g2d_mixer_valid(w,h,ow,oh)||(c->sx&1)||
+       (packed&&((w&1)||w>A733_G2D_VSU_MAX_INPUT||c->chroma||c->chroma_stride))||
+       ((c->luma|c->chroma|c->cr|c->output|c->luma_stride|c->chroma_stride|c->output_stride)&3))return 0;
     if(planar?(c->sy&1):c->cr)return 0;
     /* g2d_vlayer_set (g2d_ovl_v.c 276-324) halves both coordinates for planar 4:2:0.
      * Explicit addresses go directly to the layer. The single-buffer adapter
      * in g2d.c 334-337 swaps offsets and does not describe our YU12 layout. */
-    const uint64_t luma=origin(c->luma,c->luma_stride,c->sy,c->sx*(packed?2u:1u));
-    const uint32_t cx=planar?c->sx/2:c->sx,cy=planar?c->sy/2:c->sy;
-    const uint64_t chroma=packed?0:origin(c->chroma,c->chroma_stride,cy,cx);
-    const uint64_t cr=planar?origin(c->cr,c->chroma_stride,cy,cx):0;
-    const uint64_t out=origin(c->output,c->output_stride,c->dy,c->dx*4u);
+    const uint64_t luma=origin(c->luma,c->luma_stride,c->sx,c->sy,w,h,packed?2:1);
+    const uint32_t cx=c->sx/2,cy=planar?c->sy/2:c->sy,crop_w=(w+1)/2,crop_h=planar?(h+1)/2:h;
+    const uint64_t chroma=packed?0:origin(c->chroma,c->chroma_stride,cx,cy,crop_w,crop_h,planar?1:2);
+    const uint64_t cr=planar?origin(c->cr,c->chroma_stride,cx,cy,crop_w,crop_h,1):0;
+    const uint64_t out=origin(c->output,c->output_stride,c->dx,c->dy,ow,oh,4);
     if((luma|chroma|cr|out)>>32)return 0;
     /* g2d_ovl_v_calc_coarse, the semi-planar and planar cases (g2d_ovl_v.c 97-158): a source eight times wider or four
      * times taller than the output is decimated before the scaler, and the scaler reads at most 2048 columns. The

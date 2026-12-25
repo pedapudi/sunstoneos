@@ -310,6 +310,9 @@ def cases():
         cb = y + 1920 * 1080
         out_.append(('yu12-' + name, image(YU12, 1920, x, sy, w, h, (y, cb, cb + 960 * 540)),
                      image(1, ow, 0, 0, ow, oh, (out, 0, 0)), 2))
+    # A three-row crop reads two rows of each chroma plane. Cr ends at 4 GiB.
+    out_.append(('yu12-last-byte', image(YU12, 640, 0, 0, 640, 3, (y, c, (1 << 32) - 640)),
+                 image(0, 640, 0, 0, 640, 3, (out, 0, 0)), 2))
     return out_
 
 
@@ -331,6 +334,9 @@ def refusals():
             ('yu12-stride', with_(format=YU12, cr=0x10100000, chroma_stride=316)),
             ('yu12-align', with_(format=YU12, cr=0x10100002)),
             ('yu12-cr-wrap', with_(format=YU12, cr=0xfffffffc, sy=2)),
+            ('yu12-last-row', with_(format=YU12, cr=(1 << 32) - 636, chroma_stride=320, h=3, oh=3)),
+            ('output-last-row', with_(output=(1 << 32) - (239 * 2560 + 1280) + 4)),
+            ('output-x-wrap', with_(dx=1 << 30)),
             ('yu12-out-limit', with_(format=YU12, cr=0x10100000, oh=2049)),
             ('yu12-in-limit', with_(format=YU12, cr=0x10100000, h=7681, oh=1024)),
             ('yu12-up-limit', with_(format=YU12, cr=0x10100000, w=16, ow=513, output_stride=2052)),

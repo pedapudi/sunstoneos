@@ -50,8 +50,8 @@ const int32_t *a733_g2d_csc_table(uint32_t csc);
  * - a packed source with an odd w, a w above 2048 (the vendor decimates no packed source, and the scaler reads at most
  *   2048 columns), or a chroma address or stride;
  * - planar 4:2:0 with an odd sy;
- * - a stride narrower than its rectangle (chroma bytes per row are ceil(w/2) for each planar channel,
+ * - a row that exceeds its stride including the horizontal offset (chroma bytes per row are ceil(w/2) for each planar channel,
  *   twice that for interleaved pairs), or cr set for 4:2:2;
- * - an address not 4-byte aligned, or a rectangle's first byte at or above 2^32. */
+ * - a misaligned plane base or stride (4 bytes required), or any rectangle byte at or above 2^32. */
 int a733_g2d_convert_commands(void *memory, size_t capacity, const struct a733_g2d_convert *c, uint32_t rcq_iova);
 #endif
