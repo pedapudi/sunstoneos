@@ -87,9 +87,9 @@ ISAR0_CRYPTO, ISAR0_PLAIN = 0x0000100010211120, 0x0000100010210000
 CPTR_ENTRY, TFP, ICACHE = 0x400, 0x400, 0x1000
 
 
-def header_extents(card_bytes, slot):
+def header_extents(card_bytes, sector):
     """(first sector, bytes, load) of each used extent of the header on the card (docs/boot-slots.md layout)."""
-    raw = card_bytes[slots.HEADER_SECTORS[slot] * 512:][:512]
+    raw = card_bytes[sector * 512:(sector + 1) * 512]
     count = struct.unpack_from('<I', raw, 32)[0]
     return [struct.unpack_from('<3Q', raw, 64 + 64 * i) for i in range(min(count, 6))]
 
@@ -261,6 +261,12 @@ class Card:
         elif number == 7:
             assert self.state == 3 and argument == 0x12340000
             self.state, self.selected = 4, True
+        elif number == 13 and self.app:
+            assert self.selected and not argument and value & (1 << 9) and not self.reads
+            assert self.reg[0x10 // 4] == self.reg[0x14 // 4] == 64 and not self.reg[0] & 32
+            data = bytearray(64)
+            data[10], data[14] = self.au[0] << 4, self.au[1]
+            self.app, self.data, self.data_command = False, bytes(data), value
         elif number == 13:
             assert self.selected and argument == 0x12340000
             self.reg[0x20 // 4] = 0x900
@@ -438,8 +444,9 @@ def main():
 
     def run(name, card_bytes, expected, fail_sector=None, registers=None, vector=False,
             counter_step=2400, expect_writes='all', sdc0=None, variant='normal', gate=None,
-            gate_record=0, refused_check=None, extra_extents=(), **board_state):
+            gate_record=0, refused_check=None, extra_extents=(), au=(9, 0), **board_state):
         card = Card(card_bytes, fail_sector)
+        card.au = au
         card.variant=variant
         card.bounce=table["chunk"];card.extents=[e for plan in headers.values() for e in plan["extents"]]+list(extra_extents)
         allowed = windows + [(e['load'], e['load'] + e['bytes']) for e in extra_extents]
@@ -710,6 +717,8 @@ def main():
             assert controls[-1] == ['rmr_el3', 2] and stops == ['wfi']
             assert struct.unpack('<2I', cpu.mem_read(0x08001004, 8)) == (0x20, 0)
         if status in (1,3,4):
+            assert list(zip(card.commands, card.commands[1:])).count((55, 13)) == 1
+            assert card.reads[:2] == [(49152 if max(au) == 10 else 8192, 1), (16384, 1)]
             assert sd[:2]==(1,50000000) and sd[4]==1 and card.owner is None
             assert len(card.dma_events)==2*len(card.reads) and sd[5]==len(card.dma_events)
             assert card.reg[0xc//4]==1 and card.reg[0x4//4]==0 and not board.values[SMHC0_CLK]&(1<<31)
@@ -735,11 +744,12 @@ def main():
             assert fields[7] == CARD_SECTORS and detail == 0x41000000
             for e in headers[result['selected']]['extents'] if not extra_extents else []:
                 assert bytes(cpu.mem_read(e['load'], e['bytes'])) == payloads[e['name']], (name, e)
-            for first, size, load in header_extents(card_bytes, result['selected']):
+            loaded_extents = header_extents(card_bytes, card.reads[selected][0])
+            for first, size, load in loaded_extents:
                 assert bytes(cpu.mem_read(load, size)) == bytes(card_bytes[first * 512:first * 512 + size]), (name, hex(load))
             # Every whole block of an 8-byte aligned extent goes through the SHA-256 instructions when the core has
             # them; a misaligned extent and every tail take the C path.
-            whole = sum(size // 64 for _, size, load in header_extents(card_bytes, result['selected']) if not load % 8)
+            whole = sum(size // 64 for _, size, load in loaded_extents if not load % 8)
             crypto = values['id_aa64isar0_el1'] >> 12 & 15 != 0
             assert ce_blocks[selected] == (whole if crypto else 0), (name, ce_blocks, whole)
         if expected[2]:
@@ -790,6 +800,20 @@ def main():
         failed=run('counter-stopped',image(both),(5,None,False),counter_step=0,expect_writes=False)
         assert failed['card_accesses']==0
     else:
+        # The larger unit governs even in high-speed mode. Leave the newer B
+        # header in place with its old payload outside the new B window.
+        wide = image(both)
+        moved = []
+        for e in headers['A']['extents']:
+            sector = 65536 + e['first_sector'] - 40960
+            wide[sector * 512:sector * 512 + e['bytes']] = payloads[e['name']]
+            moved.append(dict(e, first_sector=sector))
+        wide[49152 * 512:49153 * 512] = slots.pack_header('A', 1, 0x41000000, moved, BUILD_ID)
+        loaded = run('wide-slot-a', wide, (1, 'A', False), au=(9, 10), extra_extents=moved)
+        assert loaded['slots']['B']['header'] == 'fields'
+        for name, units in (('unknown-unit', (0, 0)), ('oversize-unit', (11, 9))):
+            assert run(name, wide, (2, None, False), au=units)['card_reads'] == 0
+        del wide
         header_b = slots.HEADER_SECTORS['B']
         admitted = run('slot-a-only', image(first), (1, 'A', True), refused_check=0)
         # boot0 writes 0x01155550 to the withstand mode register, which leaves PF adaptive (01); admission accepts it.

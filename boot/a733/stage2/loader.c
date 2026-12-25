@@ -1,5 +1,5 @@
 /* Stage-2 slot loader for the cold-entry monitor; docs/boot-slots.md.
- * It reads two fixed slot headers through the polled SD core, copies and
+ * It reads two slot headers through the polled SD core, copies and
  * hashes the newest valid slot in place and publishes a report. It never
  * writes storage or enables the data cache; the instruction cache and the
  * SHA-256 instructions are on only while a slot loads (a733_stage2_hashing,
@@ -12,6 +12,7 @@
  * Uncertain transfers and failed stop checks retain all memory and park. */
 #include "sunxi_mmc.h"
 #include "a733_mmc_read.h"
+#include "a733_card_layout.h"
 #include "a733_range.h"
 #include "a733_storage_digest.h"
 #include "a733_cpu_reset.h"
@@ -98,12 +99,9 @@ struct stage2_report {
 _Static_assert(sizeof(struct stage2_report) == 512, "stage-2 report ABI");
 _Static_assert(offsetof(struct stage2_report, slot) == 128, "stage-2 report ABI");
 
-/* Header sectors sit at 4 MiB and 8 MiB, in allocation units separate from
- * boot0, the unpopulated backup TOC1 at 12 MiB and the TOC1 at 16 MiB. */
-static const uint64_t header_sector[2] = {8192, 16384};
-
 __attribute__((section(".bss.stage2_report"))) volatile struct stage2_report a733_stage2_report;
 static struct sunxi_mmc card;
+static uint32_t card_unit;
 static struct slot_header headers[2];
 static _Alignas(64) uint8_t chunk[CHUNK_BYTES];
 static _Alignas(64) struct sunxi_mmc_dma_descriptor descriptors[SUNXI_MMC_DMA_SLOTS(CHUNK_BYTES)];
@@ -314,14 +312,15 @@ static int counter_runs(void)
         }
     return 0;
 }
-static void record(void)
+static size_t record(void)
 {
     struct sunxi_mmc_result r;
-    if (!sunxi_mmc_take(&card, &r)) return;
+    if (!sunxi_mmc_take(&card, &r)) return 0;
     a733_stage2_report.mmc_error = r.error;
     a733_stage2_report.mmc_interrupts = r.interrupts;
     a733_stage2_report.mmc_status = r.status;
     a733_stage2_report.mmc_response = r.response;
+    return card.state == SUNXI_MMC_READY && r.error == SUNXI_MMC_OK ? r.received : 0;
 }
 static int card_open(void)
 {
@@ -341,6 +340,13 @@ static int card_open(void)
     a733_stage2_report.card_sectors = card.card.sectors;
     a733_stage2_report.reserved1[16]=card.card.timing;
     a733_stage2_report.reserved1[17]=card.card.card_hz;
+
+    /* The OS may switch to UHS. Both bus modes must select the same layout. */
+    if (!now_us(0, &now) || !sunxi_mmc_sd_status(&card, chunk, now + READ_US)) return 0;
+    while (card.state == SUNXI_MMC_READING) sunxi_mmc_poll(&card);
+    if (record() != SUNXI_MMC_SD_STATUS_BYTES) return 0;
+    uint32_t au = sunxi_mmc_au_sectors(chunk, 0), uhs = sunxi_mmc_au_sectors(chunk, 1);
+    card_unit = au > uhs ? au : uhs;
     return 1;
 }
 static int card_read(uint64_t sector, uint32_t blocks, void *buffer)
@@ -419,6 +425,7 @@ static int extent_valid(const struct slot_header *h, unsigned i)
     uint64_t span = area ? AREA_LIMIT-AREA_BASE : LOAD_LIMIT-LOAD_BASE;
     if (e->reserved || !e->bytes ||
         e->first_sector < BOOT_AREA_SECTORS ||
+        (card_unit == A733_CARD_WIDE_UNIT && !a733_card_payload_valid(card_unit, h->slot, e->first_sector, sectors)) ||
         e->first_sector > total || sectors > total - e->first_sector ||
         !payload_within(base, span, e->load, e->bytes))
         return 0;
@@ -771,7 +778,9 @@ _Noreturn void a733_stage2_main(void)
     unsigned valid = 0;
     for (unsigned s = 0; s < 2; ++s) {
         mark(0x0600 + (s << 8));
-        unsigned r = header_read(header_sector[s], &headers[s]) ?
+        uint32_t sector = a733_card_header(card_unit, s);
+        if (!sector) finish(CARD, 0);
+        unsigned r = header_read(sector, &headers[s]) ?
             header_check(&headers[s], s) : HEADER_READ;
         a733_stage2_report.slot[s].header = r;
         if (r==HEADER_READ) finish(CARD,a733_stage2_report.mmc_error);

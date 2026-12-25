@@ -3,8 +3,9 @@
 static uint32_t ror(uint32_t v,unsigned n){return (v>>n)|(v<<(32-n));}
 static uint32_t be32(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
-/* FIPS 180-4 round constants; storage_digest_ce.S loads the same table. */
-const uint32_t storage_sha256_k[64]={
+/* FIPS 180-4 round constants. The boot model checks alignment on the
+ * 8-byte reads Unicorn reports for the LD1 instructions in storage_digest_ce.S. */
+_Alignas(8) const uint32_t storage_sha256_k[64]={
 0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
 0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
 0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,

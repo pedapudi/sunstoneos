@@ -51,20 +51,13 @@ sunstone_a733_stage2(a733-stage2)
 sunstone_a733_stage2(a733-stage2-armed-stop A733_STAGE2_STOP_ARMED=1)
 sunstone_a733_stage2(a733-stage2-expiry-stop A733_STAGE2_STOP_ARMED=1 A733_STAGE2_STOP_EXPIRY=1)
 
-# Keep cold ownership within the fixed monitor reservation. SD and hashing
-# retain the shared -O2 setting; these control paths run only during boot.
-set_source_files_properties(
-  "${stage2_root}/drivers/storage/sunxi_mmc.c"
-  PROPERTIES COMPILE_OPTIONS "-Os")
-set_source_files_properties(
+# Fit the loader and SD core below the fixed cold report. Keep hashing at
+# -O2 and limit size optimization of shared routines to the boot targets.
+set_property(SOURCE
   "${stage2_root}/boot/a733/stage2/loader.c"
   "${stage2_root}/boot/a733/stage2/cpu.c"
-  PROPERTIES COMPILE_OPTIONS "-Oz")
-# Admission includes the fixed predecessor checks; size optimization keeps
-# the report ABI unchanged. The SD transfer and digest implementations stay O2.
-set_source_files_properties("${stage2_root}/boot/a733/stage2/admission.c"
-  PROPERTIES COMPILE_OPTIONS "-Oz")
-# Keep the cold image below the fixed report boundary. The shared memory
-# routines use size optimization only in the stage-2 targets.
-set_property(SOURCE "${stage2_root}/runtime/memory.c" APPEND PROPERTY COMPILE_OPTIONS
+  "${stage2_root}/boot/a733/stage2/admission.c"
+  "${stage2_root}/drivers/storage/sunxi_mmc.c"
+  "${stage2_root}/runtime/memory.c"
+  APPEND PROPERTY COMPILE_OPTIONS
   "$<$<IN_LIST:A733_COLD_STAGE2=1,$<TARGET_PROPERTY:COMPILE_DEFINITIONS>>:-Oz>")
