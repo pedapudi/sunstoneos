@@ -65,12 +65,4 @@ still needs proof of coverage of inherited DMA.
 
 ## Evidence
 
-Record security results in `docs/evidence/security.jsonl` with `tools/evidence.py add`.
-
-<!-- evidence-table:begin -->
-1 records in `docs/evidence/security.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `security-host-checks` | 2026-11-01 |  | `` | not-run | passed | sid_id_words 4 words |
-<!-- evidence-table:end -->
+Record security results in [security.jsonl](../evidence/security.jsonl) with `tools/evidence.py add`.

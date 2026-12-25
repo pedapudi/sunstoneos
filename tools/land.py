@@ -369,7 +369,6 @@ def verify(args, worktree, branch, base, tip, names, label, protected):
     """Run the checks that the diff earns. Returns the gate label, or 'docs-only' when no gate ran."""
     if docs_only(names):
         for name, command in (('tools/evidence.py validate', args.evidence_command + ['validate']),
-                              ('tools/evidence.py sync --check', args.evidence_command + ['sync', '--check']),
                               ('checks/docs-links.py', args.links_command)):
             run_step(name, command, worktree)
         return 'docs-only'

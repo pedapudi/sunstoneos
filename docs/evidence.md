@@ -44,7 +44,7 @@ tools/evidence.py add ENTRY_ID --subsystem gpu \
   --measure rtt_p50=104.458µs --measure jobs_per_s=9506jobs/s \
   --condition cpu_b=2002MHz --verdict passed \
   --prediction 'p50 near 104 µs: ...' --conclusion 'The measured p50 matches ...'
-tools/evidence.py sync        # regenerate the table in each status file
+tools/evidence.py table gpu   # inspect the runs in date order
 tools/evidence.py validate    # schema, queue agreement, claims
 ```
 
@@ -59,13 +59,13 @@ Other outcomes default to `failed`.
 
 ## Status files
 
-A status file holds, in this order:
+Start with what a developer can use today and what ran on a board. Distinguish
+source review, host tests, emulation and physical measurements. Describe the
+limits and outstanding work. Link to the subsystem log from the relevant
+capability or from an Evidence section. Keep predictions, image hashes and run
+details in the records. The validator checks every queue entry ID on a status
+page against the full set of records.
 
-1. The title, and `**Status: implemented.**` or `**Status: blocked.**`.
-2. An optional paragraph of at most six lines on what is implemented, and an optional `**Software evidence:** host, emulator, source.` line.
-3. One `**Board-qualified scope:**` paragraph of at most about ten lines: the inputs, operation and cleanup that a board result qualifies. Write exactly `None.` when no board result qualifies the subsystem.
-4. A table of capabilities with their status, key figure and a pointer to the evidence record or design.
-5. `## Open work`: a numbered list in priority order, one or two lines each.
-6. `## Evidence`: a pointer to the records and the table between the `evidence-table` markers, which `tools/evidence.py sync` generates.
-
-A status file holds only the present state. Conclusions, predictions and run narratives live in the records. Sections that other documents link to keep their own scope paragraph. Do not write queue entry IDs, hashes, image README paths or measured tables in a status file; the table and the records carry them. A status file may cite an entry ID only if a record exists for it, and `checks/evidence-records.py` fails on a cited entry without a record or on a stale table. The layout of the prose is not checked beyond the title, the status line and the scope paragraph.
+To compare dates, outcomes and measurements, run `tools/evidence.py table gpu`.
+Replace `gpu` with the log filename without `.jsonl`. Open the corresponding
+JSON line for the test conditions and the reason behind a verdict.

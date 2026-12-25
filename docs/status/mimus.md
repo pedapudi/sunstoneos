@@ -100,35 +100,5 @@ results and graph accuracy scope.
 
 ## Evidence
 
-The table indexes retained board results. The acceptance summary reports
+[Board records](../evidence/mimus.jsonl) include the conditions of each run. The acceptance summary reports
 92.670 ms as the upper median of six pacing runs.
-
-<!-- evidence-table:begin -->
-23 records in `docs/evidence/mimus.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `mimus-acceptance-summary` |  |  | `` | returned | passed | recorded_samples 57440 samples, frames 90 frames, recorded_compute 135.673 ms, compute_limit 179.5 ms, paced_sessions 6 sessions, paced_compute_median 92.67 ms |
-| `1793516356151336408-cac6790a` | 2026-11-01 | 3-1 | `3f94df4af6e2` | returned | passed | run_total 69.532 s, compute 135673 µs, total 135715 µs, load_and_pack 92095 µs, frames 90 frames |
-| `1793560017211439012-ff8c6091` | 2026-11-01 | 3-1 | `d789333c6090` | returned | passed | run_total 71.663 s, compute 92585 µs, pacing_lateness_max 415 µs, thermal_slot_lateness_max 891 µs |
-| `1793560102532814944-02caa432` | 2026-11-01 | 3-1 | `d789333c6090` | returned | passed | run_total 71.563 s, compute 92670 µs, pacing_lateness_max 932 µs, thermal_slot_lateness_max 887 µs |
-| `1793560276720214904-91d5e0c3` | 2026-11-01 | 3-1 | `d789333c6090` | returned | passed | run_total 73.642 s, compute 92703 µs, pacing_lateness_max 388 µs, thermal_slot_lateness_max 889 µs |
-| `1793560482537824782-7589f457` | 2026-11-01 | 3-1 | `d789333c6090` | returned | passed | run_total 71.887 s, compute 92607 µs, pacing_lateness_max 415 µs, thermal_slot_lateness_max 903 µs |
-| `1793560555177262469-0e251bd4` | 2026-11-01 | 3-1 | `d789333c6090` | returned | passed | run_total 71.501 s, compute 92719 µs, pacing_lateness_max 910 µs, thermal_slot_lateness_max 885 µs |
-| `1793560636888545789-06c0bafb` | 2026-11-01 | 3-1 | `d789333c6090` | returned | passed | run_total 71.773 s, compute 92610 µs, pacing_lateness_max 901 µs, thermal_slot_lateness_max 901 µs |
-| `1794107014170351336-e7854a09` | 2026-11-08 | 3-1 | `6d666ea47bfd` | returned | passed | run_total 78.613 s, frames 512 frames, compute_time 599368 µs, load_time 93800 µs, front_end_time 9257 µs, subsampling_time 161016 µs, attention_time 240826 µs, convolution_module_time 74647 µs, feed_forward_time 96971 µs, layer_norm_time 3205 µs, residual_time 13797 µs, head_time 9368 µs, punctuation_time 1476 µs, arena_peak 4.05778e+06 bytes |
-| `1796900382122344860-b31aa1b4` | 2026-12-10 | 3-3 | `ecabefbb633d` | returned | passed | run_total 49.231 s, a76_us_per_frame 6.72, a55_us_per_frame 29.4, integer_split_a55_range 4831 µs, integer_split_a76_range 3588 µs, log_mel_split_longest 4095 µs, log_mel_split_shortest 4059 µs, front_end_frames 4149 µs, compute_time 594757 µs |
-| `1796900479423934850-1cde1487` | 2026-12-10 | 3-1 | `9f2c3a353580` | returned | passed | run_total 49.016 s, front_end_frames 4120 µs, front_end_time 5550 µs, compute_time 595937 µs |
-| `1797902255518035161-46867fda` | 2026-12-21 | 3-1 | `447c39ae8b85` | returned | passed | run_total 51.106 s, audio 20.46 s, frames 512 frames, total 537503 µs, compute_time 537444 µs, load 184639 µs, realtime_factor 0.026271 x |
-| `1797902432757661475-e1094001` | 2026-12-21 | 3-1 | `7dd440ba2754` | returned | passed | run_total 82.767 s, audio 20.46 s, frames 512 frames, total 249680 µs, compute_time 249619 µs, load 184693 µs, npu_prepare 43661 µs, native_setup 2055 µs, jobs 772 jobs, copy_step 58004 µs, copy 72405 µs, tables 41741 µs, job_time 144163 µs, realtime_factor 0.012203 x |
-| `1797902540945539507-da3233bb` | 2026-12-21 | 3-1 | `dfcda9f69b9b` | returned | passed | run_total 82.943 s, audio 20.46 s, frames 512 frames, total 249051 µs, compute_time 248991 µs, load 184586 µs, npu_prepare 43352 µs, native_setup 2054 µs, jobs 772 jobs, copy_step 58038 µs, copy 72197 µs, tables 36124 µs, job_time 148807 µs, realtime_factor 0.012173 x |
-| `1797902839046937469-d62f16fa` | 2026-12-21 | 3-1 | `bd708822f279` | returned | passed | run_total 55.379 s, audio 20.46 s, frames 512 frames, total 4.83465e+06 µs, compute_time 4.83459e+06 µs, load 184670 µs, realtime_factor 0.236298 x, gpu_jobs 336 jobs |
-| `1797917407238779442-fcf738b1` | 2026-12-21 | 3-1 | `21b458a7565b` | returned | passed | run_total 82.632 s, audio 20.46 s, frames 512 frames, total 249164 µs, compute_time 249102 µs, load 184593 µs, npu_prepare 43684 µs, native_setup 2053 µs, jobs 772, copy_step 57895 µs |
-| `1797920291857289479-556b2ffc` | 2026-12-21 | 3-1 | `64d5a0425d2f` | returned | passed | run_total 113.831 s, load 184613 µs, short 42006 µs, long 249046 µs, elapsed 30.2184 s, short_repeats 104, long_repeats 104, worker_jobs 124384, delays 3860, last_npu_jobs 772 |
-| `1797922275709117299-090b2107` | 2026-12-21 | 3-1 | `64d5a0425d2f` | returned | passed | run_total 84.827 s, load 184553 µs, warmup 42016 µs, total 737111 µs, compute 737037 µs, samples 654720, frames 1024, jobs 2568, sub_values 180224, arena 1.02565e+07 bytes, step_copy 274745 µs |
-| `1797953158711389553-1f283838` | 2026-12-22 | 3-1 | `ca5099cf99cb` | returned | passed | run_total 55.526 s, audio 20.46 s, total 4839.91 ms, load 184.65 ms, cpu_check 2826.07 ms, queue_wait 1538.2 ms, kick_to_done 1671.84 ms, consumed_jobs 336, consumed_rows 109552, fallback_rows 0 |
-| `1797953518701985775-39156f2d` | 2026-12-22 | 3-1 | `e962e4e0427f` | returned | passed | run_total 71.807 s, clips 32, audio 260.504 s, load 184.694 ms, total 6456.27 ms, compute 6454.99 ms, warm_rtf 0.024784, max_clip_rtf 0.029134, formatted_matches 32 |
-| `1797953611418798776-2e61db15` | 2026-12-22 | 3-1 | `39a8de55d388` | returned | failed | run_total 100.04 s, clips 32, audio 260.504 s, load 184.651 ms, total 3428.2 ms, compute 3426.95 ms, warm_rtf 0.01316, max_clip_rtf 0.017867, npu_jobs 9858, subsample_values 1.14963e+06, formatted_matches 27 |
-| `1797953739886818932-393459e1` | 2026-12-22 | 3-1 | `05b7e6b5e8df` | returned | passed | run_total 53.493 s, audio 20.46 s, total 2662.68 ms, load 184.613 ms, cpu_check 656.125 ms, queue_wait 1529.3 ms, kick_to_done 1663.62 ms, consumed_jobs 336, consumed_rows 109552, fallback_rows 0 |
-| `1797957574363338335-91fe3ed6` | 2026-12-22 | 3-1 | `339b01de840f` | returned | failed | run_total 100.722 s, clips 32, audio 260.504 s, load 184.638 ms, total 3417.01 ms, compute 3415.75 ms, warm_rtf 0.013117, max_clip_rtf 0.017829, npu_jobs 9858, subsample_values 1.14963e+06, formatted_matches 27, npu_matches 32, step_copy 468.591 ms |
-<!-- evidence-table:end -->

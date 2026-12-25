@@ -63,13 +63,3 @@ split for valid input with sufficient storage.
 
 Board results with a queue entry are records in `docs/evidence/cpu-topology.jsonl`.
 Add a record with `tools/evidence.py add`.
-
-<!-- evidence-table:begin -->
-3 records in `docs/evidence/cpu-topology.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `cpu-topology-cpu-return-observation-missing` |  |  | `` | returned | failed |  |
-| `1793576407894634321-03a919d6` | 2026-11-01 | 3-1 | `8d341cfc3f36` | result-mismatch | failed | run_total 120.97 s |
-| `1793577150613173047-15e57e89` | 2026-11-01 | 3-1 | `37d659bd2dc9` | returned | passed | run_total 121.342 s |
-<!-- evidence-table:end -->

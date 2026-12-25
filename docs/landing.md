@@ -35,8 +35,7 @@ a source into the documentation tree still checks the deleted source.
 
 - **Documentation only.** This covers `docs/**` including evidence records,
   the root `README.md` and `AGENTS.md`, and `.agents/skills/*/SKILL.md`.
-  The tool runs `tools/evidence.py validate`, `tools/evidence.py sync --check`
-  and `checks/docs-links.py` in the worker checkout. It records `docs-only`.
+  The tool runs `tools/evidence.py validate` and `checks/docs-links.py` in the worker checkout. It records `docs-only`.
   Other Markdown files can be build inputs and take the code path.
 - **Anything else.** The tool first runs `checks/docs-links.py` on the merged tree.
   Links cross files, so a heading renamed in a changed file can break a link in an
@@ -243,10 +242,8 @@ repository.
 
 `.gitattributes` marks `docs/evidence/*.jsonl` with `merge=union`. Each log is
 append-only, so branches that add different records merge into a log containing
-both. The status files use the `evidence-status` merge driver when it is
-[configured in Git](validation.md#install-the-status-evidence-merge-driver). It merges the prose and regenerates the
-table from both sides' rows. After resolving a prose conflict, run
-`tools/evidence.py sync` and `tools/evidence.py validate` on the merged tree.
+both. Git merges status prose normally. Resolve any conflicting claims against
+the [records](evidence.md) and run `tools/evidence.py validate` on the merged tree.
 
 ## The gate slots
 

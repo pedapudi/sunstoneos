@@ -31,13 +31,3 @@ prewait is off by default. [Port implementation](../../patches/freertos-smp-c.pa
 ## Evidence
 
 Board results with a queue entry are records in `docs/evidence/scheduler-locks.jsonl`, added with `tools/evidence.py add`.
-
-<!-- evidence-table:begin -->
-3 records in `docs/evidence/scheduler-locks.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `1793575947324491365-4f50a160` | 2026-11-01 | 3-1 | `5f9682c53286` | returned | passed | run_total 171.586 s, task_lock_wait_max 137.625 µs, masking_max 127.667 µs, loaded_wake_max 180.167 µs, loaded_wake_p99_max 159.958 µs |
-| `1793576137408460593-a3232b16` | 2026-11-01 | 3-1 | `01b015b859b8` | returned | passed | run_total 171.872 s, task_lock_wait_max 29.625 µs, masking_max 33.792 µs, loaded_wake_max 126.083 µs, loaded_wake_p99_max 117.292 µs |
-| `1793576768527805851-5709adc9` | 2026-11-01 | 3-1 | `2c928eebe120` | returned | passed | run_total 173.877 s, task_lock_wait_max 32.5 µs, masking_max 38.458 µs, loaded_wake_max 116.667 µs, loaded_wake_p99_max 117.292 µs |
-<!-- evidence-table:end -->

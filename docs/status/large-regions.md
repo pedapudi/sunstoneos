@@ -57,16 +57,3 @@ release. Device-owned application buffers are released by their class.
 [Memory and DMA](../evidence/memory-dma.jsonl) ·
 [Storage](../evidence/storage.jsonl) ·
 [Large regions](../evidence/large-regions.jsonl)
-
-<!-- evidence-table:begin -->
-6 records in `docs/evidence/large-regions.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `large-regions-host-qemu` |  |  | `` | not-run | passed | task_switch_qemu_same_space 289.16 ticks, task_switch_qemu_ttbr0_write 289.34 ticks, hook_instructions_no_space 6 instructions, hook_instructions_space 20 instructions |
-| `large-regions-table-read-defect` |  |  | `` | returned | failed |  |
-| `1793752782443510918-71e48d74` | 2026-11-04 | 3-1 | `2b7e0a643f3e` | returned | passed | run_total 96.072 s, jobs 768, open_time 285.2 ms, published_pool_bytes 3.35544e+07 B, guard_differing_words 0, return_walk_core0 466 ms, return_walk_core6 372 ms |
-| `1793752905870906415-8ee3b298` | 2026-11-04 | 3-1 | `2b7e0a643f3e` | returned | passed | run_total 96.108 s, jobs 768, open_time 284.2 ms, published_pool_bytes 3.35544e+07 B, guard_differing_words 0, return_walk_core0 462 ms, return_walk_core6 371 ms |
-| `1793753010853111400-91014eb3` | 2026-11-04 | 3-1 | `2b7e0a643f3e` | returned | inconclusive | run_total 95.812 s, jobs 768, return_walk_core0 227 ms, return_walk_core6 185 ms |
-| `1793758036160485351-c9fae9df` | 2026-11-04 | 3-1 | `5d157656719f` | returned | passed | run_total 103.864 s, jobs 768, open_time 285.3 ms, published_pool_bytes 3.35544e+07 B, sweep_core0 0.127 ms, sweep_a55_secondary 0.018 ms, sweep_a76 2.494 ms, range_walk_checks 1.5 ms |
-<!-- evidence-table:end -->

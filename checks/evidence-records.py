@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check tools/evidence.py: the committed records and status claims are valid, and a malformed record, a stale table and an uncited entry are refused."""
+"""Check tools/evidence.py: the committed records and status claims are valid, and malformed records and unrecorded citations are refused."""
 import argparse
 import importlib.util
 import json
@@ -21,10 +21,7 @@ class Check(unittest.TestCase):
             raise RuntimeError('The fixture requires a new --output directory.')
         self.root = Path(tempfile.mkdtemp(prefix='evidence-', dir=self.output_root))
         (self.root / 'docs').mkdir()
-        for source in (ROOT / 'docs/status').glob('*.md'):
-            destination = self.root / 'docs/status' / source.name
-            destination.parent.mkdir(exist_ok=True)
-            destination.write_bytes(source.read_bytes())
+        (self.root / 'docs/status').mkdir()
 
     def test_queue_verdict(self):
         run = self.root / 'entries' / 'fixture' / 'run'
@@ -49,7 +46,7 @@ class Check(unittest.TestCase):
         queue = evidence.DEFAULT_QUEUE if evidence.DEFAULT_QUEUE.exists() else None
         self.assertEqual(evidence.validate_records(ROOT, queue), [])
         self.assertEqual(evidence.claim_problems(ROOT), [])
-        # The same checks reject a malformed record, a stale table and an uncited entry.
+        # The same checks reject malformed records and unrecorded citations.
         (self.root / 'docs/evidence').mkdir()
         (self.root / 'docs/evidence/schema.json').write_bytes((ROOT / 'docs/evidence/schema.json').read_bytes())
         good = {'id': 'fixture-1', 'subsystem': 'cpu', 'hypothesis': 'h', 'outcome': 'returned',
@@ -65,19 +62,13 @@ class Check(unittest.TestCase):
         self.assertTrue(any('measurements[0].name' in item for item in problems), problems)
         self.assertTrue(any('duplicate id' in item for item in problems), problems)
         status = self.root / 'docs/status/cpu.md'
-        status.write_text('# CPU\n\n**Status: implemented.**\n\n**Board-qualified scope:** None.\n\n'
-                          + evidence.render_block('cpu', [good]) + '\n')
+        good['entry_id'] = '1793513595977482947-679bf1ea'
         records.write_text(json.dumps(good) + '\n')
-
-        def cpu_problems():
-            # The fixture copies every status file but only the CPU records.
-            return [item for item in evidence.claim_problems(self.root) if item.startswith('docs/status/cpu.md')]
-
-        self.assertEqual(cpu_problems(), [])
-        status.write_text(status.read_text().replace('fixture-1', 'fixture-9'))
-        self.assertTrue(any('does not match' in item for item in cpu_problems()))
-        status.write_text(status.read_text().replace('fixture-9', 'fixture-1') + 'Cites 1793513595977482947-679bf1ea.\n')
-        self.assertTrue(any('no evidence record' in item for item in cpu_problems()))
+        self.assertIn('| `fixture-1` |  |  | `` | returned | passed | rtt_p50 1.5 us |', evidence.table([good]))
+        status.write_text(f"# CPU\n\nSee run {good['entry_id']}.\n")
+        self.assertEqual(evidence.claim_problems(self.root), [])
+        status.write_text('# CPU\n\nSee run 1793513595977482947-679bf1eb.\n')
+        self.assertTrue(any('no evidence record' in item for item in evidence.claim_problems(self.root)))
 
 
 if __name__ == '__main__':

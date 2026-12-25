@@ -54,12 +54,3 @@ physical evidence. [USB status](usb.md),
 ## Evidence
 
 Board results with a queue entry are records in `docs/evidence/device-classes.jsonl`, added with `tools/evidence.py add`.
-
-<!-- evidence-table:begin -->
-2 records in `docs/evidence/device-classes.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `device-classes-host-checks` | 2026-11-01 |  | `` | not-run | passed | mutated_edids_sanitized 20000 edids, edid_blocks_parser_max 8 blocks, edid_blocks_hdmi_transport 4 blocks, dp_result_bytes 256 bytes, innolux_refused_mode 56.9 MHz, lg_refused_lines 1280 lines |
-| `device-classes-physical-measurements` | 2026-11-02 |  | `` | not-run | inconclusive |  |
-<!-- evidence-table:end -->

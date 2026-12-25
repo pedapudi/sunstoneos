@@ -689,5 +689,4 @@ for slot, sec in (('A', 8192), ('B', 16384)):
 
 6. Record each board run's evidence in `docs/evidence/dram-training-restore.jsonl`
    (card boots) and `docs/evidence/storage.jsonl` (captures and writes) with
-   `tools/evidence.py add`, then sync and validate with `tools/evidence.py sync`
-   and `tools/evidence.py validate`.
+   `tools/evidence.py add`, then run `tools/evidence.py validate`.

@@ -82,14 +82,3 @@ recovery remain open.
 
 Board results are records in `docs/evidence/cpu.jsonl`. Add a record with
 `tools/evidence.py add`.
-
-<!-- evidence-table:begin -->
-4 records in `docs/evidence/cpu.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `1793513595977482947-679bf1ea` | 2026-11-01 | 3-3 | `ad25bc86d871` | returned | passed | run_total 69.236 s |
-| `1793563765178868625-47ea9df5` | 2026-11-01 | 3-1 | `3baaace90784` | returned | passed | run_total 10.599 s |
-| `1793563856677556459-2fc4fcf6` | 2026-11-01 | 3-1 | `61d3d9582ec9` | returned | passed | run_total 10.995 s |
-| `1793563904446986983-31e882d1` | 2026-11-01 | 3-1 | `3baaace90784` | returned | passed | run_total 10.524 s |
-<!-- evidence-table:end -->

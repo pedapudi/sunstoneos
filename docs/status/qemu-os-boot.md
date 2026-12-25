@@ -45,12 +45,3 @@ slot count from each image's linked code.
 ## Evidence
 
 The evidence records describe emulator cases and their scope.
-
-<!-- evidence-table:begin -->
-2 records in `docs/evidence/qemu-os-boot.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `qemu-os-boot-cases` | 2026-11-01 |  | `` | not-run | passed | check_duration 8 s, zero_deadline_failure_code 1879 code, sensor_late_answer 900 ms, sensor_lost_timeout 5 s, service_fault_report_bound 1 s, resident_watchdog 4 s, transport_stall_after_ready 100 ms, usb_ready_delay 30 ms, stall_status 5 |
-| `qemu-os-boot-unmodeled-applications` | 2026-11-01 |  | `` | not-run | inconclusive |  |
-<!-- evidence-table:end -->

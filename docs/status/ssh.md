@@ -77,26 +77,3 @@ link. [SSH records](../evidence/ssh.jsonl)
 ## Evidence
 
 Board results are records in `docs/evidence/ssh.jsonl`; add one with `tools/evidence.py add`.
-
-<!-- evidence-table:begin -->
-16 records in `docs/evidence/ssh.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `1796904850797253630-fc4d1d37` | 2026-12-10 | 3-1 | `b384354451b7` | returned | failed | run_total 71.856 s, host_checks_passed 9 checks, announce_wait 23 s |
-| `1796905281004011131-f1eb80bf` | 2026-12-10 | 3-1 | `5b59bd7980b5` | returned | passed | run_total 75.656 s, host_checks_passed 9 checks, announce_wait 23 s, exec_max 0.121 s, cat_1mib 1.581 s |
-| `1796908960926201247-bf556749` | 2026-12-10 | 3-1 | `afe7db2d4d91` | returned | passed | run_total 74.539 s, host_to_board_8mib 15.49 Mbit/s, board_to_host_8mib 15.64 Mbit/s, transfer_8mib 4.458 s |
-| `1796910268155817421-69b91919` | 2026-12-10 | 3-1 | `fd45ec0f7140` | returned | passed | run_total 70.98 s, host_checks_passed 13 checks, relay_8mib 3.558 s, relay_rate 18.86 Mbit/s, relay_runs 4 runs, relay_ended 2 runs, relay_interrupted 1 runs, relay_gone 1 runs, announce_wait 22.1 s |
-| `1796911405921688557-d415b13a` | 2026-12-10 | 3-1 | `4eed5e48623a` | returned | passed | run_total 71.406 s, host_checks_passed 13 checks, relay_8mib 3.113 s, relay_rate 21.56 Mbit/s, relay_runs 4 runs, relay_ended 2 runs, relay_interrupted 1 runs, relay_gone 1 runs, announce_wait 13.1 s |
-| `1796923041955210815-8690499c` | 2026-12-10 | 3-1 | `29cdf06ea3c4` | watchdog-reset | failed | run_total 72.661 s, host_checks_passed 9 checks, file_checks_passed 0 checks, announce_wait 25.656 s, exec_max 0.285 s, cat_1mib 1.197 s, storage_open_stage 6 |
-| `1796933733981983796-7dfdaa16` | 2026-12-10 | 3-1 | `72023a7b305d` | returned | passed | run_total 9.34 s, sectors_captured 33, identify 0.298954 s, card_clock 5e+07 Hz |
-| `1796933903029855829-07820eb8` | 2026-12-10 | 3-1 | `bb20719d1c1b` | watchdog-reset | failed | run_total 72.815 s, shell_exec_transport_checks_passed 9, file_checks_passed 0, launch 57.4557 s |
-| `1796934070729623401-ddbf7c47` | 2026-12-10 | 3-1 | `72023a7b305d` | returned | passed | run_total 9.088 s, sectors_captured 33 |
-| `1796934130526431253-490b262d` | 2026-12-10 | 3-1 | `8e6a90ac0538` | returned | passed | run_total 73.231 s, checks_passed 14, sftp_batch 5.356 s, cat_roundtrip 1.447 s |
-| `1796934231541466456-75b15ccd` | 2026-12-10 | 3-1 | `72023a7b305d` | returned | passed | run_total 9.093 s, sectors_captured 33 |
-| `1796934275711954849-e912fbc5` | 2026-12-10 | 3-1 | `8e6a90ac0538` | returned | passed | run_total 72.727 s, provision_sftp 0.386 s |
-| `1796934349554017020-f1aa6c02` | 2026-12-10 | 3-1 | `72023a7b305d` | returned | passed | run_total 9.782 s, sectors_captured 33 |
-| `1796934381847994134-a22291ca` | 2026-12-10 | 3-1 | `8e6a90ac0538` | returned | passed | run_total 72.446 s, identity_checks_passed 9 |
-| `1796934425095558933-f813d41a` | 2026-12-10 | 3-1 | `72023a7b305d` | returned | passed | run_total 11.307 s, sectors_captured 33 |
-| `1796934487359533122-f6cd0269` | 2026-12-10 | 3-1 | `8e6a90ac0538` | returned | passed | run_total 71.925 s, identity_checks_passed 3 |
-<!-- evidence-table:end -->

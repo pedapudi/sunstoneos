@@ -99,11 +99,4 @@ writes and missing readbacks. These checks use modeled registers and time.
   [legacy NVMe emulation](../evidence/pcie-nvme.jsonl) cover retired drivers
   and images.
 
-<!-- evidence-table:begin -->
-2 records in `docs/evidence/pcie.jsonl`; run `tools/evidence.py sync` to regenerate this table.
-
-| Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
-| --- | --- | --- | --- | --- | --- | --- |
-| `1797256041174670136-b2d50fa6` | 2026-12-14 | 3-3 | `288c8192ee24` | returned | failed | run_total 35.022 s, pll_lock 753 µs, open_status 0, attached 0, close_status 1 |
-| `1797926480718474396-ec97b147` | 2026-12-22 | 3-3 | `97b67bde53a3` | returned | passed | run_total 18.964 s, pll_lock 1523 µs, open 1105.12 ms, open_status 0, close_status 1, attached 0 |
-<!-- evidence-table:end -->
+[Run records](../evidence/pcie.jsonl)
