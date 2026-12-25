@@ -111,8 +111,14 @@ int main(void)
     assert(reg[15] == 8 && reg[0x60] == 4 && reg[5] == 8 && reg[17] == 8);
     assert(!memcmp(reg + 0x20, (uint8_t[8]){0}, 8));
     assert(!memcmp(reg + 0x28, (uint8_t[]){2,0xad,0}, 3));
-    assert(ss_mcp2515_write(&f) == 1 && ss_mcp2515_write(&f) == 0);
-    assert(!memcmp(reg + 0x31, (uint8_t[]){0x24,0x60,0,0,2,0x12,0xab}, 7));
+    uint64_t start = us;
+    assert(ss_mcp2515_write_until(&f, start) == SS_CAN_EXPIRED && us == start);
+    /* The load consumes 50 us. No request may follow at the deadline. */
+    assert(ss_mcp2515_write_until(&f, start + 50) == SS_CAN_EXPIRED);
+    assert(us == start + 50 && !reg[0x30] && ss_mcp2515_write_result() == -1);
+    f.data[0] = 0x34;
+    assert(ss_mcp2515_write_until(&f, us + 51) == 1 && ss_mcp2515_write(&f) == 0);
+    assert(!memcmp(reg + 0x31, (uint8_t[]){0x24,0x60,0,0,2,0x34,0xab}, 7));
     assert(ss_mcp2515_write_result() == 0);
     reg[0x30] = 0;
     reg[0x2c] = 4;

@@ -31,6 +31,11 @@ int ss_mcp2515_read(struct ss_can_frame *frame);
  * return 0 while busy and -1 on failure (including lost arbitration).
  * Bound the wait in the application. Close after a transport failure. */
 int ss_mcp2515_write(const struct ss_can_frame *frame);
+/* Same as write, with an absolute submission deadline (ss_counter_ticks()/24,
+ * UINT64_MAX for no expiry). Checks before loading and before requesting
+ * transmission. SS_CAN_EXPIRED leaves no result to collect for this frame.
+ * The deadline does not bound SPI completion or bus arbitration. */
+int ss_mcp2515_write_until(const struct ss_can_frame *frame, uint64_t deadline_us);
 int ss_mcp2515_write_result(void);
 
 /* With INT wired, drain reads and check any pending write result before

@@ -136,9 +136,10 @@ fail:
     return -1;
 }
 
-int ss_mcp2515_write(const struct ss_can_frame *f)
+int ss_mcp2515_write_until(const struct ss_can_frame *f, uint64_t deadline_us)
 {
     if (!device.ready || device.failed || device.listen || !ss_can_valid_tx(f, 0)) return -1;
+    if (deadline_us != UINT64_MAX && now_us() >= deadline_us) return SS_CAN_EXPIRED;
     if (device.pending) return 0;
     uint32_t sid = f->flags & SS_CAN_EXTENDED ? f->id >> 18 : f->id;
     uint8_t data[14] = {LOAD_TX0, sid >> 3, sid << 5, 0, 0, f->length};
@@ -153,9 +154,18 @@ int ss_mcp2515_write(const struct ss_can_frame *f)
         memcpy(data + n, f->data, f->length);
         n += f->length;
     }
-    if (!transfer(data, n, NULL, 0) || !transfer((uint8_t[]){SEND_TX0}, 1, NULL, 0)) return -1;
+    if (!transfer(data, n, NULL, 0)) return -1;
+    /* LOAD leaves TXREQ clear. If the SPI wait consumed the budget, the
+     * next write can replace TXB0 without aborting a transmission. */
+    if (deadline_us != UINT64_MAX && now_us() >= deadline_us) return SS_CAN_EXPIRED;
+    if (!transfer((uint8_t[]){SEND_TX0}, 1, NULL, 0)) return -1;
     device.pending = 1;
     return 1;
+}
+
+int ss_mcp2515_write(const struct ss_can_frame *f)
+{
+    return ss_mcp2515_write_until(f, UINT64_MAX);
 }
 
 int ss_mcp2515_write_result(void)
