@@ -127,22 +127,26 @@ static int ring_barrier(void *ctx, enum pvr_ccb_barrier kind)
 #endif
     return 1;
 }
-static int latch_fault(struct pvr_compute_queue *q, unsigned error, uint32_t input, unsigned line)
+/* Return the prior fault, or zero if this caller claimed it. The worker
+ * needs the cause even while the IRQ is still publishing the diagnostics
+ * through irq_error. Only a timeout can identify a guilty job. */
+static unsigned latch_fault(struct pvr_compute_queue *q, unsigned error, uint32_t input, unsigned line)
 {
-    unsigned unclaimed = 0;
-    if (!atomic_compare_exchange_strong_explicit(&q->fast.fault_claimed, &unclaimed, 1,
-            memory_order_acq_rel, memory_order_relaxed)) return 0;
+    unsigned prior = 0;
+    if (!atomic_compare_exchange_strong_explicit(&q->fast.fault_claimed, &prior, error,
+            memory_order_acq_rel, memory_order_relaxed)) return prior;
     q->fast.fault_observed = input;
     q->fast.fault_submitted = atomic_load_explicit(&q->fast.submitted, memory_order_acquire);
     q->fast.fault_line = line;
     atomic_store_explicit(&q->fast.irq_error, error, memory_order_release);
-    return 1;
+    return 0;
 }
 static int fast_fail(struct pvr_compute_queue *q, unsigned detail, uint32_t input, unsigned line)
 {
-    if (latch_fault(q, detail, input, line))
+    unsigned prior = latch_fault(q, detail, input, line);
+    if (!prior)
         pvr_gpu_crumb_fail(PVR_GPU_CRUMB_QUEUE, detail, line, input, PVR_GPU_CRUMB_HERE());
-    q->error = detail;
+    q->error = prior ? prior : detail;
     return GPU_QUEUE_FAULT;
 }
 #define FAST_FAIL(q, d, i) fast_fail((q), (d), (i), __LINE__)
@@ -828,8 +832,9 @@ int pvr_compute_fast_submit_probe(struct pvr_compute_queue *q, unsigned client,
  * carries its serial whether the worker or the collector saw it first. */
 static void missed_deadline(struct pvr_compute_queue *q, uint32_t serial, unsigned line)
 {
-    if (latch_fault(q, GPU_QUEUE_HANG, serial, line)) q->fast.guilty = serial;
-    q->error = GPU_QUEUE_HANG;
+    unsigned prior = latch_fault(q, GPU_QUEUE_HANG, serial, line);
+    if (!prior) q->fast.guilty = serial;
+    q->error = prior ? prior : GPU_QUEUE_HANG;
 }
 int pvr_compute_fast_collect(struct pvr_compute_queue *q, unsigned client, uint32_t serial,
     uint32_t sequence, struct gpu_queue_record *out)

@@ -380,7 +380,7 @@ static void late_batch(int isolated, int shutdown)
     assert(pvr_compute_fast_collect(&q, 0, 0, 0, &rec) == GPU_QUEUE_OK && rec.sequence == 50);
 }
 
-/* The IRQ publishes one microsecond before the poll reads the deadline. */
+/* The IRQ samples the timeline one microsecond before the poll reads the deadline. */
 static int interrupt_during_poll(void *ctx, uint64_t *out)
 {
     svc.config.job_now = mock_now_cb;
@@ -389,15 +389,21 @@ static int interrupt_during_poll(void *ctx, uint64_t *out)
     return mock_now_cb(ctx, out);
 }
 
-static void timely_interrupt(void)
+static void deadline_interrupt(int invalid)
 {
     setup_queue(GPU_QUEUE_ABI_GRID, 7);
     struct gpu_queue_job job = make_job(1, 0);
     uint32_t serial;
     assert(pvr_compute_fast_submit(&q, 0, &job, &serial) == GPU_QUEUE_OK);
-    timeline_word = serial;
+    timeline_word = serial + invalid;
     mock_now = entries[0].deadline - 1;
     svc.config.job_now = interrupt_during_poll;
+    if (invalid) {
+        /* A timeline fault must not turn into a recoverable timeout. */
+        assert(pvr_compute_fast_poll(&q) < 0 && q.fast.irq_error == GPU_QUEUE_TIMELINE);
+        assert(q.error == GPU_QUEUE_TIMELINE && !q.fast.guilty && q.fast.used == 1);
+        return;
+    }
     assert(pvr_compute_fast_poll(&q) == 0 && !q.owed && !q.fast.irq_error);
     struct gpu_queue_record rec;
     assert(pvr_compute_fast_collect(&q, 0, serial, 1, &rec) == GPU_QUEUE_OK);
@@ -428,7 +434,8 @@ static void last_fence(void)
 
 int main(void)
 {
-    timely_interrupt();
+    deadline_interrupt(0);
+    deadline_interrupt(1);
     last_fence();
     wait_during_restart();
     late_batch(0, 1);
