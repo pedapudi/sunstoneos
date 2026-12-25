@@ -24,20 +24,36 @@ is read-only, the claim checks every queued file's SHA-256 again (entry.json fro
 fold_entry() remains for the entries made before and for copies made where linking failed.
 
   board_image_store.py fold [--queue DIR] [--apply]     fold every entry that is done (dry run without --apply)
+  board_image_store.py compact [--queue DIR] [--keep ID]... [--apply --expect SHA256]
+    Review the upload files, then repeat with the printed plan digest. Keep the runner idle during application.
   board_image_store.py verify [--queue DIR]             check every stored file against its name and count its links
 """
 import argparse
 import errno
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import stat
 import sys
 
 HELD = re.compile(r'(.*/)?(image\.(elf|bin)|input-\d+(\.bin|/.+))')     # an entry's image and input copies, by path
 STORE = 'images'
+TRANSFER = re.compile(r'(?:bundle/(?:segment-\d+|volume)|readback-\d+)\.bin')
+
+
+def transfer_success(result):
+    """Only normal returns with intact evidence can retire transient upload files."""
+    failures = ('quarantined', 'first_failure', 'failure_return', 'decoder_failures', 'decode_error',
+                'cleanup_failure', 'usb_vbus_cleanup_failure', 'transport_recovered', 'usb_health',
+                'usb_unresponsive', 'credential_may_remain', 'card_recovery_flag', 'dram_restored')
+    decoded = result.get('decoded')
+    return (result.get('outcome') == 'returned' and result.get('normal_return') is True
+            and result.get('dram_mode') != 'preserved' and not any(result.get(k) for k in failures)
+            and not (isinstance(decoded, dict) and decoded.get('passed') is False))
 
 
 class StoreMismatch(RuntimeError):
@@ -190,12 +206,176 @@ def verify_store(queue):
     return files, size, unreferenced, bad
 
 
+def protected(queue, keep):
+    """An archived run can still be needed by the release rules or to investigate a rejected prediction."""
+    state = json.loads((queue / 'state.json').read_text())
+    if state['jobs'] or state['pauses']:
+        raise SystemExit('compact requires an idle queue with no paused ports')
+    ids = set(keep) | {job['id'] for job in state['history']}
+    evidence = Path(__file__).resolve().parents[1] / 'docs/evidence'
+    if not (evidence / 'schema.json').is_file():
+        raise SystemExit('missing repository evidence records')
+    for path in evidence.glob('*.jsonl'):
+        for line in path.read_text().splitlines():
+            record = json.loads(line)
+            if record.get('entry_id') and record.get('verdict') != 'passed':
+                ids.add(record['entry_id'])
+    return ids
+
+
+def identity(path, *, shared=False):
+    s = path.lstat()
+    unsafe = s.st_mode & 0o222 if shared else s.st_nlink != 1
+    if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid() or unsafe:
+        raise StoreMismatch(f'unexpected owner, mode or links at {path}')
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_blocks * 512
+
+
+def retained_sources(entry, job, verified):
+    """Image and input bytes must still be available after their generated copies go."""
+    names = {n: v for n, v in job['frozen'].items() if n == 'image.elf' or n.startswith('input-')}
+    if names.get('image.elf') != job['image_sha256'] or len(names) != 1 + len(job['options'].get('input') or []):
+        return
+    stamps = {}
+    for name, value in names.items():
+        path = entry / name
+        if not path.is_relative_to(entry) or path.resolve() != path:
+            return
+        stamp = identity(path, shared=True)
+        if stamp not in verified:
+            verified[stamp] = digest(path)
+        if verified[stamp] != value:
+            return
+        stamps[name] = stamp
+    return stamps
+
+
+def historical_transfers(entry, verified):
+    """Select generated uploads and readbacks that match a local upload."""
+    run = entry / 'run'
+    bundle = run / 'bundle'
+    if not bundle.is_dir() or bundle.resolve() != bundle or os.path.lexists(run / 'transfers.json'):
+        return
+    records = (entry / 'entry.json', run / 'result.json')
+    if not all(path.is_file() for path in records):
+        return
+    stamps = [identity(path) for path in records]
+    job, result = (json.loads(path.read_text()) for path in records)
+    if (job.get('state') != 'done' or job['id'] != entry.name or job['directory'] != str(entry)
+            or job['result'] != result or not transfer_success(result) or result.get('dram_mode') != 'development'
+            or job['kind'] not in ('cpu-return', 'npu', 'gpu-return')
+            or any(job['options'].get(k) for k in ('storage_write', 'keep_transfers', 'preserve_dram'))
+            or job['image_sha256'] != result['image_sha256']):
+        return
+    inputs = retained_sources(entry, job, verified)
+    if not inputs:
+        return
+    # Readbacks from other paths (e.g. DRAM restoration) remain in place. A match must be byte-identical,
+    # even if the recorded run succeeded. Inputs and other bundle files are only comparison sources.
+    plan, copies = {}, set()
+    for path in sorted(bundle.glob('*.bin')):
+        if path.is_symlink() or not path.is_file():
+            continue
+        name = 'bundle/' + path.name
+        generated = TRANSFER.fullmatch(name)
+        stamp = identity(path) if generated else None
+        value = digest(path)
+        copies.add(value)
+        if generated:
+            plan[name] = (stamp, value)
+    for path in sorted(run.glob('readback-*.bin')):
+        if TRANSFER.fullmatch(path.name):
+            stamp = identity(path)
+            value = digest(path)
+            if value in copies:
+                plan[path.name] = (stamp, value)
+    if plan:
+        return stamps, inputs, plan
+
+
+def retire_transfers(entry, stamps, inputs, files, remove_file):
+    run = entry / 'run'
+    if (run / 'bundle').resolve() != run / 'bundle' or stamps != [identity(entry / 'entry.json'), identity(run / 'result.json')]:
+        raise StoreMismatch(f'changed queue records at {entry}')
+    for name, stamp in inputs.items():
+        path = entry / name
+        if path.resolve() != path or identity(path, shared=True) != stamp:
+            raise StoreMismatch(f'changed frozen input at {path}')
+    receipt = {name: {'sha256': value, 'bytes': stamp[2]} for name, (stamp, value) in files.items()}
+    # Publish the receipt before unlinking any bytes. A crash can leave extra files, never an unrecorded removal.
+    with (run / 'transfers.json').open('x') as output:
+        json.dump(receipt, output, sort_keys=True)
+        output.flush()
+        os.fsync(output.fileno())
+    for folder in (run, run / 'bundle'):
+        fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if folder == run:
+                os.fsync(fd)
+            for name, (stamp, _) in files.items():
+                path = run / name
+                if path.parent != folder:
+                    continue
+                current = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+                if identity(path) != stamp or not os.path.samestat(path.lstat(), current):
+                    raise StoreMismatch(f'changed transfer at {path}')
+                remove_file(fd, path.name)
+        finally:
+            os.close(fd)
+
+
+def compact_queue(queue, keep=(), expect=None):
+    """Print a reviewable plan. Apply only an identical selection, while submissions and the runner are idle."""
+    queue = Path(queue).absolute()
+    entries = queue / 'entries'
+    if entries.resolve() != entries or not entries.is_dir():
+        raise SystemExit('expected a queue directory without symlinks')
+    if set(keep) - set(os.listdir(entries)):
+        raise SystemExit('unknown --keep ID')
+    ignored = protected(queue, keep)
+    plan, verified = {}, {}
+    for entry in sorted(entries.iterdir()):
+        if entry.name in ignored or not re.fullmatch(r'[0-9]+-[a-f0-9]{8}', entry.name):
+            continue
+        record = historical_transfers(entry, verified)
+        if record:
+            plan[entry.name] = record
+    fingerprint = hashlib.sha256(json.dumps(plan, sort_keys=True).encode()).hexdigest()
+    size = sum(stamp[-1] for _, _, files in plan.values() for stamp, _ in files.values())
+    if expect is None:
+        for identifier, (_, _, files) in plan.items():
+            print(identifier, ' '.join(files))
+    else:
+        if expect != fingerprint:
+            raise SystemExit('compact plan changed. Review a new dry run.')
+        remove_file = runpy.run_path(str(Path(__file__).with_name('clean-generated.py')))['remove_file']
+        with (queue / 'admission.lock').open('rb') as admission, (queue / 'queue.lock').open('rb') as lock:
+            for handle in (admission, lock):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if protected(queue, keep).intersection(plan):
+                raise SystemExit('queue history changed. Review a new dry run.')
+            for identifier, record in plan.items():
+                retire_transfers(entries / identifier, *record, remove_file)
+    print('%s %d entries, %.3f GiB of transfers, plan %s' %
+          ('compacted' if expect else 'would compact', len(plan), size / 2**30, fingerprint))
+    return fingerprint
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('mode', choices=('fold', 'verify'))
+    parser.add_argument('mode', choices=('fold', 'verify', 'compact'))
     parser.add_argument('--queue', type=Path, default=Path.home() / '.cache/sunstoneos/board-queue')
     parser.add_argument('--apply', action='store_true')
+    parser.add_argument('--keep', action='append', default=[], metavar='ID', help='keep the full entry when compacting')
+    parser.add_argument('--expect', metavar='SHA256', help='the reviewed compact plan digest')
     args = parser.parse_args(argv)
+    if args.mode == 'compact':
+        if args.apply != bool(args.expect):
+            parser.error('compact requires --apply and --expect together')
+        compact_queue(args.queue, args.keep, args.expect)
+        return 0
+    if args.keep or args.expect:
+        parser.error('--keep and --expect require compact')
     if args.mode == 'verify':
         files, size, unreferenced, bad = verify_store(args.queue)
         print('%d stored files, %.2f GB, %d referenced by no entry, %d that do not match their name or are writable%s'

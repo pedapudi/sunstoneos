@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import board_image_store as store
 
-CHECK_INPUTS = ['tools/board_image_store.py']
+CHECK_INPUTS = ['tools/board_image_store.py', 'tools/clean-generated.py']
 PLACES = ('image.elf', 'run/image.elf', 'run/bundle/image.elf', 'template/board/image.elf')
 
 
@@ -37,10 +37,62 @@ def snapshot(queue):
             for p in sorted((queue / 'entries').rglob('image.*')) if p.is_file()}
 
 
+def check_compact(queue):
+    entries = queue / 'entries'
+    entries.mkdir(parents=True)
+    for name in ('queue.lock', 'admission.lock'):
+        (queue / name).touch()
+    ids = [f'{i}-aaaaaaaa' for i in range(10)]
+    state = {'jobs': [], 'history': [{'id': ids[1]}], 'pauses': {}}
+    (queue / 'state.json').write_text(json.dumps(state))
+    for i, identifier in enumerate(ids):
+        entry = entries / identifier
+        run = entry / 'run'
+        (run / 'bundle').mkdir(parents=True)
+        image = store.place(entry / 'image.elf', b'ELF', queue / 'images')
+        result = {'image_sha256': image, 'outcome': 'returned', 'normal_return': True, 'dram_mode': 'development'}
+        result.update({2: {'decoder_failures': ['bad']}, 3: {'first_failure': {'site': 'USB'}},
+                       4: {'outcome': 'watchdog-reset'}, 5: {'decoded': {'passed': False}}}.get(i, {}))
+        job = {'id': identifier, 'state': 'done', 'directory': str(entry), 'result': result, 'kind': 'cpu-return',
+               'image_sha256': image, 'frozen': {'image.elf': image},
+               'options': {'storage_write': i == 6, 'keep_transfers': i == 7}}
+        if i == 8:
+            job['options']['input'] = ['missing.bin']
+        (entry / 'entry.json').write_text(json.dumps(job))
+        (run / 'result.json').write_text(json.dumps(result))
+        for path in ('bundle/segment-0.bin', 'bundle/volume.bin', 'readback-1.bin', 'output.bin'):
+            (run / path).write_bytes(b'same')
+        (run / 'readback-2.bin').write_bytes(b'different')
+
+    run = entries / ids[0] / 'run'
+    alias = run / 'bundle/segment-2.bin'
+    alias.symlink_to('../output.bin')
+    keep = [ids[-1]]
+    reviewed = store.compact_queue(queue, keep)
+    assert not (run / 'transfers.json').exists()
+    (run / 'bundle/volume.bin').write_bytes(b'changed')
+    try:
+        store.compact_queue(queue, keep, reviewed)
+        raise AssertionError('a stale plan was accepted')
+    except SystemExit as error:
+        assert 'plan changed' in str(error)
+    assert (run / 'readback-1.bin').exists() and not (run / 'transfers.json').exists()
+    plan = store.compact_queue(queue, keep)
+    assert store.main(['compact', '--queue', str(queue), '--apply', '--expect', plan, '--keep', keep[0]]) == 0
+    record = json.loads((run / 'transfers.json').read_text())
+    assert set(record) == {'bundle/segment-0.bin', 'bundle/volume.bin', 'readback-1.bin'}
+    assert record['bundle/volume.bin'] == {'sha256': hashlib.sha256(b'changed').hexdigest(), 'bytes': 7}
+    assert all(not (run / name).exists() for name in record)
+    assert (run / 'readback-2.bin').read_bytes() == b'different' and alias.read_bytes() == b'same'
+    assert all((entries / name / 'run/bundle/volume.bin').is_file() for name in ids[1:])
+    assert all((entries / name / 'image.elf').read_bytes() == b'ELF' for name in ids)
+    assert store.compact_queue(queue, keep) == hashlib.sha256(b'{}').hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--output', type=Path, required=True)
-    out = parser.parse_args().output
+    out = parser.parse_args().output.resolve()
     out.mkdir(parents=True)
     queue = out / 'queue'
     first, second = b'\x7fELF' + bytes(70000), b'\x7fELF' + b'\x01' * 50000
@@ -155,6 +207,8 @@ def main():
     assert all(os.path.samefile(entry / name, out / 'inputs/images' / (value + Path(name).suffix)) for name in inputs)
     assert all((entry / name).stat().st_nlink == 1 for name in others)
     passed.append('fold holds the inputs of every entry layout as links to the store and leaves the other files')
+    check_compact(out / 'compact')
+    passed.append('compact binds the reviewed paths and keeps failed, recent, pinned and unmatched evidence')
     for line in passed:
         print('PASS ' + line)
 
