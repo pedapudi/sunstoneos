@@ -16,7 +16,9 @@ An application opens a port with `ss_serial_open`, whose format names the mode, 
   for one writer. `ss_serial_rs485_write` reserves the UART from the initial
   idle check through the attempt to disable the driver. During this interval
   the service refuses close and competing writes. It waits for the final stop
-  bit before disabling the driver on success. The GPIO owner schedules a
+  bit before disabling the driver on success. The first interrupt timestamp,
+  frame format and divisor give the earliest useful time to check the
+  transmitter. Only the hardware empty flag proves completion. The GPIO owner schedules a
   return to low at the deadline even if the caller stalls. Interrupts arriving
   at or after the deadline skip transmit refills. A timeout can truncate a frame. Transceiver timing
   and peer replies still need a physical test.
@@ -36,6 +38,9 @@ An application opens a port with `ss_serial_open`, whose format names the mode, 
   ports and reports the first retained port and its failure at site `0x951`.
 - The interrupt handler wakes every task in `ss_serial_wait`, so the reader and
   writer can wait independently. Each task checks its own port after waking.
+  Without tracing, the first signal follows the first ring update. A second
+  signal covers additional bytes or errors. With tracing, the first signal
+  publishes the interrupt cause and the second completes the trace.
 - The receive trigger follows the baud rate as in the vendor driver (`sunxi-uart-ng-core.c`): one character at 9600 baud or below, half full above. The transmit trigger stays 0 because it acts only in programmable-THRE mode, which the board configuration leaves off.
 
 ## Host validation
@@ -80,7 +85,7 @@ Not measured: DMA request 16, pad electrical behavior, automatic flow control, a
 - **Divisor 1 takes 7.375 us a frame, not 6.667 us.** Single FIFO fills of 64 and 256 bytes (one write, no refill inside either) take 473.7 and 1889.6 us from arming to the TX-empty interrupt, a slope of 7.374 us a frame; the same slope shows in the 256-frame spacing of the TX-empty interrupts of a long transfer. Refill latency is therefore not the cause: a gap at each refill would leave the single fills at 6.667 us. Divisors 2 and above (750 kbaud and below) keep the programmed frame time within 0.2 percent. Measured with the system counter only: whether the divisor-1 line has a slower bit clock or an inter-frame gap of about 0.7 us, and what an external peer would see, needs the pad observed and has not been done. 750 kbaud is the highest setting whose frame time was confirmed.
 - **Byte-exact transfer.** Each transfer sends a pseudo-random sequence and the application recomputes it while reading the ring. The sweep (about 0.27 s of line time at each rate), 1 MiB on UART2 at 1.5 Mbaud, and 256 KiB at 1.5 Mbaud on S_UART0, on UART2 under load and on UART2 with load on every core all arrived complete and unchanged, with no ring drop and no line error.
 - **Throughput** is the payload over the time from arming the write to the interrupt that moved the last byte, against one byte per ten bit times. It is 99.8 to 100 percent of the line rate at 750 kbaud and below, and 90.1 percent of the programmed rate at 1.5 Mbaud, which is the frame time above: the line does not idle between TX FIFO refills.
-- **Wake latency** is the time from the system counter at the controller interrupt handler's entry to the counter read in the application task as `ss_serial_wait` returns, for the first interrupt event the task had not seen. The interrupt's own entry (GIC to handler) has no observable timestamp and is not in it. The handler wakes the reader as soon as the IIR read names a receive-data or timeout cause, before it drains the FIFO (`a733_uart_stream.c`, `early_wake` in `apps/os/serial.c`): the trace entry exists from then, with its ticks and cause, and the levels and byte counts fill in when the drain ends, when the reader is woken again. The reader processes the first bytes while the drain continues; the whole 127-byte burst is in the ring 88 us after its timeout interrupt (the drain costs about 0.65 us a byte, two register reads each), and a 31-byte burst on S_UART0 32 us after. The application ran on core 2 and the interrupt on core 0, the service core. Interrupt to reader wake, idle and under load:
+- **Wake latency** is the time from the system counter at the controller interrupt handler's entry to the counter read in the application task as `ss_serial_wait` returns, for the first interrupt event the task had not seen. The interrupt's own entry (GIC to handler) has no observable timestamp and is not in it. With tracing, the handler wakes the reader as soon as the IIR read names a receive-data or timeout cause, before it drains the FIFO (`a733_uart_stream.c`, `early_wake` in `apps/os/serial.c`): the trace entry exists from then, with its ticks and cause, and the levels and byte counts fill in when the drain ends, when the reader is woken again. In these traced runs the first wake can precede the first byte. The whole 127-byte burst is in the ring 88 us after its timeout interrupt (the drain costs about 0.65 us a byte, two register reads each), and a 31-byte burst on S_UART0 32 us after. The application ran on core 2 and the interrupt on core 0, the service core. Interrupt to reader wake, idle and under load:
 
 | Interrupt | Load | Samples | p50 | p99 | Maximum |
 | --- | --- | --- | --- | --- | --- |

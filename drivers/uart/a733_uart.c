@@ -224,6 +224,7 @@ static int service(struct a733_uart *u, struct a733_uart_byte *rx, size_t rn,
             uint8_t status = (uint8_t)(v & ERRORS);
             if (rs485) status |= (uint8_t)((data >> 8) & A733_UART_NINTH_BIT);
             rx[rec++] = (struct a733_uart_byte){(uint8_t)data, status};
+            if (rec == 1 && irq && u->first_rx) u->first_rx(u->hook_context, (uint8_t)data);
         }
         r->received = rec; r->errors |= errs; u->errors |= errs;
         if (!clock_ok(u)) return u->state;

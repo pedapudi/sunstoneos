@@ -14,21 +14,31 @@ static void stream_cause(void *context, unsigned cause)
     }
     if (s->early) s->early(s->early_context);
 }
-int a733_uart_stream_init(struct a733_uart_stream *s, struct a733_uart *uart, uint8_t *rx, uint32_t rx_bytes,
-                           struct a733_uart_byte *scratch, struct ss_serial_event *trace, uint32_t trace_events)
-{
-    if (!a733_uart_stream_rx_valid(rx_bytes)) return 0;
-    *s = (struct a733_uart_stream){.uart = uart, .rx = rx, .rx_bytes = rx_bytes, .scratch = scratch,
-                                   .trace = trace, .trace_events = trace_events, .early_index = A733_UART_STREAM_EARLY_NONE};
-    if (uart) { uart->cause_hook = stream_cause; uart->hook_context = s; }
-    return 1;
-}
 static void ring_put(struct a733_uart_stream *s, uint8_t byte)
 {
     const uint32_t head = atomic_load_explicit(&s->rx_head, memory_order_relaxed);
     if (head - atomic_load_explicit(&s->rx_tail, memory_order_acquire) >= s->rx_bytes) { ++s->rx_dropped; return; }
     s->rx[head % s->rx_bytes] = byte;
     atomic_store_explicit(&s->rx_head, head + 1, memory_order_release);
+}
+static void stream_first_rx(void *context, uint8_t byte)
+{
+    struct a733_uart_stream *s = context;
+    ring_put(s, byte);
+    if (s->early) s->early(s->early_context);
+}
+int a733_uart_stream_init(struct a733_uart_stream *s, struct a733_uart *uart, uint8_t *rx, uint32_t rx_bytes,
+                           struct a733_uart_byte *scratch, struct ss_serial_event *trace, uint32_t trace_events)
+{
+    if (!a733_uart_stream_rx_valid(rx_bytes)) return 0;
+    *s = (struct a733_uart_stream){.uart = uart, .rx = rx, .rx_bytes = rx_bytes, .scratch = scratch,
+                                   .trace = trace, .trace_events = trace_events, .early_index = A733_UART_STREAM_EARLY_NONE};
+    if (uart) {
+        uart->cause_hook = trace_events ? stream_cause : NULL;
+        uart->first_rx = trace_events ? NULL : stream_first_rx;
+        uart->hook_context = s;
+    }
+    return 1;
 }
 int a733_uart_stream_irq(struct a733_uart_stream *s, uint64_t ticks)
 {
@@ -47,7 +57,8 @@ int a733_uart_stream_irq(struct a733_uart_stream *s, uint64_t ticks)
     if (state != A733_UART_READY) return -1;
     if (r.cause == 1) { ++s->spurious; return 0; }
     ++s->interrupts; ++s->cause[r.cause & 15u];
-    for (size_t i = 0; i < r.received; ++i) ring_put(s, s->scratch[i].value);
+    const unsigned first = u->first_rx && r.received;
+    for (size_t i = first; i < r.received; ++i) ring_put(s, s->scratch[i].value);
     /* A write: the first handler that served it, the one that wrote its last byte, then the TX-empty interrupt. */
     if (mode == A733_STREAM_TX_SENDING || mode == A733_STREAM_TX_TAIL) {
         if (!s->tx_result.first_ticks) s->tx_result.first_ticks = ticks;
@@ -77,6 +88,9 @@ int a733_uart_stream_irq(struct a733_uart_stream *s, uint64_t ticks)
             atomic_store_explicit(&s->events, kept + 1, memory_order_release);
         } else atomic_fetch_add_explicit(&s->events_dropped, 1, memory_order_relaxed);
     }
+    /* A reader can empty the ring and register again during a long drain. */
+    if (!s->trace_events && (r.cause == 4 || r.cause == 12) && !r.errors)
+        return r.received > (s->early ? first : 0u);
     /* An untraced TX FIFO refill publishes no result. TX_TAIL still signals completion. */
     return mode != A733_STREAM_TX_SENDING || r.cause != 2 || r.received || r.errors || s->trace_events;
 }

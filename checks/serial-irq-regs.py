@@ -7,8 +7,8 @@ with -mgeneral-regs-only (the compile options of sunstone-os-settings in cmake/s
 restored for it. The check reads the disassembly of the linked ELF, walks the call graph from every handler present in the
 image through direct calls and tail calls, and fails on any instruction in a reached function that names a vector or FP
 register (v0..v31, q, d, s, b, h of those), an FP or SIMD mnemonic, or the FP control and status registers. Calls through a
-function pointer cannot be followed from the disassembly: the targets are the register and clock callbacks of serial.c, named
-below, and are added to the roots; any other indirect call in a reached function fails the check.
+function pointer have explicit roots for UART I/O, stream notifications and scheduler hooks. The check rejects indirect
+calls outside the listed callers.
 
 The default image keeps the FP save on interrupt entry; this check is the evidence that the serial handlers would not need it.
 
@@ -23,8 +23,8 @@ from pathlib import Path
 
 GATE_RUNS = [['--image', '{elf:ret-serial}', '--output', '{output}']]
 UNIT = '/apps/os/serial.c'
-# The callbacks serial.c hands the UART driver (static functions, called through the driver's ops table).
-CALLBACKS = ('uart_read', 'uart_write', 'uart_now')
+# The UART register callbacks, receive callbacks and the serial owner they wake.
+CALLBACKS = ('uart_read', 'uart_write', 'uart_now', 'stream_cause', 'stream_first_rx', 'early_wake')
 # Calls through a pointer in the reached set, and where each one goes.
 # - The UART driver reads and writes registers and the clock through its ops table (a733_uart_*, service and the helpers
 #   beside them); serial.c fills the table with uart_read, uart_write and uart_now, which are roots.
@@ -36,7 +36,7 @@ CALLBACKS = ('uart_read', 'uart_write', 'uart_now')
 #   ss_deadline_expire and ss_owner_drain receive from the scheduler loop (ssKernelExpired, ssKernelInspect). KERNEL_HOOKS names every function
 #   assigned there. They are roots, they must exist in the image (a renamed hook fails the check instead of dropping out of
 #   the walk), and their bodies are scanned like the rest. An indirect call from any other function fails.
-INDIRECT_DRIVER = ('a733_uart_', 'service', 'read_reg', 'write_reg', 'fifo_read', 'fifo_write', 'clock_ok')
+INDIRECT_DRIVER = ('stream_cause', 'stream_first_rx', 'a733_uart_', 'service', 'read_reg', 'write_reg', 'fifo_read', 'fifo_write', 'clock_ok')
 INDIRECT_KERNEL = ('ss_control_', 'ss_notification_apply', 'ss_owner_', 'ss_deadline_expire', 'consume', 'unlock')
 KERNEL_HOOKS = ('ssKernelControlPrepare', 'ssKernelControlPause', 'ssKernelApply', 'ssKernelControlDeferred', 'ssKernelDetach',
                 'ssKernelAdopt', 'ssKernelDrained', 'ssKernelRetired', 'ssKernelDispatch', 'ssKernelSGI', 'ssKernelPublishSGI',

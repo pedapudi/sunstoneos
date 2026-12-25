@@ -17,7 +17,8 @@
 #define SUNSTONE_BOARD_APPLICATION_PRIVATE_H
 
 #define pdFALSE 0
-#define portYIELD_FROM_ISR(x) ((void)(x))
+static unsigned yields, incoming, first_read, idle_queries, shift_delay;
+#define portYIELD_FROM_ISR(x) (yields += !!(x))
 static uint64_t clock_us,shift_until,enable_until;
 static int enabled,interrupt_fault,late_refill;
 static int retained_clock,retained_pins,mask_failure,mode_failure;
@@ -42,7 +43,15 @@ static int readied;
 static void os_service_ready(enum os_service s){(void)s;readied=1;}
 static unsigned wakes;
 static void os_application_serial_changed(void){++wakes;}
-static void os_application_serial_changed_from_isr(long *w){++wakes;*w=0;}
+static void os_application_serial_changed_from_isr(long *w)
+{
+    ++wakes;*w=0;
+    if(first_read){
+        uint8_t byte;
+        assert(ss_serial_read(2,&byte,1)==1 && byte==first_read);
+        first_read=0;*w=1;
+    }
+}
 #include "../apps/os/serial.c"
 
 static _Alignas(4096) StackType_t owner_stack[4096];
@@ -64,7 +73,7 @@ TaskHandle_t os_task_create_static_affinity_set(const void *space,TaskFunction_t
 int os_owner_register(struct os_owner *o,enum os_quiesce_owner who,enum os_service service)
 {assert(o==&owner&&who==OS_QUIESCE_SERIAL&&service==OS_SERVICE_SERIAL);return 1;}
 /* The owner's calls run in line. */
-int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner);return dispatch(op,arg);}
+int os_owner_call(struct os_owner *o,unsigned op,void *arg){assert(o==&owner);if(op==CALL_TX_IDLE)++idle_queries;return dispatch(op,arg);}
 /* The device owner's start, open and fault (apps/os/device-owner.c, checked by checks/device-owner.c): a service that has
  * reported a fault refuses every open, and is ready only after an open that succeeded. */
 static unsigned faults,fault_step;
@@ -109,9 +118,10 @@ uint32_t os_owner_rd(uintptr_t a)
     if(a==CCU)return 0xf8000000|79u<<16|79u<<8;
     if(a>=0x02502000&&a<0x02503000){
         unsigned off=a-0x02502000;
-        if(off==0x14)return clock_us<shift_until?0x20:0x60;
+        if(off==0 && incoming)return incoming--;
+        if(off==0x14)return (clock_us<shift_until?0x20:0x60)|!!incoming;
         if(off==0x7c)return 6;
-        if(off==0x80||off==0x84)return 0;
+        if(off==0x80||off==0x84)return off==0x84?incoming:0;
         if(off==0xa4)return *reg(a)&~4u;
     }
     return *reg(a);
@@ -166,7 +176,7 @@ void ss_serial_wait(uint32_t seen,uint32_t wait_us)
  if(atomic_load(&ports[2].stream.tx_state)==TX_DONE&&!interrupt_fault){
   assert(ss_serial_write_result(2,&(struct ss_serial_tx_result){0})==-1);
   assert(*reg(0x02502000)=='x');
-  shift_until=clock_us+40;
+  shift_until=clock_us+87+shift_delay;  /* ceil(10 bits * 16 * divisor 13 / 24 MHz) */
  }
 }
 int ss_sleep_until(uint64_t until){assert(enabled&&until>clock_us&&until<=enable_until);clock_us=until;return 1;}
@@ -248,6 +258,14 @@ int main(void)
   clock_us=1500;wakes=0;
   assert(expire_writes()==OS_NO_DEADLINE_US&&wakes==1&&ss_serial_write_result(2,&r)==1&&r.status==SS_SERIAL_TX_TIMEOUT);
   assert(ss_serial_write_result(2,&r)==-1);
+  /* Consume the first byte at the wake, before the next FIFO read. */
+  *reg(0x02502008)=12;incoming=first_read=1;wakes=yields=0;
+  os_serial_irq_uart2();
+  assert(!first_read && wakes==1 && yields==1 && !ss_serial_read(2,(uint8_t[1]){0},1));
+  *reg(0x02502008)=4;incoming=first_read=3;wakes=yields=0;
+  os_serial_irq_uart2();
+  uint8_t tail[2];
+  assert(!first_read && wakes==2 && yields==1 && ss_serial_read(2,tail,2)==2 && tail[0]==2 && tail[1]==1);
   /* Two FIFO loads and one empty interrupt produce one completion wake. */
   uint8_t data[257]={0};
   assert(ss_serial_write(2,data,sizeof data,5000)==1);
@@ -263,7 +281,12 @@ int main(void)
  reset_case(0);
  {const struct ss_serial_format f={115200,SS_SERIAL_NORMAL,8,0,2,SERIAL_SERVICE_RX_BYTES,0};
   assert(ss_serial_open(2,&f)==1);
-  assert(ss_serial_rs485_write(2,7,"x",1,500)==1&&!enabled&&clock_us==shift_until);
+  idle_queries=0;
+  assert(ss_serial_rs485_write(2,7,"x",1,500)==1&&!enabled&&clock_us==shift_until&&idle_queries==1);
+  /* If the shifter is still busy, the estimate alone must not release the driver. */
+  shift_delay=15;idle_queries=0;
+  assert(ss_serial_rs485_write(2,7,"x",1,500)==1&&!enabled&&clock_us>=shift_until&&idle_queries==2);
+  shift_delay=0;
   assert(ss_serial_rs485_write(2,7,"x",1,30)==-1&&!enabled&&clock_us==enable_until);
   assert(ss_serial_rs485_write(2,7,"x",1,500)==-1&&!enabled&&clock_us<shift_until);
   /* The serial owner is still busy when a second TX interrupt arrives at expiry. */

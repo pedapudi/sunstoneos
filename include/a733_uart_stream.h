@@ -27,9 +27,9 @@ struct a733_uart_stream {
     atomic_uint tx_state;
     struct ss_serial_tx_result tx_result;
     uint32_t interrupts, spurious, rx_dropped, cause[16];
-    /* Set by the owner after init. early runs from the interrupt as soon as a receive-data or character-timeout cause is
-     * known, before the FIFO drain: the owner wakes its reader there. The trace entry exists from then on with its ticks and
-     * cause; the levels and byte counts are filled when the drain ends, and the owner is woken again. */
+    /* Set by the owner after init. Traced streams signal the cause before the drain
+     * and the completed trace afterwards. Other streams signal the first ring
+     * update, then any further bytes or errors when the drain ends. */
     void (*early)(void *context);
     void *early_context;
     uint64_t entry_ticks;
@@ -45,7 +45,7 @@ static inline int a733_uart_stream_rx_valid(uint32_t bytes)
 int a733_uart_stream_init(struct a733_uart_stream *, struct a733_uart *, uint8_t *rx, uint32_t rx_bytes,
                            struct a733_uart_byte *scratch, struct ss_serial_event *trace, uint32_t trace_events);
 /* The controller interrupt, with the system counter in ticks (24 MHz) at entry; the driver's clock must be ticks / 24.
- * 1 wake the application, 0 no event to deliver (spurious or an untraced TX refill),
+ * 1 wake the application, 0 no further event to deliver,
  * -1 the driver faulted or refused (the port is to be retained). */
 int a733_uart_stream_irq(struct a733_uart_stream *, uint64_t ticks);
 /* Start a write of length bytes: arms the TX-empty interrupt, which writes the bytes and then reports the FIFO empty.

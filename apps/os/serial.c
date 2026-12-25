@@ -183,6 +183,16 @@ static void fail(struct port *p,unsigned step,uint32_t detail)
     atomic_store_explicit(&p->phase,FAULT,memory_order_release);
 }
 /* --- interrupt ------------------------------------------------------------------------------------------------------ */
+/* The first byte may already have readied a task on this core, even if
+ * the rest of the drain faults or has nothing left to report. */
+static void irq_end(struct port *p,int notify)
+{
+    BaseType_t woken=pdFALSE;
+    _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
+    if(notify)os_application_serial_changed_from_isr((long *)&woken);
+    if(p->yield){p->yield=0;woken=!pdFALSE;}
+    if(woken)portYIELD_FROM_ISR(woken);
+}
 /* An interrupt cause the stream could not serve retains the port: the line is masked, the first failure recorded and the
  * application woken. */
 static void isr_fault(struct port *p,int state)
@@ -193,12 +203,9 @@ static void isr_fault(struct port *p,int state)
     a733_uart_stream_write_end(&p->stream,SS_SERIAL_TX_FAULT);
     /* The owner reports the fault (report_faults). */
     os_owner_notify_from_isr(&owner);
-    BaseType_t woken=pdFALSE;
-    os_application_serial_changed_from_isr((long *)&woken);
-    portYIELD_FROM_ISR(woken);
+    irq_end(p,1);
 }
-/* A receive cause is known, the FIFO not yet drained: wake the reader now, so that its processing overlaps the drain (the
- * bytes reach the ring one at a time). The wake after the drain follows in irq(). */
+/* A trace entry or the first RX byte is visible while the drain continues. */
 static void early_wake(void *context)
 {
     struct port *p=context;
@@ -222,13 +229,8 @@ static void irq(unsigned n)
         a733_uart_stream_write_end(&p->stream,SS_SERIAL_TX_TIMEOUT);
     if(expired&&a733_uart_tx_irq(&p->uart,0,ticks/24u+CALL_US)!=A733_UART_READY){isr_fault(p,p->uart.state);return;}
     const int event=a733_uart_stream_irq(&p->stream,ticks);
-    if(event<0){p->yield=0;isr_fault(p,p->uart.state);return;}
-    if(!event&&!expired){p->yield=0;return;}
-    BaseType_t woken=pdFALSE;
-    _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
-    os_application_serial_changed_from_isr((long *)&woken);
-    if(p->yield){p->yield=0;woken=!pdFALSE;}
-    portYIELD_FROM_ISR(woken);
+    if(event<0){isr_fault(p,p->uart.state);return;}
+    irq_end(p,event||expired);
 }
 void os_serial_irq_uart2(void){irq(2);}
 void os_serial_irq_uart3(void){irq(3);}
@@ -665,8 +667,16 @@ int ss_serial_rs485_write(unsigned n,unsigned enable,const void *data,uint32_t l
             /* After expiry the owner may still need to disarm the IRQ and return the loan. */
             ss_serial_wait(seen,now<until?(uint32_t)(until-now):timeout_us);
         }
-        /* THRE can precede the last stop bit. TEMT has no interrupt. Use the same settle interval
-         * as close, sleeping in the caller to leave the owner free to serve other ports. */
+        /* At 24 MHz each half bit takes 8 divisor clocks. The first IRQ
+         * precedes the first write. Skip premature queries, but only TEMT
+         * proves the last stop bit left the shifter. A refill gap or a slow
+         * shifter can make the actual end later. */
+        if(!idle){
+            const uint64_t half_bits=2u+2u*p->format.data_bits+(p->format.parity?2u:0u)+p->format.stop_half_bits;
+            const uint64_t ticks=half_bits*8u*p->uart.plan.divisor*length;
+            const uint64_t end=(result.first_ticks+ticks+23u)/24u;
+            if(counter_us()<end&&!ss_sleep_until(end<until?end:until))idle=-1;
+        }
         while(!idle&&counter_us()<until){
             idle=call(CALL_TX_IDLE,c);
             const uint64_t next=counter_us()+20;

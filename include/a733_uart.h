@@ -78,6 +78,8 @@ struct a733_uart {
     /* Optional: called from an interrupt-mode service call as soon as the IIR read has named a receive cause (4, 6 or 12),
      * before any FIFO byte is read, so the owner can wake its reader while the drain runs. */
     void (*cause_hook)(void *context, unsigned cause);
+    /* Optional first byte of an interrupt drain, also returned in rx[0]. */
+    void (*first_rx)(void *context, uint8_t byte);
     void *hook_context;
 };
 /* Errors retain LSR bits 1..4 (overrun, parity, framing, break) and bit 7
