@@ -151,8 +151,25 @@ struct ss_pool_usage {
     uint32_t tasks, deadline_owners, files, reserved;
 };
 void ss_pool_usage(struct ss_pool_usage *usage);
-/* One atomic store: this application's supervision record. */
+/* Report progress of the main task. */
 void ss_progress(void);
+
+/* Optional supervision of a critical application worker. Give each worker a
+ * zero-initialized static record. Its fields belong to the OS. Arming starts
+ * the first window and returns a nonzero token, or zero on refusal. Only the
+ * same task with that token may report progress or disarm (0 success, -1
+ * refused). Disarm before retiring the task or reusing its storage.
+ * The supervisor samples elapsed time, including time blocked, through
+ * application completion until disarm or OS stop. */
+struct ss_worker_watch {
+    struct ss_worker_watch *next;
+    void *owner;
+    uint64_t seen_us, window_us;
+    uint32_t token;
+};
+uint32_t ss_worker_watch_arm(struct ss_worker_watch *, uint64_t window_us);
+int ss_worker_progress(struct ss_worker_watch *, uint32_t token);
+int ss_worker_watch_disarm(struct ss_worker_watch *, uint32_t token);
 /* Read-only 24 MHz system counter; cached startup grants EL0 access. The
  * serialized read orders diagnostic timestamps around ordinary data loads. */
 uint64_t ss_counter_ticks(void);

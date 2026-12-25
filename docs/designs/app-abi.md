@@ -182,7 +182,7 @@ lifetimes within the shared trust domain.
 
 | Call | Behaviour |
 | --- | --- |
-| `ss_progress()` | One atomic store into the application's supervision record. |
+| `ss_progress()` | Report main task progress. |
 | `ss_throttled()` | Thermal load hint. |
 | `ss_clock_ready()` | 1 once the CPU clock owner publishes completion of its startup clock work. Read the clock observations for the applied rates. |
 | `ss_capture(sequence, &pcm, &bytes)` | PCM in the format given to `ss_capture_open`. The 64 bytes before the samples belong to the caller, so an application writes a WAV header in place without a copy. After the final read, `ss_capture_close()` releases the samples and headroom and permits another format or playback. |
@@ -215,11 +215,21 @@ hook set, or the default. The task waits until the volume's mount has settled,
 runs the application's opted-in task constructors, releases the GPU peers and
 calls `<name>_main`. Returning from `<name>_main` is a failure (detail `0x755`).
 
+**Critical workers.** A worker can arm one watch with
+`ss_worker_watch_arm(&watch, window_us)` and save the returned token.
+Call `ss_worker_progress(&watch, token)` after completing work and
+`ss_worker_watch_disarm(&watch, token)` before retiring. Use static storage
+for the watch so a worker that exits unexpectedly leaves a valid record.
+The supervisor checks each watch independently of main task waits and
+completion. A gap longer than the window at a supervisor pass stops
+watchdog renewal. The stop record carries reason 8, the token and the age
+of the last report. Sampling cannot detect every gap between passes.
+
 **Application completion and OS stop.** Finish leaves the volume mounted for
 the shell and SSH. The application should arrange for ordinary workers to
 exit and complete their device or file work before the main task calls
 `ss_finish`. Workers can continue after the result is published, and the
-application heartbeat is no longer required. An OS stop suspends tagged
+main task no longer needs to report progress. An OS stop suspends tagged
 application tasks once they leave OS locks, then runs the device owners'
 stop steps, including storage unmount. The stop can proceed with no
 application result. The lifetime policy determines whether the OS keeps

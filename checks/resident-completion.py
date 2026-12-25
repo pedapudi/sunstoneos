@@ -18,7 +18,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     rows = []
-    definitions = ['SUNSTONE_BOARD_USB2_DUAL=1',
+    definitions = ['SUNSTONE_BOARD_USB2_DUAL=1', 'configUSE_APPLICATION_TASK_TAG=1',
                    'SUNSTONE_A733_OS=1', 'SUNSTONE_A733_FAULT_PAGE=1',
                    'SERVICES_SOURCE="%s"' % (ROOT / 'apps/os/services.c')]
     binary = host_rtos.build(args.out, ['checks/resident-completion.c', 'runtime/deadline.c'], 'production',
@@ -26,7 +26,7 @@ def main():
                              includes=[ROOT / 'platform/a733-smp-cached', ROOT / 'apps/os', ROOT / 'apps/os/config'])
     for mode, name in enumerate(('liveness-bypass', 'silent-services', 'failed-result',
                                  'fault-before-stop', 'stale-service', 'successful-completion', 'open-while-supervised',
-                                 'radio-after-volume')):
+                                 'radio-after-volume', 'worker-stall', 'worker-after-finish')):
         subprocess.run([str(binary), str(mode)], check=True, env=environment(), capture_output=True)
         rows.append({'case': name, 'passed': True})
     (args.out / 'results.json').write_text(json.dumps({'physical_access': False, 'rows': rows}, indent=2) + '\n')

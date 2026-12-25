@@ -461,7 +461,8 @@ def board_failure(words, defines, elf):
         reasons = ('unspecified', 'blocked wait missing, failed or over limit',
                    'no progress within window after wake or alarm', 'no first report',
                    'last report outside window', 'core in EL3 fault handler',
-                   'watchdog reload refused', 'reset policy write refused')
+                   'watchdog reload refused', 'reset policy write refused',
+                   'application worker outside progress window')
         reason, task, age = caller >> 28, caller >> 24 & 15, caller & 0xffffff
         record.update(site_kind='detail', caller_kind='resident stop', stop_reason=reason,
                       stop_reason_name=reasons[reason] if reason < len(reasons) else 'unknown',

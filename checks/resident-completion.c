@@ -42,6 +42,29 @@ static uint64_t open_counter(void)
  * microseconds; 0 before (mode 7). */
 static uint64_t volume_settled_us=1;
 uint64_t os_storage_settled_us(void){return volume_settled_us;}
+static TaskHandle_t main_task;
+TaskHandle_t os_application_main_task(void){return main_task;}
+static BaseType_t app_tag(void *arg){(void)arg;return pdPASS;}
+static struct ss_worker_watch watch[2];
+static uint32_t token[2];
+static void arm_worker(void *arg)
+{
+    unsigned i=(uintptr_t)arg;
+    struct ss_worker_watch *w=&watch[i];
+    assert(!ss_worker_watch_arm(w,20000)); /* Untagged OS task. */
+    vTaskSetApplicationTaskTag(NULL,app_tag);
+    uint32_t old=ss_worker_watch_arm(w,20000);
+    static struct ss_worker_watch duplicate;
+    assert(old&&!ss_worker_watch_arm(w,20000)&&!ss_worker_watch_arm(&duplicate,20000));
+    assert(!ss_worker_watch_disarm(w,old));
+    token[i]=ss_worker_watch_arm(w,20000);
+    assert(token[i]&&ss_worker_progress(w,old)<0&&ss_worker_watch_disarm(w,old)<0);
+}
+static void advance_worker(void *arg)
+{
+    (void)arg;
+    assert(!ss_worker_progress(&watch[1],token[1]));
+}
 static void task(void *argument)
 {
     unsigned mode=*(unsigned *)argument;
@@ -95,6 +118,29 @@ static void task(void *argument)
     for(unsigned i=0;i<OS_TASKS;++i)board_service_progress(i);
     assert(board_resident_renew(&ticks,4*24000000)==1&&reloads==1);
     assert(policy_word==1&&policy_writes==1);
+    if(mode==8||mode==9){
+        main_task=xTaskGetCurrentTaskHandle();
+        vTaskSetApplicationTaskTag(NULL,app_tag);
+        assert(!ss_worker_watch_arm(&watch[0],20000));
+        assert(board_service_deadline_register(OS_TASK_APPLICATION));
+        TaskHandle_t a=host_server_create("stalled",3),b=host_server_create("live",3);
+        host_call(a,arm_worker,NULL);
+        host_call(b,arm_worker,(void *)1);
+        host_advance_us(20000);
+        assert(board_resident_renew(&ticks,0)==1); /* Exactly at the window. */
+        host_call(b,advance_worker,NULL);
+        assert(ss_worker_progress(&watch[0],token[0])<0);
+        assert(ss_worker_watch_disarm(&watch[0],token[0])<0);
+        host_advance_us(1000);
+        board_service_progress(OS_TASK_APPLICATION);
+        finished=mode==9;
+        assert(!board_resident_renew(&ticks,0));
+        uint64_t record=board_resident_stop_record();
+        assert((uint32_t)record==token[0]&&record>>60==8&&((record>>32)&0xffffff)==21);
+        assert(board_resident_stop_detail()==OS_TASK_APPLICATION+1);
+        assert(board_resident_halt_renew(&ticks)==1);
+        return;
+    }
     finished=1;succeeded=mode!=2;
     if(mode==3)a733_fault_pending=1;
     if(mode==4){host_advance_us(2000000);ticks=host_counter();} /* Stale service. */

@@ -9,6 +9,7 @@
 #include "application.h"
 #include <stdatomic.h>
 #include "sunstone_deadline.h"
+#include "sunstone_app.h"
 #ifdef SUNSTONE_A733_FAULT_PAGE
 #include "a733_fault.h"
 #endif
@@ -96,12 +97,65 @@ void board_service_progress(unsigned service)
         atomic_store_explicit(&seen[service],a733_smp_counter()/24|1,memory_order_release);
     }
 }
+/* The kernel lock protects the list and its records. One entry per watched
+ * task bounds the scan. Only arm and disarm change membership. A new token
+ * prevents a late report from renewing a rearmed record. */
+static struct ss_worker_watch *workers;
+uint32_t ss_worker_watch_arm(struct ss_worker_watch *w,uint64_t window_us)
+{
+    static uint32_t issued;
+    if(!w||!window_us||xTaskGetSchedulerState()==taskSCHEDULER_NOT_STARTED)return 0;
+    TaskHandle_t self=xTaskGetCurrentTaskHandle();
+#if configUSE_APPLICATION_TASK_TAG
+    if(!xTaskGetApplicationTaskTag(NULL)||self==os_application_main_task())return 0;
+#else
+    return 0; /* No application identity. */
+#endif
+    uint32_t token=0;
+    taskENTER_CRITICAL();
+    if(!w->owner&&issued!=UINT32_MAX){
+        struct ss_worker_watch *p=workers;
+        while(p&&p->owner!=self)p=p->next;
+        if(!p){
+            token=++issued;
+            *w=(struct ss_worker_watch){workers,self,a733_smp_counter()/24,window_us,token};
+            workers=w;
+        }
+    }
+    taskEXIT_CRITICAL();
+    return token;
+}
+int ss_worker_progress(struct ss_worker_watch *w,uint32_t token)
+{
+    TaskHandle_t self=xTaskGetCurrentTaskHandle();
+    taskENTER_CRITICAL();
+    int ok=w&&token&&w->owner==self&&w->token==token;
+    if(ok)w->seen_us=a733_smp_counter()/24;
+    taskEXIT_CRITICAL();
+    return ok?0:-1;
+}
+int ss_worker_watch_disarm(struct ss_worker_watch *w,uint32_t token)
+{
+    TaskHandle_t self=xTaskGetCurrentTaskHandle();
+    taskENTER_CRITICAL();
+    struct ss_worker_watch **link=&workers;
+    while(*link&&*link!=w)link=&(*link)->next;
+    int ok=*link&&w->owner==self&&w->token==token;
+    if(ok){
+        *link=w->next;
+        *w=(struct ss_worker_watch){0};
+    }
+    taskEXIT_CRITICAL();
+    return ok?0:-1;
+}
 /* Why renewal was judged, with an age in microseconds. For the first service in *first: 1 its blocked wait's record is
  * missing or failed, or the wait's own limit passed; 2 woken or expired from a blocked wait and not back within its
  * window; 3 it has not reported yet; 4 its last report is older than its window. With every service reporting (no
  * service named, age 0): 5 a core is in the EL3 fault handler; 6 the watchdog reload was refused (its register lock
  * could not be taken, as when a failed transaction retains it, or WDT0 or S_WDG no longer read as armed); 7 the
- * reset-policy write was refused. The supervisor's stop record carries them. */
+ * reset-policy write was refused. Reason 8 names a stale application worker by its token in the value word. */
+enum { STALE_WORKER=8 };
+static uint32_t stale_worker;
 static unsigned stale_reason;
 static uint64_t stale_age_us;
 /* As os_services_healthy; *first is the first stale service, or else the
@@ -121,7 +175,20 @@ static int services_watched(uint64_t now,unsigned *first,unsigned watched)
         if(!(required&watched&(1u<<i)))continue;
         const unsigned after_volume=OS_TASKS_AFTER_VOLUME&(1u<<i);
         if(after_volume&&!settled)continue;
-        if(i==OS_TASK_APPLICATION&&(!ss_application.main||os_application_stopped()))continue;
+        if(i==OS_TASK_APPLICATION){
+            /* Main can finish or enter a certified wait while workers run.
+             * A halt omits this entire row once the OS parks the workers. */
+            taskENTER_CRITICAL();
+            for(struct ss_worker_watch *w=workers;w;w=w->next){
+                if(now>w->seen_us&&now-w->seen_us>w->window_us){
+                    *first=i;stale_reason=STALE_WORKER;stale_worker=w->token;stale_age_us=now-w->seen_us;
+                    taskEXIT_CRITICAL();
+                    return 0;
+                }
+            }
+            taskEXIT_CRITICAL();
+            if(!ss_application.main||os_application_stopped())continue;
+        }
         const uint64_t window=i==OS_TASK_APPLICATION?os_application_window_us:os_task_rows[i].window_us;
         /* The finite caller publishes only after actual local stop. Its
          * suspended terminal state needs no artificial heartbeat. */
@@ -190,7 +257,7 @@ uint64_t board_resident_stop_detail(void)
 {
 #ifndef SUNSTONE_OMIT_GPU
     unsigned gpu=os_gpu_queue_state();
-    if(gpu==2||(gpu==1&&stop_detail==OS_TASK_APPLICATION+1))
+    if(gpu==2||(gpu==1&&stop_detail==OS_TASK_APPLICATION+1&&stale_reason!=STALE_WORKER))
         return OS_STOP_DETAIL_GPU_LOSS;
 #endif
     return stop_detail;
@@ -209,8 +276,10 @@ _Static_assert(OS_TASKS<16,"the stop record names a task in four bits");
 uint64_t board_resident_stop_record(void)
 {
     const uint64_t service=stop_detail?stop_detail-1:OS_TASKS;
-    const uint32_t value=(service==OS_TASK_RADIO||service==OS_TASK_NETWORK)&&os_board_radio&&board_radio_state?
-        board_radio_state(os_board_radio()):0;
+    uint32_t value=0;
+    if(stale_reason==STALE_WORKER)value=stale_worker;
+    else if((service==OS_TASK_RADIO||service==OS_TASK_NETWORK)&&os_board_radio&&board_radio_state)
+        value=board_radio_state(os_board_radio());
     const uint64_t ms=stale_age_us/1000;
     return value|(uint64_t)((uint32_t)(stale_reason&15u)<<28|(uint32_t)(stop_detail&15u)<<24|
         (uint32_t)(ms<0xffffffu?ms:0xffffffu))<<32;
