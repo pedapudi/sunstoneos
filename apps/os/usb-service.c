@@ -494,13 +494,15 @@ void os_usb_service_serial_identity(unsigned port,const struct ss_usb_serial_ide
     atomic_thread_fence(memory_order_release);
     /* Readers can overlap an update even though the sequence check will
      * discard it. Publish the attachment as one word for command lookups. */
-    __atomic_store_n(&id->attachment,v?v->attachment:0,__ATOMIC_RELAXED);
+    const uint64_t previous=__atomic_exchange_n(&id->attachment,v?v->attachment:0,__ATOMIC_RELAXED);
     if(v)for(size_t i=sizeof(id->attachment);i<sizeof(*id);i++)
         __atomic_store_n((uint8_t *)id+i,((const uint8_t *)v)[i],__ATOMIC_RELAXED);
     if(atomic_load_explicit(&serial_used,memory_order_relaxed)<=port)
         atomic_store_explicit(&serial_used,port+1,memory_order_release);
     atomic_fetch_add_explicit(&identity_count,1,memory_order_release);
-    if(!v)os_usb_changed();
+    /* A halt update can force a lookup on any port to retry. Only new
+     * attachments get a separate wake from os_usb_service_connected. */
+    if(!v||previous)os_usb_changed();
 }
 /* Look up one function by attachment, require a unique default, or enumerate
  * the next attachment. A concurrent update asks the caller to retry. */

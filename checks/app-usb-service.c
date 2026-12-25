@@ -54,10 +54,16 @@ int os_service_started(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return 
 static int host_failed;
 int os_service_failed(enum os_service s){assert(s==OS_SERVICE_USB_HOST);return host_failed;}
 static void wake(void *c){(void)c;++wakes;}
-static int read_on_disconnect;
+static int read_on_disconnect,read_on_refresh;
 static void changed(void *c)
 {
     (void)c;++changes;
+    if(read_on_refresh){
+        struct ss_usb_serial_identity id;
+        assert(ss_usb_serial_next(3,&id)==1&&id.attachment==4&&id.halts==1);
+        assert(ss_usb_serial_next(4,&id)==1&&id.attachment==5);
+        read_on_refresh=0;
+    }
     if(read_on_disconnect){
         struct ss_usb_mic_period sample;
         read_on_disconnect=0;
@@ -271,6 +277,10 @@ int main(void)
     }
     assert(ss_usb_serial_next(7,&id)==SS_USB_NO_DEVICE&&ss_usb_serial_identity(&id)==-1);
     assert(ss_usb_serial_write_to(0,10,bytes,3)==-1&&ss_usb_serial_control_on(0,3,0)==-1&&ss_usb_serial_configure_on(0,3,&line)==-1);
+    read_on_refresh=1;
+    esp.halts=1;
+    os_usb_service_serial_identity(0,&esp);
+    assert(!read_on_refresh);
     struct ss_usb_serial_identity original=esp;
     original.attachment=3;
     original.hub_ports[0]=2;
