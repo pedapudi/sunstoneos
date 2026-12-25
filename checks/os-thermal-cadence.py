@@ -166,15 +166,18 @@ assert m.call(12,1000000)==1025000 and m.call(12,1015000)==1025000 and m.call(12
 for label,change in [('inactive',(8,1)),('retaining',(6,1)),('rearm-pending',(7,1)),('clock-busy',(13,1))]:
     m.call(0,1000000);step(m,1000000);assert m.call(12,1000000)==1025000,label
     m.call(*change[:1],1000000,change[1]);assert m.call(12,1000000)==1001000,label
+    if label in ('clock-busy','rearm-pending'):
+        assert m.call(12,1024500)==1025000,label
     cases.append('precise-retry-'+label)
 m.call(0,1000000);step(m,1000000);m.call(13,1000000,1);m.call(13,1000000,0);assert m.call(12,1000000)==1025000
 cases.append('idle-sleep-to-next-reading')
 # A GIC without completion notification gets the elapsed propagation budget.
 # Device notifications must not turn that budget into a count of attempts.
 m.call(0,1000000);step(m,1000000);m.call(14,1000000)
-for offset in range(150):assert step(m,1000000+offset)==1
-assert m.call(12,1099500)==1100000
-assert step(m,1099999)==1 and step(m,1100000)==0xffffffff
+for offset in range(150):assert step(m,1000100+offset)==1
+assert m.call(12,1024500)==1025000
+assert step(m,1100000)==1 and m.call(12,1100000)==1100100
+assert step(m,1100100)==0xffffffff
 cases.append('gic-rearm-deadline-survives-frequent-notifications')
 # The owner steps only at its absolute deadline. The first usable row comes from an interrupt-notified read, off the 25 ms
 # read grid, and starts the 125 ms record phase there: each later record slot must wake the owner (board run

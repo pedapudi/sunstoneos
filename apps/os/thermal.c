@@ -675,10 +675,12 @@ static uint64_t idle_deadline(void)
     uint64_t now = a733_smp_counter() / 24, until = thermal.next_read;
     if (!thermal.active || thermal.retaining || thermal.critical_close || !live() ||
         atomic_load_explicit(&thermal_stop_authorized, memory_order_acquire)) return now + 1000;
+    /* A clock or GIC retry must never postpone a scheduled sensor read. */
     if (thermal.masked || os_cpu_clock_busy()) {
-        until = now + 1000;
+        if (!until || now + 1000 < until) until = now + 1000;
         if (thermal.rearm_deadline && thermal.rearm_deadline < until) until = thermal.rearm_deadline;
-    } else if (readings.next && readings.next < until) until = readings.next;
+    }
+    if (readings.next && readings.next < until) until = readings.next;
     uint64_t expiry = policy_deadline();
     if (expiry < until) until = expiry;
     return until;
