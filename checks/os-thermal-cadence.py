@@ -150,6 +150,7 @@ cases.append('missed-slots-not-backfilled')
 m.call(0,1000000);step(m,1000000);m.call(2,1000001);m.call(5,1025000,110000)
 assert step(m,1025000)==0xffffffff and m.state()[0]==2 and m.state()[4]>0
 assert m.state()[1]==1125000 and m.state()[3]==1
+assert m.status()[:2]==(1,0) and m.state()[8]==1
 r=finish(m,1025001)
 assert r['readings'][-1]['level']==2 and report.classify(r)=='thermal-stop'
 cases.append('immediate-critical-preserves-phase-and-stops-cpu-step')
@@ -254,7 +255,7 @@ for at,label in ((6000001,'at-deadline'),(6025000,'before-late-recovery')):
     assert step(m,6000000)==1 and m.call(12,6000000)==6000001
     m.call(9,at,31)
     assert step(m,at)==0xffffffff and m.status()[5]==1
-    assert m.call(16,at)>>24==0xc2
+    assert m.call(16,at)>>24==0xc2 and m.status()[:2]==(3,4)
     cases.append('lost-sensor-stop-'+label)
 controls={}
 if not a.no_control:

@@ -450,11 +450,19 @@ static __attribute__((noinline)) int ths_stop(void)
         THS_CHECK(THS_STAGE_STOPPED, (os_owner_rd(THS_BASE + 0x18) & THS_MASK) == 0);
 }
 
+static void publish_critical(void)
+{
+    atomic_store_explicit(&load_state, A733_THERMAL_CRITICAL, memory_order_release);
+    /* Admission ends immediately. Keep the reading's own deadline in failure
+     * snapshots so a fresh overtemperature trip does not look stale. */
+    uint64_t until = thermal.policy.critical ? fresh_until() : 0;
+    publish_status((until << 2) | A733_THERMAL_CRITICAL);
+}
+
 static void cancel_from(uint32_t site, const void *here)
 {
     OS_WITH_NPU(os_npu_thermal(0, 1, 0, a733_smp_counter() / 24, OS_NPU_STOP_THERMAL_CANCEL);)
-    atomic_store_explicit(&load_state, A733_THERMAL_CRITICAL, memory_order_release);
-    publish_status(A733_THERMAL_CRITICAL);
+    publish_critical();
     atomic_store_explicit(&thermal.failed, 1, memory_order_release);
     uint32_t value = thermal.critical_word ? thermal.critical_word : thermal.fault_site;
     if (!os_quiesce_fault_at(&thermal_quiesce, thermal.fault_order, site, value, here))
@@ -563,8 +571,7 @@ static int critical_from(uint32_t site, const void *here)
         return fault_from(site, here);
     }
     OS_WITH_NPU(os_npu_thermal(0, 1, 0, a733_smp_counter() / 24, OS_NPU_STOP_THERMAL_CRITICAL);)
-    atomic_store_explicit(&load_state, A733_THERMAL_CRITICAL, memory_order_release);
-    publish_status(A733_THERMAL_CRITICAL);
+    publish_critical();
     os_application_wake_main();
     thermal.critical_close = 1;
     return 1;
