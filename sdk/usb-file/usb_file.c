@@ -42,17 +42,30 @@ static int discover(struct usb_file *f, uint32_t *first, uint32_t *sectors)
     uint8_t *mbr = f->volume.dir_cache;
     if (!read_blocks(f, 0, 1, mbr)) return FAT32_IO;
     if (mbr[510] != 0x55 || mbr[511] != 0xaa) return FAT32_BAD_BOOT;
+    const uint8_t *selected = NULL;
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t *e = mbr + 446 + 16 * i;
         if (e[4] != 0x0b && e[4] != 0x0c) continue;
-        if (*first) return FAT32_UNSUPPORTED;
+        if (selected) return FAT32_UNSUPPORTED;
+        selected = e;
         *first = le32(e + 8);
         *sectors = le32(e + 12);
         if ((e[0] & 0x7f) || !*first || *sectors < 2 ||
             (uint64_t)*first + *sectors > f->volume.device.sectors) return FAT32_BAD_BOOT;
     }
     /* With no FAT32 entry, let the boot sector checks identify a raw volume. */
-    if (!*first) *sectors = f->volume.device.sectors;
+    if (!selected) {
+        *sectors = f->volume.device.sectors;
+        return FAT32_OK;
+    }
+    /* Another partition must not claim any sector of the selected volume. */
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t *e = mbr + 446 + 16 * i;
+        if (!e[4] || e == selected) continue;
+        uint64_t start = le32(e + 8), length = le32(e + 12);
+        if (length && start < (uint64_t)*first + *sectors && start + length > *first)
+            return FAT32_BAD_BOOT;
+    }
     return FAT32_OK;
 }
 

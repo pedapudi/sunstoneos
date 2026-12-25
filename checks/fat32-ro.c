@@ -34,25 +34,33 @@ static int device_read(void *c, uint64_t sector, uint32_t count, uint8_t *buffer
 /* The USB mailbox retains one request until the caller collects its result. */
 static uint64_t attached = 16, now;
 static int stalled;
+static uint64_t replace_at_data;
 static uint8_t mbr[512];
 uint64_t ss_counter_ticks(void) { return now * 24; }
 uint64_t ss_usb_generation(void) { return now; }
 void ss_usb_wait_since(uint64_t generation, uint64_t until)
 {
     assert(generation == now && until > now && busy);
+    if (replace_at_data && pending_sector >= replace_at_data) {
+        attached += 16;
+        replace_at_data = 0;
+    }
     now = stalled ? until : now + 1;
 }
 int ss_usb_storage_read(uint64_t id, uint32_t lba, unsigned count, void *data, size_t bytes)
 {
     assert(count && count <= 8 && bytes == count * 512);
-    if (id != attached) return -1;
+    static uint64_t pending_id;
     if (!busy) {
+        if (id != attached) return -1;
         busy = 1;
+        pending_id = id;
         pending_sector = lba;
         pending_count = count;
         return 0;
     }
-    assert(lba == pending_sector && count == pending_count);
+    assert(id == pending_id && lba == pending_sector && count == pending_count);
+    if (id != attached) { busy = 0; return -1; }
     if (stalled) return 0;
     busy = 0;
     if (!device_read(NULL, lba, count, data)) return -1;
@@ -85,6 +93,12 @@ static void usb_read_file(uint32_t base, const char *path)
     assert(usb_file_drain(&f, buf, sizeof buf) == 1 && !busy);
 
     assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
+    replace_at_data = f.volume.data_start;
+    assert(usb_file_read(&f, buf, sizeof buf, UINT64_MAX) == FAT32_IO);
+    assert(!busy && attached != u.id);
+    u.id = attached;
+
+    assert(!usb_file_open(&f, &u, base, length, path, UINT64_MAX));
     assert(usb_file_read(&f, buf, 512, UINT64_MAX) == 512);
     u.id = attached += 16; /* same address and LUN, new attachment */
     assert(usb_file_read(&f, buf, sizeof buf, UINT64_MAX) == FAT32_IO);
@@ -106,7 +120,10 @@ static void usb_read_file(uint32_t base, const char *path)
         put32(mbr + 446 + 8, 1);
         put32(mbr + 446 + 12, base - 1);
         assert(usb_file_open(&f, &u, 0, 0, path, UINT64_MAX) == FAT32_UNSUPPORTED);
-        memset(mbr + 446, 0, 16);
+        mbr[446 + 4] = 0x83;
+        put32(mbr + 446 + 12, base);
+        assert(usb_file_open(&f, &u, 0, 0, path, UINT64_MAX) == FAT32_BAD_BOOT);
+        put32(mbr + 446 + 12, base - 1); /* adjacent partitions */
     }
     assert(usb_file_open(&f, &u, 0, 0, path, now + 1) == FAT32_IO);
     assert(busy && !pending_sector && usb_file_drain(&f, buf, 512) == 1 && !busy);
