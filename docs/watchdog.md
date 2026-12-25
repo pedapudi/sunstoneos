@@ -45,7 +45,8 @@ The per-port lock covers upload, launch and return classification. The shared
 USB transition guard covers intentional re-enumeration. The host permits one
 launch and waits for a distinct ROM instance with access, for at most the
 run's length (`--run-seconds`, or the time in the image's watchdog marker)
-plus one watchdog interval plus ten seconds.
+plus one watchdog interval and ten seconds. For OS images the interval
+covers the 16 s backup, even when WDT0 is set to four seconds.
 A transport failure ends requests to that instance.
 
 ## The resident OS renews two watchdogs
@@ -63,6 +64,9 @@ first reload.
 If the supervisor records the first failure, the [decoder](../tools/a733-crumbs.py)
 uses the dedicated `SUNSTONE_CRUMB_BOARD_STOP` site to read the reason,
 one-based task number and age in milliseconds from the caller word.
+Reasons 6 and 7 identify a refused reload and a failed reset policy write,
+including during shutdown. For reason 8 the value word identifies the
+[worker watch](designs/app-abi.md) by registration token.
 Other sites retain address decoding. An older unmarked record requires
 the matching source to distinguish a supervisor report from an address.
 
@@ -94,6 +98,10 @@ Offset `0x108` is the FEL request flag and is never used for breadcrumbs.
 The boot core clears the record and tags the boot on EL3 entry.
 EL1 progress calls use SVC `0x5c0d`; EL3 progress writes directly. The OS image
 compiles its EL1 progress calls out, so LAST holds its stop record.
+If a requested reset reaches a fallback, TIME keeps the core number but
+replaces its timestamp with the last attempted step. The decoder treats
+a matching time on a resident stop as a hint. An ordinary timestamp can
+match the marker. The runner still checks the stop and reset request.
 The last-stage word is shared across cores, so later progress can replace it.
 It is not a complete event trace.
 
@@ -149,8 +157,8 @@ new ROM instance. The run is `returned` only when:
 DRAM is lost in every case; the result was read before the stop.
 
 If the enable bit was set on return, the transport records a watchdog reset
-and writes `watchdog-report.json`. Mode `0x01` identifies the EL3 shortening.
-The run fails with `WatchdogReset`; it does not become a successful image run.
+in the run record. Mode `0x01` identifies the EL3 shortening.
+The runner reports `watchdog-reset` and the image run fails.
 The verified fresh ROM instance is usable without quarantining that instance,
 but the record keeps resource release forbidden and marks DRAM lost.
 

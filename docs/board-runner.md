@@ -209,7 +209,8 @@ refused because the expected reset destroys DRAM.
 
 Both lifetimes use the one bench launch ([Launch an OS image on the
 bench](#launch-an-os-image-on-the-bench)). The observation bound is the
-runner's limit (`--run-seconds`) plus the WDT0 interval and the 10 s margin.
+runner's limit (`--run-seconds`) plus the 16 s backup watchdog interval
+and a 10 s margin. An accessible new FEL instance ends the wait early.
 
 The run ends as every OS bench run does: once the result is ready the runner
 sends `halt`, reads over USB0 and sends `reboot usb`. On that stop (power-plan
@@ -663,11 +664,11 @@ the limit passes is reclaimed with `reboot usb` as well (`reclaimed` phase
 has no result. A run of a length its caller chooses, such as an interactive
 login (`tools/sunstone.py`), passes its own limit. A board that never serves
 USB0, or an OS that hangs, stops restarting the WDT0 arming the runner set at
-launch (mode `0x41`, four seconds). WDT0 bounds a hang, not the run: the OS
-renews it while it is healthy. The reset finds GP2 without the running value,
-which a bench boot never writes, so the board comes back in FEL; the runner
-waits the limit plus the WDT0 interval and 10 s for it. An application failure
-is a board failure (the record is in the breadcrumbs) and ends at the watchdog.
+launch (mode `0x41`, four seconds). The first OS renewal also arms
+[S_WDG](watchdog.md#the-resident-os-renews-two-watchdogs) for 16 seconds.
+The host allows for the slower reset because WDT0 can stall after a prior
+expiry. Bench boots leave GP2 clear so the warm gate selects FEL. A reset
+after a worker expires retains the diagnosis in the RTC and loses DRAM.
 The stop leaves the FEL request in GP2, which the runner clears; every
 OS launch requires GP2 and the ROM redirect words clear. A bench run ends with
 a system reset, so `--preserve-dram` is refused for it. Standalone probe images
