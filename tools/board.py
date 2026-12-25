@@ -1675,10 +1675,13 @@ class Live:
         self.arm(plan['watchdog']['mode'])
         if plan.get('format') == 'card-fel-recovery':
             images.load('arm_card_fel_recovery', ROOT/'tools/card_recovery.py').arm(self, plan)
-        self.recovery_deadline = self.now()+run_limit(plan)+crumbs.interval(plan['watchdog']['mode'])+10
         recovery = images.load('card_fel_recovery_launch', ROOT/'tools/card_recovery.py') \
             if plan.get('format') == 'card-fel-recovery' else None
         launched = self.now()
+        # The first OS renewal also arms S_WDG for 16 s. If WDT0 stalls after a previous
+        # expiry the backup alone may return us to FEL. A new instance ends the wait early.
+        mode = 0xb1 if plan.get('format') == 'generic' else plan['watchdog']['mode']
+        self.recovery_deadline = launched + run_limit(plan) + crumbs.interval(mode) + 10
         if recovery:
             require(plan['launch'] == ['exe', '0x52000'] and plan['launch_seconds'] == recovery.EXE_SECONDS,
                     'Card recovery requires its direct SRAM entry and bounded execute transaction.')
@@ -1690,7 +1693,7 @@ class Live:
             self.fel.release()          # the board runs the application: no host-timed work until it returns
         if plan.get('format') == 'generic':
             return self.bench(plan, launched)
-        self.wait(run_limit(plan) + crumbs.interval(plan['watchdog']['mode']) + 10)
+        self.wait(run_limit(plan) + crumbs.interval(mode) + 10)
         if self.fel:
             self.fel.acquire()
         if recovery:
@@ -1750,12 +1753,11 @@ class Live:
         system with GP2 asking for FEL. The run has no length of its own: a run whose result is not ready when the runner's
         limit (--run-seconds, from launch) passes is reclaimed the same way. A board that never serves USB0, or an OS that
         hangs or fails, stops renewing the host-armed WDT0, whose reset finds GP2 without the running value, so the board
-        comes back in FEL; the wait for it is the limit plus the WDT0 interval and the re-enumeration margin. Either way the
+        comes back in FEL; the wait for it is the limit plus the backup interval and the re-enumeration margin. Either way the
         crumbs are read at FEL (returned()). 'returned' when the result was read and the board stopped with `reboot usb`;
         'watchdog-reset' otherwise."""
         console = images.load('board_usb0_console', ROOT/'tools/usb0_console.py')
         run_end = launched + run_limit(plan)
-        deadline = run_end + crumbs.interval(plan['watchdog']['mode']) + 10
         bench = self.record['bench'] = {}
         captured, node = None, None
         while node is None and self.now() < run_end:
@@ -1811,7 +1813,7 @@ class Live:
             self.deadline = None
             self.reset_since_dram = True
         else:
-            self.wait(max(1, deadline - self.now()))
+            self.wait(max(1, self.recovery_deadline - self.now()))
         if self.fel:
             self.fel.acquire()
         before, after, words = self.returned()

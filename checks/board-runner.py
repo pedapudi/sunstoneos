@@ -509,6 +509,7 @@ def lifecycle(root,variant,dirty=None,resident=False,recovery=False,entry=1,conf
                              'request_record':0x4800,'entry':entry,'gate_sha256':images.hashlib.sha256(CARD_GATE).hexdigest()},
                     watchdog={'mode':0x41,'gate_mode':0xb1,'seconds':60})
             if bench is not None:
+                plan['watchdog']['mode']=0x41   # bench_plan arms WDT0 for four seconds
                 host=images.load('checked_return_host',ROOT/'apps/os/cpu-return-host.py')
                 plan.update(format='generic',return_host=host,image_ram=host.IMAGE_RAM,input_regions=[],
                             geometry=dict(bench,cached_writable=[host.RAM[0],host.RAM[0]+0x100000],application_regions=[]))
@@ -2432,8 +2433,8 @@ def bench_board(model, output_address, ending, status=1, run_seconds=1):
     FEL device is gone. ENDING 'result': the OS serves USB0 (bcdDevice 0100), reports the application's result STATUS and
     keeps running; on the runner's `halt` it halts and then serves its memory, until `reboot usb`: the EL3 stop (status 6, target REBOOT_USB) resets the system 2 s later
     with WDT0 disarmed and GP2 asking for FEL (no card gate). 'late': the OS serves, but no result is ready by the runner's
-    limit (the plan's run_seconds). 'silent': the OS never serves USB0 and the host-armed WDT0 resets the board at the limit
-    plus its interval;
+    limit (the plan's run_seconds). 'silent': the OS never serves USB0 and only the OS's sixteen-second backup watchdog returns it
+    after the last renewal at the limit;
     Model('watchdog') leaves that expiry's registers. Returns the USB0 console the runner loads and the list of its
     operations in order. Install it before the runner's owner takes MODEL's process."""
     assert (ending=='silent')==(model.variant=='watchdog'),(ending,model.variant)
@@ -2660,11 +2661,11 @@ def report_cases(out,hello):
     assert calls==['open','no result','close','reboot usb'],calls
     assert [entry['phase'] for entry in result['reclaimed']]==['limit'] and result['breadcrumbs']['last']['value']==stop
     passed('bench-no-result-by-the-runner-limit-then-reboot-usb')
-    # No OS device: nothing goes over USB0 and the host-armed WDT0's reset ends the run.
+    # No OS device. A reset from the backup watchdog arrives after the WDT0 interval plus ten seconds.
     result,model,calls=bench('bench-silent','silent')
     assert result['outcome']=='watchdog-reset' and not board.result_passed(result) and not result.get('expected_reset'),result
     assert calls==[] and 'reclaimed' not in result and 'os_s' not in result['bench'],result
-    passed('bench-no-os-device-then-wdt0-watchdog-reset')
+    passed('bench-no-os-device-then-backup-watchdog-reset')
     result,model,calls=bench('bench-usb0-error','unresponsive')
     assert calls==['open','result','close'] and model.serving and 'reclaimed' not in result,calls
     assert result['outcome']=='no-return' and result['usb_unresponsive'] and result['quarantined'],result
