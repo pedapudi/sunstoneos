@@ -81,8 +81,8 @@ TaskHandle_t os_application_main_task(void);
 void os_application_wake_main(void);
 /* The same wake-up for the task that submitted a request, from a task or from an interrupt handler. */
 void os_application_wake_task(TaskHandle_t);
-/* Wake a non-null task while holding the FreeRTOS task critical section that protects the waiter list. */
-void os_application_wake_task_locked(TaskHandle_t);
+/* With the waiter list locked, wake a registered task. Return 0 if it has no wait in progress. */
+int os_application_wake_task_locked(TaskHandle_t);
 void os_application_wake_task_from_isr(TaskHandle_t,long *woken); /* a BaseType_t pointer */
 /* Publish the state before calling changed. A wait subscribes before it tests ready(context).
  * Like os_application_wait_ready, it can also return on another wake or at the deadline. */

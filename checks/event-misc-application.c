@@ -61,6 +61,7 @@ int __wrap_sunstone_deadline_wait_until(uint64_t until)
 {++waits;return __real_sunstone_deadline_wait_until(until);}
 static uint32_t gpio_edge;
 uint32_t ss_pin_events(void){return gpio_edge;}
+static uint64_t a733_smp_counter(void){return host_time_us()*24;}
 #include "application-events.inc"
 static int done(void){return complete;}
 static void observe(void *unused)
@@ -76,7 +77,7 @@ static void owner(void *unused)
     (void)unused;main_task=xTaskGetCurrentTaskHandle();
     assert(sunstone_deadline_register());
     if(!race){host_run_at(1000000,observe,NULL);host_run_at(2000000,publish,NULL);}
-    application_wait_for(done,1);
+    application_wait_for(done,WAIT_TASK,1);
     /* A publication during certification now reaches the registered waiter. */
     assert(complete&&progresses==1&&waits==1&&!main_wake_pending);
     assert(host_time_us()==(race?0u:2000000u));
@@ -191,12 +192,14 @@ static void usb_worker(void *unused)
     host_run_at(now+4500,publish_usb,NULL);
     assert(ss_wait_set_until(set,now+5000)==0&&host_time_us()==now+5000);
     assert(waits==before+1); /* A detached USB event must not interrupt the wait. */
-    assert(!waiters&&!main_wake_pending&&!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+    assert(!waiters&&main_wake_pending==MAIN_WAKE_USB&&!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
 
+    /* The USB event published during the non-USB wait stays pending for the next USB wait. */
+    assert(application_wait_until(now+6000)==SUNSTONE_DEADLINE_NOTIFIED&&waits==before+1&&!main_wake_pending);
     host_run_now(publish_usb,NULL);
-    assert(application_wait_until(now+6000)==SUNSTONE_DEADLINE_NOTIFIED&&waits==before+1);
+    assert(application_wait_until(now+6000)==SUNSTONE_DEADLINE_NOTIFIED&&waits==before+1&&!main_wake_pending);
     host_run_at(now+5500,publish_usb,NULL);
-    assert(application_wait_until(now+6000)==SUNSTONE_DEADLINE_NOTIFIED&&host_time_us()==now+5500);
+    assert(application_wait_until(now+6000)==SUNSTONE_DEADLINE_NOTIFIED&&host_time_us()==now+5500&&waits==before+2);
 }
 static void time_owner(void *unused)
 {
@@ -235,10 +238,71 @@ static void overdue_owner(void *unused)
 {
     (void)unused;main_task=xTaskGetCurrentTaskHandle();
     assert(sunstone_deadline_register());
+    host_run_at(500000,publish_usb,NULL);
     host_run_at(1000000,publish,NULL);
     const unsigned before=certificates;
     (void)os_application_wait_overdue(finished,NULL);
-    assert(complete&&certificates==before&&host_time_us()==1000000&&!waiters);
+    assert(complete&&certificates==before&&waits==1&&host_time_us()==1000000&&!waiters);
+    assert(main_wake_pending==MAIN_WAKE_USB&&!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0));
+}
+static void publish_from_isr(void *unused)
+{
+    (void)unused;
+    BaseType_t woken=pdFALSE;
+    complete=1;
+    os_application_wake_task_from_isr(main_task,(long *)&woken);
+    portYIELD_FROM_ISR(woken);
+}
+static void publish_usb_done(void *unused)
+{
+    (void)unused;
+    complete=1;
+    os_application_usb_changed();
+}
+/* Main-task private waits ignore unrelated USB events without dropping them, while
+ * generic public waits, USB waits and USB result consumers still wake promptly. */
+static void private_owner(void *unused)
+{
+    (void)unused;
+    main_task=xTaskGetCurrentTaskHandle();
+    assert(sunstone_deadline_register());
+    xTaskNotifyGive(main_task);
+
+    taskENTER_CRITICAL();
+    assert(!os_application_wake_task_locked(main_task)&&!main_wake_pending);
+    taskEXIT_CRITICAL();
+
+    /* A USB event halfway through the request must leave just one certified sleep. */
+    host_run_at(1000,publish_usb,NULL);
+    host_run_at(2000,publish,NULL);
+    assert(os_application_wait_ready(5000,finished,NULL)==SUNSTONE_DEADLINE_NOTIFIED);
+    assert(complete&&host_time_us()==2000&&waits==1&&certificates==1&&main_wake_pending==MAIN_WAKE_USB);
+    struct sunstone_deadline_record r;
+    assert(sunstone_deadline_owner_record(main_task,&r)&&!r.armed&&!r.failed);
+    assert(r.sequence==expected_sequence&&r.deadline_us==5000&&r.woken_us==2000);
+
+    /* An already pending USB hint survives a private interrupt and a timeout. */
+    complete=0;
+    host_irq_at(3000,publish_from_isr,NULL);
+    assert(os_application_wait_unless(5000,done)==SUNSTONE_DEADLINE_NOTIFIED&&complete);
+    complete=0;
+    assert(os_application_wait_ready(4000,finished,NULL)==SUNSTONE_DEADLINE_EXPIRED);
+    assert(host_time_us()==4000&&waits==3&&main_wake_pending==MAIN_WAKE_USB);
+    os_wake(main_task);
+    assert(main_wake_pending==(MAIN_WAKE_TASK|MAIN_WAKE_USB));
+    assert(os_application_wait_ready(5000,finished,NULL)==SUNSTONE_DEADLINE_NOTIFIED);
+    assert(main_wake_pending==MAIN_WAKE_USB);
+    ss_wait_until(5000);
+    assert(!main_wake_pending&&waits==3&&certificates==3);
+
+    /* Active USB waits and the final retirement in ss_finish use the USB source. */
+    host_run_at(4500,publish_usb,NULL);
+    ss_usb_wait(5000);
+    assert(host_time_us()==4500&&waits==4);
+    host_run_at(5000,publish_usb_done,NULL);
+    application_wait_for(done,WAIT_USB,1);
+    assert(complete&&host_time_us()==5000&&waits==5&&certificates==5&&!main_wake_pending&&!waiters);
+    assert(!ulTaskNotifyTakeIndexed(SS_NOTIFY_DEADLINE,pdTRUE,0)&&ulTaskNotifyTake(pdTRUE,0)==1);
 }
 static void sleep_hint(void *task)
 {
@@ -312,6 +376,12 @@ int main(int argc,char **argv)
         past=1;
         host_rtos_run(sleeper,NULL,4,6000000);
         puts("PASS timer sleeps preserve main task hints and match supervision records");
+        return 0;
+    }
+    if(argc>1&&!strcmp(argv[1],"private")){
+        past=1;
+        host_rtos_run(private_owner,NULL,4,6000000);
+        puts("PASS private waits ignore unrelated USB without losing hints and USB subscribers wake promptly");
         return 0;
     }
     if(argc>1&&!strcmp(argv[1],"overdue")){

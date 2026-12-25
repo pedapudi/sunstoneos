@@ -25,10 +25,13 @@ def main():
     parser.add_argument('--output',required=True,type=Path)
     args=parser.parse_args();args.output.mkdir(parents=True,exist_ok=False)
     source=(ROOT/'apps/os/application.c').read_text()
-    names=('notify_waiter_from_isr','os_notify_waiter','os_application_wake_task_locked','os_wake','os_wait_begin','os_wait_end',
-           'application_wait_event','call_unless','application_wait_until_unless','application_wait_for',
-           'application_wait_until','ss_sleep_until',
-           'os_application_wait_event','os_application_changed','os_application_changed_from_isr',
+    names=('notify_waiter_from_isr','os_notify_waiter','os_application_wake_task_locked','os_wake',
+           'os_application_wake_task_from_isr','os_wait_begin','os_wait_end',
+           'application_wait_event','call_unless','application_wait_until_unless',
+           'application_wait_for',
+           'application_wait_until','ss_wait_until','ss_usb_wait','ss_sleep_until',
+           'os_application_wait_event','os_application_wait_ready','os_application_wait_unless',
+           'os_application_changed','os_application_changed_from_isr',
            'ss_usb_generation','ss_serial_events','ss_wait_snapshot','wait_changes','wait_once','ss_wait_set_until',
            'os_application_usb_changed','ss_usb_wait_since',
            'os_application_serial_changed',
@@ -44,13 +47,13 @@ def main():
     (args.output/'application-events.inc').write_text(production)
     exe=host_rtos.build(args.output/'build',['checks/event-misc-application.c','runtime/deadline.c'],
                         'application-events',includes=[args.output],link=['-Wl,--wrap=sunstone_deadline_wait_until'])
-    for case in ([],['race'],['time'],['past'],['overdue'],['sleep'],['usb'],['serial']):
+    for case in ([],['race'],['time'],['past'],['overdue'],['sleep'],['usb'],['serial'],['private']):
         result=subprocess.run([str(exe),*case],text=True,capture_output=True,env=environment(),timeout=30)
         (args.output/((case[0] if case else 'idle')+'.log')).write_text(result.stdout+result.stderr)
         assert result.returncode==0,result.stderr
-    (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':8,
+    (args.output/'result.json').write_text(json.dumps({'passed':True,'physical_access':False,'cases':9,
         'idle_poll_wakes_per_second_before':1000,'idle_poll_wakes_per_second_after':0,
         'scope':'Real application wait functions and deadline runtime; modeled producer and board liveness.'},indent=2)+'\n')
-    print('PASS application idle, publication race, UTC updates, USB, serial and GPIO worker waits and timer sleeps')
+    print('PASS application idle, publication race, private/USB wake isolation, UTC updates, USB, serial and GPIO waits and timer sleeps')
 
 if __name__=='__main__':main()

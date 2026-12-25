@@ -51,8 +51,8 @@ struct os_wifi_status {
  * radio is not built or another command has started a measurement. Read the latest snapshot
  * when done is 1 or the deadline expires. probe waits up to the deadline for a task that may block. */
 int os_wifi_station_built(void);
-uint64_t os_wifi_status_probe_start(uint64_t timeout_us);
-int os_wifi_status_probe_done(void);
+uint64_t os_wifi_status_probe_start(uint64_t timeout_us, uint64_t *generation);
+int os_wifi_status_probe_done(uint64_t generation);
 void os_wifi_status_probe(uint64_t timeout_us);
 /* Radio owner only. */
 void os_wifi_status_publish(const struct os_wifi_status *);

@@ -9,7 +9,7 @@ sys.dont_write_bytecode=True
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('owner_check',ROOT/'checks/os-quiesce-storage.py')
 owner_check=importlib.util.module_from_spec(spec);spec.loader.exec_module(owner_check)
-CHECK_INPUTS=['drivers/storage/fat32_rw.c','include/fat32_rw.h','apps/os/sd_owner.c','apps/os/large_sd.c','apps/os/cpu-return.h','apps/os/sd_hw.h','drivers/storage/storage_wait.c',
+CHECK_INPUTS=['drivers/storage/fat32_rw.c','include/fat32_rw.h','apps/os/sd_owner.c','apps/os/large_sd.c','apps/os/main.c','apps/os/cpu-return.h','apps/os/sd_hw.h','drivers/storage/storage_wait.c',
               'apps/os/os-boot.h','platform/a733-smp-cached/boot.h',
               'drivers/storage/sunxi_mmc.c','include/storage_wait.h','include/sunxi_mmc.h',
               'checks/os-quiesce-storage-wait.c','checks/os-quiesce-storage-lock.c',
@@ -31,9 +31,11 @@ def main():
     a=source.index('/* Identification waits for what ends each step')
     a=source.index('        for (uint64_t wake',a); b=source.index('        if (start18 || !found_at_1v8())',a)
     helpers+='\nstatic const void *identify_owner(void) {\nuint64_t until=OS_NO_DEADLINE_US;\n'+source[a:b]+'return (const void *)1;}\n'
-    pauses=source.index('#define PMIC_PAUSES ');helpers+='\n'+source[pauses:source.index('\n',pauses)]+'\n'
-    a=source.index('    for (unsigned waited = 0;');b=source.index('    struct device_memory_extent extent;',a)
-    helpers+='\nstatic const void *pmic_wait(void) {\n'+source[a:b]+'return (const void *)1;}\n'
+    helpers+='\n'+owner_check.function(source,'os_sd_pmic_ready')
+    helpers+='\n'+owner_check.function(source,'sd_wait_pmic')
+    helpers+='\nstatic void pmic_notify_sd(void){os_sd_pmic_ready();}\n'
+    main_source=(ROOT/'apps/os/main.c').read_text()
+    helpers+='\n'+owner_check.function(main_source,'pmic_publish_ready')+'\n'
     opening=owner_check.function(source,'os_sd_open_owner')
     assert opening.index('sunstone_deadline_register()')<opening.index('os_sd_open_owner_device()')
     common=['clang-21','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-function',
@@ -50,7 +52,8 @@ def main():
         build=subprocess.run(command,capture_output=True,text=True);(out/'build.log').write_text(build.stdout+build.stderr)
         assert build.returncode==0,build.stderr
         log=''
-        for case in (range(18,33) if name=='wide' else range(22 if name=='current' else 18)):
+        cases=range(18,33) if name=='wide' else (list(range(22))+list(range(33,40)) if name=='current' else range(18))
+        for case in cases:
             result=subprocess.run([str(out/'check'),str(case)],capture_output=True,text=True)
             log+=result.stdout+result.stderr
             if result.returncode:break

@@ -14,9 +14,9 @@
  * (its domain, resets and clocks), the HDMI controller, its PHY and TCON TV0, in the order of the HDMI images. A show
  * is a page flip through the DE's register command queue (RCQ): the overlay's address, pitch and enable are written to
  * a command page, the queue is submitted while the DE scans a frame, and the DE loads them at that frame's end. TCON
- * TV0's field interrupt (GIC SPI 57) wakes the owner at each vertical blank, where it checks that the DE finished the
- * queue. The output's power domain (VO1, PCK domain 10) comes ON through the service's row on the power-domain owner at
- * the first bring-up and stays ON, as domain 1 does for G2D. DSI and DisplayPort report UNAVAILABLE. */
+ * TV0's field interrupt (GIC SPI 57) counts vertical blanks and wakes the owner for pending flips and layer disable.
+ * The output's power domain (VO1, PCK domain 10) comes ON through the service's row on the power-domain owner at the
+ * first bring-up and stays ON, as domain 1 does for G2D. DSI and DisplayPort report UNAVAILABLE. */
 #include "os.h"
 #include "device-owner.h"
 #include "device-boot.h"
@@ -92,16 +92,19 @@ static struct {
     /* Hold every mapped allocation until the DE is reset and detached. */
     struct os_large_hold surfaces[OS_DISPLAY_MAPPINGS];
     enum { LAYER_OFF, LAYER_PENDING, LAYER_ON } layer;
-    atomic_uint vblanks, live;
+    atomic_uint vblanks, live, wake;
 } hd;
 
-/* The field interrupt: clear the flag (writing back the other W0C flags as read leaves them), count, wake the owner. */
+/* The field interrupt: clear the flag (writing back the other W0C flags as read leaves them), count, and wake the
+ * owner only while a field wait is armed. */
 void os_display_irq(void)
 {
     const uint32_t v=os_owner_rd(TV+0x04);
     os_owner_wr(TV+0x04,(v&~TV_VB_FLAG)&(atomic_load_explicit(&hd.live,memory_order_acquire)?~0u:~TV_VB_EN));
-    if(v&TV_VB_FLAG)atomic_fetch_add_explicit(&hd.vblanks,1,memory_order_release);
-    os_owner_notify_from_isr(&owner);
+    if(v&TV_VB_FLAG){
+        atomic_fetch_add_explicit(&hd.vblanks,1,memory_order_release);
+        if(atomic_load_explicit(&hd.wake,memory_order_acquire))os_owner_notify_from_isr(&owner);
+    }
 }
 
 static int note(unsigned step,uint32_t detail)
@@ -159,7 +162,9 @@ int os_display_audio_stop(void)
     if(!(atomic_load_explicit(&sampler,memory_order_relaxed)&PCM_HELD))return 0;
     const int r=hdmi_audio_stop();
     if(r!=1)atomic_fetch_or_explicit(&sampler,PCM_LOST,memory_order_relaxed);
-    atomic_fetch_and_explicit(&sampler,~PCM_HELD,memory_order_release);
+    /* If shutdown revoked new borrows first, it may be waiting with no video clock. */
+    if(!(atomic_fetch_and_explicit(&sampler,~PCM_HELD,memory_order_acq_rel)&PCM_READY))
+        xTaskNotifyGive(owner.task);
     return r;
 }
 int os_display_audio_start(void)
@@ -569,6 +574,14 @@ static int tv_setup(void)
     return fields(TV,tv,sizeof tv/sizeof *tv);
 }
 static int finished(void *unused){(void)unused;return (rd(DE+0x8144)&DE_FINISH)!=0;}
+/* Arm field notifications before os_owner_wait tests ready(context), and disarm on every exit. */
+static int wait_field(int (*ready)(void *),void *context,uint64_t until)
+{
+    atomic_store_explicit(&hd.wake,1,memory_order_seq_cst);
+    const int done=os_owner_wait(ready,context,until);
+    atomic_store_explicit(&hd.wake,0,memory_order_release);
+    return done;
+}
 /* de_top_query_state_with_clear_v3xx: preserve unrelated fields and
  * write zero to every other W1C flag. Only one RCQ can be in flight. */
 static void clear_flag(uint32_t flag)
@@ -599,7 +612,7 @@ static int load_layer(const uint32_t *c,uint64_t started)
     /* The DE loads the queue at the end of the frame it scans, which is at most two field interrupts away; one frame
      * more is margin for the order of the DE's frame end and the TCON's field interrupt (a choice, sure it is enough). */
     hd.layer=LAYER_PENDING;
-    if(!os_owner_wait(finished,NULL,started+3u*hd.frame_us))
+    if(!wait_field(finished,NULL,started+3u*hd.frame_us))
         return note(F_FLIP,rd(DE+0x8144));
     for(unsigned i=0;i<5;++i)
         if(rd(DE+OVL+4u*i)!=c[8+i])return note(F_FLIP,OVL+4u*i);
@@ -626,7 +639,7 @@ static void blank_layer(void)
     c[8]&=~1u;
     if(!load_layer(c,os_owner_now_us()))return;
     int armed=0;
-    if(!os_owner_wait(later_frame,&armed,os_owner_now_us()+2u*hd.frame_us))note(F_STOP,5);
+    if(!wait_field(later_frame,&armed,os_owner_now_us()+2u*hd.frame_us))note(F_STOP,5);
 }
 static int hdmi_stop(void)
 {
@@ -805,6 +818,7 @@ static int set_mode_op(void *p)
     if(!hdmi_phy()){off_all();return -1;}
     if(!tv_setup()){off_all();return note(F_TV,0)-1;}
     atomic_store_explicit(&hd.vblanks,0,memory_order_relaxed);
+    atomic_store_explicit(&hd.wake,0,memory_order_relaxed);
     atomic_store_explicit(&hd.live,1,memory_order_release);
     wr(TV+0x04,TV_VB_EN|0x1f00);
     if(!os_owner_gic_enable(&line)){off_all();return note(F_GIC,0)-1;}
@@ -880,10 +894,9 @@ static int off_op(void *p)
 static int end(void)
 {
     /* Both owners stop in the device class. Revoke new starts, then
-     * allow the DMA stall timeout (1 s), channel stop and lease returns.
-     * TV0 field interrupts wake this wait while scanout continues. */
-    atomic_fetch_and_explicit(&sampler,~PCM_READY,memory_order_release);
-    if(!os_owner_wait(audio_idle,NULL,os_owner_now_us()+1200000u))return -1;
+     * allow the DMA stall timeout (1 s), channel stop and lease returns. */
+    if((atomic_fetch_and_explicit(&sampler,~PCM_READY,memory_order_acq_rel)&PCM_HELD)&&
+       !os_owner_wait(audio_idle,NULL,os_owner_now_us()+1200000u))return -1;
     hd.info.fault=hd.info.fault_detail=0;
     return off_all()?1:-1;
 }

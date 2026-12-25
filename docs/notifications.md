@@ -28,7 +28,8 @@ startup-ready publication also gives index 2. OS service tasks keep index 0.
 
 | Source | Target | Before | Now |
 | --- | --- | --- | --- |
-| `os_application_usb_ready`, `os_application_usb_changed`, `os_application_host_observed` (`apps/os/application.c`) | main task, index 2 | Always. It ended any index 0 wait of the main task, including the application's deadline wait (status "notified" after microseconds) | Only while the main task sleeps in an OS wait that registered (`application_wait_until`: `main_entry`, `ss_usb_wait`, `ss_host_recv`); that wait removes what the OS gave |
+| `os_application_usb_changed` | USB waiters, index 2 | Any OS wait on main | Explicit USB subscribers and generic waits on main. A USB change while main waits for another device remains pending for its next USB wait |
+| `os_application_usb_ready` | Main task, index 2 | Any OS wait on main | A direct task wake also reaches private waits |
 | `os_host_offer` (mailbox) | the task in `ss_host_recv` | Always | Same gating |
 | SD owner request and ready waits (`apps/os/sd_owner.c`) | the caller | Index 1 for both waits; the ready wait repeated until the owner answered or its time bound passed | A request wait (`post`) repeats on index 1 until the owner has finished the request. The ready wait (`wait_ready`) waits for an event-group bit that the owner sets once the open's result is stored and never clears, so no task notification ends it. The main task first waits in its OS wait on index 2 (`os_application_wait_unless`), which the owner ends through `os_application_wake_task` |
 
@@ -45,7 +46,7 @@ for another reason does not end the call.
 | --- | --- | --- | --- |
 | `sunstone_deadline_wait_until` (`runtime/deadline.c`) | 2 for an application task | the timer interrupt, or a device hint at index 2 (status "notified") | No: the OS gives index 2 only inside its own waits, and the application's index 0 does not end it |
 | `ss_usb_wait`, `ss_host_recv`, the pre-main wait in `main_entry` | 2 | USB or live-state events by design, the deadline | These are the OS waits that register |
-| `ss_serial_wait` | 2 | A UART interrupt, TX completion or timeout | All registered serial waiters recheck their ports |
+| `ss_serial_wait` | 2 | RX, trace or error events, TX completion or timeout | All registered serial waiters recheck their ports |
 | `ss_ble_event_wait_until` | 2 | A queued event, service failure or the deadline | The reader rechecks the queue after registering and on wake |
 | SD owner callers | 1 | the owner | No |
 | `ss_net_lookup`, `ss_tcp_close` (`apps/os/tcp.c`), `ss_npu_queue_wait` (`apps/os/npu-queue.c`) | 2 (`os_application_wait_ready`) | the network task's completion of the call (it serves one at each pass and owes the supervisor a report within its window), the NPU job's interrupt (a job ends within its submit timeout, at most 1 s) | The wait rechecks its condition; it is certified to the time its end is due, so that the main task blocked in it does not stop the watchdog's renewal |

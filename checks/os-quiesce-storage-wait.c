@@ -13,6 +13,7 @@
 #include "sd_hw.h"
 #include "fat32_rw.h"
 #include "os-boot.h"
+#define SUNSTONE_DEADLINE_ERROR (-1)
 #define SUNSTONE_DEADLINE_NOTIFIED 1
 #define DIAGP(stage,detail) ((void)(stage),(void)(detail),(const void *)0)
 #define PLAT(r) (r)
@@ -71,7 +72,24 @@ static uint64_t os_stop_deadline_us(void){return closing;}
 static int os_stop_requested(void){return requested;}
 /* The card's closing (apps/os/sd_owner.c os_sd_closing): with no resident stop linked, the stop request itself. */
 static int os_sd_closing(void){return os_stop_requested();}
-static int board_live(void *p){(void)p;return 1;}
+typedef void *TaskHandle_t;
+static TaskHandle_t sd_task_handle=(TaskHandle_t)1;
+static _Atomic(TaskHandle_t) pmic_waiter;
+static int board_is_live=1;
+static unsigned sd_notifies;
+static void pmic_publish_ready(void);
+static TaskHandle_t xTaskGetCurrentTaskHandle(void)
+{
+    if(scenario==35)pmic_publish_ready(); /* between the fast path and registration */
+    return sd_task_handle;
+}
+static void xTaskNotifyGive(TaskHandle_t task){assert(task==sd_task_handle);++sd_notifies;}
+static int board_live(void *p)
+{
+    (void)p;
+    if(scenario==36)pmic_publish_ready(); /* registered, before the second check */
+    return board_is_live;
+}
 static int in_region(const uint8_t *p,size_t n){(void)p;(void)n;return 1;}
 static int write_fail(unsigned s,enum a733_mmc_platform_result r,uint64_t b,uint32_t n)
 {(void)s;(void)r;(void)b;(void)n;return 0;}
@@ -263,7 +281,28 @@ enum sunxi_mmc_wait sunxi_mmc_wait_hint(const struct sunxi_mmc *p,uint32_t *us)
 }
 static int sunstone_deadline_wait_until(uint64_t until)
 {
-    ++sleeps;slept_us+=until-clock_us;
+    ++sleeps;
+    assert(until>=clock_us);
+    slept_us+=until-clock_us;
+    if(scenario==34||scenario==37){
+        assert(until==1000+OS_SD_PMIC_WAIT_US && atomic_load(&pmic_waiter)==sd_task_handle);
+        if(sleeps==1){clock_us=1500;return SUNSTONE_DEADLINE_NOTIFIED;}
+        if(scenario==34){
+            clock_us=8000;
+            pmic_publish_ready();
+            return SUNSTONE_DEADLINE_NOTIFIED;
+        }
+    }
+    if(scenario==38){
+        board_is_live=0;
+        os_sd_pmic_ready();
+        return SUNSTONE_DEADLINE_NOTIFIED;
+    }
+    if(scenario==39&&sleeps==1){
+        closing=4000;
+        clock_us=2000;
+        return SUNSTONE_DEADLINE_NOTIFIED;
+    }
     if((scenario==1||scenario==4||scenario==13)&&!requested){requested=1;closing=1000;clock_us=500;return SUNSTONE_DEADLINE_NOTIFIED;}
     assert(!closing||until<=closing);clock_us=until;return 0;
 }
@@ -315,7 +354,21 @@ int main(int argc,char **argv)
     assert(argc==2);scenario=atoi(argv[1]);
     static uint8_t payload[512] __attribute__((aligned(64)));
     if(scenario==2||scenario==6||scenario==7||scenario==8){requested=1;closing=scenario==8?0:1000;}
-    if(scenario==32){
+    if(scenario>=33 && scenario<=39){
+        uint64_t elapsed=0;
+        clock_us=1000;
+        if(scenario==33)pmic_publish_ready();
+        assert(sd_wait_pmic(&elapsed)==(scenario<=36));
+        assert(!atomic_load(&pmic_waiter));
+        if(scenario==34)assert(sleeps==2 && sd_notifies==1 && clock_us==8000);
+        else if(scenario==37)assert(sleeps==2 && !sd_notifies && elapsed==OS_SD_PMIC_WAIT_US/1000u);
+        else if(scenario==38)assert(sleeps==1 && sd_notifies==1);
+        else if(scenario==39)assert(sleeps==2 && !sd_notifies && clock_us==4000 && elapsed==3);
+        else assert(!sleeps && sd_notifies==(scenario==36));
+        const unsigned count=sd_notifies;
+        pmic_publish_ready();
+        assert(sd_notifies==count);
+    } else if(scenario==32){
         /* In each mode the inactive size is larger. One SD Status read supplies both. */
         for(unsigned mode=0;mode<2;mode++){
             uint32_t unit,boot;
@@ -461,7 +514,11 @@ int main(int argc,char **argv)
         assert(clock_us==3*400+1000+5*30+700);
     }
     else if(scenario==12){assert(close_platform(OS_NO_DEADLINE_US)==A733_MMC_ERROR);assert(close_calls==1&&!retained&&clock_us==1000);}
-    else if(scenario==13){assert(!pmic_wait());assert(!polls&&sleeps==1);}
+    else if(scenario==13){
+        uint64_t elapsed=UINT64_MAX;
+        assert(!sd_wait_pmic(&elapsed));
+        assert(!polls&&sleeps==1&&!elapsed&&!atomic_load(&pmic_waiter)&&!sd_notifies);
+    }
     else if(scenario==6||scenario==7){
         /* A close that the controller did not prove keeps the buffers and descriptors that DMA may still use. */
         static uint8_t buffer;

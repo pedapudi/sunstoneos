@@ -382,7 +382,8 @@ static struct {
     struct a733_usb2_unit unit;
     uint8_t data[A733_XHCI_TRANSFER_BYTES];
 } storage;
-/* ready: empty, published, reader copying, owner publishing. */
+/* A deferred report or detach needs a host wake when the reader releases the slot. */
+enum { KEY_EMPTY, KEY_PUBLISHED, KEY_READING, KEY_PUBLISHING, KEY_STATE=3u, KEY_DEFERRED=4u };
 static struct {atomic_uint ready;struct ss_key_report report;} keyboard;
 /* Keep the first unread snapshot. Each HID interface coalesces changes
  * into its own pending snapshot so a second keyboard cannot overwrite a
@@ -398,12 +399,21 @@ static void keyboard_publish(void)
 {
     if(!keyboard_pending.dirty&&!keyboard_pending.invalidate)return;
     unsigned state=atomic_load_explicit(&keyboard.ready,memory_order_acquire);
-    if(state>1||(state==1&&!keyboard_pending.invalidate)||
-       !atomic_compare_exchange_strong_explicit(&keyboard.ready,&state,3,
-        memory_order_acq_rel,memory_order_acquire))return;
-    if(keyboard_pending.invalidate){state=0;keyboard_pending.invalidate=0;}
-    int published=0;
-    if(!state&&keyboard_pending.dirty){
+    for(;;){
+        /* Either claim the slot or pass the wake to its reader. If the reader
+         * releases first, the retry claims the empty slot here. */
+        const int claim=state==KEY_EMPTY||((state&KEY_STATE)==KEY_PUBLISHED&&keyboard_pending.invalidate);
+        const unsigned next=claim?KEY_PUBLISHING:state|KEY_DEFERRED;
+        if(state==next)return;
+        if(atomic_compare_exchange_weak_explicit(&keyboard.ready,&state,next,
+                memory_order_acq_rel,memory_order_acquire)){
+            if(!claim)return;
+            break;
+        }
+    }
+    keyboard_pending.invalidate=0;
+    unsigned next=KEY_EMPTY;
+    if(keyboard_pending.dirty){
         /* Deliver retained snapshots in event order even if a newer
          * update replaced the oldest pending snapshot. */
         unsigned first=HID_INTERFACES;
@@ -414,10 +424,11 @@ static void keyboard_publish(void)
         }
         keyboard.report=hid[first].report;
         keyboard_pending.attachment=keyboard.report.attachment;
-        hid[first].dirty=0;--keyboard_pending.dirty;state=1;published=1;
-    }
-    atomic_store_explicit(&keyboard.ready,state,memory_order_release);
-    if(published)os_application_usb_changed();
+        hid[first].dirty=0;--keyboard_pending.dirty;
+        next=KEY_PUBLISHED|(keyboard_pending.dirty?KEY_DEFERRED:0u);
+    }else keyboard_pending.attachment=0;
+    atomic_store_explicit(&keyboard.ready,next,memory_order_release);
+    if(next)os_application_usb_changed();
 }
 /* A zero count queries by index. A read names a logical unit on a specific attachment. */
 static int storage_request(uint64_t id,uint32_t lba,unsigned count,void *data,size_t bytes)
@@ -457,11 +468,19 @@ int ss_key_report(struct ss_key_report *report)
 {
     if(!report||os_application_live()<0||os_stop_requested())return -1;
     (void)os_service_open(OS_SERVICE_USB_HOST);
-    unsigned ready=1;
-    if(!atomic_compare_exchange_strong_explicit(&keyboard.ready,&ready,2,
-        memory_order_acq_rel,memory_order_acquire))return os_usb_service_attached()&OS_USB_KEYBOARD?0:os_usb_service_no_device();
-    *report=keyboard.report;atomic_store_explicit(&keyboard.ready,0,memory_order_release);
-    if(board.handles[BOARD_SLOT_USB2])xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);return 1;
+    unsigned state=atomic_load_explicit(&keyboard.ready,memory_order_acquire);
+    for(;;){
+        if((state&KEY_STATE)!=KEY_PUBLISHED)
+            return os_usb_service_attached()&OS_USB_KEYBOARD?0:os_usb_service_no_device();
+        const unsigned next=KEY_READING|(state&KEY_DEFERRED);
+        if(atomic_compare_exchange_weak_explicit(&keyboard.ready,&state,next,
+            memory_order_acq_rel,memory_order_acquire))break;
+    }
+    *report=keyboard.report;
+    const unsigned prev=atomic_exchange_explicit(&keyboard.ready,KEY_EMPTY,memory_order_acq_rel);
+    if((prev&KEY_DEFERRED)&&board.handles[BOARD_SLOT_USB2])
+        xTaskNotifyGive(board.handles[BOARD_SLOT_USB2]);
+    return 1;
 }
 static void usb_input(void *unused,const struct sunstone_hid_event *e)
 {

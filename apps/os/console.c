@@ -42,14 +42,11 @@
  * holds nothing past it. The run, RUN request or not, counts as an ask. */
 #define CONSOLE_HOST_GONE_US (2u * 1000u * SS_HOST_CONSOLE_WAIT_MS)
 #define CONSOLE_TIMED_OUT 124
-/* The longest sleep between passes of a running command with no deadline of its own: how late CONSOLE_HOST_GONE_US
- * ends. */
-#define CONSOLE_IDLE_POLL_US 1000000u
 
 enum { IDLE, STARTING, RUNNING, FINISHED };
 static struct {
     _Atomic unsigned state;
-    _Atomic bool cancel;
+    _Atomic bool cancel, waiting_for_space;
     _Atomic int status;
     _Atomic size_t head, tail;
     size_t line_bytes;
@@ -104,9 +101,11 @@ int os_console_output(uint8_t *out, size_t cap, size_t *taken)
     size_t tail = atomic_load_explicit(&console.tail, memory_order_acquire);
     size_t n = tail - head < cap ? tail - head : cap;
     for (size_t i = 0; i < n; ++i) out[i] = console.ring[(head + i) % CONSOLE_RING];
-    atomic_store_explicit(&console.head, head + n, memory_order_release);
+    atomic_store_explicit(&console.head, head + n, memory_order_seq_cst);
     *taken = n;
-    if (n && console_task) xTaskNotifyGive(console_task);
+    if (n && atomic_load_explicit(&console.waiting_for_space, memory_order_seq_cst) &&
+        atomic_exchange_explicit(&console.waiting_for_space, false, memory_order_relaxed))
+        xTaskNotifyGive(console_task);
     if (state != FINISHED || head + n != tail) return -1;
     atomic_store_explicit(&console.state, IDLE, memory_order_release);
     return atomic_load_explicit(&console.status, memory_order_relaxed);
@@ -146,7 +145,6 @@ static bool drain(void)
     for (size_t i = 0; i < n; ++i) console.ring[(tail + i) % CONSOLE_RING] = data[i];
     ssh_conn_sent(console.conn, n);
     atomic_store_explicit(&console.tail, tail + n, memory_order_release);
-    if (n) os_usb0_notify();
     return n != 0;
 }
 
@@ -160,6 +158,7 @@ static void step(void)
         atomic_store_explicit(&console.state, RUNNING, memory_order_release);
     } else if (state != RUNNING) return;
     if (atomic_load_explicit(&console.cancel, memory_order_acquire)) { finish(130); return; }
+    bool output = false;
     for (;;) {
         uint64_t deadline = UINT64_MAX;
         if (console.ended == SSH_CMD_MORE) {
@@ -168,15 +167,31 @@ static void step(void)
             const uint64_t gone = atomic_load_explicit(&console.asked_us, memory_order_relaxed) + CONSOLE_HOST_GONE_US;
             if (now >= gone) { finish(CONSOLE_TIMED_OUT); return; }
             console.ended = ssh_local_poll(console.conn, now, &deadline);
-            if (deadline > gone) deadline = gone;
+            if (console.ended != SSH_CMD_MORE) deadline = UINT64_MAX;
+            else if (deadline > gone) deadline = gone;
         }
         bool moved = drain();
+        output |= moved;
         const uint8_t *rest;
-        if (console.ended != SSH_CMD_MORE && !ssh_conn_output(console.conn, &rest)) { finish(console.ended); return; }
+        bool queued = ssh_conn_output(console.conn, &rest) != 0;
+        if (console.ended != SSH_CMD_MORE && !queued) { finish(console.ended); return; }
         if (!moved && deadline > now) {
-            if (deadline > now + CONSOLE_IDLE_POLL_US) deadline = now + CONSOLE_IDLE_POLL_US;
-            TickType_t ticks = (TickType_t)((deadline - now + 999u) / 1000u * configTICK_RATE_HZ / 1000u);
+            /* Publish short replies with status in finish(). For a stream, wake USB0 before sleeping. */
+            if (output) os_usb0_notify();
+            if (queued) {
+                /* A concurrent host read either sees this flag or has already made space. */
+                atomic_store_explicit(&console.waiting_for_space, true, memory_order_seq_cst);
+                size_t head = atomic_load_explicit(&console.head, memory_order_seq_cst);
+                if (atomic_load_explicit(&console.tail, memory_order_relaxed) - head < CONSOLE_RING) {
+                    atomic_store_explicit(&console.waiting_for_space, false, memory_order_relaxed);
+                    return;
+                }
+            }
+            /* Once the line ends, only host reads or cancellation can make progress. */
+            TickType_t ticks = deadline == UINT64_MAX ? portMAX_DELAY :
+                (TickType_t)((deadline - now + 999u) / 1000u * configTICK_RATE_HZ / 1000u);
             (void)ulTaskNotifyTake(pdTRUE, ticks ? ticks : 1);
+            if (queued) atomic_store_explicit(&console.waiting_for_space, false, memory_order_relaxed);
             return;
         }
         now = sunstone_deadline_now_us();

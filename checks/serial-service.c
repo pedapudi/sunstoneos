@@ -248,6 +248,14 @@ int main(void)
   clock_us=1500;wakes=0;
   assert(expire_writes()==OS_NO_DEADLINE_US&&wakes==1&&ss_serial_write_result(2,&r)==1&&r.status==SS_SERIAL_TX_TIMEOUT);
   assert(ss_serial_write_result(2,&r)==-1);
+  /* Two FIFO loads and one empty interrupt produce one completion wake. */
+  uint8_t data[257]={0};
+  assert(ss_serial_write(2,data,sizeof data,5000)==1);
+  *reg(0x02502008)=2;wakes=0;
+  os_serial_irq_uart2();os_serial_irq_uart2();
+  assert(!wakes&&ss_serial_write_result(2,&r)==0);
+  os_serial_irq_uart2();
+  assert(wakes==1&&ss_serial_write_result(2,&r)==1&&r.status==SS_SERIAL_TX_OK&&r.accepted==sizeof data);
   /* A write still running at the close ends with a timeout, and the close leaves the port free. */
   assert(ss_serial_write(2,"abc",3,500)==1&&ss_serial_close(2)==1&&atomic_load(&p->stream.tx_state)==TX_FREE);}
  /* FIFO empty precedes shift-register empty. A timeout must drop enable even with a stop bit pending.

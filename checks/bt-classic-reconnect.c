@@ -20,11 +20,27 @@ static uint64_t next_generation = 1, attached, listened_until;
 static unsigned refusing; /* another device asked for a connection, and its refusal is not finished */
 static unsigned pages, listens, ends, recoveries, disconnects, listeners;
 static unsigned retire_during_close;
+static unsigned main_tag, worker_tag, main_wakes, worker_wakes, radio_wakes;
+static TaskHandle_t main_task, current_task;
+static unsigned settle(void);
 
-TaskHandle_t os_application_main_task(void) { return NULL; }
-void os_application_wake_task(TaskHandle_t task) { (void)task; assert(0); }
+TaskHandle_t os_application_main_task(void) { return main_task; }
+int os_application_live(void) { return 1; }
+void os_application_wake_task(TaskHandle_t task)
+{
+    assert(critical && task && task == &worker_tag && ss_classic_event());
+    ++worker_wakes;
+}
+int os_application_wait_unless(uint64_t until, int (*ready)(void))
+{
+    assert(!critical && until > controller.transport.now && !ready());
+    settle();
+    assert(ready());
+    return SUNSTONE_DEADLINE_NOTIFIED;
+}
 void os_application_wake_main(void)
 {
+    ++main_wakes;
     /* The consumer can run as soon as it is woken, before enqueue returns. */
     const struct ss_classic_event *event = ss_classic_event();
     if (event && (event->type == SS_CLASSIC_DISCOVERY_DONE ||
@@ -33,7 +49,7 @@ void os_application_wake_main(void)
         assert(!request.deadline && !ss_bluetooth_classic.bond_storage[0].key[0]);
     }
 }
-void os_classic_notify(void) {}
+void os_classic_notify(void) { ++radio_wakes; }
 uint64_t sunstone_deadline_now_us(void)
 {
     if (retire_during_close) {
@@ -42,7 +58,7 @@ uint64_t sunstone_deadline_now_us(void)
     }
     return controller.transport.now;
 }
-TaskHandle_t xTaskGetCurrentTaskHandle(void) { return NULL; }
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task; }
 
 int bt_acl_connect(struct bt_acl *a, const struct bt_acl_peer *peer, uint64_t deadline, uint64_t *generation)
 {
@@ -478,11 +494,14 @@ int main(void)
     assert(inquiry_step(1, classic.deadline) == 1 && classic.inquiry.state == BT_CLASSIC_INQUIRY_DONE);
     controller.transport.now = classic.operation_by + 1;
     assert(os_classic_deadline(UINT64_MAX) == UINT64_MAX);
+    const unsigned full_wakes = radio_wakes;
     for (unsigned i = 0; i < ss_bluetooth_classic.events; ++i) release(take(SS_CLASSIC_DISCOVERED));
+    assert(radio_wakes == full_wakes + 1);
     assert(inquiry_step(1, classic.deadline) == 1 && classic.state == INITIAL);
     const struct ss_classic_event *done = take(SS_CLASSIC_DISCOVERY_DONE);
     assert(!done->status);
     release(done);
+    assert(radio_wakes == full_wakes + 1);
 
     classic.profile = SS_CLASSIC_HFP_AG;
     classic.peer = (struct ss_classic_peer){.address = {2, 0, 0, 0, 0, 1}, .minimum_security = 2,
@@ -778,6 +797,44 @@ int main(void)
     event = take(SS_CLASSIC_DISCONNECTED);
     assert(!event->status && slot.state == BT_ACL_UNUSED && !classic.acl.stopping);
     release(event);
+
+    /* A worker drains a full ring through disconnect: only the first release
+     * unblocks RELEASING, and the final DISCONNECTED wakes the worker alone. */
+    assert(ss_classic_connect(&other, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);
+    settle();
+    classic.security.configured = 1;
+    settle();
+    opened();
+    connected(0);
+    for (unsigned i = 0; i < ss_bluetooth_classic.events; ++i)
+        assert(enqueue(SS_CLASSIC_HFP_PCM, 0, 0, NULL, 0) == 1);
+    assert(ss_classic_disconnect(1000000) == 1);
+    settle();
+    assert(classic.state == DISCONNECTING && slot.state == BT_ACL_DISCONNECT_QUEUED);
+    slot.state = BT_ACL_CLOSED;
+    slot.reason = 0x16;
+    settle();
+    assert(classic.state == RELEASING && !attached);
+    classic.security.configured = 1;
+    settle();
+    assert(classic.state == RELEASING && atomic_load(&classic.queue_blocked) == 1);
+    main_task = &main_tag;
+    current_task = &worker_tag;
+    const unsigned drain_radio = radio_wakes;
+    for (unsigned i = 0; i < ss_bluetooth_classic.events; ++i) {
+        release(take(SS_CLASSIC_HFP_PCM));
+        assert(radio_wakes == drain_radio + 1);
+    }
+    assert(!atomic_load(&classic.queue_blocked));
+    const unsigned before_main = main_wakes, before_worker = worker_wakes;
+    assert(ss_classic_event_wait_until(controller.transport.now + 1000) == 1);
+    assert(worker_wakes == before_worker + 1 && main_wakes == before_main);
+    assert(!event_waiter && !critical);
+    event = take(SS_CLASSIC_DISCONNECTED);
+    assert(classic.state == INITIAL && !event->status && !event->restored);
+    release(event);
+    assert(radio_wakes == drain_radio + 1);
+    main_task = current_task = NULL;
 
     /* The OS's stop ends the service between connections. */
     assert(ss_classic_connect(&other, SS_CLASSIC_HFP_AG, NULL, 0, 0, 60000000) == 1);

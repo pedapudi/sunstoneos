@@ -85,8 +85,9 @@ by `a733_pmic_bind_service()`. Power-domain row requests notify the same task;
 row completion and supply changes invoke registered consumer wake callbacks.
 The native notifier is `notify()` in
 [`a733_power_domains_native.c`](../../drivers/power/a733_power_domains_native.c).
-The PMIC task checks for a weak `os_sd_pmic_ready` hook on readiness.
-The native SD binding polls the flag during open and supplies no hook.
+The SD owner registers before rechecking readiness. On startup or failure
+the PMIC task signals that owner through `os_sd_pmic_ready`. A stop also
+wakes the opener. Unrelated notifications never extend its deadline.
 
 Active waits still spin. `advance()` polls PCK status for up to the provisional
 `A733_POWER_PCK_SPIN_US` value of 50 µs after a command. Later service steps check

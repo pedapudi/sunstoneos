@@ -45,8 +45,8 @@ static inline int a733_uart_stream_rx_valid(uint32_t bytes)
 int a733_uart_stream_init(struct a733_uart_stream *, struct a733_uart *, uint8_t *rx, uint32_t rx_bytes,
                            struct a733_uart_byte *scratch, struct ss_serial_event *trace, uint32_t trace_events);
 /* The controller interrupt, with the system counter in ticks (24 MHz) at entry; the driver's clock must be ticks / 24.
- * 1 an interrupt cause was served (the application is to be woken), 0 none was pending, -1 the driver faulted or refused
- * (the port is to be retained). */
+ * 1 wake the application, 0 no event to deliver (spurious or an untraced TX refill),
+ * -1 the driver faulted or refused (the port is to be retained). */
 int a733_uart_stream_irq(struct a733_uart_stream *, uint64_t ticks);
 /* Start a write of length bytes: arms the TX-empty interrupt, which writes the bytes and then reports the FIFO empty.
  * Only with no write in flight. Returns the driver's state (READY on success). */

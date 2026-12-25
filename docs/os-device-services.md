@@ -476,8 +476,9 @@ the HDMI and display-engine drivers in `drivers/display` implement, written as s
 - A show is a page flip through the display engine's register command queue. The service writes the layer's
   attributes, pitch and address to a command page, cleans the frame from the CPU caches unless the memory is uncached,
   maps the frame's extent for the DE (IOMMU master 8), and submits the queue while the DE scans a frame. The DE loads
-  the queue at the end of that frame. TCON TV0's field interrupt (GIC SPI 57) wakes the owner at each vertical blank,
-  where it checks for a fresh finish bit and verifies the new layer settings.
+  the queue at the end of that frame. TCON TV0's field interrupt (GIC SPI 57) counts vertical blanks.
+  It wakes the owner only during a flip or layer disable. The owner checks the finish bit and layer settings.
+  If shutdown is waiting for HDMI audio, the DMA task signals the sampler's return even when fields stop.
   A timeout or layer mismatch blocks subsequent flips. Keep every submitted
   frame immutable through successful shutdown.
 - Off disables a connected output's active layer through the same queue

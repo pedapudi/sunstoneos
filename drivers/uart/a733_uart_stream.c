@@ -77,7 +77,8 @@ int a733_uart_stream_irq(struct a733_uart_stream *s, uint64_t ticks)
             atomic_store_explicit(&s->events, kept + 1, memory_order_release);
         } else atomic_fetch_add_explicit(&s->events_dropped, 1, memory_order_relaxed);
     }
-    return 1;
+    /* An untraced TX FIFO refill publishes no result. TX_TAIL still signals completion. */
+    return mode != A733_STREAM_TX_SENDING || r.cause != 2 || r.received || r.errors || s->trace_events;
 }
 int a733_uart_stream_write(struct a733_uart_stream *s, const void *data, uint32_t length, uint64_t ticks)
 {

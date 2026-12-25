@@ -38,7 +38,10 @@ _Static_assert(SUNXI_MMC_DMA_SLOTS(OS_SD_READ_SECTORS * 512u) <= OS_SD_SECTORS +
 #define OS_SD_WRITE_BLOCK_US (SUNXI_SD_WRITE_BUSY_US + OS_SD_WIRE_BLOCK_MAX_US)
 #define OS_SD_WRITE_STOP_US (SUNXI_SD_WRITE_BUSY_US + OS_SD_PAUSE_US)
 #define OS_SD_WRITE_US (OS_SD_WRITE_STOP_US + OS_SD_SECTORS * OS_SD_WRITE_BLOCK_US)
-#define OS_SD_PMIC_PAUSES UINT64_C(10000)
+/* Preserve the opening allowance of 10,001 one-millisecond waits.
+ * Only the PMIC start uses the absolute budget. The supervisor includes dispatch slack. */
+#define OS_SD_PMIC_STEPS UINT64_C(10001)
+#define OS_SD_PMIC_WAIT_US (OS_SD_PMIC_STEPS * OS_SD_STEP_US)
 #define OS_SD_GIC_TRIES UINT64_C(100)
 /* Two attempts per mode, from SDR104 down to SDR12. The last failure
  * refuses recovery. A successful request resets the same-mode retry. */
@@ -95,7 +98,7 @@ _Static_assert(SUNXI_MMC_DMA_SLOTS(OS_SD_READ_SECTORS * 512u) <= OS_SD_SECTORS +
 #define OS_SD_BOUND_UNIT_US (OS_SD_STEP_US + SUNXI_SD_READ_ACCESS_US + 2u * OS_SD_PAUSE_US + OS_SD_WIRE_BLOCK_MAX_US)
 #define OS_SD_BOUND_STEP_US OS_SD_STEP_US
 #define OS_SD_BOUND_CLOSE_US (OS_SD_STEP_US + OS_SD_GIC_TRIES * OS_SD_PAUSE_US + OS_SD_CLOSE_WORST_US)
-#define OS_SD_OPEN_BOUND_US ((OS_SD_PMIC_PAUSES + 1) * OS_SD_PAUSE_US + OS_SD_GIC_TRIES * OS_SD_PAUSE_US + \
+#define OS_SD_OPEN_BOUND_US (OS_SD_PMIC_STEPS * OS_SD_PAUSE_US + OS_SD_GIC_TRIES * OS_SD_PAUSE_US + \
                              2 * (OS_SD_IDENTIFY_US + OS_SD_PAUSE_US) + OS_SD_READ_WORST_US + OS_SD_CLOSE_WORST_US + \
                              OS_SD_GIC_TRIES * OS_SD_PAUSE_US)
 
@@ -138,4 +141,6 @@ void os_sd_close_owner(void);
 void os_sd_write_progress(uint64_t allowance_us);
 /* The binding's open, which the owner runs (large_sd.c). */
 const struct os_sd_device *os_sd_open_owner_device(void);
+/* Wake the SD0 opener when PMIC readiness or terminal failure is published while it waits. */
+void os_sd_pmic_ready(void);
 #endif

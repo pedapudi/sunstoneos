@@ -157,6 +157,18 @@ void vApplicationStackOverflowHook(TaskHandle_t task,char *name)
 {
     (void)task;platform_panic(name,2);
 }
+extern void os_sd_pmic_ready(void) __attribute__((weak));
+static void pmic_notify_sd(void)
+{
+    if(os_sd_pmic_ready)os_sd_pmic_ready();
+}
+static void pmic_publish_ready(void)
+{
+    if(!atomic_load_explicit(&providers.shared.pmic_ready,memory_order_relaxed)){
+        atomic_store_explicit(&providers.shared.pmic_ready,1,memory_order_release);
+        pmic_notify_sd();
+    }
+}
 /* The power service task: every PMIC transaction and domain transition. It
  * blocks until a submit or row request notifies it, or for the ticks the step
  * returns; faults park it with ownership held. */
@@ -169,13 +181,11 @@ static void pmic(void *unused)
     for(;;){
         /* A stop's PMIC class, once its supervisor requests it (apps/os/cpu-return.c). */
         os_cpu_return_pmic();
-        if(!board_live(NULL))PARK(board_live_refusal());
+        if(!board_live(NULL)){pmic_notify_sd();PARK(board_live_refusal());}
         const uint32_t ticks=a733_power_service_step(&providers.domains);
         const int ready=a733_power_service_ready(&providers.domains);
         if(ready>0){
-            atomic_store_explicit(&providers.shared.pmic_ready,1,memory_order_release);
-            extern void os_sd_pmic_ready(void) __attribute__((weak));
-            if(os_sd_pmic_ready)os_sd_pmic_ready();
+            pmic_publish_ready();
             /* The USB0 owner's startup waits on PMIC readiness and on request results, which publish no completion
              * of their own (apps/os/usb0-wait.h). The handle exists before scheduling. */
             if(board.handles[BOARD_SLOT_USB0]&&!atomic_load_explicit(&providers.shared.usb_prepared,memory_order_acquire))
@@ -198,6 +208,7 @@ static void pmic(void *unused)
             const uint32_t site=SUNSTONE_CRUMB_FAIL_SITE(PMIC),value=p&&p->rails?a733_power_authority_load(&p->rails->authority):~0u;
             if(!os_cpu_return_pmic_fault(site,value,SUNSTONE_CRUMB_HERE()))
                 board_fail_at(site,value,SUNSTONE_CRUMB_HERE());
+            pmic_notify_sd();
             PARK(value);
         }
         BOARD_PROGRESS(BOARD_SERVICE_PMIC);

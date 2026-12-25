@@ -221,9 +221,9 @@ static void irq(unsigned n)
     const int expired=(p->uart.ier&2u)&&ticks/24u>=p->tx_deadline_us&&
         a733_uart_stream_write_end(&p->stream,SS_SERIAL_TX_TIMEOUT);
     if(expired&&a733_uart_tx_irq(&p->uart,0,ticks/24u+CALL_US)!=A733_UART_READY){isr_fault(p,p->uart.state);return;}
-    const int served=a733_uart_stream_irq(&p->stream,ticks);
-    if(served<0){p->yield=0;isr_fault(p,p->uart.state);return;}
-    if(!served&&!expired){p->yield=0;return;}
+    const int event=a733_uart_stream_irq(&p->stream,ticks);
+    if(event<0){p->yield=0;isr_fault(p,p->uart.state);return;}
+    if(!event&&!expired){p->yield=0;return;}
     BaseType_t woken=pdFALSE;
     _Static_assert(sizeof(woken)==sizeof(long),"BaseType_t is long");
     os_application_serial_changed_from_isr((long *)&woken);

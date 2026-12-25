@@ -20,6 +20,7 @@
 enum os_pck_media_client { OS_PCK_DISPLAY=4 };
 static unsigned os_pck_media_client(enum os_pck_media_client r){return 40u+r;}
 struct a733_pin_handoff;
+static void xTaskNotifyGive(TaskHandle_t task);
 #include "../apps/os/display.c"
 #include "../apps/os/iommu.h"
 #include "../apps/os/owner-memory.h"
@@ -73,7 +74,8 @@ static int rcq_pending,hold_rcq,fail_detach,fail_clean,hold_blank;
 static enum { STOP_OK, MUTE_STUCK, IRQ_STUCK, ROUTE_PARTIAL, PHY_STUCK } stop_fault;
 static unsigned stop_failures;
 static unsigned submissions,layer_disables,blank_frames,failed_clears;
-static int stale_finish,wrong_address,race_frame,missing_frame,lose_timing;
+static unsigned field_irqs,irq_notifications,release_audio;
+static int stale_finish,wrong_address,race_frame,missing_frame,lose_timing,notified;
 static uint64_t disabled_us;
 static unsigned buffer_holds;
 static uint32_t command_page[1024] __attribute__((aligned(4096)));
@@ -247,7 +249,7 @@ static void frame_end(void)
         if(!(h[8]&1)){++layer_disables;disabled_us=now_us;blank_frames=0;}
         de_top[0x144/4]|=DE_FINISH;de_top[0x150/4]&=~1u;rcq_pending=0;
     }
-    if((tv_w[0x04/4]&TV_VB_EN)&&gic_enabled){tv_w[0x04/4]|=TV_VB_FLAG;os_display_irq();}
+    if((tv_w[0x04/4]&TV_VB_EN)&&gic_enabled){++field_irqs;tv_w[0x04/4]|=TV_VB_FLAG;os_display_irq();}
 }
 static void advance(uint64_t to)
 {
@@ -255,17 +257,43 @@ static void advance(uint64_t to)
     if(to>now_us)now_us=to;
 }
 uint64_t os_owner_now_us(void){return now_us;}
-void os_owner_sleep_us(uint64_t us){advance(now_us+us);}
+void os_owner_sleep_us(uint64_t us)
+{
+    advance(now_us+us);
+    notified=0;
+}
 int os_owner_wait(int (*ready)(void *),void *context,uint64_t until)
 {
+    assert(atomic_load(&hd.wake)==(ready!=audio_idle));
     for(;;){
         if(ready(context))return 1;
         if(now_us>=until)return 0;
-        const uint64_t to=!lose_timing&&(tv_w[0x90/4]>>31)&&next_frame<until?next_frame:until;
-        advance(to);
+        if(notified){notified=0;continue;}
+        while(!notified&&now_us<until){
+            if(release_audio){
+                assert(ready==audio_idle&&lose_timing);
+                release_audio=0;
+                advance(now_us+100);
+                assert(os_display_audio_stop()==1&&notified);
+                continue;
+            }
+            const uint64_t to=!lose_timing&&(tv_w[0x90/4]>>31)&&tv_clocked()&&next_frame>now_us&&next_frame<=until?next_frame:until;
+            advance(to);
+        }
+        notified=0;
     }
 }
-void os_owner_notify_from_isr(const struct os_owner *o){assert(o==&owner);}
+static void xTaskNotifyGive(TaskHandle_t task)
+{
+    assert(task==owner.task);
+    notified=1;
+}
+void os_owner_notify_from_isr(const struct os_owner *o)
+{
+    assert(o==&owner);
+    ++irq_notifications;
+    notified=1;
+}
 int os_owner_clock(uint64_t id,a733_clock_mask_t shared,a733_clock_mask_t exclusive,struct a733_clock_token *t)
 {
     assert(!t->id);
@@ -468,7 +496,7 @@ static void check_down(void)
     assert(!(ccu_w[0x168c/4]&0x30001)&&!(ccu_w[0x1604/4]&0x10001)&&!(ccu_w[0x16cc/4]&0x10001)&&!(ccu_w[0x1690/4]>>31));
     assert(!de_opened||(!(ccu_w[0xa04/4]&0x10001)&&!(ccu_w[0xa00/4]>>31)));
     for(unsigned i=0;i<4;++i)assert(!tokens[i]);
-    assert(!supply_held&&!gic_enabled&&!attached&&!hd.up&&!hd.de_up&&!hd.on);
+    assert(!supply_held&&!gic_enabled&&!attached&&!hd.up&&!hd.de_up&&!hd.on&&!atomic_load(&hd.wake));
     /* No DE_SYS user left: its lease is returned. */
     assert(!hd.de_sys&&!users&&!de_sys_leased);
 }
@@ -675,6 +703,7 @@ int main(void)
     assert(vo1_assert<vo1_release_seq&&de_assert<domain_seq&&domain_seq<de_release&&de_release<de_start&&
            de_start<tv_start&&tv_start<unmute);
     assert(ss_display_info(0,&info)==1&&!info.fault&&info.pixel_hz==73937500u&&info.format==SS_DISPLAY_XRGB8888);
+    assert(field_irqs>0&&info.vblanks==field_irqs&&!irq_notifications&&!atomic_load(&hd.wake));
     connectors();
     assert(!os_display_audio_start()); /* HDMI sink without audio */
     assert(gic_enabled&&hd.on&&(ccu_w[0xa00/4]&0x8700001f)==0x80000000u);
@@ -697,17 +726,27 @@ int main(void)
     const unsigned hpd_before=hpd_reads,ddc_before=ddc_reads;
     const uint64_t flips_start=now_us;
     unsigned before=atomic_load(&hd.vblanks);
+    const unsigned notifies_before=irq_notifications;
     for(unsigned i=0;i<6;++i){
         const uint64_t t=now_us;
+        const unsigned flip_notifies=irq_notifications;
         assert(ss_display_show(0,frames[i&1],1280u*4u)==1&&buffer_holds==1);
         assert(ovl_w[0]==0xff000403u&&ovl_w[3]==5120u&&ovl_w[4]==APP_IOVA+(uint32_t)(frames[i&1]-app_memory));
         assert(now_us-t<=3u*frame_period&&!(de_top[0x144/4]&DE_FINISH));
+        assert(irq_notifications==flip_notifies+1&&!atomic_load(&hd.wake));
     }
     printf("Six flips took %llu modeled us, %u PHY status reads, %u DDC reads\n",
         (unsigned long long)(now_us-flips_start),hpd_reads-hpd_before,ddc_reads-ddc_before);
     assert(hpd_reads-hpd_before==6&&ddc_reads==ddc_before);
     assert(maps==1&&cleans==6&&atomic_load(&hd.vblanks)>before);
     assert(ss_display_info(0,&info)==1&&info.flips==6&&info.flip_us&&info.flip_us<=3u*frame_period&&!info.underflows);
+    /* Holding a static picture keeps counting vertical blanks without notifying the display task. */
+    const unsigned idle_vblanks=atomic_load(&hd.vblanks),idle_irqs=field_irqs,idle_notifies=irq_notifications;
+    assert(idle_notifies==notifies_before+6&&!atomic_load(&hd.wake));
+    advance(now_us+8u*frame_period);
+    assert(field_irqs==idle_irqs+8u&&atomic_load(&hd.vblanks)==idle_vblanks+8u);
+    assert(ss_display_info(0,&info)==1&&info.vblanks==idle_vblanks+8u&&info.flips==6);
+    assert(irq_notifications==idle_notifies&&!notified);
     /* At 720p the controller supports 50 Hz, but this sink only offers 60 Hz.
      * Keep the frame and its mapping live through a refused mode change. */
     const struct sunstone_display_mode p720_50={74250000,1280,720,440,40,220,5,5,20,3};
@@ -718,7 +757,9 @@ int main(void)
      * clear's and the first submission's). */
     while(os_owner_rd(DE+0x8144)&DE_BUSY)advance(now_us+50);
     busy_misses=0;
+    const unsigned live_notifies=irq_notifications,live_irqs=field_irqs;
     assert(ss_display_show(0,frames[0],1280u*4u)==1&&ovl_w[4]==APP_IOVA&&busy_misses==2);
+    assert(field_irqs==live_irqs+2u&&irq_notifications==live_notifies+1u&&!atomic_load(&hd.wake));
     /* Uncached memory needs no cleaning. */
     assert(ss_display_show(0,more_memory[0],1280u*4u)==1&&cleans==7&&buffer_holds==2);
     assert(maps==2&&mapped_bases[0]==(uintptr_t)app_memory);
@@ -755,6 +796,10 @@ int main(void)
     /* A timed-out queue still owns its command words and all mapped surfaces. */
     hold_rcq=1;
     assert(ss_display_show(0,more_memory[2],5120)==-1&&rcq_pending&&buffer_holds==4);
+    assert(!atomic_load(&hd.wake));
+    const unsigned failed_notifies=irq_notifications,failed_irqs=field_irqs;
+    advance(now_us+2u*frame_period);
+    assert(field_irqs==failed_irqs+2u&&irq_notifications==failed_notifies);
     uint32_t pending_words[13];
     memcpy(pending_words,command_page,sizeof pending_words);
     assert(ss_display_show(0,frames[1],5120)==-1&&buffer_holds==4);
@@ -802,7 +847,9 @@ int main(void)
     assert(ss_display_show(0,frames[1],2560)==1);
     unsigned disables=layer_disables;
     const uint64_t stop_start=now_us;
+    const unsigned off_notifies=irq_notifications;
     assert(ss_display_off(0)==1&&layer_disables==disables+1&&blank_frames==1);
+    assert(irq_notifications==off_notifies+2u&&!atomic_load(&hd.wake));
     assert(de_stop_us>=disabled_us+frame_period&&!buffer_holds);
     printf("Connected stop took %llu modeled us including %llu us after layer disable before DE stop\n",
            (unsigned long long)(now_us-stop_start),(unsigned long long)(de_stop_us-disabled_us));
@@ -826,12 +873,13 @@ int main(void)
         assert(ss_display_show(0,frames[0],2560)==1);
         race_frame=fault==0;missing_frame=fault==1;lose_timing=fault==2;
         const uint64_t start=now_us;
+        const unsigned fault_notifies=irq_notifications;
         sent=submissions;
         assert(ss_display_off(0)==1&&submissions==sent+1&&!buffer_holds&&!rcq_pending);
         assert(now_us-start<=6u*hd.frame_us&&ss_display_info(0,&info)==1);
-        if(fault==0)assert(!race_frame&&blank_frames==2&&!info.fault);
-        if(fault==1)assert(info.fault==F_STOP&&info.fault_detail==5);
-        if(fault==2)assert(info.fault==F_FLIP&&now_us-start==4u*hd.frame_us);
+        if(fault==0)assert(!race_frame&&blank_frames==2&&!info.fault&&irq_notifications==fault_notifies+3u);
+        if(fault==1)assert(info.fault==F_STOP&&info.fault_detail==5&&irq_notifications>fault_notifies+1u);
+        if(fault==2)assert(info.fault==F_FLIP&&now_us-start==4u*hd.frame_us&&irq_notifications==fault_notifies);
         missing_frame=lose_timing=0;
         check_down();
     }
@@ -894,10 +942,15 @@ int main(void)
     assert(hdmi_b[0x10e3]==6&&hdmi_b[0x10b7]==12);
     assert(!os_display_audio_start()&&ss_display_off(0)==1&&!buffer_holds);
     check_down();
-    /* The display cannot close over an unreturned sampler at OS stop. */
+    /* A held sampler bounds shutdown. Its return wakes the display even without fields. */
     assert(ss_display_set_mode(0,&p1080,SS_DISPLAY_RGB565)==1);
+    const unsigned before_stop=irq_notifications;
     assert(os_display_audio_start()==1&&end()==-1&&hd.on);
-    assert(!os_display_audio_healthy()&&os_display_audio_stop()==1&&end()==1);
+    assert(!os_display_audio_healthy()&&irq_notifications==before_stop);
+    lose_timing=release_audio=1;
+    const uint64_t shutdown_start=now_us;
+    assert(end()==1&&!hd.on&&!release_audio&&now_us-shutdown_start<1200000u);
+    lose_timing=0;
     check_down();
     make_edid(1);
 

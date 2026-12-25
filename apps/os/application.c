@@ -184,25 +184,30 @@ struct os_waiter {
     struct os_waiter *next;
 };
 static struct os_waiter *waiters;
-/* A wake-up of the main task that finds it with no registered wait is kept here, and the main task's next OS wait
- * consumes it right after it registers, so an event between the caller's test and the registration is not lost. */
+/* Retained main-task wake hints, kept separate so an unrelated USB change neither
+ * wakes a private wait nor is lost across it: MAIN_WAKE_TASK for direct task wakes,
+ * MAIN_WAKE_USB for USB changes while the main task is not waiting on USB. */
+enum { MAIN_WAKE_TASK=1u, MAIN_WAKE_USB=2u };
 static atomic_uint main_wake_pending;
 static void os_notify_waiter(struct os_waiter *w)
 {
     w->gave=1;
     xTaskNotifyGiveIndexed(w->task,SS_NOTIFY_DEADLINE);
 }
-void os_application_wake_task_locked(TaskHandle_t task)
+/* A synchronous device call has a persistent done flag. If it completes before
+ * registration, its caller observes done without carrying a wake into the next call. */
+int os_application_wake_task_locked(TaskHandle_t task)
 {
-    unsigned found=0;
-    for(struct os_waiter *w=waiters;w;w=w->next)if(w->task==task){found=1;os_notify_waiter(w);}
-    if(!found&&task==main_task)atomic_store_explicit(&main_wake_pending,1,memory_order_release);
+    for(struct os_waiter *w=waiters;w;w=w->next)
+        if(w->task==task){os_notify_waiter(w);return 1;}
+    return 0;
 }
 static void os_wake(TaskHandle_t task)
 {
     if(!task)return;
     taskENTER_CRITICAL();
-    os_application_wake_task_locked(task);
+    if(!os_application_wake_task_locked(task)&&task==main_task)
+        atomic_fetch_or_explicit(&main_wake_pending,MAIN_WAKE_TASK,memory_order_release);
     taskEXIT_CRITICAL();
 }
 /* The OS services that the application's end waits for (the NPU's retirement) wake the main task through here. */
@@ -247,7 +252,7 @@ void os_application_wake_task_from_isr(TaskHandle_t task,long *woken)
     UBaseType_t mask=taskENTER_CRITICAL_FROM_ISR();
     for(struct os_waiter *w=waiters;w;w=w->next)
         if(w->task==task){found=1;notify_waiter_from_isr(w,woken);}
-    if(!found&&task==main_task)atomic_store_explicit(&main_wake_pending,1,memory_order_release);
+    if(!found&&task==main_task)atomic_fetch_or_explicit(&main_wake_pending,MAIN_WAKE_TASK,memory_order_release);
     taskEXIT_CRITICAL_FROM_ISR(mask);
 }
 /* From a task: the wake-up os_wake gives the main task, for any application task. */
@@ -284,22 +289,29 @@ uint64_t ss_counter_ticks(void)
 }
 void os_application_changed(enum wake_source source)
 {
-    unsigned main_waiting=0;
+    unsigned main_notified=0;
     taskENTER_CRITICAL();
-    for(struct os_waiter *w=waiters;w;w=w->next){
-        if(w->task==main_task)main_waiting=1;
-        if(w->source&source)os_notify_waiter(w);
-    }
-    /* Keep a USB hint between the main task's device check and registration. */
-    if(source==WAIT_USB&&main_task&&!main_waiting)
-        atomic_store_explicit(&main_wake_pending,1,memory_order_release);
+    for(struct os_waiter *w=waiters;w;w=w->next)
+        if(w->source&source){
+            if(w->task==main_task)main_notified=1;
+            os_notify_waiter(w);
+        }
+    /* Keep a USB hint while the main task is not waiting on USB. */
+    if((source&WAIT_USB)&&main_task&&!main_notified)
+        atomic_fetch_or_explicit(&main_wake_pending,MAIN_WAKE_USB,memory_order_release);
     taskEXIT_CRITICAL();
 }
 void os_application_changed_from_isr(enum wake_source source,long *woken)
 {
+    unsigned main_notified=0;
     UBaseType_t mask=taskENTER_CRITICAL_FROM_ISR();
     for(struct os_waiter *w=waiters;w;w=w->next)
-        if(w->source&source)notify_waiter_from_isr(w,woken);
+        if(w->source&source){
+            if(w->task==main_task)main_notified=1;
+            notify_waiter_from_isr(w,woken);
+        }
+    if((source&WAIT_USB)&&main_task&&!main_notified)
+        atomic_fetch_or_explicit(&main_wake_pending,MAIN_WAKE_USB,memory_order_release);
     taskEXIT_CRITICAL_FROM_ISR(mask);
 }
 
@@ -320,11 +332,12 @@ static int application_wait_event(uint64_t until,int (*ready)(void *),void *cont
     else if(until>OS_NO_DEADLINE_US)return SUNSTONE_DEADLINE_ERROR;
     struct os_waiter self={.task=xTaskGetCurrentTaskHandle(),.source=source};
     const int is_main=self.task==main_task;
-    /* Generic main waits include USB. Explicit device waits select their own sources. */
-    if(is_main&&source==WAIT_TASK)self.source=WAIT_USB;
+    /* Only generic main waits inherit USB. Private calls supply a predicate. */
+    if(is_main&&!ready&&source==WAIT_TASK)self.source=WAIT_USB;
     os_wait_begin(&self);
     int result=SUNSTONE_DEADLINE_NOTIFIED;
-    const int kept=is_main&&atomic_exchange_explicit(&main_wake_pending,0,memory_order_acq_rel);
+    const unsigned want=MAIN_WAKE_TASK|((self.source&WAIT_USB)?MAIN_WAKE_USB:0u);
+    const unsigned kept=is_main?(atomic_fetch_and_explicit(&main_wake_pending,~want,memory_order_acq_rel)&want):0u;
     if(!kept&&!(ready&&ready(context))){
         /* An old deadline returns at once. Its supervision window starts now. */
         const uint64_t now=sunstone_deadline_now_us();
@@ -348,7 +361,11 @@ static int application_wait_until_unless(uint64_t until,int (*unless)(void))
 {
     return application_wait_event(until,unless?call_unless:NULL,&unless,WAIT_TASK,1);
 }
-static int application_wait_until(uint64_t until){return application_wait_until_unless(until,NULL);}
+/* Generic public waits on the main task include USB; worker waits stay on direct task wakes. */
+static int application_wait_until(uint64_t until)
+{
+    return application_wait_until_unless(until,NULL);
+}
 
 int os_application_wait_event(enum wake_source source,uint64_t until,int (*ready)(void *),void *context)
 {
@@ -389,14 +406,14 @@ int ss_time_wait(uint64_t generation,uint64_t until_us)
     }
     return 1;
 }
-/* The producer publishes its predicate before os_wake. Registration and the
- * second predicate check in application_wait_until_unless close the race. */
-static void application_wait_for(int (*done)(void),uint32_t failure)
+/* The producer publishes its predicate before waking the task or signaling its source.
+ * Registration and the second predicate check in application_wait_event close the race. */
+static void application_wait_for(int (*done)(void),enum wake_source source,uint32_t failure)
 {
     while(!done()){
         if(!board_live(NULL))ss_fail(failure);
         ss_progress();
-        if(application_wait_until_unless(OS_NO_DEADLINE_US,done)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);
+        if(application_wait_event(OS_NO_DEADLINE_US,call_unless,&done,source,1)==SUNSTONE_DEADLINE_ERROR)ss_fail(failure);
     }
 }
 #ifdef SUNSTONE_A733_USB_FAILURE_TEST
@@ -462,7 +479,7 @@ static _Noreturn void usb_inventory(uint32_t observation_us)
         if(application_wait_until_unless(end,usb_empty_never)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x795);
     }
     os_usb_inventory_request();
-    application_wait_for(os_usb_inventory_ready,0x795);
+    application_wait_for(os_usb_inventory_ready,WAIT_TASK,0x795);
     size_t bytes;
     const void *report=os_usb_inventory_result(&bytes);
     ss_finish(report,bytes);
@@ -548,7 +565,7 @@ int ss_wait_set_until(struct ss_wait_set set,uint64_t until_us)
 }
 void ss_serial_wait(uint32_t seen,uint32_t wait_us)
 {
-    const uint64_t until=sunstone_deadline_now_us()+(wait_us?wait_us:1);
+    const uint64_t until=a733_smp_counter()/24+(wait_us?wait_us:1);
     struct ss_wait_set set={.sources=SS_WAIT_SERIAL,.serial=seen};
     if(wait_once(&set,until)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x759);
 }
@@ -559,8 +576,8 @@ void ss_usb_wait_since(uint64_t generation,uint64_t until_us)
 }
 void ss_usb_wait(uint32_t wait_us)
 {
-    uint64_t now=a733_smp_counter()/24;
-    if(application_wait_until(now+(wait_us?wait_us:1))==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
+    const uint64_t until=a733_smp_counter()/24+(wait_us?wait_us:1);
+    if(application_wait_event(until,NULL,NULL,WAIT_USB,1)==SUNSTONE_DEADLINE_ERROR)ss_fail(0x757);
 }
 int ss_throttled(void){return os_thermal_throttled();}
 /* A measurement call, not part of the application kit (tools/sunstone-image-link.py): the run the radio's LAN ask names
@@ -662,7 +679,7 @@ static void main_entry(void *unused)
     /* The USB host is an optional service that the first class call opens; this diagnostic measures it and makes no
      * class call, so the launcher opens it (entry 1797254085318153752-66586954 waited here until the runner's limit). */
     (void)os_service_open(OS_SERVICE_USB_HOST);
-    application_wait_for(os_usb_failure_ready,0x750);
+    application_wait_for(os_usb_failure_ready,WAIT_TASK,0x750);
 #endif
     atomic_store_explicit(&main_ticks,a733_smp_counter(),memory_order_release);
     ss_application.main();
@@ -869,7 +886,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
 {
     if(xTaskGetCurrentTaskHandle()!=main_task || (!data&&bytes)||!published||bytes>published_capacity||os_application_finished())ss_fail(0x756);
 #ifndef SUNSTONE_OMIT_GPU
-    application_wait_for(peer_finished,0x75d);
+    application_wait_for(peer_finished,WAIT_TASK,0x75d);
     if(!os_gpu_queue_quiesce())ss_fail(0x75e);
 #endif
     /* The GPU and the NPU retire here: they stop only through the application's own close, which a stop's device
@@ -880,7 +897,7 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     if(!os_gpu_retire())ss_fail(0x757);
 #endif
     os_usb_service_retire();
-    application_wait_for(os_usb_service_idle,0x758);
+    application_wait_for(os_usb_service_idle,WAIT_USB,0x758);
     /* The volume keeps serving SSH and the shell; the OS stop unmounts it (apps/os/storage.c storage_quiesce_step). */
 #ifndef SUNSTONE_OMIT_NPU
     /* The closed NPU mailbox takes no further run, and its owner publishes its report. */

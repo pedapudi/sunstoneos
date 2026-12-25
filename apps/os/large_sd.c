@@ -35,13 +35,11 @@
 /* The card's binding: sd_owner.c runs the one owner task and calls the two entry points here. */
 
 #define SMHC0 UINT32_C(0x04020000)
-/* The open's wait for the PMIC service: 1 ms pauses. */
-#define PMIC_PAUSES 10000u
 /* The cap on the pauses of each wait for the distributor: the mask (sd_irq_mask_settled) and the re-arm (irq_resume,
  * os_sd_open_owner). */
 #define GIC_TRIES 100u
 /* The main task's bounds (sd_hw.h) are sums of these terms. */
-_Static_assert(OS_SD_PMIC_PAUSES == PMIC_PAUSES && OS_SD_GIC_TRIES == GIC_TRIES, "the open's terms in sd_hw.h are this file's constants");
+_Static_assert(OS_SD_GIC_TRIES == GIC_TRIES, "the GIC bound in sd_hw.h counts these attempts");
 /* PF0 to PF6 are SD0 and its card detect (apps/sd-backup-probe/main.c). Every image's SD0 owner can open the card for a
  * storage call, so the bank is authorized at boot. */
 int os_large_sd_pins(struct a733_pin_handoff *pins)
@@ -548,15 +546,41 @@ static int sd_read(void *unused, uint64_t sector, uint32_t count, uint8_t *out)
  * binding link no log. */
 extern void os_log_milestone(const char *event) __attribute__((weak));
 static void open_milestone(const char *event){if(os_log_milestone)os_log_milestone(event);}
+/* There is one permanent SD owner. The two exchanges order registration
+ * against publication. Either the opener acquires the published state or
+ * the PMIC task sees its handle and signals the pending wait. */
+static _Atomic(TaskHandle_t) pmic_waiter;
+void os_sd_pmic_ready(void)
+{
+    TaskHandle_t waiter = atomic_exchange_explicit(&pmic_waiter, NULL, memory_order_acq_rel);
+    if (waiter) xTaskNotifyGive(waiter);
+}
+static int sd_wait_pmic(uint64_t *elapsed_ms)
+{
+    if (atomic_load_explicit(&providers.shared.pmic_ready, memory_order_acquire)) return 1;
+    const uint64_t start = now_us();
+    const uint64_t deadline = sd_attempt_deadline(OS_SD_PMIC_WAIT_US);
+    int ready = 0;
+    atomic_exchange_explicit(&pmic_waiter, xTaskGetCurrentTaskHandle(), memory_order_acq_rel);
+    while (sd_admission() && board_live(NULL)) {
+        if (atomic_load_explicit(&providers.shared.pmic_ready, memory_order_acquire)) {
+            ready = 1;
+            break;
+        }
+        const uint64_t until = sd_deadline(deadline);
+        if (now_us() >= until || sunstone_deadline_wait_until(until) == SUNSTONE_DEADLINE_ERROR) break;
+    }
+    atomic_store_explicit(&pmic_waiter, NULL, memory_order_release);
+    if (!ready) *elapsed_ms = (now_us() - start) / 1000u;
+    return ready;
+}
 /* Runs in the SD0 owner task, which becomes the platform's owner task. */
 const struct os_sd_device *os_sd_open_owner_device(void)
 {
     if (opened) return DIAGP(1, opened);
     /* The PMIC service must be up before the SD rail can be leased. */
-    for (unsigned waited = 0; !atomic_load_explicit(&providers.shared.pmic_ready, memory_order_acquire); ++waited) {
-        if (!sd_admission() || waited > PMIC_PAUSES || !board_live(NULL)) return DIAGP(2, waited);
-        sd_pause();
-    }
+    uint64_t pmic_ms = 0;
+    if (!sd_wait_pmic(&pmic_ms)) return DIAGP(2, pmic_ms);
     struct device_memory_extent extent;
     open_milestone("card open started");
     /* Preserve the staging span with one IDMAC completion per write block. */

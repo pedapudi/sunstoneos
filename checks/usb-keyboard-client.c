@@ -206,22 +206,23 @@ static void test(void *unused)
     assert(atomic_exchange(&owner_notifications,0)==1);
     keyboard_publish();assert(ss_key_report(&report)==1&&!report.data[2]);
     assert(atomic_exchange(&application_notifications,0)==2);
+    assert(!atomic_load(&owner_notifications));
     assert(ss_key_report(&report)==0);
     key(1);key(0);detach();
     assert(ss_key_report(&report)==SS_USB_NO_DEVICE);
 
     event.generation=11;attach();key(1);
     /* Hold the reader claim while the owner receives key-up. */
-    unsigned ready=1;
-    assert(atomic_compare_exchange_strong(&keyboard.ready,&ready,2));
-    key(0);assert(atomic_load(&keyboard.ready)==2&&keyboard.report.data[2]==4);
-    atomic_store_explicit(&keyboard.ready,0,memory_order_release);
+    unsigned ready=KEY_PUBLISHED;
+    assert(atomic_compare_exchange_strong(&keyboard.ready,&ready,KEY_READING));
+    key(0);assert(atomic_load(&keyboard.ready)==(KEY_READING|KEY_DEFERRED)&&keyboard.report.data[2]==4);
+    assert(atomic_exchange(&keyboard.ready,KEY_EMPTY)==(KEY_READING|KEY_DEFERRED));
     keyboard_publish();
     assert(ss_key_report(&report)==1&&!report.data[2]);
-    key(1);ready=1;
-    assert(atomic_compare_exchange_strong(&keyboard.ready,&ready,2));
+    key(1);ready=KEY_PUBLISHED;
+    assert(atomic_compare_exchange_strong(&keyboard.ready,&ready,KEY_READING));
     detach();assert(keyboard_pending.invalidate&&!keyboard_pending.dirty);
-    atomic_store_explicit(&keyboard.ready,0,memory_order_release);
+    assert(atomic_exchange(&keyboard.ready,KEY_EMPTY)==(KEY_READING|KEY_DEFERRED));
     keyboard_publish();assert(ss_key_report(&report)==SS_USB_NO_DEVICE);
 
     /* Detaching another interface leaves the current snapshot intact. */
@@ -235,13 +236,13 @@ static void test(void *unused)
 
     /* Retire the report being read while preserving another attachment's
      * pending report. Publication resumes after the reader drops its claim. */
-    event.generation=14;attach();key(1);ready=1;
-    assert(atomic_compare_exchange_strong(&keyboard.ready,&ready,2));
+    event.generation=14;attach();key(1);ready=KEY_PUBLISHED;
+    assert(atomic_compare_exchange_strong(&keyboard.ready,&ready,KEY_READING));
     other.type=SUNSTONE_HID_ATTACH;other.generation=15;other.usage=SUNSTONE_HID_KEYBOARD;
     usb_input(NULL,&other);other.type=SUNSTONE_HID_KEY;other.usage=5;other.value=1;
     usb_input(NULL,&other);detach();
     assert(keyboard_pending.invalidate&&keyboard_pending.dirty);
-    atomic_store_explicit(&keyboard.ready,0,memory_order_release);keyboard_publish();
+    assert(atomic_exchange(&keyboard.ready,KEY_EMPTY)==(KEY_READING|KEY_DEFERRED));keyboard_publish();
     assert(ss_key_report(&report)==1&&report.attachment==15&&report.data[2]==5);
     stress_sequence_base=report.sequence;
     other.type=SUNSTONE_HID_DETACH;other.usage=SUNSTONE_HID_KEYBOARD;

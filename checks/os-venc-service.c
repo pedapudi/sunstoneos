@@ -87,7 +87,7 @@ int sunstone_deadline_register(void);
 int os_quiesce_fault_at(struct os_quiesce *q,uint32_t order,uint32_t site,uint32_t value,const void *caller)
 {(void)order;return os_quiesce_requested(q)?os_quiesce_fault(q,site,value,caller):1;}
 void os_application_wake_task(TaskHandle_t t){if(t)xTaskNotifyGive(t);}
-void os_application_wake_task_locked(TaskHandle_t t){assert(host_critical_depth());os_application_wake_task(t);}
+int os_application_wake_task_locked(TaskHandle_t t){assert(host_critical_depth());os_application_wake_task(t);return 1;}
 int os_application_wait_unless(uint64_t until,int (*unless)(void)){
     while(!unless()){if(host_time_us()>=until)return 0;vTaskDelay(1);}return 0;}
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context){

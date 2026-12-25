@@ -1,9 +1,8 @@
 # Which wakeups can SunstoneOS avoid?
 
-24 December 2026 · Native A733 OS at `71fcb68b9`. Start with USB traffic
-interrupting unrelated application work. It is reproducible with the host
-scheduler. A second model confirms unnecessary HDMI notifications. Other
-findings come from tracing the code.
+24 December 2026 · The [host checks](../../checks) exercise the native
+wait paths. The comparison uses `71fcb68b9` as the baseline. These checks
+do not measure board power or delivered interrupts.
 
 A task wakes when it leaves a blocked state. Several notifications can
 coalesce into one wake. A pending flag can skip a sleep. A yield can leave
@@ -11,108 +10,56 @@ a task runnable. A single interrupt can release several tasks.
 The rates below describe individual waits. Adding them can overcount CPU
 wakeups. This review adds no board measurements or energy estimates.
 
-## Changes worth making first
+## Results from the host models
 
-### Keep unrelated USB events out of private waits
-
-[Application waits](../../apps/os/application.c) (285–368) change every
-`WAIT_TASK` on the main task into `WAIT_USB`. A [USB publication](../../apps/os/usb-service.c)
-such as a key or microphone buffer can wake main while it waits for a
-[card job](../../apps/os/storage.c) (795, 879), [CAM1 frame](../../apps/os/camera.c)
-(1290) or [I²S period](../../apps/os/audio.c) (1399). The result can still be
-missing, so main goes back to sleep. Worker tasks skip this conversion.
-
-The host experiment used the production wait functions and the virtual
-clock in [the application event fixture](../../checks/event-misc-application.py).
-It published the requested result at 2 ms and varied only the unrelated
-USB event in the first two cases.
-
-| Wait | USB event | Times the blocked task resumed |
-| --- | --- | --- |
-| Main task, private result | None | 2 ms, ready |
-| Same request | 1 ms | 1 ms, still waiting, then 2 ms, ready |
-| Explicit GPIO and UART set, expires at 2 ms | 1 ms | 2 ms, expired |
-
-Select USB at the public generic and USB waits, and at any internal wait
-whose result actually comes from USB. Keep direct task notifications,
-shutdown, the hint between a check and registration, and the predicate
-check after registration. Preserve the supervisor's record of the actual
-sleep. Use the same experiment to require one resume for the private result
-and prompt delivery for a USB subscriber. No new event dispatcher is needed.
-
-### Keep counting HDMI fields without waking an idle display task
-
-[The display interrupt](../../apps/os/display.c) (99–105, 807–813) always
-notifies the [display task](../../apps/os/device-owner.c) (112–128). With
-a static picture at 60 Hz that is 60 notifications per second. If the task
-is blocked waiting for a command, it wakes to find an empty queue.
-
-The [display model](../../checks/display-service.c) held the last of six
-flips for eight frame periods. The interrupt handler sent
-eight notifications for eight vertical blanks with no pending flip or new
-submission. The model counts calls to the notification function. It cannot
-count CPU wakeups.
-
-Keep acknowledging fields and updating the [public blank count](../../include/sunstone_display_service.h).
-Notify the task only while a field can advance a flip, layer disable or
-shutdown. Arm before testing the condition and disarm on every exit.
-Shutdown also waits for HDMI audio to release the sampler (880–888).
-Preserve that wake, or signal release directly. In the model, require zero
-idle notifications with the same count, then verify a flip and shutdown
-while audio releases the sampler. Keep the timeout if fields stop arriving.
-
-### Let the console sleep when only the host can make progress
-
-[USB console](../../apps/os/console.c) (75–134, 153–195) has two distinct
-cases. Neither runs continuously on a quiet console.
-
-* A command has ended, but some output still cannot fit in the ring. The
-  task wakes once a second indefinitely if the host stops reading and no
-  cancel arrives. The host timeout applies only while the command runs.
-  Once it ends, wait for space or cancellation. Retain the command deadline
-  and the two-second host timeout while a command runs.
-* Reading buffered bytes after `FINISHED` still notifies the producer. If
-  asleep, it wakes, sees no work and blocks. Skip that signal when the
-  reader has observed `FINISHED`. Keep it for a live producer that may be
-  waiting for space.
-
-Hold a completed command behind a full ring past one second, then drain it.
-Check the wait count, complete output, exit status and immediate next command.
-
-### Use the completion already sent for SSH Wi-Fi status
-
-[SSH settings](../../apps/os/ssh-wifi-settings.c) (139) gives a status
-request 300 ms. [The blocking probe](../../apps/os/wifi-probe.c) (32–36)
-checks every 10 ms, although [the radio owner](../../apps/os/board-radio.c)
-(1105–1115) publishes completion and notifies the caller. That permits
-about 30 timeout returns for a stalled request. There is no periodic cost
-between commands. The [USB status command](../../apps/os/ssh-info.c)
-already uses the asynchronous path.
-
-Wait on the notification for the remaining budget and recheck on unrelated
-notifications. Keep the absolute deadline and the shared call's lifetime
-across concurrent requests and close. Delay a reply past 10 ms and check
-that only the reply wakes the caller. A missing reply must still time out.
+* **Application waits.** In the [scheduler fixture](../../checks/event-misc-application.c)
+  a USB change at 1 ms used to interrupt a private call that completed
+  at 2 ms. The main task now resumes once at 2 ms. It keeps the USB hint
+  for the next generic or USB wait. A completed synchronous device call
+  leaves no hint if the caller has yet to register. USB retirement in
+  `ss_finish` explicitly waits for USB, including the last buffer return.
+* **HDMI.** The [display model](../../checks/display-service.c) counted
+  eight idle fields with zero task notifications, down from eight.
+  The interrupt still counts fields. Flips and layer disable wake the
+  owner. Returning the audio sampler wakes shutdown even if timing stops.
+* **USB console.** A [short reply](../../checks/ssh-console.c) publishes
+  its output and status with one signal. A full ring wakes the producer
+  on a read. A completed line waits for space or cancellation without
+  polling. A running line keeps its own deadline and the two-second
+  host silence limit.
+* **Wi-Fi.** [Blocking](../../checks/ssh-admission.c) and
+  [asynchronous](../../checks/ssh-info.c) status requests use the radio
+  notification and a single absolute deadline. Reusing the request
+  cannot make a previous caller wait for the next command.
+* **Bluetooth Classic.** An [event](../../checks/bt-classic-owner.c)
+  wakes the registered worker or falls back to main. The first release
+  after a producer blocks wakes the radio. [Disconnect](../../checks/bt-classic-reconnect.c)
+  still completes through a full queue. Registration ends when the wait
+  returns, so the owner never holds a worker handle past its lifetime.
+* **Keyboard.** Reading a [snapshot](../../checks/usb-keyboard-client.c)
+  wakes the host only for deferred work. A simultaneous key change or
+  detach hands the wake to the reader before it releases the slot.
+* **UART.** An untraced [257-byte write](../../checks/serial-service.c)
+  takes two FIFO loads and one completion wake. RX, errors, tracing
+  and expiry still signal the application.
+* **SD startup.** The [opener](../../checks/os-quiesce-storage-wait.c)
+  waits for PMIC readiness once with the original time budget.
+  A stop or PMIC fault wakes it. A fatal fault elsewhere may have no
+  task notification, so the absolute deadline still matters.
 
 ## Workload-dependent opportunities
 
-Start with Bluetooth Classic on devices that stream audio to a worker.
-The other cases depend on which peripherals or features are active.
-
 | Path | Extra work | Smallest change and decisive check |
 | --- | --- | --- |
-| [Bluetooth Classic](../../apps/os/bluetooth-classic.c) 318–325, 1212–1216, 1831–1869 | Every event targets main even when a worker is the registered consumer. Every release signals the radio, including releases when space was already available. | Use the registered consumer where present. Preserve main's fallback and lifecycle notifications. Signal space to a blocked producer with a recheck as [BLE](../../apps/os/bluetooth.c) does. Exercise a worker draining a full ring through disconnect. |
-| [Keyboard snapshots](../../apps/os/client.c) 397–420, 456–464, 515–517 | Each successful `ss_key_report` read signals the host task even if there is no later snapshot. An empty read sends nothing. | Only signal if the producer deferred work. Keep pending state with the producer and use a race-safe handoff. Test a second report and detach during the read. No current in-tree app calls this API. |
 | [UART](../../apps/os/serial.c) 202–231 and [stream](../../drivers/uart/a733_uart_stream.c) 5–31 | RX signals once before draining and again afterwards. A reader on another core can run before any byte is visible. The two notifications can coalesce. | Compare a first-byte publication with the existing early signal. Keep the final wake for late bytes, errors and TX. Require unchanged receive latency and no lost bytes before adopting it. |
 | [RS-485](../../apps/os/serial.c) 668–676 | After FIFO empty, each unsuccessful transmitter-idle check costs a call to the owner and a 20 µs sleep. | Use the configured character time and actual FIFO state to reduce premature queries where possible. Verify final stop bit, direction change and turnaround. Only the transmitter-empty flag proves idle. |
-| [SD open](../../apps/os/large_sd.c) 556–559 | The opener polls PMIC readiness at 1 ms intervals if it gets there first. [The weak hook](../../apps/os/main.c) has no subscriber. | Signal once on readiness to a registered opener, then recheck. Cover readiness just before registration and keep failure and open deadlines. Leave card command waits alone. |
 | [Scheduler](../../kernel/scheduler/freertos.c) 1357–1368, 4609–4614, 4697–4717 | A higher priority loan can send both a [control hint](../../kernel/scheduler/freertos_control.c) and an [owner publication](../../kernel/scheduler/owner.c). A task notification can follow. | Count delivered interrupts separately from sends on a remote call. Combine signals only if priority masking, migration, suspension and release still work. There is no fixed interrupt count per call. |
 
 The public wait sets deliberately cover all ports or pins in a selected
 class. An event on a different port is a class change. Keep this simple
-unless a workload shows repeated useless resumes. A USB hint saved while
-main has no registered wait can also skip the next sleep. Clearing it
-indiscriminately loses events between a check and the wait.
+unless a workload shows repeated useless resumes. Check whether SD and
+file completions leave direct task hints when main observes the result
+before registering. Preserve wakeups that shorten an active write deadline.
 
 ## Deadlines that have a job
 
@@ -120,9 +67,9 @@ indiscriminately loses events between a check and the wait.
   (173–200, 397, 598–609, 666–685) runs every 25 ms. A separate 125 ms
   record starts with the first usable reading, even before an application
   starts an activity window. Its deadline can wake the task between samples
-  until the record freezes. Align the record with every fifth sample where
-  possible. Check timestamps, missed samples and immediate critical records.
-  Keep alarm handling, sensor freshness and the sampling interval intact.
+  until the record freezes. The first interrupt can establish the report
+  phase between samples. Keep that [independent deadline](../designs/thermal-owner-events.md)
+  so a late sample cannot delay a report or change its origin.
 * **Power and supervision.** The [20 ms supervisor](../designs/supervisor-events.md)
   observes faults that have no notification. The [500 ms PMIC cap](../../apps/os/main.c)
   (163–205, 557–558) reports progress within a one-second window. Only remove

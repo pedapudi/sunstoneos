@@ -1,6 +1,17 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include <stddef.h>
 static unsigned critical;
-#define taskENTER_CRITICAL() (++critical)
+static void (*on_critical_enter)(void);
+static void enter_critical(void)
+{
+    if (on_critical_enter) {
+        void (*hook)(void) = on_critical_enter;
+        on_critical_enter = NULL;
+        hook();
+    }
+    ++critical;
+}
+#define taskENTER_CRITICAL() enter_critical()
 #define taskEXIT_CRITICAL() (--critical)
 #include "../apps/os/bluetooth-classic.c"
 #include "../apps/os/bluetooth-classic-audio.c"
@@ -28,8 +39,9 @@ static struct bt_hci controller;
 static unsigned notice, refusal, secure;
 static struct bt_acl_link page;
 
-static unsigned worker, registered, woke, stopping;
-TaskHandle_t xTaskGetCurrentTaskHandle(void) { return &worker; }
+static unsigned worker, registered, woke, stopping, radio_wakes;
+static TaskHandle_t current_task = &worker;
+TaskHandle_t xTaskGetCurrentTaskHandle(void) { return current_task; }
 TaskHandle_t os_application_main_task(void) { return &notice; }
 int os_application_live(void) { return stopping ? -1 : 1; }
 void os_application_wake_task(TaskHandle_t task)
@@ -41,6 +53,13 @@ void os_application_wake_task(TaskHandle_t task)
 int os_application_wait_unless(uint64_t until, int (*ready)(void))
 {
     assert(!critical && until == 200);
+    assert(ss_classic_event_wait_until(200) == -1);
+    if (current_task == os_application_main_task()) {
+        const unsigned wakes = notice;
+        assert(!ready());
+        assert(enqueue(SS_CLASSIC_HFP_PCM, 0, 0, NULL, 0) == 1 && !woke && notice == wakes + 1);
+        return SUNSTONE_DEADLINE_NOTIFIED;
+    }
     if (!worker) {
         /* A wake before registration is discarded. The predicate must catch it. */
         assert(enqueue(SS_CLASSIC_HFP_PCM, 0, 0, NULL, 0) == 1);
@@ -59,7 +78,7 @@ void os_application_wake_main(void)
     ++notice;
 }
 
-void os_classic_notify(void) {}
+void os_classic_notify(void) { ++radio_wakes; }
 int bt_acl_cancel(struct bt_acl *a, uint64_t generation, uint64_t deadline)
 { (void)a; (void)generation; (void)deadline; return 1; }
 
@@ -505,6 +524,46 @@ static void request_meets_restart(void)
     assert(ss_classic_event_release(e) == 1 && !ss_classic_event());
 }
 
+static void enqueue_on_exit(void)
+{
+    assert(enqueue(SS_CLASSIC_HFP_PCM, 0, 0, NULL, 0) == 1);
+}
+
+static void arm_timeout_race(void)
+{
+    on_critical_enter = enqueue_on_exit;
+}
+
+static void check_wakes(void)
+{
+    const unsigned before = notice, radio = radio_wakes;
+    /* Both the registration race and an actual wait belong to the worker. */
+    for (worker = 0; worker < 2; ++worker) {
+        woke = 0;
+        assert(ss_classic_event_wait_until(200) == 1 && notice == before);
+        assert(!event_waiter && !critical);
+        const struct ss_classic_event *event = ss_classic_event();
+        assert(event && event->type == SS_CLASSIC_HFP_PCM);
+        assert(ss_classic_event_release(event) == 1 && !ss_classic_event());
+    }
+    /* Main as reader and as fallback when no worker waits. */
+    current_task = os_application_main_task();
+    woke = 0;
+    assert(ss_classic_event_wait_until(200) == 1 && notice == before + 1 && !woke);
+    assert(ss_classic_event_release(ss_classic_event()) == 1);
+    current_task = &worker;
+    assert(enqueue(SS_CLASSIC_HFP_PCM, 0, 0, NULL, 0) == 1 && notice == before + 2);
+    assert(ss_classic_event_release(ss_classic_event()) == 1);
+    /* An event can race the final timeout check just before unregistering. */
+    meanwhile = arm_timeout_race;
+    assert(ss_classic_event_wait_until(100) == 1 && notice == before + 2 && !woke);
+    assert(!event_waiter && !critical && !on_critical_enter);
+    assert(ss_classic_event_release(ss_classic_event()) == 1 && radio_wakes == radio);
+    assert(ss_classic_event_wait_until(100) == 0 && !event_waiter);
+    stopping = 1;
+    assert(ss_classic_event_wait_until(UINT64_MAX) == -1 && !event_waiter);
+}
+
 int main(void)
 {
     const struct ss_classic_peer peer = {.address = {1}, .minimum_security = 2};
@@ -655,16 +714,6 @@ int main(void)
     spp_tx_pipeline();
     voice_request_makes_progress();
     request_meets_restart();
-    for (worker = 0; worker < 2; ++worker) {
-        const unsigned wakes = notice;
-        assert(ss_classic_event_wait_until(200) == 1 && notice == wakes + 1);
-        assert(!event_waiter && !critical);
-        event = ss_classic_event();
-        assert(event && event->type == SS_CLASSIC_HFP_PCM);
-        assert(ss_classic_event_release(event) == 1 && !ss_classic_event());
-    }
-    assert(ss_classic_event_wait_until(100) == 0 && !event_waiter);
-    stopping = 1;
-    assert(ss_classic_event_wait_until(UINT64_MAX) == -1 && !event_waiter);
+    check_wakes();
     return 0;
 }

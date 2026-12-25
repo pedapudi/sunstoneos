@@ -11,7 +11,7 @@ static void notify(void *);
 #include <stddef.h>
 int os_application_wait_ready(uint64_t until,int (*ready)(void *),void *context);
 int os_application_wait_overdue(int (*ready)(void *),void *context);
-void os_application_wake_task_locked(TaskHandle_t task);
+int os_application_wake_task_locked(TaskHandle_t task);
 static unsigned locked,entries;
 #undef taskENTER_CRITICAL
 #undef taskEXIT_CRITICAL
@@ -54,13 +54,14 @@ void vTaskSuspend(TaskHandle_t t){(void)t;longjmp(asleep,1);}
 TaskHandle_t xTaskGetCurrentTaskHandle(void){return &stopping;}
 static void notify(void *task){assert(task==&owner);++wakes;}
 static struct os_owner_call *completion;
-void os_application_wake_task_locked(TaskHandle_t task)
+int os_application_wake_task_locked(TaskHandle_t task)
 {
     assert(locked&&task==&stopping);
     if(completion){
         assert(call_done(completion)&&completion->result==42&&!owner.committed_us);
         completion=NULL;
     }
+    return 1;
 }
 static uint64_t slept_until;
 static int wake_returns;

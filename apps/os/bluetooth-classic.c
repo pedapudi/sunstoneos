@@ -59,6 +59,7 @@ static const uint8_t reconnect_seconds[] = {1, 2, 4, 8, 16, 32, 64};
 static struct {
     /* Shared with the application, whose calls may run while the controller restarts, and the memory taken once. */
     _Atomic uint64_t head, tail;
+    _Atomic unsigned queue_blocked; /* set while the owner waits for event queue space */
     _Atomic uint64_t closing_by; /* The owner's close deadline. */
     _Atomic uint64_t request, app_close_by;
     _Atomic size_t tx_mtu;
@@ -286,6 +287,24 @@ void os_classic_set_tx_mtu(size_t mtu)
     atomic_store_explicit(&classic.accepting_io, mtu != 0, memory_order_release);
 }
 
+/* Only this owner enqueues. Check space before retiring the request,
+ * then publish its final event so the woken task can immediately reconnect.
+ * When full, arm queue_blocked and recheck tail before returning 0 so a
+ * concurrent release either wakes the owner or becomes visible here. */
+static int event_space(void)
+{
+    const uint64_t head = atomic_load_explicit(&classic.head, memory_order_relaxed);
+    const uint64_t capacity = os_classic_declaration->events;
+    if (head - atomic_load_explicit(&classic.tail, memory_order_acquire) < capacity)
+        return 1;
+    atomic_store_explicit(&classic.queue_blocked, 1, memory_order_seq_cst);
+    if (head - atomic_load_explicit(&classic.tail, memory_order_seq_cst) < capacity) {
+        atomic_store_explicit(&classic.queue_blocked, 0, memory_order_relaxed);
+        return 1;
+    }
+    return 0;
+}
+
 static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned restored,
                    const void *data, size_t bytes)
 {
@@ -295,9 +314,8 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
     /* The gateway's CONNECTED (published by its HFP worker) names who opened
      * the connection. */
     if (type == SS_CLASSIC_CONNECTED && resident()) restored = classic.incoming ? SS_CLASSIC_ACCEPTED : 0;
+    if (!event_space()) return 0;
     const uint64_t head = atomic_load_explicit(&classic.head, memory_order_relaxed);
-    const uint64_t tail = atomic_load_explicit(&classic.tail, memory_order_acquire);
-    if (head - tail == d->events) return 0;
     const unsigned slot = head % d->events;
     uint8_t *payload = d->payload_storage + (size_t)slot * d->payload_bytes;
     if (bytes) memcpy(payload, data, bytes);
@@ -317,12 +335,13 @@ static int enqueue(enum ss_classic_event_type type, unsigned status, unsigned re
     }
     atomic_store_explicit(&classic.head, head + 1, memory_order_release);
     /* Keep the handle protected through notification so the waiter cannot
-     * return and retire its task while the owner still holds the handle. */
+     * return and retire its task while the owner still holds the handle.
+     * When a worker is the exclusive registered waiter, skip the duplicate main wake. */
     taskENTER_CRITICAL();
-    if (event_waiter && event_waiter != os_application_main_task())
-        os_application_wake_task(event_waiter);
+    const int worker = event_waiter && event_waiter != os_application_main_task();
+    if (worker) os_application_wake_task(event_waiter);
     taskEXIT_CRITICAL();
-    os_application_wake_main();
+    if (!worker) os_application_wake_main();
     return 1;
 }
 
@@ -364,6 +383,7 @@ int os_classic_ended(void)
     memset(&request, 0, sizeof(request));
     memset(os_classic_declaration->bond_storage, 0,
            os_classic_declaration->pairings * sizeof(*os_classic_declaration->bond_storage));
+    atomic_store_explicit(&classic.queue_blocked, 0, memory_order_release);
     atomic_store_explicit(&classic.output_pending, 0, memory_order_release);
     atomic_store_explicit(&classic.closing_by, 0, memory_order_release);
     retire_request();
@@ -1207,14 +1227,6 @@ static int page_peer(uint64_t operation_by)
     return 1;
 }
 
-/* Only this owner enqueues. Check space before retiring the request,
- * then publish its final event so the woken task can immediately reconnect. */
-static int event_space(void)
-{
-    return atomic_load_explicit(&classic.head, memory_order_relaxed) -
-           atomic_load_explicit(&classic.tail, memory_order_acquire) < os_classic_declaration->events;
-}
-
 /* Take requests again. A close the application asked for is done; it is
  * cleared last, as ss_classic_disconnect refuses a close without a request. */
 static void restart(void)
@@ -1854,6 +1866,9 @@ int ss_classic_event_wait_until(uint64_t until_us)
     taskENTER_CRITICAL();
     event_waiter = NULL;
     taskEXIT_CRITICAL();
+    /* Recheck after unregistering so an event whose main wake this worker
+     * suppressed just before exit is still reported as ready. */
+    if (!result) result = event_ready();
     return result;
 }
 
@@ -1864,8 +1879,10 @@ int ss_classic_event_release(const struct ss_classic_event *event)
         volatile uint8_t *p = (uint8_t *)event->data;
         for (size_t i = 0; i < event->length; ++i) p[i] = 0;
     }
-    atomic_fetch_add_explicit(&classic.tail, 1, memory_order_release);
-    os_classic_notify();
+    atomic_fetch_add_explicit(&classic.tail, 1, memory_order_seq_cst);
+    if (atomic_load_explicit(&classic.queue_blocked, memory_order_seq_cst) &&
+        atomic_exchange_explicit(&classic.queue_blocked, 0, memory_order_seq_cst))
+        os_classic_notify();
     return 1;
 }
 

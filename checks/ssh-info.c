@@ -538,6 +538,15 @@ static void df(void)
     assert(strstr(cmd.output, "available (estimate) 17179869184 bytes\n") && !pending);
 }
 
+static uint64_t probe_end;
+uint64_t os_wifi_status_probe_start(uint64_t timeout_us, uint64_t *gen)
+{
+    *gen = 19;
+    assert(timeout_us == 300000);
+    return probe_end;
+}
+int os_wifi_status_probe_done(uint64_t gen) { assert(gen == 19); return !probe_end; }
+
 /* The wifi command prints the radio owner's latest record. */
 static void wifi(void)
 {
@@ -553,8 +562,18 @@ static void wifi(void)
     assert(strstr(cmd.output, "channel    36 (5 GHz, 80 MHz wide, 5180 MHz)\n") &&
            strstr(cmd.output, "866.7 Mbit/s expected") && strstr(cmd.output, "-52 dBm when it joined"));
     cmd = COMMAND("wifi", "status");
+    probe_end = 300000;
+    assert(command("wifi")->step(&cmd) == SSH_CMD_MORE && cmd.wake == probe_end);
+    cmd.now = 15000; /* A completion notification runs the command ahead of the deadline. */
+    probe_end = 0;
     run(&cmd, 0);
+    assert(cmd.now == 15000);
     assert(strstr(cmd.output, "example-net"));
+    cmd = COMMAND("wifi");
+    probe_end = 300000;
+    run(&cmd, 0);
+    assert(cmd.now == probe_end);
+    probe_end = 0;
     /* A probe's answer replaces the scan's values and says how old it is. */
     s.measured_us = 3660000000u; s.signal_dbm = -61; s.rate_measured = 1; s.rate_kbit = 600490;
     os_wifi_status_publish(&s);

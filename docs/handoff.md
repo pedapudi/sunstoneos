@@ -15,8 +15,12 @@ The JPEG matched the standalone output.
 [G2D](status/display-g2d.md) copied a 1080p rectangle from a 1440p source
 without disturbing the destination padding. Image quality, external timing
 and fault recovery still need work.
+
+Host models cover USB wait isolation, idle HDMI, console and radio notifications,
+UART refills and SD startup. Board energy savings remain unmeasured.
+See the [wake conditions and remaining opportunities](reviews/avoidable-wakeups.md).
+
 [Engineering review and priorities](reviews/robotics-and-inference.md) ·
-[Wakeup audit](reviews/avoidable-wakeups.md) ·
 [Device and software constraints](reviews/device-constraints.md) ·
 [Hardware inventory](hardware.md) · [Accepted goal](goal.md)
 
