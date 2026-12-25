@@ -168,7 +168,7 @@ static int reply_drained(void){return os_console_idle()&&!os_usb0_sending();}
 static int stop_renew(void *supervisor,uint64_t now)
 {
     if(renewed&&now-renewed<OS_RENEW_US)return 1;
-    if(os_watchdog_reload(supervisor)!=1)return 0;
+    if(os_watchdog_reload(supervisor)!=1)return board_resident_refused(6);
     renewed=now;return 1;
 }
 /* The secondary cores' terminals (park_core); each takes its core at the highest priority. */
@@ -236,7 +236,7 @@ int os_stop_supervise(void *supervisor)
     /* Only a reboot keeps the running policy word: if its stop hangs, WDT0's reset still boots the card, which is where
      * the reboot goes. Every other target ends serving (FEL, a CRITICAL reading, a halt awaiting power-off), so a hang in
      * it takes the gate's warm path to FEL (apps/os/watchdog.c os_watchdog_policy). */
-    if(t!=OS_STOP_REBOOT&&os_watchdog_policy(supervisor,0)!=1)return 0;
+    if(t!=OS_STOP_REBOOT&&os_watchdog_policy(supervisor,0)!=1)return board_resident_refused(7);
     if(halt&&atomic_load_explicit(&halted,memory_order_acquire)){
         /* A halted board serves USB0 until `reboot`, `reboot usb` or the removal of power; a hang of its kept owners
          * stops the renewal. */

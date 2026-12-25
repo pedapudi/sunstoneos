@@ -82,6 +82,8 @@ enum { BOARD_SERVICE_PMIC, BOARD_SERVICE_USB0, BOARD_SERVICE_TYPEC, BOARD_SERVIC
 #ifdef SUNSTONE_A733_OS
 void board_service_progress(unsigned);
 int board_resident_renew(void *supervisor,uint64_t first_expiry);
+/* Supervisor only. Record a refusal with no service or age and return 0. */
+int board_resident_refused(unsigned reason);
 /* After a refusal: one plus the index of the first service that was stale,
  * or still silent at the first expiry; 0 for a pending fault or a failed
  * renewal. */

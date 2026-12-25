@@ -10,6 +10,7 @@
 #include "quiesce.h"
 #include "cpu-return.h"
 #include "board-slots.h"
+#include "os-services.h"
 #define STOP_REPLY_US 1000u
 static uint64_t now_us=1000;
 static struct {atomic_uint fatal;void *handles[BOARD_SLOT_COUNT];} board;
@@ -18,7 +19,7 @@ static struct {int unused;} providers __attribute__((unused));
 static atomic_uint halted,stopped;
 static atomic_uint_fast64_t stop_deadline;
 static atomic_uint target;
-static int critical,late_critical,fel_policy;
+static int critical,late_critical,fel_policy,policy_failed,reload_failed;
 static jmp_buf ended;
 static unsigned ending,workers;
 static void *const main_task=&workers;
@@ -26,10 +27,10 @@ uint64_t a733_smp_counter(void){return now_us*24;}
 int os_stop_requested(void){return target!=OS_STOP_NONE;}
 enum os_stop_target os_stop_target(void){return target;}
 uint64_t os_stop_deadline_us(void){return atomic_load(&stop_deadline);}
-static int os_watchdog_policy(void *s,int running){(void)s;fel_policy=!running;return 1;}
+static int os_watchdog_policy(void *s,int running){(void)s;fel_policy=!running;return !policy_failed;}
 static int board_resident_halt_renew(void *s){(void)s;return 1;}
 static void halt_led(void){}
-static int stop_renew(void *s,uint64_t now){(void)s;(void)now;return 1;}
+static int os_watchdog_reload(void *s){(void)s;return !reload_failed;}
 static int reply_drained(void){return 1;}
 static void stop_record(void){}
 static int secondaries_parked(void)
@@ -95,6 +96,16 @@ int main(int argc,char **argv)
     assert(os_quiesce_register(&application)&&os_quiesce_register(&queue)&&os_quiesce_register(&device)&&os_quiesce_register(&thermal)&&
         os_quiesce_register(&clock));
     target=OS_STOP_HALT;
+    policy_failed=!strcmp(argv[1],"policy");
+    reload_failed=!strcmp(argv[1],"reload");
+    if(policy_failed||reload_failed){
+        stale_reason=policy_failed?3:4; /* Pending startup or a stale service observation. */
+        stale_age_us=policy_failed?0:5000;
+        assert(!os_stop_supervise(&board));
+        assert(board_resident_stop_record()==(uint64_t)(policy_failed?7:6)<<60);
+        printf("PASS stop watchdog %s refusal replaces prior service observation\n",argv[1]);
+        return 0;
+    }
     passes(1);
     assert(!os_stop_halted()&&!os_stop_snapshot_ready());
     passes(40+OS_FAILURE_RETURN_US*3/2/1000);

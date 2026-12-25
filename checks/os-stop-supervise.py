@@ -9,6 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 GATE_RUNS = [['--output', '{output}']]
 CHECK_INPUTS = ['apps/os/cpu-return.c', 'apps/os/cpu-return.h', 'apps/os/board-slots.h', 'apps/os/application.c',
+                'apps/os/services.c', 'apps/os/os.h', 'apps/os/os-services.h',
                 'apps/os/quiesce.c', 'apps/os/quiesce.h', 'checks/os-stop-supervise.c', 'checks/os-failure-step.py']
 
 
@@ -23,6 +24,11 @@ def main():
     stop, application = ((ROOT / 'apps/os' / name).read_text() for name in ('cpu-return.c', 'application.c'))
     state = ''.join(re.findall(
         r'^static (?:atomic_uint overran|uint64_t class_since|unsigned class_at|uint64_t drain_since)[^\n]*\n', stop, re.M))
+    services = (ROOT / 'apps/os/services.c').read_text()
+    state += services[services.index('enum { STALE_WORKER'):services.index('static int services_watched')]
+    state += 'static uint64_t stop_detail;\n' + services[services.index('struct board_radio;'):services.index('static int renew(')]
+    state += next(line for line in (ROOT / 'apps/os/os.h').read_text().splitlines(True) if line.startswith('#define OS_RENEW_US '))
+    state += 'static int stop_renew(void *supervisor,uint64_t now)' + source.function(stop, 'stop_renew') + '\n'
     (out / 'stop.inc').write_text(
         state + 'static void park_secondaries(uint64_t now){parking=1;park_since=now;}\n'
         'int os_application_stopped(void)' + source.function(application, 'os_application_stopped') +
@@ -36,7 +42,8 @@ def main():
     subprocess.run(['clang-21', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-I' + str(ROOT / 'include'), '-I' + str(ROOT / 'apps/os'), '-I' + str(out),
                     str(ROOT / 'checks/os-stop-supervise.c'), str(ROOT / 'apps/os/quiesce.c'), '-o', str(out / 'stop')], check=True)
-    for case in ('healthy', 'overrun', 'contained', 'uncontained', 'late-fault', 'critical', 'critical-while-parking'):
+    for case in ('healthy', 'overrun', 'contained', 'uncontained', 'late-fault', 'critical', 'critical-while-parking',
+                 'policy', 'reload'):
         subprocess.run([str(out / 'stop'), case], check=True)
 
 
