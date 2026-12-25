@@ -265,8 +265,11 @@ time was 79.542 µs.
 With automatic exposure selected, [run `1798133956305041471-92af4051`](../evidence/latency.jsonl)
 also processed 3,600 frames and matched all 60,000 commands with no missed
 deadlines. The longest frame took 4.028 ms. The longest release-to-store
-time was 80.292 µs. The GPU completed 540,984 jobs. Both measurements
-exclude exposure time, actuator response and recognition accuracy.
+time was 80.292 µs. The GPU completed 540,984 jobs. All 481 thermal
+samples included fresh readings on all five channels. The peak was
+36.58 °C on the DDR channel. The minute establishes operation at normal
+temperatures only. Both measurements exclude exposure time, actuator
+response and recognition accuracy.
 
 ## Capabilities
 

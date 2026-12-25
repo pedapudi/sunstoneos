@@ -51,6 +51,11 @@ arrived in order with no drops. The [record](../evidence/camera-isp.jsonl)
 `1798144859410903017-3d3d3493` covers register readback and clean shutdown.
 It cannot tie the settings to specific pixels.
 
+The [preview conversion](../camera.md) maps each 2 × 2 Bayer cell to one
+linear XRGB8888 pixel. The host converted the recorded VGA sensor bars
+to 320 × 240 with the expected pixel values. White balance, gamma correction
+and live color fidelity remain unverified.
+
 ## Open work
 
 1. Check whether exposure or gain falls as a fixed target brightens.

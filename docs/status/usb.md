@@ -34,6 +34,10 @@ with its downstream devices. Its USB self-power report disagrees with the
 physical connection. The [inventory run](../evidence/usb.jsonl)
 `1798134272844583557-93cb1cdb` verified source off on return. It did
 not measure the current drawn by the hub or its devices.
+The [host model](../../checks/usb-host-classes.c) also covers a USB2
+keyboard that disconnects and reconnects before the hub reports port
+status. The host retires the old device and receives input from the new
+one. This sequence still needs a physical check.
 The USB2 profile accepts an ordinary sink, a sink with a cable termination
 (Rd/Ra) and the Rd/Rd pattern exercised by the ESP32-S3. Source authority is withdrawn on disconnect or VBUS loss.
 VBUS comparator status alone cannot measure delivered current or establish

@@ -13,11 +13,14 @@ The replacement 64 GB microSD on 3-1 is scratch storage. It has
 FAT32 partition fills the rest, starting at sector 139,264. Its data area
 starts at sector 212,992 on an 8 MiB allocation unit boundary. The new
 volume has 59.38 GiB free. The owner released the previous contents for
-erasure. The host retains a 497-sector metadata capture only.
+erasure. The host retains metadata captures but lacks a full card backup.
 
-The runner admits data writes on this card. No bootloader or slot image
-is installed. The [storage records](../evidence/storage.jsonl) include the
-read-only verification after reset (`1798146888299807238-a118d1b7`).
+On 3-1, a RAM-booted image created and closed a 64 KiB file on FAT32.
+After reset it reopened the file and verified all bytes at 200 MHz SDR104
+with 1.8 V signalling. Both runs returned to FEL. [Write and read records](../evidence/storage.jsonl)
+`1798159414707561924-145b4723` and `1798159456175543012-80bb8844` cover
+the physical card. The [8 MiB boot layout](../boot-slots.md#card-layout)
+has host coverage only. No bootloader or slot image is installed.
 
 On a card boot the storage worker mounts FAT32 over SMHC0 and serializes file
 requests from applications and system services. A bench boot mounts the volume
@@ -36,6 +39,8 @@ the independently identified capacity in 512-byte sectors in the scratch
 card entry. A partition length or the number of backed-up sectors cannot
 establish that capacity. If recovery cannot confirm the same card and
 restart interrupts, the owner retires the session before retrying I/O.
+For a multi-block read through the last sector, removal during the final
+status command also stops retries. The controller model covers this case.
 Autonomous boot keeps the card's own mount policy. [Bench contract](../board-runner.md)
 
 The SD owner publishes one open result to every waiter. During identification
@@ -128,7 +133,7 @@ host coverage on a RAM volume.
 Board results are in [the storage evidence](../evidence/storage.jsonl). Add records with `tools/evidence.py add`. Design records are in [sd-uhs](../evidence/sd-uhs.jsonl), [sd-uhs-recovery](../evidence/sd-uhs-recovery.jsonl), [sd-dma](../evidence/sd-dma.jsonl), [storage-write](../evidence/storage-write.jsonl), [mmc-multiblock-write](../evidence/mmc-multiblock-write.jsonl), [region-test-file-write](../evidence/region-test-file-write.jsonl) and [spi-native-dma](../evidence/spi-native-dma.jsonl).
 
 <!-- evidence-table:begin -->
-118 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
+120 records in `docs/evidence/storage.jsonl`; run `tools/evidence.py sync` to regenerate this table.
 
 | Entry or record | Date | Port | Image | Outcome | Verdict | Measurements |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -250,4 +255,6 @@ Board results are in [the storage evidence](../evidence/storage.jsonl). Add reco
 | `1798146672008540211-a4928c86` | 2026-12-24 | 3-1 | `bb516ad5ff1c` | returned | passed | run_total 15.973 s, backup_sectors_verified 497, write_commands 1, written_bytes 512 B, written_us 2694 us, readback_us 537 us |
 | `1798146726214018461-04514c66` | 2026-12-24 | 3-1 | `e53d699b76d3` | returned | passed | run_total 27.149 s, format_us 4.9878e+06 us, zeroed_bytes 3.11583e+07 B, au_sectors 16384, busy_timeouts 25, restarts 0 |
 | `1798146888299807238-a118d1b7` | 2026-12-24 | 3-1 | `1f9c1239e863` | returned | passed | run_total 12.136 s, sectors_captured 39, free_clusters 3.89133e+06, first_cluster_sector 212992 |
+| `1798159414707561924-145b4723` | 2026-12-24 | 3-1 | `039ea1c5cc11` | returned | passed | run_total 22.239 s, file_bytes 65536 B, wear_bytes 87552 B, restarts 0 |
+| `1798159456175543012-80bb8844` | 2026-12-24 | 3-1 | `039ea1c5cc11` | returned | passed | run_total 22.021 s, volume_file_bytes 65536 B, verified_bytes 65536 B, mismatches 0, restarts 0 |
 <!-- evidence-table:end -->

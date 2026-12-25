@@ -52,7 +52,7 @@ point and coordinator card model before any write:
 cat "$HOME/.cache/sunstoneos/coordinator-1031/approvals/storage-card-${CID33}.json"
 cat "$HOME/.cache/sunstoneos/coordinator-1031/restore-points.json"
 cat "$CARD33/allocation.json"
-$PY -B tools/boot-slots.py verify --card-image "$CARD33/model.img"
+$PY -B tools/boot-slots.py verify --allocation-unit-sectors 8192 --card-image "$CARD33/model.img"
 ```
 
 ## Card layout and basis of parameters
@@ -246,7 +246,7 @@ with (work / 'card-model.img').open('r+b') as f:
         f.seek(sec * 512)
         f.write(raw[o+8:o+520])
 "
-$PY -B tools/boot-slots.py verify --card-image "$WORK/card-model.img"
+$PY -B tools/boot-slots.py verify --allocation-unit-sectors 8192 --card-image "$WORK/card-model.img"
 $PY -B tools/boot-slots.py allocate \
     --backup "$WORK/card-model.img" \
     --slot-a 40960:40960 --slot-b 90112:40960 \

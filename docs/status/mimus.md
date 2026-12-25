@@ -49,11 +49,14 @@ locates the five differences in the quantized inference path. The replay
 covered these five recordings only. [Checksums and conditions](../evidence/mimus.jsonl)
 `1797953611418798776-2e61db15` remain separate from the CPU comparisons.
 
-For ID 14, CPU subsampling followed by the simulated quantized encoder
-changed the log-probability checksum to `455d2620` but still gave the NPU
-transcript. Input rounding and encoder arithmetic remain candidates.
-The replay script and checksums are in the local evidence directory
-`ss9-qualification/npu-parity/hybrid-14`.
+Rounding the CPU encoder input to the accelerator's fixed-point format
+changed all five log-probability checksums but preserved all five CPU
+transcripts. For ID 14 the same rounded input passed to the simulated
+quantized encoder produced the NPU transcript. The encoder computation
+accounts for the change on that clip. The first differing layer and the
+effect of subsampling on the other four clips remain open. The local
+replays are under `ss9-qualification/npu-parity/` in `entry-rounding/`
+and `hybrid-14/`.
 
 Against the same 551 words in the development manifest, CPU output had
 64 word errors and NPU output had 62. The comparison lowercases and splits

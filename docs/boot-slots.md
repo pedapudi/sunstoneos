@@ -23,42 +23,42 @@ qualification of autonomous power-up, fallback and recovery.
 
 Sector numbers are 512-byte card sectors.
 
-| Sectors | Contents | Owner |
+Stage 2 reads SD Status once with ACMD13. It chooses the larger of
+`AU_SIZE` and `UHS_AU_SIZE` because the loader and OS can use different bus
+speeds. The installer and [write fence](../include/a733_card_layout.h) use
+the same rule. An unknown unit or a unit above 8 MiB prevents boot-slot
+selection and updates. FAT32 uses the active bus mode's unit for writes.
+
+| Region | Up to 4 MiB per unit | 8 MiB per unit |
 | --- | --- | --- |
-| 16..495 | Pinned boot0 | Container manifest `card_writes` |
-| 8192 | Slot A header | Fixed by this layout |
-| 16384 | Slot B header | Fixed by this layout |
-| 32800.. | Monitor TOC1 package, at most 8,160 sectors | Container manifest `card_writes` |
-| 40960.. | Slot payload regions and existing partitions | Allocation record |
+| Pinned boot0 | 16–495 | 16–495 |
+| Slot A header | 8192 | 49152 |
+| Slot B header | 16384 | 16384 |
+| TOC1 monitor package | 32800–40959 | 32800–40959 |
+| Slot A payload | Assigned by allocation record from 40960 | 65536–98303 |
+| Slot B payload | Assigned by allocation record from 40960 | 98304–131071 |
 
-The first 20 MiB (sectors 0..40959) form the boot area that the
-[microSD packager](microsd-boot-package.md) describes. The header sectors lie at
-4 MiB and 8 MiB. These fixed addresses work with cards whose reported
-allocation unit is at most 4 MiB. A larger unit includes both boot0 and
-the slot A header. A card install writes only the boot0 and TOC1 extents
-listed in the container manifest because the gaps in the container file
-cover both headers.
+With 8 MiB units, sector 8192 shares a unit with boot0. Relocating A's
+header to 24 MiB separates it from boot0, B and the monitor. Each slot
+can hold 16 MiB. The unit starting at 64 MiB contains the start of the
+FAT32 partition at 68 MiB, so the slots end before it. This layout leaves
+no room for the optional training records below that partition. The
+[microSD packager](microsd-boot-package.md) lists the boot0 and TOC1 extents
+separately. Writing the entire container would overwrite slot headers.
 
-Slot payload regions start at or beyond sector 40960. An allocation record,
-described with the [install procedure](#install-update-and-rollback), assigns
-each region explicitly in 512-byte sectors. Regions must stay clear of the
-boot area, one another and primary MBR partitions. The tool refuses GPT
-because boot0 at sector 16 overlaps the GPT entry array.
-
-Schema 2 records require `allocation_unit_sectors` from the target card's
-SD Status. Each slot, record and partition occupies separate card allocation
-units from the other mutable regions. Each extent reserves its exact sectors
-for writes, and every planner checks whole-unit separation. Physical update
-planning verifies the geometry, CID and capacity against
-a read-only SD backup probe report from the target card. Historical
-schema 1 allocations retain their 4 MiB validation and remain readable. The
-slot header on the card remains version 1.
+The schema 2 allocation record binds the slot regions, reported unit,
+capacity, MBR and backup hash. The planner rejects shared units between
+slots, records and partitions. It rejects GPT because boot0 at sector 16
+overlaps the GPT entry array. Historical schema 1 allocations remain
+readable offline. Physical updates require measured geometry. The slot
+header on the card remains version 1.
 [SD Physical Layer Simplified Specification 9.10 §§4.10.2.4, 4.10.2.9, 4.13.1.1](https://www.sdcard.org/wp-content/themes/sdcard-org/dl.php?f=Part1PhysicalLayerSimplifiedSpecificationVer9.10Fin_20231201.pdf)
 
 `--training-record FIRST:BLOCKS` reserves the header sector and up to 48
 payload sectors. The paired form uses `--training-record-a FIRST:BLOCKS`
 and `--training-record-b FIRST:BLOCKS` together. Each copy needs 128 sectors
-to include the boot0 helper at offset 64. The default layout inside the 48 MiB
+to include the boot0 helper at offset 64. With 4 MiB units, the default layout
+inside the 48 MiB
 span `[40960, 139264)` assigns 20 MiB to Slot A (`40960:40960`, AUs 5–9),
 4 MiB to copy A (`81920:8192`, AU 10), 20 MiB to Slot B (`90112:40960`,
 AUs 11–15) and 4 MiB to copy B (`131072:8192`, AU 16), keeping both live
@@ -107,7 +107,7 @@ the loader copies to their load addresses and verifies (`boot-slots.py plan
 [application image area](designs/application-memory-layout.md#application-image-area)
 is one or more extents of kind 3, each a run of the image's load segments
 inside `0x80000000..0x100000000`. Unused extents are zero. Every used extent
-must start at or beyond sector 40960 and end within the card. The load range of
+must lie in the [payload area](#card-layout) for its slot and end within the card. The load range of
 a kind 1 or kind 2 extent must lie in `0x41000000..0x47000000`, below the monitor
 reservation that holds the loader. The load range of a kind 3 extent must lie
 in `0x80000000..0x100000000`, the area of `tools/memory_layout.py`. Within one
@@ -446,12 +446,12 @@ or that has no such partition, is mounted read-only. Every write command is
 checked against the fence, which is bound to the card's CID, so a card swapped
 under the OS is not written.
 
-`os_sd_slot_update_begin(slot, first, sectors)` opens one slot's header sector
-and a payload extent inside sectors 40960..139263 for the duration of an update;
-`os_sd_slot_write` writes whole sectors inside that window, and
-`os_sd_slot_update_end` closes it. Only OS code on the storage worker can make
-these calls; no application call reaches them, and no OS command uses them yet.
-`checks/storage-fence.py` covers the fence's edges and the slot window.
+The bench installer calls `ss_card_boot_begin(target, first, sectors)` to
+open one header and its payload window. The storage worker checks the
+window against the card's measured geometry. `ss_card_boot_write` writes
+whole sectors and `ss_card_boot_end` closes the window. No window opens
+the partition table or first stage. [Fence checks](../checks/storage-fence.py)
+cover the boundaries of both layouts.
 
 ## Install, update and rollback
 
@@ -472,8 +472,9 @@ against and applies to.
 2. Run `boot-slots.py allocate --backup BACKUP --slot-a FIRST:BLOCKS --slot-b
    FIRST:BLOCKS --allocation-unit-sectors AU --output allocation.json`.
    Use the larger of the target card's reported default and UHS allocation
-   units for `AU`. The record
-   binds the card size, the backup hash and the partition sector hash.
+   units for `AU`, in 512-byte sectors. For the replacement card on 3-1,
+   use `--slot-a 65536:32768 --slot-b 98304:32768 --allocation-unit-sectors 16384`.
+   The record binds the card size, backup hash and partition sector hash.
 3. Package the loader with `prepare-microsd-boot.py`, then plan:
    `boot-slots.py plan --allocation allocation.json --card-image WORKING
    --image runtime0.bin@0x41000000 --asset runtime1.bin@LOAD ... --entry
@@ -485,7 +486,8 @@ against and applies to.
    `tools/card-boot.py` runs these steps from the ELF in one command. The plan orders the slot
    payload, then its header, then boot0 and the TOC1 package, so the new
    monitor is written only after a valid slot exists.
-4. Apply the plan to the working copy and run `boot-slots.py verify` on it.
+4. Apply the plan to the working copy and run
+   `boot-slots.py verify --card-image WORKING --allocation-unit-sectors AU`.
    Only the verified plan's extents may be written to the card: the
    board writes them through apps/card-install (below).
 
@@ -503,6 +505,14 @@ the input is kept with the run's evidence. Submit the run with `--wifi NAME`
 to install that network: the runner writes its credential from memory, and the
 application copies it to the card as `/sunstone/wifi/network`, reports that it
 was written without a digest, and wipes its buffers.
+
+The installer accepts `SSINST02` records. A boot record carries the
+largest allocation unit in sectors at byte 168. Before mounting FAT32,
+the installer checks each record against the card. For 8 MiB units it
+also checks the `SSAU0001` marker at monitor offset `0x108` in the incoming
+package or, for a slot-only update, on the card. The marker identifies the
+loader's layout support. Resume an interrupted monitor install with its
+full plan even if the marker survives.
 
 An install can carry 16 records. Each file, the slot and the monitor count
 as one apiece. A Wi-Fi network supplied separately has its own result.
@@ -550,8 +560,9 @@ cases:
 Entry and load addresses that do not fit in 64 bits are refused when the
 arguments are read.
 
-**Rollback.** `boot-slots.py rollback` plans one write: a zero sector over the
-active header. It refuses unless the other slot's header and payload verify.
+**Rollback.** `boot-slots.py rollback --card-image WORKING
+--allocation allocation.json --output DIR` plans one zero-sector write
+over the active header. It refuses unless the other slot's header and payload verify.
 After rollback the older generation is selected again, and its payload bytes
 are unchanged. When neither slot verifies, the only recovery is restoring the
 backup through FEL recovery and a host card writer.

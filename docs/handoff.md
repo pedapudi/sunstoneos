@@ -69,7 +69,8 @@ status. Both outputs still need board bindings and scanout.
 multi-block disk reads, CAN adapter selection and replacing one of six held
 keys while changing modifiers. When one interrupt covers several MJPEG
 frames, the host model drops only the frame with a missing packet.
-Test reattachment with borrowed buffers.
+It replaces a keyboard that reconnects before the next hub status read.
+Test rapid reattachment and disconnect with borrowed buffers on hardware.
 Test CAM2 and the OV5640 when available.
 Verify [I2S](i2s.md) clocks at the pins. Reopening mSBC capture clears
 the previous stream's audio in the host model. Check this on a headset.
@@ -102,9 +103,12 @@ DRAM contract. Preserve failed instances and their evidence for recovery.
 Both boards have microSD and lack eMMC and UFS. Keep UFS probing disabled.
 Use the [write and recovery rules](goal.md) and [card-specific limits](sd-card.md).
 Port 3-3 proved autonomous power-on into a slot that stops on completion.
-The [replacement microSD on 3-1](status/storage.md) is ready for FAT32
-data writes. The first 68 MiB are reserved for boot. No bootloader or
-slot is installed. The previous boot-once result belongs to the removed card.
+The [replacement microSD on 3-1](status/storage.md) retained a 64 KiB
+file across reset. It reports 4 MiB and 8 MiB allocation units. Use the
+[8 MiB layout](boot-slots.md#card-layout) with two 16 MiB slots inside the
+68 MiB reservation. No bootloader or slot is installed. The first-stage
+writer requires 3.3 V after power removal. The last FAT32 run used 1.8 V.
+The previous boot-once result belongs to the removed card.
 On 3-1 the [USB hub](status/usb.md) `17ef:103a` draws power from the board.
 It has no external supply despite reporting self power. The [USB2 budget](usb2-host.md#bus-powered-hubs-stay-within-the-upstream-current-budget)
 covers its 100 mA controller and four external sockets. Port 3 admitted the
@@ -145,7 +149,7 @@ passed all of them. Host models check software behavior. Only the
 | [PCIe and NVMe](status/pcie.md) | 3-3 passed the supply check, locked the PHY and closed cleanly after a link timeout. Host tests verify lease retention after a failed stop | Link training with an endpoint, NVMe transfers and containment on failure |
 | [Security](status/security.md) | Trusted EL1 application, stack guards, identity and bring-up entropy | Crypto Engine ownership and known answers, production entropy qualification |
 | [Applications](status/application.md) and [QEMU boot](status/qemu-os-boot.md) | Integrated images, bench execution and modeled startup | Check the intended image, boot path and resources on the board |
-| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On a separate application branch, 260.504 s of speech took 6.456 s on CPU and 3.417 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | The SDK reproduced all five differences. Improve quantized model parity and GPU throughput. Qualify live end-of-speech latency |
+| [Mimus](status/mimus.md) and [CPU corpus](status/mimus-cpu.md) | On a separate application branch, 260.504 s of speech took 6.456 s on CPU and 3.417 s with the NPU. All CPU and 27 of 32 NPU transcripts matched. Checked GPU recognition took 2.663 s on the 20.46 s clip. | The SDK reproduced all five differences. Input rounding alone preserved the CPU transcripts. Localize the encoder differences and improve GPU throughput. Qualify live end-of-speech latency |
 
 ## Decisions for the owner
 
@@ -292,11 +296,13 @@ RTC, UART and Bluetooth LE. Port 3-3
 passed [UART2 internal loopback](status/buses-rtc.md#uart) with separate
 reader and writer tasks.
 
-**Integration.** Host checks cover new routes on DHCP renewal and a fresh
-TCP connection after lease loss. The stack drops frames queued under the
-old address. Other checks cover invalid FAT32 links and recovery
-when continuous headset audio ends with the control channel still open. The SD controller model refuses restart while DMA owns any read
-descriptor. Verify retirement on hardware. Reserved IDST bits cannot prove it.
+**Integration.** In host tests, a DHCP renewal that changes only the
+gateway wakes senders waiting for ARP once lwIP accepts the lease. After
+lease loss, the stack discards frames queued under the old address and
+accepts a fresh TCP connection. Headset capture stops even when its event
+queue is full and delivers the stop event before a new recording starts.
+The SD model refuses restart while DMA owns a read descriptor or the card
+is removed during the final status check. Verify DMA retirement on hardware.
 
 1. **Recover SSH after Wi-Fi loss.** Use a controlled access point and
    an image with `SUNSTONE_MANAGEMENT=ssh` and an existing login. Observe
