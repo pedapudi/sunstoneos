@@ -2,7 +2,7 @@
 
 Choose the driver by the adapter's firmware and connection. All three use
 [the same frame and bit-rate types](../include/sunstone_can.h). One task owns
-each session. Rebuild clients against the updated receive record.
+each session. Rebuild USB clients with the attachment and deadline arguments.
 
 `frame.ticks` uses the 24 MHz system counter. Check `source` to distinguish
 USB enqueue or gap detection, SPI read and serial line decode. These times
@@ -12,7 +12,7 @@ A controller overrun has a separate flag because its size is unknown.
 
 | Connection | Application interface | Scope verified on the host |
 | --- | --- | --- |
-| candleLight or compatible USB firmware | [ss_usb_can](../include/sunstone_can.h) | Channel 2 on the second of two adapters behind a hub. Classic CAN and 64-byte CAN FD frames with bit rate switching through the USB host stack. |
+| candleLight or compatible USB firmware | [ss_usb_can](../include/sunstone_can.h) | Concurrent classic CAN and 64-byte CAN FD with bit rate switching on two adapters behind a hub. FD traffic continues on channel 2 after removing the classic adapter. |
 | USB serial adapter with streaming SLCAN firmware | [ss_slcan](../include/sunstone_slcan.h) | Classic CAN. Four CDC ACM adapters across two hubs, including hub removal and return. |
 | MCP2515 module on SPI3 with optional GPIO interrupt | [ss_mcp2515](../include/sunstone_mcp2515.h) | Classic CAN. The register model covers receive, transmit, errors, interrupts and shutdown. |
 
@@ -59,9 +59,11 @@ before assuming the module has stopped transmitting.
 
 For `gs_usb`, enumerate adapters with `ss_usb_can_next`. Pass zero first,
 then the previous attachment. Set the attachment and zero-based channel in
-`struct ss_usb_can_config`. One task can open one channel at a time.
-The driver reads the channel count before resetting the selected channel.
-If open rejects the channel, check `ss_usb_can_channels()` before close.
+`struct ss_usb_can_config`. One task can use several adapters concurrently.
+Pass the attachment to every operation on that stream. Each adapter shares
+one pair of bulk endpoints across its channels, so the driver opens one
+channel per adapter. If open rejects the channel, check
+`ss_usb_can_channels(attachment)` before close.
 
 Size each queue in frames, rounding up to a power of two. For example,
 at 10,000 frames/s a 3 ms pause between reads needs 30 slots, so set
@@ -81,8 +83,17 @@ with a deadline when idle. Check `SS_CAN_ERROR` and `SS_CAN_OVERFLOW`
 before interpreting payloads. If the receive queue fills and drops frames,
 the next frame it accepts carries `SS_CAN_OVERFLOW`. If the reader drains
 the queue first, it receives a zero-length frame with both flags set.
-Collect one result per write in submission order. A write completes after
-both the USB transfer and a matching device echo on the selected channel.
+
+Pass an absolute deadline in microseconds to
+`ss_usb_can_write(attachment, &frame, deadline_us)`. Use
+`ss_counter_ticks() / 24` as the clock or `UINT64_MAX` to disable expiry.
+A write at or past its deadline returns `SS_CAN_EXPIRED` immediately.
+Collect one result in order for each write that returned 1. The USB owner
+checks again just before submission and discards stale frames, reporting
+`SS_CAN_EXPIRED` as their result. This deadline cannot stop a transfer
+after USB handoff or bound bus arbitration time.
+
+Success requires both USB completion and a matching device echo.
 If the echo times out, close the session. The frame may already have reached
 the bus. A failed reset leaves controller state uncertain.
 

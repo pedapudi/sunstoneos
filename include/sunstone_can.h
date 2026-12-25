@@ -50,7 +50,7 @@ static inline int ss_can_valid_tx(const struct ss_can_frame *f, int fd)
     return n <= 8 || n == 12 || n == 16 || n == 20 || n == 24 || n == 32 || n == 48 || n == 64;
 }
 
-/* One task owns one gs_usb stream. Start with after=0, then pass the
+/* One task owns the gs_usb streams. Open one channel per adapter. Start with after=0, then pass the
  * previous attachment to find the next adapter. Returns 1 found, 0 none,
  * -1 on error. An attachment expires on unplug, even on address reuse. */
 struct ss_usb_can_adapter {
@@ -71,16 +71,21 @@ struct ss_usb_can_config {
  * open or disconnect. channels returns the reported count once available,
  * even if the channel was out of range, or zero if unknown. */
 int ss_usb_can_open(const struct ss_usb_can_config *config);
-unsigned ss_usb_can_channels(void);
-int ss_usb_can_close(void);
-/* Read and write copy one frame, returning 1 on success, 0 when empty/full
- * or -1 on error. Collect one result per write in order. A result of 1
- * needs both USB completion and a matching device echo, 0 means pending,
- * -1 means no write or session failure. Close abandons outstanding writes
- * which might have reached the bus. */
-int ss_usb_can_read(struct ss_can_frame *frame);
-int ss_usb_can_write(const struct ss_can_frame *frame);
-int ss_usb_can_write_result(void);
+unsigned ss_usb_can_channels(uint64_t attachment);
+int ss_usb_can_close(uint64_t attachment);
+/* Read and write copy one frame. Return 1 on success, 0 when empty/full,
+ * -1 on error. A stale write returns SS_CAN_EXPIRED without queuing a result.
+ * deadline_us is absolute (ss_counter_ticks()/24), UINT64_MAX for no expiry.
+ * The USB owner checks again before submission. After handoff neither USB
+ * completion nor transmission on the bus has a guaranteed deadline. */
+enum { SS_CAN_EXPIRED = -2 };
+int ss_usb_can_read(uint64_t attachment, struct ss_can_frame *frame);
+int ss_usb_can_write(uint64_t attachment, const struct ss_can_frame *frame, uint64_t deadline_us);
+/* Collect one result per accepted write in order. 1 requires USB completion
+ * and a matching echo, SS_CAN_EXPIRED means discarded before USB submission,
+ * 0 pending, -1 no write or session failure. Close abandons outstanding
+ * writes which might have reached the bus. */
+int ss_usb_can_write_result(uint64_t attachment);
 
 #ifdef __cplusplus
 }
