@@ -1,153 +1,43 @@
 # Device memory pools
 
-A device memory pool gives out page-aligned extents of one physical range that
-drivers hand to devices. This document describes how a pool is mapped and
-checked at boot and how it places, retains and reuses extents
-([runtime/device_memory_pool.c](../runtime/device_memory_pool.c)). Where the
-pools lie in the image is in
-[cached device reservations](cached-device-reservations.md), and who owns a
-lease is in [memory reservations](memory-reservations.md).
+**Status** — Implemented and verified by host and QEMU checks (`checks/device-memory-capacity.py`, `checks/memory-reservations.py`). OS images now allocate device memory from the [unified memory ledger](designs/unified-memory.md), while standalone and diagnostic images use this pool allocator.
 
-## One translation per block checks a pool before use
+A device memory pool ([runtime/device_memory_pool.c](../runtime/device_memory_pool.c), [include/device_memory_pool.h](../include/device_memory_pool.h)) hands out page-aligned extents of one fixed physical range with a single CPU cache attribute (Normal write-back or Normal non-cacheable). Each allocation returns a `device_memory_lease` carrying the pool pointer, owner, slot index and a monotonic 64-bit generation that never wraps into reuse. See [memory reservations](memory-reservations.md) for linker placement and [cached device reservations](cached-device-reservations.md) for eight-core boot rules.
 
-Core 0 prepares each linked pool once at EL1, before any other task can reach
-it. It makes one write address translation per 2 MiB block of the pool: each
-block must resolve to its identity address with the pool's memory attribute,
-`0xff` for write-back and `0x44` for Non-cacheable memory. Write-back blocks
-require inner shareability; Non-cacheable blocks accept outer or inner
-shareability.
+## Boot preparation checks one translation per 2 MiB block
 
-One translation stands for a whole block because every pool entry is a
-level-2 block descriptor. The check below fixes that property by comparing
-every EL1 level-1 and level-2 entry with the expected map, and it refuses a
-table write outside the builder that could change a pool entry. The complete
-EL1 map is in [memory protection](memory-protection.md).
+Core 0 prepares both optional local pools once at Exception Level 1 (EL1) before the scheduler starts by calling `a733_memory_local_prepare()` ([include/a733_memory_local.h](../include/a733_memory_local.h)) from `platform/a733/platform.c` or `platform/a733-smp-cached/continue.c`. Weak stubs report an absent pool when no pool source is linked. A refusal halts boot.
 
-## Allocation is first fit at the class alignment
+Each preparation (`a733_memory_reservations_prepare()` for write-back, `a733_memory_uncached_prepare()` for non-cacheable) runs through `a733_memory_prepare_once()` ([include/a733_memory_critical.h](../include/a733_memory_critical.h)). It validates identity translations outside any lock using `a733_memory_local_check()`, initializes the pool once inside the kernel critical section and publishes the pool pointer with a release store. Getters (`a733_memory_reservations_init()`, `a733_memory_uncached_init()`) execute one acquire load (5 instructions, zero barriers) and return `NULL` before preparation, after refusal or when unlinked.
 
-Each pool has 32 allocation records and no per-page metadata. Acquire scans
-for a free record, then tries at most 33 placements, each compared with the
-32 records: at most 1,056 record comparisons. Placement is first fit.
+- **Attributes checked.** Write-back pools require Normal write-back (`0xff`) and inner shareability. Non-cacheable pools require Normal non-cacheable (`0x44`) and outer or inner shareability. One write translation (`AT S1E1W`) proves read access as well.
+- **2 MiB block stride.** Because `platform/a733-smp-cached/memory.c` and `platform/a733/platform.c` map image RAM exclusively with 2 MiB level-2 block descriptors, both define `a733_local_pool_stride` as 2 MiB. Checking the pool start and each following 2 MiB boundary verifies a 2 MiB pool in 2 or 3 translations. Other platforms fall back to the weak 4 KiB default and check every page.
 
-Each pool has a class that sets the minimum alignment of its extents, after
-the largest page of the device MMU that maps it. Acquire raises a smaller
-caller alignment to that minimum:
+## First-fit active-list allocation, locking and cache cleaning
 
-- `dma32`: 2 MiB for requests of at least 2 MiB,
-  64 KiB for requests of at least 64 KiB, otherwise 4 KiB. These are the
-  GPU MMU page sizes, so a GPU mapping of an extent uses large pages.
-  Only the checks initialize a pool of this class.
-- A pool without a class, which the image's own pools and pools built inside a
-  lease are, keeps the caller's alignment, at least 4 KiB.
+`device_memory_pool_init_typed()` receives caller-supplied `device_memory_allocation` record storage (sized up to one record per backing page) and links active allocations in an address-ordered doubly-linked list (`p->active`), keeping freed slots on a free list (`p->available`). `device_memory_acquire_aligned()` walks `p->active` once in address order and places the request in the first aligned gap large enough to hold it.
 
-Acquire, release and retain each run inside the kernel critical section,
-which serializes every core; initialization runs before any other task can
-reach the pool and takes no lock. No interrupt handler may call the ledger.
-In a two-core QEMU check, a worst-case acquire with 31 occupied records holds
-the critical section for 14,206 instructions, release for 31 and retain for
-24. Release and retain on one core complete while the other core runs long
-acquires.
+- **Class alignment.** Pool class `DEVICE_MEMORY_CLASS_NONE` (used by all images) honors the caller's alignment (at least 4 KiB). `DEVICE_MEMORY_CLASS_DMA32` (used in capacity checks) raises alignment to 2 MiB for requests >= 2 MiB and 64 KiB for requests >= 64 KiB (originally modeled on Mesa `86c7176d` GPU page sizes, though erratum BRN 71317 caps A733 GPU pages at 256 KiB).
+- **Serialization.** `acquire`, `release` and `retain` run inside `taskENTER_CRITICAL()` / `taskEXIT_CRITICAL()` (`include/a733_memory_critical.h`) and must never be called from an interrupt handler. Initialization runs before other tasks can reach the pool.
+- **Lock-free describe.** Drivers call `device_memory_describe()` on hot paths without taking a lock. `acquire` stores `owner`, `first`, `pages` and `state` before publishing `generation` with a release store, and `release` clears `generation` with a release fence before clearing the other fields. `describe` loads `generation` with acquire order, copies the fields, issues an acquire fence and reloads `generation`, accepting the copy only if both loads match the lease.
+- **State transitions and retention.** Only `CPU`-owned leases can be released, while `retain` succeeds from any held state (`CPU`, `DEVICE`, `RETAINED`) and permanently prevents reuse for the pool's lifetime. Holders switch between `CPU` and `DEVICE` (or `RETAINED`) by writing `device_memory_lookup()->state` under their own service lock. Metadata is cooperative and not isolated from EL1/EL0 writes to kernel data.
+- **Clean watermark.** Each write-back pool tracks `clean_end`, the highest page index ever handed out. After leaving the critical section, `acquire` calls `aarch64_device_cache(AARCH64_CACHE_CLEAN)` at EL1 over any portion of the new extent below `clean_end` so stale dirty lines from prior holders cannot overwrite device output. Non-cacheable pools skip cleaning. If cleaning fails, `acquire` releases the slot and returns failure.
 
-Describe takes no lock, because drivers call it on every device access.
-Acquire publishes a record's generation after its other fields, release
-clears the generation first, and describe accepts a copy only when the
-generation equals the lease's before and after it. It costs 92 instructions
-and one `DMB`, against 71 instructions for the unordered read before; a locked
-describe cost 633 instructions with five supervisor calls.
+Each driver enforces its own address-width limits ([DMA address widths](dma-address-width.md)).
 
-The ledger operations accept these changes and refuse every other one,
-leaving the record unchanged:
+## Checks and measurements
 
-| Operation | Accepted from | Result |
-| --- | --- | --- |
-| `device_memory_retain()` | CPU, DEVICE | RETAINED |
-| `device_memory_retain()` | RETAINED | unchanged, success |
-| `device_memory_release()` | CPU | FREE |
+`checks/device-memory-capacity.py` runs three checks without hardware.
 
-The holder changes its record between CPU and DEVICE, or to RETAINED, by
-writing the `state` field that `device_memory_lookup()` returns, under its own
-service lock. That write takes no ledger lock and no transition rule checks
-it; a holder never writes FREE or any other field. Nothing in the ledger frees
-a retained record, so a timeout or device failure never authorizes reuse,
-provided holders do not overwrite RETAINED. Pool metadata records cooperative
-ownership. Code that can write it, including EL0 code, can corrupt it,
-because kernel data is writable at EL0 in this map.
-
-Acquire also cleans recycled memory. Each write-back pool records a
-watermark, the end of the highest page it has handed out. A page above it
-has never been handed out and holds no dirty line. Acquire cleans the part
-of the new extent below the watermark to the point of coherency, after the
-critical section, so a line a previous holder left dirty cannot later
-overwrite device output. A page below the watermark that was never handed
-out, such as one in an alignment gap, is cleaned as well. The Non-cacheable
-pool runs no clean. The clean uses EL1-only instructions, so acquire on a
-write-back pool must run at EL1; every current caller programs a device and
-therefore runs at EL1. The GPU compute, GPU graphics and UART DMA consumers
-still zero and clean their whole fresh extent themselves, so on a recycled
-extent the lines below the watermark are cleaned twice at admission.
-
-Each device must enforce its own complete-span, alignment and address-width
-constraints ([DMA address width](dma-address-width.md)).
-
-## Checks
-
-`checks/device-memory-capacity.py` runs a host check and a QEMU fixture.
-
-The host check compares placement in a class-free pool with an independent
-page-search oracle and covers alignment, fragmentation, finite records,
-generation exhaustion and retained ownership. It then replays recorded
-admission orders of device images in a `dma32` pool and in a pool with 4 KiB
-alignment. The replay checks that every extent meets its class minimum, that no
-request is newly refused, that each acquire makes at most 1,056 record
-comparisons, and that closing and reopening an image's last session restores
-the same free extents and cleans each recycled page once.
-
-The QEMU fixture, `checks/device-memory-capacity-local.c`, links the table
-builder with the OS's link script in three images: 2 MiB write-back and
-uncached pools, a 64 KiB write-back pool alone, and both pools with the
-read-only GPU output view. Each runs on one core with the DRAM decode check
-passing and failing under an execution trace. It compares every EL1 and EL3
-entry, checks EL1 and EL0 read and write translations of the text block, the
-GPU output region, the DRAM blocks and the unmapped ranges, runs the boot
-preparation of both pools and one getter call, and reacquires a written extent,
-which runs the production clean at EL1 on the write-back pool.
-
-The check also scans the sources for writes to the cached tables outside
-their builder. With `--images DIR`, it reads the symbol table of every built
-image under `DIR`: which decode check and pool stride definitions it links,
-and every branch to a pool preparation. It fails when a linked preparation is
-never called.
+- **Host oracle and replay (`checks/device-memory-capacity.c`).** Verifies first-fit placement against an independent page oracle (alignment, fragmentation, retention, generation exhaustion) and replays recorded device-image admission orders in `dma32` vs 4 KiB pools.
+- **QEMU table and preparation fixture (`checks/device-memory-capacity-local.c`).** Links `memory.c` with `apps/os/link.ld` across three pool layouts (with/without uncached pool and `A733_GPU_OUTPUT_EL0_READ_ONLY`) with the decode check passing and failing, checking every EL1 and EL3 descriptor, EL1/EL0 translations, boot preparation and EL1 cache cleaning on reuse.
+- **Source and ELF scans.** Rejects unauthorized writes to cached page tables outside `memory.c`, and with `--images DIR` verifies that every image linking a local pool calls its preparation function.
 
 | Measurement | Value |
 | --- | --- |
-| Translations to prepare local pools, 2 MiB write-back and uncached | 3 (2 for a 2 MiB-aligned pool), once at boot |
-| Record comparisons per acquire, worst replayed | 160; bound 1,056 |
-| GPU MMU entries for the replayed extents in a `dma32` pool | 24 to 137 per image, against 354 to 4,568 with one entry per 4 KiB page |
+| Boot translations for 2 MiB write-back and uncached pools | 3 (2 when 2 MiB-aligned) |
+| Lock-free `describe` cost (QEMU SMP) | 92 instructions, 1 `DMB` (vs 633 instructions locked) |
+| Critical-section overhead (QEMU SMP) | 485 instructions, 5 `SVC`, 27 `DSB`, 7 `ISB` per pair |
+| Local getter after preparation | 5 instructions, 1 load-acquire, 0 barriers |
 
-The class alignment raises fragmentation. Before each allocation in the `dma32`
-replay, the largest free extent is compared with the same order at 4 KiB
-alignment. It is up to 1,056 pages (4.1 MiB) smaller for the high-profile
-H.264 order and up to 390 pages (1.5 MiB) smaller for the GPU order. For the
-others it is at most 14 pages smaller. The gaps stay available to smaller
-extents. Two replays clean memory on first use, because a later small extent
-fills an alignment gap below the watermark, and the coarse watermark treats
-those never-used gap pages as possibly dirty.
-
-A two-core QEMU image with the FreeRTOS SMP port and the real kernel critical
-section measured the pool's critical sections; no host check reproduces the
-run. Each acquire, release or retain adds a critical-section pair of 485
-instructions with 5 supervisor calls, 27 `DSB` and 7 `ISB`. A local pool getter
-call after preparation costs 5 instructions, one acquire load and no barrier.
-The run also exercised 200,000 rounds of release and retain against long
-acquires and 100,000 rounds of describing a released lease while its slot
-changes owner and extent
-([device-memory-capacity.jsonl](evidence/device-memory-capacity.jsonl)).
-
-These results do not qualify coherence, device transactions or any cycle count
-on the board. Every cycle budget in the
-[design](designs/memory-architecture.md#qualified-figures) remains provisional
-until the board runs listed there exist.
-
-The GPU page sizes come from Mesa revision
-`86c7176d2dd0065555521bf8c61f208bf53c75d6`,
-`src/imagination/vulkan/pvr_arch_device.c` and `pvr_arch_job_render.c`.
+Two-core QEMU SMP stress checks (200,000 release/retain rounds and 100,000 concurrent describe/reuse rounds) are recorded in [device-memory-capacity.jsonl](evidence/device-memory-capacity.jsonl). These host and emulator runs do not qualify physical cache coherence or board cycle counts ([memory architecture](designs/memory-architecture.md#qualified-figures)).

@@ -1,232 +1,53 @@
 # DRAM controller and memory-bus priority
 
-The component gives display scan-out a fixed priority on the memory bus and
-measures the display port's read latency under CPU load. The thermal policy
-also throttles when the DDR temperature channel reaches 85 °C
-([thermal policy](thermal.md)). The
-[DRAM controller design](designs/dram-controller.md) holds the register
-facts, the port table, the window rules, the evidence block layout, the
-integration edits and the board evidence that would qualify the component.
-The [memory-bus priority design](designs/dram-bus-priority.md) holds the
-budgets for the code in `drivers/dram/` and the decode check.
+**Status** — The priority hook, latency window, copy pass and Double Data Rate (DDR) passive thermal trip are implemented and host-tested (`checks/dram-controller.py`). Non-secure Exception Level 1 (EL1) reads of Network System Interconnect (NSI) registers and writes to the nine target-agent words are board-qualified ([DRAM bandwidth](designs/dram-bandwidth.md), [dram-bus-priority.jsonl](evidence/dram-bus-priority.jsonl)). Only `apps/board-bundles-dram` links the priority hook (its board run was inconclusive), and no image links the latency window or copy pass yet. Priority-table writes to ports 2, 14 and 15 and physical latency windows remain unqualified.
 
-Status:
-
-- **Priority hook, latency window and copy pass: implemented and
-  host-modeled.** The returning board application `apps/board-bundles-dram`
-  is the only image that links the hook, through its own register pair; its
-  board run was inconclusive. No image links the latency window or the copy
-  pass. The framebuffer, gpu-display and build edits that would call them
-  have not merged. The integration host cases in the DRAM controller design
-  are a merge condition for that change, and the hook's writes are not
-  recorded as tested before they pass.
-- **Decode check: two definitions.** `drivers/dram/a733_dram_decode.c`
-  refuses. No pinned source documents the DRAM controller or firewall
-  registers, so it makes no access and returns 0. The cached table builder in
-  `platform/a733-smp-cached/memory.c` links a weak definition with the same
-  result. The OS image always links the address-test definition:
-  `drivers/dram/a733_dram_decode_probe.c` replaces the weak one and tests the addresses
-  by writing and reading back a distinct token at each probe address and
-  returns 1 only when every token returns intact.
-- **DDR passive trip: implemented and host-modeled** in the thermal policy
-  that the OS and thermal images link. Its board cost is unmeasured, and
-  connecting THROTTLE to the CPU clock driver waits for the DDR trip
-  measurement in the design.
-- **Non-secure NSI reads: qualified on the board.** The `apps/dram-nsi`
-  records show that Non-secure EL1 reads the mode, priority, select and limit
-  words of all 21 initiator ports, the nine target-agent words and the CCU
-  NSI words without an abort. They also show that the nine target-agent words accept
-  writes that read back
-  ([memory-bus priority design](designs/dram-bus-priority.md),
-  [measurement records](evidence/dram-bus-priority.jsonl)).
-- **Priority table writes and latency windows: unqualified.** No completed
-  board run has written the table to ports 2, 14 and 15 or collected a
-  latency window.
-
-DRAM training, frequency scaling, voltage and the boot0 DRAM firewall stay
-inside boot0's opaque routine, which the OS depends on. The memory
-configuration (type, rank, size and refresh settings) is not decoded.
+The `drivers/dram/` component prioritizes Display Engine (DE) scan-out on the A733 memory bus and measures port-2 read latency under CPU memory load. Separately, the thermal policy triggers passive throttling when the SoC DDR temperature channel reaches 85 °C ([thermal policy](thermal.md)). DRAM training, frequency scaling, voltage and the DRAM firewall remain inside `boot0`. See the [DRAM controller design](designs/dram-controller.md) for the port derivation, 136-byte evidence block layout and board test plan, and the [bus priority design](designs/dram-bus-priority.md) for barrier analysis and failure classes.
 
 ## Ports 2, 14 and 15 serve display scan-out
 
-The NSI is the A733 memory-bus interconnect. Each master's port has its own
-mode, priority and select words and its own counters, at
-`0x02020000 + 0x200 × port`. DE uses port 2, and the IOMMU0 and IOMMU1
-page-table walkers, which serve DE's translated reads, use ports 14 and 15.
-Their counters run on the MBUS clock. The
-[DRAM controller design](designs/dram-controller.md#de-uses-nsi-port-2-and-its-iommu-walkers-use-ports-14-and-15)
-derives these numbers and the clock from the pinned vendor and U-Boot
-sources.
+The NSI arbitrates memory-bus traffic among hardware masters. Each initiator port *n* occupies `0x02020000 + 0x200 * n`, and its latency counters run on the memory-bus (MBUS) clock. DE uses port 2, and the input/output memory management unit (IOMMU) page-table walkers IOMMU0 and IOMMU1 that translate DE reads use ports 14 and 15 ([port derivation](designs/dram-controller.md#de-uses-nsi-port-2-and-its-iommu-walkers-use-ports-14-and-15)).
 
-## The priority hook writes the table once, with read-back
+## Priority hook (`drivers/dram/a733_dram.c`)
 
-`a733_dram_priority()` in [drivers/dram/a733_dram.c](../drivers/dram/a733_dram.c)
-makes every register access through the framebuffer's read and write pair,
-which checks ownership, address, Device-nGnRnE mapping and the deadline on
-each access. The caller holds the register lock for the entire call. The hook
-does not check its arguments, because its one caller passes its own pair and
-evidence.
+`a733_dram_priority(io, evidence)` sets mode 0, priority 2 (DE) or 3 (IOMMU0, IOMMU1) and select 1 across ports 2, 14 and 15 through the caller's register read and write callbacks. The framebuffer calls it once per instance while holding the register lock. `SUNSTONE_DRAM_PRIORITY` selects mode `2` (apply table with readback) or `1` (reads only, writing nothing), and compilation fails without one of those values. `a733_dram_address()` admits only the eleven registers the hook touches.
 
-1. Two CCU reads: `NSI_CLK_REG` (`+0x580`) must have gate bit 31 and reset
-   bit 30 set, and `NSI_BGR_REG` (`+0x584`) must have reset bit 16 and gate
-   bit 0 set. Otherwise the hook records both words, makes no NSI access and
-   returns failure with stopping field 0. A failed CCU read returns failure
-   with stopping field 10.
-2. For each of the nine fields of ports 2, 14 and 15, one read. A field that
-   differs from the table is written with every other bit kept and read back
-   under the field mask.
-3. The first failed access or read-back mismatch stops the hook and records
-   the stopping field. On failure the caller takes the framebuffer's failure
-   path, which retains the register lock, the clock tokens and the
-   framebuffer lease. Nothing accesses the NSI after that.
+1. Read Clock Control Unit (CCU) `NSI_CLK_REG` (`+0x580`, requiring gate bit 31 and reset bit 30 set) and `NSI_BGR_REG` (`+0x584`, requiring reset bit 16 and gate bit 0 set). A failed CCU read stops with stopping field `10` (`A733_DRAM_CCU_FAILED`). A closed gate or asserted reset records both words and returns failure with stopping field `0` and zero NSI accesses.
+2. Read each of the nine port fields (`+0x10` bits 1:0, `+0x14` bits 3:0, `+0x18` bit 0). In mode `2`, rewrite any differing field (preserving unrelated bits) and read it back under the field mask.
+3. Stop immediately on the first failed access or readback mismatch, recording stopping field `1 + 3 * port + field` in the evidence block. On failure, the framebuffer retains its register lock, clock tokens and lease, and performs no later NSI access.
 
-`SUNSTONE_DRAM_PRIORITY` selects the build: 2 applies the table and 1 makes
-the same reads and writes nothing. The source fails to compile without
-either value. `a733_dram_address()` admits the eleven words the hook may
-access. The hook writes the evidence block directly: it zeroes the block,
-fills the hook part and sets the result bits from the build macro and its
-own result. The stopping field goes in the block's second `u16`.
+## Latency window and copy pass (`drivers/dram/a733_dram_load.c`, `a733_dram_copy.S`)
 
-## The latency window measures port 2 over 50 ms
+Compiled only with `SUNSTONE_GPU_DISPLAY_DRAM_LOAD`, `a733_dram_window_step()` runs once per pass of the 1 ms `gpu-display` output loop and programs port 2's counters for 50 ms windows. Phase A runs for 2 s with scan-out alone, and phase B adds eight per-core copy tasks until `stop_at` minus 1 s.
 
-[drivers/dram/a733_dram_load.c](../drivers/dram/a733_dram_load.c) compiles
-only with `SUNSTONE_GPU_DISPLAY_DRAM_LOAD`. The gpu-display output task calls
-`a733_dram_window_step()` once per pass of its 1 ms loop. Each window
-programs port 2's counters for 50 ms and then reads six counts. Phase A has
-scan-out only. Phase B adds the copy load on all eight cores.
+- **MBUS dynamic scaling check.** Before the first window start, the driver reads CCU `MBUS_CLK_REG` (`+0x588`). If `MBUS_DFS_EN` (bit 28) is set, the MBUS clock rate can vary during a 50 ms cycle count, so the step skips port accesses, ends the phases early and sets `A733_DRAM_MBUS_SCALING`.
+- **Phases and monotonicity.** Phase transitions (`A733_DRAM_BEGIN_B`, `A733_DRAM_END`) happen only between windows and perform no register accesses. Every 24 MHz counter sample passes `a733_monotonic_advance()`, and a backward sample refuses an in-flight window as late. `phase_ticks_max` (offset 38 of the evidence block) records the longest start or collect span, saturating at 65,535 ticks.
+- **Free-running fallback.** Collect reads the read-data register twice. If the two counts differ, the counters did not hold at period end. The driver refuses that window as free-running and disables bit 0 of `+0xc0` before reading in every later collect (seven accesses, adding the disable write before the six reads).
+- **Barriers, abandon and failures.** The driver adds zero `DSB` or `DMB` instructions because the framebuffer register path ends each access with `DSB SY` before the closing counter read (`ISB`, `MRS CNTPCT_EL0`). Losing eligibility or calling `a733_dram_window_abandon()` drops an in-flight window with zero register accesses and sets the early-end bit (making the run inconclusive). A busy lock retries on the next step. Any failed register access or failed lock entry (`enter` callback) stores `A733_DRAM_ENDED` with release semantics to stop the copy tasks, keeps the lock held on a failed access for caller retention and latches all later steps to return immediately.
+- **Copy pass.** `a733_dram_copy_pass()` checks the phase and application state with acquire loads, returning `-1` before phase B and `0` once ended. During phase B it copies 2 MiB with `a733_dram_copy_2mib` (two `LDP` and two `STP` of 128-bit Q registers per 64 bytes in assembly, since C sources compile with `-mgeneral-regs-only`). `a733_dram_window_block()` packs window counts and copy passes into the 136-byte evidence block.
 
-- **MBUS frequency scaling.** The first start of a run reads CCU
-  `+0x588` before its six accesses. With `MBUS_DFS_EN` (bit 28) set, the
-  MBUS rate can change, so a period written in MBUS cycles would not span
-  50 ms. That start then makes no port access, ends the phases early and
-  sets the result bit `A733_DRAM_MBUS_SCALING`.
-- **Barriers.** The window adds none. The framebuffer's register path ends
-  every access with `DSB SY`, so the last NSI access of a phase has completed
-  before the counter read (ISB, then `MRS CNTPCT_EL0`) that ends the phase.
-- **Phases.** Phase A starts with the first eligible step, which also starts
-  a window, and lasts 2 s. Phase B runs until the configured end, `stop_at`
-  minus 1 s. Phases change only between windows. The step that begins phase
-  B, which returns `A733_DRAM_BEGIN_B`, and the step that ends the phases,
-  which returns `A733_DRAM_END`, start no window and make no register access.
-- **Monotonic counter.** Every counter sample passes
-  `a733_monotonic_advance()`. A sample earlier than the one before it
-  refuses the window in flight as late, and a step that is not in a window
-  starts nothing.
-- **Free-running fallback.** The first window whose two read data values
-  differ is refused as free-running, and every later collect first writes
-  the saved enable word with bit 0 clear, making seven accesses.
-- **Phase CPU time.** `phase_ticks_max` at offset 38 of the evidence block
-  holds the longest start or collect in 24 MHz counter ticks, saturating at
-  65,535. A start spans its two counter reads. A collect spans the step's
-  first counter read to the read after its last access. Neither adds a
-  counter read.
-- **Abandon.** A step that is no longer eligible, and
-  `a733_dram_window_abandon()` at `stop_at` or on the output fault path,
-  count a window in flight as abandoned and end the phases with no register
-  access. Ending the phases this way sets the result bit for phases ended
-  early. During phase B it also reads the counter once to record the end of
-  phase B, so the phase B length covers the copy passes. A run with that bit
-  set is inconclusive.
-- **Failures.** A lock reported busy changes nothing and the next step
-  retries. A failed access or a failed `enter` returns a negative value,
-  with the lock still held after a failed access, for the caller's retain
-  path. The window then stores the ended phase with release, which stops
-  the copy tasks. Every later step and abandon returns
-  at once, without calling `enter`, the register pair or the counter. A
-  synchronous external abort or SError from an NSI access never returns to
-  the window; the platform's exception capture ends the image.
+## Per-boot DRAM decode check
 
-`a733_dram_window_block()` adds the window and copy-slot fields to the block
-in the load images only, so other images link no packing code for them.
+`int a733_dram_decode_check(const struct a733_dram_range *ranges, unsigned count, uint64_t *scratch, unsigned scratch_words)` ([include/a733_dram.h](../include/a733_dram.h)) runs once on core 0 at EL3 with the Memory Management Unit (MMU) off before `platform/a733-smp-cached/memory.c` maps DRAM above the boot image (`0x4800_0000`–`0x7900_0000` and `0x8000_0000`–`0x3_3fe0_0000`). Because write-back mappings permit speculative reads, returning `1` requires linear decode without aliasing across every listed range and Non-secure firewall access.
 
-`a733_dram_copy_pass()` is one pass of a copy task. It copies 2 MiB with
-`a733_dram_copy_2mib`, two LDP and two STP of Q registers per 64 bytes
-([drivers/dram/a733_dram_copy.S](../drivers/dram/a733_dram_copy.S)), because
-the C sources build with `-mgeneral-regs-only`. Each pass loads the phase
-word and the application state with acquire. It returns 0 and copies
-nothing once the phase has ended or the state is not 1; the task then
-suspends. Before phase B it returns -1 and the task waits for its
-notification.
+Three definitions exist in the tree.
 
-## The decode check refuses until a register source exists
+- **Default weak stub (`platform/a733-smp-cached/memory.c`).** Returns `0` so diagnostic images that do not opt in map only lower DRAM.
+- **Register-based check (`drivers/dram/a733_dram_decode.c`).** Also makes no access and returns `0`, because no pinned source documents the DRAM controller (`DRAMC`) or firewall (`SMC0`/`SMC1`) registers. No image links it yet.
+- **Address-test probe (`drivers/dram/a733_dram_decode_probe.c`).** Linked by the OS image. It writes one token to the caller's EL3 scratch word and a second token to the last word of the reserved top 2 MiB block (`0x3_3fff_fff8`), then reads power-of-two offset partners, gigabyte multiples and range endpoints without writing application memory ([12 GiB EL1 map](designs/memory-map-12g.md)). It confirms linear decode on every boot, while Non-secure firewall access rests on the board memory-qualification runs.
 
-`int a733_dram_decode_check(const struct a733_dram_range *ranges, unsigned
-count)` in
-[drivers/dram/a733_dram_decode.c](../drivers/dram/a733_dram_decode.c) is the
-EL3 function that the cached table builder in
-`platform/a733-smp-cached/memory.c` calls once on core 0, with the MMU off,
-before it maps DRAM above the boot image at EL1
-([12 GiB EL1 map](designs/memory-map-12g.md)). The builder passes
-`0x4800_0000`–`0x7900_0000` and
-`0x8000_0000`–`0x3_4000_0000`. A mapped write-back block receives speculative
-reads, so the check must refuse any range it cannot prove safe. It may return
-1 only when, for every byte of every listed range, this boot's controller
-configuration decodes the address linearly from `0x4000_0000` with no alias,
-the decoded size reaches `0x3_4000_0000`, and the firewall grants Non-secure
-read and write with no protected region overlapping. Any other result returns 0, and the builder then maps none of
-the ranges. Its budget is controller and firewall register reads only, no
-DRAM access, at most 64 register reads and 2,000 instructions.
+## Host checks and budgets
 
-No pinned source documents the DRAMC Common, controller, SMC0 or SMC1
-registers that would show the decode. The function therefore makes no access
-and returns 0. It may return 1 only after a trace of boot0's DRAM
-initialization names those registers and an EL3 board read on both boards
-matches the trace. No image links this file; `memory.c` links a weak
-definition that returns 0, and the declaration in `include/a733_dram.h` is
-the one every definition uses. The address-test definition in
-`a733_dram_decode_probe.c` is the other option for an image that opts in. It
-puts back every word it overwrites (see the memory map design), does not read the controller registers, and does not show that Non-secure
-accesses pass the firewall or that no other master writes there.
+Run `checks/dram-controller.py OUTPUT` (using pinned vendor sources and host toolchains) to execute `checks/dram-priority.c` and `checks/dram-window.c` under AddressSanitizer and UndefinedBehaviorSanitizer, cross-check observed register offsets and bit masks against pinned Linux, U-Boot and manual sources, inspect AArch64 object sizes and barriers, and count instructions in Unicorn.
 
-## Host checks and measurements
-
-`checks/dram-controller.py OUTPUT` needs only the pinned sources and host
-toolchains. It runs two host programs under AddressSanitizer and
-UndefinedBehaviorSanitizer against counting register models:
-
-- `checks/dram-priority.c`, built with the table and reads-only values,
-  covers the decode refusal for both ranges the builder passes, the NSI clock gating cases, the access counts,
-  kept bits, a difference outside the mask, the subfield rewrite, a stuck
-  field at each of the nine positions, a failed access at every position,
-  with its own stopping field for a failed CCU read, and the evidence block,
-  including the stopping field of a failed hook;
-- `checks/dram-window.c` covers the start and collect sequences, the pending
-  cost, each refusal rule, the fallback after one free-running window, busy
-  and failed locks and accesses, the failure latch after a failure at every
-  access of a start and a collect and after a failed `enter`, the
-  `MBUS_DFS_EN` refusal at each of the 32 bits of `+0x588`, backward
-  counter samples, the phase spans and their saturation, abandon in phase A
-  and in phase B, the copy-load stop rule, an 18 s run and the block
-  layout.
-
-Each program also prints the register facts its model observed: the CCU
-addresses and the bits whose clearing refuses the hook, the address of every
-port word in access order, each field's mask and written value, and the
-window's access sequences. The script compares those facts with the pinned
-`sunxi-nsi.c`, `sunxi-nsi.h`, `sunxi-nsi-bw.c`, the `nsi0` node, the U-Boot
-NSI driver and the A733 manual text, together with the port numbering facts
-of the DRAM controller design. It then compiles the component for AArch64 with
-the image flags, reads its size, barriers and copy loop from the objects, and
-runs the linked objects under Unicorn to count instructions outside the
-register callbacks.
-
-| Metric | Budget | Result |
+| Metric | Budget | Measured result |
 | --- | --- | --- |
-| Hook accesses | 2 CCU reads; at most 27 NSI accesses; 9 at the table; 0 with the NSI not running | 21 NSI accesses from reset values, 9 at the table, 27 worst case; 9 reads-only; 0 with the NSI not running |
-| Window accesses | Start 6 (and one `+0x588` read in the first start), collect 6 (7 after the fallback), pending 0; at most 4,100 per run | As budgeted; 4,009 register accesses over an 18 s run of 40 phase A and 294 phase B windows |
-| Accesses, `enter` calls and counter reads after a failure | 0 | 0 |
-| Instructions outside the callbacks | Hook 600, start 200, collect 300, pending step 50 | Hook 552 worst case (307 reads-only), start 161, collect 158, pending step 39 |
-| `DSB` and `DMB` in the component's objects | 0 | 0 |
-| Copy loop | 6 instructions per 64 bytes; 2 acquire loads per pass | 6; 2 |
-| Hook code | At most 2 KiB text and 128 B data | 704 B text (588 B reads-only), 0 B data |
-| Decode check | At most 16 B | 8 B |
-| Load code | Load images only | 3,000 B text in C, 32 B of assembly |
+| Hook accesses | 2 CCU reads, 0–27 NSI accesses (9 at table, 0 if NSI off) | 21 NSI from reset, 9 at table, 27 worst case, 9 reads-only, 0 if off |
+| Window accesses | Start 6 (+1 `+0x588` on first), collect 6 (7 after fallback), pending 0, <= 4,100 per run | Matches budget (4,009 accesses across 40 phase A and 294 phase B windows in 18 s) |
+| Accesses, `enter` calls and counter reads after failure | 0 | 0 |
+| Instructions outside callbacks | Hook <= 600, start <= 200, collect <= 300, pending <= 50 | Hook 552 (307 reads-only), start 161, collect 158, pending 39 |
+| `DSB` and `DMB` in component objects | 0 | 0 |
+| Copy loop | 6 instructions per 64 B, 2 acquire loads per 2 MiB pass | 6 instructions, 2 acquire loads |
+| Code size | Hook <= 2 KiB text and <= 128 B data, decode check <= 16 B | Hook 704 B text (588 B reads-only) and 0 B data, decode check 8 B, load code 3,000 B C + 32 B asm |
 
-Only `apps/board-bundles-dram` links the hook, and no image links the window
-or the copy pass, so the gpu-display, HDMI, DisplayPort and integrated OS
-images contain no hook, window or copy symbol and match the integrated tree's
-images in size and text. The
-[measurement records](evidence/dram-bus-priority.jsonl) give the
-conditions, the per-case figures and the board-only rows. The scan-out
-comparison, with its rules on image order and inherited fields, and the DDR
-trip measurement are listed in the design's board evidence.
+Detailed host figures live in [dram-bus-priority.jsonl](evidence/dram-bus-priority.jsonl) and [dram-controller.jsonl](evidence/dram-controller.jsonl). Inspect tables with `tools/evidence.py table dram-bus-priority`.
