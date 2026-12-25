@@ -301,8 +301,18 @@ checksum, followed by stop and close results. A one-byte `/input/exposure`
 file selects a live OV5647 check. After frame two the app reads the defaults
 and requests 250 lines and 8× gain. After frame five it reads the manual
 settings and enables automatic control. It reads the controls again after
-frame eight. With a one-byte `/input/raw10` file, a successful
-OV5647 capture appends the eighth frame to the 668-byte `CAMERA_D` report. Read
+frame eight.
+
+With `/input/exposure`, the app also measures each frame before release.
+[`ss_csi_raw_mean_milli`](../include/sunstone_csi_camera.h) averages all
+ten-bit samples in a borrowed SBGGR10 frame, skipping row padding.
+Divide `raw_mean_milli` by 1,000 to get the mean in raw codes (0–1023).
+A value of −1 means no measurement. To compare brightness under fixed
+lighting without saving pixels, supply only `/input/exposure`. Compare
+the first two frames with frame five, allowing for queued frames.
+
+With a one-byte `/input/raw10` file, a successful OV5647 capture
+appends the eighth frame to the 668-byte `CAMERA_D` report. Read
 614,400 bytes as little-endian 16-bit samples. The diagnostic reserves
 this capacity even when the marker is absent. For continuous input see
 [vision-control](../apps/vision-control/README.md#use-cam1).

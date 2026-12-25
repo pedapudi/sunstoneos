@@ -23,6 +23,7 @@ void camera_capture_init(void);
 struct frame_record {
     int32_t status, release_status;
     uint32_t width, height, bytes[2], stride[2], checksum;
+    int32_t raw_mean_milli; /* -1 when unmetered */
     uint64_t sequence, ticks;
 };
 struct report {
@@ -92,6 +93,7 @@ void camera_capture_main(void)
             r->width=report->mode.width;r->height=report->mode.height;r->sequence=f.sequence;
             r->bytes[0]=(uint32_t)f.bytes[0];r->bytes[1]=(uint32_t)f.bytes[1];r->stride[0]=f.stride[0];r->stride[1]=f.stride[1];
             r->checksum=checksum(&f);
+            r->raw_mean_milli=exposure?ss_csi_raw_mean_milli(&report->mode,&f):-1;
             if(export_raw&&i==FRAMES-1&&report->mode.format==SUNSTONE_CAMERA_SBGGR10&&
                f.stride[0]==2u*WIDTH&&f.bytes[0]==RAW10_BYTES){
                 memcpy(report->pixels,f.plane[0],RAW10_BYTES);

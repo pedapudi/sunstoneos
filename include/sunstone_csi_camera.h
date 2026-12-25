@@ -36,6 +36,31 @@ static inline uint8_t ss_csi_level8(unsigned twice, unsigned black, unsigned whi
     return (uint8_t)(((twice - 2 * black) * 255 + white - black) / (2 * (white - black)));
 }
 
+static inline int ss_csi_bggr_valid(const struct sunstone_camera_mode *mode,
+                                    const struct sunstone_camera_frame *frame)
+{
+    if (!mode || mode->format != SUNSTONE_CAMERA_SBGGR10 || !frame || !frame->plane[0]) return 0;
+    const size_t w = mode->width, h = mode->height, stride = frame->stride[0];
+    return w && h && !((w | h) & 1) && w <= stride / 2 && h <= frame->bytes[0] / stride;
+}
+
+/* Mean of all Bayer samples in thousandths of a raw code, rounded to
+ * nearest. Read the borrowed frame in place. Return -1 for invalid layout. */
+static inline int ss_csi_raw_mean_milli(const struct sunstone_camera_mode *mode,
+                                        const struct sunstone_camera_frame *frame)
+{
+    if (!ss_csi_bggr_valid(mode, frame)) return -1;
+    const size_t count = (size_t)mode->width * mode->height;
+    if (count > UINT64_MAX / (1023 * 1000 + 1)) return -1;
+    uint64_t sum = 0;
+    for (size_t y = 0; y < mode->height; ++y) {
+        const uint8_t *p = frame->plane[0] + y * frame->stride[0];
+        for (size_t x = 0; x < mode->width; ++x, p += 2)
+            sum += p[0] | (p[1] << 8);
+    }
+    return (int)((sum * 1000 + count / 2) / count);
+}
+
 /* Convert a borrowed SBGGR10 frame before release. Each BGGR cell becomes
  * one linear XRGB8888 pixel (B, G, R, 255 in memory) in a tightly packed
  * image of half the width and height. Supply a separate output buffer and
@@ -45,11 +70,9 @@ static inline int ss_csi_preview(const struct sunstone_camera_mode *mode,
                                  const struct sunstone_camera_frame *frame,
                                  unsigned black, unsigned white, uint8_t *dst, size_t bytes)
 {
-    if (!mode || mode->format != SUNSTONE_CAMERA_SBGGR10 || !frame || !frame->plane[0] ||
-        !dst || black >= white || white > 1023) return -1;
+    if (!ss_csi_bggr_valid(mode, frame) || !dst || black >= white || white > 1023) return -1;
     const size_t w = mode->width, h = mode->height, stride = frame->stride[0];
-    if (!w || !h || ((w | h) & 1) || w > stride / 2 ||
-        h > frame->bytes[0] / stride || h > bytes / w) return -1;
+    if (h > bytes / w) return -1;
 
     for (size_t y = 0; y < h; y += 2) {
         const uint8_t *top = frame->plane[0] + y * stride;

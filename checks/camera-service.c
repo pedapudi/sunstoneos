@@ -414,7 +414,7 @@ static void sensor_reset(void)
 
 /* --- the application's side and the DMA producer ------------------------------------------------------------------ */
 static unsigned wakes, frames_made, inject_error;
-static int preview_requested;
+static int capture_app, preview_requested;
 static uint64_t held_y[SLOTS+1];static unsigned holding;
 static unsigned stop_wakes;
 void os_application_wake_task(TaskHandle_t t){assert(t==(void *)1);++stop_wakes;}
@@ -436,7 +436,11 @@ static void produce(void)
         uint8_t *py=physical(y,plane);
         for(unsigned h=0;h<holding;++h)assert((uint64_t)(uintptr_t)py!=held_y[h]);
         ++frames_made;
-        for(size_t i=0;i<plane;++i)py[i]=pattern(frames_made,0,i);
+        if(capture_app){
+            /* A step from a dim to a bright field when the gain change latches. */
+            const uint16_t level=sensor[0x350b]==128?901:12;
+            for(size_t i=0;i<plane;i+=2)memcpy(py+i,&level,2);
+        }else for(size_t i=0;i<plane;++i)py[i]=pattern(frames_made,0,i);
         if(preview_requested){
             /* Last BGGR cell has blue at full scale, green at half and red at zero. */
             const uint16_t cell[]={1023,128,895,0};
@@ -723,10 +727,14 @@ _Noreturn void ss_finish(const void *data,size_t bytes)
     assert(r->exposure[0].settings.lines==500&&r->exposure[0].settings.gain_x16==32);
     assert(!r->exposure[1].settings.automatic&&r->exposure[1].settings.lines==250&&r->exposure[1].settings.gain_x16==128);
     assert(r->exposure[2].settings.automatic);
-    printf("PASS live exposure, %zu report bytes\n",bytes);
-    if(preview_requested){
+    assert(offsetof(struct report,pixels)==668);
+    if(!preview_requested){
+        assert(r->frame[1].raw_mean_milli==12000&&r->frame[4].raw_mean_milli==901000);
+        printf("PASS exposure metering without pixels, %zu report bytes\n",bytes);
+    }else{
         const uint8_t expected[]={255,128,0,255};
         assert(!memcmp(r->pixels+WIDTH*HEIGHT-4,expected,4));
+        printf("PASS live exposure and preview, %zu report bytes\n",bytes);
         free((void *)data);
     }
     longjmp(app_done,1);
@@ -937,17 +945,19 @@ int main(int argc,char **argv)
     /* OV5647: both active-high PWDN (bare sensor wiring) and active-low PWDN / active-high enable (RPi Camera v1.3). */
     test_ov5647(MODEL_OV5647,"pwdn-active-high");
     test_ov5647(MODEL_OV5647_RPI,"rpi-v1.3-active-high-enable");
+    capture_app=1;
     boot_state(PLL_ON,1);
     if(!setjmp(app_done))camera_capture_main();
     preview_requested=1;
     boot_state(PLL_ON,1);
     if(!setjmp(app_done))camera_capture_main();
-    preview_requested=0;
+    capture_app=preview_requested=0;
     {
         const uint16_t raw[]={12,110,0,211,601,0};
         const struct sunstone_camera_mode mode={2,2,SUNSTONE_CAMERA_SBGGR10,0,0};
         const struct sunstone_camera_frame f={.plane={(const uint8_t *)raw},.stride={6},.bytes={sizeof raw}};
         uint8_t dst[4]={0};
+        assert(ss_csi_raw_mean_milli(&mode,&f)==233500);
         assert(ss_csi_preview(&mode,&f,100,600,dst,3)==-1&&!dst[3]);
         assert(ss_csi_preview(&mode,&f,100,600,dst,4)==1);
         assert(dst[0]==0&&dst[1]==31&&dst[2]==255&&dst[3]==255);
